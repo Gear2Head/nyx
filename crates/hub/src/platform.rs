@@ -107,12 +107,14 @@ mod tests {
     fn slint_internals_match_slint() {
         let lock = include_str!("../../../Cargo.lock");
         let version = |name: &str| {
-            let at = lock
-                .find(&format!("name = \"{name}\"\n"))
+            let target = format!("name = \"{name}\"");
+            let mut lines = lock.lines();
+            lines
+                .find(|line| line.trim_end() == target)
                 .unwrap_or_else(|| panic!("{name} is in Cargo.lock"));
-            let rest = &lock[at..];
-            let line = rest.lines().nth(1).expect("a version line");
-            line.trim_start_matches("version = ")
+            let line = lines.next().expect("a version line");
+            line.trim_end()
+                .trim_start_matches("version = ")
                 .trim_matches('"')
                 .to_owned()
         };
