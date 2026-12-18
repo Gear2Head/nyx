@@ -1,7 +1,8 @@
 use std::fmt;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::sync::{Mutex, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -153,6 +154,8 @@ pub struct Listener {
     thread_id: u32,
     /// Next request number and the replies, which carry the number they answer.
     replies: Mutex<(u32, Receiver<Reply>)>,
+    /// The only request the thread may still apply; 0 once the caller gave up waiting.
+    wanted: Arc<AtomicU32>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -164,9 +167,13 @@ impl Listener {
     ) -> Result<Self, VoiceError> {
         let (ready_tx, ready) = mpsc::channel();
         let (reply_tx, replies) = mpsc::channel();
+        let wanted = Arc::new(AtomicU32::new(0));
         let thread = thread::Builder::new()
             .name("nyx-voice-hotkey".into())
-            .spawn(move || run(hotkey, input, events, reply_tx, ready_tx))
+            .spawn({
+                let wanted = wanted.clone();
+                move || run(hotkey, input, events, reply_tx, ready_tx, &wanted)
+            })
             .map_err(|error| VoiceError::Thread(error.to_string()))?;
         let thread_id = ready
             .recv()
@@ -174,6 +181,7 @@ impl Listener {
         Ok(Self {
             thread_id,
             replies: Mutex::new((0, replies)),
+            wanted,
             thread: Some(thread),
         })
     }
@@ -182,12 +190,20 @@ impl Listener {
         let hotkey = hotkey.check()?;
         let mut guard = self.replies.lock().map_err(|_| HotkeyError::Stopped)?;
         let (next, replies) = &mut *guard;
-        *next = next.wrapping_add(1);
+        *next = next.wrapping_add(1).max(1);
+        self.wanted.store(*next, Ordering::SeqCst);
         let wparam = WPARAM(hotkey.modifiers as usize);
         let lparam = LPARAM((hotkey.key as isize) | ((*next as isize) << 16));
         unsafe { PostThreadMessageW(self.thread_id, WM_REBIND, wparam, lparam) }
             .map_err(|_| HotkeyError::Stopped)?;
-        await_reply(replies, *next, REPLY_TIMEOUT)
+        let result = await_reply(replies, *next, REPLY_TIMEOUT);
+        if result == Err(HotkeyError::Busy) {
+            // A Busy answer must not turn into a silent rebind later.
+            let _ = self
+                .wanted
+                .compare_exchange(*next, 0, Ordering::SeqCst, Ordering::SeqCst);
+        }
+        result
     }
 }
 
@@ -214,6 +230,7 @@ fn run(
     events: Sender<Event>,
     replies: Sender<Reply>,
     ready: Sender<u32>,
+    wanted: &AtomicU32,
 ) {
     let mut msg = MSG::default();
     // Creates the queue before anyone posts to it.
@@ -245,6 +262,9 @@ fn run(
                     key: msg.lParam.0 as u16,
                 };
                 let sequence = (msg.lParam.0 >> 16) as u32;
+                if sequence != wanted.load(Ordering::SeqCst) {
+                    continue;
+                }
                 if registered {
                     let _ = unsafe { UnregisterHotKey(None, ID) };
                 }

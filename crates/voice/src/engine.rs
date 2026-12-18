@@ -22,12 +22,23 @@ const MAX_PHRASES: usize = 4096;
 const CUT_GUARD_MS: usize = 100;
 /// 10 min of fed speech; a fresh wake recognizer keeps libvosk's word times small and exact.
 const RECYCLE_WAKE: usize = 600_000 * SAMPLES_PER_MS;
+/// 1 s of failing 20 ms frames in a row.
+const REBUILD_AFTER: u32 = 50;
+
+#[derive(Debug, Clone, Copy)]
+enum Which {
+    Wake,
+    Command,
+}
 
 struct Asr {
     model: Model,
     wake: Recognizer,
     wake_grammar: String,
     command: Recognizer,
+    command_grammar: Option<String>,
+    /// Decoder failures in a row, per `Which`.
+    failures: [u32; 2],
     detector: Detector,
 }
 
@@ -59,6 +70,8 @@ impl Asr {
             wake: Recognizer::new(&model, Some(&grammar))?,
             wake_grammar: grammar,
             command: Recognizer::new(&model, None)?,
+            command_grammar: None,
+            failures: [0; 2],
             model,
             detector: Detector::new(config.thresholds, spellings),
         })
@@ -78,7 +91,50 @@ impl Asr {
             Some(serde_json::to_string(&phrases).map_err(|_| VoiceError::Grammar)?)
         };
         self.command = Recognizer::new(&self.model, grammar.as_deref())?;
+        self.command_grammar = grammar;
         Ok(())
+    }
+
+    fn recognizer(&mut self, which: Which) -> &mut Recognizer {
+        match which {
+            Which::Wake => &mut self.wake,
+            Which::Command => &mut self.command,
+        }
+    }
+
+    fn rebuild(&mut self, which: Which) -> Result<(), VoiceError> {
+        let grammar = match which {
+            Which::Wake => Some(self.wake_grammar.as_str()),
+            Which::Command => self.command_grammar.as_deref(),
+        };
+        let fresh = Recognizer::new(&self.model, grammar)?;
+        *self.recognizer(which) = fresh;
+        Ok(())
+    }
+
+    /// Returns whether libvosk reached an endpoint. Of a run of decoder failures only the first is
+    /// reported, and the recognizer is rebuilt after `REBUILD_AFTER` of them.
+    fn accept(&mut self, which: Which, samples: &[i16], events: &Sender<Event>) -> bool {
+        let slot = which as usize;
+        match self.recognizer(which).accept(samples) {
+            Ok(endpoint) => {
+                self.failures[slot] = 0;
+                endpoint
+            }
+            Err(error) => {
+                self.failures[slot] += 1;
+                if self.failures[slot] == 1 {
+                    let _ = events.send(Event::Error(error));
+                }
+                if self.failures[slot] >= REBUILD_AFTER {
+                    self.failures[slot] = 0;
+                    if let Err(error) = self.rebuild(which) {
+                        let _ = events.send(Event::Error(error));
+                    }
+                }
+                false
+            }
+        }
     }
 }
 
@@ -101,7 +157,10 @@ struct Engine {
     segment: Vec<i16>,
     /// Wake recognizer sample count where `segment` begins.
     segment_base: usize,
-    recycle_wake: usize,
+    recycle_every: usize,
+    /// Wake recognizer sample count at which it is renewed next.
+    recycle_at: usize,
+    recycled: u32,
     /// Samples received since start; the audio clock for wake debouncing.
     heard: u64,
     mode: Mode,
@@ -155,14 +214,6 @@ pub fn run(
     }
 }
 
-/// Reports a decoder failure and treats it as no endpoint.
-fn endpoint(events: &Sender<Event>, accepted: Result<bool, VoiceError>) -> bool {
-    accepted.unwrap_or_else(|error| {
-        let _ = events.send(Event::Error(error));
-        false
-    })
-}
-
 impl Engine {
     fn new(config: &Config, events: Sender<Event>) -> Self {
         let asr = Asr::load(config, &events);
@@ -176,7 +227,9 @@ impl Engine {
             preroll: VecDeque::with_capacity(PREROLL),
             segment: Vec::new(),
             segment_base: 0,
-            recycle_wake: RECYCLE_WAKE,
+            recycle_every: RECYCLE_WAKE,
+            recycle_at: RECYCLE_WAKE,
+            recycled: 0,
             heard: 0,
             mode: Mode::Wake,
             pending_phrases: None,
@@ -201,17 +254,24 @@ impl Engine {
                     self.preroll.push_back(*frame);
                 }
                 Vad::Start => {
-                    if asr.wake.fed() >= self.recycle_wake {
-                        match Recognizer::new(&asr.model, Some(&asr.wake_grammar)) {
-                            Ok(fresh) => asr.wake = fresh,
-                            Err(error) => drop(self.events.send(Event::Error(error))),
+                    if asr.wake.fed() >= self.recycle_at {
+                        match asr.rebuild(Which::Wake) {
+                            Ok(()) => {
+                                self.recycle_at = self.recycle_every;
+                                self.recycled += 1;
+                            }
+                            Err(error) => {
+                                // Retrying on every segment would repeat the same error; wait another window.
+                                self.recycle_at += self.recycle_every;
+                                let _ = self.events.send(Event::Error(error));
+                            }
                         }
                     }
                     self.segment.clear();
                     self.segment_base = asr.wake.fed();
                     self.segment.extend(self.preroll.drain(..).flatten());
                     self.segment.extend_from_slice(frame);
-                    if endpoint(&self.events, asr.wake.accept(&self.segment)) {
+                    if asr.accept(Which::Wake, &self.segment, &self.events) {
                         let recognition = asr.wake.result();
                         self.wake(recognition, true);
                     }
@@ -220,14 +280,14 @@ impl Engine {
                     if self.segment.len() < MAX_UTTERANCE {
                         self.segment.extend_from_slice(frame);
                     }
-                    if endpoint(&self.events, asr.wake.accept(frame)) {
+                    if asr.accept(Which::Wake, frame, &self.events) {
                         let recognition = asr.wake.result();
                         self.wake(recognition, true);
                     }
                 }
                 Vad::End => {
                     self.segment.extend_from_slice(frame);
-                    endpoint(&self.events, asr.wake.accept(frame));
+                    asr.accept(Which::Wake, frame, &self.events);
                     let recognition = asr.wake.finish();
                     self.wake(recognition, false);
                     self.segment.clear();
@@ -242,7 +302,7 @@ impl Engine {
             } => {
                 if *fed < MAX_UTTERANCE {
                     *fed += frame.len();
-                    if endpoint(&self.events, asr.command.accept(frame)) {
+                    if asr.accept(Which::Command, frame, &self.events) {
                         parts.push(asr.command.result());
                     }
                 }
@@ -281,7 +341,7 @@ impl Engine {
             .min(self.segment.len());
         let tail = &self.segment[cut..];
         let mut parts = Vec::new();
-        if endpoint(&self.events, asr.command.accept(tail)) {
+        if asr.accept(Which::Command, tail, &self.events) {
             parts.push(asr.command.result());
         }
         self.mode = Mode::Command {
@@ -502,7 +562,7 @@ mod tests {
         audio.extend_from_slice(&pause);
         // The second pass recycles the wake recognizer before every segment, so its clock restarts each time.
         for recycle in [RECYCLE_WAKE, 1] {
-            engine.recycle_wake = recycle;
+            (engine.recycle_every, engine.recycle_at) = (recycle, recycle);
             let started = Instant::now();
             let slowest = feed(&mut engine, &audio);
             println!(
@@ -551,5 +611,66 @@ mod tests {
             event,
             Event::Utterance { text, by: Trigger::Hotkey, .. } if text.contains("ışıkları aç")
         )));
+    }
+
+    #[test]
+    #[ignore = "decodes about 17 minutes of audio; needs libvosk.dll and the Turkish model"]
+    fn commands_stay_aligned_over_hundreds_of_segments() {
+        const REPEATS: usize = 320;
+        let (events, received) = mpsc::channel();
+        let mut engine = Engine::new(&Config::new().expect("config"), events);
+        assert!(
+            engine.asr.is_ok(),
+            "{:?}",
+            received.try_iter().collect::<Vec<_>>()
+        );
+        let speech = wav(include_bytes!("../testdata/nyx_isiklari_ac.wav"));
+        let pause = vec![0; 16_000];
+        let started = Instant::now();
+        let (mut texts, mut wakes, mut recycled_at) = (Vec::new(), 0, None);
+        for round in 0..REPEATS {
+            feed(&mut engine, &pause);
+            feed(&mut engine, &speech);
+            if recycled_at.is_none() && engine.recycled > 0 {
+                recycled_at = Some(round);
+            }
+            for event in received.try_iter() {
+                match event {
+                    Event::Wake { .. } => wakes += 1,
+                    Event::Utterance { text, .. } => texts.push(text),
+                    Event::Error(error) => panic!("round {round}: {error}"),
+                    Event::State(_) => {}
+                }
+            }
+        }
+        feed(&mut engine, &pause);
+        texts.extend(received.try_iter().filter_map(|event| match event {
+            Event::Utterance { text, .. } => Some(text),
+            _ => None,
+        }));
+        let fed_speech = engine.asr.as_ref().map_or(0, |asr| asr.wake.fed());
+        println!(
+            "{REPEATS} rounds in {:?}, wakes {wakes}, recycled {} times (first in round {recycled_at:?}), wake clock now {} s",
+            started.elapsed(),
+            engine.recycled,
+            fed_speech / 16_000
+        );
+        let mut counts = std::collections::BTreeMap::new();
+        for text in &texts {
+            *counts.entry(text.as_str()).or_insert(0) += 1;
+        }
+        println!("{counts:#?}");
+        assert_eq!(wakes, REPEATS);
+        assert_eq!(texts.len(), REPEATS);
+        assert!(engine.recycled >= 1, "the run must cross a recycle window");
+        // A correct cut keeps the whole command and at most one stray syllable of the wake word.
+        let bad: Vec<(usize, &String)> = texts
+            .iter()
+            .enumerate()
+            .filter(|(_, text)| {
+                !text.ends_with("ışıkları aç") || text.split_whitespace().count() > 3
+            })
+            .collect();
+        assert!(bad.is_empty(), "{bad:?}");
     }
 }
