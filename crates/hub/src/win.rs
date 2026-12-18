@@ -41,14 +41,18 @@ pub fn lantern_running() -> bool {
 
 fn mutex_exists(name: PCWSTR) -> bool {
     // SAFETY: the name is null-terminated; the handle is closed right away.
-    unsafe {
-        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, name) {
-            Ok(handle) => {
-                let _ = CloseHandle(handle);
-                true
-            }
-            Err(_) => false,
-        }
+    let opened = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, name) };
+    seen(opened.map(|handle| {
+        // SAFETY: the handle was just opened and is closed once.
+        let _ = unsafe { CloseHandle(handle) };
+    }))
+}
+
+/// Only a missing name means absent; a mutex Nyx may not open still belongs to a running app.
+fn seen(opened: windows::core::Result<()>) -> bool {
+    match opened {
+        Ok(()) => true,
+        Err(e) => e.code() != ERROR_FILE_NOT_FOUND.to_hresult(),
     }
 }
 
@@ -100,7 +104,17 @@ pub fn set_autostart(on: bool) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, WIN32_ERROR};
+
     use super::*;
+
+    #[test]
+    fn only_a_missing_mutex_means_absent() {
+        let error = |code: WIN32_ERROR| Err(windows::core::Error::from(code.to_hresult()));
+        assert!(seen(Ok(())));
+        assert!(seen(error(ERROR_ACCESS_DENIED)));
+        assert!(!seen(error(ERROR_FILE_NOT_FOUND)));
+    }
 
     #[test]
     fn a_running_app_is_seen_by_its_mutex() {

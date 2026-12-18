@@ -1,16 +1,22 @@
 #![windows_subsystem = "windows"]
 
+mod settings;
 mod shell;
 mod tray;
 mod win;
 
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-};
+use std::path::PathBuf;
 
 use nyx_light::app::App;
+use settings::Source;
 use tray::{Handlers, Tray};
+
+/// A measuring build never meets the strip, so it need not wait for Lantern.
+const LANTERN: fn() -> bool = if cfg!(feature = "fake-light") {
+    || false
+} else {
+    win::lantern_running
+};
 
 #[derive(Debug, Default, PartialEq)]
 struct Options {
@@ -36,46 +42,15 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Options
     Ok(options)
 }
 
-/// `%APPDATA%\GearTech\<name>`
-fn app_folder(name: &str) -> io::Result<PathBuf> {
-    let base = std::env::var_os("APPDATA")
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "APPDATA is not set"))?;
-    Ok(PathBuf::from(base).join("GearTech").join(name))
-}
-
-/// Copies Lantern's settings and room photo once, before Nyx has settings of its own. Lantern's
-/// files are only read.
-fn import_lantern(nyx: &Path, lantern: &Path) -> io::Result<()> {
-    let settings = nyx.join("settings.json");
-    if settings.try_exists()? {
-        return Ok(());
+fn source(options: &Options) -> Result<Source, String> {
+    if let Some(file) = &options.settings {
+        return Ok(Source::File(file.clone()));
     }
-    fs::create_dir_all(nyx)?;
-    let photo = lantern.join("room.png");
-    if photo.is_file() {
-        fs::copy(&photo, nyx.join("room.png"))?;
-    }
-    let old = lantern.join("settings.json");
-    if old.is_file() {
-        // The settings file comes last, so a copy that breaks off is tried again next time.
-        let part = nyx.join("settings.json.import");
-        fs::copy(&old, &part)?;
-        fs::rename(&part, &settings)?;
-    }
-    Ok(())
-}
-
-fn settings_path(options: &Options) -> Result<PathBuf, String> {
-    if let Some(path) = &options.settings {
-        return Ok(path.clone());
-    }
-    let imported = app_folder("Nyx").and_then(|nyx| {
-        import_lantern(&nyx, &app_folder("Lantern")?)?;
-        Ok(nyx.join("settings.json"))
+    let folders = settings::app_folder("Nyx").and_then(|nyx| {
+        let lantern = settings::app_folder("Lantern")?;
+        Ok(Source::Nyx { nyx, lantern })
     });
-    imported.map_err(|e| {
-        format!("Lantern ayarları aktarılamadı: {e}\n\nDiskte yer olduğunu kontrol et.")
-    })
+    folders.map_err(|e| format!("Ayar klasörü bulunamadı: {e}"))
 }
 
 fn run(options: &Options) -> Result<(), String> {
@@ -84,13 +59,13 @@ fn run(options: &Options) -> Result<(), String> {
         .renderer_name("software".into())
         .select()
         .map_err(|e| format!("Pencere sistemi başlatılamadı: {e}"))?;
-    let settings = settings_path(options)?;
+    let source = source(options)?;
     let tray = Tray::new(&Handlers {
         checks: shell::tray_checks,
         run: shell::tray_command,
     })
     .map_err(|e| format!("Bildirim alanı simgesi eklenemedi: {e}"))?;
-    shell::start_light(settings)?;
+    shell::start_light(source, LANTERN)?;
     if !options.tray {
         shell::open(None);
     }
@@ -125,41 +100,5 @@ mod tests {
         assert!(both.tray && both.settings == Some("C:\\x.json".into()));
         assert!(parse(&["--settings"]).is_err());
         assert!(parse(&["--nope"]).is_err());
-    }
-
-    #[test]
-    fn lantern_settings_are_copied_once_and_left_alone() {
-        let root = std::env::temp_dir().join(format!("nyx-import-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let (nyx, lantern) = (root.join("Nyx"), root.join("Lantern"));
-
-        // Nothing to import: no error, no files.
-        import_lantern(&nyx, &lantern).unwrap();
-        assert!(!nyx.join("settings.json").exists());
-
-        fs::create_dir_all(&lantern).unwrap();
-        fs::write(lantern.join("settings.json"), "{\"a\":1}").unwrap();
-        fs::write(lantern.join("room.png"), "photo").unwrap();
-        import_lantern(&nyx, &lantern).unwrap();
-        assert_eq!(
-            fs::read_to_string(nyx.join("settings.json")).unwrap(),
-            "{\"a\":1}"
-        );
-        assert_eq!(fs::read_to_string(nyx.join("room.png")).unwrap(), "photo");
-        assert!(!nyx.join("settings.json.import").exists());
-        assert_eq!(
-            fs::read_to_string(lantern.join("settings.json")).unwrap(),
-            "{\"a\":1}"
-        );
-        assert!(lantern.join("room.png").exists());
-
-        // Nyx has its own settings now; later Lantern changes stay out.
-        fs::write(lantern.join("settings.json"), "{\"a\":2}").unwrap();
-        import_lantern(&nyx, &lantern).unwrap();
-        assert_eq!(
-            fs::read_to_string(nyx.join("settings.json")).unwrap(),
-            "{\"a\":1}"
-        );
-        fs::remove_dir_all(&root).unwrap();
     }
 }

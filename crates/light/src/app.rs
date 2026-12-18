@@ -17,7 +17,7 @@ use lantern_core::{
     engine::{DeviceStatus, Engine, EngineError, Handle, LinkState, OverlaySource, Snapshot},
     protocol::{Frame, MicEq},
     schedule::Schedule,
-    store::Store,
+    store::{self, Store},
     strip::StripProfile,
 };
 use lantern_game::{
@@ -210,6 +210,8 @@ pub struct App {
     pub audio_prefs: RefCell<AudioPrefs>,
     pub draft: RefCell<Draft>,
     ui: RefCell<Option<Ui>>,
+    /// Whether the hub shows the light pages of `ui` now.
+    shown: Cell<bool>,
     timer: Timer,
     interval: Cell<Option<Duration>>,
     look: RefCell<Option<LightAction>>,
@@ -283,15 +285,16 @@ fn pace(lively: bool, watching: bool, minimized: bool, smooth: bool) -> Option<D
 
 impl App {
     /// Starts the background parts with the settings file at `settings`; the room photo lies
-    /// next to it.
-    pub fn start(settings: &Path) -> Result<(), String> {
+    /// next to it. `legacy` lets a missing file be filled from the old Flutter app.
+    pub fn start(settings: &Path, legacy: bool) -> Result<(), String> {
         let unreadable = |e: std::io::Error| {
             format!(
                 "Ayar dosyası okunamadı: {e}\n\nDosyayı kullanan başka program varsa kapat ve yeniden dene."
             )
         };
         let photo = settings.with_file_name("room.png");
-        let opened = Store::open(settings.to_path_buf(), None);
+        let legacy = legacy.then(store::legacy_path).and_then(Result::ok);
+        let opened = Store::open(settings.to_path_buf(), legacy.as_deref());
         let (store, problems) = opened.map_err(unreadable)?;
         let mut problems: Vec<String> = problems.iter().map(|p| text::store_problem(p)).collect();
         let known = problems.len();
@@ -317,6 +320,7 @@ impl App {
             audio_prefs: RefCell::new(audio_prefs),
             draft: RefCell::default(),
             ui: RefCell::default(),
+            shown: Cell::new(false),
             timer: Timer::default(),
             interval: Cell::new(None),
             look: RefCell::default(),
@@ -360,8 +364,16 @@ impl App {
         self.refresh();
     }
 
+    /// Whether the light pages are in sight; hidden ones run no timer and no screen copy.
+    pub fn show(&self, shown: bool) {
+        if self.shown.replace(shown) != shown {
+            self.refresh();
+        }
+    }
+
     /// Frees the light pages. The engine, the music and the games go on.
     pub fn detach(&self) {
+        self.shown.set(false);
         let Some(ui) = self.ui.take() else { return };
         drop(ui);
         self.sync_mirror();
@@ -379,9 +391,11 @@ impl App {
         self.refresh();
     }
 
+    /// The light page in sight, if any.
     pub fn page(&self) -> Option<i32> {
         let ui = self.ui.borrow();
-        ui.as_ref().map(|ui| ui.window.global::<Shell>().get_page())
+        let ui = ui.as_ref().filter(|_| self.shown.get());
+        ui.map(|ui| ui.window.global::<Shell>().get_page())
     }
 
     // --- Keeping everything in line -----------------------------------------------------
@@ -538,11 +552,10 @@ impl App {
 
     /// Copies the screen into the room's monitor only while the room page is in sight.
     fn sync_mirror(&self) {
-        let wanted = self.ui.borrow().as_ref().is_some_and(|ui| {
-            ui.window.global::<Shell>().get_page() == ROOM_PAGE
-                && ui.window.global::<Room>().get_has_photo()
-                && !ui.window.window().is_minimized()
-        });
+        let wanted = self.page() == Some(ROOM_PAGE)
+            && self.ui.borrow().as_ref().is_some_and(|ui| {
+                ui.window.global::<Room>().get_has_photo() && !ui.window.window().is_minimized()
+            });
         // Tests never read the real screen; they show a picture of their own.
         if wanted == self.mirror.borrow().is_some() || (wanted && cfg!(test)) {
             return;
@@ -1478,7 +1491,7 @@ mod tests {
         let file = dir.0.join("settings.json");
         let original = r#"{"game":{"watch":5},"scenes":[]}"#;
         std::fs::write(&file, original).unwrap();
-        App::start(&file).unwrap();
+        App::start(&file, false).unwrap();
         let backup = std::fs::read_to_string(dir.0.join("settings.json.bak"));
         assert_eq!(backup.unwrap(), original);
 

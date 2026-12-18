@@ -1,6 +1,7 @@
 //! The hub window and the start of the light. The window exists only while it is open.
+//! Lantern started after Nyx is not noticed: Lantern cannot change, and the strip then refuses one.
 
-use std::{cell::RefCell, path::PathBuf, time::Duration};
+use std::{cell::RefCell, time::Duration};
 
 use nyx_light::{
     app::{self, App},
@@ -9,6 +10,7 @@ use nyx_light::{
 use slint::{CloseRequestResponse, ComponentHandle, Timer};
 
 use crate::{
+    settings::{self, Source},
     tray::{Checks, Command},
     win,
 };
@@ -26,32 +28,39 @@ fn window() -> Option<AppWindow> {
     WINDOW.with_borrow(|w| w.as_ref().map(ComponentHandle::clone_strong))
 }
 
-/// Starts the light now, or once Lantern has quit, because the strip takes one connection.
-pub fn start_light(settings: PathBuf) -> Result<(), String> {
-    if cfg!(feature = "fake-light") || !win::lantern_running() {
-        return App::start(&settings);
+/// Starts the light now, or once `lantern_running` says no, because the strip takes one
+/// connection. Lantern's settings are copied only then, after its last save.
+pub fn start_light(source: Source, lantern_running: fn() -> bool) -> Result<(), String> {
+    if lantern_running() {
+        wait_for_lantern(source, lantern_running);
+        return Ok(());
     }
-    wait_for_lantern(settings);
+    begin(&source)
+}
+
+fn begin(source: &Source) -> Result<(), String> {
+    let prepared = settings::prepare(source)?;
+    App::start(&prepared.file, prepared.legacy)?;
+    if !prepared.problems.is_empty() {
+        app::with(|app| app.say(prepared.problems.join(" ")));
+    }
+    if let Some(window) = window() {
+        window.global::<Hub>().set_light_busy(false);
+        app::with(|app| app.attach(&window));
+        show_page(&window);
+    }
     Ok(())
 }
 
-fn wait_for_lantern(settings: PathBuf) {
+fn wait_for_lantern(source: Source, lantern_running: fn() -> bool) {
     Timer::single_shot(LANTERN_CHECK, move || {
-        if win::lantern_running() {
-            return wait_for_lantern(settings);
+        if lantern_running() {
+            return wait_for_lantern(source, lantern_running);
         }
-        match App::start(&settings) {
-            Ok(()) => {
-                if let Some(window) = window() {
-                    window.global::<Hub>().set_light_busy(false);
-                    show_page(&window);
-                }
-            }
-            Err(e) => {
-                nyx_light::win::error_box(&e);
-                // Fails only when the loop has already ended.
-                let _ = slint::quit_event_loop();
-            }
+        if let Err(e) = begin(&source) {
+            nyx_light::win::error_box(&e);
+            // Fails only when the loop has already ended.
+            let _ = slint::quit_event_loop();
         }
     });
 }
@@ -72,6 +81,7 @@ pub fn open(page: Option<i32>) {
             window.global::<Hub>().set_page(page);
         }
         WINDOW.set(Some(window.clone_strong()));
+        app::with(|app| app.attach(&window));
         show_page(&window);
         window.show()?;
         nyx_light::bring_to_front(&window);
@@ -126,13 +136,10 @@ fn bind(window: &AppWindow) {
     });
 }
 
-/// The light pages live only while the Işık page is in sight.
+/// The light pages stay attached with their drafts while the window lives; hidden, they rest.
 fn show_page(window: &AppWindow) {
-    if window.global::<Hub>().get_page() == LIGHT_PAGE {
-        app::with(|app| app.attach(window));
-    } else {
-        app::with(App::detach);
-    }
+    let shown = window.global::<Hub>().get_page() == LIGHT_PAGE;
+    app::with(|app| app.show(shown));
 }
 
 pub fn tray_checks() -> Checks {
@@ -156,21 +163,124 @@ pub fn tray_command(command: Command) {
             let _ = slint::quit_event_loop();
         }
         Command::Open => open(None),
-        Command::Light => {
-            let unseen = app::with(|app| {
-                app.toggle_power();
-                app.page().is_none() && !app.draft.borrow().notice.is_empty()
+        Command::Light | Command::Game | Command::Music => {
+            let unseen = app::with(|app| match command {
+                Command::Light => {
+                    app.toggle_power();
+                    app.page().is_none() && !app.draft.borrow().notice.is_empty()
+                }
+                Command::Game => {
+                    app.change_game(|p| p.watch.enabled = !p.watch.enabled);
+                    false
+                }
+                _ => {
+                    app.change_audio(|p| p.on = !p.on);
+                    false
+                }
             });
-            // There is no other place for a message while the light pages are closed.
-            if unseen == Some(true) {
+            // Without the light (Lantern holds it) or out of sight, only the Işık page can say why.
+            if unseen != Some(false) {
                 open(Some(LIGHT_PAGE));
             }
         }
-        Command::Game => {
-            app::with(|app| app.change_game(|p| p.watch.enabled = !p.watch.enabled));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        rc::Rc,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+
+    use slint::{
+        PlatformError,
+        platform::{
+            Platform, WindowAdapter,
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+        },
+    };
+
+    use super::*;
+
+    struct Offscreen(Rc<MinimalSoftwareWindow>);
+
+    impl Platform for Offscreen {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+            Ok(self.0.clone())
         }
-        Command::Music => {
-            app::with(|app| app.change_audio(|p| p.on = !p.on));
-        }
+    }
+
+    static LANTERN: AtomicBool = AtomicBool::new(true);
+
+    fn light_page() -> Option<i32> {
+        app::with(App::page).flatten()
+    }
+
+    fn hub<R>(f: impl FnOnce(Hub) -> R) -> Option<R> {
+        window().map(|w| f(w.global::<Hub>()))
+    }
+
+    fn notice() -> String {
+        app::with(|app| app.draft.borrow().notice.clone()).unwrap()
+    }
+
+    /// Runs on the fake light, with a Lantern that quits while the window is closed.
+    #[test]
+    fn the_window_comes_and_goes_while_the_light_stays() {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Offscreen(screen))).unwrap();
+        let dir = std::env::temp_dir().join(format!("nyx-shell-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let source = Source::File(dir.join("settings.json"));
+
+        start_light(source, || LANTERN.load(Ordering::Relaxed)).unwrap();
+        assert!(app::with(|_| ()).is_none(), "Lantern holds the light");
+        open(None);
+        assert_eq!(hub(|h| (h.get_page(), h.get_light_busy())), Some((0, true)));
+        // A tray switch without the light shows why.
+        tray_command(Command::Music);
+        assert_eq!(hub(|h| h.get_page()), Some(LIGHT_PAGE));
+        close();
+        assert!(window().is_none());
+
+        LANTERN.store(false, Ordering::Relaxed);
+        std::thread::sleep(LANTERN_CHECK + Duration::from_millis(200));
+        slint::platform::update_timers_and_animations();
+        assert!(
+            app::with(|_| ()).is_some(),
+            "the light starts once Lantern is gone"
+        );
+        assert_eq!(light_page(), None);
+
+        open(Some(LIGHT_PAGE));
+        assert_eq!(hub(|h| h.get_light_busy()), Some(false));
+        assert_eq!(light_page(), Some(0));
+        app::with(|app| app.draft.borrow_mut().notice = "kalır".into());
+        let go = |page| {
+            hub(|h| {
+                h.set_page(page);
+                h.invoke_page_changed();
+            })
+        };
+        go(0);
+        assert_eq!(light_page(), None, "hidden pages rest");
+        go(LIGHT_PAGE);
+        assert_eq!(light_page(), Some(0));
+        assert_eq!(notice(), "kalır", "switching pages keeps the drafts");
+
+        close();
+        assert_eq!(light_page(), None);
+        assert_eq!(notice(), "", "closing frees the drafts");
+        open(None);
+        assert_eq!(
+            hub(|h| (h.get_page(), h.get_light_busy())),
+            Some((0, false))
+        );
+        go(LIGHT_PAGE);
+        assert_eq!(light_page(), Some(0));
+        close();
+        App::stop().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
