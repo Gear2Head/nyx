@@ -28,7 +28,8 @@ pub fn app_folder(name: &str) -> io::Result<PathBuf> {
     Ok(PathBuf::from(base).join("GearTech").join(name))
 }
 
-/// Only a Nyx folder that cannot be made is fatal.
+/// A Nyx folder that cannot be made, or Lantern settings that cannot be copied, stop the start:
+/// the light would otherwise save empty settings and the copy would never be tried again.
 pub fn prepare(source: &Source) -> Result<Prepared, String> {
     match source {
         Source::File(file) => Ok(Prepared {
@@ -36,25 +37,26 @@ pub fn prepare(source: &Source) -> Result<Prepared, String> {
             legacy: false,
             problems: Vec::new(),
         }),
-        Source::Nyx { nyx, lantern } => import_lantern(nyx, lantern).map_err(|e| {
-            format!("Nyx ayar klasörü oluşturulamadı: {e}\n\nDiskte yer olduğunu kontrol et.")
-        }),
+        Source::Nyx { nyx, lantern } => import_lantern(nyx, lantern),
     }
 }
 
 /// Copies Lantern's settings and room photo once, before Nyx has settings of its own. Lantern's
 /// files are only read.
-fn import_lantern(nyx: &Path, lantern: &Path) -> io::Result<Prepared> {
+fn import_lantern(nyx: &Path, lantern: &Path) -> Result<Prepared, String> {
     let file = nyx.join("settings.json");
     let mut prepared = Prepared {
         file: file.clone(),
         legacy: false,
         problems: Vec::new(),
     };
-    if file.try_exists()? {
+    let folder = |e: io::Error| {
+        format!("Nyx ayar klasörü oluşturulamadı: {e}\n\nDiskte yer olduğunu kontrol et.")
+    };
+    if file.try_exists().map_err(folder)? {
         return Ok(prepared);
     }
-    fs::create_dir_all(nyx)?;
+    fs::create_dir_all(nyx).map_err(folder)?;
     let photo = lantern.join("room.png");
     if photo.is_file()
         && let Err(e) = fs::copy(&photo, nyx.join("room.png"))
@@ -70,11 +72,13 @@ fn import_lantern(nyx: &Path, lantern: &Path) -> io::Result<Prepared> {
     }
     // The settings file comes last, so a copy that breaks off is tried again next time.
     let part = nyx.join("settings.json.import");
-    if let Err(e) = fs::copy(&old, &part).and_then(|_| fs::rename(&part, &file)) {
-        prepared.problems.push(format!(
-            "Lantern'in ayarları kopyalanamadı ({e}). Işık, ayarları olmadan başladı."
-        ));
-    }
+    fs::copy(&old, &part)
+        .and_then(|_| fs::rename(&part, &file))
+        .map_err(|e| {
+            format!(
+                "Lantern'in ayarları kopyalanamadı: {e}\n\nAyar dosyasını kullanan başka program varsa kapat ve Nyx'i yeniden aç. Lantern'in dosyaları değişmedi."
+            )
+        })?;
     Ok(prepared)
 }
 
@@ -157,7 +161,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_lantern_file_is_reported_not_fatal() {
+    fn unreadable_lantern_files_stop_only_for_the_settings() {
         use std::os::windows::fs::OpenOptionsExt;
         let dir = TempDir::new("import-locked");
         let (nyx, lantern) = (dir.0.join("Nyx"), dir.0.join("Lantern"));
@@ -171,16 +175,22 @@ mod tests {
                 .open(lantern.join(name))
                 .unwrap()
         };
-        let locks = (open_locked("settings.json"), open_locked("room.png"));
-        let prepared = import_lantern(&nyx, &lantern).unwrap();
-        assert_eq!(prepared.problems.len(), 2);
-        assert!(!prepared.legacy);
+        let source = Source::Nyx {
+            nyx: nyx.clone(),
+            lantern: lantern.clone(),
+        };
+        // A photo that cannot be copied is only reported.
+        let photo = open_locked("room.png");
+        let settings = open_locked("settings.json");
+        // Settings that cannot be copied stop the start, before the light could save empty ones.
+        assert!(prepare(&source).is_err());
         assert!(!nyx.join("settings.json").exists());
-        drop(locks);
-        // The next start tries again.
-        let prepared = import_lantern(&nyx, &lantern).unwrap();
-        assert!(prepared.problems.is_empty());
+        drop(settings);
+        let prepared = prepare(&source).unwrap();
+        assert_eq!(prepared.problems.len(), 1);
+        assert!(!prepared.legacy);
         assert_eq!(read(nyx.join("settings.json")), "{\"a\":1}");
+        drop(photo);
     }
 
     #[test]

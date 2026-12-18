@@ -40,10 +40,7 @@ pub fn start_light(source: Source, lantern_running: fn() -> bool) -> Result<(), 
 
 fn begin(source: &Source) -> Result<(), String> {
     let prepared = settings::prepare(source)?;
-    App::start(&prepared.file, prepared.legacy)?;
-    if !prepared.problems.is_empty() {
-        app::with(|app| app.say(prepared.problems.join(" ")));
-    }
+    App::start(&prepared.file, prepared.legacy, prepared.problems)?;
     if let Some(window) = window() {
         window.global::<Hub>().set_light_busy(false);
         app::with(|app| app.attach(&window));
@@ -186,7 +183,8 @@ pub fn tray_command(command: Command) {
     }
 }
 
-#[cfg(test)]
+// Run with `cargo test -p nyx --features fake-light`, so no test can reach the real strip.
+#[cfg(all(test, feature = "fake-light"))]
 mod tests {
     use std::{
         rc::Rc,

@@ -12,7 +12,3 @@ windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Security",
 [features]
 # Replaces Bluetooth with a light that exists only in memory, for measuring.
 fake-light = ["nyx-light/fake-light"]
-
-[dev-dependencies]
-# Tests drive the light without Bluetooth.
-nyx-light = { version = "0.1.0", path = "../light", features = ["fake-light"] }

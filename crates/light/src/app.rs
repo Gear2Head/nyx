@@ -285,8 +285,11 @@ fn pace(lively: bool, watching: bool, minimized: bool, smooth: bool) -> Option<D
 
 impl App {
     /// Starts the background parts with the settings file at `settings`; the room photo lies
-    /// next to it. `legacy` lets a missing file be filled from the old Flutter app.
-    pub fn start(settings: &Path, legacy: bool) -> Result<(), String> {
+    /// next to it. `legacy` lets a missing file be filled from the old Flutter app. `notes` are
+    /// shown with the problems of the settings file.
+    pub fn start(settings: &Path, legacy: bool, notes: Vec<String>) -> Result<(), String> {
+        #[cfg(any(test, feature = "fake-light"))]
+        crate::fake::refuse_real(settings)?;
         let unreadable = |e: std::io::Error| {
             format!(
                 "Ayar dosyası okunamadı: {e}\n\nDosyayı kullanan başka program varsa kapat ve yeniden dene."
@@ -304,6 +307,7 @@ impl App {
         if problems.len() > known {
             store.backup().map_err(unreadable)?;
         }
+        problems.extend(notes);
         let engine = start_engine(store).map_err(|e| {
             format!("Işık denetimi başlatılamadı: {e}\n\nBilgisayarı yeniden başlat.")
         })?;
@@ -415,7 +419,7 @@ impl App {
             game.sync(&self.game_prefs.borrow(), usable, music);
         }
         self.sync_audio(&snap, usable);
-        if let Some(ui) = &*self.ui.borrow() {
+        if let Some(ui) = self.ui.borrow().as_ref().filter(|_| self.shown.get()) {
             view::fill(self, ui, &snap);
         }
         self.sync_mirror();
@@ -1491,7 +1495,7 @@ mod tests {
         let file = dir.0.join("settings.json");
         let original = r#"{"game":{"watch":5},"scenes":[]}"#;
         std::fs::write(&file, original).unwrap();
-        App::start(&file, false).unwrap();
+        App::start(&file, false, Vec::new()).unwrap();
         let backup = std::fs::read_to_string(dir.0.join("settings.json.bak"));
         assert_eq!(backup.unwrap(), original);
 

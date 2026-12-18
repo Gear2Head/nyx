@@ -144,7 +144,7 @@ fn every_page_is_drawn() {
         .map(|p| p.with_file_name("room.png"))
         .filter(|p| p.is_file())
         .is_some_and(|p| std::fs::copy(p, dir.0.join("room.png")).is_ok());
-    App::start(&dir.0.join("settings.json"), false).unwrap();
+    App::start(&dir.0.join("settings.json"), false, Vec::new()).unwrap();
     let camera = Camera { window, folder };
     let ready = |app: &App| {
         let devices = &app.light.snapshot().devices;
