@@ -602,4 +602,75 @@ mod tests {
         let hurt = settle(1.0, Some(0.05)).flatten().unwrap();
         assert!(hurt[0] > 2 * hurt[2], "{hurt:?}");
     }
+
+    /// OKLab lightness, chroma and hue in degrees, where equal steps look equal.
+    fn oklch(c: [u8; 3]) -> (f32, f32, f32) {
+        let [r, g, b] = c.map(|v| LINEAR[usize::from(v)]);
+        let l = (0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_99 * b).cbrt();
+        let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+        let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+        let lightness = 0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s;
+        let a = 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s;
+        let b = 0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s;
+        (lightness, a.hypot(b), b.atan2(a).to_degrees())
+    }
+
+    #[test]
+    fn the_light_keeps_the_hue_and_strength_of_the_colour_it_stands_for() {
+        let face = |x: u32, y: u32| {
+            let (dx, dy) = (x as f32 - 80.0, y as f32 - 42.0);
+            if (dx / 38.0).powi(2) + (dy / 42.0).powi(2) < 1.0 {
+                [224, 172, 140]
+            } else {
+                [70, 60, 55]
+            }
+        };
+        let neon = |x: u32, y: u32| {
+            if (x + 2 * y).is_multiple_of(5) || x.is_multiple_of(9) {
+                [180, 40, 255]
+            } else {
+                [25, 10, 35]
+            }
+        };
+        let red_in_dark = |x: u32, y: u32| {
+            if (40..120).contains(&x) && (20..70).contains(&y) {
+                [230, 20, 20]
+            } else {
+                [10, 10, 12]
+            }
+        };
+        type Frame = fn(u32, u32) -> [u8; 3];
+        let cases: [(Frame, [u8; 3]); 9] = [
+            (sunflowers, [245, 190, 25]),
+            (
+                |_, y| {
+                    if y < 45 {
+                        [80, 170, 235]
+                    } else {
+                        [60, 150, 40]
+                    }
+                },
+                [80, 170, 235],
+            ),
+            (face, [224, 172, 140]),
+            (neon, [180, 40, 255]),
+            (red_in_dark, [230, 20, 20]),
+            (|_, _| [150, 170, 240], [150, 170, 240]),
+            (|_, _| [60, 80, 160], [60, 80, 160]),
+            (|_, _| [60, 170, 160], [60, 170, 160]),
+            (|_, _| [240, 140, 60], [240, 140, 60]),
+        ];
+        for (frame, want) in cases {
+            let (wl, wc, wh) = oklch(want);
+            let img = scene(frame);
+            for (mode, light) in [("desk", desk(&img)), ("game", pick(&img))] {
+                let (l, c, h) = oklch(light);
+                assert!(turn(wh, h).abs() < 10.0, "{mode} {want:?}: {light:?}");
+                assert!(
+                    c / l > 0.8 * wc / wl,
+                    "{mode} {want:?} washed out: {light:?}"
+                );
+            }
+        }
+    }
 }
