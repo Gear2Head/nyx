@@ -402,12 +402,22 @@ impl Picture {
         }
         let largest = panel.0.max(panel.1);
         let levels = mip_level(largest, SMALLEST_SIDE, u32::MAX) + 1;
+        // An sRGB view makes the mips average light, as the room mixes it, not encoded values.
+        // Copies keep the bytes, so frames and staging stay in the plain format.
+        let srgb = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        let mips = D3D11_FORMAT_SUPPORT_MIP_AUTOGEN.0 as u32;
+        // SAFETY: plain COM call.
+        let srgb_mips = unsafe { device.CheckFormatSupport(srgb) }.is_ok_and(|s| s & mips != 0);
         let desc = D3D11_TEXTURE2D_DESC {
             Width: panel.0,
             Height: panel.1,
             MipLevels: levels,
             ArraySize: 1,
-            Format: format,
+            Format: if format == DXGI_FORMAT_B8G8R8A8_UNORM && srgb_mips {
+                srgb
+            } else {
+                format
+            },
             SampleDesc: DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,
