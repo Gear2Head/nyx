@@ -1,12 +1,20 @@
 import { Theme, Body, Note } from "theme.slint";
 import { Toggle } from "controls.slint";
 
-// The island at the top of the screen: a pill that opens into a small panel. Rust sizes and
-// places the window, and fills the properties.
+// The island at the top of the screen: a notch that opens into a panel. Rust moves the shape
+// with springs and fills the properties.
 export global Island {
-    // Opened by the pointer or pinned by a click.
+    // The panel's content shows.
     in property <bool> open;
-    in property <bool> pinned;
+    // The invisible strip under the notch that catches the pointer.
+    in property <bool> strip: true;
+    // The shape: a box hanging from the top edge with round bottom corners and concave shoulders.
+    in property <length> box-width: 120px;
+    in property <length> box-height: 6px;
+    in property <length> shoulder: 3px;
+    in property <length> radius: 3px;
+    // Only for reduced motion, which fades instead of moving.
+    in property <float> fade: 1;
     // 0 Medya, 1 Sistem, 2 Işık, 3 Asistan
     in-out property <int> tab: 0;
 
@@ -36,7 +44,6 @@ export global Island {
     in property <string> light-mode;
     in property <string> light-notice;
 
-    callback pin();
     callback previous();
     callback play-pause();
     callback next();
@@ -236,23 +243,6 @@ component Panel inherits VerticalLayout {
             x: 7px;
             width: 20px;
             changed has-hover => { root.hint = self.has-hover; }
-            clicked => { Island.pin(); }
-        }
-        TouchArea {
-            x: 27px;
-            width: parent.width - 27px;
-            clicked => { Island.pin(); }
-            accessible-role: button;
-            accessible-label: Island.pinned ? "Adayı serbest bırak" : "Adayı açık tut";
-            accessible-action-default => { Island.pin(); }
-        }
-        if Island.pinned: Text {
-            x: parent.width - self.width - 13px;
-            text: "Sabit";
-            color: Theme.quiet;
-            font-size: Theme.small-size;
-            vertical-alignment: center;
-            height: 100%;
         }
     }
     Rectangle { height: 1px; background: Theme.line; }
@@ -283,15 +273,50 @@ component Panel inherits VerticalLayout {
     }
 }
 
+// A concave quarter that joins the box to the top edge; `left` is the one left of the box.
+component Shoulder inherits Path {
+    in property <bool> left;
+    width: Island.shoulder;
+    height: Island.shoulder;
+    viewbox-width: 1;
+    viewbox-height: 1;
+    fill: #000;
+    commands: root.left ? "M 0 0 L 1 0 L 1 1 A 1 1 0 0 0 0 0 Z" : "M 1 0 L 0 0 L 0 1 A 1 1 0 0 1 1 0 Z";
+}
+
+// Rust sizes the window to the largest shape and puts only the part the shape covers on screen.
 export component IslandWindow inherits Window {
     title: "Nyx ada";
     no-frame: true;
-    always-on-top: true;
-    background: Theme.window;
+    background: transparent;
     default-font-family: "Segoe UI Variable";
     default-font-size: Theme.body-size;
-    min-width: 120px;
-    min-height: 30px;
-    if !Island.open: Summary { }
-    if Island.open: Panel { }
+    // Alpha 1 is invisible but still takes the pointer; alpha 0 lets clicks through.
+    if Island.strip: Rectangle {
+        x: (root.width - 240px) / 2;
+        y: 0;
+        width: 240px;
+        height: 10px;
+        background: #00000001;
+    }
+    body := Rectangle {
+        x: (root.width - Island.box-width) / 2;
+        y: 0;
+        width: Island.box-width;
+        height: Island.box-height;
+        background: #000;
+        border-bottom-left-radius: Island.radius;
+        border-bottom-right-radius: Island.radius;
+        opacity: Island.fade;
+        clip: true;
+        // Laid out at its final size; the box reveals it as it grows.
+        if Island.open: Panel {
+            x: (parent.width - 680px) / 2;
+            y: 0;
+            width: 680px;
+            height: 180px;
+        }
+    }
+    Shoulder { left: true; x: body.x - self.width; y: 0; opacity: Island.fade; }
+    Shoulder { left: false; x: body.x + body.width; y: 0; opacity: Island.fade; }
 }

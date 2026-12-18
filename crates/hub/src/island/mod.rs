@@ -1,17 +1,19 @@
-//! The dynamic island: a pill at the top of the primary monitor that opens into a small panel
-//! of media, system and light. It never takes the focus, steps aside for full-screen windows and
-//! reads numbers only while it is in sight.
+//! The dynamic island: a notch at the top of the primary monitor that opens into a panel of
+//! media, system and light when the pointer rests on it. It never takes the focus, steps aside
+//! for full-screen windows and reads numbers only while the panel is open.
 
-mod fold;
 mod front;
+mod hover;
+mod layered;
 mod media;
+mod spring;
 mod system;
 
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use lantern_game::foreground;
@@ -19,61 +21,55 @@ use nyx_light::{
     app,
     ui::{Island, IslandWindow, Theme},
 };
-use slint::{
-    Color, ComponentHandle, Image, LogicalSize, PhysicalPosition, Timer, TimerMode,
-    winit_030::{
-        EventResult, WinitWindowAccessor,
-        winit::{
-            self,
-            event::WindowEvent,
-            platform::windows::WindowAttributesExtWindows,
-            raw_window_handle::{HasWindowHandle, RawWindowHandle},
-            window::{WindowAttributes, WindowLevel},
-        },
-    },
-};
+use slint::{Color, ComponentHandle, Image, Timer, TimerMode};
 use windows::Win32::{
-    Foundation::{COLORREF, HWND},
-    Graphics::{
-        Dwm::{
-            DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
-        },
-        Gdi::HMONITOR,
-    },
+    Foundation::RECT,
+    Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTONULL, MonitorFromWindow},
     UI::{
         HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
-        WindowsAndMessaging::{
-            GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, SW_HIDE, SW_SHOWNOACTIVATE,
-            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW,
-            SetWindowPos, ShowWindow, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        },
+        WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, IsZoomed},
     },
 };
 
-use crate::settings::HubPrefs;
-use fold::{Event, Fold, LINGER};
+use crate::{platform, settings::HubPrefs};
+use hover::{DWELL, DWELL_OVER_TABS, Do, Hover, Input, IslandState, LINGER};
+use layered::{Event, Layered};
 use media::{Button, Media, Update};
+use spring::{Motion, NOTCH, PANEL, Shape};
 use system::Sampler;
 
-/// Logical sizes of the pill and of the open panel.
-const PILL: (f32, f32) = (220.0, 34.0);
-const PANEL: (f32, f32) = (420.0, 220.0);
-/// Gap to the top edge of the monitor, in logical pixels.
-const TOP: f32 = 8.0;
-/// The pill shows only the processor; the panel shows everything and changes faster.
-const PILL_EVERY: Duration = Duration::from_secs(2);
-const PANEL_EVERY: Duration = Duration::from_secs(1);
-/// A window that has had no event by then has no native handle.
-const ADOPT: Duration = Duration::from_secs(5);
+/// The invisible strip under the notch that catches the pointer, in DIP.
+const STRIP: (f32, f32) = (240.0, 10.0);
+/// How far outside the panel the pointer may wander before it closes, in DIP.
+const MARGIN: f32 = 12.0;
+/// Reduced motion fades for this long instead of moving.
+const FADE: Duration = Duration::from_millis(120);
+/// A notch that rests this long gives its bitmap back.
+const FREE_AFTER: Duration = Duration::from_secs(10);
+const SAMPLE_EVERY: Duration = Duration::from_secs(1);
+
+/// The opacity fade that replaces motion when Windows animations are off.
+#[derive(Clone, Copy)]
+struct Fade {
+    start: Instant,
+    closing: bool,
+}
 
 struct Live {
     window: IslandWindow,
-    /// Null until the native window exists.
-    hwnd: Cell<HWND>,
-    fold: Cell<Fold>,
+    layered: Rc<Layered>,
+    hover: Cell<Hover>,
+    motion: Cell<Motion>,
+    calm: bool,
+    fade: Cell<Option<Fade>>,
+    last_frame: Cell<Instant>,
+    /// The time base of the pointer's moves.
+    born: Instant,
+    dwell: Timer,
     linger: Timer,
+    free: Timer,
     sampling: Timer,
-    every: Cell<Option<Duration>>,
+    sampling_on: Cell<bool>,
     sampler: RefCell<Sampler>,
     /// What the light showed at the last look, so an unchanged light paints nothing.
     light: RefCell<Option<Option<nyx_light::Glance>>>,
@@ -84,27 +80,14 @@ struct Live {
 
 thread_local! {
     static LIVE: RefCell<Option<Rc<Live>>> = const { RefCell::new(None) };
-    /// Set while the island's window is made, so the window hook shapes only that one.
-    static MAKING: Cell<bool> = const { Cell::new(false) };
     static PREFS: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     static ON: Cell<bool> = const { Cell::new(false) };
+    /// Something the island could not do that the settings page should say.
+    static NOTE: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 fn live() -> Option<Rc<Live>> {
     LIVE.with_borrow(Clone::clone)
-}
-
-/// Shapes the island's window before it exists: no frame, no taskbar button, never active.
-pub fn attributes(attributes: WindowAttributes) -> WindowAttributes {
-    if !MAKING.get() {
-        return attributes;
-    }
-    attributes
-        .with_active(false)
-        .with_skip_taskbar(true)
-        .with_decorations(false)
-        .with_resizable(false)
-        .with_window_level(WindowLevel::AlwaysOnTop)
 }
 
 /// Reads the choice kept at `prefs` and shows the island when it is on.
@@ -120,6 +103,11 @@ pub fn start(prefs: PathBuf) {
 
 pub fn enabled() -> bool {
     ON.get()
+}
+
+/// What the settings page should say about the island, empty when all is well.
+pub fn note() -> String {
+    NOTE.with_borrow(Clone::clone)
 }
 
 /// Turns the island on or off and keeps the choice once it holds.
@@ -150,98 +138,65 @@ fn create() -> Result<(), String> {
     }
     let failed = |e: &dyn std::fmt::Display| format!("Dinamik ada açılamadı: {e}");
     let sampler = Sampler::new().map_err(|e| failed(&e))?;
-    MAKING.set(true);
-    let made = IslandWindow::new();
-    MAKING.set(false);
-    let window = made.map_err(|e| failed(&e))?;
-    window
-        .global::<Theme>()
-        .set_calm(!nyx_light::win::animations_enabled());
+    let monitor = foreground::primary_monitor();
+    let area = foreground::monitor_rect(monitor).ok_or_else(|| failed(&"ekran bulunamadı"))?;
+    let scale = dpi(monitor) as f32 / 96.0;
+    let layered = Layered::new(scale, origin(area, scale), on_event).map_err(|e| failed(&e))?;
+    let window = platform::island(layered.clone(), IslandWindow::new).map_err(|e| failed(&e))?;
+    NOTE.set(if layered.has_toggle_key() {
+        String::new()
+    } else {
+        "Win+Alt+I kısayolunu başka bir uygulama kullanıyor; ada yalnız fareyle açılır.".into()
+    });
+    let calm = !nyx_light::win::animations_enabled();
+    window.global::<Theme>().set_calm(calm);
     bind(&window);
     let media = Media::start(deliver).map_err(|e| failed(&e))?;
-    place(&window, false);
     window.show().map_err(|e| failed(&e))?;
-    LIVE.set(Some(Rc::new(Live {
+    let live = Rc::new(Live {
         window,
-        hwnd: Cell::new(HWND::default()),
-        fold: Cell::default(),
+        layered,
+        hover: Cell::default(),
+        motion: Cell::new(Motion::at(NOTCH)),
+        calm,
+        fade: Cell::new(None),
+        last_frame: Cell::new(Instant::now()),
+        born: Instant::now(),
+        dwell: Timer::default(),
         linger: Timer::default(),
+        free: Timer::default(),
         sampling: Timer::default(),
-        every: Cell::new(None),
+        sampling_on: Cell::new(false),
         sampler: RefCell::new(sampler),
         light: RefCell::new(None),
         media,
         // Without the hooks the island only stays over full-screen windows.
         _front: front::Watch::start(covered),
-    })));
-    if let Some(live) = live() {
-        schedule(&live);
-        // The native window is made once the event loop runs, and its first events adopt it.
-        let weak = Rc::downgrade(&live);
-        Timer::single_shot(ADOPT, move || {
-            if weak
-                .upgrade()
-                .is_some_and(|live| live.hwnd.get().is_invalid())
-            {
-                no_handle();
-            }
-        });
+    });
+    LIVE.set(Some(live.clone()));
+    show_shape(&live);
+    rest(&live);
+    if front::covered() {
+        covered(true);
     }
     Ok(())
 }
 
-/// Takes the native handle of the island's window from its first event. `window` must be the
-/// live island's: one closed meanwhile has a handle that is gone.
-fn adopt(window: &slint::Window) {
-    let Some(live) = live() else { return };
-    if !std::ptr::eq(live.window.window(), window) || !live.hwnd.get().is_invalid() {
-        return;
-    }
-    let Some(hwnd) = window.with_winit_window(hwnd_of).flatten() else {
-        return;
-    };
-    live.hwnd.set(hwnd);
-    keep_styles(hwnd);
-    round(hwnd, live.window.global::<Theme>().get_line());
-    if front::covered() {
-        covered(true);
-    }
-}
-
-/// Without its handle the island could take the focus, so it goes away and stays off.
-fn no_handle() {
-    destroy();
-    ON.set(false);
-    let saved = save(false);
-    crate::shell::island_changed();
-    let why = saved.err().map(|e| format!("\n\n{e}")).unwrap_or_default();
-    nyx_light::win::error_box(&format!(
-        "Dinamik ada açılamadı: pencere tutamacı yok.{why}"
-    ));
-}
-
 fn destroy() {
     let Some(live) = LIVE.take() else { return };
-    live.linger.stop();
-    live.sampling.stop();
+    for timer in [&live.dwell, &live.linger, &live.free, &live.sampling] {
+        timer.stop();
+    }
+    live.layered.frames(false);
     // Nothing is left to hide if this fails, because the window is dropped next.
     let _ = live.window.hide();
     drop(live);
+    NOTE.set(String::new());
     nyx_light::win::trim_memory();
 }
 
 fn bind(window: &IslandWindow) {
-    window.window().on_winit_window_event(|window, event| {
-        adopt(window);
-        match event {
-            WindowEvent::CursorEntered { .. } => step(Event::Enter),
-            WindowEvent::CursorLeft { .. } => step(Event::Leave),
-            _ => {}
-        }
-        EventResult::Propagate
-    });
     let island = window.global::<Island>();
-    island.on_pin(|| step(Event::Click));
     let press = |button| move || with_live(|live| live.media.press(button));
     island.on_previous(press(Button::Previous));
     island.on_play_pause(press(Button::Toggle));
@@ -258,77 +213,200 @@ fn with_live(f: impl FnOnce(&Live)) {
     }
 }
 
-fn step(event: Event) {
-    let Some(live) = live() else { return };
-    let mut fold = live.fold.get();
-    let was_open = fold.open();
-    if fold.step(event) {
-        live.linger
-            .start(TimerMode::SingleShot, LINGER, || step(Event::Linger));
-    } else if event == Event::Enter {
-        live.linger.stop();
-    }
-    live.fold.set(fold);
-    let island = live.window.global::<Island>();
-    island.set_pinned(fold.pinned());
-    if fold.open() != was_open {
-        island.set_open(fold.open());
-        place(&live.window, fold.open());
-        keep_styles(live.hwnd.get());
-        schedule(&live);
+/// What the window reports; answers whether frames should keep coming.
+fn on_event(event: Event) -> bool {
+    let Some(live) = live() else { return false };
+    let input = match event {
+        Event::Frame => return frame(&live),
+        Event::Move { x, y } => Input::Move {
+            x,
+            y,
+            at: live.born.elapsed(),
+        },
+        Event::Press => Input::Press,
+        Event::Leave => Input::Leave,
+        Event::Toggle => Input::Toggle,
+        Event::Escape => Input::Escape,
+    };
+    step(&live, input);
+    false
+}
+
+fn step(live: &Live, input: Input) {
+    let mut hover = live.hover.get();
+    let done = hover.step(input);
+    live.hover.set(hover);
+    match done {
+        Do::Nothing => {}
+        Do::Dwell => {
+            live.dwell.start(TimerMode::SingleShot, dwell_time(), || {
+                with_live(|live| step(live, Input::Dwelled));
+            });
+        }
+        Do::StopDwell => live.dwell.stop(),
+        Do::Linger => live.linger.start(TimerMode::SingleShot, LINGER, || {
+            with_live(|live| {
+                let near = live
+                    .layered
+                    .cursor()
+                    .is_some_and(|(x, y)| near_panel(x, y, live.layered.width()));
+                step(live, Input::Lingered { near });
+            });
+        }),
+        Do::StopLinger => live.linger.stop(),
+        Do::Open => fold(live, true),
+        Do::Close => fold(live, false),
     }
 }
 
-/// Samples every two seconds as a pill, every second open, and never while hidden.
+/// Starts the shape towards the panel or the notch.
+fn fold(live: &Live, open: bool) {
+    debug_assert_eq!(live.hover.get().state() == IslandState::Panel, open);
+    live.dwell.stop();
+    live.linger.stop();
+    live.free.stop();
+    let island = live.window.global::<Island>();
+    island.set_open(open);
+    island.set_strip(!open);
+    live.layered.take_escape(open);
+    let mut motion = live.motion.get();
+    motion.aim(if open { PANEL } else { NOTCH }, open);
+    if live.calm {
+        live.fade.set(Some(Fade {
+            start: Instant::now(),
+            closing: !open,
+        }));
+        // Opening jumps and fades in; closing fades out first and jumps after.
+        if open {
+            motion.snap();
+        }
+    }
+    live.motion.set(motion);
+    show_shape(live);
+    schedule(live);
+    live.last_frame.set(Instant::now());
+    live.layered.frames(true);
+}
+
+/// One display frame: moves the springs or the fade on and shows the shape.
+fn frame(live: &Live) -> bool {
+    let now = Instant::now();
+    let elapsed = now - live.last_frame.replace(now);
+    let mut motion = live.motion.get();
+    let mut moving = !live.calm && motion.advance(elapsed);
+    if let Some(fade) = live.fade.get() {
+        let t = (now - fade.start).as_secs_f32() / FADE.as_secs_f32();
+        let t = t.min(1.0);
+        let opacity = if fade.closing { 1.0 - t } else { t };
+        live.window.global::<Island>().set_fade(opacity);
+        if t < 1.0 {
+            moving = true;
+        } else {
+            live.fade.set(None);
+            if fade.closing {
+                motion.snap();
+                live.window.global::<Island>().set_fade(1.0);
+            }
+        }
+    }
+    live.motion.set(motion);
+    show_shape(live);
+    if !moving {
+        rest(live);
+    }
+    moving
+}
+
+/// Once the notch is still, its bitmap goes after a while; the screen keeps the picture.
+fn rest(live: &Live) {
+    if live.hover.get().state() == IslandState::Notch {
+        let weak = Rc::downgrade(&live.layered);
+        live.free.start(TimerMode::SingleShot, FREE_AFTER, move || {
+            if let Some(layered) = weak.upgrade() {
+                layered.free_bitmap();
+            }
+        });
+    }
+}
+
+fn show_shape(live: &Live) {
+    let shape = live.motion.get().shape();
+    let island = live.window.global::<Island>();
+    island.set_box_width(shape.width);
+    island.set_box_height(shape.height);
+    island.set_shoulder(shape.shoulder);
+    island.set_radius(shape.radius);
+    let (width, height) = outline(shape, island.get_strip());
+    live.layered.show_box(width, height);
+}
+
+/// The box on screen: the shape with its shoulders, and the strip while it catches the pointer.
+fn outline(shape: Shape, strip: bool) -> (f32, f32) {
+    let width = shape.width + 2.0 * shape.shoulder;
+    if strip {
+        (width.max(STRIP.0), shape.height.max(STRIP.1))
+    } else {
+        (width, shape.height)
+    }
+}
+
+/// Whether a pointer at `x`, `y` DIP in a bitmap `width` DIP wide is within the margin of the
+/// open panel.
+fn near_panel(x: f32, y: f32, width: f32) -> bool {
+    let half = (PANEL.width + 2.0 * PANEL.shoulder) / 2.0 + MARGIN;
+    let centre = width / 2.0;
+    (centre - half..=centre + half).contains(&x) && y <= PANEL.height + MARGIN
+}
+
+/// The dwell is longer over a maximised window, whose tabs sit right under the strip.
+fn dwell_time() -> Duration {
+    // SAFETY: plain queries on whatever window is in front; a stale one only yields false.
+    let over_tabs = unsafe {
+        let front = GetForegroundWindow();
+        let mut rect = RECT::default();
+        let primary = foreground::primary_monitor();
+        let top = foreground::monitor_rect(primary).map(|r| r.top);
+        IsZoomed(front).as_bool()
+            && MonitorFromWindow(front, MONITOR_DEFAULTTONULL) == primary
+            && GetWindowRect(front, &mut rect).is_ok()
+            && top.is_some_and(|top| rect.top <= top)
+    };
+    if over_tabs { DWELL_OVER_TABS } else { DWELL }
+}
+
+/// Samples every second while the panel is open, and never while it is closed or hidden.
 fn schedule(live: &Live) {
-    let open = live.fold.get().open();
-    let every = (!front::covered()).then_some(if open { PANEL_EVERY } else { PILL_EVERY });
-    if live.every.replace(every) == every {
+    let on = live.hover.get().state() == IslandState::Panel && !front::covered();
+    if live.sampling_on.replace(on) == on {
         return;
     }
-    if !open {
+    if on {
+        // The first numbers come a second later: reading them now would stall the opening.
+        live.sampling
+            .start(TimerMode::Repeated, SAMPLE_EVERY, || with_live(sample));
+        light_changed(live);
+    } else {
+        live.sampling.stop();
         live.sampler.borrow_mut().rest();
-    }
-    match every {
-        Some(every) => {
-            live.sampling
-                .start(TimerMode::Repeated, every, || with_live(sample));
-            sample(live);
-        }
-        None => live.sampling.stop(),
     }
 }
 
 fn sample(live: &Live) {
     let island = live.window.global::<Island>();
-    let mut sampler = live.sampler.borrow_mut();
-    if live.fold.get().open() {
-        let now = sampler.full();
-        island.set_cpu(system::percent(now.cpu).into());
-        island.set_ram(system::memory(now.ram).into());
-        island.set_down(system::speed(now.net.map(|n| n.0)).into());
-        island.set_up(system::speed(now.net.map(|n| n.1)).into());
-    } else {
-        island.set_cpu(system::percent(sampler.cpu()).into());
-    }
-    drop(sampler);
+    let now = live.sampler.borrow_mut().full();
+    island.set_cpu(system::percent(now.cpu).into());
+    island.set_ram(system::memory(now.ram).into());
+    island.set_down(system::speed(now.net.map(|n| n.0)).into());
+    island.set_up(system::speed(now.net.map(|n| n.1)).into());
     // The light is looked at only here: its own refreshes come up to 50 times a second.
     light_changed(live);
 }
 
 fn covered(covered: bool) {
     let Some(live) = live() else { return };
-    let hwnd = live.hwnd.get();
-    if !hwnd.is_invalid() {
-        // SAFETY: the window belongs to this thread and lives as long as `live`.
-        unsafe {
-            let _ = ShowWindow(hwnd, if covered { SW_HIDE } else { SW_SHOWNOACTIVATE });
-        }
-    }
+    live.layered.cover(covered);
     if covered {
-        step(Event::Hide);
-    } else {
-        keep_styles(hwnd);
+        step(&live, Input::Hide);
     }
     schedule(&live);
 }
@@ -386,30 +464,15 @@ fn show_media(live: &Live, update: Update) {
     }
 }
 
-fn hwnd_of(window: &winit::window::Window) -> Option<HWND> {
-    match window.window_handle().ok()?.as_raw() {
-        RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut _)),
-        _ => None,
-    }
-}
-
-/// Puts the island at the top centre of the primary monitor.
-// shortcut: placed when it opens or closes, not when monitors change; listen to
+/// The bitmap's top-left corner: centred at the top of the monitor.
+// shortcut: placed when the island starts, not when monitors change; listen to
 // WM_DISPLAYCHANGE if a moved island ever shows up.
-fn place(window: &IslandWindow, open: bool) {
-    let (width, height) = if open { PANEL } else { PILL };
-    let monitor = foreground::primary_monitor();
-    let Some(area) = foreground::monitor_rect(monitor) else {
-        return;
-    };
-    let scale = dpi(monitor) as f32 / 96.0;
-    let physical = (width * scale).round() as i32;
-    let window = window.window();
-    window.set_size(LogicalSize::new(width, height));
-    window.set_position(PhysicalPosition::new(
-        area.left + (area.right - area.left - physical) / 2,
-        area.top + (TOP * scale).round() as i32,
-    ));
+fn origin(area: RECT, scale: f32) -> (i32, i32) {
+    let (width, _) = layered::bitmap_size(scale);
+    (
+        area.left + (area.right - area.left - width as i32) / 2,
+        area.top,
+    )
 }
 
 fn dpi(monitor: HMONITOR) -> u32 {
@@ -419,52 +482,25 @@ fn dpi(monitor: HMONITOR) -> u32 {
     if asked.is_ok() { x } else { 96 }
 }
 
-/// A window that is never activated and has no taskbar button or Alt+Tab entry. The window
-/// system resets the extended style when it changes its own flags, so this runs after changes.
-fn keep_styles(hwnd: HWND) {
-    if hwnd.is_invalid() {
-        return;
-    }
-    let wanted = (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize;
-    // SAFETY: the window belongs to this thread; a stale handle only makes the calls fail.
-    unsafe {
-        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let style_wanted = (style | wanted) & !(WS_EX_APPWINDOW.0 as isize);
-        if style_wanted != style {
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style_wanted);
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            );
-        }
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Rounded corners and a hairline in the theme's line colour, drawn by the window manager.
-fn round(hwnd: HWND, line: Color) {
-    let corner = DWMWCP_ROUND;
-    let border = COLORREF(
-        u32::from(line.red()) | u32::from(line.green()) << 8 | u32::from(line.blue()) << 16,
-    );
-    // SAFETY: each value is a live local of the given size. Older Windows ignores both, and then
-    // the corners stay square.
-    unsafe {
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            (&raw const corner).cast(),
-            size_of_val(&corner) as u32,
-        );
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_BORDER_COLOR,
-            (&raw const border).cast(),
-            size_of_val(&border) as u32,
-        );
+    #[test]
+    fn the_strip_widens_the_notch_but_not_the_panel() {
+        assert_eq!(outline(NOTCH, true), STRIP);
+        assert_eq!(outline(NOTCH, false), (126.0, 6.0));
+        assert_eq!(outline(PANEL, false), (704.0, 180.0));
+        assert_eq!(outline(PANEL, true), (704.0, 180.0));
+    }
+
+    #[test]
+    fn the_margin_reaches_12_dip_around_the_panel() {
+        let width = 704.0;
+        assert!(near_panel(352.0, 100.0, width));
+        assert!(near_panel(-12.0, 0.0, width));
+        assert!(!near_panel(-12.5, 0.0, width));
+        assert!(near_panel(716.0, 192.0, width));
+        assert!(!near_panel(352.0, 192.5, width));
     }
 }

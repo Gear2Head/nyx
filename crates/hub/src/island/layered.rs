@@ -1,0 +1,733 @@
+//! The island's own window: a layered Win32 popup that Slint's software renderer paints into a
+//! bitmap, shown with per-pixel alpha so the shape is exact and fully clear pixels let clicks
+//! through. Only the part the shape covers is put on screen.
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::{Rc, Weak},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+
+use slint::{
+    LogicalPosition, LogicalSize, PhysicalSize, PlatformError,
+    platform::{
+        PointerEventButton, Renderer, WindowAdapter, WindowEvent,
+        software_renderer::{
+            PremultipliedRgbaColor, RepaintBufferType, SoftwareRenderer, TargetPixel,
+        },
+    },
+};
+use windows::{
+    Win32::{
+        Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
+        Graphics::{
+            Dwm::DwmFlush,
+            Gdi::{
+                AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+                CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject,
+                HBITMAP, HDC, HGDIOBJ, SelectObject,
+            },
+        },
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{
+            Input::KeyboardAndMouse::{
+                MOD_ALT, MOD_NOREPEAT, MOD_WIN, RegisterHotKey, TME_LEAVE, TRACKMOUSEEVENT,
+                TrackMouseEvent, UnregisterHotKey, VK_ESCAPE,
+            },
+            WindowsAndMessaging::{
+                CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetCursorPos,
+                GetWindowLongPtrW, IDC_ARROW, LoadCursorW, MA_NOACTIVATE, PostMessageW,
+                RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SetWindowLongPtrW, ShowWindow,
+                ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WM_APP, WM_HOTKEY,
+                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONDOWN,
+                WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                WS_POPUP,
+            },
+        },
+    },
+    core::w,
+};
+
+/// The largest box the island ever shows, in DIP: the panel and its shoulders, and room below.
+// The spec's 640 cannot hold its own 680 panel; this is the panel's 680 plus two 12 shoulders.
+pub const MAX_BOX: (f32, f32) = (704.0, 340.0);
+/// Scales above this are not real monitors; they would only make the bitmap huge.
+const MAX_SCALE: f32 = 4.0;
+
+/// From Win32_UI_Controls, a whole feature for one number.
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_APP_PAINT: u32 = WM_APP + 1;
+const WM_APP_FRAME: u32 = WM_APP + 2;
+const HOTKEY_TOGGLE: i32 = 1;
+const HOTKEY_ESCAPE: i32 = 2;
+
+/// What the window tells the island. Positions are in DIP from the bitmap's top-left corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Event {
+    Move {
+        x: f32,
+        y: f32,
+    },
+    Press,
+    Leave,
+    /// A display frame while frames run; the island answers whether it still moves.
+    Frame,
+    Toggle,
+    Escape,
+}
+
+/// The bitmap's size in physical pixels, for a scale, never above [`MAX_BOX`] at [`MAX_SCALE`].
+pub fn bitmap_size(scale: f32) -> (u32, u32) {
+    let scale = if scale.is_finite() {
+        scale.clamp(1.0, MAX_SCALE)
+    } else {
+        1.0
+    };
+    let side = |dip: f32| (dip * scale).ceil() as u32;
+    (side(MAX_BOX.0), side(MAX_BOX.1))
+}
+
+/// A premultiplied pixel in the order a 32-bit Windows bitmap keeps it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Bgra {
+    b: u8,
+    g: u8,
+    r: u8,
+    a: u8,
+}
+
+impl TargetPixel for Bgra {
+    fn blend(&mut self, c: PremultipliedRgbaColor) {
+        let keep = u16::from(u8::MAX - c.alpha);
+        let mix = |old: u8, new: u8| (u16::from(old) * keep / 255) as u8 + new;
+        self.b = mix(self.b, c.blue);
+        self.g = mix(self.g, c.green);
+        self.r = mix(self.r, c.red);
+        self.a = mix(self.a, c.alpha);
+    }
+
+    fn from_rgb(r: u8, g: u8, b: u8) -> Self {
+        Self { b, g, r, a: 255 }
+    }
+
+    fn background() -> Self {
+        Self::default()
+    }
+}
+
+/// A top-down 32-bit bitmap selected into its own memory DC.
+struct Dib {
+    dc: HDC,
+    bitmap: HBITMAP,
+    old: HGDIOBJ,
+    pixels: *mut Bgra,
+    len: usize,
+}
+
+impl Dib {
+    fn new(width: u32, height: u32) -> Result<Self, String> {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width as i32,
+                biHeight: -(height as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        // SAFETY: `info` and `bits` are live locals; every handle made here is freed in `drop`
+        // or below on failure.
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            if dc.is_invalid() {
+                return Err("bellek çizim alanı yok".into());
+            }
+            let bitmap = match CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+            {
+                Ok(bitmap) if !bits.is_null() => bitmap,
+                made => {
+                    if let Ok(bitmap) = made {
+                        let _ = DeleteObject(bitmap.into());
+                    }
+                    let _ = DeleteDC(dc);
+                    return Err("resim belleği ayrılamadı".into());
+                }
+            };
+            let old = SelectObject(dc, bitmap.into());
+            Ok(Self {
+                dc,
+                bitmap,
+                old,
+                pixels: bits.cast(),
+                len: width as usize * height as usize,
+            })
+        }
+    }
+
+    fn pixels(&mut self) -> &mut [Bgra] {
+        // SAFETY: the section holds `len` 4-byte pixels and lives as long as `self`.
+        unsafe { std::slice::from_raw_parts_mut(self.pixels, self.len) }
+    }
+}
+
+impl Drop for Dib {
+    fn drop(&mut self) {
+        // SAFETY: the handles were made in `new` and are freed once.
+        unsafe {
+            SelectObject(self.dc, self.old);
+            let _ = DeleteObject(self.bitmap.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
+/// Wakes the island once per display frame while something moves, and sleeps otherwise.
+struct Pump {
+    shared: Arc<(Mutex<PumpState>, Condvar)>,
+    /// A frame message is posted and not yet handled, so frames never pile up.
+    pending: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+#[derive(Default)]
+struct PumpState {
+    run: bool,
+    quit: bool,
+}
+
+impl Pump {
+    fn start(hwnd: HWND) -> Result<Self, String> {
+        let shared = Arc::new((Mutex::new(PumpState::default()), Condvar::new()));
+        let pending = Arc::new(AtomicBool::new(false));
+        let (state, flag) = (shared.clone(), pending.clone());
+        let hwnd = hwnd.0 as isize;
+        let thread = std::thread::Builder::new()
+            .name("island-frames".into())
+            .spawn(move || pump(&state, &flag, hwnd))
+            .map_err(|e| format!("kare iş parçacığı başlamadı: {e}"))?;
+        Ok(Self {
+            shared,
+            pending,
+            thread: Some(thread),
+        })
+    }
+
+    fn set(&self, run: bool) {
+        let (state, wake) = &*self.shared;
+        let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.run != run {
+            state.run = run;
+            wake.notify_one();
+        }
+    }
+}
+
+impl Drop for Pump {
+    fn drop(&mut self) {
+        let (state, wake) = &*self.shared;
+        state.lock().unwrap_or_else(|e| e.into_inner()).quit = true;
+        wake.notify_one();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn pump(shared: &(Mutex<PumpState>, Condvar), pending: &AtomicBool, hwnd: isize) {
+    /// A flush that returns sooner had nothing to wait for; this keeps it from spinning.
+    const FLOOR: Duration = Duration::from_millis(4);
+    let (state, wake) = shared;
+    loop {
+        {
+            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            while !guard.run && !guard.quit {
+                guard = wake.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+            if guard.quit {
+                return;
+            }
+        }
+        let started = Instant::now();
+        // SAFETY: no arguments. Without composition it fails, and the floor paces the loop.
+        let _ = unsafe { DwmFlush() };
+        if let Some(rest) = FLOOR.checked_sub(started.elapsed()) {
+            std::thread::sleep(rest);
+        }
+        if !pending.swap(true, Ordering::AcqRel) {
+            // SAFETY: posting to a window that is gone only fails.
+            let posted = unsafe {
+                PostMessageW(
+                    Some(HWND(hwnd as *mut _)),
+                    WM_APP_FRAME,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
+            if posted.is_err() {
+                pending.store(false, Ordering::Release);
+            }
+        }
+    }
+}
+
+pub struct Layered {
+    window: slint::Window,
+    renderer: SoftwareRenderer,
+    hwnd: HWND,
+    /// The box for the window procedure, freed after the window.
+    this: *mut Weak<Layered>,
+    events: fn(Event) -> bool,
+    scale: f32,
+    size: (u32, u32),
+    /// Screen position of the bitmap's top-left corner.
+    origin: Cell<(i32, i32)>,
+    dib: RefCell<Option<Dib>>,
+    /// The part of the bitmap on screen, in physical pixels: x, y, width, height.
+    shown: Cell<Option<(i32, i32, i32, i32)>>,
+    wanted: Cell<(i32, i32, i32, i32)>,
+    paint_posted: Cell<bool>,
+    tracking: Cell<bool>,
+    toggle_key: bool,
+    escape_key: Cell<bool>,
+    pump: Pump,
+}
+
+impl Layered {
+    /// Makes the hidden window at `origin` for a monitor of `scale`; `events` hears the pointer,
+    /// the keys and the frames.
+    pub fn new(
+        scale: f32,
+        origin: (i32, i32),
+        events: fn(Event) -> bool,
+    ) -> Result<Rc<Self>, String> {
+        let scale = if scale.is_finite() {
+            scale.clamp(1.0, MAX_SCALE)
+        } else {
+            1.0
+        };
+        let size = bitmap_size(scale);
+        let hwnd = create_window()?;
+        let pump = match Pump::start(hwnd) {
+            Ok(pump) => pump,
+            Err(e) => {
+                // SAFETY: the window was made above, on this thread.
+                let _ = unsafe { DestroyWindow(hwnd) };
+                return Err(e);
+            }
+        };
+        // SAFETY: the window belongs to this thread; a hotkey that is taken only fails.
+        let toggle_key = unsafe {
+            RegisterHotKey(
+                Some(hwnd),
+                HOTKEY_TOGGLE,
+                MOD_WIN | MOD_ALT | MOD_NOREPEAT,
+                u32::from(b'I'),
+            )
+        }
+        .is_ok();
+        let layered = Rc::new_cyclic(|weak: &Weak<Self>| Self {
+            window: slint::Window::new(weak.clone() as Weak<dyn WindowAdapter>),
+            renderer: SoftwareRenderer::new_with_repaint_buffer_type(
+                RepaintBufferType::ReusedBuffer,
+            ),
+            hwnd,
+            this: Box::into_raw(Box::new(weak.clone())),
+            events,
+            scale,
+            size,
+            origin: Cell::new(origin),
+            dib: RefCell::new(None),
+            shown: Cell::new(None),
+            wanted: Cell::new((0, 0, 0, 0)),
+            paint_posted: Cell::new(false),
+            tracking: Cell::new(false),
+            toggle_key,
+            escape_key: Cell::new(false),
+            pump,
+        });
+        // SAFETY: the box lives until `drop` clears this slot before destroying the window.
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, layered.this as isize) };
+        layered
+            .window
+            .dispatch_event(WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
+        layered.window.dispatch_event(WindowEvent::Resized {
+            size: LogicalSize::new(size.0 as f32 / scale, size.1 as f32 / scale),
+        });
+        Ok(layered)
+    }
+
+    /// Whether Win+Alt+I was free to take.
+    pub fn has_toggle_key(&self) -> bool {
+        self.toggle_key
+    }
+
+    /// Takes Esc while the panel is open, and gives it back to the other apps when it closes.
+    pub fn take_escape(&self, take: bool) {
+        if self.escape_key.get() == take {
+            return;
+        }
+        // SAFETY: the window belongs to this thread; a key that is taken only fails.
+        let done = unsafe {
+            if take {
+                RegisterHotKey(
+                    Some(self.hwnd),
+                    HOTKEY_ESCAPE,
+                    MOD_NOREPEAT,
+                    u32::from(VK_ESCAPE.0),
+                )
+            } else {
+                UnregisterHotKey(Some(self.hwnd), HOTKEY_ESCAPE)
+            }
+        };
+        if done.is_ok() {
+            self.escape_key.set(take);
+        }
+    }
+
+    /// Puts the part of the bitmap from `x` (DIP, centred) to `width` × `height` DIP on screen.
+    pub fn show_box(&self, width: f32, height: f32) {
+        let (w, h) = self.size;
+        let px = |dip: f32, max: u32| ((dip * self.scale).ceil() as i32).clamp(0, max as i32);
+        let width = px(width, w);
+        let height = px(height, h);
+        let wanted = ((w as i32 - width) / 2, 0, width, height);
+        if self.wanted.replace(wanted) != wanted {
+            self.request_redraw();
+        }
+    }
+
+    /// Hides the window for a full-screen app and shows it again after, without Slint knowing.
+    pub fn cover(&self, covered: bool) {
+        // SAFETY: the window belongs to this thread.
+        unsafe {
+            let _ = ShowWindow(self.hwnd, if covered { SW_HIDE } else { SW_SHOWNOACTIVATE });
+        }
+    }
+
+    /// The pointer in DIP from the bitmap's top-left corner.
+    pub fn cursor(&self) -> Option<(f32, f32)> {
+        let mut at = POINT::default();
+        // SAFETY: `at` is a live local.
+        unsafe { GetCursorPos(&mut at) }.ok()?;
+        let (x, y) = self.origin.get();
+        Some((
+            (at.x - x) as f32 / self.scale,
+            (at.y - y) as f32 / self.scale,
+        ))
+    }
+
+    /// The bitmap's width in DIP.
+    pub fn width(&self) -> f32 {
+        self.size.0 as f32 / self.scale
+    }
+
+    /// Runs frames while something moves, and stops them.
+    pub fn frames(&self, run: bool) {
+        self.pump.set(run);
+    }
+
+    /// Frees the bitmap; the screen keeps its last picture. The next paint makes a new one.
+    pub fn free_bitmap(&self) {
+        self.dib.replace(None);
+    }
+
+    fn paint(&self) {
+        self.paint_posted.set(false);
+        slint::platform::update_timers_and_animations();
+        let mut dib = self.dib.borrow_mut();
+        if dib.is_none() {
+            match Dib::new(self.size.0, self.size.1) {
+                Ok(new) => *dib = Some(new),
+                // The old picture stays; the next request tries again.
+                Err(_) => return,
+            }
+            // A new bitmap holds nothing, so all of it is drawn once.
+            self.renderer
+                .set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+        }
+        let Some(dib) = dib.as_mut() else { return };
+        let region = self.renderer.render(dib.pixels(), self.size.0 as usize);
+        self.renderer
+            .set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
+        let (x, y, width, height) = self.wanted.get();
+        let same = self.shown.get() == Some(self.wanted.get());
+        let dirty = {
+            let at = region.bounding_box_origin();
+            let size = region.bounding_box_size();
+            RECT {
+                left: (at.x - x).max(0),
+                top: (at.y - y).max(0),
+                right: (at.x + size.width as i32 - x).min(width),
+                bottom: (at.y + size.height as i32 - y).min(height),
+            }
+        };
+        let nothing = dirty.right <= dirty.left || dirty.bottom <= dirty.top;
+        if width == 0 || height == 0 || (same && nothing) {
+            return;
+        }
+        let origin = self.origin.get();
+        let at = POINT {
+            x: origin.0 + x,
+            y: origin.1 + y,
+        };
+        let size = SIZE {
+            cx: width,
+            cy: height,
+        };
+        let from = POINT { x, y };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let info = UPDATELAYEREDWINDOWINFO {
+            cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+            hdcDst: HDC::default(),
+            pptDst: &at,
+            psize: &size,
+            hdcSrc: dib.dc,
+            pptSrc: &from,
+            crKey: COLORREF(0),
+            pblend: &blend,
+            dwFlags: ULW_ALPHA,
+            // A moved or resized window is drawn whole.
+            prcDirty: if same { &dirty } else { std::ptr::null() },
+        };
+        // SAFETY: every pointer refers to a live local; the DC holds the bitmap.
+        let shown = unsafe { UpdateLayeredWindowIndirect(self.hwnd, &info) };
+        if shown.as_bool() {
+            self.shown.set(Some(self.wanted.get()));
+        }
+        if self.window.has_active_animations() {
+            self.pump.set(true);
+        }
+    }
+
+    fn handle(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        let (x, y, _, _) = self.shown.get().unwrap_or(self.wanted.get());
+        let position = || {
+            let px = (lparam.0 & 0xFFFF) as i16 as f32;
+            let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            LogicalPosition::new((px + x as f32) / self.scale, (py + y as f32) / self.scale)
+        };
+        match message {
+            WM_APP_PAINT => self.paint(),
+            WM_APP_FRAME => {
+                self.pump.pending.store(false, Ordering::Release);
+                slint::platform::update_timers_and_animations();
+                let moving = (self.events)(Event::Frame);
+                if self.window.has_active_animations() {
+                    self.request_redraw();
+                } else if !moving {
+                    self.pump.set(false);
+                }
+            }
+            WM_MOUSEMOVE => {
+                if !self.tracking.replace(true) {
+                    let mut track = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: self.hwnd,
+                        dwHoverTime: 0,
+                    };
+                    // SAFETY: `track` is a live local of the given size.
+                    if unsafe { TrackMouseEvent(&mut track) }.is_err() {
+                        self.tracking.set(false);
+                    }
+                }
+                let position = position();
+                self.window
+                    .dispatch_event(WindowEvent::PointerMoved { position });
+                (self.events)(Event::Move {
+                    x: position.x,
+                    y: position.y,
+                });
+            }
+            WM_MOUSELEAVE => {
+                self.tracking.set(false);
+                self.window.dispatch_event(WindowEvent::PointerExited);
+                (self.events)(Event::Leave);
+            }
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+                let button = if message == WM_LBUTTONDOWN {
+                    PointerEventButton::Left
+                } else {
+                    PointerEventButton::Right
+                };
+                (self.events)(Event::Press);
+                self.window.dispatch_event(WindowEvent::PointerPressed {
+                    position: position(),
+                    button,
+                });
+            }
+            WM_LBUTTONUP => self.window.dispatch_event(WindowEvent::PointerReleased {
+                position: position(),
+                button: PointerEventButton::Left,
+            }),
+            WM_MOUSEACTIVATE => return Some(LRESULT(MA_NOACTIVATE as isize)),
+            WM_HOTKEY => {
+                let event = match wparam.0 as i32 {
+                    HOTKEY_TOGGLE => Event::Toggle,
+                    HOTKEY_ESCAPE => Event::Escape,
+                    _ => return None,
+                };
+                (self.events)(event);
+            }
+            _ => return None,
+        }
+        Some(LRESULT(0))
+    }
+}
+
+impl Drop for Layered {
+    fn drop(&mut self) {
+        // SAFETY: the window belongs to this thread. The slot is cleared first, so the messages
+        // sent while it is destroyed never reach the box freed after.
+        unsafe {
+            let _ = UnregisterHotKey(Some(self.hwnd), HOTKEY_TOGGLE);
+            let _ = UnregisterHotKey(Some(self.hwnd), HOTKEY_ESCAPE);
+            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+            let _ = DestroyWindow(self.hwnd);
+            drop(Box::from_raw(self.this));
+        }
+    }
+}
+
+impl WindowAdapter for Layered {
+    fn window(&self) -> &slint::Window {
+        &self.window
+    }
+
+    fn set_visible(&self, visible: bool) -> Result<(), PlatformError> {
+        self.cover(!visible);
+        if visible {
+            self.shown.set(None);
+            self.request_redraw();
+        }
+        Ok(())
+    }
+
+    fn size(&self) -> PhysicalSize {
+        PhysicalSize::new(self.size.0, self.size.1)
+    }
+
+    fn request_redraw(&self) {
+        if self.paint_posted.replace(true) {
+            return;
+        }
+        // SAFETY: posting to this thread's own window.
+        let posted = unsafe { PostMessageW(Some(self.hwnd), WM_APP_PAINT, WPARAM(0), LPARAM(0)) };
+        if posted.is_err() {
+            self.paint_posted.set(false);
+        }
+    }
+
+    fn renderer(&self) -> &dyn Renderer {
+        &self.renderer
+    }
+}
+
+fn create_window() -> Result<HWND, String> {
+    let failed = |e: windows::core::Error| format!("ada penceresi yapılamadı: {e}");
+    // SAFETY: the class and the window are made with static names on this thread.
+    unsafe {
+        let instance = GetModuleHandleW(None).map_err(failed)?;
+        let class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: w!("NyxIsland"),
+            ..Default::default()
+        };
+        // A second island reuses the class, so a failure here shows up as one below.
+        RegisterClassExW(&class);
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            w!("NyxIsland"),
+            w!("Nyx ada"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )
+        .map_err(failed)
+    }
+}
+
+unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: the slot holds null or the live box set in `Layered::new`.
+    let this = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Weak<Layered>;
+    // SAFETY: as above; the strong count keeps the island alive while it handles the message.
+    let layered = unsafe { this.as_ref() }.and_then(Weak::upgrade);
+    if let Some(answer) = layered.and_then(|l| l.handle(message, wparam, lparam)) {
+        return answer;
+    }
+    // SAFETY: the arguments come straight from the system.
+    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bitmap_stays_small() {
+        let (w, h) = bitmap_size(1.5);
+        assert_eq!((w, h), (1056, 510));
+        assert!(
+            w as usize * h as usize * 4 <= 2_200_000,
+            "about 2 MB at 1.5×"
+        );
+        assert_eq!(bitmap_size(1.0), (704, 340));
+        assert_eq!(bitmap_size(100.0), bitmap_size(MAX_SCALE));
+        assert_eq!(bitmap_size(f32::NAN), bitmap_size(1.0));
+        assert_eq!(bitmap_size(0.1), bitmap_size(1.0));
+    }
+
+    #[test]
+    fn pixels_blend_premultiplied_in_windows_order() {
+        let mut pixel = Bgra::background();
+        assert_eq!(pixel, Bgra::default(), "clear lets clicks through");
+        pixel.blend(PremultipliedRgbaColor {
+            red: 0,
+            green: 0,
+            blue: 0,
+            alpha: 1,
+        });
+        assert_eq!(pixel.a, 1, "the catch strip stays hit-testable");
+        let mut pixel = Bgra::from_rgb(10, 20, 30);
+        assert_eq!((pixel.b, pixel.g, pixel.r, pixel.a), (30, 20, 10, 255));
+        pixel.blend(PremultipliedRgbaColor {
+            red: 100,
+            green: 0,
+            blue: 0,
+            alpha: 128,
+        });
+        assert_eq!(pixel.a, 255);
+        assert_eq!(pixel.r, 104, "10 kept at 127/255, plus 100");
+    }
+}
