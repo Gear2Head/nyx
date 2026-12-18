@@ -6,6 +6,9 @@ publish = false
 
 [dependencies]
 # Already built for the light; decodes the cover of what plays.
+# Pinned to slint's exact version: the island's platform wraps their internals.
+i-slint-backend-winit = { version = "=1.19.1", default-features = false }
+i-slint-core = { version = "=1.19.1", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 lantern-game = { version = "0.1.0", path = "../game" }
 nyx-light = { version = "0.1.0", path = "../light" }
@@ -13,7 +16,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 slint = { version = "1.19.1", default-features = false, features = ["compat-1-2", "std", "backend-winit", "renderer-software", "accessibility", "raw-window-handle-06", "unstable-winit-030"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system", "network"] }
-windows = { version = "0.101", features = ["Foundation", "Media_Control", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.101", features = ["Foundation", "Media_Control", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [features]
 # Replaces Bluetooth with a light that exists only in memory, for measuring.

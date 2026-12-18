@@ -116,13 +116,14 @@ fn bind(window: &AppWindow) {
     hub.set_light_busy(app::with(|_| ()).is_none());
     hub.set_autostart(win::autostart());
     hub.set_island(island::enabled());
+    hub.set_island_note(island::note().into());
     let weak = window.as_weak();
     hub.on_set_island(move |on| {
         let result = island::set_enabled(on);
         let Some(window) = weak.upgrade() else { return };
         let hub = window.global::<Hub>();
         hub.set_island(island::enabled());
-        hub.set_island_note(result.err().unwrap_or_default().into());
+        hub.set_island_note(result.err().unwrap_or_else(island::note).into());
     });
     let weak = window.as_weak();
     hub.on_page_changed(move || {
@@ -144,13 +145,6 @@ fn bind(window: &AppWindow) {
             .into(),
         });
     });
-}
-
-/// Shows the island's switch as it is now, after it changed outside the window.
-pub fn island_changed() {
-    if let Some(window) = window() {
-        window.global::<Hub>().set_island(island::enabled());
-    }
 }
 
 /// The light pages stay attached with their drafts while the window lives; hidden, they rest.

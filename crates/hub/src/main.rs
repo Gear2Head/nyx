@@ -4,6 +4,7 @@
 #![windows_subsystem = "windows"]
 
 mod island;
+mod platform;
 mod settings;
 mod shell;
 mod tray;
@@ -58,12 +59,7 @@ fn source(options: &Options) -> Result<Source, String> {
 }
 
 fn run(options: &Options) -> Result<(), String> {
-    slint::BackendSelector::new()
-        .backend_name("winit".into())
-        .renderer_name("software".into())
-        .with_winit_window_attributes_hook(island::attributes)
-        .select()
-        .map_err(|e| format!("Pencere sistemi başlatılamadı: {e}"))?;
+    platform::NyxPlatform::install().map_err(|e| format!("Pencere sistemi başlatılamadı: {e}"))?;
     let source = source(options)?;
     let tray = Tray::new(&Handlers {
         checks: shell::tray_checks,
