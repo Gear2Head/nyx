@@ -17,7 +17,7 @@ use lantern_core::{
     engine::{DeviceStatus, Engine, EngineError, Handle, LinkState, OverlaySource, Snapshot},
     protocol::{Frame, MicEq},
     schedule::Schedule,
-    store::{self, Store},
+    store::Store,
     strip::StripProfile,
 };
 use lantern_game::{
@@ -29,13 +29,12 @@ use lantern_game::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use slint::{CloseRequestResponse, ComponentHandle, Timer, TimerMode};
+use slint::{ComponentHandle, Timer, TimerMode};
 
 use crate::{
     game::{Game, GamePrefs, install_cs2},
     room::{self, Mirror},
     scenefile, text,
-    tray::{Checks, Command},
     tune::Tuning,
     ui::{AppWindow, Room, Shell},
     view::{self, Models},
@@ -151,7 +150,6 @@ pub struct Draft {
     pub cs2_note: String,
     pub wire_test: Option<usize>,
     pub tuning: Option<Tuning>,
-    pub autostart: bool,
     pub power_on_start: bool,
     pub tapped: bool,
 }
@@ -174,7 +172,6 @@ impl Default for Draft {
             cs2_note: String::new(),
             wire_test: None,
             tuning: None,
-            autostart: false,
             power_on_start: true,
             tapped: false,
         }
@@ -285,24 +282,16 @@ fn pace(lively: bool, watching: bool, minimized: bool, smooth: bool) -> Option<D
 }
 
 impl App {
-    /// Starts the background parts. `settings` replaces the file of the user, and then the old
-    /// app's settings are not imported either.
-    pub fn start(settings: Option<&Path>) -> Result<(), String> {
+    /// Starts the background parts with the settings file at `settings`; the room photo lies
+    /// next to it.
+    pub fn start(settings: &Path) -> Result<(), String> {
         let unreadable = |e: std::io::Error| {
             format!(
                 "Ayar dosyası okunamadı: {e}\n\nDosyayı kullanan başka program varsa kapat ve yeniden dene."
             )
         };
-        let path = match settings {
-            Some(path) => Ok(path.to_path_buf()),
-            None => store::default_path(),
-        };
-        let photo = path.as_ref().map(|p| p.with_file_name("room.png"));
-        let photo = photo.unwrap_or_default();
-        let opened = path.and_then(|path| match settings {
-            Some(_) => Store::open(path, None),
-            None => Store::open(path, Some(&store::legacy_path()?)),
-        });
+        let photo = settings.with_file_name("room.png");
+        let opened = Store::open(settings.to_path_buf(), None);
         let (store, problems) = opened.map_err(unreadable)?;
         let mut problems: Vec<String> = problems.iter().map(|p| text::store_problem(p)).collect();
         let known = problems.len();
@@ -357,51 +346,23 @@ impl App {
 
     // --- Window -------------------------------------------------------------------------
 
-    pub fn open_window(&self) {
-        let shown = match &*self.ui.borrow() {
-            Some(ui) => {
-                view::bring_to_front(&ui.window);
-                return;
-            }
-            None => AppWindow::new(),
-        };
-        let shown = shown.and_then(|window| {
-            let models = Models::attach(&window);
-            view::bind(&window);
-            window.window().on_close_requested(|| {
-                // The window cannot be destroyed from inside its own event.
-                Timer::single_shot(Duration::ZERO, || {
-                    with(App::close_window);
-                });
-                CloseRequestResponse::HideWindow
-            });
-            self.draft.borrow_mut().autostart = win::autostart();
-            self.draft.borrow_mut().power_on_start = self.light.settings().power_on_start;
-            self.ui.replace(Some(Ui { window, models }));
-            self.load_photo();
-            self.refresh();
-            let ui = self.ui.borrow();
-            let window = ui.as_ref().map(|ui| ui.window.clone_strong());
-            drop(ui);
-            window.map_or(Ok(()), |w| {
-                w.show()?;
-                view::bring_to_front(&w);
-                Ok(())
-            })
-        });
-        if let Err(e) = shown {
-            self.ui.take();
-            win::error_box(&format!(
-                "Pencere açılamadı: {e}\n\nIşık arka planda çalışmayı sürdürüyor. Uygulamadan çıkıp yeniden aç."
-            ));
+    /// Shows the light pages in `window`. The window stays the hub's.
+    pub fn attach(&self, window: &AppWindow) {
+        if self.ui.borrow().is_some() {
+            return;
         }
+        let models = Models::attach(window);
+        view::bind(window);
+        self.draft.borrow_mut().power_on_start = self.light.settings().power_on_start;
+        let window = window.clone_strong();
+        self.ui.replace(Some(Ui { window, models }));
+        self.load_photo();
+        self.refresh();
     }
 
-    /// Frees the whole interface. The engine, the music and the games go on.
-    pub fn close_window(&self) {
+    /// Frees the light pages. The engine, the music and the games go on.
+    pub fn detach(&self) {
         let Some(ui) = self.ui.take() else { return };
-        // Nothing is left to hide if this fails, because the window is dropped next.
-        let _ = ui.window.hide();
         drop(ui);
         self.sync_mirror();
         if self.draft.borrow().wire_test.is_some() {
@@ -416,7 +377,6 @@ impl App {
             draft.notice.clear();
         }
         self.refresh();
-        win::trim_memory();
     }
 
     pub fn page(&self) -> Option<i32> {
@@ -1363,17 +1323,6 @@ impl App {
         self.draft.borrow_mut().power_on_start = self.light.settings().power_on_start;
         self.report(saved);
     }
-
-    pub fn set_autostart(&self, on: bool) {
-        let result = win::set_autostart(on);
-        self.draft.borrow_mut().autostart = win::autostart();
-        self.say(match result {
-            Ok(()) => String::new(),
-            Err(e) => format!(
-                "Windows ile başlatma ayarı değiştirilemedi ({e}). Görev Yöneticisi, Başlangıç bölümünden dene."
-            ),
-        });
-    }
 }
 
 /// The schedule the editor describes, or what is missing.
@@ -1428,47 +1377,6 @@ pub fn new_id() -> String {
     // Nanoseconds are unique enough for things a person adds by hand.
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     format!("id{}", now.unwrap_or_default().as_nanos())
-}
-
-pub fn tray_checks() -> Checks {
-    with(|app| Checks {
-        light: app.light.snapshot().light.power == Some(true),
-        game: app.game_prefs.borrow().watch.enabled,
-        music: app.audio_prefs.borrow().on,
-    })
-    .unwrap_or_default()
-}
-
-pub fn tray_command(command: Command) {
-    match command {
-        Command::Quit => {
-            // Fails only when the loop has already ended.
-            let _ = slint::quit_event_loop();
-        }
-        Command::EndSession => {
-            // Windows gives no time for a message about a failed save.
-            let _ = App::stop();
-            let _ = slint::quit_event_loop();
-        }
-        Command::Open => {
-            with(App::open_window);
-        }
-        Command::Light => {
-            with(|app| {
-                app.toggle_power();
-                // There is no other place for a message while the window is closed.
-                if app.page().is_none() && !app.draft.borrow().notice.is_empty() {
-                    app.open_window();
-                }
-            });
-        }
-        Command::Game => {
-            with(|app| app.change_game(|p| p.watch.enabled = !p.watch.enabled));
-        }
-        Command::Music => {
-            with(|app| app.change_audio(|p| p.on = !p.on));
-        }
-    }
 }
 
 /// Which reaction colours the light now.
@@ -1570,7 +1478,7 @@ mod tests {
         let file = dir.0.join("settings.json");
         let original = r#"{"game":{"watch":5},"scenes":[]}"#;
         std::fs::write(&file, original).unwrap();
-        App::start(Some(&file)).unwrap();
+        App::start(&file).unwrap();
         let backup = std::fs::read_to_string(dir.0.join("settings.json.bak"));
         assert_eq!(backup.unwrap(), original);
 

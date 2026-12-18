@@ -2268,23 +2268,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lantern"
-version = "0.1.0"
-dependencies = [
- "image",
- "lantern-audio",
- "lantern-core",
- "lantern-game",
- "png",
- "raw-window-handle",
- "serde",
- "serde_json",
- "slint",
- "slint-build",
- "windows 0.101.0",
-]
-
-[[package]]
 name = "lantern-audio"
 version = "0.1.0"
 dependencies = [
@@ -2687,6 +2670,32 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "nyx"
+version = "0.1.0"
+dependencies = [
+ "nyx-light",
+ "slint",
+ "windows 0.101.0",
+]
+
+[[package]]
+name = "nyx-light"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "lantern-audio",
+ "lantern-core",
+ "lantern-game",
+ "png",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "slint",
+ "slint-build",
+ "windows 0.101.0",
 ]
 
 [[package]]

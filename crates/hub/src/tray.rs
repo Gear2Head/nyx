@@ -27,7 +27,7 @@ use windows::{
     core::{HSTRING, PCWSTR, w},
 };
 
-const CLASS: PCWSTR = w!("GearTech.Lantern.Tray");
+const CLASS: PCWSTR = w!("GearTech.Nyx.Tray");
 const WM_ICON: u32 = WM_APP + 1;
 const WM_OPEN: u32 = WM_APP + 2;
 const ICON_ID: u32 = 1;
@@ -94,7 +94,7 @@ impl Tray {
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW,
                 CLASS,
-                w!("Lantern of Magic"),
+                w!("Nyx"),
                 WS_OVERLAPPED,
                 0,
                 0,
@@ -151,7 +151,7 @@ fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
         hIcon: ICON.get(),
         ..Default::default()
     };
-    for (slot, c) in data.szTip.iter_mut().zip("Lantern of Magic".encode_utf16()) {
+    for (slot, c) in data.szTip.iter_mut().zip("Nyx".encode_utf16()) {
         *slot = c;
     }
     data

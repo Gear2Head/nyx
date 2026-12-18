@@ -203,11 +203,6 @@ export component DevicePage inherits Page {
     Section {
         title: "Başlangıç";
         HorizontalLayout {
-            Toggle { text: "Windows ile başlat"; checked: Device.autostart; toggled(on) => { Device.set-autostart(on); } }
-            Rectangle { horizontal-stretch: 1; }
-        }
-        Note { text: "Pencere açılmadan bildirim alanında başlar."; }
-        HorizontalLayout {
             Toggle { text: "Açılışta ışığı aç"; checked: Device.power-on-start; toggled(on) => { Device.set-power-on-start(on); } }
             Rectangle { horizontal-stretch: 1; }
         }

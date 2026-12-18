@@ -263,7 +263,6 @@ export global Device {
     in property <float> tune-red: 100;
     in property <float> tune-green: 100;
     in property <float> tune-blue: 100;
-    in property <bool> autostart;
     in property <bool> power-on-start: true;
     in property <[string]> problems;
     in property <string> diagnostics;
@@ -283,6 +282,5 @@ export global Device {
     callback set-tune-level(float);
     callback set-tune-dim(int);
     callback set-tune-gain(int, float);
-    callback set-autostart(bool);
     callback set-power-on-start(bool);
 }
