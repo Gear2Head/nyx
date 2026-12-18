@@ -23,12 +23,12 @@ const WM_REBIND: u32 = WM_APP + 1;
 const POLL: Duration = Duration::from_millis(15);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 
-type Reply = (u32, Result<(), HotkeyError>);
+type Reply = (u16, Result<(), HotkeyError>);
 
 /// Skips late answers to earlier requests that timed out.
 fn await_reply(
     replies: &Receiver<Reply>,
-    sequence: u32,
+    sequence: u16,
     timeout: Duration,
 ) -> Result<(), HotkeyError> {
     let deadline = Instant::now() + timeout;
@@ -153,7 +153,7 @@ fn virtual_key(name: &str) -> Option<u16> {
 pub struct Listener {
     thread_id: u32,
     /// Next request number and the replies, which carry the number they answer.
-    replies: Mutex<(u32, Receiver<Reply>)>,
+    replies: Mutex<(u16, Receiver<Reply>)>,
     /// The only request the thread may still apply; 0 once the caller gave up waiting.
     wanted: Arc<AtomicU32>,
     thread: Option<JoinHandle<()>>,
@@ -191,7 +191,8 @@ impl Listener {
         let mut guard = self.replies.lock().map_err(|_| HotkeyError::Stopped)?;
         let (next, replies) = &mut *guard;
         *next = next.wrapping_add(1).max(1);
-        self.wanted.store(*next, Ordering::SeqCst);
+        let sequence = u32::from(*next);
+        self.wanted.store(sequence, Ordering::SeqCst);
         let wparam = WPARAM(hotkey.modifiers as usize);
         let lparam = LPARAM((hotkey.key as isize) | ((*next as isize) << 16));
         unsafe { PostThreadMessageW(self.thread_id, WM_REBIND, wparam, lparam) }
@@ -199,9 +200,13 @@ impl Listener {
         let result = await_reply(replies, *next, REPLY_TIMEOUT);
         if result == Err(HotkeyError::Busy) {
             // A Busy answer must not turn into a silent rebind later.
-            let _ = self
+            if self
                 .wanted
-                .compare_exchange(*next, 0, Ordering::SeqCst, Ordering::SeqCst);
+                .compare_exchange(sequence, 0, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return await_reply(replies, *next, REPLY_TIMEOUT);
+            }
         }
         result
     }
@@ -261,8 +266,12 @@ fn run(
                     modifiers: msg.wParam.0 as u32,
                     key: msg.lParam.0 as u16,
                 };
-                let sequence = (msg.lParam.0 >> 16) as u32;
-                if sequence != wanted.load(Ordering::SeqCst) {
+                let sequence = ((msg.lParam.0 as usize) >> 16) as u16;
+                if wanted
+                    .compare_exchange(u32::from(sequence), 0, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+                {
+                    let _ = replies.send((sequence, Err(HotkeyError::Busy)));
                     continue;
                 }
                 if registered {

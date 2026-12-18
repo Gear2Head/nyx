@@ -92,6 +92,7 @@ impl Asr {
         };
         self.command = Recognizer::new(&self.model, grammar.as_deref())?;
         self.command_grammar = grammar;
+        self.failures[Which::Command as usize] = 0;
         Ok(())
     }
 
