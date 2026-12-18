@@ -1,5 +1,9 @@
+//! Nyx, the hub around the light. Its tests run against the fake light: `cargo test-hub`, an
+//! alias of `cargo test -p nyx --features fake-light` in `.cargo/config.toml`.
+
 #![windows_subsystem = "windows"]
 
+mod island;
 mod settings;
 mod shell;
 mod tray;
@@ -8,7 +12,7 @@ mod win;
 use std::path::PathBuf;
 
 use nyx_light::app::App;
-use settings::Source;
+use settings::{HubPrefs, Source};
 use tray::{Handlers, Tray};
 
 /// A measuring build never meets the strip, so it need not wait for Lantern.
@@ -57,6 +61,7 @@ fn run(options: &Options) -> Result<(), String> {
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
+        .with_winit_window_attributes_hook(island::attributes)
         .select()
         .map_err(|e| format!("Pencere sistemi başlatılamadı: {e}"))?;
     let source = source(options)?;
@@ -65,13 +70,16 @@ fn run(options: &Options) -> Result<(), String> {
         run: shell::tray_command,
     })
     .map_err(|e| format!("Bildirim alanı simgesi eklenemedi: {e}"))?;
+    let prefs = HubPrefs::path(&source);
     shell::start_light(source, LANTERN)?;
+    island::start(prefs);
     if !options.tray {
         shell::open(None);
     }
     let looped = slint::run_event_loop_until_quit();
     drop(tray);
     shell::close();
+    island::stop();
     let saved = App::stop();
     looped.map_err(|e| format!("Uygulama beklenmedik şekilde durdu: {e}"))?;
     saved.map_err(|e| format!("Son ayarlar kaydedilemedi: {e}\n\nDiskte yer olduğunu kontrol et."))

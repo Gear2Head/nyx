@@ -17,4 +17,6 @@ pub mod ui {
     slint::include_modules!();
 }
 
-pub use view::bring_to_front;
+#[cfg(feature = "fake-light")]
+pub use fake::refuse_real;
+pub use view::{Glance, bring_to_front, glance};

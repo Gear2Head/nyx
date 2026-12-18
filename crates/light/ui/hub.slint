@@ -3,8 +3,9 @@ import { Toggle, NavItem, Page } from "controls.slint";
 import { Shell, Light, Music, Game, Plan, Device } from "state.slint";
 import { Room } from "room.slint";
 import { LightView } from "app.slint";
+import { Island, IslandWindow } from "island.slint";
 
-export { Theme, Drag, Shell, Light, Music, Game, Plan, Device, Room }
+export { Theme, Drag, Shell, Light, Music, Game, Plan, Device, Room, Island, IslandWindow }
 
 // The hub around the features. Rust fills the properties and handles the callbacks.
 export global Hub {
@@ -14,8 +15,11 @@ export global Hub {
     in property <bool> light-busy;
     in property <bool> autostart;
     in property <string> autostart-note;
+    in property <bool> island;
+    in property <string> island-note;
     callback page-changed();
     callback set-autostart(bool);
+    callback set-island(bool);
 }
 
 component Empty inherits Page {
@@ -88,6 +92,13 @@ export component AppWindow inherits Window {
                 }
                 Note { text: "Pencere açılmadan bildirim alanında başlar."; }
                 if Hub.autostart-note != "": Body { text: Hub.autostart-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+                HorizontalLayout {
+                    padding-top: 12px;
+                    Toggle { text: "Dinamik ada"; checked: Hub.island; toggled(on) => { Hub.set-island(on); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Note { text: "Ekranın üstünde medya, sistem ve ışık özeti. Tam ekran uygulamalarda gizlenir."; }
+                if Hub.island-note != "": Body { text: Hub.island-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
             }
         }
     }

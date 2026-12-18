@@ -220,10 +220,19 @@ pub struct App {
     mirror: RefCell<Option<Mirror>>,
     /// Found while reading the settings file at the start.
     pub problems: Vec<String>,
+    /// What the start had to say besides the settings file, such as a file it could not copy.
+    pub notes: Vec<String>,
 }
 
 thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
+    static WATCHER: Cell<Option<fn()>> = const { Cell::new(None) };
+}
+
+/// Calls `f` on the main thread after every refresh of the state, for views outside the hub
+/// window. `None` stops it.
+pub fn watch(f: Option<fn()>) {
+    WATCHER.set(f);
 }
 
 /// Runs `f` with the app, on the main thread and only while there is one.
@@ -307,7 +316,6 @@ impl App {
         if problems.len() > known {
             store.backup().map_err(unreadable)?;
         }
-        problems.extend(notes);
         let engine = start_engine(store).map_err(|e| {
             format!("Işık denetimi başlatılamadı: {e}\n\nBilgisayarı yeniden başlat.")
         })?;
@@ -331,6 +339,7 @@ impl App {
             photo,
             mirror: RefCell::default(),
             problems,
+            notes,
         });
         APP.set(Some(app.clone()));
         app.refresh();
@@ -424,6 +433,9 @@ impl App {
         }
         self.sync_mirror();
         self.schedule(&snap);
+        if let Some(watcher) = WATCHER.get() {
+            watcher();
+        }
     }
 
     pub fn with_ui(&self, f: impl FnOnce(&Ui)) {

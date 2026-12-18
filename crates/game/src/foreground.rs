@@ -91,7 +91,7 @@ const NOT_GAME_CLASSES: &[&str] = &[
 #[derive(Debug, Clone, PartialEq)]
 pub struct Window {
     pub(crate) hwnd: HWND,
-    pub(crate) monitor: HMONITOR,
+    pub monitor: HMONITOR,
     /// Executable file name.
     pub exe: String,
     pub title: String,

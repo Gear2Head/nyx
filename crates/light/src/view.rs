@@ -264,6 +264,45 @@ pub fn fill_strip(app: &App, ui: &Ui, snap: &Snapshot) {
     shell.set_status(text::status(snap, reaction(app), own_look(app), testing).into());
 }
 
+/// The light at a glance, for the island.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Glance {
+    /// What the strip shows now, at its brightness; `None` while it is off or unknown.
+    pub color: Option<[u8; 3]>,
+    pub on: bool,
+    /// What the light does, such as "renk #FF8800" or "müzik ritmi".
+    pub mode: String,
+    /// The last failure of a command, empty after one worked.
+    pub notice: String,
+}
+
+pub fn glance(app: &App) -> Glance {
+    let snap = app.light.snapshot();
+    let live = app.light.shown();
+    let shown = live.map(|(c, _)| c).or_else(|| overlaid(app));
+    let base = app.light.base_color();
+    let (state, colors) = strip(&snap, shown, base, live.and_then(|(_, level)| level));
+    // A firmware effect gets made-up colours on the strip picture; the island shows none.
+    let lit = state == StripState::Lit && shown.or(base).is_some();
+    let mode = match state {
+        StripState::Lit | StripState::Off | StripState::Unknown => {
+            let testing = app.draft.borrow().wire_test.is_some();
+            text::doing(&snap, reaction(app), own_look(app), testing)
+        }
+        StripState::Connecting => "bağlanıyor".into(),
+        StripState::Broken => "bağlı değil".into(),
+    };
+    Glance {
+        color: colors
+            .first()
+            .filter(|_| lit)
+            .map(|c| [c.red(), c.green(), c.blue()]),
+        on: snap.light.power == Some(true),
+        mode,
+        notice: app.draft.borrow().notice.clone(),
+    }
+}
+
 /// The photo, or why the drawn desk stands in.
 pub fn show_photo(ui: &Ui, photo: Result<room::Photo, String>) {
     let shown = ui.window.global::<Room>();
@@ -1087,19 +1126,25 @@ fn bind_plan(window: &AppWindow) {
     });
 }
 
+/// The problems of the settings file with where its original lies, then the other start notes.
+fn problem_lines(problems: &[String], notes: &[String]) -> Vec<SharedString> {
+    let mut lines: Vec<SharedString> = problems.iter().map(Into::into).collect();
+    if !lines.is_empty() {
+        lines.push(
+            "Özgün dosya aynı klasörde settings.json.bak adıyla duruyor. Eksikleri buradan yeniden ekleyebilirsin."
+                .into(),
+        );
+    }
+    lines.extend(notes.iter().map(Into::into));
+    lines
+}
+
 fn bind_device(window: &AppWindow) {
     let device = window.global::<Device>();
     device.set_version(env!("CARGO_PKG_VERSION").into());
     with(|app| {
-        let problems = app.problems.iter().map(Into::into);
-        let problems: VecModel<SharedString> = VecModel::from_iter(problems);
-        if problems.row_count() > 0 {
-            problems.push(
-                "Özgün dosya aynı klasörde settings.json.bak adıyla duruyor. Eksikleri buradan yeniden ekleyebilirsin."
-                    .into(),
-            );
-        }
-        device.set_problems(Rc::new(problems).into());
+        device
+            .set_problems(Rc::new(VecModel::from(problem_lines(&app.problems, &app.notes))).into());
     });
     on!(device.on_scan, |app| app.report(app.light.start_scan()));
     device.on_connect(|a| with_address(&a, |app, a| app.report(app.light.connect(a))));
@@ -1138,6 +1183,18 @@ fn bind_device(window: &AppWindow) {
 pub mod tests {
     use super::*;
     use lantern_core::{engine::DeviceStatus, protocol::effect_by_id, store::LightState};
+
+    #[test]
+    fn only_settings_problems_point_at_the_backup() {
+        let note = vec!["Lantern'in oda fotoğrafı kopyalanamadı.".to_string()];
+        let lines = problem_lines(&[], &note);
+        assert_eq!(lines, [SharedString::from(note[0].as_str())]);
+        let lines = problem_lines(&["bozuk".into()], &note);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[1].contains("settings.json.bak"));
+        assert_eq!(lines[2], note[0].as_str());
+        assert!(problem_lines(&[], &[]).is_empty());
+    }
 
     #[test]
     fn the_strip_shows_what_the_light_does() {

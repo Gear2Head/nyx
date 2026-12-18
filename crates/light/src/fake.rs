@@ -66,7 +66,8 @@ pub fn refuse_real(settings: &std::path::Path) -> Result<(), String> {
     let lower = |p: &std::path::Path| std::path::PathBuf::from(p.to_string_lossy().to_lowercase());
     let real = std::env::var_os("APPDATA").map(|a| std::path::Path::new(&a).join("GearTech"));
     if real.is_some_and(|real| lower(settings).starts_with(lower(&real))) {
-        return Err("Sahte ışık gerçek ayar klasöründe çalışmaz.".into());
+        return Err("Sahte ışık gerçek ayar klasöründe çalışmaz. --settings ile geçici bir dosya ver, örneğin --settings %TEMP%\\nyx-sahte\\settings.json"
+            .into());
     }
     Ok(())
 }

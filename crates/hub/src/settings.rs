@@ -12,6 +12,53 @@ pub enum Source {
     Nyx { nyx: PathBuf, lantern: PathBuf },
 }
 
+impl Source {
+    /// The light's settings file. The hub's own settings lie next to it.
+    pub fn file(&self) -> PathBuf {
+        match self {
+            Source::File(file) => file.clone(),
+            Source::Nyx { nyx, .. } => nyx.join("settings.json"),
+        }
+    }
+}
+
+/// The hub's own choices, kept apart from the light so they work while Lantern holds it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct HubPrefs {
+    pub island: bool,
+}
+
+impl Default for HubPrefs {
+    fn default() -> Self {
+        Self { island: true }
+    }
+}
+
+impl HubPrefs {
+    pub fn path(source: &Source) -> PathBuf {
+        source.file().with_file_name("hub.json")
+    }
+
+    /// A missing or broken file gives the defaults; the hub's choices are not worth a stop.
+    pub fn load(path: &Path) -> Self {
+        fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    /// Writes a whole new file first, so a broken-off save keeps the old one.
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        let part = path.with_extension("json.part");
+        fs::write(&part, serde_json::to_vec_pretty(self)?)?;
+        fs::rename(&part, path)
+    }
+}
+
 /// What the light starts with.
 pub struct Prepared {
     pub file: PathBuf,
@@ -191,6 +238,19 @@ mod tests {
         assert!(!prepared.legacy);
         assert_eq!(read(nyx.join("settings.json")), "{\"a\":1}");
         drop(photo);
+    }
+
+    #[test]
+    fn hub_prefs_survive_a_save_and_fall_back_when_broken() {
+        let dir = TempDir::new("hub-prefs");
+        let source = Source::File(dir.0.join("light").join("settings.json"));
+        let path = HubPrefs::path(&source);
+        assert_eq!(path, dir.0.join("light").join("hub.json"));
+        assert!(HubPrefs::load(&path).island, "on by default");
+        HubPrefs { island: false }.save(&path).unwrap();
+        assert!(!HubPrefs::load(&path).island);
+        fs::write(&path, "{broken").unwrap();
+        assert!(HubPrefs::load(&path).island);
     }
 
     #[test]
