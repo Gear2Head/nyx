@@ -127,7 +127,6 @@ const NEG: &[&str] = &[
 const NEG_WORDS: &[&str] = &[
     "sakin", "degil", "asla", "hayir", "etme", "etmeyin", "etmesene",
 ];
-const NOUN_OK: &[&str] = &["uygulama", "oynatma", "calma", "konusma", "tema", "karma"];
 
 /// Words as (raw, command form). Raw keeps apostrophes (for query text); the command form drops
 /// Turkish case suffixes after an apostrophe ("youtube'da" -> "youtube") and removes other apostrophes.
@@ -174,9 +173,6 @@ pub fn normalize(s: &str) -> String {
 
 /// True for negative or prohibitive verb forms ("kapatma", "kapatmasana", "sakın").
 pub fn is_negative(folded: &str) -> bool {
-    if NOUN_OK.contains(&folded) {
-        return false;
-    }
     NEG_WORDS.contains(&folded)
         || NEG.iter().any(|s| {
             folded
@@ -306,7 +302,7 @@ fn brand(f: &str) -> Option<&'static str> {
 }
 
 /// "artırr" -> "artır": doubled letters are typos or spelling variants, so keys ignore them.
-fn collapse(s: &str) -> String {
+pub fn collapse(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
         if !(o.ends_with(c) && c.is_alphabetic()) {

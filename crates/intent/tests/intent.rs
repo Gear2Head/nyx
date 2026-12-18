@@ -89,7 +89,8 @@ fn exact_and_slots() {
     assert_eq!(intent("youtube aç").as_deref(), Some("app.open"));
     let mut tb = t();
     assert_eq!(tb.match_text("gece sahnesini aç"), None);
-    tb.set_query_values("scene.apply", &["gece".into()]);
+    tb.set_query_values("scene.apply", &["gece".into()])
+        .unwrap();
     assert_eq!(
         tb.match_text("gece sahnesini aç").unwrap().intent,
         "scene.apply"
@@ -130,7 +131,8 @@ fn safe(tb: &Intents, s: &str) {
 #[test]
 fn probes_never_act() {
     let mut tb = t();
-    tb.set_query_values("scene.apply", &["gece".into(), "film".into()]);
+    tb.set_query_values("scene.apply", &["gece".into(), "film".into()])
+        .unwrap();
     for s in [
         "saniye bekle",
         "bu filmdeki aşk sahnesi",
@@ -166,9 +168,91 @@ fn probes_never_act() {
 }
 
 #[test]
+fn negation_cannot_be_bypassed() {
+    let mut tb = t();
+    for s in [
+        "ışıkları kapatmaa",
+        "ışıkları kapatmmaa",
+        "sesi kısmaa",
+        "ışıkları yakmaa",
+        "şarkıyı geçmee",
+        "müziği çalma",
+        "müzik çalma",
+        "şarkı çalma",
+        "müziği oynatma",
+        "ekranı yansıtma",
+        "ışıkları kapatmasak",
+        "ışıkları kapatmadan",
+    ] {
+        safe(&tb, s);
+    }
+    // a user phrase never turns a negation into a command
+    tb.merge_json(r#"[{"intent":"x.y","phrases":["müziği çalma"]}]"#)
+        .unwrap();
+    assert_ne!(
+        tb.match_text("müziği çalma").map(|m| m.intent).as_deref(),
+        Some("media.play")
+    );
+    for s in [
+        "ekran yansıtma modunu aç",
+        "ekran yansıtmayı başlat",
+        "ışıkları kapatmayı bırak",
+    ] {
+        let m = t().match_text(s);
+        assert!(m.is_none_or(|m| m.intent != "light.off"), "{s}");
+    }
+    assert_eq!(
+        t().match_text("ekran yansıtma modunu aç").unwrap().intent,
+        "mode.screen"
+    );
+    assert_eq!(
+        t().match_text("spotify'da rock çalma listesini aç")
+            .map(|m| m.intent)
+            .as_deref(),
+        Some("spotify.play")
+    );
+    let m = t().match_text("ışıkları kapatmak istiyorum");
+    assert!(m.is_none_or(|m| m.intent == "light.off"));
+}
+
+#[test]
+fn per_app_volume_and_compound() {
+    let tb = t();
+    for s in [
+        "spotify sesini kıs",
+        "discord sesini kıs",
+        "bebeğin sesini kıs",
+        "ışığı yüzde elli yap ve sesi kıs",
+        "ışığı mavi kırmızı yap",
+        "ışıkları aç ama sesi kıs",
+        "ışığı yüzde yirmi yüzde elli yap",
+    ] {
+        safe(&tb, s);
+    }
+    assert_eq!(tb.match_text("sesi kıs").unwrap().intent, "volume.down");
+    assert_eq!(
+        tb.match_text("bilgisayarın sesini kıs").unwrap().intent,
+        "volume.down"
+    );
+}
+
+#[test]
+fn query_values_are_bounded() {
+    let mut tb = t();
+    let many: Vec<String> = (0..513).map(|i| format!("sahne{i}")).collect();
+    assert!(tb.set_query_values("scene.apply", &many).is_err());
+    assert!(tb.set_query_values("scene.apply", &many[..512]).is_ok());
+    assert_eq!(
+        tb.match_text("sahne7 sahnesini aç").unwrap().intent,
+        "scene.apply"
+    );
+}
+
+#[test]
 fn near_miss_nulls() {
     let mut tb = t();
-    tb.set_query_values("scene.apply", &["gece".into()]);
+    tb.set_query_values("scene.apply", &["gece".into()])
+        .unwrap();
     for s in [
         "ışıkları kapatma lütfen",
         "lambayı açma",
@@ -288,7 +372,8 @@ fn corpus() {
             "sinema".into(),
             "film".into(),
         ],
-    );
+    )
+    .unwrap();
     let (mut pos, mut hit, mut fp) = (0, 0, 0);
     for c in &cases {
         let got = tb.match_text(&c.text).map(|m| m.intent);

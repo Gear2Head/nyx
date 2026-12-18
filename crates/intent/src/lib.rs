@@ -21,6 +21,7 @@ const MAX_TOKENS: usize = 32;
 const MIN_SCORE: f32 = 0.7;
 const EXTRA_COST: f32 = 0.15;
 const SHORT_EXTRA: usize = 2;
+const MAX_VALUES: usize = 512;
 const MARGIN: f32 = 0.1;
 const MAX_QUERY_WORDS: usize = 4;
 const MAX_QUERY_CHARS: usize = 64;
@@ -47,7 +48,7 @@ struct Raw {
 struct Entry {
     intent: String,
     reply: Option<String>,
-    allowed: Option<Vec<(String, String)>>,
+    allowed: Option<Allowed>,
 }
 
 struct Pattern {
@@ -62,19 +63,29 @@ struct Tok {
     neg: bool,
 }
 
-fn allowed_list(values: &[String]) -> Vec<(String, String)> {
-    values
-        .iter()
-        .flat_map(|a| {
-            let (alias, canon) = a.split_once(':').unwrap_or((a, a));
-            let k = if a == "*" {
-                "*".to_string()
-            } else {
-                key(alias)
-            };
-            [(k, canon.to_string()), (key(canon), canon.to_string())]
-        })
-        .collect()
+struct Allowed {
+    free: bool,
+    map: HashMap<String, String>,
+}
+
+fn allowed_list(values: &[String]) -> Result<Allowed, BoxErr> {
+    if values.len() > MAX_VALUES {
+        return Err("too many query values".into());
+    }
+    let mut al = Allowed {
+        free: false,
+        map: HashMap::new(),
+    };
+    for a in values {
+        if a == "*" {
+            al.free = true;
+            continue;
+        }
+        let (alias, canon) = a.split_once(':').unwrap_or((a, a));
+        al.map.insert(key(alias), canon.to_string());
+        al.map.insert(key(canon), canon.to_string());
+    }
+    Ok(al)
 }
 
 enum Prep {
@@ -187,7 +198,8 @@ pub struct Intents {
     plain: Index,
     slotted: Index,
     patterns: Vec<Pattern>,
-    neg_ok: HashSet<String>,
+    roots: HashSet<String>,
+    bigrams: HashSet<String>,
     vocab: HashSet<String>,
     phrases: usize,
 }
@@ -238,7 +250,8 @@ impl Intents {
             plain: Index::default(),
             slotted: Index::default(),
             patterns: Vec::new(),
-            neg_ok: HashSet::new(),
+            roots: HashSet::new(),
+            bigrams: HashSet::new(),
             vocab: HashSet::new(),
             phrases: 0,
         }
@@ -270,7 +283,6 @@ impl Intents {
         let raws: Vec<Raw> = serde_json::from_str(json)?;
         let mut prepared = Vec::new();
         let mut total = self.phrases;
-        let mut ok_words = Vec::new();
         for r in raws {
             let intent = r.intent.trim().to_string();
             if intent.is_empty() || intent.len() > 64 || r.phrases.is_empty() {
@@ -285,16 +297,11 @@ impl Intents {
                 .iter()
                 .map(|p| prep(p))
                 .collect::<Result<Vec<_>, _>>()?;
-            for w in r.phrases.iter().flat_map(|p| text::words(p, true)) {
-                let f = text::fold_str(&w);
-                if text::is_negative(&f) {
-                    ok_words.push(f);
-                }
-            }
             let allowed = r
                 .slots
                 .and_then(|mut s| s.remove("query"))
-                .map(|v| allowed_list(&v));
+                .map(|v| allowed_list(&v))
+                .transpose()?;
             prepared.push((
                 Entry {
                     intent,
@@ -304,15 +311,23 @@ impl Intents {
                 ps,
             ));
         }
-        self.neg_ok.extend(ok_words);
         for (e, ps) in prepared {
             let id = self.entries.len() as u32;
             self.entries.push(e);
             for p in ps {
                 self.phrases += 1;
-                if let Prep::Plain(k) | Prep::Slotted(k, _) = &p {
-                    self.vocab
-                        .extend(k.iter().filter(|t| !t.starts_with('{')).cloned());
+                match &p {
+                    Prep::Plain(k) | Prep::Slotted(k, _) => {
+                        self.vocab
+                            .extend(k.iter().filter(|t| !t.starts_with('{')).cloned());
+                        self.roots.extend(k.last().cloned());
+                        self.bigrams
+                            .extend(k.windows(2).filter(|w| w[1] == "ses").map(|w| w.join(" ")));
+                    }
+                    Prep::Pattern(a, b) => {
+                        self.vocab.extend(a.iter().chain(b).cloned());
+                        self.roots.extend(b.last().cloned());
+                    }
                 }
                 match p {
                     Prep::Plain(k) => self.plain.add(&k, id, 0),
@@ -326,6 +341,22 @@ impl Intents {
             }
         }
         Ok(())
+    }
+
+    /// Negative form of a known verb ("kapatma", "kapatmasak"); "kapatmak" and nominal "-ması" stay positive.
+    fn is_negative(&self, f: &str) -> bool {
+        text::is_negative(f)
+            || f.char_indices().any(|(p, _)| {
+                if !(f[p..].starts_with("ma") || f[p..].starts_with("me")) {
+                    return false;
+                }
+                let rest = &f[p + 2..];
+                p >= 2
+                    && !rest.starts_with('k')
+                    && !rest.starts_with("si")
+                    && !["yi", "ya", "ye", "yu"].contains(&rest)
+                    && self.roots.contains(&text::stem(&f[..p]))
+            })
     }
 
     pub fn intent_count(&self) -> usize {
@@ -352,10 +383,15 @@ impl Intents {
 
     /// Restricts (or opens, with "*") the `{query}` values of every entry of `intent`; entries without
     /// values never match. The hub passes real scene names here at runtime.
-    pub fn set_query_values(&mut self, intent: &str, values: &[String]) {
+    pub fn set_query_values(&mut self, intent: &str, values: &[String]) -> Result<(), BoxErr> {
+        let al = allowed_list(values)?;
         for e in self.entries.iter_mut().filter(|e| e.intent == intent) {
-            e.allowed = Some(allowed_list(values));
+            e.allowed = Some(Allowed {
+                free: al.free,
+                map: al.map.clone(),
+            });
         }
+        Ok(())
     }
 
     fn pattern(&self, toks: &[Tok]) -> Option<(u32, String, f32, usize, usize)> {
@@ -402,12 +438,9 @@ impl Intents {
             if q.chars().count() > MAX_QUERY_CHARS {
                 continue;
             }
-            if allowed.iter().any(|(k, _)| k == "*") {
-                // free text
-            } else {
-                let qk = key(&q);
-                match allowed.iter().find(|(k, _)| *k == qk) {
-                    Some((_, c)) => q = c.clone(),
+            if !allowed.free {
+                match allowed.map.get(&key(&q)) {
+                    Some(c) => q = c.clone(),
                     None => continue,
                 }
             }
@@ -425,13 +458,18 @@ impl Intents {
         if input.len() > MAX_INPUT {
             return None;
         }
-        let toks: Vec<Tok> = text::split(input, false)
+        let words = text::split(input, false);
+        let keys_of: Vec<String> = words.iter().map(|w| text::key_token(&w.1)).collect();
+        let toks: Vec<Tok> = words
             .into_iter()
-            .map(|(raw, cmd)| {
-                let f = text::fold_str(&cmd);
-                let neg = text::is_negative(&f) && !self.neg_ok.contains(&f);
+            .enumerate()
+            .map(|(n, (raw, cmd))| {
+                let neg = self.is_negative(&text::collapse(&text::fold_str(&cmd)))
+                    && !keys_of
+                        .get(n + 1)
+                        .is_some_and(|k| k.starts_with("list") || k == "mod");
                 Tok {
-                    key: text::key_token(&cmd),
+                    key: keys_of[n].clone(),
                     raw,
                     neg,
                 }
@@ -445,9 +483,13 @@ impl Intents {
         if keys.is_empty() || toks.len() > MAX_TOKENS {
             return None;
         }
-        let neg_any = toks.iter().any(|t| t.neg);
         let (sub, slots, mask) = slots::substitute(&keys);
-        if !neg_any {
+        // "X ve Y", "ama", two colours or two levels: a compound request is not one command
+        let compound = toks.iter().any(|t| t.raw == "ve" || t.raw == "ama")
+            || slots::find_color(&sub).is_some()
+            || slots::find_level(&sub).is_some();
+        let neg_any = toks.iter().any(|t| t.neg);
+        if !neg_any && !compound {
             if let Some((e, s)) = self.plain.exact(&keys) {
                 return Some(self.hit(e, s, BTreeMap::new()));
             }
@@ -467,7 +509,14 @@ impl Intents {
             }
             return Some(self.hit(e, s, BTreeMap::from([("query".to_string(), Slot::Text(q))])));
         }
-        if neg_any || keys.iter().any(|k| text::is_other_device(k)) {
+        if neg_any || compound || keys.iter().any(|k| text::is_other_device(k)) {
+            return None;
+        }
+        // "spotify sesini kıs": a noun or genitive before "ses" means a per-app volume, not the master one
+        if keys
+            .windows(2)
+            .any(|w| w[1] == "ses" && !self.bigrams.contains(&w.join(" ")))
+        {
             return None;
         }
         let mut cands = Vec::new();
