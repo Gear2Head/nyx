@@ -3,7 +3,10 @@
 
 use std::{
     io::{self, Cursor},
-    sync::mpsc::{Receiver, Sender, channel},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{Receiver, Sender, channel},
+    },
 };
 
 use slint::{Rgba8Pixel, SharedPixelBuffer};
@@ -83,18 +86,36 @@ enum Job {
 
 pub struct Media {
     jobs: Sender<Job>,
+    generation: u64,
+}
+
+/// Each media thread has its own number, so a thread that ends late cannot speak for a newer one.
+fn next_generation() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Whether an update from thread `from` belongs to the island whose thread is `current`.
+pub fn is_current(current: Option<u64>, from: u64) -> bool {
+    current == Some(from)
 }
 
 impl Media {
-    pub fn start(deliver: fn(Update)) -> io::Result<Self> {
+    /// `deliver` gets every update with the thread's [`Media::generation`].
+    pub fn start(deliver: fn(u64, Update)) -> io::Result<Self> {
+        let generation = next_generation();
         let (jobs, inbox) = channel();
         let me = jobs.clone();
         // Not joined: a WinRT call can hang, and the main thread must not wait for it. The thread
         // ends at the next job it reads after `Stop`.
         std::thread::Builder::new()
             .name("island-media".into())
-            .spawn(move || listen(&inbox, &me, deliver))?;
-        Ok(Self { jobs })
+            .spawn(move || listen(&inbox, &me, |update| deliver(generation, update)))?;
+        Ok(Self { jobs, generation })
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn press(&self, button: Button) {
@@ -154,7 +175,7 @@ impl Drop for Watched {
 /// What decides whether the cover is read again: a new track, or a cover that came later.
 type Track = Option<(String, String, bool)>;
 
-fn listen(inbox: &Receiver<Job>, me: &Sender<Job>, deliver: fn(Update)) {
+fn listen(inbox: &Receiver<Job>, me: &Sender<Job>, deliver: impl Fn(Update)) {
     let Ok(manager) = Manager::RequestAsync().and_then(|op| op.join()) else {
         return deliver(Update::Unavailable);
     };
@@ -299,6 +320,15 @@ mod tests {
             artist: " Sanatçı ".into(),
             controls: [false, true, true],
         })
+    }
+
+    #[test]
+    fn a_late_thread_cannot_speak_for_a_newer_island() {
+        let (old, new) = (next_generation(), next_generation());
+        assert_ne!(old, new);
+        assert!(is_current(Some(new), new));
+        assert!(!is_current(Some(new), old), "the closed island's thread");
+        assert!(!is_current(None, old), "no island");
     }
 
     #[test]

@@ -111,8 +111,9 @@ pub fn attributes(attributes: WindowAttributes) -> WindowAttributes {
 pub fn start(prefs: PathBuf) {
     let on = HubPrefs::load(&prefs).island;
     PREFS.set(Some(prefs));
-    ON.set(on);
-    if on && let Err(e) = create() {
+    let shown = if on { create() } else { Ok(()) };
+    ON.set(on && shown.is_ok());
+    if let Err(e) = shown {
         nyx_light::win::error_box(&e);
     }
 }
@@ -354,9 +355,14 @@ fn light_changed(live: &Live) {
     island.set_light_notice(glance.notice.into());
 }
 
-fn deliver(update: Update) {
+fn deliver(generation: u64, update: Update) {
     // Fails only while the app quits.
-    let _ = slint::invoke_from_event_loop(move || with_live(|live| show_media(live, update)));
+    let _ = slint::invoke_from_event_loop(move || {
+        let current = live().map(|live| live.media.generation());
+        if media::is_current(current, generation) {
+            with_live(|live| show_media(live, update));
+        }
+    });
 }
 
 fn show_media(live: &Live, update: Update) {
