@@ -106,10 +106,10 @@ fn number(keys: &[String], j: usize) -> Option<(usize, u8)> {
 
 pub fn find_level(keys: &[String]) -> Option<(usize, usize, u8)> {
     (0..keys.len()).find_map(|i| {
-        let lead = usize::from(keys[i] == "yuzde");
+        let lead = usize::from(keys[i] == "yuzd");
         let (n, v) = number(keys, i + lead)?;
         let end = i + lead + n;
-        let trail = usize::from(keys.get(end).is_some_and(|k| k == "yuzde"));
+        let trail = usize::from(keys.get(end).is_some_and(|k| k == "yuzd"));
         Some((i, lead + n + trail, v))
     })
 }

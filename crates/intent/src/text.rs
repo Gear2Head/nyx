@@ -270,7 +270,9 @@ pub fn similar(a: &str, b: &str, row: &mut Vec<usize>) -> f32 {
         4..=7 => 1,
         _ => 2,
     };
-    if a.len().abs_diff(b.len()) > allow {
+    // a typo may not add or drop an "m": that would turn "kapatma" (negative) into "kapat"
+    let ms = |x: &str| x.bytes().filter(|c| *c == b'm').count();
+    if ms(a) != ms(b) || a.len().abs_diff(b.len()) > allow {
         return 0.0;
     }
     let d = lev(a.as_bytes(), b.as_bytes(), row);

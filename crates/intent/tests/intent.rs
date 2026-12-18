@@ -183,6 +183,13 @@ fn negation_cannot_be_bypassed() {
         "ekranı yansıtma",
         "ışıkları kapatmasak",
         "ışıkları kapatmadan",
+        "ışıklar kapanmasınlar",
+        "ışıklar kapanmasın",
+        "ışıkları kapatmasınlar",
+        "ışıkları kapatmaya",
+        "ışıkları kapatmaya gerek yok",
+        "ışıkları kapamta",
+        "ışıkları kapatmamk",
     ] {
         safe(&tb, s);
     }
@@ -248,6 +255,10 @@ fn owner_words_before_light_nouns() {
         safe(&tb, s);
     }
     assert_eq!(tb.match_text("ışıkları kapat").unwrap().intent, "light.off");
+    assert_eq!(
+        tb.match_text("parlaklık yüzde elli").unwrap().intent,
+        "light.brightness"
+    );
     assert_eq!(
         tb.match_text("odanın ışığını aç").unwrap().intent,
         "light.on"

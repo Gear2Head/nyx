@@ -361,9 +361,24 @@ impl Intents {
                 } else {
                     return false;
                 };
+                // "-masın/-masınlar/-mesinler" forbid; "-ması(nı)" is a noun
+                if after.starts_with("sin")
+                    && (after == "sin"
+                        || after.starts_with("siniz")
+                        || after.starts_with("sinler")
+                        || after.starts_with("sinlar"))
+                {
+                    return p >= 2 && self.roots.contains(&text::stem(&f[..p]));
+                }
                 let nominal = after.starts_with('k')
-                    || (after.starts_with("si") && after != "sin" && after != "siniz")
+                    || after.starts_with("si")
                     || ["yi", "ya", "ye", "yu"].contains(&after);
+                // a noun form of a verb ("kapatmaya") only counts when a table phrase itself uses that exact word
+                if nominal && !after.starts_with('k') {
+                    return p >= 2
+                        && self.roots.contains(&text::stem(&f[..p]))
+                        && !self.vocab.contains(&text::key_token(f));
+                }
                 p >= 2 && !nominal && self.roots.contains(&text::stem(&f[..p]))
             })
     }
