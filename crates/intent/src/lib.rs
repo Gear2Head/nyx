@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     error::Error,
     path::Path,
 };
@@ -20,6 +20,13 @@ const MAX_PHRASES: usize = 20_000;
 const MAX_TOKENS: usize = 32;
 const MIN_SCORE: f32 = 0.7;
 const EXTRA_COST: f32 = 0.15;
+const SHORT_EXTRA: usize = 2;
+const MARGIN: f32 = 0.1;
+const MAX_QUERY_WORDS: usize = 4;
+const MAX_QUERY_CHARS: usize = 64;
+const GENERIC: &[&str] = &["yap", "et", "olsun"];
+// common words that carry no device meaning, so they may precede a short command
+const NEUTRAL: &[&str] = &["yap", "et", "olsun", "old", "kac", "cok"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Match {
@@ -47,6 +54,27 @@ struct Pattern {
     prefix: Vec<String>,
     suffix: Vec<String>,
     entry: u32,
+}
+
+struct Tok {
+    raw: String,
+    key: String,
+    neg: bool,
+}
+
+fn allowed_list(values: &[String]) -> Vec<(String, String)> {
+    values
+        .iter()
+        .flat_map(|a| {
+            let (alias, canon) = a.split_once(':').unwrap_or((a, a));
+            let k = if a == "*" {
+                "*".to_string()
+            } else {
+                key(alias)
+            };
+            [(k, canon.to_string()), (key(canon), canon.to_string())]
+        })
+        .collect()
 }
 
 enum Prep {
@@ -89,37 +117,68 @@ impl Index {
         Some((self.cands[i].1, 0.98))
     }
 
-    /// Phrase-token coverage with typo-tolerant tokens, lightly penalised for unmatched input; order does not matter.
-    fn fuzzy(&self, input: &[String], mask: u8, row: &mut Vec<usize>) -> Option<(u32, f32)> {
+    /// Phrase-token coverage with substitution-only typos, lightly penalised for unmatched input.
+    fn fuzzy(
+        &self,
+        input: &[String],
+        mask: u8,
+        vocab: &HashSet<String>,
+        row: &mut Vec<usize>,
+        out: &mut Vec<(u32, f32, bool)>,
+    ) {
         let il: usize = input.iter().map(String::len).sum();
-        let mut best: Option<(u32, f32)> = None;
         for (toks, e, m) in &self.cands {
             let pl: usize = toks.iter().map(String::len).sum();
-            if *m != mask || (il as f32) < MIN_SCORE * pl as f32 {
+            // one-word phrases are exact-only; a two-word phrase tolerates up to two leading unknown words (verb-final commands)
+            let short = toks.len() <= 2;
+            if *m != mask
+                || (il as f32) < MIN_SCORE * pl as f32
+                || toks.len() < 2
+                || (short && input.len() > toks.len() + SHORT_EXTRA)
+            {
                 continue;
             }
             let mut used = [false; MAX_TOKENS];
-            let (mut got, mut used_len) = (0.0, 0);
-            for p in toks {
+            let (mut got, mut used_len, mut content, mut last, mut hit) = (0.0, 0, 0, false, 0);
+            for (n, p) in toks.iter().enumerate() {
                 let pick = input
                     .iter()
                     .enumerate()
                     .filter(|(j, _)| !used[*j])
                     .map(|(j, t)| (j, text::similar(p, t, row)))
-                    .filter(|x| x.1 > 0.0 && (toks.len() > 1 || x.1 == 1.0))
+                    .filter(|x| x.1 > 0.0)
                     .max_by(|a, b| a.1.total_cmp(&b.1));
                 if let Some((j, s)) = pick {
                     used[j] = true;
+                    last = n + 1 == toks.len();
+                    hit += 1;
                     used_len += input[j].len();
                     got += s * p.len() as f32;
+                    content += usize::from(!p.starts_with('{') && !GENERIC.contains(&p.as_str()));
                 }
             }
+            let extra = input.len().saturating_sub(toks.len());
+            if short
+                && extra > 0
+                && (hit < toks.len()
+                    || used[..extra].iter().any(|u| *u)
+                    || input[..extra]
+                        .iter()
+                        .any(|t| vocab.contains(t) && !NEUTRAL.contains(&t.as_str())))
+            {
+                continue;
+            }
             let score = got / (pl as f32 + EXTRA_COST * (il - used_len) as f32);
-            if score >= MIN_SCORE && best.is_none_or(|b| score >= b.1) {
-                best = Some((*e, score));
+            // a slotted phrase must match a real word, not just the slot and "yap"
+            // the phrase's last word is its verb: it must be matched, or "ışık söndür" would turn the light on
+            if score >= MIN_SCORE
+                && last
+                && toks.len() - hit <= (toks.len() - 1) / 3
+                && (mask == 0 || content > 0)
+            {
+                out.push((*e, score, mask != 0));
             }
         }
-        best
     }
 }
 
@@ -128,6 +187,8 @@ pub struct Intents {
     plain: Index,
     slotted: Index,
     patterns: Vec<Pattern>,
+    neg_ok: HashSet<String>,
+    vocab: HashSet<String>,
     phrases: usize,
 }
 
@@ -177,6 +238,8 @@ impl Intents {
             plain: Index::default(),
             slotted: Index::default(),
             patterns: Vec::new(),
+            neg_ok: HashSet::new(),
+            vocab: HashSet::new(),
             phrases: 0,
         }
     }
@@ -191,8 +254,10 @@ impl Intents {
     }
 
     pub fn merge_file(&mut self, path: &Path) -> Result<(), BoxErr> {
-        let Ok(meta) = std::fs::metadata(path) else {
-            return Ok(());
+        let meta = match std::fs::metadata(path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
         };
         if meta.len() > MAX_FILE {
             return Err("override file too large".into());
@@ -205,6 +270,7 @@ impl Intents {
         let raws: Vec<Raw> = serde_json::from_str(json)?;
         let mut prepared = Vec::new();
         let mut total = self.phrases;
+        let mut ok_words = Vec::new();
         for r in raws {
             let intent = r.intent.trim().to_string();
             if intent.is_empty() || intent.len() > 64 || r.phrases.is_empty() {
@@ -219,17 +285,16 @@ impl Intents {
                 .iter()
                 .map(|p| prep(p))
                 .collect::<Result<Vec<_>, _>>()?;
-            let allowed = r.slots.and_then(|mut s| s.remove("query")).map(|v| {
-                v.iter()
-                    .flat_map(|a| {
-                        let (alias, canon) = a.split_once(':').unwrap_or((a, a));
-                        [
-                            (key(alias), canon.to_string()),
-                            (key(canon), canon.to_string()),
-                        ]
-                    })
-                    .collect()
-            });
+            for w in r.phrases.iter().flat_map(|p| text::words(p, true)) {
+                let f = text::fold_str(&w);
+                if text::is_negative(&f) {
+                    ok_words.push(f);
+                }
+            }
+            let allowed = r
+                .slots
+                .and_then(|mut s| s.remove("query"))
+                .map(|v| allowed_list(&v));
             prepared.push((
                 Entry {
                     intent,
@@ -239,11 +304,16 @@ impl Intents {
                 ps,
             ));
         }
+        self.neg_ok.extend(ok_words);
         for (e, ps) in prepared {
             let id = self.entries.len() as u32;
             self.entries.push(e);
             for p in ps {
                 self.phrases += 1;
+                if let Prep::Plain(k) | Prep::Slotted(k, _) = &p {
+                    self.vocab
+                        .extend(k.iter().filter(|t| !t.starts_with('{')).cloned());
+                }
                 match p {
                     Prep::Plain(k) => self.plain.add(&k, id, 0),
                     Prep::Slotted(k, m) => self.slotted.add(&k, id, m),
@@ -280,18 +350,28 @@ impl Intents {
         }
     }
 
-    fn pattern(&self, toks: &[(String, String)]) -> Option<(u32, String, f32)> {
-        let mut best: Option<(u32, String, f32)> = None;
-        let mut row = Vec::new();
+    /// Restricts (or opens, with "*") the `{query}` values of every entry of `intent`; entries without
+    /// values never match. The hub passes real scene names here at runtime.
+    pub fn set_query_values(&mut self, intent: &str, values: &[String]) {
+        for e in self.entries.iter_mut().filter(|e| e.intent == intent) {
+            e.allowed = Some(allowed_list(values));
+        }
+    }
+
+    fn pattern(&self, toks: &[Tok]) -> Option<(u32, String, f32, usize, usize)> {
+        let mut best: Option<(u32, String, f32, usize, usize)> = None;
         for p in &self.patterns {
+            let Some(allowed) = &self.entries[p.entry as usize].allowed else {
+                continue;
+            };
             let n = toks.len();
             let (mut i, mut j) = (0, n);
             let mut ok = true;
             for k in &p.prefix {
-                while i < n && toks[i].1.is_empty() {
+                while i < n && toks[i].key.is_empty() {
                     i += 1;
                 }
-                if i < n && text::similar(&toks[i].1, k, &mut row) > 0.0 {
+                if i < n && toks[i].key == *k {
                     i += 1;
                 } else {
                     ok = false;
@@ -302,83 +382,112 @@ impl Intents {
                 if !ok {
                     break;
                 }
-                while j > i && toks[j - 1].1.is_empty() {
+                while j > i && toks[j - 1].key.is_empty() {
                     j -= 1;
                 }
-                if j > i && text::similar(&toks[j - 1].1, k, &mut row) > 0.0 {
+                if j > i && toks[j - 1].key == *k {
                     j -= 1;
                 } else {
                     ok = false;
                 }
             }
-            if !ok {
+            if !ok || j <= i || j - i > MAX_QUERY_WORDS {
                 continue;
             }
             let mut q = toks[i..j]
                 .iter()
-                .map(|t| t.0.as_str())
+                .map(|t| t.raw.as_str())
                 .collect::<Vec<_>>()
                 .join(" ");
-            if let Some(a) = &self.entries[p.entry as usize].allowed {
+            if q.chars().count() > MAX_QUERY_CHARS {
+                continue;
+            }
+            if allowed.iter().any(|(k, _)| k == "*") {
+                // free text
+            } else {
                 let qk = key(&q);
-                match a.iter().find(|(k, _)| *k == qk) {
+                match allowed.iter().find(|(k, _)| *k == qk) {
                     Some((_, c)) => q = c.clone(),
                     None => continue,
                 }
             }
             let score = 0.9 + 0.01 * (p.prefix.len() + p.suffix.len()).min(5) as f32;
-            if q.is_empty() || best.as_ref().is_some_and(|b| b.2 > score) {
-                continue;
+            if best.as_ref().is_none_or(|b| score >= b.2) {
+                best = Some((p.entry, q, score, i, j));
             }
-            best = Some((p.entry, q, score));
         }
         best
     }
 
     /// Exact folded-key lookup, then slot patterns, then a bounded fuzzy pass; `None` means ask the LLM.
+    /// Negative or prohibitive verbs ("kapatma", "sakın") always give `None`.
     pub fn match_text(&self, input: &str) -> Option<Match> {
         if input.len() > MAX_INPUT {
             return None;
         }
-        let toks: Vec<(String, String)> = text::words(input, false)
+        let toks: Vec<Tok> = text::split(input, false)
             .into_iter()
-            .map(|w| {
-                let k = text::key_token(&w);
-                (w, k)
+            .map(|(raw, cmd)| {
+                let f = text::fold_str(&cmd);
+                let neg = text::is_negative(&f) && !self.neg_ok.contains(&f);
+                Tok {
+                    key: text::key_token(&cmd),
+                    raw,
+                    neg,
+                }
             })
             .collect();
         let keys: Vec<String> = toks
             .iter()
-            .filter(|t| !t.1.is_empty())
-            .map(|t| t.1.clone())
+            .filter(|t| !t.key.is_empty())
+            .map(|t| t.key.clone())
             .collect();
         if keys.is_empty() || toks.len() > MAX_TOKENS {
             return None;
         }
+        let neg_any = toks.iter().any(|t| t.neg);
         let (sub, slots, mask) = slots::substitute(&keys);
-        if let Some((e, s)) = self.plain.exact(&keys) {
-            return Some(self.hit(e, s, BTreeMap::new()));
+        if !neg_any {
+            if let Some((e, s)) = self.plain.exact(&keys) {
+                return Some(self.hit(e, s, BTreeMap::new()));
+            }
+            if mask != 0
+                && let Some((e, s)) = self.slotted.exact(&sub)
+            {
+                return Some(self.hit(e, s, slots));
+            }
         }
-        if mask != 0
-            && let Some((e, s)) = self.slotted.exact(&sub)
-        {
-            return Some(self.hit(e, s, slots));
-        }
-        if let Some((e, q, s)) = self.pattern(&toks) {
+        if let Some((e, q, s, i, j)) = self.pattern(&toks) {
+            if toks
+                .iter()
+                .enumerate()
+                .any(|(n, t)| t.neg && !(i..j).contains(&n))
+            {
+                return None;
+            }
             return Some(self.hit(e, s, BTreeMap::from([("query".to_string(), Slot::Text(q))])));
         }
-        let mut row = Vec::new();
-        let a = self.plain.fuzzy(&keys, 0, &mut row);
-        let b = if mask != 0 {
-            self.slotted.fuzzy(&sub, mask, &mut row)
-        } else {
-            None
-        };
-        match (a, b) {
-            (Some(x), Some(y)) if y.1 > x.1 => Some(self.hit(y.0, y.1, slots)),
-            (Some(x), _) => Some(self.hit(x.0, x.1, BTreeMap::new())),
-            (None, Some(y)) => Some(self.hit(y.0, y.1, slots)),
-            _ => None,
+        if neg_any || keys.iter().any(|k| text::is_other_device(k)) {
+            return None;
         }
+        let mut cands = Vec::new();
+        let mut row = Vec::new();
+        self.plain
+            .fuzzy(&keys, 0, &self.vocab, &mut row, &mut cands);
+        if mask != 0 {
+            self.slotted
+                .fuzzy(&sub, mask, &self.vocab, &mut row, &mut cands);
+        }
+        let &(e, score, slotted) = cands.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+        let intent = &self.entries[e as usize].intent;
+        let runner = cands
+            .iter()
+            .filter(|c| self.entries[c.0 as usize].intent != *intent)
+            .map(|c| c.1)
+            .fold(0.0, f32::max);
+        if score - runner < MARGIN {
+            return None;
+        }
+        Some(self.hit(e, score, if slotted { slots } else { BTreeMap::new() }))
     }
 }

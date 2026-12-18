@@ -1,4 +1,5 @@
 use std::sync::OnceLock;
+use unicode_normalization::UnicodeNormalization;
 
 const NOUN: &[(&str, usize)] = &[
     ("larini", 3),
@@ -13,6 +14,7 @@ const NOUN: &[(&str, usize)] = &[
     ("ine", 3),
     ("una", 3),
     ("une", 3),
+    ("un", 3),
     ("yi", 3),
     ("yu", 3),
     ("ya", 3),
@@ -35,6 +37,8 @@ const VERB: &[(&str, usize)] = &[
     ("ebilirsin", 2),
     ("alim", 2),
     ("elim", 2),
+    ("sek", 3),
+    ("sak", 3),
     ("in", 2),
     ("ar", 2),
     ("er", 2),
@@ -42,9 +46,58 @@ const VERB: &[(&str, usize)] = &[
     ("ur", 2),
 ];
 const STOP: &[&str] = &[
-    "da", "de", "ta", "te", "mi", "mu", "misin", "musun", "misiniz", "musunuz", "lutfen", "bana",
-    "hadi", "sey", "bi", "ya", "acaba", "zahmet", "rica", "edersen", "bakalim", "biraz", "simdi",
+    "da",
+    "de",
+    "ta",
+    "te",
+    "mi",
+    "mu",
+    "misin",
+    "musun",
+    "misiniz",
+    "musunuz",
+    "lutfen",
+    "bana",
+    "hadi",
+    "sey",
+    "bi",
+    "ya",
+    "acaba",
+    "zahmet",
+    "rica",
+    "edersen",
+    "bakalim",
+    "biraz",
+    "simdi",
     "su",
+    "tum",
+    "butun",
+    "tekrar",
+    "simdilik",
+    "artik",
+    "tik",
+    "hemen",
+    "tamam",
+    "tesekurler",
+];
+const OTHER_DEVICES: &[&str] = &[
+    "araba",
+    "televizyon",
+    "tv",
+    "telefon",
+    "klima",
+    "ocak",
+    "fırın",
+    "çamaşır",
+    "radyo",
+    "kombi",
+    "perde",
+    "kamera",
+    "bulaşık",
+    "buzdolabı",
+    "tablet",
+    "robot",
+    "süpürge",
 ];
 const BRANDS: &[&str] = &["youtube", "spotify"];
 
@@ -61,35 +114,78 @@ pub fn tr_lower(s: &str) -> String {
     o
 }
 
-/// Lowercased words; apostrophe drops the attached suffix ("youtube'da" -> "youtube").
-pub fn words(s: &str, placeholders: bool) -> Vec<String> {
+const CASE: &[&str] = &[
+    "da", "de", "ta", "te", "dan", "den", "tan", "ten", "a", "e", "ya", "ye", "i", "ı", "u", "ü",
+    "yi", "yı", "yu", "yü", "in", "ın", "un", "ün", "nin", "nın", "nun", "nün", "la", "le", "yla",
+    "yle", "ki", "ndan", "nden", "nda", "nde", "na", "ne", "ına", "ine", "una", "üne", "ını",
+    "ini", "unu", "ünü", "si", "sı", "su", "sü", "ları", "leri", "lar", "ler",
+];
+const NEG: &[&str] = &[
+    "mayin", "meyin", "masana", "mesene", "madan", "meden", "masin", "mesin", "miyorum", "miyor",
+    "ma", "me",
+];
+const NEG_WORDS: &[&str] = &[
+    "sakin", "degil", "asla", "hayir", "etme", "etmeyin", "etmesene",
+];
+const NOUN_OK: &[&str] = &["uygulama", "oynatma", "calma", "konusma", "tema", "karma"];
+
+/// Words as (raw, command form). Raw keeps apostrophes (for query text); the command form drops
+/// Turkish case suffixes after an apostrophe ("youtube'da" -> "youtube") and removes other apostrophes.
+pub fn split(s: &str, placeholders: bool) -> Vec<(String, String)> {
+    fn push(cur: &mut String, out: &mut Vec<(String, String)>) {
+        let raw = std::mem::take(cur).trim_end_matches('\'').to_string();
+        if raw.is_empty() {
+            return;
+        }
+        let cmd = match raw.split_once('\'') {
+            Some((b, r)) if !b.is_empty() && CASE.contains(&r) => b.to_string(),
+            _ => raw.replace('\'', ""),
+        };
+        out.push((raw, cmd));
+    }
     let mut out = Vec::new();
-    let (mut cur, mut skip) = (String::new(), false);
-    for c in tr_lower(s).chars().chain([' ']) {
+    let mut cur = String::new();
+    let low = tr_lower(&s.nfkc().collect::<String>());
+    for c in low.chars() {
         if c.is_alphanumeric() || (placeholders && (c == '{' || c == '}')) {
-            if !skip {
-                cur.push(c);
-            }
+            cur.push(c);
         } else if c == '\'' || c == '’' {
-            skip = true;
-        } else {
             if !cur.is_empty() {
-                out.push(std::mem::take(&mut cur));
+                cur.push('\'');
             }
+        } else if !('\u{300}'..='\u{36f}').contains(&c) {
+            push(&mut cur, &mut out);
             if c == '%' {
-                out.push("yüzde".into());
+                out.push(("yüzde".into(), "yüzde".into()));
             }
-            skip = false;
         }
     }
+    push(&mut cur, &mut out);
     out
+}
+
+pub fn words(s: &str, placeholders: bool) -> Vec<String> {
+    split(s, placeholders).into_iter().map(|w| w.1).collect()
 }
 
 pub fn normalize(s: &str) -> String {
     words(s, false).join(" ")
 }
 
-fn fold_str(s: &str) -> String {
+/// True for negative or prohibitive verb forms ("kapatma", "kapatmasana", "sakın").
+pub fn is_negative(folded: &str) -> bool {
+    if NOUN_OK.contains(&folded) {
+        return false;
+    }
+    NEG_WORDS.contains(&folded)
+        || NEG.iter().any(|s| {
+            folded
+                .strip_suffix(s)
+                .is_some_and(|r| r.len() >= 3 || r == "et" || r == "ac")
+        })
+}
+
+pub fn fold_str(s: &str) -> String {
     s.chars()
         .map(|c| match c {
             'ı' | 'î' => 'i',
@@ -154,6 +250,10 @@ pub fn stem(tok: &str) -> String {
             t.push('k');
         }
     }
+    // aorist "eder" loses its t (et-er)
+    if t == "ed" {
+        t = "et".into();
+    }
     t
 }
 
@@ -172,7 +272,7 @@ pub fn lev(a: &[u8], b: &[u8], row: &mut Vec<usize>) -> usize {
     row[b.len()]
 }
 
-/// Typo-tolerant token similarity in 0..=1; short tokens must match exactly.
+/// Typo-tolerant token similarity in 0..=1 (negative verb forms are rejected before this runs).
 pub fn similar(a: &str, b: &str, row: &mut Vec<usize>) -> f32 {
     if a == b {
         return 1.0;
@@ -205,15 +305,27 @@ fn brand(f: &str) -> Option<&'static str> {
     })
 }
 
+/// "artırr" -> "artır": doubled letters are typos or spelling variants, so keys ignore them.
+fn collapse(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        if !(o.ends_with(c) && c.is_alphabetic()) {
+            o.push(c);
+        }
+    }
+    o
+}
+
 /// Matching key of one raw word; empty for filler words.
 pub fn key_token(raw: &str) -> String {
     let f = fold_str(raw);
-    if STOP.contains(&f.as_str()) {
-        String::new()
-    } else if let Some(b) = brand(&f) {
+    if STOP.contains(&collapse(&f).as_str()) {
+        return String::new();
+    }
+    if let Some(b) = brand(&f) {
         b.into()
     } else {
-        stem(&f)
+        stem(&collapse(&stem(&f)))
     }
 }
 
@@ -224,4 +336,12 @@ pub fn key(s: &str) -> String {
         .filter(|k| !k.is_empty())
         .collect();
     k.join(" ")
+}
+
+/// True when a key names a device the table does not control; fuzzy matching must not guess then.
+pub fn is_other_device(k: &str) -> bool {
+    static T: OnceLock<Vec<String>> = OnceLock::new();
+    T.get_or_init(|| OTHER_DEVICES.iter().map(|d| key(d)).collect())
+        .iter()
+        .any(|d| k == d || (d.len() >= 4 && k.starts_with(d.as_str())))
 }

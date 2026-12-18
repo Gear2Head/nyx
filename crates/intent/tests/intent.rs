@@ -87,7 +87,13 @@ fn exact_and_slots() {
         ("app.open", &Slot::Text("chrome".into()))
     );
     assert_eq!(intent("youtube aç").as_deref(), Some("app.open"));
-    assert_eq!(intent("gece sahnesini aç").as_deref(), Some("scene.apply"));
+    let mut tb = t();
+    assert_eq!(tb.match_text("gece sahnesini aç"), None);
+    tb.set_query_values("scene.apply", &["gece".into()]);
+    assert_eq!(
+        tb.match_text("gece sahnesini aç").unwrap().intent,
+        "scene.apply"
+    );
 }
 
 #[test]
@@ -116,6 +122,111 @@ fn no_match() {
     }
 }
 
+fn safe(tb: &Intents, s: &str) {
+    let m = tb.match_text(s);
+    assert!(m.is_none(), "{s:?} -> {m:?}");
+}
+
+#[test]
+fn probes_never_act() {
+    let mut tb = t();
+    tb.set_query_values("scene.apply", &["gece".into(), "film".into()]);
+    for s in [
+        "saniye bekle",
+        "bu filmdeki aşk sahnesi",
+        "sahne rm -rf / yap",
+        "san bekle",
+        "sahneyi yap",
+        "sahne kırmızı yap",
+        "ışıkları kapatma",
+        "sakın ışıkları kapatma",
+        "ışıkları kapatmasana",
+        "ışıkları kapatmayın",
+        "ışıkları kapatmak istemiyorum",
+        "sesi kısma",
+        "şarkıyı geçme",
+        "oyunu kapat",
+        "ışıkları ac\u{327}ma",
+        "ışık aç'ma",
+        "spotify'da çal",
+        "parlaklığı yüzde yap",
+        "ışığı yüzde elli kırmızı yap",
+        "rengi değiştir",
+    ] {
+        safe(&tb, s);
+    }
+    let m = tb.match_text("şey bi saniye şarkıyı duraklatır mısın");
+    assert!(m.is_none_or(|m| m.intent == "media.pause"));
+    let m = tb.match_text("sahnede ışıkları kapat");
+    assert!(m.is_none_or(|m| m.intent == "light.off"));
+    let m = tb.match_text("hadi normal sabit ışığa geri dönelim");
+    assert!(m.is_none_or(|m| m.intent == "mode.off"));
+    let m = tb.match_text("sesi yüzde otuz yap");
+    assert!(m.is_none_or(|m| m.intent.starts_with("volume")));
+}
+
+#[test]
+fn near_miss_nulls() {
+    let mut tb = t();
+    tb.set_query_values("scene.apply", &["gece".into()]);
+    for s in [
+        "ışıkları kapatma lütfen",
+        "lambayı açma",
+        "sesi artırma",
+        "müziği durdurma",
+        "şarkıyı atlama",
+        "oyun modunu açma",
+        "ekran modunu kapatma",
+        "kırmızı yapma ışığı",
+        "sakın sus",
+        "asla dur",
+        "televizyonu aç",
+        "klimayı kapat",
+        "kapıyı kilitle",
+        "ocağı yak",
+        "arabanın sesini aç",
+        "telefonun ışığını yak",
+        "hava durumu nasıl",
+        "bana bir fıkra anlat",
+        "şu an dışarıda hava kaç derece",
+        "kaç saat uyudum acaba",
+        "ışık hızı kaç km",
+        "yarın saat kaçta toplantı var",
+        "çamaşır makinesini çalıştır",
+        "youtube'dan para kazanmak istiyorum",
+        "spotify abonelik ücreti kaç",
+        "sesli mesaj gönder",
+        "gece sahnesini ekle",
+        "sahneye çık",
+        "rk",
+        "?!",
+    ] {
+        safe(&tb, s);
+    }
+}
+
+#[test]
+fn query_limits() {
+    let tb = t();
+    assert_eq!(tb.match_text("spotify'da bir iki üç dört beş çal"), None);
+    assert!(
+        tb.match_text(&format!("spotify'da {} çal", "a".repeat(70)))
+            .is_none()
+    );
+    let m = tb.match_text("spotify'da rock'n'roll çal").unwrap();
+    assert_eq!(m.slots["query"], Slot::Text("rock'n'roll".into()));
+    let m = tb.match_text("youtube'da kedi videoları aç").unwrap();
+    assert_eq!(m.slots["query"], Slot::Text("kedi videoları".into()));
+}
+
+#[test]
+fn override_missing_vs_broken() {
+    assert!(Intents::load(Some(std::path::Path::new("Z:/does/not/exist.json"))).is_ok());
+    let dir = std::env::temp_dir().join("nyx_intent_dir_test");
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(Intents::load(Some(&dir)).is_err());
+}
+
 #[test]
 fn override_wins() {
     let mut tb = t();
@@ -133,7 +244,6 @@ fn override_wins() {
             .is_err()
     );
     assert!(tb.merge_json("not json").is_err());
-    assert!(Intents::load(Some(std::path::Path::new("Z:/does/not/exist.json"))).is_ok());
 }
 
 #[test]
@@ -152,9 +262,8 @@ fn speed() {
     }
     let per = s.elapsed() / (2 * n);
     println!("match avg {per:?}");
-    if !cfg!(debug_assertions) {
-        assert!(per.as_micros() < 1000, "{per:?}");
-    }
+    let limit = if cfg!(debug_assertions) { 5000 } else { 1000 };
+    assert!(per.as_micros() < limit, "{per:?}");
 }
 
 #[derive(Deserialize)]
@@ -167,7 +276,19 @@ struct Case {
 fn corpus() {
     let cases: Vec<Case> =
         serde_json::from_str(include_str!("../testdata/test_utterances.tr.json")).unwrap();
-    let tb = t();
+    let mut tb = t();
+    tb.set_query_values(
+        "scene.apply",
+        &[
+            "gece".into(),
+            "gün batımı".into(),
+            "çalışma".into(),
+            "dinlenme".into(),
+            "odaklanma".into(),
+            "sinema".into(),
+            "film".into(),
+        ],
+    );
     let (mut pos, mut hit, mut fp) = (0, 0, 0);
     for c in &cases {
         let got = tb.match_text(&c.text).map(|m| m.intent);
