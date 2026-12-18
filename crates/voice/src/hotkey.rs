@@ -1,9 +1,9 @@
 use std::fmt;
 use std::str::FromStr;
-use std::sync::mpsc::{Receiver, Sender, SyncSender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Mutex, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -20,6 +20,27 @@ use crate::{Event, Input, VoiceError};
 const ID: i32 = 1;
 const WM_REBIND: u32 = WM_APP + 1;
 const POLL: Duration = Duration::from_millis(15);
+const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
+
+type Reply = (u32, Result<(), HotkeyError>);
+
+/// Skips late answers to earlier requests that timed out.
+fn await_reply(
+    replies: &Receiver<Reply>,
+    sequence: u32,
+    timeout: Duration,
+) -> Result<(), HotkeyError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match replies.recv_timeout(left) {
+            Ok((number, result)) if number == sequence => return result,
+            Ok(_) => {}
+            Err(RecvTimeoutError::Timeout) => return Err(HotkeyError::Busy),
+            Err(RecvTimeoutError::Disconnected) => return Err(HotkeyError::Stopped),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hotkey {
@@ -28,11 +49,23 @@ pub struct Hotkey {
 }
 
 impl Default for Hotkey {
+    /// Win+Alt+N: Ctrl+Alt is AltGr on Turkish Q keyboards, so it would swallow typed characters.
     fn default() -> Self {
         Self {
-            modifiers: MOD_CONTROL.0 | MOD_ALT.0,
-            key: 0x20,
+            modifiers: MOD_WIN.0 | MOD_ALT.0,
+            key: u16::from(b'N'),
         }
+    }
+}
+
+impl Hotkey {
+    /// A bare key would fire while typing; F13-F24 have no typing use.
+    fn check(self) -> Result<Self, HotkeyError> {
+        let modifiers = MOD_CONTROL.0 | MOD_ALT.0 | MOD_SHIFT.0 | MOD_WIN.0;
+        if self.modifiers & modifiers == 0 && !(0x7C..=0x87).contains(&self.key) {
+            return Err(HotkeyError::NoModifier);
+        }
+        Ok(self)
     }
 }
 
@@ -42,8 +75,12 @@ pub enum HotkeyError {
     UnknownKey(String),
     MissingKey,
     TwoKeys,
+    NoModifier,
     /// Usually another program already owns the combination.
     Register,
+    /// The key is being held, so the listener could not answer in time.
+    Busy,
+    Stopped,
 }
 
 impl fmt::Display for HotkeyError {
@@ -53,7 +90,12 @@ impl fmt::Display for HotkeyError {
             Self::UnknownKey(key) => write!(f, "bilinmeyen tuş: {key}"),
             Self::MissingKey => f.write_str("kısayolda ana tuş yok"),
             Self::TwoKeys => f.write_str("kısayolda birden fazla ana tuş var"),
+            Self::NoModifier => {
+                f.write_str("kısayolda Ctrl, Alt, Shift ya da Win olmalı (F13-F24 hariç)")
+            }
             Self::Register => f.write_str("kısayol başka bir programda kullanılıyor"),
+            Self::Busy => f.write_str("kısayol şu an basılı, sonra tekrar dene"),
+            Self::Stopped => f.write_str("kısayol dinleyicisi durdu"),
         }
     }
 }
@@ -86,10 +128,11 @@ impl FromStr for Hotkey {
                 return Err(HotkeyError::TwoKeys);
             }
         }
-        Ok(Self {
+        Self {
             modifiers,
             key: key.ok_or(HotkeyError::MissingKey)?,
-        })
+        }
+        .check()
     }
 }
 
@@ -108,7 +151,8 @@ fn virtual_key(name: &str) -> Option<u16> {
 /// Owns the hotkey registration on a thread with its own message queue.
 pub struct Listener {
     thread_id: u32,
-    replies: Mutex<Receiver<Result<(), HotkeyError>>>,
+    /// Next request number and the replies, which carry the number they answer.
+    replies: Mutex<(u32, Receiver<Reply>)>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -129,20 +173,21 @@ impl Listener {
             .map_err(|error| VoiceError::Thread(error.to_string()))?;
         Ok(Self {
             thread_id,
-            replies: Mutex::new(replies),
+            replies: Mutex::new((0, replies)),
             thread: Some(thread),
         })
     }
 
     pub fn set(&self, hotkey: Hotkey) -> Result<(), HotkeyError> {
-        let replies = self.replies.lock().map_err(|_| HotkeyError::Register)?;
+        let hotkey = hotkey.check()?;
+        let mut guard = self.replies.lock().map_err(|_| HotkeyError::Stopped)?;
+        let (next, replies) = &mut *guard;
+        *next = next.wrapping_add(1);
         let wparam = WPARAM(hotkey.modifiers as usize);
-        let lparam = LPARAM(hotkey.key as isize);
+        let lparam = LPARAM((hotkey.key as isize) | ((*next as isize) << 16));
         unsafe { PostThreadMessageW(self.thread_id, WM_REBIND, wparam, lparam) }
-            .map_err(|_| HotkeyError::Register)?;
-        replies
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap_or(Err(HotkeyError::Register))
+            .map_err(|_| HotkeyError::Stopped)?;
+        await_reply(replies, *next, REPLY_TIMEOUT)
     }
 }
 
@@ -157,6 +202,7 @@ impl Drop for Listener {
 }
 
 fn register(hotkey: Hotkey) -> Result<(), HotkeyError> {
+    let hotkey = hotkey.check()?;
     let modifiers = HOT_KEY_MODIFIERS(hotkey.modifiers) | MOD_NOREPEAT;
     unsafe { RegisterHotKey(None, ID, modifiers, hotkey.key.into()) }
         .map_err(|_| HotkeyError::Register)
@@ -166,7 +212,7 @@ fn run(
     mut hotkey: Hotkey,
     input: SyncSender<Input>,
     events: Sender<Event>,
-    replies: Sender<Result<(), HotkeyError>>,
+    replies: Sender<Reply>,
     ready: Sender<u32>,
 ) {
     let mut msg = MSG::default();
@@ -198,6 +244,7 @@ fn run(
                     modifiers: msg.wParam.0 as u32,
                     key: msg.lParam.0 as u16,
                 };
+                let sequence = (msg.lParam.0 >> 16) as u32;
                 if registered {
                     let _ = unsafe { UnregisterHotKey(None, ID) };
                 }
@@ -206,7 +253,7 @@ fn run(
                     hotkey = next;
                 }
                 registered = result.is_ok() || register(hotkey).is_ok();
-                let _ = replies.send(result);
+                let _ = replies.send((sequence, result));
             }
             _ => {}
         }
@@ -222,7 +269,11 @@ mod tests {
 
     #[test]
     fn parses_combinations() {
-        assert_eq!("Ctrl+Alt+Space".parse(), Ok(Hotkey::default()));
+        assert_eq!("Win+Alt+N".parse(), Ok(Hotkey::default()));
+        assert_eq!(
+            "Ctrl+Alt+Space".parse::<Hotkey>().map(|hotkey| hotkey.key),
+            Ok(0x20)
+        );
         assert_eq!(
             " shift + f9 ".parse(),
             Ok(Hotkey {
@@ -238,11 +289,14 @@ mod tests {
             })
         );
         assert_eq!("F24".parse::<Hotkey>().map(|hotkey| hotkey.key), Ok(0x87));
+        assert_eq!("f13".parse::<Hotkey>().map(|hotkey| hotkey.key), Ok(0x7C));
     }
 
     #[test]
     fn rejects_bad_combinations() {
         assert_eq!("".parse::<Hotkey>(), Err(HotkeyError::Empty));
+        assert_eq!("N".parse::<Hotkey>(), Err(HotkeyError::NoModifier));
+        assert_eq!("F12".parse::<Hotkey>(), Err(HotkeyError::NoModifier));
         assert_eq!("Ctrl+Alt".parse::<Hotkey>(), Err(HotkeyError::MissingKey));
         assert_eq!("Ctrl+A+B".parse::<Hotkey>(), Err(HotkeyError::TwoKeys));
         assert_eq!(
@@ -257,5 +311,18 @@ mod tests {
             "Ctrl++".parse::<Hotkey>(),
             Err(HotkeyError::UnknownKey("".into()))
         );
+    }
+
+    #[test]
+    fn replies_to_older_requests_are_skipped() {
+        let (send, replies) = mpsc::channel();
+        let short = Duration::from_millis(20);
+        send.send((1, Err(HotkeyError::Register))).ok();
+        send.send((2, Ok(()))).ok();
+        assert_eq!(await_reply(&replies, 2, short), Ok(()));
+        assert_eq!(await_reply(&replies, 3, short), Err(HotkeyError::Busy));
+        send.send((3, Err(HotkeyError::Register))).ok();
+        drop(send);
+        assert_eq!(await_reply(&replies, 4, short), Err(HotkeyError::Stopped));
     }
 }

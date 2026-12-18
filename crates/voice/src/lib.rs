@@ -15,6 +15,9 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+
 pub use hotkey::{Hotkey, HotkeyError};
 pub use model::{MODEL_URL, ensure_model};
 pub use wake::{Thresholds, WakeWord};
@@ -64,6 +67,9 @@ pub enum VoiceError {
     Hotkey(HotkeyError),
     Download(String),
     Thread(String),
+    NoAppData(windows::core::Error),
+    /// libvosk rejected audio it was given.
+    Decode,
 }
 
 impl fmt::Display for VoiceError {
@@ -81,6 +87,8 @@ impl fmt::Display for VoiceError {
             Self::Hotkey(error) => write!(f, "kısayol: {error}"),
             Self::Download(error) => write!(f, "model indirilemedi: {error}"),
             Self::Thread(error) => write!(f, "iş parçacığı başlatılamadı: {error}"),
+            Self::NoAppData(error) => write!(f, "LocalAppData klasörü bulunamadı: {error}"),
+            Self::Decode => f.write_str("ses çözümlenemedi"),
         }
     }
 }
@@ -95,18 +103,27 @@ pub struct Config {
     pub thresholds: Thresholds,
 }
 
-impl Default for Config {
-    fn default() -> Self {
-        let models = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_default()
-            .join(r"GearTech\Nyx\models");
-        Self {
+impl Config {
+    /// Default paths under `%LOCALAPPDATA%\GearTech\Nyx\models`, resolved through the shell, never relative.
+    pub fn new() -> Result<Self, VoiceError> {
+        let models = local_app_data()?.join(r"GearTech\Nyx\models");
+        Ok(Self {
             model_dir: models.join("vosk-model-small-tr-0.3"),
             library: models.join(r"vosk\libvosk.dll"),
             hotkey: Hotkey::default(),
             thresholds: Thresholds::default(),
-        }
+        })
+    }
+}
+
+fn local_app_data() -> Result<PathBuf, VoiceError> {
+    unsafe {
+        let path = SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None)
+            .map_err(VoiceError::NoAppData)?;
+        let text = path.to_string();
+        CoTaskMemFree(Some(path.0.cast()));
+        text.map(PathBuf::from)
+            .map_err(|_| VoiceError::NoAppData(windows::core::Error::empty()))
     }
 }
 
@@ -167,55 +184,5 @@ impl Drop for Voice {
         if let Some(engine) = self.engine.take() {
             let _ = engine.join();
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use windows::Win32::Foundation::FILETIME;
-    use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
-
-    use super::*;
-
-    fn cpu_and_rss() -> (Duration, f64) {
-        let (mut created, mut exited, mut kernel, mut user) = Default::default();
-        let mut counters = PROCESS_MEMORY_COUNTERS::default();
-        let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-        unsafe {
-            GetProcessTimes(
-                GetCurrentProcess(),
-                &mut created,
-                &mut exited,
-                &mut kernel,
-                &mut user,
-            )
-            .expect("process times");
-            assert!(K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size).as_bool());
-        }
-        let ticks =
-            |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
-        let cpu = Duration::from_nanos((ticks(kernel) + ticks(user)) * 100);
-        (cpu, counters.WorkingSetSize as f64 / 1_048_576.0)
-    }
-
-    #[test]
-    #[ignore = "listens to the real microphone for 30 s"]
-    fn idle_cost() {
-        let (_, before) = cpu_and_rss();
-        let (voice, events) = Voice::start(Config::default()).expect("start");
-        std::thread::sleep(Duration::from_secs(5));
-        let (cpu_start, rss) = cpu_and_rss();
-        std::thread::sleep(Duration::from_secs(30));
-        let (cpu_end, rss_end) = cpu_and_rss();
-        drop(voice);
-        let heard: Vec<Event> = events.try_iter().collect();
-        println!("events {heard:?}");
-        println!(
-            "idle cpu {:.3} % of one core, rss {before:.1} -> {rss:.1} -> {rss_end:.1} MB",
-            (cpu_end - cpu_start).as_secs_f64() / 30.0 * 100.0
-        );
     }
 }

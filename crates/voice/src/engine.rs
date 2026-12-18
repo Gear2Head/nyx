@@ -18,10 +18,15 @@ const WAIT_FOR_COMMAND: Duration = Duration::from_secs(4);
 /// Speech left after the wake word beyond the gate's hangover means the command was said in the same breath.
 const SAME_BREATH: usize = HANGOVER_FRAMES * FRAME + 250 * SAMPLES_PER_MS;
 const MAX_PHRASES: usize = 4096;
+/// Grammar decoding can stretch the wake word into the first command syllable.
+const CUT_GUARD_MS: usize = 100;
+/// 10 min of fed speech; a fresh wake recognizer keeps libvosk's word times small and exact.
+const RECYCLE_WAKE: usize = 600_000 * SAMPLES_PER_MS;
 
 struct Asr {
     model: Model,
     wake: Recognizer,
+    wake_grammar: String,
     command: Recognizer,
     detector: Detector,
 }
@@ -52,6 +57,7 @@ impl Asr {
         let grammar = serde_json::to_string(&grammar).map_err(|_| VoiceError::Grammar)?;
         Ok(Self {
             wake: Recognizer::new(&model, Some(&grammar))?,
+            wake_grammar: grammar,
             command: Recognizer::new(&model, None)?,
             model,
             detector: Detector::new(config.thresholds, spellings),
@@ -95,6 +101,9 @@ struct Engine {
     segment: Vec<i16>,
     /// Wake recognizer sample count where `segment` begins.
     segment_base: usize,
+    recycle_wake: usize,
+    /// Samples received since start; the audio clock for wake debouncing.
+    heard: u64,
     mode: Mode,
     pending_phrases: Option<Vec<String>>,
 }
@@ -146,6 +155,14 @@ pub fn run(
     }
 }
 
+/// Reports a decoder failure and treats it as no endpoint.
+fn endpoint(events: &Sender<Event>, accepted: Result<bool, VoiceError>) -> bool {
+    accepted.unwrap_or_else(|error| {
+        let _ = events.send(Event::Error(error));
+        false
+    })
+}
+
 impl Engine {
     fn new(config: &Config, events: Sender<Event>) -> Self {
         let asr = Asr::load(config, &events);
@@ -159,6 +176,8 @@ impl Engine {
             preroll: VecDeque::with_capacity(PREROLL),
             segment: Vec::new(),
             segment_base: 0,
+            recycle_wake: RECYCLE_WAKE,
+            heard: 0,
             mode: Mode::Wake,
             pending_phrases: None,
         }
@@ -170,6 +189,7 @@ impl Engine {
     }
 
     fn frame(&mut self, frame: &[i16; FRAME]) {
+        self.heard += frame.len() as u64;
         let vad = self.gate.push(frame);
         let Ok(asr) = &mut self.asr else { return };
         match &mut self.mode {
@@ -181,11 +201,17 @@ impl Engine {
                     self.preroll.push_back(*frame);
                 }
                 Vad::Start => {
+                    if asr.wake.fed() >= self.recycle_wake {
+                        match Recognizer::new(&asr.model, Some(&asr.wake_grammar)) {
+                            Ok(fresh) => asr.wake = fresh,
+                            Err(error) => drop(self.events.send(Event::Error(error))),
+                        }
+                    }
                     self.segment.clear();
                     self.segment_base = asr.wake.fed();
                     self.segment.extend(self.preroll.drain(..).flatten());
                     self.segment.extend_from_slice(frame);
-                    if asr.wake.accept(&self.segment) {
+                    if endpoint(&self.events, asr.wake.accept(&self.segment)) {
                         let recognition = asr.wake.result();
                         self.wake(recognition, true);
                     }
@@ -194,14 +220,14 @@ impl Engine {
                     if self.segment.len() < MAX_UTTERANCE {
                         self.segment.extend_from_slice(frame);
                     }
-                    if asr.wake.accept(frame) {
+                    if endpoint(&self.events, asr.wake.accept(frame)) {
                         let recognition = asr.wake.result();
                         self.wake(recognition, true);
                     }
                 }
                 Vad::End => {
                     self.segment.extend_from_slice(frame);
-                    asr.wake.accept(frame);
+                    endpoint(&self.events, asr.wake.accept(frame));
                     let recognition = asr.wake.finish();
                     self.wake(recognition, false);
                     self.segment.clear();
@@ -216,7 +242,7 @@ impl Engine {
             } => {
                 if *fed < MAX_UTTERANCE {
                     *fed += frame.len();
-                    if asr.command.accept(frame) {
+                    if endpoint(&self.events, asr.command.accept(frame)) {
                         parts.push(asr.command.result());
                     }
                 }
@@ -236,7 +262,8 @@ impl Engine {
     fn wake(&mut self, recognition: Recognition, ongoing: bool) {
         let Ok(asr) = &mut self.asr else { return };
         let now = Instant::now();
-        let Some(hit) = asr.detector.pick(&recognition.words, now) else {
+        let audio_time = Duration::from_millis(self.heard / SAMPLES_PER_MS as u64);
+        let Some(hit) = asr.detector.pick(&recognition.words, audio_time) else {
             return;
         };
         self.emit(Event::Wake {
@@ -248,13 +275,13 @@ impl Engine {
         if ongoing {
             asr.wake.finish();
         }
-        let end = (f64::from(hit.end) * 1000.0) as usize * SAMPLES_PER_MS;
+        let end = ((hit.end * 1000.0) as usize).saturating_sub(CUT_GUARD_MS) * SAMPLES_PER_MS;
         let cut = end
             .saturating_sub(self.segment_base)
             .min(self.segment.len());
         let tail = &self.segment[cut..];
         let mut parts = Vec::new();
-        if asr.command.accept(tail) {
+        if endpoint(&self.events, asr.command.accept(tail)) {
             parts.push(asr.command.result());
         }
         self.mode = Mode::Command {
@@ -427,7 +454,7 @@ mod tests {
         let config = Config {
             model_dir: "nowhere/model".into(),
             library: "nowhere/libvosk.dll".into(),
-            ..Config::default()
+            ..Config::new().expect("config")
         };
         let mut engine = Engine::new(&config, events);
         engine.frame(&[0; FRAME]);
@@ -454,7 +481,7 @@ mod tests {
         let (events, received) = mpsc::channel();
         let before = rss_mb();
         let started = Instant::now();
-        let mut engine = Engine::new(&Config::default(), events);
+        let mut engine = Engine::new(&Config::new().expect("config"), events);
         println!(
             "load {:?}, model rss +{:.1} MB",
             started.elapsed(),
@@ -473,33 +500,37 @@ mod tests {
             audio.extend_from_slice(&speech);
         }
         audio.extend_from_slice(&pause);
-        let started = Instant::now();
-        let slowest = feed(&mut engine, &audio);
-        println!(
-            "wake path: {} ms audio in {:?}, slowest frame {slowest:?}",
-            audio.len() / SAMPLES_PER_MS,
-            started.elapsed()
-        );
-        let heard: Vec<Event> = received.try_iter().collect();
-        println!("{heard:#?}");
-        let wakes = heard
-            .iter()
-            .filter(|event| matches!(event, Event::Wake { .. }))
-            .count();
-        let texts: Vec<&str> = heard
-            .iter()
-            .filter_map(|event| match event {
-                Event::Utterance {
-                    text,
-                    by: Trigger::Wake,
-                    ..
-                } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(wakes, 2);
-        assert_eq!(texts.len(), 2);
-        assert!(texts.iter().all(|text| text.contains("ışık")), "{texts:?}");
+        // The second pass recycles the wake recognizer before every segment, so its clock restarts each time.
+        for recycle in [RECYCLE_WAKE, 1] {
+            engine.recycle_wake = recycle;
+            let started = Instant::now();
+            let slowest = feed(&mut engine, &audio);
+            println!(
+                "wake path: {} ms audio in {:?}, slowest frame {slowest:?}",
+                audio.len() / SAMPLES_PER_MS,
+                started.elapsed()
+            );
+            let heard: Vec<Event> = received.try_iter().collect();
+            println!("{heard:#?}");
+            let wakes = heard
+                .iter()
+                .filter(|event| matches!(event, Event::Wake { .. }))
+                .count();
+            let texts: Vec<&str> = heard
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Utterance {
+                        text,
+                        by: Trigger::Wake,
+                        ..
+                    } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(wakes, 2);
+            assert_eq!(texts.len(), 2);
+            assert!(texts.iter().all(|text| text.contains("ışık")), "{texts:?}");
+        }
 
         engine.pending_phrases = Some(vec![
             "Işıkları aç".into(),

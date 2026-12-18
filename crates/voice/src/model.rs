@@ -17,10 +17,16 @@ pub fn ensure_model(dir: &Path) -> Result<(), VoiceError> {
     if dir.join("final.mdl").is_file() {
         return Ok(());
     }
+    if dir.exists() {
+        return Err(VoiceError::Download(format!(
+            "klasör var ama içinde final.mdl yok, silip tekrar dene: {}",
+            dir.display()
+        )));
+    }
     let parent = dir
         .parent()
         .ok_or_else(|| VoiceError::Download(format!("üst klasör yok: {}", dir.display())))?;
-    let work = parent.join(".nyx-voice-download");
+    let work = parent.join(format!(".nyx-voice-download-{}", std::process::id()));
     let result = download(dir, &work);
     // Leftovers would only waste disk; the outcome is already in `result`.
     let _ = fs::remove_dir_all(&work);
@@ -43,6 +49,12 @@ fn download(dir: &Path, work: &Path) -> Result<(), VoiceError> {
             "--proto",
             "=https",
             "--tlsv1.2",
+            "--connect-timeout",
+            "20",
+            "--speed-limit",
+            "1024",
+            "--speed-time",
+            "30",
         ])
         .args(["--max-filesize", &MODEL_SIZE.to_string(), "--output"])
         .arg(&archive)
@@ -115,8 +127,36 @@ mod tests {
         fs::create_dir_all(&root).expect("temp dir");
         ensure_model(&dir).expect("download");
         assert!(dir.join("final.mdl").is_file());
-        assert!(!root.join(".nyx-voice-download").exists());
+        assert_eq!(fs::read_dir(&root).expect("listing").count(), 1);
         ensure_model(&dir).expect("already there");
         fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn verify_rejects_wrong_size_and_wrong_digest() {
+        let root = std::env::temp_dir().join(format!("nyx-voice-verify-{}", std::process::id()));
+        fs::create_dir_all(&root).expect("temp dir");
+        let archive = root.join("model.zip");
+        fs::write(&archive, b"not a model").expect("write");
+        assert!(
+            matches!(verify(&archive), Err(VoiceError::Download(message)) if message.starts_with("boyut 11"))
+        );
+        File::create(&archive)
+            .and_then(|file| file.set_len(MODEL_SIZE))
+            .expect("sized file");
+        assert!(
+            matches!(verify(&archive), Err(VoiceError::Download(message)) if message.starts_with("özet"))
+        );
+        fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn folder_without_model_is_reported_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("nyx-voice-partial-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("temp dir");
+        assert!(
+            matches!(ensure_model(&dir), Err(VoiceError::Download(message)) if message.contains("final.mdl yok"))
+        );
+        fs::remove_dir_all(&dir).expect("cleanup");
     }
 }

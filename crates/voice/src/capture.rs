@@ -3,10 +3,11 @@ use std::sync::Arc;
 use std::sync::mpsc::{Sender, SyncSender, TrySendError};
 use std::time::Duration;
 
-use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{HANDLE, PROPERTYKEY, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_UNSUPPORTED_FORMAT, AUDCLNT_SHAREMODE_SHARED,
-    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
+    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, DEVICE_STATE, EDataFlow, ERole, IAudioCaptureClient,
+    IAudioClient, IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl,
     MMDeviceEnumerator, WAVE_FORMAT_PCM, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eCapture, eConsole,
 };
 use windows::Win32::Media::KernelStreaming::{KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_EXTENSIBLE};
@@ -16,7 +17,7 @@ use windows::Win32::System::Com::{
     CoUninitialize,
 };
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
-use windows::core::{Error, PCWSTR, Result};
+use windows::core::{Error, PCWSTR, Result, implement};
 
 use crate::resample::{Format, Resampler};
 use crate::{Event, Input, VoiceError};
@@ -46,7 +47,7 @@ impl Signal {
 
 /// Index of the first signalled event, or `None` on timeout.
 fn wait(events: &[&Signal], timeout: Duration) -> Result<Option<usize>> {
-    let mut handles = [HANDLE::default(); 2];
+    let mut handles = [HANDLE::default(); 3];
     for (slot, event) in handles.iter_mut().zip(events) {
         *slot = event.handle();
     }
@@ -118,6 +119,61 @@ impl Drop for MixFormat {
     }
 }
 
+#[implement(IMMNotificationClient)]
+struct Listener(Arc<Signal>);
+
+impl IMMNotificationClient_Impl for Listener_Impl {
+    fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
+        Ok(())
+    }
+    fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn OnDeviceRemoved(&self, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, _: &PCWSTR) -> Result<()> {
+        if flow == eCapture && role == eConsole {
+            self.0.set();
+        }
+        Ok(())
+    }
+    fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Device enumerator that sets `changed` whenever the default microphone changes, for as long as it lives.
+struct Devices {
+    enumerator: IMMDeviceEnumerator,
+    listener: IMMNotificationClient,
+}
+
+impl Devices {
+    fn new(changed: Arc<Signal>) -> Result<Self> {
+        let listener: IMMNotificationClient = Listener(changed).into();
+        unsafe {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            enumerator.RegisterEndpointNotificationCallback(&listener)?;
+            Ok(Self {
+                enumerator,
+                listener,
+            })
+        }
+    }
+}
+
+impl Drop for Devices {
+    fn drop(&mut self) {
+        // The listener owns everything it touches, so a failed unregister stays sound.
+        let _ = unsafe {
+            self.enumerator
+                .UnregisterEndpointNotificationCallback(&self.listener)
+        };
+    }
+}
+
 struct Microphone {
     packets: IAudioCaptureClient,
     client: IAudioClient,
@@ -126,12 +182,12 @@ struct Microphone {
 }
 
 impl Microphone {
-    fn open() -> Result<Self> {
+    fn open(devices: &Devices) -> Result<Self> {
         let ready = Signal::new()?;
         unsafe {
-            let enumerator: IMMDeviceEnumerator =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-            let device = enumerator.GetDefaultAudioEndpoint(eCapture, eConsole)?;
+            let device = devices
+                .enumerator
+                .GetDefaultAudioEndpoint(eCapture, eConsole)?;
             let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
             let mix = MixFormat(client.GetMixFormat()?);
             let format = mix.parse().ok_or(AUDCLNT_E_UNSUPPORTED_FORMAT)?;
@@ -187,8 +243,13 @@ impl Drop for Microphone {
 
 /// Feeds 16 kHz frames to `input` until `stop` is set, reopening the default microphone after errors.
 pub fn run(input: SyncSender<Input>, events: Sender<Event>, stop: Arc<Signal>) {
-    let _com = match Com::init() {
-        Ok(com) => com,
+    let started = Com::init().and_then(|com| {
+        let changed = Arc::new(Signal::new()?);
+        Ok((com, Devices::new(changed.clone())?, changed))
+    });
+    // Bindings drop in reverse, so the device listener goes before COM is uninitialised.
+    let (_com, devices, changed) = match started {
+        Ok(started) => started,
         Err(error) => {
             let _ = events.send(Event::Error(VoiceError::Audio(error)));
             return;
@@ -201,11 +262,12 @@ pub fn run(input: SyncSender<Input>, events: Sender<Event>, stop: Arc<Signal>) {
         }
     };
     let mut reported = None;
-    loop {
-        let error = match Microphone::open().inspect(|_| reported = None) {
+    'reopen: loop {
+        let error = match Microphone::open(&devices).inspect(|_| reported = None) {
             Ok(mut microphone) => loop {
-                match wait(&[&microphone.ready, &stop], RETRY) {
+                match wait(&[&microphone.ready, &stop, &changed], RETRY) {
                     Ok(Some(1)) => return,
+                    Ok(Some(2)) => continue 'reopen,
                     Ok(_) => {}
                     Err(error) => break error,
                 }
@@ -222,8 +284,9 @@ pub fn run(input: SyncSender<Input>, events: Sender<Event>, stop: Arc<Signal>) {
                 return;
             }
         }
-        if let Ok(Some(_)) | Err(_) = wait(&[&stop], RETRY) {
-            return;
+        match wait(&[&stop, &changed], RETRY) {
+            Ok(Some(0)) | Err(_) => return,
+            Ok(_) => {}
         }
     }
 }

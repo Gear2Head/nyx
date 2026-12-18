@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::vosk::Word;
 
@@ -48,7 +48,7 @@ pub struct Hit {
     pub word: WakeWord,
     pub confidence: f32,
     /// Seconds from the start of the decoded audio.
-    pub end: f32,
+    pub end: f64,
 }
 
 /// Picks the wake word to act on and suppresses repeats within `DEBOUNCE`.
@@ -57,7 +57,7 @@ pub struct Detector {
     pub thresholds: Thresholds,
     /// Vocabulary spelling of each wake word.
     pub spellings: Vec<(String, WakeWord)>,
-    last: Option<Instant>,
+    last: Option<Duration>,
 }
 
 impl Detector {
@@ -69,7 +69,8 @@ impl Detector {
         }
     }
 
-    pub fn pick(&mut self, words: &[Word], now: Instant) -> Option<Hit> {
+    /// `now` is audio time, so the debounce holds however fast audio is processed.
+    pub fn pick(&mut self, words: &[Word], now: Duration) -> Option<Hit> {
         let mut hits = Vec::new();
         for at in 0..words.len() {
             for (spelling, wake) in &self.spellings {
@@ -96,7 +97,7 @@ impl Detector {
             }
         }
         let first = hits.first()?.0;
-        let window = DEBOUNCE.as_secs_f32();
+        let window = DEBOUNCE.as_secs_f64();
         // When both words fire together, the one furthest above its own threshold wins.
         let hit = hits
             .iter()
@@ -108,7 +109,7 @@ impl Detector {
             })?;
         if self
             .last
-            .is_some_and(|last| now.duration_since(last) < DEBOUNCE)
+            .is_some_and(|last| now.saturating_sub(last) < DEBOUNCE)
         {
             return None;
         }
@@ -121,7 +122,7 @@ impl Detector {
 mod tests {
     use super::*;
 
-    fn word(word: &str, confidence: f32, start: f32) -> Word {
+    fn word(word: &str, confidence: f32, start: f64) -> Word {
         Word {
             word: word.to_owned(),
             confidence,
@@ -142,7 +143,7 @@ mod tests {
 
     #[test]
     fn thresholds_are_per_word() {
-        let now = Instant::now();
+        let now = Duration::ZERO;
         let mut detector = fresh();
         assert_eq!(detector.pick(&[word("kübra", 0.7, 0.0)], now), None);
         let hit = detector.pick(
@@ -158,10 +159,13 @@ mod tests {
             Some((WakeWord::Nyx, 0.7, 1.0))
         );
         assert_eq!(
-            detector.pick(&[word("x", 1.0, 0.0), word("ni", 1.0, 0.5)], now),
+            detector.pick(
+                &[word("x", 1.0, 0.0), word("ni", 1.0, 0.5)],
+                now + Duration::from_secs(1)
+            ),
             None
         );
-        let later = now + Duration::from_secs(1);
+        let later = now + Duration::from_secs(2);
         assert_eq!(
             detector
                 .pick(&[word("kübra", 0.9, 0.0)], later)
@@ -172,7 +176,7 @@ mod tests {
 
     #[test]
     fn both_words_together_keep_the_stronger_margin() {
-        let now = Instant::now();
+        let now = Duration::ZERO;
         let mut detector = fresh();
         let hit = detector.pick(
             &[
@@ -197,7 +201,7 @@ mod tests {
 
     #[test]
     fn repeats_within_debounce_are_dropped() {
-        let now = Instant::now();
+        let now = Duration::ZERO;
         let mut detector = fresh();
         assert!(
             detector

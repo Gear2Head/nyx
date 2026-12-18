@@ -2,7 +2,9 @@ use std::ffi::{CStr, CString, c_char, c_float, c_int, c_short, c_void};
 use std::path::Path;
 use std::sync::Arc;
 
-use libloading::os::windows::{LOAD_WITH_ALTERED_SEARCH_PATH, Library};
+use libloading::os::windows::{
+    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, Library,
+};
 
 use crate::VoiceError;
 
@@ -27,13 +29,19 @@ struct Api {
 
 impl Api {
     fn load(path: &Path) -> Result<Self, VoiceError> {
+        if !path.is_absolute() {
+            return Err(VoiceError::Library(format!(
+                "mutlak yol değil: {}",
+                path.display()
+            )));
+        }
         if !path.is_file() {
             return Err(VoiceError::LibraryMissing(path.to_owned()));
         }
         let library_error = |error: libloading::Error| VoiceError::Library(error.to_string());
-        // The altered search path lets libvosk find the MinGW runtime DLLs shipped beside it.
-        let library = unsafe { Library::load_with_flags(path, LOAD_WITH_ALTERED_SEARCH_PATH) }
-            .map_err(library_error)?;
+        // Dependencies come only from libvosk's own folder (MinGW runtime) and System32, never the current directory or PATH.
+        let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
+        let library = unsafe { Library::load_with_flags(path, flags) }.map_err(library_error)?;
         unsafe {
             macro_rules! symbol {
                 ($name:literal) => {
@@ -100,8 +108,8 @@ impl Drop for Model {
 pub struct Word {
     pub word: String,
     pub confidence: f32,
-    pub start: f32,
-    pub end: f32,
+    pub start: f64,
+    pub end: f64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -115,7 +123,7 @@ impl Recognition {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
             return Self::default();
         };
-        let number = |word: &serde_json::Value, key| word[key].as_f64().unwrap_or(0.0) as f32;
+        let number = |word: &serde_json::Value, key| word[key].as_f64().unwrap_or(0.0);
         let words = value["result"]
             .as_array()
             .map(|words| {
@@ -123,7 +131,7 @@ impl Recognition {
                     .iter()
                     .map(|word| Word {
                         word: word["word"].as_str().unwrap_or_default().to_owned(),
-                        confidence: number(word, "conf"),
+                        confidence: number(word, "conf") as f32,
                         start: number(word, "start"),
                         end: number(word, "end"),
                     })
@@ -175,10 +183,13 @@ impl Recognizer {
     }
 
     /// Returns whether libvosk reached an endpoint; its result must then be taken with `result`.
-    pub fn accept(&mut self, samples: &[i16]) -> bool {
+    pub fn accept(&mut self, samples: &[i16]) -> Result<bool, VoiceError> {
         let len = c_int::try_from(samples.len()).unwrap_or(c_int::MAX);
         self.fed += len as usize;
-        unsafe { (self.api.accept)(self.ptr, samples.as_ptr(), len) == 1 }
+        match unsafe { (self.api.accept)(self.ptr, samples.as_ptr(), len) } {
+            -1 => Err(VoiceError::Decode),
+            code => Ok(code == 1),
+        }
     }
 
     pub fn result(&mut self) -> Recognition {
