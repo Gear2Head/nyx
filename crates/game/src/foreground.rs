@@ -11,7 +11,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GA_ROOT, GW_HWNDNEXT, GWL_STYLE, GetAncestor, GetClassNameW, GetClientRect,
     GetForegroundWindow, GetTopWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_CAPTION, WindowFromPoint,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, WS_CAPTION, WindowFromPoint,
 };
 use windows::core::{PWSTR, w};
 
@@ -170,9 +170,9 @@ pub(crate) fn describe(hwnd: HWND) -> Option<Window> {
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let mut rect = RECT::default();
         let screen = monitor_rect(monitor).filter(|_| GetWindowRect(hwnd, &mut rect).is_ok());
-        // A maximised window with a title bar covers the monitor when the taskbar hides itself.
         let caption = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0;
-        let covers_monitor = !caption && screen.is_some_and(|screen| covers(&rect, &screen));
+        let zoomed = IsZoomed(hwnd).as_bool();
+        let covers_monitor = full_screen(caption, zoomed, &rect, screen.as_ref());
         Some(Window {
             hwnd,
             monitor,
@@ -185,6 +185,13 @@ pub(crate) fn describe(hwnd: HWND) -> Option<Window> {
 
 fn text(buf: &[u16], len: i32) -> String {
     String::from_utf16_lossy(&buf[..(len.max(0) as usize).min(buf.len())])
+}
+
+/// A maximised window covers the monitor when the taskbar hides itself, with a title bar or
+/// without one (as many Electron apps draw their own), so only a window that is not maximised
+/// and has no title bar counts as full screen.
+fn full_screen(caption: bool, zoomed: bool, window: &RECT, screen: Option<&RECT>) -> bool {
+    !caption && !zoomed && screen.is_some_and(|screen| covers(window, screen))
 }
 
 fn covers(window: &RECT, monitor: &RECT) -> bool {
@@ -467,5 +474,16 @@ pub(crate) mod tests {
         };
         assert!(covers(&r(-1920, 0, 0, 1080), &r(-1920, 0, 0, 1080)));
         assert!(!covers(&r(-1920, 0, 0, 1040), &r(-1920, 0, 0, 1080)));
+        let (screen, window) = (r(0, 0, 1920, 1080), r(-8, -8, 1928, 1088));
+        assert!(full_screen(false, false, &window, Some(&screen)), "a game");
+        assert!(
+            !full_screen(true, false, &window, Some(&screen)),
+            "a title bar"
+        );
+        assert!(
+            !full_screen(false, true, &window, Some(&screen)),
+            "a maximised app with its own title bar over a hidden taskbar"
+        );
+        assert!(!full_screen(false, false, &window, None), "monitor gone");
     }
 }

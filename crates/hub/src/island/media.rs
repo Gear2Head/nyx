@@ -4,7 +4,6 @@
 use std::{
     io::{self, Cursor},
     sync::mpsc::{Receiver, Sender, channel},
-    thread::JoinHandle,
 };
 
 use slint::{Rgba8Pixel, SharedPixelBuffer};
@@ -39,6 +38,8 @@ pub enum Update {
     Now(Option<Playing>),
     /// A new cover for a new track; `None` when it has none or it could not be read.
     Cover(Option<SharedPixelBuffer<Rgba8Pixel>>),
+    /// Windows did not give its media controls, so nothing about media is known.
+    Unavailable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,20 +83,18 @@ enum Job {
 
 pub struct Media {
     jobs: Sender<Job>,
-    worker: Option<JoinHandle<()>>,
 }
 
 impl Media {
     pub fn start(deliver: fn(Update)) -> io::Result<Self> {
         let (jobs, inbox) = channel();
         let me = jobs.clone();
-        let worker = std::thread::Builder::new()
+        // Not joined: a WinRT call can hang, and the main thread must not wait for it. The thread
+        // ends at the next job it reads after `Stop`.
+        std::thread::Builder::new()
             .name("island-media".into())
             .spawn(move || listen(&inbox, &me, deliver))?;
-        Ok(Self {
-            jobs,
-            worker: Some(worker),
-        })
+        Ok(Self { jobs })
     }
 
     pub fn press(&self, button: Button) {
@@ -107,57 +106,57 @@ impl Media {
 impl Drop for Media {
     fn drop(&mut self) {
         let _ = self.jobs.send(Job::Stop);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
     }
 }
 
-/// The session and the tokens of its two events.
+/// The current session, with the tokens of its two events while they could be subscribed.
 struct Watched {
     session: Session,
-    properties: i64,
-    playback: i64,
+    tokens: Option<(i64, i64)>,
 }
 
 impl Watched {
-    fn new(session: Session, me: &Sender<Job>) -> windows::core::Result<Self> {
-        let (a, b) = (me.clone(), me.clone());
-        let properties = session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
-            let _ = a.send(Job::Read);
-            Ok(())
-        }))?;
-        let playback = session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
-            let _ = b.send(Job::Read);
-            Ok(())
-        }));
-        let playback = match playback {
-            Ok(token) => token,
-            Err(e) => {
-                let _ = session.RemoveMediaPropertiesChanged(properties);
-                return Err(e);
-            }
-        };
-        Ok(Self {
-            session,
-            properties,
-            playback,
-        })
+    /// A session whose events cannot be subscribed is still read, at every new session.
+    fn new(session: Session, me: &Sender<Job>) -> Self {
+        let tokens = subscribe(&session, me).ok();
+        Self { session, tokens }
+    }
+}
+
+fn subscribe(session: &Session, me: &Sender<Job>) -> windows::core::Result<(i64, i64)> {
+    let (a, b) = (me.clone(), me.clone());
+    let properties = session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
+        let _ = a.send(Job::Read);
+        Ok(())
+    }))?;
+    let playback = session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
+        let _ = b.send(Job::Read);
+        Ok(())
+    }));
+    match playback {
+        Ok(playback) => Ok((properties, playback)),
+        Err(e) => {
+            let _ = session.RemoveMediaPropertiesChanged(properties);
+            Err(e)
+        }
     }
 }
 
 impl Drop for Watched {
     fn drop(&mut self) {
-        let _ = self.session.RemoveMediaPropertiesChanged(self.properties);
-        let _ = self.session.RemovePlaybackInfoChanged(self.playback);
+        if let Some((properties, playback)) = self.tokens {
+            let _ = self.session.RemoveMediaPropertiesChanged(properties);
+            let _ = self.session.RemovePlaybackInfoChanged(playback);
+        }
     }
 }
 
+/// What decides whether the cover is read again: a new track, or a cover that came later.
+type Track = Option<(String, String, bool)>;
+
 fn listen(inbox: &Receiver<Job>, me: &Sender<Job>, deliver: fn(Update)) {
-    let manager = match Manager::RequestAsync().and_then(|op| op.join()) {
-        Ok(manager) => manager,
-        // Without the media controls of Windows the island has nothing to say about media.
-        Err(_) => return deliver(Update::Now(None)),
+    let Ok(manager) = Manager::RequestAsync().and_then(|op| op.join()) else {
+        return deliver(Update::Unavailable);
     };
     let tx = me.clone();
     let changed = manager.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
@@ -165,9 +164,9 @@ fn listen(inbox: &Receiver<Job>, me: &Sender<Job>, deliver: fn(Update)) {
         Ok(())
     }));
     let mut watched: Option<Watched> = None;
-    let mut track: Option<(String, String)> = None;
+    let mut track: Track = None;
     let mut next = Some(Job::Session);
-    while let Some(job) = next {
+    'jobs: while let Some(job) = next {
         // Events come in bursts; one read answers them all.
         let (mut session, mut read, mut presses) = (false, false, Vec::new());
         for job in std::iter::once(job).chain(inbox.try_iter()) {
@@ -175,16 +174,15 @@ fn listen(inbox: &Receiver<Job>, me: &Sender<Job>, deliver: fn(Update)) {
                 Job::Session => session = true,
                 Job::Read => read = true,
                 Job::Press(button) => presses.push(button),
-                Job::Stop => return,
+                Job::Stop => break 'jobs,
             }
         }
         if session {
             drop(watched.take());
-            // A session that cannot be watched is still shown, it only stays as first read.
             watched = manager
                 .GetCurrentSession()
                 .ok()
-                .and_then(|s| Watched::new(s, me).ok());
+                .map(|s| Watched::new(s, me));
             read = true;
         }
         if let Some(w) = &watched {
@@ -194,12 +192,15 @@ fn listen(inbox: &Receiver<Job>, me: &Sender<Job>, deliver: fn(Update)) {
         }
         if read {
             let (now, properties) = describe(watched.as_ref().map(|w| &w.session));
-            let key = now.as_ref().map(|p| (p.title.clone(), p.artist.clone()));
+            let thumbnail = properties.as_ref().is_some_and(|p| p.Thumbnail().is_ok());
+            let key = now
+                .as_ref()
+                .map(|p| (p.title.clone(), p.artist.clone(), thumbnail));
             deliver(Update::Now(now));
             if key != track {
                 track = key;
                 let cover = properties
-                    .filter(|_| track.is_some())
+                    .filter(|_| thumbnail && track.is_some())
                     .and_then(|p| cover(&p));
                 deliver(Update::Cover(cover));
             }

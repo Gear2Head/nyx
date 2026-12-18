@@ -226,13 +226,6 @@ pub struct App {
 
 thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
-    static WATCHER: Cell<Option<fn()>> = const { Cell::new(None) };
-}
-
-/// Calls `f` on the main thread after every refresh of the state, for views outside the hub
-/// window. `None` stops it.
-pub fn watch(f: Option<fn()>) {
-    WATCHER.set(f);
 }
 
 /// Runs `f` with the app, on the main thread and only while there is one.
@@ -433,9 +426,6 @@ impl App {
         }
         self.sync_mirror();
         self.schedule(&snap);
-        if let Some(watcher) = WATCHER.get() {
-            watcher();
-        }
     }
 
     pub fn with_ui(&self, f: impl FnOnce(&Ui)) {

@@ -63,6 +63,8 @@ const TOP: f32 = 8.0;
 /// The pill shows only the processor; the panel shows everything and changes faster.
 const PILL_EVERY: Duration = Duration::from_secs(2);
 const PANEL_EVERY: Duration = Duration::from_secs(1);
+/// A window that has had no event by then has no native handle.
+const ADOPT: Duration = Duration::from_secs(5);
 
 struct Live {
     window: IslandWindow,
@@ -73,6 +75,8 @@ struct Live {
     sampling: Timer,
     every: Cell<Option<Duration>>,
     sampler: RefCell<Sampler>,
+    /// What the light showed at the last look, so an unchanged light paints nothing.
+    light: RefCell<Option<Option<nyx_light::Glance>>>,
     media: Media,
     /// Ends the full-screen hooks when dropped.
     _front: Option<front::Watch>,
@@ -117,18 +121,20 @@ pub fn enabled() -> bool {
     ON.get()
 }
 
-/// Turns the island on or off and keeps the choice.
+/// Turns the island on or off and keeps the choice once it holds.
 pub fn set_enabled(on: bool) -> Result<(), String> {
-    let path = PREFS.with_borrow(Clone::clone);
-    let saved = path.map_or(Ok(()), |path| HubPrefs { island: on }.save(&path));
-    let shown = if on {
-        create()
+    if on {
+        create()?;
     } else {
         destroy();
-        Ok(())
-    };
-    ON.set(on && shown.is_ok());
-    shown?;
+    }
+    ON.set(on);
+    save(on)
+}
+
+fn save(on: bool) -> Result<(), String> {
+    let path = PREFS.with_borrow(Clone::clone);
+    let saved = path.map_or(Ok(()), |path| HubPrefs { island: on }.save(&path));
     saved.map_err(|e| format!("Seçim kaydedilemedi ({e}), Nyx yeniden açılınca eski haline döner."))
 }
 
@@ -154,35 +160,6 @@ fn create() -> Result<(), String> {
     let media = Media::start(deliver).map_err(|e| failed(&e))?;
     place(&window, false);
     window.show().map_err(|e| failed(&e))?;
-    // The native window is made once the event loop runs.
-    let weak = window.as_weak();
-    let made = slint::spawn_local(async move {
-        let Some(window) = weak.upgrade() else { return };
-        let native = window.window().winit_window().await;
-        drop(window);
-        let hwnd = native.as_ref().ok().and_then(|native| hwnd_of(native));
-        // A kept reference would keep the window on screen after it is hidden.
-        drop(native);
-        let Some(hwnd) = hwnd else {
-            // Without its handle the island could take the focus, so it goes away.
-            destroy();
-            ON.set(false);
-            nyx_light::win::error_box("Dinamik ada açılamadı: pencere tutamacı yok.");
-            return;
-        };
-        with_live(|live| {
-            live.hwnd.set(hwnd);
-            keep_styles(hwnd);
-            round(hwnd, live.window.global::<Theme>().get_line());
-            if front::covered() {
-                covered(true);
-            }
-        });
-    });
-    if let Err(e) = made {
-        let _ = window.hide();
-        return Err(failed(&e));
-    }
     LIVE.set(Some(Rc::new(Live {
         window,
         hwnd: Cell::new(HWND::default()),
@@ -191,20 +168,58 @@ fn create() -> Result<(), String> {
         sampling: Timer::default(),
         every: Cell::new(None),
         sampler: RefCell::new(sampler),
+        light: RefCell::new(None),
         media,
         // Without the hooks the island only stays over full-screen windows.
         _front: front::Watch::start(covered),
     })));
-    app::watch(Some(light_changed));
-    light_changed();
     if let Some(live) = live() {
         schedule(&live);
+        // The native window is made once the event loop runs, and its first events adopt it.
+        let weak = Rc::downgrade(&live);
+        Timer::single_shot(ADOPT, move || {
+            if weak
+                .upgrade()
+                .is_some_and(|live| live.hwnd.get().is_invalid())
+            {
+                no_handle();
+            }
+        });
     }
     Ok(())
 }
 
+/// Takes the native handle of the island's window from its first event. `window` must be the
+/// live island's: one closed meanwhile has a handle that is gone.
+fn adopt(window: &slint::Window) {
+    let Some(live) = live() else { return };
+    if !std::ptr::eq(live.window.window(), window) || !live.hwnd.get().is_invalid() {
+        return;
+    }
+    let Some(hwnd) = window.with_winit_window(hwnd_of).flatten() else {
+        return;
+    };
+    live.hwnd.set(hwnd);
+    keep_styles(hwnd);
+    round(hwnd, live.window.global::<Theme>().get_line());
+    if front::covered() {
+        covered(true);
+    }
+}
+
+/// Without its handle the island could take the focus, so it goes away and stays off.
+fn no_handle() {
+    destroy();
+    ON.set(false);
+    let saved = save(false);
+    crate::shell::island_changed();
+    let why = saved.err().map(|e| format!("\n\n{e}")).unwrap_or_default();
+    nyx_light::win::error_box(&format!(
+        "Dinamik ada açılamadı: pencere tutamacı yok.{why}"
+    ));
+}
+
 fn destroy() {
-    app::watch(None);
     let Some(live) = LIVE.take() else { return };
     live.linger.stop();
     live.sampling.stop();
@@ -215,7 +230,8 @@ fn destroy() {
 }
 
 fn bind(window: &IslandWindow) {
-    window.window().on_winit_window_event(|_, event| {
+    window.window().on_winit_window_event(|window, event| {
+        adopt(window);
         match event {
             WindowEvent::CursorEntered { .. } => step(Event::Enter),
             WindowEvent::CursorLeft { .. } => step(Event::Leave),
@@ -230,8 +246,8 @@ fn bind(window: &IslandWindow) {
     island.on_play_pause(press(Button::Toggle));
     island.on_next(press(Button::Next));
     island.on_light_power(|| {
-        // The refresh after the command shows the result through `light_changed`.
         app::with(app::App::toggle_power);
+        with_live(light_changed);
     });
 }
 
@@ -295,8 +311,8 @@ fn sample(live: &Live) {
         island.set_cpu(system::percent(sampler.cpu()).into());
     }
     drop(sampler);
-    // A gradient or a fade changes the colour without telling.
-    light_changed();
+    // The light is looked at only here: its own refreshes come up to 50 times a second.
+    light_changed(live);
 }
 
 fn covered(covered: bool) {
@@ -316,10 +332,14 @@ fn covered(covered: bool) {
     schedule(&live);
 }
 
-fn light_changed() {
-    let Some(live) = live() else { return };
+fn light_changed(live: &Live) {
+    let glance = app::with(nyx_light::glance);
+    if live.light.borrow().as_ref() == Some(&glance) {
+        return;
+    }
+    live.light.replace(Some(glance.clone()));
     let island = live.window.global::<Island>();
-    let Some(glance) = app::with(nyx_light::glance) else {
+    let Some(glance) = glance else {
         island.set_light_busy(true);
         island.set_lit(false);
         return;
@@ -342,6 +362,7 @@ fn deliver(update: Update) {
 fn show_media(live: &Live, update: Update) {
     let island = live.window.global::<Island>();
     match update {
+        Update::Unavailable => island.set_media_failed(true),
         Update::Now(now) => {
             island.set_media(now.is_some());
             let now = now.unwrap_or_default();

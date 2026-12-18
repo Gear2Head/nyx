@@ -19,6 +19,8 @@ export global Island {
     in property <string> up: "—";
 
     in property <bool> media;
+    // Windows did not give its media controls.
+    in property <bool> media-failed;
     in property <bool> playing;
     in property <string> title;
     in property <string> artist;
@@ -167,7 +169,7 @@ component Row inherits HorizontalLayout {
 
 component MediaTab inherits HorizontalLayout {
     spacing: 14px;
-    if !Island.media: Note { text: "Çalan medya yok"; vertical-alignment: center; }
+    if !Island.media: Note { text: Island.media-failed ? "Medya bilgisi alınamadı" : "Çalan medya yok"; vertical-alignment: center; }
     if Island.media: Rectangle {
         width: 72px;
         height: 72px;

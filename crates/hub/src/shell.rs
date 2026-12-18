@@ -146,6 +146,13 @@ fn bind(window: &AppWindow) {
     });
 }
 
+/// Shows the island's switch as it is now, after it changed outside the window.
+pub fn island_changed() {
+    if let Some(window) = window() {
+        window.global::<Hub>().set_island(island::enabled());
+    }
+}
+
 /// The light pages stay attached with their drafts while the window lives; hidden, they rest.
 fn show_page(window: &AppWindow) {
     let shown = window.global::<Hub>().get_page() == LIGHT_PAGE;
