@@ -29,13 +29,12 @@ use lantern_game::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use slint::{CloseRequestResponse, ComponentHandle, Timer, TimerMode};
+use slint::{ComponentHandle, Timer, TimerMode};
 
 use crate::{
     game::{Game, GamePrefs, install_cs2},
     room::{self, Mirror},
     scenefile, text,
-    tray::{Checks, Command},
     tune::Tuning,
     ui::{AppWindow, Room, Shell},
     view::{self, Models},
@@ -151,7 +150,6 @@ pub struct Draft {
     pub cs2_note: String,
     pub wire_test: Option<usize>,
     pub tuning: Option<Tuning>,
-    pub autostart: bool,
     pub power_on_start: bool,
     pub tapped: bool,
 }
@@ -174,7 +172,6 @@ impl Default for Draft {
             cs2_note: String::new(),
             wire_test: None,
             tuning: None,
-            autostart: false,
             power_on_start: true,
             tapped: false,
         }
@@ -213,6 +210,8 @@ pub struct App {
     pub audio_prefs: RefCell<AudioPrefs>,
     pub draft: RefCell<Draft>,
     ui: RefCell<Option<Ui>>,
+    /// Whether the hub shows the light pages of `ui` now.
+    shown: Cell<bool>,
     timer: Timer,
     interval: Cell<Option<Duration>>,
     look: RefCell<Option<LightAction>>,
@@ -285,24 +284,20 @@ fn pace(lively: bool, watching: bool, minimized: bool, smooth: bool) -> Option<D
 }
 
 impl App {
-    /// Starts the background parts. `settings` replaces the file of the user, and then the old
-    /// app's settings are not imported either.
-    pub fn start(settings: Option<&Path>) -> Result<(), String> {
+    /// Starts the background parts with the settings file at `settings`; the room photo lies
+    /// next to it. `legacy` lets a missing file be filled from the old Flutter app. `notes` are
+    /// shown with the problems of the settings file.
+    pub fn start(settings: &Path, legacy: bool, notes: Vec<String>) -> Result<(), String> {
+        #[cfg(any(test, feature = "fake-light"))]
+        crate::fake::refuse_real(settings)?;
         let unreadable = |e: std::io::Error| {
             format!(
                 "Ayar dosyası okunamadı: {e}\n\nDosyayı kullanan başka program varsa kapat ve yeniden dene."
             )
         };
-        let path = match settings {
-            Some(path) => Ok(path.to_path_buf()),
-            None => store::default_path(),
-        };
-        let photo = path.as_ref().map(|p| p.with_file_name("room.png"));
-        let photo = photo.unwrap_or_default();
-        let opened = path.and_then(|path| match settings {
-            Some(_) => Store::open(path, None),
-            None => Store::open(path, Some(&store::legacy_path()?)),
-        });
+        let photo = settings.with_file_name("room.png");
+        let legacy = legacy.then(store::legacy_path).and_then(Result::ok);
+        let opened = Store::open(settings.to_path_buf(), legacy.as_deref());
         let (store, problems) = opened.map_err(unreadable)?;
         let mut problems: Vec<String> = problems.iter().map(|p| text::store_problem(p)).collect();
         let known = problems.len();
@@ -312,6 +307,7 @@ impl App {
         if problems.len() > known {
             store.backup().map_err(unreadable)?;
         }
+        problems.extend(notes);
         let engine = start_engine(store).map_err(|e| {
             format!("Işık denetimi başlatılamadı: {e}\n\nBilgisayarı yeniden başlat.")
         })?;
@@ -328,6 +324,7 @@ impl App {
             audio_prefs: RefCell::new(audio_prefs),
             draft: RefCell::default(),
             ui: RefCell::default(),
+            shown: Cell::new(false),
             timer: Timer::default(),
             interval: Cell::new(None),
             look: RefCell::default(),
@@ -357,51 +354,31 @@ impl App {
 
     // --- Window -------------------------------------------------------------------------
 
-    pub fn open_window(&self) {
-        let shown = match &*self.ui.borrow() {
-            Some(ui) => {
-                view::bring_to_front(&ui.window);
-                return;
-            }
-            None => AppWindow::new(),
-        };
-        let shown = shown.and_then(|window| {
-            let models = Models::attach(&window);
-            view::bind(&window);
-            window.window().on_close_requested(|| {
-                // The window cannot be destroyed from inside its own event.
-                Timer::single_shot(Duration::ZERO, || {
-                    with(App::close_window);
-                });
-                CloseRequestResponse::HideWindow
-            });
-            self.draft.borrow_mut().autostart = win::autostart();
-            self.draft.borrow_mut().power_on_start = self.light.settings().power_on_start;
-            self.ui.replace(Some(Ui { window, models }));
-            self.load_photo();
+    /// Shows the light pages in `window`. The window stays the hub's.
+    pub fn attach(&self, window: &AppWindow) {
+        if self.ui.borrow().is_some() {
+            return;
+        }
+        let models = Models::attach(window);
+        view::bind(window);
+        self.draft.borrow_mut().power_on_start = self.light.settings().power_on_start;
+        let window = window.clone_strong();
+        self.ui.replace(Some(Ui { window, models }));
+        self.load_photo();
+        self.refresh();
+    }
+
+    /// Whether the light pages are in sight; hidden ones run no timer and no screen copy.
+    pub fn show(&self, shown: bool) {
+        if self.shown.replace(shown) != shown {
             self.refresh();
-            let ui = self.ui.borrow();
-            let window = ui.as_ref().map(|ui| ui.window.clone_strong());
-            drop(ui);
-            window.map_or(Ok(()), |w| {
-                w.show()?;
-                view::bring_to_front(&w);
-                Ok(())
-            })
-        });
-        if let Err(e) = shown {
-            self.ui.take();
-            win::error_box(&format!(
-                "Pencere açılamadı: {e}\n\nIşık arka planda çalışmayı sürdürüyor. Uygulamadan çıkıp yeniden aç."
-            ));
         }
     }
 
-    /// Frees the whole interface. The engine, the music and the games go on.
-    pub fn close_window(&self) {
+    /// Frees the light pages. The engine, the music and the games go on.
+    pub fn detach(&self) {
+        self.shown.set(false);
         let Some(ui) = self.ui.take() else { return };
-        // Nothing is left to hide if this fails, because the window is dropped next.
-        let _ = ui.window.hide();
         drop(ui);
         self.sync_mirror();
         if self.draft.borrow().wire_test.is_some() {
@@ -416,12 +393,13 @@ impl App {
             draft.notice.clear();
         }
         self.refresh();
-        win::trim_memory();
     }
 
+    /// The light page in sight, if any.
     pub fn page(&self) -> Option<i32> {
         let ui = self.ui.borrow();
-        ui.as_ref().map(|ui| ui.window.global::<Shell>().get_page())
+        let ui = ui.as_ref().filter(|_| self.shown.get());
+        ui.map(|ui| ui.window.global::<Shell>().get_page())
     }
 
     // --- Keeping everything in line -----------------------------------------------------
@@ -441,7 +419,7 @@ impl App {
             game.sync(&self.game_prefs.borrow(), usable, music);
         }
         self.sync_audio(&snap, usable);
-        if let Some(ui) = &*self.ui.borrow() {
+        if let Some(ui) = self.ui.borrow().as_ref().filter(|_| self.shown.get()) {
             view::fill(self, ui, &snap);
         }
         self.sync_mirror();
@@ -578,11 +556,10 @@ impl App {
 
     /// Copies the screen into the room's monitor only while the room page is in sight.
     fn sync_mirror(&self) {
-        let wanted = self.ui.borrow().as_ref().is_some_and(|ui| {
-            ui.window.global::<Shell>().get_page() == ROOM_PAGE
-                && ui.window.global::<Room>().get_has_photo()
-                && !ui.window.window().is_minimized()
-        });
+        let wanted = self.page() == Some(ROOM_PAGE)
+            && self.ui.borrow().as_ref().is_some_and(|ui| {
+                ui.window.global::<Room>().get_has_photo() && !ui.window.window().is_minimized()
+            });
         // Tests never read the real screen; they show a picture of their own.
         if wanted == self.mirror.borrow().is_some() || (wanted && cfg!(test)) {
             return;
@@ -1363,17 +1340,6 @@ impl App {
         self.draft.borrow_mut().power_on_start = self.light.settings().power_on_start;
         self.report(saved);
     }
-
-    pub fn set_autostart(&self, on: bool) {
-        let result = win::set_autostart(on);
-        self.draft.borrow_mut().autostart = win::autostart();
-        self.say(match result {
-            Ok(()) => String::new(),
-            Err(e) => format!(
-                "Windows ile başlatma ayarı değiştirilemedi ({e}). Görev Yöneticisi, Başlangıç bölümünden dene."
-            ),
-        });
-    }
 }
 
 /// The schedule the editor describes, or what is missing.
@@ -1428,47 +1394,6 @@ pub fn new_id() -> String {
     // Nanoseconds are unique enough for things a person adds by hand.
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     format!("id{}", now.unwrap_or_default().as_nanos())
-}
-
-pub fn tray_checks() -> Checks {
-    with(|app| Checks {
-        light: app.light.snapshot().light.power == Some(true),
-        game: app.game_prefs.borrow().watch.enabled,
-        music: app.audio_prefs.borrow().on,
-    })
-    .unwrap_or_default()
-}
-
-pub fn tray_command(command: Command) {
-    match command {
-        Command::Quit => {
-            // Fails only when the loop has already ended.
-            let _ = slint::quit_event_loop();
-        }
-        Command::EndSession => {
-            // Windows gives no time for a message about a failed save.
-            let _ = App::stop();
-            let _ = slint::quit_event_loop();
-        }
-        Command::Open => {
-            with(App::open_window);
-        }
-        Command::Light => {
-            with(|app| {
-                app.toggle_power();
-                // There is no other place for a message while the window is closed.
-                if app.page().is_none() && !app.draft.borrow().notice.is_empty() {
-                    app.open_window();
-                }
-            });
-        }
-        Command::Game => {
-            with(|app| app.change_game(|p| p.watch.enabled = !p.watch.enabled));
-        }
-        Command::Music => {
-            with(|app| app.change_audio(|p| p.on = !p.on));
-        }
-    }
 }
 
 /// Which reaction colours the light now.
@@ -1570,7 +1495,7 @@ mod tests {
         let file = dir.0.join("settings.json");
         let original = r#"{"game":{"watch":5},"scenes":[]}"#;
         std::fs::write(&file, original).unwrap();
-        App::start(Some(&file)).unwrap();
+        App::start(&file, false, Vec::new()).unwrap();
         let backup = std::fs::read_to_string(dir.0.join("settings.json.bak"));
         assert_eq!(backup.unwrap(), original);
 

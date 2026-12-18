@@ -690,7 +690,6 @@ fn fill_device(app: &App, ui: &Ui, snap: &Snapshot) {
         device.set_tune_green(green);
         device.set_tune_blue(blue);
     }
-    device.set_autostart(draft.autostart);
     device.set_power_on_start(draft.power_on_start);
     device.set_diagnostics(diagnostics(app, snap).into());
 }
@@ -698,7 +697,7 @@ fn fill_device(app: &App, ui: &Ui, snap: &Snapshot) {
 /// For a bug report: no addresses, file paths, window titles or the CS2 key.
 fn diagnostics(app: &App, snap: &Snapshot) -> String {
     let mut out = format!(
-        "Lantern of Magic {}\nBluetooth: {:?}",
+        "Nyx {}\nBluetooth: {:?}",
         env!("CARGO_PKG_VERSION"),
         snap.radio
     );
@@ -1131,7 +1130,6 @@ fn bind_device(window: &AppWindow) {
         }
     });
     on!(device.on_test_wire, |app, i| app.test_wire(index(i)));
-    on!(device.on_set_autostart, |app, on| app.set_autostart(on));
     on!(device.on_set_power_on_start, |app, on| app
         .set_power_on_start(on));
 }

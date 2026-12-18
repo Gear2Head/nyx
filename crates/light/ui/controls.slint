@@ -703,3 +703,57 @@ export component Page {
         }
     }
 }
+
+// One entry of a side navigation.
+export component NavItem {
+    in property <string> text;
+    in property <int> index;
+    in property <int> count;
+    in property <bool> here;
+    callback go();
+    height: 36px;
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.here;
+    accessible-item-index: root.index;
+    accessible-item-count: root.count;
+    accessible-action-default => { root.go(); }
+    Rectangle {
+        x: 8px;
+        y: 2px;
+        width: parent.width - 16px;
+        height: parent.height - 4px;
+        border-radius: Theme.radius;
+        background: root.here ? Theme.hover : touch.has-hover ? Theme.hover.with-alpha(0.6) : transparent;
+        Body {
+            x: 10px;
+            width: parent.width - 20px;
+            height: 100%;
+            text: root.text;
+            font-weight: root.here ? 600 : 400;
+            color: root.here ? Theme.text : Theme.quiet;
+            overflow: elide;
+        }
+    }
+    if focus.has-focus: Rectangle {
+        x: 4px;
+        y: 2px;
+        width: parent.width - 8px;
+        height: parent.height - 4px;
+        border-width: 2px;
+        border-color: Theme.text;
+        border-radius: Theme.radius;
+    }
+    touch := TouchArea { clicked => { root.go(); } }
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.go();
+                return accept;
+            }
+            reject
+        }
+    }
+}

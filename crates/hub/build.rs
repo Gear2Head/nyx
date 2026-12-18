@@ -1,8 +1,6 @@
 use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
-    let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
-    slint_build::compile_with_config("ui/app.slint", config).expect("the interface compiles");
     resources();
 }
 
@@ -12,12 +10,12 @@ fn main() {
 /// it ever moves to MSVC.
 fn resources() {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
-    let icon = "assets/lantern.ico";
+    let icon = "assets/nyx.ico";
     println!("cargo:rerun-if-changed={icon}");
     let version = env::var("CARGO_PKG_VERSION").expect("cargo sets the version");
     let numbers = version.replace('.', ",");
     let script = format!(
-        r#"1 ICON "lantern.ico"
+        r#"1 ICON "nyx.ico"
 1 VERSIONINFO
 FILEVERSION {numbers},0
 PRODUCTVERSION {numbers},0
@@ -27,8 +25,8 @@ BEGIN
     BLOCK "041F04B0"
     BEGIN
       VALUE "CompanyName", "GearTech"
-      VALUE "FileDescription", "Lantern of Magic"
-      VALUE "ProductName", "Lantern of Magic"
+      VALUE "FileDescription", "Nyx"
+      VALUE "ProductName", "Nyx"
       VALUE "FileVersion", "{version}"
       VALUE "ProductVersion", "{version}"
     END
@@ -40,17 +38,17 @@ BEGIN
 END
 "#
     );
-    fs::copy(icon, out.join("lantern.ico")).expect("the icon exists");
-    fs::write(out.join("lantern.rc"), script).expect("OUT_DIR is writable");
+    fs::copy(icon, out.join("nyx.ico")).expect("the icon exists");
+    fs::write(out.join("nyx.rc"), script).expect("OUT_DIR is writable");
     // Relative names, because windres breaks on spaces in paths.
     let status = Command::new("windres")
         .current_dir(&out)
-        .args(["lantern.rc", "-O", "coff", "-o", "lantern.res.o"])
+        .args(["nyx.rc", "-O", "coff", "-o", "nyx.res.o"])
         .status()
         .expect("windres of the GNU toolchain is on PATH");
     assert!(status.success(), "windres failed");
     println!(
         "cargo:rustc-link-arg-bins={}",
-        out.join("lantern.res.o").display()
+        out.join("nyx.res.o").display()
     );
 }

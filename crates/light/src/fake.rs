@@ -61,6 +61,16 @@ pub fn start(store: Store, on_change: impl Fn() + Send + 'static) -> std::io::Re
     Ok(engine)
 }
 
+/// The fake lamp must never be saved into the settings of the real app.
+pub fn refuse_real(settings: &std::path::Path) -> Result<(), String> {
+    let lower = |p: &std::path::Path| std::path::PathBuf::from(p.to_string_lossy().to_lowercase());
+    let real = std::env::var_os("APPDATA").map(|a| std::path::Path::new(&a).join("GearTech"));
+    if real.is_some_and(|real| lower(settings).starts_with(lower(&real))) {
+        return Err("Sahte ışık gerçek ayar klasöründe çalışmaz.".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub struct FakeLight;
 
@@ -99,5 +109,18 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_fake_light_stays_out_of_the_real_settings() {
+        let appdata = std::env::var_os("APPDATA").unwrap();
+        let real = std::path::Path::new(&appdata).join("GearTech").join("Nyx");
+        assert!(super::refuse_real(&real.join("settings.json")).is_err());
+        let upper = real.to_string_lossy().to_uppercase();
+        assert!(super::refuse_real(std::path::Path::new(&upper)).is_err());
+        assert!(super::refuse_real(&std::env::temp_dir().join("settings.json")).is_ok());
     }
 }

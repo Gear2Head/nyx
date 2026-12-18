@@ -1,0 +1,208 @@
+//! Where the light's settings live, and their one-time copy from Lantern.
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+pub enum Source {
+    /// Given with `--settings`; nothing is imported.
+    File(PathBuf),
+    /// `%APPDATA%\GearTech\Nyx`, filled once from Lantern's folder.
+    Nyx { nyx: PathBuf, lantern: PathBuf },
+}
+
+/// What the light starts with.
+pub struct Prepared {
+    pub file: PathBuf,
+    /// Neither Nyx nor Lantern had settings, so the old Flutter app's may be read.
+    pub legacy: bool,
+    /// Files that could not be copied; the light starts without them.
+    pub problems: Vec<String>,
+}
+
+/// `%APPDATA%\GearTech\<name>`
+pub fn app_folder(name: &str) -> io::Result<PathBuf> {
+    let base = std::env::var_os("APPDATA")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "APPDATA is not set"))?;
+    Ok(PathBuf::from(base).join("GearTech").join(name))
+}
+
+/// A Nyx folder that cannot be made, or Lantern settings that cannot be copied, stop the start:
+/// the light would otherwise save empty settings and the copy would never be tried again.
+pub fn prepare(source: &Source) -> Result<Prepared, String> {
+    match source {
+        Source::File(file) => Ok(Prepared {
+            file: file.clone(),
+            legacy: false,
+            problems: Vec::new(),
+        }),
+        Source::Nyx { nyx, lantern } => import_lantern(nyx, lantern),
+    }
+}
+
+/// Copies Lantern's settings and room photo once, before Nyx has settings of its own. Lantern's
+/// files are only read.
+fn import_lantern(nyx: &Path, lantern: &Path) -> Result<Prepared, String> {
+    let file = nyx.join("settings.json");
+    let mut prepared = Prepared {
+        file: file.clone(),
+        legacy: false,
+        problems: Vec::new(),
+    };
+    let folder = |e: io::Error| {
+        format!("Nyx ayar klasörü oluşturulamadı: {e}\n\nDiskte yer olduğunu kontrol et.")
+    };
+    if file.try_exists().map_err(folder)? {
+        return Ok(prepared);
+    }
+    fs::create_dir_all(nyx).map_err(folder)?;
+    let photo = lantern.join("room.png");
+    if photo.is_file()
+        && let Err(e) = fs::copy(&photo, nyx.join("room.png"))
+    {
+        prepared
+            .problems
+            .push(format!("Lantern'in oda fotoğrafı kopyalanamadı ({e})."));
+    }
+    let old = lantern.join("settings.json");
+    if !old.is_file() {
+        prepared.legacy = true;
+        return Ok(prepared);
+    }
+    // The settings file comes last, so a copy that breaks off is tried again next time.
+    let part = nyx.join("settings.json.import");
+    fs::copy(&old, &part)
+        .and_then(|_| fs::rename(&part, &file))
+        .map_err(|e| {
+            format!(
+                "Lantern'in ayarları kopyalanamadı: {e}\n\nAyar dosyasını kullanan başka program varsa kapat ve Nyx'i yeniden aç. Lantern'in dosyaları değişmedi."
+            )
+        })?;
+    Ok(prepared)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("nyx-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn read(path: PathBuf) -> String {
+        fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn lantern_settings_are_copied_once_and_left_alone() {
+        let dir = TempDir::new("import");
+        let (nyx, lantern) = (dir.0.join("Nyx"), dir.0.join("Lantern"));
+        fs::create_dir_all(&lantern).unwrap();
+        fs::write(lantern.join("settings.json"), "{\"a\":1}").unwrap();
+        fs::write(lantern.join("room.png"), "photo").unwrap();
+        let prepared = import_lantern(&nyx, &lantern).unwrap();
+        assert!(prepared.problems.is_empty() && !prepared.legacy);
+        assert_eq!(prepared.file, nyx.join("settings.json"));
+        assert_eq!(read(nyx.join("settings.json")), "{\"a\":1}");
+        assert_eq!(read(nyx.join("room.png")), "photo");
+        assert!(!nyx.join("settings.json.import").exists());
+        assert_eq!(read(lantern.join("settings.json")), "{\"a\":1}");
+        assert_eq!(read(lantern.join("room.png")), "photo");
+
+        // Nyx has its own settings now; later Lantern changes stay out.
+        fs::write(lantern.join("settings.json"), "{\"a\":2}").unwrap();
+        let prepared = import_lantern(&nyx, &lantern).unwrap();
+        assert!(prepared.problems.is_empty() && !prepared.legacy);
+        assert_eq!(read(nyx.join("settings.json")), "{\"a\":1}");
+    }
+
+    #[test]
+    fn without_any_settings_the_old_app_is_asked() {
+        let dir = TempDir::new("import-none");
+        let (nyx, lantern) = (dir.0.join("Nyx"), dir.0.join("Lantern"));
+        let prepared = import_lantern(&nyx, &lantern).unwrap();
+        assert!(prepared.legacy && prepared.problems.is_empty());
+        assert!(nyx.is_dir() && !nyx.join("settings.json").exists());
+
+        // Only a photo: it is copied, and the old app is still asked.
+        fs::create_dir_all(&lantern).unwrap();
+        fs::write(lantern.join("room.png"), "photo").unwrap();
+        let prepared = import_lantern(&nyx, &lantern).unwrap();
+        assert!(prepared.legacy && prepared.problems.is_empty());
+        assert_eq!(read(nyx.join("room.png")), "photo");
+    }
+
+    #[test]
+    fn a_broken_off_copy_is_replaced() {
+        let dir = TempDir::new("import-stale");
+        let (nyx, lantern) = (dir.0.join("Nyx"), dir.0.join("Lantern"));
+        fs::create_dir_all(&nyx).unwrap();
+        fs::create_dir_all(&lantern).unwrap();
+        fs::write(nyx.join("settings.json.import"), "{\"half").unwrap();
+        fs::write(lantern.join("settings.json"), "{\"a\":1}").unwrap();
+        let prepared = import_lantern(&nyx, &lantern).unwrap();
+        assert!(prepared.problems.is_empty());
+        assert_eq!(read(nyx.join("settings.json")), "{\"a\":1}");
+        assert!(!nyx.join("settings.json.import").exists());
+    }
+
+    #[test]
+    fn unreadable_lantern_files_stop_only_for_the_settings() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TempDir::new("import-locked");
+        let (nyx, lantern) = (dir.0.join("Nyx"), dir.0.join("Lantern"));
+        fs::create_dir_all(&lantern).unwrap();
+        fs::write(lantern.join("settings.json"), "{\"a\":1}").unwrap();
+        fs::write(lantern.join("room.png"), "photo").unwrap();
+        let open_locked = |name: &str| {
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(lantern.join(name))
+                .unwrap()
+        };
+        let source = Source::Nyx {
+            nyx: nyx.clone(),
+            lantern: lantern.clone(),
+        };
+        // A photo that cannot be copied is only reported.
+        let photo = open_locked("room.png");
+        let settings = open_locked("settings.json");
+        // Settings that cannot be copied stop the start, before the light could save empty ones.
+        assert!(prepare(&source).is_err());
+        assert!(!nyx.join("settings.json").exists());
+        drop(settings);
+        let prepared = prepare(&source).unwrap();
+        assert_eq!(prepared.problems.len(), 1);
+        assert!(!prepared.legacy);
+        assert_eq!(read(nyx.join("settings.json")), "{\"a\":1}");
+        drop(photo);
+    }
+
+    #[test]
+    fn a_nyx_folder_that_cannot_be_made_is_fatal() {
+        let dir = TempDir::new("import-fatal");
+        // A file where the folder should be.
+        let nyx = dir.0.join("Nyx");
+        fs::write(&nyx, "").unwrap();
+        let source = Source::Nyx {
+            nyx: nyx.join("inner"),
+            lantern: dir.0.join("Lantern"),
+        };
+        assert!(prepare(&source).is_err());
+    }
+}

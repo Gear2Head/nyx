@@ -24,9 +24,14 @@ use slint::{
 use crate::{
     app::{self, App},
     fake::{LAMP, TempDir},
-    ui::{Device, Shell, StripState, Theme},
+    ui::{AppWindow, Device, Hub, Shell, StripState, Theme},
     view,
 };
+
+/// The Işık entry of the hub navigation.
+const HUB_LIGHT_PAGE: i32 = 1;
+/// The hub navigation and its line, left of the light pages.
+const NAV: f32 = 161.0;
 
 struct Offscreen(Rc<MinimalSoftwareWindow>);
 
@@ -42,8 +47,10 @@ struct Camera {
 }
 
 impl Camera {
+    /// `width` is that of the light pages; the hub navigation comes on top.
     fn size(&self, width: u32, height: u32) {
-        self.window.set_size(PhysicalSize::new(width, height));
+        self.window
+            .set_size(PhysicalSize::new(width + NAV as u32, height));
     }
 
     fn draw(&self) -> SharedPixelBuffer<Rgb8Pixel> {
@@ -137,7 +144,7 @@ fn every_page_is_drawn() {
         .map(|p| p.with_file_name("room.png"))
         .filter(|p| p.is_file())
         .is_some_and(|p| std::fs::copy(p, dir.0.join("room.png")).is_ok());
-    App::start(Some(&dir.0.join("settings.json"))).unwrap();
+    App::start(&dir.0.join("settings.json"), false, Vec::new()).unwrap();
     let camera = Camera { window, folder };
     let ready = |app: &App| {
         let devices = &app.light.snapshot().devices;
@@ -153,6 +160,8 @@ fn every_page_is_drawn() {
         period_seconds: 16,
         style: lantern_core::action::GradientStyle::Loop,
     };
+    let hub = AppWindow::new().unwrap();
+    hub.global::<Hub>().set_page(HUB_LIGHT_PAGE);
     app::with(|app| {
         let saved = app.light.update_settings(|s| {
             s.scenes = vec![
@@ -188,7 +197,9 @@ fn every_page_is_drawn() {
             orange.clone(),
             LightAction::Brightness { percent: 80 },
         ]);
-        app.open_window();
+        app.attach(&hub);
+        app.show(true);
+        hub.show().unwrap();
     });
     wait_for("the colour", |app| app.light.base_color().is_some());
     // The app reads it on a thread and hands it over through an event loop this test lacks.
@@ -371,7 +382,8 @@ fn every_page_is_drawn() {
     }
 
     the_mouse_and_the_keyboard_work(&camera);
-    app::with(App::close_window);
+    app::with(App::detach);
+    drop(hub);
     assert_eq!(app::with(App::page), Some(None));
     App::stop().unwrap();
 }
@@ -447,7 +459,7 @@ fn the_mouse_and_the_keyboard_work(camera: &Camera) {
     send(WindowEvent::WindowActiveChanged(true));
 
     // Green is a third of the way along the picker, full saturation at its top.
-    click(201.0 + 595.0 / 3.0, 165.0);
+    click(NAV + 201.0 + 595.0 / 3.0, 165.0);
     wait_for("the picked colour", |app| {
         app.light
             .base_color()
@@ -456,7 +468,7 @@ fn the_mouse_and_the_keyboard_work(camera: &Camera) {
 
     let before = camera.draw();
     send(WindowEvent::PointerScrolled {
-        position: LogicalPosition::new(500.0, 450.0),
+        position: LogicalPosition::new(NAV + 500.0, 450.0),
         delta_x: 0.0,
         delta_y: -120.0,
     });
@@ -465,7 +477,7 @@ fn the_mouse_and_the_keyboard_work(camera: &Camera) {
         "the wheel does not scroll the page"
     );
 
-    click(60.0, 172.0);
+    click(NAV + 60.0, 172.0);
     assert_eq!(page(), Some(1));
     let before = camera.draw();
     for _ in 0..60 {

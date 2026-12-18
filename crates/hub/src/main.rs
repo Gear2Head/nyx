@@ -1,27 +1,22 @@
 #![windows_subsystem = "windows"]
 
-mod app;
-#[cfg(any(test, feature = "fake-light"))]
-mod fake;
-mod game;
-mod room;
-mod scenefile;
-#[cfg(test)]
-mod shots;
-mod text;
+mod settings;
+mod shell;
 mod tray;
-mod tune;
-mod view;
 mod win;
-
-mod ui {
-    slint::include_modules!();
-}
 
 use std::path::PathBuf;
 
-use app::App;
+use nyx_light::app::App;
+use settings::Source;
 use tray::{Handlers, Tray};
+
+/// A measuring build never meets the strip, so it need not wait for Lantern.
+const LANTERN: fn() -> bool = if cfg!(feature = "fake-light") {
+    || false
+} else {
+    win::lantern_running
+};
 
 #[derive(Debug, Default, PartialEq)]
 struct Options {
@@ -47,23 +42,36 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Options
     Ok(options)
 }
 
+fn source(options: &Options) -> Result<Source, String> {
+    if let Some(file) = &options.settings {
+        return Ok(Source::File(file.clone()));
+    }
+    let folders = settings::app_folder("Nyx").and_then(|nyx| {
+        let lantern = settings::app_folder("Lantern")?;
+        Ok(Source::Nyx { nyx, lantern })
+    });
+    folders.map_err(|e| format!("Ayar klasörü bulunamadı: {e}"))
+}
+
 fn run(options: &Options) -> Result<(), String> {
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
         .select()
         .map_err(|e| format!("Pencere sistemi başlatılamadı: {e}"))?;
+    let source = source(options)?;
     let tray = Tray::new(&Handlers {
-        checks: app::tray_checks,
-        run: app::tray_command,
+        checks: shell::tray_checks,
+        run: shell::tray_command,
     })
     .map_err(|e| format!("Bildirim alanı simgesi eklenemedi: {e}"))?;
-    App::start(options.settings.as_deref())?;
+    shell::start_light(source, LANTERN)?;
     if !options.tray {
-        app::with(App::open_window);
+        shell::open(None);
     }
     let looped = slint::run_event_loop_until_quit();
     drop(tray);
+    shell::close();
     let saved = App::stop();
     looped.map_err(|e| format!("Uygulama beklenmedik şekilde durdu: {e}"))?;
     saved.map_err(|e| format!("Son ayarlar kaydedilemedi: {e}\n\nDiskte yer olduğunu kontrol et."))
@@ -76,7 +84,7 @@ fn main() {
     }
     let result = options(std::env::args_os().skip(1)).and_then(|o| run(&o));
     if let Err(e) = result {
-        win::error_box(&e);
+        nyx_light::win::error_box(&e);
     }
 }
 

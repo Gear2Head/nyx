@@ -1,14 +1,12 @@
-import { Theme, Drag, Body, Line, Note } from "theme.slint";
-import { Btn, Slider, Choice } from "controls.slint";
-import { Shell, Light, Music, Game, Plan, Device, StripState } from "state.slint";
+import { Theme, Body, Line, Note } from "theme.slint";
+import { Btn, Slider, Choice, NavItem } from "controls.slint";
+import { Shell, StripState } from "state.slint";
 import { LightPage } from "light.slint";
 import { MusicPage } from "music.slint";
 import { GamePage } from "game.slint";
 import { PlanPage } from "plan.slint";
 import { DevicePage } from "device.slint";
-import { Room, RoomView, RoomPage } from "room.slint";
-
-export { Theme, Drag, Shell, Light, Music, Game, Plan, Device, Room }
+import { RoomView, RoomPage } from "room.slint";
 
 // The light strip itself. It runs past both window edges; without a connection it is cut open
 // in the middle and the two ends hang loose.
@@ -47,75 +45,16 @@ component Strip inherits Rectangle {
     }
 }
 
-component NavItem {
-    in property <string> text;
-    in property <int> index;
-    private property <bool> here: Shell.page == root.index;
-    function go() {
-        Shell.page = root.index;
+// The pages of the light, as Lantern showed them in its own window.
+export component LightView inherits Rectangle {
+    function go(page: int) {
+        Shell.page = page;
         Shell.page-changed();
     }
-    height: 36px;
-    accessible-role: tab;
-    accessible-label: root.text;
-    accessible-item-selectable: true;
-    accessible-item-selected: root.here;
-    accessible-item-index: root.index;
-    accessible-item-count: 6;
-    accessible-action-default => { root.go(); }
-    Rectangle {
-        x: 8px;
-        y: 2px;
-        width: parent.width - 16px;
-        height: parent.height - 4px;
-        border-radius: Theme.radius;
-        background: root.here ? Theme.hover : touch.has-hover ? Theme.hover.with-alpha(0.6) : transparent;
-        Body {
-            x: 10px;
-            width: parent.width - 20px;
-            height: 100%;
-            text: root.text;
-            font-weight: root.here ? 600 : 400;
-            color: root.here ? Theme.text : Theme.quiet;
-            overflow: elide;
-        }
-    }
-    if focus.has-focus: Rectangle {
-        x: 4px;
-        y: 2px;
-        width: parent.width - 8px;
-        height: parent.height - 4px;
-        border-width: 2px;
-        border-color: Theme.text;
-        border-radius: Theme.radius;
-    }
-    touch := TouchArea { clicked => { root.go(); } }
-    focus := FocusScope {
-        focus-on-click: false;
-        key-pressed(event) => {
-            if (event.text == Key.Return || event.text == " ") {
-                root.go();
-                return accept;
-            }
-            reject
-        }
-    }
-}
-
-export component AppWindow inherits Window {
     function open-room() {
-        Shell.page = 5;
-        Shell.page-changed();
+        root.go(5);
     }
-    title: "Lantern of Magic";
-    icon: @image-url("../assets/window.png");
-    min-width: 820px;
-    min-height: 560px;
-    preferred-width: 1080px;
-    preferred-height: 720px;
     background: Theme.window;
-    default-font-family: "Segoe UI Variable";
-    default-font-size: Theme.body-size;
 
     VerticalLayout {
         Strip { }
@@ -174,12 +113,12 @@ export component AppWindow inherits Window {
                     padding-top: 12px;
                     alignment: start;
                     accessible-role: tab-list;
-                    NavItem { index: 0; text: "Işık"; }
-                    NavItem { index: 1; text: "Müzik"; }
-                    NavItem { index: 2; text: "Oyun"; }
-                    NavItem { index: 3; text: "Zamanlama"; }
-                    NavItem { index: 4; text: "Cihaz ve ayarlar"; }
-                    NavItem { index: 5; text: "Oda"; }
+                    NavItem { index: 0; count: 6; text: "Işık"; here: Shell.page == 0; go => { root.go(0); } }
+                    NavItem { index: 1; count: 6; text: "Müzik"; here: Shell.page == 1; go => { root.go(1); } }
+                    NavItem { index: 2; count: 6; text: "Oyun"; here: Shell.page == 2; go => { root.go(2); } }
+                    NavItem { index: 3; count: 6; text: "Zamanlama"; here: Shell.page == 3; go => { root.go(3); } }
+                    NavItem { index: 4; count: 6; text: "Cihaz ve ayarlar"; here: Shell.page == 4; go => { root.go(4); } }
+                    NavItem { index: 5; count: 6; text: "Oda"; here: Shell.page == 5; go => { root.go(5); } }
                 }
                 // The room in small; the Oda page shows it large.
                 if Shell.page != 5: VerticalLayout {

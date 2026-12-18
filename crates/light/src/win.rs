@@ -1,20 +1,16 @@
-//! The few Windows calls the app needs outside the tray.
+//! The few Windows calls the light pages need.
 
 use std::{ffi::OsString, io, os::windows::ffi::OsStringExt, path::PathBuf};
 
 use windows::{
     Win32::{
-        Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError, HANDLE, HWND},
+        Foundation::HWND,
         System::{
             Com::{
                 CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
                 CoTaskMemFree, CoUninitialize,
             },
-            Registry::{
-                HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
-                RegSetKeyValueW,
-            },
-            Threading::{CreateMutexW, GetCurrentProcess, SetProcessWorkingSetSize},
+            Threading::{GetCurrentProcess, SetProcessWorkingSetSize},
         },
         UI::Shell::{
             Common::COMDLG_FILTERSPEC, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT,
@@ -25,34 +21,13 @@ use windows::{
             SetForegroundWindow, ShowWindow, SystemParametersInfoW,
         },
     },
-    core::{BOOL, HRESULT, HSTRING, PCWSTR, w},
+    core::{BOOL, HRESULT, HSTRING, w},
 };
 
 pub fn error_box(text: &str) {
     // SAFETY: both strings live for the whole call.
     unsafe {
-        MessageBoxW(
-            None,
-            &HSTRING::from(text),
-            w!("Lantern of Magic"),
-            MB_OK | MB_ICONERROR,
-        );
-    }
-}
-
-/// Returns false when another instance already runs. The mutex lives as long as the process.
-pub fn claim_single_instance() -> bool {
-    // A measuring build must not meet the app that is in use.
-    let name = if cfg!(feature = "fake-light") {
-        w!("Local\\GearTech.Lantern.Fake")
-    } else {
-        w!("Local\\GearTech.Lantern")
-    };
-    // SAFETY: the name is a static string; the handle is kept open on purpose.
-    unsafe {
-        let mutex: windows::core::Result<HANDLE> = CreateMutexW(None, false, name);
-        // Without a mutex starting twice is the smaller harm.
-        mutex.is_err() || GetLastError() != ERROR_ALREADY_EXISTS
+        MessageBoxW(None, &HSTRING::from(text), w!("Nyx"), MB_OK | MB_ICONERROR);
     }
 }
 
@@ -85,52 +60,6 @@ pub fn animations_enabled() -> bool {
 pub fn trim_memory() {
     // SAFETY: the documented way to empty the working set of the own process.
     let _ = unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
-}
-
-const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const RUN_VALUE: PCWSTR = w!("Lantern of Magic");
-
-pub fn autostart() -> bool {
-    // SAFETY: only asks whether the value exists.
-    unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            RUN_KEY,
-            RUN_VALUE,
-            RRF_RT_REG_SZ,
-            None,
-            None,
-            None,
-        )
-    }
-    .is_ok()
-}
-
-pub fn set_autostart(on: bool) -> io::Result<()> {
-    let result = if on {
-        let exe = std::env::current_exe()?;
-        let command = HSTRING::from(format!("\"{}\" --tray", exe.display()));
-        // The terminating null is part of a REG_SZ value.
-        let bytes = (command.len() as u32 + 1) * 2;
-        // SAFETY: an HSTRING is null-terminated, so `bytes` bytes are readable.
-        unsafe {
-            RegSetKeyValueW(
-                HKEY_CURRENT_USER,
-                RUN_KEY,
-                RUN_VALUE,
-                REG_SZ.0,
-                Some(command.as_ptr().cast()),
-                bytes,
-            )
-        }
-    } else {
-        // SAFETY: both names are static strings.
-        match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE) } {
-            ERROR_FILE_NOT_FOUND => return Ok(()),
-            other => other,
-        }
-    };
-    result.ok().map_err(io::Error::from)
 }
 
 /// Shows the native open or save dialog for a JSON file. `None` when the user cancels.
