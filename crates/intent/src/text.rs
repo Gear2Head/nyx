@@ -120,10 +120,6 @@ const CASE: &[&str] = &[
     "yle", "ki", "ndan", "nden", "nda", "nde", "na", "ne", "ına", "ine", "una", "üne", "ını",
     "ini", "unu", "ünü", "si", "sı", "su", "sü", "ları", "leri", "lar", "ler",
 ];
-const NEG: &[&str] = &[
-    "mayin", "meyin", "masana", "mesene", "madan", "meden", "masin", "mesin", "miyorum", "miyor",
-    "ma", "me",
-];
 const NEG_WORDS: &[&str] = &[
     "sakin", "degil", "asla", "hayir", "etme", "etmeyin", "etmesene",
 ];
@@ -171,14 +167,9 @@ pub fn normalize(s: &str) -> String {
     words(s, false).join(" ")
 }
 
-/// True for negative or prohibitive verb forms ("kapatma", "kapatmasana", "sakın").
+/// Fixed negative words; verb forms ("kapatma", "kapatmasana") are checked against the table's verb roots.
 pub fn is_negative(folded: &str) -> bool {
     NEG_WORDS.contains(&folded)
-        || NEG.iter().any(|s| {
-            folded
-                .strip_suffix(s)
-                .is_some_and(|r| r.len() >= 3 || r == "et" || r == "ac")
-        })
 }
 
 pub fn fold_str(s: &str) -> String {

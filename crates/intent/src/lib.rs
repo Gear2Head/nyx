@@ -22,6 +22,8 @@ const MIN_SCORE: f32 = 0.7;
 const EXTRA_COST: f32 = 0.15;
 const SHORT_EXTRA: usize = 2;
 const MAX_VALUES: usize = 512;
+// nouns a leading owner word turns into someone else's thing ("bebeğin sesini", "komşu ışığını")
+const HEADS: &[&str] = &["ses", "isik", "led", "lamb"];
 const MARGIN: f32 = 0.1;
 const MAX_QUERY_WORDS: usize = 4;
 const MAX_QUERY_CHARS: usize = 64;
@@ -321,8 +323,11 @@ impl Intents {
                         self.vocab
                             .extend(k.iter().filter(|t| !t.starts_with('{')).cloned());
                         self.roots.extend(k.last().cloned());
-                        self.bigrams
-                            .extend(k.windows(2).filter(|w| w[1] == "ses").map(|w| w.join(" ")));
+                        self.bigrams.extend(
+                            k.windows(2)
+                                .filter(|w| HEADS.contains(&w[1].as_str()))
+                                .map(|w| w.join(" ")),
+                        );
                     }
                     Prep::Pattern(a, b) => {
                         self.vocab.extend(a.iter().chain(b).cloned());
@@ -343,20 +348,33 @@ impl Intents {
         Ok(())
     }
 
-    /// Negative form of a known verb ("kapatma", "kapatmasak"); "kapatmak" and nominal "-ması" stay positive.
+    /// Negative form of a known verb root: "kapatma", "kapatmasana", "kapatmıyorum". "kapatmak", the
+    /// nominal "-ması" and "-mayı" stay positive, and so do words that merely end in "me" ("ritme").
     fn is_negative(&self, f: &str) -> bool {
         text::is_negative(f)
             || f.char_indices().any(|(p, _)| {
-                if !(f[p..].starts_with("ma") || f[p..].starts_with("me")) {
+                let rest = &f[p..];
+                let after = if rest.starts_with("ma") || rest.starts_with("me") {
+                    &rest[2..]
+                } else if rest.starts_with("miyor") || rest.starts_with("muyor") {
+                    ""
+                } else {
                     return false;
-                }
-                let rest = &f[p + 2..];
-                p >= 2
-                    && !rest.starts_with('k')
-                    && !rest.starts_with("si")
-                    && !["yi", "ya", "ye", "yu"].contains(&rest)
-                    && self.roots.contains(&text::stem(&f[..p]))
+                };
+                let nominal = after.starts_with('k')
+                    || (after.starts_with("si") && after != "sin" && after != "siniz")
+                    || ["yi", "ya", "ye", "yu"].contains(&after);
+                p >= 2 && !nominal && self.roots.contains(&text::stem(&f[..p]))
             })
+    }
+
+    /// A word that may precede a device noun without owning it: table vocabulary, filler, a slot, or a
+    /// conjugated verb that ends the previous clause ("yatıyorum, ışıkları söndür").
+    fn known_word(&self, k: &str) -> bool {
+        k.starts_with('{')
+            || self.vocab.contains(k)
+            || NEUTRAL.contains(&k)
+            || ["yor", "yorum", "yoruz"].iter().any(|s| k.ends_with(s))
     }
 
     pub fn intent_count(&self) -> usize {
@@ -465,9 +483,9 @@ impl Intents {
             .enumerate()
             .map(|(n, (raw, cmd))| {
                 let neg = self.is_negative(&text::collapse(&text::fold_str(&cmd)))
-                    && !keys_of
-                        .get(n + 1)
-                        .is_some_and(|k| k.starts_with("list") || k == "mod");
+                    && !keys_of.get(n + 1).is_some_and(|k| {
+                        k.starts_with("list") || ["mod", "yap", "et"].contains(&k.as_str())
+                    });
                 Tok {
                     key: keys_of[n].clone(),
                     raw,
@@ -512,11 +530,12 @@ impl Intents {
         if neg_any || compound || keys.iter().any(|k| text::is_other_device(k)) {
             return None;
         }
-        // "spotify sesini kıs": a noun or genitive before "ses" means a per-app volume, not the master one
-        if keys
-            .windows(2)
-            .any(|w| w[1] == "ses" && !self.bigrams.contains(&w.join(" ")))
-        {
+        // "spotify sesini kıs", "bebek ışığı kapat": an owner or app word before the noun means another thing
+        if sub.windows(2).any(|w| {
+            HEADS.contains(&w[1].as_str())
+                && !self.bigrams.contains(&w.join(" "))
+                && !self.known_word(&w[0])
+        }) {
             return None;
         }
         let mut cands = Vec::new();

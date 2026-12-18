@@ -237,6 +237,66 @@ fn per_app_volume_and_compound() {
 }
 
 #[test]
+fn owner_words_before_light_nouns() {
+    let tb = t();
+    for s in [
+        "bebek ışığı kapat",
+        "komşu ışığı kapat",
+        "sokak ışıklarını kapat",
+        "annemin ışığını aç",
+    ] {
+        safe(&tb, s);
+    }
+    assert_eq!(tb.match_text("ışıkları kapat").unwrap().intent, "light.off");
+    assert_eq!(
+        tb.match_text("odanın ışığını aç").unwrap().intent,
+        "light.on"
+    );
+    assert_eq!(
+        tb.match_text("mavi ışık yak").unwrap().intent,
+        "light.color"
+    );
+}
+
+#[derive(Deserialize)]
+struct Row {
+    intent: String,
+    phrases: Vec<String>,
+}
+
+#[test]
+fn every_table_phrase_matches_its_own_intent() {
+    let rows: Vec<Row> = serde_json::from_str(include_str!("../data/phrases.tr.json")).unwrap();
+    let mut tb = t();
+    tb.set_query_values("scene.apply", &["gece".into()])
+        .unwrap();
+    let mut bad = Vec::new();
+    for r in &rows {
+        for p in &r.phrases {
+            let q = match r.intent.as_str() {
+                "scene.apply" => "gece",
+                "app.open" => "chrome",
+                _ => "lofi",
+            };
+            let text = p
+                .replace("{color}", "mavi")
+                .replace("{level}", "50")
+                .replace("{query}", q);
+            let got = tb.match_text(&text).map(|m| m.intent);
+            if got.as_deref() != Some(r.intent.as_str()) {
+                bad.push(format!("{p:?} -> {got:?} (want {})", r.intent));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} phrases fail:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+}
+
+#[test]
 fn query_values_are_bounded() {
     let mut tb = t();
     let many: Vec<String> = (0..513).map(|i| format!("sahne{i}")).collect();
