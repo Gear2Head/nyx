@@ -1,0 +1,193 @@
+use nyx_intent::{Intents, Slot, color, fold, key, level, normalize};
+use serde::Deserialize;
+use std::time::Instant;
+
+fn t() -> Intents {
+    Intents::builtin()
+}
+
+fn intent(s: &str) -> Option<String> {
+    t().match_text(s).map(|m| m.intent)
+}
+
+#[test]
+fn normalize_turkish_case() {
+    assert_eq!(normalize("İSTANBUL Işık"), "istanbul ışık");
+    assert_eq!(normalize("IŞIKLARI AÇ!"), "ışıkları aç");
+    assert_eq!(normalize("  ışıkları,   aç?? "), "ışıkları aç");
+    assert_eq!(normalize("i\u{307}ç"), "iç");
+    assert_eq!(normalize("youtube'da lofi aç"), "youtube lofi aç");
+    assert_eq!(normalize("%50"), "yüzde 50");
+}
+
+#[test]
+fn fold_and_keys() {
+    assert_eq!(fold("ışıkları"), "isiklari");
+    assert_eq!(key("ışıkları aç"), key("isiklari ac"));
+    assert_eq!(key("ışığı aç"), key("ışıkları aç"));
+    assert_eq!(key("ışıkları açar mısın"), "isik ac");
+    assert_eq!(key("ışıkları açarmısın"), "isik ac");
+    assert_eq!(key("açsana"), "ac");
+    assert_eq!(key("açın"), "ac");
+    assert_eq!(key("kapatır mısın"), "kapat");
+    assert_eq!(key("kapatırmısın"), "kapat");
+    assert_eq!(key("yapar"), "yap");
+    assert_eq!(key("lambayı"), "lamb");
+    assert_eq!(key("dur"), "dur");
+}
+
+#[test]
+fn color_parser() {
+    assert_eq!(color("kırmızı"), Some([255, 0, 0]));
+    assert_eq!(color("maviye çevir"), Some([0, 0, 255]));
+    assert_eq!(color("sıcak beyaz"), Some([255, 180, 107]));
+    assert_eq!(color("beyaz"), Some([255, 255, 255]));
+    assert_eq!(color("lacivert"), Some([0, 0, 128]));
+    assert_eq!(color("turkuaz"), Some([0, 229, 238]));
+    assert_eq!(color("masa"), None);
+}
+
+#[test]
+fn level_parser() {
+    assert_eq!(level("yüzde elli"), Some(50));
+    assert_eq!(level("%75"), Some(75));
+    assert_eq!(level("yarıya"), Some(50));
+    assert_eq!(level("full"), Some(100));
+    assert_eq!(level("yetmiş beş"), Some(75));
+    assert_eq!(level("30"), Some(30));
+    assert_eq!(level("yüzde yüz"), Some(100));
+    assert_eq!(level("101"), None);
+    assert_eq!(level("merhaba"), None);
+}
+
+#[test]
+fn exact_and_slots() {
+    let m = t().match_text("ışıkları aç").unwrap();
+    assert_eq!((m.intent.as_str(), m.score), ("light.on", 1.0));
+    let m = t().match_text("ışığı sıcak beyaz yap").unwrap();
+    assert_eq!(m.intent, "light.color");
+    assert_eq!(m.slots["color"], Slot::Color([255, 180, 107]));
+    let m = t().match_text("parlaklığı yüzde elli yap").unwrap();
+    assert_eq!(
+        (m.intent.as_str(), &m.slots["level"]),
+        ("light.brightness", &Slot::Level(50))
+    );
+    assert!(m.reply.is_some());
+    let m = t().match_text("Spotify'da Tarkan çal").unwrap();
+    assert_eq!(m.intent, "spotify.play");
+    assert_eq!(m.slots["query"], Slot::Text("tarkan".into()));
+    let m = t().match_text("youtube'da lofi hip hop aç").unwrap();
+    assert_eq!(
+        (m.intent.as_str(), &m.slots["query"]),
+        ("youtube.search", &Slot::Text("lofi hip hop".into()))
+    );
+    let m = t().match_text("krom aç").unwrap();
+    assert_eq!(
+        (m.intent.as_str(), &m.slots["query"]),
+        ("app.open", &Slot::Text("chrome".into()))
+    );
+    assert_eq!(intent("youtube aç").as_deref(), Some("app.open"));
+    assert_eq!(intent("gece sahnesini aç").as_deref(), Some("scene.apply"));
+}
+
+#[test]
+fn fuzzy_and_ascii() {
+    assert_eq!(intent("ışıkları açarmısın").as_deref(), Some("light.on"));
+    assert_eq!(intent("isiklari ac").as_deref(), Some("light.on"));
+    assert_eq!(intent("ISIKLARI KAPAT").as_deref(), Some("light.off"));
+    let m = t().match_text("kırmızı yap ışığı").unwrap();
+    assert_eq!(m.intent, "light.color");
+    assert_eq!(m.slots["color"], Slot::Color([255, 0, 0]));
+    let m = t().match_text("ışıkları kapt").unwrap();
+    assert!(m.intent == "light.off" && m.score < 1.0);
+}
+
+#[test]
+fn no_match() {
+    for s in [
+        "bugün hava nasıl olacak",
+        "",
+        "   ",
+        "kapat",
+        "x".repeat(300).as_str(),
+        "{color} {query}",
+    ] {
+        assert_eq!(intent(s), None, "{s:?}");
+    }
+}
+
+#[test]
+fn override_wins() {
+    let mut tb = t();
+    tb.merge_json(r#"[{"intent":"custom.x","phrases":["ışıkları aç","disko"],"reply":"hop"}]"#)
+        .unwrap();
+    let m = tb.match_text("ışıkları aç").unwrap();
+    assert_eq!(
+        (m.intent.as_str(), m.reply.as_deref()),
+        ("custom.x", Some("hop"))
+    );
+    assert_eq!(tb.match_text("disko").unwrap().intent, "custom.x");
+    assert_eq!(tb.match_text("ışıkları kapat").unwrap().intent, "light.off");
+    assert!(
+        tb.merge_json(r#"[{"intent":"a","phrases":["{bogus} aç"]}]"#)
+            .is_err()
+    );
+    assert!(tb.merge_json("not json").is_err());
+    assert!(Intents::load(Some(std::path::Path::new("Z:/does/not/exist.json"))).is_ok());
+}
+
+#[test]
+fn speed() {
+    let tb = t();
+    println!(
+        "intents {} phrases {}",
+        tb.intent_count(),
+        tb.phrase_count()
+    );
+    let n = 2000;
+    let s = Instant::now();
+    for _ in 0..n {
+        std::hint::black_box(tb.match_text("bugün hava durumu nasıl olacak acaba"));
+        std::hint::black_box(tb.match_text("ışıkları kapt"));
+    }
+    let per = s.elapsed() / (2 * n);
+    println!("match avg {per:?}");
+    if !cfg!(debug_assertions) {
+        assert!(per.as_micros() < 1000, "{per:?}");
+    }
+}
+
+#[derive(Deserialize)]
+struct Case {
+    text: String,
+    intent: Option<String>,
+}
+
+#[test]
+fn corpus() {
+    let cases: Vec<Case> =
+        serde_json::from_str(include_str!("../testdata/test_utterances.tr.json")).unwrap();
+    let tb = t();
+    let (mut pos, mut hit, mut fp) = (0, 0, 0);
+    for c in &cases {
+        let got = tb.match_text(&c.text).map(|m| m.intent);
+        match &c.intent {
+            Some(want) => {
+                pos += 1;
+                if got.as_ref() == Some(want) {
+                    hit += 1;
+                } else {
+                    println!("MISS {:?} want {want} got {got:?}", c.text);
+                }
+            }
+            None if got.is_some() => {
+                fp += 1;
+                println!("FALSE+ {:?} got {got:?}", c.text);
+            }
+            None => {}
+        }
+    }
+    println!("accuracy {hit}/{pos} false positives {fp}");
+    assert!(hit * 10 >= pos * 9, "accuracy {hit}/{pos}");
+    assert_eq!(fp, 0);
+}

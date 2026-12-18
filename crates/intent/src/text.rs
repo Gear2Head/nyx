@@ -1,0 +1,227 @@
+use std::sync::OnceLock;
+
+const NOUN: &[(&str, usize)] = &[
+    ("larini", 3),
+    ("lerini", 3),
+    ("lari", 3),
+    ("leri", 3),
+    ("lar", 3),
+    ("ler", 3),
+    ("ini", 3),
+    ("unu", 3),
+    ("ina", 3),
+    ("ine", 3),
+    ("una", 3),
+    ("une", 3),
+    ("yi", 3),
+    ("yu", 3),
+    ("ya", 3),
+    ("ye", 3),
+    ("i", 3),
+    ("u", 3),
+    ("a", 4),
+    ("e", 4),
+];
+const VERB: &[(&str, usize)] = &[
+    ("sana", 2),
+    ("sene", 2),
+    ("iver", 2),
+    ("uver", 2),
+    ("abilir", 2),
+    ("ebilir", 2),
+    ("yabilir", 2),
+    ("yebilir", 2),
+    ("abilirsin", 2),
+    ("ebilirsin", 2),
+    ("alim", 2),
+    ("elim", 2),
+    ("in", 2),
+    ("ar", 2),
+    ("er", 2),
+    ("ir", 2),
+    ("ur", 2),
+];
+const STOP: &[&str] = &[
+    "da", "de", "ta", "te", "mi", "mu", "misin", "musun", "misiniz", "musunuz", "lutfen", "bana",
+    "hadi", "sey", "bi", "ya", "acaba", "zahmet", "rica", "edersen", "bakalim", "biraz", "simdi",
+    "su",
+];
+const BRANDS: &[&str] = &["youtube", "spotify"];
+
+pub fn tr_lower(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            'İ' => o.push('i'),
+            'I' => o.push('ı'),
+            '\u{307}' => {}
+            _ => o.extend(c.to_lowercase()),
+        }
+    }
+    o
+}
+
+/// Lowercased words; apostrophe drops the attached suffix ("youtube'da" -> "youtube").
+pub fn words(s: &str, placeholders: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    let (mut cur, mut skip) = (String::new(), false);
+    for c in tr_lower(s).chars().chain([' ']) {
+        if c.is_alphanumeric() || (placeholders && (c == '{' || c == '}')) {
+            if !skip {
+                cur.push(c);
+            }
+        } else if c == '\'' || c == '’' {
+            skip = true;
+        } else {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            if c == '%' {
+                out.push("yüzde".into());
+            }
+            skip = false;
+        }
+    }
+    out
+}
+
+pub fn normalize(s: &str) -> String {
+    words(s, false).join(" ")
+}
+
+fn fold_str(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'ı' | 'î' => 'i',
+            'ş' => 's',
+            'ç' => 'c',
+            'ğ' => 'g',
+            'ö' => 'o',
+            'ü' | 'û' => 'u',
+            'â' => 'a',
+            _ => c,
+        })
+        .collect()
+}
+
+pub fn fold(s: &str) -> String {
+    fold_str(&normalize(s))
+}
+
+fn suffixes() -> &'static [(String, usize)] {
+    static T: OnceLock<Vec<(String, usize)>> = OnceLock::new();
+    T.get_or_init(|| {
+        let mut v: Vec<_> = NOUN
+            .iter()
+            .chain(VERB)
+            .map(|&(s, m)| (s.to_string(), m))
+            .collect();
+        for a in ["ar", "er", "ir", "ur", ""] {
+            for q in ["misin", "musun", "misiniz", "musunuz"] {
+                v.push((format!("{a}{q}"), 2));
+            }
+        }
+        v.sort_by_key(|(s, _)| std::cmp::Reverse(s.len()));
+        v
+    })
+}
+
+/// Strips common Turkish suffixes from one folded token.
+pub fn stem(tok: &str) -> String {
+    if tok.starts_with('{') {
+        return tok.into();
+    }
+    if tok.starts_with(|c: char| c.is_ascii_digit()) {
+        let n = tok.bytes().take_while(u8::is_ascii_digit).count();
+        return if tok.len() - n <= 3 {
+            tok[..n].into()
+        } else {
+            tok.into()
+        };
+    }
+    let mut t = tok.to_string();
+    for _ in 0..3 {
+        let Some((s, _)) = suffixes()
+            .iter()
+            .find(|(s, m)| t.len() >= s.len() + m && t.ends_with(s.as_str()))
+        else {
+            break;
+        };
+        t.truncate(t.len() - s.len());
+        // vowel-initial suffix softens k to g (ışık -> ışığı)
+        if s.starts_with(['a', 'e', 'i', 'o', 'u']) && t.ends_with('g') {
+            t.pop();
+            t.push('k');
+        }
+    }
+    t
+}
+
+pub fn lev(a: &[u8], b: &[u8], row: &mut Vec<usize>) -> usize {
+    row.clear();
+    row.extend(0..=b.len());
+    for (i, &ca) in a.iter().enumerate() {
+        let mut prev = row[0];
+        row[0] = i + 1;
+        for (j, &cb) in b.iter().enumerate() {
+            let cur = row[j + 1];
+            row[j + 1] = (prev + usize::from(ca != cb)).min(row[j] + 1).min(cur + 1);
+            prev = cur;
+        }
+    }
+    row[b.len()]
+}
+
+/// Typo-tolerant token similarity in 0..=1; short tokens must match exactly.
+pub fn similar(a: &str, b: &str, row: &mut Vec<usize>) -> f32 {
+    if a == b {
+        return 1.0;
+    }
+    let max = a.len().max(b.len());
+    let allow = match max {
+        0..=3 => 0,
+        4..=7 => 1,
+        _ => 2,
+    };
+    if a.len().abs_diff(b.len()) > allow {
+        return 0.0;
+    }
+    let d = lev(a.as_bytes(), b.as_bytes(), row);
+    if d <= allow {
+        1.0 - d as f32 / max as f32
+    } else {
+        0.0
+    }
+}
+
+/// Brand names arrive with case suffixes and typos ("youtubda", "spotfyda").
+fn brand(f: &str) -> Option<&'static str> {
+    let mut row = Vec::new();
+    BRANDS.iter().copied().find(|b| {
+        ["", "da", "de", "dan", "den"].iter().any(|s| {
+            f.strip_suffix(s)
+                .is_some_and(|r| r.len() >= 5 && lev(r.as_bytes(), b.as_bytes(), &mut row) <= 1)
+        })
+    })
+}
+
+/// Matching key of one raw word; empty for filler words.
+pub fn key_token(raw: &str) -> String {
+    let f = fold_str(raw);
+    if STOP.contains(&f.as_str()) {
+        String::new()
+    } else if let Some(b) = brand(&f) {
+        b.into()
+    } else {
+        stem(&f)
+    }
+}
+
+pub fn key(s: &str) -> String {
+    let k: Vec<_> = words(s, false)
+        .iter()
+        .map(|w| key_token(w))
+        .filter(|k| !k.is_empty())
+        .collect();
+    k.join(" ")
+}
