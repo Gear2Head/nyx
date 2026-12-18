@@ -1,0 +1,470 @@
+use nyx_intent::{Intents, Slot, color, fold, key, level, normalize};
+use serde::Deserialize;
+use std::time::Instant;
+
+fn t() -> Intents {
+    Intents::builtin()
+}
+
+fn intent(s: &str) -> Option<String> {
+    t().match_text(s).map(|m| m.intent)
+}
+
+#[test]
+fn normalize_turkish_case() {
+    assert_eq!(normalize("İSTANBUL Işık"), "istanbul ışık");
+    assert_eq!(normalize("IŞIKLARI AÇ!"), "ışıkları aç");
+    assert_eq!(normalize("  ışıkları,   aç?? "), "ışıkları aç");
+    assert_eq!(normalize("i\u{307}ç"), "iç");
+    assert_eq!(normalize("youtube'da lofi aç"), "youtube lofi aç");
+    assert_eq!(normalize("%50"), "yüzde 50");
+}
+
+#[test]
+fn fold_and_keys() {
+    assert_eq!(fold("ışıkları"), "isiklari");
+    assert_eq!(key("ışıkları aç"), key("isiklari ac"));
+    assert_eq!(key("ışığı aç"), key("ışıkları aç"));
+    assert_eq!(key("ışıkları açar mısın"), "isik ac");
+    assert_eq!(key("ışıkları açarmısın"), "isik ac");
+    assert_eq!(key("açsana"), "ac");
+    assert_eq!(key("açın"), "ac");
+    assert_eq!(key("kapatır mısın"), "kapat");
+    assert_eq!(key("kapatırmısın"), "kapat");
+    assert_eq!(key("yapar"), "yap");
+    assert_eq!(key("lambayı"), "lamb");
+    assert_eq!(key("dur"), "dur");
+}
+
+#[test]
+fn color_parser() {
+    assert_eq!(color("kırmızı"), Some([255, 0, 0]));
+    assert_eq!(color("maviye çevir"), Some([0, 0, 255]));
+    assert_eq!(color("sıcak beyaz"), Some([255, 180, 107]));
+    assert_eq!(color("beyaz"), Some([255, 255, 255]));
+    assert_eq!(color("lacivert"), Some([0, 0, 128]));
+    assert_eq!(color("turkuaz"), Some([0, 229, 238]));
+    assert_eq!(color("masa"), None);
+}
+
+#[test]
+fn level_parser() {
+    assert_eq!(level("yüzde elli"), Some(50));
+    assert_eq!(level("%75"), Some(75));
+    assert_eq!(level("yarıya"), Some(50));
+    assert_eq!(level("full"), Some(100));
+    assert_eq!(level("yetmiş beş"), Some(75));
+    assert_eq!(level("30"), Some(30));
+    assert_eq!(level("yüzde yüz"), Some(100));
+    assert_eq!(level("101"), None);
+    assert_eq!(level("merhaba"), None);
+}
+
+#[test]
+fn exact_and_slots() {
+    let m = t().match_text("ışıkları aç").unwrap();
+    assert_eq!((m.intent.as_str(), m.score), ("light.on", 1.0));
+    let m = t().match_text("ışığı sıcak beyaz yap").unwrap();
+    assert_eq!(m.intent, "light.color");
+    assert_eq!(m.slots["color"], Slot::Color([255, 180, 107]));
+    let m = t().match_text("parlaklığı yüzde elli yap").unwrap();
+    assert_eq!(
+        (m.intent.as_str(), &m.slots["level"]),
+        ("light.brightness", &Slot::Level(50))
+    );
+    assert!(m.reply.is_some());
+    let m = t().match_text("Spotify'da Tarkan çal").unwrap();
+    assert_eq!(m.intent, "spotify.play");
+    assert_eq!(m.slots["query"], Slot::Text("tarkan".into()));
+    let m = t().match_text("youtube'da lofi hip hop aç").unwrap();
+    assert_eq!(
+        (m.intent.as_str(), &m.slots["query"]),
+        ("youtube.search", &Slot::Text("lofi hip hop".into()))
+    );
+    let m = t().match_text("krom aç").unwrap();
+    assert_eq!(
+        (m.intent.as_str(), &m.slots["query"]),
+        ("app.open", &Slot::Text("chrome".into()))
+    );
+    assert_eq!(intent("youtube aç").as_deref(), Some("app.open"));
+    let mut tb = t();
+    assert_eq!(tb.match_text("gece sahnesini aç"), None);
+    tb.set_query_values("scene.apply", &["gece".into()])
+        .unwrap();
+    assert_eq!(
+        tb.match_text("gece sahnesini aç").unwrap().intent,
+        "scene.apply"
+    );
+}
+
+#[test]
+fn fuzzy_and_ascii() {
+    assert_eq!(intent("ışıkları açarmısın").as_deref(), Some("light.on"));
+    assert_eq!(intent("isiklari ac").as_deref(), Some("light.on"));
+    assert_eq!(intent("ISIKLARI KAPAT").as_deref(), Some("light.off"));
+    let m = t().match_text("kırmızı yap ışığı").unwrap();
+    assert_eq!(m.intent, "light.color");
+    assert_eq!(m.slots["color"], Slot::Color([255, 0, 0]));
+    let m = t().match_text("ışıkları kapt").unwrap();
+    assert!(m.intent == "light.off" && m.score < 1.0);
+}
+
+#[test]
+fn no_match() {
+    for s in [
+        "bugün hava nasıl olacak",
+        "",
+        "   ",
+        "kapat",
+        "x".repeat(300).as_str(),
+        "{color} {query}",
+    ] {
+        assert_eq!(intent(s), None, "{s:?}");
+    }
+}
+
+fn safe(tb: &Intents, s: &str) {
+    let m = tb.match_text(s);
+    assert!(m.is_none(), "{s:?} -> {m:?}");
+}
+
+#[test]
+fn probes_never_act() {
+    let mut tb = t();
+    tb.set_query_values("scene.apply", &["gece".into(), "film".into()])
+        .unwrap();
+    for s in [
+        "saniye bekle",
+        "bu filmdeki aşk sahnesi",
+        "sahne rm -rf / yap",
+        "san bekle",
+        "sahneyi yap",
+        "sahne kırmızı yap",
+        "ışıkları kapatma",
+        "sakın ışıkları kapatma",
+        "ışıkları kapatmasana",
+        "ışıkları kapatmayın",
+        "ışıkları kapatmak istemiyorum",
+        "sesi kısma",
+        "şarkıyı geçme",
+        "oyunu kapat",
+        "ışıkları ac\u{327}ma",
+        "ışık aç'ma",
+        "spotify'da çal",
+        "parlaklığı yüzde yap",
+        "ışığı yüzde elli kırmızı yap",
+        "rengi değiştir",
+    ] {
+        safe(&tb, s);
+    }
+    let m = tb.match_text("şey bi saniye şarkıyı duraklatır mısın");
+    assert!(m.is_none_or(|m| m.intent == "media.pause"));
+    let m = tb.match_text("sahnede ışıkları kapat");
+    assert!(m.is_none_or(|m| m.intent == "light.off"));
+    let m = tb.match_text("hadi normal sabit ışığa geri dönelim");
+    assert!(m.is_none_or(|m| m.intent == "mode.off"));
+    let m = tb.match_text("sesi yüzde otuz yap");
+    assert!(m.is_none_or(|m| m.intent.starts_with("volume")));
+}
+
+#[test]
+fn negation_cannot_be_bypassed() {
+    let mut tb = t();
+    for s in [
+        "ışıkları kapatmaa",
+        "ışıkları kapatmmaa",
+        "sesi kısmaa",
+        "ışıkları yakmaa",
+        "şarkıyı geçmee",
+        "müziği çalma",
+        "müzik çalma",
+        "şarkı çalma",
+        "müziği oynatma",
+        "ekranı yansıtma",
+        "ışıkları kapatmasak",
+        "ışıkları kapatmadan",
+        "ışıklar kapanmasınlar",
+        "ışıklar kapanmasın",
+        "ışıkları kapatmasınlar",
+        "ışıkları kapatmaya",
+        "ışıkları kapatmaya gerek yok",
+        "ışıkları kapamta",
+        "ışıkları kapatmamk",
+    ] {
+        safe(&tb, s);
+    }
+    // a user phrase never turns a negation into a command
+    tb.merge_json(r#"[{"intent":"x.y","phrases":["müziği çalma"]}]"#)
+        .unwrap();
+    assert_ne!(
+        tb.match_text("müziği çalma").map(|m| m.intent).as_deref(),
+        Some("media.play")
+    );
+    for s in [
+        "ekran yansıtma modunu aç",
+        "ekran yansıtmayı başlat",
+        "ışıkları kapatmayı bırak",
+    ] {
+        let m = t().match_text(s);
+        assert!(m.is_none_or(|m| m.intent != "light.off"), "{s}");
+    }
+    assert_eq!(
+        t().match_text("ekran yansıtma modunu aç").unwrap().intent,
+        "mode.screen"
+    );
+    assert_eq!(
+        t().match_text("spotify'da rock çalma listesini aç")
+            .map(|m| m.intent)
+            .as_deref(),
+        Some("spotify.play")
+    );
+    let m = t().match_text("ışıkları kapatmak istiyorum");
+    assert!(m.is_none_or(|m| m.intent == "light.off"));
+}
+
+#[test]
+fn per_app_volume_and_compound() {
+    let tb = t();
+    for s in [
+        "spotify sesini kıs",
+        "discord sesini kıs",
+        "bebeğin sesini kıs",
+        "ışığı yüzde elli yap ve sesi kıs",
+        "ışığı mavi kırmızı yap",
+        "ışıkları aç ama sesi kıs",
+        "ışığı yüzde yirmi yüzde elli yap",
+    ] {
+        safe(&tb, s);
+    }
+    assert_eq!(tb.match_text("sesi kıs").unwrap().intent, "volume.down");
+    assert_eq!(
+        tb.match_text("bilgisayarın sesini kıs").unwrap().intent,
+        "volume.down"
+    );
+}
+
+#[test]
+fn owner_words_before_light_nouns() {
+    let tb = t();
+    for s in [
+        "bebek ışığı kapat",
+        "komşu ışığı kapat",
+        "sokak ışıklarını kapat",
+        "annemin ışığını aç",
+    ] {
+        safe(&tb, s);
+    }
+    assert_eq!(tb.match_text("ışıkları kapat").unwrap().intent, "light.off");
+    assert_eq!(
+        tb.match_text("parlaklık yüzde elli").unwrap().intent,
+        "light.brightness"
+    );
+    assert_eq!(
+        tb.match_text("odanın ışığını aç").unwrap().intent,
+        "light.on"
+    );
+    assert_eq!(
+        tb.match_text("mavi ışık yak").unwrap().intent,
+        "light.color"
+    );
+}
+
+#[derive(Deserialize)]
+struct Row {
+    intent: String,
+    phrases: Vec<String>,
+}
+
+#[test]
+fn every_table_phrase_matches_its_own_intent() {
+    let rows: Vec<Row> = serde_json::from_str(include_str!("../data/phrases.tr.json")).unwrap();
+    let mut tb = t();
+    tb.set_query_values("scene.apply", &["gece".into()])
+        .unwrap();
+    let mut bad = Vec::new();
+    for r in &rows {
+        for p in &r.phrases {
+            let q = match r.intent.as_str() {
+                "scene.apply" => "gece",
+                "app.open" => "chrome",
+                _ => "lofi",
+            };
+            let text = p
+                .replace("{color}", "mavi")
+                .replace("{level}", "50")
+                .replace("{query}", q);
+            let got = tb.match_text(&text).map(|m| m.intent);
+            if got.as_deref() != Some(r.intent.as_str()) {
+                bad.push(format!("{p:?} -> {got:?} (want {})", r.intent));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} phrases fail:\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+}
+
+#[test]
+fn query_values_are_bounded() {
+    let mut tb = t();
+    let many: Vec<String> = (0..513).map(|i| format!("sahne{i}")).collect();
+    assert!(tb.set_query_values("scene.apply", &many).is_err());
+    assert!(tb.set_query_values("scene.apply", &many[..512]).is_ok());
+    assert_eq!(
+        tb.match_text("sahne7 sahnesini aç").unwrap().intent,
+        "scene.apply"
+    );
+}
+
+#[test]
+fn near_miss_nulls() {
+    let mut tb = t();
+    tb.set_query_values("scene.apply", &["gece".into()])
+        .unwrap();
+    for s in [
+        "ışıkları kapatma lütfen",
+        "lambayı açma",
+        "sesi artırma",
+        "müziği durdurma",
+        "şarkıyı atlama",
+        "oyun modunu açma",
+        "ekran modunu kapatma",
+        "kırmızı yapma ışığı",
+        "sakın sus",
+        "asla dur",
+        "televizyonu aç",
+        "klimayı kapat",
+        "kapıyı kilitle",
+        "ocağı yak",
+        "arabanın sesini aç",
+        "telefonun ışığını yak",
+        "hava durumu nasıl",
+        "bana bir fıkra anlat",
+        "şu an dışarıda hava kaç derece",
+        "kaç saat uyudum acaba",
+        "ışık hızı kaç km",
+        "yarın saat kaçta toplantı var",
+        "çamaşır makinesini çalıştır",
+        "youtube'dan para kazanmak istiyorum",
+        "spotify abonelik ücreti kaç",
+        "sesli mesaj gönder",
+        "gece sahnesini ekle",
+        "sahneye çık",
+        "rk",
+        "?!",
+    ] {
+        safe(&tb, s);
+    }
+}
+
+#[test]
+fn query_limits() {
+    let tb = t();
+    assert_eq!(tb.match_text("spotify'da bir iki üç dört beş çal"), None);
+    assert!(
+        tb.match_text(&format!("spotify'da {} çal", "a".repeat(70)))
+            .is_none()
+    );
+    let m = tb.match_text("spotify'da rock'n'roll çal").unwrap();
+    assert_eq!(m.slots["query"], Slot::Text("rock'n'roll".into()));
+    let m = tb.match_text("youtube'da kedi videoları aç").unwrap();
+    assert_eq!(m.slots["query"], Slot::Text("kedi videoları".into()));
+}
+
+#[test]
+fn override_missing_vs_broken() {
+    assert!(Intents::load(Some(std::path::Path::new("Z:/does/not/exist.json"))).is_ok());
+    let dir = std::env::temp_dir().join("nyx_intent_dir_test");
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(Intents::load(Some(&dir)).is_err());
+}
+
+#[test]
+fn override_wins() {
+    let mut tb = t();
+    tb.merge_json(r#"[{"intent":"custom.x","phrases":["ışıkları aç","disko"],"reply":"hop"}]"#)
+        .unwrap();
+    let m = tb.match_text("ışıkları aç").unwrap();
+    assert_eq!(
+        (m.intent.as_str(), m.reply.as_deref()),
+        ("custom.x", Some("hop"))
+    );
+    assert_eq!(tb.match_text("disko").unwrap().intent, "custom.x");
+    assert_eq!(tb.match_text("ışıkları kapat").unwrap().intent, "light.off");
+    assert!(
+        tb.merge_json(r#"[{"intent":"a","phrases":["{bogus} aç"]}]"#)
+            .is_err()
+    );
+    assert!(tb.merge_json("not json").is_err());
+}
+
+#[test]
+fn speed() {
+    let tb = t();
+    println!(
+        "intents {} phrases {}",
+        tb.intent_count(),
+        tb.phrase_count()
+    );
+    let n = 2000;
+    let s = Instant::now();
+    for _ in 0..n {
+        std::hint::black_box(tb.match_text("bugün hava durumu nasıl olacak acaba"));
+        std::hint::black_box(tb.match_text("ışıkları kapt"));
+    }
+    let per = s.elapsed() / (2 * n);
+    println!("match avg {per:?}");
+    let limit = if cfg!(debug_assertions) { 5000 } else { 1000 };
+    assert!(per.as_micros() < limit, "{per:?}");
+}
+
+#[derive(Deserialize)]
+struct Case {
+    text: String,
+    intent: Option<String>,
+}
+
+#[test]
+fn corpus() {
+    let cases: Vec<Case> =
+        serde_json::from_str(include_str!("../testdata/test_utterances.tr.json")).unwrap();
+    let mut tb = t();
+    tb.set_query_values(
+        "scene.apply",
+        &[
+            "gece".into(),
+            "gün batımı".into(),
+            "çalışma".into(),
+            "dinlenme".into(),
+            "odaklanma".into(),
+            "sinema".into(),
+            "film".into(),
+        ],
+    )
+    .unwrap();
+    let (mut pos, mut hit, mut fp) = (0, 0, 0);
+    for c in &cases {
+        let got = tb.match_text(&c.text).map(|m| m.intent);
+        match &c.intent {
+            Some(want) => {
+                pos += 1;
+                if got.as_ref() == Some(want) {
+                    hit += 1;
+                } else {
+                    println!("MISS {:?} want {want} got {got:?}", c.text);
+                }
+            }
+            None if got.is_some() => {
+                fp += 1;
+                println!("FALSE+ {:?} got {got:?}", c.text);
+            }
+            None => {}
+        }
+    }
+    println!("accuracy {hit}/{pos} false positives {fp}");
+    assert!(hit * 10 >= pos * 9, "accuracy {hit}/{pos}");
+    assert_eq!(fp, 0);
+}
