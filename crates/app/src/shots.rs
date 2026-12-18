@@ -1,0 +1,482 @@
+//! Draws every page without a screen. With `LANTERN_SHOTS=<folder>` the pictures are written there.
+
+use std::{path::PathBuf, rc::Rc, time::Duration};
+
+use lantern_core::{
+    action::{LightAction, Scene},
+    color::rgb,
+    engine::{LinkState, OverlaySource},
+    schedule::Schedule,
+    strip::StripProfile,
+};
+use lantern_game::{
+    Image, Profile, Region,
+    valorant::{self, Look},
+};
+use slint::{
+    ComponentHandle, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedPixelBuffer,
+    platform::{
+        Platform, WindowAdapter,
+        software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+    },
+};
+
+use crate::{
+    app::{self, App},
+    fake::{LAMP, TempDir},
+    ui::{Device, Shell, StripState, Theme},
+    view,
+};
+
+struct Offscreen(Rc<MinimalSoftwareWindow>);
+
+impl Platform for Offscreen {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        Ok(self.0.clone())
+    }
+}
+
+struct Camera {
+    window: Rc<MinimalSoftwareWindow>,
+    folder: Option<PathBuf>,
+}
+
+impl Camera {
+    fn size(&self, width: u32, height: u32) {
+        self.window.set_size(PhysicalSize::new(width, height));
+    }
+
+    fn draw(&self) -> SharedPixelBuffer<Rgb8Pixel> {
+        let size = self.window.size();
+        let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(size.width, size.height);
+        // Conditional parts settle their layout over a few rounds.
+        for _ in 0..4 {
+            slint::platform::update_timers_and_animations();
+            self.window.request_redraw();
+            self.window.draw_if_needed(|renderer| {
+                renderer.render(buffer.make_mut_slice(), size.width as usize);
+            });
+        }
+        buffer
+    }
+
+    fn shoot(&self, name: &str) {
+        app::with(App::refresh);
+        self.save(name);
+    }
+
+    /// Draws what the window holds now, without filling it again.
+    fn save(&self, name: &str) {
+        let picture = self.draw();
+        let first = picture.as_slice()[0];
+        assert!(
+            picture.as_slice().iter().any(|p| *p != first),
+            "{name} is empty"
+        );
+        let Some(folder) = &self.folder else { return };
+        let file = std::fs::File::create(folder.join(format!("{name}.png"))).unwrap();
+        let mut encoder = png::Encoder::new(file, picture.width(), picture.height());
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(picture.as_bytes()).unwrap();
+    }
+}
+
+fn wait_for(what: &str, ready: impl Fn(&App) -> bool) {
+    for _ in 0..1000 {
+        if app::with(&ready).unwrap() {
+            app::with(App::refresh);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("timed out: {what}");
+}
+
+/// A game picture with a health bar that is two thirds full.
+fn game_picture() -> Image {
+    let (width, height) = (960, 540);
+    let mut rgba = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            let bar = (480..500).contains(&y) && (60..360).contains(&x);
+            let pixel = match (bar, x < 260) {
+                (true, true) => [200, 40, 40, 255],
+                (true, false) => [30, 30, 30, 255],
+                _ => [60 + (x / 16) as u8, 90, 70 + (y / 8) as u8, 255],
+            };
+            rgba.extend_from_slice(&pixel);
+        }
+    }
+    Image {
+        width,
+        height,
+        rgba,
+    }
+}
+
+fn scene(name: &str, look: LightAction) -> Scene {
+    Scene {
+        id: name.into(),
+        name: name.into(),
+        actions: vec![look, LightAction::Brightness { percent: 80 }],
+    }
+}
+
+#[test]
+fn every_page_is_drawn() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
+    let dir = TempDir::new("shots");
+    let folder: Option<PathBuf> = std::env::var_os("LANTERN_SHOTS").map(Into::into);
+    // With pictures asked for, the room shows the user's own photo if there is one.
+    let photo = folder
+        .as_ref()
+        .and_then(|_| lantern_core::store::default_path().ok())
+        .map(|p| p.with_file_name("room.png"))
+        .filter(|p| p.is_file())
+        .is_some_and(|p| std::fs::copy(p, dir.0.join("room.png")).is_ok());
+    App::start(Some(&dir.0.join("settings.json"))).unwrap();
+    let camera = Camera { window, folder };
+    let ready = |app: &App| {
+        let devices = &app.light.snapshot().devices;
+        devices.iter().any(|d| d.state == LinkState::Ready)
+    };
+    wait_for("the fake light", ready);
+
+    let orange = LightAction::Color {
+        color: rgb(255, 120, 20),
+    };
+    let sunset = LightAction::Gradient {
+        colors: vec![rgb(255, 0, 128), rgb(255, 213, 0), rgb(0, 225, 255)],
+        period_seconds: 16,
+        style: lantern_core::action::GradientStyle::Loop,
+    };
+    app::with(|app| {
+        let saved = app.light.update_settings(|s| {
+            s.scenes = vec![
+                scene("Gece", orange.clone()),
+                scene("Odak", LightAction::White { kelvin: 5200 }),
+                scene("Film", sunset.clone()),
+            ];
+            let plan = |id: &str, hour, weekday_mask, actions, name: &str| Schedule {
+                id: id.into(),
+                name: name.into(),
+                hour,
+                minute: 30,
+                weekday_mask,
+                actions,
+                enabled: id != "c",
+                on_controller: id == "a",
+            };
+            s.schedules = vec![
+                plan(
+                    "a",
+                    23,
+                    0x7F,
+                    vec![LightAction::Power { on: false }],
+                    "Işığı kapat",
+                ),
+                plan("b", 7, 0x1F, s.scenes[1].actions.clone(), "Odak"),
+                plan("c", 20, 0x60, s.scenes[0].actions.clone(), "Gece"),
+            ];
+        });
+        saved.unwrap();
+        app.apply(vec![
+            LightAction::Power { on: true },
+            orange.clone(),
+            LightAction::Brightness { percent: 80 },
+        ]);
+        app.open_window();
+    });
+    wait_for("the colour", |app| app.light.base_color().is_some());
+    // The app reads it on a thread and hands it over through an event loop this test lacks.
+    if photo {
+        let read = crate::room::load(&dir.0.join("room.png"));
+        assert!(read.is_ok());
+        app::with(|app| app.with_ui(|ui| view::show_photo(ui, read)));
+    }
+    // Stands in for the screen in the monitor of the photo.
+    app::with(|app| {
+        let picture = game_picture();
+        let frame =
+            SharedPixelBuffer::clone_from_slice(&picture.rgba, picture.width, picture.height);
+        app.with_ui(|ui| view::show_screen(ui, crate::room::Screen::Frame(frame)));
+    });
+
+    let names = ["isik", "muzik", "oyun", "zamanlama", "cihaz", "oda"];
+    let page = |page: usize| {
+        app::with(|app| {
+            app.with_ui(|ui| ui.window.global::<Shell>().set_page(page as i32));
+        });
+    };
+    for (theme, dark) in [("koyu", true), ("acik", false)] {
+        app::with(|app| app.with_ui(|ui| ui.window.global::<Theme>().set_dark(dark)));
+        for (size, width, height) in [("820", 820, 560), ("1280", 1280, 800), ("uzun", 820, 2600)] {
+            camera.size(width, height);
+            for (i, name) in names.iter().enumerate() {
+                page(i);
+                camera.shoot(&format!("{name}-{theme}-{size}"));
+            }
+        }
+        camera.size(1280, 800);
+        page(3);
+        app::with(|app| app.edit_plan(None));
+        camera.shoot(&format!("zamanlama-duzenle-{theme}"));
+        app::with(|app| app.draft.borrow_mut().plan = None);
+
+        // The room in a few colours and brightnesses, as the strip shows them.
+        for (name, color, percent) in [
+            ("sari", rgb(255, 180, 60), 80),
+            ("mavi", rgb(30, 90, 255), 80),
+            ("sari-24", rgb(255, 180, 60), 24),
+        ] {
+            app::with(|app| {
+                app.apply(vec![
+                    LightAction::Color { color },
+                    LightAction::Brightness { percent },
+                ]);
+            });
+            wait_for("the strip to show it", |app| {
+                app.light.shown() == Some((color.into(), Some(percent)))
+            });
+            page(5);
+            app::with(|app| app.with_ui(|ui| view::fill_strip(app, ui, &app.light.snapshot())));
+            std::thread::sleep(Duration::from_millis(400));
+            camera.shoot(&format!("oda-{name}-{theme}"));
+        }
+        app::with(|app| {
+            app.apply(vec![
+                orange.clone(),
+                LightAction::Brightness { percent: 80 },
+            ]);
+        });
+
+        page(2);
+        // A profile shows the choice without the game.
+        app::with(|app| {
+            app.change_game(|p| {
+                p.watch.profiles = vec![Profile {
+                    exe: valorant::EXE.into(),
+                    ..Profile::default()
+                }];
+                p.react.valorant.look = Look::Screen;
+            });
+        });
+        for (name, width, look, choosing) in [
+            ("ekran", 820, Look::Screen, false),
+            ("savas", 820, Look::Combat, false),
+            ("ajan", 1280, Look::Agent, false),
+            ("ajan-sec", 820, Look::Agent, true),
+        ] {
+            camera.size(width, 800);
+            app::with(|app| {
+                app.change_game(|p| p.react.valorant.look = look);
+                app.with_ui(|ui| {
+                    let game = ui.window.global::<crate::ui::Game>();
+                    assert!(game.get_valorant());
+                    game.set_choosing_agent(choosing);
+                    game.invoke_set_agent(12);
+                    assert_eq!((game.get_agent(), game.get_agents().row_count()), (12, 30));
+                });
+            });
+            camera.shoot(&format!("oyun-valorant-{name}-{theme}"));
+        }
+        app::with(|app| app.change_game(|p| *p = Default::default()));
+        app::with(|app| {
+            app.start_calibration();
+            app.change_calibration(|c| {
+                c.image = Some(game_picture());
+                // A game that is open on this machine may have suggested a number.
+                c.number = false;
+                c.region = Some(Region {
+                    x: 60.0 / 960.0,
+                    y: 480.0 / 540.0,
+                    w: 300.0 / 960.0,
+                    h: 20.0 / 540.0,
+                });
+            });
+            view::fill_frame(app);
+            let draft = app.draft.borrow();
+            let calibration = draft.calibration.as_ref().unwrap();
+            assert!(calibration.result.is_some(), "{}", calibration.reading);
+        });
+        camera.size(1280, 1760);
+        camera.shoot(&format!("oyun-isaretle-{theme}"));
+        app::with(|app| app.draft.borrow_mut().calibration = None);
+
+        tune_the_strip(&camera, theme);
+        camera.size(820, 560);
+        page(0);
+        app::with(|app| app.apply(vec![LightAction::Power { on: false }]));
+        wait_for("power off", |app| {
+            app.light.snapshot().light.power == Some(false)
+        });
+        // The desk picture eases into a new colour.
+        std::thread::sleep(Duration::from_millis(400));
+        camera.shoot(&format!("durum-kapali-{theme}"));
+        app::with(|app| app.light.disconnect(LAMP).unwrap());
+        wait_for("the disconnect", |app| !ready(app));
+        app::with(|app| app.say("Bağlı ışık yok, komut gönderilmedi. Önce ışığını bağla."));
+        std::thread::sleep(Duration::from_millis(400));
+        camera.shoot(&format!("durum-kopuk-{theme}"));
+        // The fake light connects at once, so the wait is set by hand.
+        let connecting = |app: &App| {
+            app.with_ui(|ui| {
+                let shell = ui.window.global::<Shell>();
+                shell.set_strip(StripState::Connecting);
+                shell.set_linking(true);
+                shell.set_connect_text("Bağlanıyor".into());
+                shell.set_status("ELK-BLEDOM: bağlanıyor".into());
+                let known = ui.window.global::<Device>().get_known();
+                let mut row = known.row_data(0).unwrap();
+                row.connecting = true;
+                row.wanted = true;
+                row.state = "Bağlanıyor".into();
+                known.set_row_data(0, row);
+            });
+        };
+        app::with(connecting);
+        camera.save(&format!("durum-baglaniyor-{theme}"));
+        page(4);
+        app::with(App::refresh);
+        app::with(connecting);
+        camera.save(&format!("cihaz-baglaniyor-{theme}"));
+        page(0);
+        app::with(|app| {
+            app.say("");
+            app.light.connect(LAMP).unwrap();
+        });
+        wait_for("the connection", ready);
+        app::with(|app| {
+            app.apply(vec![LightAction::Power { on: true }, orange.clone()]);
+        });
+        wait_for("power on", |app| {
+            app.light.snapshot().light.power == Some(true)
+        });
+        // A remote effect does not say which of its colours shows now.
+        let effect = lantern_core::protocol::effect_by_id("jump_7").unwrap();
+        app::with(|app| app.apply(vec![LightAction::Effect { effect, speed: 50 }]));
+        wait_for("the effect", |app| {
+            matches!(
+                app.light.snapshot().light.look,
+                Some(LightAction::Effect { .. })
+            )
+        });
+        std::thread::sleep(Duration::from_millis(400));
+        camera.shoot(&format!("durum-efekt-{theme}"));
+        app::with(|app| app.apply(vec![orange.clone()]));
+        wait_for("the colour", |app| app.light.base_color().is_some());
+    }
+
+    the_mouse_and_the_keyboard_work(&camera);
+    app::with(App::close_window);
+    assert_eq!(app::with(App::page), Some(None));
+    App::stop().unwrap();
+}
+
+/// Answers the questions about the strip, and leaves the settings as they were.
+fn tune_the_strip(camera: &Camera, theme: &str) {
+    let strip = || app::with(|app| app.light.settings().devices[0].strip).unwrap();
+    let measured = || app::with(|app| app.light.overlay_color(OverlaySource::Measure)).flatten();
+    app::with(|app| {
+        app.with_ui(|ui| ui.window.global::<Shell>().set_page(app::DEVICE_PAGE));
+        app.start_tuning(LAMP);
+    });
+    camera.size(820, 900);
+    for step in 0..6 {
+        app::with(|app| {
+            app.change_tuning(|t| {
+                assert_eq!(t.at, step);
+                t.set_level(14.0);
+            });
+        });
+        assert!(measured().is_some());
+        if [0, 1, 4, 5].contains(&step) {
+            camera.shoot(&format!("serit-ayari-{step}-{theme}"));
+        }
+        app::with(|app| app.answer_tuning(step != 4));
+    }
+    assert_eq!(measured(), None);
+    assert!(strip().scale_brightness && strip().floor == [14; 3]);
+    camera.shoot(&format!("serit-ayari-bitti-{theme}"));
+    app::with(|app| app.reset_strip(LAMP));
+    assert_eq!(strip(), StripProfile::default());
+
+    // Given up, or the light goes off: nothing is saved and the light is free again.
+    app::with(|app| app.start_tuning(LAMP));
+    app::with(App::end_tuning);
+    assert_eq!(measured(), None);
+    app::with(|app| {
+        app.start_tuning(LAMP);
+        app.apply(vec![LightAction::Power { on: false }]);
+    });
+    wait_for("the end of the questions", |app| {
+        app.refresh();
+        app.draft.borrow().tuning.is_none()
+    });
+    assert_eq!((measured(), strip()), (None, StripProfile::default()));
+    app::with(|app| {
+        assert!(!app.draft.borrow().notice.is_empty());
+        app.say("");
+        app.apply(vec![LightAction::Power { on: true }]);
+    });
+    wait_for("power on", |app| {
+        app.light.snapshot().light.power == Some(true)
+    });
+}
+
+/// Runs on the window of the test above, because a process has one platform.
+fn the_mouse_and_the_keyboard_work(camera: &Camera) {
+    use slint::{
+        LogicalPosition,
+        platform::{Key, PointerEventButton, WindowEvent},
+    };
+    let send = |event| camera.window.dispatch_event(event);
+    let page = || app::with(App::page).flatten();
+    let click = |x: f32, y: f32| {
+        let position = LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        send(WindowEvent::PointerMoved { position });
+        send(WindowEvent::PointerPressed { position, button });
+        send(WindowEvent::PointerReleased { position, button });
+    };
+    camera.size(820, 560);
+    camera.draw();
+    send(WindowEvent::WindowActiveChanged(true));
+
+    // Green is a third of the way along the picker, full saturation at its top.
+    click(201.0 + 595.0 / 3.0, 165.0);
+    wait_for("the picked colour", |app| {
+        app.light
+            .base_color()
+            .is_some_and(|[r, g, b]| g == 255 && r < 10 && b < 10)
+    });
+
+    let before = camera.draw();
+    send(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(500.0, 450.0),
+        delta_x: 0.0,
+        delta_y: -120.0,
+    });
+    assert!(
+        before.as_bytes() != camera.draw().as_bytes(),
+        "the wheel does not scroll the page"
+    );
+
+    click(60.0, 172.0);
+    assert_eq!(page(), Some(1));
+    let before = camera.draw();
+    for _ in 0..60 {
+        let text: slint::SharedString = char::from(Key::Tab).into();
+        send(WindowEvent::KeyPressed { text: text.clone() });
+        send(WindowEvent::KeyReleased { text });
+        camera.draw();
+    }
+    assert!(
+        before.as_bytes() != camera.draw().as_bytes(),
+        "the keyboard focus is not visible"
+    );
+    camera.shoot("klavye-odak");
+}

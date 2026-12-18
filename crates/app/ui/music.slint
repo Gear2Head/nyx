@@ -1,0 +1,167 @@
+import { Theme, Body, Note, Title, Section } from "theme.slint";
+import { Btn, Toggle, Slider, Choice, Pick, PaletteEditor, Page } from "controls.slint";
+import { Music } from "state.slint";
+
+component Meter {
+    in property <string> label;
+    in property <float> value;
+    height: 24px;
+    accessible-role: progress-indicator;
+    accessible-label: root.label;
+    accessible-value: round(root.value * 100);
+    Body { x: 0; width: 56px; height: 100%; text: root.label; }
+    Rectangle {
+        x: 56px;
+        width: root.width - 56px;
+        height: 8px;
+        background: Theme.line;
+        border-radius: 2px;
+        Rectangle {
+            x: 0;
+            width: max(0, min(1, root.value)) * parent.width;
+            background: Theme.text;
+            border-radius: 2px;
+        }
+    }
+}
+
+export component MusicPage inherits Page {
+    private property <length> column: root.wide ? (root.inner - 48px) / 2 : root.inner;
+    private property <[{name: string, detail: string}]> reactions: [
+        { name: "Müzikle yaşa", detail: "Bölüm, melodi ve vuruş birlikte" },
+        { name: "Bas parlaklığı", detail: "Bas güçlendikçe renk parlar" },
+        { name: "Bas vuruşu", detail: "Her bas vuruşunda parlar, söner" },
+        { name: "Tizle renk", detail: "Tiz sesler rengi değiştirir" },
+        { name: "Vuruşta renk", detail: "Her vuruşta sıradaki renge geçer" },
+        { name: "Enerjiyle tur", detail: "Ses yükseldikçe renk hızlı döner" },
+        { name: "Spektrum", detail: "Bas kırmızı, orta yeşil, tiz mavi" },
+    ];
+
+    HorizontalLayout {
+        spacing: 16px;
+        Title { text: "Müzik"; }
+        Toggle { label: "Müzik ritmi"; text: Music.on ? "Açık" : "Kapalı"; checked: Music.on; toggled(on) => { Music.set-on(on); } }
+        Body { horizontal-stretch: 1; min-width: 80px; text: Music.state; color: Theme.quiet; overflow: elide; }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        Body { width: 108px; text: "Ses kaynağı"; }
+        Choice {
+            label: "Ses kaynağı";
+            options: ["Bilgisayarın sesi", "Mikrofon"];
+            index: Music.source;
+            selected(i) => { Music.set-source(i); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Rectangle {
+        private property <int> columns: root.wide ? 3 : 2;
+        private property <length> cell: root.inner / self.columns;
+        height: ceil(root.reactions.length / self.columns) * 48px;
+        accessible-role: radio-group;
+        accessible-label: "Işığın tepkisi";
+        for item[i] in root.reactions: Pick {
+            x: mod(i, parent.columns) * parent.cell - 8px;
+            y: floor(i / parent.columns) * 48px;
+            width: parent.cell - 8px;
+            height: 44px;
+            text: item.name;
+            detail: item.detail;
+            chosen: i == Music.reaction;
+            clicked => { Music.set-reaction(i); }
+        }
+    }
+    Slider { label: "Duyarlılık"; value: Music.sensitivity; prefix: "%"; moved(v) => { Music.set-sensitivity(v); } }
+    Slider { label: "Yumuşatma"; value: Music.smoothing; prefix: "%"; moved(v) => { Music.set-smoothing(v); } }
+
+    Section {
+        title: "Duyulan ses";
+        GridLayout {
+            spacing-horizontal: 48px;
+            spacing-vertical: 12px;
+            VerticalLayout {
+                row: 0;
+                col: 0;
+                width: root.column;
+                alignment: start;
+                Meter { label: "Bas"; value: Music.bass; }
+                Meter { label: "Orta"; value: Music.mid; }
+                Meter { label: "Tiz"; value: Music.high; }
+            }
+            VerticalLayout {
+                row: root.wide ? 0 : 1;
+                col: root.wide ? 1 : 0;
+                width: root.column;
+                alignment: start;
+                spacing: 8px;
+                HorizontalLayout {
+                    height: 24px;
+                    Body { width: 88px; text: "Ses düzeyi"; }
+                    Body { text: Music.volume; horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    Body { width: 88px; text: "Tempo"; }
+                    Body { text: Music.bpm; width: 112px; }
+                    Btn { text: "Ritme dokun"; enabled: Music.on; clicked => { Music.tap(); } }
+                    Rectangle { width: 8px; }
+                    Btn { plain: true; text: "Sıfırla"; label: "Elle girilen tempoyu sıfırla"; enabled: Music.tapped; clicked => { Music.clear-taps(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+        }
+        Note { text: "Ses yalnızca bellekte işlenir, kaydedilmez. Tempo için en az üç kez dokun."; }
+    }
+
+    Section {
+        title: "Renkler";
+        HorizontalLayout {
+            spacing: 12px;
+            Body { width: 108px; text: "Hazır palet"; }
+            Choice {
+                label: "Hazır palet";
+                options: Music.moods;
+                index: Music.mood;
+                selected(i) => { Music.set-mood(i); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            Toggle {
+                text: "Lambanın rengini kullan";
+                checked: Music.use-light-color;
+                toggled(on) => { Music.set-use-light-color(on); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        Note { text: Music.use-light-color ? "Işık sayfasında seçtiğin renk ilk sıraya geçer, ardından bu palet gelir." : "Yalnızca bu palet kullanılır."; }
+        PaletteEditor {
+            colors: Music.palette;
+            codes: Music.palette-codes;
+            changed-at(i, t) => { Music.palette-set(i, t); }
+            removed(i) => { Music.palette-remove(i); }
+            added => { Music.palette-add(); }
+        }
+    }
+
+    Section {
+        title: "Kumandanın kendi mikrofonu";
+        Note { text: "Bilgisayar kapalıyken de çalışır. Kumanda durumunu bildirmediği için burada son gönderilen ayar görünür."; }
+        HorizontalLayout {
+            spacing: 24px;
+            Choice {
+                label: "Kumanda mikrofonu";
+                options: ["Kapalı", "Açık"];
+                index: Music.mic;
+                selected(i) => { Music.set-mic(i == 1); }
+            }
+            Choice {
+                label: "Kumanda mikrofonunun modu";
+                options: ["Klasik", "Yumuşak", "Dinamik", "Disko"];
+                index: Music.mic-mode;
+                selected(i) => { Music.set-mic-mode(i); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        Slider { label: "Duyarlılık"; value: Music.mic-sensitivity; prefix: "%"; moved(v) => { Music.set-mic-sensitivity(v); } }
+    }
+}

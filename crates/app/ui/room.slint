@@ -1,0 +1,169 @@
+import { Theme, Note, Title } from "theme.slint";
+import { Swatches } from "controls.slint";
+import { Shell, StripState } from "state.slint";
+
+// The user's own photo of the desk. Rust fills it once the photo is read.
+export global Room {
+    // The photo at night, and a matte of how much strip light each pixel of it catches.
+    in property <image> night;
+    in property <image> light;
+    in property <bool> has-photo;
+    // Why the drawn desk shows instead of the photo.
+    in property <string> photo-note;
+    // Width over height of the photo.
+    in property <float> aspect: 4 / 3;
+    // A small live copy of the screen, shown in the monitor of the photo.
+    in property <image> screen;
+    in property <bool> has-screen;
+    // Why the monitor is dark, when it is.
+    in property <string> screen-note;
+    // Where the monitor's screen lies in the photo, as fractions of its size.
+    in property <float> screen-x;
+    in property <float> screen-y;
+    in property <float> screen-w;
+    in property <float> screen-h;
+}
+
+// The desk the strip is fitted to: along the back and under the front of the desk and around
+// the bookcase. The strip has one colour at a time, so every part shows the same one, as the
+// strip shows it now. Without a photo a drawing of the desk stands in.
+export component RoomView inherits Rectangle {
+    private property <bool> lit: Shell.strip == StripState.lit && Shell.strip-colors.length > 0;
+    // A remote effect lists its colours but not which one shows now, so it gets no glow.
+    private property <bool> effect: root.lit && Shell.strip-colors.length > 1;
+    private property <bool> one: root.lit && !root.effect;
+    // The glow follows every sample as it is; only switching on and off fades.
+    private property <color> sample: root.one ? Shell.strip-colors[0] : transparent;
+    private property <color> kept;
+    changed sample => { if (root.one) { root.kept = root.sample; } }
+    init => { if (root.one) { root.kept = root.sample; } }
+    private property <color> glow: Shell.linking ? Theme.quiet : root.kept;
+    private property <float> level: root.one ? 1 : Shell.linking ? 0.35 : 0;
+    animate level { duration: Theme.calm ? 0ms : 300ms; easing: ease-out; }
+    private property <float> breath: Shell.linking && !Theme.calm ? 0.55 + 0.45 * sin(animation-tick() / 1800ms * 360deg) : 1;
+    private property <color> wood: Theme.dark ? #262626 : #FFFFFF;
+    private property <color> trim: Theme.dark ? #404040 : #D4D4D4;
+    private property <color> screen: Theme.dark ? #050505 : #1A1A1A;
+    out property <string> note: root.effect ? "Kumanda efekti" : root.lit ? "" : Shell.strip == StripState.off ? "Işık kapalı"
+        : Shell.strip == StripState.connecting ? "Bağlanıyor"
+        : Shell.strip == StripState.unknown ? "Renk bilinmiyor"
+        : "Bağlı değil";
+    // The height that keeps the photo's shape at this width.
+    out property <length> fit: Room.has-photo ? root.width / Room.aspect : 140px;
+    background: Room.has-photo ? #000000 : Theme.window;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.line;
+    clip: true;
+    accessible-role: image;
+    accessible-label: Shell.preview;
+
+    if Room.has-photo: Image {
+        width: 100%;
+        height: 100%;
+        source: Room.night;
+        image-fit: fill;
+    }
+    if Room.has-photo: Image {
+        width: 100%;
+        height: 100%;
+        source: Room.light;
+        image-fit: fill;
+        colorize: root.glow;
+        // Without the breathing: redrawing the whole photo every frame costs too much.
+        opacity: root.level;
+    }
+    if Room.has-photo && Room.has-screen: Image {
+        x: parent.width * Room.screen-x;
+        y: parent.height * Room.screen-y;
+        width: parent.width * Room.screen-w;
+        height: parent.height * Room.screen-h;
+        source: Room.screen;
+        image-fit: fill;
+    }
+
+    if !Room.has-photo: Rectangle {
+        Rectangle { y: parent.height - 8px; height: 8px; background: Theme.line.with-alpha(0.6); }
+        Rectangle {
+            x: (parent.width - 141px) / 2;
+            y: parent.height - 128px;
+            width: 141px;
+            height: 120px;
+
+            Rectangle {
+                opacity: root.level * root.breath;
+                // Behind the monitor, onto the wall.
+                Rectangle {
+                    x: -2px; y: -8px; width: 104px; height: 104px;
+                    background: @radial-gradient(circle, root.glow 0%, root.glow.transparentize(0.65) 35%, root.glow.with-alpha(0) 62%);
+                }
+                // Behind the shelf.
+                for top in [-10px, 26px, 62px]: Rectangle {
+                    x: 78px; y: top; width: 84px; height: 84px;
+                    background: @radial-gradient(circle, root.glow.transparentize(0.45) 0%, root.glow.transparentize(0.75) 35%, root.glow.with-alpha(0) 62%);
+                }
+                // Under the back of the desk, onto the wall and the floor.
+                Rectangle {
+                    x: 25px; y: 80px; width: 67px; height: 40px;
+                    background: @linear-gradient(0deg, root.glow 0%, root.glow.transparentize(0.7) 55%, root.glow.with-alpha(0) 100%);
+                }
+                Rectangle {
+                    x: 4px; y: 120px; width: 110px; height: 8px;
+                    background: @linear-gradient(180deg, root.glow.transparentize(0.5) 0%, root.glow.with-alpha(0) 100%);
+                }
+            }
+
+            // Shelf
+            Rectangle {
+                x: 99px; y: 0; width: 41px; height: 120px;
+                background: root.wood;
+                border-width: 1px;
+                border-color: root.trim;
+                for top in [24px, 48px, 71px, 95px]: Rectangle {
+                    x: 3px; y: top; width: parent.width - 6px; height: 1px;
+                    background: root.trim;
+                }
+            }
+            // Desk
+            Rectangle { x: 25px; y: 76px; width: 67px; height: 28px; background: root.wood.mix(root.trim, 0.75); }
+            Rectangle { x: 2px; y: 76px; width: 23px; height: 44px; background: root.wood; border-width: 1px; border-color: root.trim; }
+            Rectangle { x: 92px; y: 76px; width: 23px; height: 44px; background: root.wood; border-width: 1px; border-color: root.trim; }
+            Rectangle { x: 0; y: 67px; width: 117px; height: 9px; background: root.wood; border-width: 1px; border-color: root.trim; }
+            // Monitor
+            Rectangle { x: 49px; y: 59px; width: 3px; height: 7px; background: root.screen; }
+            Rectangle { x: 43px; y: 65px; width: 15px; height: 2px; background: root.screen; }
+            Rectangle { x: 28px; y: 33px; width: 45px; height: 26px; background: root.screen; border-radius: 1px; }
+            // Laptop on its stand
+            Rectangle { x: 76px; y: 37px; width: 27px; height: 23px; background: root.screen; border-radius: 1px; }
+            Rectangle { x: 73px; y: 60px; width: 32px; height: 3px; background: root.screen; }
+            Rectangle { x: 77px; y: 63px; width: 24px; height: 4px; background: root.trim; }
+        }
+    }
+    if root.effect: Swatches { x: 6px; y: 6px; size: 10px; colors: Shell.strip-colors; }
+}
+
+// The room as large as the page allows, in the photo's own shape.
+export component RoomPage {
+    VerticalLayout {
+        padding: 24px;
+        padding-top: 20px;
+        spacing: 12px;
+        Title { height: Theme.control; text: "Oda"; }
+        area := Rectangle {
+            vertical-stretch: 1;
+            private property <length> wide: Room.has-photo ? min(self.width, self.height * Room.aspect) : self.width;
+            view := RoomView {
+                x: (parent.width - self.width) / 2;
+                y: 0;
+                width: area.wide;
+                height: min(self.fit, area.height);
+            }
+        }
+        Note {
+            text: (view.note == "" ? "" : view.note + ". ")
+                + (!Room.has-photo ? Room.photo-note
+                : Room.has-screen ? "Monitörde ekranının canlı, küçük bir kopyası görünür. Yalnızca bu sayfa açıkken alınır, hiçbir yere kaydedilmez."
+                : Room.screen-note);
+        }
+    }
+}

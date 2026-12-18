@@ -1,0 +1,288 @@
+// Everything the pages show and ask for. Rust fills the properties and handles the callbacks.
+
+export enum StripState { broken, connecting, off, unknown, lit }
+
+export global Shell {
+    in-out property <int> page: 0;
+    in property <StripState> strip: StripState.broken;
+    in property <[color]> strip-colors;
+    in property <string> status;
+    // What the desk picture on the Light page says to a screen reader.
+    in property <string> preview: "Işık önizlemesi";
+    // The first try of a connection, not a retry that may wait for minutes.
+    in property <bool> linking;
+    in property <string> connect-text: "Işık ara";
+    in property <string> notice;
+    in property <bool> power-known;
+    in property <bool> power-on;
+    in property <bool> brightness-known;
+    in property <float> brightness;
+    callback connect();
+    callback set-power(bool);
+    callback set-brightness(float);
+    callback dismiss-notice();
+    callback page-changed();
+}
+
+export struct SceneRow {
+    id: string,
+    name: string,
+    colors: [color],
+    active: bool,
+}
+
+export global Light {
+    in property <bool> has-color;
+    in property <float> hue;
+    in property <float> saturation;
+    in property <string> hex;
+    in property <string> red;
+    in property <string> green;
+    in property <string> blue;
+    in property <float> kelvin: 4000;
+    in property <[SceneRow]> scenes;
+    in property <[string]> effects;
+    in property <int> effect: -1;
+    in property <float> effect-speed: 50;
+    // The strobe that waits for a confirmation.
+    in-out property <int> asked-effect: -1;
+    // The software strobe that waits for a confirmation.
+    in-out property <bool> asked-strobe;
+    // The id of a scene with a strobe that waits for a confirmation.
+    in-out property <string> asked-scene;
+    in property <int> style: 0;
+    in property <bool> style-running;
+    in property <bool> uses-period: true;
+    in property <bool> uses-palette: true;
+    in property <float> period: 16;
+    in property <[color]> palette;
+    in property <[string]> palette-codes;
+
+    callback pick(float, float);
+    callback set-hex(string);
+    callback set-channel(int, string);
+    callback set-kelvin(float);
+    callback apply-scene(string, bool);
+    callback save-scene(string);
+    callback rename-scene(string, string);
+    callback delete-scene(string);
+    callback export-scenes();
+    callback import-scenes();
+    callback start-effect(int, bool);
+    callback set-speed(float);
+    callback set-style(int);
+    callback set-period(float);
+    callback palette-set(int, string);
+    callback palette-remove(int);
+    callback palette-add();
+    callback start-animation(bool);
+}
+
+export global Music {
+    in property <bool> on;
+    in property <string> state;
+    in property <int> source;
+    in property <int> reaction;
+    in property <float> sensitivity;
+    in property <float> smoothing;
+    in property <bool> use-light-color;
+    in property <[string]> moods;
+    in property <int> mood: -1;
+    in property <[color]> palette;
+    in property <[string]> palette-codes;
+    in property <float> bass;
+    in property <float> mid;
+    in property <float> high;
+    in property <string> volume;
+    in property <string> bpm;
+    in property <bool> tapped;
+    in property <int> mic: -1;
+    in property <float> mic-sensitivity: 50;
+    in property <int> mic-mode: -1;
+
+    callback set-on(bool);
+    callback set-source(int);
+    callback set-reaction(int);
+    callback set-sensitivity(float);
+    callback set-smoothing(float);
+    callback set-use-light-color(bool);
+    callback set-mood(int);
+    callback palette-set(int, string);
+    callback palette-remove(int);
+    callback palette-add();
+    callback tap();
+    callback clear-taps();
+    callback set-mic(bool);
+    callback set-mic-sensitivity(float);
+    callback set-mic-mode(int);
+}
+
+export struct ReactionRow {
+    name: string,
+    detail: string,
+    on: bool,
+    colored: bool,
+    color: color,
+    code: string,
+    hue: float,
+    saturation: float,
+    intensity: float,
+}
+
+export global Game {
+    in property <bool> on;
+    in property <bool> can-react;
+    in property <string> state;
+    in property <string> game;
+    in property <string> health;
+    in property <string> problem;
+    in property <[string]> excluded;
+    in property <[ReactionRow]> reactions;
+    in-out property <int> editing: -1;
+    in property <float> threshold: 35;
+    in property <float> softness: 50;
+    in property <bool> ambient-always;
+
+    // Valorant is or was the last game, or has a profile.
+    in property <bool> valorant;
+    in property <int> look;
+    in property <string> look-note;
+    in property <[string]> agents;
+    in property <int> agent;
+    in property <[color]> agent-colors;
+    in-out property <bool> choosing-agent;
+
+    in property <bool> calibrating;
+    in property <bool> grabbing;
+    in property <string> hint;
+    in property <string> calibration-error;
+    in property <image> frame;
+    in property <bool> has-frame;
+    in property <int> kind;
+    in property <int> direction;
+    in property <string> max-health: "100";
+    in property <string> reading;
+    in property <bool> can-save;
+    in property <bool> has-profile;
+
+    in property <string> cs2-state;
+    in property <bool> cs2-on;
+
+    callback set-on(bool);
+    callback exclude();
+    callback include(string);
+    callback set-reaction-on(int, bool);
+    callback set-reaction-code(int, string);
+    callback set-reaction-hue(int, float, float);
+    callback set-reaction-intensity(int, float);
+    callback try-reaction(int);
+    callback set-threshold(float);
+    callback set-softness(float);
+    callback set-ambient-always(bool);
+    callback set-look(int);
+    callback set-agent(int);
+    callback start-calibration();
+    callback stop-calibration();
+    callback grab();
+    callback region(float, float, float, float);
+    callback set-kind(int);
+    callback set-direction(int);
+    callback set-max-health(string);
+    callback save-calibration();
+    callback forget-calibration();
+    callback connect-cs2();
+    callback disconnect-cs2();
+}
+
+export struct PlanRow {
+    id: string,
+    time: string,
+    days: string,
+    action: string,
+    place: string,
+    on: bool,
+}
+
+export global Plan {
+    in property <[PlanRow]> rows;
+    in property <string> last-run;
+    in property <bool> editing;
+    in property <bool> is-new;
+    in property <string> time;
+    in property <[bool]> days;
+    in property <int> action;
+    in property <[string]> scenes;
+    in property <int> scene: -1;
+    in property <bool> on-controller;
+    in property <bool> can-store;
+    in property <string> error;
+
+    callback set-on(string, bool);
+    callback edit(string);
+    callback add();
+    callback remove(string);
+    callback set-day(int, bool);
+    callback set-action(int);
+    callback set-scene(int);
+    callback set-on-controller(bool);
+    callback save(string);
+    callback cancel();
+}
+
+export struct DeviceRow {
+    address: string,
+    name: string,
+    alias: string,
+    state: string,
+    wanted: bool,
+    shown-name: string,
+    ready: bool,
+    tuned: bool,
+    connecting: bool,
+}
+
+export struct FoundRow {
+    address: string,
+    name: string,
+    signal: string,
+    supported: bool,
+}
+
+export global Device {
+    in property <string> radio;
+    in property <bool> scanning;
+    in property <[FoundRow]> found;
+    in property <[DeviceRow]> known;
+    in property <int> wire-order: -1;
+    in property <int> wire-test: -1;
+    in property <bool> can-test;
+    // -1 idle, 0 black, 1 to 3 the lowest red, green and blue, 4 brightness, 5 white
+    in property <int> tune-step: -1;
+    in property <float> tune-level;
+    in property <bool> tune-dim;
+    in property <float> tune-red: 100;
+    in property <float> tune-green: 100;
+    in property <float> tune-blue: 100;
+    in property <bool> autostart;
+    in property <bool> power-on-start: true;
+    in property <[string]> problems;
+    in property <string> diagnostics;
+    in property <string> version;
+
+    callback scan();
+    callback connect(string);
+    callback disconnect(string);
+    callback rename(string, string);
+    callback forget(string);
+    callback set-wire-order(int);
+    callback test-wire(int);
+    callback tune(string);
+    callback tune-reset(string);
+    callback tune-answer(bool);
+    callback tune-cancel();
+    callback set-tune-level(float);
+    callback set-tune-dim(int);
+    callback set-tune-gain(int, float);
+    callback set-autostart(bool);
+    callback set-power-on-start(bool);
+}

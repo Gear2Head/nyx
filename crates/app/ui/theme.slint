@@ -1,0 +1,89 @@
+import { Palette } from "std-widgets.slint";
+
+// The light is the only colour here; everything else is neutral.
+export global Theme {
+    in property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    // Windows' "animation effects" switch is off: nothing moves by itself.
+    in property <bool> calm;
+    out property <color> window: dark ? #000000 : #FAFAFA;
+    out property <color> pane: dark ? #0A0A0A : #FFFFFF;
+    out property <color> line: dark ? #262626 : #EAEAEA;
+    out property <color> text: dark ? #EDEDED : #171717;
+    out property <color> quiet: dark ? #A1A1A1 : #666666;
+    // Outlines of things to grab or type into need 3:1, which `line` does not give.
+    out property <color> edge: dark ? #6E6E6E : #8F8F8F;
+    // Under the pointer, and the chosen item of a list.
+    out property <color> hover: dark ? #1A1A1A : #F2F2F2;
+    out property <length> radius: 6px;
+    out property <length> control: 32px;
+    out property <length> title-size: 20px;
+    out property <length> body-size: 14px;
+    out property <length> small-size: 12px;
+}
+
+// Tells the visible page which control got the keyboard, so it can scroll there.
+export global FocusTrail {
+    in-out property <length> y;
+    in-out property <length> height;
+    in-out property <int> moves;
+}
+
+// Rust must not overwrite a value while it is being dragged.
+export global Drag {
+    in-out property <bool> active;
+}
+
+export component Body inherits Text {
+    color: Theme.text;
+    font-size: Theme.body-size;
+    vertical-alignment: center;
+}
+
+export component Note inherits Text {
+    color: Theme.quiet;
+    font-size: Theme.small-size;
+    wrap: word-wrap;
+}
+
+export component Title inherits Text {
+    color: Theme.text;
+    font-size: Theme.title-size;
+    font-weight: 600;
+    vertical-alignment: center;
+    accessible-role: text;
+    accessible-label: self.text;
+}
+
+export component Line inherits Rectangle {
+    height: 1px;
+    background: Theme.line;
+}
+
+// A titled part of a page: a hairline, a heading, then the content.
+export component Section {
+    in property <string> title;
+    in property <bool> ruled: true;
+    VerticalLayout {
+        padding-top: root.ruled ? 24px : 0px;
+        spacing: 12px;
+        if root.ruled: Line { }
+        if root.ruled: Rectangle { height: 8px; }
+        if root.title != "": Body {
+            text: root.title;
+            font-weight: 600;
+        }
+        @children
+    }
+}
+
+// A dot that breathes while something is on its way and settles when it is there.
+export component Pulse inherits Rectangle {
+    in property <bool> running;
+    in property <bool> done;
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    background: root.done ? Theme.text : Theme.quiet;
+    animate background { duration: Theme.calm ? 0ms : 400ms; easing: ease-out; }
+    opacity: root.running && !Theme.calm ? 0.7 + 0.3 * sin(animation-tick() / 1400ms * 360deg) : 1;
+}

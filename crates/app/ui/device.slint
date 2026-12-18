@@ -1,0 +1,259 @@
+import { AboutSlint } from "std-widgets.slint";
+import { Theme, Body, Note, Title, Section, Line, Pulse } from "theme.slint";
+import { Btn, Toggle, Field, Choice, Slider, Page } from "controls.slint";
+import { Device, DeviceRow } from "state.slint";
+
+component Known {
+    in property <DeviceRow> data;
+    // 0 plain, 1 renaming, 2 asking before forgetting
+    private property <int> mode;
+    height: 48px;
+    HorizontalLayout {
+        spacing: 8px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        if root.mode == 0: Body { text: root.data.alias != "" ? root.data.alias : root.data.name; font-weight: 600; }
+        if root.mode == 0 && root.data.wanted: VerticalLayout {
+            alignment: center;
+            Pulse { running: root.data.connecting; done: root.data.ready; }
+        }
+        if root.mode == 0: Body { horizontal-stretch: 1; min-width: 80px; preferred-width: 0px; text: root.data.state; color: Theme.quiet; overflow: elide; }
+        if root.mode == 0: HorizontalLayout {
+            Btn {
+                plain: true;
+                text: root.data.wanted ? "Bağlantıyı kes" : "Bağlan";
+                clicked => {
+                    if (root.data.wanted) {
+                        Device.disconnect(root.data.address);
+                    } else {
+                        Device.connect(root.data.address);
+                    }
+                }
+            }
+            Btn { plain: true; text: "Adlandır"; clicked => { root.mode = 1; } }
+            Btn { plain: true; text: "Unut"; clicked => { root.mode = 2; } }
+        }
+        if root.mode == 1: HorizontalLayout {
+            spacing: 8px;
+            name := Field {
+                horizontal-stretch: 1;
+                label: "Işığın adı";
+                placeholder: root.data.name;
+                value: root.data.alias;
+                init => { self.start(); }
+            }
+            Btn {
+                text: "Kaydet";
+                clicked => {
+                    Device.rename(root.data.address, name.draft);
+                    root.mode = 0;
+                }
+            }
+            Btn { plain: true; text: "Vazgeç"; clicked => { root.mode = 0; } }
+        }
+        if root.mode == 2: Body { horizontal-stretch: 1; min-width: 80px; preferred-width: 0px; text: "Işık unutulsun mu? Geri almak için yeniden araman gerekir."; overflow: elide; }
+        if root.mode == 2: Btn { text: "Unut"; clicked => { Device.forget(root.data.address); } }
+        if root.mode == 2: Btn { plain: true; text: "Vazgeç"; clicked => { root.mode = 0; } }
+    }
+}
+
+// One question at a time; the light shows what it is about.
+component Tune {
+    private property <int> step: Device.tune-step;
+    private property <int> channel: root.step - 1;
+    private property <[string]> low: ["kırmızı", "yeşil", "mavi"];
+    private property <[string]> seen: ["Kırmızı göründü", "Yeşil göründü", "Mavi göründü"];
+    private property <bool> level: root.step >= 1 && root.step <= 3;
+    VerticalLayout {
+        spacing: 12px;
+        Note { text: "Soru " + (root.step + 1) + " / 6. Oyun, müzik ve ekran rengi bu sırada bekler."; }
+        Body {
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: self.text;
+            text: root.step == 0 ? "Şeride siyah gönderildi. Şerit tamamen söndü mü?"
+                : root.level ? "Kaydırıcıyı sıfırdan yavaşça yükselt. Şeritte yalnızca " + root.low[root.channel] + " göründüğü anda dur."
+                : root.step == 4 ? "İki düzeyi sırayla seç ve şeride bak. Parlaklık değişti mi?"
+                : "Şeritte beyaz yanıyor. Gerçek beyaz görünene dek fazla gelen rengi azalt.";
+        }
+        if root.level: Slider {
+            label: "Düzey";
+            label-width: 72px;
+            value: Device.tune-level;
+            maximum: 96;
+            moved(v) => { Device.set-tune-level(v); }
+        }
+        if root.step == 4: HorizontalLayout {
+            Choice {
+                label: "Gösterilen parlaklık";
+                options: ["%100", "%20"];
+                index: Device.tune-dim ? 1 : 0;
+                selected(i) => { Device.set-tune-dim(i); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if root.step == 5: Slider { label: "Kırmızı"; label-width: 72px; value: Device.tune-red; minimum: 20; prefix: "%"; moved(v) => { Device.set-tune-gain(0, v); } }
+        if root.step == 5: Slider { label: "Yeşil"; label-width: 72px; value: Device.tune-green; minimum: 20; prefix: "%"; moved(v) => { Device.set-tune-gain(1, v); } }
+        if root.step == 5: Slider { label: "Mavi"; label-width: 72px; value: Device.tune-blue; minimum: 20; prefix: "%"; moved(v) => { Device.set-tune-gain(2, v); } }
+        HorizontalLayout {
+            spacing: 8px;
+            if root.step == 0: Btn { text: "Evet, söndü"; clicked => { Device.tune-answer(true); } }
+            if root.step == 0: Btn { text: "Hayır, ışık var"; clicked => { Device.tune-answer(false); } }
+            if root.level: Btn { primary: true; text: root.seen[root.channel]; enabled: Device.tune-level > 0; clicked => { Device.tune-answer(true); } }
+            if root.step == 4: Btn { text: "Evet, değişti"; clicked => { Device.tune-answer(true); } }
+            if root.step == 4: Btn { text: "Hayır, aynı kaldı"; clicked => { Device.tune-answer(false); } }
+            if root.step == 5: Btn { primary: true; text: "Kaydet"; clicked => { Device.tune-answer(true); } }
+            Btn { plain: true; text: "Vazgeç"; clicked => { Device.tune-cancel(); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+}
+
+export component DevicePage inherits Page {
+    Title { text: "Cihaz ve ayarlar"; }
+
+    if Device.problems.length > 0: VerticalLayout {
+        spacing: 4px;
+        Body { text: "Ayar dosyasında sorun var"; font-weight: 600; }
+        for problem in Device.problems: Body { text: problem; wrap: word-wrap; }
+        Rectangle { height: 8px; }
+    }
+
+    VerticalLayout {
+        for device[i] in Device.known: VerticalLayout {
+            if i > 0: Line { }
+            Known { data: device; }
+        }
+        if Device.known.length == 0: Body {
+            height: 32px;
+            text: "Kayıtlı ışık yok. Işığın fişini tak, sonra arat.";
+            color: Theme.quiet;
+        }
+    }
+    HorizontalLayout {
+        spacing: 16px;
+        Btn {
+            primary: Device.known.length == 0;
+            text: Device.scanning ? "Aranıyor" : "Işık ara";
+            enabled: !Device.scanning;
+            clicked => { Device.scan(); }
+        }
+        Body { horizontal-stretch: 1; min-width: 80px; text: Device.radio; color: Theme.quiet; overflow: elide; }
+    }
+    if Device.found.length > 0: VerticalLayout {
+        for item in Device.found: HorizontalLayout {
+            spacing: 16px;
+            height: 40px;
+            padding-top: 4px;
+            padding-bottom: 4px;
+            Body { text: item.name; }
+            Body { horizontal-stretch: 1; min-width: 80px; text: item.signal; color: Theme.quiet; overflow: elide; }
+            if item.supported: Btn { text: "Bağlan"; label: item.name + " ışığına bağlan"; clicked => { Device.connect(item.address); } }
+            if !item.supported: Body { text: "Desteklenmiyor"; color: Theme.quiet; }
+        }
+    }
+
+    if Device.known.length > 0: Section {
+        title: "Şerit ayarı";
+        if Device.tune-step < 0: Note { text: "Karanlıkta parlayan veya rengi ekrana uymayan şerit için altı kısa soru. Şeride bakarak cevaplarsın, sonunda ışık eski hâline döner."; }
+        if Device.tune-step < 0: VerticalLayout {
+            for device in Device.known: HorizontalLayout {
+                height: 40px;
+                padding-top: 4px;
+                padding-bottom: 4px;
+                spacing: 16px;
+                Body { text: device.shown-name; }
+                Body { horizontal-stretch: 1; min-width: 80px; text: device.tuned ? "Ayarlandı" : "Ayarlanmadı"; color: Theme.quiet; overflow: elide; }
+                if device.tuned: Btn { plain: true; text: "Sıfırla"; label: device.shown-name + " şerit ayarını sıfırla"; clicked => { Device.tune-reset(device.address); } }
+                Btn { text: "Şeridi ayarla"; label: device.shown-name + " şeridini ayarla"; enabled: device.ready && Device.can-test; clicked => { Device.tune(device.address); } }
+            }
+        }
+        if Device.tune-step >= 0: Tune { }
+    }
+
+    Section {
+        title: "Kablo sırası";
+        Note { text: "Bir renk göster ve ışığa bak. Başka renk yanıyorsa sırayı değiştirip yeniden dene. Sıra kumandanın belleğine yazılır."; }
+        HorizontalLayout {
+            Body { width: 108px; text: "Renk göster"; }
+            Choice {
+                label: "Renk göster";
+                options: ["Kırmızı", "Yeşil", "Mavi"];
+                index: Device.wire-test;
+                enabled: Device.can-test;
+                selected(i) => { Device.test-wire(i); }
+            }
+            Rectangle { width: 8px; }
+            Btn { plain: true; text: "Testi bitir"; enabled: Device.wire-test >= 0; clicked => { Device.test-wire(-1); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            Body { width: 108px; text: "Sıra"; }
+            Choice {
+                label: "Kablo sırası";
+                options: ["RGB", "RBG", "GRB", "GBR", "BRG", "BGR"];
+                index: Device.wire-order;
+                enabled: Device.can-test;
+                selected(i) => { Device.set-wire-order(i); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+
+    Section {
+        title: "Başlangıç";
+        HorizontalLayout {
+            Toggle { text: "Windows ile başlat"; checked: Device.autostart; toggled(on) => { Device.set-autostart(on); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        Note { text: "Pencere açılmadan bildirim alanında başlar."; }
+        HorizontalLayout {
+            Toggle { text: "Açılışta ışığı aç"; checked: Device.power-on-start; toggled(on) => { Device.set-power-on-start(on); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        Note { text: "Uygulama başlayınca ışığa hemen bağlanır ve ışığı açar. Işık zaten açıksa rengi değişmez."; }
+    }
+
+    Section {
+        title: "Tanılama";
+        report := TextInput {
+            text: Device.diagnostics;
+            read-only: true;
+            single-line: false;
+            wrap: word-wrap;
+            color: Theme.quiet;
+            font-size: Theme.small-size;
+            selection-background-color: Theme.text;
+            selection-foreground-color: Theme.window;
+            accessible-role: text;
+            accessible-label: "Tanılama bilgisi";
+            accessible-value: self.text;
+        }
+        HorizontalLayout {
+            Btn {
+                text: copied.running ? "Kopyalandı" : "Tanılamayı kopyala";
+                clicked => {
+                    report.select-all();
+                    report.copy();
+                    report.clear-selection();
+                    copied.running = true;
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        copied := Timer {
+            interval: 2s;
+            running: false;
+            triggered => { self.running = false; }
+        }
+    }
+
+    Section {
+        title: "Hakkında";
+        Body { text: "Lantern of Magic " + Device.version + ", GearTech"; }
+        HorizontalLayout {
+            AboutSlint { width: 240px; }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+}

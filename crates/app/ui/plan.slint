@@ -1,0 +1,128 @@
+import { Theme, Body, Note, Title, Line } from "theme.slint";
+import { Btn, Toggle, Field, Choice, Pick, Page } from "controls.slint";
+import { Plan, PlanRow } from "state.slint";
+
+component Row {
+    in property <PlanRow> data;
+    private property <bool> asking;
+    height: 44px;
+    HorizontalLayout {
+        spacing: 16px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        Toggle { label: root.data.time + " " + root.data.action; checked: root.data.on; toggled(on) => { Plan.set-on(root.data.id, on); } }
+        Body { width: 64px; text: root.data.time; font-size: Theme.title-size; font-weight: 600; color: root.data.on ? Theme.text : Theme.quiet; }
+        if !root.asking: Body { horizontal-stretch: 1; min-width: 80px; preferred-width: 0px; text: root.data.action; overflow: elide; }
+        if !root.asking: Body { horizontal-stretch: 1; min-width: 80px; preferred-width: 0px; text: root.data.days; color: Theme.quiet; overflow: elide; }
+        if !root.asking: Body { width: 88px; text: root.data.place; color: Theme.quiet; overflow: elide; }
+        if !root.asking: HorizontalLayout {
+            Btn { plain: true; text: "Düzenle"; label: root.data.time + " kaydını düzenle"; clicked => { Plan.edit(root.data.id); } }
+            Btn { plain: true; text: "Sil"; label: root.data.time + " kaydını sil"; clicked => { root.asking = true; } }
+        }
+        if root.asking: Body { horizontal-stretch: 1; text: "Silinsin mi?"; }
+        if root.asking: Btn { text: "Sil"; clicked => { Plan.remove(root.data.id); } }
+        if root.asking: Btn { plain: true; text: "Vazgeç"; clicked => { root.asking = false; } }
+    }
+}
+
+export component PlanPage inherits Page {
+    private property <[string]> day-names: ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
+    private property <[string]> day-labels: ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"];
+
+    HorizontalLayout {
+        height: Theme.control;
+        Title { text: "Zamanlama"; }
+        Rectangle { horizontal-stretch: 1; }
+        if !Plan.editing: Btn { text: "Zaman ekle"; clicked => { Plan.add(); } }
+    }
+
+    if Plan.editing: VerticalLayout {
+        spacing: 12px;
+        Body { text: Plan.is-new ? "Yeni zaman" : "Zamanı düzenle"; font-weight: 600; }
+        HorizontalLayout {
+            Body { width: 100px; text: "Saat"; }
+            time := Field { label: "Saat, örneğin 22:30"; field-width: 80px; value: Plan.time; }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            Body { width: 100px; text: "Günler"; }
+            HorizontalLayout {
+                spacing: 4px;
+                for name[i] in root.day-names: Btn {
+                    text: name;
+                    label: root.day-labels[i] + (Plan.days[i] ? ", seçili" : ", seçili değil");
+                    primary: Plan.days[i];
+                    clicked => { Plan.set-day(i, !Plan.days[i]); }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            Body { width: 100px; text: "Yapılacak"; }
+            Choice {
+                label: "Yapılacak";
+                options: ["Işığı aç", "Işığı kapat", "Sahne uygula"];
+                index: Plan.action;
+                selected(i) => { Plan.set-action(i); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if Plan.action == 2: Rectangle {
+            private property <int> columns: root.wide ? 4 : 3;
+            private property <length> cell: (root.inner - 100px) / self.columns;
+            height: ceil(Plan.scenes.length / self.columns) * 30px;
+            accessible-role: radio-group;
+            accessible-label: "Sahne";
+            for name[i] in Plan.scenes: Pick {
+                x: 92px + mod(i, parent.columns) * parent.cell;
+                y: floor(i / parent.columns) * 30px;
+                width: parent.cell - 8px;
+                height: 28px;
+                text: name;
+                chosen: i == Plan.scene;
+                clicked => { Plan.set-scene(i); }
+            }
+        }
+        VerticalLayout {
+            padding-left: 100px;
+            spacing: 4px;
+            HorizontalLayout {
+                Toggle {
+                    text: "Kumandada sakla";
+                    enabled: Plan.can-store;
+                    checked: Plan.on-controller;
+                    toggled(on) => { Plan.set-on-controller(on); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            Note {
+                text: Plan.can-store
+                    ? "Saklanan zaman bilgisayar kapalıyken de çalışır. Buradan silsen bile kumandanın belleğinde kalabilir."
+                    : "Yalnızca gün seçilmiş açma ve kapatma kumandada saklanabilir.";
+            }
+            if Plan.error != "": Body { text: Plan.error; wrap: word-wrap; }
+            Rectangle { height: 4px; }
+            HorizontalLayout {
+                spacing: 8px;
+                Btn { primary: true; text: "Kaydet"; clicked => { Plan.save(time.draft); } }
+                Btn { plain: true; text: "Vazgeç"; clicked => { Plan.cancel(); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+        Rectangle { height: 4px; }
+        Line { }
+    }
+
+    if Plan.rows.length == 0 && !Plan.editing: Body {
+        text: "Kayıtlı zaman yok. Işığı belli saatlerde açıp kapatmak için zaman ekle.";
+        color: Theme.quiet;
+        wrap: word-wrap;
+    }
+    VerticalLayout {
+        for row[i] in Plan.rows: VerticalLayout {
+            if i > 0: Line { }
+            Row { data: row; }
+        }
+    }
+    if Plan.last-run != "": Note { text: Plan.last-run; }
+}

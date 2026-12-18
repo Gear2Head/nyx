@@ -1,0 +1,229 @@
+import { Theme, Drag, Body, Line, Note } from "theme.slint";
+import { Btn, Slider, Choice } from "controls.slint";
+import { Shell, Light, Music, Game, Plan, Device, StripState } from "state.slint";
+import { LightPage } from "light.slint";
+import { MusicPage } from "music.slint";
+import { GamePage } from "game.slint";
+import { PlanPage } from "plan.slint";
+import { DevicePage } from "device.slint";
+import { Room, RoomView, RoomPage } from "room.slint";
+
+export { Theme, Drag, Shell, Light, Music, Game, Plan, Device, Room }
+
+// The light strip itself. It runs past both window edges; without a connection it is cut open
+// in the middle and the two ends hang loose.
+component Strip inherits Rectangle {
+    private property <length> pitch: 24px;
+    private property <int> half: ceil(root.width / 2 / root.pitch);
+    private property <bool> broken: Shell.strip == StripState.broken || Shell.strip == StripState.connecting;
+    private property <int> missing: root.broken ? 5 : 0;
+    private property <bool> lit: Shell.strip == StripState.lit && Shell.strip-colors.length > 0;
+    height: 56px;
+    clip: true;
+    accessible-role: image;
+    accessible-label: "Işık şeridi: " + Shell.status;
+    for i in root.half * 2: Rectangle {
+        private property <int> from-middle: i < root.half ? root.half - 1 - i : i - root.half;
+        x: root.width / 2 + (i - root.half) * root.pitch + 2px
+            + (root.broken && self.from-middle < root.missing + 2 ? (i < root.half ? -2px : 2px) : 0px);
+        y: 18px + (!root.broken ? 0px : self.from-middle == root.missing ? 8px : self.from-middle == root.missing + 1 ? 3px : 0px);
+        width: 20px;
+        height: 20px;
+        visible: self.from-middle >= root.missing;
+        border-radius: Theme.radius;
+        border-width: 1px;
+        border-color: root.lit ? Theme.line : Theme.edge;
+        background: root.lit ? Shell.strip-colors[mod(i, Shell.strip-colors.length)] : transparent;
+    }
+    if root.broken: Btn {
+        x: (root.width - self.width) / 2;
+        y: 12px;
+        scrolls: false;
+        primary: Shell.strip == StripState.broken;
+        plain: Shell.strip != StripState.broken;
+        enabled: Shell.strip == StripState.broken;
+        text: Shell.connect-text;
+        clicked => { Shell.connect(); }
+    }
+}
+
+component NavItem {
+    in property <string> text;
+    in property <int> index;
+    private property <bool> here: Shell.page == root.index;
+    function go() {
+        Shell.page = root.index;
+        Shell.page-changed();
+    }
+    height: 36px;
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.here;
+    accessible-item-index: root.index;
+    accessible-item-count: 6;
+    accessible-action-default => { root.go(); }
+    Rectangle {
+        x: 8px;
+        y: 2px;
+        width: parent.width - 16px;
+        height: parent.height - 4px;
+        border-radius: Theme.radius;
+        background: root.here ? Theme.hover : touch.has-hover ? Theme.hover.with-alpha(0.6) : transparent;
+        Body {
+            x: 10px;
+            width: parent.width - 20px;
+            height: 100%;
+            text: root.text;
+            font-weight: root.here ? 600 : 400;
+            color: root.here ? Theme.text : Theme.quiet;
+            overflow: elide;
+        }
+    }
+    if focus.has-focus: Rectangle {
+        x: 4px;
+        y: 2px;
+        width: parent.width - 8px;
+        height: parent.height - 4px;
+        border-width: 2px;
+        border-color: Theme.text;
+        border-radius: Theme.radius;
+    }
+    touch := TouchArea { clicked => { root.go(); } }
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.go();
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    function open-room() {
+        Shell.page = 5;
+        Shell.page-changed();
+    }
+    title: "Lantern of Magic";
+    icon: @image-url("../assets/window.png");
+    min-width: 820px;
+    min-height: 560px;
+    preferred-width: 1080px;
+    preferred-height: 720px;
+    background: Theme.window;
+    default-font-family: "Segoe UI Variable";
+    default-font-size: Theme.body-size;
+
+    VerticalLayout {
+        Strip { }
+        HorizontalLayout {
+            height: 48px;
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-bottom: 16px;
+            spacing: 16px;
+            Body {
+                horizontal-stretch: 1;
+                min-width: 160px;
+                text: Shell.status;
+                overflow: elide;
+                accessible-role: text;
+                accessible-label: self.text;
+            }
+            Slider {
+                horizontal-stretch: 0;
+                width: 280px;
+                scrolls: false;
+                label: "Parlaklık";
+                label-width: 76px;
+                value-width: 44px;
+                known: Shell.brightness-known;
+                value: Shell.brightness;
+                prefix: "%";
+                moved(v) => { Shell.set-brightness(v); }
+            }
+            Choice {
+                scrolls: false;
+                label: "Işık";
+                options: ["Açık", "Kapalı"];
+                index: !Shell.power-known ? -1 : Shell.power-on ? 0 : 1;
+                selected(i) => { Shell.set-power(i == 0); }
+            }
+        }
+        if Shell.notice != "": VerticalLayout {
+            Line { }
+            HorizontalLayout {
+                padding: 8px;
+                padding-left: 16px;
+                padding-right: 8px;
+                spacing: 16px;
+                Body { horizontal-stretch: 1; text: Shell.notice; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+                Btn { plain: true; scrolls: false; text: "Tamam"; clicked => { Shell.dismiss-notice(); } }
+            }
+        }
+        Line { }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            VerticalLayout {
+                width: 176px;
+                VerticalLayout {
+                    vertical-stretch: 1;
+                    padding-top: 12px;
+                    alignment: start;
+                    accessible-role: tab-list;
+                    NavItem { index: 0; text: "Işık"; }
+                    NavItem { index: 1; text: "Müzik"; }
+                    NavItem { index: 2; text: "Oyun"; }
+                    NavItem { index: 3; text: "Zamanlama"; }
+                    NavItem { index: 4; text: "Cihaz ve ayarlar"; }
+                    NavItem { index: 5; text: "Oda"; }
+                }
+                // The room in small; the Oda page shows it large.
+                if Shell.page != 5: VerticalLayout {
+                    padding: 12px;
+                    padding-top: 0px;
+                    spacing: 6px;
+                    mini := RoomView {
+                        height: self.fit;
+                        open := FocusScope {
+                            accessible-role: button;
+                            accessible-label: "Oda sayfasını aç";
+                            accessible-action-default => { root.open-room(); }
+                            key-pressed(event) => {
+                                if (event.text == Key.Return || event.text == " ") {
+                                    root.open-room();
+                                    return accept;
+                                }
+                                reject
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.open-room(); }
+                            }
+                        }
+                        if open.has-focus: Rectangle {
+                            border-width: 2px;
+                            border-color: Theme.text;
+                            border-radius: Theme.radius;
+                        }
+                    }
+                    Note { height: 18px; vertical-alignment: center; text: mini.note; }
+                }
+            }
+            Rectangle { width: 1px; background: Theme.line; }
+            Rectangle {
+                horizontal-stretch: 1;
+                background: Theme.pane;
+                if Shell.page == 0: LightPage { x: 0; y: 0; width: 100%; height: 100%; }
+                if Shell.page == 1: MusicPage { x: 0; y: 0; width: 100%; height: 100%; }
+                if Shell.page == 2: GamePage { x: 0; y: 0; width: 100%; height: 100%; }
+                if Shell.page == 3: PlanPage { x: 0; y: 0; width: 100%; height: 100%; }
+                if Shell.page == 4: DevicePage { x: 0; y: 0; width: 100%; height: 100%; }
+                if Shell.page == 5: RoomPage { x: 0; y: 0; width: 100%; height: 100%; }
+            }
+        }
+    }
+}
