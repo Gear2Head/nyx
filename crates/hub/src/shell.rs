@@ -10,6 +10,7 @@ use nyx_light::{
 use slint::{CloseRequestResponse, ComponentHandle, Timer};
 
 use crate::{
+    island,
     settings::{self, Source},
     tray::{Checks, Command},
     win,
@@ -39,6 +40,9 @@ pub fn start_light(source: Source, lantern_running: fn() -> bool) -> Result<(), 
 }
 
 fn begin(source: &Source) -> Result<(), String> {
+    // Before anything is copied into the real folder.
+    #[cfg(feature = "fake-light")]
+    nyx_light::refuse_real(&source.file())?;
     let prepared = settings::prepare(source)?;
     App::start(&prepared.file, prepared.legacy, prepared.problems)?;
     if let Some(window) = window() {
@@ -111,6 +115,15 @@ fn bind(window: &AppWindow) {
     let hub = window.global::<Hub>();
     hub.set_light_busy(app::with(|_| ()).is_none());
     hub.set_autostart(win::autostart());
+    hub.set_island(island::enabled());
+    let weak = window.as_weak();
+    hub.on_set_island(move |on| {
+        let result = island::set_enabled(on);
+        let Some(window) = weak.upgrade() else { return };
+        let hub = window.global::<Hub>();
+        hub.set_island(island::enabled());
+        hub.set_island_note(result.err().unwrap_or_default().into());
+    });
     let weak = window.as_weak();
     hub.on_page_changed(move || {
         if let Some(window) = weak.upgrade() {
@@ -131,6 +144,13 @@ fn bind(window: &AppWindow) {
             .into(),
         });
     });
+}
+
+/// Shows the island's switch as it is now, after it changed outside the window.
+pub fn island_changed() {
+    if let Some(window) = window() {
+        window.global::<Hub>().set_island(island::enabled());
+    }
 }
 
 /// The light pages stay attached with their drafts while the window lives; hidden, they rest.
@@ -183,7 +203,8 @@ pub fn tray_command(command: Command) {
     }
 }
 
-// Run with `cargo test -p nyx --features fake-light`, so no test can reach the real strip.
+// Run with `cargo test-hub` (`cargo test -p nyx --features fake-light`), so no test can reach the
+// real strip.
 #[cfg(all(test, feature = "fake-light"))]
 mod tests {
     use std::{
@@ -221,6 +242,25 @@ mod tests {
 
     fn notice() -> String {
         app::with(|app| app.draft.borrow().notice.clone()).unwrap()
+    }
+
+    #[test]
+    fn the_fake_light_copies_nothing_into_the_real_folder() {
+        let id = std::process::id();
+        let appdata = std::env::var_os("APPDATA").expect("Windows sets APPDATA");
+        let nyx = std::path::Path::new(&appdata)
+            .join("GearTech")
+            .join(format!("NyxFakeTest{id}"));
+        let lantern = std::env::temp_dir().join(format!("nyx-fake-lantern-{id}"));
+        std::fs::create_dir_all(&lantern).unwrap();
+        std::fs::write(lantern.join("settings.json"), "{}").unwrap();
+        let refused = begin(&Source::Nyx {
+            nyx: nyx.clone(),
+            lantern: lantern.clone(),
+        });
+        let _ = std::fs::remove_dir_all(&lantern);
+        assert!(refused.unwrap_err().contains("--settings"));
+        assert!(!nyx.exists(), "refused before the copy");
     }
 
     /// Runs on the fake light, with a Lantern that quits while the window is closed.

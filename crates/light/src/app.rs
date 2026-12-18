@@ -220,6 +220,8 @@ pub struct App {
     mirror: RefCell<Option<Mirror>>,
     /// Found while reading the settings file at the start.
     pub problems: Vec<String>,
+    /// What the start had to say besides the settings file, such as a file it could not copy.
+    pub notes: Vec<String>,
 }
 
 thread_local! {
@@ -307,7 +309,6 @@ impl App {
         if problems.len() > known {
             store.backup().map_err(unreadable)?;
         }
-        problems.extend(notes);
         let engine = start_engine(store).map_err(|e| {
             format!("Işık denetimi başlatılamadı: {e}\n\nBilgisayarı yeniden başlat.")
         })?;
@@ -331,6 +332,7 @@ impl App {
             photo,
             mirror: RefCell::default(),
             problems,
+            notes,
         });
         APP.set(Some(app.clone()));
         app.refresh();

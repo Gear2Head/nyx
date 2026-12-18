@@ -1,0 +1,3 @@
+[alias]
+# The hub's tests drive the light, so they run only against the fake one.
+test-hub = "test -p nyx --features fake-light"

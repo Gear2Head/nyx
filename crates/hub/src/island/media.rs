@@ -1,0 +1,379 @@
+//! What plays, from the media controls Windows shows over the volume. One thread listens to the
+//! events of the current session and reads it again only when one arrives.
+
+use std::{
+    io::{self, Cursor},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{Receiver, Sender, channel},
+    },
+};
+
+use slint::{Rgba8Pixel, SharedPixelBuffer};
+use windows::{
+    Foundation::TypedEventHandler,
+    Media::Control::{
+        GlobalSystemMediaTransportControlsSession as Session,
+        GlobalSystemMediaTransportControlsSessionManager as Manager,
+        GlobalSystemMediaTransportControlsSessionMediaProperties as Properties,
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
+    },
+    Storage::Streams::DataReader,
+};
+
+/// A cover file larger than this is left out; real ones are a few hundred kilobytes.
+const COVER_BYTES: u64 = 4 * 1024 * 1024;
+/// The cover is shown at 72 logical pixels, so this is sharp up to 200 % scale.
+const COVER_SIDE: u32 = 144;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Playing {
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+    pub can_previous: bool,
+    pub can_toggle: bool,
+    pub can_next: bool,
+}
+
+/// What the island is told from the media thread.
+pub enum Update {
+    Now(Option<Playing>),
+    /// A new cover for a new track; `None` when it has none or it could not be read.
+    Cover(Option<SharedPixelBuffer<Rgba8Pixel>>),
+    /// Windows did not give its media controls, so nothing about media is known.
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Previous,
+    Toggle,
+    Next,
+}
+
+/// The facts of one session as Windows gives them.
+pub struct Facts {
+    pub status: Status,
+    pub title: String,
+    pub artist: String,
+    /// Previous, play or pause, next.
+    pub controls: [bool; 3],
+}
+
+/// A closed session or one without a title has nothing to show.
+pub fn playing(facts: Option<Facts>) -> Option<Playing> {
+    let facts = facts.filter(|f| f.status != Status::Closed && !f.title.trim().is_empty())?;
+    let [can_previous, can_toggle, can_next] = facts.controls;
+    Some(Playing {
+        title: facts.title.trim().into(),
+        artist: facts.artist.trim().into(),
+        playing: facts.status == Status::Playing,
+        can_previous,
+        can_toggle,
+        can_next,
+    })
+}
+
+enum Job {
+    /// Windows picked another session.
+    Session,
+    /// The session's track or playback changed.
+    Read,
+    Press(Button),
+    Stop,
+}
+
+pub struct Media {
+    jobs: Sender<Job>,
+    generation: u64,
+}
+
+/// Each media thread has its own number, so a thread that ends late cannot speak for a newer one.
+fn next_generation() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Whether an update from thread `from` belongs to the island whose thread is `current`.
+pub fn is_current(current: Option<u64>, from: u64) -> bool {
+    current == Some(from)
+}
+
+impl Media {
+    /// `deliver` gets every update with the thread's [`Media::generation`].
+    pub fn start(deliver: fn(u64, Update)) -> io::Result<Self> {
+        let generation = next_generation();
+        let (jobs, inbox) = channel();
+        let me = jobs.clone();
+        // Not joined: a WinRT call can hang, and the main thread must not wait for it. The thread
+        // ends at the next job it reads after `Stop`.
+        std::thread::Builder::new()
+            .name("island-media".into())
+            .spawn(move || listen(&inbox, &me, |update| deliver(generation, update)))?;
+        Ok(Self { jobs, generation })
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn press(&self, button: Button) {
+        // Fails only once the thread has ended, and then there is no session to press.
+        let _ = self.jobs.send(Job::Press(button));
+    }
+}
+
+impl Drop for Media {
+    fn drop(&mut self) {
+        let _ = self.jobs.send(Job::Stop);
+    }
+}
+
+/// The current session, with the tokens of its two events while they could be subscribed.
+struct Watched {
+    session: Session,
+    tokens: Option<(i64, i64)>,
+}
+
+impl Watched {
+    /// A session whose events cannot be subscribed is still read, at every new session.
+    fn new(session: Session, me: &Sender<Job>) -> Self {
+        let tokens = subscribe(&session, me).ok();
+        Self { session, tokens }
+    }
+}
+
+fn subscribe(session: &Session, me: &Sender<Job>) -> windows::core::Result<(i64, i64)> {
+    let (a, b) = (me.clone(), me.clone());
+    let properties = session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
+        let _ = a.send(Job::Read);
+        Ok(())
+    }))?;
+    let playback = session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
+        let _ = b.send(Job::Read);
+        Ok(())
+    }));
+    match playback {
+        Ok(playback) => Ok((properties, playback)),
+        Err(e) => {
+            let _ = session.RemoveMediaPropertiesChanged(properties);
+            Err(e)
+        }
+    }
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        if let Some((properties, playback)) = self.tokens {
+            let _ = self.session.RemoveMediaPropertiesChanged(properties);
+            let _ = self.session.RemovePlaybackInfoChanged(playback);
+        }
+    }
+}
+
+/// What decides whether the cover is read again: a new track, or a cover that came later.
+type Track = Option<(String, String, bool)>;
+
+fn listen(inbox: &Receiver<Job>, me: &Sender<Job>, deliver: impl Fn(Update)) {
+    let Ok(manager) = Manager::RequestAsync().and_then(|op| op.join()) else {
+        return deliver(Update::Unavailable);
+    };
+    let tx = me.clone();
+    let changed = manager.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
+        let _ = tx.send(Job::Session);
+        Ok(())
+    }));
+    let mut watched: Option<Watched> = None;
+    let mut track: Track = None;
+    let mut next = Some(Job::Session);
+    'jobs: while let Some(job) = next {
+        // Events come in bursts; one read answers them all.
+        let (mut session, mut read, mut presses) = (false, false, Vec::new());
+        for job in std::iter::once(job).chain(inbox.try_iter()) {
+            match job {
+                Job::Session => session = true,
+                Job::Read => read = true,
+                Job::Press(button) => presses.push(button),
+                Job::Stop => break 'jobs,
+            }
+        }
+        if session {
+            drop(watched.take());
+            watched = manager
+                .GetCurrentSession()
+                .ok()
+                .map(|s| Watched::new(s, me));
+            read = true;
+        }
+        if let Some(w) = &watched {
+            for button in presses {
+                press(&w.session, button);
+            }
+        }
+        if read {
+            let (now, properties) = describe(watched.as_ref().map(|w| &w.session));
+            let thumbnail = properties.as_ref().is_some_and(|p| p.Thumbnail().is_ok());
+            let key = now
+                .as_ref()
+                .map(|p| (p.title.clone(), p.artist.clone(), thumbnail));
+            deliver(Update::Now(now));
+            if key != track {
+                track = key;
+                let cover = properties
+                    .filter(|_| thumbnail && track.is_some())
+                    .and_then(|p| cover(&p));
+                deliver(Update::Cover(cover));
+            }
+        }
+        next = inbox.recv().ok();
+    }
+    drop(watched);
+    if let Ok(token) = changed {
+        let _ = manager.RemoveCurrentSessionChanged(token);
+    }
+}
+
+/// A session that does not answer is shown as no session; there is nothing to do about it.
+fn describe(session: Option<&Session>) -> (Option<Playing>, Option<Properties>) {
+    let Some(session) = session else {
+        return (None, None);
+    };
+    let properties = session
+        .TryGetMediaPropertiesAsync()
+        .and_then(|op| op.join())
+        .ok();
+    let info = session.GetPlaybackInfo().ok();
+    let facts = properties.as_ref().zip(info).and_then(|(p, info)| {
+        let controls = info.Controls().ok()?;
+        Some(Facts {
+            status: info.PlaybackStatus().ok()?,
+            title: p.Title().ok()?.to_string_lossy(),
+            artist: p.Artist().map(|a| a.to_string_lossy()).unwrap_or_default(),
+            controls: [
+                controls.IsPreviousEnabled().unwrap_or(false),
+                controls.IsPlayPauseToggleEnabled().unwrap_or(false),
+                controls.IsNextEnabled().unwrap_or(false),
+            ],
+        })
+    });
+    (playing(facts), properties)
+}
+
+fn press(session: &Session, button: Button) {
+    let pressed = match button {
+        Button::Previous => session.TrySkipPreviousAsync(),
+        Button::Toggle => session.TryTogglePlayPauseAsync(),
+        Button::Next => session.TrySkipNextAsync(),
+    };
+    // The player refuses quietly when it cannot; its next event shows the real state.
+    let _ = pressed.and_then(|op| op.join());
+}
+
+/// The cover, made small. A missing or unreadable one only leaves the frame empty.
+fn cover(properties: &Properties) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    let stream = properties
+        .Thumbnail()
+        .ok()?
+        .OpenReadAsync()
+        .ok()?
+        .join()
+        .ok()?;
+    let size = stream.Size().ok()?;
+    if size == 0 || size > COVER_BYTES {
+        return None;
+    }
+    let reader = DataReader::CreateDataReader(&stream).ok()?;
+    reader.LoadAsync(size as u32).ok()?.join().ok()?;
+    let mut bytes = vec![0; size as usize];
+    reader.ReadBytes(&mut bytes).ok()?;
+    let image = decode(&bytes)?;
+    Some(SharedPixelBuffer::clone_from_slice(
+        image.as_raw(),
+        image.width(),
+        image.height(),
+    ))
+}
+
+/// Decodes within fixed limits, so a hostile file cannot ask for gigabytes.
+fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(80 * 1024 * 1024);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
+    Some(image.thumbnail(COVER_SIDE, COVER_SIDE).to_rgba8())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facts(status: Status, title: &str) -> Option<Facts> {
+        Some(Facts {
+            status,
+            title: title.into(),
+            artist: " Sanatçı ".into(),
+            controls: [false, true, true],
+        })
+    }
+
+    #[test]
+    fn a_late_thread_cannot_speak_for_a_newer_island() {
+        let (old, new) = (next_generation(), next_generation());
+        assert_ne!(old, new);
+        assert!(is_current(Some(new), new));
+        assert!(!is_current(Some(new), old), "the closed island's thread");
+        assert!(!is_current(None, old), "no island");
+    }
+
+    #[test]
+    fn sessions_map_to_what_the_island_shows() {
+        let now = playing(facts(Status::Playing, " Şarkı ")).unwrap();
+        assert_eq!(
+            now,
+            Playing {
+                title: "Şarkı".into(),
+                artist: "Sanatçı".into(),
+                playing: true,
+                can_previous: false,
+                can_toggle: true,
+                can_next: true,
+            }
+        );
+        for status in [
+            Status::Paused,
+            Status::Stopped,
+            Status::Changing,
+            Status::Opened,
+        ] {
+            assert!(!playing(facts(status, "Şarkı")).unwrap().playing);
+        }
+        assert_eq!(playing(facts(Status::Closed, "Şarkı")), None);
+        assert_eq!(playing(facts(Status::Playing, "  ")), None);
+        assert_eq!(playing(None), None);
+    }
+
+    #[test]
+    fn covers_are_made_small_and_odd_files_are_refused() {
+        let mut png = Vec::new();
+        image::RgbaImage::new(600, 300)
+            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let small = decode(&png).unwrap();
+        assert_eq!(
+            (small.width(), small.height()),
+            (COVER_SIDE, COVER_SIDE / 2)
+        );
+        assert!(decode(b"not an image").is_none());
+        let mut huge = Vec::new();
+        image::GrayImage::new(5000, 10)
+            .write_to(&mut Cursor::new(&mut huge), image::ImageFormat::Png)
+            .unwrap();
+        assert!(decode(&huge).is_none(), "wider than the limit");
+    }
+}

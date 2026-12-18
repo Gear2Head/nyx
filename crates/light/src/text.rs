@@ -215,19 +215,7 @@ pub fn status(
         .iter()
         .filter(|d| d.state == LinkState::Ready)
         .collect();
-    let doing = match (snap.light.power, snap.overlay) {
-        (Some(false), _) => "kapalı".into(),
-        (_, Some(OverlaySource::Game)) if wire_test => "kablo sırası deneniyor".into(),
-        (_, Some(OverlaySource::Game)) => match reaction {
-            Some(Reaction::Ambient) if own_look => "Valorant ışığı".into(),
-            Some(Reaction::Ambient) => "ekran rengi".into(),
-            Some(r) => format!("oyun tepkisi: {}", lower_first(reaction_name(r))),
-            None => "oyun tepkisi".into(),
-        },
-        (_, Some(OverlaySource::Audio)) => "müzik ritmi".into(),
-        (_, Some(OverlaySource::Measure)) => "şerit ayarı yapılıyor".into(),
-        _ => look(snap.light.look.as_ref()),
-    };
+    let doing = doing(snap, reaction, own_look, wire_test);
     match ready[..] {
         [] => {}
         [one] => return format!("{} bağlı, {doing}", device_name(one)),
@@ -244,6 +232,28 @@ pub fn status(
         text.push_str(" Son seçimin bağlanınca uygulanacak.");
     }
     text
+}
+
+/// What the light does right now, without which light it is.
+pub fn doing(
+    snap: &Snapshot,
+    reaction: Option<Reaction>,
+    own_look: bool,
+    wire_test: bool,
+) -> String {
+    match (snap.light.power, snap.overlay) {
+        (Some(false), _) => "kapalı".into(),
+        (_, Some(OverlaySource::Game)) if wire_test => "kablo sırası deneniyor".into(),
+        (_, Some(OverlaySource::Game)) => match reaction {
+            Some(Reaction::Ambient) if own_look => "Valorant ışığı".into(),
+            Some(Reaction::Ambient) => "ekran rengi".into(),
+            Some(r) => format!("oyun tepkisi: {}", lower_first(reaction_name(r))),
+            None => "oyun tepkisi".into(),
+        },
+        (_, Some(OverlaySource::Audio)) => "müzik ritmi".into(),
+        (_, Some(OverlaySource::Measure)) => "şerit ayarı yapılıyor".into(),
+        _ => look(snap.light.look.as_ref()),
+    }
 }
 
 fn lower_first(text: &str) -> String {

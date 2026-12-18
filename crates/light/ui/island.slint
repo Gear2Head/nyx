@@ -1,0 +1,297 @@
+import { Theme, Body, Note } from "theme.slint";
+import { Toggle } from "controls.slint";
+
+// The island at the top of the screen: a pill that opens into a small panel. Rust sizes and
+// places the window, and fills the properties.
+export global Island {
+    // Opened by the pointer or pinned by a click.
+    in property <bool> open;
+    in property <bool> pinned;
+    // 0 Medya, 1 Sistem, 2 Işık, 3 Asistan
+    in-out property <int> tab: 0;
+
+    // The strip's colour right now; `lit` is false while it is off or unknown.
+    in property <color> swatch;
+    in property <bool> lit;
+    in property <string> cpu: "—";
+    in property <string> ram: "—";
+    in property <string> down: "—";
+    in property <string> up: "—";
+
+    in property <bool> media;
+    // Windows did not give its media controls.
+    in property <bool> media-failed;
+    in property <bool> playing;
+    in property <string> title;
+    in property <string> artist;
+    in property <image> art;
+    in property <bool> has-art;
+    in property <bool> can-previous;
+    in property <bool> can-toggle;
+    in property <bool> can-next;
+
+    // Lantern holds the strip, so Nyx has no light now.
+    in property <bool> light-busy;
+    in property <bool> light-on;
+    in property <string> light-mode;
+    in property <string> light-notice;
+
+    callback pin();
+    callback previous();
+    callback play-pause();
+    callback next();
+    callback light-power();
+}
+
+component Dot inherits Rectangle {
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    background: Theme.quiet;
+    accessible-role: image;
+    accessible-label: "Asistan henüz yok";
+}
+
+component Swatch inherits Rectangle {
+    in property <length> size: 12px;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 4;
+    border-width: Island.lit ? 0px : 1px;
+    border-color: Theme.edge;
+    background: Island.lit ? Island.swatch : transparent;
+    animate background { duration: Theme.calm ? 0ms : 150ms; easing: ease-out; }
+    accessible-role: image;
+    accessible-label: Island.lit ? "Işığın rengi" : "Işık kapalı ya da rengi bilinmiyor";
+}
+
+component Cpu inherits Text {
+    text: Island.cpu;
+    color: Theme.quiet;
+    font-size: Theme.small-size;
+    vertical-alignment: center;
+    accessible-role: text;
+    accessible-label: "İşlemci " + Island.cpu;
+}
+
+// The line the pill and the panel share: assistant, light, processor and what plays.
+component Summary inherits HorizontalLayout {
+    in property <bool> hint;
+    padding-left: 13px;
+    padding-right: 13px;
+    spacing: 8px;
+    alignment: start;
+    VerticalLayout { alignment: center; Dot { } }
+    VerticalLayout { alignment: center; Swatch { } }
+    Cpu { }
+    Text {
+        horizontal-stretch: 1;
+        text: root.hint ? "Asistan henüz yok" : Island.media && Island.playing ? Island.title : "";
+        color: root.hint ? Theme.quiet : Theme.text;
+        font-size: Theme.small-size;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: text;
+        accessible-label: self.text;
+    }
+}
+
+component Glyph {
+    in property <string> glyph;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 32px;
+    height: 32px;
+    opacity: root.enabled ? 1 : 0.45;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    Rectangle {
+        border-radius: Theme.radius;
+        background: touch.pressed && root.enabled ? Theme.line : touch.has-hover && root.enabled ? Theme.hover : transparent;
+        animate background { duration: Theme.calm ? 0ms : 120ms; easing: ease-out; }
+    }
+    Text {
+        text: root.glyph;
+        font-family: "Segoe Fluent Icons";
+        font-size: 14px;
+        color: Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Tab {
+    in property <string> text;
+    in property <int> index;
+    property <bool> here: Island.tab == root.index;
+    height: 32px;
+    min-width: label.preferred-width + 20px;
+    horizontal-stretch: 0;
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selected: root.here;
+    accessible-action-default => { Island.tab = root.index; }
+    label := Text {
+        text: root.text;
+        color: root.here || touch.has-hover ? Theme.text : Theme.quiet;
+        font-size: Theme.small-size;
+        font-weight: root.here ? 600 : 400;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+        animate color { duration: Theme.calm ? 0ms : 120ms; easing: ease-out; }
+    }
+    Rectangle {
+        y: parent.height - 2px;
+        x: 10px;
+        width: parent.width - 20px;
+        height: 2px;
+        background: root.here ? Theme.text : transparent;
+    }
+    touch := TouchArea {
+        clicked => { Island.tab = root.index; }
+    }
+}
+
+component Row inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> value;
+    height: 28px;
+    Text { text: root.name; color: Theme.quiet; font-size: Theme.small-size; vertical-alignment: center; horizontal-stretch: 1; }
+    Text { text: root.value; color: Theme.text; font-size: Theme.small-size; vertical-alignment: center; accessible-role: text; accessible-label: root.name + " " + root.value; }
+}
+
+component MediaTab inherits HorizontalLayout {
+    spacing: 14px;
+    if !Island.media: Note { text: Island.media-failed ? "Medya bilgisi alınamadı" : "Çalan medya yok"; vertical-alignment: center; }
+    if Island.media: Rectangle {
+        width: 72px;
+        height: 72px;
+        border-radius: Theme.radius;
+        border-width: 1px;
+        border-color: Theme.line;
+        clip: true;
+        if Island.has-art: Image {
+            width: 100%;
+            height: 100%;
+            source: Island.art;
+            image-fit: cover;
+            accessible-role: image;
+            accessible-label: "Kapak";
+        }
+    }
+    if Island.media: VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+        horizontal-stretch: 1;
+        Body { text: Island.title; font-weight: 600; overflow: elide; accessible-role: text; accessible-label: self.text; }
+        Note { text: Island.artist; wrap: no-wrap; overflow: elide; accessible-role: text; accessible-label: self.text; }
+        HorizontalLayout {
+            padding-top: 8px;
+            spacing: 4px;
+            alignment: start;
+            Glyph { glyph: "\u{E892}"; label: "Önceki"; enabled: Island.can-previous; clicked => { Island.previous(); } }
+            Glyph {
+                glyph: Island.playing ? "\u{E769}" : "\u{E768}";
+                label: Island.playing ? "Duraklat" : "Oynat";
+                enabled: Island.can-toggle;
+                clicked => { Island.play-pause(); }
+            }
+            Glyph { glyph: "\u{E893}"; label: "Sonraki"; enabled: Island.can-next; clicked => { Island.next(); } }
+        }
+    }
+}
+
+component LightTab inherits VerticalLayout {
+    spacing: 10px;
+    alignment: start;
+    if Island.light-busy: Note { text: "Işık şu an Lantern uygulamasında açık"; }
+    if !Island.light-busy: HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout { alignment: center; Swatch { size: 32px; } }
+        Body { text: Island.light-mode; horizontal-stretch: 1; overflow: elide; accessible-role: text; accessible-label: self.text; }
+        Toggle { label: "Işık"; text: "Açık"; checked: Island.light-on; toggled => { Island.light-power(); } }
+    }
+    if !Island.light-busy && Island.light-notice != "": Note { text: Island.light-notice; }
+}
+
+component Panel inherits VerticalLayout {
+    property <bool> hint;
+    property <bool> shown;
+    init => { self.shown = true; }
+    opacity: self.shown ? 1 : 0;
+    animate opacity { duration: Theme.calm ? 0ms : 160ms; easing: ease-out; }
+
+    Rectangle {
+        height: 34px;
+        Summary { hint: root.hint; }
+        // The dot has no words of its own, so they show in the line while the pointer is on it.
+        TouchArea {
+            x: 7px;
+            width: 20px;
+            changed has-hover => { root.hint = self.has-hover; }
+            clicked => { Island.pin(); }
+        }
+        TouchArea {
+            x: 27px;
+            width: parent.width - 27px;
+            clicked => { Island.pin(); }
+            accessible-role: button;
+            accessible-label: Island.pinned ? "Adayı serbest bırak" : "Adayı açık tut";
+            accessible-action-default => { Island.pin(); }
+        }
+        if Island.pinned: Text {
+            x: parent.width - self.width - 13px;
+            text: "Sabit";
+            color: Theme.quiet;
+            font-size: Theme.small-size;
+            vertical-alignment: center;
+            height: 100%;
+        }
+    }
+    Rectangle { height: 1px; background: Theme.line; }
+    HorizontalLayout {
+        padding-left: 3px;
+        accessible-role: tab-list;
+        Tab { index: 0; text: "Medya"; }
+        Tab { index: 1; text: "Sistem"; }
+        Tab { index: 2; text: "Işık"; }
+        Tab { index: 3; text: "Asistan"; }
+    }
+    Rectangle {
+        vertical-stretch: 1;
+        VerticalLayout {
+            padding: 13px;
+            padding-top: 10px;
+            if Island.tab == 0: MediaTab { }
+            if Island.tab == 1: VerticalLayout {
+                alignment: start;
+                Row { name: "İşlemci"; value: Island.cpu; }
+                Row { name: "Bellek"; value: Island.ram; }
+                Row { name: "İndirme"; value: Island.down; }
+                Row { name: "Yükleme"; value: Island.up; }
+            }
+            if Island.tab == 2: LightTab { }
+            if Island.tab == 3: Note { text: "Yakında"; vertical-alignment: top; }
+        }
+    }
+}
+
+export component IslandWindow inherits Window {
+    title: "Nyx ada";
+    no-frame: true;
+    always-on-top: true;
+    background: Theme.window;
+    default-font-family: "Segoe UI Variable";
+    default-font-size: Theme.body-size;
+    min-width: 120px;
+    min-height: 30px;
+    if !Island.open: Summary { }
+    if Island.open: Panel { }
+}
