@@ -225,6 +225,8 @@ fn on_event(event: Event) -> bool {
         },
         Event::Press => Input::Press,
         Event::Leave => Input::Leave,
+        // Hidden for a full-screen app, the panel would open unseen and take its Esc.
+        Event::Toggle if front::covered() => return false,
         Event::Toggle => Input::Toggle,
         Event::Escape => Input::Escape,
     };
@@ -266,7 +268,13 @@ fn fold(live: &Live, open: bool) {
     live.linger.stop();
     live.free.stop();
     let island = live.window.global::<Island>();
-    island.set_open(open);
+    // Reduced motion keeps the content while it fades out, and starts clear when it opens.
+    if open || !live.calm {
+        island.set_open(open);
+    }
+    if live.calm && open {
+        island.set_fade(0.0);
+    }
     island.set_strip(!open);
     live.layered.take_escape(open);
     let mut motion = live.motion.get();
@@ -305,6 +313,7 @@ fn frame(live: &Live) -> bool {
             live.fade.set(None);
             if fade.closing {
                 motion.snap();
+                live.window.global::<Island>().set_open(false);
                 live.window.global::<Island>().set_fade(1.0);
             }
         }

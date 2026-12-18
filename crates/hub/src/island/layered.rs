@@ -45,8 +45,8 @@ use windows::{
                 RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SetWindowLongPtrW, ShowWindow,
                 ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WM_APP, WM_HOTKEY,
                 WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONDOWN,
-                WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-                WS_POPUP,
+                WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -461,6 +461,9 @@ impl Layered {
         let region = self.renderer.render(dib.pixels(), self.size.0 as usize);
         self.renderer
             .set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
+        if self.window.has_active_animations() {
+            self.pump.set(true);
+        }
         let (x, y, width, height) = self.wanted.get();
         let same = self.shown.get() == Some(self.wanted.get());
         let dirty = {
@@ -510,9 +513,6 @@ impl Layered {
         let shown = unsafe { UpdateLayeredWindowIndirect(self.hwnd, &info) };
         if shown.as_bool() {
             self.shown.set(Some(self.wanted.get()));
-        }
-        if self.window.has_active_animations() {
-            self.pump.set(true);
         }
     }
 
@@ -573,10 +573,17 @@ impl Layered {
                     button,
                 });
             }
-            WM_LBUTTONUP => self.window.dispatch_event(WindowEvent::PointerReleased {
-                position: position(),
-                button: PointerEventButton::Left,
-            }),
+            WM_LBUTTONUP | WM_RBUTTONUP => {
+                let button = if message == WM_LBUTTONUP {
+                    PointerEventButton::Left
+                } else {
+                    PointerEventButton::Right
+                };
+                self.window.dispatch_event(WindowEvent::PointerReleased {
+                    position: position(),
+                    button,
+                });
+            }
             WM_MOUSEACTIVATE => return Some(LRESULT(MA_NOACTIVATE as isize)),
             WM_HOTKEY => {
                 let event = match wparam.0 as i32 {
