@@ -11,7 +11,7 @@ use slint::{CloseRequestResponse, ComponentHandle, Timer};
 
 use crate::{
     island,
-    settings::{self, Source},
+    settings::{self, Skin, Source},
     tray::{Checks, Command},
     voice, win,
 };
@@ -123,6 +123,20 @@ fn bind(window: &AppWindow) {
         let Some(window) = weak.upgrade() else { return };
         let hub = window.global::<Hub>();
         hub.set_island(island::enabled());
+        hub.set_island_note(result.err().unwrap_or_else(island::note).into());
+    });
+    hub.set_mascot(i32::from(island::girl()));
+    let weak = window.as_weak();
+    hub.on_set_mascot(move |index| {
+        let skin = match index {
+            0 => Skin::Crescent,
+            1 => Skin::Girl,
+            _ => return,
+        };
+        let result = island::set_skin(skin);
+        let Some(window) = weak.upgrade() else { return };
+        let hub = window.global::<Hub>();
+        hub.set_mascot(i32::from(island::girl()));
         hub.set_island_note(result.err().unwrap_or_else(island::note).into());
     });
     show_voice(&hub);

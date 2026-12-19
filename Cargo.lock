@@ -2741,6 +2741,7 @@ dependencies = [
  "nyx-clip",
  "nyx-intent",
  "nyx-light",
+ "nyx-mate",
  "nyx-voice",
  "serde",
  "serde_json",

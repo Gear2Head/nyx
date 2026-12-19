@@ -1,4 +1,6 @@
 import { Theme } from "theme.slint";
+// The pixel girl skin, drawn by the mate crate.
+import { NyxMate, MateOverlay, MateAnchors } from "../../mate/ui/nyx_mate.slint";
 // Geist and Geist Mono v1.10.0 from the vercel/geist-font GitHub release (geist-font-v1.10.0.zip,
 // sha256 d1d0044f445342e257e83689207d38c0ebb027906b37f353d31ffb773af13232), SIL OFL 1.1: fonts/OFL.txt.
 import "fonts/Geist-Regular.ttf";
@@ -8,6 +10,8 @@ import "fonts/Geist-Bold.ttf";
 import "fonts/GeistMono-Regular.ttf";
 import "fonts/GeistMono-Medium.ttf";
 import "fonts/GeistMono-SemiBold.ttf";
+
+export { MateOverlay, MateAnchors }
 
 // What Nyx is doing; the mascot shows it.
 export enum NyxState { idle, listening, thinking, speaking, sleeping, happy, error }
@@ -120,6 +124,16 @@ export global Island {
     // shortcut: nothing feeds this yet; the speech player must set its output envelope, 0 to 1,
     // while Nyx speaks.
     in property <float> voice;
+    // The panel shows the pixel girl instead of the crescent: one strip of her clip, the frame in it
+    // and how far that frame lifts her, her frame size and how many physical pixels each of hers takes.
+    in property <bool> girl;
+    in property <image> girl-sheet;
+    in property <int> girl-frame;
+    in property <int> girl-dy;
+    in property <int> girl-size: 64;
+    in property <int> girl-scale: 1;
+    in property <MateOverlay> girl-overlay;
+    in property <MateAnchors> girl-anchors;
 
     callback previous();
     callback play-pause();
@@ -688,8 +702,8 @@ component Panel {
     }
     Divider { x: 326px; }
 
-    // Nyx, in the middle: a click wakes it to listen.
-    if root.mood == NyxState.listening: Rectangle {
+    // Nyx, in the middle: a click wakes it to listen. The girl brings her own listening arcs.
+    if root.mood == NyxState.listening && !Island.girl: Rectangle {
         // shortcut: these follow a loop, not the microphone; feed the microphone's level once
         // voice runs inside the hub.
         for side in [364px, 460px]: Rectangle {
@@ -704,7 +718,22 @@ component Panel {
             }
         }
     }
-    Mascot {
+    if Island.girl: NyxMate {
+        // Her feet stand just over the line under her; the box reaches up for what floats over her head.
+        x: 326px;
+        y: 96px - self.height + (root.jumping ? -10px * sin(min(1, root.jump-age / 6.4) * 180deg) : 0);
+        width: 188px;
+        height: 200px;
+        sheet: Island.girl-sheet;
+        frame-index: Island.girl-frame;
+        frame-dy: Island.girl-dy;
+        frame-w: Island.girl-size;
+        frame-h: Island.girl-size;
+        px: Island.girl-scale * 1phx;
+        overlay: Island.girl-overlay;
+        anchors: Island.girl-anchors;
+    }
+    if !Island.girl: Mascot {
         x: 388px;
         y: 18px + (root.jumping ? -10px * sin(min(1, root.jump-age / 6.4) * 180deg) : 0);
         size: 64px;

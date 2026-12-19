@@ -1,11 +1,11 @@
 import { Theme, Drag, Body, Note, Title } from "theme.slint";
-import { Btn, Toggle, Field, NavItem, Page } from "controls.slint";
+import { Btn, Toggle, Field, Choice, NavItem, Page } from "controls.slint";
 import { Shell, Light, Music, Game, Plan, Device } from "state.slint";
 import { Room } from "room.slint";
 import { LightView } from "app.slint";
-import { Island, IslandWindow, NyxState } from "island.slint";
+import { Island, IslandWindow, NyxState, MateOverlay, MateAnchors } from "island.slint";
 
-export { Theme, Drag, Shell, Light, Music, Game, Plan, Device, Room, Island, IslandWindow, NyxState }
+export { Theme, Drag, Shell, Light, Music, Game, Plan, Device, Room, Island, IslandWindow, NyxState, MateOverlay, MateAnchors }
 
 // The hub around the features. Rust fills the properties and handles the callbacks.
 export global Hub {
@@ -17,6 +17,8 @@ export global Hub {
     in property <string> autostart-note;
     in property <bool> island;
     in property <string> island-note;
+    // 0 the crescent, 1 the pixel girl.
+    in property <int> mascot;
     in property <bool> voice;
     in property <string> voice-hotkey;
     in property <string> voice-status;
@@ -31,6 +33,7 @@ export global Hub {
     callback page-changed();
     callback set-autostart(bool);
     callback set-island(bool);
+    callback set-mascot(int);
     callback set-voice(bool);
     callback download-voice();
     callback set-clip(bool);
@@ -160,6 +163,19 @@ export component AppWindow inherits Window {
                 }
                 Note { text: "Ekranın üstünde medya, sistem ve ışık özeti. Tam ekran uygulamalarda gizlenir."; }
                 if Hub.island-note != "": Body { text: Hub.island-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+                HorizontalLayout {
+                    padding-top: 12px;
+                    spacing: 12px;
+                    Body { text: "Maskot"; vertical-alignment: center; }
+                    Choice {
+                        label: "Maskot";
+                        options: ["Hilal", "Nyx kız"];
+                        index: Hub.mascot;
+                        selected(i) => { Hub.set-mascot(i); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Note { text: "Nyx kız seçiliyken sesli komutta ekrana iner, söylediğini ve cevabını gösterir."; }
                 HorizontalLayout {
                     padding-top: 12px;
                     Toggle { text: "Sesli komut"; checked: Hub.voice; toggled(on) => { Hub.set-voice(on); } }
