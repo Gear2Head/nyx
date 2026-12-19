@@ -343,6 +343,67 @@ fn cover(properties: &Properties) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
     ))
 }
 
+/// The cover's own colour for the island's one accent: the saturation-weighted mean of a 16 × 16
+/// grid, made bright and calm enough to read on the near-black surface. `None` for a grey cover.
+pub fn accent(cover: &SharedPixelBuffer<Rgba8Pixel>) -> Option<[u8; 3]> {
+    let (w, h) = (cover.width() as usize, cover.height() as usize);
+    let pixels = cover.as_slice();
+    if w == 0 || h == 0 || pixels.len() < w * h {
+        return None;
+    }
+    let (mut sum, mut weight, mut count) = ([0.0f32; 3], 0.0f32, 0.0f32);
+    for gy in 0..16 {
+        for gx in 0..16 {
+            let p = pixels[(gy * h / 16) * w + gx * w / 16];
+            let rgb = [p.r, p.g, p.b].map(|c| f32::from(c) / 255.0);
+            let s = hsl(rgb).1;
+            for (total, c) in sum.iter_mut().zip(rgb) {
+                *total += c * s;
+            }
+            weight += s;
+            count += 1.0;
+        }
+    }
+    if weight / count < 0.08 {
+        return None;
+    }
+    let (hue, s, l) = hsl(sum.map(|c| c / weight));
+    Some(rgb(hue, s.min(0.75), l.clamp(0.58, 0.72)).map(|c| (c * 255.0).round() as u8))
+}
+
+/// Hue in turns, saturation and lightness, all 0 to 1.
+fn hsl([r, g, b]: [f32; 3]) -> (f32, f32, f32) {
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let l = (max + min) / 2.0;
+    let d = max - min;
+    if d < 1e-6 {
+        return (0.0, 0.0, l);
+    }
+    let s = d / (1.0 - (2.0 * l - 1.0).abs());
+    let hue = if max == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    (hue / 6.0, s.min(1.0), l)
+}
+
+fn rgb(hue: f32, s: f32, l: f32) -> [f32; 3] {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((hue * 6.0).rem_euclid(2.0) - 1.0).abs());
+    let [r, g, b] = match (hue * 6.0) as u32 {
+        0 => [c, x, 0.0],
+        1 => [x, c, 0.0],
+        2 => [0.0, c, x],
+        3 => [0.0, x, c],
+        4 => [x, 0.0, c],
+        _ => [c, 0.0, x],
+    };
+    [r, g, b].map(|v| v + l - c / 2.0)
+}
+
 /// Decodes within fixed limits, so a hostile file cannot ask for gigabytes.
 fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
@@ -444,6 +505,30 @@ mod tests {
             timeline(0, i64::MAX, 0, 0, false).1 > Duration::ZERO,
             "a huge length does not wrap"
         );
+    }
+
+    fn cover(rgb: [u8; 3]) -> SharedPixelBuffer<Rgba8Pixel> {
+        let mut b = SharedPixelBuffer::<Rgba8Pixel>::new(2, 2);
+        for p in b.make_mut_slice() {
+            *p = Rgba8Pixel::new(rgb[0], rgb[1], rgb[2], 255);
+        }
+        b
+    }
+
+    #[test]
+    fn the_accent_is_the_covers_colour_made_readable() {
+        assert_eq!(
+            accent(&cover([255, 0, 0])),
+            Some([228, 68, 68]),
+            "pure red, calmed"
+        );
+        assert_eq!(
+            accent(&cover([20, 60, 140])),
+            Some([68, 121, 228]),
+            "dark blue, lifted"
+        );
+        assert_eq!(accent(&cover([128, 128, 130])), None, "grey has no colour");
+        assert_eq!(accent(&SharedPixelBuffer::new(0, 0)), None, "empty");
     }
 
     #[test]

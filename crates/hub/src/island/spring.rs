@@ -8,8 +8,8 @@ const STEP: f32 = 1.0 / 240.0;
 const MAX_FRAME: Duration = Duration::from_millis(100);
 /// Closer than this, in DIP, and slower than [`REST_SPEED`] DIP per second, the spring is at
 /// rest: the last jump is below a pixel, and the long tail costs no frames.
-const REST: f32 = 0.25;
-const REST_SPEED: f32 = 5.0;
+const REST: f32 = 0.5;
+const REST_SPEED: f32 = 12.0;
 
 /// The island's outline in DIP: a box hanging from the top edge, its bottom corner radius, and
 /// the concave shoulders that join it to the edge.
@@ -28,11 +28,34 @@ pub const NOTCH: Shape = Shape {
     radius: 3.0,
 };
 
+/// The notch while a track is there: the album dot and the level bars.
+pub const MUSIC: Shape = Shape {
+    width: 100.0,
+    height: 8.0,
+    shoulder: 3.0,
+    radius: 4.0,
+};
+
+/// The notches lean out like this while the pointer rests before the panel opens.
+pub const NOTCH_LEAN: Shape = Shape {
+    width: 132.0,
+    height: 9.0,
+    shoulder: 4.0,
+    radius: 4.0,
+};
+
+pub const MUSIC_LEAN: Shape = Shape {
+    width: 112.0,
+    height: 10.0,
+    shoulder: 4.0,
+    radius: 5.0,
+};
+
 pub const COMPACT: Shape = Shape {
     width: 400.0,
     height: 42.0,
     shoulder: 9.0,
-    radius: 15.0,
+    radius: 21.0,
 };
 
 pub const PEEK: Shape = Shape {
@@ -43,10 +66,16 @@ pub const PEEK: Shape = Shape {
 };
 
 pub const PANEL: Shape = Shape {
-    width: 800.0,
+    width: 840.0,
     height: 136.0,
     shoulder: 12.0,
     radius: 24.0,
+};
+
+/// The panel with the system details open under it.
+pub const PANEL_TALL: Shape = Shape {
+    height: 204.0,
+    ..PANEL
 };
 
 impl Shape {
@@ -123,15 +152,35 @@ impl Motion {
         }
     }
 
-    /// Opening uses k=380, c=30 (about 2 % overshoot); closing k=520, c=46 (critical).
+    /// Opening uses k=480, c=34 (about 2 % overshoot); closing k=720, c=54 (critical).
     pub fn aim(&mut self, shape: Shape, open: bool) {
-        let (k, c) = if open { (380.0, 30.0) } else { (520.0, 46.0) };
+        let (k, c) = if open { (480.0, 34.0) } else { (720.0, 54.0) };
+        self.aim_with(shape, k, c);
+    }
+
+    /// The small lean before the panel opens: k=600, c=44, quick and without a bounce.
+    pub fn lean(&mut self, shape: Shape) {
+        self.aim_with(shape, 600.0, 44.0);
+    }
+
+    fn aim_with(&mut self, shape: Shape, k: f32, c: f32) {
         let critical = 2.0 * f32::sqrt(k);
         let [w, h, s, r] = &mut self.springs;
         w.aim(shape.width, k, c);
         h.aim(shape.height, k, c);
         s.aim(shape.shoulder, k, critical);
         r.aim(shape.radius, k, critical);
+    }
+
+    /// Where the springs are going.
+    pub fn target(&self) -> Shape {
+        let [w, h, s, r] = self.springs.map(|s| s.target);
+        Shape {
+            width: w,
+            height: h,
+            shoulder: s,
+            radius: r,
+        }
     }
 
     /// Jumps to where it was going, for reduced motion.
@@ -280,7 +329,9 @@ mod tests {
                 radius: 0.0
             }
         );
-        for shape in [NOTCH, COMPACT, PEEK, PANEL] {
+        for shape in [
+            NOTCH, MUSIC, NOTCH_LEAN, MUSIC_LEAN, COMPACT, PEEK, PANEL, PANEL_TALL,
+        ] {
             assert_eq!(shape.clamped(), shape);
         }
     }

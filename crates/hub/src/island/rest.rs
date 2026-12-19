@@ -1,71 +1,77 @@
-//! What the closed island shows: the notch, the compact music bar while something plays and a
-//! little after, or the peek pill for a moment when the track changes.
+//! What the closed island shows: the plain notch, the music notch while a track is there, the
+//! music bar for a moment when music starts, or the peek pill for a moment when the track changes.
 
 use std::time::Duration;
 
 use super::hover::IslandState;
 
-/// The bar stays this long after the music stops, in case it only paused.
-pub const GRACE: Duration = Duration::from_secs(4);
+/// The music bar shows this long when music starts.
+pub const BAR: Duration = Duration::from_millis(2400);
 /// The peek pill shows a new track this long.
-pub const PEEK: Duration = Duration::from_secs(3);
+pub const PEEK: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rest {
+    /// A track is there, playing or paused.
+    track: bool,
     playing: bool,
-    /// The music stopped less than [`GRACE`] ago.
-    grace: bool,
-    peek: bool,
-}
-
-/// The timers to start after a change.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Arm {
-    pub grace: bool,
-    pub peek: bool,
+    /// The bar or the pill, for a moment.
+    show: Option<IslandState>,
 }
 
 impl Rest {
     pub fn view(self) -> IslandState {
-        if self.playing || self.grace {
-            IslandState::Compact
-        } else if self.peek {
-            IslandState::Peek
+        match self.show {
+            Some(view) => view,
+            None if self.track => IslandState::Music,
+            None => IslandState::Notch,
+        }
+    }
+
+    pub fn playing(self) -> bool {
+        self.playing
+    }
+
+    /// What plays now; `new_track` when the track is not the one before. `quiet` keeps the bar
+    /// and the pill away: the panel is open or a full-screen window is in front. Answers how
+    /// long the bar or the pill should stay, if one came.
+    pub fn media(
+        &mut self,
+        track: bool,
+        playing: bool,
+        new_track: bool,
+        quiet: bool,
+    ) -> Option<Duration> {
+        let started = playing && !self.playing;
+        self.track = track;
+        self.playing = playing && track;
+        if !track {
+            self.show = None;
+            return None;
+        }
+        if quiet {
+            return None;
+        }
+        // A change while music runs is only a change; from silence it is a start.
+        let (view, time) = if new_track && !started {
+            (IslandState::Peek, PEEK)
+        } else if started {
+            (IslandState::Compact, BAR)
         } else {
-            IslandState::Notch
-        }
+            return None;
+        };
+        self.show = Some(view);
+        Some(time)
     }
 
-    /// What plays now; `new_track` when the track is not the one before. `quiet` keeps the peek
-    /// away: the panel is open or a full-screen window is in front.
-    pub fn media(&mut self, playing: bool, new_track: bool, quiet: bool) -> Arm {
-        let mut arm = Arm::default();
-        let was = std::mem::replace(&mut self.playing, playing);
-        if playing {
-            self.grace = false;
-            self.peek = false;
-        } else if was {
-            self.grace = true;
-            arm.grace = true;
-        }
-        if new_track && !quiet && self.view() != IslandState::Compact {
-            self.peek = true;
-            arm.peek = true;
-        }
-        arm
-    }
-
-    pub fn grace_over(&mut self) {
-        self.grace = false;
-    }
-
-    pub fn peek_over(&mut self) {
-        self.peek = false;
+    /// The bar's or the pill's moment is over.
+    pub fn shown(&mut self) {
+        self.show = None;
     }
 
     /// A full-screen window came: nothing pops up behind it.
     pub fn hide(&mut self) {
-        self.peek = false;
+        self.show = None;
     }
 }
 
@@ -74,61 +80,66 @@ mod tests {
     use super::{IslandState::*, *};
 
     #[test]
-    fn the_bar_shows_while_playing_and_4_s_after() {
+    fn music_starts_with_the_bar_and_settles_in_the_music_notch() {
         let mut rest = Rest::default();
         assert_eq!(rest.view(), Notch);
-        assert_eq!(rest.media(true, true, false), Arm::default());
+        assert_eq!(rest.media(true, true, true, false), Some(BAR));
         assert_eq!(rest.view(), Compact);
-        let arm = rest.media(false, false, false);
-        assert_eq!(
-            (arm.grace, rest.view()),
-            (true, Compact),
-            "paused: still the bar"
-        );
-        rest.grace_over();
-        assert_eq!(rest.view(), Notch);
+        rest.shown();
+        assert_eq!(rest.view(), Music);
+        assert_eq!(rest.media(true, false, false, false), None, "a pause");
+        assert_eq!(rest.view(), Music, "paused: still the music notch");
+        assert!(!rest.playing());
+        assert_eq!(rest.media(false, false, false, false), None);
+        assert_eq!(rest.view(), Notch, "no track: the plain notch");
     }
 
     #[test]
-    fn playing_again_within_the_grace_keeps_the_bar() {
+    fn a_new_track_while_playing_only_peeks() {
         let mut rest = Rest::default();
-        rest.media(true, true, false);
-        rest.media(false, false, false);
-        rest.media(true, false, false);
-        rest.grace_over();
+        rest.media(true, true, true, false);
+        rest.shown();
+        assert_eq!(rest.media(true, true, true, false), Some(PEEK));
+        assert_eq!(rest.view(), Peek);
+        rest.shown();
+        assert_eq!(rest.view(), Music);
+        assert_eq!(rest.media(true, true, false, false), None, "same track");
+        assert_eq!(rest.view(), Music);
+    }
+
+    #[test]
+    fn playing_again_after_a_pause_shows_the_bar() {
+        let mut rest = Rest::default();
+        rest.media(true, true, true, false);
+        rest.shown();
+        rest.media(true, false, false, false);
+        assert_eq!(rest.media(true, true, false, false), Some(BAR));
+        assert_eq!(rest.view(), Compact);
+        let mut paused = Rest::default();
         assert_eq!(
-            rest.view(),
-            Compact,
-            "a late timer does not hide what plays"
-        );
-        assert!(
-            !rest.media(true, false, false).grace,
-            "no new grace while playing"
+            paused.media(true, false, true, false),
+            Some(PEEK),
+            "skipped while paused"
         );
     }
 
     #[test]
-    fn a_new_track_peeks_only_where_the_bar_is_not() {
+    fn quiet_or_hidden_shows_nothing_but_the_notch() {
         let mut rest = Rest::default();
-        rest.media(true, true, false);
-        let arm = rest.media(true, true, false);
-        assert!(!arm.peek, "the bar already shows the track");
-        let mut rest = Rest::default();
-        let arm = rest.media(false, true, false);
-        assert_eq!((arm.peek, rest.view()), (true, Peek));
-        rest.peek_over();
-        assert_eq!(rest.view(), Notch);
-        let mut rest = Rest::default();
-        assert!(
-            !rest.media(false, true, true).peek,
-            "not over the panel or a game"
+        assert_eq!(
+            rest.media(true, true, true, true),
+            None,
+            "panel open or a game"
         );
-        assert_eq!(rest.view(), Notch);
+        assert_eq!(rest.view(), Music);
+        assert_eq!(rest.media(true, true, true, true), None);
         let mut rest = Rest::default();
-        rest.media(false, true, false);
+        rest.media(true, true, true, false);
         rest.hide();
-        assert_eq!(rest.view(), Notch);
-        rest.media(true, false, false);
-        assert_eq!(rest.view(), Compact, "playing replaces the peek");
+        assert_eq!(rest.view(), Music);
+        rest.media(true, true, true, false);
+        rest.media(false, true, false, false);
+        assert_eq!(rest.view(), Notch, "a closed session ends the bar at once");
+        assert!(!rest.playing());
     }
 }

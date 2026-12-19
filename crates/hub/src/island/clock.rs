@@ -5,8 +5,10 @@ use std::time::Duration;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
 const MONTHS: [&str; 12] = [
-    "Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara",
+    "Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim",
+    "Kasım", "Aralık",
 ];
+const WEEKDAYS: [&str; 7] = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Now {
@@ -33,13 +35,19 @@ pub fn now() -> Now {
     }
 }
 
-/// "Oca" … "Ara"; "—" for a month that does not exist.
+/// "Ocak" … "Aralık"; "—" for a month that does not exist.
 pub fn month_name(month: u32) -> &'static str {
     month
         .checked_sub(1)
         .and_then(|i| MONTHS.get(i as usize))
         .copied()
         .unwrap_or("—")
+}
+
+/// "Cmt, 19 Aralık"; `weekday` is 0 for Monday.
+pub fn date(month: u32, day: u32, weekday: usize) -> String {
+    let weekday = WEEKDAYS.get(weekday).copied().unwrap_or("—");
+    format!("{weekday}, {day} {}", month_name(month))
 }
 
 /// "09:05"
@@ -133,10 +141,12 @@ mod tests {
 
     #[test]
     fn months_read_turkish() {
-        assert_eq!(month_name(1), "Oca");
-        assert_eq!(month_name(2), "Şub");
-        assert_eq!(month_name(8), "Ağu");
-        assert_eq!(month_name(12), "Ara");
+        assert_eq!(month_name(1), "Ocak");
+        assert_eq!(month_name(2), "Şubat");
+        assert_eq!(month_name(8), "Ağustos");
+        assert_eq!(month_name(12), "Aralık");
+        assert_eq!(date(12, 19, 5), "Cmt, 19 Aralık");
+        assert_eq!(date(1, 2, 9), "—, 2 Ocak");
         assert_eq!(month_name(0), "—");
         assert_eq!(month_name(13), "—");
         assert_eq!(hhmm(at(0, 0)), "09:05");

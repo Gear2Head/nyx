@@ -1,27 +1,34 @@
 import { Theme } from "theme.slint";
+// Geist and Geist Mono v1.10.0 from the vercel/geist-font GitHub release (geist-font-v1.10.0.zip,
+// sha256 d1d0044f445342e257e83689207d38c0ebb027906b37f353d31ffb773af13232), SIL OFL 1.1: fonts/OFL.txt.
+import "fonts/Geist-Regular.ttf";
+import "fonts/Geist-Medium.ttf";
+import "fonts/Geist-SemiBold.ttf";
+import "fonts/Geist-Bold.ttf";
+import "fonts/GeistMono-Regular.ttf";
+import "fonts/GeistMono-Medium.ttf";
+import "fonts/GeistMono-SemiBold.ttf";
 
 // What Nyx is doing; the mascot shows it.
 export enum NyxState { idle, listening, thinking, speaking, sleeping, happy, error }
 
-// The island's own colours: a near-black surface, and accents only where they mean something.
+// The island's own colours: a near-black surface, and one accent, the album's, where it means something.
 global Ink {
     out property <color> surface: #0E0E11;
-    out property <color> edge: #1F1F23;
-    out property <color> button: #1A1A1F;
-    out property <color> button-hover: #24242A;
-    out property <color> track: #2A2A30;
-    out property <color> handle: #2C2C33;
-    out property <color> highlight: #FFFFFF0A;
+    out property <color> edge: #FFFFFF1A;
+    out property <color> divider: #FFFFFF12;
+    out property <color> button: #FFFFFF0F;
+    out property <color> button-hover: #FFFFFF1A;
+    out property <color> button-down: #FFFFFF24;
+    out property <color> track: #FFFFFF14;
     out property <color> text: #EDEDED;
     out property <color> quiet: #8B8B93;
-    out property <color> blue: #3B82F6;
-    out property <color> green: #22C55E;
-    out property <color> amber: #F59E0B;
-    out property <color> red: #EF4444;
-    out property <string> mono: "Cascadia Mono";
-    // 0 healthy, 1 warning, 2 critical, anything else unknown.
+    out property <color> amber: #EAB308;
+    out property <color> red: #F87171;
+    out property <string> mono: "Geist Mono";
+    // 0 healthy, 1 warning, 2 critical, anything else unknown. Health is plain; only trouble is coloured.
     public pure function tone(level: int) -> color {
-        level == 0 ? green : level == 1 ? amber : level == 2 ? red : quiet
+        level == 0 ? text : level == 1 ? amber : level == 2 ? red : quiet
     }
 }
 
@@ -32,18 +39,16 @@ global Glyphs {
     out property <string> play: "M7 4.8l9 5.2-9 5.2z";
     out property <string> pause: "M6.5 4.5H7.5A1 1 0 0 1 8.5 5.5V14.5A1 1 0 0 1 7.5 15.5H6.5A1 1 0 0 1 5.5 14.5V5.5A1 1 0 0 1 6.5 4.5ZM12.5 4.5H13.5A1 1 0 0 1 14.5 5.5V14.5A1 1 0 0 1 13.5 15.5H12.5A1 1 0 0 1 11.5 14.5V5.5A1 1 0 0 1 12.5 4.5Z";
     out property <string> speaker: "M3 8h3l4-3.5v11L6 12H3zM13.2 7.8a3.2 3.2 0 0 1 0 4.4M15.6 5.4a6.6 6.6 0 0 1 0 9.2";
-    out property <string> mic: "M10 2.8H10A2.5 2.5 0 0 1 12.5 5.3V9.7A2.5 2.5 0 0 1 10 12.2H10A2.5 2.5 0 0 1 7.5 9.7V5.3A2.5 2.5 0 0 1 10 2.8ZM4.6 9.8a5.4 5.4 0 0 0 10.8 0M10 15.2V17.6";
     out property <string> gear: "M7.6 10A2.4 2.4 0 1 0 12.4 10A2.4 2.4 0 1 0 7.6 10ZM8.6 2.8h2.8l.4 2 1.5.9 1.9-.7 1.4 2.4-1.5 1.3v1.7l1.5 1.3-1.4 2.4-1.9-.7-1.5.9-.4 2H8.6l-.4-2-1.5-.9-1.9.7-1.4-2.4 1.5-1.3V9.3L3.4 8l1.4-2.4 1.9.7 1.5-.9z";
-    out property <string> cpu: "M6.6 5H13.4A1.6 1.6 0 0 1 15 6.6V13.4A1.6 1.6 0 0 1 13.4 15H6.6A1.6 1.6 0 0 1 5 13.4V6.6A1.6 1.6 0 0 1 6.6 5ZM8.5 8H11.5A0.5 0.5 0 0 1 12 8.5V11.5A0.5 0.5 0 0 1 11.5 12H8.5A0.5 0.5 0 0 1 8 11.5V8.5A0.5 0.5 0 0 1 8.5 8ZM8 2.6v2.4M12 2.6v2.4M8 15v2.4M12 15v2.4M2.6 8H5M2.6 12H5M15 8h2.4M15 12h2.4";
-    out property <string> ram: "M3.7 6H16.3A1.2 1.2 0 0 1 17.5 7.2V12.8A1.2 1.2 0 0 1 16.3 14H3.7A1.2 1.2 0 0 1 2.5 12.8V7.2A1.2 1.2 0 0 1 3.7 6ZM6 8.8v2.4M9 8.8v2.4M12 8.8v2.4M15 8.8v2.4M5.5 14v2.4M14.5 14v2.4";
-    out property <string> disk: "M5 4H15A2 2 0 0 1 17 6V14A2 2 0 0 1 15 16H5A2 2 0 0 1 3 14V6A2 2 0 0 1 5 4ZM3 11.4h14M12.9 13.7A0.7 0.7 0 1 0 14.3 13.7A0.7 0.7 0 1 0 12.9 13.7Z";
-    out property <string> monitor: "M4.1 3.5H15.9A1.6 1.6 0 0 1 17.5 5.1V11.9A1.6 1.6 0 0 1 15.9 13.5H4.1A1.6 1.6 0 0 1 2.5 11.9V5.1A1.6 1.6 0 0 1 4.1 3.5ZM7 17h6M10 13.5V17";
+    out property <string> note: "M8 15A2 2 0 1 1 4 15A2 2 0 1 1 8 15ZM16 13A2 2 0 1 1 12 13A2 2 0 1 1 16 13ZM8 15V5.2L16 3.5V13";
+    out property <string> down: "M6 8l4 4 4-4";
+    out property <string> up: "M6 12l4-4 4 4";
 }
 
-// The island at the top of the screen: a notch, the music bar, the peek pill or the panel. Rust
-// moves the shape with springs and fills the properties.
+// The island at the top of the screen: a notch, the music notch, the music bar, the peek pill or the
+// panel. Rust moves the shape with springs and fills the properties.
 export global Island {
-    // 0 notch, 1 music bar, 2 peek, 3 panel.
+    // 0 notch, 1 music bar, 2 peek, 3 panel, 4 music notch.
     in property <int> view;
     // The invisible strip under the notch that catches the pointer.
     in property <bool> strip: true;
@@ -54,6 +59,14 @@ export global Island {
     in property <length> radius: 3px;
     // Only for reduced motion, which fades instead of moving.
     in property <float> fade: 1;
+    // The view's content fades and slides in as the box grows, and out before it shrinks.
+    in property <float> content: 1;
+    // The album's colour, the island's only accent.
+    in property <color> accent: #3B82F6;
+    // One step per mascot frame, 16 a second, only while the mascot or the level bars show.
+    in property <int> tick;
+    // How loud the speakers play, 0 to 1; below 0 when no meter can be read.
+    in property <float> level: -1;
 
     in property <bool> media;
     // Windows did not give its media controls.
@@ -71,8 +84,8 @@ export global Island {
     // 0 to 1; how far the track is.
     in property <float> progress;
 
-    in property <string> month;
-    in property <string> year;
+    // "Cmt, 19 Aralık"
+    in property <string> date;
     // Monday to Sunday of this week; `today` is where today falls, 0 for Monday.
     in property <[int]> week;
     in property <int> today: -1;
@@ -80,9 +93,8 @@ export global Island {
 
     in property <string> cpu: "—";
     in property <int> cpu-level: -1;
+    in property <float> cpu-share;
     in property <string> ghz: "—";
-    // The last half minute of load as path commands in a 58 × 10 box.
-    in property <string> spark;
     in property <string> ram: "—";
     in property <int> ram-level: -1;
     in property <float> ram-share;
@@ -91,12 +103,19 @@ export global Island {
     in property <int> disk-level: -1;
     in property <float> disk-share;
     in property <string> disk-detail: "—";
+    // The panel is tall and shows the system details.
+    in property <bool> details;
 
     // The master volume in percent; -1 while it is not known.
     in-out property <int> volume: -1;
     in property <NyxState> nyx: NyxState.idle;
     in property <bool> blink;
     in property <bool> listening;
+    // The open panel was left alone for a minute; an idle Nyx dozes off.
+    in property <bool> drowsy;
+    // shortcut: nothing feeds this yet; the speech player must set its output envelope, 0 to 1,
+    // while Nyx speaks.
+    in property <float> voice;
 
     callback previous();
     callback play-pause();
@@ -104,12 +123,13 @@ export global Island {
     callback set-volume(int);
     callback mic();
     callback settings();
+    callback toggle-details();
 }
 
-// Text placed by its baseline, as the mockups measure it.
+// Text placed by its baseline, as the mockups measure it; Geist's ascent is 1.005 em.
 component Label inherits Text {
     in property <length> base;
-    y: self.base - self.font-size * 1.08;
+    y: self.base - self.font-size * 1.005;
     color: Ink.text;
     vertical-alignment: top;
     wrap: no-wrap;
@@ -117,6 +137,7 @@ component Label inherits Text {
     accessible-label: self.text;
 }
 
+// Geist Mono shares Geist's ascent, so the same baseline rule holds.
 component Mono inherits Label {
     font-family: Ink.mono;
 }
@@ -141,30 +162,31 @@ component Button {
     in property <bool> solid;
     in property <string> label;
     in property <bool> enabled: true;
-    in property <bool> active;
     in property <length> icon: 14px;
-    in property <length> corner: 7px;
+    in property <length> corner: 8px;
     callback clicked();
-    opacity: root.enabled ? 1 : 0.45;
     accessible-role: button;
     accessible-label: root.label;
     accessible-enabled: root.enabled;
     accessible-action-default => { if (root.enabled) { root.clicked(); } }
     Rectangle {
         border-radius: root.corner;
-        background: root.active ? Ink.blue : touch.has-hover && root.enabled ? Ink.button-hover : Ink.button;
-        animate background { duration: Theme.calm ? 0ms : 120ms; easing: ease-out; }
+        background: !root.enabled ? Ink.button : touch.pressed ? Ink.button-down : touch.has-hover ? Ink.button-hover : Ink.button;
+        animate background { duration: Theme.calm ? 0ms : 150ms; easing: ease-out; }
     }
     Icon {
+        property <length> side: touch.pressed ? root.icon * 0.9 : root.icon;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        width: root.icon;
-        height: root.icon;
+        width: self.side;
+        height: self.side;
         glyph: root.glyph;
         solid: root.solid;
-        ink: root.active ? #FFFFFF : Ink.text;
         weight: root.solid ? 1px : 1.5px;
+        opacity: root.enabled ? 1 : 0.45;
+        animate side { duration: Theme.calm ? 0ms : 80ms; easing: ease-out; }
     }
+    @children
     touch := TouchArea {
         enabled: root.enabled;
         clicked => { root.clicked(); }
@@ -180,6 +202,7 @@ component Tap {
     width: 24px;
     height: 24px;
     opacity: root.enabled ? (touch.has-hover ? 1 : 0.85) : 0.45;
+    animate opacity { duration: Theme.calm ? 0ms : 120ms; easing: ease-out; }
     accessible-role: button;
     accessible-label: root.label;
     accessible-enabled: root.enabled;
@@ -203,7 +226,16 @@ component Cover inherits Rectangle {
     in property <length> size;
     width: self.size;
     height: self.size;
-    background: Ink.button;
+    background: #FFFFFF0A;
+    if !Island.has-art: Icon {
+        x: (root.size - self.width) / 2;
+        y: (root.size - self.height) / 2;
+        width: max(10px, round(root.size * 0.3 / 1px) * 1px);
+        height: self.width;
+        glyph: Glyphs.note;
+        ink: Ink.quiet;
+        weight: 1.4px;
+    }
     if Island.has-art: Image {
         width: 100%;
         height: 100%;
@@ -236,14 +268,48 @@ component Bar inherits Rectangle {
         width: parent.width * clamp(root.share, 0, 1);
         background: root.ink;
         border-radius: parent.border-radius;
+        animate width { duration: Theme.calm ? 0ms : 250ms; easing: ease-out; }
     }
 }
 
 component Divider inherits Rectangle {
-    y: 26px;
+    y: 28px;
     width: 1px;
-    height: 84px;
-    background: Ink.edge;
+    height: 80px;
+    background: Ink.divider;
+}
+
+// Title and artist on one line, the title elided first only past its share.
+component TrackLine inherits HorizontalLayout {
+    in property <length> title-width;
+    spacing: 6px;
+    Text {
+        text: Island.title;
+        color: Ink.text;
+        font-size: 12px;
+        font-weight: 600;
+        overflow: elide;
+        vertical-alignment: top;
+        max-width: root.title-width;
+        horizontal-stretch: 0;
+        accessible-role: text;
+        accessible-label: self.text;
+    }
+    // One pixel lower, so the 11 px artist shares the 12 px title's baseline.
+    VerticalLayout {
+        padding-top: 1px;
+        min-width: 44px;
+        horizontal-stretch: 1;
+        Text {
+            text: Island.artist;
+            color: Ink.quiet;
+            font-size: 11px;
+            overflow: elide;
+            vertical-alignment: top;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+    }
 }
 
 // The crescent with its tilted orbit, on a 24 unit grid; the ring breaks where it passes
@@ -259,100 +325,182 @@ component Unit inherits Path {
     stroke-line-join: round;
 }
 
+// Nyx. `frame` counts at 16 a second while it shows; every motion is a function of it, so nothing
+// runs while the panel is closed. `hover-age` and `jump-age` are frames since those began.
 component Mascot {
-    in property <length> size: 20px;
+    in property <length> size: 64px;
     in property <NyxState> state;
     in property <bool> blink;
+    in property <int> frame;
+    in property <bool> hover;
+    in property <int> hover-age: 100;
+    in property <int> jump-age: 100;
+    in property <float> voice;
     in property <color> ink: Ink.text;
     in property <color> back: Ink.surface;
+    in property <color> accent: Island.accent;
+    property <bool> still: Theme.calm;
+    property <float> seconds: root.frame / 16;
     property <length> u: root.size / 24;
     property <length> line: min(1.15, 1.4 * 24px / root.size) * root.u;
     property <length> face: 0.9 * root.u;
-    property <length> eye-height: root.blink ? root.face : 3.1 * root.u;
-    property <bool> calm-eyes: root.state == NyxState.sleeping;
+    // Surprised for the 0.4 s jump after a click.
+    property <bool> surprised: !root.still && root.jump-age < 7;
+    // A hover blinks once, then looks up.
+    property <bool> looking: root.hover && root.hover-age >= 2;
+    property <bool> shut: root.blink || (root.hover && root.hover-age < 2 && !root.still);
+    property <bool> asleep: root.state == NyxState.sleeping;
+    property <length> look: root.looking ? -0.8 * root.u : root.state == NyxState.thinking ? -0.6 * root.u : 0;
+    property <length> eye-height: root.shut ? root.face : root.surprised ? 3.7 * root.u : 3.1 * root.u;
+    property <length> eye-width: root.surprised ? 2.3 * root.u : 1.9 * root.u;
+    property <float> happy-phase: mod(root.frame, 29) / 9.6;
+    property <float> error-phase: mod(root.frame, 32) / 4.8;
+    property <float> breath: root.state == NyxState.sleeping ? 1 + 0.015 * (1 - cos(root.seconds / 4 * 360deg)) : 1;
+    // Where the body sits for this frame.
+    property <length> dx: root.still ? 0 : root.state == NyxState.error && root.error-phase < 1 ? 3px * sin(root.error-phase * 3 * 360deg) : 0;
+    property <length> dy: root.still ? 0
+        : root.state == NyxState.happy && root.happy-phase < 1 ? -6px * abs(sin(root.happy-phase * 2 * 180deg))
+        : root.looking ? -2px
+        : round(sin(root.seconds / 3.2 * 360deg) * 1px / 1px) * 1px;
+    // The thinking orbit's moon, along the tilted ellipse once in 1.6 s.
+    property <angle> orbit: root.seconds / 1.6 * 360deg;
+    property <float> moon-x: 12.2 + 11.4 * cos(root.orbit) * 0.94 + 2.6 * sin(root.orbit) * 0.342;
+    property <float> moon-y: 13.2 - 11.4 * cos(root.orbit) * 0.342 + 2.6 * sin(root.orbit) * 0.94;
+    property <bool> moon-front: sin(root.orbit) > 0 || (root.moon-x - 10.6) * (root.moon-x - 10.6) + (root.moon-y - 11.8) * (root.moon-y - 11.8) > 92;
+    property <float> pulse: root.still ? 1 : 0.675 + 0.325 * sin(root.seconds / 0.9 * 360deg);
+    property <int> mouth: floor(clamp(root.voice, 0, 1) * 3.99);
     width: root.size;
     height: root.size;
     accessible-role: image;
-    accessible-label: root.state == NyxState.listening ? "Nyx dinliyor" : root.state == NyxState.speaking ? "Nyx konuşuyor" : "Nyx";
-    animate eye-height { duration: Theme.calm ? 0ms : 70ms; easing: ease-in-out; }
+    accessible-label: root.state == NyxState.listening ? "Nyx dinliyor" : root.state == NyxState.speaking ? "Nyx konuşuyor" : root.state == NyxState.thinking ? "Nyx düşünüyor" : root.asleep ? "Nyx uyuyor" : "Nyx";
+    animate look { duration: Theme.calm ? 0ms : 150ms; easing: ease-out; }
 
     property <string> front: "M22.84 9.16 L22.97 9.57 L22.89 10.05 L22.62 10.59 L22.17 11.18 L21.53 11.80 L20.72 12.45 L19.75 13.11 L18.65 13.77 L17.43 14.43 L16.11 15.06 L14.73 15.65 L13.29 16.21 L11.84 16.70 L10.40 17.14 L8.98 17.50 L7.63 17.78 L6.36 17.98 L5.19 18.10 L4.16 18.12 L3.26 18.06 L2.54 17.90 L1.98 17.66 L1.62 17.34 L1.45 16.94";
     Rectangle {
-        x: -8 * root.u;
-        width: 40 * root.u;
-        height: root.size;
-        if root.state == NyxState.listening: Unit {
-            commands: "M24.42 6.98 A13.4 13.4 0 0 1 24.42 17.02 M-0.42 17.02 A13.4 13.4 0 0 1 -0.42 6.98";
-            stroke: root.ink;
-            stroke-width: 1.1 * root.u;
+        x: root.dx + (1 - root.breath) * root.size / 2;
+        y: root.dy + (1 - root.breath) * root.size;
+        width: root.size * root.breath;
+        height: root.size * root.breath;
+        property <length> u: root.u * root.breath;
+        Rectangle {
+            x: -8 * parent.u;
+            width: 40 * parent.u;
+            height: parent.height;
+            if root.state == NyxState.listening: Unit {
+                commands: "M24.42 6.98 A13.4 13.4 0 0 1 24.42 17.02 M-0.42 17.02 A13.4 13.4 0 0 1 -0.42 6.98";
+                stroke: root.ink;
+                stroke-width: 1.1 * root.u;
+                opacity: root.pulse;
+            }
+            if root.state == NyxState.listening: Unit {
+                commands: "M25.79 4.29 A15.8 15.8 0 0 1 25.79 19.71 M-1.79 19.71 A15.8 15.8 0 0 1 -1.79 4.29";
+                stroke: root.accent;
+                stroke-width: 1.1 * root.u;
+                opacity: 1.35 - root.pulse;
+            }
+            if root.state == NyxState.speaking: Unit {
+                commands: "M25.2 10V14 M26.9 8.75V15.25 M-1.2 10V14 M-2.9 8.75V15.25";
+                stroke: root.ink;
+                stroke-width: root.face;
+            }
+            if root.state == NyxState.speaking: Unit {
+                commands: "M28.6 10.5V13.5 M30.3 11.25V12.75 M-4.6 10.5V13.5 M-6.3 11.25V12.75";
+                stroke: root.accent;
+                stroke-width: root.face;
+            }
+            Unit {
+                commands: "M1.49 17.10 L1.44 16.67 L1.57 16.19 L1.88 15.65 L2.38 15.07 L3.03 14.46 L3.85 13.83 L4.81 13.19 L5.90 12.55 L7.09 11.91 L8.37 11.30 L9.72 10.73 L11.11 10.19 L12.51 9.71 L13.92 9.29 L15.29 8.93 L16.61 8.65 L17.85 8.44 L19.00 8.32 L20.03 8.28 L20.93 8.32 L21.68 8.45 L22.26 8.66 L22.68 8.94 L22.91 9.30";
+                stroke: root.ink;
+                stroke-width: root.line;
+            }
+            Unit {
+                commands: "M1.265 11.8 A9.335 9.335 0 1 0 19.935 11.8 A9.335 9.335 0 1 0 1.265 11.8 Z";
+                fill: root.back;
+            }
+            Unit {
+                commands: "M13.64 4.07 L12.20 3.66 L10.72 3.50 L9.23 3.61 L7.78 3.99 L6.43 4.62 L5.21 5.49 L4.17 6.55 L3.33 7.79 L2.73 9.16 L2.39 10.61 L2.31 12.10 L2.49 13.58 L2.94 15.01 L3.64 16.33 L4.57 17.50 L5.69 18.49 L6.96 19.26 L8.36 19.79 L9.83 20.06 L11.32 20.07 L12.79 19.81 L14.19 19.28 L15.47 18.52 L16.60 17.54 L15.50 17.74 L14.39 17.76 L13.28 17.61 L12.22 17.27 L11.22 16.78 L10.32 16.12 L9.53 15.33 L8.88 14.42 L8.39 13.42 L8.06 12.36 L7.91 11.25 L7.94 10.14 L8.15 9.04 L8.53 8.00 L9.08 7.02 L9.77 6.15 L10.60 5.40 L11.53 4.80 L12.56 4.35 L13.64 4.07 Z";
+                fill: root.ink;
+            }
+            Unit {
+                commands: root.front;
+                stroke: root.back;
+                stroke-width: 2.8 * root.line;
+                stroke-line-cap: butt;
+            }
+            Unit {
+                commands: root.front;
+                stroke: root.ink;
+                stroke-width: root.line;
+            }
+            // Happy eyes curve up; an error crosses them out.
+            if root.state == NyxState.happy: Unit {
+                commands: "M12.3 11.2 Q13.3 9.3 14.3 11.2 M15.1 11.2 Q16.1 9.3 17.1 11.2";
+                stroke: root.ink;
+                stroke-width: root.face;
+            }
+            if root.state == NyxState.error: Unit {
+                commands: "M12.5 9.5 L14.1 11.3 M14.1 9.5 L12.5 11.3 M15.3 9.5 L16.9 11.3 M16.9 9.5 L15.3 11.3";
+                stroke: Ink.red;
+                stroke-width: root.face;
+            }
         }
-        if root.state == NyxState.listening: Unit {
-            commands: "M25.79 4.29 A15.8 15.8 0 0 1 25.79 19.71 M-1.79 19.71 A15.8 15.8 0 0 1 -1.79 4.29";
-            stroke: #A1A1A1;
-            stroke-width: 1.1 * root.u;
+        // The eyes, unless happy or in error.
+        for side in [12.35, 15.15]: Rectangle {
+            visible: root.state != NyxState.happy && root.state != NyxState.error;
+            x: (side + (root.state == NyxState.thinking ? 0.5 : 0)) * parent.u + (1.9 * root.u - self.width) / 2;
+            y: (root.asleep ? 11 : 10.4) * parent.u + root.look - self.height / 2;
+            width: root.asleep ? 1.8 * root.u : root.eye-width;
+            height: root.asleep ? root.face : root.eye-height;
+            border-radius: min(self.width, self.height) / 2;
+            background: root.ink;
         }
-        if root.state == NyxState.speaking: Unit {
-            commands: "M25.2 10V14 M26.9 8.75V15.25 M-1.2 10V14 M-2.9 8.75V15.25";
-            stroke: root.ink;
-            stroke-width: root.face;
+        if root.state == NyxState.speaking: Rectangle {
+            x: 14.7 * parent.u - self.width / 2;
+            y: 13.6 * parent.u - self.height / 2;
+            width: 1.6 * root.u;
+            height: (0.5 + root.mouth * 0.6) * root.u;
+            border-radius: min(self.width, self.height) / 2;
+            background: root.ink;
         }
-        if root.state == NyxState.speaking: Unit {
-            commands: "M28.6 10.5V13.5 M30.3 11.25V12.75 M-4.6 10.5V13.5 M-6.3 11.25V12.75";
-            stroke: #A1A1A1;
-            stroke-width: root.face;
+        // Thinking: the orbit's moon goes round and three dots light in turn every 1.2 s.
+        if root.state == NyxState.thinking && root.moon-front: Rectangle {
+            x: root.moon-x * parent.u - self.width / 2;
+            y: root.moon-y * parent.u - self.height / 2;
+            width: 1.8 * root.u;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: root.accent;
         }
-        Unit {
-            commands: "M1.49 17.10 L1.44 16.67 L1.57 16.19 L1.88 15.65 L2.38 15.07 L3.03 14.46 L3.85 13.83 L4.81 13.19 L5.90 12.55 L7.09 11.91 L8.37 11.30 L9.72 10.73 L11.11 10.19 L12.51 9.71 L13.92 9.29 L15.29 8.93 L16.61 8.65 L17.85 8.44 L19.00 8.32 L20.03 8.28 L20.93 8.32 L21.68 8.45 L22.26 8.66 L22.68 8.94 L22.91 9.30";
-            stroke: root.ink;
-            stroke-width: root.line;
+        for dot[i] in [{ x: 20.6, y: 4.6 }, { x: 22.6, y: 3.0 }, { x: 24.6, y: 1.4 }]: Rectangle {
+            property <float> phase: mod(root.seconds, 1.2) - i * 0.2;
+            visible: root.state == NyxState.thinking;
+            x: dot.x * parent.u - self.width / 2;
+            y: dot.y * parent.u - self.height / 2;
+            width: (0.9 + i * 0.25) * root.u;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: root.ink;
+            opacity: root.still || (self.phase >= 0 && self.phase < 0.6) ? 1 : 0.3;
         }
-        Unit {
-            commands: "M1.265 11.8 A9.335 9.335 0 1 0 19.935 11.8 A9.335 9.335 0 1 0 1.265 11.8 Z";
-            fill: root.back;
+        // Sleeping: a "z" rises and fades every 2 s.
+        if root.asleep: Text {
+            property <float> rise: root.still ? 0.3 : mod(root.seconds, 2) / 2;
+            x: (19.5 + 2 * self.rise) * parent.u;
+            y: (5 - 5 * self.rise) * parent.u - self.height / 2;
+            text: "z";
+            color: Ink.quiet;
+            font-size: max(9px, round(root.size * 0.18 / 1px) * 1px);
+            font-weight: 600;
+            opacity: 1 - self.rise * 0.8;
+            accessible-role: none;
         }
-        Unit {
-            commands: "M13.64 4.07 L12.20 3.66 L10.72 3.50 L9.23 3.61 L7.78 3.99 L6.43 4.62 L5.21 5.49 L4.17 6.55 L3.33 7.79 L2.73 9.16 L2.39 10.61 L2.31 12.10 L2.49 13.58 L2.94 15.01 L3.64 16.33 L4.57 17.50 L5.69 18.49 L6.96 19.26 L8.36 19.79 L9.83 20.06 L11.32 20.07 L12.79 19.81 L14.19 19.28 L15.47 18.52 L16.60 17.54 L15.50 17.74 L14.39 17.76 L13.28 17.61 L12.22 17.27 L11.22 16.78 L10.32 16.12 L9.53 15.33 L8.88 14.42 L8.39 13.42 L8.06 12.36 L7.91 11.25 L7.94 10.14 L8.15 9.04 L8.53 8.00 L9.08 7.02 L9.77 6.15 L10.60 5.40 L11.53 4.80 L12.56 4.35 L13.64 4.07 Z";
-            fill: root.ink;
-        }
-        Unit {
-            commands: root.front;
-            stroke: root.back;
-            stroke-width: 2.8 * root.line;
-            stroke-line-cap: butt;
-        }
-        Unit {
-            commands: root.front;
-            stroke: root.ink;
-            stroke-width: root.line;
-        }
-        if root.state == NyxState.speaking: Unit {
-            commands: "M15.1 11 Q16.1 9.2 17.1 11 M12.7 12.9 H16.1 Q16.1 14.5 14.4 14.5 Q12.7 14.5 12.7 12.9 Z";
-            stroke: root.ink;
-            stroke-width: root.face;
-        }
-    }
-    // Left eye, and the right one unless it smiles while speaking.
-    Rectangle {
-        x: 12.35 * root.u;
-        y: (root.calm-eyes ? 11 : 10.4) * root.u - self.height / 2;
-        width: root.calm-eyes ? 1.8 * root.u : 1.9 * root.u;
-        height: root.calm-eyes ? root.face : root.eye-height;
-        border-radius: min(self.width, self.height) / 2;
-        background: root.ink;
-    }
-    if root.state != NyxState.speaking: Rectangle {
-        x: 15.15 * root.u;
-        y: (root.calm-eyes ? 11 : 10.4) * root.u - self.height / 2;
-        width: root.calm-eyes ? 1.8 * root.u : 1.9 * root.u;
-        height: root.calm-eyes ? root.face : root.eye-height;
-        border-radius: min(self.width, self.height) / 2;
-        background: root.ink;
     }
 }
 
-// The volume as a pill to drag or scroll; the blue part is how loud it is.
+// The volume as a pill to drag or scroll; the light part is how loud it is.
 component VolumePill {
     property <bool> known: Island.volume >= 0;
+    out property <bool> active: touch.has-hover || touch.pressed;
     function at(y: length) {
         Island.set-volume(round((1 - y / root.height) * 100));
     }
@@ -372,23 +520,24 @@ component VolumePill {
         y: root.height - self.height;
         height: max(root.width, root.height * Island.volume / 100);
         border-radius: root.width / 2;
-        background: Ink.blue;
+        background: Ink.text;
+        animate height { duration: Theme.calm ? 0ms : 100ms; easing: ease-out; }
         Rectangle {
-            x: 6px;
-            y: 6px;
-            width: 12px;
+            x: 5px;
+            y: 5px;
+            width: 10px;
             height: 2px;
             border-radius: 1px;
-            background: #FFFFFFB3;
+            background: #0000004D;
         }
     }
     Icon {
-        x: 5.5px;
-        y: root.height - 21px;
-        width: 13px;
-        height: 13px;
+        x: 4px;
+        y: root.height - 17px;
+        width: 12px;
+        height: 12px;
         glyph: Glyphs.speaker;
-        ink: root.known ? #FFFFFF : Ink.quiet;
+        ink: root.known ? #141417 : Ink.quiet;
         weight: 1.6px;
     }
     touch := TouchArea {
@@ -414,21 +563,68 @@ component VolumePill {
     }
 }
 
+// A load as a ring: the share drawn clockwise from the top, the value in the middle.
+component Ring {
+    in property <float> share;
+    in property <int> level;
+    in property <string> value;
+    in property <string> name;
+    property <float> s: clamp(root.share, 0, 1);
+    width: 32px;
+    height: 32px;
+    accessible-role: text;
+    accessible-label: root.name + " " + root.value;
+    Path {
+        viewbox-width: 32;
+        viewbox-height: 32;
+        commands: "M1.5 16 A14.5 14.5 0 1 1 30.5 16 A14.5 14.5 0 1 1 1.5 16";
+        stroke: Ink.track;
+        stroke-width: 3px;
+    }
+    if root.level >= 0 && root.s > 0.005: Path {
+        property <angle> end: root.s * 360deg;
+        viewbox-width: 32;
+        viewbox-height: 32;
+        commands: root.s >= 0.995 ? "M1.5 16 A14.5 14.5 0 1 1 30.5 16 A14.5 14.5 0 1 1 1.5 16" : "M16 1.5 A14.5 14.5 0 \{root.s > 0.5 ? 1 : 0} 1 \{16 + 14.5 * sin(self.end)} \{16 - 14.5 * cos(self.end)}";
+        stroke: Ink.tone(root.level);
+        stroke-width: 3px;
+        stroke-line-cap: round;
+    }
+    Mono {
+        x: 0;
+        width: root.width;
+        base: 19.5px;
+        horizontal-alignment: center;
+        // The number alone; the label under the ring says what it is.
+        text: root.level >= 0 ? "\{round(root.s * 100)}" : "—";
+        color: Ink.tone(root.level);
+        font-size: 10px;
+        font-weight: 600;
+        accessible-role: none;
+    }
+}
+
 component Panel {
-    width: 800px;
-    height: 136px;
+    width: 840px;
+    height: Island.details ? 204px : 136px;
+    // Frames since the pointer came onto Nyx, and since a click made it jump.
+    property <int> hover-at: -100;
+    property <int> jump-at: -100;
+    property <int> jump-age: Island.tick - root.jump-at;
+    property <bool> jumping: !Theme.calm && root.jump-age >= 0 && root.jump-age < 7;
+    property <NyxState> mood: Island.listening ? NyxState.listening : Island.nyx == NyxState.idle && Island.drowsy ? NyxState.sleeping : Island.nyx;
 
     // Media
     Cover {
-        x: 18px;
-        y: 22px;
+        x: 20px;
+        y: 24px;
         size: 88px;
-        border-radius: 8px;
+        border-radius: 10px;
     }
     if !Island.media: Label {
         x: 120px;
-        base: 41px;
-        width: 184px;
+        base: 44px;
+        width: 196px;
         text: Island.media-failed ? "Medya bilgisi alınamadı" : "Çalan medya yok";
         color: Ink.quiet;
         font-size: 12px;
@@ -436,8 +632,8 @@ component Panel {
     }
     if Island.media: Label {
         x: 120px;
-        base: 41px;
-        width: 184px;
+        base: 44px;
+        width: 196px;
         text: Island.title;
         font-size: 15px;
         font-weight: 600;
@@ -445,287 +641,326 @@ component Panel {
     }
     if Island.media: Label {
         x: 120px;
-        base: 58px;
-        width: 184px;
+        base: 62px;
+        width: 196px;
         text: Island.artist;
         color: Ink.quiet;
         font-size: 12px;
         overflow: elide;
     }
-    Button {
-        x: 120px;
-        y: 66px;
-        width: 56px;
-        height: 24px;
-        glyph: Glyphs.prev;
+    for b[i] in [
+        { glyph: Glyphs.prev, label: "Önceki", enabled: Island.can-previous },
+        { glyph: Island.playing ? Glyphs.pause : Glyphs.play, label: Island.playing ? "Duraklat" : "Oynat", enabled: Island.can-toggle },
+        { glyph: Glyphs.next, label: "Sonraki", enabled: Island.can-next },
+    ]: Button {
+        x: 120px + i * 68px;
+        y: 70px;
+        width: 60px;
+        height: 26px;
+        glyph: b.glyph;
         solid: true;
-        label: "Önceki";
-        enabled: Island.media && Island.can-previous;
-        clicked => { Island.previous(); }
-    }
-    Button {
-        x: 184px;
-        y: 66px;
-        width: 56px;
-        height: 24px;
-        glyph: Island.playing ? Glyphs.pause : Glyphs.play;
-        solid: true;
-        label: Island.playing ? "Duraklat" : "Oynat";
-        enabled: Island.media && Island.can-toggle;
-        clicked => { Island.play-pause(); }
-    }
-    Button {
-        x: 248px;
-        y: 66px;
-        width: 56px;
-        height: 24px;
-        glyph: Glyphs.next;
-        solid: true;
-        label: "Sonraki";
-        enabled: Island.media && Island.can-next;
-        clicked => { Island.next(); }
-    }
-    Bar {
-        x: 120px;
-        y: 96px;
-        width: 184px;
-        height: 3px;
-        share: Island.media ? Island.progress : 0;
+        label: b.label;
+        enabled: Island.media && b.enabled;
+        clicked => {
+            if (i == 0) { Island.previous(); } else if (i == 1) { Island.play-pause(); } else { Island.next(); }
+        }
     }
     Mono {
         x: 120px;
-        base: 111px;
+        base: 112px;
         text: Island.media ? Island.elapsed : "—";
         color: Ink.quiet;
         font-size: 10px;
     }
+    Bar {
+        x: 152px;
+        y: 107px;
+        width: 132px;
+        height: 3px;
+        share: Island.media ? Island.progress : 0;
+        ink: Island.accent;
+    }
     Mono {
-        x: 204px;
-        width: 100px;
-        base: 111px;
+        x: 284px;
+        width: 32px;
+        base: 112px;
         horizontal-alignment: right;
         text: Island.media ? Island.total : "—";
         color: Ink.quiet;
         font-size: 10px;
     }
-    Divider { x: 320px; }
+    Divider { x: 326px; }
 
-    // Calendar
-    Label {
-        x: 336px;
-        base: 66px;
-        text: Island.month;
-        font-size: 30px;
-        font-weight: 600;
-        letter-spacing: -0.6px;
-    }
-    Mono {
-        x: 337px;
-        base: 84px;
-        text: Island.year;
-        color: Ink.quiet;
-        font-size: 11px;
-    }
-    for name[i] in ["Pt", "Sa", "Ça", "Pe", "Cu", "Ct", "Pz"]: Label {
-        x: 388px + i * 20px;
-        width: 20px;
-        base: 40px;
-        horizontal-alignment: center;
-        text: name;
-        font-size: 9.5px;
-        font-weight: i == Island.today ? 700 : 500;
-        color: i == Island.today ? Ink.text : i >= 5 ? Ink.red.with-alpha(0.8) : Ink.quiet;
-    }
-    for day[i] in Island.week: Label {
-        x: 386px + i * 20px;
-        width: 24px;
-        base: i == Island.today ? 62px : 61px;
-        horizontal-alignment: center;
-        text: "\{day}";
-        font-size: i == Island.today ? 17px : 13px;
-        font-weight: i == Island.today ? 700 : 400;
-        color: i == Island.today ? Ink.blue : i >= 5 ? Ink.red.with-alpha(0.8) : Ink.text;
-        accessible-label: i == Island.today ? "Bugün \{day}" : "\{day}";
-    }
-    Mono {
-        x: 398px;
-        width: 120px;
-        base: 100px;
-        horizontal-alignment: center;
-        text: Island.clock;
-        font-size: 24px;
-        font-weight: 600;
-    }
-    Divider { x: 544px; }
-
-    // System
-    Icon {
-        x: 560px;
-        y: 28px;
-        width: 13px;
-        height: 13px;
-        glyph: Glyphs.monitor;
-        ink: Ink.quiet;
-    }
-    Label {
-        x: 578px;
-        base: 39px;
-        text: "Sistem";
-        font-size: 12px;
-        font-weight: 600;
-    }
+    // Nyx, in the middle: a click wakes it to listen.
     Rectangle {
-        x: 666px;
-        y: 28px;
-        width: 34px;
-        height: 15px;
-        border-radius: 7.5px;
-        background: Ink.tone(Island.cpu-level).with-alpha(0.16);
-        Mono {
-            x: 0;
-            width: parent.width;
-            base: 11px;
-            horizontal-alignment: center;
-            text: Island.cpu;
-            color: Ink.tone(Island.cpu-level);
-            font-size: 10px;
-            font-weight: 600;
-            accessible-label: "İşlemci " + Island.cpu;
-        }
+        x: 402px + (root.jumping ? 4px : 0);
+        y: 86px;
+        width: root.jumping ? 28px : 36px;
+        height: 5px;
+        border-radius: 2.5px;
+        background: #00000066;
     }
-    for row[i] in [
-        { name: "CPU", glyph: Glyphs.cpu, value: Island.cpu, level: Island.cpu-level, detail: Island.ghz, share: -1 },
-        { name: "RAM", glyph: Glyphs.ram, value: Island.ram, level: Island.ram-level, detail: Island.ram-detail, share: Island.ram-share },
-        { name: "Disk", glyph: Glyphs.disk, value: Island.disk, level: Island.disk-level, detail: Island.disk-detail, share: Island.disk-share },
-    ]: Rectangle {
-        x: 0;
-        y: 60px + i * 22px;
-        width: 0;
-        height: 0;
-        Icon {
-            x: 560px;
-            y: -9px;
-            width: 11px;
-            height: 11px;
-            glyph: row.glyph;
-            ink: Ink.tone(row.level);
-            weight: 1.6px;
+    if root.mood == NyxState.listening: Rectangle {
+        // shortcut: these follow a loop, not the microphone; feed the microphone's level once
+        // voice runs inside the hub.
+        for side in [364px, 460px]: Rectangle {
+            for i in 3: Rectangle {
+                property <float> v: Theme.calm ? 0.6 : 0.25 + 0.75 * abs(sin(Island.tick * 41deg + i * 70deg + (side > 400px ? 35deg : 0deg)));
+                x: side + i * 7px;
+                y: 52px - self.height / 2;
+                width: 3px;
+                height: 4px + 12px * self.v;
+                border-radius: 1.5px;
+                background: Island.accent;
+            }
         }
-        Label {
-            x: 576px;
-            base: 0;
-            text: row.name;
-            color: Ink.quiet;
-            font-size: 10.5px;
-            font-weight: 500;
-        }
-        if row.share >= 0: Bar {
-            x: 606px;
-            y: -5px;
-            width: 58px;
-            height: 3px;
-            share: row.share;
-            ink: Ink.tone(row.level);
-        }
-        if row.share < 0 && Island.spark != "": Path {
-            x: 606px;
-            y: -12px;
-            width: 58px;
-            height: 10px;
-            viewbox-width: 58;
-            viewbox-height: 10;
-            commands: Island.spark;
-            stroke: Ink.tone(row.level);
-            stroke-width: 1.2px;
-            stroke-line-join: round;
-            stroke-line-cap: round;
-        }
-        Mono {
-            x: 606px;
-            base: 9px;
-            text: row.detail;
-            color: Ink.quiet;
-            font-size: 8.5px;
-        }
-        Mono {
-            x: 640px;
-            width: 60px;
-            base: 0;
-            horizontal-alignment: right;
-            text: row.value;
-            color: Ink.tone(row.level);
-            font-size: 11px;
-            font-weight: 600;
-            accessible-label: row.name + " " + row.value;
-        }
-    }
-    Divider { x: 716px; }
-
-    // Controls
-    Mono {
-        x: 722px;
-        width: 40px;
-        base: 28px;
-        horizontal-alignment: center;
-        text: Island.volume >= 0 ? "\{Island.volume}" : "—";
-        font-size: 10px;
-        font-weight: 600;
-        accessible-label: "Ses " + self.text;
-    }
-    VolumePill {
-        x: 730px;
-        y: 34px;
-        width: 24px;
-        height: 74px;
     }
     Mascot {
-        x: 762px;
-        y: 20px;
-        size: 20px;
-        state: Island.listening ? NyxState.listening : Island.nyx;
+        x: 388px;
+        y: 18px + (root.jumping ? -10px * sin(min(1, root.jump-age / 6.4) * 180deg) : 0);
+        size: 64px;
+        state: root.mood;
         blink: Island.blink;
+        frame: Island.tick;
+        hover: nyx-touch.has-hover;
+        hover-age: Island.tick - root.hover-at;
+        jump-age: root.jumping ? root.jump-age : 100;
+        voice: Island.voice;
+    }
+    nyx-touch := TouchArea {
+        x: 372px;
+        y: 10px;
+        width: 96px;
+        height: 96px;
+        mouse-cursor: pointer;
+        accessible-role: button;
+        accessible-label: Island.listening ? "Nyx dinliyor" : "Dinle";
+        accessible-action-default => { root.jump-at = Island.tick; Island.mic(); }
+        changed has-hover => { root.hover-at = Island.tick; }
+        clicked => {
+            root.jump-at = Island.tick;
+            Island.mic();
+        }
+    }
+    Label {
+        x: 336px;
+        width: 168px;
+        base: 106px;
+        horizontal-alignment: center;
+        text: root.mood == NyxState.listening ? "Dinliyorum…"
+            : root.mood == NyxState.thinking ? "Düşünüyorum…"
+            : root.mood == NyxState.error ? "Bir sorun oldu"
+            : root.mood == NyxState.speaking || root.mood == NyxState.happy ? ""
+            : "Dokun, dinleyeyim";
+        color: root.mood == NyxState.listening ? Island.accent : root.mood == NyxState.error ? Ink.red : Ink.quiet;
+        font-size: 11px;
+        font-weight: 500;
+    }
+    Divider { x: 514px; }
+
+    // Clock and calendar
+    // Geist, not the mono: the mono's colon sits in a full cell and splits the time.
+    Label {
+        x: 524px;
+        width: 116px;
+        base: 46px;
+        horizontal-alignment: center;
+        text: Island.clock;
+        font-size: 26px;
+        font-weight: 600;
+        letter-spacing: -0.5px;
+    }
+    Label {
+        x: 524px;
+        width: 116px;
+        base: 64px;
+        horizontal-alignment: center;
+        text: Island.date;
+        color: Ink.quiet;
+        font-size: 11px;
+        font-weight: 500;
+    }
+    for name[i] in ["P", "S", "Ç", "P", "C", "C", "P"]: Label {
+        x: 526px + i * 16px;
+        width: 16px;
+        base: 86px;
+        horizontal-alignment: center;
+        text: name;
+        color: Ink.quiet;
+        font-size: 10px;
+        font-weight: 500;
+    }
+    for day[i] in Island.week: Rectangle {
+        x: 526px + i * 16px - 1px;
+        y: 93px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        // Dark figures on the accent keep 4.5:1 whatever the album's colour is.
+        background: i == Island.today ? Island.accent : transparent;
+        Label {
+            x: 0;
+            width: parent.width;
+            base: 13px;
+            horizontal-alignment: center;
+            text: "\{day}";
+            color: i == Island.today ? Ink.surface : Ink.text;
+            font-size: 11px;
+            font-weight: i == Island.today ? 700 : 400;
+            accessible-label: i == Island.today ? "Bugün \{day}" : "\{day}";
+        }
+    }
+    Divider { x: 650px; }
+
+    // System: three rings; a click on them opens the details under the panel.
+    for row[i] in [
+        { name: "CPU", value: Island.cpu, level: Island.cpu-level, share: Island.cpu-share },
+        { name: "RAM", value: Island.ram, level: Island.ram-level, share: Island.ram-share },
+        { name: "Disk", value: Island.disk, level: Island.disk-level, share: Island.disk-share },
+    ]: Rectangle {
+        x: 664px + i * 42px;
+        y: 22px;
+        width: 32px;
+        height: 50px;
+        Ring {
+            x: 0;
+            y: 0;
+            share: row.share;
+            level: row.level;
+            value: row.value;
+            name: row.name;
+        }
+        Label {
+            x: -5px;
+            width: 42px;
+            base: 48px;
+            horizontal-alignment: center;
+            text: row.name;
+            color: Ink.quiet;
+            font-size: 10px;
+            font-weight: 500;
+            accessible-role: none;
+        }
+    }
+    TouchArea {
+        x: 660px;
+        y: 18px;
+        width: 124px;
+        height: 58px;
+        mouse-cursor: pointer;
+        clicked => { Island.toggle-details(); }
     }
     Button {
-        x: 760px;
-        y: 52px;
-        width: 24px;
-        height: 24px;
-        glyph: Glyphs.mic;
-        label: Island.listening ? "Dinlemeyi durdur" : "Dinle";
-        active: Island.listening;
-        clicked => { Island.mic(); }
+        x: 664px;
+        y: 82px;
+        width: 66px;
+        height: 22px;
+        corner: 11px;
+        label: Island.details ? "Ayrıntıyı gizle" : "Sistem ayrıntıları";
+        clicked => { Island.toggle-details(); }
+        Label {
+            x: 10px;
+            base: 15px;
+            text: Island.details ? "Gizle" : "Ayrıntı";
+            color: Ink.quiet;
+            font-size: 10px;
+            font-weight: 500;
+            accessible-role: none;
+        }
+        Icon {
+            x: 48px;
+            y: 5px;
+            width: 12px;
+            height: 12px;
+            glyph: Island.details ? Glyphs.up : Glyphs.down;
+            ink: Ink.quiet;
+        }
     }
     Button {
-        x: 760px;
-        y: 84px;
-        width: 24px;
-        height: 24px;
+        x: 762px;
+        y: 82px;
+        width: 22px;
+        height: 22px;
+        corner: 11px;
+        icon: 13px;
         glyph: Glyphs.gear;
         label: "Ayarlar";
         clicked => { Island.settings(); }
     }
-    Rectangle {
-        x: 382px;
-        y: 123px;
-        width: 36px;
-        height: 4px;
-        border-radius: 2px;
-        background: Ink.handle;
+    // The details run across the band under the panel, one column each, with how full it is.
+    if Island.details: Rectangle {
+        Rectangle {
+            x: 20px;
+            y: 128px;
+            width: 800px;
+            height: 1px;
+            background: Ink.divider;
+        }
+        for row[i] in [
+            { name: "İşlemci", value: Island.cpu + " · " + Island.ghz, level: Island.cpu-level, share: Island.cpu-share },
+            { name: "Bellek", value: Island.ram + " · " + Island.ram-detail, level: Island.ram-level, share: Island.ram-share },
+            { name: "Disk", value: Island.disk + " · " + Island.disk-detail, level: Island.disk-level, share: Island.disk-share },
+        ]: Rectangle {
+            Label {
+                x: 20px + i * 272px;
+                base: 152px;
+                text: row.name;
+                color: Ink.quiet;
+                font-size: 10px;
+                font-weight: 500;
+            }
+            Mono {
+                x: 20px + i * 272px;
+                width: 256px;
+                base: 170px;
+                text: row.value;
+                font-size: 12px;
+                font-weight: 500;
+                overflow: elide;
+                accessible-label: row.name + " " + row.value;
+            }
+            Bar {
+                x: 20px + i * 272px;
+                y: 180px;
+                width: 256px;
+                height: 3px;
+                share: row.level >= 0 ? row.share : 0;
+                ink: Ink.tone(row.level);
+            }
+        }
+    }
+
+    // Volume
+    vol := VolumePill {
+        x: 800px;
+        y: 24px;
+        width: 20px;
+        height: 88px;
+    }
+    if vol.active: Mono {
+        x: 790px;
+        width: 40px;
+        base: 18px;
+        horizontal-alignment: center;
+        text: "\{Island.volume}";
+        font-size: 10px;
+        font-weight: 600;
+        accessible-label: "Ses " + self.text;
     }
 }
 
-// The music bar while something plays.
+// The music bar, for a moment when music starts.
 component Compact {
     width: 400px;
     height: 42px;
     if Island.playing: Rectangle {
-        x: 7.5px;
-        y: 5.5px;
-        width: 31px;
-        height: 31px;
-        border-radius: 8.5px;
-        border-width: 1.3px;
-        border-color: Ink.blue;
+        x: 7px;
+        y: 5px;
+        width: 32px;
+        height: 32px;
+        border-radius: 9px;
+        border-width: 1.5px;
+        border-color: Island.accent;
     }
     Cover {
         x: 10px;
@@ -733,54 +968,37 @@ component Compact {
         size: 26px;
         border-radius: 6px;
     }
-    HorizontalLayout {
+    TrackLine {
         x: 48px;
-        y: 19px - 12px * 1.08;
-        width: 172px;
+        y: 20px - 12px * 1.005;
+        width: 164px;
         height: 16px;
-        spacing: 8px;
-        Text {
-            text: Island.title;
-            color: Ink.text;
-            font-size: 12px;
-            font-weight: 600;
-            overflow: elide;
-            accessible-role: text;
-            accessible-label: self.text;
-        }
-        Text {
-            text: Island.artist;
-            color: Ink.quiet;
-            font-size: 11px;
-            overflow: elide;
-            horizontal-stretch: 1;
-            accessible-role: text;
-            accessible-label: self.text;
-        }
+        title-width: 112px;
     }
     Mono {
         x: 48px;
-        base: 33px;
+        base: 34px;
         text: Island.elapsed;
         color: Ink.quiet;
-        font-size: 8.5px;
+        font-size: 10px;
     }
     Bar {
-        x: 76px;
-        y: 29.5px;
-        width: 104px;
+        x: 80px;
+        y: 29px;
+        width: 96px;
         height: 2px;
         share: Island.progress;
+        ink: Island.accent;
     }
     Mono {
-        x: 186px;
-        base: 33px;
+        x: 180px;
+        base: 34px;
         text: Island.total;
         color: Ink.quiet;
-        font-size: 8.5px;
+        font-size: 10px;
     }
     Tap {
-        x: 223px;
+        x: 220px;
         y: 9px;
         glyph: Glyphs.prev;
         label: "Önceki";
@@ -788,7 +1006,7 @@ component Compact {
         clicked => { Island.previous(); }
     }
     Tap {
-        x: 247px;
+        x: 246px;
         y: 9px;
         glyph: Island.playing ? Glyphs.pause : Glyphs.play;
         label: Island.playing ? "Duraklat" : "Oynat";
@@ -796,7 +1014,7 @@ component Compact {
         clicked => { Island.play-pause(); }
     }
     Tap {
-        x: 271px;
+        x: 272px;
         y: 9px;
         glyph: Glyphs.next;
         label: "Sonraki";
@@ -808,16 +1026,17 @@ component Compact {
         y: 12px;
         width: 1px;
         height: 18px;
-        background: Ink.edge;
+        background: Ink.divider;
     }
-    Mono {
+    Label {
         x: 308px;
         width: 80px;
-        base: 30px;
+        base: 27px;
         horizontal-alignment: right;
         text: Island.clock;
-        font-size: 22px;
+        font-size: 17px;
         font-weight: 600;
+        letter-spacing: -0.5px;
     }
 }
 
@@ -826,43 +1045,65 @@ component Peek {
     width: 340px;
     height: 34px;
     Cover {
-        x: 8px;
+        x: 10px;
         y: 6px;
         size: 22px;
         border-radius: 5px;
     }
-    HorizontalLayout {
-        x: 38px;
-        y: 21.5px - 12px * 1.08;
-        width: 250px;
+    TrackLine {
+        x: 40px;
+        y: 22px - 12px * 1.005;
+        width: 256px;
         height: 16px;
-        spacing: 8px;
-        Text {
-            text: Island.title;
-            color: Ink.text;
-            font-size: 12px;
-            font-weight: 600;
-            overflow: elide;
-            accessible-role: text;
-            accessible-label: self.text;
-        }
-        Text {
-            text: Island.artist;
-            color: Ink.quiet;
-            font-size: 11.5px;
-            overflow: elide;
-            horizontal-stretch: 1;
-            accessible-role: text;
-            accessible-label: self.text;
-        }
+        title-width: 170px;
     }
     for h[i] in [6px, 11px, 8px, 13px]: Rectangle {
-        x: 300px + i * 6px;
+        x: 306px + i * 6px;
         y: 17px - h / 2;
         width: 3px;
         height: h;
         border-radius: 1.5px;
-        background: Island.playing ? Ink.blue : Ink.quiet;
+        background: Island.playing ? Island.accent : Ink.quiet;
+    }
+}
+
+// The notch while a track is there: the album's dot glows on the left, three bars on the right move
+// with what the speakers play. Paused, the dot dims and the bars lie flat.
+component Music {
+    width: 100px;
+    height: 8px;
+    accessible-role: text;
+    accessible-label: Island.playing ? "Çalıyor: \{Island.title}" : "Duraklatıldı: \{Island.title}";
+    if Island.playing: Rectangle {
+        x: 6px;
+        y: 0;
+        width: 8px;
+        height: 8px;
+        border-radius: 4px;
+        background: Island.accent.with-alpha(0.3);
+    }
+    Rectangle {
+        x: 8px;
+        y: 2px;
+        width: 4px;
+        height: 4px;
+        border-radius: 2px;
+        background: Island.accent;
+        opacity: Island.playing ? 1 : 0.4;
+    }
+    for i in 3: Rectangle {
+        // Without a meter the bars breathe in a calm loop.
+        property <float> wave: abs(sin(Island.tick * 52deg + i * 120deg));
+        property <float> v: !Island.playing ? 0
+            : Theme.calm ? [0.5, 0.9, 0.7][i]
+            : Island.level >= 0 ? clamp(Island.level * (0.55 + 0.45 * self.wave), 0, 1)
+            : 0.25 + 0.5 * abs(sin(Island.tick * 26deg + i * 100deg));
+        x: 78px + i * 4px;
+        y: (8px - self.height) / 2;
+        width: 2px;
+        height: 1.5px + 4.5px * self.v;
+        border-radius: 1px;
+        background: Island.playing ? Ink.text : Ink.quiet;
     }
 }
 
@@ -871,8 +1112,8 @@ export component IslandWindow inherits Window {
     title: "Nyx ada";
     no-frame: true;
     background: transparent;
-    default-font-family: "Segoe UI Variable";
-    default-font-size: Theme.body-size;
+    default-font-family: "Geist";
+    default-font-size: 12px;
     // Alpha 1 is invisible but still takes the pointer; alpha 0 lets clicks through.
     if Island.strip: Rectangle {
         x: (root.width - 240px) / 2;
@@ -880,6 +1121,20 @@ export component IslandWindow inherits Window {
         width: 240px;
         height: 10px;
         background: #00000001;
+    }
+    // The shadow lifts the box off the desktop; none at the shoulders, and none for the thin notches.
+    for layer in [{ alpha: 0.35, blur: 18px, dy: 6px }, { alpha: 0.2, blur: 4px, dy: 1px }]: Rectangle {
+        property <float> depth: clamp((Island.box-height / 1px - 12) / 24, 0, 1) * Island.fade;
+        x: (root.width - Island.box-width) / 2;
+        y: Island.shoulder;
+        width: Island.box-width;
+        height: max(0, Island.box-height - Island.shoulder);
+        border-bottom-left-radius: Island.radius;
+        border-bottom-right-radius: Island.radius;
+        background: self.depth > 0 ? Ink.surface : transparent;
+        drop-shadow-color: #000000.with-alpha(layer.alpha * self.depth);
+        drop-shadow-blur: layer.blur;
+        drop-shadow-offset-y: layer.dy;
     }
     // The outline: the box with its concave shoulders, inset half a pixel so the edge stays inside.
     Path {
@@ -902,20 +1157,17 @@ export component IslandWindow inherits Window {
         commands: "M\{self.left - self.s - 0.5} 0 H\{self.right + self.s + 0.5} Q\{self.right} 0 \{self.right} \{self.s} V\{self.h - self.r} A\{self.r} \{self.r} 0 0 1 \{self.right - self.r} \{self.h} H\{self.left + self.r} A\{self.r} \{self.r} 0 0 1 \{self.left} \{self.h - self.r} V\{self.s} Q\{self.left} 0 \{self.left - self.s - 0.5} 0 Z";
     }
     body := Rectangle {
+        property <length> slide: (1 - Island.content) * -6px;
         x: (root.width - Island.box-width) / 2;
         y: 0;
         width: Island.box-width;
         height: Island.box-height;
         opacity: Island.fade;
         clip: true;
-        Rectangle {
-            y: 0;
-            height: 1px;
-            background: Ink.highlight;
-        }
-        // Laid out at their final size; the box reveals them as it grows.
-        if Island.view == 1: Compact { x: (parent.width - self.width) / 2; y: 0; }
-        if Island.view == 2: Peek { x: (parent.width - self.width) / 2; y: 0; }
-        if Island.view == 3: Panel { x: (parent.width - self.width) / 2; y: 0; }
+        // Laid out at their final size; they fade and slide in as the box grows.
+        if Island.view == 1: Compact { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
+        if Island.view == 2: Peek { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
+        if Island.view == 3: Panel { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
+        if Island.view == 4: Music { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
     }
 }
