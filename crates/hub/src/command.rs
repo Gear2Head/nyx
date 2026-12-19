@@ -6,6 +6,8 @@ use lantern_core::{
     action::{GradientStyle, LightAction},
     protocol::EffectFamily,
 };
+use std::time::{Duration, Instant};
+
 use nyx_intent::{Match, Slot};
 use nyx_light::app::{self, App};
 
@@ -319,35 +321,127 @@ fn later(ticket: u64, job: impl FnOnce() -> Result<String, String> + Send + 'sta
     }
 }
 
-/// Opens a fixed program, URI or URL the way Explorer would; nothing reaches a command line.
+/// How long an opened program gets to show its window before Nyx stops looking for it.
+const FRONT_WAIT: Duration = Duration::from_secs(3);
+const FRONT_POLL: Duration = Duration::from_millis(100);
+
+/// Opens a fixed program, URI or URL the way Explorer would and brings what opens to the front;
+/// nothing reaches a command line.
 fn shell_open(target: &str) -> Result<(), String> {
     use windows::{
         Win32::{
-            System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx},
-            UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+            Foundation::{CloseHandle, WAIT_OBJECT_0},
+            System::{
+                Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx},
+                Threading::{GetProcessId, WaitForInputIdle, WaitForSingleObject},
+            },
+            UI::{
+                Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW},
+                WindowsAndMessaging::SW_SHOWNORMAL,
+            },
         },
         core::{HSTRING, PCWSTR, w},
     };
     // SAFETY: the shell wants COM on this short-lived thread; it ends with the thread.
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    unlock_foreground();
     let file = HSTRING::from(target);
-    // SAFETY: both strings live through the call.
-    let code = unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            &file,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: w!("open"),
+        lpFile: PCWSTR(file.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
     };
-    // Values above 32 mean success.
-    if code.0 as usize > 32 {
-        Ok(())
-    } else {
-        Err(windows::core::Error::from_thread().message())
+    // SAFETY: `info` and the strings it points to live through the call.
+    unsafe { ShellExecuteExW(&mut info) }.map_err(|e| e.message())?;
+    // A URL or URI handed to a running app has no new process; that app raises its own window
+    // with the right `unlock_foreground` passed on.
+    if info.hProcess.is_invalid() {
+        return Ok(());
     }
+    let process = info.hProcess;
+    // SAFETY: the handle is ours until closed below; a process without a message loop or one
+    // that already ended only makes the waits return early.
+    let pid = unsafe {
+        let _ = WaitForInputIdle(process, FRONT_WAIT.as_millis() as u32);
+        GetProcessId(process)
+    };
+    let deadline = Instant::now() + FRONT_WAIT;
+    while Instant::now() < deadline {
+        if let Some(window) = window_of(pid) {
+            nyx_light::win::bring_to_front(window);
+            break;
+        }
+        // A launcher such as chrome.exe hands the work to a running copy and ends; that copy
+        // raises its own window with the right passed on.
+        // SAFETY: as above.
+        if unsafe { WaitForSingleObject(process, FRONT_POLL.as_millis() as u32) } == WAIT_OBJECT_0 {
+            break;
+        }
+    }
+    // SAFETY: closed once, here.
+    let _ = unsafe { CloseHandle(process) };
+    Ok(())
+}
+
+/// Windows lets only the process with the last input raise a window. A voice command has no
+/// input, so this sends an empty mouse move as Nyx's own, then passes the right on to whatever
+/// the shell starts or wakes.
+fn unlock_foreground() {
+    use windows::Win32::UI::{
+        Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput},
+        WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow},
+    };
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        ..Default::default()
+    };
+    // SAFETY: one zeroed relative mouse move, which moves nothing. Both calls only fail when
+    // Windows keeps the lock, and then the window opens behind as before.
+    unsafe {
+        let _ = SendInput(&[input], size_of::<INPUT>() as i32);
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+}
+
+/// The first visible top-level window of process `pid`.
+fn window_of(pid: u32) -> Option<windows::Win32::Foundation::HWND> {
+    use windows::{
+        Win32::{
+            Foundation::{HWND, LPARAM},
+            UI::WindowsAndMessaging::{
+                EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsWindowVisible,
+            },
+        },
+        core::BOOL,
+    };
+    struct Search {
+        pid: u32,
+        found: Option<HWND>,
+    }
+    unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> BOOL {
+        // SAFETY: `data` is the `Search` below, alive for the whole enumeration.
+        let search = unsafe { &mut *(data.0 as *mut Search) };
+        let mut pid = 0;
+        // SAFETY: a stale handle only makes these calls fail.
+        let mine = unsafe {
+            GetWindowThreadProcessId(window, Some(&mut pid));
+            pid == search.pid
+                && IsWindowVisible(window).as_bool()
+                && GetWindow(window, GW_OWNER).is_err()
+        };
+        if mine {
+            search.found = Some(window);
+        }
+        BOOL::from(!mine)
+    }
+    let mut search = Search { pid, found: None };
+    // SAFETY: `search` outlives the call; ending the walk early reports an error that means
+    // nothing here.
+    let _ = unsafe { EnumWindows(Some(visit), LPARAM((&raw mut search) as isize)) };
+    search.found
 }
 
 #[cfg(test)]
@@ -525,5 +619,47 @@ mod tests {
         assert_eq!(sentence("ışıklar açıldı"), "Işıklar açıldı.");
         assert_eq!(sentence("ileri sarıldı."), "İleri sarıldı.");
         assert_eq!(sentence("  "), "");
+    }
+
+    #[test]
+    #[ignore = "opens Character Map on the desktop for a moment; run from a window that is not in front"]
+    fn an_opened_program_comes_to_the_front() {
+        use windows::{
+            Win32::{
+                Foundation::{CloseHandle, LPARAM, WPARAM},
+                System::Threading::{
+                    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+                    QueryFullProcessImageNameW,
+                },
+                UI::WindowsAndMessaging::{
+                    GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
+                },
+            },
+            core::PWSTR,
+        };
+        shell_open("charmap.exe").expect("open");
+        // SAFETY: plain queries on handles that live through the calls.
+        let image = unsafe {
+            let front = GetForegroundWindow();
+            let mut pid = 0;
+            GetWindowThreadProcessId(front, Some(&mut pid));
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).unwrap();
+            let mut name = [0u16; 512];
+            let mut len = name.len() as u32;
+            QueryFullProcessImageNameW(
+                process,
+                PROCESS_NAME_WIN32,
+                PWSTR(name.as_mut_ptr()),
+                &mut len,
+            )
+            .unwrap();
+            let _ = CloseHandle(process);
+            let image = String::from_utf16_lossy(&name[..len as usize]).to_lowercase();
+            if image.ends_with("charmap.exe") {
+                let _ = PostMessageW(Some(front), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            image
+        };
+        assert!(image.ends_with("charmap.exe"), "{image} is in front");
     }
 }
