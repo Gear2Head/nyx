@@ -1,6 +1,7 @@
 //! Where the light's settings live, and their one-time copy from Lantern.
 
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -29,6 +30,8 @@ pub struct HubPrefs {
     pub island: bool,
     /// Spoken commands: the wake word, push-to-talk and the mascot's listen button.
     pub voice: bool,
+    /// The user's own site names for spoken commands, such as "sitem", and their links.
+    pub sites: BTreeMap<String, String>,
 }
 
 impl Default for HubPrefs {
@@ -36,6 +39,7 @@ impl Default for HubPrefs {
         Self {
             island: true,
             voice: true,
+            sites: crate::site::default_aliases(),
         }
     }
 }
@@ -255,6 +259,7 @@ mod tests {
         HubPrefs {
             island: false,
             voice: true,
+            ..HubPrefs::default()
         }
         .save(&path)
         .unwrap();
@@ -264,9 +269,10 @@ mod tests {
             HubPrefs::load(&path),
             HubPrefs {
                 island: false,
-                voice: true
+                voice: true,
+                ..HubPrefs::default()
             },
-            "a file from before voice keeps it on"
+            "a file from before voice keeps it on and gets the seeded site"
         );
         fs::write(&path, "{broken").unwrap();
         assert!(HubPrefs::load(&path).island);

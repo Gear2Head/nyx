@@ -5,6 +5,7 @@
 
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
     path::PathBuf,
     sync::{
         Arc,
@@ -22,8 +23,9 @@ use slint::{Timer, TimerMode};
 
 use crate::{
     command::{self, Action, Outcome},
-    island,
+    guess, island,
     settings::HubPrefs,
+    site,
 };
 
 /// How long an answer or a failure stays in the pill.
@@ -38,6 +40,7 @@ const MAX_NOTE: usize = 300;
 /// The most of an unmatched sentence the island repeats, in characters.
 const MAX_HEARD: usize = 40;
 pub const HOTKEY: &str = "Win+Alt+N";
+const SITE_REPLY: &str = "Site açılıyor.";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 enum Engine {
@@ -76,6 +79,8 @@ struct Speech {
     gpu: Option<bool>,
     /// Whisper is there; without it Vosk recognises commands.
     whisper: bool,
+    /// The language model for sentences the rules miss is there.
+    llm: bool,
     /// What a running download does.
     download: Option<String>,
     /// The last problem the engine or a download reported.
@@ -89,6 +94,9 @@ struct Speech {
     /// Set at the end, so every relay stops within [`RELAY_CHECK`] of it.
     quitting: Arc<AtomicBool>,
     intents: Option<Intents>,
+    /// The ticket of the sentence the local model is thinking about, and what to show if it
+    /// cannot map it either.
+    guess: Option<(u64, String)>,
 }
 
 thread_local! {
@@ -173,6 +181,9 @@ pub fn status() -> String {
             match &s.engine {
                 _ if !s.on => "Kapalı.".to_owned(),
                 Engine::Off | Engine::Starting => "Başlatılıyor…".to_owned(),
+                Engine::Running if s.whisper && !s.llm => {
+                    "Hazır. Yapay zekâ yok; serbest cümleler için Modelleri indir.".to_owned()
+                }
                 Engine::Running if s.whisper => "Hazır.".to_owned(),
                 Engine::Running => {
                     "Hazır. Whisper yok; komutları daha az isabetli olan Vosk tanıyor.".to_owned()
@@ -199,11 +210,13 @@ fn launch() {
     let whisper = config.command.as_ref().is_some_and(|c| {
         c.whisper.model.is_file() && c.whisper.server.is_file() && c.vad.model.is_file()
     });
+    let llm = nyx_voice::llm::Paths::new().is_ok_and(|paths| paths.present());
     let generation = with(|s| {
         if s.voice.is_some() || s.starting {
             return None;
         }
         s.whisper = whisper;
+        s.llm = llm;
         s.note.clear();
         s.retiring.retain(|engine| !engine.is_finished());
         s.relays.retain(|relay| !relay.is_finished());
@@ -464,21 +477,42 @@ fn respond(text: &str) {
     if noted {
         crate::shell::voice_changed();
     }
-    let Some(found) = found else {
-        return show(NyxState::Error, &unmatched(text), true);
+    let ruled = found.map(|found| {
+        let reply = found
+            .reply
+            .as_deref()
+            .map_or_else(|| "Tamam.".to_owned(), command::sentence);
+        command::action(&found).map(|action| (action, reply))
+    });
+    let why = match ruled {
+        Some(Ok((action, reply))) => return act(action, reply),
+        Some(Err(why)) => why.to_owned(),
+        None => unmatched(text),
     };
-    let action = match command::action(&found) {
-        Ok(action) => action,
-        Err(why) => return show(NyxState::Error, why, true),
-    };
+    let aliases = sites();
+    if let Some(url) = site::heard(text, &aliases) {
+        return act(Action::Site(url), SITE_REPLY.to_owned());
+    }
+    // The rules missed: the local model gets a try, and `why` is the answer if it misses too.
+    let ticket = with(|s| {
+        s.ticket += 1;
+        s.guess = Some((s.ticket, why.clone()));
+        s.ticket
+    });
+    let gpu = !island::covered_now() && !game_playing();
+    if with(|s| s.llm) && guess::ask(text, aliases, gpu, ticket) {
+        show(NyxState::Thinking, "Düşünüyorum…", false);
+    } else {
+        show(NyxState::Error, &why, true);
+    }
+}
+
+/// Runs a command that was understood and shows how it went.
+fn act(action: Action, reply: String) {
     if action == Action::Stop {
         with(|s| s.ticket += 1);
         return show(NyxState::Idle, "", false);
     }
-    let reply = found
-        .reply
-        .as_deref()
-        .map_or_else(|| "Tamam.".to_owned(), command::sentence);
     let ticket = with(|s| {
         s.ticket += 1;
         s.ticket
@@ -489,6 +523,42 @@ fn respond(text: &str) {
         Outcome::Failed(why) => show(NyxState::Error, &why, true),
         Outcome::Running => show(NyxState::Thinking, "Düşünüyorum…", false),
     }
+}
+
+/// The local model's answer to the sentence of `ticket`: a checked command, nothing it could
+/// map, or why the model did not run.
+pub fn guessed(ticket: u64, result: Result<Option<Action>, String>) {
+    let why = with(|s| match s.guess.take() {
+        Some((asked, why)) if asked == ticket && s.ticket == ticket => Some(why),
+        other => {
+            s.guess = other;
+            None
+        }
+    });
+    let Some(why) = why else {
+        return;
+    };
+    match result {
+        Ok(Some(action)) => {
+            let reply = if matches!(action, Action::Site(_)) {
+                SITE_REPLY
+            } else {
+                "Tamam."
+            };
+            act(action, reply.to_owned());
+        }
+        Ok(None) => show(NyxState::Error, &why, true),
+        Err(error) => {
+            with(|s| s.note = error.chars().take(MAX_NOTE).collect());
+            crate::shell::voice_changed();
+            show(NyxState::Error, &why, true);
+        }
+    }
+}
+
+/// The user's site names from `hub.json`, read each time so an edit counts at once.
+fn sites() -> BTreeMap<String, String> {
+    with(|s| s.prefs.clone()).map_or_else(site::default_aliases, |path| HubPrefs::load(&path).sites)
 }
 
 /// Repeats what was heard, so a misheard command shows why it failed.
@@ -643,7 +713,8 @@ fn gpu(free: bool) {
     }
 }
 
-/// Fetches libvosk, the Turkish model, whisper and Silero on a thread, then starts the engine.
+/// Fetches libvosk, the Turkish model, whisper, Silero and the language model on a thread, then
+/// starts the engine.
 pub fn download() {
     let config = match Config::new() {
         Ok(config) => config,
@@ -674,14 +745,16 @@ pub fn download() {
                 });
             };
             let steps = || {
-                say("Ses motoru indiriliyor (1/3)…");
+                say("Ses motoru indiriliyor (1/4)…");
                 nyx_voice::ensure_library(&config.library)?;
-                say("Türkçe model indiriliyor (2/3)…");
+                say("Türkçe model indiriliyor (2/4)…");
                 nyx_voice::ensure_model(&config.model_dir)?;
                 if let Some(command) = &config.command {
-                    say("Whisper ve Silero indiriliyor (3/3, yaklaşık 1,6 GB)…");
+                    say("Whisper ve Silero indiriliyor (3/4, yaklaşık 1,6 GB)…");
                     command.ensure()?;
                 }
+                say("Komutları anlayan yapay zekâ indiriliyor (4/4, yaklaşık 1,5 GB)…");
+                nyx_voice::llm::Paths::new()?.ensure()?;
                 Ok::<(), VoiceError>(())
             };
             let result = steps().map_err(|e| e.to_string());
@@ -700,8 +773,10 @@ fn downloaded(result: Result<(), String>) {
             .take(MAX_NOTE)
             .collect(),
     };
+    let llm = nyx_voice::llm::Paths::new().is_ok_and(|paths| paths.present());
     let start = with(|s| {
         s.download = None;
+        s.llm = llm;
         s.on && s.voice.is_none()
     });
     if start {
@@ -737,7 +812,11 @@ mod tests {
         });
         assert!(status().starts_with("Hazır. Whisper yok"));
         assert!(status().ends_with("\nmikrofon: yok"));
-        with(|s| s.download = Some("Türkçe model indiriliyor (2/3)…".into()));
+        with(|s| s.whisper = true);
+        assert!(status().starts_with("Hazır. Yapay zekâ yok"));
+        with(|s| s.llm = true);
+        assert!(status().starts_with("Hazır.\n"));
+        with(|s| s.download = Some("Türkçe model indiriliyor (2/4)…".into()));
         assert!(status().starts_with("Türkçe model"));
         with(|s| *s = Speech::default());
     }
@@ -900,6 +979,36 @@ mod tests {
         with(|s| s.relays.push(relay));
         stop();
         assert!(with(|s| s.relays.is_empty()));
+        reset();
+    }
+
+    #[test]
+    fn only_the_latest_sentence_takes_the_model_s_answer() {
+        reset();
+        with(|s| {
+            s.ticket = 5;
+            s.guess = Some((5, "Anlamadım: «x»".into()));
+        });
+        guessed(4, Ok(Some(Action::Time)));
+        assert_eq!(mood(), None, "an older sentence's answer");
+        assert!(with(|s| s.guess.is_some()));
+        guessed(5, Ok(None));
+        assert_eq!(mood(), Some(NyxState::Error));
+        assert!(with(|s| s.guess.is_none()));
+        guessed(5, Ok(Some(Action::Time)));
+        assert_eq!(mood(), Some(NyxState::Error), "answered only once");
+        with(|s| s.guess = Some((s.ticket, "Anlamadım: «y»".into())));
+        let ticket = with(|s| s.ticket);
+        guessed(ticket, Ok(Some(Action::Time)));
+        assert_eq!(mood(), Some(NyxState::Happy));
+        with(|s| s.guess = Some((s.ticket, "Anlamadım: «z»".into())));
+        let ticket = with(|s| s.ticket);
+        guessed(ticket, Err("yapay zekâ kullanılamadı: kapandı".into()));
+        assert_eq!(mood(), Some(NyxState::Error));
+        assert!(
+            status().ends_with("kapandı"),
+            "the failure shows in the settings"
+        );
         reset();
     }
 

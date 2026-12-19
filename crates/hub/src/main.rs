@@ -4,10 +4,12 @@
 #![windows_subsystem = "windows"]
 
 mod command;
+mod guess;
 mod island;
 mod platform;
 mod settings;
 mod shell;
+mod site;
 mod tray;
 mod voice;
 mod win;

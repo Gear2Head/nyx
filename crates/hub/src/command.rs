@@ -30,6 +30,8 @@ pub enum Action {
     /// Percent up or down.
     Volume(i32),
     Open(Target),
+    /// A checked `http(s)` URL from [`crate::site`].
+    Site(String),
     Search(Site, String),
     Time,
     Stop,
@@ -86,6 +88,11 @@ const APPS: &[Target] = &[
 
 const fn app(name: &'static str, open: &'static str) -> Target {
     Target { name, open }
+}
+
+/// The canonical names of the apps that can be opened.
+pub fn app_names() -> impl Iterator<Item = &'static str> {
+    APPS.iter().map(|app| app.name)
 }
 
 /// What a match asks for, or the short reason it cannot be done.
@@ -259,6 +266,11 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
         }),
         Action::Open(target) => later(ticket, move || {
             shell_open(target.open)
+                .map(|()| reply)
+                .map_err(|why| format!("Açılamadı: {why}"))
+        }),
+        Action::Site(url) => later(ticket, move || {
+            shell_open(&url)
                 .map(|()| reply)
                 .map_err(|why| format!("Açılamadı: {why}"))
         }),
