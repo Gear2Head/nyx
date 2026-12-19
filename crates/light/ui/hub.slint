@@ -69,6 +69,13 @@ export global Hub {
     // Answers whether the site was added.
     callback add-site(string, string) -> bool;
     callback remove-site(string);
+    // Spotify: the user's own app's Client ID, the address to register, and the connection.
+    in property <string> spotify-id;
+    in property <string> spotify-redirect;
+    in property <string> spotify-status;
+    callback set-spotify-id(string);
+    callback spotify-connect(string);
+    callback spotify-disconnect();
     callback set-clip(bool);
     callback set-clip-paused(bool);
     callback set-clip-paste(bool);
@@ -329,6 +336,44 @@ export component AppWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                 }
                 if Hub.sites-note != "": Body { text: Hub.sites-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+                Title { text: "Spotify"; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Body { text: "Client ID"; vertical-alignment: center; }
+                    spotify-id := Field {
+                        label: "Spotify Client ID";
+                        placeholder: "32 karakter";
+                        value: Hub.spotify-id;
+                        field-width: 320px;
+                        accepted(text) => { Hub.set-spotify-id(text); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Body { text: "Yönlendirme adresi"; vertical-alignment: center; }
+                    redirect := TextInput {
+                        text: Hub.spotify-redirect;
+                        read-only: true;
+                        single-line: true;
+                        vertical-alignment: center;
+                        color: Theme.text;
+                        font-size: Theme.body-size;
+                        accessible-role: text;
+                        accessible-label: "Spotify yönlendirme adresi";
+                        accessible-value: self.text;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Btn { text: "Kopyala"; label: "Yönlendirme adresini kopyala"; clicked => { redirect.select-all(); redirect.copy(); } }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Body { text: "Durum: \{Hub.spotify-status}"; vertical-alignment: center; wrap: word-wrap; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Btn { text: "Bağlan"; label: "Spotify hesabına bağlan"; clicked => { Hub.spotify-connect(spotify-id.draft); } }
+                    Btn { text: "Bağlantıyı kes"; label: "Spotify bağlantısını kes"; clicked => { Hub.spotify-disconnect(); } }
+                }
+                Note { text: "developer.spotify.com'da bir uygulama oluştur, yönlendirme adresini aynen ekle ve Client ID'yi buraya yapıştır. Bağlan tarayıcıda Spotify'ı açar. Çalma kontrolü Premium ister. Anahtarlar bu Windows hesabına şifreli saklanır."; }
             }
         }
     }

@@ -12,7 +12,7 @@ use slint::{CloseRequestResponse, ComponentHandle, ModelRc, Timer, VecModel};
 use crate::{
     cloud, island,
     settings::{self, Skin, Source},
-    site, speech,
+    site, speech, spotify,
     tray::{Checks, Command},
     voice, win,
 };
@@ -203,6 +203,12 @@ fn bind(window: &AppWindow) {
             show_sites(&window.global::<Hub>(), &note);
         }
     });
+    // These too report back through voice_changed.
+    hub.on_set_spotify_id(|text| {
+        spotify::set_client_id(&text);
+    });
+    hub.on_spotify_connect(|text| spotify::connect(&text));
+    hub.on_spotify_disconnect(spotify::disconnect);
     let weak = window.as_weak();
     hub.on_page_changed(move || {
         if let Some(window) = weak.upgrade() {
@@ -287,6 +293,9 @@ fn show_voice(hub: &Hub) {
     hub.set_cloud(voice::cloud_index());
     hub.set_agy_status(cloud::status(0).into());
     hub.set_claude_status(cloud::status(1).into());
+    hub.set_spotify_id(spotify::client_id().into());
+    hub.set_spotify_redirect(nyx_spotify::REDIRECT_URI.into());
+    hub.set_spotify_status(spotify::status().into());
 }
 
 fn show_sites(hub: &Hub, note: &str) {

@@ -36,6 +36,8 @@ pub enum Action {
     /// A checked `http(s)` URL from [`crate::site`].
     Site(String),
     Search(Site, String),
+    /// One of the user's own Spotify playlists, by a name close to this.
+    Playlist(String),
     Time,
     Stop,
 }
@@ -140,6 +142,10 @@ pub fn action(m: &Match) -> Result<Action, &'static str> {
         }
         "youtube.search" => search(Site::YouTube)?,
         "spotify.play" => search(Site::Spotify)?,
+        "spotify.playlist" => match search(Site::Spotify)? {
+            Action::Search(_, name) => Action::Playlist(name),
+            _ => return Err(UNCLEAR),
+        },
         "assistant.time" => Action::Time,
         "assistant.stop" => Action::Stop,
         _ => return Err(UNCLEAR),
@@ -217,7 +223,7 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
     // Synthetic input never goes to a full-screen game.
     let nudge = matches!(
         action,
-        Action::Open(_) | Action::Site(_) | Action::Search(..)
+        Action::Open(_) | Action::Site(_) | Action::Search(..) | Action::Playlist(_)
     ) && !island::covered_now();
     match action {
         Action::Power(on) => done(light(|app| {
@@ -265,13 +271,15 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
             }
             Ok(())
         })),
-        Action::Media(media) => done(match media {
-            Media::Play => island::media(Button::Toggle, Some(true)),
-            Media::Pause => island::media(Button::Toggle, Some(false)),
-            Media::Next => island::media(Button::Next, None),
-            Media::Previous => island::media(Button::Previous, None),
-        }),
+        Action::Media(media) if spotify_on() => later(ticket, move || spotify_media(media, reply)),
+        Action::Media(media) => done(local_media(media)),
         Action::Volume(delta) => later(ticket, move || {
+            // Spotify playing on a phone or speaker is turned there; otherwise this computer.
+            if spotify_on()
+                && let Ok(Some(percent)) = nyx_spotify::volume(delta)
+            {
+                return Ok(format!("Spotify sesi %{percent}."));
+            }
             island::volume::step(delta)
                 .map(|percent| format!("Ses %{percent}."))
                 .map_err(|why| format!("Ses değiştirilemedi: {why}"))
@@ -286,6 +294,17 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
                 .map(|()| reply)
                 .map_err(|why| format!("Açılamadı: {why}"))
         }),
+        Action::Search(Site::Spotify, query) if spotify_on() => {
+            later(ticket, move || match nyx_spotify::play_search(&query) {
+                Ok(name) => Ok(format!("{} çalınıyor.", short(&name))),
+                Err(nyx_spotify::Error::NotConnected) => {
+                    shell_open(&search_target(Site::Spotify, &query), nudge)
+                        .map(|()| reply)
+                        .map_err(|why| format!("Açılamadı: {why}"))
+                }
+                Err(why) => Err(why.to_string()),
+            })
+        }
         Action::Search(site, query) => {
             let target = search_target(site, &query);
             later(ticket, move || {
@@ -294,12 +313,81 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
                     .map_err(|why| format!("Açılamadı: {why}"))
             })
         }
+        Action::Playlist(name) => later(ticket, move || {
+            let played = if spotify_on() {
+                nyx_spotify::play_playlist(&name)
+            } else {
+                Err(nyx_spotify::Error::NotConnected)
+            };
+            match played {
+                Ok(list) => Ok(format!("{} çalınıyor.", short(&list))),
+                // Without a connection the list is looked for in the app.
+                Err(nyx_spotify::Error::NotConnected) => {
+                    shell_open(&search_target(Site::Spotify, &name), nudge)
+                        .map(|()| "Spotify bağlı değil; listeyi Spotify'da aradım.".to_owned())
+                        .map_err(|why| format!("Açılamadı: {why}"))
+                }
+                Err(why) => Err(why.to_string()),
+            }
+        }),
         Action::Time => {
             let now = island::clock::now();
             Outcome::Done(format!("Saat {}.", island::clock::hhmm(now)))
         }
         Action::Stop => Outcome::Done(reply),
     }
+}
+
+/// Whether the Spotify Web API is used; tests never reach it.
+fn spotify_on() -> bool {
+    !cfg!(test) && nyx_spotify::connected()
+}
+
+/// A name from Spotify, cut to a length worth saying.
+fn short(name: &str) -> String {
+    name.chars().take(80).collect()
+}
+
+/// The island's media keys; main thread only.
+fn local_media(media: Media) -> Result<(), String> {
+    match media {
+        Media::Play => island::media(Button::Toggle, Some(true)),
+        Media::Pause => island::media(Button::Toggle, Some(false)),
+        Media::Next => island::media(Button::Next, None),
+        Media::Previous => island::media(Button::Previous, None),
+    }
+}
+
+/// Media through Spotify when it is what plays, else through the island's media keys; a
+/// Spotify failure also falls back to them and is told only when they fail too.
+fn spotify_media(media: Media, reply: String) -> Result<String, String> {
+    use nyx_spotify::Control;
+    let control = match media {
+        Media::Play => Control::Play,
+        Media::Pause => Control::Pause,
+        Media::Next => Control::Next,
+        Media::Previous => Control::Previous,
+    };
+    let spotify = match nyx_spotify::control(control) {
+        Ok(true) => return Ok(reply),
+        Ok(false) | Err(nyx_spotify::Error::NotConnected) => None,
+        Err(why) => Some(why.to_string()),
+    };
+    match on_main(move || local_media(media)) {
+        Ok(Ok(())) => Ok(reply),
+        Ok(Err(why)) | Err(why) => Err(spotify.unwrap_or(why)),
+    }
+}
+
+/// Runs `f` on the main thread and waits for its result.
+fn on_main<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    slint::invoke_from_event_loop(move || {
+        let _ = tx.send(f());
+    })
+    .map_err(|e| e.to_string())?;
+    // The closure, and the sender in it, is dropped unrun when the app quits.
+    rx.recv().map_err(|e| e.to_string())
 }
 
 /// Runs `f` with the light and reads what the light said: its notice is empty after a success,
@@ -357,6 +445,12 @@ fn later(ticket: u64, job: impl FnOnce() -> Result<String, String> + Send + 'sta
         // The closure, and the place in it, is dropped with the error.
         Err(e) => Outcome::Failed(format!("Başlatılamadı: {e}")),
     }
+}
+
+/// Opens a sign-in page in the browser, from any thread. It follows a click in the settings, so
+/// Nyx already has the input that lets the browser come to the front.
+pub fn open_url(url: &str) -> Result<(), String> {
+    shell_open(url, false)
 }
 
 /// Commands running on their own threads; a hung shell call cannot pile up more than this.
@@ -562,6 +656,17 @@ mod tests {
         assert_eq!(heard("müziği durdur"), Ok(Action::Media(Media::Pause)));
         assert_eq!(heard("sesi aç"), Ok(Action::Volume(10)));
         assert_eq!(heard("saat kaç"), Ok(Action::Time));
+        assert_eq!(
+            heard("sabah kahvesi çalma listemi çal"),
+            Ok(Action::Playlist("sabah kahvesi".into()))
+        );
+        assert_eq!(
+            action(&matched(
+                "spotify.playlist",
+                &[("query", Slot::Text(" ".into()))]
+            )),
+            Err("Ne arayayım?")
+        );
         assert_eq!(
             heard("spotify aç"),
             Ok(Action::Open(Target {
