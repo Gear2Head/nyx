@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::{
-    ble::BleError,
+    ble::{AddressType, BleError},
     protocol::{Frame, FrameKind},
     strip::{Strip, StripProfile},
 };
@@ -38,6 +38,9 @@ pub(crate) struct Link {
     /// Identifies the running attempt or connection. Events with another number are stale.
     pub attempt: u64,
     pub retry_at: Option<Instant>,
+    /// A scan looks for the device; it is dialled the moment it is seen.
+    pub hunting: bool,
+    pub address_type: Option<AddressType>,
     pub with_response: bool,
     strip: Strip,
     tries: usize,
@@ -57,6 +60,8 @@ impl Link {
             wanted: false,
             attempt: 0,
             retry_at: None,
+            hunting: false,
+            address_type: None,
             with_response: false,
             strip: Strip::new(None),
             tries: 0,
@@ -90,6 +95,18 @@ impl Link {
         };
         self.attempt = attempt;
         self.retry_at = None;
+        self.hunting = false;
+    }
+
+    /// Waits for a scan to see the device, and dials anyway at `until` at the latest.
+    pub fn hunt(&mut self, until: Instant) {
+        self.state = if self.tries == 0 {
+            LinkState::Connecting
+        } else {
+            LinkState::Reconnecting
+        };
+        self.hunting = true;
+        self.retry_at = Some(self.retry_at.map_or(until, |t| t.max(until)));
     }
 
     /// `profile` is `None` while strips are measured.
@@ -128,6 +145,7 @@ impl Link {
     }
 
     fn reset(&mut self) {
+        self.hunting = false;
         self.queue.clear();
         self.in_flight = None;
         self.next_write = None;

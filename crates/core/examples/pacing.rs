@@ -8,7 +8,7 @@ use std::{
 
 use lantern_core::{
     action::{GradientStyle, LightAction},
-    ble::{Address, BleError, BleEvent, Sink, Transport, WriteSupport},
+    ble::{Address, AddressType, BleError, BleEvent, Sink, Transport, WriteSupport},
     color::rgb,
     engine::{DeviceStatus, Engine, LinkState},
     store::{KnownDevice, Store},
@@ -26,7 +26,7 @@ impl Transport for Fake {
     fn start_scan(&mut self) {}
     fn stop_scan(&mut self) {}
     fn disconnect(&mut self, _: Address) {}
-    fn connect(&mut self, address: Address, attempt: u64) {
+    fn connect(&mut self, address: Address, _: Option<AddressType>, attempt: u64) {
         (self.0)(BleEvent::Connected {
             address,
             attempt,
@@ -76,6 +76,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             alias: None,
             auto_connect: true,
             strip: Default::default(),
+            address_type: None,
         });
     })?;
     engine.connect(LAMP)?;
