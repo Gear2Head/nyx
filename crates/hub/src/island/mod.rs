@@ -9,6 +9,7 @@ mod hover;
 mod layered;
 mod media;
 mod meter;
+mod mixer;
 mod rest;
 #[cfg(all(test, feature = "fake-light"))]
 mod shots;
@@ -26,7 +27,9 @@ use std::{
 
 use lantern_game::foreground;
 use nyx_light::ui::{Island, IslandWindow, NyxState, Theme};
-use slint::{Color, ComponentHandle, Image, ModelRc, Timer, TimerMode, VecModel};
+use slint::{
+    Color, ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel,
+};
 use windows::Win32::{
     Foundation::RECT,
     Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTONULL, MonitorFromWindow},
@@ -42,12 +45,17 @@ use layered::{Event, Layered};
 pub use media::Button;
 use media::{Media, Update};
 use meter::Meter;
+use mixer::App;
 use rest::Rest;
 use spring::{
-    COMPACT, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, Shape, VOICE,
+    COMPACT, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, Shape,
+    VOICE,
 };
 use system::Sampler;
-use volume::Volume;
+use volume::{Heard, Volume};
+
+/// One mixer row as the island shows it: muted, the app's name and its volume.
+type AppRow = (bool, SharedString, i32);
 
 /// The invisible strip under the notch that catches the pointer, in DIP.
 const STRIP: (f32, f32) = (240.0, 10.0);
@@ -173,8 +181,16 @@ struct Live {
     /// The track last heard of; the outer `None` until the media thread first spoke.
     track: RefCell<Option<Option<(String, String)>>>,
     timeline: Cell<Option<Timeline>>,
-    /// Runs only while the panel is open.
+    /// Hears the volume while the island lives, for the panel and the HUD; `None` once it failed,
+    /// until the panel opens again.
     volume: RefCell<Option<Volume>>,
+    /// The tall panel shows the mixer instead of the system details.
+    mixer: Cell<bool>,
+    /// The mixer's apps, in the order of its rows.
+    apps: RefCell<Vec<App>>,
+    rows: Rc<VecModel<AppRow>>,
+    /// The monitor's DPI and the bitmap's corner the island was made for.
+    place: (u32, (i32, i32)),
     /// Ends the full-screen hooks when dropped.
     _front: Option<front::Watch>,
 }
@@ -245,10 +261,8 @@ fn create() -> Result<(), String> {
     }
     let failed = |e: &dyn std::fmt::Display| format!("Dinamik ada açılamadı: {e}");
     let sampler = Sampler::new().map_err(|e| failed(&e))?;
-    let monitor = foreground::primary_monitor();
-    let area = foreground::monitor_rect(monitor).ok_or_else(|| failed(&"ekran bulunamadı"))?;
-    let scale = dpi(monitor) as f32 / 96.0;
-    let layered = Layered::new(scale, origin(area, scale), on_event).map_err(|e| failed(&e))?;
+    let place = placement().ok_or_else(|| failed(&"ekran bulunamadı"))?;
+    let layered = Layered::new(place.0 as f32 / 96.0, place.1, on_event).map_err(|e| failed(&e))?;
     let window = platform::island(layered.clone(), IslandWindow::new).map_err(|e| failed(&e))?;
     NOTE.set(if layered.has_toggle_key() {
         String::new()
@@ -293,10 +307,18 @@ fn create() -> Result<(), String> {
         track: RefCell::new(None),
         timeline: Cell::new(None),
         volume: RefCell::new(None),
+        mixer: Cell::new(false),
+        apps: RefCell::new(Vec::new()),
+        rows: Rc::new(VecModel::default()),
+        place,
         // Without the hooks the island only stays over full-screen windows.
         _front: front::Watch::start(covered),
     });
+    live.window
+        .global::<Island>()
+        .set_apps(ModelRc::from(live.rows.clone()));
     LIVE.set(Some(live.clone()));
+    listen_volume(&live);
     show_shape(&live);
     rest(&live);
     if front::covered() {
@@ -347,23 +369,106 @@ fn bind(window: &IslandWindow) {
     });
     island.on_settings(|| crate::shell::open(None));
     island.on_mic(crate::voice::mic);
-    island.on_toggle_details(|| {
+    island.on_toggle_details(|| with_live(|live| toggle_sheet(live, false)));
+    island.on_toggle_mixer(|| with_live(|live| toggle_sheet(live, true)));
+    island.on_set_app_volume(|row, percent| {
         with_live(|live| {
-            if view(live) != IslandState::Panel {
-                return;
+            let Some(pid) = app_at(live, row) else { return };
+            let percent = percent.clamp(0, 100);
+            if let Some(volume) = live.volume.borrow().as_ref() {
+                set_row(live, row, |r| r.2 = percent);
+                volume.set_app(pid, percent);
             }
-            let tall = !live.tall.get();
-            live.tall.set(tall);
-            live.window.global::<Island>().set_details(tall);
-            let mut motion = live.motion.get();
-            motion.aim(shape(IslandState::Panel, tall), true);
-            if live.calm {
-                motion.snap();
-            }
-            live.motion.set(motion);
-            run_frames(live);
         });
     });
+    island.on_mute_app(|row| {
+        with_live(|live| {
+            let Some(pid) = app_at(live, row) else { return };
+            let Some((muted, _, _)) = live.rows.row_data(row as usize) else {
+                return;
+            };
+            if let Some(volume) = live.volume.borrow().as_ref() {
+                set_row(live, row, |r| r.0 = !muted);
+                volume.mute_app(pid, !muted);
+            }
+        });
+    });
+    island.on_seek(|share| with_live(|live| seek(live, share)));
+}
+
+/// Opens the band under the panel with the mixer or the system details, swaps one for the other,
+/// or closes it when it already shows that one.
+fn toggle_sheet(live: &Live, mixer: bool) {
+    if view(live) != IslandState::Panel {
+        return;
+    }
+    let was_tall = live.tall.get();
+    let tall = !(was_tall && live.mixer.get() == mixer);
+    live.tall.set(tall);
+    show_mixer(live, tall && mixer);
+    live.window.global::<Island>().set_details(tall);
+    if tall == was_tall {
+        return;
+    }
+    let mut motion = live.motion.get();
+    motion.aim(shape(IslandState::Panel, tall), true);
+    if live.calm {
+        motion.snap();
+    }
+    live.motion.set(motion);
+    run_frames(live);
+}
+
+/// Shows the mixer or hides it, and has the apps read only while it shows.
+fn show_mixer(live: &Live, on: bool) {
+    if live.mixer.replace(on) == on {
+        return;
+    }
+    live.window.global::<Island>().set_mixer(on);
+    if let Some(volume) = live.volume.borrow().as_ref() {
+        volume.apps(on);
+    }
+}
+
+/// The app in mixer row `row`.
+fn app_at(live: &Live, row: i32) -> Option<u32> {
+    let row = usize::try_from(row).ok()?;
+    live.apps.borrow().get(row).map(|app| app.pid)
+}
+
+fn set_row(live: &Live, row: i32, change: impl FnOnce(&mut AppRow)) {
+    let Ok(row) = usize::try_from(row) else {
+        return;
+    };
+    if let Some(mut data) = live.rows.row_data(row) {
+        change(&mut data);
+        live.rows.set_row_data(row, data);
+    }
+}
+
+fn show_apps(live: &Live, apps: Vec<App>) {
+    let rows: Vec<AppRow> = apps
+        .iter()
+        .map(|app| (app.muted, app.name.as_str().into(), app.percent))
+        .collect();
+    live.rows.set_vec(rows);
+    live.apps.replace(apps);
+}
+
+/// Moves the track to `share` of its length, and shows it there at once.
+fn seek(live: &Live, share: f32) {
+    let island = live.window.global::<Island>();
+    let Some(mut t) = live.timeline.get() else {
+        return;
+    };
+    if !island.get_can_seek() || t.length.is_zero() || !share.is_finite() {
+        return;
+    }
+    t.position = t.length.mul_f32(share.clamp(0.0, 1.0));
+    t.read = Instant::now();
+    live.timeline.set(Some(t));
+    show_time(live);
+    live.media.seek(share);
 }
 
 fn with_live(f: impl FnOnce(&Live)) {
@@ -388,6 +493,7 @@ fn shape(view: IslandState, tall: bool) -> Shape {
         IslandState::Compact => COMPACT,
         IslandState::Peek => PEEK,
         IslandState::Live => VOICE,
+        IslandState::Hud => HUD,
         IslandState::Panel if tall => PANEL_TALL,
         IslandState::Panel => PANEL,
         _ => NOTCH,
@@ -402,6 +508,7 @@ fn index(view: IslandState) -> i32 {
         IslandState::Panel => 3,
         IslandState::Music => 4,
         IslandState::Live => 5,
+        IslandState::Hud => 6,
         _ => 0,
     }
 }
@@ -422,6 +529,10 @@ fn on_event(event: Event) -> bool {
         Event::Toggle if front::covered() => return false,
         Event::Toggle => Input::Toggle,
         Event::Escape => Input::Escape,
+        Event::Display => {
+            replace_later();
+            return false;
+        }
     };
     step(&live, input);
     false
@@ -540,7 +651,13 @@ fn fold(live: &Live, open: bool) {
     if open {
         live.tall.set(false);
         island.set_details(false);
+        show_mixer(live, false);
         live.last_input.set(Instant::now());
+    } else if live.mixer.get() {
+        // The mixer fades out as it was; only its reads stop.
+        if let Some(volume) = live.volume.borrow().as_ref() {
+            volume.apps(false);
+        }
     }
     let target = view(live);
     if !live.calm {
@@ -756,12 +873,14 @@ fn schedule(live: &Live) {
             live.sampler.borrow_mut().begin();
             live.sampling
                 .start(TimerMode::Repeated, SAMPLE_EVERY, || with_live(sample));
-            listen_volume(live);
+            // A volume thread that failed gets another try at each opening.
+            if live.volume.borrow().is_none() {
+                listen_volume(live);
+            }
             blink_later(live);
         } else {
             live.sampling.stop();
             live.sampler.borrow_mut().rest();
-            live.volume.take();
             live.blink.stop();
             island.set_blink(false);
         }
@@ -911,13 +1030,14 @@ fn blink_later(live: &Live) {
 fn listen_volume(live: &Live) {
     match Volume::start(heard) {
         Ok(volume) => {
+            volume.apps(live.mixer.get() && view(live) == IslandState::Panel);
             live.volume.replace(Some(volume));
         }
         Err(e) => volume_failed(live, &e.to_string()),
     }
 }
 
-fn heard(generation: u64, heard: volume::Heard) {
+fn heard(generation: u64, heard: Heard) {
     // Fails only while the app quits.
     let _ = slint::invoke_from_event_loop(move || {
         with_live(|live| {
@@ -926,9 +1046,54 @@ fn heard(generation: u64, heard: volume::Heard) {
                 return;
             }
             match heard {
-                Ok(percent) => live.window.global::<Island>().set_volume(percent),
-                Err(e) => volume_failed(live, &e),
+                Heard::Level {
+                    percent,
+                    muted,
+                    news,
+                } => {
+                    live.window.global::<Island>().set_volume(percent);
+                    if news {
+                        show_hud(live, 0, percent, muted);
+                    }
+                }
+                Heard::Apps(apps) => show_apps(live, apps),
+                Heard::Failed(e) => {
+                    live.volume.take();
+                    volume_failed(live, &e);
+                }
             }
+        });
+    });
+}
+
+/// Shows the light's new brightness in the HUD pill for a moment, unless the panel or a
+/// full-screen window is in front. The volume's comes from Windows on its own.
+pub fn brightness(percent: u8) {
+    with_live(|live| show_hud(live, 1, i32::from(percent.min(100)), false));
+}
+
+/// `kind` 0 is the volume, 1 the light's brightness.
+fn show_hud(live: &Live, kind: i32, percent: i32, muted: bool) {
+    let quiet = live.hover.get().state() == IslandState::Panel || front::covered();
+    let mut rest = live.rest.get();
+    let Some(time) = rest.hud(quiet) else { return };
+    live.rest.set(rest);
+    let island = live.window.global::<Island>();
+    island.set_hud_kind(kind);
+    island.set_hud_level(percent);
+    island.set_hud_muted(muted);
+    end_moment_later(live, time);
+    rest_changed(live);
+}
+
+/// Ends the music bar's, the peek pill's or the HUD's moment after `time`.
+fn end_moment_later(live: &Live, time: Duration) {
+    live.peek.start(TimerMode::SingleShot, time, || {
+        with_live(|live| {
+            let mut rest = live.rest.get();
+            rest.shown();
+            live.rest.set(rest);
+            rest_changed(live);
         });
     });
 }
@@ -1051,20 +1216,14 @@ fn show_media(live: &Live, update: Update) {
             island.set_can_previous(now.can_previous);
             island.set_can_toggle(now.can_toggle);
             island.set_can_next(now.can_next);
+            island.set_can_seek(now.can_seek && !now.length.is_zero());
             let quiet = live.hover.get().state() == IslandState::Panel || front::covered();
             let mut rest = live.rest.get();
             let moment = rest.media(key.is_some(), now.playing, new_track, quiet);
             live.rest.set(rest);
             if let Some(time) = moment {
-                live.peek.start(TimerMode::SingleShot, time, || {
-                    with_live(|live| {
-                        let mut rest = live.rest.get();
-                        rest.shown();
-                        live.rest.set(rest);
-                        rest_changed(live);
-                    });
-                });
-            } else if !matches!(rest.view(), IslandState::Compact | IslandState::Peek) {
+                end_moment_later(live, time);
+            } else if !rest.showing() {
                 live.peek.stop();
             }
             rest_changed(live);
@@ -1078,15 +1237,56 @@ fn show_media(live: &Live, update: Update) {
     }
 }
 
+/// The primary monitor's DPI and where the bitmap's top-left corner goes on it.
+fn placement() -> Option<(u32, (i32, i32))> {
+    let monitor = foreground::primary_monitor();
+    let area = foreground::monitor_rect(monitor)?;
+    let dpi = dpi(monitor);
+    Some((dpi, origin(area, dpi as f32 / 96.0)))
+}
+
 /// The bitmap's top-left corner: centred at the top of the monitor.
-// shortcut: placed when the island starts, not when monitors change; listen to
-// WM_DISPLAYCHANGE if a moved island ever shows up.
 fn origin(area: RECT, scale: f32) -> (i32, i32) {
     let (width, _) = layered::bitmap_size(scale);
     (
         area.left + (area.right - area.left - width as i32) / 2,
         area.top,
     )
+}
+
+/// Monitors, their order or their scale changed. Once Windows has settled, the island is made
+/// again on the primary monitor, at its scale, if that moved it.
+fn replace_later() {
+    /// Windows sends a burst of these while it rearranges the monitors.
+    const SETTLE: Duration = Duration::from_millis(500);
+    thread_local! {
+        static WAITING: Cell<bool> = const { Cell::new(false) };
+    }
+    if WAITING.replace(true) {
+        return;
+    }
+    // Not the island's own timer: the island it would belong to is dropped in there.
+    Timer::single_shot(SETTLE, || {
+        WAITING.set(false);
+        let Some(live) = live() else { return };
+        if placement().is_none_or(|p| p == live.place) {
+            return;
+        }
+        // What Nyx is saying carries over; the media thread tells the new island what plays.
+        let (nyx, line) = {
+            let island = live.window.global::<Island>();
+            (island.get_nyx(), island.get_line())
+        };
+        drop(live);
+        destroy();
+        match create() {
+            Ok(()) => voice(nyx, &line),
+            Err(e) => {
+                ON.set(false);
+                NOTE.set(e);
+            }
+        }
+    });
 }
 
 fn dpi(monitor: HMONITOR) -> u32 {
@@ -1192,6 +1392,32 @@ mod tests {
             retarget(wait, 3, 0.0, 3, t0),
             (wait, None),
             "already heading there"
+        );
+    }
+
+    #[test]
+    fn the_bitmap_centres_on_the_monitor_at_its_scale() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        assert_eq!(origin(rect(0, 0, 1920, 1080), 1.0), (508, 0));
+        assert_eq!(
+            origin(rect(0, 0, 2560, 1440), 1.5),
+            (602, 0),
+            "1356 px wide at 150 %"
+        );
+        assert_eq!(
+            origin(rect(-1920, -200, 0, 880), 1.0),
+            (-1412, -200),
+            "a monitor left of and above another"
+        );
+        assert_eq!(
+            origin(rect(0, 0, 800, 600), 1.0),
+            (-52, 0),
+            "wider than a small monitor, still centred"
         );
     }
 

@@ -11,7 +11,7 @@ use image::{ImageBuffer, Rgba};
 use nyx_light::ui::{Island, IslandWindow, NyxState};
 use slint::{
     Color, ComponentHandle, Image as SlintImage, LogicalPosition, ModelRc, PhysicalSize,
-    PlatformError, Rgba8Pixel, SharedPixelBuffer, VecModel,
+    PlatformError, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
     platform::{
         Platform, WindowAdapter, WindowEvent,
         software_renderer::{
@@ -23,7 +23,7 @@ use slint::{
 use super::{
     Reveal,
     spring::{
-        COMPACT, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, Shape,
+        COMPACT, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, Shape,
         VOICE,
     },
 };
@@ -205,6 +205,10 @@ fn fill(i: &Island<'_>, media: bool) {
     i.set_cpu_level(0);
     i.set_cpu_share(0.34);
     i.set_ghz("3,9 GHz".into());
+    i.set_gpu("%57".into());
+    i.set_gpu_level(1);
+    i.set_gpu_share(0.57);
+    i.set_can_seek(media);
     i.set_ram("%62".into());
     i.set_ram_level(1);
     i.set_ram_share(0.62);
@@ -304,7 +308,41 @@ fn island_shots() {
     rig.island().set_details(true);
     let (tw, th) = outline(PANEL_TALL);
     rig.both("panel-details", tw, th);
+    // The mixer in the same band: a few apps, one muted, then none.
+    rig.island().set_mixer(true);
+    let apps: Vec<(bool, SharedString, i32)> = [
+        (false, "Spotify", 72),
+        (false, "Chrome", 40),
+        (true, "Discord", 55),
+        (false, "Sistem sesleri", 100),
+        (false, "Çok uzun adlı bir oyun penceresi", 18),
+    ]
+    .into_iter()
+    .map(|(m, n, p)| (m, n.into(), p))
+    .collect();
+    rig.island().set_apps(ModelRc::new(VecModel::from(apps)));
+    rig.both("panel-mixer", tw, th);
+    rig.island()
+        .set_apps(ModelRc::new(VecModel::from(Vec::new())));
+    rig.both("panel-mixer-empty", tw, th);
+    rig.island().set_mixer(false);
     rig.island().set_details(false);
+    rig.shape(PANEL, 3);
+
+    // The volume and the brightness for a moment after they change.
+    rig.shape(HUD, 6);
+    let (hw, hh) = outline(HUD);
+    for (name, kind, level, muted) in [
+        ("hud-volume", 0, 64, false),
+        ("hud-volume-muted", 0, 64, true),
+        ("hud-brightness", 1, 40, false),
+    ] {
+        let i = rig.island();
+        i.set_hud_kind(kind);
+        i.set_hud_level(level);
+        i.set_hud_muted(muted);
+        rig.both(name, hw, hh);
+    }
     rig.shape(PANEL, 3);
 
     // The mascot alone at 8x: panel x 356..484, y 0..116.

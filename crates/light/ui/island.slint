@@ -43,12 +43,15 @@ global Glyphs {
     out property <string> note: "M8 15A2 2 0 1 1 4 15A2 2 0 1 1 8 15ZM16 13A2 2 0 1 1 12 13A2 2 0 1 1 16 13ZM8 15V5.2L16 3.5V13";
     out property <string> down: "M6 8l4 4 4-4";
     out property <string> up: "M6 12l4-4 4 4";
+    out property <string> muted: "M3 8h3l4-3.5v11L6 12H3zM13 8l4 4M17 8l-4 4";
+    out property <string> sun: "M7 10A3 3 0 1 0 13 10A3 3 0 1 0 7 10ZM10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4";
+    out property <string> mixer: "M4 5h12M4 10h12M4 15h12M7 3.5v3M13 8.5v3M9 13.5v3";
 }
 
 // The island at the top of the screen: a notch, the music notch, the music bar, the peek pill, the
 // voice pill or the panel. Rust moves the shape with springs and fills the properties.
 export global Island {
-    // 0 notch, 1 music bar, 2 peek, 3 panel, 4 music notch, 5 voice pill.
+    // 0 notch, 1 music bar, 2 peek, 3 panel, 4 music notch, 5 voice pill, 6 volume or brightness.
     in property <int> view;
     // The invisible strip under the notch that catches the pointer.
     in property <bool> strip: true;
@@ -79,6 +82,8 @@ export global Island {
     in property <bool> can-previous;
     in property <bool> can-toggle;
     in property <bool> can-next;
+    // The player lets the bar move the track.
+    in property <bool> can-seek;
     in property <string> elapsed: "00:00";
     in property <string> total: "00:00";
     // 0 to 1; how far the track is.
@@ -112,6 +117,14 @@ export global Island {
 
     // The master volume in percent; -1 while it is not known.
     in-out property <int> volume: -1;
+    // The tall panel's band shows the mixer instead of the system details.
+    in property <bool> mixer;
+    // The apps that play: muted, the app's name, its volume in percent.
+    in property <[{ muted: bool, name: string, percent: int }]> apps;
+    // The HUD pill: 0 the volume, 1 the light's brightness; the level in percent; the volume muted.
+    in property <int> hud-kind;
+    in property <int> hud-level;
+    in property <bool> hud-muted;
     in property <NyxState> nyx: NyxState.idle;
     in property <bool> blink;
     in property <bool> listening;
@@ -132,6 +145,12 @@ export global Island {
     callback mic();
     callback settings();
     callback toggle-details();
+    callback toggle-mixer();
+    // Row, percent.
+    callback set-app-volume(int, int);
+    callback mute-app(int);
+    // 0 to 1 of the track.
+    callback seek(float);
 }
 
 // Text placed by its baseline, as the mockups measure it; Geist's ascent is 1.005 em.
@@ -277,6 +296,139 @@ component Bar inherits Rectangle {
         background: root.ink;
         border-radius: parent.border-radius;
         animate width { duration: Theme.calm ? 0ms : 250ms; easing: ease-out; }
+    }
+}
+
+// The track's bar; a press or a drag moves the track there, where the player allows it.
+component Seek {
+    in property <float> share;
+    in property <length> track: 3px;
+    // Where a drag holds the bar; below 0 while none runs.
+    property <float> drag: -1;
+    property <bool> able: Island.media && Island.can-seek;
+    pure function at(x: length) -> float {
+        clamp(x / root.width, 0, 1)
+    }
+    accessible-role: slider;
+    accessible-label: "Şarkının yeri";
+    accessible-enabled: root.able;
+    accessible-value: "\{round(root.share * 100)}";
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value-step: 5;
+    accessible-action-increment => { if (root.able) { Island.seek(min(1, root.share + 0.05)); } }
+    accessible-action-decrement => { if (root.able) { Island.seek(max(0, root.share - 0.05)); } }
+    Bar {
+        x: 0;
+        y: (root.height - root.track) / 2;
+        width: root.width;
+        height: root.track;
+        share: root.drag >= 0 ? root.drag : root.share;
+        ink: Island.accent;
+    }
+    TouchArea {
+        enabled: root.able;
+        mouse-cursor: root.able ? pointer : default;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.cancel) {
+                root.drag = -1;
+            } else if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                root.drag = root.at(self.mouse-x);
+            } else if (event.button == PointerEventButton.left && event.kind == PointerEventKind.up && root.drag >= 0) {
+                Island.seek(root.drag);
+                root.drag = -1;
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.drag = root.at(self.mouse-x);
+            }
+        }
+    }
+}
+
+// One app in the mixer: a mute button, its name and volume, and a bar to press, drag or scroll.
+component AppRow {
+    in property <int> index;
+    in property <string> name;
+    in property <int> percent;
+    in property <bool> muted;
+    function set(x: length) {
+        Island.set-app-volume(root.index, round(clamp(x / level-area.width, 0, 1) * 100));
+    }
+    width: 184px;
+    height: 30px;
+    Button {
+        x: 0;
+        y: 4px;
+        width: 22px;
+        height: 22px;
+        corner: 11px;
+        icon: 13px;
+        glyph: root.muted ? Glyphs.muted : Glyphs.speaker;
+        label: root.muted ? "\{root.name} sesini aç" : "\{root.name} sesini kapat";
+        clicked => { Island.mute-app(root.index); }
+    }
+    Label {
+        x: 30px;
+        width: 112px;
+        base: 12px;
+        text: root.name;
+        color: root.muted ? Ink.quiet : Ink.text;
+        font-size: 11px;
+        font-weight: 500;
+        overflow: elide;
+    }
+    Mono {
+        x: 144px;
+        width: 40px;
+        base: 12px;
+        horizontal-alignment: right;
+        text: root.muted ? "—" : "\{root.percent}";
+        color: Ink.quiet;
+        font-size: 10px;
+        accessible-role: none;
+    }
+    level-area := Rectangle {
+        x: 30px;
+        y: 15px;
+        width: 154px;
+        height: 14px;
+        accessible-role: slider;
+        accessible-label: root.name + " ses düzeyi";
+        accessible-value: "\{root.percent}";
+        accessible-value-minimum: 0;
+        accessible-value-maximum: 100;
+        accessible-value-step: 2;
+        accessible-action-increment => { Island.set-app-volume(root.index, root.percent + 2); }
+        accessible-action-decrement => { Island.set-app-volume(root.index, root.percent - 2); }
+        Bar {
+            y: 5.5px;
+            height: 3px;
+            share: root.percent / 100;
+            ink: root.muted ? Ink.quiet : Ink.text;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                    root.set(self.mouse-x);
+                }
+            }
+            moved => {
+                if (self.pressed) {
+                    root.set(self.mouse-x);
+                }
+            }
+            scroll-event(event) => {
+                if (event.delta-y > 0) {
+                    Island.set-app-volume(root.index, root.percent + 2);
+                } else if (event.delta-y < 0) {
+                    Island.set-app-volume(root.index, root.percent - 2);
+                }
+                return accept;
+            }
+        }
     }
 }
 
@@ -673,13 +825,12 @@ component Panel {
         color: Ink.quiet;
         font-size: 10px;
     }
-    Bar {
+    Seek {
         x: 152px;
-        y: 107px;
+        y: 101px;
         width: 132px;
-        height: 3px;
+        height: 15px;
         share: Island.media ? Island.progress : 0;
-        ink: Island.accent;
     }
     Mono {
         x: 284px;
@@ -852,12 +1003,12 @@ component Panel {
         width: 66px;
         height: 22px;
         corner: 11px;
-        label: Island.details ? "Ayrıntıyı gizle" : "Sistem ayrıntıları";
+        label: Island.details && !Island.mixer ? "Ayrıntıyı gizle" : "Sistem ayrıntıları";
         clicked => { Island.toggle-details(); }
         Label {
             x: 10px;
             base: 15px;
-            text: Island.details ? "Gizle" : "Ayrıntı";
+            text: Island.details && !Island.mixer ? "Gizle" : "Ayrıntı";
             color: Ink.quiet;
             font-size: 10px;
             font-weight: 500;
@@ -868,9 +1019,20 @@ component Panel {
             y: 5px;
             width: 12px;
             height: 12px;
-            glyph: Island.details ? Glyphs.up : Glyphs.down;
+            glyph: Island.details && !Island.mixer ? Glyphs.up : Glyphs.down;
             ink: Ink.quiet;
         }
+    }
+    Button {
+        x: 735px;
+        y: 82px;
+        width: 22px;
+        height: 22px;
+        corner: 11px;
+        icon: 13px;
+        glyph: Glyphs.mixer;
+        label: Island.mixer ? "Uygulama seslerini gizle" : "Uygulama sesleri";
+        clicked => { Island.toggle-mixer(); }
     }
     Button {
         x: 762px;
@@ -885,20 +1047,21 @@ component Panel {
     }
     // The details run across the band under the panel, one column each, with how full it is.
     if Island.details: Rectangle {
-        Rectangle {
-            x: 20px;
-            y: 128px;
-            width: 800px;
-            height: 1px;
-            background: Ink.divider;
-        }
+        x: 20px;
+        y: 128px;
+        width: 800px;
+        height: 1px;
+        background: Ink.divider;
+    }
+    if Island.details && !Island.mixer: Rectangle {
         for row[i] in [
             { name: "İşlemci", value: Island.cpu + " · " + Island.ghz, level: Island.cpu-level, share: Island.cpu-share },
+            { name: "Ekran kartı", value: Island.gpu, level: Island.gpu-level, share: Island.gpu-share },
             { name: "Bellek", value: Island.ram + " · " + Island.ram-detail, level: Island.ram-level, share: Island.ram-share },
             { name: "Disk", value: Island.disk + " · " + Island.disk-detail, level: Island.disk-level, share: Island.disk-share },
         ]: Rectangle {
             Label {
-                x: 20px + i * 272px;
+                x: 20px + i * 204px;
                 base: 152px;
                 text: row.name;
                 color: Ink.quiet;
@@ -906,8 +1069,8 @@ component Panel {
                 font-weight: 500;
             }
             Mono {
-                x: 20px + i * 272px;
-                width: 256px;
+                x: 20px + i * 204px;
+                width: 188px;
                 base: 170px;
                 text: row.value;
                 font-size: 12px;
@@ -916,13 +1079,31 @@ component Panel {
                 accessible-label: row.name + " " + row.value;
             }
             Bar {
-                x: 20px + i * 272px;
+                x: 20px + i * 204px;
                 y: 180px;
-                width: 256px;
+                width: 188px;
                 height: 3px;
                 share: row.level >= 0 ? row.share : 0;
                 ink: Ink.tone(row.level);
             }
+        }
+    }
+    // Each app's own volume, two rows of four, in the band where the details go.
+    if Island.details && Island.mixer: Rectangle {
+        if Island.apps.length == 0: Label {
+            x: 20px;
+            base: 168px;
+            text: "Şu an ses çalan uygulama yok";
+            color: Ink.quiet;
+            font-size: 11px;
+        }
+        for app[i] in Island.apps: AppRow {
+            x: 20px + Math.mod(i, 4) * 204px;
+            y: 136px + floor(i / 4) * 32px;
+            index: i;
+            name: app.name;
+            percent: app.percent;
+            muted: app.muted;
         }
     }
 
@@ -978,13 +1159,13 @@ component Compact {
         color: Ink.quiet;
         font-size: 10px;
     }
-    Bar {
+    Seek {
         x: 80px;
-        y: 29px;
+        y: 23px;
         width: 96px;
-        height: 2px;
+        height: 14px;
+        track: 2px;
         share: Island.progress;
-        ink: Island.accent;
     }
     Mono {
         x: 180px;
@@ -1060,6 +1241,44 @@ component Peek {
         height: h;
         border-radius: 1.5px;
         background: Island.playing ? Island.accent : Ink.quiet;
+    }
+}
+
+// The volume or the light's brightness for a moment after it changes.
+component Hud {
+    property <bool> light: Island.hud-kind == 1;
+    property <bool> silent: !root.light && (Island.hud-muted || Island.hud-level == 0);
+    width: 220px;
+    height: 34px;
+    accessible-role: text;
+    accessible-label: (root.light ? "Parlaklık " : "Ses ") + (!root.light && Island.hud-muted ? "kapalı" : "%\{Island.hud-level}");
+    Icon {
+        x: 14px;
+        y: 9px;
+        width: 16px;
+        height: 16px;
+        glyph: root.light ? Glyphs.sun : root.silent ? Glyphs.muted : Glyphs.speaker;
+        ink: root.silent ? Ink.quiet : Ink.text;
+        weight: 1.6px;
+    }
+    Bar {
+        x: 40px;
+        y: 15.5px;
+        width: 136px;
+        height: 3px;
+        share: !root.light && Island.hud-muted ? 0 : Island.hud-level / 100;
+        ink: Ink.text;
+    }
+    Mono {
+        x: 178px;
+        width: 28px;
+        base: 21px;
+        horizontal-alignment: right;
+        text: !root.light && Island.hud-muted ? "—" : "\{Island.hud-level}";
+        color: root.silent ? Ink.quiet : Ink.text;
+        font-size: 11px;
+        font-weight: 600;
+        accessible-role: none;
     }
 }
 
@@ -1209,5 +1428,6 @@ export component IslandWindow inherits Window {
         if Island.view == 3: Panel { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 4: Music { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 5: Live { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
+        if Island.view == 6: Hud { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
     }
 }
