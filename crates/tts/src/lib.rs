@@ -5,6 +5,7 @@
 mod play;
 mod sapi;
 mod server;
+mod store;
 mod stretch;
 pub mod text;
 
@@ -232,14 +233,11 @@ fn plan(
 }
 
 impl Paths {
-    /// `%LOCALAPPDATA%\GearTech\Nyx\tts-bench`.
-    // shortcut: the voices stay in the bench folder where they were chosen; move them under
-    // `models\tts` with a download once the set is final.
+    /// `%LOCALAPPDATA%\GearTech\Nyx\models\tts`, or the old bench folder until [`migrate`] has
+    /// copied the voices over.
     pub fn new() -> Result<Self, String> {
         let local = nyx_voice::local_app_data().map_err(|e| e.to_string())?;
-        Ok(Self {
-            root: local.join(r"GearTech\Nyx\tts-bench"),
-        })
+        Ok(store::choose(&local))
     }
 
     fn reference_wav(&self, kind: Kind) -> Option<PathBuf> {
@@ -267,6 +265,13 @@ impl Paths {
             && self.model(model).is_file()
             && self.reference_wav(voice.kind).is_some_and(|p| p.is_file())
     }
+}
+
+/// Copies the voices from the old bench folder to `models\tts` once; a later start uses them
+/// there. Slow (gigabytes), so never on the UI thread. Returns how many files it copied.
+pub fn migrate() -> Result<usize, String> {
+    let local = nyx_voice::local_app_data().map_err(|e| e.to_string())?;
+    store::migrate(&local).map_err(|e| e.to_string())
 }
 
 /// The voices whose files are there, for the picker.

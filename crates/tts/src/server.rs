@@ -300,22 +300,32 @@ impl Pcm {
     }
 }
 
-/// The audio files every voice needs, under `%LOCALAPPDATA%\GearTech\Nyx\tts-bench`.
+/// The audio files every voice needs: under `%LOCALAPPDATA%\GearTech\Nyx\models\tts`, or in the
+/// old bench folder `tts-bench` until they are copied over.
 #[derive(Debug, Clone)]
 pub struct Paths {
     pub root: PathBuf,
+    /// `root` is the bench folder, laid out as it was while the voices were chosen.
+    pub bench: bool,
 }
 
 impl Paths {
     pub fn server(&self) -> PathBuf {
-        self.root.join(r"native\bin-cuda\audiocpp_server.exe")
+        self.root.join(if self.bench {
+            r"native\bin-cuda\audiocpp_server.exe"
+        } else {
+            r"audiocpp\audiocpp_server.exe"
+        })
     }
 
     pub fn model(&self, model: Model) -> PathBuf {
-        self.root.join(match model {
-            Model::VoxQ8 => r"native\models\VoxCPM2-GGUF\voxcpm2-q8_0.gguf",
-            Model::VoxQ4 => r"native\models\VoxCPM2-GGUF\voxcpm2-q4_k.gguf",
-            Model::Pocket => r"native\models\pocket-tts-tr-gguf\pocket-tts-tr-q8_0.gguf",
+        self.root.join(match (self.bench, model) {
+            (true, Model::VoxQ8) => r"native\models\VoxCPM2-GGUF\voxcpm2-q8_0.gguf",
+            (true, Model::VoxQ4) => r"native\models\VoxCPM2-GGUF\voxcpm2-q4_k.gguf",
+            (true, Model::Pocket) => r"native\models\pocket-tts-tr-gguf\pocket-tts-tr-q8_0.gguf",
+            (false, Model::VoxQ8) => r"voxcpm2\voxcpm2-q8_0.gguf",
+            (false, Model::VoxQ4) => r"voxcpm2\voxcpm2-q4_k.gguf",
+            (false, Model::Pocket) => r"pocket\pocket-tts-tr-q8_0.gguf",
         })
     }
 
@@ -323,8 +333,12 @@ impl Paths {
         self.root.join("refs").join(name)
     }
 
-    /// The voices that come with the Turkish Pocket model, in the Hugging Face cache it came in.
+    /// The voices that come with the Turkish Pocket model; in the bench folder they sit in the
+    /// Hugging Face cache they came in.
     pub fn pocket_voice(&self, file: &str) -> Option<PathBuf> {
+        if !self.bench {
+            return Some(self.root.join(r"pocket\voices").join(file));
+        }
         let snapshots = self
             .root
             .join(r"pocket\hf\hub\models--wite-tech--pocket-tts-turkish\snapshots");
