@@ -241,7 +241,8 @@ impl Drop for WinRt {
         for job in self.jobs.drain(..) {
             let _ = job.join();
         }
-        *lock(&self.shared.radio) = None;
+        let radio = lock(&self.shared.radio).take();
+        drop(radio);
     }
 }
 
@@ -276,7 +277,8 @@ fn find_radio(steps: &Steps, shared: &Shared, sink: &Sink) -> Result<Radio, BleE
     });
     let token = radio.StateChanged(&handler)?;
     // Replacing the old watch also covers an adapter that was unplugged and plugged in again.
-    *lock(&shared.radio) = Some(RadioWatch { radio, token });
+    let old = lock(&shared.radio).replace(RadioWatch { radio, token });
+    drop(old);
     Ok(state)
 }
 
@@ -326,15 +328,23 @@ fn start_watcher(
             Ok(())
         },
     ))?;
-    let mut scan = lock(&shared.scan);
-    let (current, slot) = &mut *scan;
-    let Some(slot) = slot.as_mut().filter(|_| *current == number) else {
-        return Ok(()); // Stopped meanwhile; the unstarted watcher is simply released.
-    };
     watcher.Start()?;
-    slot.watcher = Some((watcher, received, stopped));
-    drop(scan);
-    sink(BleEvent::ScanStarted);
+    let mut started = Scan {
+        cancel: steps.signal.clone(),
+        watcher: Some((watcher, received, stopped)),
+    };
+    let wanted = {
+        let mut scan = lock(&shared.scan);
+        let (current, slot) = &mut *scan;
+        let slot = slot.as_mut().filter(|_| *current == number);
+        slot.map(|slot| slot.watcher = started.watcher.take())
+            .is_some()
+    };
+    // Stops the watcher outside the lock when the scan was stopped meanwhile.
+    drop(started);
+    if wanted {
+        sink(BleEvent::ScanStarted);
+    }
     Ok(())
 }
 
@@ -363,16 +373,20 @@ fn open(
             },
         ),
     })?;
-    // Without it Windows may drop a link that is idle between commands.
-    let session = steps.wait(GattSession::FromDeviceIdAsync(&device.BluetoothDeviceId()?))?;
-    session.SetMaintainConnection(true)?;
+    let id = device.BluetoothDeviceId()?;
+    // Built first, so that any failure below closes what is already open.
     let mut connection = Connection {
         device,
-        session: Some(session),
+        session: None,
         service: None,
         characteristic: None,
         token: None,
     };
+    // Without it Windows may drop a link that is idle between commands.
+    let session = connection
+        .session
+        .insert(steps.wait(GattSession::FromDeviceIdAsync(&id))?);
+    session.SetMaintainConnection(true)?;
     let missing = |connection| {
         Ok(Opened {
             connection,
@@ -458,15 +472,17 @@ fn read_identity(
 impl Transport for WinRt {
     fn start_scan(&mut self) {
         let steps = Steps::new(RADIO_TIMEOUT);
-        let number = {
+        let (number, old) = {
             let mut scan = lock(&self.shared.scan);
             scan.0 += 1;
-            scan.1 = Some(Scan {
+            let old = scan.1.replace(Scan {
                 cancel: steps.signal.clone(),
                 watcher: None,
             });
-            scan.0
+            (scan.0, old)
         };
+        // Taken out first, so that the lock is not held while WinRT removes the handlers.
+        drop(old);
         let spawned = self.spawn(move |shared, sink| {
             if let Err(e) = start_watcher(&steps, number, shared, sink) {
                 // A scan stopped on purpose has nothing to report.
@@ -502,10 +518,15 @@ impl Transport for WinRt {
         let spawned = self.spawn(move |shared, sink| {
             let event = match open(&steps, address, address_type, attempt, shared, sink) {
                 Ok(opened) => {
-                    let mut slots = lock(&shared.slots);
-                    match slots.get_mut(&address).filter(|s| s.attempt == attempt) {
-                        Some(slot) => slot.connection = Some(opened.connection),
-                        None => return, // Abandoned meanwhile; the connection closes here.
+                    let mut connection = Some(opened.connection);
+                    let kept = {
+                        let mut slots = lock(&shared.slots);
+                        let slot = slots.get_mut(&address).filter(|s| s.attempt == attempt);
+                        slot.map(|s| s.connection = connection.take()).is_some()
+                    };
+                    if !kept {
+                        // Abandoned meanwhile; the connection closes here, outside the lock.
+                        return;
                     }
                     BleEvent::Connected {
                         address,

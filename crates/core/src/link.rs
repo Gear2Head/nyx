@@ -43,7 +43,8 @@ pub(crate) struct Link {
     pub address_type: Option<AddressType>,
     pub with_response: bool,
     strip: Strip,
-    tries: usize,
+    /// Failed attempts since the last success or user request.
+    pub tries: usize,
     queue: VecDeque<Frame>,
     in_flight: Option<(Frame, Instant)>,
     next_write: Option<Instant>,

@@ -37,6 +37,9 @@ use crate::{
 const SCAN_WINDOW: Duration = Duration::from_secs(12);
 /// How long a wanted link waits for a scan to see it: a scan window plus time to start one.
 const HUNT_LIMIT: Duration = Duration::from_secs(14);
+/// How often a link is redialled while there is no adapter or no access. Nothing reports their
+/// return when no radio was ever found.
+const RADIO_RECHECK: Duration = Duration::from_secs(60);
 /// How long a stop waits for the last fade, so the strip is left at the base look.
 const DRAIN: Duration = Duration::from_millis(1200);
 const MAX_FOUND: usize = 64;
@@ -679,8 +682,16 @@ impl<T: Transport> Core<T> {
 
     fn connect(&mut self, address: Address) {
         if self.want(address) {
-            self.stop_scan();
+            self.stop_scan_for(address);
             self.dial(address);
+        }
+    }
+
+    /// Dialling stops the scan, unless another wanted link still waits to be seen.
+    fn stop_scan_for(&mut self, address: Address) {
+        let mut others = self.links.iter().filter(|(a, _)| **a != address);
+        if !others.any(|(_, l)| l.hunting) {
+            self.stop_scan();
         }
     }
 
@@ -818,16 +829,19 @@ impl<T: Transport> Core<T> {
                     return;
                 };
                 let unknown = link.address_type.is_none();
+                // A light that stays unplugged is not scanned for again and again.
+                let first = link.tries == 0;
                 self.lose(address, error.to_string(), now);
                 match error {
-                    // Retrying cannot help until the radio reports back as ready.
+                    // Frequent retries cannot help; the radio coming back retries at once.
                     BleError::Radio(Radio::NoAdapter | Radio::AccessDenied) => {
                         if let Some(link) = self.links.get_mut(&address) {
-                            link.retry_at = None;
+                            link.retry_at = Some(now + RADIO_RECHECK);
                         }
                     }
                     BleError::Radio(_) => {}
-                    BleError::Unreachable => self.hunt(address, now),
+                    BleError::Unreachable if unknown || first => self.hunt(address, now),
+                    BleError::Unreachable => {}
                     BleError::Other(_) if unknown => self.hunt(address, now),
                     BleError::Other(_) => {}
                 }
@@ -863,14 +877,15 @@ impl<T: Transport> Core<T> {
         name: &str,
         rssi: i16,
     ) {
+        let background = self.scan_for == Some(ScanFor::Saved);
         if let Some(link) = self.links.get_mut(&address) {
             link.address_type = address_type.or(link.address_type);
             if link.hunting {
-                self.stop_scan();
+                self.stop_scan_for(address);
                 self.dial(address);
             }
         }
-        if self.scan_for == Some(ScanFor::Saved) {
+        if background {
             return; // The user did not ask for a list.
         }
         if let Some(d) = self.found.iter_mut().find(|d| d.address == address) {

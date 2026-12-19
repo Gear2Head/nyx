@@ -436,9 +436,9 @@ fn radio_coming_back_retries_at_once() {
     assert!(matches!(rig.take()[..], [Call::Connect(LAMP, ..)]));
 }
 
-fn saved_lamp(address_type: Option<AddressType>) -> KnownDevice {
+fn saved_lamp(address: Address, address_type: Option<AddressType>) -> KnownDevice {
     KnownDevice {
-        address: LAMP,
+        address,
         name: "ELK-BLEDOM".into(),
         alias: None,
         auto_connect: true,
@@ -449,7 +449,7 @@ fn saved_lamp(address_type: Option<AddressType>) -> KnownDevice {
 
 #[test]
 fn a_saved_light_of_unknown_type_is_scanned_for_and_dialled_when_seen() {
-    let mut rig = Rig::with(|s| s.devices.push(saved_lamp(None)));
+    let mut rig = Rig::with(|s| s.devices.push(saved_lamp(LAMP, None)));
     rig.core.connect_known(rig.now);
     assert_eq!(rig.take(), [Call::Scan(true)]);
     assert_eq!(rig.state(LAMP), LinkState::Connecting);
@@ -458,6 +458,7 @@ fn a_saved_light_of_unknown_type_is_scanned_for_and_dialled_when_seen() {
     let snapshot = rig.snapshot();
     assert!(!snapshot.scanning && snapshot.found.is_empty());
     rig.see(LAMP, "ELK-BLEDOM");
+    assert!(rig.snapshot().found.is_empty());
     let public = Some(AddressType::Public);
     let attempt = rig.attempt(LAMP);
     let dialled = [Call::Scan(false), Call::Connect(LAMP, public, attempt)];
@@ -468,16 +469,50 @@ fn a_saved_light_of_unknown_type_is_scanned_for_and_dialled_when_seen() {
     assert_eq!(rig.core.shared.store.get().devices[0].address_type, public);
 
     let random = Some(AddressType::Random);
-    let mut rig = Rig::with(|s| s.devices.push(saved_lamp(random)));
+    let mut rig = Rig::with(|s| s.devices.push(saved_lamp(LAMP, random)));
     rig.core.connect_known(rig.now);
-    assert_eq!(
-        rig.take(),
-        [Call::Scan(false), Call::Connect(LAMP, random, 1)]
-    );
+    let dialled = [Call::Scan(false), Call::Connect(LAMP, random, 1)];
+    assert_eq!(rig.take(), dialled);
 }
 
 #[test]
-fn a_light_windows_cannot_find_is_scanned_for_then_dialled_anyway() {
+fn the_scan_goes_on_while_another_saved_light_is_still_looked_for() {
+    let mut rig = Rig::with(|s| {
+        s.devices.push(saved_lamp(LAMP, None));
+        s.devices.push(saved_lamp(OTHER, None));
+    });
+    rig.core.connect_known(rig.now);
+    assert_eq!(rig.take(), [Call::Scan(true)]);
+    rig.event(BleEvent::ScanStarted);
+    let public = Some(AddressType::Public);
+    rig.see(OTHER, "ELK-BLEDOM");
+    let other = rig.attempt(OTHER);
+    assert_eq!(rig.take(), [Call::Connect(OTHER, public, other)]);
+    rig.see(LAMP, "ELK-BLEDOM");
+    let lamp = rig.attempt(LAMP);
+    let dialled = [Call::Scan(false), Call::Connect(LAMP, public, lamp)];
+    assert_eq!(rig.take(), dialled);
+}
+
+#[test]
+fn any_failure_of_a_light_of_unknown_type_scans_for_it() {
+    let mut rig = Rig::with(|s| s.devices.push(saved_lamp(LAMP, None)));
+    rig.core.connect(LAMP);
+    let attempt = rig.attempt(LAMP);
+    assert_eq!(
+        rig.take(),
+        [Call::Scan(false), Call::Connect(LAMP, None, attempt)]
+    );
+    rig.event(BleEvent::Lost {
+        address: LAMP,
+        attempt,
+        error: BleError::Other("timed out".into()),
+    });
+    assert_eq!(rig.take(), [Call::Disconnect(LAMP), Call::Scan(true)]);
+}
+
+#[test]
+fn a_light_windows_cannot_find_is_scanned_for_once_then_dialled_with_backoff() {
     let mut rig = Rig::connected();
     let attempt = rig.attempt(LAMP);
     let error = BleError::Unreachable;
@@ -491,29 +526,26 @@ fn a_light_windows_cannot_find_is_scanned_for_then_dialled_anyway() {
     // The usual backoff would have dialled after a second.
     rig.run(5000);
     assert!(rig.take().is_empty());
-    rig.see(LAMP, "ELK-BLEDOM");
-    let attempt = rig.attempt(LAMP);
-    let public = Some(AddressType::Public);
-    let dialled = [Call::Scan(false), Call::Connect(LAMP, public, attempt)];
-    assert_eq!(rig.take(), dialled);
-
+    rig.run(7100);
+    assert_eq!(rig.take(), [Call::Scan(false)]);
     // Not seen within the scan window: dialled once the wait is over.
+    rig.run(2000);
+    assert!(matches!(rig.take()[..], [Call::Connect(LAMP, ..)]));
+
+    let attempt = rig.attempt(LAMP);
     let error = BleError::Unreachable;
     rig.event(BleEvent::Lost {
         address: LAMP,
         attempt,
         error,
     });
-    rig.event(BleEvent::ScanStarted);
-    rig.run(12_100);
-    let calls = [Call::Disconnect(LAMP), Call::Scan(true), Call::Scan(false)];
-    assert_eq!(rig.take(), calls);
-    rig.run(2000);
+    assert_eq!(rig.take(), [Call::Disconnect(LAMP)]);
+    rig.run(2100);
     assert!(matches!(rig.take()[..], [Call::Connect(LAMP, ..)]));
 }
 
 #[test]
-fn a_missing_adapter_stops_the_retries_until_the_radio_is_back() {
+fn a_missing_adapter_is_rechecked_slowly_and_at_once_when_the_radio_is_back() {
     for radio in [Radio::NoAdapter, Radio::AccessDenied] {
         let mut rig = Rig::connected();
         let attempt = rig.attempt(LAMP);
@@ -523,15 +555,17 @@ fn a_missing_adapter_stops_the_retries_until_the_radio_is_back() {
             attempt,
             error: BleError::Radio(radio),
         });
-        rig.run(60_000);
+        rig.run(59_000);
         assert_eq!(rig.take(), [Call::Disconnect(LAMP)], "{radio:?}");
         assert_eq!(rig.state(LAMP), LinkState::Reconnecting);
-        rig.event(BleEvent::Radio(Radio::Ready));
-        rig.run(10);
-        assert!(
-            matches!(rig.take()[..], [Call::Connect(LAMP, ..)]),
-            "{radio:?}"
-        );
+        if radio == Radio::NoAdapter {
+            rig.run(1100);
+        } else {
+            rig.event(BleEvent::Radio(Radio::Ready));
+            rig.run(10);
+        }
+        let calls = rig.take();
+        assert!(matches!(calls[..], [Call::Connect(LAMP, ..)]), "{radio:?}");
     }
 }
 
