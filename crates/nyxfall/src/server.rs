@@ -149,6 +149,37 @@ impl Model {
     }
 }
 
+/// A started server and the model asked for, which a fallback may have replaced.
+pub struct Loaded {
+    pub server: Server,
+    pub asked: &'static str,
+    /// Said to the user once.
+    pub note: Option<String>,
+}
+
+/// Starts `model`, or Holo2-4B with a note when `model` does not fit in the free VRAM.
+pub fn start_fitting(model: Model, models: &Path) -> Result<Loaded, String> {
+    let fallback = MODELS[0];
+    let (server, note) = match Server::start(model, models, false) {
+        Ok(server) => (server, None),
+        Err(why) if why.starts_with("VRAM") && model.name != fallback.name => {
+            let server = Server::start(fallback, models, false)
+                .map_err(|e| format!("{why}; {} de olmadı: {e}", fallback.name))?;
+            let note = format!(
+                "{} sığmadı ({why}); daha küçük {} kullanılıyor.",
+                model.name, fallback.name
+            );
+            (server, Some(note))
+        }
+        Err(why) => return Err(why),
+    };
+    Ok(Loaded {
+        server,
+        asked: model.name,
+        note,
+    })
+}
+
 pub struct Server {
     pub model: Model,
     child: Child,
@@ -268,16 +299,49 @@ impl Server {
     }
 
     /// A handle for asking from another thread while this one watches for the user's stop.
-    pub fn endpoint(&self) -> (u16, String) {
-        (self.port, self.key.clone())
+    /// Fails once the server has exited or its port is no longer its own.
+    pub fn endpoint(&mut self) -> Result<Endpoint, String> {
+        if !matches!(self.child.try_wait(), Ok(None)) {
+            return Err("llama-server kapandı".into());
+        }
+        let endpoint = Endpoint {
+            port: self.port,
+            key: self.key.clone(),
+            pid: self.child.id(),
+        };
+        endpoint.owned()?;
+        Ok(endpoint)
     }
 }
 
-/// The model's reply text to an OpenAI-style chat `body`, sent to a [`Server::endpoint`].
-pub fn chat_at(port: u16, key: &str, body: &[u8], timeout: Duration) -> Result<String, String> {
-    if body.len() > MAX_BODY {
-        return Err("istek çok büyük".into());
+/// Where a running server answers.
+pub struct Endpoint {
+    port: u16,
+    key: String,
+    pid: u32,
+}
+
+impl Endpoint {
+    fn owned(&self) -> Result<(), String> {
+        if listens(self.port, self.pid) {
+            Ok(())
+        } else {
+            Err("port artık llama-server'ın değil".into())
+        }
     }
+
+    /// The model's reply text to an OpenAI-style chat `body`. The port is checked to still be
+    /// the server's right before the key and the screenshot are sent.
+    pub fn chat(&self, body: &[u8], timeout: Duration) -> Result<String, String> {
+        if body.len() > MAX_BODY {
+            return Err("istek çok büyük".into());
+        }
+        self.owned()?;
+        chat_at(self.port, &self.key, body, timeout)
+    }
+}
+
+fn chat_at(port: u16, key: &str, body: &[u8], timeout: Duration) -> Result<String, String> {
     let reply = request(port, "/v1/chat/completions", Some(key), body, timeout)?;
     let value: serde_json::Value =
         serde_json::from_str(&reply).map_err(|e| format!("JSON: {e}"))?;

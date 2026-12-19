@@ -14,14 +14,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
+};
+use windows::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FlushFileBuffers, PIPE_ACCESS_DUPLEX,
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId,
-    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
+    GetNamedPipeServerProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+    PIPE_WAIT, WaitNamedPipeW,
 };
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
@@ -33,7 +40,8 @@ use windows::core::{HSTRING, PWSTR};
 use crate::guard::Uia;
 use crate::overlay::Overlay;
 use crate::run::{self, End};
-use crate::server::{self, Server};
+use crate::server::{self, Loaded};
+use crate::token;
 
 /// The model stays loaded this long after the last goal.
 pub const IDLE: Duration = Duration::from_secs(5 * 60);
@@ -62,11 +70,14 @@ enum Line {
     End { ok: bool, message: String },
 }
 
-fn pipe_name() -> String {
+/// Per session and per user, so neither another session nor another user shares or squats it.
+fn pipe_name() -> Result<String, String> {
     let mut session = 0;
-    // SAFETY: plain query; on failure session 0 is used.
-    let _ = unsafe { ProcessIdToSessionId(std::process::id(), &mut session) };
-    format!(r"\\.\pipe\nyxfall-{session}")
+    // SAFETY: plain query into a live local.
+    unsafe { ProcessIdToSessionId(std::process::id(), &mut session) }
+        .map_err(|e| format!("oturum okunamadı: {e}"))?;
+    let user = token::sid_hash(&token::own()?.sid);
+    Ok(format!(r"\\.\pipe\nyxfall-{session}-{user}"))
 }
 
 /// Checks a request at the pipe, the trust boundary: one goal of bounded length, or "kapan".
@@ -149,7 +160,7 @@ pub fn send(request: &Request) -> Result<bool, String> {
 
 /// The pipe of a resident Nyxfall that is this same program, or `None` when there is none.
 fn connect(busy: Duration) -> Result<Option<File>, String> {
-    let name = pipe_name();
+    let name = pipe_name()?;
     let deadline = Instant::now() + busy;
     loop {
         match OpenOptions::new().read(true).write(true).open(&name) {
@@ -177,7 +188,24 @@ fn same_program(pipe: &File) -> Result<(), String> {
     // SAFETY: a valid pipe handle and a live out-pointer.
     unsafe { GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut pid) }
         .map_err(|e| e.to_string())?;
-    let theirs = image_of(pid).ok_or("Nyxfall sunucusu tanınamadı")?;
+    same_exe(pid)
+}
+
+/// Refuses a client that is not this program, run by this user at no lower integrity.
+fn trusted_client(pipe: &File) -> Result<(), String> {
+    let mut pid = 0;
+    // SAFETY: a valid pipe handle and a live out-pointer.
+    unsafe { GetNamedPipeClientProcessId(HANDLE(pipe.as_raw_handle()), &mut pid) }
+        .map_err(|e| e.to_string())?;
+    let (me, them) = (token::own()?, token::of(pid)?);
+    if them.sid != me.sid || them.integrity < me.integrity {
+        return Err("istemci başka bir kullanıcı ya da daha düşük bütünlük düzeyinde".into());
+    }
+    same_exe(pid)
+}
+
+fn same_exe(pid: u32) -> Result<(), String> {
+    let theirs = image_of(pid).ok_or("karşı süreç tanınamadı")?;
     let ours = std::env::current_exe().map_err(|e| e.to_string())?;
     let same = |a: &Path, b: &Path| {
         let canon = |p: &Path| std::fs::canonicalize(p).ok();
@@ -186,7 +214,9 @@ fn same_program(pipe: &File) -> Result<(), String> {
     if same(Path::new(&theirs), &ours) {
         Ok(())
     } else {
-        Err(format!("kanalı başka bir program tutuyor: {theirs}"))
+        Err(format!(
+            "kanalın öbür ucunda başka bir program var: {theirs}"
+        ))
     }
 }
 
@@ -230,11 +260,27 @@ static LAST: Mutex<Option<Instant>> = Mutex::new(None);
 /// The resident process: loads `model` into VRAM at once, then serves goals until idle.
 pub fn serve(model: &str) -> Result<(), String> {
     let model = server::model(model)?;
-    let name = HSTRING::from(pipe_name());
-    // SAFETY: a new pipe; only this process may create it first, and nobody else can add an
-    // instance while it holds the only one.
+    let name = HSTRING::from(pipe_name()?);
+    // Only this user, and no process below medium integrity may write to it.
+    let sddl = HSTRING::from(format!("D:P(A;;GA;;;{})S:(ML;;NW;;;ME)", token::own()?.sid));
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: a valid SDDL string; the descriptor is freed once the pipe holds a copy.
     let pipe = unsafe {
-        CreateNamedPipeW(
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            &sddl,
+            SDDL_REVISION_1,
+            &mut descriptor,
+            None,
+        )
+        .map_err(|e| format!("kanal izinleri: {e}"))?;
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor.0,
+            bInheritHandle: false.into(),
+        };
+        // Only this process may create it first, and nobody can add an instance while it holds
+        // the only one.
+        let pipe = CreateNamedPipeW(
             &name,
             PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
@@ -242,8 +288,10 @@ pub fn serve(model: &str) -> Result<(), String> {
             64 << 10,
             64 << 10,
             0,
-            None,
-        )
+            Some(&attributes),
+        );
+        let _ = LocalFree(Some(HLOCAL(descriptor.0)));
+        pipe
     };
     if pipe == INVALID_HANDLE_VALUE {
         return Err("Nyxfall zaten çalışıyor".into());
@@ -257,7 +305,7 @@ pub fn serve(model: &str) -> Result<(), String> {
     let models = server::models_dir()?;
     // Into VRAM now, so the first goal does not wait for it from scratch. A failure here is
     // reported to the first goal, which tries again.
-    let mut server = Server::start(model, &models, false).ok();
+    let mut server = server::start_fitting(model, &models).ok();
     touch();
     std::thread::spawn(|| {
         loop {
@@ -318,7 +366,7 @@ fn touch() {
 /// Serves one client; true when it asked to unload.
 fn serve_one(
     pipe: &File,
-    server: &mut Option<Server>,
+    server: &mut Option<Loaded>,
     models: &Path,
     overlay: &Overlay,
     uia: &Uia,
@@ -330,6 +378,13 @@ fn serve_one(
             let _ = writer.write_all(&bytes);
         }
     };
+    if let Err(why) = trusted_client(pipe) {
+        send(Line::End {
+            ok: false,
+            message: why,
+        });
+        return false;
+    }
     let mut text = String::new();
     let read = BufReader::new(pipe).take(MAX_LINE).read_line(&mut text);
     let request: Result<Request, String> = read
@@ -357,15 +412,20 @@ fn serve_one(
     let goal = request.goal.unwrap_or_default();
     let end = (|| {
         let wanted = server::model(request.model.as_deref().unwrap_or(server::DEFAULT))?;
-        if server.as_ref().is_none_or(|s| s.model.name != wanted.name) {
+        // Compared with the model asked for, so a fallback is not reloaded for every goal.
+        if server.as_ref().is_none_or(|l| l.asked != wanted.name) {
             *server = None;
-            *server = Some(Server::start(wanted, models, false)?);
+            *server = Some(server::start_fitting(wanted, models)?);
         }
-        let running = server.as_mut().ok_or("model yok")?;
-        if let Err(why) = running.wait_ready() {
+        let loaded = server.as_mut().ok_or("model yok")?;
+        if let Some(note) = loaded.note.take() {
+            send(Line::Say(note));
+        }
+        if let Err(why) = loaded.server.wait_ready() {
             *server = None;
             return Err(why);
         }
+        let running = &mut loaded.server;
         Ok(run::run(goal.trim(), running, overlay, uia, &mut |say| {
             send(Line::Say(say.to_owned()))
         }))

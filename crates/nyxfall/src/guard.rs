@@ -14,7 +14,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GUITHREADINFO, GWL_STYLE, GetAncestor, GetClassNameW, GetForegroundWindow,
-    GetGUIThreadInfo, GetWindowLongW, GetWindowThreadProcessId, WindowFromPoint,
+    GetGUIThreadInfo, GetWindowLongW, GetWindowThreadProcessId, IsWindow, SetForegroundWindow,
+    WindowFromPoint,
 };
 
 use crate::action::{Combo, absolute};
@@ -31,6 +32,12 @@ pub fn environment() -> Result<(), String> {
     if lantern_game::foreground::current().is_some_and(|w| w.covers_monitor && w.monitor == primary)
     {
         return Err("önde tam ekran bir pencere (oyun) var".into());
+    }
+    // An elevated window in front would not let this process see Esc.
+    let front = foreground_root().ok_or("önde bir pencere yok")?;
+    let them = crate::token::of(front.pid).map_err(|_| "öndeki pencere denetlenemedi")?;
+    if them.integrity > crate::token::own()?.integrity {
+        return Err("önde yönetici olarak çalışan bir pencere var".into());
     }
     Ok(())
 }
@@ -59,15 +66,47 @@ fn input_desktop_is_default() -> bool {
     }
 }
 
-/// The top-level window at a screen point, or under the keyboard focus.
-pub fn root_at(x: i32, y: i32) -> HWND {
-    // SAFETY: plain queries; stale handles only give null.
-    unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) }
+/// A live top-level window and its process, so a reused handle is not taken for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Win {
+    pub hwnd: HWND,
+    pid: u32,
 }
 
-pub fn foreground_root() -> HWND {
-    // SAFETY: as above.
-    unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) }
+fn win(hwnd: HWND) -> Option<Win> {
+    // SAFETY: plain queries; stale handles only give null or false.
+    unsafe {
+        let hwnd = GetAncestor(hwnd, GA_ROOT);
+        if hwnd.is_invalid() || !IsWindow(Some(hwnd)).as_bool() {
+            return None;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        (pid != 0).then_some(Win { hwnd, pid })
+    }
+}
+
+/// The top-level window at a screen point.
+pub fn root_at(x: i32, y: i32) -> Option<Win> {
+    // SAFETY: plain query.
+    win(unsafe { WindowFromPoint(POINT { x, y }) })
+}
+
+/// The top-level window with the keyboard focus.
+pub fn foreground_root() -> Option<Win> {
+    // SAFETY: plain query.
+    win(unsafe { GetForegroundWindow() })
+}
+
+/// Whether `w` still exists as the same process's window.
+pub fn is_live(w: Win) -> bool {
+    win(w.hwnd) == Some(w)
+}
+
+/// Gives `w` the keyboard focus again, as after the approval dialog took it.
+pub fn bring_to_front(w: Win) {
+    // SAFETY: a failure only leaves the focus where it was, which the caller checks.
+    let _ = unsafe { SetForegroundWindow(w.hwnd) };
 }
 
 /// UI Automation, for the password checks. Needs COM on the calling thread.

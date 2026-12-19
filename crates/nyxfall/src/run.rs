@@ -10,7 +10,7 @@ use crate::action::{LIMITS, Step};
 use crate::guard::{self, Uia};
 use crate::overlay::Overlay;
 use crate::screen;
-use crate::server::{self, Server};
+use crate::server::Server;
 
 /// The longest wait for one answer.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -29,7 +29,7 @@ pub enum End {
 /// Runs `goal`, sending each step's description to `report`.
 pub fn run(
     goal: &str,
-    server: &Server,
+    server: &mut Server,
     overlay: &Overlay,
     uia: &Uia,
     report: &mut dyn FnMut(&str),
@@ -44,14 +44,14 @@ pub fn run(
 
 fn steps(
     goal: &str,
-    server: &Server,
+    server: &mut Server,
     overlay: &Overlay,
     uia: &Uia,
     report: &mut dyn FnMut(&str),
 ) -> End {
     let started = Instant::now();
     let mut asked = Duration::ZERO;
-    let mut target: Option<HWND> = None;
+    let mut target: Option<guard::Win> = None;
     let mut history: Vec<String> = Vec::new();
     let stopped = || End::Stopped("kullanıcı durdurdu".into());
     loop {
@@ -92,27 +92,40 @@ fn steps(
         let text = describe(&step);
         overlay.say(&format!("Nyxfall {n}/{}: {text}", LIMITS.steps));
         report(&format!("{n}. {text}"));
-        let question = match &step {
+        match &step {
             Step::Done => return End::Done,
             Step::Fail(why) => return End::Failed(format!("model başaramadı: {why}")),
-            Step::Click { x, y } => {
-                let window = guard::root_at(*x, *y);
-                (Some(window) != target).then(|| {
-                    format!("Nyxfall bu pencereye tıklamak istiyor: \"{}\".\nOnaylarsan bu pencerede tıklama ve yazma için bir daha sormaz.", title(window))
-                })
-            }
-            Step::Type(_) if target.is_some_and(|t| t == guard::foreground_root()) => None,
-            other => Some(format!("Nyxfall şunu yapmak istiyor: {}", describe(other))),
+            _ => {}
+        }
+        let Some(window) = place(&step) else {
+            return End::Stopped("eylemin gideceği pencere yok".into());
         };
-        if let Some(question) = question {
+        // Only clicks and typing in the approved window go without asking.
+        let free = matches!(step, Step::Click { .. } | Step::Type(_)) && target == Some(window);
+        if !free {
+            let question = match &step {
+                Step::Click { .. } => format!(
+                    "Nyxfall bu pencereye tıklamak istiyor: \"{}\".\nOnaylarsan bu pencerede tıklama ve yazma için bir daha sormaz.",
+                    title(window.hwnd)
+                ),
+                other => format!(
+                    "Nyxfall \"{}\" penceresinde şunu yapmak istiyor: {}",
+                    title(window.hwnd),
+                    describe(other)
+                ),
+            };
             let asking = Instant::now();
             let yes = overlay.approve(&format!("{question}\n\nHedef: {goal}"));
             asked += asking.elapsed();
             if !yes {
                 return End::Stopped("onay verilmedi".into());
             }
-            if let Step::Click { x, y } = step {
-                target = Some(guard::root_at(x, y));
+            if matches!(step, Step::Click { .. }) {
+                target = Some(window);
+            }
+            // The dialog took the keyboard focus; keys go back to the window they were meant for.
+            if matches!(step, Step::Type(_) | Step::Key(_)) {
+                guard::bring_to_front(window);
             }
         }
         // Checked again right before the input: the screen may have changed while asking.
@@ -125,6 +138,10 @@ fn steps(
         }
         if overlay.stopped() {
             return stopped();
+        }
+        // Last check before the input: still the same, live window that was approved or decided.
+        if place(&step) != Some(window) || !guard::is_live(window) {
+            return End::Stopped("eylemin penceresi değişti".into());
         }
         let size = frame.screen;
         let sent = match &step {
@@ -148,18 +165,29 @@ fn steps(
     }
 }
 
+/// The window an input step lands in now: under the point, or with the keyboard focus.
+fn place(step: &Step) -> Option<guard::Win> {
+    match step {
+        Step::Click { x, y } | Step::Scroll { x, y, .. } => guard::root_at(*x, *y),
+        _ => guard::foreground_root(),
+    }
+}
+
 /// The model's answer, or `None` once the user stopped; the request in flight is left to finish
 /// on its own thread and its answer dropped.
 fn ask(
-    server: &Server,
+    server: &mut Server,
     body: Vec<u8>,
     wait: Duration,
     overlay: &Overlay,
 ) -> Option<Result<String, String>> {
-    let (port, key) = server.endpoint();
+    let endpoint = match server.endpoint() {
+        Ok(endpoint) => endpoint,
+        Err(why) => return Some(Err(why)),
+    };
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(server::chat_at(port, &key, &body, wait));
+        let _ = tx.send(endpoint.chat(&body, wait));
     });
     loop {
         match rx.recv_timeout(POLL) {

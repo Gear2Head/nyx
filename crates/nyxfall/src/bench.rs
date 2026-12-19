@@ -153,7 +153,6 @@ pub fn bench(names: &[String]) -> Result<Vec<Row>, String> {
         };
         server.wait_ready()?;
         let load = started.elapsed();
-        let (port, key) = server.endpoint();
         let mut times = Vec::new();
         let mut hits = 0;
         // The first answer also warms the image encoder; it is measured like the rest.
@@ -161,7 +160,9 @@ pub fn bench(names: &[String]) -> Result<Vec<Row>, String> {
             let (jpeg, frame) = screen::prepare(&scenes[*scene], model.coords)?;
             let body = screen::request(&model, goal, &[], &jpeg, &frame);
             let asked = Instant::now();
-            let reply = server::chat_at(port, &key, &body, ANSWER_TIMEOUT);
+            let reply = server
+                .endpoint()
+                .and_then(|endpoint| endpoint.chat(&body, ANSWER_TIMEOUT));
             times.push(asked.elapsed());
             let items = if *scene == 0 { SETTINGS } else { SHOP };
             let target = items

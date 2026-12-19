@@ -299,12 +299,15 @@ unsafe extern "system" fn window_proc(
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, COLORREF(0x00FF_FFFF));
         let mut wide: Vec<u16> = text.encode_utf16().collect();
-        DrawTextW(
-            dc,
-            &mut wide,
-            &mut label,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
+        // DrawTextW faults on an empty buffer, as when the window is first painted.
+        if !wide.is_empty() {
+            DrawTextW(
+                dc,
+                &mut wide,
+                &mut label,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
         SelectObject(dc, old);
         let _ = DeleteObject(font.into());
         let _ = EndPaint(hwnd, &paint);
