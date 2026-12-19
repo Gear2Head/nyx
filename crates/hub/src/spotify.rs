@@ -22,6 +22,25 @@ thread_local! {
 pub fn start(prefs: PathBuf) {
     CLIENT_ID.set(HubPrefs::load(&prefs).spotify);
     PREFS.set(Some(prefs));
+    // The kept tokens are read off the UI thread; until then Spotify counts as not connected.
+    background("nyx-spotify-load", || {
+        nyx_spotify::preload();
+        Ok(())
+    });
+}
+
+/// Runs `job` on a thread and shows its error, if any, in the settings line.
+fn background(name: &str, job: impl FnOnce() -> Result<(), String> + Send + 'static) {
+    let spawned = thread::Builder::new().name(name.into()).spawn(move || {
+        let result = job();
+        let _ = slint::invoke_from_event_loop(move || {
+            NOTE.set(result.err().unwrap_or_default());
+            crate::shell::voice_changed();
+        });
+    });
+    if let Err(e) = spawned {
+        NOTE.set(e.to_string());
+    }
 }
 
 pub fn client_id() -> String {
@@ -99,12 +118,9 @@ pub fn connect(text: &str) {
 }
 
 /// Forgets the tokens; the Client ID stays for the next connection.
+/// The file is deleted off the UI thread; a refresh running then is waited for.
 pub fn disconnect() {
-    NOTE.set(
-        nyx_spotify::disconnect()
-            .err()
-            .map(|e| format!("Bağlantı silinemedi: {e}"))
-            .unwrap_or_default(),
-    );
-    crate::shell::voice_changed();
+    background("nyx-spotify-disconnect", || {
+        nyx_spotify::disconnect().map_err(|e| format!("Bağlantı silinemedi: {e}"))
+    });
 }

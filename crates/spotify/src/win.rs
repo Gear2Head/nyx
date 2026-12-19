@@ -7,10 +7,11 @@ use windows::{
         Foundation::{HLOCAL, LocalFree},
         Networking::WinHttp::{
             INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
+            WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
             WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE,
             WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
             WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
-            WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
+            WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
         },
         Security::Cryptography::{
             BCRYPT_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom, BCryptHash,
@@ -153,6 +154,13 @@ pub fn https(
             null_mut(),
             WINHTTP_FLAG_SECURE,
         ))?;
+        // A redirect would carry the token or the verifier elsewhere; Spotify's API sends none.
+        WinHttpSetOption(
+            Some(request.0),
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            Some(&WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes()),
+        )
+        .map_err(|e| e.message())?;
         let headers: Vec<u16> = headers.encode_utf16().collect();
         WinHttpSendRequest(
             request.0,

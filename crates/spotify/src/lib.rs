@@ -13,7 +13,10 @@ use std::{
     io::{self, Read, Write},
     net::{TcpListener, TcpStream},
     path::PathBuf,
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -37,6 +40,8 @@ const MAX_WAIT: u64 = 5;
 /// Playlist pages of 50 read at most.
 const MAX_PAGES: usize = 4;
 const MIN_SCORE: f32 = 0.6;
+/// How long one browser request may take to send its first line.
+const READ_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, PartialEq)]
 pub enum Error {
@@ -78,8 +83,13 @@ struct Tokens {
 
 /// `None` until the file is first read.
 static STATE: Mutex<Option<Option<Tokens>>> = Mutex::new(None);
-/// One refresh at a time: Spotify may rotate the refresh token.
+/// Held while tokens change: a refresh (Spotify may rotate the refresh token), a sign-in's
+/// commit and a disconnect never overlap.
 static REFRESH: Mutex<()> = Mutex::new(());
+/// Mirrors the state for the UI thread, which must not read the file or wait for a lock.
+static CONNECTED: AtomicBool = AtomicBool::new(false);
+/// Bumped by every disconnect; a sign-in started before one is not kept.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 fn file() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")?;
@@ -105,7 +115,10 @@ fn save(tokens: &Tokens) -> Result<(), String> {
 
 fn with_state<R>(f: impl FnOnce(&mut Option<Tokens>) -> R) -> R {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    f(state.get_or_insert_with(load))
+    let tokens = state.get_or_insert_with(load);
+    let result = f(tokens);
+    CONNECTED.store(tokens.is_some(), Ordering::Release);
+    result
 }
 
 fn now() -> u64 {
@@ -114,17 +127,43 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Whether tokens are kept; never blocks. False until [`preload`] (or any call) read the file.
 pub fn connected() -> bool {
-    with_state(|t| t.is_some())
+    CONNECTED.load(Ordering::Acquire)
 }
 
-/// Forgets the tokens here and on disk.
+/// Reads the kept tokens; blocks on the file and DPAPI, so not on the UI thread.
+pub fn preload() {
+    with_state(|_| ());
+}
+
+/// Forgets the tokens on disk, then here; a file that cannot be deleted keeps the connection.
+/// Blocks while a refresh or a sign-in's commit runs.
 pub fn disconnect() -> io::Result<()> {
-    with_state(|t| *t = None);
+    let _one = REFRESH.lock().unwrap_or_else(|e| e.into_inner());
+    forget()
+}
+
+/// [`disconnect`] for a caller that already holds `REFRESH`.
+fn forget() -> io::Result<()> {
+    GENERATION.fetch_add(1, Ordering::AcqRel);
     match file().map(fs::remove_file) {
-        Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+        Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
     }
+    with_state(|t| *t = None);
+    Ok(())
+}
+
+/// Keeps the tokens of a sign-in started in `generation`, unless a disconnect came since.
+fn commit(tokens: Tokens, generation: u64) -> Result<(), Error> {
+    let _one = REFRESH.lock().unwrap_or_else(|e| e.into_inner());
+    if GENERATION.load(Ordering::Acquire) != generation {
+        return Err(other("Bağlantı beklerken kesildi."));
+    }
+    save(&tokens).map_err(|e| other(format!("Bağlantı kaydedilemedi: {e}")))?;
+    with_state(|t| *t = Some(tokens));
+    Ok(())
 }
 
 /// Signs in through the browser: `open` shows Spotify's page, the user agrees there and the
@@ -136,6 +175,7 @@ pub fn connect(
     if !valid_client_id(client_id) {
         return Err(other("Client ID 32 karakterlik bir onaltılık sayı olmalı."));
     }
+    let generation = GENERATION.load(Ordering::Acquire);
     let listener = TcpListener::bind(("127.0.0.1", PORT))
         .map_err(|e| other(format!("{PORT} numaralı port açılamadı: {e}")))?;
     let verifier = random_text(48)?;
@@ -156,10 +196,7 @@ pub fn connect(
         ("client_id", client_id),
         ("code_verifier", &verifier),
     ]);
-    let tokens = token_call(&body, client_id, None)?;
-    save(&tokens).map_err(|e| other(format!("Bağlantı kaydedilemedi: {e}")))?;
-    with_state(|t| *t = Some(tokens));
-    Ok(())
+    commit(token_call(&body, client_id, None)?, generation)
 }
 
 /// `n` random bytes as URL-safe text.
@@ -275,7 +312,7 @@ fn parse_callback(line: &str, state: &str) -> Callback {
             return Callback::Bad;
         }
     }
-    if got_state.as_deref() != Some(state) {
+    if !got_state.is_some_and(|got| same(got.as_bytes(), state.as_bytes())) {
         return Callback::Bad;
     }
     match (code, error) {
@@ -283,6 +320,11 @@ fn parse_callback(line: &str, state: &str) -> Callback {
         (Some(code), None) if !code.is_empty() => Callback::Code(code),
         _ => Callback::Bad,
     }
+}
+
+/// Equal bytes, compared in a time that does not tell where they differ.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0, |d, (x, y)| d | (x ^ y)) == 0
 }
 
 /// Waits for the browser on `listener` and answers it; other requests get a 404.
@@ -300,7 +342,7 @@ fn wait_code(listener: &TcpListener, state: &str) -> Result<String, Error> {
             }
             Err(e) => return Err(other(e.to_string())),
         };
-        let Some(line) = request_line(&stream) else {
+        let Some(line) = request_line(&stream, READ_WAIT) else {
             continue;
         };
         let callback = parse_callback(&line, state);
@@ -310,29 +352,34 @@ fn wait_code(listener: &TcpListener, state: &str) -> Result<String, Error> {
                 "Nyx Spotify'a bağlandı. Bu sekmeyi kapatabilirsin.",
             ),
             Callback::Ignore => ("404 Not Found", "Bulunamadı."),
-            Callback::Denied(_) | Callback::Bad => (
+            Callback::Denied(_) => (
                 "400 Bad Request",
                 "Bağlantı kurulamadı; Nyx ayarlarından yeniden dene.",
             ),
+            Callback::Bad => ("400 Bad Request", "Bu bağlantı Nyx'in beklediği değil."),
         };
         respond(stream, status, page);
         match callback {
             Callback::Code(code) => return Ok(code),
-            Callback::Ignore => {}
+            // A stale tab or another program cannot end the real sign-in.
+            Callback::Ignore | Callback::Bad => {}
             Callback::Denied(why) => return Err(other(format!("Spotify izin vermedi ({why})."))),
-            Callback::Bad => return Err(other("Tarayıcıdan beklenmeyen bir yanıt geldi.")),
         }
     }
     Err(other("Tarayıcıda onay zaman aşımına uğradı."))
 }
 
-/// The first line of the request, read within a few seconds and 8 KiB.
-fn request_line(mut stream: &TcpStream) -> Option<String> {
+/// The first line of the request, read within `wait` in all and 8 KiB.
+fn request_line(mut stream: &TcpStream, wait: Duration) -> Option<String> {
+    let deadline = Instant::now() + wait;
     stream.set_nonblocking(false).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
     let mut buf = Vec::new();
     let mut chunk = [0; 1024];
     while buf.len() < 8192 {
+        let left = deadline.checked_duration_since(Instant::now())?;
+        stream
+            .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+            .ok()?;
         let n = stream.read(&mut chunk).ok()?;
         if n == 0 {
             break;
@@ -376,8 +423,9 @@ fn token_call(body: &str, client_id: &str, old: Option<&str>) -> Result<Tokens, 
         let error: Value = serde_json::from_slice(&answer.body).unwrap_or_default();
         let code = error["error"].as_str().unwrap_or("bilinmiyor");
         if code == "invalid_grant" && old.is_some() {
-            // The user took the access back on Spotify's side.
-            let _ = disconnect();
+            // The user took the access back on Spotify's side. Only a refresh gets here, and
+            // it holds REFRESH already.
+            let _ = forget();
             return Err(other(
                 "Spotify bağlantısı düştü; Ayarlar'dan yeniden bağlan.",
             ));
@@ -397,12 +445,12 @@ fn token_call(body: &str, client_id: &str, old: Option<&str>) -> Result<Tokens, 
         client_id: client_id.to_owned(),
         access: answer.access_token,
         refresh,
-        expires: now() + answer.expires_in,
+        expires: now().saturating_add(answer.expires_in),
     })
 }
 
 fn needs_refresh(expires: u64, now: u64) -> bool {
-    now + EARLY >= expires
+    now.saturating_add(EARLY) >= expires
 }
 
 /// A usable access token, refreshed first when it is about to end or `force` says it failed.
@@ -418,17 +466,8 @@ fn access(force: bool) -> Result<String, Error> {
         ("client_id", &tokens.client_id),
     ]);
     let fresh = token_call(&body, &tokens.client_id, Some(&tokens.refresh))?;
-    // A disconnect while the refresh ran wins: nothing is stored again.
-    let kept = with_state(|t| {
-        let same = t.as_ref().is_some_and(|t| t.refresh == tokens.refresh);
-        if same {
-            *t = Some(fresh.clone());
-        }
-        same
-    });
-    if !kept {
-        return Err(Error::NotConnected);
-    }
+    // A disconnect waits for REFRESH, so the tokens are still the ones read above.
+    with_state(|t| *t = Some(fresh.clone()));
     // The old refresh token may be spent; keeping the new one only in memory still works now.
     let _ = save(&fresh);
     Ok(fresh.access)
@@ -744,12 +783,64 @@ mod tests {
                 s.read_to_string(&mut answer).unwrap();
                 answer
             };
-            (get("/favicon.ico"), get("/callback?code=c0de&state=st"))
+            (
+                get("/favicon.ico"),
+                get("/callback?code=evil&state=sx"),
+                get("/callback?code=c0de&state=st"),
+            )
         });
         assert_eq!(wait_code(&listener, "st"), Ok("c0de".into()));
-        let (favicon, callback) = browser.join().unwrap();
+        let (favicon, stale, callback) = browser.join().unwrap();
         assert!(favicon.starts_with("HTTP/1.1 404"));
+        assert!(
+            stale.starts_with("HTTP/1.1 400"),
+            "answered, and the wait goes on"
+        );
         assert!(callback.starts_with("HTTP/1.1 200"));
+    }
+
+    #[test]
+    fn a_slow_request_is_cut_off_in_all() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let drip = thread::spawn(move || {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            // One byte at a time, each well within any per-read timeout, never a line end.
+            for _ in 0..20 {
+                if s.write_all(b"G").is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let (stream, _) = listener.accept().unwrap();
+        let started = Instant::now();
+        assert_eq!(request_line(&stream, Duration::from_millis(300)), None);
+        assert!(started.elapsed() < Duration::from_millis(800));
+        drop(stream);
+        drip.join().unwrap();
+    }
+
+    #[test]
+    fn a_disconnect_during_sign_in_wins() {
+        let generation = GENERATION.load(Ordering::Acquire);
+        // What disconnect does first; the real file is not touched here.
+        GENERATION.fetch_add(1, Ordering::AcqRel);
+        let tokens = Tokens {
+            client_id: String::new(),
+            access: String::new(),
+            refresh: String::new(),
+            expires: 0,
+        };
+        assert!(commit(tokens, generation).is_err());
+    }
+
+    #[test]
+    fn states_compare_whole() {
+        assert!(same(b"abc", b"abc"));
+        assert!(!same(b"abc", b"abd"));
+        assert!(!same(b"abc", b"ab"));
+        assert!(same(b"", b""));
     }
 
     #[test]
@@ -757,6 +848,7 @@ mod tests {
         assert!(!needs_refresh(1_000, 900));
         assert!(needs_refresh(1_000, 940));
         assert!(needs_refresh(1_000, 2_000));
+        assert!(needs_refresh(u64::MAX, u64::MAX - 1), "no overflow");
     }
 
     #[test]
