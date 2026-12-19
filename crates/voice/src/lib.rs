@@ -5,6 +5,7 @@ mod capture;
 mod engine;
 mod gate;
 mod hotkey;
+pub mod llm;
 mod model;
 mod resample;
 mod silero;
@@ -81,6 +82,8 @@ pub enum VoiceError {
     Decode,
     /// The whisper server failed; the command falls back to Vosk.
     Whisper(String),
+    /// The language model's server failed; the sentence stays not understood.
+    Llm(String),
 }
 
 impl fmt::Display for VoiceError {
@@ -101,6 +104,7 @@ impl fmt::Display for VoiceError {
             Self::NoAppData(error) => write!(f, "LocalAppData klasörü bulunamadı: {error}"),
             Self::Decode => f.write_str("ses çözümlenemedi"),
             Self::Whisper(error) => write!(f, "whisper kullanılamadı, Vosk devrede: {error}"),
+            Self::Llm(error) => write!(f, "yapay zekâ kullanılamadı: {error}"),
         }
     }
 }

@@ -99,16 +99,16 @@ pub struct Transcript {
     pub confidence: f32,
 }
 
-struct Running {
-    child: Child,
+pub(crate) struct Running {
+    pub(crate) child: Child,
     /// Closing it kills the server, even if Nyx itself dies.
-    _job: Job,
-    port: u16,
-    started: Instant,
-    ready: bool,
+    pub(crate) _job: Job,
+    pub(crate) port: u16,
+    pub(crate) started: Instant,
+    pub(crate) ready: bool,
 }
 
-struct Job(HANDLE);
+pub(crate) struct Job(pub(crate) HANDLE);
 
 impl Drop for Job {
     fn drop(&mut self) {
@@ -190,7 +190,7 @@ impl Server {
             return Ok(None);
         };
         // Still loading: this command takes Vosk's text and the server keeps warming for the next.
-        if !run.ready && !wait_ready(run, FINISH_WAIT)? {
+        if !run.ready && !wait_ready(run, FINISH_WAIT, READY_TIMEOUT)? {
             return Ok(None);
         }
         let pcm = &pcm[..pcm.len().min(MAX_AUDIO)];
@@ -250,7 +250,7 @@ fn spawn(exe: &Path, model: &Path) -> Result<Running, VoiceError> {
     })
 }
 
-fn job() -> Result<Job, VoiceError> {
+pub(crate) fn job() -> Result<Job, VoiceError> {
     unsafe {
         let job = Job(CreateJobObjectW(None, None).map_err(|error| fail(error.to_string()))?);
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -268,8 +268,13 @@ fn job() -> Result<Job, VoiceError> {
     }
 }
 
-/// `Ok(false)` when the server is still loading after `wait`; an error once it died or overran `READY_TIMEOUT`.
-fn wait_ready(run: &mut Running, wait: Duration) -> Result<bool, VoiceError> {
+/// `Ok(false)` when the server is still loading after `wait`; an error once it died or has loaded
+/// for longer than `limit`.
+pub(crate) fn wait_ready(
+    run: &mut Running,
+    wait: Duration,
+    limit: Duration,
+) -> Result<bool, VoiceError> {
     let deadline = Instant::now() + wait;
     loop {
         if let Ok(Some(status)) = run.child.try_wait() {
@@ -282,7 +287,7 @@ fn wait_ready(run: &mut Running, wait: Duration) -> Result<bool, VoiceError> {
             run.ready = true;
             return Ok(true);
         }
-        if run.started.elapsed() > READY_TIMEOUT {
+        if run.started.elapsed() > limit {
             return Err(fail("sunucu zamanında hazır olmadı"));
         }
         if Instant::now() >= deadline {
@@ -294,7 +299,7 @@ fn wait_ready(run: &mut Running, wait: Duration) -> Result<bool, VoiceError> {
 
 /// Free local VRAM budget of the adapter with the most dedicated memory (the discrete GPU on a
 /// hybrid laptop), as Windows reports it to this process.
-fn free_vram() -> Option<u64> {
+pub(crate) fn free_vram() -> Option<u64> {
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
         let adapter = (0..)
@@ -351,8 +356,20 @@ pub fn wav(pcm: &[i16]) -> Vec<u8> {
     out
 }
 
-/// One HTTP/1.1 request to 127.0.0.1; an empty body is sent as GET.
+/// One HTTP/1.1 request to 127.0.0.1 with a multipart body; an empty body is sent as GET.
 fn post(port: u16, path: &str, body: &[u8], timeout: Duration) -> Result<String, VoiceError> {
+    let multipart = format!("multipart/form-data; boundary={BOUNDARY}");
+    post_as(port, path, &multipart, body, timeout)
+}
+
+/// One HTTP/1.1 request to 127.0.0.1 with a body of `content_type`; an empty body is sent as GET.
+pub(crate) fn post_as(
+    port: u16,
+    path: &str,
+    content_type: &str,
+    body: &[u8],
+    timeout: Duration,
+) -> Result<String, VoiceError> {
     let io = |error: std::io::Error| fail(error.to_string());
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&address, timeout).map_err(io)?;
@@ -362,7 +379,7 @@ fn post(port: u16, path: &str, body: &[u8], timeout: Duration) -> Result<String,
         format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
     } else {
         format!(
-            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: multipart/form-data; boundary={BOUNDARY}\r\nContent-Length: {}\r\n\r\n",
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n",
             body.len()
         )
     };

@@ -1,0 +1,326 @@
+//! A small local language model behind a `llama-server` child on 127.0.0.1, for sentences the
+//! command rules do not know. It loads on the first such sentence and the caller unloads it once
+//! idle, so it costs no memory while unused. Its answer is untrusted text for the caller to check.
+
+use std::net::{Ipv4Addr, TcpListener};
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::System::JobObjects::AssignProcessToJobObject;
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+use crate::VoiceError;
+use crate::model::Artifact;
+use crate::whisper::{self, Running};
+
+/// Qwen2.5 1.5B Instruct, 4-bit: about 1.1 GB, a warm answer in about 0.1 s on the GPU.
+pub const MODEL: Artifact = Artifact {
+    url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+    size: 1_117_320_736,
+    sha256: "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+    archive: false,
+    root: None,
+};
+/// The CUDA 12.4 build; its CPU backends run the model when the GPU is busy or missing.
+pub const SERVER: Artifact = Artifact {
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13517/llama-b13517-bin-win-cuda-12.4-x64.zip",
+    size: 407_802_364,
+    sha256: "9f867ed14722186920fd93114cf781672926eef43184b1cf4074d5681a9c27cd",
+    archive: true,
+    root: None,
+};
+
+/// A load that needs the CUDA kernels compiled for a new GPU takes about 40 s once; later loads
+/// take under 2 s.
+const READY_TIMEOUT: Duration = Duration::from_secs(90);
+/// The model and a 2048-token context need about 1.3 GB of VRAM.
+const VRAM_NEEDED: u64 = 1_600 << 20;
+const PAUSE_AFTER_FAILURE: Duration = Duration::from_secs(60);
+/// The longest request body sent.
+const MAX_BODY: usize = 64 << 10;
+
+#[derive(Debug, Clone)]
+pub struct Paths {
+    pub model: PathBuf,
+    pub server: PathBuf,
+    /// The CUDA runtime DLLs whisper's build brings; without them the server runs on the CPU.
+    pub cuda: PathBuf,
+}
+
+impl Paths {
+    /// The default paths under `%LOCALAPPDATA%\GearTech\Nyx\models`.
+    pub fn new() -> Result<Self, VoiceError> {
+        Ok(Self::under(
+            &crate::local_app_data()?.join(r"GearTech\Nyx\models"),
+        ))
+    }
+
+    pub fn under(models: &Path) -> Self {
+        let whisper = whisper::Paths::under(models).server;
+        Self {
+            model: models.join("qwen2.5-1.5b-instruct-q4_k_m.gguf"),
+            server: models.join(r"llama.cpp-b13517-cuda\llama-server.exe"),
+            cuda: whisper.parent().map(Path::to_owned).unwrap_or_default(),
+        }
+    }
+
+    pub fn present(&self) -> bool {
+        self.model.is_file() && self.server.is_file()
+    }
+
+    /// Downloads and verifies the model and the server build unless they are there (about 1.5 GB).
+    pub fn ensure(&self) -> Result<(), VoiceError> {
+        crate::model::ensure(&MODEL, &self.model, &self.model)?;
+        let dest = self.server.parent().ok_or_else(|| {
+            VoiceError::Download(format!("üst klasör yok: {}", self.server.display()))
+        })?;
+        crate::model::ensure(&SERVER, dest, &self.server)
+    }
+}
+
+pub struct Llm {
+    paths: Paths,
+    /// The server and whether it runs on the GPU.
+    running: Option<(Running, bool)>,
+    last_used: Instant,
+    paused_until: Option<Instant>,
+}
+
+impl Llm {
+    pub fn new(paths: Paths) -> Self {
+        Self {
+            paths,
+            running: None,
+            last_used: Instant::now(),
+            paused_until: None,
+        }
+    }
+
+    pub fn loaded(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// How long ago the server last answered or started.
+    pub fn idle(&self) -> Duration {
+        self.last_used.elapsed()
+    }
+
+    pub fn stop(&mut self) {
+        if let Some((mut run, _)) = self.running.take() {
+            // Already exited is the only failure, and the job kills it on drop anyway.
+            let _ = run.child.kill();
+            let _ = run.child.wait();
+        }
+    }
+
+    /// Posts `body` to `/v1/chat/completions` and returns the reply's message text. `None` while
+    /// the server still loads after `timeout` or rests after a failure; it keeps loading for the
+    /// next sentence. `gpu` asks for the GPU, which is still skipped when short of free VRAM; a
+    /// change restarts the server.
+    pub fn chat(
+        &mut self,
+        body: &str,
+        gpu: bool,
+        timeout: Duration,
+    ) -> Result<Option<String>, VoiceError> {
+        if body.len() > MAX_BODY {
+            return Err(VoiceError::Llm("istek çok büyük".into()));
+        }
+        let result = self.try_chat(body, gpu, timeout);
+        self.last_used = Instant::now();
+        if result.is_err() {
+            self.stop();
+            self.paused_until = Some(Instant::now() + PAUSE_AFTER_FAILURE);
+        }
+        result.map_err(|error| match error {
+            VoiceError::Whisper(message) => VoiceError::Llm(message),
+            other => other,
+        })
+    }
+
+    fn try_chat(
+        &mut self,
+        body: &str,
+        gpu: bool,
+        timeout: Duration,
+    ) -> Result<Option<String>, VoiceError> {
+        let deadline = Instant::now() + timeout;
+        if self
+            .paused_until
+            .is_some_and(|until| Instant::now() < until)
+        {
+            return Ok(None);
+        }
+        let gpu = gpu
+            && self.paths.cuda.join("cudart64_12.dll").is_file()
+            && whisper::free_vram().is_none_or(|free| free >= VRAM_NEEDED);
+        if self
+            .running
+            .as_ref()
+            .is_some_and(|(_, on_gpu)| *on_gpu != gpu)
+        {
+            self.stop();
+        }
+        if self.running.is_none() {
+            self.running = Some((spawn(&self.paths, gpu)?, gpu));
+        }
+        let Some((run, _)) = self.running.as_mut() else {
+            return Ok(None);
+        };
+        let left = deadline.saturating_duration_since(Instant::now());
+        if !run.ready && !whisper::wait_ready(run, left, READY_TIMEOUT)? {
+            return Ok(None);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        let reply = whisper::post_as(
+            run.port,
+            "/v1/chat/completions",
+            "application/json",
+            body.as_bytes(),
+            left,
+        )?;
+        message(&reply).map(Some)
+    }
+}
+
+impl Drop for Llm {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// The first choice's message text of a chat completion.
+fn message(reply: &str) -> Result<String, VoiceError> {
+    let value: serde_json::Value =
+        serde_json::from_str(reply).map_err(|error| VoiceError::Llm(format!("JSON: {error}")))?;
+    value["choices"][0]["message"]["content"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| VoiceError::Llm("yanıtta metin yok".into()))
+}
+
+fn spawn(paths: &Paths, gpu: bool) -> Result<Running, VoiceError> {
+    for path in [&paths.server, &paths.model] {
+        if !path.is_file() {
+            return Err(VoiceError::ModelMissing(path.to_owned()));
+        }
+    }
+    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .and_then(|listener| listener.local_addr())
+        .map_err(|error| VoiceError::Llm(format!("boş port yok: {error}")))?
+        .port();
+    let job = whisper::job()?;
+    let mut command = Command::new(&paths.server);
+    command
+        .arg("--model")
+        .arg(&paths.model)
+        .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+        // One short sentence at a time; no web page and no prompt cache kept in RAM.
+        .args(["--ctx-size", "2048", "--parallel", "1", "--threads", "6"])
+        .args(["--no-ui", "--cache-ram", "0", "--log-disable"])
+        // Its own folder holds the ggml DLLs; nothing is loaded from Nyx's directory.
+        .current_dir(paths.server.parent().unwrap_or(&paths.server))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0);
+    if gpu {
+        // The CUDA backend finds its runtime on PATH, so whisper's copy is not downloaded twice.
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut joined = paths.cuda.clone().into_os_string();
+        joined.push(";");
+        joined.push(path);
+        command.env("PATH", joined).args(["--n-gpu-layers", "99"]);
+    } else {
+        command.args(["--device", "none", "--n-gpu-layers", "0"]);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| VoiceError::Llm(format!("{}: {error}", paths.server.display())))?;
+    // SAFETY: the child's handle lives as long as `child`.
+    if let Err(error) = unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())) } {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(VoiceError::Llm(format!("iş nesnesi: {error}")));
+    }
+    Ok(Running {
+        child,
+        _job: job,
+        port,
+        started: Instant::now(),
+        ready: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_gives_its_message_or_an_error() {
+        assert_eq!(
+            message(r#"{"choices":[{"message":{"content":"{\"intent\":\"none\"}"}}]}"#).unwrap(),
+            r#"{"intent":"none"}"#
+        );
+        for bad in [
+            "",
+            "{}",
+            r#"{"choices":[]}"#,
+            r#"{"choices":[{"message":{"content":1}}]}"#,
+        ] {
+            assert!(message(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn missing_files_and_huge_bodies_fail_without_a_process() {
+        let nowhere = Path::new(r"C:\nowhere");
+        let mut llm = Llm::new(Paths::under(nowhere));
+        assert!(!llm.paths.present());
+        assert!(matches!(
+            llm.chat("{}", false, Duration::from_secs(1)),
+            Err(VoiceError::ModelMissing(_))
+        ));
+        assert!(!llm.loaded());
+        let huge = "x".repeat(MAX_BODY + 1);
+        assert!(matches!(
+            llm.chat(&huge, false, Duration::from_secs(1)),
+            Err(VoiceError::Llm(_))
+        ));
+    }
+
+    #[test]
+    #[ignore = "needs llama-server and the Qwen model under %LOCALAPPDATA%\\GearTech\\Nyx\\models"]
+    fn answers_on_the_cpu_and_the_gpu() {
+        let paths = Paths::new().unwrap();
+        paths.ensure().expect("download");
+        let body = serde_json::json!({
+            "messages": [{"role": "user", "content": "Sadece 'evet' yaz."}],
+            "temperature": 0,
+            "max_tokens": 8,
+        })
+        .to_string();
+        for gpu in [false, true] {
+            let mut llm = Llm::new(paths.clone());
+            let started = Instant::now();
+            let reply = llm.chat(&body, gpu, READY_TIMEOUT).expect("chat");
+            let first = started.elapsed();
+            let started = Instant::now();
+            llm.chat(&body, gpu, Duration::from_secs(4)).expect("chat");
+            println!(
+                "gpu {gpu}: first {first:?}, warm {:?}, {reply:?}",
+                started.elapsed()
+            );
+            assert!(reply.is_some_and(|r| r.to_lowercase().contains("evet")));
+            llm.stop();
+            assert!(!llm.loaded());
+        }
+    }
+}
