@@ -3,7 +3,17 @@
 //! the main thread, where Nyx shows them and the command runs. No audio is kept and no transcript
 //! is written anywhere.
 
-use std::{cell::RefCell, path::PathBuf, thread, time::Duration};
+use std::{
+    cell::RefCell,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::RecvTimeoutError,
+    },
+    thread,
+    time::Duration,
+};
 
 use nyx_intent::Intents;
 use nyx_light::{app, ui::NyxState};
@@ -18,6 +28,8 @@ use crate::{
 
 /// How long an answer or a failure stays in the pill.
 const SHOW: Duration = Duration::from_secs(3);
+/// How often a relay with no events looks whether the app ends.
+const RELAY_CHECK: Duration = Duration::from_millis(100);
 /// How long nothing may cover the screen before whisper takes the GPU back.
 const GPU_BACK: Duration = Duration::from_secs(2);
 const SCENE_NOTE: &str = "Sahneler sesle seçilemiyor: ";
@@ -70,6 +82,10 @@ struct Speech {
     save_error: String,
     /// Engines being dropped on threads of their own; each lets go of Win+Alt+N when it ends.
     retiring: Vec<thread::JoinHandle<()>>,
+    /// The threads that start engines and pass their events on; joined at the end.
+    relays: Vec<thread::JoinHandle<()>>,
+    /// Set at the end, so every relay stops within [`RELAY_CHECK`] of it.
+    quitting: Arc<AtomicBool>,
     intents: Option<Intents>,
 }
 
@@ -98,13 +114,16 @@ pub fn start(prefs: PathBuf) {
 
 /// Stops the engine at the end; waits for its threads, so only after the event loop.
 pub fn stop() {
-    let (voice, retiring) = with(|s| {
+    let (voice, threads) = with(|s| {
         s.generation += 1;
-        (s.voice.take(), std::mem::take(&mut s.retiring))
+        s.quitting.store(true, Ordering::Release);
+        let mut threads = std::mem::take(&mut s.retiring);
+        threads.append(&mut s.relays);
+        (s.voice.take(), threads)
     });
     drop(voice);
-    for engine in retiring {
-        let _ = engine.join();
+    for thread in threads {
+        let _ = thread.join();
     }
 }
 
@@ -185,12 +204,19 @@ fn launch() {
         s.whisper = whisper;
         s.note.clear();
         s.retiring.retain(|engine| !engine.is_finished());
+        s.relays.retain(|relay| !relay.is_finished());
         s.generation += 1;
         s.starting = present;
         s.vosk = Some((config.library.clone(), config.model_dir.clone()));
-        Some((s.generation, std::mem::take(&mut s.retiring)))
+        // Without models nothing starts, and the engines still being dropped stay listed.
+        let retiring = if present {
+            std::mem::take(&mut s.retiring)
+        } else {
+            Vec::new()
+        };
+        Some((s.generation, retiring, s.quitting.clone()))
     });
-    let Some((generation, retiring)) = generation else {
+    let Some((generation, retiring, quitting)) = generation else {
         // The start under way is taken once it answers, if voice is still on then.
         if with(|s| s.starting) {
             engine(Engine::Starting);
@@ -209,23 +235,39 @@ fn launch() {
             for engine in retiring {
                 let _ = engine.join();
             }
-            relay(generation, config);
+            if !quitting.load(Ordering::Acquire) {
+                relay(generation, config, &quitting);
+            }
         });
-    if let Err(e) = spawned {
-        with(|s| s.starting = false);
-        engine(Engine::Failed(e.to_string()));
+    match spawned {
+        Ok(relay) => with(|s| s.relays.push(relay)),
+        Err(e) => {
+            with(|s| s.starting = false);
+            engine(Engine::Failed(e.to_string()));
+        }
     }
 }
 
-/// Starts the engine and hands its events to the main thread until it stops.
-fn relay(generation: u64, config: Config) {
+/// Starts the engine and hands its events to the main thread until it stops or the app ends.
+fn relay(generation: u64, config: Config, quitting: &AtomicBool) {
     match Voice::start(config) {
+        // The app ended while it started: nobody would take it.
+        Ok((voice, _)) if quitting.load(Ordering::Acquire) => drop(voice),
         Ok((voice, events)) => {
             // Fails only while the app quits, and then the voice is dropped here.
             let _ = slint::invoke_from_event_loop(move || adopt(generation, voice));
-            for event in events {
-                if slint::invoke_from_event_loop(move || heard(generation, event)).is_err() {
-                    break;
+            // shortcut: a voice handed over just as the loop ended lives on in its unrun
+            // closure until the process exits; whisper's job object still ends with it.
+            while !quitting.load(Ordering::Acquire) {
+                match events.recv_timeout(RELAY_CHECK) {
+                    Ok(event) => {
+                        if slint::invoke_from_event_loop(move || heard(generation, event)).is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break,
                 }
             }
         }
@@ -820,10 +862,6 @@ mod tests {
 
     #[test]
     fn the_end_waits_for_engines_still_being_dropped() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        };
         reset();
         let done = Arc::new(AtomicBool::new(false));
         let flag = done.clone();
@@ -835,6 +873,21 @@ mod tests {
         stop();
         assert!(done.load(Ordering::Acquire));
         assert!(with(|s| s.retiring.is_empty()));
+        reset();
+    }
+
+    #[test]
+    fn the_end_stops_and_waits_for_the_relays() {
+        reset();
+        let quitting = with(|s| s.quitting.clone());
+        let relay = thread::spawn(move || {
+            while !quitting.load(Ordering::Acquire) {
+                thread::sleep(RELAY_CHECK);
+            }
+        });
+        with(|s| s.relays.push(relay));
+        stop();
+        assert!(with(|s| s.relays.is_empty()));
         reset();
     }
 
