@@ -106,6 +106,11 @@ pub fn speaking() -> bool {
     with(|s| s.speaker.as_ref().is_some_and(Speaker::speaking))
 }
 
+/// How loud the voice heard now is, 0..1, for a mouth to follow; 0 while Nyx is silent.
+pub fn level() -> f32 {
+    with(|s| s.speaker.as_ref().map_or(0.0, Speaker::level))
+}
+
 pub fn enabled() -> bool {
     with(|s| s.prefs.on)
 }

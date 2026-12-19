@@ -1062,6 +1062,18 @@ fn pulse(live: &Live) {
         live.level.set(level.max(0.0));
         island.set_level(level);
     }
+    // The mouths follow the voice only while Nyx speaks; silent, they shut once.
+    let voice = if island.get_nyx() == NyxState::Speaking {
+        crate::speech::level()
+    } else {
+        0.0
+    };
+    if voice > 0.0 || island.get_voice() != 0.0 {
+        island.set_voice(girl::mouth(voice));
+    }
+    if let Some(sprite) = live.girl.borrow_mut().as_mut() {
+        sprite.speak(voice);
+    }
     let shown = view(live);
     let drowsy = shown == IslandState::Panel && live.last_input.get().elapsed() >= DROWSY;
     if island.get_drowsy() != drowsy {

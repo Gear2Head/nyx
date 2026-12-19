@@ -307,7 +307,11 @@ fn animate(mate: &Mate, shown: Result<Option<slint::Image>, nyx_mate::ManifestEr
             let wait = due.saturating_duration_since(Instant::now());
             mate.frames.start(TimerMode::SingleShot, wait, || {
                 if let Some(mate) = current() {
-                    let shown = mate.sprite.borrow_mut().tick(Instant::now());
+                    let shown = {
+                        let mut sprite = mate.sprite.borrow_mut();
+                        sprite.speak(crate::speech::level());
+                        sprite.tick(Instant::now())
+                    };
                     animate(&mate, shown);
                 }
             });
