@@ -2740,6 +2740,7 @@ dependencies = [
  "lantern-game",
  "nyx-intent",
  "nyx-light",
+ "nyx-mate",
  "nyx-voice",
  "serde",
  "serde_json",

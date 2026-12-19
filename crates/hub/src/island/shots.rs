@@ -9,6 +9,7 @@ use std::{
 
 use image::{ImageBuffer, Rgba};
 use nyx_light::ui::{Island, IslandWindow, NyxState};
+use nyx_mate::{MateState, Tier, ui::MateWindow};
 use slint::{
     Color, ComponentHandle, Image as SlintImage, LogicalPosition, ModelRc, PhysicalSize,
     PlatformError, Rgba8Pixel, SharedPixelBuffer, VecModel,
@@ -21,7 +22,9 @@ use slint::{
 };
 
 use super::{
-    Reveal,
+    GIRL_SLOT, Reveal, girl,
+    girl::Sprite,
+    mate::{self, Move},
     spring::{
         COMPACT, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, Shape,
         VOICE,
@@ -387,6 +390,36 @@ fn island_shots() {
         .dispatch_event(WindowEvent::PointerExited);
     i.set_tick(200);
 
+    // The girl skin in the panel, at the tier each scale picks.
+    for scale in [1.0, 1.5, 2.0] {
+        let (tier, k) = girl::tier(GIRL_SLOT, scale);
+        for (name, nyx, listening, drowsy) in [
+            ("idle", NyxState::Idle, false, false),
+            ("listening", NyxState::Idle, true, false),
+            ("thinking", NyxState::Thinking, false, false),
+            ("speaking", NyxState::Speaking, false, false),
+            ("happy", NyxState::Happy, false, false),
+            ("error", NyxState::Error, false, false),
+            ("sleeping", NyxState::Idle, false, true),
+        ] {
+            i.set_nyx(nyx);
+            i.set_listening(listening);
+            i.set_drowsy(drowsy);
+            i.set_line("".into());
+            let state = girl::clip(girl::mood(nyx, listening, drowsy));
+            let (sprite, sheet) = Sprite::new(tier, state, Instant::now()).unwrap();
+            i.set_girl_scale(k as i32);
+            super::wear(&i, &sprite, Some(sheet));
+            let file = format!("girl-panel-{name}-{}", tier.size());
+            rig.save(&file, w, h, scale, DARK, "dark");
+            rig.save(&file, w, h, scale, LIGHT, "light");
+        }
+    }
+    i.set_girl(false);
+    i.set_nyx(NyxState::Idle);
+    i.set_listening(false);
+    i.set_drowsy(false);
+
     // Springs stepped at 60 Hz as the island does, the content fading as it would.
     let times = |from: Shape, to: Shape, open: bool, out: bool| {
         let mut m = Motion::at(from);
@@ -429,5 +462,62 @@ fn island_shots() {
         );
         let frames: Vec<_> = picks.iter().map(|&p| (all[p].0, view, all[p].1)).collect();
         rig.strip(&format!("{name}-strip"), &frames);
+    }
+
+    // The desktop mate's window: her moments with their bubbles, and her fall.
+    let desk = MateWindow::new().unwrap();
+    desk.show().unwrap();
+    let (dw, dh) = mate::SIZE;
+    let heard = "Işıkları mavi yap";
+    let long = "Salondaki ışıkları yavaşça mora çevirip parlaklığı yüzde kırka indir ve müziği biraz aç lütfen hemen şimdi";
+    for scale in [1.0f32, 1.5] {
+        let moments: [(&str, MateState, &str, &str, f32); 7] = [
+            ("listening", MateState::Listening, "", "Dinliyorum…", 0.0),
+            ("thinking", MateState::Thinking, heard, "Düşünüyorum…", 0.0),
+            (
+                "happy",
+                MateState::Playful,
+                heard,
+                "Işıklar maviye döndü.",
+                0.0,
+            ),
+            (
+                "error",
+                MateState::Surprised,
+                "nabıyon",
+                "Anlamadım: «nabıyon»",
+                0.0,
+            ),
+            ("long", MateState::Talking, long, long, 0.0),
+            (
+                "falling",
+                MateState::Surprised,
+                "",
+                "",
+                mate::lift(Move::Fall, mate::FALL / 3, dh).0,
+            ),
+            (
+                "bounce",
+                MateState::Surprised,
+                "",
+                "",
+                mate::lift(Move::Fall, mate::FALL * 17 / 20, dh).0,
+            ),
+        ];
+        for (name, state, said, reply, lift) in moments {
+            let (sprite, sheet) = Sprite::new(Tier::S64, state, Instant::now()).unwrap();
+            let size = sprite.size() as i32;
+            desk.set_frame_w(size);
+            desk.set_frame_h(size);
+            desk.set_px((mate::ZOOM * scale).round().max(1.0) / scale);
+            desk.set_sheet(sheet);
+            desk.set_overlay(state.overlay().into());
+            desk.set_anchors(sprite.manifest().clip(state).anchors().into());
+            desk.set_user_text(mate::cut(said, mate::MAX_SAID).into());
+            desk.set_reply_text(mate::cut(reply, mate::MAX_REPLY).into());
+            desk.set_drop(-lift);
+            rig.save(&format!("desk-mate-{name}"), dw, dh, scale, DARK, "dark");
+            rig.save(&format!("desk-mate-{name}"), dw, dh, scale, LIGHT, "light");
+        }
     }
 }

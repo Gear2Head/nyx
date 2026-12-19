@@ -176,7 +176,7 @@ export component NyxMate {
     in property <string> reply-text;
     in property <length> bubble-width: 200px;
     callback clicked();
-    property <length> px: max(1, root.scale) * 1px;
+    in property <length> px: max(1, root.scale) * 1px;
     property <length> cell: max(1, Math.floor(root.frame-w / 32)) * root.px;
     property <length> fine: max(1px, root.cell / 2);
     property <int> arcs-shown: max(1, Math.ceil(Math.clamp(root.level, 0, 1) * 3));
