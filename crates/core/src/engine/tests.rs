@@ -495,6 +495,40 @@ fn the_scan_goes_on_while_another_saved_light_is_still_looked_for() {
 }
 
 #[test]
+fn a_saved_light_of_known_type_dials_at_once_while_the_other_is_scanned_for() {
+    let random = Some(AddressType::Random);
+    let (unknown, known) = (LAMP, OTHER);
+    // Saved lights start in list order, so both orders are tried.
+    for unknown_first in [true, false] {
+        let mut rig = Rig::with(|s| {
+            let (a, b) = (saved_lamp(unknown, None), saved_lamp(known, random));
+            s.devices
+                .extend(if unknown_first { [a, b] } else { [b, a] });
+        });
+        rig.core.connect_known(rig.now);
+        let dial = Call::Connect(known, random, rig.attempt(known));
+        let expected = if unknown_first {
+            // The scan for the other light is not stopped by this dial.
+            vec![Call::Scan(true), dial]
+        } else {
+            vec![Call::Scan(false), dial, Call::Scan(true)]
+        };
+        assert_eq!(rig.take(), expected);
+        assert!(rig.core.links[&unknown].hunting);
+        assert_eq!(rig.core.scan_for, Some(ScanFor::Saved));
+        rig.event(BleEvent::ScanStarted);
+        rig.answer(known, Some(NO_RESPONSE));
+        rig.run(100);
+        rig.take();
+        rig.see(unknown, "ELK-BLEDOM");
+        let attempt = rig.attempt(unknown);
+        let public = Some(AddressType::Public);
+        let dialled = [Call::Scan(false), Call::Connect(unknown, public, attempt)];
+        assert_eq!(rig.take(), dialled);
+    }
+}
+
+#[test]
 fn any_failure_of_a_light_of_unknown_type_scans_for_it() {
     let mut rig = Rig::with(|s| s.devices.push(saved_lamp(LAMP, None)));
     rig.core.connect(LAMP);

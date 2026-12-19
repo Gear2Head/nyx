@@ -312,9 +312,15 @@ fn start_watcher(
         },
     ))?;
     let ended = sink.clone();
+    // Weak, so that the watcher held in `shared` does not keep `shared` alive.
+    let owner = Arc::downgrade(shared);
     let stopped = watcher.Stopped(&TypedEventHandler::new(
         move |_: Ref<BluetoothLEAdvertisementWatcher>,
               args: Ref<BluetoothLEAdvertisementWatcherStoppedEventArgs>| {
+            // A replaced or stopped scan must not end the one that runs now.
+            if !owner.upgrade().is_some_and(|s| is_current(&s, number)) {
+                return Ok(());
+            }
             let error = match args.ok()?.Error()? {
                 BluetoothError::Success => None,
                 BluetoothError::RadioNotAvailable => Some(BleError::Radio(Radio::Off)),
@@ -328,24 +334,29 @@ fn start_watcher(
             Ok(())
         },
     ))?;
-    watcher.Start()?;
-    let mut started = Scan {
-        cancel: steps.signal.clone(),
-        watcher: Some((watcher, received, stopped)),
-    };
-    let wanted = {
+    let kept = {
         let mut scan = lock(&shared.scan);
         let (current, slot) = &mut *scan;
         let slot = slot.as_mut().filter(|_| *current == number);
-        slot.map(|slot| slot.watcher = started.watcher.take())
-            .is_some()
+        let handlers = (watcher.clone(), received, stopped);
+        slot.map(|slot| slot.watcher = Some(handlers)).is_some()
     };
-    // Stops the watcher outside the lock when the scan was stopped meanwhile.
-    drop(started);
-    if wanted {
-        sink(BleEvent::ScanStarted);
+    if !kept {
+        return Ok(()); // Stopped meanwhile; the unstarted watcher is simply released.
+    }
+    // Sent before the start, so that an immediate stop is never reported ahead of it.
+    sink(BleEvent::ScanStarted);
+    watcher.Start()?;
+    // A stop between storing and starting met an unstarted watcher.
+    if !is_current(shared, number) {
+        let _ = watcher.Stop();
     }
     Ok(())
+}
+
+fn is_current(shared: &Shared, number: u64) -> bool {
+    let scan = lock(&shared.scan);
+    scan.0 == number && scan.1.is_some()
 }
 
 struct Opened {
@@ -373,7 +384,6 @@ fn open(
             },
         ),
     })?;
-    let id = device.BluetoothDeviceId()?;
     // Built first, so that any failure below closes what is already open.
     let mut connection = Connection {
         device,
@@ -382,6 +392,7 @@ fn open(
         characteristic: None,
         token: None,
     };
+    let id = connection.device.BluetoothDeviceId()?;
     // Without it Windows may drop a link that is idle between commands.
     let session = connection
         .session
@@ -486,11 +497,7 @@ impl Transport for WinRt {
         let spawned = self.spawn(move |shared, sink| {
             if let Err(e) = start_watcher(&steps, number, shared, sink) {
                 // A scan stopped on purpose has nothing to report.
-                let wanted = {
-                    let scan = lock(&shared.scan);
-                    scan.0 == number && scan.1.is_some()
-                };
-                if wanted {
+                if is_current(shared, number) {
                     sink(BleEvent::ScanStopped(Some(e)));
                 }
             }
