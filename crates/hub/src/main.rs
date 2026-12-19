@@ -3,11 +3,13 @@
 
 #![windows_subsystem = "windows"]
 
+mod command;
 mod island;
 mod platform;
 mod settings;
 mod shell;
 mod tray;
+mod voice;
 mod win;
 
 use std::path::PathBuf;
@@ -68,13 +70,15 @@ fn run(options: &Options) -> Result<(), String> {
     .map_err(|e| format!("Bildirim alanı simgesi eklenemedi: {e}"))?;
     let prefs = HubPrefs::path(&source);
     shell::start_light(source, LANTERN)?;
-    island::start(prefs);
+    island::start(prefs.clone());
+    voice::start(prefs);
     if !options.tray {
         shell::open(None);
     }
     let looped = slint::run_event_loop_until_quit();
     drop(tray);
     shell::close();
+    voice::stop();
     island::stop();
     let saved = App::stop();
     looped.map_err(|e| format!("Uygulama beklenmedik şekilde durdu: {e}"))?;
