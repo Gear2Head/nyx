@@ -822,6 +822,9 @@ fn sample(live: &Live) {
     island.set_cpu(system::percent(now.cpu).into());
     island.set_cpu_level(system::level(now.cpu));
     island.set_cpu_share(now.cpu.unwrap_or(0.0) / 100.0);
+    island.set_gpu(system::percent(now.gpu).into());
+    island.set_gpu_level(system::level(now.gpu));
+    island.set_gpu_share(now.gpu.unwrap_or(0.0) / 100.0);
     island.set_ghz(system::ghz(now.ghz).into());
     let ram = system::share(now.ram);
     island.set_ram(system::percent(ram).into());

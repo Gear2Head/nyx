@@ -94,6 +94,10 @@ export global Island {
     in property <string> cpu: "—";
     in property <int> cpu-level: -1;
     in property <float> cpu-share;
+    // The busiest graphics engine; no temperature, Windows gives none without a driver's tools.
+    in property <string> gpu: "—";
+    in property <int> gpu-level: -1;
+    in property <float> gpu-share;
     in property <string> ghz: "—";
     in property <string> ram: "—";
     in property <int> ram-level: -1;
@@ -807,8 +811,8 @@ component Panel {
     // System: three rings; a click on them opens the details under the panel.
     for row[i] in [
         { name: "CPU", value: Island.cpu, level: Island.cpu-level, share: Island.cpu-share },
+        { name: "GPU", value: Island.gpu, level: Island.gpu-level, share: Island.gpu-share },
         { name: "RAM", value: Island.ram, level: Island.ram-level, share: Island.ram-share },
-        { name: "Disk", value: Island.disk, level: Island.disk-level, share: Island.disk-share },
     ]: Rectangle {
         x: 664px + i * 42px;
         y: 22px;
