@@ -1,6 +1,7 @@
 //! The desktop mate: with the girl skin on, she drops out of the notch when a command begins,
 //! shows what was said and Nyx's answer in bubbles, and climbs back [`STAY`] after Nyx went idle.
-//! Gone, nothing of her is left: no window, no timer, no strip.
+//! Gone, nothing of her is left: no window, no timer, no strip. Dragged elsewhere, she comes
+//! down there from then on; a double-click sends her back under the island.
 
 use std::{
     cell::{Cell, RefCell},
@@ -13,6 +14,11 @@ use lantern_game::foreground;
 use nyx_light::ui::NyxState;
 use nyx_mate::{MateState, Tier, ui::MateWindow};
 use slint::{ComponentHandle, Timer, TimerMode};
+use windows::Win32::{
+    Foundation::{POINT, RECT},
+    Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO},
+    UI::WindowsAndMessaging::GetCursorPos,
+};
 
 use super::{
     NOTE, front, girl,
@@ -39,6 +45,8 @@ const ZOOM: f32 = 2.0;
 /// The most of what was said and of the answer a bubble shows, in characters.
 pub(super) const MAX_SAID: usize = 60;
 pub(super) const MAX_REPLY: usize = 90;
+/// How far the pointer moves, in DIP, before a press on her is a drag and no longer a click.
+const SLOP: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Move {
@@ -60,10 +68,21 @@ struct Mate {
     /// Tells her of full-screen windows while the island, which otherwise does, is off.
     watch: RefCell<Option<front::Watch>>,
     calm: bool,
+    /// The press on her: where the pointer and her window were, and whether it became a drag.
+    grab: Cell<Option<Grab>>,
+}
+
+#[derive(Clone, Copy)]
+struct Grab {
+    pointer: (i32, i32),
+    origin: (i32, i32),
+    moved: bool,
 }
 
 thread_local! {
     static MATE: RefCell<Option<Rc<Mate>>> = const { RefCell::new(None) };
+    /// Where the user left her, from `hub.json`; see [`crate::settings::HubPrefs::mate_at`].
+    static AT: Cell<Option<(f32, f32)>> = const { Cell::new(None) };
 }
 
 fn current() -> Option<Rc<Mate>> {
@@ -123,6 +142,39 @@ pub(super) fn lift(motion: Move, t: Duration, height: f32) -> (f32, bool) {
     }
 }
 
+/// Where her window's top-left corner goes for a `share` of the free room in `work`, in physical
+/// pixels; shares outside 0..1 are pulled in, so she is always whole on screen.
+pub(super) fn spot(work: RECT, size: (i32, i32), share: (f32, f32)) -> (i32, i32) {
+    let along = |lo: i32, hi: i32, len: i32, share: f32| {
+        let share = if share.is_nan() {
+            0.5
+        } else {
+            share.clamp(0.0, 1.0)
+        };
+        lo + ((hi - lo - len).max(0) as f32 * share).round() as i32
+    };
+    (
+        along(work.left, work.right, size.0, share.0),
+        along(work.top, work.bottom, size.1, share.1),
+    )
+}
+
+/// The share of the free room in `work` her window at `origin` stands at; the reverse of [`spot`].
+pub(super) fn share(work: RECT, size: (i32, i32), origin: (i32, i32)) -> (f32, f32) {
+    let along = |lo: i32, hi: i32, len: i32, at: i32| {
+        let room = hi - lo - len;
+        if room > 0 {
+            ((at - lo) as f32 / room as f32).clamp(0.0, 1.0)
+        } else {
+            0.5
+        }
+    };
+    (
+        along(work.left, work.right, size.0, origin.0),
+        along(work.top, work.bottom, size.1, origin.1),
+    )
+}
+
 /// At most `max` characters of `text`, with an ellipsis when cut.
 pub(super) fn cut(text: &str, max: usize) -> String {
     let mut out: String = text.chars().take(max).collect();
@@ -177,6 +229,11 @@ pub fn said(text: &str) {
     }
 }
 
+/// Where the user left her last time, read with the island's other choices.
+pub fn remember(at: Option<(f32, f32)>) {
+    AT.set(at);
+}
+
 /// A full-screen window came; she goes at once.
 pub fn covered(covered: bool) {
     if covered {
@@ -220,15 +277,112 @@ pub fn dismiss() {
     nyx_light::win::trim_memory();
 }
 
-fn summon() -> Result<Rc<Mate>, String> {
+/// Her window's place on the primary monitor and its scale: where the user left her, or just
+/// under the island.
+fn place() -> Result<((i32, i32), f32), String> {
     let monitor = foreground::primary_monitor();
     let area = foreground::monitor_rect(monitor).ok_or("ekran bulunamadı")?;
     let scale = super::dpi(monitor) as f32 / 96.0;
-    let (width, _) = layered::pixels(scale, SIZE);
-    let origin = (
-        area.left + (area.right - area.left - width as i32) / 2,
-        area.top,
-    );
+    let (width, height) = layered::pixels(scale, SIZE);
+    let size = (width as i32, height as i32);
+    let origin = match (AT.get(), work_area(monitor)) {
+        (Some(at), Some(work)) => spot(work, size, at),
+        _ => (area.left + (area.right - area.left - size.0) / 2, area.top),
+    };
+    Ok((origin, scale))
+}
+
+/// The monitor without the taskbar, in physical pixels, or `None` once it is unplugged.
+fn work_area(monitor: HMONITOR) -> Option<RECT> {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `info` is a live local of the given size.
+    unsafe { GetMonitorInfoW(monitor, &mut info) }
+        .as_bool()
+        .then_some(info.rcWork)
+}
+
+fn pointer() -> Option<(i32, i32)> {
+    let mut at = POINT::default();
+    // SAFETY: `at` is a live local.
+    unsafe { GetCursorPos(&mut at) }.ok()?;
+    Some((at.x, at.y))
+}
+
+fn grabbed() {
+    let Some(mate) = current() else { return };
+    let grab = pointer().map(|pointer| Grab {
+        pointer,
+        origin: mate.layered.origin(),
+        moved: false,
+    });
+    mate.grab.set(grab);
+}
+
+/// Her window follows the pointer once it left the slop, kept whole on the work area.
+fn dragged() {
+    let Some(mate) = current() else { return };
+    let (Some(mut grab), Some(now)) = (mate.grab.get(), pointer()) else {
+        return;
+    };
+    let (dx, dy) = (now.0 - grab.pointer.0, now.1 - grab.pointer.1);
+    let slop = SLOP * mate.layered.scale();
+    grab.moved |= (dx as f32).hypot(dy as f32) > slop;
+    mate.grab.set(Some(grab));
+    let Some(work) = work_area(foreground::primary_monitor()) else {
+        return;
+    };
+    if grab.moved {
+        let size = size(&mate);
+        let wanted = (grab.origin.0 + dx, grab.origin.1 + dy);
+        mate.layered
+            .move_to(spot(work, size, share(work, size, wanted)));
+    }
+}
+
+/// A drag that ended is kept for the next time she comes down.
+fn dropped() {
+    let Some(mate) = current() else { return };
+    if !mate.grab.get().is_some_and(|g| g.moved) {
+        return;
+    }
+    let Some(work) = work_area(foreground::primary_monitor()) else {
+        return;
+    };
+    keep(Some(share(work, size(&mate), mate.layered.origin())));
+}
+
+/// A press that did not drag her asks Nyx to listen.
+fn clicked() {
+    if current().is_some_and(|mate| !mate.grab.get().is_some_and(|g| g.moved)) {
+        crate::voice::mic();
+    }
+}
+
+/// Sends her back under the island and forgets where she was left.
+fn reset() {
+    keep(None);
+    if let (Some(mate), Ok((origin, _))) = (current(), place()) {
+        mate.layered.move_to(origin);
+    }
+}
+
+fn keep(at: Option<(f32, f32)>) {
+    AT.set(at);
+    if let Err(e) = super::save(|prefs| prefs.mate_at = at) {
+        NOTE.set(e);
+    }
+}
+
+fn size(mate: &Mate) -> (i32, i32) {
+    let (w, h) = layered::pixels(mate.layered.scale(), SIZE);
+    (w as i32, h as i32)
+}
+
+fn summon() -> Result<Rc<Mate>, String> {
+    let (origin, scale) = place()?;
     let layered = Layered::mate(scale, origin, SIZE, on_event)?;
     let window = platform::island(layered.clone(), MateWindow::new).map_err(|e| e.to_string())?;
     // Surprised as she drops, then she listens.
@@ -237,7 +391,11 @@ fn summon() -> Result<Rc<Mate>, String> {
     fit(&window, &sprite, layered.scale());
     window.set_sheet(sheet);
     let shown = sprite.show(MateState::Listening, Instant::now());
-    window.on_clicked(crate::voice::mic);
+    window.on_clicked(clicked);
+    window.on_grabbed(grabbed);
+    window.on_dragged(dragged);
+    window.on_dropped(dropped);
+    window.on_reset(reset);
     window.show().map_err(|e| e.to_string())?;
     layered.show_box(SIZE.0, SIZE.1);
     let mate = Rc::new(Mate {
@@ -250,6 +408,7 @@ fn summon() -> Result<Rc<Mate>, String> {
         leaving: Cell::new(false),
         watch: RefCell::new(None),
         calm: !nyx_light::win::animations_enabled(),
+        grab: Cell::new(None),
     });
     MATE.set(Some(mate.clone()));
     watch_alone();
@@ -474,6 +633,52 @@ mod tests {
             reply(NyxState::Error, &long).unwrap().chars().count(),
             MAX_REPLY + 1
         );
+    }
+
+    #[test]
+    fn her_spot_is_kept_as_a_share_and_stays_whole_on_screen() {
+        let work = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1040,
+        };
+        let size = (216, 290);
+        assert_eq!(spot(work, size, (0.0, 0.0)), (-1920, 0));
+        assert_eq!(spot(work, size, (1.0, 1.0)), (-216, 750));
+        assert_eq!(spot(work, size, (0.5, 0.5)), (-1068, 375));
+        for (wild, want) in [
+            ((-3.0, 9.0), (-1920, 750)),
+            ((f32::NAN, f32::INFINITY), (-1068, 750)),
+            ((f32::NEG_INFINITY, f32::NAN), (-1920, 375)),
+        ] {
+            assert_eq!(spot(work, size, wild), want, "{wild:?}");
+        }
+        for origin in [(-1920, 0), (-216, 750), (-1000, 123)] {
+            assert_eq!(spot(work, size, share(work, size, origin)), origin);
+        }
+        // Dragged past an edge, she stops at it.
+        assert_eq!(spot(work, size, share(work, size, (500, -80))), (-216, 0));
+        // A new resolution keeps her side and height.
+        let small = RECT {
+            left: 0,
+            top: 0,
+            right: 1280,
+            bottom: 680,
+        };
+        assert_eq!(
+            spot(small, size, share(work, size, (-216, 750))),
+            (1064, 390)
+        );
+        // A work area smaller than her window puts her at its middle.
+        let tiny = RECT {
+            left: 0,
+            top: 0,
+            right: 100,
+            bottom: 100,
+        };
+        assert_eq!(share(tiny, size, (7, 7)), (0.5, 0.5));
+        assert_eq!(spot(tiny, size, (1.0, 0.0)), (0, 0));
     }
 
     #[test]

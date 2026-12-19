@@ -234,6 +234,7 @@ pub fn start(prefs: PathBuf) {
     let chosen = HubPrefs::load(&prefs);
     let on = chosen.island;
     GIRL.set(chosen.mascot == Skin::Girl);
+    mate::remember(chosen.mate_at);
     PREFS.set(Some(prefs));
     let shown = if on { create() } else { Ok(()) };
     ON.set(on && shown.is_ok());

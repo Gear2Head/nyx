@@ -36,8 +36,8 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Input::KeyboardAndMouse::{
-                MOD_ALT, MOD_NOREPEAT, MOD_WIN, RegisterHotKey, TME_LEAVE, TRACKMOUSEEVENT,
-                TrackMouseEvent, UnregisterHotKey, VK_ESCAPE,
+                MOD_ALT, MOD_NOREPEAT, MOD_WIN, RegisterHotKey, ReleaseCapture, SetCapture,
+                TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, UnregisterHotKey, VK_ESCAPE,
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetCursorPos,
@@ -459,6 +459,19 @@ impl Layered {
         ))
     }
 
+    /// Screen position of the bitmap's top-left corner, in physical pixels.
+    pub fn origin(&self) -> (i32, i32) {
+        self.origin.get()
+    }
+
+    /// Moves the window so the bitmap's top-left corner is at `origin`, in physical pixels.
+    pub fn move_to(&self, origin: (i32, i32)) {
+        if self.origin.replace(origin) != origin {
+            self.shown.set(None);
+            self.request_redraw();
+        }
+    }
+
     /// DIP to physical pixels.
     pub fn scale(&self) -> f32 {
         self.scale
@@ -604,6 +617,10 @@ impl Layered {
                     PointerEventButton::Right
                 };
                 (self.events)(Event::Press);
+                if message == WM_LBUTTONDOWN {
+                    // A drag goes on outside the window. SAFETY: the window belongs to this thread.
+                    unsafe { SetCapture(self.hwnd) };
+                }
                 self.window.dispatch_event(WindowEvent::PointerPressed {
                     position: position(),
                     button,
@@ -615,6 +632,11 @@ impl Layered {
                 } else {
                     PointerEventButton::Right
                 };
+                if message == WM_LBUTTONUP {
+                    // Fails only without a capture, which leaves nothing to release.
+                    // SAFETY: no arguments.
+                    let _ = unsafe { ReleaseCapture() };
+                }
                 self.window.dispatch_event(WindowEvent::PointerReleased {
                     position: position(),
                     button,

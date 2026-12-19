@@ -176,6 +176,10 @@ export component NyxMate {
     in property <string> reply-text;
     in property <length> bubble-width: 200px;
     callback clicked();
+    callback grabbed();
+    callback dragged();
+    callback dropped();
+    callback reset();
     in property <length> px: max(1, root.scale) * 1px;
     in property <length> head-room: 12 * root.cell;
     property <length> cell: max(1, Math.floor(root.frame-w / 32)) * root.px;
@@ -290,8 +294,23 @@ export component NyxMate {
                     y: root.head-y - 7 * root.cell;
                 }
                 TouchArea {
+                    pointer-event(event) => {
+                        if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                            root.grabbed();
+                        } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
+                            root.dropped();
+                        }
+                    }
+                    moved => {
+                        if self.pressed {
+                            root.dragged();
+                        }
+                    }
                     clicked => {
                         root.clicked();
+                    }
+                    double-clicked => {
+                        root.reset();
                     }
                 }
             }

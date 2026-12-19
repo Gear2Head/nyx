@@ -18,6 +18,10 @@ export component MateWindow inherits Window {
     in property <string> user-text <=> mate.user-text;
     in property <string> reply-text <=> mate.reply-text;
     callback clicked <=> mate.clicked;
+    callback grabbed <=> mate.grabbed;
+    callback dragged <=> mate.dragged;
+    callback dropped <=> mate.dropped;
+    callback reset <=> mate.reset;
     background: transparent;
     mate := NyxMate {
         y: root.drop;

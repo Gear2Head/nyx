@@ -31,6 +31,10 @@ pub struct HubPrefs {
     /// Spoken commands: the wake word, push-to-talk and the mascot's listen button.
     pub voice: bool,
     pub mascot: Skin,
+    /// Where the user left the desktop mate: her window's share of the free room across and down
+    /// the work area, so it holds on any resolution and scale. `None` is under the island.
+    #[serde(deserialize_with = "spot")]
+    pub mate_at: Option<(f32, f32)>,
     /// The user's own site names for spoken commands, such as "sitem", and their links.
     pub sites: BTreeMap<String, String>,
     /// Spoken replies: on or off, the voice, its speed and pitch.
@@ -45,6 +49,7 @@ impl Default for HubPrefs {
             island: true,
             voice: true,
             mascot: Skin::Crescent,
+            mate_at: None,
             sites: crate::site::default_aliases(),
             speech: nyx_tts::Prefs::default(),
             cloud: crate::cloud::Provider::Off,
@@ -71,6 +76,12 @@ impl<'de> serde::Deserialize<'de> for Skin {
             Skin::Crescent
         })
     }
+}
+
+/// Anything but two numbers is no spot, so a hand-edited value never costs the other choices.
+fn spot<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<(f32, f32)>, D::Error> {
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 impl HubPrefs {
@@ -288,6 +299,7 @@ mod tests {
         let girl = HubPrefs {
             island: false,
             mascot: Skin::Girl,
+            mate_at: Some((0.25, 1.0)),
             ..HubPrefs::default()
         };
         girl.save(&path).unwrap();
@@ -315,6 +327,14 @@ mod tests {
             assert_eq!(prefs.mascot, Skin::Crescent, "{skin}");
             assert!(!prefs.island, "{skin}");
         }
+        for spot in ["\"x\"", "[1]", "[1,\"a\"]", "{}", "null"] {
+            let json = format!("{{\"island\":false,\"mate_at\":{spot}}}");
+            let prefs: HubPrefs = serde_json::from_str(&json).unwrap();
+            assert_eq!(prefs.mate_at, None, "{spot}");
+            assert!(!prefs.island, "{spot}");
+        }
+        let prefs: HubPrefs = serde_json::from_str("{\"mate_at\":[0.5,1]}").unwrap();
+        assert_eq!(prefs.mate_at, Some((0.5, 1.0)));
         let json = serde_json::to_string(&HubPrefs::default()).unwrap();
         assert!(json.contains("\"mascot\":\"crescent\""), "{json}");
     }
