@@ -1,0 +1,299 @@
+export global MatePalette {
+    out property <color> ink: #141821;
+    out property <color> navy: #3B4B7A;
+    out property <color> gold: #E6C16C;
+    out property <color> paper: #F2F4F8;
+}
+
+export struct MateOverlay {
+    zs: bool,
+    badge: bool,
+    arcs: bool,
+    sparkles: bool,
+    orbit-dots: int,
+    alert: bool,
+}
+
+export struct MateAnchors {
+    head-x: int,
+    head-y: int,
+    ear-l-x: int,
+    ear-l-y: int,
+    ear-r-x: int,
+    ear-r-y: int,
+    mouth-x: int,
+    mouth-y: int,
+    hand-x: int,
+    hand-y: int,
+}
+
+component Cell inherits Rectangle {
+    in property <length> cell;
+    in property <int> cx;
+    in property <int> cy;
+    in property <int> cw: 1;
+    in property <int> ch: 1;
+    x: cx * cell;
+    y: cy * cell;
+    width: cw * cell;
+    height: ch * cell;
+    background: MatePalette.gold;
+}
+
+component PixelZ {
+    in property <length> cell;
+    width: 5 * cell;
+    height: 5 * cell;
+    Cell {
+        cell: root.cell;
+        cw: 5;
+    }
+    Cell {
+        cell: root.cell;
+        cx: 3;
+        cy: 1;
+    }
+    Cell {
+        cell: root.cell;
+        cx: 2;
+        cy: 2;
+    }
+    Cell {
+        cell: root.cell;
+        cx: 1;
+        cy: 3;
+    }
+    Cell {
+        cell: root.cell;
+        cy: 4;
+        cw: 5;
+    }
+}
+
+component PixelCode inherits Rectangle {
+    in property <length> cell;
+    width: 15 * cell;
+    height: 9 * cell;
+    background: MatePalette.navy;
+    border-color: MatePalette.gold;
+    border-width: cell;
+    for p in [
+        { x: 4, y: 2 }, { x: 3, y: 3 }, { x: 2, y: 4 }, { x: 3, y: 5 }, { x: 4, y: 6 },
+        { x: 8, y: 2 }, { x: 8, y: 3 }, { x: 7, y: 4 }, { x: 6, y: 5 }, { x: 6, y: 6 },
+        { x: 10, y: 2 }, { x: 11, y: 3 }, { x: 12, y: 4 }, { x: 11, y: 5 }, { x: 10, y: 6 },
+    ]: Cell {
+        cell: root.cell;
+        cx: p.x;
+        cy: p.y;
+        background: MatePalette.paper;
+    }
+}
+
+component PixelBang {
+    in property <length> cell;
+    width: cell;
+    height: 5 * cell;
+    Cell {
+        cell: root.cell;
+        ch: 3;
+    }
+    Cell {
+        cell: root.cell;
+        cy: 4;
+    }
+}
+
+component PixelSparkle {
+    in property <length> cell;
+    width: 3 * cell;
+    height: 3 * cell;
+    Cell {
+        cell: root.cell;
+        cy: 1;
+        cw: 3;
+    }
+    Cell {
+        cell: root.cell;
+        cx: 1;
+        ch: 3;
+    }
+}
+
+component PixelArc {
+    in property <length> cell;
+    in property <bool> left;
+    width: 2 * cell;
+    height: 4 * cell;
+    Cell {
+        cell: root.cell;
+        cx: root.left ? 1 : 0;
+    }
+    Cell {
+        cell: root.cell;
+        cx: root.left ? 0 : 1;
+        cy: 1;
+        ch: 2;
+    }
+    Cell {
+        cell: root.cell;
+        cx: root.left ? 1 : 0;
+        cy: 3;
+    }
+}
+
+component Bubble inherits Rectangle {
+    in property <string> text;
+    in property <bool> reply;
+    background: reply ? MatePalette.navy : MatePalette.paper;
+    border-color: reply ? MatePalette.gold : MatePalette.navy;
+    border-width: 2px;
+    border-radius: 0px;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        Text {
+            text: root.text;
+            wrap: word-wrap;
+            color: root.reply ? MatePalette.paper : MatePalette.ink;
+            font-size: 12px;
+        }
+    }
+}
+
+export component NyxMate {
+    in property <image> sheet;
+    in property <int> frame-index;
+    in property <int> frame-dy;
+    in property <int> frame-w: 32;
+    in property <int> frame-h: 32;
+    in property <int> scale: 4;
+    in property <float> level;
+    in property <MateOverlay> overlay;
+    in property <MateAnchors> anchors;
+    in property <string> user-text;
+    in property <string> reply-text;
+    in property <length> bubble-width: 200px;
+    callback clicked();
+    property <length> px: max(1, root.scale) * 1px;
+    property <length> cell: max(1, Math.floor(root.frame-w / 32)) * root.px;
+    property <length> fine: max(1px, root.cell / 2);
+    property <int> arcs-shown: max(1, Math.ceil(Math.clamp(root.level, 0, 1) * 3));
+    property <bool> odd: Math.mod(root.frame-index, 2) == 1;
+    property <length> head-x: root.anchors.head-x * root.px;
+    property <length> head-y: (root.anchors.head-y + root.frame-dy) * root.px;
+    VerticalLayout {
+        spacing: 4px;
+        alignment: end;
+        if root.user-text != "": HorizontalLayout {
+            alignment: center;
+            Bubble {
+                text: root.user-text;
+                width: root.bubble-width;
+                min-height: 28px;
+            }
+        }
+        if root.reply-text != "": HorizontalLayout {
+            alignment: center;
+            Bubble {
+                text: root.reply-text;
+                reply: true;
+                width: root.bubble-width;
+                min-height: 28px;
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            padding-top: 12 * root.cell;
+            padding-left: 6 * root.cell;
+            padding-right: 6 * root.cell;
+            Rectangle {
+                width: root.frame-w * root.px;
+                height: root.frame-h * root.px;
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.sheet;
+                    source-clip-x: root.frame-index * root.frame-w;
+                    source-clip-y: 0;
+                    source-clip-width: root.frame-w;
+                    source-clip-height: root.frame-h;
+                    image-rendering: pixelated;
+                    image-fit: fill;
+                }
+                if root.overlay.orbit-dots > 0: Rectangle {
+                    x: root.head-x - 7 * root.cell;
+                    y: root.head-y - 4 * root.cell;
+                    width: 15 * root.cell;
+                    height: 5 * root.cell;
+                    for i in 32: Cell {
+                        cell: root.cell;
+                        cx: 7 + Math.round(7 * Math.cos(i * 11.25deg));
+                        cy: 2 + Math.round(2 * Math.sin(i * 11.25deg));
+                    }
+                    for k in root.overlay.orbit-dots: Cell {
+                        cell: root.cell;
+                        cx: 7 + Math.round(7 * Math.cos(root.frame-index * 40deg + k * 120deg));
+                        cy: 2 + Math.round(2 * Math.sin(root.frame-index * 40deg + k * 120deg));
+                        background: MatePalette.paper;
+                    }
+                }
+                if root.overlay.arcs: Rectangle {
+                    for k in root.arcs-shown: PixelArc {
+                        cell: root.cell;
+                        left: true;
+                        x: root.anchors.ear-l-x * root.px - (3 + 3 * k) * root.cell;
+                        y: (root.anchors.ear-l-y + root.frame-dy) * root.px - 2 * root.cell;
+                    }
+                    for k in root.arcs-shown: PixelArc {
+                        cell: root.cell;
+                        x: root.anchors.ear-r-x * root.px + (1 + 3 * k) * root.cell;
+                        y: (root.anchors.ear-r-y + root.frame-dy) * root.px - 2 * root.cell;
+                    }
+                }
+                if root.overlay.badge: PixelCode {
+                    cell: root.fine;
+                    x: root.anchors.hand-x * root.px + root.cell;
+                    y: (root.anchors.mouth-y + root.frame-dy) * root.px - 10 * root.fine;
+                }
+                if root.overlay.zs: Rectangle {
+                    PixelZ {
+                        cell: root.fine;
+                        x: root.head-x + 6 * root.cell;
+                        y: root.head-y - (root.odd ? 5 : 4) * root.cell;
+                    }
+                    PixelZ {
+                        cell: root.cell;
+                        x: root.head-x + 10 * root.cell;
+                        y: root.head-y - (root.odd ? 11 : 10) * root.cell;
+                    }
+                }
+                if root.overlay.sparkles: Rectangle {
+                    PixelSparkle {
+                        cell: root.cell;
+                        visible: !root.odd;
+                        x: root.head-x - 10 * root.cell;
+                        y: root.head-y - 2 * root.cell;
+                    }
+                    PixelSparkle {
+                        cell: root.cell;
+                        visible: root.odd;
+                        x: root.head-x + 8 * root.cell;
+                        y: root.head-y - 4 * root.cell;
+                    }
+                }
+                if root.overlay.alert: PixelBang {
+                    cell: root.cell;
+                    x: root.head-x + 7 * root.cell;
+                    y: root.head-y - 7 * root.cell;
+                }
+                TouchArea {
+                    clicked => {
+                        root.clicked();
+                    }
+                }
+            }
+        }
+    }
+}
