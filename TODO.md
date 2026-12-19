@@ -95,3 +95,9 @@ Last updated: 2026-12-19. `main` passes all checks: fmt, clippy `-D warnings`, `
 - [ ] **Autostart switch:** the user must approve turning off Lantern's autostart and turning Nyx's on.
 - [ ] Lantern: the strobe confirmation policy and the Roblox recalibration.
 - [ ] Disk cleanup: about 30 GB of old TTS test files (Python venvs) in `%LOCALAPPDATA%\GearTech\Nyx\tts-bench\`. Delete after the choice is final.
+
+## Desktop shortcuts (rule)
+- `Desktop\Nyx.lnk` points to `C:\Projects\nyx\target\release\nyx.exe`. `Desktop\Lantern of Magic.lnk` points to `...\Lantern of Magic by GearTech\desktop\target\release\lantern.exe`.
+- After each merge, rebuild the real release build with `cargo build --release -p nyx`. The shortcut then opens the new version on its own, with no uninstall or reinstall.
+- Build test and fake-light builds ONLY with `--target-dir target/test`. A build in `target/release` would overwrite the exe behind the shortcut with the fake version.
+- While the app is open, Windows locks the exe. Close it before you build.
