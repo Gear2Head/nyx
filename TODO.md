@@ -1,6 +1,6 @@
 # Nyx: what is left
 
-Last updated: 2026-12-19. `main` passes all checks: fmt, clippy `-D warnings`, `cargo test --workspace` (400 tests) and `cargo test-hub` (54).
+Last updated: 2026-12-19. `main` passes all checks: fmt, clippy `-D warnings`, `cargo test --workspace` (460 tests) and `cargo test-hub` (70).
 
 ## Done (on main)
 - Light: Lantern's light code is moved into Nyx. The screen colour fix (OKLCh hue and GPU mip in linear light) is in.
@@ -59,7 +59,9 @@ Last updated: 2026-12-19. `main` passes all checks: fmt, clippy `-D warnings`, `
   - Assets are local only: `%LOCALAPPDATA%\GearTech\Nyx\tts-bench\` (engine, models, `refs\*.wav`). Normaliser source and all notes (moved out of the temp scratchpad): `%LOCALAPPDATA%\GearTech\Nyx\notes\` (`tts-scripts\tr_norm.py`, `mockup\`, `tts-samples\round3.html`, `island-v2-spec.md`, `asr-bakeoff.md`).
 
 ## Next
-- [ ] **Wire voice and speech into the hub**
+- Voice commands in the hub (v1): wake word, `Win+Alt+N` or a click on the centre mascot → whisper/Vosk → intent → action; "Dinliyorum…" pill and reply on the island; settings switch and model download; GPU off in games/fullscreen; Kübra runs nothing yet.
+- `crates/mate` (`nyx-mate`): 32/64/128 pixel girl tiers, per-frame animator, Slint overlays (z, arcs, ring, `</>`, sparkles, !) and bubbles; no comments in this crate by the owner's rule. Shots: `MATE_SHOTS=<dir> cargo test -p nyx-mate --target-dir target/test mate_shots`. Sprite sources (Aseprite + Lua) are in the scratchpad only: move them to `%LOCALAPPDATA%\GearTech\Nyx\notes\mate-sprites\`.
+- [ ] **Speech output**: TTS still missing (shortcut comment in `crates/hub/src/voice.rs`); the voice settings page has no voice picker yet.
   - Settings page:
     - voice picker, a "Dinle" preview, mode / speed / pitch;
     - model download buttons: whisper about 1.6 GB, TTS models, libvosk;
@@ -67,7 +69,7 @@ Last updated: 2026-12-19. `main` passes all checks: fmt, clippy `-D warnings`, `
   - Wake word or hotkey → command → intent → action → spoken reply.
   - The island mascot: Listening, Thinking and Speaking states, plus a "Dinliyorum…" pill. The mouth follows the speech envelope.
   - When a game or fullscreen app is in front, call `set_gpu(false)`: Pocket on CPU and Vosk.
-- [ ] **Desktop mate + skins** (decisions agreed 2026-12-19): clicking the centre mascot starts listening (`Island.mic()` is wired but empty until voice is in the hub); a summoned mascot drops out of the notch with speech bubbles and goes back after 6 s idle; a 32×32 pixel-art anime girl skin (Aseprite) switchable in settings; new `crates/mate`.
+- [ ] **Desktop mate window + skins** (decisions agreed 2026-12-19): a summoned mascot drops out of the notch with speech bubbles and goes back after 6 s idle; a 32×32 pixel-art anime girl skin (Aseprite) switchable in settings; new `crates/mate`.
 - [ ] Island leftovers from the polish: GPU ring and temperature (no data source yet); follow a default speaker change without an error (IMMNotificationClient).
 - [ ] **seda-v0.1** (sherpa-onnx, CPU, streaming) as the command fallback when the GPU is busy: 80 % intent accuracy against 57 % for Vosk. The model is already in `%LOCALAPPDATA%\GearTech\Nyx\models\seda-v0.1`.
 - [ ] Look into why Vosk sometimes hears a different wake word (Nyx vs Kubra) on the same recording.
