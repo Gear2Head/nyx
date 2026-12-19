@@ -139,14 +139,17 @@ pub fn domain(name: &str) -> Option<String> {
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
             && !l.starts_with('-')
             && !l.ends_with('-')
+            // Punycode can spell a look-alike of a known name.
+            && !l.starts_with("xn--")
     };
     let tld = labels.last()?;
     let tld_ok = (2..=24).contains(&tld.len()) && tld.bytes().all(|b| b.is_ascii_lowercase());
     (labels.len() >= 2 && tld_ok && labels.iter().all(label_ok)).then(|| name.to_owned())
 }
 
-/// A link the user typed into `hub.json`: `http` or `https`, a domain, `localhost` or an IPv4
-/// address with an optional port, and a path of plain URL characters.
+/// A link the user typed into `hub.json`, with an optional port and a path of plain URL
+/// characters: `https` to a domain, or `http(s)` to this machine or a private IPv4 address of the
+/// home network. Link-local addresses such as 169.254.169.254 are refused.
 fn checked_link(link: &str) -> Option<String> {
     let link = link.trim();
     if link.len() > MAX_URL {
@@ -160,10 +163,17 @@ fn checked_link(link: &str) -> Option<String> {
         Some((host, port)) => (host, Some(port)),
         None => (authority, None),
     };
-    let host_ok = domain(host).is_some_and(|d| d == host)
-        || host == "localhost"
-        || host.parse::<std::net::Ipv4Addr>().is_ok();
-    let port_ok = port.is_none_or(|p| (1..=5).contains(&p.len()) && p.parse::<u16>().is_ok());
+    let secure = link.starts_with("https://");
+    let local = host == "localhost"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback() || ip.is_private());
+    let host_ok = local || (secure && domain(host).is_some_and(|d| d == host));
+    let port_ok = port.is_none_or(|p| {
+        (1..=5).contains(&p.len())
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<u16>().is_ok_and(|p| p > 0)
+    });
     let path_ok = path
         .bytes()
         .all(|b| b.is_ascii_graphic() && !br#""<>\^`{|}"#.contains(&b));
@@ -247,6 +257,8 @@ mod tests {
             "a.com:80",
             "üç.com",
             "user@a.com",
+            "xn--ggle-0nda.com",
+            "a.xn--p1ai",
             &format!("{}.com", "a".repeat(64)),
         ] {
             assert_eq!(domain(bad), None, "{bad}");
@@ -262,6 +274,20 @@ mod tests {
         aliases.insert("dosya".into(), "file:///C:/Windows".into());
         aliases.insert("boşluk".into(), "https://a.com/x y".into());
         aliases.insert("tırnak".into(), "https://a.com/\"x".into());
+        for (name, link) in [
+            ("düz", "http://a.com/"),
+            ("bulut", "http://169.254.169.254/latest"),
+            ("bulut2", "https://169.254.169.254/"),
+            ("genel", "http://8.8.8.8/"),
+            ("artı", "https://a.com:+80/"),
+            ("sıfır", "https://a.com:0/"),
+            ("taşan", "https://a.com:65536/"),
+            ("puny", "https://xn--ggle-0nda.com/"),
+        ] {
+            aliases.insert(name.into(), link.into());
+        }
+        aliases.insert("yerel".into(), "http://localhost:3000/".into());
+        aliases.insert("güvenli".into(), "https://a.com:8443/x?y=1".into());
         assert_eq!(
             url("youtube", &aliases).as_deref(),
             Some("https://music.youtube.com/")
@@ -270,7 +296,10 @@ mod tests {
             url("evim", &aliases).as_deref(),
             Some("http://192.168.1.5:8123/lovelace")
         );
-        for name in ["kötü", "dosya", "boşluk", "tırnak"] {
+        for name in [
+            "kötü", "dosya", "boşluk", "tırnak", "düz", "bulut", "bulut2", "genel", "artı",
+            "sıfır", "taşan", "puny",
+        ] {
             assert_eq!(url(name, &aliases), None, "{name}");
         }
         assert_eq!(
@@ -278,6 +307,15 @@ mod tests {
             Some("https://lutheus.fun/")
         );
         assert_eq!(url("sitem", &BTreeMap::new()), None);
+        assert_eq!(
+            url("yerel", &aliases).as_deref(),
+            Some("http://localhost:3000/")
+        );
+        assert_eq!(
+            url("güvenli", &aliases).as_deref(),
+            Some("https://a.com:8443/x?y=1")
+        );
+        assert_eq!(url("xn--ggle-0nda.com", &BTreeMap::new()), None);
         for (_, link) in KNOWN {
             assert_eq!(checked_link(link).as_deref(), Some(*link));
         }
