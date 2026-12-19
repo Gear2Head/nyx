@@ -3,7 +3,6 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -97,9 +96,8 @@ impl Sidecar {
             .current_dir(exe.parent().unwrap_or(exe))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW.0);
-        let (child, job) = job::spawn(&mut command, RAM_LIMIT)
+            .stderr(Stdio::null());
+        let (child, job) = job::spawn(&mut command, CREATE_NO_WINDOW, RAM_LIMIT)
             .map_err(|error| format!("{}: {error}", exe.display()))?;
         Ok(Self {
             key,

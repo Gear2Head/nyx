@@ -1,6 +1,7 @@
 //! Where the light's settings live, and their one-time copy from Lantern.
 
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -30,8 +31,12 @@ pub struct HubPrefs {
     /// Spoken commands: the wake word, push-to-talk and the mascot's listen button.
     pub voice: bool,
     pub mascot: Skin,
+    /// The user's own site names for spoken commands, such as "sitem", and their links.
+    pub sites: BTreeMap<String, String>,
     /// Spoken replies: on or off, the voice, its speed and pitch.
     pub speech: nyx_tts::Prefs,
+    /// Which signed-in CLI helps with sentences Nyx cannot map; off unless the user chooses.
+    pub cloud: crate::cloud::Provider,
 }
 
 impl Default for HubPrefs {
@@ -40,7 +45,9 @@ impl Default for HubPrefs {
             island: true,
             voice: true,
             mascot: Skin::Crescent,
+            sites: crate::site::default_aliases(),
             speech: nyx_tts::Prefs::default(),
+            cloud: crate::cloud::Provider::Off,
         }
     }
 }
@@ -290,9 +297,11 @@ mod tests {
             HubPrefs::load(&path),
             HubPrefs {
                 island: false,
+                voice: true,
+                mascot: Skin::Crescent,
                 ..HubPrefs::default()
             },
-            "a file from before voice and skins keeps their defaults"
+            "a file from before voice, skins and sites keeps their defaults"
         );
         fs::write(&path, "{broken").unwrap();
         assert!(HubPrefs::load(&path).island);

@@ -3,11 +3,14 @@
 
 #![windows_subsystem = "windows"]
 
+mod cloud;
 mod command;
+mod guess;
 mod island;
 mod platform;
 mod settings;
 mod shell;
+mod site;
 mod speech;
 mod tray;
 mod voice;

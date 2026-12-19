@@ -7,6 +7,7 @@ mod engine;
 mod gate;
 mod hotkey;
 pub mod job;
+pub mod llm;
 pub mod model;
 mod resample;
 mod seda;
@@ -85,6 +86,8 @@ pub enum VoiceError {
     Decode,
     /// The whisper server failed; the command falls back to seda, else Vosk.
     Whisper(String),
+    /// The language model's server failed; the sentence stays not understood.
+    Llm(String),
 }
 
 impl fmt::Display for VoiceError {
@@ -107,6 +110,7 @@ impl fmt::Display for VoiceError {
             Self::Whisper(error) => {
                 write!(f, "whisper kullanılamadı, yedek tanıyıcı devrede: {error}")
             }
+            Self::Llm(error) => write!(f, "yapay zekâ kullanılamadı: {error}"),
         }
     }
 }

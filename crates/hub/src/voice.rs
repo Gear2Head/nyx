@@ -5,6 +5,7 @@
 
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
     path::PathBuf,
     sync::{
         Arc,
@@ -21,9 +22,11 @@ use nyx_voice::{Config, Event, State, Trigger, Voice, VoiceError, WakeWord};
 use slint::{Timer, TimerMode};
 
 use crate::{
+    cloud,
     command::{self, Action, Outcome},
-    island,
+    guess, island,
     settings::HubPrefs,
+    site,
 };
 
 /// How long an answer or a failure stays in the pill.
@@ -38,6 +41,7 @@ const MAX_NOTE: usize = 300;
 /// The most of an unmatched sentence the island repeats, in characters.
 const MAX_HEARD: usize = 40;
 pub const HOTKEY: &str = "Win+Alt+N";
+const SITE_REPLY: &str = "Site açılıyor.";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 enum Engine {
@@ -79,6 +83,8 @@ struct Speech {
     gpu: Option<bool>,
     /// Whisper is there; without it Vosk recognises commands.
     whisper: bool,
+    /// The language model for sentences the rules miss is there.
+    llm: bool,
     /// What a running download does.
     download: Option<String>,
     /// The last problem the engine or a download reported.
@@ -92,6 +98,13 @@ struct Speech {
     /// Set at the end, so every relay stops within [`RELAY_CHECK`] of it.
     quitting: Arc<AtomicBool>,
     intents: Option<Intents>,
+    /// The ticket of the sentence the local model is thinking about, and what to show if it
+    /// cannot map it either.
+    guess: Option<(u64, String, String)>,
+    /// The cloud help the user chose in the settings.
+    cloud: cloud::Provider,
+    /// The user's site names, read with the other choices at the start.
+    sites: Option<BTreeMap<String, String>>,
 }
 
 thread_local! {
@@ -106,11 +119,21 @@ fn with<R>(f: impl FnOnce(&mut Speech) -> R) -> R {
 
 /// Reads the choice kept at `prefs` and starts the engine when it is on.
 pub fn start(prefs: PathBuf) {
-    let on = HubPrefs::load(&prefs).voice;
+    let HubPrefs {
+        voice: on,
+        sites,
+        cloud: provider,
+        ..
+    } = HubPrefs::load(&prefs);
     with(|s| {
         s.prefs = Some(prefs);
         s.on = on;
+        s.sites = Some(sites);
+        s.cloud = provider;
     });
+    if provider != cloud::Provider::Off {
+        cloud::refresh();
+    }
     app::on_refresh(game_changed);
     if on {
         launch();
@@ -130,6 +153,35 @@ pub fn stop() {
     for thread in threads {
         let _ = thread.join();
     }
+    guess::stop();
+    cloud::stop();
+}
+
+/// The cloud help chosen in the settings, as their list's index.
+pub fn cloud_index() -> i32 {
+    with(|s| s.cloud.index())
+}
+
+/// Chooses the cloud help and keeps the choice; turning it on checks the accounts again.
+pub fn set_cloud(index: i32) {
+    let provider = cloud::Provider::from_index(index);
+    let path = with(|s| {
+        s.cloud = provider;
+        s.prefs.clone()
+    });
+    if provider != cloud::Provider::Off {
+        cloud::refresh();
+    }
+    let saved = path.map_or(Ok(()), |path| {
+        let mut prefs = HubPrefs::load(&path);
+        prefs.cloud = provider;
+        prefs.save(&path)
+    });
+    let error = saved.err().map_or_else(String::new, |e| {
+        format!("Seçim kaydedilemedi ({e}), Nyx yeniden açılınca eski haline döner.")
+    });
+    with(|s| s.save_error = error);
+    crate::shell::voice_changed();
 }
 
 pub fn enabled() -> bool {
@@ -176,6 +228,9 @@ pub fn status() -> String {
             match &s.engine {
                 _ if !s.on => "Kapalı.".to_owned(),
                 Engine::Off | Engine::Starting => "Başlatılıyor…".to_owned(),
+                Engine::Running if s.whisper && !s.llm => {
+                    "Hazır. Yapay zekâ yok; serbest cümleler için Modelleri indir.".to_owned()
+                }
                 Engine::Running if s.whisper => "Hazır.".to_owned(),
                 Engine::Running => {
                     "Hazır. Whisper yok; komutları daha az isabetli olan Vosk tanıyor.".to_owned()
@@ -202,11 +257,13 @@ fn launch() {
     let whisper = config.command.as_ref().is_some_and(|c| {
         c.whisper.model.is_file() && c.whisper.server.is_file() && c.vad.model.is_file()
     });
+    let llm = nyx_voice::llm::Paths::new().is_ok_and(|paths| paths.present());
     let generation = with(|s| {
         if s.voice.is_some() || s.starting {
             return None;
         }
         s.whisper = whisper;
+        s.llm = llm;
         s.note.clear();
         s.retiring.retain(|engine| !engine.is_finished());
         s.relays.retain(|relay| !relay.is_finished());
@@ -487,22 +544,122 @@ fn respond(text: &str) {
     if noted {
         crate::shell::voice_changed();
     }
-    let Some(found) = found else {
-        return show(NyxState::Error, &unmatched(text), true);
+    let ruled = found.map(|found| {
+        let reply = found
+            .reply
+            .as_deref()
+            .map_or_else(|| "Tamam.".to_owned(), command::sentence);
+        command::action(&found).map(|action| (action, reply))
+    });
+    let why = match ruled {
+        Some(Ok((action, reply))) => return act(action, reply),
+        Some(Err(why)) => why.to_owned(),
+        None => unmatched(text),
     };
-    let action = match command::action(&found) {
-        Ok(action) => action,
-        Err(why) => return show(NyxState::Error, why, true),
+    let aliases = sites();
+    if let Some(url) = site::heard(text, &aliases) {
+        return act(Action::Site(url), SITE_REPLY.to_owned());
+    }
+    // The rules missed: the local model gets a try, then the cloud if the user turned it on,
+    // and `why` is the answer if they miss too. Joined commands and questions go to the cloud
+    // at once, as the local model only maps one command.
+    let ticket = with(|s| {
+        s.ticket += 1;
+        s.guess = Some((s.ticket, why.clone(), text.to_owned()));
+        s.ticket
+    });
+    let gpu = !island::covered_now() && !game_playing();
+    let local = with(|s| s.llm) && !(cloud_on() && cloud::complex(text));
+    let asked = if local {
+        guess::ask(text, aliases, gpu, ticket)
+    } else {
+        ask_cloud(text, aliases, ticket)
     };
+    if asked {
+        show(NyxState::Thinking, "Düşünüyorum…", false);
+    } else {
+        show(NyxState::Error, &why, true);
+    }
+}
+
+/// The cloud help the user chose, if its CLI is signed in.
+fn cloud_on() -> bool {
+    cloud::usable(with(|s| s.cloud), cloud::accounts())
+}
+
+/// Hands the sentence to the cloud when it is on; `false` when it is off or cannot start.
+fn ask_cloud(text: &str, aliases: BTreeMap<String, String>, ticket: u64) -> bool {
+    cloud_on() && cloud::ask(with(|s| s.cloud), text, aliases, ticket)
+}
+
+/// The sentence of `ticket` when it is still the latest, with what to show if nothing maps it;
+/// a newer sentence or a cancel leaves it unanswered.
+fn latest(ticket: u64) -> Option<(String, String)> {
+    with(|s| match s.guess.take() {
+        Some((asked, why, text)) if asked == ticket && s.ticket == ticket => Some((why, text)),
+        other => {
+            s.guess = other;
+            None
+        }
+    })
+}
+
+/// The cloud's answer to the sentence of `ticket`: commands to run in order, a short answer to
+/// show and speak, nothing it could map, or why it did not run.
+pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
+    let Some((why, _)) = latest(ticket) else {
+        return;
+    };
+    match result {
+        Ok(Some(cloud::Help::Actions(actions))) => act_all(actions),
+        Ok(Some(cloud::Help::Answer(answer))) => show(NyxState::Happy, &answer, true),
+        Ok(None) => show(NyxState::Error, &why, true),
+        Err(error) => {
+            with(|s| s.note = format!("Bulut: {error}").chars().take(MAX_NOTE).collect());
+            crate::shell::voice_changed();
+            show(NyxState::Error, &why, true);
+        }
+    }
+}
+
+/// Runs the cloud's commands in order and stops at the first that fails.
+fn act_all(actions: Vec<Action>) {
+    let count = actions.len();
+    if count == 1 {
+        let reply = if matches!(actions[0], Action::Site(_)) {
+            SITE_REPLY
+        } else {
+            "Tamam."
+        };
+        return act(
+            actions.into_iter().next().unwrap_or(Action::Stop),
+            reply.to_owned(),
+        );
+    }
+    let ticket = with(|s| {
+        s.ticket += 1;
+        s.ticket
+    });
+    let summary = format!("Tamam, {count} komutu yaptım.");
+    for action in actions {
+        if action == Action::Stop {
+            continue;
+        }
+        // Commands on threads report under the same ticket, so they repeat the summary.
+        if let Outcome::Failed(why) = command::run(action, summary.clone(), ticket) {
+            return show(NyxState::Error, &why, true);
+        }
+    }
+    show(NyxState::Happy, &summary, true);
+}
+
+/// Runs a command that was understood and shows how it went.
+fn act(action: Action, reply: String) {
     if action == Action::Stop {
         crate::speech::stop();
         with(|s| s.ticket += 1);
         return show(NyxState::Idle, "", false);
     }
-    let reply = found
-        .reply
-        .as_deref()
-        .map_or_else(|| "Tamam.".to_owned(), command::sentence);
     let ticket = with(|s| {
         s.ticket += 1;
         s.ticket
@@ -512,6 +669,49 @@ fn respond(text: &str) {
         Outcome::Failed(why) => show(NyxState::Error, &why, true),
         Outcome::Running => show(NyxState::Thinking, "Düşünüyorum…", false),
     }
+}
+
+/// The local model's answer to the sentence of `ticket`: a checked command, nothing it could
+/// map, or why the model did not run.
+pub fn guessed(ticket: u64, result: Result<Option<Action>, String>) {
+    let Some((why, text)) = latest(ticket) else {
+        return;
+    };
+    if !matches!(result, Ok(Some(_))) {
+        if let Err(error) = &result {
+            with(|s| s.note = error.chars().take(MAX_NOTE).collect());
+            crate::shell::voice_changed();
+        }
+        // The local model missed: the cloud gets the same sentence under the same ticket.
+        with(|s| s.guess = Some((ticket, why.clone(), text.clone())));
+        if ask_cloud(&text, sites(), ticket) {
+            return;
+        }
+        with(|s| s.guess = None);
+    }
+    match result {
+        Ok(Some(action)) => {
+            let reply = if matches!(action, Action::Site(_)) {
+                SITE_REPLY
+            } else {
+                "Tamam."
+            };
+            act(action, reply.to_owned());
+        }
+        Ok(None) => show(NyxState::Error, &why, true),
+        Err(error) => {
+            with(|s| s.note = error.chars().take(MAX_NOTE).collect());
+            crate::shell::voice_changed();
+            show(NyxState::Error, &why, true);
+        }
+    }
+}
+
+/// The user's site names from `hub.json`, as read at the start; no disk is touched on the UI
+/// thread while a command runs. shortcut: an edit of the file counts after a restart; reload
+/// it here once a settings page edits the names.
+fn sites() -> BTreeMap<String, String> {
+    with(|s| s.sites.clone()).unwrap_or_else(site::default_aliases)
 }
 
 /// Repeats what was heard, so a misheard command shows why it failed.
@@ -672,7 +872,8 @@ fn gpu(free: bool) {
     }
 }
 
-/// Fetches libvosk, the Turkish model, whisper and Silero on a thread, then starts the engine.
+/// Fetches libvosk, the Turkish model, whisper, Silero and the language model on a thread, then
+/// starts the engine.
 pub fn download() {
     let config = match Config::new() {
         Ok(config) => config,
@@ -703,14 +904,16 @@ pub fn download() {
                 });
             };
             let steps = || {
-                say("Ses motoru indiriliyor (1/3)…");
+                say("Ses motoru indiriliyor (1/4)…");
                 nyx_voice::ensure_library(&config.library)?;
-                say("Türkçe model indiriliyor (2/3)…");
+                say("Türkçe model indiriliyor (2/4)…");
                 nyx_voice::ensure_model(&config.model_dir)?;
                 if let Some(command) = &config.command {
-                    say("Whisper ve Silero indiriliyor (3/3, yaklaşık 1,6 GB)…");
+                    say("Whisper ve Silero indiriliyor (3/4, yaklaşık 1,6 GB)…");
                     command.ensure()?;
                 }
+                say("Komutları anlayan yapay zekâ indiriliyor (4/4, yaklaşık 1,5 GB)…");
+                nyx_voice::llm::Paths::new()?.ensure()?;
                 Ok::<(), VoiceError>(())
             };
             let result = steps().map_err(|e| e.to_string());
@@ -729,8 +932,10 @@ fn downloaded(result: Result<(), String>) {
             .take(MAX_NOTE)
             .collect(),
     };
+    let llm = nyx_voice::llm::Paths::new().is_ok_and(|paths| paths.present());
     let start = with(|s| {
         s.download = None;
+        s.llm = llm;
         s.on && s.voice.is_none()
     });
     if start {
@@ -766,7 +971,11 @@ mod tests {
         });
         assert!(status().starts_with("Hazır. Whisper yok"));
         assert!(status().ends_with("\nmikrofon: yok"));
-        with(|s| s.download = Some("Türkçe model indiriliyor (2/3)…".into()));
+        with(|s| s.whisper = true);
+        assert!(status().starts_with("Hazır. Yapay zekâ yok"));
+        with(|s| s.llm = true);
+        assert!(status().starts_with("Hazır.\n"));
+        with(|s| s.download = Some("Türkçe model indiriliyor (2/4)…".into()));
         assert!(status().starts_with("Türkçe model"));
         with(|s| *s = Speech::default());
     }
@@ -964,6 +1173,56 @@ mod tests {
         with(|s| s.relays.push(relay));
         stop();
         assert!(with(|s| s.relays.is_empty()));
+        reset();
+    }
+
+    #[test]
+    fn only_the_latest_sentence_takes_the_model_s_answer() {
+        reset();
+        with(|s| {
+            s.ticket = 5;
+            s.guess = Some((5, "Anlamadım: «x»".into(), "x".into()));
+        });
+        guessed(4, Ok(Some(Action::Time)));
+        assert_eq!(mood(), None, "an older sentence's answer");
+        assert!(with(|s| s.guess.is_some()));
+        guessed(5, Ok(None));
+        assert_eq!(mood(), Some(NyxState::Error));
+        assert!(with(|s| s.guess.is_none()));
+        guessed(5, Ok(Some(Action::Time)));
+        assert_eq!(mood(), Some(NyxState::Error), "answered only once");
+        with(|s| s.guess = Some((s.ticket, "Anlamadım: «y»".into(), "y".into())));
+        let ticket = with(|s| s.ticket);
+        guessed(ticket, Ok(Some(Action::Time)));
+        assert_eq!(mood(), Some(NyxState::Happy));
+        with(|s| s.guess = Some((s.ticket, "Anlamadım: «z»".into(), "z".into())));
+        let ticket = with(|s| s.ticket);
+        guessed(ticket, Err("yapay zekâ kullanılamadı: kapandı".into()));
+        assert_eq!(mood(), Some(NyxState::Error));
+        assert!(
+            status().ends_with("kapandı"),
+            "the failure shows in the settings"
+        );
+        reset();
+    }
+
+    #[test]
+    fn the_cloud_answers_only_the_latest_sentence_once() {
+        reset();
+        with(|s| {
+            s.ticket = 3;
+            s.guess = Some((3, "Anlamadım: «x»".into(), "x".into()));
+        });
+        helped(2, Ok(Some(cloud::Help::Answer("eski".into()))));
+        assert_eq!(mood(), None, "an older sentence's answer");
+        helped(3, Ok(Some(cloud::Help::Answer("Ankara.".into()))));
+        assert_eq!(mood(), Some(NyxState::Happy));
+        helped(3, Err("zaman aşımı".into()));
+        assert_eq!(mood(), Some(NyxState::Happy), "answered only once");
+        with(|s| s.guess = Some((s.ticket, "Anlamadım: «y»".into(), "y".into())));
+        let ticket = with(|s| s.ticket);
+        helped(ticket, Ok(None));
+        assert_eq!(mood(), Some(NyxState::Error));
         reset();
     }
 
