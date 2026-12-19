@@ -3,7 +3,6 @@
 //! idle, so it costs no memory while unused. Its answer is untrusted text for the caller to check.
 
 use std::net::{Ipv4Addr, TcpListener};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -291,8 +290,7 @@ fn spawn(paths: &Paths, gpu: bool, key: &str) -> Result<Running, VoiceError> {
         .current_dir(paths.server.parent().unwrap_or(&paths.server))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW.0);
+        .stderr(Stdio::null());
     if gpu {
         // The CUDA backend finds its runtime on PATH, so whisper's copy is not downloaded twice.
         let path = std::env::var_os("PATH").unwrap_or_default();
@@ -307,7 +305,7 @@ fn spawn(paths: &Paths, gpu: bool, key: &str) -> Result<Running, VoiceError> {
     } else {
         command.args(["--device", "none", "--n-gpu-layers", "0"]);
     }
-    let (child, job) = job::spawn(&mut command, RAM_LIMIT)
+    let (child, job) = job::spawn(&mut command, CREATE_NO_WINDOW, RAM_LIMIT)
         .map_err(|error| VoiceError::Llm(format!("{}: {error}", paths.server.display())))?;
     Ok(Running {
         child,
@@ -370,10 +368,8 @@ mod tests {
             }
         });
         let mut command = Command::new("cmd.exe");
-        command
-            .args(["/c", "ping -n 30 127.0.0.1 >nul"])
-            .creation_flags(CREATE_NO_WINDOW.0);
-        let (child, job) = job::spawn(&mut command, RAM_LIMIT).unwrap();
+        command.args(["/c", "ping -n 30 127.0.0.1 >nul"]);
+        let (child, job) = job::spawn(&mut command, CREATE_NO_WINDOW, RAM_LIMIT).unwrap();
         let mut llm = Llm::new(Paths::under(Path::new(r"C:\nowhere")));
         let run = Running {
             child,

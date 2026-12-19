@@ -320,9 +320,8 @@ fn run(
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW.0);
-    let (mut child, job) = nyx_voice::job::spawn(command, RAM_LIMIT)?;
+        .stderr(Stdio::null());
+    let (mut child, job) = nyx_voice::job::spawn(command, CREATE_NO_WINDOW, RAM_LIMIT)?;
     if let (Some(text), Some(mut input)) = (stdin, child.stdin.take()) {
         input
             .write_all(text.as_bytes())
