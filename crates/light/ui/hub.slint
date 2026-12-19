@@ -1,11 +1,16 @@
 import { Theme, Drag, Body, Note, Title } from "theme.slint";
-import { Btn, Toggle, Field, Choice, NavItem, Page } from "controls.slint";
+import { Btn, Toggle, Field, Choice, NavItem, Page, Pick, Slider } from "controls.slint";
 import { Shell, Light, Music, Game, Plan, Device } from "state.slint";
 import { Room } from "room.slint";
 import { LightView } from "app.slint";
 import { Island, IslandWindow, NyxState, MateOverlay, MateAnchors } from "island.slint";
 
 export { Theme, Drag, Shell, Light, Music, Game, Plan, Device, Room, Island, IslandWindow, NyxState, MateOverlay, MateAnchors }
+
+export struct VoiceRow {
+    name: string,
+    detail: string,
+}
 
 // The hub around the features. Rust fills the properties and handles the callbacks.
 export global Hub {
@@ -36,6 +41,17 @@ export global Hub {
     callback set-mascot(int);
     callback set-voice(bool);
     callback download-voice();
+    // Spoken replies.
+    in property <bool> speak;
+    in property <[VoiceRow]> speak-voices;
+    in property <int> speak-voice: -1;
+    in-out property <float> speak-speed: 100;
+    in-out property <float> speak-pitch: 100;
+    in property <string> speak-note;
+    callback set-speak(bool);
+    callback set-speak-voice(int);
+    callback set-speak-tune(float, float);
+    callback preview-speak();
     callback set-clip(bool);
     callback set-clip-paused(bool);
     callback set-clip-paste(bool);
@@ -193,6 +209,52 @@ export component AppWindow inherits Window {
                     }
                     Rectangle { horizontal-stretch: 1; }
                 }
+                HorizontalLayout {
+                    padding-top: 12px;
+                    Toggle { text: "Sesli yanıt"; checked: Hub.speak; toggled(on) => { Hub.set-speak(on); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Note { text: "Nyx komutların sonucunu sesle söyler. Ses bu bilgisayarda üretilir."; }
+                VerticalLayout {
+                    accessible-role: list;
+                    accessible-label: "Ses";
+                    for row[i] in Hub.speak-voices: Pick {
+                        text: row.name;
+                        detail: row.detail;
+                        chosen: i == Hub.speak-voice;
+                        clicked => { Hub.set-speak-voice(i); }
+                    }
+                }
+                Slider {
+                    label: "Hız";
+                    value: Hub.speak-speed;
+                    minimum: 70;
+                    maximum: 150;
+                    step: 5;
+                    prefix: "%";
+                    moved(v) => { Hub.speak-speed = v; }
+                    released => { Hub.set-speak-tune(Hub.speak-speed, Hub.speak-pitch); }
+                }
+                Slider {
+                    label: "Ton";
+                    value: Hub.speak-pitch;
+                    minimum: 80;
+                    maximum: 125;
+                    step: 5;
+                    prefix: "%";
+                    moved(v) => { Hub.speak-pitch = v; }
+                    released => { Hub.set-speak-tune(Hub.speak-speed, Hub.speak-pitch); }
+                }
+                HorizontalLayout {
+                    Btn {
+                        text: "Dinle";
+                        label: "Seçili sesi dinle";
+                        enabled: Hub.speak-voices.length > 0;
+                        clicked => { Hub.preview-speak(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if Hub.speak-note != "": Body { text: Hub.speak-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
             }
         }
     }

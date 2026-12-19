@@ -30,6 +30,8 @@ pub struct HubPrefs {
     /// Spoken commands: the wake word, push-to-talk and the mascot's listen button.
     pub voice: bool,
     pub mascot: Skin,
+    /// Spoken replies: on or off, the voice, its speed and pitch.
+    pub speech: nyx_tts::Prefs,
 }
 
 impl Default for HubPrefs {
@@ -38,6 +40,7 @@ impl Default for HubPrefs {
             island: true,
             voice: true,
             mascot: Skin::Crescent,
+            speech: nyx_tts::Prefs::default(),
         }
     }
 }
@@ -277,8 +280,8 @@ mod tests {
         assert!(HubPrefs::load(&path).island, "on by default");
         let girl = HubPrefs {
             island: false,
-            voice: true,
             mascot: Skin::Girl,
+            ..HubPrefs::default()
         };
         girl.save(&path).unwrap();
         assert_eq!(HubPrefs::load(&path), girl);
@@ -287,8 +290,7 @@ mod tests {
             HubPrefs::load(&path),
             HubPrefs {
                 island: false,
-                voice: true,
-                mascot: Skin::Crescent,
+                ..HubPrefs::default()
             },
             "a file from before voice and skins keeps their defaults"
         );

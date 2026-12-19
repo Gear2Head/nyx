@@ -1,0 +1,979 @@
+//! Nyx speaks: local neural voices through `audiocpp_server` children, the Windows voice as the
+//! last fallback. One thread synthesises and plays; a new reply or [`Speaker::stop`] cuts the
+//! current one within a few milliseconds. Servers load on demand and go after two idle minutes.
+
+mod play;
+mod sapi;
+mod server;
+mod stretch;
+pub mod text;
+
+use std::net::{Shutdown, TcpStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+
+use play::Output;
+pub use server::Paths;
+use server::{Key, Model, Sidecar};
+use stretch::Stretch;
+
+/// A server unused this long is stopped, so nothing stays in RAM or VRAM while Nyx is quiet.
+pub const IDLE_UNLOAD: Duration = Duration::from_secs(120);
+/// A voice whose server failed is skipped this long, so each reply does not wait on it again.
+const BROKEN_PAUSE: Duration = Duration::from_secs(60);
+const IDLE_CHECK: Duration = Duration::from_secs(5);
+const MAX_REFERENCE_TEXT: u64 = 2048;
+/// After the last sound, the room may still carry it to the microphone this long.
+pub const ECHO_TAIL: Duration = Duration::from_millis(300);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// VoxCPM2 cloning a reference recording with its transcript.
+    Vox {
+        model: Model,
+        reference: &'static str,
+    },
+    /// Pocket with a reference recording under `refs`.
+    Pocket {
+        reference: &'static str,
+    },
+    /// Pocket with one of the voices its Turkish model ships.
+    PocketBuiltin {
+        file: &'static str,
+    },
+    Windows,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VoiceSpec {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub detail: &'static str,
+    kind: Kind,
+}
+
+pub const DEFAULT_VOICE: &str = "nyx";
+const WINDOWS: &str = "windows";
+
+/// Every voice, in the order the picker shows them.
+pub const VOICES: [VoiceSpec; 8] = [
+    VoiceSpec {
+        id: DEFAULT_VOICE,
+        name: "Nyx Doğal",
+        detail: "En doğal ses; ekran kartında çalışır",
+        kind: Kind::Vox {
+            model: Model::VoxQ8,
+            reference: "designB_ref",
+        },
+    },
+    VoiceSpec {
+        id: "nyx-light",
+        name: "Nyx Doğal (hafif)",
+        detail: "Daha az ekran kartı belleği",
+        kind: Kind::Vox {
+            model: Model::VoxQ4,
+            reference: "designB_ref",
+        },
+    },
+    VoiceSpec {
+        id: "ahenk",
+        name: "Ahenk",
+        detail: "Sakin bir kadın sesi",
+        kind: Kind::Vox {
+            model: Model::VoxQ8,
+            reference: "f_ahenk_ref",
+        },
+    },
+    VoiceSpec {
+        id: "nyx-fast",
+        name: "Nyx Hızlı",
+        detail: "En çabuk yanıt; oyunda işlemcide çalışır",
+        kind: Kind::Pocket {
+            reference: "f_v01_cut24k.wav",
+        },
+    },
+    VoiceSpec {
+        id: "pocket-1",
+        name: "Pocket Kadın 1",
+        detail: "Hızlı",
+        kind: Kind::PocketBuiltin {
+            file: "female_1.wav",
+        },
+    },
+    VoiceSpec {
+        id: "pocket-2",
+        name: "Pocket Kadın 2",
+        detail: "Hızlı",
+        kind: Kind::PocketBuiltin {
+            file: "female_2.wav",
+        },
+    },
+    VoiceSpec {
+        id: "pocket-3",
+        name: "Pocket Kadın 3",
+        detail: "Hızlı",
+        kind: Kind::PocketBuiltin {
+            file: "female_3.wav",
+        },
+    },
+    VoiceSpec {
+        id: WINDOWS,
+        name: "Windows sesi",
+        detail: "Her zaman var, daha yapay",
+        kind: Kind::Windows,
+    },
+];
+
+/// Where a failed voice falls to: the fast local ones first, Windows last.
+const FALLBACK: [&str; 8] = [
+    "nyx-fast",
+    "pocket-1",
+    "pocket-2",
+    "pocket-3",
+    "nyx-light",
+    DEFAULT_VOICE,
+    "ahenk",
+    WINDOWS,
+];
+
+/// What the user chose; kept in the hub's settings file.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    /// Replies are spoken, not only shown.
+    pub on: bool,
+    pub voice: String,
+    /// Percent of normal tempo.
+    pub speed: u16,
+    /// Percent of normal pitch.
+    pub pitch: u16,
+}
+
+pub const SPEED: (u16, u16) = (70, 150);
+pub const PITCH: (u16, u16) = (80, 125);
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            on: true,
+            voice: DEFAULT_VOICE.into(),
+            speed: 100,
+            pitch: 100,
+        }
+    }
+}
+
+impl Prefs {
+    fn speed(&self) -> f64 {
+        f64::from(self.speed.clamp(SPEED.0, SPEED.1)) / 100.0
+    }
+
+    fn pitch(&self) -> f64 {
+        f64::from(self.pitch.clamp(PITCH.0, PITCH.1)) / 100.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    Server(Key),
+    Windows,
+}
+
+/// How `voice` can run now, if at all: VoxCPM only on a free GPU with room, Pocket on the CPU
+/// when the GPU is off or full.
+fn route(kind: Kind, gpu: bool, vram: Option<u64>, loaded: &[Key]) -> Option<Route> {
+    let fits = |model: Model| {
+        let key = Key { model, gpu: true };
+        gpu && (loaded.contains(&key) || vram.is_none_or(|free| free >= model.vram()))
+    };
+    match kind {
+        Kind::Vox { model, .. } => fits(model).then_some(Route::Server(Key { model, gpu: true })),
+        Kind::Pocket { .. } | Kind::PocketBuiltin { .. } => Some(Route::Server(Key {
+            model: Model::Pocket,
+            gpu: fits(Model::Pocket),
+        })),
+        Kind::Windows => Some(Route::Windows),
+    }
+}
+
+/// The voices to try for one reply, in order: the chosen one, then [`FALLBACK`], skipping voices
+/// whose files are missing, that cannot run now, or whose server failed lately.
+fn plan(
+    chosen: &str,
+    present: &[bool],
+    gpu: bool,
+    vram: Option<u64>,
+    loaded: &[Key],
+    broken: &[Key],
+) -> Vec<(usize, Route)> {
+    let index = |id: &str| VOICES.iter().position(|v| v.id == id);
+    let first = index(chosen).or_else(|| index(DEFAULT_VOICE));
+    let mut order = Vec::new();
+    for i in first
+        .into_iter()
+        .chain(FALLBACK.iter().filter_map(|id| index(id)))
+    {
+        if order.iter().any(|(seen, _)| *seen == i) || !present.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        match route(VOICES[i].kind, gpu, vram, loaded) {
+            Some(Route::Server(key)) if broken.contains(&key) => {}
+            Some(route) => order.push((i, route)),
+            None => {}
+        }
+    }
+    order
+}
+
+impl Paths {
+    /// `%LOCALAPPDATA%\GearTech\Nyx\tts-bench`.
+    // shortcut: the voices stay in the bench folder where they were chosen; move them under
+    // `models\tts` with a download once the set is final.
+    pub fn new() -> Result<Self, String> {
+        let local = nyx_voice::local_app_data().map_err(|e| e.to_string())?;
+        Ok(Self {
+            root: local.join(r"GearTech\Nyx\tts-bench"),
+        })
+    }
+
+    fn reference_wav(&self, kind: Kind) -> Option<PathBuf> {
+        match kind {
+            Kind::Vox { reference, .. } => Some(self.reference(&format!("{reference}.wav"))),
+            Kind::Pocket { reference } => Some(self.reference(reference)),
+            Kind::PocketBuiltin { file } => self.pocket_voice(file),
+            Kind::Windows => None,
+        }
+    }
+
+    /// Whether every file `voice` needs is on disk.
+    fn present(&self, voice: &VoiceSpec) -> bool {
+        let model = match voice.kind {
+            Kind::Vox { model, reference } => {
+                if !self.reference(&format!("{reference}.txt")).is_file() {
+                    return false;
+                }
+                model
+            }
+            Kind::Pocket { .. } | Kind::PocketBuiltin { .. } => Model::Pocket,
+            Kind::Windows => return true,
+        };
+        self.server().is_file()
+            && self.model(model).is_file()
+            && self.reference_wav(voice.kind).is_some_and(|p| p.is_file())
+    }
+}
+
+/// The voices whose files are there, for the picker.
+pub fn voices(paths: &Paths) -> Vec<&'static VoiceSpec> {
+    VOICES.iter().filter(|v| paths.present(v)).collect()
+}
+
+enum Job {
+    Say {
+        text: String,
+        prefs: Prefs,
+        generation: u64,
+    },
+    Warm(Prefs),
+    Gpu(bool),
+}
+
+#[derive(Default)]
+struct Shared {
+    /// Bumped by every new reply and stop; work of an older number ends.
+    generation: AtomicU64,
+    /// [`Speaker::level`] as `f32` bits.
+    level: AtomicU32,
+    speaking: AtomicBool,
+    /// When the last reply went quiet, in ms after `epoch`; 0 before the first.
+    quiet_at: AtomicU64,
+    epoch: Option<Instant>,
+    /// The socket of the running request, shut down to interrupt it.
+    socket: Mutex<Option<TcpStream>>,
+}
+
+impl Shared {
+    fn interrupt(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        if let Ok(slot) = self.socket.lock()
+            && let Some(socket) = slot.as_ref()
+        {
+            // Already closed is fine; the request ends either way.
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+pub struct Speaker {
+    jobs: Option<mpsc::Sender<Job>>,
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+type Notice = Box<dyn Fn(String) + Send>;
+
+impl Speaker {
+    /// Starts the speech thread. `notice` hears why a voice was skipped, once per reason.
+    pub fn new(paths: Paths, notice: impl Fn(String) + Send + 'static) -> std::io::Result<Self> {
+        let (jobs, inbox) = mpsc::channel();
+        let shared = Arc::new(Shared {
+            epoch: Some(Instant::now()),
+            ..Shared::default()
+        });
+        let worker = Worker {
+            paths,
+            shared: shared.clone(),
+            servers: Vec::new(),
+            broken: Vec::new(),
+            gpu: true,
+            notice: Box::new(notice),
+            told: String::new(),
+        };
+        let thread = thread::Builder::new()
+            .name("nyx-tts".into())
+            .spawn(move || worker.run(inbox))?;
+        Ok(Self {
+            jobs: Some(jobs),
+            shared,
+            thread: Some(thread),
+        })
+    }
+
+    /// Speaks `text`, cutting whatever is being said.
+    pub fn say(&self, text: &str, prefs: &Prefs) {
+        self.shared.interrupt();
+        let generation = self.shared.generation.load(Ordering::Acquire);
+        self.send(Job::Say {
+            text: text.to_owned(),
+            prefs: prefs.clone(),
+            generation,
+        });
+    }
+
+    /// Stops speaking at once.
+    pub fn stop(&self) {
+        self.shared.interrupt();
+    }
+
+    /// Loads the chosen voice's server, for a reply that is about to come.
+    pub fn warm(&self, prefs: &Prefs) {
+        self.send(Job::Warm(prefs.clone()));
+    }
+
+    /// With the GPU off (a game or a full-screen window), only Pocket on the CPU and Windows speak.
+    pub fn set_gpu(&self, on: bool) {
+        self.send(Job::Gpu(on));
+    }
+
+    /// The loudness of what is heard now, 0..1, for a mouth to follow.
+    pub fn level(&self) -> f32 {
+        f32::from_bits(self.shared.level.load(Ordering::Relaxed))
+    }
+
+    /// Speaking now, or quiet for less than [`ECHO_TAIL`], so the microphone may still hear it.
+    pub fn speaking(&self) -> bool {
+        let quiet_at = self.shared.quiet_at.load(Ordering::Relaxed);
+        let quiet_for = self.shared.epoch.map(|epoch| {
+            epoch
+                .elapsed()
+                .saturating_sub(Duration::from_millis(quiet_at))
+        });
+        audible(
+            self.shared.speaking.load(Ordering::Relaxed),
+            (quiet_at > 0).then_some(quiet_for).flatten(),
+        )
+    }
+
+    fn send(&self, job: Job) {
+        if let Some(jobs) = &self.jobs {
+            // Fails only once the thread ended, and then nothing can speak anyway.
+            let _ = jobs.send(job);
+        }
+    }
+}
+
+impl Drop for Speaker {
+    fn drop(&mut self) {
+        self.shared.interrupt();
+        drop(self.jobs.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+struct Worker {
+    paths: Paths,
+    shared: Arc<Shared>,
+    servers: Vec<Sidecar>,
+    broken: Vec<(Key, Instant)>,
+    gpu: bool,
+    notice: Notice,
+    /// The last reason given, so it is said once.
+    told: String,
+}
+
+struct Com;
+
+impl Com {
+    fn init() -> Option<Self> {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+            .is_ok()
+            .then_some(Com)
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
+impl Worker {
+    fn run(mut self, inbox: mpsc::Receiver<Job>) {
+        let com = Com::init();
+        if com.is_none() {
+            self.tell("Konuşma başlatılamadı: COM açılmadı.".into());
+            return;
+        }
+        loop {
+            match inbox.recv_timeout(IDLE_CHECK) {
+                Ok(Job::Say {
+                    text,
+                    prefs,
+                    generation,
+                }) => self.say(&text, &prefs, generation),
+                Ok(Job::Warm(prefs)) => self.warm(&prefs),
+                Ok(Job::Gpu(on)) => {
+                    self.gpu = on;
+                    if !on {
+                        self.servers.retain(|s| !s.key.gpu);
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            let now = Instant::now();
+            self.servers
+                .retain_mut(|s| s.alive() && !server::idle(s.last_used, now, IDLE_UNLOAD));
+            self.broken
+                .retain(|(_, at)| now.saturating_duration_since(*at) < BROKEN_PAUSE);
+        }
+        self.servers.clear();
+        drop(com);
+    }
+
+    fn tell(&mut self, reason: String) {
+        if reason != self.told {
+            self.told.clone_from(&reason);
+            (self.notice)(reason);
+        }
+    }
+
+    fn plan(&self, chosen: &str) -> Vec<(usize, Route)> {
+        let present: Vec<bool> = VOICES.iter().map(|v| self.paths.present(v)).collect();
+        let loaded: Vec<Key> = self.servers.iter().map(|s| s.key).collect();
+        let broken: Vec<Key> = self.broken.iter().map(|(k, _)| *k).collect();
+        let vram = if self.gpu {
+            nyx_voice::free_vram()
+        } else {
+            None
+        };
+        plan(chosen, &present, self.gpu, vram, &loaded, &broken)
+    }
+
+    /// The running server for `key`, started and awaited if needed; `None` once interrupted.
+    fn server(&mut self, key: Key, generation: u64) -> Result<Option<&mut Sidecar>, String> {
+        let shared = self.shared.clone();
+        let stopped = move || shared.generation.load(Ordering::Acquire) != generation;
+        // A server that dies at once most likely lost its port to another program; one more try
+        // gets a fresh port.
+        for attempt in 0..2 {
+            let (at, fresh) = match self.servers.iter().position(|s| s.key == key) {
+                Some(at) => (at, false),
+                None => {
+                    // At most one VoxCPM (2.4-3.6 GB of RAM) and one Pocket (0.7 GB) at once.
+                    let pocket = key.model == Model::Pocket;
+                    self.servers
+                        .retain(|s| (s.key.model == Model::Pocket) != pocket);
+                    let sidecar =
+                        Sidecar::spawn(key, &self.paths.server(), &self.paths.model(key.model))?;
+                    self.servers.push(sidecar);
+                    (self.servers.len() - 1, true)
+                }
+            };
+            match self.servers[at].wait_ready(&stopped) {
+                Ok(true) => {
+                    let sidecar = &mut self.servers[at];
+                    sidecar.last_used = Instant::now();
+                    return Ok(Some(sidecar));
+                }
+                Ok(false) => return Ok(None),
+                Err(why) => {
+                    let died = !self.servers[at].alive();
+                    self.servers.remove(at);
+                    if !(fresh && died && attempt == 0) {
+                        return Err(why);
+                    }
+                }
+            }
+        }
+        Err("ses sunucusu açılamadı".into())
+    }
+
+    fn body(&self, kind: Kind, sentence: &str) -> Result<Vec<u8>, String> {
+        let path = |p: PathBuf| p.to_string_lossy().replace('\\', "/");
+        let wav = self.paths.reference_wav(kind).ok_or("referans ses yok")?;
+        let value = match kind {
+            Kind::Vox { reference, .. } => {
+                let file = self.paths.reference(&format!("{reference}.txt"));
+                let mut transcript = String::new();
+                std::io::Read::read_to_string(
+                    &mut std::io::Read::take(
+                        std::fs::File::open(&file).map_err(|e| e.to_string())?,
+                        MAX_REFERENCE_TEXT,
+                    ),
+                    &mut transcript,
+                )
+                .map_err(|e| e.to_string())?;
+                serde_json::json!({
+                    "model": "m",
+                    "input": sentence,
+                    "response_format": "pcm",
+                    "stream_format": "audio",
+                    "voice_ref": path(wav),
+                    "reference_text": transcript.trim(),
+                    "options": {
+                        "num_inference_steps": 10,
+                        "guidance_scale": 2.0,
+                        "ultimate_clone": true,
+                        "retry_badcase": false,
+                        "seed": 1234,
+                    },
+                })
+            }
+            _ => serde_json::json!({
+                "model": "m",
+                "input": text::for_pocket(sentence),
+                "response_format": "pcm",
+                "stream_format": "audio",
+                "voice_ref": path(wav),
+                "options": { "seed": 1, "temperature": 0.3 },
+            }),
+        };
+        serde_json::to_vec(&value).map_err(|e| e.to_string())
+    }
+
+    fn warm(&mut self, prefs: &Prefs) {
+        let generation = self.shared.generation.load(Ordering::Acquire);
+        let Some(&(voice, Route::Server(key))) = self.plan(&prefs.voice).first() else {
+            return;
+        };
+        if self.servers.iter().any(|s| s.key == key) {
+            return;
+        }
+        let Ok(body) = self.body(VOICES[voice].kind, "Merhaba.") else {
+            return;
+        };
+        let shared = self.shared.clone();
+        let stopped = move || shared.generation.load(Ordering::Acquire) != generation;
+        // The first request loads the model; its audio is thrown away. Errors show on the reply.
+        if let Ok(Some(sidecar)) = self.server(key, generation) {
+            let port = sidecar.port;
+            let socket = &self.shared.socket;
+            let _ = server::speak(port, &body, &mut |s| hold(socket, s, &stopped), &mut |_| {
+                !stopped()
+            });
+            release(socket);
+        }
+    }
+
+    fn say(&mut self, raw: &str, prefs: &Prefs, generation: u64) {
+        let shared = self.shared.clone();
+        let stopped = move || shared.generation.load(Ordering::Acquire) != generation;
+        if stopped() {
+            return;
+        }
+        let sentences = text::prepare(raw);
+        if sentences.is_empty() {
+            return;
+        }
+        self.shared.speaking.store(true, Ordering::Relaxed);
+        let order = self.plan(&prefs.voice);
+        let mut output: Option<Output> = None;
+        let mut at = 0;
+        'reply: for sentence in &sentences {
+            loop {
+                let Some(&(voice, route)) = order.get(at) else {
+                    self.tell("Hiçbir ses çalışmadı.".into());
+                    break 'reply;
+                };
+                match self.sentence(voice, route, sentence, prefs, &mut output, generation) {
+                    Ok(()) => break,
+                    Err(_) if stopped() => break 'reply,
+                    Err(why) => {
+                        if let Route::Server(key) = route {
+                            self.broken.push((key, Instant::now()));
+                        }
+                        let broken: Vec<Key> = self.broken.iter().map(|(k, _)| *k).collect();
+                        at = next_try(&order, at, &broken);
+                        let next = order.get(at).map_or("hiçbiri", |(i, _)| VOICES[*i].name);
+                        self.tell(format!(
+                            "{} konuşamadı ({why}); yerine {next}.",
+                            VOICES[voice].name
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(output) = &mut output
+            && let Err(e) = output.drain(&stopped)
+        {
+            self.tell(format!("Hoparlör: {e}"));
+        }
+        drop(output);
+        self.shared.level.store(0, Ordering::Relaxed);
+        let since = self
+            .shared
+            .epoch
+            .map_or(1, |e| e.elapsed().as_millis().max(1) as u64);
+        self.shared.quiet_at.store(since, Ordering::Relaxed);
+        self.shared.speaking.store(false, Ordering::Relaxed);
+    }
+
+    fn sentence(
+        &mut self,
+        voice: usize,
+        route: Route,
+        sentence: &str,
+        prefs: &Prefs,
+        output: &mut Option<Output>,
+        generation: u64,
+    ) -> Result<(), String> {
+        let shared = self.shared.clone();
+        let stopped = &move || shared.generation.load(Ordering::Acquire) != generation;
+        let (speed, pitch) = (prefs.speed(), prefs.pitch());
+        let Route::Server(key) = route else {
+            let (samples, rate) = sapi::synthesize(sentence, speed, pitch, stopped)?;
+            if stopped() {
+                return Err("durduruldu".into());
+            }
+            let out = open(output, rate, stopped)?;
+            out.write(&samples, &self.shared.level, stopped)
+                .map_err(|e| e.to_string())?;
+            return Ok(());
+        };
+        let body = self.body(VOICES[voice].kind, sentence)?;
+        let Some(sidecar) = self.server(key, generation)? else {
+            return Err("durduruldu".into());
+        };
+        let port = sidecar.port;
+        let rate = key.model.rate();
+        // Pitch plays the audio faster or slower; the stretch then sets the tempo back to `speed`.
+        let declared = (f64::from(rate) * pitch).round() as u32;
+        let tempo = speed / pitch;
+        let mut stretch = ((tempo - 1.0).abs() > 0.02).then(|| Stretch::new(rate, tempo));
+        let out = open(output, declared, stopped)?;
+        let level = &self.shared.level;
+        let socket = &self.shared.socket;
+        let mut failed = None;
+        let mut sink = |pcm: &[i16]| {
+            let written = match &mut stretch {
+                None => out.write(pcm, level, stopped),
+                Some(stretch) => {
+                    let floats: Vec<f32> = pcm.iter().map(|&s| f32::from(s) / 32768.0).collect();
+                    out.write(&to_i16(&stretch.push(&floats)), level, stopped)
+                }
+            };
+            match written {
+                Ok(go_on) => go_on,
+                Err(e) => {
+                    failed = Some(format!("hoparlör: {e}"));
+                    false
+                }
+            }
+        };
+        let result = server::speak(port, &body, &mut |s| hold(socket, s, stopped), &mut sink);
+        release(socket);
+        if let Some(why) = failed {
+            return Err(why);
+        }
+        result?;
+        if stopped() {
+            return Err("durduruldu".into());
+        }
+        if let Some(stretch) = &mut stretch {
+            out.write(&to_i16(&stretch.finish()), level, stopped)
+                .map_err(|e| e.to_string())?;
+        }
+        if let Some(sidecar) = self.servers.iter_mut().find(|s| s.key == key) {
+            sidecar.last_used = Instant::now();
+        }
+        Ok(())
+    }
+}
+
+/// Keeps the request's socket where [`Shared::interrupt`] finds it. A stop that came while it
+/// connected found nothing to shut down, so that is done here.
+fn hold(slot: &Mutex<Option<TcpStream>>, socket: &TcpStream, stopped: &dyn Fn() -> bool) {
+    if let Ok(mut slot) = slot.lock() {
+        *slot = socket.try_clone().ok();
+    }
+    if stopped() {
+        let _ = socket.shutdown(Shutdown::Both);
+    }
+}
+
+fn release(slot: &Mutex<Option<TcpStream>>) {
+    if let Ok(mut slot) = slot.lock() {
+        *slot = None;
+    }
+}
+
+/// The next entry of `order` after `at` whose server has not failed.
+fn next_try(order: &[(usize, Route)], at: usize, broken: &[Key]) -> usize {
+    let mut next = at + 1;
+    while let Some((_, Route::Server(key))) = order.get(next)
+        && broken.contains(key)
+    {
+        next += 1;
+    }
+    next
+}
+
+/// Whether the microphone may still hear Nyx: while speaking and [`ECHO_TAIL`] after.
+fn audible(speaking: bool, quiet_for: Option<Duration>) -> bool {
+    speaking || quiet_for.is_some_and(|quiet| quiet < ECHO_TAIL)
+}
+
+/// The output at `rate`, reopened when the rate changes.
+fn open<'a>(
+    output: &'a mut Option<Output>,
+    rate: u32,
+    stopped: &dyn Fn() -> bool,
+) -> Result<&'a mut Output, String> {
+    if output.as_ref().is_some_and(|o| o.rate != rate) {
+        if let Some(old) = output.as_mut() {
+            // What is still buffered is heard before the new rate starts.
+            let _ = old.drain(stopped);
+        }
+        *output = None;
+    }
+    if output.is_none() {
+        *output = Some(Output::open(rate).map_err(|e| format!("hoparlör açılamadı: {e}"))?);
+    }
+    output.as_mut().ok_or_else(|| "hoparlör yok".into())
+}
+
+fn to_i16(samples: &[f32]) -> Vec<i16> {
+    samples
+        .iter()
+        .map(|s| (s * 32768.0).clamp(-32768.0, 32767.0) as i16)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all() -> Vec<bool> {
+        vec![true; VOICES.len()]
+    }
+
+    fn ids(order: &[(usize, Route)]) -> Vec<&'static str> {
+        order.iter().map(|(i, _)| VOICES[*i].id).collect()
+    }
+
+    const POCKET_GPU: Key = Key {
+        model: Model::Pocket,
+        gpu: true,
+    };
+    const Q8: Key = Key {
+        model: Model::VoxQ8,
+        gpu: true,
+    };
+
+    #[test]
+    fn the_chosen_voice_comes_first_then_fast_ones_then_windows() {
+        let order = plan("ahenk", &all(), true, None, &[], &[]);
+        assert_eq!(
+            ids(&order),
+            [
+                "ahenk",
+                "nyx-fast",
+                "pocket-1",
+                "pocket-2",
+                "pocket-3",
+                "nyx-light",
+                "nyx",
+                "windows"
+            ]
+        );
+        assert_eq!(order[0].1, Route::Server(Q8));
+        assert_eq!(order[1].1, Route::Server(POCKET_GPU));
+        assert_eq!(order.last().map(|o| o.1), Some(Route::Windows));
+        // An unknown choice is the default voice.
+        assert_eq!(ids(&plan("emel", &all(), true, None, &[], &[]))[0], "nyx");
+    }
+
+    #[test]
+    fn without_the_gpu_only_pocket_on_the_cpu_and_windows_speak() {
+        let order = plan("nyx", &all(), false, None, &[], &[]);
+        assert_eq!(
+            ids(&order),
+            ["nyx-fast", "pocket-1", "pocket-2", "pocket-3", "windows"]
+        );
+        assert!(order[..4].iter().all(|(_, r)| *r
+            == Route::Server(Key {
+                model: Model::Pocket,
+                gpu: false
+            })));
+    }
+
+    #[test]
+    fn short_vram_skips_voxcpm_unless_it_is_loaded() {
+        let free = Some(1 << 30);
+        let order = plan("nyx", &all(), true, free, &[], &[]);
+        assert_eq!(ids(&order)[0], "nyx-fast");
+        assert!(!ids(&order).contains(&"nyx-light"));
+        let order = plan("nyx", &all(), true, free, &[Q8], &[]);
+        assert_eq!(ids(&order)[0], "nyx");
+        // Too little even for Pocket on the GPU: it runs on the CPU.
+        let order = plan("nyx-fast", &all(), true, Some(100 << 20), &[], &[]);
+        assert_eq!(
+            order[0].1,
+            Route::Server(Key {
+                model: Model::Pocket,
+                gpu: false
+            })
+        );
+    }
+
+    #[test]
+    fn missing_files_and_broken_servers_are_skipped() {
+        let mut present = all();
+        present[0] = false;
+        let order = plan("nyx", &present, true, None, &[], &[Q8, POCKET_GPU]);
+        assert_eq!(ids(&order), ["nyx-light", "windows"]);
+        // Windows is always the end of the line.
+        let nothing = vec![false; VOICES.len() - 1]
+            .into_iter()
+            .chain([true])
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids(&plan("nyx", &nothing, true, None, &[], &[])),
+            ["windows"]
+        );
+    }
+
+    #[test]
+    fn a_failed_server_is_not_tried_again_for_the_next_voices() {
+        let order = plan("nyx", &all(), true, None, &[], &[]);
+        assert_eq!(
+            ids(&order),
+            [
+                "nyx",
+                "nyx-fast",
+                "pocket-1",
+                "pocket-2",
+                "pocket-3",
+                "nyx-light",
+                "ahenk",
+                "windows"
+            ]
+        );
+        // Pocket failing skips its three other voices; VoxCPM q8 failing still tries q4, not Ahenk.
+        assert_eq!(
+            ids(&order)[next_try(&order, 1, &[Q8, POCKET_GPU])],
+            "nyx-light"
+        );
+        assert_eq!(ids(&order)[next_try(&order, 0, &[Q8])], "nyx-fast");
+        assert_eq!(
+            ids(&order)[next_try(&order, 5, &[Q8, POCKET_GPU])],
+            "windows"
+        );
+        assert_eq!(next_try(&order, 7, &[]), 8);
+        let pockets = plan("pocket-3", &all(), false, None, &[], &[]);
+        let cpu = Key {
+            model: Model::Pocket,
+            gpu: false,
+        };
+        assert_eq!(ids(&pockets)[next_try(&pockets, 0, &[cpu])], "windows");
+    }
+
+    #[test]
+    fn the_microphone_may_hear_nyx_until_the_echo_dies() {
+        assert!(audible(true, None));
+        assert!(!audible(false, None));
+        assert!(audible(false, Some(Duration::from_millis(100))));
+        assert!(!audible(false, Some(ECHO_TAIL)));
+    }
+
+    #[test]
+    fn prefs_default_on_and_clamp() {
+        let prefs: Prefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(prefs, Prefs::default());
+        assert!(prefs.on);
+        let wild = Prefs {
+            speed: 999,
+            pitch: 1,
+            ..Prefs::default()
+        };
+        assert_eq!(wild.speed(), 1.5);
+        assert_eq!(wild.pitch(), 0.8);
+    }
+
+    #[test]
+    fn every_fallback_names_a_voice() {
+        for id in FALLBACK {
+            assert!(VOICES.iter().any(|v| v.id == id), "{id}");
+        }
+        assert_eq!(FALLBACK.len(), VOICES.len());
+    }
+
+    /// Speaks through the real servers and speaker; run by hand, one at a time:
+    /// `cargo test -p nyx-tts --target-dir target/test -- --ignored --test-threads 1 live`.
+    #[test]
+    #[ignore = "needs the voices, a GPU and a speaker"]
+    fn live_every_present_voice_speaks() {
+        let paths = Paths::new().expect("paths");
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let heard = notices.clone();
+        let speaker = Speaker::new(paths.clone(), move |n| heard.lock().unwrap().push(n)).unwrap();
+        for voice in voices(&paths) {
+            let prefs = Prefs {
+                voice: voice.id.into(),
+                ..Prefs::default()
+            };
+            for round in ["soğuk", "sıcak"] {
+                let started = Instant::now();
+                speaker.say("Tamamdır, ışıkları yüzde kırka kıstım.", &prefs);
+                let mut first = None;
+                let mut peak = 0f32;
+                while started.elapsed() < Duration::from_secs(60) {
+                    let level = speaker.level();
+                    if level > 0.0 && first.is_none() {
+                        first = Some(started.elapsed());
+                    }
+                    peak = peak.max(level);
+                    if first.is_some() && !speaker.speaking() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(2));
+                }
+                println!(
+                    "{} ({round}): first audio {first:?}, peak level {peak:.2}",
+                    voice.name
+                );
+                assert!(first.is_some(), "{} said nothing", voice.name);
+            }
+        }
+        println!("notices: {:?}", notices.lock().unwrap());
+    }
+}
