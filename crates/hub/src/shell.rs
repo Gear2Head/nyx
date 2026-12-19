@@ -260,10 +260,9 @@ fn show_voice(hub: &Hub) {
         // The first look at the page checks the accounts; the check calls back here.
         cloud::refresh();
     }
-    let accounts = cloud::accounts();
     hub.set_cloud(voice::cloud_index());
-    hub.set_agy_status(accounts[0].text().into());
-    hub.set_claude_status(accounts[1].text().into());
+    hub.set_agy_status(cloud::status(0).into());
+    hub.set_claude_status(cloud::status(1).into());
 }
 
 /// The light pages stay attached with their drafts while the window lives; hidden, they rest.

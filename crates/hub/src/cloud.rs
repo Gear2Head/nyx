@@ -8,9 +8,10 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     ffi::OsString,
+    hash::{BuildHasher, RandomState},
     io::{Read, Write},
     os::windows::process::CommandExt,
-    path::PathBuf,
+    path::{Component, Path, PathBuf, Prefix},
     process::{Command, Stdio},
     sync::Arc,
     thread::{self, JoinHandle},
@@ -35,8 +36,16 @@ const POLL: Duration = Duration::from_millis(50);
 const MAX_ACTIONS: usize = 5;
 /// The longest spoken answer, in characters.
 const MAX_ANSWER: usize = 300;
-/// The most of a CLI's output read, in bytes.
-const MAX_OUTPUT: u64 = 256 << 10;
+/// The most of a CLI's output read, in bytes; agy streams its steps before the result.
+const MAX_OUTPUT: u64 = 1 << 20;
+/// The most of a CLI's error output read, in bytes.
+const MAX_ERRORS: u64 = 16 << 10;
+/// What agy prints when a sign-in check meets a flaky TLS connection; it is tried once more.
+const TLS_HICCUP: &str = "did not echo the legacy session ID";
+/// agy has no switch that turns its tools off, so every kind of permission it asks is denied:
+/// no command, file, URL, download or MCP call runs. Its server-side web search still can, and
+/// sees no more than the sentence agy already has.
+const AGY_DENY: &str = r#"{"permissions":{"deny":["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","download_url(*)","mcp(*)","unsandboxed(*)"]}}"#;
 const MAX_TEXT: usize = 300;
 /// Kills a runaway CLI before it can starve the machine.
 const RAM_LIMIT: usize = 2 << 30;
@@ -117,6 +126,29 @@ struct Worker {
 thread_local! {
     static ACCOUNTS: Cell<[Account; 2]> = const { Cell::new([Account::Unknown; 2]) };
     static WORKER: RefCell<Option<Worker>> = const { RefCell::new(None) };
+    /// A sign-in console is open, per CLI.
+    static LOGINS: Cell<[bool; 2]> = const { Cell::new([false; 2]) };
+    /// Why the last sign-in could not start, per CLI.
+    static NOTES: RefCell<[String; 2]> = const { RefCell::new([String::new(), String::new()]) };
+}
+
+fn slot(provider: Provider) -> Option<usize> {
+    match provider {
+        Provider::Off => None,
+        Provider::Agy => Some(0),
+        Provider::Claude => Some(1),
+    }
+}
+
+/// The settings line of CLI `slot`: its account and why a sign-in failed, if one did.
+pub fn status(slot: usize) -> String {
+    let account = ACCOUNTS.get()[slot].text();
+    let note = NOTES.with_borrow(|notes| notes[slot].clone());
+    if note.is_empty() {
+        account.to_owned()
+    } else {
+        format!("{account} {note}")
+    }
 }
 
 /// Whether `provider` may get sentences: chosen and signed in.
@@ -185,25 +217,75 @@ pub fn refresh() {
 }
 
 /// Opens the CLI's own sign-in in a console window of its own; the user finishes it there, and
-/// Nyx never sees the code or the token. The account is checked again once the window closes.
+/// Nyx never sees the code or the token. One console per CLI; the account is checked again once
+/// it closes.
 pub fn sign_in(provider: Provider) {
-    let Some(args) = login_args(provider) else {
+    let (Some(slot), Some(args)) = (slot(provider), login_args(provider)) else {
         return;
     };
-    let _ = thread::Builder::new()
+    let mut logins = LOGINS.get();
+    if logins[slot] {
+        return;
+    }
+    logins[slot] = true;
+    LOGINS.set(logins);
+    NOTES.with_borrow_mut(|notes| notes[slot].clear());
+    let done = move |result: Result<(), String>| {
+        let mut logins = LOGINS.get();
+        logins[slot] = false;
+        LOGINS.set(logins);
+        if let Err(why) = result {
+            NOTES.with_borrow_mut(|notes| notes[slot] = format!("Giriş açılamadı: {why}"));
+        }
+        refresh();
+    };
+    let spawned = thread::Builder::new()
         .name("nyx-cloud-login".into())
         .spawn(move || {
-            if let Some(exe) = executable(provider) {
-                let child = Command::new(exe)
-                    .args(args)
-                    .creation_flags(CREATE_NEW_CONSOLE.0)
-                    .spawn();
-                if let Ok(mut child) = child {
-                    let _ = child.wait();
-                }
-            }
-            let _ = slint::invoke_from_event_loop(refresh);
+            let result = login(provider, args);
+            let _ = slint::invoke_from_event_loop(move || done(result));
         });
+    if let Err(error) = spawned {
+        done(Err(error.to_string()));
+    }
+}
+
+/// Runs the sign-in console in an empty folder of its own and waits for it to close.
+fn login(provider: Provider, args: &[&str]) -> Result<(), String> {
+    let exe = executable(provider).ok_or("kurulu değil")?;
+    let dir = Scratch::new()?;
+    let mut child = Command::new(exe)
+        .args(args)
+        .current_dir(&dir.0)
+        .creation_flags(CREATE_NEW_CONSOLE.0)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    child.wait().map(drop).map_err(|e| e.to_string())
+}
+
+/// An empty folder of Nyx's own for one CLI run, removed afterwards, so the CLI finds no
+/// project files or settings planted next to it.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Result<Self, String> {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(|dir| PathBuf::from(dir).join(r"GearTech\Nyx\cloud"))
+            .ok_or("LOCALAPPDATA yok")?;
+        std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+        let name = format!("{:016x}", RandomState::new().hash_one(std::process::id()));
+        let dir = base.join(name);
+        // Fails if it exists, so nothing left there is reused.
+        std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // A file a killed CLI still held is left for the next start's cleanup of the OS.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn login_args(provider: Provider) -> Option<&'static [&'static str]> {
@@ -268,51 +350,86 @@ fn start() -> Option<Worker> {
 
 fn answer(job: &Job, jobs: &Pending<Job>) -> Result<Option<Help>, String> {
     let exe = executable(job.provider).ok_or("bulut aracı bulunamadı")?;
-    let prompt = prompt(&job.text);
     let schema = schema().to_string();
-    // An empty folder of its own, so the CLI has no project files to look at.
-    let dir = std::env::temp_dir().join("nyx-cloud");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let mut command = Command::new(exe);
-    command.current_dir(&dir);
-    let stdin = match job.provider {
+    let prompt = prompt(&job.text);
+    let (args, stdin) = match job.provider {
         Provider::Off => return Ok(None),
-        Provider::Agy => {
-            command
-                .args(["--mode", "plan", "--model", "gemini-4-hydrogen-medium"])
-                .args(["--print-timeout", &format!("{}s", TIMEOUT.as_secs())])
-                .args(["--output-format", "json", "--json-schema", &schema])
-                // agy wants the prompt last.
-                .args(["-p", &prompt]);
-            None
-        }
-        Provider::Claude => {
-            command
-                .args([
-                    "-p",
-                    "--tools",
-                    "",
-                    "--strict-mcp-config",
-                    "--setting-sources",
-                    "",
-                ])
-                .args(["--no-session-persistence", "--model", "haiku"])
-                .args(["--output-format", "json", "--json-schema", &schema]);
-            Some(prompt)
-        }
+        // Through stdin, as a command line is readable by every process.
+        Provider::Agy => (
+            agy_args(&schema),
+            json!({"event": "user", "message": {"content": prompt}}).to_string() + "\n",
+        ),
+        Provider::Claude => (claude_args(&schema), prompt),
     };
-    let output = run(&mut command, stdin.as_deref(), TIMEOUT, || jobs.waiting())?;
-    Ok(help(&output, &job.aliases))
+    let dir = Scratch::new()?;
+    let mut command = Command::new(exe);
+    command.args(args).current_dir(&dir.0);
+    let output = run(&mut command, Some(&stdin), TIMEOUT, || jobs.waiting())?;
+    Ok(help(&output.out, &job.aliases))
 }
 
-/// Runs `command` hidden in a job object, feeding it `stdin`, and returns its output; it is
-/// killed after `limit` or once `cancel` says a newer sentence or the end waits.
+/// agy headless in plan mode, sandboxed, with every tool permission denied; the prompt comes
+/// as one stream-json message on stdin.
+fn agy_args(schema: &str) -> Vec<String> {
+    let timeout = format!("{}s", TIMEOUT.as_secs());
+    [
+        "--mode",
+        "plan",
+        "--sandbox",
+        "--model",
+        "gemini-4-hydrogen-medium",
+        "--print-timeout",
+        &timeout,
+        "--settings",
+        AGY_DENY,
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--json-schema",
+        schema,
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// Claude headless with no tools, no MCP, no settings files and no saved session; the prompt
+/// comes on stdin.
+fn claude_args(schema: &str) -> Vec<String> {
+    [
+        "-p",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--setting-sources",
+        "",
+        "--no-session-persistence",
+        "--model",
+        "haiku",
+        "--output-format",
+        "json",
+        "--json-schema",
+        schema,
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// A finished CLI run: whether it exited cleanly, and what it printed.
+struct Output {
+    ok: bool,
+    out: String,
+    err: String,
+}
+
+/// Runs `command` hidden in a job object, feeding it `stdin`; it is killed after `limit` or once
+/// `cancel` says a newer sentence or the end waits. Its output is never shown or logged.
 fn run(
     command: &mut Command,
     stdin: Option<&str>,
     limit: Duration,
     cancel: impl Fn() -> bool,
-) -> Result<String, String> {
+) -> Result<Output, String> {
     command
         .stdin(if stdin.is_some() {
             Stdio::piped()
@@ -320,40 +437,55 @@ fn run(
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     let (mut child, job) = nyx_voice::job::spawn(command, CREATE_NO_WINDOW, RAM_LIMIT)?;
-    if let (Some(text), Some(mut input)) = (stdin, child.stdin.take()) {
-        input
-            .write_all(text.as_bytes())
-            .map_err(|e| e.to_string())?;
-    }
-    let mut stdout = child.stdout.take().ok_or("çıktı yok")?;
-    let reader = thread::spawn(move || {
-        let mut out = Vec::new();
-        let _ = (&mut stdout).take(MAX_OUTPUT).read_to_end(&mut out);
-        out
-    });
-    let started = Instant::now();
-    let outcome = loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break Ok(()),
-            Ok(None) if cancel() => break Err("yeni bir komut geldi".to_owned()),
-            Ok(None) if started.elapsed() > limit => {
-                break Err("bulut zamanında yanıt vermedi".to_owned());
+    let read = |pipe: Option<Box<dyn Read + Send>>, limit: u64| {
+        thread::spawn(move || {
+            let mut out = Vec::new();
+            if let Some(pipe) = pipe {
+                let _ = pipe.take(limit).read_to_end(&mut out);
             }
-            Ok(None) => thread::sleep(POLL),
-            Err(e) => break Err(e.to_string()),
-        }
+            String::from_utf8_lossy(&out).into_owned()
+        })
     };
+    let stdout = read(child.stdout.take().map(|p| Box::new(p) as _), MAX_OUTPUT);
+    let stderr = read(child.stderr.take().map(|p| Box::new(p) as _), MAX_ERRORS);
+    let fed = match (stdin, child.stdin.take()) {
+        // Dropping the pipe ends the input.
+        (Some(text), Some(mut input)) => {
+            input.write_all(text.as_bytes()).map_err(|e| e.to_string())
+        }
+        _ => Ok(()),
+    };
+    let started = Instant::now();
+    let outcome = fed.and_then(|()| {
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status.success()),
+                Ok(None) if cancel() => break Err("yeni bir komut geldi".to_owned()),
+                Ok(None) if started.elapsed() > limit => {
+                    break Err("bulut zamanında yanıt vermedi".to_owned());
+                }
+                Ok(None) => thread::sleep(POLL),
+                Err(e) => break Err(e.to_string()),
+            }
+        }
+    });
     if outcome.is_err() {
         let _ = child.kill();
         let _ = child.wait();
     }
     // Ends whatever the CLI started too, which could hold its output open and the read with it.
     drop(job);
-    let out = reader.join().unwrap_or_default();
-    outcome?;
-    String::from_utf8(out).map_err(|_| "çıktı UTF-8 değil".to_owned())
+    let (out, err) = (
+        stdout.join().unwrap_or_default(),
+        stderr.join().unwrap_or_default(),
+    );
+    Ok(Output {
+        ok: outcome?,
+        out,
+        err,
+    })
 }
 
 fn prompt(text: &str) -> String {
@@ -427,15 +559,19 @@ struct Step {
     slot: String,
 }
 
-/// What a CLI's JSON output asks for. Both CLIs put the schema's answer under
-/// `structured_output`. Every command must pass the checks, or none runs. The user's site names
-/// are resolved here and never sent.
+/// What a CLI's JSON output asks for: Claude's one JSON object, or the `result` event that ends
+/// agy's stream. Both put the schema's answer under `structured_output`. Every command must
+/// pass the checks, or none runs. The user's site names are resolved here and never sent.
 fn help(output: &str, aliases: &BTreeMap<String, String>) -> Option<Help> {
     if output.len() as u64 > MAX_OUTPUT {
         return None;
     }
-    let outer: serde_json::Value = serde_json::from_str(output.trim()).ok()?;
-    if outer["is_error"] == true {
+    let last = output.lines().rev().find(|line| !line.trim().is_empty())?;
+    let mut outer: serde_json::Value = serde_json::from_str(last.trim()).ok()?;
+    if outer["event"] == "result" {
+        outer = outer["result"].take();
+    }
+    if outer["is_error"] == true || outer["status"] == "ERROR" {
         return None;
     }
     let reply: Reply = serde_json::from_value(outer.get("structured_output")?.clone()).ok()?;
@@ -461,24 +597,24 @@ fn help(output: &str, aliases: &BTreeMap<String, String>) -> Option<Help> {
     ok.then_some(Help::Answer(answer))
 }
 
-/// The CLI's executable: on `PATH` first, then where its installer puts it. Only `.exe` files
-/// count, since a `.cmd` shim would pass the sentence through `cmd.exe`.
+/// The CLI's executable: on `PATH` first, then where its own installer puts it. Only `.exe`
+/// files on local drives count: a `.cmd` shim would pass the sentence through `cmd.exe`, and a
+/// network path would send the user's Windows credentials to that server.
 fn executable(provider: Provider) -> Option<PathBuf> {
-    let name = match provider {
-        Provider::Off => return None,
-        Provider::Agy => "agy",
-        Provider::Claude => "claude",
-    };
     let home = |var: &str, rest: &str| std::env::var_os(var).map(|v| PathBuf::from(v).join(rest));
-    let fallbacks: Vec<PathBuf> = [
-        home("LOCALAPPDATA", r"agy\bin"),
-        home("USERPROFILE", r".local\bin"),
-        home("APPDATA", "npm"),
-        home("LOCALAPPDATA", r"Programs\claude"),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    let (name, fallbacks) = match provider {
+        Provider::Off => return None,
+        Provider::Agy => ("agy", vec![home("LOCALAPPDATA", r"agy\bin")]),
+        Provider::Claude => (
+            "claude",
+            vec![
+                home("USERPROFILE", r".local\bin"),
+                home("LOCALAPPDATA", r"Programs\claude"),
+                home("APPDATA", "npm"),
+            ],
+        ),
+    };
+    let fallbacks: Vec<PathBuf> = fallbacks.into_iter().flatten().collect();
     find(name, std::env::var_os("PATH"), &fallbacks)
 }
 
@@ -487,75 +623,85 @@ fn find(name: &str, path: Option<OsString>, fallbacks: &[PathBuf]) -> Option<Pat
     path.iter()
         .flat_map(std::env::split_paths)
         .chain(fallbacks.iter().cloned())
-        .filter(|dir| dir.is_absolute())
+        .filter(|dir| local(dir))
         .map(|dir| dir.join(&file))
         .find(|candidate| candidate.is_file())
 }
 
-/// Whether the CLI is installed and signed in, by its own status command.
+/// An absolute path on a drive letter: no UNC share, device or `\\?\` path.
+fn local(dir: &Path) -> bool {
+    dir.is_absolute()
+        && matches!(dir.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+}
+
+/// Whether the CLI is installed and signed in, by its own status command. agy's check is tried
+/// once more after a flaky TLS connection, so it is not taken for signed out.
 fn check(provider: Provider) -> Account {
     let Some(exe) = executable(provider) else {
         return Account::Missing;
     };
-    let mut command = Command::new(exe);
-    let claude = match provider {
+    let args: &[&str] = match provider {
         Provider::Off => return Account::Missing,
-        Provider::Agy => {
-            command.args(["login", "--status"]);
-            false
-        }
-        Provider::Claude => {
-            command.args(["auth", "status", "--json"]);
-            true
-        }
+        Provider::Agy => &["login", "--status"],
+        Provider::Claude => &["auth", "status", "--json"],
     };
-    let mut ok = false;
-    let output = run_status(&mut command, &mut ok);
-    match (claude, output) {
-        (false, Some(_)) if ok => Account::SignedIn,
-        (true, Some(out)) => serde_json::from_str::<serde_json::Value>(&out)
-            .ok()
-            .filter(|v| v["loggedIn"] == true)
-            .map_or(Account::SignedOut, |_| Account::SignedIn),
-        _ => Account::SignedOut,
+    let once = || -> Option<Output> {
+        let dir = Scratch::new().ok()?;
+        let mut command = Command::new(&exe);
+        command.args(args).current_dir(&dir.0);
+        run(&mut command, None, CHECK_TIMEOUT, || false).ok()
+    };
+    let mut output = once();
+    if output.as_ref().is_some_and(retry) {
+        output = once();
     }
+    signed_in(provider, output.as_ref())
 }
 
-/// Runs a status command; `ok` is its exit status. The output is read, never shown or logged.
-fn run_status(command: &mut Command, ok: &mut bool) -> Option<String> {
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW.0);
-    let mut child = command.spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
-    let reader = thread::spawn(move || {
-        let mut out = Vec::new();
-        let _ = (&mut stdout).take(MAX_OUTPUT).read_to_end(&mut out);
-        out
-    });
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if started.elapsed() < CHECK_TIMEOUT => thread::sleep(POLL),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
+/// A failed check that met agy's flaky TLS connection.
+fn retry(output: &Output) -> bool {
+    !output.ok && (output.err.contains(TLS_HICCUP) || output.out.contains(TLS_HICCUP))
+}
+
+fn signed_in(provider: Provider, output: Option<&Output>) -> Account {
+    let Some(output) = output else {
+        return Account::SignedOut;
+    };
+    let yes = match provider {
+        Provider::Off => false,
+        Provider::Agy => output.ok,
+        Provider::Claude => {
+            output.ok
+                && serde_json::from_str::<serde_json::Value>(&output.out)
+                    .is_ok_and(|v| v["loggedIn"] == true)
         }
     };
-    let out = reader.join().unwrap_or_default();
-    *ok = status?.success();
-    String::from_utf8(out).ok()
+    if yes {
+        Account::SignedIn
+    } else {
+        Account::SignedOut
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::command::{Media, Site};
+
+    #[test]
+    fn agy_s_stream_ends_in_the_result() {
+        let mine = crate::site::default_aliases();
+        let stream = [
+            json!({"event": "init", "init": {"tools": ["view_file"]}}).to_string(),
+            json!({"event": "step_update", "step_update": {"text_delta": "x"}}).to_string(),
+            json!({"event": "result", "result": {"status": "SUCCESS", "structured_output": {"actions": [], "answer": "Tamam."}}}).to_string(),
+            String::new(),
+        ]
+        .join("\n");
+        assert_eq!(help(&stream, &mine), Some(Help::Answer("Tamam.".into())));
+        let failed = json!({"event": "result", "result": {"status": "ERROR", "structured_output": {"actions": [], "answer": "x"}}}).to_string();
+        assert_eq!(help(&failed, &mine), None);
+    }
 
     fn out(structured: serde_json::Value) -> String {
         json!({"is_error": false, "result": "x", "structured_output": structured}).to_string()
@@ -713,15 +859,96 @@ mod tests {
         let cancelled = run(&mut slow, None, TIMEOUT, || {
             started.elapsed() > Duration::from_millis(200)
         });
-        assert_eq!(cancelled, Err("yeni bir komut geldi".to_owned()));
+        assert_eq!(cancelled.err(), Some("yeni bir komut geldi".to_owned()));
         let mut echo = Command::new("cmd.exe");
-        echo.args(["/c", "findstr x"]);
+        echo.args(["/c", "findstr x & echo oops 1>&2 & exit 3"]);
+        let output = run(&mut echo, Some("x\r\n"), TIMEOUT, || false).unwrap();
+        assert_eq!((output.ok, output.out.trim()), (false, "x"));
+        assert_eq!(output.err.trim(), "oops");
+    }
+
+    #[test]
+    fn only_local_drives_are_searched() {
+        for dir in [r"C:\Tools", r"d:\x"] {
+            assert!(local(Path::new(dir)), "{dir}");
+        }
+        for dir in [
+            r"\\server\share\bin",
+            r"\\?\C:\Tools",
+            r"\\.\pipe\x",
+            r"\\?\UNC\s\x",
+            "bin",
+            r"\bin",
+        ] {
+            assert!(!local(Path::new(dir)), "{dir}");
+        }
+    }
+
+    #[test]
+    fn the_sign_in_check_retries_only_a_tls_hiccup() {
+        let output = |ok: bool, out: &str, err: &str| Output {
+            ok,
+            out: out.into(),
+            err: err.into(),
+        };
+        let hiccup = "Error: could not verify saved credentials: tls: server did not echo the legacy session ID";
+        assert!(retry(&output(false, "", hiccup)));
+        assert!(retry(&output(false, hiccup, "")));
+        assert!(!retry(&output(false, "", "Not signed in.")));
+        assert!(!retry(&output(true, hiccup, "")));
+        let claude = |out: &str| signed_in(Provider::Claude, Some(&output(true, out, "")));
+        assert_eq!(claude(r#"{"loggedIn": true}"#), Account::SignedIn);
+        assert_eq!(claude(r#"{"loggedIn": false}"#), Account::SignedOut);
+        assert_eq!(claude("loggedIn: true"), Account::SignedOut);
         assert_eq!(
-            run(&mut echo, Some("x\r\n"), TIMEOUT, || false)
-                .unwrap()
-                .trim(),
-            "x"
+            signed_in(Provider::Agy, Some(&output(true, "", ""))),
+            Account::SignedIn
         );
+        assert_eq!(
+            signed_in(Provider::Agy, Some(&output(false, "", ""))),
+            Account::SignedOut
+        );
+        assert_eq!(signed_in(Provider::Agy, None), Account::SignedOut);
+    }
+
+    #[test]
+    fn the_clis_run_without_tools_and_get_the_sentence_on_stdin() {
+        let agy = agy_args("{}");
+        let joined = agy.join(" ");
+        for flag in [
+            "--mode plan",
+            "--sandbox",
+            "--input-format stream-json",
+            "--output-format stream-json",
+        ] {
+            assert!(joined.contains(flag), "{flag}");
+        }
+        let deny: serde_json::Value = serde_json::from_str(AGY_DENY).unwrap();
+        assert_eq!(deny["permissions"]["deny"].as_array().unwrap().len(), 8);
+        let claude = claude_args("{}");
+        assert!(
+            claude.join(" ").contains(
+                "--tools  --strict-mcp-config --setting-sources  --no-session-persistence"
+            )
+        );
+        for args in [agy, claude] {
+            assert!(
+                !args
+                    .iter()
+                    .any(|a| a.contains("dangerously") || a.contains("Cümle"))
+            );
+        }
+    }
+
+    #[test]
+    fn each_run_gets_a_new_empty_folder_removed_after() {
+        let (a, b) = (Scratch::new().unwrap(), Scratch::new().unwrap());
+        assert_ne!(a.0, b.0);
+        assert!(std::fs::read_dir(&a.0).unwrap().next().is_none());
+        std::fs::write(a.0.join("left"), "x").unwrap();
+        let path = a.0.clone();
+        drop(a);
+        assert!(!path.exists());
     }
 
     #[test]
@@ -735,6 +962,14 @@ mod tests {
             .unwrap()
             .len();
         assert_eq!(intents, guess::INTENTS.len() - 1);
+    }
+
+    #[test]
+    #[ignore = "runs the installed CLIs' sign-in checks"]
+    fn the_installed_clis_report_their_accounts() {
+        for provider in [Provider::Agy, Provider::Claude] {
+            println!("{provider:?}: {:?}", check(provider));
+        }
     }
 
     #[test]
