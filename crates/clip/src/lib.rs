@@ -22,8 +22,7 @@ use std::{
 };
 
 use slint::{
-    ComponentHandle, Image, ModelRc, PhysicalPosition, PhysicalSize, Rgba8Pixel, SharedPixelBuffer,
-    SharedString, Timer, VecModel,
+    ComponentHandle, Image, ModelRc, PhysicalPosition, PhysicalSize, SharedString, Timer, VecModel,
     winit_030::{EventResult, WinitWindowAccessor, winit},
 };
 use windows::Win32::{
@@ -44,8 +43,9 @@ pub mod ui {
 
 pub const HISTORY_HOTKEY: &str = watch::HISTORY_KEY.1;
 pub const OCR_HOTKEY: &str = watch::OCR_KEY.1;
-/// Lets the window in front take the focus back before Ctrl+V reaches it.
-const PASTE_DELAY: Duration = Duration::from_millis(80);
+/// How often the paste looks whether the window is back in front, and how many times.
+const PASTE_POLL: Duration = Duration::from_millis(20);
+const PASTE_TRIES: u32 = 25;
 
 /// What the settings page shows.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -76,8 +76,11 @@ struct Clip {
     /// The window that was in front when the popup opened.
     front: isize,
     overlay: Option<(ui::OcrOverlay, Rc<ocr::Shot>)>,
-    reading: bool,
+    /// The thread reading a framed part; joined at the end.
+    reading: Option<std::thread::JoinHandle<()>>,
     note: String,
+    /// Why the choices are not saved; stays in the note until the end.
+    stuck: Option<String>,
     changed: Option<fn()>,
 }
 
@@ -93,11 +96,15 @@ fn with<R>(f: impl FnOnce(&mut Clip) -> R) -> R {
 /// on the main thread whenever [`status`] changes.
 pub fn start(prefs: PathBuf, changed: fn()) {
     let loaded = Prefs::load(&prefs);
-    let on = loaded.on;
+    let on = loaded.prefs.on;
     with(|c| {
-        *c.shared.exclude.lock().unwrap_or_else(|e| e.into_inner()) = loaded.exclude.clone();
-        c.prefs = loaded;
-        c.path = Some(prefs);
+        *c.shared.exclude.lock().unwrap_or_else(|e| e.into_inner()) = loaded.prefs.exclude.clone();
+        c.prefs = loaded.prefs;
+        c.path = loaded.writable.then_some(prefs);
+        if !loaded.writable {
+            c.stuck.clone_from(&loaded.note);
+        }
+        c.note = loaded.note.unwrap_or_default();
         c.changed = Some(changed);
     });
     if on {
@@ -107,15 +114,24 @@ pub fn start(prefs: PathBuf, changed: fn()) {
 
 /// Stops listening and forgets everything copied; only after the event loop.
 pub fn stop() {
-    let (watcher, popup, overlay) = with(|c| {
+    let (watcher, popup, overlay, reading) = with(|c| {
         c.generation += 1;
         c.history.clear();
         c.shown.clear();
-        (c.watcher.take(), c.popup.take(), c.overlay.take())
+        (
+            c.watcher.take(),
+            c.popup.take(),
+            c.overlay.take(),
+            c.reading.take(),
+        )
     });
     drop(watcher);
     drop(popup);
     drop(overlay);
+    // Its result is dropped by the generation check in `read_done`.
+    if let Some(reading) = reading {
+        let _ = reading.join();
+    }
 }
 
 pub fn status() -> Status {
@@ -181,8 +197,11 @@ fn change(edit: impl FnOnce(&mut Prefs)) -> bool {
     let Some(prefs) = prefs else {
         return false;
     };
-    let saved = path.map_or(Ok(()), |p| prefs.save(&p));
-    tell(match saved {
+    let Some(path) = path else {
+        notify();
+        return true;
+    };
+    tell(match prefs.save(&path) {
         Ok(()) => String::new(),
         Err(e) => format!("Pano ayarı kaydedilemedi ({e}); yeniden başlatınca eski haline döner."),
     });
@@ -190,7 +209,12 @@ fn change(edit: impl FnOnce(&mut Prefs)) -> bool {
 }
 
 fn tell(note: String) {
-    with(|c| c.note = note);
+    with(|c| {
+        c.note = match &c.stuck {
+            Some(stuck) if note.is_empty() => stuck.clone(),
+            _ => note,
+        };
+    });
     notify();
 }
 
@@ -373,11 +397,28 @@ fn pick(row: i32) {
     if let Err(e) = board::write_text(&text) {
         return tell(format!("Panoya yazılamadı: {e}"));
     }
-    let front = HWND(front as *mut _);
+    let window = HWND(front as *mut _);
     // SAFETY: a stale handle only makes these calls fail.
-    if paste && !front.is_invalid() && unsafe { IsWindow(Some(front)) }.as_bool() {
-        let _ = unsafe { SetForegroundWindow(front) };
-        Timer::single_shot(PASTE_DELAY, board::press_paste);
+    if paste && !window.is_invalid() && unsafe { IsWindow(Some(window)) }.as_bool() {
+        let _ = unsafe { SetForegroundWindow(window) };
+        Timer::single_shot(PASTE_POLL, move || paste_into(front, PASTE_TRIES));
+    }
+}
+
+/// Presses Ctrl+V once `front` is in front again and the hotkey's keys are up; gives up after
+/// `tries` more looks, so the text never lands in another window.
+fn paste_into(front: isize, tries: u32) {
+    match board::paste_step(board::in_front(front), board::keys_held(), tries) {
+        board::Step::Go => board::press_paste(),
+        board::Step::Wait => {
+            Timer::single_shot(PASTE_POLL, move || paste_into(front, tries - 1));
+        }
+        board::Step::GiveUp => {
+            tell(
+                "Yapıştırılamadı: önceki pencere öne gelmedi. Metin panoda, Ctrl+V ile yapıştır."
+                    .into(),
+            );
+        }
     }
 }
 
@@ -418,7 +459,9 @@ fn cursor_area() -> Option<(i32, i32, i32, i32, i32, i32)> {
 // --- Text from the screen ------------------------------------------------------------------
 
 fn start_ocr() {
-    if with(|c| c.overlay.is_some() || c.reading) {
+    let busy =
+        with(|c| c.overlay.is_some() || c.reading.as_ref().is_some_and(|r| !r.is_finished()));
+    if busy {
         return;
     }
     let shot = match ocr::capture() {
@@ -426,20 +469,12 @@ fn start_ocr() {
         Err(e) => return tell(e),
     };
     let made = ui::OcrOverlay::new().and_then(|overlay| {
-        let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(shot.width, shot.height);
-        for (out, p) in pixels
-            .make_mut_slice()
-            .iter_mut()
-            .zip(shot.bgra.as_chunks::<4>().0)
-        {
-            *out = Rgba8Pixel::new(p[2], p[1], p[0], 255);
-        }
-        overlay.set_shot(Image::from_rgba8(pixels));
+        overlay.set_shot(Image::from_rgba8(shot.pixels.clone()));
         overlay.on_dismiss(|| later(close_overlay));
         overlay.on_picked(|x, y, w, h| picked([x, y, w, h]));
         let window = overlay.window();
         window.set_position(PhysicalPosition::new(shot.x, shot.y));
-        window.set_size(PhysicalSize::new(shot.width, shot.height));
+        window.set_size(PhysicalSize::new(shot.width(), shot.height()));
         with(|c| c.overlay = Some((overlay.clone_strong(), shot.clone())));
         overlay.show()?;
         to_front(overlay.window());
@@ -471,35 +506,39 @@ fn picked(logical: [f32; 4]) {
     let window = overlay.window();
     // Logical to the picture's pixels, even if Windows sized the window differently.
     let shown = window.size().width.max(1) as f32;
-    let ratio = window.scale_factor() * shot.width as f32 / shown;
+    let ratio = window.scale_factor() * shot.width() as f32 / shown;
     let [x, y, w, h] = logical.map(|v| (v.max(0.0) * ratio).round() as u32);
     let area = ocr::Area {
         x,
         y,
-        width: w.min(shot.width.saturating_sub(x)),
-        height: h.min(shot.height.saturating_sub(y)),
+        width: w.min(shot.width().saturating_sub(x)),
+        height: h.min(shot.height().saturating_sub(y)),
     };
     later(close_overlay);
     let Some((gray, width, height)) = ocr::cut(&shot, area, ocr::max_side()) else {
         return tell("Seçilen yer metin okumak için çok küçük.".into());
     };
     drop(shot);
-    with(|c| c.reading = true);
+    let generation = with(|c| c.generation);
     let spawned = std::thread::Builder::new()
         .name("nyx-clip-ocr".into())
         .spawn(move || {
             let result = ocr::read(&gray, width, height);
             drop(gray);
             // Fails only when the loop has ended.
-            let _ = slint::invoke_from_event_loop(move || read_done(result));
+            let _ = slint::invoke_from_event_loop(move || read_done(generation, result));
         });
-    if let Err(e) = spawned {
-        read_done(Err(format!("Metin okunamadı: {e}")));
+    match spawned {
+        Ok(thread) => with(|c| c.reading = Some(thread)),
+        Err(e) => tell(format!("Metin okunamadı: {e}")),
     }
 }
 
-fn read_done(result: Result<String, String>) {
-    with(|c| c.reading = false);
+fn read_done(generation: u64, result: Result<String, String>) {
+    // Turned off or ended while reading: the text goes nowhere.
+    if with(|c| c.generation != generation || c.watcher.is_none()) {
+        return;
+    }
     let note = match result {
         Ok(text) if text.trim().is_empty() => "Seçilen yerde metin bulunamadı.".to_owned(),
         Ok(text) => match board::write_text(&text) {

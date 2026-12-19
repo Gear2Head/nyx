@@ -35,15 +35,69 @@ impl Default for Prefs {
     }
 }
 
+/// What [`Prefs::load`] found.
+#[derive(Debug, PartialEq)]
+pub struct Loaded {
+    pub prefs: Prefs,
+    /// Saving may replace the file; false while a file that could not be read is still there.
+    pub writable: bool,
+    /// Why the defaults are used, for the user.
+    pub note: Option<String>,
+}
+
 impl Prefs {
-    /// A missing or broken file gives the defaults. A list edited by hand is cleaned like typed.
-    pub fn load(path: &Path) -> Self {
-        let mut prefs: Self = fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        prefs.exclude = parse_list(&prefs.exclude.join(","));
-        prefs
+    /// A missing file gives the defaults. A broken one is moved aside to `<name>.bad` first, so
+    /// the user's list is never overwritten unseen. A list edited by hand is cleaned like typed.
+    pub fn load(path: &Path) -> Loaded {
+        let fallback = |writable, note: String| Loaded {
+            prefs: Self::default(),
+            writable,
+            note: Some(note),
+        };
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Loaded {
+                    prefs: Self::default(),
+                    writable: true,
+                    note: None,
+                };
+            }
+            Err(e) => {
+                return fallback(
+                    false,
+                    format!("Pano ayarları okunamadı ({e}); değişiklikler bu oturumda kalır."),
+                );
+            }
+        };
+        match serde_json::from_slice::<Self>(&bytes) {
+            Ok(mut prefs) => {
+                prefs.exclude = parse_list(&prefs.exclude.join(","));
+                Loaded {
+                    prefs,
+                    writable: true,
+                    note: None,
+                }
+            }
+            Err(_) => {
+                let bad = path.with_extension("json.bad");
+                match fs::rename(path, &bad) {
+                    Ok(()) => fallback(
+                        true,
+                        format!(
+                            "Pano ayar dosyası bozuktu; {} olarak saklandı, varsayılanlar kullanılıyor.",
+                            bad.display()
+                        ),
+                    ),
+                    Err(e) => fallback(
+                        false,
+                        format!(
+                            "Pano ayar dosyası bozuk ve kenara alınamadı ({e}); değişiklikler bu oturumda kalır."
+                        ),
+                    ),
+                }
+            }
+        }
     }
 
     /// Writes a whole new file first, so a broken-off save keeps the old one.
@@ -82,6 +136,15 @@ pub fn excluded(exe: &str, list: &[String]) -> bool {
     list.iter().any(|entry| same(entry, name))
 }
 
+/// Whether a copy from `exe` must be skipped. A program that cannot be named might be one on the
+/// list, so it is skipped too while the list is not empty.
+pub fn blocked(exe: Option<&str>, list: &[String]) -> bool {
+    match exe {
+        Some(exe) => excluded(exe, list),
+        None => !list.is_empty(),
+    }
+}
+
 fn same(a: &str, b: &str) -> bool {
     let stem = |s: &str| {
         let lower = s.trim().to_lowercase();
@@ -112,6 +175,16 @@ mod tests {
     }
 
     #[test]
+    fn unknown_programs_are_skipped_while_anything_is_excluded() {
+        let list = Prefs::default().exclude;
+        assert!(blocked(None, &list));
+        assert!(!blocked(None, &[]));
+        assert!(blocked(Some("Bitwarden.exe"), &list));
+        assert!(!blocked(Some("notepad.exe"), &list));
+        assert!(!blocked(Some("Bitwarden.exe"), &[]));
+    }
+
+    #[test]
     fn a_name_without_exe_matches() {
         let list = parse_list("Signal");
         assert!(excluded(r"C:\x\signal.exe", &list));
@@ -136,7 +209,12 @@ mod tests {
     fn prefs_survive_a_save_and_fall_back_when_broken() {
         let dir = std::env::temp_dir().join(format!("nyx-clip-prefs-{}", std::process::id()));
         let path = dir.join("clip.json");
-        assert_eq!(Prefs::load(&path), Prefs::default());
+        let _ = fs::remove_dir_all(&dir);
+        let fresh = Prefs::load(&path);
+        assert_eq!(
+            (fresh.prefs, fresh.writable, fresh.note),
+            (Prefs::default(), true, None)
+        );
         assert!(!Prefs::default().on, "off until turned on");
         let mine = Prefs {
             on: true,
@@ -144,13 +222,37 @@ mod tests {
             exclude: vec!["a.exe".into()],
         };
         mine.save(&path).unwrap();
-        assert_eq!(Prefs::load(&path), mine);
+        assert_eq!(Prefs::load(&path).prefs, mine);
         fs::write(&path, "{\"on\":true,\"exclude\":[\"a\",\"A\",\"\"]}").unwrap();
-        let loaded = Prefs::load(&path);
+        let loaded = Prefs::load(&path).prefs;
         assert!(loaded.on && loaded.paste);
         assert_eq!(loaded.exclude, vec!["a"]);
+
+        // A broken file is kept aside, never overwritten unseen.
         fs::write(&path, "{broken").unwrap();
-        assert_eq!(Prefs::load(&path), Prefs::default());
+        let broken = Prefs::load(&path);
+        assert_eq!(broken.prefs, Prefs::default());
+        assert!(broken.writable && broken.note.is_some());
+        assert!(!path.exists());
+        assert_eq!(
+            fs::read_to_string(dir.join("clip.json.bad")).unwrap(),
+            "{broken"
+        );
+
+        // A file that cannot even be moved stops the saves.
+        fs::write(&path, "{broken").unwrap();
+        let locked = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&path)
+                .unwrap()
+        };
+        let stuck = Prefs::load(&path);
+        assert!(!stuck.writable && stuck.note.is_some());
+        drop(locked);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{broken");
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -20,8 +20,9 @@ use windows::{
         },
         UI::{
             Input::KeyboardAndMouse::{
-                INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
-                SendInput, VIRTUAL_KEY, VK_CONTROL,
+                GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+                KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN,
+                VK_SHIFT,
             },
             WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
         },
@@ -87,6 +88,8 @@ fn bytes(handle: HANDLE, max: usize) -> Option<Vec<u8>> {
 /// The text just copied, unless it is marked private, comes from a program on `exclude`, or is
 /// longer than [`MAX_TEXT`].
 pub fn read_text(owner: HWND, exclude: &[String]) -> Option<String> {
+    // Every check runs while the clipboard is held, so nobody can swap its content in between.
+    let _open = Open::new(Some(owner))?;
     if !available(CF_UNICODETEXT) {
         return None;
     }
@@ -101,10 +104,9 @@ pub fn read_text(owner: HWND, exclude: &[String]) -> Option<String> {
     if available(private) || available(ignore) {
         return None;
     }
-    if source_exe().is_some_and(|exe| prefs::excluded(&exe, exclude)) {
+    if prefs::blocked(source_exe().as_deref(), exclude) {
         return None;
     }
-    let _open = Open::new(Some(owner))?;
     if available(history) {
         // SAFETY: the clipboard is open.
         let allowed = unsafe { GetClipboardData(history) }
@@ -129,7 +131,8 @@ pub fn read_text(owner: HWND, exclude: &[String]) -> Option<String> {
     Some(String::from_utf16_lossy(&units))
 }
 
-/// The program that put the text on the clipboard, else the one in front.
+/// The program that put the text on the clipboard, else the one in front; None when Windows
+/// does not say, for example for a program running as administrator.
 fn source_exe() -> Option<String> {
     // SAFETY: plain queries; a stale handle only fails, and the process handle is closed.
     unsafe {
@@ -181,6 +184,38 @@ pub fn write_text(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, PartialEq)]
+pub enum Step {
+    Go,
+    Wait,
+    GiveUp,
+}
+
+/// Ctrl+V goes out only to the right window and without other keys held, which would turn it
+/// into another shortcut.
+pub fn paste_step(in_front: bool, keys_held: bool, tries_left: u32) -> Step {
+    if in_front && !keys_held {
+        Step::Go
+    } else if tries_left == 0 {
+        Step::GiveUp
+    } else {
+        Step::Wait
+    }
+}
+
+pub fn in_front(window: isize) -> bool {
+    // SAFETY: plain query.
+    window != 0 && unsafe { GetForegroundWindow() }.0 as isize == window
+}
+
+/// Whether Win, Alt, Shift or Ctrl is down.
+pub fn keys_held() -> bool {
+    [VK_LWIN, VK_RWIN, VK_MENU, VK_SHIFT, VK_CONTROL]
+        .iter()
+        // SAFETY: plain query; the high bit is set while the key is down.
+        .any(|k| unsafe { GetAsyncKeyState(i32::from(k.0)) } < 0)
+}
+
 /// Presses Ctrl+V in the window in front.
 pub fn press_paste() {
     let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
@@ -206,4 +241,24 @@ pub fn press_paste() {
     ];
     // SAFETY: the inputs are complete keyboard events.
     unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paste_waits_for_the_window_and_the_keys() {
+        assert_eq!(paste_step(true, false, 5), Step::Go);
+        assert_eq!(paste_step(true, false, 0), Step::Go);
+        assert_eq!(paste_step(false, false, 5), Step::Wait);
+        assert_eq!(
+            paste_step(true, true, 5),
+            Step::Wait,
+            "Win or Alt still down"
+        );
+        assert_eq!(paste_step(false, false, 0), Step::GiveUp);
+        assert_eq!(paste_step(true, true, 0), Step::GiveUp);
+        assert!(!in_front(0));
+    }
 }

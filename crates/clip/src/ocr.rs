@@ -1,5 +1,6 @@
 //! Text read off the screen. The picture lives only in memory and is dropped after the reading.
 
+use slint::{Rgba8Pixel, SharedPixelBuffer};
 use windows::{
     Globalization::Language,
     Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
@@ -10,8 +11,8 @@ use windows::{
         Graphics::Gdi::{
             BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
             CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits,
-            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ReleaseDC,
-            SRCCOPY, SelectObject,
+            GetMonitorInfoW, HBITMAP, HDC, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+            ReleaseDC, SRCCOPY, SelectObject,
         },
         System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize},
         UI::WindowsAndMessaging::GetCursorPos,
@@ -19,14 +20,22 @@ use windows::{
     core::HSTRING,
 };
 
-/// A monitor's picture, BGRA, top row first.
+/// A monitor's picture, top row first. The overlay shows the same buffer, so it exists once.
 pub struct Shot {
     /// The monitor's top-left corner on the desktop, in pixels.
     pub x: i32,
     pub y: i32,
-    pub width: u32,
-    pub height: u32,
-    pub bgra: Vec<u8>,
+    pub pixels: SharedPixelBuffer<Rgba8Pixel>,
+}
+
+impl Shot {
+    pub fn width(&self) -> u32 {
+        self.pixels.width()
+    }
+
+    pub fn height(&self) -> u32 {
+        self.pixels.height()
+    }
 }
 
 /// A part of a [`Shot`], in its pixels.
@@ -38,10 +47,43 @@ pub struct Area {
     pub height: u32,
 }
 
+/// More than an 8K monitor holds; a bigger one is refused instead of taking gigabytes.
+const MAX_PIXELS: u64 = 8192 * 8192;
+
+/// Whether a monitor of `w` × `h` pixels may be captured.
+fn fits(w: i32, h: i32) -> bool {
+    w > 0 && h > 0 && u64::from(w.unsigned_abs()) * u64::from(h.unsigned_abs()) <= MAX_PIXELS
+}
+
+/// Releases the GDI objects of a capture, however far it got.
+struct Gdi {
+    screen: HDC,
+    memory: HDC,
+    bitmap: HBITMAP,
+}
+
+impl Drop for Gdi {
+    fn drop(&mut self) {
+        // SAFETY: each object was made by `capture` and is released once; empty ones are skipped.
+        unsafe {
+            if !self.bitmap.is_invalid() {
+                let _ = DeleteObject(self.bitmap.into());
+            }
+            if !self.memory.is_invalid() {
+                let _ = DeleteDC(self.memory);
+            }
+            if !self.screen.is_invalid() {
+                ReleaseDC(None, self.screen);
+            }
+        }
+    }
+}
+
 /// Takes the monitor under the pointer.
 pub fn capture() -> Result<Shot, String> {
-    // SAFETY: every GDI object made here is released before returning; the bitmap is read into
-    // a buffer of exactly its size.
+    let failed = || "Ekran görüntüsü alınamadı.".to_owned();
+    // SAFETY: every GDI object is checked and released by `Gdi`; the bitmap is read into a
+    // buffer of exactly its size.
     unsafe {
         let mut cursor = POINT::default();
         GetCursorPos(&mut cursor).map_err(|e| e.to_string())?;
@@ -55,26 +97,40 @@ pub fn capture() -> Result<Shot, String> {
         }
         let r = info.rcMonitor;
         let (w, h) = (r.right - r.left, r.bottom - r.top);
-        if w <= 0 || h <= 0 {
-            return Err("Ekran boyutu okunamadı.".into());
+        if !fits(w, h) {
+            return Err("Bu ekranın boyutu metin okumak için desteklenmiyor.".into());
         }
-        let screen = GetDC(None);
-        let memory = CreateCompatibleDC(Some(screen));
-        let bitmap = CreateCompatibleBitmap(screen, w, h);
-        let old = SelectObject(memory, bitmap.into());
+        let mut gdi = Gdi {
+            screen: GetDC(None),
+            memory: HDC::default(),
+            bitmap: HBITMAP::default(),
+        };
+        if gdi.screen.is_invalid() {
+            return Err(failed());
+        }
+        gdi.memory = CreateCompatibleDC(Some(gdi.screen));
+        if gdi.memory.is_invalid() {
+            return Err(failed());
+        }
+        gdi.bitmap = CreateCompatibleBitmap(gdi.screen, w, h);
+        if gdi.bitmap.is_invalid() {
+            return Err(failed());
+        }
+        let old = SelectObject(gdi.memory, gdi.bitmap.into());
         let copied = BitBlt(
-            memory,
+            gdi.memory,
             0,
             0,
             w,
             h,
-            Some(screen),
+            Some(gdi.screen),
             r.left,
             r.top,
             SRCCOPY | CAPTUREBLT,
         );
-        SelectObject(memory, old);
-        let mut bgra = vec![0u8; w as usize * h as usize * 4];
+        SelectObject(gdi.memory, old);
+        copied.map_err(|_| failed())?;
+        let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(w as u32, h as u32);
         let mut header = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -88,36 +144,27 @@ pub fn capture() -> Result<Shot, String> {
             },
             ..Default::default()
         };
-        let lines = if copied.is_ok() {
-            GetDIBits(
-                memory,
-                bitmap,
-                0,
-                h as u32,
-                Some(bgra.as_mut_ptr().cast()),
-                &mut header,
-                DIB_RGB_COLORS,
-            )
-        } else {
-            0
-        };
-        let _ = DeleteObject(bitmap.into());
-        let _ = DeleteDC(memory);
-        ReleaseDC(None, screen);
+        let lines = GetDIBits(
+            gdi.memory,
+            gdi.bitmap,
+            0,
+            h as u32,
+            Some(pixels.make_mut_bytes().as_mut_ptr().cast()),
+            &mut header,
+            DIB_RGB_COLORS,
+        );
+        drop(gdi);
         if lines != h {
-            return Err("Ekran görüntüsü alınamadı.".into());
+            return Err(failed());
         }
-        // GDI leaves alpha at zero.
-        bgra.as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .for_each(|p| p[3] = 255);
+        // GDI gives BGR with alpha at zero.
+        for p in pixels.make_mut_slice() {
+            *p = Rgba8Pixel::new(p.b, p.g, p.r, 255);
+        }
         Ok(Shot {
             x: r.left,
             y: r.top,
-            width: w as u32,
-            height: h as u32,
-            bgra,
+            pixels,
         })
     }
 }
@@ -127,17 +174,18 @@ pub fn capture() -> Result<Shot, String> {
 pub fn cut(shot: &Shot, area: Area, max: u32) -> Option<(Vec<u8>, u32, u32)> {
     let right = area.x.checked_add(area.width)?;
     let bottom = area.y.checked_add(area.height)?;
-    if area.width < 8 || area.height < 8 || right > shot.width || bottom > shot.height {
+    if area.width < 8 || area.height < 8 || right > shot.width() || bottom > shot.height() {
         return None;
     }
     let step = area.width.max(area.height).div_ceil(max.max(1)).max(1);
     let (w, h) = (area.width / step, area.height / step);
+    let all = shot.pixels.as_slice();
     let mut gray = Vec::with_capacity(w as usize * h as usize);
     for row in 0..h {
         for col in 0..w {
             let (x, y) = (area.x + col * step, area.y + row * step);
-            let i = (y as usize * shot.width as usize + x as usize) * 4;
-            let [b, g, r] = [shot.bgra[i], shot.bgra[i + 1], shot.bgra[i + 2]].map(u32::from);
+            let p = all[y as usize * shot.width() as usize + x as usize];
+            let [r, g, b] = [p.r, p.g, p.b].map(u32::from);
             gray.push(((r * 77 + g * 150 + b * 29) >> 8) as u8);
         }
     }
@@ -196,19 +244,22 @@ mod tests {
     use super::*;
 
     fn shot(width: u32, height: u32) -> Shot {
-        let mut bgra = Vec::new();
-        for y in 0..height {
-            for x in 0..width {
-                bgra.extend([x as u8, y as u8, 0, 255]);
-            }
+        let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(width, height);
+        for (i, p) in pixels.make_mut_slice().iter_mut().enumerate() {
+            let (x, y) = (i as u32 % width, i as u32 / width);
+            *p = Rgba8Pixel::new(0, y as u8, x as u8, 255);
         }
-        Shot {
-            x: 0,
-            y: 0,
-            width,
-            height,
-            bgra,
-        }
+        Shot { x: 0, y: 0, pixels }
+    }
+
+    #[test]
+    fn huge_monitors_are_refused() {
+        assert!(fits(7680, 4320));
+        assert!(fits(8192, 8192));
+        assert!(!fits(8193, 8192));
+        assert!(!fits(0, 100));
+        assert!(!fits(-5, 100));
+        assert!(!fits(i32::MAX, i32::MAX));
     }
 
     #[test]
