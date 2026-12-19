@@ -895,9 +895,26 @@ mod tests {
         assert!(after_ms <= 600, "end of speech took {after_ms} ms");
     }
 
+    /// Faint steady noise that holds the energy gate open while Vosk and Silero hear silence.
+    fn hum(ms: usize) -> Vec<i16> {
+        let mut seed = 1u32;
+        (0..ms * SAMPLES_PER_MS)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 16) as i16 >> 5
+            })
+            .collect()
+    }
+
     /// The wake word, `between`, then a command; returns what was heard and whether the wake word
     /// was found while the energy gate still heard speech.
     fn after_the_wake_word(between: &[i16]) -> (String, bool) {
+        let command = wav(include_bytes!("../testdata/cmd_muzigi_durdur.wav"));
+        // Its leading silence is left out too, so an empty `between` is one breath.
+        let start = command
+            .iter()
+            .position(|sample| sample.unsigned_abs() > 500)
+            .expect("speech");
         let (events, received) = mpsc::channel();
         let config = Config::new().expect("config");
         let mut engine = Engine::new(&config, events);
@@ -907,7 +924,7 @@ mod tests {
             // The clip's own trailing silence is left out, so `between` follows the word.
             &wav(include_bytes!("../testdata/nyx_alone.wav"))[..700 * SAMPLES_PER_MS],
             between,
-            &wav(include_bytes!("../testdata/cmd_muzigi_durdur.wav")),
+            &command[start.saturating_sub(50 * SAMPLES_PER_MS)..],
             &[0; 32_000],
         ]
         .concat();
@@ -941,20 +958,30 @@ mod tests {
     fn a_wake_word_found_before_the_gate_ends_still_waits_for_the_command() {
         // Faint steady noise keeps the gate in its speech while Vosk and Silero hear silence, so
         // the wake word is found before the gate ends; that end is not the command's.
-        let mut seed = 1u32;
-        let noise: Vec<i16> = (0..1_500 * SAMPLES_PER_MS)
-            .map(|_| {
-                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                (seed >> 16) as i16 >> 5
-            })
-            .collect();
-        let between = [noise, vec![0; 1_200 * SAMPLES_PER_MS]].concat();
+        let between = [hum(1_500), vec![0; 1_200 * SAMPLES_PER_MS]].concat();
         let (text, during_speech) = after_the_wake_word(&between);
         println!("{text:?}, found during speech: {during_speech}");
         assert!(
             during_speech,
             "the wake word must be found inside the gate's speech"
         );
+        assert!(plain(&text).contains("müziği durdur"), "{text:?}");
+    }
+
+    #[test]
+    #[ignore = "needs libvosk, the Turkish model, whisper-server with its model, sherpa-onnx and Silero under %LOCALAPPDATA%\\GearTech\\Nyx\\models, and a GPU"]
+    fn a_command_found_with_its_wake_word_goes_to_whisper() {
+        // The gate ends before the wake word is found, so the tail holds the whole command and
+        // ends in the gate's hangover silence; Silero must still count it as speech or whisper
+        // is skipped.
+        let (text, during_speech) = after_the_wake_word(&[]);
+        println!("{text:?}, found during speech: {during_speech}");
+        assert!(
+            !during_speech,
+            "the wake word must be found at the gate's end"
+        );
+        // Vosk writes no punctuation.
+        assert!(text.ends_with('.'), "{text:?}");
         assert!(plain(&text).contains("müziği durdur"), "{text:?}");
     }
 
