@@ -244,6 +244,7 @@ fn show_voice(hub: &Hub) {
     hub.set_voice_status(voice::status().into());
     hub.set_voice_note(voice::save_error().into());
     hub.set_voice_downloading(voice::downloading());
+    hub.set_voice_download_size(voice::download_size().into());
     hub.set_command_log(voice::command_log());
     let (voices, chosen, speed, pitch) = speech::voices();
     let rows: Vec<VoiceRow> = voices

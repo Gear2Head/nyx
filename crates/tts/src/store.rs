@@ -7,7 +7,99 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::{Kind, Paths, VOICES};
+use nyx_voice::model::{Artifact, ensure, ensure_all};
+
+use crate::{Kind, Model, Paths, VOICES};
+
+/// audio.cpp's CUDA 13 build and its CUDA runtime, from the project's release, unpacked together.
+const SERVER: [Artifact; 2] = [
+    Artifact {
+        url: "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.8-mr3-acemusic/audio-v0.9.8-mr3-acemusic-bin-windows-x64-cuda13.3.zip",
+        size: 287_408_835,
+        sha256: "4483603b89947f53c26b85a94a23dd4281ded7e20a105741b98bdef5760920e9",
+        archive: true,
+        root: None,
+    },
+    Artifact {
+        url: "https://github.com/0xShug0/audio.cpp/releases/download/v0.9.8-mr3-acemusic/audio-v0.9.8-mr3-acemusic-cudart-windows-x64-cuda13.3.zip",
+        size: 575_457_454,
+        sha256: "995d2dc2525d7672cb3b763efa6448939a5a0ad9bd23b8ddf977f03a0a993472",
+        archive: true,
+        root: None,
+    },
+];
+
+/// VoxCPM2 Q8 as audio.cpp publishes it. The Q4 build, the Turkish Pocket model and the cloned
+/// reference recordings have no public source; they come only from the bench folder.
+const VOX_Q8: Artifact = Artifact {
+    url: "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/6cfb9fb92f11caa4c99665eff95f9ed44daad818/VoxCPM2-GGUF/voxcpm2-q8_0.gguf",
+    size: 2_955_007_488,
+    sha256: "8df1faf274e1bdeedef1fd9ddd6aba6632536f66f2e080991d2352af35ceef72",
+    archive: false,
+    root: None,
+};
+
+/// The voices the Turkish Pocket model ships (CC BY 4.0).
+const POCKET_VOICES: [(&str, Artifact); 3] = [
+    (
+        "female_1.wav",
+        Artifact {
+            url: "https://huggingface.co/wite-tech/pocket-tts-turkish/resolve/fcbd37c74dc127be846face0ff36062e9a939f7b/voices/female_1.wav",
+            size: 188_684,
+            sha256: "82be41762735f5004cec992badc67813a02206fe53888ba7342a589197850225",
+            archive: false,
+            root: None,
+        },
+    ),
+    (
+        "female_2.wav",
+        Artifact {
+            url: "https://huggingface.co/wite-tech/pocket-tts-turkish/resolve/fcbd37c74dc127be846face0ff36062e9a939f7b/voices/female_2.wav",
+            size: 229_964,
+            sha256: "98cd697c9dd6f77f253bd1233675496b6d4882cd9c0ef72434b6a12e06564aa7",
+            archive: false,
+            root: None,
+        },
+    ),
+    (
+        "female_3.wav",
+        Artifact {
+            url: "https://huggingface.co/wite-tech/pocket-tts-turkish/resolve/fcbd37c74dc127be846face0ff36062e9a939f7b/voices/female_3.wav",
+            size: 212_684,
+            sha256: "555eab5c0640649c1323e6e51c2fae10a334ac3988e6ba0052822147fd9bc40c",
+            archive: false,
+            root: None,
+        },
+    ),
+];
+
+/// The bytes [`install`] downloads when nothing is there yet.
+pub fn download_size() -> u64 {
+    SERVER
+        .iter()
+        .chain([&VOX_Q8])
+        .chain(POCKET_VOICES.iter().map(|(_, artifact)| artifact))
+        .map(|artifact| artifact.size)
+        .sum()
+}
+
+/// Copies what the bench folder has, then downloads what is still missing and has a public
+/// source; the server comes last, as in [`migrate`].
+pub fn install(local: &Path) -> Result<(), String> {
+    let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    let to = models(local);
+    copy_over(&bench(local), &to).map_err(|e| e.to_string())?;
+    let fetch = |artifact: &Artifact, file: &Path| ensure(artifact, file, file);
+    fetch(&VOX_Q8, &to.model(Model::VoxQ8)).map_err(|e| e.to_string())?;
+    for (name, artifact) in &POCKET_VOICES {
+        if let Some(file) = to.pocket_voice(name) {
+            fetch(artifact, &file).map_err(|e| e.to_string())?;
+        }
+    }
+    let server = to.server();
+    let folder = server.parent().ok_or("sunucunun klasörü yok")?;
+    ensure_all(&SERVER, folder, &server).map_err(|e| e.to_string())
+}
 
 /// One copy at a time, so a start and a download never copy the same file twice.
 static BUSY: Mutex<()> = Mutex::new(());
@@ -51,17 +143,11 @@ fn files(from: &Paths, to: &Paths) -> Vec<(PathBuf, PathBuf)> {
                 }
             }
             Kind::Pocket { reference } => {
-                pairs.push((
-                    from.model(crate::Model::Pocket),
-                    to.model(crate::Model::Pocket),
-                ));
+                pairs.push((from.model(Model::Pocket), to.model(Model::Pocket)));
                 pairs.push((from.reference(reference), to.reference(reference)));
             }
             Kind::PocketBuiltin { file } => {
-                pairs.push((
-                    from.model(crate::Model::Pocket),
-                    to.model(crate::Model::Pocket),
-                ));
+                pairs.push((from.model(Model::Pocket), to.model(Model::Pocket)));
                 if let (Some(a), Some(b)) = (from.pocket_voice(file), to.pocket_voice(file)) {
                     pairs.push((a, b));
                 }
@@ -184,6 +270,26 @@ fn copy_tree(source: &Path, dest: &Path, copied: &mut usize) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn every_download_names_the_catalogue() {
+        let to = models(Path::new(r"C:\local"));
+        for (name, artifact) in &POCKET_VOICES {
+            assert!(artifact.url.ends_with(&format!("/voices/{name}")), "{name}");
+            assert!(
+                VOICES
+                    .iter()
+                    .any(|v| v.kind == Kind::PocketBuiltin { file: name })
+            );
+            assert!(to.pocket_voice(name).is_some());
+        }
+        for artifact in SERVER.iter().chain([&VOX_Q8]) {
+            assert!(artifact.url.starts_with("https://"));
+            assert_eq!(artifact.sha256.len(), 64);
+        }
+        assert!(VOX_Q8.url.ends_with("/voxcpm2-q8_0.gguf"));
+        assert_eq!(download_size(), 3_818_505_109);
+    }
+
     fn temp(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("nyx-tts-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -212,7 +318,7 @@ mod tests {
                 .join(r"model_specs\voxcpm2.json"),
             b"{}",
         );
-        put(&from.model(crate::Model::VoxQ8), b"q8");
+        put(&from.model(Model::VoxQ8), b"q8");
         put(&from.reference("designB_ref.wav"), b"wav");
         put(&from.reference("designB_ref.txt"), b"text");
         put(
@@ -253,7 +359,7 @@ mod tests {
                 .join(r"model_specs\voxcpm2.json")
                 .is_file()
         );
-        assert_eq!(fs::read(to.model(crate::Model::VoxQ8)).expect("q8"), b"q8");
+        assert_eq!(fs::read(to.model(Model::VoxQ8)).expect("q8"), b"q8");
         assert_eq!(
             fs::read(to.reference("designB_ref.wav")).expect("wav"),
             b"wav"
@@ -267,10 +373,7 @@ mod tests {
             b"f1"
         );
         assert!(!to.reference("unused.wav").exists());
-        assert!(
-            !to.model(crate::Model::VoxQ4).exists(),
-            "missing stays missing"
-        );
+        assert!(!to.model(Model::VoxQ4).exists(), "missing stays missing");
         // The bench is untouched and no part files are left.
         assert!(from.server().is_file() && from.reference("unused.wav").is_file());
         let parts = |dir: &Path| {

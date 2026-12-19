@@ -243,6 +243,13 @@ pub fn downloading() -> bool {
     with(|s| s.download.is_some())
 }
 
+/// How much "Modelleri indir" fetches when nothing is there yet, such as "6,1 GB".
+pub fn download_size() -> String {
+    let bytes = nyx_voice::download_size() + nyx_tts::download_size();
+    let tenths = (bytes + (1 << 30) / 20) / ((1 << 30) / 10);
+    format!("{},{} GB", tenths / 10, tenths % 10)
+}
+
 /// Turns spoken commands on or off and keeps the choice; [`save_error`] says if it was not kept.
 pub fn set_enabled(on: bool) {
     let path = with(|s| {
@@ -950,8 +957,8 @@ fn gpu(free: bool) {
     }
 }
 
-/// Fetches libvosk, the Turkish model, whisper, Silero and the language model on a thread, then
-/// starts the engine.
+/// Fetches libvosk, the Turkish model, whisper, Silero, seda, the language model and the voices on
+/// a thread, then starts the engine.
 pub fn download() {
     let config = match Config::new() {
         Ok(config) => config,
@@ -982,19 +989,22 @@ pub fn download() {
                 });
             };
             let steps = || {
-                say("Ses motoru indiriliyor (1/4)…");
+                say("Ses motoru indiriliyor (1/5)…");
                 nyx_voice::ensure_library(&config.library)?;
-                say("Türkçe model indiriliyor (2/4)…");
+                say("Türkçe model indiriliyor (2/5)…");
                 nyx_voice::ensure_model(&config.model_dir)?;
                 if let Some(command) = &config.command {
-                    say("Whisper ve Silero indiriliyor (3/4, yaklaşık 1,6 GB)…");
+                    say("Whisper, Silero ve seda indiriliyor (3/5)…");
                     command.ensure()?;
                 }
-                say("Komutları anlayan yapay zekâ indiriliyor (4/4, yaklaşık 1,5 GB)…");
+                say("Komutları anlayan yapay zekâ indiriliyor (4/5)…");
                 nyx_voice::llm::Paths::new()?.ensure()?;
                 Ok::<(), VoiceError>(())
             };
-            let result = steps().map_err(|e| e.to_string());
+            let result = steps().map_err(|e| e.to_string()).and_then(|()| {
+                say("Sesler indiriliyor (5/5)…");
+                nyx_tts::install()
+            });
             let _ = slint::invoke_from_event_loop(move || downloaded(result));
         });
     if let Err(e) = spawned {

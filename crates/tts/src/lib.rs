@@ -274,6 +274,15 @@ pub fn migrate() -> Result<usize, String> {
     store::migrate(&local).map_err(|e| e.to_string())
 }
 
+/// Copies the voices from the bench folder, then downloads the missing ones that have a public
+/// source; minutes to hours, so never on the UI thread.
+pub fn install() -> Result<(), String> {
+    let local = nyx_voice::local_app_data().map_err(|e| e.to_string())?;
+    store::install(&local)
+}
+
+pub use store::download_size;
+
 /// The voices whose files are there, for the picker.
 pub fn voices(paths: &Paths) -> Vec<&'static VoiceSpec> {
     VOICES.iter().filter(|v| paths.present(v)).collect()

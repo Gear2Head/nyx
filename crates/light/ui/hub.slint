@@ -29,6 +29,8 @@ export global Hub {
     in property <string> voice-status;
     in property <string> voice-note;
     in property <bool> voice-downloading;
+    // Such as "6,1 GB".
+    in property <string> voice-download-size;
     in property <bool> clip;
     in property <bool> clip-paused;
     in property <bool> clip-paste;
@@ -213,8 +215,8 @@ export component AppWindow inherits Window {
                 if Hub.voice-note != "": Body { text: Hub.voice-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
                 HorizontalLayout {
                     Btn {
-                        text: Hub.voice-downloading ? "İndiriliyor…" : "Modelleri indir";
-                        label: "Ses modellerini indir, yaklaşık 1,7 GB";
+                        text: Hub.voice-downloading ? "İndiriliyor…" : "Modelleri indir (\{Hub.voice-download-size})";
+                        label: "Ses modellerini indir, en çok \{Hub.voice-download-size}";
                         enabled: !Hub.voice-downloading;
                         clicked => { Hub.download-voice(); }
                     }
