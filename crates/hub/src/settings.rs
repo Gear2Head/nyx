@@ -39,6 +39,8 @@ pub struct HubPrefs {
     pub cloud: crate::cloud::Provider,
     /// Spoken commands and how they were mapped, kept for training; off unless the user chooses.
     pub command_log: bool,
+    /// The Client ID of the user's own Spotify app; empty until given. Not a secret.
+    pub spotify: String,
 }
 
 impl Default for HubPrefs {
@@ -51,6 +53,7 @@ impl Default for HubPrefs {
             speech: nyx_tts::Prefs::default(),
             cloud: crate::cloud::Provider::Off,
             command_log: false,
+            spotify: String::new(),
         }
     }
 }
