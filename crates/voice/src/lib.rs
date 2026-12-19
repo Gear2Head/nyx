@@ -22,7 +22,7 @@ use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 
 pub use hotkey::{Hotkey, HotkeyError};
-pub use model::{MODEL_URL, ensure_model};
+pub use model::{MODEL_URL, ensure_library, ensure_model};
 pub use silero::Paths as VadPaths;
 pub use wake::{Thresholds, WakeWord};
 pub use whisper::Paths as WhisperPaths;
@@ -34,6 +34,8 @@ const RING: usize = 128;
 pub enum Trigger {
     Wake,
     Hotkey,
+    /// [`Voice::listen`]: like a wake word, the command ends when the speech does.
+    Listen,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +177,8 @@ pub(crate) enum Input {
     Frame([i16; gate::FRAME]),
     HotkeyDown,
     HotkeyUp,
+    Listen,
+    Cancel,
     Phrases(Vec<String>),
     Gpu(bool),
     Stop,
@@ -218,6 +222,18 @@ impl Voice {
     pub fn set_gpu(&self, gpu: bool) {
         // Fails only once the engine has stopped.
         let _ = self.input.send(Input::Gpu(gpu));
+    }
+
+    /// Starts a command as the wake word would, for a button; missing models arrive as `Event::Error`.
+    pub fn listen(&self) {
+        // Fails only once the engine has stopped.
+        let _ = self.input.send(Input::Listen);
+    }
+
+    /// Drops the command being heard, if any, without an utterance.
+    pub fn cancel(&self) {
+        // Fails only once the engine has stopped.
+        let _ = self.input.send(Input::Cancel);
     }
 
     pub fn set_hotkey(&self, hotkey: Hotkey) -> Result<(), HotkeyError> {

@@ -274,6 +274,12 @@ pub fn run(
             Input::Frame(frame) => engine.frame(&frame),
             Input::HotkeyDown => engine.hotkey_down(),
             Input::HotkeyUp => engine.hotkey_up(),
+            Input::Listen => engine.begin(Trigger::Listen),
+            Input::Cancel => {
+                if let Mode::Command { .. } = engine.mode {
+                    engine.cancel();
+                }
+            }
             Input::Phrases(phrases) => {
                 engine.pending_phrases = Some(phrases);
                 engine.apply_phrases();
@@ -414,8 +420,12 @@ impl Engine {
                 }
                 match by {
                     Trigger::Hotkey if full => self.finish(),
-                    Trigger::Wake if ended || full => self.finish(),
-                    Trigger::Wake if waiting && since.elapsed() > WAIT_FOR_COMMAND => self.cancel(),
+                    Trigger::Wake | Trigger::Listen if ended || full => self.finish(),
+                    Trigger::Wake | Trigger::Listen
+                        if waiting && since.elapsed() > WAIT_FOR_COMMAND =>
+                    {
+                        self.cancel()
+                    }
                     _ => {}
                 }
             }
@@ -474,6 +484,11 @@ impl Engine {
     }
 
     fn hotkey_down(&mut self) {
+        self.begin(Trigger::Hotkey);
+    }
+
+    /// A held hotkey hears until it is let go; a listen button waits for speech to start and end.
+    fn begin(&mut self, by: Trigger) {
         let asr = match &mut self.asr {
             Ok(asr) => asr,
             Err(error) => {
@@ -492,9 +507,9 @@ impl Engine {
             transcriber.begin(&self.events);
         }
         self.mode = Mode::Command {
-            by: Trigger::Hotkey,
+            by,
             since: Instant::now(),
-            heard: true,
+            heard: by == Trigger::Hotkey,
             fed: 0,
             parts: Vec::new(),
             audio: Vec::new(),
@@ -683,6 +698,47 @@ mod tests {
                 .iter()
                 .all(|message| message.starts_with("ses modeli yok"))
         );
+    }
+
+    #[test]
+    fn listen_reports_a_missing_model_and_cancel_ends_only_a_command() {
+        let (events, received) = mpsc::channel();
+        let config = Config {
+            model_dir: "nowhere/model".into(),
+            library: "nowhere/libvosk.dll".into(),
+            command: None,
+            ..Config::new().expect("config")
+        };
+        let (inputs_tx, inputs) = mpsc::sync_channel(8);
+        for input in [Input::Cancel, Input::Listen, Input::Stop] {
+            inputs_tx.send(input).expect("queued");
+        }
+        run(config.clone(), inputs, inputs_tx, events);
+        let heard: Vec<Event> = received.try_iter().collect();
+        assert!(
+            matches!(heard.as_slice(), [Event::Error(_), Event::State(State::Idle), Event::Error(error)] if error.to_string().starts_with("ses modeli yok")),
+            "{heard:?}"
+        );
+
+        let (events, received) = mpsc::channel();
+        let mut engine = Engine::new(&config, events);
+        received.try_iter().for_each(drop);
+        engine.mode = Mode::Command {
+            by: Trigger::Listen,
+            since: Instant::now(),
+            heard: false,
+            fed: 0,
+            parts: Vec::new(),
+            audio: Vec::new(),
+            voiced: false,
+        };
+        engine.frame(&[0; FRAME]);
+        engine.cancel();
+        assert!(matches!(engine.mode, Mode::Wake));
+        assert!(matches!(
+            received.try_iter().collect::<Vec<_>>().as_slice(),
+            [Event::State(State::Idle)]
+        ));
     }
 
     #[test]
@@ -942,6 +998,45 @@ mod tests {
             event,
             Event::Utterance { text, by: Trigger::Hotkey, .. } if text.contains("ışıkları aç")
         )));
+    }
+
+    #[test]
+    #[ignore = "needs libvosk.dll and the Turkish model under %LOCALAPPDATA%\\GearTech\\Nyx\\models"]
+    fn listen_hears_until_the_speech_ends() {
+        let (events, received) = mpsc::channel();
+        let config = Config {
+            command: None,
+            ..Config::new().expect("config")
+        };
+        let mut engine = Engine::new(&config, events);
+        assert!(engine.asr.is_ok());
+        received.try_iter().for_each(drop);
+        engine.begin(Trigger::Listen);
+        let pause = vec![0i16; 16_000];
+        let mut audio = pause.clone();
+        audio.extend(wav(include_bytes!("../testdata/cmd_muzigi_durdur.wav")));
+        audio.extend_from_slice(&pause);
+        feed(&mut engine, &audio);
+        let heard: Vec<Event> = received.try_iter().collect();
+        println!("{heard:#?}");
+        assert!(heard.iter().any(|event| matches!(
+            event,
+            Event::Utterance { text, by: Trigger::Listen, .. } if plain(text).contains("durdur")
+        )));
+        assert!(matches!(heard.last(), Some(Event::State(State::Idle))));
+
+        // Silence alone is dropped after the wait, with no utterance.
+        engine.begin(Trigger::Listen);
+        received.try_iter().for_each(drop);
+        if let Mode::Command { since, .. } = &mut engine.mode {
+            *since -= WAIT_FOR_COMMAND + Duration::from_millis(1);
+        }
+        feed(&mut engine, &pause);
+        let heard: Vec<Event> = received.try_iter().collect();
+        assert!(
+            matches!(heard.as_slice(), [Event::State(State::Idle)]),
+            "{heard:?}"
+        );
     }
 
     #[test]
