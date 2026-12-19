@@ -117,9 +117,9 @@ impl Llm {
         }
     }
 
-    /// Posts `body` to `/v1/chat/completions` and returns the reply's message text. `None` while
-    /// the server still loads after `timeout` or rests after a failure; it keeps loading for the
-    /// next sentence. `gpu` asks for the GPU, which is still skipped when short of free VRAM; a
+    /// Posts `body` to `/v1/chat/completions` and returns the reply's message text, waiting at
+    /// most `timeout` for the server to load and as long for the answer, twice that on the CPU. `None` while the server
+    /// still loads or rests after a failure; it keeps loading for the next sentence. `gpu` asks for the GPU, which is still skipped when short of free VRAM; a
     /// change restarts the server.
     pub fn chat(
         &mut self,
@@ -148,7 +148,6 @@ impl Llm {
         gpu: bool,
         timeout: Duration,
     ) -> Result<Option<String>, VoiceError> {
-        let deadline = Instant::now() + timeout;
         if self
             .paused_until
             .is_some_and(|until| Instant::now() < until)
@@ -171,20 +170,18 @@ impl Llm {
         let Some((run, _)) = self.running.as_mut() else {
             return Ok(None);
         };
-        let left = deadline.saturating_duration_since(Instant::now());
-        if !run.ready && !whisper::wait_ready(run, left, READY_TIMEOUT)? {
+        if !run.ready && !whisper::wait_ready(run, timeout, READY_TIMEOUT)? {
             return Ok(None);
         }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Ok(None);
-        }
+        // The answer gets its own budget: the CPU reads a cold prompt of about 1000 tokens in up
+        // to 4 s (measured), which a shared one would cut off.
+        let answer = if gpu { timeout } else { timeout * 2 };
         let reply = whisper::post_as(
             run.port,
             "/v1/chat/completions",
             "application/json",
             body.as_bytes(),
-            left,
+            answer,
         )?;
         message(&reply).map(Some)
     }
