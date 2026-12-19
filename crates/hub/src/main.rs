@@ -13,6 +13,7 @@ mod settings;
 mod shell;
 mod site;
 mod speech;
+mod spotify;
 mod tray;
 mod voice;
 mod win;
@@ -77,6 +78,7 @@ fn run(options: &Options) -> Result<(), String> {
     shell::start_light(source, LANTERN)?;
     island::start(prefs.clone());
     speech::start(prefs.clone());
+    spotify::start(prefs.clone());
     nyx_clip::start(prefs.with_file_name("clip.json"), shell::clip_changed);
     kubra::start(&prefs);
     voice::start(prefs);
