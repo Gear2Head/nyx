@@ -134,6 +134,12 @@ fn bind(window: &AppWindow) {
         }
     });
     hub.on_download_voice(voice::download);
+    show_clip(&hub);
+    hub.on_set_clip(nyx_clip::set_enabled);
+    hub.on_set_clip_paused(nyx_clip::set_paused);
+    hub.on_set_clip_paste(nyx_clip::set_paste);
+    hub.on_set_clip_exclude(|text| nyx_clip::set_exclude(&text));
+    hub.on_clear_clip(nyx_clip::clear);
     let weak = window.as_weak();
     hub.on_page_changed(move || {
         if let Some(window) = weak.upgrade() {
@@ -161,6 +167,33 @@ pub fn voice_changed() {
     if let Some(window) = window() {
         show_voice(&window.global::<Hub>());
     }
+}
+
+/// The clipboard's state changed; the Pano page shows it if the window is open.
+pub fn clip_changed() {
+    if let Some(window) = window() {
+        show_clip(&window.global::<Hub>());
+    }
+}
+
+fn show_clip(hub: &Hub) {
+    let s = nyx_clip::status();
+    hub.set_clip(s.on);
+    hub.set_clip_paused(s.paused);
+    hub.set_clip_paste(s.paste);
+    hub.set_clip_exclude(s.exclude.into());
+    let status = if s.on {
+        format!(
+            "{} kayıt. {} geçmişi açar, {} ekrandan metin okur.",
+            s.count,
+            nyx_clip::HISTORY_HOTKEY,
+            nyx_clip::OCR_HOTKEY
+        )
+    } else {
+        "Kapalı.".to_owned()
+    };
+    hub.set_clip_status(status.into());
+    hub.set_clip_note(s.note.into());
 }
 
 fn show_voice(hub: &Hub) {

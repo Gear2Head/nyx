@@ -1,5 +1,5 @@
 import { Theme, Drag, Body, Note, Title } from "theme.slint";
-import { Btn, Toggle, NavItem, Page } from "controls.slint";
+import { Btn, Toggle, Field, NavItem, Page } from "controls.slint";
 import { Shell, Light, Music, Game, Plan, Device } from "state.slint";
 import { Room } from "room.slint";
 import { LightView } from "app.slint";
@@ -22,11 +22,22 @@ export global Hub {
     in property <string> voice-status;
     in property <string> voice-note;
     in property <bool> voice-downloading;
+    in property <bool> clip;
+    in property <bool> clip-paused;
+    in property <bool> clip-paste;
+    in property <string> clip-exclude;
+    in property <string> clip-status;
+    in property <string> clip-note;
     callback page-changed();
     callback set-autostart(bool);
     callback set-island(bool);
     callback set-voice(bool);
     callback download-voice();
+    callback set-clip(bool);
+    callback set-clip-paused(bool);
+    callback set-clip-paste(bool);
+    callback set-clip-exclude(string);
+    callback clear-clip();
 }
 
 component Empty inherits Page {
@@ -86,7 +97,50 @@ export component AppWindow inherits Window {
             if Hub.page == 2: Empty { title: "Asistan"; }
             if Hub.page == 3: Empty { title: "Medya"; }
             if Hub.page == 4: Empty { title: "Sistem"; }
-            if Hub.page == 5: Empty { title: "Pano"; }
+            if Hub.page == 5: Page {
+                x: 0;
+                y: 0;
+                width: 100%;
+                height: 100%;
+                Title { text: "Pano"; }
+                HorizontalLayout {
+                    Toggle { text: "Pano geçmişi ve ekrandan metin"; checked: Hub.clip; toggled(on) => { Hub.set-clip(on); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Note { text: "Kopyaladığın son 50 metni tutar, ekrandaki yazıyı okuyup panoya koyar. Hepsi yalnız bellekte durur; diske yazılmaz, kapatınca silinir."; }
+                Body { text: Hub.clip-status; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+                if Hub.clip-note != "": Body { text: Hub.clip-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+                if Hub.clip: HorizontalLayout {
+                    padding-top: 12px;
+                    Toggle { text: "Duraklat"; checked: Hub.clip-paused; toggled(on) => { Hub.set-clip-paused(on); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if Hub.clip: Note { text: "Duraklatınca yeni kopyalar eklenmez. Nyx yeniden açılınca devam eder."; }
+                if Hub.clip: HorizontalLayout {
+                    padding-top: 12px;
+                    Toggle { text: "Seçince yapıştır"; checked: Hub.clip-paste; toggled(on) => { Hub.set-clip-paste(on); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if Hub.clip: Note { text: "Geçmişten seçilen metin, önceki pencereye Ctrl+V ile yapıştırılır. Kapalıyken yalnız panoya kopyalanır."; }
+                if Hub.clip: Rectangle { height: 4px; }
+                if Hub.clip: Body { text: "Hariç programlar"; }
+                if Hub.clip: HorizontalLayout {
+                    Field {
+                        label: "Hariç programlar";
+                        placeholder: "KeePass.exe, Bitwarden.exe";
+                        value: Hub.clip-exclude;
+                        field-width: 480px;
+                        accepted(text) => { Hub.set-clip-exclude(text); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if Hub.clip: Note { text: "Bu programlardan kopyalananlar alınmaz; virgülle ayır, Enter ile kaydet. Şifre olarak işaretlenen kopyalar zaten alınmaz."; }
+                HorizontalLayout {
+                    padding-top: 12px;
+                    Btn { text: "Temizle"; label: "Pano geçmişini temizle"; clicked => { Hub.clear-clip(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
             if Hub.page == 6: Page {
                 x: 0;
                 y: 0;
