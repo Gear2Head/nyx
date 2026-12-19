@@ -122,8 +122,19 @@ fn whisper_transcripts() {
     ] {
         assert_eq!(intent(s).as_deref(), Some(want), "{s:?}");
     }
-    let m = t().match_text("Parlaklığı %50 yap.").unwrap();
-    assert_eq!(m.slots["level"], Slot::Level(50));
+    for (s, level) in [
+        ("Parlaklığı %50 yap.", 50),
+        ("Parlaklığı %50'ye al.", 50),
+        ("parlaklığı yüzde elliye al", 50),
+        ("ışığı yüzde yirmiye getir", 20),
+        ("Işıkları %80'e çek.", 80),
+    ] {
+        let m = t().match_text(s).expect(s);
+        assert_eq!(m.intent, "light.brightness", "{s:?}");
+        assert_eq!(m.slots["level"], Slot::Level(level), "{s:?}");
+    }
+    assert_eq!(intent("ışığı al"), None);
+    assert_eq!(intent("sesi yüzde elliye al"), None);
     // A command cut short by the end of speech.
     assert_eq!(intent("Dur dur."), None);
 }

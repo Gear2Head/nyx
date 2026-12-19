@@ -472,17 +472,17 @@ impl Engine {
         if asr.accept(Which::Command, tail, &self.events) {
             parts.push(asr.command.result());
         }
-        let heard = ongoing || tail.len() > SAME_BREATH;
+        let same_breath = tail.len() > SAME_BREATH;
+        let mut heard = ongoing || same_breath;
         let mut voiced = false;
         let mut audio = Vec::new();
         if let Some(transcriber) = &mut self.transcriber {
             transcriber.begin(&self.events);
-            // A tail holding only the wake word's end makes Silero report speech about a second
-            // later and end it then, cutting off a command said after a pause.
-            if let Some(silero) = &mut transcriber.vad
-                && heard
-            {
-                voiced = silero.push(tail);
+            if let Some(silero) = &mut transcriber.vad {
+                // Fed the wake word's end, Silero reports speech about a second later and ends the
+                // command then; and a gate held open by noise is no command, so Silero decides.
+                voiced = silero.push(&tail[(CUT_GUARD_MS * SAMPLES_PER_MS).min(tail.len())..]);
+                heard = voiced;
             }
             audio.extend_from_slice(&tail[..tail.len().min(whisper::MAX_AUDIO)]);
         }
@@ -497,7 +497,7 @@ impl Engine {
             voiced,
         };
         self.emit(Event::State(State::Listening));
-        if !ongoing && heard {
+        if !ongoing && same_breath {
             self.finish();
         }
     }
@@ -895,36 +895,66 @@ mod tests {
         assert!(after_ms <= 600, "end of speech took {after_ms} ms");
     }
 
-    #[test]
-    #[ignore = "needs libvosk, the Turkish model, whisper-server with its model, sherpa-onnx and Silero under %LOCALAPPDATA%\\GearTech\\Nyx\\models, and a GPU"]
-    fn a_command_after_a_pause_is_heard_whole() {
+    /// The wake word, `between`, then a command; returns what was heard and whether the wake word
+    /// was found while the energy gate still heard speech.
+    fn after_the_wake_word(between: &[i16]) -> (String, bool) {
         let (events, received) = mpsc::channel();
         let config = Config::new().expect("config");
         let mut engine = Engine::new(&config, events);
         assert!(engine.asr.is_ok());
-        // Silero fed this wake word's end alone used to report speech a second later and end
-        // the command 1.5 s after the wake word, before or while it was said.
         let audio = [
-            vec![0; 16_000],
-            wav(include_bytes!("../testdata/nyx_alone.wav")),
-            vec![0; 600 * SAMPLES_PER_MS],
-            wav(include_bytes!("../testdata/cmd_muzigi_durdur.wav")),
-            vec![0; 32_000],
+            &[0; 16_000][..],
+            // The clip's own trailing silence is left out, so `between` follows the word.
+            &wav(include_bytes!("../testdata/nyx_alone.wav"))[..700 * SAMPLES_PER_MS],
+            between,
+            &wav(include_bytes!("../testdata/cmd_muzigi_durdur.wav")),
+            &[0; 32_000],
         ]
         .concat();
-        let mut text = None;
+        let (mut text, mut found) = (None, None);
         for frame in audio.as_chunks::<FRAME>().0 {
             engine.frame(frame);
             for event in received.try_iter() {
                 match event {
+                    Event::Wake { .. } if found.is_none() => found = Some(engine.gate.active()),
                     Event::Utterance { text: said, .. } => text = Some(said),
                     Event::Error(error) => panic!("{error}"),
                     _ => {}
                 }
             }
         }
-        let text = text.expect("utterance");
+        (text.expect("utterance"), found.expect("wake word"))
+    }
+
+    #[test]
+    #[ignore = "needs libvosk, the Turkish model, whisper-server with its model, sherpa-onnx and Silero under %LOCALAPPDATA%\\GearTech\\Nyx\\models, and a GPU"]
+    fn a_command_after_a_pause_is_heard_whole() {
+        // Silero fed this wake word's end alone used to report speech a second later and end
+        // the command 1.5 s after the wake word, before or while it was said.
+        let (text, _) = after_the_wake_word(&[0; 1_800 * SAMPLES_PER_MS]);
         println!("{text:?}");
+        assert!(plain(&text).contains("müziği durdur"), "{text:?}");
+    }
+
+    #[test]
+    #[ignore = "needs libvosk, the Turkish model, whisper-server with its model, sherpa-onnx and Silero under %LOCALAPPDATA%\\GearTech\\Nyx\\models, and a GPU"]
+    fn a_wake_word_found_before_the_gate_ends_still_waits_for_the_command() {
+        // Faint steady noise keeps the gate in its speech while Vosk and Silero hear silence, so
+        // the wake word is found before the gate ends; that end is not the command's.
+        let mut seed = 1u32;
+        let noise: Vec<i16> = (0..1_500 * SAMPLES_PER_MS)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 16) as i16 >> 5
+            })
+            .collect();
+        let between = [noise, vec![0; 1_200 * SAMPLES_PER_MS]].concat();
+        let (text, during_speech) = after_the_wake_word(&between);
+        println!("{text:?}, found during speech: {during_speech}");
+        assert!(
+            during_speech,
+            "the wake word must be found inside the gate's speech"
+        );
         assert!(plain(&text).contains("müziği durdur"), "{text:?}");
     }
 
