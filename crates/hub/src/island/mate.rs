@@ -431,6 +431,20 @@ pub(super) fn fit(window: &MateWindow, sprite: &Sprite, scale: f32) {
     // Her head stands this far down her frame.
     let head = sprite.manifest().clip(MateState::Idle).anchors().head_top[1];
     window.set_head_room(GAP - head as f32 * px);
+    // The bubbles' Press Start 2P, with its Turkish letters, from google/fonts ofl/pressstart2p,
+    // sha256 034c77f1f05ec89421e4a63f0e3a4ca1ecf852cc6d2bf611f126f275728e017d, SIL OFL 1.1
+    // (crates/mate/assets/fonts/OFL.txt). It is drawn on an 8 px grid of whole physical pixels.
+    window.set_text_px(text_px(scale));
+}
+
+/// DIP per pixel of the bubbles' 8 px font: whole physical pixels, as near one DIP as they get.
+pub(super) fn text_px(scale: f32) -> f32 {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    scale.round().max(1.0) / scale
 }
 
 /// Her marks and anchors for the clip that shows.
@@ -679,6 +693,18 @@ mod tests {
         };
         assert_eq!(share(tiny, size, (7, 7)), (0.5, 0.5));
         assert_eq!(spot(tiny, size, (1.0, 0.0)), (0, 0));
+    }
+
+    #[test]
+    fn the_bubble_font_lands_on_whole_pixels() {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 3.0, 4.0] {
+            let physical = text_px(scale) * scale;
+            assert!((physical - physical.round()).abs() < 1e-4, "{scale}");
+            assert!(physical >= 1.0 && text_px(scale) <= 1.34, "{scale}");
+        }
+        for wild in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(text_px(wild), 1.0, "{wild}");
+        }
     }
 
     #[test]
