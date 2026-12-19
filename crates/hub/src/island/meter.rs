@@ -7,7 +7,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use windows::Win32::{
@@ -21,9 +21,9 @@ use windows::Win32::{
 };
 
 const EVERY: Duration = Duration::from_millis(50);
-/// After the speakers went away, try again this often and this many times.
+/// After the speakers went away, try again after this, waiting longer each time up to [`SLOWEST`].
 const RETRY: Duration = Duration::from_secs(1);
-const RETRIES: u32 = 30;
+const SLOWEST: Duration = Duration::from_secs(5);
 
 /// The peak of everything the speakers play, not only the player.
 // shortcut: the whole endpoint's peak; ask the player's own audio session if other sounds ever
@@ -66,20 +66,41 @@ fn run(peak: &AtomicU32, stop: &AtomicBool) {
         return;
     }
     // A failure leaves NaN, and the bars fall back to their calm loop. Unplugged or switched
-    // speakers fail the reads, so it opens the new default again, a bounded number of times.
-    for _ in 0..=RETRIES {
-        if read(peak, stop).is_ok() || stop.load(Ordering::Relaxed) {
+    // speakers fail the reads, so it opens the new default again until it is stopped; the wait
+    // starts short again once a read worked.
+    let mut wait = RETRY;
+    while !stop.load(Ordering::Relaxed) {
+        let mut heard = false;
+        if read(peak, stop, &mut heard).is_ok() {
             break;
         }
         peak.store(f32::NAN.to_bits(), Ordering::Relaxed);
-        std::thread::sleep(RETRY);
+        if heard {
+            wait = RETRY;
+        }
+        nap(wait, stop);
+        wait = backoff(wait);
     }
     peak.store(f32::NAN.to_bits(), Ordering::Relaxed);
     // SAFETY: pairs the successful CoInitializeEx above; every COM object is gone by now.
     unsafe { CoUninitialize() };
 }
 
-fn read(peak: &AtomicU32, stop: &AtomicBool) -> windows::core::Result<()> {
+/// The next wait after `wait` failed: twice as long, never above [`SLOWEST`].
+fn backoff(wait: Duration) -> Duration {
+    (wait * 2).min(SLOWEST)
+}
+
+/// Sleeps `time` in short naps, so a stop ends it within [`EVERY`].
+fn nap(time: Duration, stop: &AtomicBool) {
+    let end = Instant::now() + time;
+    while !stop.load(Ordering::Relaxed) && Instant::now() < end {
+        std::thread::sleep(EVERY);
+    }
+}
+
+/// Reads until stopped; `heard` turns true once a peak came through.
+fn read(peak: &AtomicU32, stop: &AtomicBool, heard: &mut bool) -> windows::core::Result<()> {
     // SAFETY: plain COM calls in this thread's apartment.
     let meter: IAudioMeterInformation = unsafe {
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
@@ -91,6 +112,7 @@ fn read(peak: &AtomicU32, stop: &AtomicBool) -> windows::core::Result<()> {
         // SAFETY: a plain query.
         let now = unsafe { meter.GetPeakValue() }?;
         peak.store(now.to_bits(), Ordering::Relaxed);
+        *heard = true;
         std::thread::sleep(EVERY);
     }
     Ok(())
@@ -107,6 +129,21 @@ pub fn ease(last: f32, peak: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retries_wait_longer_up_to_5_s_and_a_stop_ends_the_wait() {
+        let waits: Vec<u64> = std::iter::successors(Some(RETRY), |&w| Some(backoff(w)))
+            .take(6)
+            .map(|w| w.as_secs())
+            .collect();
+        assert_eq!(waits, [1, 2, 4, 5, 5, 5]);
+        let start = Instant::now();
+        nap(Duration::from_secs(5), &AtomicBool::new(true));
+        assert!(
+            start.elapsed() < Duration::from_millis(50),
+            "stopped: no wait"
+        );
+    }
 
     #[test]
     fn the_level_jumps_up_and_falls_slowly() {

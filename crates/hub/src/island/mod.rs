@@ -563,7 +563,7 @@ fn fold(live: &Live, open: bool) {
             motion.snap();
         }
     }
-    // Hidden for a full-screen app, nothing is seen: land at once instead of running frames.
+    // Hidden for a full-screen app, nothing is seen: land at once, with no frames and no paint.
     if !open && front::covered() {
         motion.snap();
         live.fade.set(None);
@@ -571,6 +571,10 @@ fn fold(live: &Live, open: bool) {
         island.set_view(index(target));
         island.set_content(1.0);
         island.set_fade(1.0);
+        live.motion.set(motion);
+        schedule(live);
+        live.layered.frames(false);
+        return;
     }
     live.motion.set(motion);
     run_frames(live);
@@ -929,6 +933,9 @@ fn covered(covered: bool) {
         live.rest.set(rest);
         live.peek.stop();
         step(&live, Input::Hide);
+    } else {
+        // A panel closed while hidden never painted its landing; show the shape it landed on.
+        show_shape(&live);
     }
     rest_changed(&live);
 }
