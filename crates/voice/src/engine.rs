@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::mem;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -238,6 +239,9 @@ struct Engine {
     mode: Mode,
     pending_phrases: Option<Vec<String>>,
     transcriber: Option<Transcriber>,
+    /// Set by `Voice::cancel`; read between inputs and once a transcription returns, so a cancel
+    /// is never lost to a full input ring.
+    cancelled: Arc<AtomicBool>,
 }
 
 pub fn run(
@@ -245,8 +249,10 @@ pub fn run(
     inputs: Receiver<Input>,
     input: SyncSender<Input>,
     events: Sender<Event>,
+    cancelled: Arc<AtomicBool>,
 ) {
     let mut engine = Engine::new(&config, events);
+    engine.cancelled = cancelled;
     let capture = match (&engine.asr, Signal::new()) {
         (Err(_), _) => None,
         (Ok(_), Err(error)) => {
@@ -270,16 +276,14 @@ pub fn run(
     };
     engine.emit(Event::State(State::Idle));
     for input in inputs {
+        engine.take_cancel();
         match input {
             Input::Frame(frame) => engine.frame(&frame),
             Input::HotkeyDown => engine.hotkey_down(),
             Input::HotkeyUp => engine.hotkey_up(),
             Input::Listen => engine.begin(Trigger::Listen),
-            Input::Cancel => {
-                if let Mode::Command { .. } = engine.mode {
-                    engine.cancel();
-                }
-            }
+            // Only wakes the loop; the flag above did the work.
+            Input::Cancel => {}
             Input::Phrases(phrases) => {
                 engine.pending_phrases = Some(phrases);
                 engine.apply_phrases();
@@ -322,6 +326,16 @@ impl Engine {
             mode: Mode::Wake,
             pending_phrases: None,
             transcriber: config.command.clone().map(Transcriber::new),
+            cancelled: Arc::default(),
+        }
+    }
+
+    /// Ends the command being heard if a cancel came; one that came while idle is used up.
+    fn take_cancel(&mut self) {
+        if self.cancelled.swap(false, Ordering::AcqRel)
+            && let Mode::Command { .. } = self.mode
+        {
+            self.cancel();
         }
     }
 
@@ -560,6 +574,10 @@ impl Engine {
             Some(transcript) => (transcript.text, transcript.confidence),
             None => (whole.text.clone(), whole.confidence()),
         };
+        // Cancelled while whisper was busy: the words are dropped.
+        if self.cancelled.swap(false, Ordering::AcqRel) {
+            return self.idle();
+        }
         self.emit(Event::Utterance {
             text,
             by,
@@ -713,7 +731,7 @@ mod tests {
         for input in [Input::Cancel, Input::Listen, Input::Stop] {
             inputs_tx.send(input).expect("queued");
         }
-        run(config.clone(), inputs, inputs_tx, events);
+        run(config.clone(), inputs, inputs_tx, events, Arc::default());
         let heard: Vec<Event> = received.try_iter().collect();
         assert!(
             matches!(heard.as_slice(), [Event::Error(_), Event::State(State::Idle), Event::Error(error)] if error.to_string().starts_with("ses modeli yok")),
@@ -733,8 +751,10 @@ mod tests {
             voiced: false,
         };
         engine.frame(&[0; FRAME]);
-        engine.cancel();
+        engine.cancelled.store(true, Ordering::Release);
+        engine.take_cancel();
         assert!(matches!(engine.mode, Mode::Wake));
+        assert!(!engine.cancelled.load(Ordering::Acquire), "used up");
         assert!(matches!(
             received.try_iter().collect::<Vec<_>>().as_slice(),
             [Event::State(State::Idle)]
@@ -1037,6 +1057,20 @@ mod tests {
             matches!(heard.as_slice(), [Event::State(State::Idle)]),
             "{heard:?}"
         );
+
+        // A cancel that comes while the words are worked out drops them.
+        engine.begin(Trigger::Listen);
+        received.try_iter().for_each(drop);
+        engine.cancelled.store(true, Ordering::Release);
+        feed(&mut engine, &audio);
+        let heard: Vec<Event> = received.try_iter().collect();
+        assert!(
+            !heard
+                .iter()
+                .any(|event| matches!(event, Event::Utterance { .. })),
+            "{heard:?}"
+        );
+        assert!(matches!(heard.last(), Some(Event::State(State::Idle))));
     }
 
     #[test]

@@ -68,6 +68,8 @@ struct Speech {
     note: String,
     /// Why the choice could not be kept, until a save works.
     save_error: String,
+    /// Engines being dropped on threads of their own; each lets go of Win+Alt+N when it ends.
+    retiring: Vec<thread::JoinHandle<()>>,
     intents: Option<Intents>,
 }
 
@@ -96,11 +98,14 @@ pub fn start(prefs: PathBuf) {
 
 /// Stops the engine at the end; waits for its threads, so only after the event loop.
 pub fn stop() {
-    let voice = with(|s| {
+    let (voice, retiring) = with(|s| {
         s.generation += 1;
-        s.voice.take()
+        (s.voice.take(), std::mem::take(&mut s.retiring))
     });
     drop(voice);
+    for engine in retiring {
+        let _ = engine.join();
+    }
 }
 
 pub fn enabled() -> bool {
@@ -179,12 +184,13 @@ fn launch() {
         }
         s.whisper = whisper;
         s.note.clear();
+        s.retiring.retain(|engine| !engine.is_finished());
         s.generation += 1;
         s.starting = present;
         s.vosk = Some((config.library.clone(), config.model_dir.clone()));
-        Some(s.generation)
+        Some((s.generation, std::mem::take(&mut s.retiring)))
     });
-    let Some(generation) = generation else {
+    let Some((generation, retiring)) = generation else {
         // The start under way is taken once it answers, if voice is still on then.
         if with(|s| s.starting) {
             engine(Engine::Starting);
@@ -198,33 +204,44 @@ fn launch() {
     // Starting registers the hotkey and waits for its thread, so it stays off the main thread.
     let spawned = thread::Builder::new()
         .name("nyx-voice-relay".into())
-        .spawn(move || match Voice::start(config) {
-            Ok((voice, events)) => {
-                // Fails only while the app quits, and then the voice is dropped here.
-                let _ = slint::invoke_from_event_loop(move || adopt(generation, voice));
-                for event in events {
-                    if slint::invoke_from_event_loop(move || heard(generation, event)).is_err() {
-                        break;
-                    }
-                }
+        .spawn(move || {
+            // An engine still being dropped holds Win+Alt+N; the new one registers it after.
+            for engine in retiring {
+                let _ = engine.join();
             }
-            Err(e) => {
-                let _ = slint::invoke_from_event_loop(move || {
-                    let on = with(|s| {
-                        s.starting = false;
-                        s.on
-                    });
-                    engine(if on {
-                        Engine::Failed(e.to_string())
-                    } else {
-                        Engine::Off
-                    });
-                });
-            }
+            relay(generation, config);
         });
     if let Err(e) = spawned {
         with(|s| s.starting = false);
         engine(Engine::Failed(e.to_string()));
+    }
+}
+
+/// Starts the engine and hands its events to the main thread until it stops.
+fn relay(generation: u64, config: Config) {
+    match Voice::start(config) {
+        Ok((voice, events)) => {
+            // Fails only while the app quits, and then the voice is dropped here.
+            let _ = slint::invoke_from_event_loop(move || adopt(generation, voice));
+            for event in events {
+                if slint::invoke_from_event_loop(move || heard(generation, event)).is_err() {
+                    break;
+                }
+            }
+        }
+        Err(e) => {
+            let _ = slint::invoke_from_event_loop(move || {
+                let on = with(|s| {
+                    s.starting = false;
+                    s.on
+                });
+                engine(if on {
+                    Engine::Failed(e.to_string())
+                } else {
+                    Engine::Off
+                });
+            });
+        }
     }
 }
 
@@ -242,6 +259,7 @@ fn halt() {
         s.note.clear();
         s.voice.take()
     });
+    GPU_LATER.with(Timer::stop);
     if let Some(voice) = voice {
         retire(voice);
     }
@@ -251,9 +269,16 @@ fn halt() {
 
 /// Drops an engine on a thread of its own, since dropping waits for its threads.
 fn retire(voice: Voice) {
-    let _ = thread::Builder::new()
+    // Without a thread the closure, and the voice in it, is dropped here and waits.
+    let dropping = thread::Builder::new()
         .name("nyx-voice-stop".into())
         .spawn(move || drop(voice));
+    if let Ok(engine) = dropping {
+        with(|s| {
+            s.retiring.retain(|engine| !engine.is_finished());
+            s.retiring.push(engine);
+        });
+    }
 }
 
 fn engine(engine: Engine) {
@@ -790,6 +815,26 @@ mod tests {
         mic();
         assert_eq!(mood(), Some(NyxState::Error));
         assert!(scenes().is_empty(), "no light, no scenes");
+        reset();
+    }
+
+    #[test]
+    fn the_end_waits_for_engines_still_being_dropped() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        reset();
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = done.clone();
+        let engine = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            flag.store(true, Ordering::Release);
+        });
+        with(|s| s.retiring.push(engine));
+        stop();
+        assert!(done.load(Ordering::Acquire));
+        assert!(with(|s| s.retiring.is_empty()));
         reset();
     }
 
