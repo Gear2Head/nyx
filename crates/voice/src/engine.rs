@@ -303,6 +303,16 @@ impl Transcriber {
     }
 }
 
+impl Drop for Transcriber {
+    fn drop(&mut self) {
+        // A detached load would still be inside the DLL and model files as the engine shuts down;
+        // it ends within seconds.
+        if let SedaState::Loading(loading) = mem::replace(&mut self.seda, SedaState::Off) {
+            let _ = loading.join();
+        }
+    }
+}
+
 fn idle(last_used: Instant, now: Instant, after: Duration) -> bool {
     now.saturating_duration_since(last_used) >= after
 }

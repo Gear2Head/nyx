@@ -12,6 +12,8 @@ use libloading::os::windows::{
 use crate::VoiceError;
 use crate::whisper::Transcript;
 
+/// The release whose `c-api.h` the `Config` layout below was copied from.
+const VERSION: &str = "2.0.4";
 /// Two threads keep a game that took the GPU from losing much CPU as well.
 const THREADS: i32 = 2;
 
@@ -130,6 +132,20 @@ impl Seda {
                 ($name:literal) => {
                     *library.get($name).map_err(library_error)?
                 };
+            }
+            // A different release may lay `Config` out differently, which would crash or misread it.
+            let version: unsafe extern "C" fn() -> *const c_char =
+                symbol!(b"SherpaOnnxGetVersionStr\0");
+            let version = version();
+            let version = if version.is_null() {
+                String::new()
+            } else {
+                CStr::from_ptr(version).to_string_lossy().into_owned()
+            };
+            if version != VERSION {
+                return Err(VoiceError::Library(format!(
+                    "sherpa-onnx {version}, seda için {VERSION} gerekli"
+                )));
             }
             let create: unsafe extern "C" fn(*const Config) -> Ptr =
                 symbol!(b"SherpaOnnxCreateOnlineRecognizer\0");
