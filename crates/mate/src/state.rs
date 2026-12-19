@@ -84,6 +84,7 @@ pub enum ManifestError {
     Json(String),
     Sheet(String),
     FrameSize,
+    Fps(u32),
     MissingState(MateState),
     NoFrames(MateState),
     RowOutside(MateState),
@@ -106,6 +107,7 @@ impl fmt::Display for ManifestError {
             ManifestError::FramesOutside(s) => write!(f, "{s:?} frames run past the sheet"),
             ManifestError::MsCount(s) => write!(f, "{s:?} ms count differs from frames"),
             ManifestError::BadMs(s) => write!(f, "{s:?} has a frame outside 1..=60000 ms"),
+            ManifestError::Fps(fps) => write!(f, "fps {fps} is outside 1..=60"),
             ManifestError::MustLoop(s) => write!(f, "{s:?} must loop"),
             ManifestError::BoundsOutside(s) => write!(f, "{s:?} bounds leave the frame"),
         }
@@ -151,6 +153,9 @@ impl Manifest {
     fn validate(&self, sheet_w: u32, sheet_h: u32) -> Result<(), ManifestError> {
         if self.frame_w == 0 || self.frame_h == 0 {
             return Err(ManifestError::FrameSize);
+        }
+        if !(1..=60).contains(&self.fps) {
+            return Err(ManifestError::Fps(self.fps));
         }
         let (fw, fh) = (u64::from(self.frame_w), u64::from(self.frame_h));
         for state in MateState::ALL {
@@ -273,6 +278,18 @@ mod tests {
             Manifest::parse(&flat, 64, 256),
             Err(ManifestError::FrameSize)
         );
+    }
+
+    #[test]
+    fn fps_must_be_one_to_sixty() {
+        for (fps, ok) in [(0, false), (1, true), (60, true), (61, false)] {
+            let j = json(0, "[100, 200]").replace(r#""fps": 12"#, &format!(r#""fps": {fps}"#));
+            let got = Manifest::parse(&j, 64, 256);
+            assert_eq!(got.is_ok(), ok, "{fps}");
+            if !ok {
+                assert_eq!(got, Err(ManifestError::Fps(fps)));
+            }
+        }
     }
 
     #[test]

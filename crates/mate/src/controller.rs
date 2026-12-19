@@ -108,8 +108,9 @@ impl Animator {
         while now >= self.due {
             let c = self.manifest.clip(self.state);
             if let Some(v) = self.levels.as_ref().and_then(|l| l.mean()) {
+                let elapsed = self.step();
                 self.index = ((v * c.frames as f32) as u32).min(c.frames - 1);
-                self.due += skip(self.step(), now - self.due) + self.step();
+                self.due += skip(elapsed, now - self.due) + self.step();
             } else if self.index + 1 < c.frames {
                 self.index += 1;
                 self.due += self.step();
@@ -200,7 +201,8 @@ impl Animator {
 
 fn skip(period: Duration, gap: Duration) -> Duration {
     let (p, g) = (period.as_nanos(), gap.as_nanos());
-    Duration::from_nanos((g - g % p) as u64)
+    let n = g - g % p;
+    Duration::new((n / 1_000_000_000) as u64, (n % 1_000_000_000) as u32)
 }
 
 #[cfg(test)]
@@ -396,6 +398,25 @@ mod tests {
         }
         a.set_state(MateState::Talking, t0);
         assert_eq!(a.tick(t0 + Duration::from_millis(100)).unwrap().index, 1);
+    }
+
+    #[test]
+    fn level_skip_uses_the_frame_that_elapsed() {
+        let t0 = Instant::now();
+        let mut m = manifest(100);
+        m.states.get_mut(&MateState::Talking).unwrap().ms[0] = 40;
+        let mut a = Animator::new(m, MateState::Talking, t0);
+        for _ in 0..LEVEL_LEN {
+            a.push_level(1.0);
+        }
+        assert_eq!(a.tick(t0 + Duration::from_millis(130)).unwrap().index, 2);
+        assert_eq!(a.next_due(), Some(t0 + Duration::from_millis(220)));
+    }
+
+    #[test]
+    fn skip_keeps_gaps_past_u64_nanoseconds() {
+        let gap = Duration::from_secs(u64::MAX / 2);
+        assert_eq!(skip(Duration::from_secs(1), gap), gap);
     }
 
     #[test]
