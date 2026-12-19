@@ -874,9 +874,10 @@ component Panel {
         }
     }
     if Island.girl: NyxMate {
-        // Her feet stand just over the line under her; the box reaches up for what floats over her head.
+        // Her feet stand just over the line under her, low enough that the halo and the z's over
+        // her head stay inside the panel; the box reaches up for what floats there.
         x: 326px;
-        y: 96px - self.height + (root.jumping ? -10px * sin(min(1, root.jump-age / 6.4) * 180deg) : 0);
+        y: 110px - self.height + (root.jumping ? -10px * sin(min(1, root.jump-age / 6.4) * 180deg) : 0);
         width: 188px;
         height: 200px;
         sheet: Island.girl-sheet;
@@ -918,7 +919,8 @@ component Panel {
     Label {
         x: 336px;
         width: 168px;
-        base: 106px;
+        // Under the girl, who stands lower for what floats over her head.
+        base: Island.girl ? 123px : 106px;
         horizontal-alignment: center;
         text: Island.line != "" ? Island.line
             : root.mood == NyxState.listening ? "Dinliyorum…"
