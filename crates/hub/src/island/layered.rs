@@ -53,9 +53,9 @@ use windows::{
     core::w,
 };
 
-/// The largest box the island ever shows, in DIP: the panel and its shoulders, and room below.
-// The spec's 640 cannot hold its own 680 panel; this is the panel's 680 plus two 12 shoulders.
-pub const MAX_BOX: (f32, f32) = (704.0, 340.0);
+/// The largest box the island ever shows, in DIP: the 800 × 136 panel with its two 12 shoulders.
+/// The bitmap lives as long as the music bar shows, so it holds nothing more.
+pub const MAX_BOX: (f32, f32) = (824.0, 136.0);
 /// Scales above this are not real monitors; they would only make the bitmap huge.
 const MAX_SCALE: f32 = 4.0;
 
@@ -704,12 +704,12 @@ mod tests {
     #[test]
     fn the_bitmap_stays_small() {
         let (w, h) = bitmap_size(1.5);
-        assert_eq!((w, h), (1056, 510));
+        assert_eq!((w, h), (1236, 204));
         assert!(
-            w as usize * h as usize * 4 <= 2_200_000,
-            "about 2 MB at 1.5×"
+            w as usize * h as usize * 4 <= 1_100_000,
+            "about 1 MB at 1.5×"
         );
-        assert_eq!(bitmap_size(1.0), (704, 340));
+        assert_eq!(bitmap_size(1.0), (824, 136));
         assert_eq!(bitmap_size(100.0), bitmap_size(MAX_SCALE));
         assert_eq!(bitmap_size(f32::NAN), bitmap_size(1.0));
         assert_eq!(bitmap_size(0.1), bitmap_size(1.0));

@@ -1,27 +1,29 @@
-//! The dynamic island: a notch at the top of the primary monitor that opens into a panel of
-//! media, system and light when the pointer rests on it. It never takes the focus, steps aside
-//! for full-screen windows and reads numbers only while the panel is open.
+//! The dynamic island: a notch at the top of the primary monitor that turns into a music bar while
+//! something plays and opens into a panel of media, calendar, system and controls when the pointer
+//! rests on it. It never takes the focus, steps aside for full-screen windows and reads numbers
+//! only while they show.
 
+mod clock;
 mod front;
 mod hover;
 mod layered;
 mod media;
+mod rest;
 mod spring;
 mod system;
+mod volume;
 
 use std::{
     cell::{Cell, RefCell},
+    hash::BuildHasher,
     path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
 };
 
 use lantern_game::foreground;
-use nyx_light::{
-    app,
-    ui::{Island, IslandWindow, Theme},
-};
-use slint::{Color, ComponentHandle, Image, Timer, TimerMode};
+use nyx_light::ui::{Island, IslandWindow, Theme};
+use slint::{ComponentHandle, Image, ModelRc, Timer, TimerMode, VecModel};
 use windows::Win32::{
     Foundation::RECT,
     Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTONULL, MonitorFromWindow},
@@ -35,8 +37,10 @@ use crate::{platform, settings::HubPrefs};
 use hover::{DWELL, DWELL_OVER_TABS, Do, Hover, Input, IslandState, LINGER};
 use layered::{Event, Layered};
 use media::{Button, Media, Update};
-use spring::{Motion, NOTCH, PANEL, Shape};
-use system::Sampler;
+use rest::Rest;
+use spring::{COMPACT, Motion, NOTCH, PANEL, PEEK, Shape};
+use system::{Sampler, Spark};
+use volume::Volume;
 
 /// The invisible strip under the notch that catches the pointer, in DIP.
 const STRIP: (f32, f32) = (240.0, 10.0);
@@ -47,6 +51,10 @@ const FADE: Duration = Duration::from_millis(120);
 /// A notch that rests this long gives its bitmap back.
 const FREE_AFTER: Duration = Duration::from_secs(10);
 const SAMPLE_EVERY: Duration = Duration::from_secs(1);
+/// The eyes close for this long, and open as long again.
+const BLINK: Duration = Duration::from_millis(70);
+/// The processor line's box in the panel, in DIP.
+const SPARK_BOX: (f32, f32) = (58.0, 10.0);
 
 /// The opacity fade that replaces motion when Windows animations are off.
 #[derive(Clone, Copy)]
@@ -55,10 +63,20 @@ struct Fade {
     closing: bool,
 }
 
+/// Where the track was when it was read, its length, when that was, and whether it runs.
+#[derive(Clone, Copy)]
+struct Timeline {
+    position: Duration,
+    length: Duration,
+    read: Instant,
+    running: bool,
+}
+
 struct Live {
     window: IslandWindow,
     layered: Rc<Layered>,
     hover: Cell<Hover>,
+    rest: Cell<Rest>,
     motion: Cell<Motion>,
     calm: bool,
     fade: Cell<Option<Fade>>,
@@ -69,11 +87,22 @@ struct Live {
     linger: Timer,
     free: Timer,
     sampling: Timer,
+    grace: Timer,
+    peek: Timer,
+    /// The clock and the track's time.
+    tick: Timer,
+    blink: Timer,
     sampling_on: Cell<bool>,
     sampler: RefCell<Sampler>,
-    /// What the light showed at the last look, so an unchanged light paints nothing.
-    light: RefCell<Option<Option<nyx_light::Glance>>>,
+    spark: RefCell<Spark>,
+    /// The day the calendar shows.
+    date: Cell<Option<(i32, u32, u32)>>,
     media: Media,
+    /// The track last heard of; the outer `None` until the media thread first spoke.
+    track: RefCell<Option<Option<(String, String)>>>,
+    timeline: Cell<Option<Timeline>>,
+    /// Runs only while the panel is open.
+    volume: RefCell<Option<Volume>>,
     /// Ends the full-screen hooks when dropped.
     _front: Option<front::Watch>,
 }
@@ -84,6 +113,8 @@ thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     /// Something the island could not do that the settings page should say.
     static NOTE: RefCell<String> = const { RefCell::new(String::new()) };
+    /// The volume's failure is told once per run, not at every opening.
+    static VOLUME_NOTED: Cell<bool> = const { Cell::new(false) };
 }
 
 fn live() -> Option<Rc<Live>> {
@@ -157,6 +188,7 @@ fn create() -> Result<(), String> {
         window,
         layered,
         hover: Cell::default(),
+        rest: Cell::default(),
         motion: Cell::new(Motion::at(NOTCH)),
         calm,
         fade: Cell::new(None),
@@ -166,10 +198,18 @@ fn create() -> Result<(), String> {
         linger: Timer::default(),
         free: Timer::default(),
         sampling: Timer::default(),
+        grace: Timer::default(),
+        peek: Timer::default(),
+        tick: Timer::default(),
+        blink: Timer::default(),
         sampling_on: Cell::new(false),
         sampler: RefCell::new(sampler),
-        light: RefCell::new(None),
+        spark: RefCell::default(),
+        date: Cell::new(None),
         media,
+        track: RefCell::new(None),
+        timeline: Cell::new(None),
+        volume: RefCell::new(None),
         // Without the hooks the island only stays over full-screen windows.
         _front: front::Watch::start(covered),
     });
@@ -184,9 +224,19 @@ fn create() -> Result<(), String> {
 
 fn destroy() {
     let Some(live) = LIVE.take() else { return };
-    for timer in [&live.dwell, &live.linger, &live.free, &live.sampling] {
+    for timer in [
+        &live.dwell,
+        &live.linger,
+        &live.free,
+        &live.sampling,
+        &live.grace,
+        &live.peek,
+        &live.tick,
+        &live.blink,
+    ] {
         timer.stop();
     }
+    live.volume.take();
     live.layered.frames(false);
     // Nothing is left to hide if this fails, because the window is dropped next.
     let _ = live.window.hide();
@@ -201,15 +251,49 @@ fn bind(window: &IslandWindow) {
     island.on_previous(press(Button::Previous));
     island.on_play_pause(press(Button::Toggle));
     island.on_next(press(Button::Next));
-    island.on_light_power(|| {
-        app::with(app::App::toggle_power);
-        with_live(light_changed);
+    island.on_set_volume(|percent| {
+        with_live(|live| {
+            let percent = percent.clamp(0, 100);
+            if let Some(volume) = live.volume.borrow().as_ref() {
+                live.window.global::<Island>().set_volume(percent);
+                volume.set(percent);
+            }
+        });
     });
+    island.on_settings(|| crate::shell::open(None));
 }
 
 fn with_live(f: impl FnOnce(&Live)) {
     if let Some(live) = live() {
         f(&live);
+    }
+}
+
+/// What the island shows now.
+fn view(live: &Live) -> IslandState {
+    if live.hover.get().state() == IslandState::Panel {
+        IslandState::Panel
+    } else {
+        live.rest.get().view()
+    }
+}
+
+fn shape(view: IslandState) -> Shape {
+    match view {
+        IslandState::Compact => COMPACT,
+        IslandState::Peek => PEEK,
+        IslandState::Panel => PANEL,
+        _ => NOTCH,
+    }
+}
+
+/// The view's number in `Island.view`.
+fn index(view: IslandState) -> i32 {
+    match view {
+        IslandState::Compact => 1,
+        IslandState::Peek => 2,
+        IslandState::Panel => 3,
+        _ => 0,
     }
 }
 
@@ -261,16 +345,17 @@ fn step(live: &Live, input: Input) {
     }
 }
 
-/// Starts the shape towards the panel or the notch.
+/// Starts the shape towards the panel, or back to what rests.
 fn fold(live: &Live, open: bool) {
     debug_assert_eq!(live.hover.get().state() == IslandState::Panel, open);
     live.dwell.stop();
     live.linger.stop();
     live.free.stop();
+    let target = view(live);
     let island = live.window.global::<Island>();
     // Reduced motion keeps the content while it fades out, and starts clear when it opens.
     if open || !live.calm {
-        island.set_open(open);
+        island.set_view(index(target));
     }
     if live.calm && open {
         island.set_fade(0.0);
@@ -278,7 +363,7 @@ fn fold(live: &Live, open: bool) {
     island.set_strip(!open);
     live.layered.take_escape(open);
     let mut motion = live.motion.get();
-    motion.aim(if open { PANEL } else { NOTCH }, open);
+    motion.aim(shape(target), open);
     if live.calm {
         live.fade.set(Some(Fade {
             start: Instant::now(),
@@ -290,6 +375,31 @@ fn fold(live: &Live, open: bool) {
         }
     }
     live.motion.set(motion);
+    run_frames(live);
+}
+
+/// The closed island changed what it shows: the bar came or went, or a peek.
+fn rest_changed(live: &Live) {
+    let target = live.rest.get().view();
+    let island = live.window.global::<Island>();
+    // The panel lands on the new rest when it closes; so does a fade that is running.
+    let resting = live.hover.get().state() != IslandState::Panel && live.fade.get().is_none();
+    if !resting || island.get_view() == index(target) {
+        schedule(live);
+        return;
+    }
+    live.free.stop();
+    island.set_view(index(target));
+    let mut motion = live.motion.get();
+    motion.aim(shape(target), target != IslandState::Notch);
+    if live.calm {
+        motion.snap();
+    }
+    live.motion.set(motion);
+    run_frames(live);
+}
+
+fn run_frames(live: &Live) {
     show_shape(live);
     schedule(live);
     live.last_frame.set(Instant::now());
@@ -306,15 +416,20 @@ fn frame(live: &Live) -> bool {
         let t = (now - fade.start).as_secs_f32() / FADE.as_secs_f32();
         let t = t.min(1.0);
         let opacity = if fade.closing { 1.0 - t } else { t };
-        live.window.global::<Island>().set_fade(opacity);
+        let island = live.window.global::<Island>();
+        island.set_fade(opacity);
         if t < 1.0 {
             moving = true;
         } else {
             live.fade.set(None);
             if fade.closing {
+                // What rests may have changed while the panel faded.
+                let target = view(live);
+                motion.aim(shape(target), false);
                 motion.snap();
-                live.window.global::<Island>().set_open(false);
-                live.window.global::<Island>().set_fade(1.0);
+                island.set_view(index(target));
+                island.set_fade(1.0);
+                schedule(live);
             }
         }
     }
@@ -328,7 +443,7 @@ fn frame(live: &Live) -> bool {
 
 /// Once the notch is still, its bitmap goes after a while; the screen keeps the picture.
 fn rest(live: &Live) {
-    if live.hover.get().state() == IslandState::Notch {
+    if view(live) == IslandState::Notch {
         let weak = Rc::downgrade(&live.layered);
         live.free.start(TimerMode::SingleShot, FREE_AFTER, move || {
             if let Some(layered) = weak.upgrade() {
@@ -383,63 +498,187 @@ fn dwell_time() -> Duration {
     if over_tabs { DWELL_OVER_TABS } else { DWELL }
 }
 
-/// Samples every second while the panel is open, and never while it is closed or hidden.
+/// Runs what the visible view needs and nothing else: numbers, volume and blinking only while the
+/// panel is open, the clock while the panel or the bar shows.
 fn schedule(live: &Live) {
-    let on = live.hover.get().state() == IslandState::Panel && !front::covered();
-    if live.sampling_on.replace(on) == on {
-        return;
-    }
-    if on {
-        // The first numbers come a second later: reading them now would stall the opening.
-        live.sampling
-            .start(TimerMode::Repeated, SAMPLE_EVERY, || with_live(sample));
-        light_changed(live);
+    let covered = front::covered();
+    let shown = if covered {
+        IslandState::Notch
     } else {
-        live.sampling.stop();
-        live.sampler.borrow_mut().rest();
+        view(live)
+    };
+    let open = shown == IslandState::Panel;
+    let island = live.window.global::<Island>();
+    if live.sampling_on.replace(open) != open {
+        if open {
+            live.sampler.borrow_mut().begin();
+            live.sampling
+                .start(TimerMode::Repeated, SAMPLE_EVERY, || with_live(sample));
+            listen_volume(live);
+            blink_later(live);
+        } else {
+            live.sampling.stop();
+            live.sampler.borrow_mut().rest();
+            live.spark.borrow_mut().clear();
+            island.set_spark("".into());
+            live.volume.take();
+            live.blink.stop();
+            island.set_blink(false);
+        }
+    }
+    if matches!(shown, IslandState::Panel | IslandState::Compact) {
+        tick(live);
+    } else {
+        live.tick.stop();
     }
 }
 
 fn sample(live: &Live) {
     let island = live.window.global::<Island>();
-    let now = live.sampler.borrow_mut().full();
+    let (now, drive) = {
+        let mut sampler = live.sampler.borrow_mut();
+        let now = sampler.full();
+        (now, sampler.drive().to_owned())
+    };
+    if let Some(cpu) = now.cpu {
+        live.spark.borrow_mut().push(cpu);
+    }
     island.set_cpu(system::percent(now.cpu).into());
-    island.set_ram(system::memory(now.ram).into());
-    island.set_down(system::speed(now.net.map(|n| n.0)).into());
-    island.set_up(system::speed(now.net.map(|n| n.1)).into());
-    // The light is looked at only here: its own refreshes come up to 50 times a second.
-    light_changed(live);
+    island.set_cpu_level(system::level(now.cpu));
+    island.set_ghz(system::ghz(now.ghz).into());
+    island.set_spark(live.spark.borrow().path(SPARK_BOX.0, SPARK_BOX.1).into());
+    let ram = system::share(now.ram);
+    island.set_ram(system::percent(ram).into());
+    island.set_ram_level(system::level(ram));
+    island.set_ram_share(ram.unwrap_or(0.0) / 100.0);
+    island.set_ram_detail(system::memory(now.ram).into());
+    let disk = system::share(now.disk);
+    island.set_disk(system::percent(disk).into());
+    island.set_disk_level(system::level(disk));
+    island.set_disk_share(disk.unwrap_or(0.0) / 100.0);
+    island.set_disk_detail(system::disk(&drive, now.disk).into());
+}
+
+/// Shows the time and the track's time, and wakes again when either changes.
+fn tick(live: &Live) {
+    let island = live.window.global::<Island>();
+    let now = clock::now();
+    let clock = clock::hhmm(now);
+    if island.get_clock() != clock.as_str() {
+        island.set_clock(clock.into());
+    }
+    let date = (now.year, now.month, now.day);
+    if live.date.replace(Some(date)) != Some(date) {
+        let (week, today) = clock::week(now.year, now.month, now.day);
+        let week: Vec<i32> = week.iter().map(|&d| d as i32).collect();
+        island.set_week(ModelRc::new(VecModel::from(week)));
+        island.set_today(today as i32);
+        island.set_month(clock::month_name(now.month).into());
+        island.set_year(now.year.to_string().into());
+    }
+    let running = live.timeline.get().is_some_and(|t| t.running);
+    show_time(live);
+    live.tick.start(
+        TimerMode::SingleShot,
+        clock::next_tick(now, running),
+        || with_live(tick),
+    );
+}
+
+fn show_time(live: &Live) {
+    let island = live.window.global::<Island>();
+    let Some(t) = live.timeline.get() else {
+        island.set_elapsed("00:00".into());
+        island.set_total("—".into());
+        island.set_progress(0.0);
+        return;
+    };
+    let moved = if t.running {
+        t.read.elapsed()
+    } else {
+        Duration::ZERO
+    };
+    let at = (t.position + moved).min(t.length);
+    island.set_elapsed(clock::mmss(at).into());
+    island.set_total(if t.length.is_zero() {
+        "—".into()
+    } else {
+        clock::mmss(t.length).into()
+    });
+    let share = if t.length.is_zero() {
+        0.0
+    } else {
+        at.as_secs_f32() / t.length.as_secs_f32()
+    };
+    island.set_progress(share);
+}
+
+/// Closes the eyes after a random 2.5 to 6 seconds, for [`BLINK`], and opens them again.
+fn blink_later(live: &Live) {
+    let jitter = std::collections::hash_map::RandomState::new().hash_one(live.born.elapsed());
+    let gap = Duration::from_millis(2500 + jitter % 3500);
+    live.blink.start(TimerMode::SingleShot, gap, || {
+        with_live(|live| {
+            live.window.global::<Island>().set_blink(true);
+            live.blink.start(TimerMode::SingleShot, BLINK, || {
+                with_live(|live| {
+                    live.window.global::<Island>().set_blink(false);
+                    blink_later(live);
+                });
+            });
+        });
+    });
+}
+
+fn listen_volume(live: &Live) {
+    match Volume::start(heard) {
+        Ok(volume) => {
+            live.volume.replace(Some(volume));
+        }
+        Err(e) => volume_failed(live, &e.to_string()),
+    }
+}
+
+fn heard(generation: u64, heard: volume::Heard) {
+    // Fails only while the app quits.
+    let _ = slint::invoke_from_event_loop(move || {
+        with_live(|live| {
+            let current = live.volume.borrow().as_ref().map(Volume::generation);
+            if current != Some(generation) {
+                return;
+            }
+            match heard {
+                Ok(percent) => live.window.global::<Island>().set_volume(percent),
+                Err(e) => volume_failed(live, &e),
+            }
+        });
+    });
+}
+
+/// Shows no volume, and tells the settings page once why.
+fn volume_failed(live: &Live, why: &str) {
+    live.window.global::<Island>().set_volume(-1);
+    if !VOLUME_NOTED.replace(true) {
+        NOTE.with_borrow_mut(|note| {
+            if !note.is_empty() {
+                note.push('\n');
+            }
+            note.push_str(&format!("Ses düzeyi okunamadı: {why}"));
+        });
+    }
 }
 
 fn covered(covered: bool) {
     let Some(live) = live() else { return };
     live.layered.cover(covered);
     if covered {
+        let mut rest = live.rest.get();
+        rest.hide();
+        live.rest.set(rest);
+        live.peek.stop();
         step(&live, Input::Hide);
     }
-    schedule(&live);
-}
-
-fn light_changed(live: &Live) {
-    let glance = app::with(nyx_light::glance);
-    if live.light.borrow().as_ref() == Some(&glance) {
-        return;
-    }
-    live.light.replace(Some(glance.clone()));
-    let island = live.window.global::<Island>();
-    let Some(glance) = glance else {
-        island.set_light_busy(true);
-        island.set_lit(false);
-        return;
-    };
-    island.set_light_busy(false);
-    island.set_lit(glance.color.is_some());
-    if let Some([r, g, b]) = glance.color {
-        island.set_swatch(Color::from_rgb_u8(r, g, b));
-    }
-    island.set_light_on(glance.on);
-    island.set_light_mode(glance.mode.into());
-    island.set_light_notice(glance.notice.into());
+    rest_changed(&live);
 }
 
 fn deliver(generation: u64, update: Update) {
@@ -457,6 +696,15 @@ fn show_media(live: &Live, update: Update) {
     match update {
         Update::Unavailable => island.set_media_failed(true),
         Update::Now(now) => {
+            let key = now.as_ref().map(|n| (n.title.clone(), n.artist.clone()));
+            let before = live.track.replace(Some(key.clone()));
+            let new_track = key.is_some() && before.is_some_and(|before| before != key);
+            live.timeline.set(now.as_ref().map(|n| Timeline {
+                position: n.position,
+                length: n.length,
+                read: Instant::now(),
+                running: n.playing,
+            }));
             island.set_media(now.is_some());
             let now = now.unwrap_or_default();
             island.set_title(now.title.into());
@@ -465,6 +713,31 @@ fn show_media(live: &Live, update: Update) {
             island.set_can_previous(now.can_previous);
             island.set_can_toggle(now.can_toggle);
             island.set_can_next(now.can_next);
+            let quiet = live.hover.get().state() == IslandState::Panel || front::covered();
+            let mut rest = live.rest.get();
+            let arm = rest.media(now.playing, new_track, quiet);
+            live.rest.set(rest);
+            if arm.grace {
+                live.grace.start(TimerMode::SingleShot, rest::GRACE, || {
+                    with_live(|live| {
+                        let mut rest = live.rest.get();
+                        rest.grace_over();
+                        live.rest.set(rest);
+                        rest_changed(live);
+                    });
+                });
+            }
+            if arm.peek {
+                live.peek.start(TimerMode::SingleShot, rest::PEEK, || {
+                    with_live(|live| {
+                        let mut rest = live.rest.get();
+                        rest.peek_over();
+                        live.rest.set(rest);
+                        rest_changed(live);
+                    });
+                });
+            }
+            rest_changed(live);
         }
         Update::Cover(cover) => {
             island.set_has_art(cover.is_some());
@@ -499,17 +772,18 @@ mod tests {
     fn the_strip_widens_the_notch_but_not_the_panel() {
         assert_eq!(outline(NOTCH, true), STRIP);
         assert_eq!(outline(NOTCH, false), (126.0, 6.0));
-        assert_eq!(outline(PANEL, false), (704.0, 180.0));
-        assert_eq!(outline(PANEL, true), (704.0, 180.0));
+        assert_eq!(outline(PANEL, false), (824.0, 136.0));
+        assert_eq!(outline(PANEL, true), (824.0, 136.0));
+        assert_eq!(outline(COMPACT, true), (418.0, 42.0));
     }
 
     #[test]
     fn the_margin_reaches_12_dip_around_the_panel() {
-        let width = 704.0;
-        assert!(near_panel(352.0, 100.0, width));
+        let width = 824.0;
+        assert!(near_panel(412.0, 100.0, width));
         assert!(near_panel(-12.0, 0.0, width));
         assert!(!near_panel(-12.5, 0.0, width));
-        assert!(near_panel(716.0, 192.0, width));
-        assert!(!near_panel(352.0, 192.5, width));
+        assert!(near_panel(836.0, 148.0, width));
+        assert!(!near_panel(412.0, 148.5, width));
     }
 }

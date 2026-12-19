@@ -7,6 +7,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         mpsc::{Receiver, Sender, channel},
     },
+    time::Duration,
 };
 
 use slint::{Rgba8Pixel, SharedPixelBuffer};
@@ -23,8 +24,8 @@ use windows::{
 
 /// A cover file larger than this is left out; real ones are a few hundred kilobytes.
 const COVER_BYTES: u64 = 4 * 1024 * 1024;
-/// The cover is shown at 72 logical pixels, so this is sharp up to 200 % scale.
-const COVER_SIDE: u32 = 144;
+/// The cover is shown at up to 88 logical pixels, so this is sharp up to 200 % scale.
+const COVER_SIDE: u32 = 176;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Playing {
@@ -34,6 +35,10 @@ pub struct Playing {
     pub can_previous: bool,
     pub can_toggle: bool,
     pub can_next: bool,
+    /// How far the track is, when it was read.
+    pub position: Duration,
+    /// Zero when the player does not say.
+    pub length: Duration,
 }
 
 /// What the island is told from the media thread.
@@ -59,13 +64,18 @@ pub struct Facts {
     pub artist: String,
     /// Previous, play or pause, next.
     pub controls: [bool; 3],
+    /// Position and length.
+    pub timeline: (Duration, Duration),
 }
 
 /// A closed session or one without a title has nothing to show.
 pub fn playing(facts: Option<Facts>) -> Option<Playing> {
     let facts = facts.filter(|f| f.status != Status::Closed && !f.title.trim().is_empty())?;
     let [can_previous, can_toggle, can_next] = facts.controls;
+    let (position, length) = facts.timeline;
     Some(Playing {
+        position: position.min(length),
+        length,
         title: facts.title.trim().into(),
         artist: facts.artist.trim().into(),
         playing: facts.status == Status::Playing,
@@ -255,9 +265,42 @@ fn describe(session: Option<&Session>) -> (Option<Playing>, Option<Properties>) 
                 controls.IsPlayPauseToggleEnabled().unwrap_or(false),
                 controls.IsNextEnabled().unwrap_or(false),
             ],
+            timeline: session
+                .GetTimelineProperties()
+                .ok()
+                .and_then(|t| {
+                    let ticks = |span: windows::Foundation::TimeSpan| span.duration;
+                    // Not `-`: it panics when the player's stamp is ahead of this clock.
+                    let age = windows::Foundation::DateTime::now()
+                        .universal_time
+                        .saturating_sub(t.LastUpdatedTime().ok()?.universal_time);
+                    Some(timeline(
+                        ticks(t.StartTime().ok()?),
+                        ticks(t.EndTime().ok()?),
+                        ticks(t.Position().ok()?),
+                        age,
+                        info.PlaybackStatus().ok()? == Status::Playing,
+                    ))
+                })
+                .unwrap_or_default(),
         })
     });
     (playing(facts), properties)
+}
+
+/// Position and length from the player's numbers in 100 ns ticks. A playing track moved on by
+/// `age` since the player last reported; a paused one did not.
+// shortcut: read at play, pause and track changes only, so a seek shows at the next of those;
+// subscribe to TimelinePropertiesChanged if that ever feels late.
+fn timeline(start: i64, end: i64, position: i64, age: i64, playing: bool) -> (Duration, Duration) {
+    let length = end.saturating_sub(start).max(0);
+    let moved = if playing { age.max(0) } else { 0 };
+    let at = position
+        .saturating_sub(start)
+        .saturating_add(moved)
+        .clamp(0, length);
+    let time = |ticks: i64| Duration::from_nanos(ticks as u64 * 100);
+    (time(at), time(length))
 }
 
 fn press(session: &Session, button: Button) {
@@ -319,6 +362,7 @@ mod tests {
             title: title.into(),
             artist: " Sanatçı ".into(),
             controls: [false, true, true],
+            timeline: (Duration::from_secs(41), Duration::from_secs(184)),
         })
     }
 
@@ -343,6 +387,8 @@ mod tests {
                 can_previous: false,
                 can_toggle: true,
                 can_next: true,
+                position: Duration::from_secs(41),
+                length: Duration::from_secs(184),
             }
         );
         for status in [
@@ -356,6 +402,34 @@ mod tests {
         assert_eq!(playing(facts(Status::Closed, "Şarkı")), None);
         assert_eq!(playing(facts(Status::Playing, "  ")), None);
         assert_eq!(playing(None), None);
+    }
+
+    #[test]
+    fn the_timeline_runs_on_only_while_playing() {
+        let s = 10_000_000;
+        assert_eq!(
+            timeline(0, 184 * s, 41 * s, 2 * s, true),
+            (Duration::from_secs(43), Duration::from_secs(184))
+        );
+        assert_eq!(
+            timeline(0, 184 * s, 41 * s, 2 * s, false).0,
+            Duration::from_secs(41)
+        );
+        assert_eq!(
+            timeline(0, 10 * s, 9 * s, 5 * s, true).0,
+            Duration::from_secs(10),
+            "never past the end"
+        );
+        assert_eq!(
+            timeline(5 * s, 15 * s, 7 * s, -s, true).0,
+            Duration::from_secs(2),
+            "a clock that runs late"
+        );
+        assert_eq!(
+            timeline(0, 0, 3 * s, 0, true),
+            (Duration::ZERO, Duration::ZERO),
+            "no length given"
+        );
     }
 
     #[test]
