@@ -359,14 +359,16 @@ pub fn wav(pcm: &[i16]) -> Vec<u8> {
 /// One HTTP/1.1 request to 127.0.0.1 with a multipart body; an empty body is sent as GET.
 fn post(port: u16, path: &str, body: &[u8], timeout: Duration) -> Result<String, VoiceError> {
     let multipart = format!("multipart/form-data; boundary={BOUNDARY}");
-    post_as(port, path, &multipart, body, timeout)
+    post_as(port, path, &multipart, None, body, timeout)
 }
 
-/// One HTTP/1.1 request to 127.0.0.1 with a body of `content_type`; an empty body is sent as GET.
+/// One HTTP/1.1 request to 127.0.0.1 with a body of `content_type` and, given a key, a bearer
+/// token; an empty body is sent as GET.
 pub(crate) fn post_as(
     port: u16,
     path: &str,
     content_type: &str,
+    bearer: Option<&str>,
     body: &[u8],
     timeout: Duration,
 ) -> Result<String, VoiceError> {
@@ -375,11 +377,14 @@ pub(crate) fn post_as(
     let mut stream = TcpStream::connect_timeout(&address, timeout).map_err(io)?;
     stream.set_read_timeout(Some(timeout)).map_err(io)?;
     stream.set_write_timeout(Some(timeout)).map_err(io)?;
+    let auth = bearer.map_or_else(String::new, |key| {
+        format!("Authorization: Bearer {key}\r\n")
+    });
     let head = if body.is_empty() {
-        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}Connection: close\r\n\r\n")
     } else {
         format!(
-            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n",
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}Connection: close\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n",
             body.len()
         )
     };
@@ -402,21 +407,46 @@ pub(crate) fn post_as(
             return Err(fail("yanıt zamanında bitmedi"));
         }
     }
-    let response = String::from_utf8_lossy(&response);
-    let (head, body) = response
-        .split_once("\r\n\r\n")
+    reply(&response)
+}
+
+/// The body of a whole `200` reply. Header names are matched without case and values trimmed;
+/// a chunked body is refused, and a `Content-Length` cuts the body or, if longer, fails.
+fn reply(response: &[u8]) -> Result<String, VoiceError> {
+    let split = response
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
         .ok_or_else(|| fail("bozuk yanıt"))?;
-    let status = head.split_whitespace().nth(1).unwrap_or_default();
+    let head = String::from_utf8_lossy(&response[..split]);
+    let mut body = &response[split + 4..];
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .unwrap_or_default();
     if status != "200" {
         return Err(fail(format!("HTTP {status}")));
     }
-    if head
-        .to_ascii_lowercase()
-        .contains("transfer-encoding: chunked")
-    {
-        return Err(fail("parçalı yanıt desteklenmiyor"));
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let (name, value) = (name.trim(), value.trim());
+        if name.eq_ignore_ascii_case("transfer-encoding")
+            && value.to_ascii_lowercase().contains("chunked")
+        {
+            return Err(fail("parçalı yanıt desteklenmiyor"));
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            let length = value
+                .parse::<usize>()
+                .ok()
+                .filter(|_| value.bytes().all(|b| b.is_ascii_digit()))
+                .ok_or_else(|| fail("bozuk uzunluk"))?;
+            body = body.get(..length).ok_or_else(|| fail("yanıt eksik"))?;
+        }
     }
-    Ok(body.to_owned())
+    String::from_utf8(body.to_vec()).map_err(|_| fail("yanıt UTF-8 değil"))
 }
 
 fn parse(body: &str) -> Result<Transcript, VoiceError> {
@@ -529,6 +559,31 @@ mod tests {
     }
 
     const OK: (&str, &str) = ("200 OK", r#"{"status":"ok"}"#);
+
+    #[test]
+    fn replies_are_read_by_their_headers() {
+        let ok = |r: &str| reply(r.as_bytes());
+        assert_eq!(
+            ok("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi").unwrap(),
+            "hi"
+        );
+        assert_eq!(
+            ok("HTTP/1.1 200 OK\r\ncontent-length:  2 \r\n\r\nhi there").unwrap(),
+            "hi"
+        );
+        assert_eq!(ok("HTTP/1.1 200 OK\r\n\r\n{}").unwrap(), "{}");
+        for bad in [
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding:  Chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\ntransfer-encoding: gzip, chunked\r\n\r\nx",
+            "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhi",
+            "HTTP/1.1 200 OK\r\nContent-Length: +2\r\n\r\nhi",
+            "HTTP/1.1 500 Oops\r\n\r\n{}",
+            "HTTP/1.1 200 OK",
+        ] {
+            assert!(ok(bad).is_err(), "{bad:?}");
+        }
+        assert!(reply(b"HTTP/1.1 200 OK\r\n\r\n\xff").is_err());
+    }
 
     #[test]
     fn transcribes_once_ready_and_stays_warm() {

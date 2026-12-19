@@ -84,8 +84,8 @@ impl Paths {
 
 pub struct Llm {
     paths: Paths,
-    /// The server and whether it runs on the GPU.
-    running: Option<(Running, bool)>,
+    /// The server, whether it runs on the GPU and the key it wants with every request.
+    running: Option<(Running, bool, String)>,
     last_used: Instant,
     paused_until: Option<Instant>,
 }
@@ -110,7 +110,7 @@ impl Llm {
     }
 
     pub fn stop(&mut self) {
-        if let Some((mut run, _)) = self.running.take() {
+        if let Some((mut run, ..)) = self.running.take() {
             // Already exited is the only failure, and the job kills it on drop anyway.
             let _ = run.child.kill();
             let _ = run.child.wait();
@@ -118,8 +118,9 @@ impl Llm {
     }
 
     /// Posts `body` to `/v1/chat/completions` and returns the reply's message text, waiting at
-    /// most `timeout` for the server to load and as long for the answer, twice that on the CPU. `None` while the server
-    /// still loads or rests after a failure; it keeps loading for the next sentence. `gpu` asks for the GPU, which is still skipped when short of free VRAM; a
+    /// most `timeout` for the server to load and as long for the answer, twice that on the CPU.
+    /// `None` while the server still loads or rests after a failure; it keeps loading for the
+    /// next sentence. `gpu` asks for the GPU, which is still skipped when short of free VRAM; a
     /// change restarts the server.
     pub fn chat(
         &mut self,
@@ -160,18 +161,26 @@ impl Llm {
         if self
             .running
             .as_ref()
-            .is_some_and(|(_, on_gpu)| *on_gpu != gpu)
+            .is_some_and(|(_, on_gpu, _)| *on_gpu != gpu)
         {
             self.stop();
         }
         if self.running.is_none() {
-            self.running = Some((spawn(&self.paths, gpu)?, gpu));
+            let key = key()?;
+            self.running = Some((spawn(&self.paths, gpu, &key)?, gpu, key));
         }
-        let Some((run, _)) = self.running.as_mut() else {
+        let Some((run, _, key)) = self.running.as_mut() else {
             return Ok(None);
         };
-        if !run.ready && !whisper::wait_ready(run, timeout, READY_TIMEOUT)? {
-            return Ok(None);
+        if !run.ready {
+            if !whisper::wait_ready(run, timeout, READY_TIMEOUT)? {
+                return Ok(None);
+            }
+            // Its port was free when picked but not held; a program that took it meanwhile
+            // would read the sentences and answer for the model.
+            if !listens(run.port, run.child.id()) {
+                return Err(VoiceError::Llm("port başka bir programda".into()));
+            }
         }
         // The answer gets its own budget: the CPU reads a cold prompt of about 1000 tokens in up
         // to 4 s (measured), which a shared one would cut off.
@@ -180,6 +189,7 @@ impl Llm {
             run.port,
             "/v1/chat/completions",
             "application/json",
+            Some(key),
             body.as_bytes(),
             answer,
         )?;
@@ -203,7 +213,61 @@ fn message(reply: &str) -> Result<String, VoiceError> {
         .ok_or_else(|| VoiceError::Llm("yanıtta metin yok".into()))
 }
 
-fn spawn(paths: &Paths, gpu: bool) -> Result<Running, VoiceError> {
+/// A fresh random API key, so only Nyx can use the server.
+fn key() -> Result<String, VoiceError> {
+    use windows::Win32::Security::Cryptography::{
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+    };
+    let mut bytes = [0u8; 16];
+    // SAFETY: fills the buffer it is given.
+    unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }
+        .ok()
+        .map_err(|error| VoiceError::Llm(format!("anahtar: {error}")))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Whether process `pid` listens on 127.0.0.1:`port`.
+fn listens(port: u16, pid: u32) -> bool {
+    use windows::Win32::NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
+        TCP_TABLE_OWNER_PID_LISTENER,
+    };
+    use windows::Win32::Networking::WinSock::AF_INET;
+    let mut size = 0u32;
+    let mut table: Vec<u64> = Vec::new();
+    // The table can grow between the size query and the read; a few tries are plenty.
+    for _ in 0..4 {
+        table.resize((size as usize).div_ceil(8), 0);
+        // SAFETY: `table` holds `size` bytes, aligned for the rows.
+        let code = unsafe {
+            GetExtendedTcpTable(
+                Some(table.as_mut_ptr().cast()),
+                &mut size,
+                false,
+                AF_INET.0.into(),
+                TCP_TABLE_OWNER_PID_LISTENER,
+                0,
+            )
+        };
+        if code != 0 {
+            continue;
+        }
+        // SAFETY: on success the buffer starts with the count and then that many rows.
+        let rows = unsafe {
+            let header = &*table.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>();
+            std::slice::from_raw_parts::<MIB_TCPROW_OWNER_PID>(
+                header.table.as_ptr(),
+                header.dwNumEntries as usize,
+            )
+        };
+        return rows
+            .iter()
+            .any(|row| u16::from_be(row.dwLocalPort as u16) == port && row.dwOwningPid == pid);
+    }
+    false
+}
+
+fn spawn(paths: &Paths, gpu: bool, key: &str) -> Result<Running, VoiceError> {
     for path in [&paths.server, &paths.model] {
         if !path.is_file() {
             return Err(VoiceError::ModelMissing(path.to_owned()));
@@ -221,7 +285,14 @@ fn spawn(paths: &Paths, gpu: bool) -> Result<Running, VoiceError> {
         .args(["--host", "127.0.0.1", "--port", &port.to_string()])
         // One short sentence at a time; no web page and no prompt cache kept in RAM.
         .args(["--ctx-size", "2048", "--parallel", "1", "--threads", "6"])
-        .args(["--no-ui", "--cache-ram", "0", "--log-disable"])
+        .args([
+            "--no-ui",
+            "--cache-ram",
+            "0",
+            "--log-disable",
+            "--api-key",
+            key,
+        ])
         // Its own folder holds the ggml DLLs; nothing is loaded from Nyx's directory.
         .current_dir(paths.server.parent().unwrap_or(&paths.server))
         .stdin(Stdio::null())
@@ -278,6 +349,19 @@ mod tests {
         ] {
             assert!(message(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn only_the_listening_process_owns_its_port() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(listens(port, std::process::id()));
+        assert!(!listens(port, std::process::id() + 4));
+        drop(listener);
+        assert!(!listens(port, std::process::id()));
+        let (a, b) = (key().unwrap(), key().unwrap());
+        assert_eq!(a.len(), 32);
+        assert_ne!(a, b);
     }
 
     #[test]
