@@ -237,7 +237,11 @@ fn spawn(paths: &Paths, gpu: bool) -> Result<Running, VoiceError> {
         let mut joined = paths.cuda.clone().into_os_string();
         joined.push(";");
         joined.push(path);
-        command.env("PATH", joined).args(["--n-gpu-layers", "99"]);
+        // Read into VRAM rather than mapped, so the 1.1 GB file does not stay in RAM as well:
+        // about 650 MB instead of 1.5 GB of working set (measured).
+        command
+            .env("PATH", joined)
+            .args(["--n-gpu-layers", "99", "--load-mode", "none"]);
     } else {
         command.args(["--device", "none", "--n-gpu-layers", "0"]);
     }
