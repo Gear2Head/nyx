@@ -504,7 +504,7 @@ Eylemler (intent ve slot):
 - media.play, media.pause, media.next, media.prev; volume.up, volume.down
 - app.open: slot şunlardan biri: {apps}
 - site.open: slot alan adı (ornek.com) ya da site adı (youtube, google, github, sitem)
-- youtube.search, spotify.play: slot aranacak sözcükler
+- youtube.search, spotify.play: slot aranacak sözcükler; spotify.playlist: slot kullanıcının çalma listesinin adı
 - assistant.time, assistant.stop
 Diğer slotlar boş dize.
 Cümle: {}",

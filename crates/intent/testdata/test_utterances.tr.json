@@ -83,6 +83,11 @@
   {"text": "bi spotifydan caz müziği koyuver ya", "intent": "spotify.play"},
   {"text": "spotify uzerinden mor ve otesi dinlemek istiyorum", "intent": "spotify.play"},
 
+  {"text": "sabah kahvesi çalma listemi çal", "intent": "spotify.playlist"},
+  {"text": "şey spor listemi açar mısın", "intent": "spotify.playlist"},
+  {"text": "çalma listemden yolculuk çal", "intent": "spotify.playlist"},
+  {"text": "spotifyda türkçe rock çalma listemi aç", "intent": "spotify.playlist"},
+
   {"text": "muzigi baslat", "intent": "media.play"},
   {"text": "hadi kaldığımız yerden oynatmaya devam edelim", "intent": "media.play"},
   {"text": "şey şarkyı devam ettirsene ya", "intent": "media.play"},

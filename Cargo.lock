@@ -2742,6 +2742,7 @@ dependencies = [
  "nyx-intent",
  "nyx-light",
  "nyx-mate",
+ "nyx-spotify",
  "nyx-tts",
  "nyx-voice",
  "serde",
@@ -2799,6 +2800,16 @@ dependencies = [
  "serde_json",
  "slint",
  "slint-build",
+]
+
+[[package]]
+name = "nyx-spotify"
+version = "0.1.0"
+dependencies = [
+ "nyx-intent",
+ "serde",
+ "serde_json",
+ "windows 0.101.0",
 ]
 
 [[package]]

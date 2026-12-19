@@ -37,6 +37,8 @@ pub struct HubPrefs {
     pub speech: nyx_tts::Prefs,
     /// Which signed-in CLI helps with sentences Nyx cannot map; off unless the user chooses.
     pub cloud: crate::cloud::Provider,
+    /// The Client ID of the user's own Spotify app; empty until given. Not a secret.
+    pub spotify: String,
 }
 
 impl Default for HubPrefs {
@@ -48,6 +50,7 @@ impl Default for HubPrefs {
             sites: crate::site::default_aliases(),
             speech: nyx_tts::Prefs::default(),
             cloud: crate::cloud::Provider::Off,
+            spotify: String::new(),
         }
     }
 }
