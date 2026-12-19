@@ -86,8 +86,12 @@ const FREE_AFTER: Duration = Duration::from_secs(10);
 const SAMPLE_EVERY: Duration = Duration::from_secs(1);
 /// The eyes close for this long, and open as long again.
 const BLINK: Duration = Duration::from_millis(110);
-/// The height the panel gives the pixel girl's frame, in DIP.
-const GIRL_SLOT: f32 = 100.0;
+/// The height the panel gives the pixel girl's frame, in DIP. Her feet stand at 96, so a frame
+/// of at most [`GIRL_MAX`] leaves room over her head for the halo and the sleeping z's.
+const GIRL_SLOT: f32 = 88.0;
+/// The tallest frame the slot may pick at any scale, in DIP.
+#[cfg(test)]
+const GIRL_MAX: f32 = 86.0;
 
 /// The opacity fade that replaces motion when Windows animations are off.
 #[derive(Clone, Copy)]
@@ -1536,6 +1540,15 @@ mod tests {
             (wait, None),
             "already heading there"
         );
+    }
+
+    #[test]
+    fn the_girl_leaves_room_over_her_head_at_every_scale() {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
+            let (tier, k) = girl::tier(GIRL_SLOT, scale);
+            let dip = (tier.size() * k) as f32 / scale;
+            assert!((48.0..=GIRL_MAX).contains(&dip), "{dip} DIP at {scale}×");
+        }
     }
 
     #[test]
