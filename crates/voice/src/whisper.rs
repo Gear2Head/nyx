@@ -201,6 +201,9 @@ fn spawn(exe: &Path, model: &Path) -> Result<Running, VoiceError> {
             return Err(VoiceError::ModelMissing(path.to_owned()));
         }
     }
+    // shortcut: unlike llama-server, nothing proves this port stays whisper-server's; a program
+    // that takes it first would hear commands. Check its owner as `llm::listens` does once the
+    // tests use a real child instead of a fake server.
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .and_then(|listener| listener.local_addr())
         .map_err(|error| fail(format!("boş port yok: {error}")))?

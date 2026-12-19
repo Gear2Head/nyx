@@ -352,6 +352,53 @@ mod tests {
     }
 
     #[test]
+    fn a_server_whose_port_is_not_its_own_is_stopped() {
+        use std::io::{Read, Write};
+        // Another program holds the port and answers like a ready server.
+        let squatter = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = squatter.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in squatter.incoming().flatten().take(4) {
+                let mut stream = stream;
+                let _ = stream.read(&mut [0; 1024]);
+                let body = r#"{"status":"ok"}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let mut command = Command::new("cmd.exe");
+        command
+            .args(["/c", "ping -n 30 127.0.0.1 >nul"])
+            .creation_flags(CREATE_NO_WINDOW.0);
+        let (child, job) = job::spawn(&mut command, RAM_LIMIT).unwrap();
+        let mut llm = Llm::new(Paths::under(Path::new(r"C:\nowhere")));
+        let run = Running {
+            child,
+            _job: job,
+            port,
+            started: Instant::now(),
+            ready: false,
+        };
+        llm.running = Some((run, false, key().unwrap()));
+        assert!(matches!(
+            llm.chat("{}", false, Duration::from_secs(2)),
+            Err(VoiceError::Llm(why)) if why.contains("port")
+        ));
+        assert!(
+            !llm.loaded(),
+            "the run is gone, so no later request skips the check"
+        );
+        assert_eq!(
+            llm.chat("{}", false, Duration::from_secs(2)).unwrap(),
+            None,
+            "it rests instead"
+        );
+    }
+
+    #[test]
     fn missing_files_and_huge_bodies_fail_without_a_process() {
         let nowhere = Path::new(r"C:\nowhere");
         let mut llm = Llm::new(Paths::under(nowhere));

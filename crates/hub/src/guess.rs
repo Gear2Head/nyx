@@ -258,12 +258,29 @@ pub fn ask(text: &str, aliases: BTreeMap<String, String>, gpu: bool, ticket: u64
     })
 }
 
-/// Ends the model's thread and its server at the end; waits for a sentence it is answering.
+/// How long the end waits for the model's thread.
+const STOP_WAIT: Duration = Duration::from_millis(200);
+
+/// Ends the model's thread and its server at the end. A thread still waiting for an answer is
+/// left after [`STOP_WAIT`]; the job object kills the server with Nyx.
 pub fn stop() {
     if let Some(worker) = WORKER.with_borrow_mut(Option::take) {
         worker.pending.quit();
-        let _ = worker.thread.join();
+        finish(worker.thread, STOP_WAIT);
     }
+}
+
+/// Joins `thread` if it ends within `wait`; `false` when it is left running.
+fn finish(thread: JoinHandle<()>, wait: Duration) -> bool {
+    let deadline = Instant::now() + wait;
+    while !thread.is_finished() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let _ = thread.join();
+    true
 }
 
 fn start() -> Option<Worker> {
@@ -595,6 +612,17 @@ mod tests {
         thread::sleep(Duration::from_millis(20));
         pending.put(job(7));
         assert!(taker.join().unwrap(), "a waiting thread wakes");
+    }
+
+    #[test]
+    fn the_end_waits_only_briefly_for_the_model() {
+        let started = Instant::now();
+        assert!(!finish(
+            thread::spawn(|| thread::sleep(Duration::from_secs(3))),
+            STOP_WAIT
+        ));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(finish(thread::spawn(|| {}), STOP_WAIT));
     }
 
     #[test]
