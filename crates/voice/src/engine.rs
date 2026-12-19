@@ -7,9 +7,11 @@ use std::time::{Duration, Instant};
 
 use crate::capture::{self, Signal};
 use crate::gate::{FRAME, Gate, HANGOVER_FRAMES, Vad};
+use crate::silero;
 use crate::vosk::{Model, Recognition, Recognizer};
 use crate::wake::{Detector, WakeWord};
-use crate::{Config, Event, Input, State, Trigger, VoiceError};
+use crate::whisper::{self, Server};
+use crate::{CommandAsr, Config, Event, Input, State, Trigger, VoiceError};
 
 const SAMPLES_PER_MS: usize = 16;
 const PREROLL: usize = 15;
@@ -139,6 +141,65 @@ impl Asr {
     }
 }
 
+/// Silero ends commands and whisper transcribes them; both load on the first command and unload when idle.
+struct Transcriber {
+    config: CommandAsr,
+    server: Server,
+    vad: Option<silero::Vad>,
+    /// Silero failed to load; retried only after the next idle unload, and reported once.
+    vad_failed: bool,
+    last_used: Instant,
+    /// One warning per run of server failures, so a missing server does not flood the log.
+    warned: bool,
+}
+
+impl Transcriber {
+    fn new(config: CommandAsr) -> Self {
+        Self {
+            server: Server::new(config.whisper.clone(), config.gpu),
+            config,
+            vad: None,
+            vad_failed: false,
+            last_used: Instant::now(),
+            warned: false,
+        }
+    }
+
+    fn warn(&mut self, error: VoiceError, events: &Sender<Event>) {
+        if !self.warned {
+            self.warned = true;
+            let _ = events.send(Event::Error(error));
+        }
+    }
+
+    /// Starts loading the server and readies the VAD as a command begins.
+    fn begin(&mut self, events: &Sender<Event>) {
+        self.last_used = Instant::now();
+        if let Err(error) = self.server.warm() {
+            self.warn(error, events);
+        }
+        match &mut self.vad {
+            Some(vad) => vad.reset(),
+            None if self.vad_failed => {}
+            None => match silero::Vad::load(&self.config.vad) {
+                Ok(vad) => self.vad = Some(vad),
+                Err(error) => {
+                    self.vad_failed = true;
+                    let _ = events.send(Event::Error(error));
+                }
+            },
+        }
+    }
+
+    fn unload_idle(&mut self) {
+        self.server.unload_after(self.config.idle_unload);
+        if self.last_used.elapsed() >= self.config.idle_unload {
+            self.vad = None;
+            self.vad_failed = false;
+        }
+    }
+}
+
 enum Mode {
     Wake,
     Command {
@@ -147,6 +208,10 @@ enum Mode {
         heard: bool,
         fed: usize,
         parts: Vec<Recognition>,
+        /// The command audio for whisper, at most `whisper::MAX_AUDIO` samples.
+        audio: Vec<i16>,
+        /// Silero has heard speech since the command began.
+        voiced: bool,
     },
 }
 
@@ -166,6 +231,7 @@ struct Engine {
     heard: u64,
     mode: Mode,
     pending_phrases: Option<Vec<String>>,
+    transcriber: Option<Transcriber>,
 }
 
 pub fn run(
@@ -206,6 +272,15 @@ pub fn run(
                 engine.pending_phrases = Some(phrases);
                 engine.apply_phrases();
             }
+            Input::Gpu(gpu) => {
+                if let Some(transcriber) = &mut engine.transcriber {
+                    transcriber.server.gpu = gpu;
+                    // Frees the VRAM right away for whatever asked for the GPU.
+                    if !gpu {
+                        transcriber.server.stop();
+                    }
+                }
+            }
             Input::Stop => break,
         }
     }
@@ -234,6 +309,7 @@ impl Engine {
             heard: 0,
             mode: Mode::Wake,
             pending_phrases: None,
+            transcriber: config.command.clone().map(Transcriber::new),
         }
     }
 
@@ -249,6 +325,9 @@ impl Engine {
         match &mut self.mode {
             Mode::Wake => match vad {
                 Vad::Silence => {
+                    if let Some(transcriber) = &mut self.transcriber {
+                        transcriber.unload_idle();
+                    }
                     if self.preroll.len() == PREROLL {
                         self.preroll.pop_front();
                     }
@@ -300,6 +379,8 @@ impl Engine {
                 heard,
                 fed,
                 parts,
+                audio,
+                voiced,
             } => {
                 if *fed < MAX_UTTERANCE {
                     *fed += frame.len();
@@ -309,10 +390,23 @@ impl Engine {
                 }
                 *heard |= vad == Vad::Start;
                 let full = *fed >= MAX_UTTERANCE;
+                let silero = self.transcriber.as_mut().and_then(|t| t.vad.as_mut());
+                // Without Silero the energy gate's own end decides, as before.
+                let (ended, waiting) = match silero {
+                    Some(silero) => {
+                        let speaking = silero.push(frame);
+                        *voiced |= speaking;
+                        (*voiced && !speaking, !*voiced)
+                    }
+                    None => (*heard && vad == Vad::End, !*heard),
+                };
+                if self.transcriber.is_some() && audio.len() < whisper::MAX_AUDIO {
+                    audio.extend_from_slice(frame);
+                }
                 match by {
                     Trigger::Hotkey if full => self.finish(),
-                    Trigger::Wake if (*heard && vad == Vad::End) || full => self.finish(),
-                    Trigger::Wake if !*heard && since.elapsed() > WAIT_FOR_COMMAND => self.cancel(),
+                    Trigger::Wake if ended || full => self.finish(),
+                    Trigger::Wake if waiting && since.elapsed() > WAIT_FOR_COMMAND => self.cancel(),
                     _ => {}
                 }
             }
@@ -345,15 +439,27 @@ impl Engine {
         if asr.accept(Which::Command, tail, &self.events) {
             parts.push(asr.command.result());
         }
+        let mut voiced = false;
+        let mut audio = Vec::new();
+        if let Some(transcriber) = &mut self.transcriber {
+            transcriber.begin(&self.events);
+            if let Some(silero) = &mut transcriber.vad {
+                voiced = silero.push(tail);
+            }
+            audio.extend_from_slice(&tail[..tail.len().min(whisper::MAX_AUDIO)]);
+        }
+        let tail_len = tail.len();
         self.mode = Mode::Command {
             by: Trigger::Wake,
             since: now,
-            heard: ongoing || tail.len() > SAME_BREATH,
-            fed: tail.len(),
+            heard: ongoing || tail_len > SAME_BREATH,
+            fed: tail_len,
             parts,
+            audio,
+            voiced,
         };
         self.emit(Event::State(State::Listening));
-        if !ongoing && tail.len() > SAME_BREATH {
+        if !ongoing && tail_len > SAME_BREATH {
             self.finish();
         }
     }
@@ -373,12 +479,17 @@ impl Engine {
             asr.wake.finish();
         }
         self.segment.clear();
+        if let Some(transcriber) = &mut self.transcriber {
+            transcriber.begin(&self.events);
+        }
         self.mode = Mode::Command {
             by: Trigger::Hotkey,
             since: Instant::now(),
             heard: true,
             fed: 0,
             parts: Vec::new(),
+            audio: Vec::new(),
+            voiced: false,
         };
         self.emit(Event::State(State::Listening));
     }
@@ -395,7 +506,12 @@ impl Engine {
 
     fn finish(&mut self) {
         let Mode::Command {
-            by, fed, mut parts, ..
+            by,
+            fed,
+            mut parts,
+            audio,
+            voiced,
+            ..
         } = mem::replace(&mut self.mode, Mode::Wake)
         else {
             return;
@@ -416,13 +532,37 @@ impl Engine {
                 .join(" "),
             words,
         };
+        let (text, confidence) = match self.transcribe(&audio, voiced) {
+            Some(transcript) => (transcript.text, transcript.confidence),
+            None => (whole.text.clone(), whole.confidence()),
+        };
         self.emit(Event::Utterance {
-            text: whole.text.clone(),
+            text,
             by,
-            confidence: whole.confidence(),
+            confidence,
             audio_ms: u32::try_from(fed / SAMPLES_PER_MS).unwrap_or(u32::MAX),
         });
         self.idle();
+    }
+
+    /// Whisper's text for the command, or `None` to keep Vosk's. Audio Silero heard no speech in
+    /// never reaches whisper, which would otherwise invent a sentence for silence.
+    fn transcribe(&mut self, audio: &[i16], voiced: bool) -> Option<whisper::Transcript> {
+        let transcriber = self.transcriber.as_mut()?;
+        if audio.is_empty() || (transcriber.vad.is_some() && !voiced) {
+            return None;
+        }
+        transcriber.last_used = Instant::now();
+        match transcriber.server.transcribe(audio) {
+            Ok(transcript) => {
+                transcriber.warned = false;
+                transcript
+            }
+            Err(error) => {
+                transcriber.warn(error, &self.events);
+                None
+            }
+        }
     }
 
     fn cancel(&mut self) {
@@ -533,6 +673,187 @@ mod tests {
             messages
                 .iter()
                 .all(|message| message.starts_with("ses modeli yok"))
+        );
+    }
+
+    #[test]
+    fn failing_whisper_warns_once_and_keeps_vosk() {
+        let (events, received) = mpsc::channel();
+        let nowhere = std::path::Path::new(r"C:\nowhere\models");
+        let config = Config {
+            model_dir: nowhere.join("vosk"),
+            library: nowhere.join("libvosk.dll"),
+            command: Some(CommandAsr::under(nowhere)),
+            ..Config::new().expect("config")
+        };
+        let mut engine = Engine::new(&config, events);
+        received.try_iter().for_each(drop);
+        for _ in 0..3 {
+            assert_eq!(engine.transcribe(&[100; FRAME], true), None);
+        }
+        assert_eq!(engine.transcribe(&[], true), None);
+        let errors: Vec<String> = received
+            .try_iter()
+            .map(|event| match event {
+                Event::Error(error) => error.to_string(),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        // Zero when too little VRAM is free to even try the server; never one per command.
+        assert!(errors.len() <= 1, "{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .all(|error| error.starts_with("ses modeli yok")),
+            "{errors:?}"
+        );
+    }
+
+    /// Lower case with Turkish dotted and dotless I, letters and spaces only.
+    fn plain(text: &str) -> String {
+        text.replace('I', "ı")
+            .replace('İ', "i")
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "needs libvosk, the Turkish model, whisper-server with its model, sherpa-onnx and Silero under %LOCALAPPDATA%\\GearTech\\Nyx\\models, and a GPU"]
+    fn whisper_transcribes_fixture_commands() {
+        let (events, received) = mpsc::channel();
+        let config = Config::new().expect("config");
+        config
+            .command
+            .as_ref()
+            .expect("command asr")
+            .ensure()
+            .expect("models");
+        let mut engine = Engine::new(&config, events);
+        assert!(
+            engine.asr.is_ok(),
+            "{:?}",
+            received.try_iter().collect::<Vec<_>>()
+        );
+        let pause = vec![0i16; 16_000];
+        let cases: [(&[u8], &str); 3] = [
+            (
+                include_bytes!("../testdata/cmd_muzigi_durdur.wav"),
+                "müziği durdur",
+            ),
+            (
+                include_bytes!("../testdata/cmd_ekran_modunu_ac.wav"),
+                "ekran modunu aç",
+            ),
+            (
+                include_bytes!("../testdata/cmd_discord_gurultu.wav"),
+                "uygulamasını açar mısın",
+            ),
+        ];
+        for (bytes, expected) in cases {
+            engine.hotkey_down();
+            feed(&mut engine, &wav(bytes));
+            let started = Instant::now();
+            engine.hotkey_up();
+            let took = started.elapsed();
+            let text = received
+                .try_iter()
+                .find_map(|event| match event {
+                    Event::Utterance { text, .. } => Some(text),
+                    Event::Error(error) => panic!("{error}"),
+                    _ => None,
+                })
+                .expect("utterance");
+            println!("{text:?} in {took:?}");
+            assert!(plain(&text).contains(expected), "{text:?}");
+        }
+
+        // Wake word, then Silero ends the command once the speech stops.
+        let mut audio = pause.clone();
+        audio.extend(wav(include_bytes!("../testdata/nyx_isiklari_ac.wav")));
+        let spoken_until = audio
+            .iter()
+            .rposition(|sample| sample.unsigned_abs() > 1_000)
+            .expect("speech");
+        audio.extend_from_slice(&pause);
+        audio.extend_from_slice(&pause);
+        let mut ended = None;
+        for (index, frame) in audio.as_chunks::<FRAME>().0.iter().enumerate() {
+            let started = Instant::now();
+            engine.frame(frame);
+            let took = started.elapsed();
+            for event in received.try_iter() {
+                match event {
+                    Event::Utterance {
+                        text,
+                        by: Trigger::Wake,
+                        ..
+                    } => ended = Some((index, took, text)),
+                    Event::Error(error) => panic!("{error}"),
+                    _ => {}
+                }
+            }
+            if ended.is_some() {
+                break;
+            }
+        }
+        let (index, took, text) = ended.expect("wake command");
+        let after_ms = ((index + 1) * FRAME).saturating_sub(spoken_until) / SAMPLES_PER_MS;
+        println!("{text:?}: Silero ended {after_ms} ms after the speech, whisper took {took:?}");
+        assert!(plain(&text).contains("ışıkları aç"), "{text:?}");
+        assert!(after_ms <= 600, "end of speech took {after_ms} ms");
+    }
+
+    #[test]
+    #[ignore = "needs sherpa-onnx and Silero under %LOCALAPPDATA%\\GearTech\\Nyx\\models"]
+    fn silero_ends_speech_and_ignores_noise() {
+        let config = Config::new().expect("config");
+        let command = config.command.expect("command asr");
+        command.ensure().expect("models");
+        let mut vad = silero::Vad::load(&command.vad).expect("vad");
+        let mut noise = 12_345u32;
+        let hiss: Vec<i16> = (0..16_000 * 3)
+            .map(|_| {
+                noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((noise >> 16) as i16) / 40
+            })
+            .collect();
+        assert!(
+            hiss.as_chunks::<FRAME>()
+                .0
+                .iter()
+                .all(|frame| !vad.push(frame)),
+            "hiss is not speech"
+        );
+        vad.reset();
+        let speech = wav(include_bytes!("../testdata/cmd_muzigi_durdur.wav"));
+        let frames: Vec<bool> = speech
+            .iter()
+            .chain(&[0; 16_000])
+            .copied()
+            .collect::<Vec<_>>()
+            .as_chunks::<FRAME>()
+            .0
+            .iter()
+            .map(|frame| vad.push(frame))
+            .collect();
+        let first = frames.iter().position(|&on| on).expect("speech found");
+        let last = frames.iter().rposition(|&on| on).expect("speech ends");
+        let spoken_until = speech
+            .iter()
+            .rposition(|sample| sample.unsigned_abs() > 1_000)
+            .expect("loud part")
+            / FRAME;
+        println!("speech frames {first}..={last}, loud audio ends at frame {spoken_until}");
+        assert!(
+            frames[first..=last].iter().all(|&on| on),
+            "no cut inside the command"
+        );
+        assert!(
+            last > spoken_until && last <= spoken_until + 25,
+            "ended {} ms after speech",
+            (last - spoken_until) * 20
         );
     }
 
