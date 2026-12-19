@@ -177,16 +177,16 @@ component Tap {
     in property <string> label;
     in property <bool> enabled: true;
     callback clicked();
-    width: 22px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
     opacity: root.enabled ? (touch.has-hover ? 1 : 0.85) : 0.45;
     accessible-role: button;
     accessible-label: root.label;
     accessible-enabled: root.enabled;
     accessible-action-default => { if (root.enabled) { root.clicked(); } }
     Icon {
-        x: 4.5px;
-        y: 4.5px;
+        x: 5.5px;
+        y: 5.5px;
         width: 13px;
         height: 13px;
         glyph: root.glyph;
@@ -780,24 +780,24 @@ component Compact {
         font-size: 8.5px;
     }
     Tap {
-        x: 224px;
-        y: 10px;
+        x: 223px;
+        y: 9px;
         glyph: Glyphs.prev;
         label: "Önceki";
         enabled: Island.can-previous;
         clicked => { Island.previous(); }
     }
     Tap {
-        x: 248px;
-        y: 10px;
+        x: 247px;
+        y: 9px;
         glyph: Island.playing ? Glyphs.pause : Glyphs.play;
         label: Island.playing ? "Duraklat" : "Oynat";
         enabled: Island.can-toggle;
         clicked => { Island.play-pause(); }
     }
     Tap {
-        x: 272px;
-        y: 10px;
+        x: 271px;
+        y: 9px;
         glyph: Glyphs.next;
         label: "Sonraki";
         enabled: Island.can-next;

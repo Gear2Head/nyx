@@ -294,12 +294,17 @@ fn describe(session: Option<&Session>) -> (Option<Playing>, Option<Properties>) 
 // subscribe to TimelinePropertiesChanged if that ever feels late.
 fn timeline(start: i64, end: i64, position: i64, age: i64, playing: bool) -> (Duration, Duration) {
     let length = end.saturating_sub(start).max(0);
-    let moved = if playing { age.max(0) } else { 0 };
+    // A player that never stamps its position would otherwise look run to the end.
+    let moved = if playing && age < length {
+        age.max(0)
+    } else {
+        0
+    };
     let at = position
         .saturating_sub(start)
         .saturating_add(moved)
         .clamp(0, length);
-    let time = |ticks: i64| Duration::from_nanos(ticks as u64 * 100);
+    let time = |ticks: i64| Duration::from_nanos((ticks as u64).saturating_mul(100));
     (time(at), time(length))
 }
 
@@ -429,6 +434,15 @@ mod tests {
             timeline(0, 0, 3 * s, 0, true),
             (Duration::ZERO, Duration::ZERO),
             "no length given"
+        );
+        assert_eq!(
+            timeline(0, 10 * s, 2 * s, 400_000 * s, true).0,
+            Duration::from_secs(2),
+            "an unstamped position does not run to the end"
+        );
+        assert!(
+            timeline(0, i64::MAX, 0, 0, false).1 > Duration::ZERO,
+            "a huge length does not wrap"
         );
     }
 

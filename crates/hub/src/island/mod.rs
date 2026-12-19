@@ -242,6 +242,7 @@ fn destroy() {
     let _ = live.window.hide();
     drop(live);
     NOTE.set(String::new());
+    VOLUME_NOTED.set(false);
     nyx_light::win::trim_memory();
 }
 
@@ -716,6 +717,11 @@ fn show_media(live: &Live, update: Update) {
             let quiet = live.hover.get().state() == IslandState::Panel || front::covered();
             let mut rest = live.rest.get();
             let arm = rest.media(now.playing, new_track, quiet);
+            // A closed session has nothing for the bar to show, so it goes at once.
+            if key.is_none() {
+                rest.grace_over();
+                live.grace.stop();
+            }
             live.rest.set(rest);
             if arm.grace {
                 live.grace.start(TimerMode::SingleShot, rest::GRACE, || {

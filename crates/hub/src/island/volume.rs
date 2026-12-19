@@ -20,8 +20,11 @@ use windows::{
             CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
         },
     },
-    core::implement,
+    core::{GUID, implement},
 };
+
+/// Marks the changes this thread makes, so their late echoes do not pull a drag back.
+const OURS: GUID = GUID::from_u128(0x6e79_7800_7600_4f6c_8000_6e79_7876_6f6c);
 
 /// The volume in whole percent, 0 to 100.
 pub fn percent(scalar: f32) -> i32 {
@@ -87,7 +90,7 @@ struct Notify(Sender<Job>);
 impl IAudioEndpointVolumeCallback_Impl for Notify_Impl {
     fn OnNotify(&self, data: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> windows::core::Result<()> {
         // SAFETY: Windows passes valid data for the length of the call, or null.
-        if let Some(data) = unsafe { data.as_ref() } {
+        if let Some(data) = unsafe { data.as_ref() }.filter(|d| d.guidEventContext != OURS) {
             let _ = self.0.send(Job::Changed(data.fMasterVolume));
         }
         Ok(())
@@ -139,8 +142,8 @@ fn serve(
                 }
             }
             if let Some(v) = set {
-                // SAFETY: a plain call; null means no event context.
-                unsafe { endpoint.SetMasterVolumeLevelScalar(v, std::ptr::null())? };
+                // SAFETY: a plain call; the context outlives it.
+                unsafe { endpoint.SetMasterVolumeLevelScalar(v, &OURS)? };
             }
             if let Some(v) = heard {
                 deliver(Ok(percent(v)));
