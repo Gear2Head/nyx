@@ -301,10 +301,13 @@ fn show_sites(hub: &Hub, note: &str) {
     hub.set_sites_note(note.into());
 }
 
-/// Spoken commands use `sites` at once; they are kept for the next start too.
+/// Keeps `sites` for the next start, then spoken commands use them; one that is not kept
+/// changes nothing and says why.
 fn keep_sites(sites: BTreeMap<String, String>) -> Result<(), String> {
-    voice::set_sites(sites.clone());
-    island::save(|prefs| prefs.sites = sites)
+    island::write(|prefs| prefs.sites = sites.clone())
+        .map_err(|e| format!("Siteler kaydedilemedi ({e}), değişiklik yapılmadı."))?;
+    voice::set_sites(sites);
+    Ok(())
 }
 
 /// The light pages stay attached with their drafts while the window lives; hidden, they rest.

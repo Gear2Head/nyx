@@ -66,6 +66,10 @@ const WM_DISPLAYCHANGE: u32 = 0x007E;
 const WM_DPICHANGED: u32 = 0x02E0;
 const WM_APP_PAINT: u32 = WM_APP + 1;
 const WM_APP_FRAME: u32 = WM_APP + 2;
+/// The press ended without a release: the pointer leaves Slint, outside of its own calls.
+const WM_APP_EXIT: u32 = WM_APP + 3;
+const WM_CANCELMODE: u32 = 0x001F;
+const WM_CAPTURECHANGED: u32 = 0x0215;
 const HOTKEY_TOGGLE: i32 = 1;
 const HOTKEY_ESCAPE: i32 = 2;
 
@@ -311,6 +315,8 @@ pub struct Layered {
     wanted: Cell<(i32, i32, i32, i32)>,
     paint_posted: Cell<bool>,
     tracking: Cell<bool>,
+    /// The window holds the pointer for a press, so a drag goes on outside it.
+    captured: Cell<bool>,
     toggle_key: bool,
     escape_key: Cell<bool>,
     pump: Pump,
@@ -382,6 +388,7 @@ impl Layered {
             wanted: Cell::new((0, 0, 0, 0)),
             paint_posted: Cell::new(false),
             tracking: Cell::new(false),
+            captured: Cell::new(false),
             toggle_key,
             escape_key: Cell::new(false),
             pump,
@@ -441,6 +448,11 @@ impl Layered {
 
     /// Hides the window for a full-screen app and shows it again after, without Slint knowing.
     pub fn cover(&self, covered: bool) {
+        if covered && self.release() {
+            // Fails only when the window is going, which leaves nobody to tell.
+            // SAFETY: posting to this thread's own window.
+            let _ = unsafe { PostMessageW(Some(self.hwnd), WM_APP_EXIT, WPARAM(0), LPARAM(0)) };
+        }
         // SAFETY: the window belongs to this thread.
         unsafe {
             let _ = ShowWindow(self.hwnd, if covered { SW_HIDE } else { SW_SHOWNOACTIVATE });
@@ -490,6 +502,23 @@ impl Layered {
     /// Frees the bitmap; the screen keeps its last picture. The next paint makes a new one.
     pub fn free_bitmap(&self) {
         self.dib.replace(None);
+    }
+
+    /// Gives the pointer back after a press; answers whether the window held it.
+    fn release(&self) -> bool {
+        let held = self.captured.replace(false);
+        if held {
+            // Fails only once the capture is gone already. SAFETY: no arguments.
+            let _ = unsafe { ReleaseCapture() };
+        }
+        held
+    }
+
+    /// A press that ends without its release: Slint lets go of it as if the pointer left.
+    fn cancel(&self) {
+        if self.release() {
+            self.window.dispatch_event(WindowEvent::PointerExited);
+        }
     }
 
     fn paint(&self) {
@@ -620,6 +649,7 @@ impl Layered {
                 if message == WM_LBUTTONDOWN {
                     // A drag goes on outside the window. SAFETY: the window belongs to this thread.
                     unsafe { SetCapture(self.hwnd) };
+                    self.captured.set(true);
                 }
                 self.window.dispatch_event(WindowEvent::PointerPressed {
                     position: position(),
@@ -632,22 +662,33 @@ impl Layered {
                 } else {
                     PointerEventButton::Right
                 };
-                if message == WM_LBUTTONUP {
-                    // Fails only without a capture, which leaves nothing to release.
-                    // SAFETY: no arguments.
-                    let _ = unsafe { ReleaseCapture() };
-                }
                 self.window.dispatch_event(WindowEvent::PointerReleased {
                     position: position(),
                     button,
                 });
+                // After the release, so its own capture change does not cancel the click.
+                if message == WM_LBUTTONUP {
+                    self.release();
+                }
             }
+            // Another window took the pointer, or the system cancels the press.
+            WM_CAPTURECHANGED => {
+                if self.captured.replace(false) {
+                    self.window.dispatch_event(WindowEvent::PointerExited);
+                }
+            }
+            WM_CANCELMODE => {
+                self.cancel();
+                return None;
+            }
+            WM_APP_EXIT => self.window.dispatch_event(WindowEvent::PointerExited),
             WM_MOUSEACTIVATE => return Some(LRESULT(MA_NOACTIVATE as isize)),
             // The island places and sizes itself; it is made again for the new monitor.
             WM_DISPLAYCHANGE | WM_DPICHANGED => {
                 (self.events)(Event::Display);
             }
             WM_HOTKEY => {
+                self.cancel();
                 let event = match wparam.0 as i32 {
                     HOTKEY_TOGGLE => Event::Toggle,
                     HOTKEY_ESCAPE => Event::Escape,
@@ -663,6 +704,7 @@ impl Layered {
 
 impl Drop for Layered {
     fn drop(&mut self) {
+        self.release();
         // SAFETY: the window belongs to this thread. The slot is cleared first, so the messages
         // sent while it is destroyed never reach the box freed after.
         unsafe {

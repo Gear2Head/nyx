@@ -297,14 +297,14 @@ export component NyxMate {
                 }
                 if root.overlay.alert: PixelBang {
                     cell: root.cell;
-                    x: root.head-x + 7 * root.cell;
-                    y: root.head-y - 7 * root.cell;
+                    x: root.head-x + 10 * root.cell;
+                    y: root.head-y;
                 }
                 TouchArea {
                     pointer-event(event) => {
                         if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
                             root.grabbed();
-                        } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
+                        } else if event.kind == PointerEventKind.cancel || (event.button == PointerEventButton.left && event.kind == PointerEventKind.up) {
                             root.dropped();
                         }
                     }

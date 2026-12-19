@@ -31,10 +31,9 @@ pub struct HubPrefs {
     /// Spoken commands: the wake word, push-to-talk and the mascot's listen button.
     pub voice: bool,
     pub mascot: Skin,
-    /// Where the user left the desktop mate: her window's share of the free room across and down
-    /// the work area, so it holds on any resolution and scale. `None` is under the island.
-    #[serde(deserialize_with = "spot")]
-    pub mate_at: Option<(f32, f32)>,
+    /// Where the user left the desktop mate; `None` is under the island.
+    #[serde(deserialize_with = "lenient")]
+    pub mate_at: Option<MateSpot>,
     /// The user's own site names for spoken commands, such as "sitem", and their links.
     pub sites: BTreeMap<String, String>,
     /// Spoken replies: on or off, the voice, its speed and pitch.
@@ -55,6 +54,14 @@ impl Default for HubPrefs {
             cloud: crate::cloud::Provider::Off,
         }
     }
+}
+
+/// Where the desktop mate was left: the monitor by its device name, and her window's share of the
+/// free room across and down its work area, so it holds on any resolution and scale.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MateSpot {
+    pub screen: String,
+    pub share: (f32, f32),
 }
 
 /// How Nyx looks: the crescent, or the pixel girl who also comes down onto the desktop.
@@ -78,8 +85,12 @@ impl<'de> serde::Deserialize<'de> for Skin {
     }
 }
 
-/// Anything but two numbers is no spot, so a hand-edited value never costs the other choices.
-fn spot<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<(f32, f32)>, D::Error> {
+/// A value of the wrong shape is none, so a hand-edited one never costs the other choices.
+fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
     let value = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
     Ok(serde_json::from_value(value).ok())
 }
@@ -299,7 +310,10 @@ mod tests {
         let girl = HubPrefs {
             island: false,
             mascot: Skin::Girl,
-            mate_at: Some((0.25, 1.0)),
+            mate_at: Some(MateSpot {
+                screen: "\\\\.\\DISPLAY2".into(),
+                share: (0.25, 1.0),
+            }),
             ..HubPrefs::default()
         };
         girl.save(&path).unwrap();
@@ -327,14 +341,27 @@ mod tests {
             assert_eq!(prefs.mascot, Skin::Crescent, "{skin}");
             assert!(!prefs.island, "{skin}");
         }
-        for spot in ["\"x\"", "[1]", "[1,\"a\"]", "{}", "null"] {
+        for spot in [
+            "\"x\"",
+            "[1]",
+            "{\"share\":[1,2]}",
+            "{\"screen\":1,\"share\":[1,2]}",
+            "null",
+        ] {
             let json = format!("{{\"island\":false,\"mate_at\":{spot}}}");
             let prefs: HubPrefs = serde_json::from_str(&json).unwrap();
             assert_eq!(prefs.mate_at, None, "{spot}");
             assert!(!prefs.island, "{spot}");
         }
-        let prefs: HubPrefs = serde_json::from_str("{\"mate_at\":[0.5,1]}").unwrap();
-        assert_eq!(prefs.mate_at, Some((0.5, 1.0)));
+        let json = "{\"mate_at\":{\"screen\":\"B\",\"share\":[0.5,1]}}";
+        let prefs: HubPrefs = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            prefs.mate_at,
+            Some(MateSpot {
+                screen: "B".into(),
+                share: (0.5, 1.0)
+            })
+        );
         let json = serde_json::to_string(&HubPrefs::default()).unwrap();
         assert!(json.contains("\"mascot\":\"crescent\""), "{json}");
     }
