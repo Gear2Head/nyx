@@ -1,7 +1,7 @@
 //! Spoken commands. While "Sesli komut" is on, the voice engine hears the wake word, the
 //! push-to-talk hotkey and the mascot's listen button on threads of its own; its events come to
-//! the main thread, where Nyx shows them and the command runs. No audio is kept and no transcript
-//! is written anywhere.
+//! the main thread, where Nyx shows them and the command runs. No audio is kept; transcripts are
+//! written only to the command log, and only while the user has turned it on.
 
 use std::{
     cell::RefCell,
@@ -24,6 +24,7 @@ use slint::{Timer, TimerMode};
 use crate::{
     cloud,
     command::{self, Action, Outcome},
+    commands_log::{self, Tier},
     guess, island,
     settings::HubPrefs,
     site,
@@ -128,8 +129,10 @@ pub fn start(prefs: PathBuf) {
         voice: on,
         sites,
         cloud: provider,
+        command_log,
         ..
     } = HubPrefs::load(&prefs);
+    commands_log::set_on(command_log);
     with(|s| {
         s.prefs = Some(prefs);
         s.on = on;
@@ -193,8 +196,63 @@ pub fn enabled() -> bool {
     with(|s| s.on)
 }
 
+pub fn command_log() -> bool {
+    commands_log::on()
+}
+
+/// Turns the command log on or off and keeps the choice; what it holds stays until "Kaydı sil".
+pub fn set_command_log(on: bool) {
+    commands_log::set_on(on);
+    let saved = with(|s| s.prefs.clone()).map_or(Ok(()), |path| {
+        let mut prefs = HubPrefs::load(&path);
+        prefs.command_log = on;
+        prefs.save(&path)
+    });
+    let error = saved.err().map_or_else(String::new, |e| {
+        format!("Seçim kaydedilemedi ({e}), Nyx yeniden açılınca eski haline döner.")
+    });
+    with(|s| s.save_error = error);
+    crate::shell::voice_changed();
+}
+
+/// Deletes the command log.
+pub fn clear_command_log() {
+    commands_log::clear();
+}
+
+/// Opens the command log's folder in Explorer.
+pub fn open_command_log() {
+    let opened = commands_log::folder().and_then(|dir| {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let explorer = std::env::var_os("SystemRoot")
+            .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+            .join("explorer.exe");
+        std::process::Command::new(explorer)
+            .arg(&dir)
+            .spawn()
+            .map(drop)
+            .map_err(|e| e.to_string())
+    });
+    if let Err(why) = opened {
+        noted(format!("Klasör açılamadı: {why}"));
+    }
+}
+
+/// Shows `text` under the voice status in the settings.
+pub fn noted(text: String) {
+    with(|s| s.note = text.chars().take(MAX_NOTE).collect());
+    crate::shell::voice_changed();
+}
+
 pub fn downloading() -> bool {
     with(|s| s.download.is_some())
+}
+
+/// How much "Modelleri indir" fetches when nothing is there yet, such as "6,1 GB".
+pub fn download_size() -> String {
+    let bytes = nyx_voice::download_size() + nyx_tts::download_size();
+    let tenths = (bytes + (1 << 30) / 20) / ((1 << 30) / 10);
+    format!("{},{} GB", tenths / 10, tenths % 10)
 }
 
 /// Turns spoken commands on or off and keeps the choice; [`save_error`] says if it was not kept.
@@ -589,13 +647,18 @@ fn respond(text: &str) {
         command::action(&found).map(|action| (action, reply))
     });
     let why = match ruled {
-        Some(Ok((action, reply))) => return act(action, reply),
+        Some(Ok((action, reply))) => {
+            commands_log::record(text, Tier::Rule, std::slice::from_ref(&action));
+            return act(action, reply);
+        }
         Some(Err(why)) => why.to_owned(),
         None => unmatched(text),
     };
     let aliases = sites();
     if let Some(url) = site::heard(text, &aliases) {
-        return act(Action::Site(url), SITE_REPLY.to_owned());
+        let action = Action::Site(url);
+        commands_log::record(text, Tier::Site, std::slice::from_ref(&action));
+        return act(action, SITE_REPLY.to_owned());
     }
     // The rules missed: the local model gets a try, then the cloud if the user turned it on,
     // and `why` is the answer if they miss too. Joined commands and questions go to the cloud
@@ -615,6 +678,7 @@ fn respond(text: &str) {
     if asked {
         show(NyxState::Thinking, "Düşünüyorum…", false);
     } else {
+        commands_log::record(text, Tier::None, &[]);
         show(NyxState::Error, &why, true);
     }
 }
@@ -679,14 +743,31 @@ fn latest(ticket: u64) -> Option<(String, String)> {
 /// The cloud's answer to the sentence of `ticket`: commands to run in order, a short answer to
 /// show and speak, nothing it could map, or why it did not run.
 pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
-    let Some((why, _)) = latest(ticket) else {
+    let Some((why, text)) = latest(ticket) else {
         return;
     };
+    let tier = match with(|s| s.cloud) {
+        cloud::Provider::Agy => Tier::Agy,
+        cloud::Provider::Claude => Tier::Claude,
+        cloud::Provider::Off => Tier::None,
+    };
     match result {
-        Ok(Some(cloud::Help::Actions(actions))) => act_all(actions),
-        Ok(Some(cloud::Help::Answer(answer))) => show(NyxState::Happy, &answer, true),
-        Ok(Some(cloud::Help::Kubra(_)) | None) => show(NyxState::Error, &why, true),
+        Ok(Some(cloud::Help::Actions(actions))) => {
+            commands_log::record(&text, tier, &actions);
+            act_all(actions);
+        }
+        // The answer itself is not logged, only that the cloud answered.
+        Ok(Some(cloud::Help::Answer(answer))) => {
+            commands_log::record(&text, tier, &[]);
+            show(NyxState::Happy, &answer, true);
+        }
+        // A Kübra action never comes back for a Nyx sentence; it is taken as nothing mapped.
+        Ok(Some(cloud::Help::Kubra(_)) | None) => {
+            commands_log::record(&text, Tier::None, &[]);
+            show(NyxState::Error, &why, true);
+        }
         Err(error) => {
+            commands_log::record(&text, Tier::None, &[]);
             with(|s| s.note = format!("Bulut: {error}").chars().take(MAX_NOTE).collect());
             crate::shell::voice_changed();
             show(NyxState::Error, &why, true);
@@ -763,6 +844,7 @@ pub fn guessed(ticket: u64, result: Result<Option<Action>, String>) {
     }
     match result {
         Ok(Some(action)) => {
+            commands_log::record(&text, Tier::Qwen, std::slice::from_ref(&action));
             let reply = if matches!(action, Action::Site(_)) {
                 SITE_REPLY
             } else {
@@ -770,8 +852,12 @@ pub fn guessed(ticket: u64, result: Result<Option<Action>, String>) {
             };
             act(action, reply.to_owned());
         }
-        Ok(None) => show(NyxState::Error, &why, true),
+        Ok(None) => {
+            commands_log::record(&text, Tier::None, &[]);
+            show(NyxState::Error, &why, true);
+        }
         Err(error) => {
+            commands_log::record(&text, Tier::None, &[]);
             with(|s| s.note = error.chars().take(MAX_NOTE).collect());
             crate::shell::voice_changed();
             show(NyxState::Error, &why, true);
@@ -779,11 +865,15 @@ pub fn guessed(ticket: u64, result: Result<Option<Action>, String>) {
     }
 }
 
-/// The user's site names from `hub.json`, as read at the start; no disk is touched on the UI
-/// thread while a command runs. shortcut: an edit of the file counts after a restart; reload
-/// it here once a settings page edits the names.
-fn sites() -> BTreeMap<String, String> {
+/// The user's site names from `hub.json`, as read at the start and changed on the settings page;
+/// no disk is touched on the UI thread while a command runs.
+pub fn sites() -> BTreeMap<String, String> {
     with(|s| s.sites.clone()).unwrap_or_else(site::default_aliases)
+}
+
+/// The settings page changed the site names; the next command uses them.
+pub fn set_sites(sites: BTreeMap<String, String>) {
+    with(|s| s.sites = Some(sites));
 }
 
 /// Repeats what was heard, so a misheard command shows why it failed.
@@ -945,8 +1035,8 @@ fn gpu(free: bool) {
     }
 }
 
-/// Fetches libvosk, the Turkish model, whisper, Silero and the language model on a thread, then
-/// starts the engine.
+/// Fetches libvosk, the Turkish model, whisper, Silero, seda, the language model and the voices on
+/// a thread, then starts the engine.
 pub fn download() {
     let config = match Config::new() {
         Ok(config) => config,
@@ -977,19 +1067,22 @@ pub fn download() {
                 });
             };
             let steps = || {
-                say("Ses motoru indiriliyor (1/4)…");
+                say("Ses motoru indiriliyor (1/5)…");
                 nyx_voice::ensure_library(&config.library)?;
-                say("Türkçe model indiriliyor (2/4)…");
+                say("Türkçe model indiriliyor (2/5)…");
                 nyx_voice::ensure_model(&config.model_dir)?;
                 if let Some(command) = &config.command {
-                    say("Whisper ve Silero indiriliyor (3/4, yaklaşık 1,6 GB)…");
+                    say("Whisper, Silero ve seda indiriliyor (3/5)…");
                     command.ensure()?;
                 }
-                say("Komutları anlayan yapay zekâ indiriliyor (4/4, yaklaşık 1,5 GB)…");
+                say("Komutları anlayan yapay zekâ indiriliyor (4/5)…");
                 nyx_voice::llm::Paths::new()?.ensure()?;
                 Ok::<(), VoiceError>(())
             };
-            let result = steps().map_err(|e| e.to_string());
+            let result = steps().map_err(|e| e.to_string()).and_then(|()| {
+                say("Sesler indiriliyor (5/5)…");
+                nyx_tts::install()
+            });
             let _ = slint::invoke_from_event_loop(move || downloaded(result));
         });
     if let Err(e) = spawned {
@@ -1164,6 +1257,49 @@ mod tests {
         heard(5, Event::State(State::Listening));
         heard(5, said("saat kaç"));
         assert_eq!(mood(), Some(NyxState::Happy), "the next command runs");
+        reset();
+    }
+
+    #[test]
+    fn nothing_said_to_kubra_reaches_the_command_log() {
+        reset();
+        commands_log::recorded();
+        crate::kubra::enable_for_test(true);
+        with(|s| {
+            s.on = true;
+            s.generation = 6;
+        });
+        // Her sentence, which she refuses without an island.
+        heard(
+            6,
+            Event::Wake {
+                word: WakeWord::Kubra,
+                confidence: 1.0,
+                at: std::time::Instant::now(),
+            },
+        );
+        heard(6, Event::State(State::Listening));
+        heard(6, said("rapor dosyasını sil"));
+        heard(6, Event::State(State::Idle));
+        // A code said after she stopped waiting.
+        with(|s| s.code = Some(false));
+        heard(6, Event::State(State::Listening));
+        heard(
+            6,
+            Event::Utterance {
+                text: "dört yedi iki bir".into(),
+                by: Trigger::Listen,
+                confidence: 1.0,
+                audio_ms: 900,
+            },
+        );
+        heard(6, Event::State(State::Idle));
+        assert!(commands_log::recorded().is_empty());
+        // Nyx's own command still reaches it.
+        heard(6, Event::State(State::Listening));
+        heard(6, said("saat kaç"));
+        assert_eq!(commands_log::recorded(), ["saat kaç"]);
+        crate::kubra::enable_for_test(false);
         reset();
     }
 

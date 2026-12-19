@@ -54,6 +54,22 @@ pub fn start(path: PathBuf) {
             Err(why) => s.note = format!("Konuşma başlatılamadı: {why}"),
         }
     });
+    // Copies the voices out of the old bench folder once; the next start reads them from there.
+    let spawned = std::thread::Builder::new()
+        .name("nyx-tts-migrate".into())
+        .spawn(|| {
+            if let Err(why) = nyx_tts::migrate() {
+                let _ = slint::invoke_from_event_loop(move || moved(why));
+            }
+        });
+    if let Err(e) = spawned {
+        moved(e.to_string());
+    }
+}
+
+fn moved(why: String) {
+    with(|s| s.note = format!("Sesler models\\tts klasörüne kopyalanamadı: {why}"));
+    crate::shell::voice_changed();
 }
 
 /// Stops speaking and ends the speech thread, which stops its servers.
@@ -104,6 +120,11 @@ pub fn gpu(on: bool) {
 /// Nyx is speaking, or just stopped, so the microphone may hear her own voice.
 pub fn speaking() -> bool {
     with(|s| s.speaker.as_ref().is_some_and(Speaker::speaking))
+}
+
+/// How loud the voice heard now is, 0..1, for a mouth to follow; 0 while Nyx is silent.
+pub fn level() -> f32 {
+    with(|s| s.speaker.as_ref().map_or(0.0, Speaker::level))
 }
 
 pub fn enabled() -> bool {

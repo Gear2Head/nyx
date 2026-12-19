@@ -226,7 +226,7 @@ fn key() -> Result<String, VoiceError> {
 }
 
 /// Whether process `pid` listens on 127.0.0.1:`port`.
-fn listens(port: u16, pid: u32) -> bool {
+pub(crate) fn listens(port: u16, pid: u32) -> bool {
     use windows::Win32::NetworkManagement::IpHelper::{
         GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
         TCP_TABLE_OWNER_PID_LISTENER,

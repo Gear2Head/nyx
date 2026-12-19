@@ -31,6 +31,25 @@ pub fn clip(mood: NyxState) -> MateState {
     }
 }
 
+/// Below this speech level her mouth stays shut, so the hiss of a pause does not move it.
+const QUIET: f32 = 0.05;
+/// The speech level that opens her mouth all the way.
+const WIDE: f32 = 0.6;
+
+/// How open a mouth is, 0..1, for a speech `level` of 0..1.
+pub fn mouth(level: f32) -> f32 {
+    if level.is_nan() || level <= QUIET {
+        0.0
+    } else {
+        ((level - QUIET) / (WIDE - QUIET)).min(1.0)
+    }
+}
+
+/// The frame of a talking clip of `frames` frames, ordered shut to wide, for a speech `level`.
+pub fn mouth_frame(level: f32, frames: u32) -> u32 {
+    ((mouth(level) * frames as f32) as u32).min(frames.saturating_sub(1))
+}
+
 /// The tier and the whole number of physical pixels per pixel of hers that fill `dip` at `scale`
 /// best. A finer tier is taken while it reaches three quarters of the largest size, so 100 %
 /// gets the 32 tier three times over rather than the 64 tier once.
@@ -59,6 +78,8 @@ pub struct Sprite {
     /// The clip whose strip is decoded, and how far each of its frames lifts her.
     shown: MateState,
     dy: Vec<i32>,
+    /// While she talks, the frame the latest speech level opens her mouth to.
+    open: Option<u32>,
 }
 
 impl Sprite {
@@ -74,6 +95,7 @@ impl Sprite {
             asked: state,
             shown: state,
             dy: s.dy,
+            open: None,
         };
         Ok((sprite, Image::from_rgba8(s.pixels)))
     }
@@ -99,6 +121,18 @@ impl Sprite {
         Ok(Some(Image::from_rgba8(s.pixels)))
     }
 
+    /// While she talks, her mouth follows the latest speech `level` at once; other clips ignore it.
+    pub fn speak(&mut self, level: f32) {
+        self.open = self
+            .talking()
+            .then(|| mouth_frame(level, self.manifest.clip(MateState::Talking).frames()));
+    }
+
+    /// Her talking clip shows, so her mouth wants the speech level often.
+    pub fn talking(&self) -> bool {
+        self.asked == MateState::Talking && self.shown == MateState::Talking
+    }
+
     /// Moves the frames on to `now` in the clip last asked for.
     pub fn tick(&mut self, now: Instant) -> Result<Option<Image>, ManifestError> {
         self.show(self.asked, now)
@@ -106,7 +140,10 @@ impl Sprite {
 
     /// The frame in the strip and how far it lifts her.
     pub fn frame(&self) -> (i32, i32) {
-        let index = self.animator.frame().index;
+        let index = match self.open {
+            Some(open) if self.talking() => open,
+            _ => self.animator.frame().index,
+        };
         let dy = self.dy.get(index as usize).copied().unwrap_or(0);
         (index as i32, dy)
     }
@@ -194,6 +231,48 @@ mod tests {
         assert_eq!(mood(NyxState::Happy, false, true), NyxState::Happy);
         assert_eq!(mood(NyxState::Idle, true, true), NyxState::Listening);
         assert_eq!(mood(NyxState::Thinking, true, false), NyxState::Listening);
+    }
+
+    #[test]
+    fn the_mouth_shuts_in_pauses_and_opens_with_the_voice() {
+        for quiet in [0.0, QUIET, -1.0, f32::NAN, f32::NEG_INFINITY] {
+            assert_eq!(mouth(quiet), 0.0, "{quiet}");
+        }
+        assert_eq!(mouth(WIDE), 1.0);
+        assert_eq!(mouth(1.0), 1.0);
+        assert_eq!(mouth(f32::INFINITY), 1.0);
+        let (a, b) = (mouth(0.2), mouth(0.4));
+        assert!(0.0 < a && a < b && b < 1.0, "{a} {b}");
+    }
+
+    #[test]
+    fn a_level_picks_a_frame_from_shut_to_wide() {
+        assert_eq!(mouth_frame(0.0, 3), 0);
+        assert_eq!(mouth_frame(f32::NAN, 3), 0);
+        assert_eq!(mouth_frame(0.25, 3), 1);
+        assert_eq!(mouth_frame(0.5, 3), 2);
+        assert_eq!(mouth_frame(1.0, 3), 2);
+        assert_eq!(mouth_frame(1.0, 1), 0);
+        assert_eq!(mouth_frame(1.0, 0), 0);
+    }
+
+    #[test]
+    fn only_her_talking_clip_follows_the_voice_and_at_once() {
+        let t0 = Instant::now();
+        let (mut s, _) = Sprite::new(Tier::S32, MateState::Listening, t0).unwrap();
+        s.speak(1.0);
+        assert!(!s.talking());
+        assert_eq!(s.frame().0, 0, "the microphone's clip is not hers");
+        s.show(MateState::Talking, t0).unwrap();
+        let last = s.manifest.clip(MateState::Talking).frames() as i32 - 1;
+        // No tick in between: the very next frame shows the newest level.
+        s.speak(1.0);
+        assert_eq!(s.frame().0, last, "wide open");
+        s.speak(0.0);
+        assert_eq!(s.frame().0, 0, "shut in a pause");
+        s.show(MateState::Thinking, t0).unwrap();
+        s.speak(1.0);
+        assert_eq!(s.frame().0, 0, "done talking");
     }
 
     #[test]

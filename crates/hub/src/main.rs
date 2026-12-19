@@ -5,6 +5,7 @@
 
 mod cloud;
 mod command;
+mod commands_log;
 mod guess;
 mod island;
 mod kubra;

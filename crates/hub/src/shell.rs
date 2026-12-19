@@ -1,18 +1,18 @@
 //! The hub window and the start of the light. The window exists only while it is open.
 //! Lantern started after Nyx is not noticed: Lantern cannot change, and the strip then refuses one.
 
-use std::{cell::RefCell, time::Duration};
+use std::{cell::RefCell, collections::BTreeMap, time::Duration};
 
 use nyx_light::{
     app::{self, App},
-    ui::{AppWindow, Hub, Kubra, VoiceRow},
+    ui::{AppWindow, Hub, Kubra, SiteRow, VoiceRow},
 };
 use slint::{CloseRequestResponse, ComponentHandle, ModelRc, Timer, VecModel};
 
 use crate::{
     cloud, island,
     settings::{self, Skin, Source},
-    speech, spotify,
+    site, speech, spotify,
     tray::{Checks, Command},
     voice, win,
 };
@@ -150,6 +150,9 @@ fn bind(window: &AppWindow) {
     });
     hub.on_download_voice(voice::download);
     crate::kubra::bind(&window.global::<Kubra>());
+    hub.on_set_command_log(voice::set_command_log);
+    hub.on_clear_command_log(voice::clear_command_log);
+    hub.on_open_command_log(voice::open_command_log);
     show_clip(&hub);
     hub.on_set_clip(nyx_clip::set_enabled);
     hub.on_set_clip_paused(nyx_clip::set_paused);
@@ -180,6 +183,30 @@ fn bind(window: &AppWindow) {
     // Both report back through voice_changed, which shows the page again.
     hub.on_set_cloud(voice::set_cloud);
     hub.on_sign_in(|index| cloud::sign_in(cloud::Provider::from_index(index)));
+    show_sites(&hub, "");
+    let weak = window.as_weak();
+    hub.on_add_site(move |name, link| {
+        let mut sites = voice::sites();
+        let note = site::add(&mut sites, &name, &link).and_then(|()| keep_sites(sites));
+        if let Some(window) = weak.upgrade() {
+            show_sites(
+                &window.global::<Hub>(),
+                note.as_ref().err().map_or("", String::as_str),
+            );
+        }
+        note.is_ok()
+    });
+    let weak = window.as_weak();
+    hub.on_remove_site(move |name| {
+        let mut sites = voice::sites();
+        if sites.remove(name.as_str()).is_none() {
+            return;
+        }
+        let note = keep_sites(sites).err().unwrap_or_default();
+        if let Some(window) = weak.upgrade() {
+            show_sites(&window.global::<Hub>(), &note);
+        }
+    });
     // These too report back through voice_changed.
     hub.on_set_spotify_id(|text| {
         spotify::set_client_id(&text);
@@ -255,6 +282,8 @@ fn show_voice(hub: &Hub) {
     hub.set_voice_status(voice::status().into());
     hub.set_voice_note(voice::save_error().into());
     hub.set_voice_downloading(voice::downloading());
+    hub.set_voice_download_size(voice::download_size().into());
+    hub.set_command_log(voice::command_log());
     let (voices, chosen, speed, pitch) = speech::voices();
     let rows: Vec<VoiceRow> = voices
         .into_iter()
@@ -280,6 +309,27 @@ fn show_voice(hub: &Hub) {
     hub.set_spotify_id(spotify::client_id().into());
     hub.set_spotify_redirect(nyx_spotify::REDIRECT_URI.into());
     hub.set_spotify_status(spotify::status().into());
+}
+
+fn show_sites(hub: &Hub, note: &str) {
+    let rows: Vec<SiteRow> = voice::sites()
+        .into_iter()
+        .map(|(name, url)| SiteRow {
+            name: name.into(),
+            url: url.into(),
+        })
+        .collect();
+    hub.set_sites(ModelRc::new(VecModel::from(rows)));
+    hub.set_sites_note(note.into());
+}
+
+/// Keeps `sites` for the next start, then spoken commands use them; one that is not kept
+/// changes nothing and says why.
+fn keep_sites(sites: BTreeMap<String, String>) -> Result<(), String> {
+    island::write(|prefs| prefs.sites = sites.clone())
+        .map_err(|e| format!("Siteler kaydedilemedi ({e}), değişiklik yapılmadı."))?;
+    voice::set_sites(sites);
+    Ok(())
 }
 
 /// The light pages stay attached with their drafts while the window lives; hidden, they rest.
