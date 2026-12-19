@@ -596,6 +596,20 @@ fn rest_changed(live: &Live) {
     }
     live.free.stop();
     live.leaning.set(false);
+    // Hidden for a full-screen app, nothing is seen: land at once, with no frames and no paint.
+    if front::covered() {
+        let mut motion = live.motion.get();
+        motion.aim(shape(target, false), false);
+        motion.snap();
+        live.motion.set(motion);
+        live.reveal.set(None);
+        live.heading.set(index(target));
+        island.set_view(index(target));
+        island.set_content(1.0);
+        schedule(live);
+        live.layered.frames(false);
+        return;
+    }
     if live.calm {
         live.heading.set(index(target));
         island.set_view(index(target));
