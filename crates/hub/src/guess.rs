@@ -62,6 +62,7 @@ pub(crate) const INTENTS: &[&str] = &[
     "site.open",
     "youtube.search",
     "spotify.play",
+    "spotify.playlist",
     "assistant.time",
     "assistant.stop",
     "none",
@@ -83,6 +84,7 @@ Eylemler:
 adlardan biri: {aliases}
 - youtube.search: slot YouTube'da aranacak sözcükler
 - spotify.play: slot Spotify'da çalınacak şarkı ya da sanatçı
+- spotify.playlist: slot kullanıcının kendi çalma listesinin adı
 - assistant.time: saat kaç
 - assistant.stop: dur, vazgeç, sus
 Kurallar: slot için kullanıcının söylediği adı eksiksiz yaz. mode.* yalnızca ışık modları içindir; \
@@ -433,7 +435,7 @@ pub(crate) fn checked(
                 .filter(|level| *level <= 100)?;
             HashMap::from([("level", Slot::Level(level))])
         }
-        "youtube.search" | "spotify.play" => text(),
+        "youtube.search" | "spotify.play" | "spotify.playlist" => text(),
         _ => HashMap::new(),
     };
     command::action(&Match {
@@ -482,7 +484,7 @@ mod tests {
                 "light.brightness" => "40",
                 "app.open" => "notepad",
                 "site.open" => "sitem",
-                "youtube.search" | "spotify.play" => "lofi",
+                "youtube.search" | "spotify.play" | "spotify.playlist" => "lofi",
                 _ => "",
             };
             let answer = json!({"intent": intent, "slot": slot}).to_string();

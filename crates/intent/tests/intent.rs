@@ -76,6 +76,19 @@ fn exact_and_slots() {
     let m = t().match_text("Spotify'da Tarkan çal").unwrap();
     assert_eq!(m.intent, "spotify.play");
     assert_eq!(m.slots["query"], Slot::Text("tarkan".into()));
+    for (text, name) in [
+        ("sabah kahvesi çalma listemi çal", "sabah kahvesi"),
+        ("çalma listemi çal yolculuk", "yolculuk"),
+        ("Spotify'da rock listemi çal", "rock"),
+        ("spor playlistimi aç", "spor"),
+    ] {
+        let m = t().match_text(text).unwrap();
+        assert_eq!(
+            (m.intent.as_str(), &m.slots["query"]),
+            ("spotify.playlist", &Slot::Text(name.into())),
+            "{text}"
+        );
+    }
     let m = t().match_text("youtube'da lofi hip hop aç").unwrap();
     assert_eq!(
         (m.intent.as_str(), &m.slots["query"]),
