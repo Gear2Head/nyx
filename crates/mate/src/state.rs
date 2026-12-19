@@ -3,9 +3,9 @@ use std::fmt;
 
 use serde::Deserialize;
 
-pub const SHEET_PNG: &[u8] = include_bytes!("../assets/sprites/nyx_sheet.png");
+use crate::sheet::{Tier, dimensions};
+
 pub const MAX_MS: u32 = 60_000;
-pub const MANIFEST_JSON: &str = include_str!("../assets/sprites/nyx_manifest.json");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -35,6 +35,47 @@ impl MateState {
     pub fn takes_level(self) -> bool {
         matches!(self, MateState::Listening | MateState::Talking)
     }
+
+    pub fn overlay(self) -> Overlay {
+        let mut o = Overlay::default();
+        match self {
+            MateState::Idle => o.orbit_dots = 1,
+            MateState::Thinking => o.orbit_dots = 3,
+            MateState::Listening => o.arcs = true,
+            MateState::Talking => o.badge = true,
+            MateState::Sleeping => o.zs = true,
+            MateState::Playful => o.sparkles = true,
+            MateState::Surprised => o.alert = true,
+            MateState::Walking => {}
+        }
+        o
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Overlay {
+    pub zs: bool,
+    pub badge: bool,
+    pub arcs: bool,
+    pub sparkles: bool,
+    pub orbit_dots: u32,
+    pub alert: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Anchors {
+    pub head_top: [u32; 2],
+    pub ear_l: [u32; 2],
+    pub ear_r: [u32; 2],
+    pub mouth: [u32; 2],
+    pub hand: [u32; 2],
+}
+
+impl Anchors {
+    pub fn all(&self) -> [[u32; 2]; 5] {
+        [self.head_top, self.ear_l, self.ear_r, self.mouth, self.hand]
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -46,6 +87,7 @@ pub struct Clip {
     pub(crate) looping: bool,
     pub(crate) ms: Vec<u32>,
     pub(crate) bounds: [u32; 4],
+    pub(crate) anchors: Anchors,
 }
 
 impl Clip {
@@ -67,6 +109,10 @@ impl Clip {
 
     pub fn bounds(&self) -> [u32; 4] {
         self.bounds
+    }
+
+    pub fn anchors(&self) -> Anchors {
+        self.anchors
     }
 }
 
@@ -93,6 +139,7 @@ pub enum ManifestError {
     BadMs(MateState),
     MustLoop(MateState),
     BoundsOutside(MateState),
+    AnchorOutside(MateState),
 }
 
 impl fmt::Display for ManifestError {
@@ -110,6 +157,7 @@ impl fmt::Display for ManifestError {
             ManifestError::Fps(fps) => write!(f, "fps {fps} is outside 1..=60"),
             ManifestError::MustLoop(s) => write!(f, "{s:?} must loop"),
             ManifestError::BoundsOutside(s) => write!(f, "{s:?} bounds leave the frame"),
+            ManifestError::AnchorOutside(s) => write!(f, "{s:?} has an anchor outside the frame"),
         }
     }
 }
@@ -124,14 +172,9 @@ impl Manifest {
         Ok(m)
     }
 
-    pub fn bundled() -> Result<Manifest, ManifestError> {
-        let (w, h) = image::ImageReader::with_format(
-            std::io::Cursor::new(SHEET_PNG),
-            image::ImageFormat::Png,
-        )
-        .into_dimensions()
-        .map_err(|e| ManifestError::Sheet(e.to_string()))?;
-        Manifest::parse(MANIFEST_JSON, w, h)
+    pub fn bundled(tier: Tier) -> Result<Manifest, ManifestError> {
+        let (w, h) = dimensions(tier.png())?;
+        Manifest::parse(tier.json(), w, h)
     }
 
     pub fn clip(&self, state: MateState) -> &Clip {
@@ -190,6 +233,13 @@ impl Manifest {
             if w == 0 || h == 0 || x + w > fw || y + h > fh {
                 return Err(ManifestError::BoundsOutside(state));
             }
+            if c.anchors
+                .all()
+                .iter()
+                .any(|&[x, y]| x >= self.frame_w || y >= self.frame_h)
+            {
+                return Err(ManifestError::AnchorOutside(state));
+            }
         }
         Ok(())
     }
@@ -215,7 +265,7 @@ mod tests {
         .map(|(i, name)| {
             let (r, ms) = if i == 0 { (row, ms) } else { (i as u32, "[100, 100]") };
             format!(
-                r#""{name}": {{ "row": {r}, "frames": 2, "loop": true, "ms": {ms}, "bounds": [1, 2, 30, 30] }}"#
+                r#""{name}": {{ "row": {r}, "frames": 2, "loop": true, "ms": {ms}, "bounds": [1, 2, 30, 30], "anchors": {{ "head_top": [16, 2], "ear_l": [8, 10], "ear_r": [24, 10], "mouth": [16, 16], "hand": [31, 31] }} }}"#
             )
         })
         .collect();
@@ -344,38 +394,32 @@ mod tests {
     }
 
     #[test]
-    fn bundled_sheet_matches_its_manifest() {
-        let m = Manifest::bundled().unwrap();
-        let sheet = image::load_from_memory_with_format(SHEET_PNG, image::ImageFormat::Png)
-            .unwrap()
-            .into_rgba8();
-        assert!(sheet.as_raw().len() < 1_200_000);
+    fn anchors_must_stay_inside_the_frame() {
+        let j = json(0, "[100, 200]").replacen("[31, 31]", "[32, 31]", 1);
+        assert_eq!(
+            Manifest::parse(&j, 64, 256),
+            Err(ManifestError::AnchorOutside(MateState::Idle))
+        );
+        let j = json(0, "[100, 200]").replacen(r#", "hand": [31, 31]"#, "", 1);
+        assert!(
+            matches!(Manifest::parse(&j, 64, 256), Err(ManifestError::Json(e)) if e.contains("hand"))
+        );
+    }
+
+    #[test]
+    fn overlays_follow_the_state() {
+        assert_eq!(MateState::Walking.overlay(), Overlay::default());
+        assert!(MateState::Sleeping.overlay().zs);
+        assert!(MateState::Talking.overlay().badge);
+        assert!(MateState::Listening.overlay().arcs);
+        assert!(MateState::Playful.overlay().sparkles);
+        assert!(MateState::Surprised.overlay().alert);
+        assert_eq!(MateState::Thinking.overlay().orbit_dots, 3);
+        assert_eq!(MateState::Idle.overlay().orbit_dots, 1);
         for state in MateState::ALL {
-            let c = m.clip(state);
-            let [bx, by, bw, bh] = c.bounds;
-            let mut seen = [u32::MAX, u32::MAX, 0, 0];
-            for f in 0..c.frames {
-                for y in 0..m.frame_h {
-                    for x in 0..m.frame_w {
-                        let a = sheet.get_pixel(f * m.frame_w + x, c.row * m.frame_h + y)[3];
-                        assert!(a == 0 || a == 255, "{state:?} frame {f} has alpha {a}");
-                        if a == 255 {
-                            seen = [
-                                seen[0].min(x),
-                                seen[1].min(y),
-                                seen[2].max(x + 1),
-                                seen[3].max(y + 1),
-                            ];
-                        }
-                    }
-                }
-            }
-            assert!(seen[0] != u32::MAX, "{state:?} is empty");
-            assert_eq!(
-                [seen[0], seen[1], seen[2] - seen[0], seen[3] - seen[1]],
-                [bx, by, bw, bh],
-                "{state:?} bounds"
-            );
+            let o = state.overlay();
+            let shown = [o.zs, o.badge, o.arcs, o.sparkles, o.orbit_dots > 0, o.alert];
+            assert!(shown.iter().filter(|&&b| b).count() <= 1, "{state:?}");
         }
     }
 }

@@ -5,6 +5,126 @@ export global MatePalette {
     out property <color> paper: #F2F4F8;
 }
 
+export struct MateOverlay {
+    zs: bool,
+    badge: bool,
+    arcs: bool,
+    sparkles: bool,
+    orbit-dots: int,
+    alert: bool,
+}
+
+export struct MateAnchors {
+    head-x: int,
+    head-y: int,
+    ear-l-x: int,
+    ear-l-y: int,
+    ear-r-x: int,
+    ear-r-y: int,
+    mouth-x: int,
+    mouth-y: int,
+    hand-x: int,
+    hand-y: int,
+}
+
+component Cell inherits Rectangle {
+    in property <length> cell;
+    in property <int> cx;
+    in property <int> cy;
+    in property <int> cw: 1;
+    in property <int> ch: 1;
+    x: cx * cell;
+    y: cy * cell;
+    width: cw * cell;
+    height: ch * cell;
+    background: MatePalette.gold;
+}
+
+component PixelZ {
+    in property <length> cell;
+    in property <color> ink: MatePalette.paper;
+    width: 4 * cell;
+    height: 4 * cell;
+    Cell {
+        cell: root.cell;
+        cx: 0;
+        cy: 0;
+        cw: 4;
+        background: root.ink;
+    }
+    Cell {
+        cell: root.cell;
+        cx: 2;
+        cy: 1;
+        background: root.ink;
+    }
+    Cell {
+        cell: root.cell;
+        cx: 1;
+        cy: 2;
+        background: root.ink;
+    }
+    Cell {
+        cell: root.cell;
+        cx: 0;
+        cy: 3;
+        cw: 4;
+        background: root.ink;
+    }
+}
+
+component PixelBang {
+    in property <length> cell;
+    width: cell;
+    height: 5 * cell;
+    Cell {
+        cell: root.cell;
+        ch: 3;
+    }
+    Cell {
+        cell: root.cell;
+        cy: 4;
+    }
+}
+
+component PixelSparkle {
+    in property <length> cell;
+    width: 3 * cell;
+    height: 3 * cell;
+    Cell {
+        cell: root.cell;
+        cy: 1;
+        cw: 3;
+    }
+    Cell {
+        cell: root.cell;
+        cx: 1;
+        ch: 3;
+    }
+}
+
+component PixelArc {
+    in property <length> cell;
+    in property <bool> left;
+    width: 2 * cell;
+    height: 4 * cell;
+    Cell {
+        cell: root.cell;
+        cx: root.left ? 1 : 0;
+    }
+    Cell {
+        cell: root.cell;
+        cx: root.left ? 0 : 1;
+        cy: 1;
+        ch: 2;
+    }
+    Cell {
+        cell: root.cell;
+        cx: root.left ? 1 : 0;
+        cy: 3;
+    }
+}
+
 component Bubble inherits Rectangle {
     in property <string> text;
     in property <bool> reply;
@@ -27,15 +147,25 @@ component Bubble inherits Rectangle {
 }
 
 export component NyxMate {
-    in property <int> frame-x;
-    in property <int> frame-y;
+    in property <image> sheet;
+    in property <int> frame-index;
+    in property <int> frame-dy;
     in property <int> frame-w: 32;
     in property <int> frame-h: 32;
     in property <int> scale: 4;
+    in property <float> level;
+    in property <MateOverlay> overlay;
+    in property <MateAnchors> anchors;
     in property <string> user-text;
     in property <string> reply-text;
     in property <length> bubble-width: 200px;
     callback clicked();
+    property <length> px: max(1, root.scale) * 1px;
+    property <length> cell: max(1, Math.floor(root.frame-w / 32)) * root.px;
+    property <int> arcs-shown: max(1, Math.ceil(Math.clamp(root.level, 0, 1) * 3));
+    property <bool> odd: Math.mod(root.frame-index, 2) == 1;
+    property <length> head-x: root.anchors.head-x * root.px;
+    property <length> head-y: (root.anchors.head-y + root.frame-dy) * root.px;
     VerticalLayout {
         spacing: 4px;
         alignment: end;
@@ -52,16 +182,97 @@ export component NyxMate {
         }
         HorizontalLayout {
             alignment: center;
-            Image {
-                width: root.frame-w * max(1, root.scale) * 1px;
-                height: root.frame-h * max(1, root.scale) * 1px;
-                source: @image-url("../assets/sprites/nyx_sheet.png");
-                source-clip-x: root.frame-x;
-                source-clip-y: root.frame-y;
-                source-clip-width: root.frame-w;
-                source-clip-height: root.frame-h;
-                image-rendering: pixelated;
-                image-fit: fill;
+            Rectangle {
+                width: root.frame-w * root.px;
+                height: root.frame-h * root.px;
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.sheet;
+                    source-clip-x: root.frame-index * root.frame-w;
+                    source-clip-y: 0;
+                    source-clip-width: root.frame-w;
+                    source-clip-height: root.frame-h;
+                    image-rendering: pixelated;
+                    image-fit: fill;
+                }
+                if root.overlay.orbit-dots > 0: Rectangle {
+                    x: root.head-x - 7 * root.cell;
+                    y: root.head-y - 4 * root.cell;
+                    width: 15 * root.cell;
+                    height: 5 * root.cell;
+                    for i in 16: Cell {
+                        cell: root.cell;
+                        cx: 7 + Math.round(7 * Math.cos(i * 22.5deg));
+                        cy: 2 + Math.round(2 * Math.sin(i * 22.5deg));
+                    }
+                    for k in root.overlay.orbit-dots: Cell {
+                        cell: root.cell;
+                        cx: 7 + Math.round(7 * Math.cos(root.frame-index * 40deg + k * 120deg));
+                        cy: 2 + Math.round(2 * Math.sin(root.frame-index * 40deg + k * 120deg));
+                        background: MatePalette.paper;
+                    }
+                }
+                if root.overlay.arcs: Rectangle {
+                    for k in root.arcs-shown: PixelArc {
+                        cell: root.cell;
+                        left: true;
+                        x: root.anchors.ear-l-x * root.px - (3 + 3 * k) * root.cell;
+                        y: (root.anchors.ear-l-y + root.frame-dy) * root.px - 2 * root.cell;
+                    }
+                    for k in root.arcs-shown: PixelArc {
+                        cell: root.cell;
+                        x: root.anchors.ear-r-x * root.px + (1 + 3 * k) * root.cell;
+                        y: (root.anchors.ear-r-y + root.frame-dy) * root.px - 2 * root.cell;
+                    }
+                }
+                if root.overlay.badge: Rectangle {
+                    x: root.anchors.hand-x * root.px + root.cell;
+                    y: (root.anchors.mouth-y + root.frame-dy) * root.px - 8 * root.cell;
+                    width: 9 * root.cell;
+                    height: 6 * root.cell;
+                    background: MatePalette.navy;
+                    border-color: MatePalette.gold;
+                    border-width: root.cell;
+                    Text {
+                        text: "</>";
+                        color: MatePalette.paper;
+                        font-size: 3 * root.cell;
+                        font-weight: 700;
+                    }
+                }
+                if root.overlay.zs: Rectangle {
+                    PixelZ {
+                        cell: root.cell;
+                        x: root.head-x + 6 * root.cell;
+                        y: root.head-y - (root.odd ? 6 : 5) * root.cell;
+                    }
+                    PixelZ {
+                        cell: root.cell;
+                        ink: MatePalette.gold;
+                        x: root.head-x + 11 * root.cell;
+                        y: root.head-y - (root.odd ? 11 : 10) * root.cell;
+                    }
+                }
+                if root.overlay.sparkles: Rectangle {
+                    PixelSparkle {
+                        cell: root.cell;
+                        visible: !root.odd;
+                        x: root.head-x - 10 * root.cell;
+                        y: root.head-y - 2 * root.cell;
+                    }
+                    PixelSparkle {
+                        cell: root.cell;
+                        visible: root.odd;
+                        x: root.head-x + 8 * root.cell;
+                        y: root.head-y - 4 * root.cell;
+                    }
+                }
+                if root.overlay.alert: PixelBang {
+                    cell: root.cell;
+                    x: root.head-x + 7 * root.cell;
+                    y: root.head-y - 7 * root.cell;
+                }
                 TouchArea {
                     clicked => {
                         root.clicked();

@@ -1,0 +1,15 @@
+{
+  "frame_w": 32,
+  "frame_h": 32,
+  "fps": 12,
+  "states": {
+    "idle": { "row": 0, "frames": 4, "loop": true, "ms": [1800, 70, 70, 70], "bounds": [5, 4, 22, 28], "anchors": { "head_top": [16, 4], "ear_l": [5, 15], "ear_r": [26, 15], "mouth": [16, 17], "hand": [25, 26] } },
+    "walking": { "row": 1, "frames": 4, "loop": true, "ms": [160, 140, 160, 140], "bounds": [5, 4, 22, 28], "anchors": { "head_top": [16, 4], "ear_l": [5, 15], "ear_r": [26, 15], "mouth": [18, 17], "hand": [21, 24] } },
+    "listening": { "row": 2, "frames": 3, "loop": true, "ms": [220, 220, 220], "bounds": [4, 3, 24, 29], "anchors": { "head_top": [16, 4], "ear_l": [5, 15], "ear_r": [26, 15], "mouth": [16, 17], "hand": [21, 24] } },
+    "thinking": { "row": 3, "frames": 3, "loop": true, "ms": [300, 300, 300], "bounds": [6, 4, 20, 28], "anchors": { "head_top": [16, 4], "ear_l": [5, 15], "ear_r": [26, 15], "mouth": [16, 17], "hand": [19, 19] } },
+    "talking": { "row": 4, "frames": 3, "loop": true, "ms": [140, 140, 180], "bounds": [5, 4, 24, 28], "anchors": { "head_top": [16, 4], "ear_l": [5, 15], "ear_r": [26, 15], "mouth": [16, 17], "hand": [27, 15] } },
+    "sleeping": { "row": 5, "frames": 3, "loop": true, "ms": [520, 520, 520], "bounds": [4, 7, 24, 25], "anchors": { "head_top": [16, 7], "ear_l": [5, 18], "ear_r": [26, 18], "mouth": [16, 20], "hand": [16, 26] } },
+    "playful": { "row": 6, "frames": 3, "loop": true, "ms": [130, 200, 160], "bounds": [3, 1, 26, 31], "anchors": { "head_top": [16, 5], "ear_l": [5, 16], "ear_r": [26, 16], "mouth": [16, 18], "hand": [21, 25] } },
+    "surprised": { "row": 7, "frames": 2, "loop": false, "ms": [160, 380], "bounds": [3, 2, 26, 30], "anchors": { "head_top": [16, 2], "ear_l": [5, 13], "ear_r": [26, 13], "mouth": [16, 15], "hand": [27, 13] } }
+  }
+}

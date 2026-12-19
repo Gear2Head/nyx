@@ -1,16 +1,74 @@
 mod controller;
+mod sheet;
 mod state;
 
 pub use controller::{Animator, Frame, LEVEL_LEN, MIN_LEVEL_STEP};
-pub use state::{Clip, MANIFEST_JSON, MAX_MS, Manifest, ManifestError, MateState, SHEET_PNG};
+pub use sheet::{Strip, Tier, strip};
+pub use state::{Anchors, Clip, MAX_MS, Manifest, ManifestError, MateState, Overlay};
 
 pub mod ui {
     slint::include_modules!();
 }
 
+impl From<Overlay> for ui::MateOverlay {
+    fn from(o: Overlay) -> Self {
+        ui::MateOverlay {
+            zs: o.zs,
+            badge: o.badge,
+            arcs: o.arcs,
+            sparkles: o.sparkles,
+            orbit_dots: o.orbit_dots as i32,
+            alert: o.alert,
+        }
+    }
+}
+
+impl From<Anchors> for ui::MateAnchors {
+    fn from(a: Anchors) -> Self {
+        let [
+            [head_x, head_y],
+            [ear_l_x, ear_l_y],
+            [ear_r_x, ear_r_y],
+            [mouth_x, mouth_y],
+            [hand_x, hand_y],
+        ] = a.all().map(|p| p.map(|v| v as i32));
+        ui::MateAnchors {
+            head_x,
+            head_y,
+            ear_l_x,
+            ear_l_y,
+            ear_r_x,
+            ear_r_y,
+            mouth_x,
+            mouth_y,
+            hand_x,
+            hand_y,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    use super::*;
+
+    #[test]
+    fn rust_values_reach_the_slint_structs() {
+        let a = Manifest::bundled(Tier::S64)
+            .unwrap()
+            .clip(MateState::Idle)
+            .anchors();
+        let ui_a = ui::MateAnchors::from(a);
+        assert_eq!(
+            (ui_a.head_x, ui_a.hand_y),
+            (a.head_top[0] as i32, a.hand[1] as i32)
+        );
+        assert_eq!(
+            ui::MateOverlay::from(MateState::Thinking.overlay()).orbit_dots,
+            3
+        );
+    }
 
     fn has_comment(text: &str) -> bool {
         let b = text.as_bytes();
@@ -32,7 +90,7 @@ mod tests {
                 }
             }
         }
-        assert!(files.len() >= 7);
+        assert_eq!(files.len(), 10);
         for path in files {
             let text = std::fs::read_to_string(&path).unwrap();
             assert!(!has_comment(&text), "{}", path.display());

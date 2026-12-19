@@ -1,11 +1,17 @@
-import { NyxMate } from "nyx_mate.slint";
+import { NyxMate, MateOverlay, MateAnchors } from "nyx_mate.slint";
+
+export { MateOverlay, MateAnchors }
 
 export component MateWindow inherits Window {
-    in property <int> frame-x <=> mate.frame-x;
-    in property <int> frame-y <=> mate.frame-y;
+    in property <image> sheet <=> mate.sheet;
+    in property <int> frame-index <=> mate.frame-index;
+    in property <int> frame-dy <=> mate.frame-dy;
     in property <int> frame-w <=> mate.frame-w;
     in property <int> frame-h <=> mate.frame-h;
     in property <int> scale <=> mate.scale;
+    in property <float> level <=> mate.level;
+    in property <MateOverlay> overlay <=> mate.overlay;
+    in property <MateAnchors> anchors <=> mate.anchors;
     in property <string> user-text <=> mate.user-text;
     in property <string> reply-text <=> mate.reply-text;
     callback clicked <=> mate.clicked;

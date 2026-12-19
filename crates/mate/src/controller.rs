@@ -9,10 +9,7 @@ pub const MIN_LEVEL_STEP: Duration = Duration::from_nanos(1_000_000_000 / 30);
 pub struct Frame {
     pub state: MateState,
     pub index: u32,
-    pub x: u32,
-    pub y: u32,
-    pub w: u32,
-    pub h: u32,
+    pub row: u32,
 }
 
 #[derive(Default)]
@@ -58,15 +55,15 @@ impl Animator {
     }
 
     pub fn frame(&self) -> Frame {
-        let c = self.manifest.clip(self.state);
         Frame {
             state: self.state,
             index: self.index,
-            x: self.index * self.manifest.frame_w,
-            y: c.row * self.manifest.frame_h,
-            w: self.manifest.frame_w,
-            h: self.manifest.frame_h,
+            row: self.manifest.clip(self.state).row,
         }
+    }
+
+    pub fn level(&self) -> f32 {
+        self.levels.as_ref().and_then(|l| l.mean()).unwrap_or(0.0)
     }
 
     pub fn set_state(&mut self, state: MateState, now: Instant) -> Option<Frame> {
@@ -208,9 +205,10 @@ fn skip(period: Duration, gap: Duration) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sheet::Tier;
 
     fn manifest(ms: u32) -> Manifest {
-        let mut m = Manifest::bundled().unwrap();
+        let mut m = Manifest::bundled(Tier::S32).unwrap();
         for c in m.states.values_mut() {
             c.ms.iter_mut().for_each(|v| *v = ms);
         }
@@ -229,7 +227,7 @@ mod tests {
         }
         now += Duration::from_millis(100);
         let f = a.tick(now).unwrap();
-        assert_eq!((f.index, f.x, f.state), (0, 0, MateState::Idle));
+        assert_eq!((f.index, f.row, f.state), (0, 0, MateState::Idle));
         assert_eq!(a.next_due(), Some(now + Duration::from_millis(100)));
     }
 
@@ -297,6 +295,7 @@ mod tests {
             a.push_level(f32::INFINITY);
         }
         assert_eq!(a.tick(t0 + Duration::from_millis(100)).unwrap().index, last);
+        assert_eq!(a.level(), 1.0);
         for _ in 0..LEVEL_LEN {
             a.push_level(f32::NAN);
         }
