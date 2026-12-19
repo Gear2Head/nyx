@@ -29,6 +29,8 @@ pub const IDLE_UNLOAD: Duration = Duration::from_secs(120);
 const BROKEN_PAUSE: Duration = Duration::from_secs(60);
 const IDLE_CHECK: Duration = Duration::from_secs(5);
 const MAX_REFERENCE_TEXT: u64 = 2048;
+/// After the last sound, the room may still carry it to the microphone this long.
+pub const ECHO_TAIL: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -289,6 +291,9 @@ struct Shared {
     /// [`Speaker::level`] as `f32` bits.
     level: AtomicU32,
     speaking: AtomicBool,
+    /// When the last reply went quiet, in ms after `epoch`; 0 before the first.
+    quiet_at: AtomicU64,
+    epoch: Option<Instant>,
     /// The socket of the running request, shut down to interrupt it.
     socket: Mutex<Option<TcpStream>>,
 }
@@ -317,7 +322,10 @@ impl Speaker {
     /// Starts the speech thread. `notice` hears why a voice was skipped, once per reason.
     pub fn new(paths: Paths, notice: impl Fn(String) + Send + 'static) -> std::io::Result<Self> {
         let (jobs, inbox) = mpsc::channel();
-        let shared = Arc::new(Shared::default());
+        let shared = Arc::new(Shared {
+            epoch: Some(Instant::now()),
+            ..Shared::default()
+        });
         let worker = Worker {
             paths,
             shared: shared.clone(),
@@ -368,8 +376,18 @@ impl Speaker {
         f32::from_bits(self.shared.level.load(Ordering::Relaxed))
     }
 
+    /// Speaking now, or quiet for less than [`ECHO_TAIL`], so the microphone may still hear it.
     pub fn speaking(&self) -> bool {
-        self.shared.speaking.load(Ordering::Relaxed)
+        let quiet_at = self.shared.quiet_at.load(Ordering::Relaxed);
+        let quiet_for = self.shared.epoch.map(|epoch| {
+            epoch
+                .elapsed()
+                .saturating_sub(Duration::from_millis(quiet_at))
+        });
+        audible(
+            self.shared.speaking.load(Ordering::Relaxed),
+            (quiet_at > 0).then_some(quiet_for).flatten(),
+        )
     }
 
     fn send(&self, job: Job) {
@@ -472,34 +490,41 @@ impl Worker {
 
     /// The running server for `key`, started and awaited if needed; `None` once interrupted.
     fn server(&mut self, key: Key, generation: u64) -> Result<Option<&mut Sidecar>, String> {
-        let at = match self.servers.iter().position(|s| s.key == key) {
-            Some(at) => at,
-            None => {
-                // At most one VoxCPM (2.4-3.6 GB of RAM) and one Pocket (0.7 GB) at once.
-                let pocket = key.model == Model::Pocket;
-                self.servers
-                    .retain(|s| (s.key.model == Model::Pocket) != pocket);
-                let sidecar =
-                    Sidecar::spawn(key, &self.paths.server(), &self.paths.model(key.model))?;
-                self.servers.push(sidecar);
-                self.servers.len() - 1
-            }
-        };
         let shared = self.shared.clone();
         let stopped = move || shared.generation.load(Ordering::Acquire) != generation;
-        let ready = self.servers[at].wait_ready(&stopped);
-        match ready {
-            Ok(true) => {
-                let sidecar = &mut self.servers[at];
-                sidecar.last_used = Instant::now();
-                Ok(Some(sidecar))
-            }
-            Ok(false) => Ok(None),
-            Err(why) => {
-                self.servers.remove(at);
-                Err(why)
+        // A server that dies at once most likely lost its port to another program; one more try
+        // gets a fresh port.
+        for attempt in 0..2 {
+            let (at, fresh) = match self.servers.iter().position(|s| s.key == key) {
+                Some(at) => (at, false),
+                None => {
+                    // At most one VoxCPM (2.4-3.6 GB of RAM) and one Pocket (0.7 GB) at once.
+                    let pocket = key.model == Model::Pocket;
+                    self.servers
+                        .retain(|s| (s.key.model == Model::Pocket) != pocket);
+                    let sidecar =
+                        Sidecar::spawn(key, &self.paths.server(), &self.paths.model(key.model))?;
+                    self.servers.push(sidecar);
+                    (self.servers.len() - 1, true)
+                }
+            };
+            match self.servers[at].wait_ready(&stopped) {
+                Ok(true) => {
+                    let sidecar = &mut self.servers[at];
+                    sidecar.last_used = Instant::now();
+                    return Ok(Some(sidecar));
+                }
+                Ok(false) => return Ok(None),
+                Err(why) => {
+                    let died = !self.servers[at].alive();
+                    self.servers.remove(at);
+                    if !(fresh && died && attempt == 0) {
+                        return Err(why);
+                    }
+                }
             }
         }
+        Err("ses sunucusu açılamadı".into())
     }
 
     fn body(&self, kind: Kind, sentence: &str) -> Result<Vec<u8>, String> {
@@ -556,10 +581,16 @@ impl Worker {
         let Ok(body) = self.body(VOICES[voice].kind, "Merhaba.") else {
             return;
         };
+        let shared = self.shared.clone();
+        let stopped = move || shared.generation.load(Ordering::Acquire) != generation;
         // The first request loads the model; its audio is thrown away. Errors show on the reply.
         if let Ok(Some(sidecar)) = self.server(key, generation) {
             let port = sidecar.port;
-            let _ = server::speak(port, &body, &mut |_| {}, &mut |_| true);
+            let socket = &self.shared.socket;
+            let _ = server::speak(port, &body, &mut |s| hold(socket, s, &stopped), &mut |_| {
+                !stopped()
+            });
+            release(socket);
         }
     }
 
@@ -590,14 +621,13 @@ impl Worker {
                         if let Route::Server(key) = route {
                             self.broken.push((key, Instant::now()));
                         }
-                        let next = order
-                            .get(at + 1)
-                            .map_or("hiçbiri", |(i, _)| VOICES[*i].name);
+                        let broken: Vec<Key> = self.broken.iter().map(|(k, _)| *k).collect();
+                        at = next_try(&order, at, &broken);
+                        let next = order.get(at).map_or("hiçbiri", |(i, _)| VOICES[*i].name);
                         self.tell(format!(
                             "{} konuşamadı ({why}); yerine {next}.",
                             VOICES[voice].name
                         ));
-                        at += 1;
                     }
                 }
             }
@@ -609,6 +639,11 @@ impl Worker {
         }
         drop(output);
         self.shared.level.store(0, Ordering::Relaxed);
+        let since = self
+            .shared
+            .epoch
+            .map_or(1, |e| e.elapsed().as_millis().max(1) as u64);
+        self.shared.quiet_at.store(since, Ordering::Relaxed);
         self.shared.speaking.store(false, Ordering::Relaxed);
     }
 
@@ -625,9 +660,11 @@ impl Worker {
         let stopped = &move || shared.generation.load(Ordering::Acquire) != generation;
         let (speed, pitch) = (prefs.speed(), prefs.pitch());
         let Route::Server(key) = route else {
-            let (samples, rate) =
-                sapi::synthesize(sentence, speed, pitch).map_err(|e| e.to_string())?;
-            let out = open(output, rate)?;
+            let (samples, rate) = sapi::synthesize(sentence, speed, pitch, stopped)?;
+            if stopped() {
+                return Err("durduruldu".into());
+            }
+            let out = open(output, rate, stopped)?;
             out.write(&samples, &self.shared.level, stopped)
                 .map_err(|e| e.to_string())?;
             return Ok(());
@@ -642,7 +679,7 @@ impl Worker {
         let declared = (f64::from(rate) * pitch).round() as u32;
         let tempo = speed / pitch;
         let mut stretch = ((tempo - 1.0).abs() > 0.02).then(|| Stretch::new(rate, tempo));
-        let out = open(output, declared)?;
+        let out = open(output, declared, stopped)?;
         let level = &self.shared.level;
         let socket = &self.shared.socket;
         let mut failed = None;
@@ -662,19 +699,8 @@ impl Worker {
                 }
             }
         };
-        let result = server::speak(
-            port,
-            &body,
-            &mut |s| {
-                if let Ok(mut slot) = socket.lock() {
-                    *slot = s.try_clone().ok();
-                }
-            },
-            &mut sink,
-        );
-        if let Ok(mut slot) = socket.lock() {
-            *slot = None;
-        }
+        let result = server::speak(port, &body, &mut |s| hold(socket, s, stopped), &mut sink);
+        release(socket);
         if let Some(why) = failed {
             return Err(why);
         }
@@ -693,12 +719,49 @@ impl Worker {
     }
 }
 
+/// Keeps the request's socket where [`Shared::interrupt`] finds it. A stop that came while it
+/// connected found nothing to shut down, so that is done here.
+fn hold(slot: &Mutex<Option<TcpStream>>, socket: &TcpStream, stopped: &dyn Fn() -> bool) {
+    if let Ok(mut slot) = slot.lock() {
+        *slot = socket.try_clone().ok();
+    }
+    if stopped() {
+        let _ = socket.shutdown(Shutdown::Both);
+    }
+}
+
+fn release(slot: &Mutex<Option<TcpStream>>) {
+    if let Ok(mut slot) = slot.lock() {
+        *slot = None;
+    }
+}
+
+/// The next entry of `order` after `at` whose server has not failed.
+fn next_try(order: &[(usize, Route)], at: usize, broken: &[Key]) -> usize {
+    let mut next = at + 1;
+    while let Some((_, Route::Server(key))) = order.get(next)
+        && broken.contains(key)
+    {
+        next += 1;
+    }
+    next
+}
+
+/// Whether the microphone may still hear Nyx: while speaking and [`ECHO_TAIL`] after.
+fn audible(speaking: bool, quiet_for: Option<Duration>) -> bool {
+    speaking || quiet_for.is_some_and(|quiet| quiet < ECHO_TAIL)
+}
+
 /// The output at `rate`, reopened when the rate changes.
-fn open(output: &mut Option<Output>, rate: u32) -> Result<&mut Output, String> {
+fn open<'a>(
+    output: &'a mut Option<Output>,
+    rate: u32,
+    stopped: &dyn Fn() -> bool,
+) -> Result<&'a mut Output, String> {
     if output.as_ref().is_some_and(|o| o.rate != rate) {
         if let Some(old) = output.as_mut() {
             // What is still buffered is heard before the new rate starts.
-            let _ = old.drain(&|| false);
+            let _ = old.drain(stopped);
         }
         *output = None;
     }
@@ -807,6 +870,49 @@ mod tests {
             ids(&plan("nyx", &nothing, true, None, &[], &[])),
             ["windows"]
         );
+    }
+
+    #[test]
+    fn a_failed_server_is_not_tried_again_for_the_next_voices() {
+        let order = plan("nyx", &all(), true, None, &[], &[]);
+        assert_eq!(
+            ids(&order),
+            [
+                "nyx",
+                "nyx-fast",
+                "pocket-1",
+                "pocket-2",
+                "pocket-3",
+                "nyx-light",
+                "ahenk",
+                "windows"
+            ]
+        );
+        // Pocket failing skips its three other voices; VoxCPM q8 failing still tries q4, not Ahenk.
+        assert_eq!(
+            ids(&order)[next_try(&order, 1, &[Q8, POCKET_GPU])],
+            "nyx-light"
+        );
+        assert_eq!(ids(&order)[next_try(&order, 0, &[Q8])], "nyx-fast");
+        assert_eq!(
+            ids(&order)[next_try(&order, 5, &[Q8, POCKET_GPU])],
+            "windows"
+        );
+        assert_eq!(next_try(&order, 7, &[]), 8);
+        let pockets = plan("pocket-3", &all(), false, None, &[], &[]);
+        let cpu = Key {
+            model: Model::Pocket,
+            gpu: false,
+        };
+        assert_eq!(ids(&pockets)[next_try(&pockets, 0, &[cpu])], "windows");
+    }
+
+    #[test]
+    fn the_microphone_may_hear_nyx_until_the_echo_dies() {
+        assert!(audible(true, None));
+        assert!(!audible(false, None));
+        assert!(audible(false, Some(Duration::from_millis(100))));
+        assert!(!audible(false, Some(ECHO_TAIL)));
     }
 
     #[test]

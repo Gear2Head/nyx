@@ -60,6 +60,8 @@ const RAM_LIMIT: usize = 6 << 30;
 /// 40 s of 48 kHz audio for one sentence; more means the model is babbling.
 pub const MAX_AUDIO_BYTES: usize = 48_000 * 2 * 40;
 const MAX_HEAD: usize = 16 * 1024;
+/// A chunk size line is a few hex digits.
+const MAX_SIZE_LINE: usize = 64;
 
 pub struct Sidecar {
     pub key: Key,
@@ -116,7 +118,10 @@ impl Sidecar {
             if let Ok(Some(status)) = self.child.try_wait() {
                 return Err(format!("ses sunucusu kapandı: {status}"));
             }
-            if get(self.port, "/health").is_ok_and(|body| body.contains(r#""status":"ok""#)) {
+            // audio.cpp names its backend; whisper-server, which may have grabbed the port, does not.
+            if get(self.port, "/health").is_ok_and(|body| {
+                body.contains(r#""status":"ok""#) && body.contains(r#""backend""#)
+            }) {
                 self.ready = true;
                 break;
             }
@@ -196,22 +201,18 @@ pub fn speak(
     .map_err(io)?;
     socket.write_all(body).map_err(io)?;
     let mut reader = BufReader::new(socket);
-    let mut status = String::new();
-    reader.read_line(&mut status).map_err(io)?;
+    let status = line(&mut reader, MAX_HEAD)?;
     if status.split_whitespace().nth(1) != Some("200") {
         return Err(format!("HTTP {}", status.trim()));
     }
     let mut chunked = false;
     let mut head = status.len();
     loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).map_err(io)? == 0 {
+        let line = line(&mut reader, MAX_HEAD.saturating_sub(head))?;
+        if line.is_empty() {
             return Err("yanıt yarıda kesildi".into());
         }
         head += line.len();
-        if head > MAX_HEAD {
-            return Err("yanıt başlığı çok büyük".into());
-        }
         if line == "\r\n" {
             break;
         }
@@ -223,8 +224,8 @@ pub fn speak(
     let mut pcm = Pcm::default();
     if chunked {
         loop {
-            let mut size = String::new();
-            if reader.read_line(&mut size).map_err(io)? == 0 {
+            let size = line(&mut reader, MAX_SIZE_LINE)?;
+            if size.is_empty() {
                 break;
             }
             let size = usize::from_str_radix(size.trim().split(';').next().unwrap_or(""), 16)
@@ -245,6 +246,19 @@ pub fn speak(
         return Err("ses sunucusu boş ses döndü".into());
     }
     Ok(pcm.bytes)
+}
+
+/// One line of at most `max` bytes; empty at the end of the stream.
+fn line(reader: &mut BufReader<TcpStream>, max: usize) -> Result<String, String> {
+    let mut line = String::new();
+    reader
+        .take(max as u64)
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    if !line.is_empty() && !line.ends_with('\n') {
+        return Err("yanıt satırı çok uzun".into());
+    }
+    Ok(line)
 }
 
 /// Bytes to samples, a sample split across reads kept for the next.
@@ -403,6 +417,14 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n".to_vec(),
         ]));
         assert!(result.is_err());
+        let endless = format!("HTTP/1.1 200 OK\r\nX: {}", "a".repeat(MAX_HEAD * 4));
+        let (result, _) = collect(fake(vec![endless.into_bytes()]));
+        assert!(result.unwrap_err().contains("uzun"));
+        let (result, _) = collect(fake(vec![
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec(),
+            "f".repeat(1000).into_bytes(),
+        ]));
+        assert!(result.unwrap_err().contains("uzun"));
     }
 
     #[test]

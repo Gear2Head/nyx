@@ -101,6 +101,11 @@ pub fn gpu(on: bool) {
     });
 }
 
+/// Nyx is speaking, or just stopped, so the microphone may hear her own voice.
+pub fn speaking() -> bool {
+    with(|s| s.speaker.as_ref().is_some_and(Speaker::speaking))
+}
+
 pub fn enabled() -> bool {
     with(|s| s.prefs.on)
 }

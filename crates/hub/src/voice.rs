@@ -368,7 +368,7 @@ fn heard(generation: u64, event: Event) {
             });
             show(NyxState::Error, "Kübra modu henüz hazır değil.", true);
         }
-        Event::Wake { .. } => island::jump(),
+        Event::Wake { .. } => wake(crate::speech::speaking()),
         Event::State(state) => {
             let ignoring = with(|s| {
                 s.heard = Some(state);
@@ -441,6 +441,20 @@ fn heard(generation: u64, event: Event) {
             }
         }
     }
+}
+
+/// A wake word heard while Nyx speaks is most likely her own voice: its command is dropped. The
+/// hotkey and the mascot's button do not wake this way, so they still cut her off and listen.
+fn wake(speaking: bool) {
+    if !speaking {
+        return island::jump();
+    }
+    with(|s| {
+        s.ignoring = true;
+        if let Some(voice) = &s.voice {
+            voice.cancel();
+        }
+    });
 }
 
 /// Runs what was said and shows the answer.
@@ -791,6 +805,27 @@ mod tests {
         assert_eq!(mood(), Some(NyxState::Happy));
         heard(3, said("bugün hava nasıl acaba"));
         assert_eq!(mood(), Some(NyxState::Error));
+        reset();
+    }
+
+    #[test]
+    fn a_wake_word_heard_while_nyx_speaks_is_her_echo() {
+        reset();
+        with(|s| {
+            s.on = true;
+            s.generation = 1;
+        });
+        wake(true);
+        heard(1, Event::State(State::Listening));
+        heard(1, said("saat kaç"));
+        assert_eq!(mood(), None, "her own voice runs nothing");
+        heard(1, Event::State(State::Idle));
+        assert!(!with(|s| s.ignoring));
+        wake(false);
+        heard(1, Event::State(State::Listening));
+        assert_eq!(mood(), Some(NyxState::Listening));
+        heard(1, said("saat kaç"));
+        assert_eq!(mood(), Some(NyxState::Happy));
         reset();
     }
 

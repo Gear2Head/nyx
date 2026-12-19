@@ -114,9 +114,29 @@ fn fraction(text: &str) -> String {
 
 /// Markup, links and control characters out, spaces collapsed, at most [`MAX_CHARS`].
 pub fn sanitize(text: &str) -> String {
-    let mut out = String::with_capacity(text.len().min(MAX_CHARS * 4));
-    let mut tag = false;
-    for word in text.split_whitespace() {
+    // Far more than is ever spoken; bounds the tag search below.
+    let chars: Vec<char> = text.chars().take(MAX_CHARS * 8).collect();
+    let mut plain = String::with_capacity(chars.len());
+    let mut i = 0;
+    while i < chars.len() {
+        // A tag starts with a letter or a slash and closes; "< 20" is text.
+        let opens = chars[i] == '<'
+            && chars
+                .get(i + 1)
+                .is_some_and(|c| c.is_ascii_alphabetic() || *c == '/');
+        if let Some(close) = opens
+            .then(|| chars[i..].iter().position(|c| *c == '>'))
+            .flatten()
+        {
+            plain.push(' ');
+            i += close + 1;
+        } else {
+            plain.push(chars[i]);
+            i += 1;
+        }
+    }
+    let mut out = String::with_capacity(plain.len().min(MAX_CHARS * 4));
+    for word in plain.split_whitespace() {
         let lower = word.to_ascii_lowercase();
         if lower.starts_with("http://")
             || lower.starts_with("https://")
@@ -127,11 +147,8 @@ pub fn sanitize(text: &str) -> String {
         let mut kept = String::new();
         for c in word.chars() {
             match c {
-                '<' => tag = true,
-                '>' => tag = false,
-                _ if tag => {}
-                '*' | '_' | '#' | '`' | '~' | '|' | '[' | ']' | '{' | '}' | '«' | '»' | '"'
-                | '“' | '”' => {}
+                '<' | '>' | '*' | '_' | '#' | '`' | '~' | '|' | '[' | ']' | '{' | '}' | '«'
+                | '»' | '"' | '“' | '”' => {}
                 _ if c.is_control() => {}
                 _ => kept.push(c),
             }
@@ -409,6 +426,11 @@ mod tests {
             "Tamam, açtım lutheus.fun bak x"
         );
         assert_eq!(sanitize("  \u{7}  "), "");
+        assert_eq!(
+            sanitize("Sıcaklık < 20 derece, nem > 40. <br/>Bitti <a href=\"x\">link</a>"),
+            "Sıcaklık 20 derece, nem 40. Bitti link"
+        );
+        assert_eq!(sanitize("a <b yarım"), "a b yarım");
         let long = "kelime ".repeat(200);
         let cut = sanitize(&long);
         assert!(cut.chars().count() <= MAX_CHARS);

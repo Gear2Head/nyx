@@ -1,14 +1,53 @@
 //! The Windows voice (OneCore, "Microsoft Tolga" for Turkish), the last fallback: always there.
 
+use std::thread;
+use std::time::Duration;
+
+use windows::Foundation::{AsyncStatus, IAsyncOperation};
 use windows::Media::SpeechSynthesis::SpeechSynthesizer;
 use windows::Storage::Streams::DataReader;
-use windows::core::HSTRING;
+use windows::core::{HSTRING, RuntimeType};
 
 /// A sentence of Windows speech is far below this.
 const MAX_WAV: u64 = 16 << 20;
 
-/// Speaks `text` in the first Turkish voice, else the default one, into mono samples and their rate.
-pub fn synthesize(text: &str, speed: f64, pitch: f64) -> windows::core::Result<(Vec<i16>, u32)> {
+/// Speaks `text` in the first Turkish voice, else the default one, into mono samples and their
+/// rate. `stopped` cancels it.
+pub fn synthesize(
+    text: &str,
+    speed: f64,
+    pitch: f64,
+    stopped: &dyn Fn() -> bool,
+) -> Result<(Vec<i16>, u32), String> {
+    run(text, speed, pitch, stopped).map_err(|e| e.message())
+}
+
+/// Waits for `op`, polling so a stop cancels it instead of waiting it out.
+fn wait<T: RuntimeType + 'static>(
+    op: IAsyncOperation<T>,
+    stopped: &dyn Fn() -> bool,
+) -> windows::core::Result<T> {
+    loop {
+        match op.Status()? {
+            AsyncStatus::Started if stopped() => {
+                let _ = op.Cancel();
+                return Err(windows::core::Error::new(
+                    windows::core::HRESULT(-1),
+                    "durduruldu",
+                ));
+            }
+            AsyncStatus::Started => thread::sleep(Duration::from_millis(5)),
+            _ => return op.GetResults(),
+        }
+    }
+}
+
+fn run(
+    text: &str,
+    speed: f64,
+    pitch: f64,
+    stopped: &dyn Fn() -> bool,
+) -> windows::core::Result<(Vec<i16>, u32)> {
     let synth = SpeechSynthesizer::new()?;
     let turkish = SpeechSynthesizer::AllVoices()?.into_iter().find(|voice| {
         voice
@@ -21,12 +60,13 @@ pub fn synthesize(text: &str, speed: f64, pitch: f64) -> windows::core::Result<(
     let options = synth.Options()?;
     options.SetSpeakingRate(speed.clamp(0.5, 6.0))?;
     options.SetAudioPitch(pitch.clamp(0.0, 2.0))?;
-    let stream = synth
-        .SynthesizeTextToStreamAsync(&HSTRING::from(text))?
-        .join()?;
+    let stream = wait(
+        synth.SynthesizeTextToStreamAsync(&HSTRING::from(text))?,
+        stopped,
+    )?;
     let size = stream.Size()?.min(MAX_WAV);
     let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0)?)?;
-    reader.LoadAsync(size as u32)?.join()?;
+    wait(reader.LoadAsync(size as u32)?, stopped)?;
     let mut bytes = vec![0; size as usize];
     reader.ReadBytes(&mut bytes)?;
     parse_wav(&bytes).ok_or_else(|| windows::core::Error::new(windows::core::HRESULT(-1), "WAV"))
@@ -111,7 +151,8 @@ mod tests {
     #[test]
     #[ignore = "speaks through the Windows voice; run by hand"]
     fn windows_voice_speaks_turkish() {
-        let (samples, rate) = synthesize("Tamam, ışıkları kıstım.", 1.0, 1.0).expect("speech");
+        let (samples, rate) =
+            synthesize("Tamam, ışıkları kıstım.", 1.0, 1.0, &|| false).expect("speech");
         assert!(rate >= 8000);
         assert!(samples.len() > rate as usize / 2);
     }
