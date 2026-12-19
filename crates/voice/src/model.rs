@@ -21,7 +21,7 @@ pub struct Artifact {
     pub root: Option<&'static str>,
 }
 
-const VOSK: Artifact = Artifact {
+pub(crate) const VOSK: Artifact = Artifact {
     url: MODEL_URL,
     size: 36_855_784,
     sha256: "8c8d07cec1bce31add14967c16891c84152cdf76d391e33c08278119b9ea96e5",
@@ -29,7 +29,7 @@ const VOSK: Artifact = Artifact {
     root: Some("vosk-model-small-tr-0.3"),
 };
 
-const LIBRARY: Artifact = Artifact {
+pub(crate) const LIBRARY: Artifact = Artifact {
     url: "https://github.com/alphacep/vosk-api/releases/download/v0.3.45/vosk-win64-0.3.45.zip",
     size: 14_882_445,
     sha256: "f1dcc9cca460630f81ea8f71794f69c80bed6556d2a4e6237b5785e1d2dff34b",
@@ -106,6 +106,7 @@ fn download(
         file = work.join(format!("download-{index}"));
         fetch(artifact, &file)?;
         if artifact.archive {
+            check_entries(&file)?;
             run(Command::new(system_tool("tar.exe"))
                 .arg("-xf")
                 .arg(&file)
@@ -162,6 +163,37 @@ pub fn fetch(artifact: &Artifact, file: &Path) -> Result<(), VoiceError> {
     verify(file, artifact.size, artifact.sha256)
 }
 
+/// Refuses an archive with an entry that is absolute or climbs out of the folder it unpacks to.
+fn check_entries(archive: &Path) -> Result<(), VoiceError> {
+    let output = Command::new(system_tool("tar.exe"))
+        .arg("-tf")
+        .arg(archive)
+        .output()
+        .map_err(|error| VoiceError::Download(error.to_string()))?;
+    if !output.status.success() {
+        return Err(VoiceError::Download(
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ));
+    }
+    let listing = String::from_utf8_lossy(&output.stdout);
+    match listing.lines().find(|entry| !safe_entry(entry)) {
+        Some(entry) => Err(VoiceError::Download(format!(
+            "arşivde güvensiz yol: {}",
+            entry.chars().take(200).collect::<String>()
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// A relative path that stays inside the folder: no root, drive, `..` or control character.
+fn safe_entry(entry: &str) -> bool {
+    !entry.is_empty()
+        && !entry.starts_with(['/', '\\'])
+        && !entry.contains(':')
+        && !entry.chars().any(char::is_control)
+        && entry.split(['/', '\\']).all(|part| part != "..")
+}
+
 pub fn system_tool(name: &str) -> PathBuf {
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     PathBuf::from(root).join("System32").join(name)
@@ -190,18 +222,23 @@ pub fn verify(path: &Path, expected: u64, sha256: &str) -> Result<(), VoiceError
             "boyut {size}, beklenen {expected}"
         )));
     }
-    let mut hasher = Sha256::new();
-    io::copy(&mut file, &mut hasher).map_err(failed)?;
-    let digest: String = hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let digest = digest(&mut file).map_err(failed)?;
     if digest == sha256 {
         Ok(())
     } else {
         Err(VoiceError::Download(format!("özet uyuşmuyor: {digest}")))
     }
+}
+
+/// The lowercase hex SHA-256 of everything `reader` holds.
+pub fn digest(reader: &mut impl io::Read) -> io::Result<String> {
+    let mut hasher = Sha256::new();
+    io::copy(reader, &mut hasher)?;
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 #[cfg(test)]
@@ -237,6 +274,81 @@ mod tests {
         assert!(
             matches!(verify(&archive, VOSK.size, VOSK.sha256), Err(VoiceError::Download(message)) if message.starts_with("özet"))
         );
+        fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn archive_entries_must_stay_inside() {
+        for good in ["a.dll", "lib/a.dll", "dir/", "a..b/c", r"lib\a.dll"] {
+            assert!(safe_entry(good), "{good}");
+        }
+        for bad in [
+            "",
+            "/etc/x",
+            r"\x",
+            r"C:\x",
+            "C:x",
+            "../x",
+            "a/../../x",
+            r"a\..\x",
+            "..",
+            "a\nb",
+        ] {
+            assert!(!safe_entry(bad), "{bad:?}");
+        }
+    }
+
+    /// A zip of empty stored files with these names, which no archiver here would write.
+    fn zip(names: &[&str]) -> Vec<u8> {
+        let (mut body, mut directory) = (Vec::new(), Vec::new());
+        for name in names {
+            let offset = body.len() as u32;
+            // Version 20, no flags, stored, no time, CRC 0 and sizes 0: right for empty data.
+            let fields = [&20u16.to_le_bytes()[..], &[0; 22]].concat();
+            let length = (name.len() as u16).to_le_bytes();
+            body.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            body.extend_from_slice(&fields[..22]);
+            body.extend_from_slice(&length);
+            body.extend_from_slice(&[0, 0]);
+            body.extend_from_slice(name.as_bytes());
+            directory.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            directory.extend_from_slice(&20u16.to_le_bytes());
+            directory.extend_from_slice(&fields[..22]);
+            directory.extend_from_slice(&length);
+            directory.extend_from_slice(&[0; 12]);
+            directory.extend_from_slice(&offset.to_le_bytes());
+            directory.extend_from_slice(name.as_bytes());
+        }
+        let count = (names.len() as u16).to_le_bytes();
+        let mut end = 0x0605_4b50u32.to_le_bytes().to_vec();
+        end.extend_from_slice(&[0; 4]);
+        end.extend_from_slice(&count);
+        end.extend_from_slice(&count);
+        end.extend_from_slice(&(directory.len() as u32).to_le_bytes());
+        end.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        end.extend_from_slice(&[0, 0]);
+        [body, directory, end].concat()
+    }
+
+    #[test]
+    fn archives_with_unsafe_entries_are_refused() {
+        let root = std::env::temp_dir().join(format!("nyx-voice-entries-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("temp dir");
+        let good = root.join("good.zip");
+        fs::write(&good, zip(&["lib/a.dll", "b.txt"])).expect("write");
+        check_entries(&good).expect("safe archive");
+        for (index, bad) in ["../a.dll", "lib/../../a.dll", "C:/a.dll", "/a.dll"]
+            .into_iter()
+            .enumerate()
+        {
+            let archive = root.join(format!("bad-{index}.zip"));
+            fs::write(&archive, zip(&["ok.txt", bad])).expect("write");
+            assert!(
+                matches!(check_entries(&archive), Err(VoiceError::Download(message)) if message.contains("güvensiz")),
+                "{bad}"
+            );
+        }
         fs::remove_dir_all(&root).expect("cleanup");
     }
 
