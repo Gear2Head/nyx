@@ -36,14 +36,14 @@ const MAX_ALIASES: usize = 16;
 
 /// The apps the model may open. Settings, the terminal and Explorer reach deeper into the
 /// system, so only a rule match opens them.
-const LLM_APPS: &[&str] = &[
+pub(crate) const LLM_APPS: &[&str] = &[
     "chrome", "vscode", "spotify", "discord", "steam", "youtube", "edge", "firefox", "notepad",
     "calc", "whatsapp", "telegram", "obs",
 ];
 
 /// Every command the model may answer, and "none". `scene.apply` is left out: scene names change
 /// at runtime and the rules already match them.
-pub const INTENTS: &[&str] = &[
+pub(crate) const INTENTS: &[&str] = &[
     "light.on",
     "light.off",
     "light.color",
@@ -160,35 +160,49 @@ struct Job {
     ticket: u64,
 }
 
-/// What the model's thread finds when it looks for work.
-enum Next {
-    Job(Job),
+/// What a worker thread finds when it looks for work.
+pub(crate) enum Next<T> {
+    Job(T),
     /// Nothing came within the wait: time to unload.
     Idle,
     Quit,
 }
 
-/// The one sentence waiting for the model. A newer one replaces it, so a burst of sentences
+/// The one job waiting for a worker thread. A newer one replaces it, so a burst of sentences
 /// never queues answers nobody waits for.
-#[derive(Default)]
-struct Pending {
-    state: Mutex<(Option<Job>, bool)>,
+pub(crate) struct Pending<T> {
+    state: Mutex<(Option<T>, bool)>,
     wake: Condvar,
 }
 
-impl Pending {
-    fn put(&self, job: Job) {
+impl<T> Default for Pending<T> {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new((None, false)),
+            wake: Condvar::new(),
+        }
+    }
+}
+
+impl<T> Pending<T> {
+    pub(crate) fn put(&self, job: T) {
         self.lock().0 = Some(job);
         self.wake.notify_one();
     }
 
-    fn quit(&self) {
+    pub(crate) fn quit(&self) {
         self.lock().1 = true;
         self.wake.notify_one();
     }
 
-    /// Waits for a sentence or the end, for ever or at most `wait`.
-    fn next(&self, wait: Option<Duration>) -> Next {
+    /// A newer job or the end waits, so the one under way may be dropped.
+    pub(crate) fn waiting(&self) -> bool {
+        let state = self.lock();
+        state.0.is_some() || state.1
+    }
+
+    /// Waits for a job or the end, for ever or at most `wait`.
+    pub(crate) fn next(&self, wait: Option<Duration>) -> Next<T> {
         let deadline = wait.map(|wait| Instant::now() + wait);
         let mut state = self.lock();
         loop {
@@ -217,13 +231,13 @@ impl Pending {
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, (Option<Job>, bool)> {
+    fn lock(&self) -> MutexGuard<'_, (Option<T>, bool)> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 struct Worker {
-    pending: Arc<Pending>,
+    pending: Arc<Pending<Job>>,
     thread: JoinHandle<()>,
 }
 
@@ -271,7 +285,7 @@ pub fn stop() {
 }
 
 /// Joins `thread` if it ends within `wait`; `false` when it is left running.
-fn finish(thread: JoinHandle<()>, wait: Duration) -> bool {
+pub(crate) fn finish(thread: JoinHandle<()>, wait: Duration) -> bool {
     let deadline = Instant::now() + wait;
     while !thread.is_finished() {
         if Instant::now() >= deadline {
@@ -284,7 +298,7 @@ fn finish(thread: JoinHandle<()>, wait: Duration) -> bool {
 }
 
 fn start() -> Option<Worker> {
-    let pending = Arc::new(Pending::default());
+    let pending = Arc::new(Pending::<Job>::default());
     let jobs = pending.clone();
     let thread = thread::Builder::new()
         .name("nyx-llm".into())
@@ -380,6 +394,17 @@ fn action(answer: &str, aliases: &BTreeMap<String, String>) -> Option<Action> {
         return None;
     }
     let Answer { intent, slot } = serde_json::from_str(answer.trim()).ok()?;
+    checked(&intent, &slot, aliases)
+}
+
+/// The command `intent` with `slot` stands for, checked like a rule match; `None` for "none" and
+/// anything unknown or not allowed. Any model's answer goes through here.
+pub(crate) fn checked(
+    intent: &str,
+    slot: &str,
+    aliases: &BTreeMap<String, String>,
+) -> Option<Action> {
+    let intent = intent.to_owned();
     let slot = slot.trim();
     if !INTENTS.contains(&intent.as_str())
         || slot.chars().count() > MAX_SLOT
@@ -590,7 +615,7 @@ mod tests {
 
     #[test]
     fn a_newer_sentence_replaces_one_still_waiting() {
-        let pending = Pending::default();
+        let pending = Pending::<Job>::default();
         assert!(matches!(
             pending.next(Some(Duration::from_millis(10))),
             Next::Idle
@@ -605,7 +630,7 @@ mod tests {
             matches!(pending.next(None), Next::Quit),
             "the end comes first"
         );
-        let pending = Arc::new(Pending::default());
+        let pending = Arc::new(Pending::<Job>::default());
         let waiting = pending.clone();
         let taker =
             thread::spawn(move || matches!(waiting.next(None), Next::Job(j) if j.ticket == 7));

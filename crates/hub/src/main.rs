@@ -3,6 +3,7 @@
 
 #![windows_subsystem = "windows"]
 
+mod cloud;
 mod command;
 mod guess;
 mod island;

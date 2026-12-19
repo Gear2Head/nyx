@@ -35,6 +35,8 @@ pub struct HubPrefs {
     pub sites: BTreeMap<String, String>,
     /// Spoken replies: on or off, the voice, its speed and pitch.
     pub speech: nyx_tts::Prefs,
+    /// Which signed-in CLI helps with sentences Nyx cannot map; off unless the user chooses.
+    pub cloud: crate::cloud::Provider,
 }
 
 impl Default for HubPrefs {
@@ -45,6 +47,7 @@ impl Default for HubPrefs {
             mascot: Skin::Crescent,
             sites: crate::site::default_aliases(),
             speech: nyx_tts::Prefs::default(),
+            cloud: crate::cloud::Provider::Off,
         }
     }
 }
