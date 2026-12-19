@@ -1,6 +1,6 @@
 # Nyx: what is left
 
-Last updated: 2026-12-19. `main` passes all checks: fmt, clippy `-D warnings`, `cargo test --workspace` (386 tests) and `cargo test-hub`.
+Last updated: 2026-12-19. `main` passes all checks: fmt, clippy `-D warnings`, `cargo test --workspace` (400 tests) and `cargo test-hub` (54).
 
 ## Done (on main)
 - Light: Lantern's light code is moved into Nyx. The screen colour fix (OKLCh hue and GPU mip in linear light) is in.
@@ -19,6 +19,8 @@ Last updated: 2026-12-19. `main` passes all checks: fmt, clippy `-D warnings`, `
   - the 800×136 panel: media, calendar, system and volume;
   - the 400×42 music bar and the 340×34 peek pill;
   - the crescent-and-orbit mascot (idle, blink) and the new logo `nyx.ico`.
+- Light reconnect fix: a saved light is dialled with its address type, looked for with a short background scan when Windows cannot find it, kept up with `MaintainConnection`; no more "Unut" before closing.
+- Island polish: one accent, Geist fonts, fade-in content, 840×136 panel with a 64 px centre mascot (10 states), CPU/RAM/Disk rings that open a 204 px detail row, music notch 100×8 (album dot + 3 bars on the speaker peak), music bar 2.4 s on song start and pill 2 s on song change. Screenshots: `ISLAND_SHOTS=<dir> cargo test -p nyx --features fake-light --target-dir target/test island_shots`.
 
 ## In progress
 - [ ] **Speech (`crates/tts`)**: work-in-progress commit on the `tts` branch, worktree `C:/Projects/nyx-wt/tts`.
@@ -65,6 +67,8 @@ Last updated: 2026-12-19. `main` passes all checks: fmt, clippy `-D warnings`, `
   - Wake word or hotkey → command → intent → action → spoken reply.
   - The island mascot: Listening, Thinking and Speaking states, plus a "Dinliyorum…" pill. The mouth follows the speech envelope.
   - When a game or fullscreen app is in front, call `set_gpu(false)`: Pocket on CPU and Vosk.
+- [ ] **Desktop mate + skins** (decisions agreed 2026-12-19): clicking the centre mascot starts listening (`Island.mic()` is wired but empty until voice is in the hub); a summoned mascot drops out of the notch with speech bubbles and goes back after 6 s idle; a 32×32 pixel-art anime girl skin (Aseprite) switchable in settings; new `crates/mate`.
+- [ ] Island leftovers from the polish: GPU ring and temperature (no data source yet); follow a default speaker change without an error (IMMNotificationClient).
 - [ ] **seda-v0.1** (sherpa-onnx, CPU, streaming) as the command fallback when the GPU is busy: 80 % intent accuracy against 57 % for Vosk. The model is already in `%LOCALAPPDATA%\GearTech\Nyx\models\seda-v0.1`.
 - [ ] Look into why Vosk sometimes hears a different wake word (Nyx vs Kubra) on the same recording.
 - [ ] **Commands and actions:** light, mode, scene, apps (Chrome, VS Code), YouTube search, media, volume.
