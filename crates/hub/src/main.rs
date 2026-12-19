@@ -73,6 +73,7 @@ fn run(options: &Options) -> Result<(), String> {
     shell::start_light(source, LANTERN)?;
     island::start(prefs.clone());
     speech::start(prefs.clone());
+    nyx_clip::start(prefs.with_file_name("clip.json"), shell::clip_changed);
     voice::start(prefs);
     if !options.tray {
         shell::open(None);
@@ -82,6 +83,7 @@ fn run(options: &Options) -> Result<(), String> {
     shell::close();
     voice::stop();
     speech::end();
+    nyx_clip::stop();
     island::stop();
     let saved = App::stop();
     looped.map_err(|e| format!("Uygulama beklenmedik şekilde durdu: {e}"))?;

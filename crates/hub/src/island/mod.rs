@@ -5,8 +5,10 @@
 
 pub mod clock;
 mod front;
+mod girl;
 mod hover;
 mod layered;
+mod mate;
 mod media;
 mod meter;
 mod rest;
@@ -36,7 +38,11 @@ use windows::Win32::{
     },
 };
 
-use crate::{platform, settings::HubPrefs};
+use crate::{
+    platform,
+    settings::{HubPrefs, Skin},
+};
+use girl::Sprite;
 use hover::{DWELL, DWELL_OVER_TABS, Do, Hover, Input, IslandState, LINGER};
 use layered::{Event, Layered};
 pub use media::Button;
@@ -72,6 +78,8 @@ const FREE_AFTER: Duration = Duration::from_secs(10);
 const SAMPLE_EVERY: Duration = Duration::from_secs(1);
 /// The eyes close for this long, and open as long again.
 const BLINK: Duration = Duration::from_millis(110);
+/// The height the panel gives the pixel girl's frame, in DIP.
+const GIRL_SLOT: f32 = 100.0;
 
 /// The opacity fade that replaces motion when Windows animations are off.
 #[derive(Clone, Copy)]
@@ -175,6 +183,10 @@ struct Live {
     timeline: Cell<Option<Timeline>>,
     /// Runs only while the panel is open.
     volume: RefCell<Option<Volume>>,
+    /// The panel's pixel girl, only while the panel shows her.
+    girl: RefCell<Option<Sprite>>,
+    /// Her next frame while the panel shows her and reduced motion stops the pulse.
+    girl_frames: Timer,
     /// Ends the full-screen hooks when dropped.
     _front: Option<front::Watch>,
 }
@@ -183,6 +195,8 @@ thread_local! {
     static LIVE: RefCell<Option<Rc<Live>>> = const { RefCell::new(None) };
     static PREFS: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     static ON: Cell<bool> = const { Cell::new(false) };
+    /// The girl skin is chosen.
+    static GIRL: Cell<bool> = const { Cell::new(false) };
     /// Something the island could not do that the settings page should say.
     static NOTE: RefCell<String> = const { RefCell::new(String::new()) };
     /// The volume's failure is told once per run, not at every opening.
@@ -195,7 +209,9 @@ fn live() -> Option<Rc<Live>> {
 
 /// Reads the choice kept at `prefs` and shows the island when it is on.
 pub fn start(prefs: PathBuf) {
-    let on = HubPrefs::load(&prefs).island;
+    let chosen = HubPrefs::load(&prefs);
+    let on = chosen.island;
+    GIRL.set(chosen.mascot == Skin::Girl);
     PREFS.set(Some(prefs));
     let shown = if on { create() } else { Ok(()) };
     ON.set(on && shown.is_ok());
@@ -221,14 +237,29 @@ pub fn set_enabled(on: bool) -> Result<(), String> {
         destroy();
     }
     ON.set(on);
-    save(on)
+    save(|prefs| prefs.island = on)
 }
 
-fn save(on: bool) -> Result<(), String> {
+/// Whether the pixel girl is the mascot.
+pub fn girl() -> bool {
+    GIRL.get()
+}
+
+/// Dresses Nyx in `skin` and keeps the choice once it holds.
+pub fn set_skin(skin: Skin) -> Result<(), String> {
+    GIRL.set(skin == Skin::Girl);
+    if skin != Skin::Girl {
+        mate::dismiss();
+    }
+    with_live(schedule);
+    save(|prefs| prefs.mascot = skin)
+}
+
+fn save(change: impl FnOnce(&mut HubPrefs)) -> Result<(), String> {
     let path = PREFS.with_borrow(Clone::clone);
     let saved = path.map_or(Ok(()), |path| {
         let mut prefs = HubPrefs::load(&path);
-        prefs.island = on;
+        change(&mut prefs);
         prefs.save(&path)
     });
     saved.map_err(|e| format!("Seçim kaydedilemedi ({e}), Nyx yeniden açılınca eski haline döner."))
@@ -236,6 +267,7 @@ fn save(on: bool) -> Result<(), String> {
 
 /// Frees the island, at the end or when it is turned off.
 pub fn stop() {
+    mate::dismiss();
     destroy();
 }
 
@@ -260,6 +292,8 @@ fn create() -> Result<(), String> {
     bind(&window);
     let media = Media::start(deliver).map_err(|e| failed(&e))?;
     window.show().map_err(|e| failed(&e))?;
+    // The island's full-screen hooks tell the desktop mate too, and take the one slot from hers.
+    mate::release_watch();
     let live = Rc::new(Live {
         window,
         layered,
@@ -293,6 +327,8 @@ fn create() -> Result<(), String> {
         track: RefCell::new(None),
         timeline: Cell::new(None),
         volume: RefCell::new(None),
+        girl: RefCell::new(None),
+        girl_frames: Timer::default(),
         // Without the hooks the island only stays over full-screen windows.
         _front: front::Watch::start(covered),
     });
@@ -316,15 +352,18 @@ fn destroy() {
         &live.tick,
         &live.blink,
         &live.pulse,
+        &live.girl_frames,
     ] {
         timer.stop();
     }
     live.volume.take();
     live.meter.take();
+    live.girl.take();
     live.layered.frames(false);
     // Nothing is left to hide if this fails, because the window is dropped next.
     let _ = live.window.hide();
     drop(live);
+    mate::watch_alone();
     NOTE.set(String::new());
     VOLUME_NOTED.set(false);
     nyx_light::win::trim_memory();
@@ -677,6 +716,7 @@ fn frame(live: &Live) -> bool {
     show_shape(live);
     if !moving {
         rest(live);
+        undress(live);
     }
     moving
 }
@@ -793,6 +833,91 @@ fn schedule(live: &Live) {
         island.set_level(-1.0);
         live.meter.replace(meter);
     }
+    dress(live, shown);
+}
+
+/// The panel's pixel girl follows the mood while the panel shows her; closed, she is dropped
+/// whole, strip and all.
+fn dress(live: &Live, shown: IslandState) {
+    let island = live.window.global::<Island>();
+    if !GIRL.get() || shown != IslandState::Panel {
+        live.girl.take();
+        live.girl_frames.stop();
+        undress(live);
+        return;
+    }
+    let mood = girl::mood(
+        island.get_nyx(),
+        island.get_listening(),
+        island.get_drowsy(),
+    );
+    let state = girl::clip(mood);
+    let now = Instant::now();
+    let mut slot = live.girl.borrow_mut();
+    let sheet = match slot.as_mut() {
+        Some(sprite) => sprite.show(state, now),
+        None => {
+            let (tier, scale) = girl::tier(GIRL_SLOT, live.layered.scale());
+            island.set_girl_scale(scale as i32);
+            Sprite::new(tier, state, now).map(|(sprite, sheet)| {
+                *slot = Some(sprite);
+                Some(sheet)
+            })
+        }
+    };
+    match (sheet, slot.as_ref()) {
+        (Ok(sheet), Some(sprite)) => {
+            wear(&island, sprite, sheet);
+            // The pulse moves her otherwise; without it she still finishes what she plays.
+            match sprite.next_due().filter(|_| live.calm) {
+                Some(due) => live.girl_frames.start(
+                    TimerMode::SingleShot,
+                    due.saturating_duration_since(now),
+                    || {
+                        with_live(|live| {
+                            let shown = if front::covered() {
+                                IslandState::Notch
+                            } else {
+                                view(live)
+                            };
+                            dress(live, shown);
+                        });
+                    },
+                ),
+                None => live.girl_frames.stop(),
+            }
+        }
+        // The bundled sheets are tested; should one still fail, the crescent stands in.
+        _ => {
+            slot.take();
+            island.set_girl(false);
+        }
+    }
+}
+
+/// Lets her last strip go once the panel no longer shows it: at once for the crescent skin, after
+/// the closing fade for hers.
+fn undress(live: &Live) {
+    let island = live.window.global::<Island>();
+    let gone = !GIRL.get() || island.get_view() != index(IslandState::Panel);
+    if gone && live.girl.borrow().is_none() && island.get_girl() {
+        island.set_girl(false);
+        island.set_girl_sheet(Image::default());
+    }
+}
+
+/// Puts the girl's frame, and her new strip if the clip changed, on the panel.
+fn wear(island: &Island<'_>, sprite: &Sprite, sheet: Option<Image>) {
+    if let Some(sheet) = sheet {
+        island.set_girl_sheet(sheet);
+        island.set_girl_size(sprite.size() as i32);
+        island.set_girl_overlay(sprite.overlay());
+        island.set_girl_anchors(sprite.anchors());
+    }
+    let (frame, dy) = sprite.frame();
+    island.set_girl_frame(frame);
+    island.set_girl_dy(dy);
+    island.set_girl(true);
 }
 
 /// One frame of the mascot and the level bars.
@@ -806,10 +931,12 @@ fn pulse(live: &Live) {
         live.level.set(level.max(0.0));
         island.set_level(level);
     }
-    let drowsy = view(live) == IslandState::Panel && live.last_input.get().elapsed() >= DROWSY;
+    let shown = view(live);
+    let drowsy = shown == IslandState::Panel && live.last_input.get().elapsed() >= DROWSY;
     if island.get_drowsy() != drowsy {
         island.set_drowsy(drowsy);
     }
+    dress(live, shown);
 }
 
 fn sample(live: &Live) {
@@ -946,6 +1073,7 @@ fn volume_failed(live: &Live, why: &str) {
 /// Shows what Nyx's voice does: `state` on the mascot, `line` under it and in the voice pill,
 /// which stays while the state is not idle.
 pub fn voice(state: NyxState, line: &str) {
+    mate::voice(state, line);
     with_live(|live| {
         let island = live.window.global::<Island>();
         island.set_nyx(state);
@@ -956,6 +1084,11 @@ pub fn voice(state: NyxState, line: &str) {
         live.rest.set(rest);
         rest_changed(live);
     });
+}
+
+/// What was heard, for the desktop mate's bubble.
+pub fn said(text: &str) {
+    mate::said(text);
 }
 
 /// The mascot jumps as a wake word is heard.
@@ -1001,6 +1134,7 @@ pub fn media(button: Button, play: Option<bool>) -> Result<(), String> {
 
 fn covered(covered: bool) {
     crate::voice::covered(covered);
+    mate::covered(covered);
     let Some(live) = live() else { return };
     live.layered.cover(covered);
     if covered {

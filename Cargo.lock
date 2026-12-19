@@ -2738,8 +2738,10 @@ dependencies = [
  "image",
  "lantern-core",
  "lantern-game",
+ "nyx-clip",
  "nyx-intent",
  "nyx-light",
+ "nyx-mate",
  "nyx-tts",
  "nyx-voice",
  "serde",
@@ -2748,6 +2750,18 @@ dependencies = [
  "sysinfo",
  "windows 0.101.0",
  "windows-core 0.101.0",
+]
+
+[[package]]
+name = "nyx-clip"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "serde",
+ "serde_json",
+ "slint",
+ "slint-build",
+ "windows 0.101.0",
 ]
 
 [[package]]
