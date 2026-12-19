@@ -2736,8 +2736,11 @@ dependencies = [
  "i-slint-backend-winit",
  "i-slint-core",
  "image",
+ "lantern-core",
  "lantern-game",
+ "nyx-intent",
  "nyx-light",
+ "nyx-voice",
  "serde",
  "serde_json",
  "slint",
@@ -2770,6 +2773,17 @@ dependencies = [
  "slint",
  "slint-build",
  "windows 0.101.0",
+]
+
+[[package]]
+name = "nyx-mate"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "serde",
+ "serde_json",
+ "slint",
+ "slint-build",
 ]
 
 [[package]]

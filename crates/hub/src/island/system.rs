@@ -1,12 +1,7 @@
 //! Processor, memory and system drive numbers for the island, read only when it asks.
 
-use std::collections::VecDeque;
-
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 use windows::{Win32::Storage::FileSystem::GetDiskFreeSpaceExW, core::HSTRING};
-
-/// The processor line keeps this many seconds.
-pub const SPARK_LEN: usize = 30;
 
 /// What the island shows; `None` until a value is really known.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -144,45 +139,6 @@ fn decimal(value: f64) -> String {
     format!("{value:.1}").replace('.', ",")
 }
 
-/// The processor load of the last [`SPARK_LEN`] seconds.
-#[derive(Debug, Default)]
-pub struct Spark(VecDeque<f32>);
-
-impl Spark {
-    pub fn push(&mut self, percent: f32) {
-        if !percent.is_finite() {
-            return;
-        }
-        if self.0.len() == SPARK_LEN {
-            self.0.pop_front();
-        }
-        self.0.push_back(percent.clamp(0.0, 100.0));
-    }
-
-    pub fn clear(&mut self) {
-        self.0.clear();
-    }
-
-    /// The line as path commands in a `width` × `height` box, the newest sample at the right.
-    /// The top is the highest load seen or 25 %, so a calm processor still shows its ripples.
-    pub fn path(&self, width: f32, height: f32) -> String {
-        if self.0.len() < 2 {
-            return String::new();
-        }
-        let top = self.0.iter().copied().fold(25.0, f32::max);
-        let step = width / (SPARK_LEN - 1) as f32;
-        let start = (SPARK_LEN - self.0.len()) as f32 * step;
-        let mut path = String::new();
-        for (i, v) in self.0.iter().enumerate() {
-            let x = start + i as f32 * step;
-            let y = height - v / top * height;
-            path += &format!("{}{x:.1} {y:.1} ", if i == 0 { 'M' } else { 'L' });
-        }
-        path.pop();
-        path
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,29 +169,6 @@ mod tests {
         assert_eq!(disk("D:", None), "D: —");
         assert_eq!(share(Some((gb, gb * 4))), Some(25.0));
         assert_eq!(share(Some((1, 0))), None);
-    }
-
-    #[test]
-    fn the_spark_keeps_the_last_30_seconds() {
-        let mut spark = Spark::default();
-        assert_eq!(spark.path(58.0, 10.0), "", "one point is no line");
-        for i in 0..40 {
-            spark.push(i as f32);
-        }
-        spark.push(f32::NAN);
-        assert_eq!(spark.0.len(), SPARK_LEN);
-        assert_eq!(spark.0.front(), Some(&10.0));
-        assert_eq!(spark.0.back(), Some(&39.0));
-        let path = spark.path(58.0, 10.0);
-        assert!(path.starts_with("M0.0 "), "{path}");
-        assert!(
-            path.ends_with("L58.0 0.0"),
-            "the peak touches the top: {path}"
-        );
-        spark.clear();
-        spark.push(150.0);
-        spark.push(0.0);
-        assert_eq!(spark.path(29.0, 10.0), "M28.0 0.0 L29.0 10.0");
     }
 
     #[test]

@@ -20,7 +20,7 @@ use std::{
 pub use crate::link::LinkState;
 use crate::{
     action::{LightAction, check_actions, effect_swatch},
-    ble::{Address, BleError, BleEvent, Radio, Sink, Transport},
+    ble::{Address, AddressType, BleError, BleEvent, Radio, Sink, Transport},
     color::{Rgb, kelvin_to_rgb, rgb},
     effects::{fade_at, gradient_at},
     link::Link,
@@ -35,6 +35,11 @@ use crate::{
 };
 
 const SCAN_WINDOW: Duration = Duration::from_secs(12);
+/// How long a wanted link waits for a scan to see it: a scan window plus time to start one.
+const HUNT_LIMIT: Duration = Duration::from_secs(14);
+/// How often a link is redialled while there is no adapter or no access. Nothing reports their
+/// return when no radio was ever found.
+const RADIO_RECHECK: Duration = Duration::from_secs(60);
 /// How long a stop waits for the last fade, so the strip is left at the base look.
 const DRAIN: Duration = Duration::from_millis(1200);
 const MAX_FOUND: usize = 64;
@@ -83,6 +88,7 @@ pub enum ApplyOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoundDevice {
     pub address: Address,
+    pub address_type: Option<AddressType>,
     pub name: String,
     pub rssi: i16,
     pub support: NameMatch,
@@ -469,7 +475,7 @@ impl Engine {
             };
         }));
         let mut core = Core::new(transport, handle.shared.clone(), LocalTime::now);
-        core.connect_known();
+        core.connect_known(Instant::now());
         core.publish();
         let worker = std::thread::Builder::new()
             .name("lantern-engine".into())
@@ -502,6 +508,15 @@ impl Drop for Engine {
     }
 }
 
+/// Why the radio scans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScanFor {
+    /// The user looks for lights; what is seen is listed.
+    User,
+    /// Only wanted links that Windows could not find are looked for; nothing is listed.
+    Saved,
+}
+
 /// The worker's state. Time is passed in, so tests need neither threads nor sleeps.
 struct Core<T> {
     transport: T,
@@ -511,6 +526,8 @@ struct Core<T> {
     attempts: u64,
     radio: Radio,
     scanning: bool,
+    /// `None` while no scan is asked for.
+    scan_for: Option<ScanFor>,
     scan_until: Option<Instant>,
     scan_error: Option<String>,
     found: Vec<FoundDevice>,
@@ -542,6 +559,7 @@ impl<T: Transport> Core<T> {
             attempts: 0,
             radio: Radio::Unknown,
             scanning: false,
+            scan_for: None,
             scan_until: None,
             scan_error: None,
             found: Vec::new(),
@@ -603,10 +621,15 @@ impl<T: Transport> Core<T> {
         self.shared.store.flush()
     }
 
-    fn connect_known(&mut self) {
+    fn connect_known(&mut self, now: Instant) {
         let known = self.shared.store.read(|s| s.devices.clone());
         for device in known.into_iter().filter(|d| d.auto_connect) {
-            self.connect(device.address);
+            if device.address_type.is_some() {
+                self.connect(device.address);
+            } else if self.want(device.address) {
+                // Windows finds a device by address alone only after a scan has seen it.
+                self.hunt(device.address, now);
+            }
         }
     }
 
@@ -624,6 +647,7 @@ impl<T: Transport> Core<T> {
                 self.found.clear();
                 self.scan_error = None;
                 self.scan_until = None;
+                self.scan_for = Some(ScanFor::User);
                 self.transport.start_scan();
             }
             Message::Scan(false) => self.stop_scan(),
@@ -652,42 +676,78 @@ impl<T: Transport> Core<T> {
     fn stop_scan(&mut self) {
         self.transport.stop_scan();
         self.scanning = false;
+        self.scan_for = None;
         self.scan_until = None;
     }
 
     fn connect(&mut self, address: Address) {
+        if self.want(address) {
+            self.stop_scan_for(address);
+            self.dial(address);
+        }
+    }
+
+    /// Dialling stops the scan, unless another wanted link still waits to be seen.
+    fn stop_scan_for(&mut self, address: Address) {
+        let mut others = self.links.iter().filter(|(a, _)| **a != address);
+        if !others.any(|(_, l)| l.hunting) {
+            self.stop_scan();
+        }
+    }
+
+    /// Marks a link as wanted. Returns whether it should be dialled now.
+    fn want(&mut self, address: Address) -> bool {
         let found = self.found.iter().find(|f| f.address == address);
-        let name = found.map(|f| f.name.clone()).or_else(|| {
-            let known = |d: &&KnownDevice| d.address == address;
-            let store = &self.shared.store;
-            store.read(|s| s.devices.iter().find(known).map(|d| d.name.clone()))
+        let saved = self.shared.store.read(|s| {
+            let mut devices = s.devices.iter();
+            let device = devices.find(|d| d.address == address);
+            device.map(|d| (d.name.clone(), d.address_type))
         });
-        let Some(name) = name else {
-            return; // Neither scanned nor known, so there is nothing to show an error on.
+        let name = found.map(|f| f.name.clone());
+        let Some(name) = name.or_else(|| saved.as_ref().map(|(n, _)| n.clone())) else {
+            return false; // Neither scanned nor known, so there is nothing to show an error on.
         };
+        let address_type = found
+            .and_then(|f| f.address_type)
+            .or(saved.and_then(|(_, t)| t));
         let link = self
             .links
             .entry(address)
             .or_insert_with(|| Link::new(name.clone()));
+        link.address_type = address_type.or(link.address_type);
         if match_name(&name) != NameMatch::Supported {
             let error = Some("unsupported device name".into());
             link.stop(LinkState::Unsupported, error);
-            return;
+            return false;
         }
         // Ready, or an attempt is already running.
-        if link.ready() || (link.wanted && link.retry_at.is_none()) {
-            return;
+        if link.ready() || (link.wanted && link.attempt != 0) {
+            return false;
         }
         link.want();
-        self.stop_scan();
-        self.dial(address);
+        true
     }
 
     fn dial(&mut self, address: Address) {
         self.attempts += 1;
         if let Some(link) = self.links.get_mut(&address) {
             link.dialling(self.attempts);
-            self.transport.connect(address, self.attempts);
+            let address_type = link.address_type;
+            self.transport.connect(address, address_type, self.attempts);
+        }
+    }
+
+    /// Scans for a wanted link that Windows could not find, so that it is dialled once seen.
+    fn hunt(&mut self, address: Address, now: Instant) {
+        let Some(link) = self.links.get_mut(&address) else {
+            return;
+        };
+        link.hunt(now + HUNT_LIMIT);
+        // A running scan of the user sees the device just as well.
+        if self.scan_for.is_none() {
+            self.scan_for = Some(ScanFor::Saved);
+            self.scan_until = None;
+            self.transport.start_scan();
         }
     }
 
@@ -706,10 +766,13 @@ impl<T: Transport> Core<T> {
     fn on_event(&mut self, event: BleEvent, now: Instant) {
         match event {
             BleEvent::Radio(radio) => {
-                let back = radio == Radio::Ready && self.radio == Radio::Off;
+                let unavailable = [Radio::Off, Radio::NoAdapter, Radio::AccessDenied];
+                let back = radio == Radio::Ready && unavailable.contains(&self.radio);
                 self.radio = radio;
                 if back {
-                    for link in self.links.values_mut().filter(|l| l.retry_at.is_some()) {
+                    // Waiting for a retry, for a scan, or for the radio itself.
+                    let waiting = |l: &&mut Link| l.wanted && !l.ready() && l.attempt == 0;
+                    for link in self.links.values_mut().filter(waiting) {
                         link.retry_at = Some(now);
                     }
                 }
@@ -719,18 +782,23 @@ impl<T: Transport> Core<T> {
                 self.scan_until = Some(now + SCAN_WINDOW);
             }
             BleEvent::ScanStopped(error) => {
+                let background = self.scan_for == Some(ScanFor::Saved);
                 self.scanning = false;
+                self.scan_for = None;
                 self.scan_until = None;
                 if let Some(BleError::Radio(radio)) = error {
                     self.radio = radio;
                 }
-                self.scan_error = error.map(|e| e.to_string());
+                if !background {
+                    self.scan_error = error.map(|e| e.to_string());
+                }
             }
             BleEvent::Seen {
                 address,
+                address_type,
                 name,
                 rssi,
-            } => self.on_seen(address, &name, rssi),
+            } => self.on_seen(address, address_type, &name, rssi),
             BleEvent::Connected {
                 address,
                 attempt,
@@ -757,8 +825,25 @@ impl<T: Transport> Core<T> {
                 attempt,
                 error,
             } => {
-                if self.current(address, attempt).is_some() {
-                    self.lose(address, error.to_string(), now);
+                let Some(link) = self.current(address, attempt) else {
+                    return;
+                };
+                let unknown = link.address_type.is_none();
+                // A light that stays unplugged is not scanned for again and again.
+                let first = link.tries == 0;
+                self.lose(address, error.to_string(), now);
+                match error {
+                    // Frequent retries cannot help; the radio coming back retries at once.
+                    BleError::Radio(Radio::NoAdapter | Radio::AccessDenied) => {
+                        if let Some(link) = self.links.get_mut(&address) {
+                            link.retry_at = Some(now + RADIO_RECHECK);
+                        }
+                    }
+                    BleError::Radio(_) => {}
+                    BleError::Unreachable if unknown || first => self.hunt(address, now),
+                    BleError::Unreachable => {}
+                    BleError::Other(_) if unknown => self.hunt(address, now),
+                    BleError::Other(_) => {}
                 }
             }
             BleEvent::Written {
@@ -785,7 +870,24 @@ impl<T: Transport> Core<T> {
         }
     }
 
-    fn on_seen(&mut self, address: Address, name: &str, rssi: i16) {
+    fn on_seen(
+        &mut self,
+        address: Address,
+        address_type: Option<AddressType>,
+        name: &str,
+        rssi: i16,
+    ) {
+        let background = self.scan_for == Some(ScanFor::Saved);
+        if let Some(link) = self.links.get_mut(&address) {
+            link.address_type = address_type.or(link.address_type);
+            if link.hunting {
+                self.stop_scan_for(address);
+                self.dial(address);
+            }
+        }
+        if background {
+            return; // The user did not ask for a list.
+        }
         if let Some(d) = self.found.iter_mut().find(|d| d.address == address) {
             // Signal strength jitters with every packet; small changes are not worth a redraw.
             if d.rssi.abs_diff(rssi) >= 6 {
@@ -802,6 +904,7 @@ impl<T: Transport> Core<T> {
         }
         self.found.push(FoundDevice {
             address,
+            address_type,
             name: name.chars().take(64).collect(),
             rssi,
             support,
@@ -809,17 +912,21 @@ impl<T: Transport> Core<T> {
     }
 
     fn on_ready(&mut self, address: Address, name: String, now: Instant) {
-        let remembered = self.update_store(|s| {
-            if !s.devices.iter().any(|d| d.address == address) {
-                s.devices.push(KnownDevice {
-                    address,
-                    name,
-                    alias: None,
-                    auto_connect: true,
-                    strip: StripProfile::default(),
-                });
-            }
-        });
+        let address_type = self.links.get(&address).and_then(|l| l.address_type);
+        let remembered =
+            self.update_store(
+                |s| match s.devices.iter_mut().find(|d| d.address == address) {
+                    Some(d) => d.address_type = address_type.or(d.address_type),
+                    None => s.devices.push(KnownDevice {
+                        address,
+                        name,
+                        alias: None,
+                        auto_connect: true,
+                        strip: StripProfile::default(),
+                        address_type,
+                    }),
+                },
+            );
         let mut frames = vec![Frame::clock((self.clock)())];
         let first = self.started.insert(address);
         let wake = first && !self.applied && self.shared.store.read(|s| s.power_on_start);
@@ -1211,6 +1318,7 @@ impl<T: Transport> Core<T> {
                 alias: None,
                 auto_connect: false,
                 strip: StripProfile::default(),
+                address_type: None,
             })
             .collect();
         let devices = known.into_iter().chain(unsaved).map(|d| {
@@ -1230,7 +1338,7 @@ impl<T: Transport> Core<T> {
         found.sort_by_key(|d| std::cmp::Reverse(d.rssi));
         let next = Snapshot {
             radio: self.radio,
-            scanning: self.scanning,
+            scanning: self.scanning && self.scan_for != Some(ScanFor::Saved),
             scan_error: self.scan_error.clone(),
             found,
             devices,

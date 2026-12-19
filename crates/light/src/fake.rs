@@ -1,7 +1,7 @@
 //! A controller without hardware, for tests and for measuring with `--features fake-light`.
 
 use lantern_core::{
-    ble::{Address, BleError, BleEvent, Sink, Transport, WriteSupport},
+    ble::{Address, AddressType, BleError, BleEvent, Sink, Transport, WriteSupport},
     engine::Engine,
     store::{KnownDevice, Store},
 };
@@ -20,7 +20,7 @@ impl Transport for Fake {
     }
     fn stop_scan(&mut self) {}
     fn disconnect(&mut self, _: Address) {}
-    fn connect(&mut self, address: Address, attempt: u64) {
+    fn connect(&mut self, address: Address, _: Option<AddressType>, attempt: u64) {
         self.attempt = attempt;
         (self.sink)(BleEvent::Connected {
             address,
@@ -52,6 +52,7 @@ pub fn start(store: Store, on_change: impl Fn() + Send + 'static) -> std::io::Re
             alias: None,
             auto_connect: true,
             strip: Default::default(),
+            address_type: Some(AddressType::Public),
         };
         engine
             .update_settings(|s| s.devices.push(lamp))

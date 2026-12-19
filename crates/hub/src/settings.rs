@@ -27,11 +27,16 @@ impl Source {
 #[serde(default)]
 pub struct HubPrefs {
     pub island: bool,
+    /// Spoken commands: the wake word, push-to-talk and the mascot's listen button.
+    pub voice: bool,
 }
 
 impl Default for HubPrefs {
     fn default() -> Self {
-        Self { island: true }
+        Self {
+            island: true,
+            voice: true,
+        }
     }
 }
 
@@ -247,8 +252,22 @@ mod tests {
         let path = HubPrefs::path(&source);
         assert_eq!(path, dir.0.join("light").join("hub.json"));
         assert!(HubPrefs::load(&path).island, "on by default");
-        HubPrefs { island: false }.save(&path).unwrap();
+        HubPrefs {
+            island: false,
+            voice: true,
+        }
+        .save(&path)
+        .unwrap();
         assert!(!HubPrefs::load(&path).island);
+        fs::write(&path, "{\"island\":false}").unwrap();
+        assert_eq!(
+            HubPrefs::load(&path),
+            HubPrefs {
+                island: false,
+                voice: true
+            },
+            "a file from before voice keeps it on"
+        );
         fs::write(&path, "{broken").unwrap();
         assert!(HubPrefs::load(&path).island);
     }

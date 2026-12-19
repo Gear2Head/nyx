@@ -164,7 +164,8 @@ impl Vad {
         }
     }
 
-    /// Feeds 16 kHz audio and returns whether speech is going on at its end.
+    /// Feeds 16 kHz audio and returns whether it held speech: going on at its end, or a segment
+    /// that ended inside it, as in a whole command pushed at once.
     pub fn push(&mut self, samples: &[i16]) -> bool {
         self.buffer.clear();
         self.buffer
@@ -172,11 +173,12 @@ impl Vad {
         let len = i32::try_from(self.buffer.len()).unwrap_or(i32::MAX);
         unsafe {
             (self.accept)(self.ptr, self.buffer.as_ptr(), len);
-            // Finished segments would pile up inside the detector; only the live state matters here.
-            if (self.empty)(self.ptr) == 0 {
+            // Finished segments would pile up inside the detector; each is cleared once seen.
+            let ended = (self.empty)(self.ptr) == 0;
+            if ended {
                 (self.clear)(self.ptr);
             }
-            (self.detected)(self.ptr) != 0
+            ended || (self.detected)(self.ptr) != 0
         }
     }
 

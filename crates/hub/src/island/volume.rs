@@ -110,18 +110,43 @@ fn run(inbox: &Receiver<Job>, me: Sender<Job>, deliver: impl Fn(Heard)) {
     unsafe { CoUninitialize() };
 }
 
+/// The default speakers' volume control, in the calling thread's apartment.
+fn endpoint() -> windows::core::Result<IAudioEndpointVolume> {
+    // SAFETY: plain COM calls in this thread's apartment.
+    unsafe {
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        devices
+            .GetDefaultAudioEndpoint(eRender, eConsole)?
+            .Activate(CLSCTX_ALL, None)
+    }
+}
+
+/// Moves the master volume by `delta` percent and answers the new one. Core Audio can block, so
+/// this runs off the main thread.
+pub fn step(delta: i32) -> Result<i32, String> {
+    // SAFETY: this thread joins the multithreaded apartment for the call and leaves it after.
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+        .ok()
+        .map_err(|e| e.message())?;
+    let moved = endpoint().and_then(|endpoint| {
+        // SAFETY: plain calls; the context outlives them. A null context lets the open panel hear it.
+        unsafe {
+            let next = scalar(percent(endpoint.GetMasterVolumeLevelScalar()?) + delta);
+            endpoint.SetMasterVolumeLevelScalar(next, &GUID::zeroed())?;
+            Ok(percent(next))
+        }
+    });
+    // SAFETY: pairs the successful CoInitializeEx above; the endpoint is gone by now.
+    unsafe { CoUninitialize() };
+    moved.map_err(|e| e.message())
+}
+
 fn serve(
     inbox: &Receiver<Job>,
     me: Sender<Job>,
     deliver: &impl Fn(Heard),
 ) -> windows::core::Result<()> {
-    // SAFETY: plain COM calls in this thread's apartment.
-    let endpoint: IAudioEndpointVolume = unsafe {
-        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        devices
-            .GetDefaultAudioEndpoint(eRender, eConsole)?
-            .Activate(CLSCTX_ALL, None)?
-    };
+    let endpoint = endpoint()?;
     let notify: IAudioEndpointVolumeCallback = Notify(me).into();
     // SAFETY: the callback lives until it is unregistered below.
     unsafe { endpoint.RegisterControlChangeNotify(&notify)? };

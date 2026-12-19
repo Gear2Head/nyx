@@ -38,6 +38,14 @@ impl TryFrom<String> for Address {
     }
 }
 
+/// Kind of an LE address. Windows reaches a device by address alone only after a scan saw it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AddressType {
+    Public,
+    Random,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Radio {
     /// Not asked yet: the radio is only touched for a scan or a connection.
@@ -52,6 +60,8 @@ pub enum Radio {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BleError {
     Radio(Radio),
+    /// Windows does not know the device or cannot reach it.
+    Unreachable,
     Other(String),
 }
 
@@ -62,6 +72,7 @@ impl fmt::Display for BleError {
             BleError::Radio(Radio::NoAdapter) => "no Bluetooth LE adapter",
             BleError::Radio(Radio::AccessDenied) => "Bluetooth access denied",
             BleError::Radio(_) => "Bluetooth is not available",
+            BleError::Unreachable => "device unreachable",
             BleError::Other(text) => text,
         })
     }
@@ -83,6 +94,8 @@ pub enum BleEvent {
     ScanStopped(Option<BleError>),
     Seen {
         address: Address,
+        /// `None` when Windows did not say.
+        address_type: Option<AddressType>,
         name: String,
         rssi: i16,
     },
@@ -115,7 +128,8 @@ pub trait Transport: Send + 'static {
     fn start_scan(&mut self);
     fn stop_scan(&mut self);
     /// Ends with `Connected` or `Lost`, at the latest after a timeout.
-    fn connect(&mut self, address: Address, attempt: u64);
+    /// `address_type` is `None` when it was never seen.
+    fn connect(&mut self, address: Address, address_type: Option<AddressType>, attempt: u64);
     /// Also abandons a running attempt. Safe to call for an unknown address.
     fn disconnect(&mut self, address: Address);
     /// On `Ok`, ends with `Written` unless the link is dropped first.

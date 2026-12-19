@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     action::{LightAction, PRESET_SCENES, Scene},
-    ble::Address,
+    ble::{Address, AddressType},
     lock,
     schedule::{Schedule, yes},
     strip::StripProfile,
@@ -38,6 +38,9 @@ pub struct KnownDevice {
     pub auto_connect: bool,
     #[serde(default)]
     pub strip: StripProfile,
+    /// Learnt from a scan; files written before it was kept have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address_type: Option<AddressType>,
 }
 
 impl KnownDevice {
@@ -517,6 +520,7 @@ pub(crate) mod tests {
         let s = store.get();
         assert_eq!(s.devices[0].address, Address(0xBE58_E300_4F84));
         assert_eq!(s.devices[0].strip, StripProfile::default());
+        assert_eq!(s.devices[0].address_type, None);
         assert_eq!(s.schedules[0].name, "Gece");
         assert_eq!(s.scenes[0].name, "Işık");
         store.update(|s| s.scenes.clear()).unwrap();
@@ -525,6 +529,23 @@ pub(crate) mod tests {
         let (again, _) = Store::open(dir.file(), Some(&legacy)).unwrap();
         assert!(again.get().scenes.is_empty());
         assert_eq!(fs::read_to_string(&legacy).unwrap(), text);
+    }
+
+    #[test]
+    fn the_address_type_survives_a_reopen_and_old_files_load_without_it() {
+        let dir = TempDir::new();
+        let old = json!({"devices": [{"id": "be:58:e3:00:4f:84", "name": "ELK-BLEDOM"}]});
+        fs::write(dir.file(), old.to_string()).unwrap();
+        let (store, problems) = Store::open(dir.file(), None).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(store.get().devices[0].address_type, None);
+        let random = Some(AddressType::Random);
+        store
+            .update(|s| s.devices[0].address_type = random)
+            .unwrap();
+        store.flush().unwrap();
+        let (again, _) = Store::open(dir.file(), None).unwrap();
+        assert_eq!(again.get().devices[0].address_type, random);
     }
 
     #[test]
