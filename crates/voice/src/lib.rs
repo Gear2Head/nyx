@@ -5,7 +5,8 @@ mod capture;
 mod engine;
 mod gate;
 mod hotkey;
-mod model;
+pub mod job;
+pub mod model;
 mod resample;
 mod silero;
 mod vosk;
@@ -25,7 +26,7 @@ pub use hotkey::{Hotkey, HotkeyError};
 pub use model::{MODEL_URL, ensure_model};
 pub use silero::Paths as VadPaths;
 pub use wake::{Thresholds, WakeWord};
-pub use whisper::Paths as WhisperPaths;
+pub use whisper::{Paths as WhisperPaths, free_vram};
 
 /// 2.56 s of 20 ms frames between capture and recognition.
 const RING: usize = 128;
