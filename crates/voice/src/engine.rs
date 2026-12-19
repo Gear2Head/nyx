@@ -146,8 +146,10 @@ struct Transcriber {
     config: CommandAsr,
     server: Server,
     vad: Option<silero::Vad>,
-    /// Silero failed to load; retried only after the next idle unload, and reported once.
+    /// Silero failed to load; retried after the next idle unload.
     vad_failed: bool,
+    /// A Silero load failure is reported once per run.
+    vad_warned: bool,
     last_used: Instant,
     /// One warning per run of server failures, so a missing server does not flood the log.
     warned: bool,
@@ -160,6 +162,7 @@ impl Transcriber {
             config,
             vad: None,
             vad_failed: false,
+            vad_warned: false,
             last_used: Instant::now(),
             warned: false,
         }
@@ -185,7 +188,10 @@ impl Transcriber {
                 Ok(vad) => self.vad = Some(vad),
                 Err(error) => {
                     self.vad_failed = true;
-                    let _ = events.send(Event::Error(error));
+                    if !self.vad_warned {
+                        self.vad_warned = true;
+                        let _ = events.send(Event::Error(error));
+                    }
                 }
             },
         }
@@ -396,7 +402,10 @@ impl Engine {
                     Some(silero) => {
                         let speaking = silero.push(frame);
                         *voiced |= speaking;
-                        (*voiced && !speaking, !*voiced)
+                        // The energy gate's end still counts, so a command too quiet or short for
+                        // Silero finishes on Vosk instead of waiting to be cancelled.
+                        let gate_end = *heard && vad == Vad::End;
+                        ((*voiced && !speaking) || gate_end, !*voiced && !*heard)
                     }
                     None => (*heard && vad == Vad::End, !*heard),
                 };

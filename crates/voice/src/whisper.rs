@@ -43,6 +43,18 @@ pub const SERVER_GPU: Artifact = Artifact {
 /// Speech longer than this is cut; the server never sees more.
 pub const MAX_AUDIO: usize = 15 * 16_000;
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a finished command waits for a server that is still loading.
+const FINISH_WAIT: Duration = Duration::from_millis(1500);
+const PAUSE_AFTER_FAILURE: Duration = Duration::from_secs(60);
+/// Above this, whisper itself judges a segment to be silence.
+const NO_SPEECH: f64 = 0.6;
+/// Subtitle credits whisper learnt from Turkish video and invents for noise.
+const HALLUCINATIONS: [&str; 4] = [
+    "altyazı",
+    "izlediğiniz için teşekkür",
+    "abone olmayı unutmayın",
+    "bir sonraki videoda görüşmek",
+];
 /// A warm GPU server answers in about 150 ms; this only catches a hung one.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(50);
@@ -110,6 +122,8 @@ pub struct Server {
     pub gpu: bool,
     running: Option<Running>,
     last_used: Instant,
+    /// After a failure whisper rests, so a broken server does not cost every command a timeout.
+    paused_until: Option<Instant>,
 }
 
 impl Server {
@@ -119,6 +133,7 @@ impl Server {
             gpu,
             running: None,
             last_used: Instant::now(),
+            paused_until: None,
         }
     }
 
@@ -129,7 +144,13 @@ impl Server {
         if !self.gpu {
             self.stop();
         }
-        if self.running.is_some() || !self.gpu || free_vram().is_some_and(|free| free < VRAM_NEEDED)
+        let paused = self
+            .paused_until
+            .is_some_and(|until| Instant::now() < until);
+        if self.running.is_some()
+            || !self.gpu
+            || paused
+            || free_vram().is_some_and(|free| free < VRAM_NEEDED)
         {
             return Ok(());
         }
@@ -158,6 +179,7 @@ impl Server {
         self.last_used = Instant::now();
         if result.is_err() {
             self.stop();
+            self.paused_until = Some(Instant::now() + PAUSE_AFTER_FAILURE);
         }
         result
     }
@@ -167,12 +189,14 @@ impl Server {
         let Some(run) = self.running.as_mut() else {
             return Ok(None);
         };
-        if !run.ready {
-            wait_ready(run)?;
+        // Still loading: this command takes Vosk's text and the server keeps warming for the next.
+        if !run.ready && !wait_ready(run, FINISH_WAIT)? {
+            return Ok(None);
         }
         let pcm = &pcm[..pcm.len().min(MAX_AUDIO)];
         let body = post(run.port, "/inference", &multipart(pcm), REQUEST_TIMEOUT)?;
-        parse(&body).map(Some)
+        let transcript = parse(&body)?;
+        Ok((!transcript.text.is_empty()).then_some(transcript))
     }
 }
 
@@ -244,29 +268,43 @@ fn job() -> Result<Job, VoiceError> {
     }
 }
 
-fn wait_ready(run: &mut Running) -> Result<(), VoiceError> {
+/// `Ok(false)` when the server is still loading after `wait`; an error once it died or overran `READY_TIMEOUT`.
+fn wait_ready(run: &mut Running, wait: Duration) -> Result<bool, VoiceError> {
+    let deadline = Instant::now() + wait;
     loop {
         if let Ok(Some(status)) = run.child.try_wait() {
             return Err(fail(format!("sunucu kapandı: {status}")));
         }
+        // whisper-server's exact reply, so another program that grabbed the port is not trusted.
         if post(run.port, "/health", &[], Duration::from_millis(500))
-            .is_ok_and(|body| body.contains("ok"))
+            .is_ok_and(|body| body.trim() == r#"{"status":"ok"}"#)
         {
             run.ready = true;
-            return Ok(());
+            return Ok(true);
         }
         if run.started.elapsed() > READY_TIMEOUT {
             return Err(fail("sunucu zamanında hazır olmadı"));
+        }
+        if Instant::now() >= deadline {
+            return Ok(false);
         }
         thread::sleep(POLL);
     }
 }
 
-/// Free local VRAM budget of the first hardware adapter, as Windows reports it to this process.
+/// Free local VRAM budget of the adapter with the most dedicated memory (the discrete GPU on a
+/// hybrid laptop), as Windows reports it to this process.
 fn free_vram() -> Option<u64> {
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
-        let adapter: IDXGIAdapter3 = factory.EnumAdapters1(0).ok()?.cast().ok()?;
+        let adapter = (0..)
+            .map_while(|index| factory.EnumAdapters1(index).ok())
+            .max_by_key(|adapter| {
+                adapter
+                    .GetDesc1()
+                    .map_or(0, |desc| desc.DedicatedVideoMemory)
+            })?;
+        let adapter: IDXGIAdapter3 = adapter.cast().ok()?;
         let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
         adapter
             .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info)
@@ -330,11 +368,23 @@ fn post(port: u16, path: &str, body: &[u8], timeout: Duration) -> Result<String,
     };
     stream.write_all(head.as_bytes()).map_err(io)?;
     stream.write_all(body).map_err(io)?;
+    // The socket timeout is per read; this deadline bounds the whole reply.
+    let deadline = Instant::now() + timeout;
     let mut response = Vec::new();
-    stream
-        .take(MAX_RESPONSE)
-        .read_to_end(&mut response)
-        .map_err(io)?;
+    let mut chunk = [0; 16 * 1024];
+    loop {
+        let read = stream.read(&mut chunk).map_err(io)?;
+        if read == 0 {
+            break;
+        }
+        response.extend_from_slice(&chunk[..read]);
+        if response.len() as u64 > MAX_RESPONSE {
+            return Err(fail("yanıt çok büyük"));
+        }
+        if Instant::now() > deadline {
+            return Err(fail("yanıt zamanında bitmedi"));
+        }
+    }
     let response = String::from_utf8_lossy(&response);
     let (head, body) = response
         .split_once("\r\n\r\n")
@@ -358,7 +408,7 @@ fn parse(body: &str) -> Result<Transcript, VoiceError> {
     if let Some(error) = value["error"].as_str() {
         return Err(fail(error.to_owned()));
     }
-    let text = value["text"]
+    let mut text = value["text"]
         .as_str()
         .ok_or_else(|| fail("yanıtta metin yok"))?
         .trim()
@@ -367,6 +417,15 @@ fn parse(body: &str) -> Result<Transcript, VoiceError> {
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
+    let lower = text.replace('I', "ı").replace('İ', "i").to_lowercase();
+    let silent = segments.iter().any(|segment| {
+        segment["no_speech_prob"]
+            .as_f64()
+            .is_some_and(|p| p > NO_SPEECH)
+    });
+    if silent || HALLUCINATIONS.iter().any(|credit| lower.contains(credit)) {
+        text.clear();
+    }
     let probabilities: Vec<f64> = segments
         .iter()
         .filter_map(|segment| segment["avg_logprob"].as_f64())
@@ -481,6 +540,22 @@ mod tests {
     }
 
     #[test]
+    fn loading_server_leaves_the_command_to_vosk() {
+        let port = fake(vec![
+            (
+                "503 Service Unavailable",
+                r#"{"status":"loading model"}"#
+            );
+            60
+        ]);
+        let mut server = adopted(port, cmd("ping -n 30 127.0.0.1"));
+        let started = Instant::now();
+        assert_eq!(server.transcribe(&[0; 1600]).expect("no error"), None);
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(server.running.as_ref().is_some_and(|run| !run.ready));
+    }
+
+    #[test]
     fn server_error_stops_the_server() {
         let port = fake(vec![
             OK,
@@ -544,5 +619,11 @@ mod tests {
         assert!(parse("<html>").is_err());
         assert!(parse(r#"{"segments":[]}"#).is_err());
         assert_eq!(parse(r#"{"text":""}"#).expect("empty").confidence, 0.0);
+        assert_eq!(
+            parse(r#"{"text":" Altyazı M.K."}"#).expect("credit").text,
+            ""
+        );
+        let silent = r#"{"text":"Sesi kıs","segments":[{"avg_logprob":0.0,"no_speech_prob":0.9}]}"#;
+        assert_eq!(parse(silent).expect("silence").text, "");
     }
 }
