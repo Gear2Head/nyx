@@ -1,4 +1,4 @@
-use std::{fs::File, io::BufWriter, path::Path, rc::Rc};
+use std::{fs::File, io::BufWriter, path::Path, rc::Rc, sync::Once};
 
 use slint::{
     ComponentHandle, PhysicalSize, PlatformError,
@@ -90,17 +90,47 @@ fn sheet(path: &Path, shots: &[Shot], bg: [u8; 3]) {
     save(path, w, h, &out);
 }
 
+thread_local! {
+    static SCREEN: Rc<MinimalSoftwareWindow> = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+}
+
+static PLATFORM: Once = Once::new();
+
+fn screen() -> Rc<MinimalSoftwareWindow> {
+    let screen = SCREEN.with(Rc::clone);
+    PLATFORM.call_once(|| {
+        slint::platform::set_platform(Box::new(Offscreen(screen.clone()))).unwrap();
+    });
+    screen
+}
+
+fn draw(screen: &MinimalSoftwareWindow, w: u32, h: u32) -> Shot {
+    screen.request_redraw();
+    let mut px = vec![Px::default(); (w * h) as usize];
+    let mut drawn = false;
+    screen.draw_if_needed(|r| {
+        r.render(&mut px, w as usize);
+        drawn = true;
+    });
+    assert!(drawn, "nothing was drawn");
+    Shot { w, h, px }
+}
+
 #[test]
-fn mate_shots() {
-    let Some(out) = std::env::var_os("MATE_SHOTS").map(std::path::PathBuf::from) else {
-        return;
+fn mate_renders_every_state_with_its_overlay() {
+    let out = std::env::var_os("MATE_SHOTS").map(std::path::PathBuf::from);
+    if let Some(dir) = &out {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let tiers: &[(Tier, i32)] = if out.is_some() {
+        &[(Tier::S32, 2), (Tier::S64, 2), (Tier::S128, 1)]
+    } else {
+        &[(Tier::S64, 2)]
     };
-    std::fs::create_dir_all(&out).unwrap();
-    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Offscreen(screen.clone()))).unwrap();
+    let screen = screen();
     let win = MateWindow::new().unwrap();
     win.show().unwrap();
-    for (tier, scale) in [(Tier::S32, 2), (Tier::S64, 2), (Tier::S128, 1)] {
+    for &(tier, scale) in tiers {
         let m = Manifest::bundled(tier).unwrap();
         let side = tier.size() * scale as u32;
         let (w, h) = ((side * 2).max(260), side * 2 + 110);
@@ -118,7 +148,6 @@ fn mate_shots() {
             }
             let dy = s.dy.clone();
             win.set_sheet(slint::Image::from_rgba8(s.pixels));
-            win.set_overlay(state.overlay().into());
             win.set_anchors(m.clip(state).anchors().into());
             win.set_level(0.7);
             let talking = state == MateState::Talking;
@@ -136,30 +165,46 @@ fn mate_shots() {
             for f in frames {
                 win.set_frame_index(f as i32);
                 win.set_frame_dy(dy[f]);
-                screen.request_redraw();
-                let mut px = vec![Px::default(); (w * h) as usize];
-                screen.draw_if_needed(|r| {
-                    r.render(&mut px, w as usize);
-                });
-                let shot = Shot { w, h, px };
+                win.set_overlay(Default::default());
+                let bare = draw(&screen, w, h);
+                win.set_overlay(state.overlay().into());
+                let shot = draw(&screen, w, h);
+                assert!(
+                    shot.px.iter().any(|p| p.a == 255),
+                    "{tier:?} {state:?} is blank"
+                );
+                let changed = bare
+                    .px
+                    .iter()
+                    .zip(&shot.px)
+                    .any(|(a, b)| a.a != b.a || a.r != b.r);
+                assert_eq!(
+                    changed,
+                    state != MateState::Walking,
+                    "{tier:?} {state:?} overlay"
+                );
                 let name = format!("{}-{state:?}-f{f}", tier.size()).to_lowercase();
-                for (bg, tag) in [(DARK, "dark"), (LIGHT, "light")] {
-                    save(
-                        &out.join(format!("{name}-{tag}.png")),
-                        w,
-                        h,
-                        &over(&shot, bg),
-                    );
+                if let Some(dir) = &out {
+                    for (bg, tag) in [(DARK, "dark"), (LIGHT, "light")] {
+                        save(
+                            &dir.join(format!("{name}-{tag}.png")),
+                            w,
+                            h,
+                            &over(&shot, bg),
+                        );
+                    }
                 }
                 shots.push(shot);
             }
         }
-        for (bg, tag) in [(DARK, "dark"), (LIGHT, "light")] {
-            sheet(
-                &out.join(format!("sheet-{}-{tag}.png", tier.size())),
-                &shots,
-                bg,
-            );
+        if let Some(dir) = &out {
+            for (bg, tag) in [(DARK, "dark"), (LIGHT, "light")] {
+                sheet(
+                    &dir.join(format!("sheet-{}-{tag}.png", tier.size())),
+                    &shots,
+                    bg,
+                );
+            }
         }
     }
 }
