@@ -5,7 +5,7 @@ use std::{cell::RefCell, collections::BTreeMap, time::Duration};
 
 use nyx_light::{
     app::{self, App},
-    ui::{AppWindow, Hub, SiteRow, VoiceRow},
+    ui::{AppWindow, Hub, Kubra, SiteRow, VoiceRow},
 };
 use slint::{CloseRequestResponse, ComponentHandle, ModelRc, Timer, VecModel};
 
@@ -149,6 +149,7 @@ fn bind(window: &AppWindow) {
         }
     });
     hub.on_download_voice(voice::download);
+    crate::kubra::bind(&window.global::<Kubra>());
     hub.on_set_command_log(voice::set_command_log);
     hub.on_clear_command_log(voice::clear_command_log);
     hub.on_open_command_log(voice::open_command_log);
@@ -238,6 +239,13 @@ fn bind(window: &AppWindow) {
 pub fn voice_changed() {
     if let Some(window) = window() {
         show_voice(&window.global::<Hub>());
+    }
+}
+
+/// Kübra's settings or log changed; the Sistem page shows them if the window is open.
+pub fn kubra_changed() {
+    if let Some(window) = window() {
+        crate::kubra::fill(&window.global::<Kubra>());
     }
 }
 

@@ -20,12 +20,16 @@ pub struct Rest {
     playing: bool,
     /// The bar or the pill, for a moment.
     show: Option<IslandState>,
-    /// Nyx's voice pill, over everything else.
+    /// Nyx's voice pill, over everything but Kübra's sheet.
     voice: bool,
+    sheet: bool,
 }
 
 impl Rest {
     pub fn view(self) -> IslandState {
+        if self.sheet {
+            return IslandState::Sheet;
+        }
         if self.voice {
             return IslandState::Live;
         }
@@ -77,6 +81,11 @@ impl Rest {
     /// Nyx listens, thinks or answers, or is done.
     pub fn voice(&mut self, on: bool) {
         self.voice = on;
+    }
+
+    /// Kübra's approval sheet comes or goes.
+    pub fn sheet(&mut self, on: bool) {
+        self.sheet = on;
     }
 
     /// The volume or the brightness changed: its pill shows for a moment, over the music's

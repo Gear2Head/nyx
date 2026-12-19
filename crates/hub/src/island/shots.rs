@@ -26,8 +26,8 @@ use super::{
     girl::Sprite,
     mate::{self, Move},
     spring::{
-        COMPACT, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, Shape,
-        VOICE,
+        COMPACT, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, SHEET,
+        Shape, VOICE,
     },
 };
 
@@ -269,7 +269,11 @@ fn island_shots() {
         ("listening", NyxState::Listening, "Dinliyorum…"),
         ("thinking", NyxState::Thinking, "Düşünüyorum…"),
         ("happy", NyxState::Happy, "Işıklar açıldı."),
-        ("error", NyxState::Error, "Kübra modu henüz hazır değil."),
+        (
+            "error",
+            NyxState::Error,
+            "Kübra kapalı; Ayarlar > Sistem'den aç.",
+        ),
         (
             "long",
             NyxState::Error,
@@ -290,6 +294,30 @@ fn island_shots() {
     i.set_nyx(NyxState::Idle);
     i.set_listening(false);
     i.set_line("".into());
+
+    // Kübra's approval sheet: waiting with İptal on the keyboard, held halfway on Onayla, a long
+    // text, and the countdown before a shutdown.
+    let (sw, sh) = outline(SHEET);
+    rig.shape(SHEET, 7);
+    let i = rig.island();
+    i.set_ask_text("«Raporlar\\eski-yedek.zip» kalıcı olarak silinecek.".into());
+    i.set_ask_left(58);
+    rig.both("kubra-sheet", sw, sh);
+    i.set_ask_held(0.55);
+    i.set_ask_focus(1);
+    i.set_ask_left(41);
+    rig.both("kubra-sheet-held", sw, sh);
+    i.set_ask_held(0.0);
+    i.set_ask_focus(0);
+    i.set_ask_text(
+        "«Lutheus Manage\\Araçlar\\çok uzun adlı bir yedekleme ve eşitleme programı.exe» programı çalıştırılacak.".into(),
+    );
+    rig.both("kubra-sheet-long", sw, sh);
+    i.set_ask_countdown(true);
+    i.set_ask_left(7);
+    i.set_ask_text("Bilgisayar 10 saniyelik geri sayımdan sonra kapanacak. Durdurmak için İptal, Esc ya da \"iptal\".".into());
+    rig.both("kubra-countdown", sw, sh);
+    i.set_ask_countdown(false);
 
     rig.shape(COMPACT, 1);
     let (w, h) = outline(COMPACT);

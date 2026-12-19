@@ -1,0 +1,133 @@
+import { Theme, Body, Note, Title } from "theme.slint";
+import { Btn, Toggle, Field, Page } from "controls.slint";
+
+// Kübra, the PC management mode: its code, switch, root folder and audit log. Rust fills it.
+export global Kubra {
+    in property <bool> on;
+    in property <bool> has-code;
+    // The code and lock state, or what a save did.
+    in property <string> status;
+    in property <string> root;
+    in property <string> note;
+    // A code is being hashed or the folder looked for.
+    in property <bool> busy;
+    // The newest audit entries, one per line.
+    in property <string> log;
+    callback set-on(bool);
+    // The typed code; Rust hashes it and keeps only the hash.
+    callback set-code(string);
+    callback set-root(string);
+    callback find-root();
+    callback clear-log();
+}
+
+// The code is typed once and never shown again: the field is masked and cleared after saving.
+component Secret {
+    callback accepted(string);
+    height: Theme.control;
+    min-width: 240px;
+    horizontal-stretch: 0;
+    accessible-role: text-input;
+    accessible-label: "Güvenlik kodu";
+    public function take() {
+        if (input.text != "") {
+            root.accepted(input.text);
+            input.text = "";
+        }
+    }
+    Rectangle {
+        border-radius: Theme.radius;
+        border-width: input.has-focus ? 2px : 1px;
+        border-color: input.has-focus ? Theme.text : Theme.edge;
+        background: Theme.window;
+        clip: true;
+        Body {
+            x: 10px;
+            width: parent.width - 20px;
+            height: 100%;
+            text: "Yeni kod";
+            color: Theme.quiet;
+            visible: input.text == "";
+        }
+        input := TextInput {
+            accessible-role: none;
+            x: 10px;
+            width: parent.width - 20px;
+            height: 100%;
+            vertical-alignment: center;
+            color: Theme.text;
+            font-size: Theme.body-size;
+            single-line: true;
+            input-type: password;
+            enabled: !Kubra.busy;
+            accepted => { root.take(); }
+        }
+    }
+}
+
+export component KubraPage inherits Page {
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    Title { text: "Sistem · Kübra"; }
+    Note { text: "\"Kübra\" deyince bilgisayar yönetimi modu dinler: kapatma, yeniden başlatma, uyku, kilit, geçici dosyalar, listedeki programları kapatma ve kök klasördeki dosyalar. Her işlem adada basılı tutarak onaylanır; kapatma, silme ve program çalıştırma önce güvenlik kodunu ister. Kurallar anlamazsa cümle yerel modele, açıksa bulut yardımına gider; kod hiçbir yere gitmez."; }
+    Body { text: Kubra.status; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    HorizontalLayout {
+        spacing: 12px;
+        code := Secret { accepted(text) => { Kubra.set-code(text); } }
+        Btn {
+            text: Kubra.busy ? "Kaydediliyor…" : "Kodu kaydet";
+            label: "Güvenlik kodunu kaydet";
+            enabled: !Kubra.busy;
+            clicked => { code.take(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "En az 4 harf ya da rakam. Rakamları tek tek söyleyebilirsin: \"dört yedi iki bir\" ile \"4721\" aynıdır. Kod saklanmaz; yalnız tuzlu özeti tutulur. Üç yanlış kod Kübra'yı 5 dakika kilitler."; }
+    HorizontalLayout {
+        padding-top: 12px;
+        Toggle {
+            text: "Kübra";
+            checked: Kubra.on;
+            enabled: Kubra.has-code;
+            toggled(on) => { Kubra.set-on(on); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: Kubra.has-code ? "Kapalıyken \"Kübra\" hiçbir şey yapmaz." : "Açmak için önce bir güvenlik kodu kaydet."; }
+    Body { text: "Kök klasör"; }
+    HorizontalLayout {
+        spacing: 12px;
+        Field {
+            label: "Kök klasör";
+            placeholder: "C:\\Kullanıcılar\\sen\\Lutheus Manage";
+            value: Kubra.root;
+            field-width: 480px;
+            accepted(text) => { Kubra.set-root(text); }
+        }
+        Btn {
+            text: "Bul";
+            label: "Lutheus Manage klasörünü ara";
+            enabled: !Kubra.busy;
+            clicked => { Kubra.find-root(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "Dosya açma, listeleme, çalıştırma ve silme yalnız bu klasörün içinde çalışır; boşken bunlar reddedilir. Enter ile kaydet, boş bırakıp Enter ile kaldır."; }
+    if Kubra.note != "": Body { text: Kubra.note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    Title { text: "Denetim günlüğü"; }
+    Note { text: "Her istek, karar ve sonuç burada; kod ve söylenen cümle yazılmaz."; }
+    Body {
+        text: Kubra.log == "" ? "Kayıt yok." : Kubra.log;
+        font-size: Theme.small-size;
+        wrap: word-wrap;
+        color: Kubra.log == "" ? Theme.quiet : Theme.text;
+        accessible-role: text;
+        accessible-label: self.text;
+    }
+    HorizontalLayout {
+        Btn { text: "Günlüğü temizle"; label: "Kübra denetim günlüğünü temizle"; clicked => { Kubra.clear-log(); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}

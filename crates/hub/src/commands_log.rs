@@ -55,6 +55,15 @@ enum Job {
 
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
+    /// Every sentence handed to [`record`] on this thread, so tests can see what reaches it.
+    #[cfg(test)]
+    static RECORDED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The sentences handed to [`record`] on this thread, taken.
+#[cfg(test)]
+pub fn recorded() -> Vec<String> {
+    RECORDED.take()
 }
 
 static WRITER: OnceLock<Option<mpsc::Sender<Job>>> = OnceLock::new();
@@ -78,6 +87,8 @@ pub fn on() -> bool {
 /// sentences call it, never the raw utterance events, so nothing said to Kübra or as her code is
 /// written.
 pub fn record(text: &str, tier: Tier, actions: &[Action]) {
+    #[cfg(test)]
+    RECORDED.with_borrow_mut(|seen| seen.push(text.to_owned()));
     if let Some(line) = line(on(), false, text, tier, actions, now()) {
         send(Job::Line(line));
     }

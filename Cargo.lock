@@ -2740,6 +2740,7 @@ dependencies = [
  "lantern-game",
  "nyx-clip",
  "nyx-intent",
+ "nyx-kubra",
  "nyx-light",
  "nyx-mate",
  "nyx-spotify",
@@ -2772,6 +2773,16 @@ dependencies = [
  "serde",
  "serde_json",
  "unicode-normalization",
+]
+
+[[package]]
+name = "nyx-kubra"
+version = "0.1.0"
+dependencies = [
+ "nyx-intent",
+ "serde",
+ "serde_json",
+ "windows 0.101.0",
 ]
 
 [[package]]

@@ -88,6 +88,14 @@ pub const PANEL: Shape = Shape {
     radius: 24.0,
 };
 
+/// Kübra's approval sheet.
+pub const SHEET: Shape = Shape {
+    width: 420.0,
+    height: 112.0,
+    shoulder: 12.0,
+    radius: 24.0,
+};
+
 /// The panel with the system details open under it.
 pub const PANEL_TALL: Shape = Shape {
     height: 204.0,

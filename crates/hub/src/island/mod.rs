@@ -54,8 +54,8 @@ use meter::Meter;
 use mixer::App;
 use rest::Rest;
 use spring::{
-    COMPACT, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, Shape,
-    VOICE,
+    COMPACT, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, SHEET,
+    Shape, VOICE,
 };
 use system::Sampler;
 use volume::{Heard, Volume};
@@ -447,6 +447,9 @@ fn bind(window: &IslandWindow) {
         });
     });
     island.on_seek(|share| with_live(|live| seek(live, share)));
+    island.on_ask_press(crate::kubra::press);
+    island.on_ask_release(crate::kubra::release);
+    island.on_ask_cancel(|| crate::kubra::cancel("İptal"));
 }
 
 /// Opens the band under the panel with the mixer or the system details, swaps one for the other,
@@ -537,7 +540,9 @@ fn with_live(f: impl FnOnce(&Live)) {
 
 /// What the island shows now.
 fn view(live: &Live) -> IslandState {
-    if live.hover.get().state() == IslandState::Panel {
+    if live.rest.get().view() == IslandState::Sheet {
+        IslandState::Sheet
+    } else if live.hover.get().state() == IslandState::Panel {
         IslandState::Panel
     } else {
         live.rest.get().view()
@@ -552,6 +557,7 @@ fn shape(view: IslandState, tall: bool) -> Shape {
         IslandState::Peek => PEEK,
         IslandState::Live => VOICE,
         IslandState::Hud => HUD,
+        IslandState::Sheet => SHEET,
         IslandState::Panel if tall => PANEL_TALL,
         IslandState::Panel => PANEL,
         _ => NOTCH,
@@ -567,6 +573,7 @@ fn index(view: IslandState) -> i32 {
         IslandState::Music => 4,
         IslandState::Live => 5,
         IslandState::Hud => 6,
+        IslandState::Sheet => 7,
         _ => 0,
     }
 }
@@ -574,8 +581,23 @@ fn index(view: IslandState) -> i32 {
 /// What the window reports; answers whether frames should keep coming.
 fn on_event(event: Event) -> bool {
     let Some(live) = live() else { return false };
+    // Kübra's sheet takes the keys, and the pointer acts only on its buttons.
+    if live.rest.get().view() == IslandState::Sheet {
+        match event {
+            Event::Frame => return frame(&live),
+            Event::Escape => crate::kubra::cancel("Esc"),
+            Event::Key(key) => crate::kubra::key(key),
+            Event::Display => {
+                crate::kubra::cancel("ekran değişti");
+                replace_later();
+            }
+            _ => {}
+        }
+        return false;
+    }
     let input = match event {
         Event::Frame => return frame(&live),
+        Event::Key(_) => return false,
         Event::Move { x, y } => Input::Move {
             x,
             y,
@@ -1283,6 +1305,54 @@ pub fn voice(state: NyxState, line: &str) {
         island.set_line(line.into());
         let mut rest = live.rest.get();
         rest.voice(state != NyxState::Idle);
+        live.rest.set(rest);
+        rest_changed(live);
+    });
+}
+
+/// Shows Kübra's approval sheet with `text`, or the countdown before a shutdown or restart, with
+/// "İptal" on the keyboard. `false` when the island is off or hidden for a full-screen window:
+/// then nothing can be approved.
+pub fn sheet(text: &str, countdown: bool) -> bool {
+    let Some(live) = live() else { return false };
+    if front::covered() {
+        return false;
+    }
+    // An open panel closes first, so the sheet is all the pointer can act on.
+    if live.hover.get().state() == IslandState::Panel {
+        step(&live, Input::Hide);
+    }
+    let island = live.window.global::<Island>();
+    island.set_ask_text(text.into());
+    island.set_ask_countdown(countdown);
+    island.set_ask_held(0.0);
+    island.set_ask_focus(0);
+    live.layered.take_escape(true);
+    live.layered.take_sheet_keys(true);
+    let mut rest = live.rest.get();
+    rest.sheet(true);
+    live.rest.set(rest);
+    rest_changed(&live);
+    true
+}
+
+/// The sheet's hold on "Onayla", 0 to 1, the seconds left and the key's button: 0 "İptal".
+pub fn sheet_shows(held: f32, left: u64, focus: i32) {
+    with_live(|live| {
+        let island = live.window.global::<Island>();
+        island.set_ask_held(held);
+        island.set_ask_left(left.min(99) as i32);
+        island.set_ask_focus(focus);
+    });
+}
+
+pub fn sheet_closed() {
+    with_live(|live| {
+        live.layered.take_sheet_keys(false);
+        live.layered
+            .take_escape(live.hover.get().state() == IslandState::Panel);
+        let mut rest = live.rest.get();
+        rest.sheet(false);
         live.rest.set(rest);
         rest_changed(live);
     });

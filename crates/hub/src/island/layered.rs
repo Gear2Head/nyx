@@ -38,6 +38,7 @@ use windows::{
             Input::KeyboardAndMouse::{
                 MOD_ALT, MOD_NOREPEAT, MOD_WIN, RegisterHotKey, ReleaseCapture, SetCapture,
                 TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, UnregisterHotKey, VK_ESCAPE,
+                VK_RETURN, VK_SPACE, VK_TAB,
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetCursorPos,
@@ -72,6 +73,9 @@ const WM_CANCELMODE: u32 = 0x001F;
 const WM_CAPTURECHANGED: u32 = 0x0215;
 const HOTKEY_TOGGLE: i32 = 1;
 const HOTKEY_ESCAPE: i32 = 2;
+/// The keys of Kübra's approval sheet, which takes no focus: their ids are 3 onwards.
+const SHEET_KEYS: [u16; 3] = [VK_TAB.0, VK_RETURN.0, VK_SPACE.0];
+const HOTKEY_SHEET: i32 = 3;
 
 /// What the window tells the island. Positions are in DIP from the bitmap's top-left corner.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,6 +90,8 @@ pub enum Event {
     Frame,
     Toggle,
     Escape,
+    /// Tab, Enter or Space while Kübra's sheet holds them, by virtual key.
+    Key(u16),
     /// Monitors, their order or their scale changed.
     Display,
 }
@@ -319,6 +325,7 @@ pub struct Layered {
     captured: Cell<bool>,
     toggle_key: bool,
     escape_key: Cell<bool>,
+    sheet_keys: Cell<bool>,
     pump: Pump,
 }
 
@@ -391,6 +398,7 @@ impl Layered {
             captured: Cell::new(false),
             toggle_key,
             escape_key: Cell::new(false),
+            sheet_keys: Cell::new(false),
             pump,
         });
         // SAFETY: the box lives until `drop` clears this slot before destroying the window.
@@ -432,6 +440,27 @@ impl Layered {
         if done.is_ok() {
             self.escape_key.set(take);
         }
+    }
+
+    /// Takes Tab, Enter and Space while Kübra's sheet shows, and gives them back after. Answers
+    /// whether all of them could be taken; a key another app holds stays with it.
+    pub fn take_sheet_keys(&self, take: bool) -> bool {
+        if self.sheet_keys.replace(take) == take {
+            return true;
+        }
+        let mut all = true;
+        for (id, key) in (HOTKEY_SHEET..).zip(SHEET_KEYS) {
+            // SAFETY: the window belongs to this thread; a key that is taken only fails.
+            let done = unsafe {
+                if take {
+                    RegisterHotKey(Some(self.hwnd), id, MOD_NOREPEAT, u32::from(key))
+                } else {
+                    UnregisterHotKey(Some(self.hwnd), id)
+                }
+            };
+            all &= done.is_ok();
+        }
+        all
     }
 
     /// Puts the part of the bitmap from `x` (DIP, centred) to `width` × `height` DIP on screen.
@@ -692,6 +721,9 @@ impl Layered {
                 let event = match wparam.0 as i32 {
                     HOTKEY_TOGGLE => Event::Toggle,
                     HOTKEY_ESCAPE => Event::Escape,
+                    id @ HOTKEY_SHEET.. => {
+                        Event::Key(*SHEET_KEYS.get((id - HOTKEY_SHEET) as usize)?)
+                    }
                     _ => return None,
                 };
                 (self.events)(event);
@@ -710,6 +742,9 @@ impl Drop for Layered {
         unsafe {
             let _ = UnregisterHotKey(Some(self.hwnd), HOTKEY_TOGGLE);
             let _ = UnregisterHotKey(Some(self.hwnd), HOTKEY_ESCAPE);
+            for id in (HOTKEY_SHEET..).take(SHEET_KEYS.len()) {
+                let _ = UnregisterHotKey(Some(self.hwnd), id);
+            }
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             let _ = DestroyWindow(self.hwnd);
             drop(Box::from_raw(self.this));
