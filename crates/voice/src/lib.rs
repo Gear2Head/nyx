@@ -152,9 +152,10 @@ impl CommandAsr {
         }
     }
 
-    /// Downloads and verifies the whisper model, the CUDA server build, sherpa-onnx and Silero (about 1.6 GB).
+    /// Downloads and verifies the whisper model, the CUDA server build, sherpa-onnx, Silero and seda.
     pub fn ensure(&self) -> Result<(), VoiceError> {
         silero::ensure(&self.vad)?;
+        seda::ensure(&self.seda)?;
         whisper::ensure(&self.whisper)
     }
 }
@@ -171,6 +172,25 @@ impl Config {
             command: Some(CommandAsr::under(&models)),
         })
     }
+}
+
+/// The bytes "Modelleri indir" fetches for spoken commands when none of it is there yet.
+pub fn download_size() -> u64 {
+    let artifacts = [
+        model::LIBRARY,
+        model::VOSK,
+        silero::LIBRARY,
+        silero::MODEL,
+        whisper::MODEL,
+        whisper::SERVER_GPU,
+        llm::MODEL,
+        llm::SERVER,
+    ];
+    artifacts
+        .iter()
+        .chain(seda::FILES.iter().map(|(_, artifact)| artifact))
+        .map(|artifact| artifact.size)
+        .sum()
 }
 
 pub fn local_app_data() -> Result<PathBuf, VoiceError> {

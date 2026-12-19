@@ -108,6 +108,8 @@ pub struct Server {
     last_used: Instant,
     /// After a failure whisper rests, so a broken server does not cost every command a timeout.
     paused_until: Option<Instant>,
+    /// Whether the run's own process listens on its port; tests stand in their fake server's.
+    owns_port: fn(&Running) -> bool,
 }
 
 impl Server {
@@ -118,6 +120,7 @@ impl Server {
             running: None,
             last_used: Instant::now(),
             paused_until: None,
+            owns_port: |run| crate::llm::listens(run.port, run.child.id()),
         }
     }
 
@@ -178,9 +181,16 @@ impl Server {
         let Some(run) = self.running.as_mut() else {
             return Ok(None);
         };
-        // Still loading: this command takes Vosk's text and the server keeps warming for the next.
-        if !run.ready && !wait_ready(run, FINISH_WAIT, READY_TIMEOUT)? {
-            return Ok(None);
+        if !run.ready {
+            // Still loading: this command takes Vosk's text and the server keeps warming for the next.
+            if !wait_ready(run, FINISH_WAIT, READY_TIMEOUT)? {
+                return Ok(None);
+            }
+            // whisper-server takes no key, and its port was free when picked but not held: a
+            // program that took it meanwhile would hear every command.
+            if !(self.owns_port)(run) {
+                return Err(fail("port başka bir programda"));
+            }
         }
         let pcm = &pcm[..pcm.len().min(MAX_AUDIO)];
         let body = post(run.port, "/inference", &multipart(pcm), REQUEST_TIMEOUT)?;
@@ -205,9 +215,6 @@ fn spawn(exe: &Path, model: &Path) -> Result<Running, VoiceError> {
             return Err(VoiceError::ModelMissing(path.to_owned()));
         }
     }
-    // shortcut: unlike llama-server, nothing proves this port stays whisper-server's; a program
-    // that takes it first would hear commands. Check its owner as `llm::listens` does once the
-    // tests use a real child instead of a fake server.
     let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .and_then(|listener| listener.local_addr())
         .map_err(|error| fail(format!("boş port yok: {error}")))?
@@ -521,6 +528,8 @@ mod tests {
             started: Instant::now(),
             ready: false,
         });
+        // The fake server is this test's own listener.
+        server.owns_port = |run| crate::llm::listens(run.port, std::process::id());
         server
     }
 
@@ -624,6 +633,22 @@ mod tests {
             server.transcribe(&[0; 1600]),
             Err(VoiceError::ModelMissing(_)) | Ok(None)
         ));
+    }
+
+    #[test]
+    fn a_server_whose_port_is_not_its_own_is_stopped() {
+        let port = fake(vec![OK; 4]);
+        let mut server = adopted(port, cmd("ping -n 30 127.0.0.1"));
+        // The real check: the ping child does not listen there, this test does.
+        server.owns_port = |run| crate::llm::listens(run.port, run.child.id());
+        assert!(
+            matches!(server.transcribe(&[0; 1600]), Err(VoiceError::Whisper(message)) if message.contains("port"))
+        );
+        assert!(server.running.is_none(), "the run is gone");
+        assert!(
+            server.paused_until.is_some(),
+            "and whisper rests before it tries again"
+        );
     }
 
     #[test]

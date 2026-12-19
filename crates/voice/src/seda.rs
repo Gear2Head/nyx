@@ -10,12 +10,66 @@ use libloading::os::windows::{
 };
 
 use crate::VoiceError;
+use crate::model::Artifact;
 use crate::whisper::Transcript;
 
 /// The release whose `c-api.h` the `Config` layout below was copied from.
 const VERSION: &str = "2.0.4";
 /// Two threads keep a game that took the GPU from losing much CPU as well.
 const THREADS: i32 = 2;
+
+/// The model files, at a pinned revision of the author's repository; sherpa-onnx comes with Silero.
+pub const FILES: [(&str, Artifact); 4] = [
+    (
+        "encoder.int8.onnx",
+        Artifact {
+            url: "https://huggingface.co/atasoglu/seda-v0.1/resolve/5cbbda1b34bde5e3004e79b137dc3871587ea282/encoder.int8.onnx",
+            size: 70_487_305,
+            sha256: "2596861911cec5ca1de31adc12a7fc983d05395434f92239f4e007eeae3a5dcc",
+            archive: false,
+            root: None,
+        },
+    ),
+    (
+        "decoder.onnx",
+        Artifact {
+            url: "https://huggingface.co/atasoglu/seda-v0.1/resolve/5cbbda1b34bde5e3004e79b137dc3871587ea282/decoder.onnx",
+            size: 2_093_081,
+            sha256: "dc28b7ae3f5e67c0daa2d51886dae2ac8287a25333f46a363f3684b3cd1220c9",
+            archive: false,
+            root: None,
+        },
+    ),
+    (
+        "joiner.int8.onnx",
+        Artifact {
+            url: "https://huggingface.co/atasoglu/seda-v0.1/resolve/5cbbda1b34bde5e3004e79b137dc3871587ea282/joiner.int8.onnx",
+            size: 259_417,
+            sha256: "b4d1cff7c410d14c85c143885954be09a6a4a076cd35d22aeba58655665582bb",
+            archive: false,
+            root: None,
+        },
+    ),
+    (
+        "tokens.txt",
+        Artifact {
+            url: "https://huggingface.co/atasoglu/seda-v0.1/resolve/5cbbda1b34bde5e3004e79b137dc3871587ea282/tokens.txt",
+            size: 5_203,
+            sha256: "f6e134fa357558d0c4ab56fbe380323c30e3d50a13fe402a68328d5a13c2236b",
+            archive: false,
+            root: None,
+        },
+    ),
+];
+
+/// Downloads the model files that are missing; sherpa-onnx itself comes with Silero.
+pub fn ensure(paths: &Paths) -> Result<(), VoiceError> {
+    for (name, artifact) in &FILES {
+        let file = paths.model.join(name);
+        crate::model::ensure(artifact, &file, &file)?;
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 pub struct Paths {
