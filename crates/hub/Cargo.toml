@@ -12,8 +12,11 @@ i-slint-core = { version = "=1.19.1", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 lantern-core = { version = "0.1.0", path = "../core" }
 lantern-game = { version = "0.1.0", path = "../game" }
+nyx-clip = { version = "0.1.0", path = "../clip" }
 nyx-intent = { version = "0.1.0", path = "../intent" }
 nyx-light = { version = "0.1.0", path = "../light" }
+nyx-mate = { version = "0.1.0", path = "../mate" }
+nyx-tts = { version = "0.1.0", path = "../tts" }
 nyx-voice = { version = "0.1.0", path = "../voice" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

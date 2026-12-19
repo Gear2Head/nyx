@@ -8,6 +8,7 @@ mod island;
 mod platform;
 mod settings;
 mod shell;
+mod speech;
 mod tray;
 mod voice;
 mod win;
@@ -71,6 +72,8 @@ fn run(options: &Options) -> Result<(), String> {
     let prefs = HubPrefs::path(&source);
     shell::start_light(source, LANTERN)?;
     island::start(prefs.clone());
+    speech::start(prefs.clone());
+    nyx_clip::start(prefs.with_file_name("clip.json"), shell::clip_changed);
     voice::start(prefs);
     if !options.tray {
         shell::open(None);
@@ -79,6 +82,8 @@ fn run(options: &Options) -> Result<(), String> {
     drop(tray);
     shell::close();
     voice::stop();
+    speech::end();
+    nyx_clip::stop();
     island::stop();
     let saved = App::stop();
     looped.map_err(|e| format!("Uygulama beklenmedik şekilde durdu: {e}"))?;

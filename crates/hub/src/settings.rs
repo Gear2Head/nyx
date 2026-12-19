@@ -29,6 +29,9 @@ pub struct HubPrefs {
     pub island: bool,
     /// Spoken commands: the wake word, push-to-talk and the mascot's listen button.
     pub voice: bool,
+    pub mascot: Skin,
+    /// Spoken replies: on or off, the voice, its speed and pitch.
+    pub speech: nyx_tts::Prefs,
 }
 
 impl Default for HubPrefs {
@@ -36,7 +39,30 @@ impl Default for HubPrefs {
         Self {
             island: true,
             voice: true,
+            mascot: Skin::Crescent,
+            speech: nyx_tts::Prefs::default(),
         }
+    }
+}
+
+/// How Nyx looks: the crescent, or the pixel girl who also comes down onto the desktop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Skin {
+    #[default]
+    Crescent,
+    Girl,
+}
+
+/// Anything but "girl" is the crescent, so a hand-edited value never costs the other choices.
+impl<'de> serde::Deserialize<'de> for Skin {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(d)?;
+        Ok(if value.as_str() == Some("girl") {
+            Skin::Girl
+        } else {
+            Skin::Crescent
+        })
     }
 }
 
@@ -252,24 +278,36 @@ mod tests {
         let path = HubPrefs::path(&source);
         assert_eq!(path, dir.0.join("light").join("hub.json"));
         assert!(HubPrefs::load(&path).island, "on by default");
-        HubPrefs {
+        let girl = HubPrefs {
             island: false,
-            voice: true,
-        }
-        .save(&path)
-        .unwrap();
-        assert!(!HubPrefs::load(&path).island);
+            mascot: Skin::Girl,
+            ..HubPrefs::default()
+        };
+        girl.save(&path).unwrap();
+        assert_eq!(HubPrefs::load(&path), girl);
         fs::write(&path, "{\"island\":false}").unwrap();
         assert_eq!(
             HubPrefs::load(&path),
             HubPrefs {
                 island: false,
-                voice: true
+                ..HubPrefs::default()
             },
-            "a file from before voice keeps it on"
+            "a file from before voice and skins keeps their defaults"
         );
         fs::write(&path, "{broken").unwrap();
         assert!(HubPrefs::load(&path).island);
+    }
+
+    #[test]
+    fn an_unknown_skin_is_the_crescent_and_keeps_the_rest() {
+        for skin in ["\"kedi\"", "5", "null", "[\"girl\"]", "\"Girl\""] {
+            let json = format!("{{\"island\":false,\"mascot\":{skin}}}");
+            let prefs: HubPrefs = serde_json::from_str(&json).unwrap();
+            assert_eq!(prefs.mascot, Skin::Crescent, "{skin}");
+            assert!(!prefs.island, "{skin}");
+        }
+        let json = serde_json::to_string(&HubPrefs::default()).unwrap();
+        assert!(json.contains("\"mascot\":\"crescent\""), "{json}");
     }
 
     #[test]

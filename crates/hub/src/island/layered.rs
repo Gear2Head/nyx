@@ -84,13 +84,22 @@ pub enum Event {
 
 /// The bitmap's size in physical pixels, for a scale, never above [`MAX_BOX`] at [`MAX_SCALE`].
 pub fn bitmap_size(scale: f32) -> (u32, u32) {
-    let scale = if scale.is_finite() {
+    pixels(scale, MAX_BOX)
+}
+
+/// A box of `dip` in physical pixels at a real monitor's scale.
+pub fn pixels(scale: f32, dip: (f32, f32)) -> (u32, u32) {
+    let scale = clamp_scale(scale);
+    let side = |dip: f32| (dip * scale).ceil() as u32;
+    (side(dip.0), side(dip.1))
+}
+
+fn clamp_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
         scale.clamp(1.0, MAX_SCALE)
     } else {
         1.0
-    };
-    let side = |dip: f32| (dip * scale).ceil() as u32;
-    (side(MAX_BOX.0), side(MAX_BOX.1))
+    }
 }
 
 /// A premultiplied pixel in the order a 32-bit Windows bitmap keeps it.
@@ -311,12 +320,28 @@ impl Layered {
         origin: (i32, i32),
         events: fn(Event) -> bool,
     ) -> Result<Rc<Self>, String> {
-        let scale = if scale.is_finite() {
-            scale.clamp(1.0, MAX_SCALE)
-        } else {
-            1.0
-        };
-        let size = bitmap_size(scale);
+        Self::make(scale, origin, MAX_BOX, true, events)
+    }
+
+    /// The desktop mate's window: `dip` large and without the island's keys.
+    pub fn mate(
+        scale: f32,
+        origin: (i32, i32),
+        dip: (f32, f32),
+        events: fn(Event) -> bool,
+    ) -> Result<Rc<Self>, String> {
+        Self::make(scale, origin, dip, false, events)
+    }
+
+    fn make(
+        scale: f32,
+        origin: (i32, i32),
+        dip: (f32, f32),
+        keys: bool,
+        events: fn(Event) -> bool,
+    ) -> Result<Rc<Self>, String> {
+        let scale = clamp_scale(scale);
+        let size = pixels(scale, dip);
         let hwnd = create_window()?;
         let pump = match Pump::start(hwnd) {
             Ok(pump) => pump,
@@ -327,15 +352,16 @@ impl Layered {
             }
         };
         // SAFETY: the window belongs to this thread; a hotkey that is taken only fails.
-        let toggle_key = unsafe {
-            RegisterHotKey(
-                Some(hwnd),
-                HOTKEY_TOGGLE,
-                MOD_WIN | MOD_ALT | MOD_NOREPEAT,
-                u32::from(b'I'),
-            )
-        }
-        .is_ok();
+        let toggle_key = keys
+            && unsafe {
+                RegisterHotKey(
+                    Some(hwnd),
+                    HOTKEY_TOGGLE,
+                    MOD_WIN | MOD_ALT | MOD_NOREPEAT,
+                    u32::from(b'I'),
+                )
+            }
+            .is_ok();
         let layered = Rc::new_cyclic(|weak: &Weak<Self>| Self {
             window: slint::Window::new(weak.clone() as Weak<dyn WindowAdapter>),
             renderer: SoftwareRenderer::new_with_repaint_buffer_type(
@@ -427,6 +453,11 @@ impl Layered {
             (at.x - x) as f32 / self.scale,
             (at.y - y) as f32 / self.scale,
         ))
+    }
+
+    /// DIP to physical pixels.
+    pub fn scale(&self) -> f32 {
+        self.scale
     }
 
     /// The bitmap's width in DIP.
