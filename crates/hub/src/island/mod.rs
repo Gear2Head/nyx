@@ -10,6 +10,8 @@ mod layered;
 mod media;
 mod meter;
 mod rest;
+#[cfg(all(test, feature = "fake-light"))]
+mod shots;
 mod spring;
 mod system;
 mod volume;
