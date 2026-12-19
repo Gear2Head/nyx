@@ -1,4 +1,5 @@
-//! Always-on wake words ("Nyx", "Kübra") and push-to-talk speech input, decoded locally with Vosk.
+//! Always-on wake words ("Nyx", "Kübra") and push-to-talk speech input, decoded locally.
+//! Vosk listens for the wake word; Silero VAD ends a command and whisper transcribes it, with Vosk as fallback.
 
 mod capture;
 mod engine;
@@ -6,21 +7,25 @@ mod gate;
 mod hotkey;
 mod model;
 mod resample;
+mod silero;
 mod vosk;
 mod wake;
+mod whisper;
 
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 
 pub use hotkey::{Hotkey, HotkeyError};
 pub use model::{MODEL_URL, ensure_model};
+pub use silero::Paths as VadPaths;
 pub use wake::{Thresholds, WakeWord};
+pub use whisper::Paths as WhisperPaths;
 
 /// 2.56 s of 20 ms frames between capture and recognition.
 const RING: usize = 128;
@@ -70,6 +75,8 @@ pub enum VoiceError {
     NoAppData(windows::core::Error),
     /// libvosk rejected audio it was given.
     Decode,
+    /// The whisper server failed; the command falls back to Vosk.
+    Whisper(String),
 }
 
 impl fmt::Display for VoiceError {
@@ -89,6 +96,7 @@ impl fmt::Display for VoiceError {
             Self::Thread(error) => write!(f, "iş parçacığı başlatılamadı: {error}"),
             Self::NoAppData(error) => write!(f, "LocalAppData klasörü bulunamadı: {error}"),
             Self::Decode => f.write_str("ses çözümlenemedi"),
+            Self::Whisper(error) => write!(f, "whisper kullanılamadı, Vosk devrede: {error}"),
         }
     }
 }
@@ -101,6 +109,37 @@ pub struct Config {
     pub library: PathBuf,
     pub hotkey: Hotkey,
     pub thresholds: Thresholds,
+    /// `None` keeps commands on Vosk and the energy gate.
+    pub command: Option<CommandAsr>,
+}
+
+/// Silero VAD ends a command and a `whisper-server` child transcribes it.
+#[derive(Debug, Clone)]
+pub struct CommandAsr {
+    pub whisper: whisper::Paths,
+    pub vad: silero::Paths,
+    /// Whisper runs on the GPU only; while this is off or VRAM is short, commands stay on Vosk.
+    /// The hub turns it off while a game runs.
+    pub gpu: bool,
+    /// The server and VAD are unloaded after this long without a command.
+    pub idle_unload: Duration,
+}
+
+impl CommandAsr {
+    pub fn under(models: &std::path::Path) -> Self {
+        Self {
+            whisper: whisper::Paths::under(models),
+            vad: silero::Paths::under(models),
+            gpu: true,
+            idle_unload: Duration::from_secs(10 * 60),
+        }
+    }
+
+    /// Downloads and verifies the whisper model, the CUDA server build, sherpa-onnx and Silero (about 1.6 GB).
+    pub fn ensure(&self) -> Result<(), VoiceError> {
+        silero::ensure(&self.vad)?;
+        whisper::ensure(&self.whisper)
+    }
 }
 
 impl Config {
@@ -112,6 +151,7 @@ impl Config {
             library: models.join(r"vosk\libvosk.dll"),
             hotkey: Hotkey::default(),
             thresholds: Thresholds::default(),
+            command: Some(CommandAsr::under(&models)),
         })
     }
 }
@@ -136,6 +176,7 @@ pub(crate) enum Input {
     HotkeyDown,
     HotkeyUp,
     Phrases(Vec<String>),
+    Gpu(bool),
     Stop,
 }
 
@@ -171,6 +212,12 @@ impl Voice {
     pub fn set_phrases(&self, phrases: Vec<String>) {
         // Fails only once the engine has stopped, when phrases no longer matter.
         let _ = self.input.send(Input::Phrases(phrases));
+    }
+
+    /// Keeps commands on Vosk and frees the GPU while `false`, e.g. while a game runs.
+    pub fn set_gpu(&self, gpu: bool) {
+        // Fails only once the engine has stopped.
+        let _ = self.input.send(Input::Gpu(gpu));
     }
 
     pub fn set_hotkey(&self, hotkey: Hotkey) -> Result<(), HotkeyError> {

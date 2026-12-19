@@ -2,43 +2,79 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use sha2::{Digest, Sha256};
 
 use crate::VoiceError;
 
 pub const MODEL_URL: &str = "https://alphacephei.com/vosk/models/vosk-model-small-tr-0.3.zip";
-const MODEL_ROOT: &str = "vosk-model-small-tr-0.3";
-const MODEL_SIZE: u64 = 36_855_784;
-const MODEL_SHA256: &str = "8c8d07cec1bce31add14967c16891c84152cdf76d391e33c08278119b9ea96e5";
+
+/// A pinned download: `root` names the folder inside an archive to keep, `None` keeps a plain file
+/// or the whole unpacked archive when `archive` is set.
+#[derive(Debug, Clone, Copy)]
+pub struct Artifact {
+    pub url: &'static str,
+    pub size: u64,
+    pub sha256: &'static str,
+    pub archive: bool,
+    pub root: Option<&'static str>,
+}
+
+const VOSK: Artifact = Artifact {
+    url: MODEL_URL,
+    size: 36_855_784,
+    sha256: "8c8d07cec1bce31add14967c16891c84152cdf76d391e33c08278119b9ea96e5",
+    archive: true,
+    root: Some("vosk-model-small-tr-0.3"),
+};
 
 /// Downloads and unpacks the Turkish model into `dir` unless it is already there.
 pub fn ensure_model(dir: &Path) -> Result<(), VoiceError> {
-    if dir.join("final.mdl").is_file() {
+    ensure(&VOSK, dir, &dir.join("final.mdl"))
+}
+
+/// Fetches `artifact` to `dest` unless `marker`, a file inside it (or `dest` itself), exists.
+pub fn ensure(artifact: &Artifact, dest: &Path, marker: &Path) -> Result<(), VoiceError> {
+    if marker.is_file() {
         return Ok(());
     }
-    if dir.exists() {
+    if dest.exists() {
         return Err(VoiceError::Download(format!(
-            "klasör var ama içinde final.mdl yok, silip tekrar dene: {}",
-            dir.display()
+            "klasör var ama içinde {} yok, silip tekrar dene: {}",
+            marker.file_name().unwrap_or_default().to_string_lossy(),
+            dest.display()
         )));
     }
-    let parent = dir
+    let parent = dest
         .parent()
-        .ok_or_else(|| VoiceError::Download(format!("üst klasör yok: {}", dir.display())))?;
-    let work = parent.join(format!(".nyx-voice-download-{}", std::process::id()));
-    let result = download(dir, &work);
+        .ok_or_else(|| VoiceError::Download(format!("üst klasör yok: {}", dest.display())))?;
+    fs::create_dir_all(parent).map_err(|error| VoiceError::Download(error.to_string()))?;
+    let name = dest.file_name().unwrap_or_default().to_string_lossy();
+    // Unique per call, so two downloads running at once never share a folder.
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
+    let work = parent.join(format!(
+        ".nyx-voice-download-{name}-{}-{call}",
+        std::process::id()
+    ));
+    let result = download(artifact, dest, marker, &work);
     // Leftovers would only waste disk; the outcome is already in `result`.
     let _ = fs::remove_dir_all(&work);
     result
 }
 
-fn download(dir: &Path, work: &Path) -> Result<(), VoiceError> {
+fn download(
+    artifact: &Artifact,
+    dest: &Path,
+    marker: &Path,
+    work: &Path,
+) -> Result<(), VoiceError> {
     let failed = |error: io::Error| VoiceError::Download(error.to_string());
     let _ = fs::remove_dir_all(work);
     let unpacked = work.join("unpacked");
     fs::create_dir_all(&unpacked).map_err(failed)?;
-    let archive = work.join("model.zip");
+    let file = work.join("download");
     // The system curl and bsdtar ship with Windows 10 and later, so no HTTP or zip code is bundled.
     run(Command::new(system_tool("curl.exe"))
         .args([
@@ -56,20 +92,36 @@ fn download(dir: &Path, work: &Path) -> Result<(), VoiceError> {
             "--speed-time",
             "30",
         ])
-        .args(["--max-filesize", &MODEL_SIZE.to_string(), "--output"])
-        .arg(&archive)
-        .arg(MODEL_URL))?;
-    verify(&archive)?;
-    run(Command::new(system_tool("tar.exe"))
-        .arg("-xf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(&unpacked))?;
-    fs::rename(unpacked.join(MODEL_ROOT), dir).map_err(failed)?;
-    if dir.join("final.mdl").is_file() {
+        .args(["--max-filesize", &artifact.size.to_string(), "--output"])
+        .arg(&file)
+        .arg(artifact.url))?;
+    verify(&file, artifact.size, artifact.sha256)?;
+    let source = if artifact.archive {
+        run(Command::new(system_tool("tar.exe"))
+            .arg("-xf")
+            .arg(&file)
+            .arg("-C")
+            .arg(&unpacked))?;
+        match artifact.root {
+            Some(root) => unpacked.join(root),
+            None => unpacked,
+        }
+    } else {
+        file
+    };
+    // A concurrent download of the same artifact may have finished first; its copy is as good.
+    if let Err(error) = fs::rename(source, dest)
+        && !marker.is_file()
+    {
+        return Err(failed(error));
+    }
+    if marker.is_file() {
         Ok(())
     } else {
-        Err(VoiceError::Download("arşivde final.mdl yok".into()))
+        Err(VoiceError::Download(format!(
+            "indirilende {} yok",
+            marker.display()
+        )))
     }
 }
 
@@ -91,13 +143,13 @@ fn run(command: &mut Command) -> Result<(), VoiceError> {
     }
 }
 
-fn verify(archive: &Path) -> Result<(), VoiceError> {
+fn verify(path: &Path, expected: u64, sha256: &str) -> Result<(), VoiceError> {
     let failed = |error: io::Error| VoiceError::Download(error.to_string());
-    let mut file = File::open(archive).map_err(failed)?;
+    let mut file = File::open(path).map_err(failed)?;
     let size = file.metadata().map_err(failed)?.len();
-    if size != MODEL_SIZE {
+    if size != expected {
         return Err(VoiceError::Download(format!(
-            "boyut {size}, beklenen {MODEL_SIZE}"
+            "boyut {size}, beklenen {expected}"
         )));
     }
     let mut hasher = Sha256::new();
@@ -107,7 +159,7 @@ fn verify(archive: &Path) -> Result<(), VoiceError> {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    if digest == MODEL_SHA256 {
+    if digest == sha256 {
         Ok(())
     } else {
         Err(VoiceError::Download(format!("özet uyuşmuyor: {digest}")))
@@ -123,7 +175,7 @@ mod tests {
     fn downloads_verifies_and_unpacks() {
         let root = std::env::temp_dir().join("nyx-voice-model-test");
         let _ = fs::remove_dir_all(&root);
-        let dir = root.join(MODEL_ROOT);
+        let dir = root.join(VOSK.root.expect("root"));
         fs::create_dir_all(&root).expect("temp dir");
         ensure_model(&dir).expect("download");
         assert!(dir.join("final.mdl").is_file());
@@ -139,13 +191,13 @@ mod tests {
         let archive = root.join("model.zip");
         fs::write(&archive, b"not a model").expect("write");
         assert!(
-            matches!(verify(&archive), Err(VoiceError::Download(message)) if message.starts_with("boyut 11"))
+            matches!(verify(&archive, VOSK.size, VOSK.sha256), Err(VoiceError::Download(message)) if message.starts_with("boyut 11"))
         );
         File::create(&archive)
-            .and_then(|file| file.set_len(MODEL_SIZE))
+            .and_then(|file| file.set_len(VOSK.size))
             .expect("sized file");
         assert!(
-            matches!(verify(&archive), Err(VoiceError::Download(message)) if message.starts_with("özet"))
+            matches!(verify(&archive, VOSK.size, VOSK.sha256), Err(VoiceError::Download(message)) if message.starts_with("özet"))
         );
         fs::remove_dir_all(&root).expect("cleanup");
     }

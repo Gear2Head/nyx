@@ -1,0 +1,629 @@
+//! Command transcription through a warm `whisper-server` child process on 127.0.0.1.
+
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
+    IDXGIAdapter3, IDXGIFactory1,
+};
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectExtendedLimitInformation, SetInformationJobObject,
+};
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows::core::Interface;
+
+use crate::VoiceError;
+use crate::model::Artifact;
+
+pub const MODEL: Artifact = Artifact {
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin",
+    size: 874_188_075,
+    sha256: "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1",
+    archive: false,
+    root: None,
+};
+pub const SERVER_GPU: Artifact = Artifact {
+    url: "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cuda-12.4.0-x64.zip",
+    size: 735_571_214,
+    sha256: "34f872ce724ca1ff0a4afca481853e5ee74250f8cb22153e499f953562846039",
+    archive: true,
+    root: None,
+};
+
+/// Speech longer than this is cut; the server never sees more.
+pub const MAX_AUDIO: usize = 15 * 16_000;
+const READY_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a finished command waits for a server that is still loading.
+const FINISH_WAIT: Duration = Duration::from_millis(1500);
+const PAUSE_AFTER_FAILURE: Duration = Duration::from_secs(60);
+/// Above this, whisper itself judges a segment to be silence.
+const NO_SPEECH: f64 = 0.6;
+/// Subtitle credits whisper learnt from Turkish video and invents for noise.
+const HALLUCINATIONS: [&str; 4] = [
+    "altyazı",
+    "izlediğiniz için teşekkür",
+    "abone olmayı unutmayın",
+    "bir sonraki videoda görüşmek",
+];
+/// A warm GPU server answers in about 150 ms; this only catches a hung one.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const POLL: Duration = Duration::from_millis(50);
+/// Turbo q8 needs about 1.3 GB of VRAM; with less free, commands stay on Vosk. Whisper on the CPU
+/// takes over 8 s per command (measured), so there is no CPU build.
+const VRAM_NEEDED: u64 = 1_800 << 20;
+/// Kills a runaway server long before it can starve the machine.
+const RAM_LIMIT: usize = 3 << 30;
+const MAX_RESPONSE: u64 = 1 << 20;
+
+#[derive(Debug, Clone)]
+pub struct Paths {
+    pub model: PathBuf,
+    pub server: PathBuf,
+}
+
+impl Paths {
+    pub fn under(models: &Path) -> Self {
+        Self {
+            model: models.join(r"whisper\ggml-large-v3-turbo-q8_0.bin"),
+            server: models.join(r"whisper.cpp-b5907-cuda\Release\whisper-server.exe"),
+        }
+    }
+}
+
+/// Downloads the model and the CUDA server build unless they are already there.
+pub fn ensure(paths: &Paths) -> Result<(), VoiceError> {
+    crate::model::ensure(&MODEL, &paths.model, &paths.model)?;
+    let dest = paths
+        .server
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| {
+            VoiceError::Download(format!("üst klasör yok: {}", paths.server.display()))
+        })?;
+    crate::model::ensure(&SERVER_GPU, dest, &paths.server)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Transcript {
+    pub text: String,
+    pub confidence: f32,
+}
+
+struct Running {
+    child: Child,
+    /// Closing it kills the server, even if Nyx itself dies.
+    _job: Job,
+    port: u16,
+    started: Instant,
+    ready: bool,
+}
+
+struct Job(HANDLE);
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        // Closing the last handle kills the job's processes; a failure leaves only a handle behind.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+pub struct Server {
+    paths: Paths,
+    pub gpu: bool,
+    running: Option<Running>,
+    last_used: Instant,
+    /// After a failure whisper rests, so a broken server does not cost every command a timeout.
+    paused_until: Option<Instant>,
+}
+
+impl Server {
+    pub fn new(paths: Paths, gpu: bool) -> Self {
+        Self {
+            paths,
+            gpu,
+            running: None,
+            last_used: Instant::now(),
+            paused_until: None,
+        }
+    }
+
+    /// Starts the server in the background so it loads while the user is still speaking. It stays
+    /// off while the GPU is switched off or short of free VRAM.
+    pub fn warm(&mut self) -> Result<(), VoiceError> {
+        self.last_used = Instant::now();
+        if !self.gpu {
+            self.stop();
+        }
+        let paused = self
+            .paused_until
+            .is_some_and(|until| Instant::now() < until);
+        if self.running.is_some()
+            || !self.gpu
+            || paused
+            || free_vram().is_some_and(|free| free < VRAM_NEEDED)
+        {
+            return Ok(());
+        }
+        self.running = Some(spawn(&self.paths.server, &self.paths.model)?);
+        Ok(())
+    }
+
+    /// Stops the server once it has been idle for `idle`.
+    pub fn unload_after(&mut self, idle: Duration) {
+        if self.running.is_some() && self.last_used.elapsed() >= idle {
+            self.stop();
+        }
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(mut run) = self.running.take() {
+            // Already exited is the only failure, and the job kills it on drop anyway.
+            let _ = run.child.kill();
+            let _ = run.child.wait();
+        }
+    }
+
+    /// `None` while the server is meant to be off. Any failure stops it, so the next command starts a fresh one.
+    pub fn transcribe(&mut self, pcm: &[i16]) -> Result<Option<Transcript>, VoiceError> {
+        let result = self.try_transcribe(pcm);
+        self.last_used = Instant::now();
+        if result.is_err() {
+            self.stop();
+            self.paused_until = Some(Instant::now() + PAUSE_AFTER_FAILURE);
+        }
+        result
+    }
+
+    fn try_transcribe(&mut self, pcm: &[i16]) -> Result<Option<Transcript>, VoiceError> {
+        self.warm()?;
+        let Some(run) = self.running.as_mut() else {
+            return Ok(None);
+        };
+        // Still loading: this command takes Vosk's text and the server keeps warming for the next.
+        if !run.ready && !wait_ready(run, FINISH_WAIT)? {
+            return Ok(None);
+        }
+        let pcm = &pcm[..pcm.len().min(MAX_AUDIO)];
+        let body = post(run.port, "/inference", &multipart(pcm), REQUEST_TIMEOUT)?;
+        let transcript = parse(&body)?;
+        Ok((!transcript.text.is_empty()).then_some(transcript))
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn fail(message: impl Into<String>) -> VoiceError {
+    VoiceError::Whisper(message.into())
+}
+
+fn spawn(exe: &Path, model: &Path) -> Result<Running, VoiceError> {
+    for path in [exe, model] {
+        if !path.is_file() {
+            return Err(VoiceError::ModelMissing(path.to_owned()));
+        }
+    }
+    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .and_then(|listener| listener.local_addr())
+        .map_err(|error| fail(format!("boş port yok: {error}")))?
+        .port();
+    let job = job()?;
+    let mut command = Command::new(exe);
+    command
+        .arg("--model")
+        .arg(model)
+        .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+        .args(["--language", "tr", "--no-timestamps", "--threads", "4"])
+        // Its own folder holds the CUDA and ggml DLLs; nothing is loaded from Nyx's directory.
+        .current_dir(exe.parent().unwrap_or(exe))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0);
+    let mut child = command
+        .spawn()
+        .map_err(|error| fail(format!("{}: {error}", exe.display())))?;
+    if let Err(error) = unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())) } {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(fail(format!("iş nesnesi: {error}")));
+    }
+    Ok(Running {
+        child,
+        _job: job,
+        port,
+        started: Instant::now(),
+        ready: false,
+    })
+}
+
+fn job() -> Result<Job, VoiceError> {
+    unsafe {
+        let job = Job(CreateJobObjectW(None, None).map_err(|error| fail(error.to_string()))?);
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        limits.ProcessMemoryLimit = RAM_LIMIT;
+        SetInformationJobObject(
+            job.0,
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+        .map_err(|error| fail(error.to_string()))?;
+        Ok(job)
+    }
+}
+
+/// `Ok(false)` when the server is still loading after `wait`; an error once it died or overran `READY_TIMEOUT`.
+fn wait_ready(run: &mut Running, wait: Duration) -> Result<bool, VoiceError> {
+    let deadline = Instant::now() + wait;
+    loop {
+        if let Ok(Some(status)) = run.child.try_wait() {
+            return Err(fail(format!("sunucu kapandı: {status}")));
+        }
+        // whisper-server's exact reply, so another program that grabbed the port is not trusted.
+        if post(run.port, "/health", &[], Duration::from_millis(500))
+            .is_ok_and(|body| body.trim() == r#"{"status":"ok"}"#)
+        {
+            run.ready = true;
+            return Ok(true);
+        }
+        if run.started.elapsed() > READY_TIMEOUT {
+            return Err(fail("sunucu zamanında hazır olmadı"));
+        }
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        thread::sleep(POLL);
+    }
+}
+
+/// Free local VRAM budget of the adapter with the most dedicated memory (the discrete GPU on a
+/// hybrid laptop), as Windows reports it to this process.
+fn free_vram() -> Option<u64> {
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        let adapter = (0..)
+            .map_while(|index| factory.EnumAdapters1(index).ok())
+            .max_by_key(|adapter| {
+                adapter
+                    .GetDesc1()
+                    .map_or(0, |desc| desc.DedicatedVideoMemory)
+            })?;
+        let adapter: IDXGIAdapter3 = adapter.cast().ok()?;
+        let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        adapter
+            .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info)
+            .ok()?;
+        Some(info.Budget.saturating_sub(info.CurrentUsage))
+    }
+}
+
+const BOUNDARY: &str = "nyx-voice-7d1f0c";
+
+fn multipart(pcm: &[i16]) -> Vec<u8> {
+    let mut body = format!(
+        "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"command.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(&wav(pcm));
+    for (name, value) in [("response_format", "verbose_json"), ("temperature", "0.0")] {
+        body.extend_from_slice(
+            format!(
+                "\r\n--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}"
+            )
+            .as_bytes(),
+        );
+    }
+    body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
+    body
+}
+
+/// 16 kHz mono 16-bit PCM in a RIFF container.
+pub fn wav(pcm: &[i16]) -> Vec<u8> {
+    let data = (pcm.len() * 2) as u32;
+    let mut out = Vec::with_capacity(44 + data as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&[
+        16, 0, 0, 0, 1, 0, 1, 0, 0x80, 0x3E, 0, 0, 0, 0x7D, 0, 0, 2, 0, 16, 0,
+    ]);
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data.to_le_bytes());
+    for sample in pcm {
+        out.extend_from_slice(&sample.to_le_bytes());
+    }
+    out
+}
+
+/// One HTTP/1.1 request to 127.0.0.1; an empty body is sent as GET.
+fn post(port: u16, path: &str, body: &[u8], timeout: Duration) -> Result<String, VoiceError> {
+    let io = |error: std::io::Error| fail(error.to_string());
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut stream = TcpStream::connect_timeout(&address, timeout).map_err(io)?;
+    stream.set_read_timeout(Some(timeout)).map_err(io)?;
+    stream.set_write_timeout(Some(timeout)).map_err(io)?;
+    let head = if body.is_empty() {
+        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+    } else {
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: multipart/form-data; boundary={BOUNDARY}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+    };
+    stream.write_all(head.as_bytes()).map_err(io)?;
+    stream.write_all(body).map_err(io)?;
+    // The socket timeout is per read; this deadline bounds the whole reply.
+    let deadline = Instant::now() + timeout;
+    let mut response = Vec::new();
+    let mut chunk = [0; 16 * 1024];
+    loop {
+        let read = stream.read(&mut chunk).map_err(io)?;
+        if read == 0 {
+            break;
+        }
+        response.extend_from_slice(&chunk[..read]);
+        if response.len() as u64 > MAX_RESPONSE {
+            return Err(fail("yanıt çok büyük"));
+        }
+        if Instant::now() > deadline {
+            return Err(fail("yanıt zamanında bitmedi"));
+        }
+    }
+    let response = String::from_utf8_lossy(&response);
+    let (head, body) = response
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| fail("bozuk yanıt"))?;
+    let status = head.split_whitespace().nth(1).unwrap_or_default();
+    if status != "200" {
+        return Err(fail(format!("HTTP {status}")));
+    }
+    if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
+        return Err(fail("parçalı yanıt desteklenmiyor"));
+    }
+    Ok(body.to_owned())
+}
+
+fn parse(body: &str) -> Result<Transcript, VoiceError> {
+    let value: serde_json::Value =
+        serde_json::from_str(body).map_err(|error| fail(format!("JSON: {error}")))?;
+    if let Some(error) = value["error"].as_str() {
+        return Err(fail(error.to_owned()));
+    }
+    let mut text = value["text"]
+        .as_str()
+        .ok_or_else(|| fail("yanıtta metin yok"))?
+        .trim()
+        .to_owned();
+    let segments = value["segments"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let lower = text.replace('I', "ı").replace('İ', "i").to_lowercase();
+    let silent = segments.iter().any(|segment| {
+        segment["no_speech_prob"]
+            .as_f64()
+            .is_some_and(|p| p > NO_SPEECH)
+    });
+    if silent || HALLUCINATIONS.iter().any(|credit| lower.contains(credit)) {
+        text.clear();
+    }
+    let probabilities: Vec<f64> = segments
+        .iter()
+        .filter_map(|segment| segment["avg_logprob"].as_f64())
+        .map(f64::exp)
+        .collect();
+    let confidence = if probabilities.is_empty() {
+        0.0
+    } else {
+        (probabilities.iter().sum::<f64>() / probabilities.len() as f64) as f32
+    };
+    Ok(Transcript { text, confidence })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::io::BufRead;
+    use std::io::BufReader;
+
+    /// Answers one request per entry with that status line and body, then closes.
+    fn fake(responses: Vec<(&'static str, &'static str)>) -> u16 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        thread::spawn(move || {
+            for (status, body) in responses {
+                let Ok((stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut reader = BufReader::new(stream);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut request = vec![0; length];
+                let _ = reader.read_exact(&mut request);
+                let mut stream = reader.into_inner();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        port
+    }
+
+    fn cmd(script: &str) -> Child {
+        let shell = std::env::var_os("SystemRoot")
+            .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+            .join(r"System32\cmd.exe");
+        Command::new(shell)
+            .args(["/c", script])
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("cmd")
+    }
+
+    fn adopted(port: u16, child: Child) -> Server {
+        let missing = PathBuf::from(r"C:\nowhere\whisper-server.exe");
+        let mut server = Server::new(
+            Paths {
+                model: missing.clone(),
+                server: missing,
+            },
+            true,
+        );
+        let job = job().expect("job");
+        unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())) }.expect("assign");
+        server.running = Some(Running {
+            child,
+            _job: job,
+            port,
+            started: Instant::now(),
+            ready: false,
+        });
+        server
+    }
+
+    const OK: (&str, &str) = ("200 OK", r#"{"status":"ok"}"#);
+
+    #[test]
+    fn transcribes_once_ready_and_stays_warm() {
+        let port = fake(vec![
+            ("503 Service Unavailable", r#"{"status":"loading model"}"#),
+            OK,
+            (
+                "200 OK",
+                r#"{"text":" Sesi kıs.","segments":[{"avg_logprob":0.0}]}"#,
+            ),
+        ]);
+        let mut server = adopted(port, cmd("ping -n 30 127.0.0.1"));
+        let got = server.transcribe(&[0; 1600]).expect("transcript");
+        assert_eq!(
+            got,
+            Some(Transcript {
+                text: "Sesi kıs.".into(),
+                confidence: 1.0
+            })
+        );
+        assert!(server.running.as_ref().is_some_and(|run| run.ready));
+        server.unload_after(Duration::from_secs(3600));
+        assert!(server.running.is_some());
+        server.unload_after(Duration::ZERO);
+        assert!(server.running.is_none());
+    }
+
+    #[test]
+    fn loading_server_leaves_the_command_to_vosk() {
+        let port = fake(vec![
+            (
+                "503 Service Unavailable",
+                r#"{"status":"loading model"}"#
+            );
+            60
+        ]);
+        let mut server = adopted(port, cmd("ping -n 30 127.0.0.1"));
+        let started = Instant::now();
+        assert_eq!(server.transcribe(&[0; 1600]).expect("no error"), None);
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(server.running.as_ref().is_some_and(|run| !run.ready));
+    }
+
+    #[test]
+    fn server_error_stops_the_server() {
+        let port = fake(vec![
+            OK,
+            ("500 Internal Server Error", r#"{"error":"boom"}"#),
+        ]);
+        let mut server = adopted(port, cmd("ping -n 30 127.0.0.1"));
+        assert!(
+            matches!(server.transcribe(&[0; 1600]), Err(VoiceError::Whisper(message)) if message == "HTTP 500")
+        );
+        assert!(server.running.is_none());
+    }
+
+    #[test]
+    fn dead_server_is_reported_not_awaited() {
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .and_then(|listener| listener.local_addr())
+            .expect("port")
+            .port();
+        let mut server = adopted(port, cmd("exit 3"));
+        let started = Instant::now();
+        assert!(
+            matches!(server.transcribe(&[0; 1600]), Err(VoiceError::Whisper(message)) if message.contains("kapandı"))
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(server.running.is_none());
+        // A fresh start finds no server binary, unless too little VRAM is free to try at all.
+        assert!(matches!(
+            server.transcribe(&[0; 1600]),
+            Err(VoiceError::ModelMissing(_)) | Ok(None)
+        ));
+    }
+
+    #[test]
+    fn gpu_off_stops_the_server_and_keeps_vosk() {
+        let mut server = adopted(1, cmd("ping -n 30 127.0.0.1"));
+        server.gpu = false;
+        assert_eq!(server.transcribe(&[0; 1600]).expect("no error"), None);
+        assert!(server.running.is_none());
+    }
+
+    #[test]
+    fn wav_header_matches_pcm() {
+        let bytes = wav(&[1, -2, 3]);
+        assert_eq!(bytes.len(), 44 + 6);
+        assert_eq!(&bytes[..4], b"RIFF");
+        assert_eq!(u32::from_le_bytes(bytes[40..44].try_into().unwrap()), 6);
+        assert_eq!(i16::from_le_bytes([bytes[46], bytes[47]]), -2);
+    }
+
+    #[test]
+    fn parses_text_confidence_and_errors() {
+        let got = parse(
+            r#"{"text":" Işıkları aç.\n","segments":[{"avg_logprob":-0.1},{"avg_logprob":-0.3}]}"#,
+        )
+        .expect("transcript");
+        assert_eq!(got.text, "Işıkları aç.");
+        assert!((got.confidence - ((-0.1f64).exp() + (-0.3f64).exp()) as f32 / 2.0).abs() < 1e-6);
+        assert!(
+            matches!(parse(r#"{"error":"no audio"}"#), Err(VoiceError::Whisper(message)) if message == "no audio")
+        );
+        assert!(parse("<html>").is_err());
+        assert!(parse(r#"{"segments":[]}"#).is_err());
+        assert_eq!(parse(r#"{"text":""}"#).expect("empty").confidence, 0.0);
+        assert_eq!(
+            parse(r#"{"text":" Altyazı M.K."}"#).expect("credit").text,
+            ""
+        );
+        let silent = r#"{"text":"Sesi kıs","segments":[{"avg_logprob":0.0,"no_speech_prob":0.9}]}"#;
+        assert_eq!(parse(silent).expect("silence").text, "");
+    }
+}
