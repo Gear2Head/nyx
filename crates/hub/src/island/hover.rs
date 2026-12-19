@@ -14,7 +14,6 @@ const STILL: f32 = 0.4;
 
 /// What the island shows. Only one of these at a time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[expect(dead_code, reason = "the sheet and the HUD come in later steps")]
 pub enum IslandState {
     #[default]
     Notch,
@@ -25,7 +24,7 @@ pub enum IslandState {
     Peek,
     Live,
     Panel,
-    Sheet,
+    /// The volume or the brightness for a moment.
     Hud,
 }
 

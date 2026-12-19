@@ -2,27 +2,21 @@
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
     IDXGIAdapter3, IDXGIFactory1,
-};
-use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::core::Interface;
 
 use crate::VoiceError;
+use crate::job::{self, Job};
 use crate::model::Artifact;
 
 pub const MODEL: Artifact = Artifact {
@@ -106,15 +100,6 @@ pub(crate) struct Running {
     pub(crate) port: u16,
     pub(crate) started: Instant,
     pub(crate) ready: bool,
-}
-
-pub(crate) struct Job(pub(crate) HANDLE);
-
-impl Drop for Job {
-    fn drop(&mut self) {
-        // Closing the last handle kills the job's processes; a failure leaves only a handle behind.
-        let _ = unsafe { CloseHandle(self.0) };
-    }
 }
 
 pub struct Server {
@@ -220,7 +205,6 @@ fn spawn(exe: &Path, model: &Path) -> Result<Running, VoiceError> {
         .and_then(|listener| listener.local_addr())
         .map_err(|error| fail(format!("boş port yok: {error}")))?
         .port();
-    let job = job()?;
     let mut command = Command::new(exe);
     command
         .arg("--model")
@@ -233,14 +217,8 @@ fn spawn(exe: &Path, model: &Path) -> Result<Running, VoiceError> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW.0);
-    let mut child = command
-        .spawn()
+    let (child, job) = job::spawn(&mut command, RAM_LIMIT)
         .map_err(|error| fail(format!("{}: {error}", exe.display())))?;
-    if let Err(error) = unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())) } {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(fail(format!("iş nesnesi: {error}")));
-    }
     Ok(Running {
         child,
         _job: job,
@@ -248,24 +226,6 @@ fn spawn(exe: &Path, model: &Path) -> Result<Running, VoiceError> {
         started: Instant::now(),
         ready: false,
     })
-}
-
-pub(crate) fn job() -> Result<Job, VoiceError> {
-    unsafe {
-        let job = Job(CreateJobObjectW(None, None).map_err(|error| fail(error.to_string()))?);
-        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags =
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
-        limits.ProcessMemoryLimit = RAM_LIMIT;
-        SetInformationJobObject(
-            job.0,
-            JobObjectExtendedLimitInformation,
-            (&raw const limits).cast(),
-            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-        )
-        .map_err(|error| fail(error.to_string()))?;
-        Ok(job)
-    }
 }
 
 /// `Ok(false)` when the server is still loading after `wait`; an error once it died or has loaded
@@ -299,7 +259,7 @@ pub(crate) fn wait_ready(
 
 /// Free local VRAM budget of the adapter with the most dedicated memory (the discrete GPU on a
 /// hybrid laptop), as Windows reports it to this process.
-pub(crate) fn free_vram() -> Option<u64> {
+pub fn free_vram() -> Option<u64> {
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
         let adapter = (0..)
@@ -546,8 +506,8 @@ mod tests {
             },
             true,
         );
-        let job = job().expect("job");
-        unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())) }.expect("assign");
+        let job = Job::new(RAM_LIMIT).expect("job");
+        job.assign(&child).expect("assign");
         server.running = Some(Running {
             child,
             _job: job,

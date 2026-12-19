@@ -3,17 +3,15 @@
 //! idle, so it costs no memory while unused. Its answer is untrusted text for the caller to check.
 
 use std::net::{Ipv4Addr, TcpListener};
-use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::HANDLE;
-use windows::Win32::System::JobObjects::AssignProcessToJobObject;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::VoiceError;
+use crate::job;
 use crate::model::Artifact;
 use crate::whisper::{self, Running};
 
@@ -42,6 +40,8 @@ const VRAM_NEEDED: u64 = 1_600 << 20;
 const PAUSE_AFTER_FAILURE: Duration = Duration::from_secs(60);
 /// The longest request body sent.
 const MAX_BODY: usize = 64 << 10;
+/// Kills a runaway server long before it can starve the machine.
+const RAM_LIMIT: usize = 3 << 30;
 
 #[derive(Debug, Clone)]
 pub struct Paths {
@@ -277,7 +277,6 @@ fn spawn(paths: &Paths, gpu: bool, key: &str) -> Result<Running, VoiceError> {
         .and_then(|listener| listener.local_addr())
         .map_err(|error| VoiceError::Llm(format!("boş port yok: {error}")))?
         .port();
-    let job = whisper::job()?;
     let mut command = Command::new(&paths.server);
     command
         .arg("--model")
@@ -285,14 +284,9 @@ fn spawn(paths: &Paths, gpu: bool, key: &str) -> Result<Running, VoiceError> {
         .args(["--host", "127.0.0.1", "--port", &port.to_string()])
         // One short sentence at a time; no web page and no prompt cache kept in RAM.
         .args(["--ctx-size", "2048", "--parallel", "1", "--threads", "6"])
-        .args([
-            "--no-ui",
-            "--cache-ram",
-            "0",
-            "--log-disable",
-            "--api-key",
-            key,
-        ])
+        .args(["--no-ui", "--cache-ram", "0", "--log-disable"])
+        // In its environment rather than on the command line, which every process can list.
+        .env("LLAMA_API_KEY", key)
         // Its own folder holds the ggml DLLs; nothing is loaded from Nyx's directory.
         .current_dir(paths.server.parent().unwrap_or(&paths.server))
         .stdin(Stdio::null())
@@ -313,15 +307,8 @@ fn spawn(paths: &Paths, gpu: bool, key: &str) -> Result<Running, VoiceError> {
     } else {
         command.args(["--device", "none", "--n-gpu-layers", "0"]);
     }
-    let mut child = command
-        .spawn()
+    let (child, job) = job::spawn(&mut command, RAM_LIMIT)
         .map_err(|error| VoiceError::Llm(format!("{}: {error}", paths.server.display())))?;
-    // SAFETY: the child's handle lives as long as `child`.
-    if let Err(error) = unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())) } {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(VoiceError::Llm(format!("iş nesnesi: {error}")));
-    }
     Ok(Running {
         child,
         _job: job,

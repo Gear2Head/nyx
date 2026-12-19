@@ -5,8 +5,9 @@ mod capture;
 mod engine;
 mod gate;
 mod hotkey;
+pub mod job;
 pub mod llm;
-mod model;
+pub mod model;
 mod resample;
 mod silero;
 mod vosk;
@@ -28,7 +29,7 @@ pub use hotkey::{Hotkey, HotkeyError};
 pub use model::{MODEL_URL, ensure_library, ensure_model};
 pub use silero::Paths as VadPaths;
 pub use wake::{Thresholds, WakeWord};
-pub use whisper::Paths as WhisperPaths;
+pub use whisper::{Paths as WhisperPaths, free_vram};
 
 /// 2.56 s of 20 ms frames between capture and recognition.
 const RING: usize = 128;
@@ -164,7 +165,7 @@ impl Config {
     }
 }
 
-fn local_app_data() -> Result<PathBuf, VoiceError> {
+pub fn local_app_data() -> Result<PathBuf, VoiceError> {
     unsafe {
         let path = SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None)
             .map_err(VoiceError::NoAppData)?;

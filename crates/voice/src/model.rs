@@ -52,6 +52,17 @@ pub fn ensure_model(dir: &Path) -> Result<(), VoiceError> {
 
 /// Fetches `artifact` to `dest` unless `marker`, a file inside it (or `dest` itself), exists.
 pub fn ensure(artifact: &Artifact, dest: &Path, marker: &Path) -> Result<(), VoiceError> {
+    ensure_all(std::slice::from_ref(artifact), dest, marker)
+}
+
+/// Like `ensure`, for several archives unpacked together into `dest`; a single artifact keeps
+/// `ensure`'s rules for plain files and `root`.
+pub fn ensure_all(artifacts: &[Artifact], dest: &Path, marker: &Path) -> Result<(), VoiceError> {
+    if artifacts.is_empty() || (artifacts.len() > 1 && artifacts.iter().any(|a| !a.archive)) {
+        return Err(VoiceError::Download(
+            "birden çok indirme yalnızca arşiv olabilir".into(),
+        ));
+    }
     if marker.is_file() {
         return Ok(());
     }
@@ -74,14 +85,14 @@ pub fn ensure(artifact: &Artifact, dest: &Path, marker: &Path) -> Result<(), Voi
         ".nyx-voice-download-{name}-{}-{call}",
         std::process::id()
     ));
-    let result = download(artifact, dest, marker, &work);
+    let result = download(artifacts, dest, marker, &work);
     // Leftovers would only waste disk; the outcome is already in `result`.
     let _ = fs::remove_dir_all(&work);
     result
 }
 
 fn download(
-    artifact: &Artifact,
+    artifacts: &[Artifact],
     dest: &Path,
     marker: &Path,
     work: &Path,
@@ -90,7 +101,44 @@ fn download(
     let _ = fs::remove_dir_all(work);
     let unpacked = work.join("unpacked");
     fs::create_dir_all(&unpacked).map_err(failed)?;
-    let file = work.join("download");
+    let mut file = PathBuf::new();
+    for (index, artifact) in artifacts.iter().enumerate() {
+        file = work.join(format!("download-{index}"));
+        fetch(artifact, &file)?;
+        if artifact.archive {
+            run(Command::new(system_tool("tar.exe"))
+                .arg("-xf")
+                .arg(&file)
+                .arg("-C")
+                .arg(&unpacked))?;
+        }
+    }
+    let source = match artifacts {
+        [one] if !one.archive => file,
+        [one] => match one.root {
+            Some(root) => unpacked.join(root),
+            None => unpacked,
+        },
+        _ => unpacked,
+    };
+    // A concurrent download of the same artifact may have finished first; its copy is as good.
+    if let Err(error) = fs::rename(source, dest)
+        && !marker.is_file()
+    {
+        return Err(failed(error));
+    }
+    if marker.is_file() {
+        Ok(())
+    } else {
+        Err(VoiceError::Download(format!(
+            "indirilende {} yok",
+            marker.display()
+        )))
+    }
+}
+
+/// Downloads one pinned file to `file` and checks its size and digest.
+pub fn fetch(artifact: &Artifact, file: &Path) -> Result<(), VoiceError> {
     // The system curl and bsdtar ship with Windows 10 and later, so no HTTP or zip code is bundled.
     run(Command::new(system_tool("curl.exe"))
         .args([
@@ -109,44 +157,17 @@ fn download(
             "30",
         ])
         .args(["--max-filesize", &artifact.size.to_string(), "--output"])
-        .arg(&file)
+        .arg(file)
         .arg(artifact.url))?;
-    verify(&file, artifact.size, artifact.sha256)?;
-    let source = if artifact.archive {
-        run(Command::new(system_tool("tar.exe"))
-            .arg("-xf")
-            .arg(&file)
-            .arg("-C")
-            .arg(&unpacked))?;
-        match artifact.root {
-            Some(root) => unpacked.join(root),
-            None => unpacked,
-        }
-    } else {
-        file
-    };
-    // A concurrent download of the same artifact may have finished first; its copy is as good.
-    if let Err(error) = fs::rename(source, dest)
-        && !marker.is_file()
-    {
-        return Err(failed(error));
-    }
-    if marker.is_file() {
-        Ok(())
-    } else {
-        Err(VoiceError::Download(format!(
-            "indirilende {} yok",
-            marker.display()
-        )))
-    }
+    verify(file, artifact.size, artifact.sha256)
 }
 
-fn system_tool(name: &str) -> PathBuf {
+pub fn system_tool(name: &str) -> PathBuf {
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
     PathBuf::from(root).join("System32").join(name)
 }
 
-fn run(command: &mut Command) -> Result<(), VoiceError> {
+pub fn run(command: &mut Command) -> Result<(), VoiceError> {
     let output = command
         .output()
         .map_err(|error| VoiceError::Download(error.to_string()))?;
@@ -159,7 +180,8 @@ fn run(command: &mut Command) -> Result<(), VoiceError> {
     }
 }
 
-fn verify(path: &Path, expected: u64, sha256: &str) -> Result<(), VoiceError> {
+/// Checks a file against its pinned size and SHA-256.
+pub fn verify(path: &Path, expected: u64, sha256: &str) -> Result<(), VoiceError> {
     let failed = |error: io::Error| VoiceError::Download(error.to_string());
     let mut file = File::open(path).map_err(failed)?;
     let size = file.metadata().map_err(failed)?.len();

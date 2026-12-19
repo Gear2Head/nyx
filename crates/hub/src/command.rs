@@ -232,7 +232,10 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
             app.apply(vec![LightAction::Brightness { percent }]);
             Ok(())
         }) {
-            Ok(()) => Outcome::Done(format!("Parlaklık %{percent}.")),
+            Ok(()) => {
+                island::brightness(percent);
+                Outcome::Done(format!("Parlaklık %{percent}."))
+            }
             Err(why) => Outcome::Failed(why),
         },
         Action::Scene(id) => done(light(|app| {

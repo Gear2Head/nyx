@@ -33,6 +33,8 @@ pub struct HubPrefs {
     pub mascot: Skin,
     /// The user's own site names for spoken commands, such as "sitem", and their links.
     pub sites: BTreeMap<String, String>,
+    /// Spoken replies: on or off, the voice, its speed and pitch.
+    pub speech: nyx_tts::Prefs,
 }
 
 impl Default for HubPrefs {
@@ -42,6 +44,7 @@ impl Default for HubPrefs {
             voice: true,
             mascot: Skin::Crescent,
             sites: crate::site::default_aliases(),
+            speech: nyx_tts::Prefs::default(),
         }
     }
 }
@@ -281,7 +284,6 @@ mod tests {
         assert!(HubPrefs::load(&path).island, "on by default");
         let girl = HubPrefs {
             island: false,
-            voice: true,
             mascot: Skin::Girl,
             ..HubPrefs::default()
         };

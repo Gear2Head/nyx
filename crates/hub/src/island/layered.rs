@@ -62,6 +62,8 @@ const MAX_SCALE: f32 = 4.0;
 
 /// From Win32_UI_Controls, a whole feature for one number.
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_DISPLAYCHANGE: u32 = 0x007E;
+const WM_DPICHANGED: u32 = 0x02E0;
 const WM_APP_PAINT: u32 = WM_APP + 1;
 const WM_APP_FRAME: u32 = WM_APP + 2;
 const HOTKEY_TOGGLE: i32 = 1;
@@ -80,6 +82,8 @@ pub enum Event {
     Frame,
     Toggle,
     Escape,
+    /// Monitors, their order or their scale changed.
+    Display,
 }
 
 /// The bitmap's size in physical pixels, for a scale, never above [`MAX_BOX`] at [`MAX_SCALE`].
@@ -617,6 +621,10 @@ impl Layered {
                 });
             }
             WM_MOUSEACTIVATE => return Some(LRESULT(MA_NOACTIVATE as isize)),
+            // The island places and sizes itself; it is made again for the new monitor.
+            WM_DISPLAYCHANGE | WM_DPICHANGED => {
+                (self.events)(Event::Display);
+            }
             WM_HOTKEY => {
                 let event = match wparam.0 as i32 {
                     HOTKEY_TOGGLE => Event::Toggle,
