@@ -28,11 +28,25 @@ pub const NOTCH: Shape = Shape {
     radius: 3.0,
 };
 
+pub const COMPACT: Shape = Shape {
+    width: 400.0,
+    height: 42.0,
+    shoulder: 9.0,
+    radius: 15.0,
+};
+
+pub const PEEK: Shape = Shape {
+    width: 340.0,
+    height: 34.0,
+    shoulder: 8.0,
+    radius: 17.0,
+};
+
 pub const PANEL: Shape = Shape {
-    width: 680.0,
-    height: 180.0,
+    width: 800.0,
+    height: 136.0,
     shoulder: 12.0,
-    radius: 20.0,
+    radius: 24.0,
 };
 
 impl Shape {
@@ -266,7 +280,8 @@ mod tests {
                 radius: 0.0
             }
         );
-        assert_eq!(NOTCH.clamped(), NOTCH);
-        assert_eq!(PANEL.clamped(), PANEL);
+        for shape in [NOTCH, COMPACT, PEEK, PANEL] {
+            assert_eq!(shape.clamped(), shape);
+        }
     }
 }

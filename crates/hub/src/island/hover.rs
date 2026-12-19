@@ -16,11 +16,13 @@ const STILL: f32 = 0.4;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[expect(
     dead_code,
-    reason = "the pills, the sheet and the HUD come in later steps"
+    reason = "the listening pill, the sheet and the HUD come in later steps"
 )]
 pub enum IslandState {
     #[default]
     Notch,
+    /// The music bar.
+    Compact,
     Peek,
     Live,
     Panel,
