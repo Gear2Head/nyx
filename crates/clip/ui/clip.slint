@@ -1,0 +1,225 @@
+import { Theme, Body, Note } from "../../light/ui/theme.slint";
+
+export { Theme }
+
+// The clipboard history: type to search, arrows to move, Enter or a click to paste, Esc to close.
+export component ClipPopup inherits Window {
+    in property <[string]> rows;
+    in property <string> empty: "Henüz kopyalanan bir şey yok.";
+    in property <bool> paused;
+    in-out property <int> current: 0;
+    out property <string> query: field.text;
+    callback search(string);
+    callback pick(int);
+    callback dismiss();
+
+    public function start() {
+        field.text = "";
+        root.current = 0;
+        field.focus();
+    }
+    function move(by: int) {
+        if (root.rows.length > 0) {
+            root.current = Math.clamp(root.current + by, 0, root.rows.length - 1);
+            let top = root.current * 40px;
+            if (top < -entries.content-y) {
+                entries.content-y = -top;
+            } else if (top + 40px > -entries.content-y + entries.height) {
+                entries.content-y = -(top + 40px - entries.height);
+            }
+        }
+    }
+
+    title: "Pano geçmişi";
+    no-frame: true;
+    always-on-top: true;
+    width: 420px;
+    height: 440px;
+    background: Theme.pane;
+    default-font-family: "Segoe UI Variable";
+    default-font-size: Theme.body-size;
+
+    Rectangle {
+        border-width: 1px;
+        border-color: Theme.edge;
+
+        Rectangle {
+            VerticalLayout {
+                padding: 10px;
+                spacing: 8px;
+                Rectangle {
+                    height: Theme.control;
+                    border-radius: Theme.radius;
+                    border-width: field.has-focus ? 2px : 1px;
+                    border-color: field.has-focus ? Theme.text : Theme.edge;
+                    background: Theme.window;
+                    Body {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        text: "Ara";
+                        color: Theme.quiet;
+                        visible: field.text == "";
+                    }
+                    field := TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: 100%;
+                        vertical-alignment: center;
+                        single-line: true;
+                        color: Theme.text;
+                        font-size: Theme.body-size;
+                        accessible-role: text-input;
+                        accessible-label: "Pano geçmişinde ara";
+                        accessible-value: self.text;
+                        selection-background-color: Theme.text;
+                        selection-foreground-color: Theme.window;
+                        // Before the field's own keys, so the arrows move in the list.
+                        key-pressed(event) => {
+                            if (event.text == Key.Escape) {
+                                root.dismiss();
+                                return accept;
+                            }
+                            if (event.text == Key.DownArrow) {
+                                root.move(1);
+                                return accept;
+                            }
+                            if (event.text == Key.UpArrow) {
+                                root.move(-1);
+                                return accept;
+                            }
+                            if (event.text == Key.Return && root.rows.length > 0) {
+                                root.pick(root.current);
+                                return accept;
+                            }
+                            reject
+                        }
+                        edited => {
+                            root.current = 0;
+                            entries.content-y = 0;
+                            root.search(self.text);
+                        }
+                    }
+                }
+                entries := Flickable {
+                    vertical-stretch: 1;
+                    content-height: root.rows.length * 40px;
+                    accessible-role: list;
+                    if root.rows.length == 0: Body {
+                        y: 48px;
+                        width: parent.width;
+                        text: root.empty;
+                        color: Theme.quiet;
+                        horizontal-alignment: center;
+                        accessible-role: text;
+                        accessible-label: self.text;
+                    }
+                    for row[i] in root.rows: Rectangle {
+                        y: i * 40px;
+                        height: 40px;
+                        border-radius: Theme.radius;
+                        background: i == root.current ? Theme.hover : touch.has-hover ? Theme.hover.with-alpha(0.5) : transparent;
+                        accessible-role: list-item;
+                        accessible-label: row;
+                        accessible-item-selected: i == root.current;
+                        accessible-item-index: i;
+                        accessible-action-default => { root.pick(i); }
+                        Body {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            text: row;
+                            overflow: elide;
+                        }
+                        touch := TouchArea {
+                            clicked => { root.pick(i); }
+                        }
+                    }
+                }
+                Note {
+                    text: root.paused ? "Duraklatıldı: yeni kopyalar eklenmiyor." : "Enter yapıştırır, Esc kapatır.";
+                    horizontal-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+// Covers one monitor with its own picture; a drag marks the text to read, Esc gives up.
+export component OcrOverlay inherits Window {
+    in property <image> shot;
+    callback picked(length, length, length, length);
+    callback dismiss();
+
+    property <length> x0;
+    property <length> y0;
+    property <length> left: min(root.x0, drag.mouse-x);
+    property <length> top: min(root.y0, drag.mouse-y);
+    property <length> wide: drag.pressed ? abs(drag.mouse-x - root.x0) : 0;
+    property <length> tall: drag.pressed ? abs(drag.mouse-y - root.y0) : 0;
+    property <color> dim: #000000a0;
+
+    public function start() {
+        keys.focus();
+    }
+
+    title: "Ekrandan metin";
+    no-frame: true;
+    always-on-top: true;
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: root.shot;
+        image-fit: fill;
+    }
+    // Dark around the marked part.
+    Rectangle { x: 0; y: 0; width: 100%; height: root.top; background: root.dim; }
+    Rectangle { x: 0; y: root.top + root.tall; width: 100%; height: root.height - self.y; background: root.dim; }
+    Rectangle { x: 0; y: root.top; width: root.left; height: root.tall; background: root.dim; }
+    Rectangle { x: root.left + root.wide; y: root.top; width: root.width - self.x; height: root.tall; background: root.dim; }
+    Rectangle {
+        x: root.left;
+        y: root.top;
+        width: root.wide;
+        height: root.tall;
+        border-width: 1px;
+        border-color: #FFFFFF;
+    }
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: 24px;
+        width: hint.preferred-width + 24px;
+        height: 32px;
+        border-radius: 16px;
+        background: #000000d0;
+        visible: !drag.pressed;
+        hint := Text {
+            text: "Okunacak metni çerçevele · Esc vazgeçer";
+            color: #FFFFFF;
+            font-size: 14px;
+        }
+    }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.dismiss();
+                return accept;
+            }
+            reject
+        }
+        drag := TouchArea {
+            mouse-cursor: crosshair;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                    root.x0 = self.mouse-x;
+                    root.y0 = self.mouse-y;
+                }
+                if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
+                    root.picked(min(root.x0, self.mouse-x), min(root.y0, self.mouse-y), abs(self.mouse-x - root.x0), abs(self.mouse-y - root.y0));
+                }
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                    root.dismiss();
+                }
+            }
+        }
+    }
+}

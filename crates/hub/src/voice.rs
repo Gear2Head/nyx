@@ -461,6 +461,7 @@ fn respond(text: &str) {
     if !text.chars().any(char::is_alphanumeric) {
         return show(NyxState::Error, "Seni duyamadım.", true);
     }
+    island::said(text);
     let scenes = scenes();
     let found = with(|s| {
         let intents = s.intents.get_or_insert_with(Intents::builtin);
