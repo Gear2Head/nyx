@@ -97,6 +97,8 @@ struct Speech {
     /// The ticket of the sentence the local model is thinking about, and what to show if it
     /// cannot map it either.
     guess: Option<(u64, String)>,
+    /// The user's site names, read with the other choices at the start.
+    sites: Option<BTreeMap<String, String>>,
 }
 
 thread_local! {
@@ -111,10 +113,13 @@ fn with<R>(f: impl FnOnce(&mut Speech) -> R) -> R {
 
 /// Reads the choice kept at `prefs` and starts the engine when it is on.
 pub fn start(prefs: PathBuf) {
-    let on = HubPrefs::load(&prefs).voice;
+    let HubPrefs {
+        voice: on, sites, ..
+    } = HubPrefs::load(&prefs);
     with(|s| {
         s.prefs = Some(prefs);
         s.on = on;
+        s.sites = Some(sites);
     });
     app::on_refresh(game_changed);
     if on {
@@ -135,6 +140,7 @@ pub fn stop() {
     for thread in threads {
         let _ = thread.join();
     }
+    guess::stop();
 }
 
 pub fn enabled() -> bool {
@@ -557,9 +563,11 @@ pub fn guessed(ticket: u64, result: Result<Option<Action>, String>) {
     }
 }
 
-/// The user's site names from `hub.json`, read each time so an edit counts at once.
+/// The user's site names from `hub.json`, as read at the start; no disk is touched on the UI
+/// thread while a command runs. shortcut: an edit of the file counts after a restart; reload
+/// it here once a settings page edits the names.
 fn sites() -> BTreeMap<String, String> {
-    with(|s| s.prefs.clone()).map_or_else(site::default_aliases, |path| HubPrefs::load(&path).sites)
+    with(|s| s.sites.clone()).unwrap_or_else(site::default_aliases)
 }
 
 /// Repeats what was heard, so a misheard command shows why it failed.
