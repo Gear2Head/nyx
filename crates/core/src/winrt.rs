@@ -18,11 +18,11 @@ use windows::{
                 BluetoothLEAdvertisementReceivedEventArgs, BluetoothLEAdvertisementWatcher,
                 BluetoothLEAdvertisementWatcherStoppedEventArgs, BluetoothLEScanningMode,
             },
-            BluetoothAdapter, BluetoothCacheMode, BluetoothConnectionStatus, BluetoothError,
-            BluetoothLEDevice,
+            BluetoothAdapter, BluetoothAddressType, BluetoothCacheMode, BluetoothConnectionStatus,
+            BluetoothError, BluetoothLEDevice,
             GenericAttributeProfile::{
                 GattCharacteristic, GattCharacteristicProperties, GattCommunicationStatus,
-                GattDeviceService, GattWriteOption,
+                GattDeviceService, GattSession, GattWriteOption,
             },
         },
         Radios,
@@ -35,13 +35,12 @@ use windows::{
 use windows_future::IAsyncOperation;
 
 use crate::{
-    ble::{Address, BleError, BleEvent, Radio, Sink, Transport, WriteSupport},
+    ble::{Address, AddressType, BleError, BleEvent, Radio, Sink, Transport, WriteSupport},
     lock,
     protocol::{SERVICE_UUID, WRITE_UUID},
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-const NOT_FOUND: &str = "not found";
 const RADIO_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl From<Error> for BleError {
@@ -55,7 +54,7 @@ impl From<Error> for BleError {
             BleError::Radio(Radio::Off)
         } else if e.code().is_ok() {
             // WinRT answered with a null object.
-            BleError::Other(NOT_FOUND.into())
+            BleError::Unreachable
         } else {
             BleError::Other(format!("{} ({:#010X})", e.message(), e.code().0))
         }
@@ -63,15 +62,12 @@ impl From<Error> for BleError {
 }
 
 fn check(status: GattCommunicationStatus) -> Result<(), BleError> {
-    Err(BleError::Other(
-        match status {
-            GattCommunicationStatus::Success => return Ok(()),
-            GattCommunicationStatus::Unreachable => "device unreachable",
-            GattCommunicationStatus::AccessDenied => "device access denied",
-            _ => "device protocol error",
-        }
-        .into(),
-    ))
+    Err(match status {
+        GattCommunicationStatus::Success => return Ok(()),
+        GattCommunicationStatus::Unreachable => BleError::Unreachable,
+        GattCommunicationStatus::AccessDenied => BleError::Other("device access denied".into()),
+        _ => BleError::Other("device protocol error".into()),
+    })
 }
 
 enum Signal {
@@ -165,6 +161,7 @@ impl Drop for Scan {
 /// An open connection. Windows keeps the link up while these objects are open.
 struct Connection {
     device: BluetoothLEDevice,
+    session: Option<GattSession>,
     service: Option<GattDeviceService>,
     characteristic: Option<GattCharacteristic>,
     token: Option<i64>,
@@ -177,6 +174,9 @@ impl Drop for Connection {
         }
         if let Some(service) = &self.service {
             let _ = service.Close();
+        }
+        if let Some(session) = &self.session {
+            let _ = session.Close();
         }
         let _ = self.device.Close();
     }
@@ -241,7 +241,8 @@ impl Drop for WinRt {
         for job in self.jobs.drain(..) {
             let _ = job.join();
         }
-        *lock(&self.shared.radio) = None;
+        let radio = lock(&self.shared.radio).take();
+        drop(radio);
     }
 }
 
@@ -261,7 +262,7 @@ fn check_radio(steps: &Steps, shared: &Shared, sink: &Sink) -> Result<(), BleErr
 
 fn find_radio(steps: &Steps, shared: &Shared, sink: &Sink) -> Result<Radio, BleError> {
     let adapter = match steps.wait(BluetoothAdapter::GetDefaultAsync()) {
-        Err(BleError::Other(e)) if e == NOT_FOUND => return Ok(Radio::NoAdapter),
+        Err(BleError::Unreachable) => return Ok(Radio::NoAdapter),
         other => other?,
     };
     if !adapter.IsLowEnergySupported()? {
@@ -276,7 +277,8 @@ fn find_radio(steps: &Steps, shared: &Shared, sink: &Sink) -> Result<Radio, BleE
     });
     let token = radio.StateChanged(&handler)?;
     // Replacing the old watch also covers an adapter that was unplugged and plugged in again.
-    *lock(&shared.radio) = Some(RadioWatch { radio, token });
+    let old = lock(&shared.radio).replace(RadioWatch { radio, token });
+    drop(old);
     Ok(state)
 }
 
@@ -295,8 +297,14 @@ fn start_watcher(
         move |_: Ref<BluetoothLEAdvertisementWatcher>,
               args: Ref<BluetoothLEAdvertisementReceivedEventArgs>| {
             let args = args.ok()?;
+            let address_type = match args.BluetoothAddressType()? {
+                BluetoothAddressType::Public => Some(AddressType::Public),
+                BluetoothAddressType::Random => Some(AddressType::Random),
+                _ => None,
+            };
             seen(BleEvent::Seen {
                 address: Address(args.BluetoothAddress()?),
+                address_type,
                 name: args.Advertisement()?.LocalName()?.to_string_lossy(),
                 rssi: args.RawSignalStrengthInDBm()?,
             });
@@ -304,9 +312,15 @@ fn start_watcher(
         },
     ))?;
     let ended = sink.clone();
+    // Weak, so that the watcher held in `shared` does not keep `shared` alive.
+    let owner = Arc::downgrade(shared);
     let stopped = watcher.Stopped(&TypedEventHandler::new(
         move |_: Ref<BluetoothLEAdvertisementWatcher>,
               args: Ref<BluetoothLEAdvertisementWatcherStoppedEventArgs>| {
+            // A replaced or stopped scan must not end the one that runs now.
+            if !owner.upgrade().is_some_and(|s| is_current(&s, number)) {
+                return Ok(());
+            }
             let error = match args.ok()?.Error()? {
                 BluetoothError::Success => None,
                 BluetoothError::RadioNotAvailable => Some(BleError::Radio(Radio::Off)),
@@ -320,16 +334,29 @@ fn start_watcher(
             Ok(())
         },
     ))?;
-    let mut scan = lock(&shared.scan);
-    let (current, slot) = &mut *scan;
-    let Some(slot) = slot.as_mut().filter(|_| *current == number) else {
-        return Ok(()); // Stopped meanwhile; the unstarted watcher is simply released.
+    let kept = {
+        let mut scan = lock(&shared.scan);
+        let (current, slot) = &mut *scan;
+        let slot = slot.as_mut().filter(|_| *current == number);
+        let handlers = (watcher.clone(), received, stopped);
+        slot.map(|slot| slot.watcher = Some(handlers)).is_some()
     };
-    watcher.Start()?;
-    slot.watcher = Some((watcher, received, stopped));
-    drop(scan);
+    if !kept {
+        return Ok(()); // Stopped meanwhile; the unstarted watcher is simply released.
+    }
+    // Sent before the start, so that an immediate stop is never reported ahead of it.
     sink(BleEvent::ScanStarted);
+    watcher.Start()?;
+    // A stop between storing and starting met an unstarted watcher.
+    if !is_current(shared, number) {
+        let _ = watcher.Stop();
+    }
     Ok(())
+}
+
+fn is_current(shared: &Shared, number: u64) -> bool {
+    let scan = lock(&shared.scan);
+    scan.0 == number && scan.1.is_some()
 }
 
 struct Opened {
@@ -341,18 +368,36 @@ struct Opened {
 fn open(
     steps: &Steps,
     address: Address,
+    address_type: Option<AddressType>,
     attempt: u64,
     shared: &Shared,
     sink: &Sink,
 ) -> Result<Opened, BleError> {
     check_radio(steps, shared, sink)?;
-    let device = steps.wait(BluetoothLEDevice::FromBluetoothAddressAsync(address.0))?;
+    let device = steps.wait(match address_type {
+        None => BluetoothLEDevice::FromBluetoothAddressAsync(address.0),
+        Some(kind) => BluetoothLEDevice::FromBluetoothAddressWithBluetoothAddressTypeAsync(
+            address.0,
+            match kind {
+                AddressType::Public => BluetoothAddressType::Public,
+                AddressType::Random => BluetoothAddressType::Random,
+            },
+        ),
+    })?;
+    // Built first, so that any failure below closes what is already open.
     let mut connection = Connection {
         device,
+        session: None,
         service: None,
         characteristic: None,
         token: None,
     };
+    let id = connection.device.BluetoothDeviceId()?;
+    // Without it Windows may drop a link that is idle between commands.
+    let session = connection
+        .session
+        .insert(steps.wait(GattSession::FromDeviceIdAsync(&id))?);
+    session.SetMaintainConnection(true)?;
     let missing = |connection| {
         Ok(Opened {
             connection,
@@ -438,23 +483,21 @@ fn read_identity(
 impl Transport for WinRt {
     fn start_scan(&mut self) {
         let steps = Steps::new(RADIO_TIMEOUT);
-        let number = {
+        let (number, old) = {
             let mut scan = lock(&self.shared.scan);
             scan.0 += 1;
-            scan.1 = Some(Scan {
+            let old = scan.1.replace(Scan {
                 cancel: steps.signal.clone(),
                 watcher: None,
             });
-            scan.0
+            (scan.0, old)
         };
+        // Taken out first, so that the lock is not held while WinRT removes the handlers.
+        drop(old);
         let spawned = self.spawn(move |shared, sink| {
             if let Err(e) = start_watcher(&steps, number, shared, sink) {
                 // A scan stopped on purpose has nothing to report.
-                let wanted = {
-                    let scan = lock(&shared.scan);
-                    scan.0 == number && scan.1.is_some()
-                };
-                if wanted {
+                if is_current(shared, number) {
                     sink(BleEvent::ScanStopped(Some(e)));
                 }
             }
@@ -470,7 +513,7 @@ impl Transport for WinRt {
         drop(scan);
     }
 
-    fn connect(&mut self, address: Address, attempt: u64) {
+    fn connect(&mut self, address: Address, address_type: Option<AddressType>, attempt: u64) {
         self.disconnect(address);
         let steps = Steps::new(CONNECT_TIMEOUT);
         let slot = Slot {
@@ -480,12 +523,17 @@ impl Transport for WinRt {
         };
         lock(&self.shared.slots).insert(address, slot);
         let spawned = self.spawn(move |shared, sink| {
-            let event = match open(&steps, address, attempt, shared, sink) {
+            let event = match open(&steps, address, address_type, attempt, shared, sink) {
                 Ok(opened) => {
-                    let mut slots = lock(&shared.slots);
-                    match slots.get_mut(&address).filter(|s| s.attempt == attempt) {
-                        Some(slot) => slot.connection = Some(opened.connection),
-                        None => return, // Abandoned meanwhile; the connection closes here.
+                    let mut connection = Some(opened.connection);
+                    let kept = {
+                        let mut slots = lock(&shared.slots);
+                        let slot = slots.get_mut(&address).filter(|s| s.attempt == attempt);
+                        slot.map(|s| s.connection = connection.take()).is_some()
+                    };
+                    if !kept {
+                        // Abandoned meanwhile; the connection closes here, outside the lock.
+                        return;
                     }
                     BleEvent::Connected {
                         address,
@@ -522,10 +570,24 @@ impl Transport for WinRt {
         bytes: &[u8; 9],
         with_response: bool,
     ) -> Result<(), BleError> {
-        let (characteristic, attempt) = lock(&self.shared.slots)
+        let (characteristic, device, attempt) = lock(&self.shared.slots)
             .get(&address)
-            .and_then(|s| Some((s.connection.as_ref()?.characteristic.clone()?, s.attempt)))
+            .and_then(|s| {
+                let connection = s.connection.as_ref()?;
+                let characteristic = connection.characteristic.clone()?;
+                Some((characteristic, connection.device.clone(), s.attempt))
+            })
             .ok_or_else(|| BleError::Other("not connected".into()))?;
+        // A write without response can report success on a link that is already gone.
+        if device.ConnectionStatus()? == BluetoothConnectionStatus::Disconnected {
+            let error = BleError::Other("link lost".into());
+            (self.sink)(BleEvent::Lost {
+                address,
+                attempt,
+                error: error.clone(),
+            });
+            return Err(error);
+        }
         let writer = DataWriter::new()?;
         writer.WriteBytes(bytes)?;
         let option = if with_response {
