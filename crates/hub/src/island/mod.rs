@@ -78,8 +78,8 @@ const FREE_AFTER: Duration = Duration::from_secs(10);
 const SAMPLE_EVERY: Duration = Duration::from_secs(1);
 /// The eyes close for this long, and open as long again.
 const BLINK: Duration = Duration::from_millis(110);
-/// The height the panel gives the pixel girl, in DIP; her tier is the largest that fits.
-const GIRL_SLOT: f32 = 88.0;
+/// The height the panel gives the pixel girl's frame, in DIP.
+const GIRL_SLOT: f32 = 100.0;
 
 /// The opacity fade that replaces motion when Windows animations are off.
 #[derive(Clone, Copy)]
@@ -185,6 +185,8 @@ struct Live {
     volume: RefCell<Option<Volume>>,
     /// The panel's pixel girl, only while the panel shows her.
     girl: RefCell<Option<Sprite>>,
+    /// Her next frame while the panel shows her and reduced motion stops the pulse.
+    girl_frames: Timer,
     /// Ends the full-screen hooks when dropped.
     _front: Option<front::Watch>,
 }
@@ -290,6 +292,8 @@ fn create() -> Result<(), String> {
     bind(&window);
     let media = Media::start(deliver).map_err(|e| failed(&e))?;
     window.show().map_err(|e| failed(&e))?;
+    // The island's full-screen hooks tell the desktop mate too, and take the one slot from hers.
+    mate::release_watch();
     let live = Rc::new(Live {
         window,
         layered,
@@ -324,6 +328,7 @@ fn create() -> Result<(), String> {
         timeline: Cell::new(None),
         volume: RefCell::new(None),
         girl: RefCell::new(None),
+        girl_frames: Timer::default(),
         // Without the hooks the island only stays over full-screen windows.
         _front: front::Watch::start(covered),
     });
@@ -347,6 +352,7 @@ fn destroy() {
         &live.tick,
         &live.blink,
         &live.pulse,
+        &live.girl_frames,
     ] {
         timer.stop();
     }
@@ -357,6 +363,7 @@ fn destroy() {
     // Nothing is left to hide if this fails, because the window is dropped next.
     let _ = live.window.hide();
     drop(live);
+    mate::watch_alone();
     NOTE.set(String::new());
     VOLUME_NOTED.set(false);
     nyx_light::win::trim_memory();
@@ -709,6 +716,7 @@ fn frame(live: &Live) -> bool {
     show_shape(live);
     if !moving {
         rest(live);
+        undress(live);
     }
     moving
 }
@@ -834,11 +842,8 @@ fn dress(live: &Live, shown: IslandState) {
     let island = live.window.global::<Island>();
     if !GIRL.get() || shown != IslandState::Panel {
         live.girl.take();
-        // Her last frame stays for the closing panel's fade; the crescent skin lets it go.
-        if !GIRL.get() && island.get_girl() {
-            island.set_girl(false);
-            island.set_girl_sheet(Image::default());
-        }
+        live.girl_frames.stop();
+        undress(live);
         return;
     }
     let mood = girl::mood(
@@ -861,12 +866,43 @@ fn dress(live: &Live, shown: IslandState) {
         }
     };
     match (sheet, slot.as_ref()) {
-        (Ok(sheet), Some(sprite)) => wear(&island, sprite, sheet),
+        (Ok(sheet), Some(sprite)) => {
+            wear(&island, sprite, sheet);
+            // The pulse moves her otherwise; without it she still finishes what she plays.
+            match sprite.next_due().filter(|_| live.calm) {
+                Some(due) => live.girl_frames.start(
+                    TimerMode::SingleShot,
+                    due.saturating_duration_since(now),
+                    || {
+                        with_live(|live| {
+                            let shown = if front::covered() {
+                                IslandState::Notch
+                            } else {
+                                view(live)
+                            };
+                            dress(live, shown);
+                        });
+                    },
+                ),
+                None => live.girl_frames.stop(),
+            }
+        }
         // The bundled sheets are tested; should one still fail, the crescent stands in.
         _ => {
             slot.take();
             island.set_girl(false);
         }
+    }
+}
+
+/// Lets her last strip go once the panel no longer shows it: at once for the crescent skin, after
+/// the closing fade for hers.
+fn undress(live: &Live) {
+    let island = live.window.global::<Island>();
+    let gone = !GIRL.get() || island.get_view() != index(IslandState::Panel);
+    if gone && live.girl.borrow().is_none() && island.get_girl() {
+        island.set_girl(false);
+        island.set_girl_sheet(Image::default());
     }
 }
 

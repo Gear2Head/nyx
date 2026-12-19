@@ -719,10 +719,9 @@ component Panel {
         }
     }
     if Island.girl: NyxMate {
-        property <length> side: Island.girl-size * Island.girl-scale * 1phx;
-        // Her frame is centred where the crescent is; the box reaches up for what floats over her head.
+        // Her feet stand just over the line under her; the box reaches up for what floats over her head.
         x: 326px;
-        y: 50px + self.side / 2 - self.height + (root.jumping ? -10px * sin(min(1, root.jump-age / 6.4) * 180deg) : 0);
+        y: 96px - self.height + (root.jumping ? -10px * sin(min(1, root.jump-age / 6.4) * 180deg) : 0);
         width: 188px;
         height: 200px;
         sheet: Island.girl-sheet;

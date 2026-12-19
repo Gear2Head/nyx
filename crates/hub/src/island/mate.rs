@@ -15,14 +15,17 @@ use nyx_mate::{MateState, Tier, ui::MateWindow};
 use slint::{ComponentHandle, Timer, TimerMode};
 
 use super::{
-    NOTE, girl,
+    NOTE, front, girl,
     girl::Sprite,
     layered::{self, Event, Layered},
 };
 use crate::platform;
 
-/// Her window in DIP: the bubbles over her and her 128 DIP frame at the bottom.
-pub const SIZE: (f32, f32) = (260.0, 360.0);
+/// Her window in DIP: room for the voice pill, the bubbles over her head and her 128 DIP frame at
+/// the bottom, so she sits just under the island.
+pub const SIZE: (f32, f32) = (216.0, 290.0);
+/// The gap between the lower bubble and the top of her head, in DIP.
+const GAP: f32 = 6.0;
 /// How long she falls, and the share of it before she lands and bounces.
 pub(super) const FALL: Duration = Duration::from_millis(650);
 const LAND: f32 = 0.7;
@@ -32,10 +35,10 @@ const CLIMB: Duration = Duration::from_millis(420);
 /// How long she stays once Nyx is idle.
 const STAY: Duration = Duration::from_secs(6);
 /// DIP per pixel of her 64 tier.
-pub(super) const ZOOM: f32 = 2.0;
+const ZOOM: f32 = 2.0;
 /// The most of what was said and of the answer a bubble shows, in characters.
-pub(super) const MAX_SAID: usize = 80;
-pub(super) const MAX_REPLY: usize = 120;
+pub(super) const MAX_SAID: usize = 60;
+pub(super) const MAX_REPLY: usize = 90;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Move {
@@ -52,6 +55,10 @@ struct Mate {
     /// Sends her back once Nyx stayed idle.
     stay: Timer,
     motion: Cell<Option<(Move, Instant)>>,
+    /// She is on her way up after her stay; a new command calls her back.
+    leaving: Cell<bool>,
+    /// Tells her of full-screen windows while the island, which otherwise does, is off.
+    watch: RefCell<Option<front::Watch>>,
     calm: bool,
 }
 
@@ -72,6 +79,25 @@ fn summons(state: NyxState, girl: bool, covered: bool) -> bool {
 /// How long she waits before she climbs back; only an idle Nyx sends her off.
 fn stay(state: NyxState) -> Option<Duration> {
     (state == NyxState::Idle).then_some(STAY)
+}
+
+/// What a voice state does to her when she may be leaving: whether she still leaves, and whether
+/// she has to fall back down.
+fn turn(leaving: bool, state: NyxState) -> (bool, bool) {
+    match stay(state) {
+        Some(_) => (leaving, false),
+        None => (false, leaving),
+    }
+}
+
+/// The new text of her answer bubble, or `None` to keep it: a new command clears the old answer.
+fn reply(state: NyxState, line: &str) -> Option<String> {
+    (state == NyxState::Listening || !line.is_empty()).then(|| cut(line, MAX_REPLY))
+}
+
+/// Whether she needs full-screen hooks of her own: only while shown and the island is off.
+fn own_watch(shown: bool, island: bool) -> bool {
+    shown && !island
 }
 
 /// How far above her seat she is `t` into `motion`, in a window `height` DIP tall, and whether
@@ -122,23 +148,25 @@ pub fn voice(state: NyxState, line: &str) {
     if state == NyxState::Listening {
         mate.window.set_user_text("".into());
     }
-    if !line.is_empty() {
-        mate.window.set_reply_text(cut(line, MAX_REPLY).into());
+    if let Some(text) = reply(state, line) {
+        mate.window.set_reply_text(text.into());
     }
     let shown = mate
         .sprite
         .borrow_mut()
         .show(girl::clip(state), Instant::now());
     animate(&mate, shown);
+    let (leaving, back) = turn(mate.leaving.get(), state);
+    mate.leaving.set(leaving);
     match stay(state) {
-        Some(wait) => mate.stay.start(TimerMode::SingleShot, wait, leave),
-        None => {
-            mate.stay.stop();
-            // A new command while she climbs brings her down again.
-            if matches!(mate.motion.get(), Some((Move::Climb, _))) {
-                start(&mate, Move::Fall);
-            }
-        }
+        // Already on her way up, she is not sent again.
+        Some(wait) if !leaving => mate.stay.start(TimerMode::SingleShot, wait, leave),
+        Some(_) => {}
+        None => mate.stay.stop(),
+    }
+    // A new command while she climbs, or after she climbed out of sight, brings her down again.
+    if back {
+        start(&mate, Move::Fall);
     }
 }
 
@@ -156,11 +184,35 @@ pub fn covered(covered: bool) {
     }
 }
 
+/// The island starts its own full-screen hooks, which tell her too; hers go first, since both
+/// share the one slot.
+pub fn release_watch() {
+    if let Some(mate) = current() {
+        mate.watch.take();
+    }
+}
+
+/// The island stopped; while she shows she watches for full-screen windows herself.
+pub fn watch_alone() {
+    if let Some(mate) = current()
+        && own_watch(true, super::live().is_some())
+        && mate.watch.borrow().is_none()
+    {
+        mate.watch.replace(front::Watch::start(alone_covered));
+    }
+}
+
+fn alone_covered(covered: bool) {
+    crate::voice::covered(covered);
+    self::covered(covered);
+}
+
 /// Takes her away at once, for the crescent skin, a full-screen window or the end.
 pub fn dismiss() {
     let Some(mate) = MATE.take() else { return };
     mate.frames.stop();
     mate.stay.stop();
+    mate.watch.take();
     mate.layered.frames(false);
     // Nothing is left to hide if this fails, because the window is dropped next.
     let _ = mate.window.hide();
@@ -182,12 +234,7 @@ fn summon() -> Result<Rc<Mate>, String> {
     // Surprised as she drops, then she listens.
     let (mut sprite, sheet) =
         Sprite::new(Tier::S64, MateState::Surprised, Instant::now()).map_err(|e| e.to_string())?;
-    let size = sprite.size() as i32;
-    window.set_frame_w(size);
-    window.set_frame_h(size);
-    // Whole physical pixels keep her crisp.
-    let scale = layered.scale();
-    window.set_px((ZOOM * scale).round().max(1.0) / scale);
+    fit(&window, &sprite, layered.scale());
     window.set_sheet(sheet);
     let shown = sprite.show(MateState::Listening, Instant::now());
     window.on_clicked(crate::voice::mic);
@@ -200,15 +247,31 @@ fn summon() -> Result<Rc<Mate>, String> {
         frames: Timer::default(),
         stay: Timer::default(),
         motion: Cell::new(None),
+        leaving: Cell::new(false),
+        watch: RefCell::new(None),
         calm: !nyx_light::win::animations_enabled(),
     });
     MATE.set(Some(mate.clone()));
+    watch_alone();
     wear(&mate);
     animate(&mate, shown);
     if !mate.calm {
         start(&mate, Move::Fall);
     }
     Ok(mate)
+}
+
+/// Sizes her for a monitor of `scale` and puts the bubbles just over her head.
+pub(super) fn fit(window: &MateWindow, sprite: &Sprite, scale: f32) {
+    let size = sprite.size() as i32;
+    window.set_frame_w(size);
+    window.set_frame_h(size);
+    // Whole physical pixels keep her crisp; rounded down, she never outgrows her window.
+    let px = (ZOOM * scale).floor().max(1.0) / scale;
+    window.set_px(px);
+    // Her head stands this far down her frame.
+    let head = sprite.manifest().clip(MateState::Idle).anchors().head_top[1];
+    window.set_head_room(GAP - head as f32 * px);
 }
 
 /// Her marks and anchors for the clip that shows.
@@ -265,6 +328,7 @@ fn leave() {
     if mate.calm {
         dismiss();
     } else {
+        mate.leaving.set(true);
         start(&mate, Move::Climb);
     }
 }
@@ -286,8 +350,12 @@ fn frame(mate: &Mate) -> bool {
     if !going {
         mate.motion.set(None);
         if motion == Move::Climb {
-            // Not from inside her own window's message.
-            Timer::single_shot(Duration::ZERO, dismiss);
+            // Not from inside her own window's message; a command in between keeps her.
+            Timer::single_shot(Duration::ZERO, || {
+                if current().is_some_and(|mate| mate.leaving.get()) {
+                    dismiss();
+                }
+            });
         }
     }
     going
@@ -355,6 +423,47 @@ mod tests {
         assert!(going && mid > 0.0 && mid < h / 2.0, "eases in: {mid}");
         assert_eq!(lift(Move::Climb, CLIMB, h), (h, false));
         assert_eq!(lift(Move::Climb, CLIMB * 9, h), (h, false));
+    }
+
+    #[test]
+    fn a_command_while_she_leaves_calls_her_back_and_idle_does_not() {
+        assert_eq!(turn(true, NyxState::Listening), (false, true));
+        assert_eq!(turn(true, NyxState::Error), (false, true));
+        assert_eq!(
+            turn(true, NyxState::Idle),
+            (true, false),
+            "no second send-off"
+        );
+        assert_eq!(turn(false, NyxState::Listening), (false, false));
+        assert_eq!(turn(false, NyxState::Idle), (false, false));
+    }
+
+    #[test]
+    fn she_watches_full_screen_herself_only_while_shown_without_the_island() {
+        assert!(own_watch(true, false));
+        assert!(!own_watch(true, true));
+        assert!(!own_watch(false, false));
+        assert!(!own_watch(false, true));
+    }
+
+    #[test]
+    fn a_new_command_clears_the_old_answer() {
+        assert_eq!(reply(NyxState::Listening, ""), Some(String::new()));
+        assert_eq!(
+            reply(NyxState::Listening, "Dinliyorum…"),
+            Some("Dinliyorum…".into())
+        );
+        assert_eq!(reply(NyxState::Happy, "Tamam."), Some("Tamam.".into()));
+        assert_eq!(
+            reply(NyxState::Idle, ""),
+            None,
+            "the answer stays while she waits"
+        );
+        let long = "a".repeat(MAX_REPLY + 5);
+        assert_eq!(
+            reply(NyxState::Error, &long).unwrap().chars().count(),
+            MAX_REPLY + 1
+        );
     }
 
     #[test]

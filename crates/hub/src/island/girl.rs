@@ -31,10 +31,23 @@ pub fn clip(mood: NyxState) -> MateState {
     }
 }
 
-/// The tier that fits `dip` at `scale`, and how many physical pixels each of hers takes.
+/// The tier and the whole number of physical pixels per pixel of hers that fill `dip` at `scale`
+/// best. A finer tier is taken while it reaches three quarters of the largest size, so 100 %
+/// gets the 32 tier three times over rather than the 64 tier once.
 pub fn tier(dip: f32, scale: f32) -> (Tier, u32) {
     let px = (dip * scale).max(0.0).round() as u32;
-    Tier::for_target(px)
+    let fits = |t: Tier| (t, px / t.size());
+    let best = Tier::ALL
+        .map(|t| t.size() * fits(t).1)
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+    Tier::ALL
+        .into_iter()
+        .rev()
+        .map(fits)
+        .find(|&(t, k)| k > 0 && t.size() * k * 4 >= best * 3)
+        .unwrap_or((Tier::S32, 1))
 }
 
 pub struct Sprite {
@@ -185,11 +198,23 @@ mod tests {
 
     #[test]
     fn the_tier_follows_the_physical_pixels() {
-        assert_eq!(tier(88.0, 1.0), (Tier::S64, 1));
-        assert_eq!(tier(88.0, 1.5), (Tier::S128, 1));
-        assert_eq!(tier(88.0, 3.0), (Tier::S128, 2));
+        let size = |dip, scale| {
+            let (t, k) = tier(dip, scale);
+            (t, t.size() * k)
+        };
+        assert_eq!(size(100.0, 1.0), (Tier::S32, 96));
+        assert_eq!(size(100.0, 1.25), (Tier::S32, 96));
+        assert_eq!(size(100.0, 1.5), (Tier::S128, 128));
+        assert_eq!(size(100.0, 1.75), (Tier::S128, 128));
+        assert_eq!(size(100.0, 2.0), (Tier::S64, 192));
+        assert_eq!(size(100.0, 3.0), (Tier::S128, 256));
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0] {
+            let (_, px) = size(100.0, scale);
+            assert!(px as f32 <= 100.0 * scale, "{scale}");
+        }
         assert_eq!(tier(f32::NAN, 1.0), (Tier::S32, 1));
         assert_eq!(tier(-5.0, 1.0), (Tier::S32, 1));
+        assert_eq!(tier(10.0, 1.0), (Tier::S32, 1));
     }
 
     #[test]

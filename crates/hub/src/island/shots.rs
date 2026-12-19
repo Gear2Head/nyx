@@ -391,7 +391,7 @@ fn island_shots() {
     i.set_tick(200);
 
     // The girl skin in the panel, at the tier each scale picks.
-    for scale in [1.0, 1.5, 2.0] {
+    for scale in [1.0, 1.25, 1.5, 2.0] {
         let (tier, k) = girl::tier(GIRL_SLOT, scale);
         for (name, nyx, listening, drowsy) in [
             ("idle", NyxState::Idle, false, false),
@@ -470,7 +470,7 @@ fn island_shots() {
     let (dw, dh) = mate::SIZE;
     let heard = "Işıkları mavi yap";
     let long = "Salondaki ışıkları yavaşça mora çevirip parlaklığı yüzde kırka indir ve müziği biraz aç lütfen hemen şimdi";
-    for scale in [1.0f32, 1.5] {
+    for scale in [1.0f32, 1.25, 1.5] {
         let moments: [(&str, MateState, &str, &str, f32); 7] = [
             ("listening", MateState::Listening, "", "Dinliyorum…", 0.0),
             ("thinking", MateState::Thinking, heard, "Düşünüyorum…", 0.0),
@@ -506,10 +506,7 @@ fn island_shots() {
         ];
         for (name, state, said, reply, lift) in moments {
             let (sprite, sheet) = Sprite::new(Tier::S64, state, Instant::now()).unwrap();
-            let size = sprite.size() as i32;
-            desk.set_frame_w(size);
-            desk.set_frame_h(size);
-            desk.set_px((mate::ZOOM * scale).round().max(1.0) / scale);
+            mate::fit(&desk, &sprite, scale);
             desk.set_sheet(sheet);
             desk.set_overlay(state.overlay().into());
             desk.set_anchors(sprite.manifest().clip(state).anchors().into());
