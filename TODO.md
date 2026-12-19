@@ -94,6 +94,10 @@ Last updated: 2026-12-19. `main` passes all checks: fmt, clippy `-D warnings`, `
 - [ ] **Nyxfall** (a separate `nyxfall.exe`, the screen-clicking agent):
   - compare Holo2-4B with UI-TARS-1.5-7B; Holo2 needs an mmproj file;
   - load VRAM first; keep the model loaded 5 min after the last command; a "kapan" command unloads it.
+  - Built and merged (`crates/nyxfall`, UI-TARS default, Holo2 when VRAM is short). Still to do:
+    - [ ] Started from Nyx by voice ("Nyx, ekranda …"); one app for the user, separate process underneath.
+    - [ ] First live run failed: for "Not Defteri'ni aç" it typed its own command line into the terminal. Add an app-launch action or hint, hide the launching console, never type into its own console.
+    - [ ] **Interface redesign:** the user finds the current look very poor (red frame, step text, MessageBox approvals). Move it into the island in Nyx's style: a progress pill with step text, the approval inside the island instead of a MessageBox, a calm edge glow instead of the red frame, a clear stop hint (Esc).
 - [ ] Command log (transcript, chosen command, correction; never audio) that can be turned off and deleted. Later, a LoRA fine-tune of a 1.5B model on it.
 - [ ] Final full audit and benchmarks.
 
