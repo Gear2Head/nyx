@@ -15,6 +15,7 @@ pub struct Frame {
     pub h: u32,
 }
 
+#[derive(Default)]
 struct Levels {
     samples: [f32; LEVEL_LEN],
     next: usize,
@@ -69,9 +70,18 @@ impl Animator {
     }
 
     pub fn set_state(&mut self, state: MateState, now: Instant) -> Option<Frame> {
-        if state == self.state {
+        let looping = self.manifest.clip(self.state).looping;
+        if state == self.state && looping {
             return None;
         }
+        if !looping && self.manifest.clip(state).looping {
+            self.then = state;
+            return None;
+        }
+        self.jump_to(state, now)
+    }
+
+    pub fn jump_to(&mut self, state: MateState, now: Instant) -> Option<Frame> {
         let back = if self.manifest.clip(self.state).looping {
             self.state
         } else {
@@ -94,21 +104,24 @@ impl Animator {
         if self.paused.is_some() || now < self.due {
             return None;
         }
-        let c = self.manifest.clip(self.state);
-        let level = self.levels.as_ref().and_then(|l| l.mean());
-        let next = match level {
-            Some(v) => ((v * c.frames as f32) as u32).min(c.frames - 1),
-            None if self.index + 1 < c.frames => self.index + 1,
-            None if c.looping => 0,
-            None => {
-                self.enter(self.then, self.then, now);
-                return Some(self.frame());
+        let before = self.frame();
+        while now >= self.due {
+            let c = self.manifest.clip(self.state);
+            if let Some(v) = self.levels.as_ref().and_then(|l| l.mean()) {
+                self.index = ((v * c.frames as f32) as u32).min(c.frames - 1);
+                self.due += skip(self.step(), now - self.due) + self.step();
+            } else if self.index + 1 < c.frames {
+                self.index += 1;
+                self.due += self.step();
+            } else if c.looping {
+                self.index = 0;
+                self.due += skip(self.cycle(), now - self.due) + self.step();
+            } else {
+                self.enter(self.then, self.then, self.due);
             }
-        };
-        let changed = next != self.index;
-        self.index = next;
-        self.due = now + self.step();
-        changed.then(|| self.frame())
+        }
+        let after = self.frame();
+        (after != before).then_some(after)
     }
 
     pub fn next_due(&self) -> Option<Instant> {
@@ -153,14 +166,10 @@ impl Animator {
         self.state = state;
         self.then = then;
         self.index = 0;
-        if !state.takes_level() {
+        if state.takes_level() {
+            **self.levels.get_or_insert_default() = Levels::default();
+        } else {
             self.levels = None;
-        } else if self.levels.is_none() {
-            self.levels = Some(Box::new(Levels {
-                samples: [0.0; LEVEL_LEN],
-                next: 0,
-                len: 0,
-            }));
         }
         self.due = now + self.step();
         if self.paused.is_some() {
@@ -169,15 +178,29 @@ impl Animator {
     }
 
     fn step(&self) -> Duration {
-        let ms = Duration::from_millis(u64::from(
-            self.manifest.clip(self.state).ms[self.index as usize],
-        ));
+        self.step_at(self.index)
+    }
+
+    fn cycle(&self) -> Duration {
+        (0..self.manifest.clip(self.state).frames)
+            .map(|i| self.step_at(i))
+            .sum()
+    }
+
+    fn step_at(&self, index: u32) -> Duration {
+        let ms =
+            Duration::from_millis(u64::from(self.manifest.clip(self.state).ms[index as usize]));
         if self.state.takes_level() {
             ms.max(MIN_LEVEL_STEP)
         } else {
             ms
         }
     }
+}
+
+fn skip(period: Duration, gap: Duration) -> Duration {
+    let (p, g) = (period.as_nanos(), gap.as_nanos());
+    Duration::from_nanos((g - g % p) as u64)
 }
 
 #[cfg(test)]
@@ -276,6 +299,103 @@ mod tests {
             a.push_level(f32::NAN);
         }
         assert_eq!(a.tick(t0 + Duration::from_millis(200)).unwrap().index, 0);
+    }
+
+    #[test]
+    fn late_ticks_keep_the_schedule_without_drift() {
+        let t0 = Instant::now();
+        let mut a = Animator::new(manifest(100), MateState::Idle, t0);
+        assert_eq!(a.tick(t0 + Duration::from_millis(130)).unwrap().index, 1);
+        assert_eq!(a.next_due(), Some(t0 + Duration::from_millis(200)));
+    }
+
+    #[test]
+    fn long_gap_lands_on_the_right_frame_once() {
+        let t0 = Instant::now();
+        let mut a = Animator::new(manifest(100), MateState::Walking, t0);
+        let now = t0 + Duration::from_millis(100 * 4 * 1000 + 250);
+        assert_eq!(a.tick(now).unwrap().index, 2);
+        assert_eq!(a.next_due(), Some(t0 + Duration::from_millis(400_300)));
+        assert_eq!(a.tick(now), None);
+    }
+
+    #[test]
+    fn long_gap_finishes_the_one_shot() {
+        let t0 = Instant::now();
+        let mut a = Animator::new(manifest(100), MateState::Idle, t0);
+        a.play_once(MateState::Surprised, MateState::Thinking, t0);
+        let f = a.tick(t0 + Duration::from_secs(3600)).unwrap();
+        assert_eq!(f.state, MateState::Thinking);
+        assert!(a.next_due().unwrap() > t0 + Duration::from_secs(3600));
+    }
+
+    #[test]
+    fn looping_request_during_a_one_shot_waits_for_it() {
+        let t0 = Instant::now();
+        let mut a = Animator::new(manifest(100), MateState::Idle, t0);
+        a.set_state(MateState::Surprised, t0);
+        assert_eq!(a.set_state(MateState::Listening, t0), None);
+        assert_eq!(a.state(), MateState::Surprised);
+        a.tick(t0 + Duration::from_millis(200));
+        assert_eq!(a.state(), MateState::Listening);
+    }
+
+    #[test]
+    fn jump_to_interrupts_a_one_shot() {
+        let t0 = Instant::now();
+        let mut a = Animator::new(manifest(100), MateState::Idle, t0);
+        a.set_state(MateState::Surprised, t0);
+        assert_eq!(
+            a.jump_to(MateState::Listening, t0).unwrap().state,
+            MateState::Listening
+        );
+    }
+
+    #[test]
+    fn same_state_is_a_no_op_but_a_one_shot_restarts() {
+        let t0 = Instant::now();
+        let mut a = Animator::new(manifest(100), MateState::Idle, t0);
+        a.tick(t0 + Duration::from_millis(100));
+        assert_eq!(a.set_state(MateState::Idle, t0), None);
+        assert_eq!(a.frame().index, 1);
+        a.set_state(MateState::Surprised, t0);
+        a.tick(t0 + Duration::from_millis(100));
+        let f = a.set_state(MateState::Surprised, t0 + Duration::from_millis(150));
+        assert_eq!(f.unwrap().index, 0);
+    }
+
+    #[test]
+    fn pause_after_the_due_time_fires_on_resume() {
+        let t0 = Instant::now();
+        let mut a = Animator::new(manifest(100), MateState::Idle, t0);
+        a.pause(t0 + Duration::from_millis(500));
+        let back = t0 + Duration::from_secs(9);
+        a.resume(back);
+        assert_eq!(a.next_due(), Some(back));
+        assert_eq!(a.tick(back).unwrap().index, 1);
+    }
+
+    #[test]
+    fn set_state_while_paused_stays_paused() {
+        let t0 = Instant::now();
+        let mut a = Animator::new(manifest(100), MateState::Idle, t0);
+        a.pause(t0);
+        a.set_state(MateState::Thinking, t0);
+        assert_eq!(a.next_due(), None);
+        let back = t0 + Duration::from_secs(1);
+        a.resume(back);
+        assert_eq!(a.next_due(), Some(back + Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn levels_reset_between_listening_and_talking() {
+        let t0 = Instant::now();
+        let mut a = Animator::new(manifest(100), MateState::Listening, t0);
+        for _ in 0..LEVEL_LEN {
+            a.push_level(1.0);
+        }
+        a.set_state(MateState::Talking, t0);
+        assert_eq!(a.tick(t0 + Duration::from_millis(100)).unwrap().index, 1);
     }
 
     #[test]

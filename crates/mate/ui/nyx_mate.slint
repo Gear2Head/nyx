@@ -41,20 +41,20 @@ export component NyxMate {
         alignment: end;
         if root.user-text != "": Bubble {
             text: root.user-text;
-            min-width: root.bubble-width;
+            width: root.bubble-width;
             min-height: 28px;
         }
         if root.reply-text != "": Bubble {
             text: root.reply-text;
             reply: true;
-            min-width: root.bubble-width;
+            width: root.bubble-width;
             min-height: 28px;
         }
         HorizontalLayout {
             alignment: center;
             Image {
-                width: root.frame-w * root.scale * 1px;
-                height: root.frame-h * root.scale * 1px;
+                width: root.frame-w * max(1, root.scale) * 1px;
+                height: root.frame-h * max(1, root.scale) * 1px;
                 source: @image-url("../assets/sprites/nyx_sheet.png");
                 source-clip-x: root.frame-x;
                 source-clip-y: root.frame-y;

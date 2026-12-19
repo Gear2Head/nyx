@@ -4,6 +4,7 @@ use std::fmt;
 use serde::Deserialize;
 
 pub const SHEET_PNG: &[u8] = include_bytes!("../assets/sprites/nyx_sheet.png");
+pub const MAX_MS: u32 = 60_000;
 pub const MANIFEST_JSON: &str = include_str!("../assets/sprites/nyx_manifest.json");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
@@ -39,21 +40,43 @@ impl MateState {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Clip {
-    pub row: u32,
-    pub frames: u32,
+    pub(crate) row: u32,
+    pub(crate) frames: u32,
     #[serde(rename = "loop")]
-    pub looping: bool,
-    pub ms: Vec<u32>,
-    pub bounds: [u32; 4],
+    pub(crate) looping: bool,
+    pub(crate) ms: Vec<u32>,
+    pub(crate) bounds: [u32; 4],
+}
+
+impl Clip {
+    pub fn row(&self) -> u32 {
+        self.row
+    }
+
+    pub fn frames(&self) -> u32 {
+        self.frames
+    }
+
+    pub fn looping(&self) -> bool {
+        self.looping
+    }
+
+    pub fn ms(&self) -> &[u32] {
+        &self.ms
+    }
+
+    pub fn bounds(&self) -> [u32; 4] {
+        self.bounds
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
-    pub frame_w: u32,
-    pub frame_h: u32,
-    pub fps: u32,
-    pub states: BTreeMap<MateState, Clip>,
+    pub(crate) frame_w: u32,
+    pub(crate) frame_h: u32,
+    pub(crate) fps: u32,
+    pub(crate) states: BTreeMap<MateState, Clip>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,13 +84,13 @@ pub enum ManifestError {
     Json(String),
     Sheet(String),
     FrameSize,
-    Fps(u32),
     MissingState(MateState),
     NoFrames(MateState),
     RowOutside(MateState),
     FramesOutside(MateState),
     MsCount(MateState),
-    ZeroMs(MateState),
+    BadMs(MateState),
+    MustLoop(MateState),
     BoundsOutside(MateState),
 }
 
@@ -77,13 +100,13 @@ impl fmt::Display for ManifestError {
             ManifestError::Json(e) => write!(f, "manifest is not valid: {e}"),
             ManifestError::Sheet(e) => write!(f, "sprite sheet is not readable: {e}"),
             ManifestError::FrameSize => write!(f, "frame_w and frame_h must be above zero"),
-            ManifestError::Fps(fps) => write!(f, "fps {fps} is outside 1..=60"),
             ManifestError::MissingState(s) => write!(f, "{s:?} is missing"),
             ManifestError::NoFrames(s) => write!(f, "{s:?} has no frames"),
             ManifestError::RowOutside(s) => write!(f, "{s:?} row lies outside the sheet"),
             ManifestError::FramesOutside(s) => write!(f, "{s:?} frames run past the sheet"),
             ManifestError::MsCount(s) => write!(f, "{s:?} ms count differs from frames"),
-            ManifestError::ZeroMs(s) => write!(f, "{s:?} has a zero ms frame"),
+            ManifestError::BadMs(s) => write!(f, "{s:?} has a frame outside 1..=60000 ms"),
+            ManifestError::MustLoop(s) => write!(f, "{s:?} must loop"),
             ManifestError::BoundsOutside(s) => write!(f, "{s:?} bounds leave the frame"),
         }
     }
@@ -113,12 +136,21 @@ impl Manifest {
         &self.states[&state]
     }
 
+    pub fn frame_w(&self) -> u32 {
+        self.frame_w
+    }
+
+    pub fn frame_h(&self) -> u32 {
+        self.frame_h
+    }
+
+    pub fn fps(&self) -> u32 {
+        self.fps
+    }
+
     fn validate(&self, sheet_w: u32, sheet_h: u32) -> Result<(), ManifestError> {
         if self.frame_w == 0 || self.frame_h == 0 {
             return Err(ManifestError::FrameSize);
-        }
-        if !(1..=60).contains(&self.fps) {
-            return Err(ManifestError::Fps(self.fps));
         }
         let (fw, fh) = (u64::from(self.frame_w), u64::from(self.frame_h));
         for state in MateState::ALL {
@@ -138,8 +170,16 @@ impl Manifest {
             if c.ms.len() != c.frames as usize {
                 return Err(ManifestError::MsCount(state));
             }
-            if c.ms.contains(&0) {
-                return Err(ManifestError::ZeroMs(state));
+            if c.ms.iter().any(|ms| !(1..=MAX_MS).contains(ms)) {
+                return Err(ManifestError::BadMs(state));
+            }
+            if !c.looping
+                && matches!(
+                    state,
+                    MateState::Idle | MateState::Listening | MateState::Talking
+                )
+            {
+                return Err(ManifestError::MustLoop(state));
             }
             let [x, y, w, h] = c.bounds.map(u64::from);
             if w == 0 || h == 0 || x + w > fw || y + h > fh {
@@ -208,18 +248,68 @@ mod tests {
         );
         assert_eq!(
             Manifest::parse(&json(0, "[100, 0]"), 64, 256),
-            Err(ManifestError::ZeroMs(MateState::Idle))
+            Err(ManifestError::BadMs(MateState::Idle))
         );
+        assert_eq!(
+            Manifest::parse(&json(0, "[100, 60001]"), 64, 256),
+            Err(ManifestError::BadMs(MateState::Idle))
+        );
+        assert!(Manifest::parse(&json(0, "[1, 60000]"), 64, 256).is_ok());
     }
 
     #[test]
-    fn frames_past_the_sheet_and_bad_fps_are_refused() {
+    fn frames_past_the_sheet_are_refused() {
         assert_eq!(
             Manifest::parse(&json(0, "[100, 200]"), 32, 256),
             Err(ManifestError::FramesOutside(MateState::Idle))
         );
-        let fast = json(0, "[100, 200]").replace(r#""fps": 12"#, r#""fps": 61"#);
-        assert_eq!(Manifest::parse(&fast, 64, 256), Err(ManifestError::Fps(61)));
+        let none = json(0, "[]").replacen(r#""frames": 2"#, r#""frames": 0"#, 1);
+        assert_eq!(
+            Manifest::parse(&none, 64, 256),
+            Err(ManifestError::NoFrames(MateState::Idle))
+        );
+        let flat = json(0, "[100, 200]").replace(r#""frame_h": 32"#, r#""frame_h": 0"#);
+        assert_eq!(
+            Manifest::parse(&flat, 64, 256),
+            Err(ManifestError::FrameSize)
+        );
+    }
+
+    #[test]
+    fn bounds_must_stay_inside_the_frame() {
+        for bad in [
+            "[0, 0, 0, 30]",
+            "[0, 0, 30, 0]",
+            "[3, 0, 30, 30]",
+            "[0, 3, 30, 30]",
+        ] {
+            let j = json(0, "[100, 200]").replacen("[1, 2, 30, 30]", bad, 1);
+            assert_eq!(
+                Manifest::parse(&j, 64, 256),
+                Err(ManifestError::BoundsOutside(MateState::Idle)),
+                "{bad}"
+            );
+        }
+        let full = json(0, "[100, 200]").replacen("[1, 2, 30, 30]", "[0, 0, 32, 32]", 1);
+        assert!(Manifest::parse(&full, 64, 256).is_ok());
+    }
+
+    #[test]
+    fn idle_listening_and_talking_must_loop() {
+        for (i, state) in MateState::ALL.into_iter().enumerate() {
+            let j = json(0, "[100, 200]");
+            let at = j.match_indices(r#""loop": true"#).nth(i).unwrap().0;
+            let j = format!("{}\"loop\": false{}", &j[..at], &j[at + 12..]);
+            let got = Manifest::parse(&j, 64, 256);
+            if matches!(
+                state,
+                MateState::Idle | MateState::Listening | MateState::Talking
+            ) {
+                assert_eq!(got, Err(ManifestError::MustLoop(state)));
+            } else {
+                assert!(got.is_ok(), "{state:?}");
+            }
+        }
     }
 
     #[test]
