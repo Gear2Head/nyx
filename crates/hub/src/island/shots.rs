@@ -1,0 +1,403 @@
+//! Draws every state of the island without a screen and writes PNGs when `ISLAND_SHOTS=<folder>`
+//! is set. Run: `cargo test -p nyx --features fake-light --target-dir target/test island_shots`.
+
+use std::{
+    path::PathBuf,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use image::{ImageBuffer, Rgba};
+use nyx_light::ui::{Island, IslandWindow, NyxState};
+use slint::{
+    Color, ComponentHandle, Image as SlintImage, LogicalPosition, ModelRc, PhysicalSize,
+    PlatformError, Rgba8Pixel, SharedPixelBuffer, VecModel,
+    platform::{
+        Platform, WindowAdapter, WindowEvent,
+        software_renderer::{
+            MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType, TargetPixel,
+        },
+    },
+};
+
+use super::{
+    Reveal,
+    spring::{
+        COMPACT, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, Shape,
+    },
+};
+
+const PAD: f32 = 16.0;
+const DARK: [u8; 3] = [0x10, 0x10, 0x14];
+const LIGHT: [u8; 3] = [0xD9, 0xDE, 0xE6];
+
+struct Offscreen(Rc<MinimalSoftwareWindow>);
+
+impl Platform for Offscreen {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        Ok(self.0.clone())
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Px {
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+}
+
+impl TargetPixel for Px {
+    fn blend(&mut self, c: PremultipliedRgbaColor) {
+        let keep = u16::from(255 - c.alpha);
+        let mix = |old: u8, new: u8| (u16::from(old) * keep / 255) as u8 + new;
+        self.r = mix(self.r, c.red);
+        self.g = mix(self.g, c.green);
+        self.b = mix(self.b, c.blue);
+        self.a = mix(self.a, c.alpha);
+    }
+    fn from_rgb(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b, a: 255 }
+    }
+    fn background() -> Self {
+        Self::default()
+    }
+}
+
+struct Rig {
+    screen: Rc<MinimalSoftwareWindow>,
+    window: IslandWindow,
+    out: PathBuf,
+}
+
+fn outline(s: Shape) -> (f32, f32) {
+    super::outline(s, false)
+}
+
+impl Rig {
+    fn island(&self) -> Island<'_> {
+        self.window.global::<Island>()
+    }
+
+    fn shape(&self, s: Shape, view: i32) {
+        let i = self.island();
+        i.set_strip(false);
+        i.set_view(view);
+        i.set_box_width(s.width);
+        i.set_box_height(s.height);
+        i.set_shoulder(s.shoulder);
+        i.set_radius(s.radius);
+    }
+
+    /// The window's pixels, premultiplied, for a box of `w` × `h` DIP at `scale`.
+    fn render(&self, w: f32, h: f32, scale: f32) -> (u32, u32, Vec<Px>) {
+        let (pw, ph) = ((w * scale).ceil() as u32, (h * scale).ceil() as u32);
+        self.screen
+            .window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
+        self.screen.set_size(PhysicalSize::new(pw, ph));
+        self.screen.request_redraw();
+        let mut buf = vec![Px::default(); (pw * ph) as usize];
+        let mut drawn = false;
+        self.screen.draw_if_needed(|r| {
+            r.render(&mut buf, pw as usize);
+            drawn = true;
+        });
+        assert!(drawn, "nothing was drawn");
+        (pw, ph, buf)
+    }
+
+    fn save(&self, name: &str, w: f32, h: f32, scale: f32, bg: [u8; 3], tag: &str) {
+        let (pw, ph, px) = self.render(w, h, scale);
+        self.write(name, &[(pw, ph, px)], scale, bg, tag);
+    }
+
+    /// Composites windows (stacked top to bottom) over `bg` with padding and writes the PNG.
+    fn write(&self, name: &str, wins: &[(u32, u32, Vec<Px>)], scale: f32, bg: [u8; 3], tag: &str) {
+        let pad = (PAD * scale) as u32;
+        let width = wins.iter().map(|w| w.0).max().unwrap() + 2 * pad;
+        let height: u32 = wins.iter().map(|w| w.1 + pad).sum();
+        let mut img = ImageBuffer::from_pixel(width, height, Rgba([bg[0], bg[1], bg[2], 255]));
+        let mut top = 0;
+        for (pw, ph, px) in wins {
+            let left = (width - pw) / 2;
+            for y in 0..*ph {
+                for x in 0..*pw {
+                    let p = px[(y * pw + x) as usize];
+                    let inv = 255 - u16::from(p.a);
+                    let over =
+                        |s: u8, b: u8| (u16::from(s) + u16::from(b) * inv / 255).min(255) as u8;
+                    img.put_pixel(
+                        left + x,
+                        top + y,
+                        Rgba([over(p.r, bg[0]), over(p.g, bg[1]), over(p.b, bg[2]), 255]),
+                    );
+                }
+            }
+            top += ph + pad;
+        }
+        let file = self.out.join(format!("{name}-{scale}x-{tag}.png"));
+        img.save(&file).unwrap();
+        println!("{} {}x{}", file.display(), width, height);
+    }
+
+    fn both(&self, name: &str, w: f32, h: f32) {
+        for scale in [1.0, 2.0] {
+            self.save(name, w, h, scale, DARK, "dark");
+            self.save(name, w, h, scale, LIGHT, "light");
+        }
+    }
+
+    fn strip(&self, name: &str, frames: &[(Shape, i32, f32)]) {
+        for scale in [1.0, 2.0] {
+            let wins: Vec<_> = frames
+                .iter()
+                .map(|&(s, v, content)| {
+                    self.shape(s, v);
+                    self.island().set_content(content);
+                    let (w, h) = outline(s);
+                    self.render(w, h, scale)
+                })
+                .collect();
+            self.write(name, &wins, scale, DARK, "dark");
+            self.write(name, &wins, scale, LIGHT, "light");
+        }
+    }
+}
+
+fn art() -> SlintImage {
+    let mut b = SharedPixelBuffer::<Rgba8Pixel>::new(96, 96);
+    for (i, p) in b.make_mut_slice().iter_mut().enumerate() {
+        let (x, y) = ((i % 96) as u32, (i / 96) as u32);
+        *p = Rgba8Pixel::new(
+            (200 - y * 70 / 96) as u8,
+            (40 + x * 60 / 96) as u8,
+            (50 + y * 40 / 96) as u8,
+            255,
+        );
+    }
+    SlintImage::from_rgba8(b)
+}
+
+fn fill(i: &Island<'_>, media: bool) {
+    i.set_media(media);
+    i.set_playing(media);
+    i.set_title("Blinding Lights".into());
+    i.set_artist("The Weeknd".into());
+    i.set_art(art());
+    i.set_has_art(true);
+    i.set_can_previous(media);
+    i.set_can_toggle(media);
+    i.set_can_next(media);
+    i.set_elapsed("01:24".into());
+    i.set_total("03:20".into());
+    i.set_progress(0.42);
+    i.set_date("Cmt, 19 Aralık".into());
+    i.set_week(ModelRc::new(VecModel::from(vec![
+        14, 15, 16, 17, 18, 19, 20,
+    ])));
+    i.set_today(5);
+    i.set_clock("21:47".into());
+    i.set_cpu("%34".into());
+    i.set_cpu_level(0);
+    i.set_cpu_share(0.34);
+    i.set_ghz("3,9 GHz".into());
+    i.set_ram("%62".into());
+    i.set_ram_level(1);
+    i.set_ram_share(0.62);
+    i.set_ram_detail("9,9/16 GB".into());
+    i.set_disk("%91".into());
+    i.set_disk_level(2);
+    i.set_disk_share(0.91);
+    i.set_disk_detail("C: 456/500 GB".into());
+    i.set_volume(64);
+    i.set_accent(Color::from_rgb_u8(0xE4, 0x5A, 0x6A));
+}
+
+#[test]
+fn island_shots() {
+    let Some(out) = std::env::var_os("ISLAND_SHOTS").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&out).unwrap();
+    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(screen.clone()))).unwrap();
+    let rig = Rig {
+        screen,
+        window: IslandWindow::new().unwrap(),
+        out,
+    };
+    rig.window.show().unwrap();
+    fill(&rig.island(), true);
+
+    for (name, shape, view) in [
+        ("notch-idle", NOTCH, 0),
+        ("notch-lean", NOTCH_LEAN, 0),
+        ("music-notch", MUSIC, 4),
+        ("music-notch-lean", MUSIC_LEAN, 4),
+        ("peek-pill", PEEK, 2),
+        ("music-bar", COMPACT, 1),
+    ] {
+        rig.shape(shape, view);
+        let (w, h) = outline(shape);
+        rig.both(name, w, h);
+    }
+    rig.shape(MUSIC, 4);
+    let (w, h) = outline(MUSIC);
+    rig.island().set_level(0.8);
+    rig.island().set_tick(5);
+    rig.both("music-notch-loud", w, h);
+    rig.island().set_level(-1.0);
+    rig.island().set_playing(false);
+    rig.both("music-notch-paused", w, h);
+    rig.island().set_playing(true);
+
+    rig.shape(COMPACT, 1);
+    let (w, h) = outline(COMPACT);
+    rig.island().set_playing(false);
+    rig.both("music-bar-paused", w, h);
+    rig.island().set_playing(true);
+
+    rig.shape(PANEL, 3);
+    let (w, h) = outline(PANEL);
+    rig.both("panel", w, h);
+    rig.island().set_playing(false);
+    rig.both("panel-paused", w, h);
+    rig.island().set_playing(true);
+    fill(&rig.island(), false);
+    rig.island().set_has_art(false);
+    rig.both("panel-no-media", w, h);
+    fill(&rig.island(), true);
+    rig.shape(PANEL_TALL, 3);
+    rig.island().set_details(true);
+    let (tw, th) = outline(PANEL_TALL);
+    rig.both("panel-details", tw, th);
+    rig.island().set_details(false);
+    rig.shape(PANEL, 3);
+
+    // The mascot alone at 8x: panel x 356..484, y 0..116.
+    let mascot = |name: &str| {
+        rig.both(&format!("panel-mascot-{name}"), w, h);
+        let (pw, _, px) = rig.render(w, h, 8.0);
+        let s = 8u32;
+        let (x0, y0, cw, ch) = (
+            ((w - PANEL.width) / 2.0 + 356.0) as u32 * s,
+            0,
+            128 * s,
+            116 * s,
+        );
+        let crop: Vec<Px> = (0..ch)
+            .flat_map(|y| (0..cw).map(move |x| (x, y)))
+            .map(|(x, y)| px[((y0 + y) * pw + x0 + x) as usize])
+            .collect();
+        for (tag, bg) in [("dark", DARK), ("light", LIGHT)] {
+            rig.write(
+                &format!("mascot-{name}"),
+                &[(cw, ch, crop.clone())],
+                8.0,
+                bg,
+                tag,
+            );
+        }
+    };
+    let states = [
+        ("idle", NyxState::Idle, false, false, false, 0.0),
+        ("idle-blink", NyxState::Idle, true, false, false, 0.0),
+        ("listening", NyxState::Idle, false, true, false, 0.0),
+        ("thinking", NyxState::Thinking, false, false, false, 0.0),
+        ("speaking", NyxState::Speaking, false, false, false, 0.8),
+        ("sleeping", NyxState::Idle, false, false, true, 0.0),
+        ("happy", NyxState::Happy, false, false, false, 0.0),
+        ("error", NyxState::Error, false, false, false, 0.0),
+    ];
+    for (name, state, blink, listening, drowsy, voice) in states {
+        let i = rig.island();
+        i.set_nyx(state);
+        i.set_blink(blink);
+        i.set_listening(listening);
+        i.set_drowsy(drowsy);
+        i.set_voice(voice);
+        i.set_tick(40);
+        mascot(name);
+    }
+    let i = rig.island();
+    i.set_nyx(NyxState::Idle);
+    i.set_blink(false);
+    i.set_listening(false);
+    i.set_drowsy(false);
+    i.set_voice(0.0);
+
+    // The pointer comes onto Nyx: a blink, then it looks up; a click makes it jump.
+    let centre = LogicalPosition::new((w - PANEL.width) / 2.0 + 420.0, 50.0);
+    i.set_tick(100);
+    rig.screen
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position: centre });
+    mascot("hover-blink");
+    i.set_tick(104);
+    mascot("hover-look");
+    rig.screen
+        .window()
+        .dispatch_event(WindowEvent::PointerPressed {
+            position: centre,
+            button: slint::platform::PointerEventButton::Left,
+        });
+    rig.screen
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased {
+            position: centre,
+            button: slint::platform::PointerEventButton::Left,
+        });
+    i.set_tick(107);
+    mascot("surprised");
+    rig.screen
+        .window()
+        .dispatch_event(WindowEvent::PointerExited);
+    i.set_tick(200);
+
+    // Springs stepped at 60 Hz as the island does, the content fading as it would.
+    let times = |from: Shape, to: Shape, open: bool, out: bool| {
+        let mut m = Motion::at(from);
+        m.aim(to, open);
+        let t0 = Instant::now();
+        let mut reveal = Some(if out {
+            Reveal::Out { start: t0, next: 0 }
+        } else {
+            Reveal::Wait
+        });
+        let mut content = if out { 1.0 } else { 0.0 };
+        let mut all = vec![(m.shape(), content)];
+        let mut ms = vec![0u32];
+        let mut t = 0;
+        while m.advance(Duration::from_micros(16_667)) || reveal.is_some() {
+            t += 1;
+            if let Some(r) = reveal {
+                let wide = super::ready(m.shape().width, to.width);
+                let (next, c, _) = r.advance(t0 + Duration::from_micros(16_667 * t), wide);
+                reveal = next;
+                content = c;
+            }
+            all.push((m.shape(), content));
+            ms.push((t * 1000 / 60) as u32);
+        }
+        (all, ms)
+    };
+    for (name, from, to, view, open, out) in [
+        ("open-panel", NOTCH, PANEL, 3, true, false),
+        ("music-bar-appears", NOTCH, COMPACT, 1, true, false),
+        ("close-panel", PANEL, NOTCH, 3, false, true),
+    ] {
+        let (all, ms) = times(from, to, open, out);
+        let picks: Vec<usize> = (0..10).map(|k| k * (all.len() - 1) / 9).collect();
+        println!(
+            "{name}: frames {} of {}, ms {:?}",
+            picks.len(),
+            all.len(),
+            picks.iter().map(|&p| ms[p]).collect::<Vec<_>>()
+        );
+        let frames: Vec<_> = picks.iter().map(|&p| (all[p].0, view, all[p].1)).collect();
+        rig.strip(&format!("{name}-strip"), &frames);
+    }
+}

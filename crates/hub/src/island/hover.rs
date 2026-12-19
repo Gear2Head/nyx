@@ -21,6 +21,8 @@ const STILL: f32 = 0.4;
 pub enum IslandState {
     #[default]
     Notch,
+    /// The notch with the album dot and level bars while a track is there.
+    Music,
     /// The music bar.
     Compact,
     Peek,
