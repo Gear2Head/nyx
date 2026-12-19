@@ -1,18 +1,18 @@
 //! The hub window and the start of the light. The window exists only while it is open.
 //! Lantern started after Nyx is not noticed: Lantern cannot change, and the strip then refuses one.
 
-use std::{cell::RefCell, time::Duration};
+use std::{cell::RefCell, collections::BTreeMap, time::Duration};
 
 use nyx_light::{
     app::{self, App},
-    ui::{AppWindow, Hub, VoiceRow},
+    ui::{AppWindow, Hub, SiteRow, VoiceRow},
 };
 use slint::{CloseRequestResponse, ComponentHandle, ModelRc, Timer, VecModel};
 
 use crate::{
     cloud, island,
     settings::{self, Skin, Source},
-    speech,
+    site, speech,
     tray::{Checks, Command},
     voice, win,
 };
@@ -179,6 +179,30 @@ fn bind(window: &AppWindow) {
     // Both report back through voice_changed, which shows the page again.
     hub.on_set_cloud(voice::set_cloud);
     hub.on_sign_in(|index| cloud::sign_in(cloud::Provider::from_index(index)));
+    show_sites(&hub, "");
+    let weak = window.as_weak();
+    hub.on_add_site(move |name, link| {
+        let mut sites = voice::sites();
+        let note = site::add(&mut sites, &name, &link).and_then(|()| keep_sites(sites));
+        if let Some(window) = weak.upgrade() {
+            show_sites(
+                &window.global::<Hub>(),
+                note.as_ref().err().map_or("", String::as_str),
+            );
+        }
+        note.is_ok()
+    });
+    let weak = window.as_weak();
+    hub.on_remove_site(move |name| {
+        let mut sites = voice::sites();
+        if sites.remove(name.as_str()).is_none() {
+            return;
+        }
+        let note = keep_sites(sites).err().unwrap_or_default();
+        if let Some(window) = weak.upgrade() {
+            show_sites(&window.global::<Hub>(), &note);
+        }
+    });
     let weak = window.as_weak();
     hub.on_page_changed(move || {
         if let Some(window) = weak.upgrade() {
@@ -263,6 +287,24 @@ fn show_voice(hub: &Hub) {
     hub.set_cloud(voice::cloud_index());
     hub.set_agy_status(cloud::status(0).into());
     hub.set_claude_status(cloud::status(1).into());
+}
+
+fn show_sites(hub: &Hub, note: &str) {
+    let rows: Vec<SiteRow> = voice::sites()
+        .into_iter()
+        .map(|(name, url)| SiteRow {
+            name: name.into(),
+            url: url.into(),
+        })
+        .collect();
+    hub.set_sites(ModelRc::new(VecModel::from(rows)));
+    hub.set_sites_note(note.into());
+}
+
+/// Spoken commands use `sites` at once; they are kept for the next start too.
+fn keep_sites(sites: BTreeMap<String, String>) -> Result<(), String> {
+    voice::set_sites(sites.clone());
+    island::save(|prefs| prefs.sites = sites)
 }
 
 /// The light pages stay attached with their drafts while the window lives; hidden, they rest.

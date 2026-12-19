@@ -278,7 +278,8 @@ pub fn set_skin(skin: Skin) -> Result<(), String> {
     save(|prefs| prefs.mascot = skin)
 }
 
-fn save(change: impl FnOnce(&mut HubPrefs)) -> Result<(), String> {
+/// Keeps `change` in `hub.json`, or says why it could not.
+pub(crate) fn save(change: impl FnOnce(&mut HubPrefs)) -> Result<(), String> {
     let path = PREFS.with_borrow(Clone::clone);
     let saved = path.map_or(Ok(()), |path| {
         let mut prefs = HubPrefs::load(&path);

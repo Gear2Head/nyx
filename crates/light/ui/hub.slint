@@ -12,6 +12,11 @@ export struct VoiceRow {
     detail: string,
 }
 
+export struct SiteRow {
+    name: string,
+    url: string,
+}
+
 // The hub around the features. Rust fills the properties and handles the callbacks.
 export global Hub {
     // 0 Hub, 1 Işık, 2 Asistan, 3 Medya, 4 Sistem, 5 Pano, 6 Ayarlar
@@ -58,6 +63,12 @@ export global Hub {
     in property <string> claude-status;
     callback set-cloud(int);
     callback sign-in(int);
+    // The user's site names for spoken commands, and why the last change was refused.
+    in property <[SiteRow]> sites;
+    in property <string> sites-note;
+    // Answers whether the site was added.
+    callback add-site(string, string) -> bool;
+    callback remove-site(string);
     callback set-clip(bool);
     callback set-clip-paused(bool);
     callback set-clip-paste(bool);
@@ -288,6 +299,36 @@ export component AppWindow inherits Window {
                     Btn { text: "Giriş yap"; label: "Claude hesabına giriş yap"; clicked => { Hub.sign-in(2); } }
                 }
                 Note { text: "Giriş kendi penceresinde açılır; kodu orada gir. Nyx kodu ya da oturumu görmez, saklamaz."; }
+                Title { text: "Siteler"; }
+                Note { text: "\"sitemi aç\" gibi sesli komutlarda kullanılan kendi site adların."; }
+                VerticalLayout {
+                    spacing: 4px;
+                    accessible-role: list;
+                    accessible-label: "Siteler";
+                    for row in Hub.sites: HorizontalLayout {
+                        spacing: 12px;
+                        Body { text: row.name; width: 160px; overflow: elide; }
+                        Body { text: row.url; color: Theme.quiet; overflow: elide; horizontal-stretch: 1; }
+                        Btn { text: "Kaldır"; label: "\{row.name} sitesini kaldır"; clicked => { Hub.remove-site(row.name); } }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    site-name := Field { label: "Site adı"; placeholder: "sitem"; field-width: 160px; }
+                    site-link := Field { label: "Bağlantı"; placeholder: "https://ornek.com"; field-width: 320px; }
+                    Btn {
+                        text: "Ekle";
+                        label: "Siteyi ekle";
+                        clicked => {
+                            if (Hub.add-site(site-name.draft, site-link.draft)) {
+                                site-name.clear();
+                                site-link.clear();
+                            }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if Hub.sites-note != "": Body { text: Hub.sites-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
             }
         }
     }
