@@ -109,6 +109,36 @@ fn fuzzy_and_ascii() {
     assert!(m.intent == "light.off" && m.score < 1.0);
 }
 
+/// What whisper wrote for spoken commands, with its capitals, apostrophes, digits and full stops.
+#[test]
+fn whisper_transcripts() {
+    for (s, want) in [
+        ("Işığı Maviye Al.", "light.color"),
+        ("Işığı Mavi'ye al.", "light.color"),
+        ("Işığı kapat.", "light.off"),
+        ("Parlaklığı %50 yap.", "light.brightness"),
+        ("Müziği durdur.", "media.pause"),
+        ("Işıkları aç.", "light.on"),
+    ] {
+        assert_eq!(intent(s).as_deref(), Some(want), "{s:?}");
+    }
+    for (s, level) in [
+        ("Parlaklığı %50 yap.", 50),
+        ("Parlaklığı %50'ye al.", 50),
+        ("parlaklığı yüzde elliye al", 50),
+        ("ışığı yüzde yirmiye getir", 20),
+        ("Işıkları %80'e çek.", 80),
+    ] {
+        let m = t().match_text(s).expect(s);
+        assert_eq!(m.intent, "light.brightness", "{s:?}");
+        assert_eq!(m.slots["level"], Slot::Level(level), "{s:?}");
+    }
+    assert_eq!(intent("ışığı al"), None);
+    assert_eq!(intent("sesi yüzde elliye al"), None);
+    // A command cut short by the end of speech.
+    assert_eq!(intent("Dur dur."), None);
+}
+
 #[test]
 fn no_match() {
     for s in [

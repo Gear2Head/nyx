@@ -472,12 +472,17 @@ impl Engine {
         if asr.accept(Which::Command, tail, &self.events) {
             parts.push(asr.command.result());
         }
+        let same_breath = tail.len() > SAME_BREATH;
+        let mut heard = ongoing || same_breath;
         let mut voiced = false;
         let mut audio = Vec::new();
         if let Some(transcriber) = &mut self.transcriber {
             transcriber.begin(&self.events);
             if let Some(silero) = &mut transcriber.vad {
-                voiced = silero.push(tail);
+                // Fed the wake word's end, Silero reports speech about a second later and ends the
+                // command then; and a gate held open by noise is no command, so Silero decides.
+                voiced = silero.push(&tail[(CUT_GUARD_MS * SAMPLES_PER_MS).min(tail.len())..]);
+                heard = voiced;
             }
             audio.extend_from_slice(&tail[..tail.len().min(whisper::MAX_AUDIO)]);
         }
@@ -485,14 +490,14 @@ impl Engine {
         self.mode = Mode::Command {
             by: Trigger::Wake,
             since: now,
-            heard: ongoing || tail_len > SAME_BREATH,
+            heard,
             fed: tail_len,
             parts,
             audio,
             voiced,
         };
         self.emit(Event::State(State::Listening));
-        if !ongoing && tail_len > SAME_BREATH {
+        if !ongoing && same_breath {
             self.finish();
         }
     }
@@ -888,6 +893,96 @@ mod tests {
         println!("{text:?}: Silero ended {after_ms} ms after the speech, whisper took {took:?}");
         assert!(plain(&text).contains("ışıkları aç"), "{text:?}");
         assert!(after_ms <= 600, "end of speech took {after_ms} ms");
+    }
+
+    /// Faint steady noise that holds the energy gate open while Vosk and Silero hear silence.
+    fn hum(ms: usize) -> Vec<i16> {
+        let mut seed = 1u32;
+        (0..ms * SAMPLES_PER_MS)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 16) as i16 >> 5
+            })
+            .collect()
+    }
+
+    /// The wake word, `between`, then a command; returns what was heard and whether the wake word
+    /// was found while the energy gate still heard speech.
+    fn after_the_wake_word(between: &[i16]) -> (String, bool) {
+        let command = wav(include_bytes!("../testdata/cmd_muzigi_durdur.wav"));
+        // Its leading silence is left out too, so an empty `between` is one breath.
+        let start = command
+            .iter()
+            .position(|sample| sample.unsigned_abs() > 500)
+            .expect("speech");
+        let (events, received) = mpsc::channel();
+        let config = Config::new().expect("config");
+        let mut engine = Engine::new(&config, events);
+        assert!(engine.asr.is_ok());
+        let audio = [
+            &[0; 16_000][..],
+            // The clip's own trailing silence is left out, so `between` follows the word.
+            &wav(include_bytes!("../testdata/nyx_alone.wav"))[..700 * SAMPLES_PER_MS],
+            between,
+            &command[start.saturating_sub(50 * SAMPLES_PER_MS)..],
+            &[0; 32_000],
+        ]
+        .concat();
+        let (mut text, mut found) = (None, None);
+        for frame in audio.as_chunks::<FRAME>().0 {
+            engine.frame(frame);
+            for event in received.try_iter() {
+                match event {
+                    Event::Wake { .. } if found.is_none() => found = Some(engine.gate.active()),
+                    Event::Utterance { text: said, .. } => text = Some(said),
+                    Event::Error(error) => panic!("{error}"),
+                    _ => {}
+                }
+            }
+        }
+        (text.expect("utterance"), found.expect("wake word"))
+    }
+
+    #[test]
+    #[ignore = "needs libvosk, the Turkish model, whisper-server with its model, sherpa-onnx and Silero under %LOCALAPPDATA%\\GearTech\\Nyx\\models, and a GPU"]
+    fn a_command_after_a_pause_is_heard_whole() {
+        // Silero fed this wake word's end alone used to report speech a second later and end
+        // the command 1.5 s after the wake word, before or while it was said.
+        let (text, _) = after_the_wake_word(&[0; 1_800 * SAMPLES_PER_MS]);
+        println!("{text:?}");
+        assert!(plain(&text).contains("müziği durdur"), "{text:?}");
+    }
+
+    #[test]
+    #[ignore = "needs libvosk, the Turkish model, whisper-server with its model, sherpa-onnx and Silero under %LOCALAPPDATA%\\GearTech\\Nyx\\models, and a GPU"]
+    fn a_wake_word_found_before_the_gate_ends_still_waits_for_the_command() {
+        // Faint steady noise keeps the gate in its speech while Vosk and Silero hear silence, so
+        // the wake word is found before the gate ends; that end is not the command's.
+        let between = [hum(1_500), vec![0; 1_200 * SAMPLES_PER_MS]].concat();
+        let (text, during_speech) = after_the_wake_word(&between);
+        println!("{text:?}, found during speech: {during_speech}");
+        assert!(
+            during_speech,
+            "the wake word must be found inside the gate's speech"
+        );
+        assert!(plain(&text).contains("müziği durdur"), "{text:?}");
+    }
+
+    #[test]
+    #[ignore = "needs libvosk, the Turkish model, whisper-server with its model, sherpa-onnx and Silero under %LOCALAPPDATA%\\GearTech\\Nyx\\models, and a GPU"]
+    fn a_command_found_with_its_wake_word_goes_to_whisper() {
+        // The gate ends before the wake word is found, so the tail holds the whole command and
+        // ends in the gate's hangover silence; Silero must still count it as speech or whisper
+        // is skipped.
+        let (text, during_speech) = after_the_wake_word(&[]);
+        println!("{text:?}, found during speech: {during_speech}");
+        assert!(
+            !during_speech,
+            "the wake word must be found at the gate's end"
+        );
+        // Vosk writes no punctuation.
+        assert!(text.ends_with('.'), "{text:?}");
+        assert!(plain(&text).contains("müziği durdur"), "{text:?}");
     }
 
     #[test]
