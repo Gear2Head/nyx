@@ -1,5 +1,5 @@
 import { Theme, Drag, Body, Note, Title } from "theme.slint";
-import { Toggle, NavItem, Page } from "controls.slint";
+import { Btn, Toggle, NavItem, Page } from "controls.slint";
 import { Shell, Light, Music, Game, Plan, Device } from "state.slint";
 import { Room } from "room.slint";
 import { LightView } from "app.slint";
@@ -17,9 +17,16 @@ export global Hub {
     in property <string> autostart-note;
     in property <bool> island;
     in property <string> island-note;
+    in property <bool> voice;
+    in property <string> voice-hotkey;
+    in property <string> voice-status;
+    in property <string> voice-note;
+    in property <bool> voice-downloading;
     callback page-changed();
     callback set-autostart(bool);
     callback set-island(bool);
+    callback set-voice(bool);
+    callback download-voice();
 }
 
 component Empty inherits Page {
@@ -99,6 +106,23 @@ export component AppWindow inherits Window {
                 }
                 Note { text: "Ekranın üstünde medya, sistem ve ışık özeti. Tam ekran uygulamalarda gizlenir."; }
                 if Hub.island-note != "": Body { text: Hub.island-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+                HorizontalLayout {
+                    padding-top: 12px;
+                    Toggle { text: "Sesli komut"; checked: Hub.voice; toggled(on) => { Hub.set-voice(on); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Note { text: "\"Nyx\" de, \{Hub.voice-hotkey} kısayolunu basılı tut ya da adadaki Nyx'e dokun. Ses bu bilgisayarda tanınır, kaydedilmez."; }
+                Body { text: Hub.voice-status; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+                if Hub.voice-note != "": Body { text: Hub.voice-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+                HorizontalLayout {
+                    Btn {
+                        text: Hub.voice-downloading ? "İndiriliyor…" : "Modelleri indir";
+                        label: "Ses modellerini indir, yaklaşık 1,7 GB";
+                        enabled: !Hub.voice-downloading;
+                        clicked => { Hub.download-voice(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
             }
         }
     }

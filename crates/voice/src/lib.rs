@@ -14,6 +14,8 @@ mod whisper;
 
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -22,7 +24,7 @@ use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 
 pub use hotkey::{Hotkey, HotkeyError};
-pub use model::{MODEL_URL, ensure_model};
+pub use model::{MODEL_URL, ensure_library, ensure_model};
 pub use silero::Paths as VadPaths;
 pub use wake::{Thresholds, WakeWord};
 pub use whisper::Paths as WhisperPaths;
@@ -34,6 +36,8 @@ const RING: usize = 128;
 pub enum Trigger {
     Wake,
     Hotkey,
+    /// [`Voice::listen`]: like a wake word, the command ends when the speech does.
+    Listen,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +179,8 @@ pub(crate) enum Input {
     Frame([i16; gate::FRAME]),
     HotkeyDown,
     HotkeyUp,
+    Listen,
+    Cancel,
     Phrases(Vec<String>),
     Gpu(bool),
     Stop,
@@ -185,6 +191,7 @@ pub struct Voice {
     input: SyncSender<Input>,
     engine: Option<JoinHandle<()>>,
     hotkey: hotkey::Listener,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Voice {
@@ -194,15 +201,18 @@ impl Voice {
         let (input, inputs) = mpsc::sync_channel(RING);
         let hotkey = hotkey::Listener::start(config.hotkey, input.clone(), events_tx.clone())?;
         let engine_input = input.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let flag = cancelled.clone();
         let engine = thread::Builder::new()
             .name("nyx-voice".into())
-            .spawn(move || engine::run(config, inputs, engine_input, events_tx))
+            .spawn(move || engine::run(config, inputs, engine_input, events_tx, flag))
             .map_err(|error| VoiceError::Thread(error.to_string()))?;
         Ok((
             Self {
                 input,
                 engine: Some(engine),
                 hotkey,
+                cancelled,
             },
             events,
         ))
@@ -218,6 +228,25 @@ impl Voice {
     pub fn set_gpu(&self, gpu: bool) {
         // Fails only once the engine has stopped.
         let _ = self.input.send(Input::Gpu(gpu));
+    }
+
+    /// Starts a command as the wake word would, for a button; missing models arrive as `Event::Error`.
+    /// Never blocks: `false` when the engine is busy transcribing or has stopped.
+    pub fn listen(&self) -> bool {
+        self.input.try_send(Input::Listen).is_ok()
+    }
+
+    /// Drops the command being heard or transcribed, if any, without an utterance. Never blocks,
+    /// and a busy engine still sees it once it is free.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        // A full ring means frames are queued, and the next one already wakes the engine.
+        let _ = self.input.try_send(Input::Cancel);
+    }
+
+    /// [`Voice::set_gpu`] for a thread that must not wait; `false` when it did not get through.
+    pub fn try_set_gpu(&self, gpu: bool) -> bool {
+        self.input.try_send(Input::Gpu(gpu)).is_ok()
     }
 
     pub fn set_hotkey(&self, hotkey: Hotkey) -> Result<(), HotkeyError> {

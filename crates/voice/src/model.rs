@@ -29,6 +29,22 @@ const VOSK: Artifact = Artifact {
     root: Some("vosk-model-small-tr-0.3"),
 };
 
+const LIBRARY: Artifact = Artifact {
+    url: "https://github.com/alphacep/vosk-api/releases/download/v0.3.45/vosk-win64-0.3.45.zip",
+    size: 14_882_445,
+    sha256: "f1dcc9cca460630f81ea8f71794f69c80bed6556d2a4e6237b5785e1d2dff34b",
+    archive: true,
+    root: Some("vosk-win64-0.3.45"),
+};
+
+/// Downloads libvosk and its runtime DLLs into the folder of `library` unless it is already there.
+pub fn ensure_library(library: &Path) -> Result<(), VoiceError> {
+    let dest = library
+        .parent()
+        .ok_or_else(|| VoiceError::Download(format!("üst klasör yok: {}", library.display())))?;
+    ensure(&LIBRARY, dest, library)
+}
+
 /// Downloads and unpacks the Turkish model into `dir` unless it is already there.
 pub fn ensure_model(dir: &Path) -> Result<(), VoiceError> {
     ensure(&VOSK, dir, &dir.join("final.mdl"))
@@ -200,6 +216,21 @@ mod tests {
             matches!(verify(&archive, VOSK.size, VOSK.sha256), Err(VoiceError::Download(message)) if message.starts_with("özet"))
         );
         fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn library_without_a_folder_or_in_a_partial_one_is_reported() {
+        assert!(matches!(
+            ensure_library(Path::new("libvosk.dll")),
+            Err(VoiceError::Download(message)) if message.starts_with("üst klasör yok")
+        ));
+        let dir = std::env::temp_dir().join(format!("nyx-voice-lib-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("temp dir");
+        assert!(matches!(
+            ensure_library(&dir.join("libvosk.dll")),
+            Err(VoiceError::Download(message)) if message.contains("libvosk.dll yok")
+        ));
+        fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]

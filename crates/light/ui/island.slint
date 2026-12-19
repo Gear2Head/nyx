@@ -45,10 +45,10 @@ global Glyphs {
     out property <string> up: "M6 12l4-4 4 4";
 }
 
-// The island at the top of the screen: a notch, the music notch, the music bar, the peek pill or the
-// panel. Rust moves the shape with springs and fills the properties.
+// The island at the top of the screen: a notch, the music notch, the music bar, the peek pill, the
+// voice pill or the panel. Rust moves the shape with springs and fills the properties.
 export global Island {
-    // 0 notch, 1 music bar, 2 peek, 3 panel, 4 music notch.
+    // 0 notch, 1 music bar, 2 peek, 3 panel, 4 music notch, 5 voice pill.
     in property <int> view;
     // The invisible strip under the notch that catches the pointer.
     in property <bool> strip: true;
@@ -113,6 +113,10 @@ export global Island {
     in property <bool> listening;
     // The open panel was left alone for a minute; an idle Nyx dozes off.
     in property <bool> drowsy;
+    // What Nyx says under itself and in the voice pill: listening, thinking, its answer or what failed.
+    in property <string> line;
+    // The tick at which a wake word made Nyx jump.
+    in property <int> jump-at: -100;
     // shortcut: nothing feeds this yet; the speech player must set its output envelope, 0 to 1,
     // while Nyx speaks.
     in property <float> voice;
@@ -603,7 +607,7 @@ component Panel {
     // Frames since the pointer came onto Nyx, and since a click made it jump.
     property <int> hover-at: -100;
     property <int> jump-at: -100;
-    property <int> jump-age: Island.tick - root.jump-at;
+    property <int> jump-age: Island.tick - max(root.jump-at, Island.jump-at);
     property <bool> jumping: !Theme.calm && root.jump-age >= 0 && root.jump-age < 7;
     property <NyxState> mood: Island.listening ? NyxState.listening : Island.nyx == NyxState.idle && Island.drowsy ? NyxState.sleeping : Island.nyx;
 
@@ -732,12 +736,14 @@ component Panel {
         width: 168px;
         base: 106px;
         horizontal-alignment: center;
-        text: root.mood == NyxState.listening ? "Dinliyorum…"
+        text: Island.line != "" ? Island.line
+            : root.mood == NyxState.listening ? "Dinliyorum…"
             : root.mood == NyxState.thinking ? "Düşünüyorum…"
             : root.mood == NyxState.error ? "Bir sorun oldu"
             : root.mood == NyxState.speaking || root.mood == NyxState.happy ? ""
             : "Dokun, dinleyeyim";
-        color: root.mood == NyxState.listening ? Island.accent : root.mood == NyxState.error ? Ink.red : Ink.quiet;
+        color: root.mood == NyxState.listening ? Island.accent : root.mood == NyxState.error ? Ink.red : root.mood == NyxState.happy ? Ink.text : Ink.quiet;
+        overflow: elide;
         font-size: 11px;
         font-weight: 500;
     }
@@ -1053,6 +1059,49 @@ component Peek {
     }
 }
 
+// Nyx listening, thinking or answering while the island is closed.
+component Live {
+    property <int> jump-age: Island.tick - Island.jump-at;
+    property <bool> jumping: !Theme.calm && root.jump-age >= 0 && root.jump-age < 7;
+    property <bool> hearing: Island.nyx == NyxState.listening;
+    width: 280px;
+    height: 34px;
+    accessible-role: text;
+    accessible-label: Island.line;
+    Mascot {
+        x: 12px;
+        y: 5px + (root.jumping ? -4px * sin(min(1, root.jump-age / 6.4) * 180deg) : 0);
+        size: 24px;
+        state: Island.nyx;
+        frame: Island.tick;
+        jump-age: root.jumping ? root.jump-age : 100;
+        voice: Island.voice;
+    }
+    Label {
+        x: 46px;
+        width: root.hearing ? 192px : 222px;
+        base: 22px;
+        text: Island.line;
+        color: Island.nyx == NyxState.error ? Ink.red : Ink.text;
+        font-size: 12px;
+        font-weight: 500;
+        overflow: elide;
+    }
+    // shortcut: these follow a loop, not the microphone; feed the microphone's level once the voice
+    // engine reports one.
+    if root.hearing: Rectangle {
+        for i in 4: Rectangle {
+            property <float> v: Theme.calm ? [0.5, 0.9, 0.7, 0.6][i] : 0.25 + 0.75 * abs(sin(Island.tick * 41deg + i * 70deg));
+            x: 248px + i * 6px;
+            y: 17px - self.height / 2;
+            width: 3px;
+            height: 4px + 10px * self.v;
+            border-radius: 1.5px;
+            background: Island.accent;
+        }
+    }
+}
+
 // The notch while a track is there: the album's dot glows on the left, three bars on the right move
 // with what the speakers play. Paused, the dot dims and the bars lie flat.
 component Music {
@@ -1155,5 +1204,6 @@ export component IslandWindow inherits Window {
         if Island.view == 2: Peek { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 3: Panel { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 4: Music { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
+        if Island.view == 5: Live { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
     }
 }

@@ -24,6 +24,7 @@ use super::{
     Reveal,
     spring::{
         COMPACT, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, Shape,
+        VOICE,
     },
 };
 
@@ -253,6 +254,35 @@ fn island_shots() {
     rig.island().set_playing(false);
     rig.both("music-notch-paused", w, h);
     rig.island().set_playing(true);
+
+    // Nyx's voice pill while the island is closed, and the same moments in the panel.
+    let (vw, vh) = outline(VOICE);
+    let (pw, ph) = outline(PANEL);
+    for (name, state, line) in [
+        ("listening", NyxState::Listening, "Dinliyorum…"),
+        ("thinking", NyxState::Thinking, "Düşünüyorum…"),
+        ("happy", NyxState::Happy, "Işıklar açıldı."),
+        ("error", NyxState::Error, "Kübra modu henüz hazır değil."),
+        (
+            "long",
+            NyxState::Error,
+            "Bağlı ışık yok, komut gönderilmedi. Önce ışığını bağla.",
+        ),
+    ] {
+        let i = rig.island();
+        i.set_nyx(state);
+        i.set_listening(state == NyxState::Listening);
+        i.set_line(line.into());
+        i.set_tick(40);
+        rig.shape(VOICE, 5);
+        rig.both(&format!("voice-pill-{name}"), vw, vh);
+        rig.shape(PANEL, 3);
+        rig.both(&format!("voice-panel-{name}"), pw, ph);
+    }
+    let i = rig.island();
+    i.set_nyx(NyxState::Idle);
+    i.set_listening(false);
+    i.set_line("".into());
 
     rig.shape(COMPACT, 1);
     let (w, h) = outline(COMPACT);

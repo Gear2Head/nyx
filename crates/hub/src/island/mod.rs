@@ -3,7 +3,7 @@
 //! rests on it. It never takes the focus, steps aside for full-screen windows and reads numbers
 //! only while they show.
 
-mod clock;
+pub mod clock;
 mod front;
 mod hover;
 mod layered;
@@ -14,7 +14,7 @@ mod rest;
 mod shots;
 mod spring;
 mod system;
-mod volume;
+pub mod volume;
 
 use std::{
     cell::{Cell, RefCell},
@@ -25,7 +25,7 @@ use std::{
 };
 
 use lantern_game::foreground;
-use nyx_light::ui::{Island, IslandWindow, Theme};
+use nyx_light::ui::{Island, IslandWindow, NyxState, Theme};
 use slint::{Color, ComponentHandle, Image, ModelRc, Timer, TimerMode, VecModel};
 use windows::Win32::{
     Foundation::RECT,
@@ -39,11 +39,12 @@ use windows::Win32::{
 use crate::{platform, settings::HubPrefs};
 use hover::{DWELL, DWELL_OVER_TABS, Do, Hover, Input, IslandState, LINGER};
 use layered::{Event, Layered};
-use media::{Button, Media, Update};
+pub use media::Button;
+use media::{Media, Update};
 use meter::Meter;
 use rest::Rest;
 use spring::{
-    COMPACT, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, Shape,
+    COMPACT, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, Shape, VOICE,
 };
 use system::Sampler;
 use volume::Volume;
@@ -225,7 +226,11 @@ pub fn set_enabled(on: bool) -> Result<(), String> {
 
 fn save(on: bool) -> Result<(), String> {
     let path = PREFS.with_borrow(Clone::clone);
-    let saved = path.map_or(Ok(()), |path| HubPrefs { island: on }.save(&path));
+    let saved = path.map_or(Ok(()), |path| {
+        let mut prefs = HubPrefs::load(&path);
+        prefs.island = on;
+        prefs.save(&path)
+    });
     saved.map_err(|e| format!("Seçim kaydedilemedi ({e}), Nyx yeniden açılınca eski haline döner."))
 }
 
@@ -341,10 +346,7 @@ fn bind(window: &IslandWindow) {
         });
     });
     island.on_settings(|| crate::shell::open(None));
-    island.on_mic(|| {
-        // shortcut: voice is not in the hub yet, so the mascot only jumps; start push-to-talk
-        // (Win+Alt+N) here once the voice engine runs inside the hub.
-    });
+    island.on_mic(crate::voice::mic);
     island.on_toggle_details(|| {
         with_live(|live| {
             if view(live) != IslandState::Panel {
@@ -385,6 +387,7 @@ fn shape(view: IslandState, tall: bool) -> Shape {
         IslandState::Music => MUSIC,
         IslandState::Compact => COMPACT,
         IslandState::Peek => PEEK,
+        IslandState::Live => VOICE,
         IslandState::Panel if tall => PANEL_TALL,
         IslandState::Panel => PANEL,
         _ => NOTCH,
@@ -398,6 +401,7 @@ fn index(view: IslandState) -> i32 {
         IslandState::Peek => 2,
         IslandState::Panel => 3,
         IslandState::Music => 4,
+        IslandState::Live => 5,
         _ => 0,
     }
 }
@@ -592,6 +596,20 @@ fn rest_changed(live: &Live) {
     }
     live.free.stop();
     live.leaning.set(false);
+    // Hidden for a full-screen app, nothing is seen: land at once, with no frames and no paint.
+    if front::covered() {
+        let mut motion = live.motion.get();
+        motion.aim(shape(target, false), false);
+        motion.snap();
+        live.motion.set(motion);
+        live.reveal.set(None);
+        live.heading.set(index(target));
+        island.set_view(index(target));
+        island.set_content(1.0);
+        schedule(live);
+        live.layered.frames(false);
+        return;
+    }
     if live.calm {
         live.heading.set(index(target));
         island.set_view(index(target));
@@ -756,8 +774,9 @@ fn schedule(live: &Live) {
     // The mascot and the level bars move only where they show, and never for reduced motion;
     // paused bars lie flat, so nothing needs frames then.
     let playing = live.rest.get().playing();
-    let animate =
-        !live.calm && (shown == IslandState::Panel || (shown == IslandState::Music && playing));
+    let animate = !live.calm
+        && (matches!(shown, IslandState::Panel | IslandState::Live)
+            || (shown == IslandState::Music && playing));
     if live.pulse_on.replace(animate) != animate {
         if animate {
             live.pulse
@@ -924,7 +943,64 @@ fn volume_failed(live: &Live, why: &str) {
     }
 }
 
+/// Shows what Nyx's voice does: `state` on the mascot, `line` under it and in the voice pill,
+/// which stays while the state is not idle.
+pub fn voice(state: NyxState, line: &str) {
+    with_live(|live| {
+        let island = live.window.global::<Island>();
+        island.set_nyx(state);
+        island.set_listening(state == NyxState::Listening);
+        island.set_line(line.into());
+        let mut rest = live.rest.get();
+        rest.voice(state != NyxState::Idle);
+        live.rest.set(rest);
+        rest_changed(live);
+    });
+}
+
+/// The mascot jumps as a wake word is heard.
+pub fn jump() {
+    with_live(|live| {
+        let island = live.window.global::<Island>();
+        island.set_jump_at(island.get_tick());
+    });
+}
+
+/// Whether a full-screen window is in front.
+pub fn covered_now() -> bool {
+    // shortcut: without the island nothing reports changes, so voice asks only when a command
+    // begins or a game starts or ends; run front::Watch on its own if that proves too late.
+    if live().is_some() {
+        front::covered()
+    } else {
+        front::check()
+    }
+}
+
+/// A media key for what plays: `None` toggles, `Some(true)` plays and `Some(false)` pauses only
+/// when needed. Fails while nothing plays or the island, which reads the media, is off.
+pub fn media(button: Button, play: Option<bool>) -> Result<(), String> {
+    let live = live().ok_or("Medya için dinamik adayı aç.")?;
+    let island = live.window.global::<Island>();
+    if !island.get_media() {
+        return Err("Çalan bir şey yok.".into());
+    }
+    let can = match button {
+        Button::Previous => island.get_can_previous(),
+        Button::Toggle => island.get_can_toggle(),
+        Button::Next => island.get_can_next(),
+    };
+    if !can {
+        return Err("Oynatıcı bunu desteklemiyor.".into());
+    }
+    if play.is_none_or(|play| play != island.get_playing()) {
+        live.media.press(button);
+    }
+    Ok(())
+}
+
 fn covered(covered: bool) {
+    crate::voice::covered(covered);
     let Some(live) = live() else { return };
     live.layered.cover(covered);
     if covered {

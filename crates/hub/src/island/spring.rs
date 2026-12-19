@@ -65,6 +65,14 @@ pub const PEEK: Shape = Shape {
     radius: 17.0,
 };
 
+/// Nyx's voice pill: the mascot small, what it hears or says, and the level while it listens.
+pub const VOICE: Shape = Shape {
+    width: 280.0,
+    height: 34.0,
+    shoulder: 8.0,
+    radius: 17.0,
+};
+
 pub const PANEL: Shape = Shape {
     width: 840.0,
     height: 136.0,

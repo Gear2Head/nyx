@@ -1,5 +1,6 @@
 //! What the closed island shows: the plain notch, the music notch while a track is there, the
-//! music bar for a moment when music starts, or the peek pill for a moment when the track changes.
+//! music bar for a moment when music starts, the peek pill for a moment when the track changes, or
+//! the voice pill while Nyx listens, thinks or answers.
 
 use std::time::Duration;
 
@@ -17,10 +18,15 @@ pub struct Rest {
     playing: bool,
     /// The bar or the pill, for a moment.
     show: Option<IslandState>,
+    /// Nyx's voice pill, over everything else.
+    voice: bool,
 }
 
 impl Rest {
     pub fn view(self) -> IslandState {
+        if self.voice {
+            return IslandState::Live;
+        }
         match self.show {
             Some(view) => view,
             None if self.track => IslandState::Music,
@@ -64,6 +70,11 @@ impl Rest {
         };
         self.show = Some(view);
         Some(time)
+    }
+
+    /// Nyx listens, thinks or answers, or is done.
+    pub fn voice(&mut self, on: bool) {
+        self.voice = on;
     }
 
     /// The bar's or the pill's moment is over.
@@ -123,6 +134,23 @@ mod tests {
             Some(PEEK),
             "skipped while paused"
         );
+    }
+
+    #[test]
+    fn the_voice_pill_covers_the_music_and_gives_it_back() {
+        let mut rest = Rest::default();
+        rest.voice(true);
+        assert_eq!(rest.view(), Live);
+        assert_eq!(rest.media(true, true, true, false), Some(BAR));
+        assert_eq!(rest.view(), Live, "the bar waits under the pill");
+        rest.hide();
+        assert_eq!(rest.view(), Live, "only the voice ends the pill");
+        rest.voice(false);
+        assert_eq!(rest.view(), Music);
+        rest.media(false, false, false, false);
+        rest.voice(true);
+        rest.voice(false);
+        assert_eq!(rest.view(), Notch);
     }
 
     #[test]

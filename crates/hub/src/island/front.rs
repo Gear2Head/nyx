@@ -82,7 +82,8 @@ fn foreground() -> HWND {
     unsafe { GetForegroundWindow() }
 }
 
-fn check() -> bool {
+/// Asks Windows now whether a full-screen window covers the primary monitor.
+pub fn check() -> bool {
     let front = foreground::current().map(|w: Window| (w.covers_monitor, w.monitor));
     hides(front, foreground::primary_monitor())
 }

@@ -13,7 +13,7 @@ use crate::{
     island,
     settings::{self, Source},
     tray::{Checks, Command},
-    win,
+    voice, win,
 };
 
 pub const LIGHT_PAGE: i32 = 1;
@@ -125,6 +125,15 @@ fn bind(window: &AppWindow) {
         hub.set_island(island::enabled());
         hub.set_island_note(result.err().unwrap_or_else(island::note).into());
     });
+    show_voice(&hub);
+    let weak = window.as_weak();
+    hub.on_set_voice(move |on| {
+        voice::set_enabled(on);
+        if let Some(window) = weak.upgrade() {
+            show_voice(&window.global::<Hub>());
+        }
+    });
+    hub.on_download_voice(voice::download);
     let weak = window.as_weak();
     hub.on_page_changed(move || {
         if let Some(window) = weak.upgrade() {
@@ -145,6 +154,21 @@ fn bind(window: &AppWindow) {
             .into(),
         });
     });
+}
+
+/// The voice engine's state changed; the settings page shows it if the window is open.
+pub fn voice_changed() {
+    if let Some(window) = window() {
+        show_voice(&window.global::<Hub>());
+    }
+}
+
+fn show_voice(hub: &Hub) {
+    hub.set_voice(voice::enabled());
+    hub.set_voice_hotkey(voice::HOTKEY.into());
+    hub.set_voice_status(voice::status().into());
+    hub.set_voice_note(voice::save_error().into());
+    hub.set_voice_downloading(voice::downloading());
 }
 
 /// The light pages stay attached with their drafts while the window lives; hidden, they rest.
