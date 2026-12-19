@@ -17,7 +17,7 @@ use std::{
 
 use nyx_intent::Intents;
 use nyx_light::{app, ui::NyxState};
-use nyx_voice::{Config, Event, State, Voice, VoiceError, WakeWord};
+use nyx_voice::{Config, Event, State, Trigger, Voice, VoiceError, WakeWord};
 use slint::{Timer, TimerMode};
 
 use crate::{
@@ -71,6 +71,9 @@ struct Speech {
     /// The command now heard was cancelled or began with "Kübra": its events are dropped until
     /// the engine is idle again.
     ignoring: bool,
+    /// A wake word came while Nyx spoke: that command is her own echo, so its states and wake
+    /// words are dropped until the engine is idle. Words of the hotkey or the button still run.
+    echo: bool,
     /// Counts commands, so the late answer of an older one is dropped.
     ticket: u64,
     gpu: Option<bool>,
@@ -298,6 +301,7 @@ fn halt() {
         }
         s.heard = None;
         s.ignoring = false;
+        s.echo = false;
         s.ticket += 1;
         s.engine = Engine::Off;
         s.note.clear();
@@ -373,9 +377,10 @@ fn heard(generation: u64, event: Event) {
             let ignoring = with(|s| {
                 s.heard = Some(state);
                 if state == State::Idle {
+                    s.echo = false;
                     std::mem::take(&mut s.ignoring)
                 } else {
-                    s.ignoring
+                    s.ignoring || s.echo
                 }
             });
             match state {
@@ -394,8 +399,8 @@ fn heard(generation: u64, event: Event) {
                 State::Idle => {}
             }
         }
-        Event::Utterance { text, .. } => {
-            if !with(|s| s.ignoring) {
+        Event::Utterance { text, by, .. } => {
+            if !with(|s| s.ignoring || (s.echo && by == Trigger::Wake)) {
                 respond(&text);
             }
         }
@@ -426,6 +431,7 @@ fn heard(generation: u64, event: Event) {
                 s.generation += 1;
                 s.heard = None;
                 s.ignoring = false;
+                s.echo = false;
                 Some(s.voice.take())
             });
             crate::shell::voice_changed();
@@ -450,7 +456,7 @@ fn wake(speaking: bool) {
         return island::jump();
     }
     with(|s| {
-        s.ignoring = true;
+        s.echo = true;
         if let Some(voice) = &s.voice {
             voice.cancel();
         }
@@ -464,6 +470,7 @@ fn respond(text: &str) {
     if !text.chars().any(char::is_alphanumeric) {
         return show(NyxState::Error, "Seni duyamadım.", true);
     }
+    island::said(text);
     let scenes = scenes();
     let found = with(|s| {
         let intents = s.intents.get_or_insert_with(Intents::builtin);
@@ -590,6 +597,7 @@ pub fn mic() {
         } else if voice.listen() {
             // A Kübra wake whose cancel is still on its way must not drop this command.
             s.ignoring = false;
+            s.echo = false;
             Click::Listen
         } else {
             Click::Unavailable("Ses motoru meşgul, birazdan dene.")
@@ -820,7 +828,21 @@ mod tests {
         heard(1, said("saat kaç"));
         assert_eq!(mood(), None, "her own voice runs nothing");
         heard(1, Event::State(State::Idle));
-        assert!(!with(|s| s.ignoring));
+        assert!(!with(|s| s.echo || s.ignoring));
+        // A hotkey pressed before the echo's command ended is the user's: its words run.
+        wake(true);
+        heard(1, Event::State(State::Listening));
+        heard(
+            1,
+            Event::Utterance {
+                text: "saat kaç".into(),
+                by: Trigger::Hotkey,
+                confidence: 1.0,
+                audio_ms: 900,
+            },
+        );
+        assert_eq!(mood(), Some(NyxState::Happy));
+        heard(1, Event::State(State::Idle));
         wake(false);
         heard(1, Event::State(State::Listening));
         assert_eq!(mood(), Some(NyxState::Listening));
