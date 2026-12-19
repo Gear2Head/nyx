@@ -1,6 +1,10 @@
 //! Draws every page without a screen. With `LANTERN_SHOTS=<folder>` the pictures are written there.
 
-use std::{path::PathBuf, rc::Rc, time::Duration};
+use std::{
+    path::PathBuf,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use lantern_core::{
     action::{LightAction, Scene},
@@ -91,7 +95,9 @@ impl Camera {
 }
 
 fn wait_for(what: &str, ready: impl Fn(&App) -> bool) {
-    for _ in 0..1000 {
+    // A deadline on the clock, not a count of naps: a loaded machine stretches each 5 ms sleep.
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end {
         if app::with(&ready).unwrap() {
             app::with(App::refresh);
             return;
