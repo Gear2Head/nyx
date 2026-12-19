@@ -33,8 +33,28 @@ Last updated: 2026-12-19. `main` passes all checks: fmt, clippy `-D warnings`, `
     - Windows SAPI.
   - Modes: Otomatik, Kalite, Hızlı.
   - Text pipeline: Nyx → "Niks" (with suffixes), numbers and dates to words, I/İ, sentence queue, interrupt within 50 ms.
-  - To finish: complete the WIP, run the checks and live tests (time to first audio, RSS, that unloading frees memory), have it reviewed separately, then merge.
-  - Assets are local only: `%LOCALAPPDATA%\GearTech\Nyx\tts-bench\` (engine, models, `refs\*.wav`). Normaliser source: `tr_norm.py` in the session scratchpad.
+  - **Status:** the WIP commit `b592e95` (on base 9b667a1) changed only `crates/voice`:
+    - new `job.rs` (a kill-on-close job object with a RAM limit; whisper uses it);
+    - `model::ensure_all` now unpacks several archives;
+    - `fetch`, `verify`, `run`, `system_tool` and `free_vram` are now pub.
+    - `cargo build -p nyx-voice` passes. fmt, clippy and the tests have NOT been run.
+    - **`crates/tts` itself is not written yet:** catalogue, mode/fallback choice, sidecar, the `tr_norm` port, WASAPI playback, asset management, SAPI.
+  - **Findings:**
+    - `audiocpp_server` runs without a config: `--model --family --model-id --task tts --mode streaming --backend cuda|cpu --port --no-ui`. `/health` returns `{"status":"ok"}`.
+    - Audio arrives as chunked raw s16le with no sample-rate header: Pocket is 24 kHz, VoxCPM 48 kHz.
+    - On an error the server returns 200 with 0 bytes, so an empty reply must count as an error.
+    - Pocket does not support `speed`.
+    - Edge Emel now needs a reverse-engineered Sec-MS-GEC token. That is fragile, so Emel may be dropped.
+  - **Assets:**
+    - Engine: GitHub `0xShug0/audio.cpp` v0.9.8.
+      - `...-bin-windows-x64-cuda13.3.zip`: 286834632 bytes, sha 2cc90804…
+      - `...-cudart-windows-x64-cuda13.3.zip`: 575457454 bytes, sha fafd520e…
+    - VoxCPM q8: HF `audio-cpp/audio.cpp-gguf` `VoxCPM2-GGUF/voxcpm2-q8_0.gguf`, 2955007488 bytes, sha 8df1faf2…
+    - Pocket TR: rebuild it with `audiocpp_gguf --family pocket_tts` from `wite-tech/pocket-tts-turkish`.
+    - Female voices: wite-tech `voices/female_{1,2,3}.wav`.
+    - Test cases: `sentences_r2.json` and `r3_pocket_prepared.json` in `notes\tts-scripts`.
+  - To finish: write `crates/tts`, run the checks and live tests (time to first audio, RSS, that unloading frees memory), have it reviewed separately, then merge.
+  - Assets are local only: `%LOCALAPPDATA%\GearTech\Nyx\tts-bench\` (engine, models, `refs\*.wav`). Normaliser source and all notes (moved out of the temp scratchpad): `%LOCALAPPDATA%\GearTech\Nyx\notes\` (`tts-scripts\tr_norm.py`, `mockup\`, `tts-samples\round3.html`, `island-v2-spec.md`, `asr-bakeoff.md`).
 
 ## Next
 - [ ] **Wire voice and speech into the hub**
