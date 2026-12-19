@@ -9,7 +9,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{OnceLock, mpsc},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use crate::command::Action;
@@ -18,6 +18,8 @@ use crate::command::Action;
 const CAP: u64 = 5 << 20;
 const FILE: &str = "commands.jsonl";
 const OLD: &str = "commands.1.jsonl";
+/// A failing disk is reported at most this often, not once per command.
+const NOTE_EVERY: Duration = Duration::from_secs(60);
 /// A transcript longer than this is cut; commands are a few words.
 const MAX_TEXT: usize = 500;
 
@@ -125,12 +127,16 @@ fn send(job: Job) {
         std::thread::Builder::new()
             .name("nyx-command-log".into())
             .spawn(move || {
+                let mut noted: Option<Instant> = None;
                 for job in inbox {
                     let result = match job {
                         Job::Line(line) => append(&dir, &line, CAP),
                         Job::Clear => remove(&dir),
                     };
-                    if let Err(e) = result {
+                    if let Err(e) = result
+                        && noted.is_none_or(|at| at.elapsed() >= NOTE_EVERY)
+                    {
+                        noted = Some(Instant::now());
                         failed(e.to_string());
                     }
                 }
@@ -159,8 +165,10 @@ fn append(dir: &Path, line: &str, cap: u64) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let file = dir.join(FILE);
     let size = fs::metadata(&file).map_or(0, |m| m.len());
-    if size > 0 && size + line.len() as u64 + 1 > cap {
-        fs::rename(&file, dir.join(OLD))?;
+    if size > 0 && size + line.len() as u64 + 1 > cap && fs::rename(&file, dir.join(OLD)).is_err() {
+        // The older half is open elsewhere, such as in an editor: drop this half instead, or
+        // every later line would fail on a file past its cap.
+        OpenOptions::new().write(true).truncate(true).open(&file)?;
     }
     let mut out = OpenOptions::new().create(true).append(true).open(&file)?;
     out.write_all(format!("{line}\n").as_bytes())
@@ -241,6 +249,12 @@ mod tests {
         assert_eq!(fs::metadata(dir.join(FILE)).expect("new").len(), 80);
         let names = fs::read_dir(&dir).expect("listing").count();
         assert_eq!(names, 2);
+        // An older half that cannot be replaced: the full file starts over instead.
+        fs::remove_file(dir.join(OLD)).expect("old");
+        fs::create_dir_all(dir.join(OLD).join("held")).expect("blocker");
+        append(&dir, &line, 100).expect("truncates instead of failing");
+        assert_eq!(fs::metadata(dir.join(FILE)).expect("new").len(), 40);
+        fs::remove_dir_all(dir.join(OLD)).expect("blocker");
         remove(&dir).expect("clear");
         assert_eq!(fs::read_dir(&dir).expect("listing").count(), 0);
         remove(&dir).expect("clearing twice is fine");

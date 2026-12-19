@@ -163,24 +163,39 @@ pub fn fetch(artifact: &Artifact, file: &Path) -> Result<(), VoiceError> {
     verify(file, artifact.size, artifact.sha256)
 }
 
-/// Refuses an archive with an entry that is absolute or climbs out of the folder it unpacks to.
+/// Refuses an archive with an entry that is absolute, climbs out of the folder it unpacks to, or
+/// is anything but a plain file or folder: a link could point the next entry anywhere.
 fn check_entries(archive: &Path) -> Result<(), VoiceError> {
-    let output = Command::new(system_tool("tar.exe"))
-        .arg("-tf")
-        .arg(archive)
-        .output()
-        .map_err(|error| VoiceError::Download(error.to_string()))?;
-    if !output.status.success() {
-        return Err(VoiceError::Download(
-            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        ));
-    }
-    let listing = String::from_utf8_lossy(&output.stdout);
-    match listing.lines().find(|entry| !safe_entry(entry)) {
-        Some(entry) => Err(VoiceError::Download(format!(
-            "arşivde güvensiz yol: {}",
+    let list = |flag: &str| {
+        let output = Command::new(system_tool("tar.exe"))
+            .arg(flag)
+            .arg(archive)
+            .output()
+            .map_err(|error| VoiceError::Download(error.to_string()))?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        } else {
+            Err(VoiceError::Download(
+                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            ))
+        }
+    };
+    let unsafe_entry = |entry: &str| {
+        Err(VoiceError::Download(format!(
+            "arşivde güvensiz giriş: {}",
             entry.chars().take(200).collect::<String>()
-        ))),
+        )))
+    };
+    if let Some(entry) = list("-tf")?.lines().find(|entry| !safe_entry(entry)) {
+        return unsafe_entry(entry);
+    }
+    // The verbose listing starts each line with the entry's type: `-` file, `d` folder, `l` and
+    // `h` links, others devices.
+    match list("-tvf")?
+        .lines()
+        .find(|line| !line.starts_with(['-', 'd']))
+    {
+        Some(line) => unsafe_entry(line),
         None => Ok(()),
     }
 }
@@ -300,8 +315,13 @@ mod tests {
 
     /// A zip of empty stored files with these names, which no archiver here would write.
     fn zip(names: &[&str]) -> Vec<u8> {
+        zip_with(&names.iter().map(|name| (*name, 0)).collect::<Vec<_>>())
+    }
+
+    /// Like `zip`, each entry with a Unix mode when it is not 0, such as a symlink's.
+    fn zip_with(entries: &[(&str, u32)]) -> Vec<u8> {
         let (mut body, mut directory) = (Vec::new(), Vec::new());
-        for name in names {
+        for &(name, mode) in entries {
             let offset = body.len() as u32;
             // Version 20, no flags, stored, no time, CRC 0 and sizes 0: right for empty data.
             let fields = [&20u16.to_le_bytes()[..], &[0; 22]].concat();
@@ -312,14 +332,17 @@ mod tests {
             body.extend_from_slice(&[0, 0]);
             body.extend_from_slice(name.as_bytes());
             directory.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
-            directory.extend_from_slice(&20u16.to_le_bytes());
+            // Made by Unix (3) when there is a mode, else MS-DOS.
+            let made_by: u16 = if mode == 0 { 20 } else { 0x0314 };
+            directory.extend_from_slice(&made_by.to_le_bytes());
             directory.extend_from_slice(&fields[..22]);
             directory.extend_from_slice(&length);
-            directory.extend_from_slice(&[0; 12]);
+            directory.extend_from_slice(&[0; 8]);
+            directory.extend_from_slice(&(mode << 16).to_le_bytes());
             directory.extend_from_slice(&offset.to_le_bytes());
             directory.extend_from_slice(name.as_bytes());
         }
-        let count = (names.len() as u16).to_le_bytes();
+        let count = (entries.len() as u16).to_le_bytes();
         let mut end = 0x0605_4b50u32.to_le_bytes().to_vec();
         end.extend_from_slice(&[0; 4]);
         end.extend_from_slice(&count);
@@ -328,6 +351,33 @@ mod tests {
         end.extend_from_slice(&(body.len() as u32).to_le_bytes());
         end.extend_from_slice(&[0, 0]);
         [body, directory, end].concat()
+    }
+
+    /// A ustar archive of empty entries: (name, type flag, link target).
+    fn tar_with(entries: &[(&str, u8, &str)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for &(name, kind, link) in entries {
+            let mut header = [0u8; 512];
+            header[..name.len()].copy_from_slice(name.as_bytes());
+            for (at, field) in [
+                (100, &b"0000644\0"[..]),
+                (108, b"0000000\0"),
+                (116, b"0000000\0"),
+                (124, b"00000000000\0"),
+                (136, b"00000000000\0"),
+                (257, b"ustar\x0000"),
+            ] {
+                header[at..at + field.len()].copy_from_slice(field);
+            }
+            header[156] = kind;
+            header[157..157 + link.len()].copy_from_slice(link.as_bytes());
+            header[148..156].copy_from_slice(b"        ");
+            let sum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+            header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+            out.extend_from_slice(&header);
+        }
+        out.extend_from_slice(&[0; 1024]);
+        out
     }
 
     #[test]
@@ -349,6 +399,30 @@ mod tests {
                 "{bad}"
             );
         }
+        // A symlink with a harmless name, which a later entry could write through.
+        let linked = root.join("link.zip");
+        fs::write(&linked, zip_with(&[("sub", 0o120_777), ("sub/a.dll", 0)])).expect("write");
+        assert!(
+            matches!(check_entries(&linked), Err(VoiceError::Download(message)) if message.contains("sub"))
+        );
+        // Unix modes of plain files and folders still pass.
+        let unix = root.join("unix.zip");
+        fs::write(
+            &unix,
+            zip_with(&[("d/", 0o040_755), ("d/a.dll", 0o100_644)]),
+        )
+        .expect("write");
+        check_entries(&unix).expect("plain entries");
+        // A tar with a hard link.
+        let tar = root.join("hard.tar");
+        fs::write(
+            &tar,
+            tar_with(&[("ok.txt", b'0', ""), ("hard", b'1', "ok.txt")]),
+        )
+        .expect("write");
+        assert!(
+            matches!(check_entries(&tar), Err(VoiceError::Download(message)) if message.contains("hard"))
+        );
         fs::remove_dir_all(&root).expect("cleanup");
     }
 
