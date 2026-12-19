@@ -1,0 +1,427 @@
+//! `nyxfall.exe "<hedef>"` hands the goal to a resident `nyxfall.exe --serve` over a named pipe.
+//! That process keeps the model in VRAM until 5 minutes after the last goal, or until "kapan",
+//! and runs one goal at a time.
+
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::mem::ManuallyDrop;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE};
+use windows::Win32::Storage::FileSystem::{
+    FILE_FLAG_FIRST_PIPE_INSTANCE, FlushFileBuffers, PIPE_ACCESS_DUPLEX,
+};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId,
+    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, WaitNamedPipeW,
+};
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows::Win32::System::Threading::{
+    CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows::core::{HSTRING, PWSTR};
+
+use crate::guard::Uia;
+use crate::overlay::Overlay;
+use crate::run::{self, End};
+use crate::server::{self, Server};
+
+/// The model stays loaded this long after the last goal.
+pub const IDLE: Duration = Duration::from_secs(5 * 60);
+pub const MAX_GOAL: usize = 300;
+/// The longest one client may hold the process, approvals included.
+const STUCK: Duration = Duration::from_secs(30 * 60);
+const MAX_LINE: u64 = 4096;
+const START_WAIT: Duration = Duration::from_secs(10);
+const BUSY_WAIT: Duration = Duration::from_secs(3);
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    #[serde(default)]
+    pub goal: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub unload: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Line {
+    Say(String),
+    End { ok: bool, message: String },
+}
+
+fn pipe_name() -> String {
+    let mut session = 0;
+    // SAFETY: plain query; on failure session 0 is used.
+    let _ = unsafe { ProcessIdToSessionId(std::process::id(), &mut session) };
+    format!(r"\\.\pipe\nyxfall-{session}")
+}
+
+/// Checks a request at the pipe, the trust boundary: one goal of bounded length, or "kapan".
+pub fn check(request: &Request) -> Result<(), String> {
+    match (&request.goal, request.unload) {
+        (None, true) => Ok(()),
+        (Some(goal), false) => {
+            let goal = goal.trim();
+            if goal.is_empty()
+                || goal.chars().count() > MAX_GOAL
+                || goal.chars().any(char::is_control)
+            {
+                Err(format!(
+                    "hedef boş, {MAX_GOAL} karakterden uzun ya da denetim karakterli"
+                ))
+            } else {
+                Ok(())
+            }
+        }
+        _ => Err("istek bir hedef ya da kapan olmalı".into()),
+    }
+}
+
+/// Whether `goal` is the "kapan" command.
+pub fn is_unload(goal: &str) -> bool {
+    goal.trim().to_lowercase() == "kapan"
+}
+
+// ---- client ----
+
+/// Sends `request` to the resident process, starting it for a goal, and prints its lines.
+/// Returns whether the goal was reached.
+pub fn send(request: &Request) -> Result<bool, String> {
+    check(request)?;
+    let pipe = match connect(BUSY_WAIT)? {
+        Some(pipe) => pipe,
+        None if request.unload => {
+            println!("Model zaten yüklü değil.");
+            return Ok(true);
+        }
+        None => {
+            let model = request.model.as_deref().unwrap_or(server::DEFAULT);
+            spawn_daemon(model)?;
+            let deadline = Instant::now() + START_WAIT;
+            loop {
+                if let Some(pipe) = connect(BUSY_WAIT)? {
+                    break pipe;
+                }
+                if Instant::now() > deadline {
+                    return Err("Nyxfall arka planda başlamadı".into());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    };
+    let mut writer = &pipe;
+    let mut line = serde_json::to_vec(request).map_err(|e| e.to_string())?;
+    line.push(b'\n');
+    writer.write_all(&line).map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(&pipe);
+    loop {
+        let mut text = String::new();
+        let read = (&mut reader)
+            .take(MAX_LINE)
+            .read_line(&mut text)
+            .map_err(|e| e.to_string())?;
+        if read == 0 {
+            return Err("Nyxfall yanıt vermeden kapandı".into());
+        }
+        match serde_json::from_str::<Line>(text.trim()) {
+            Ok(Line::Say(say)) => println!("{say}"),
+            Ok(Line::End { ok, message }) => {
+                println!("{message}");
+                return Ok(ok);
+            }
+            Err(e) => return Err(format!("bozuk yanıt: {e}")),
+        }
+    }
+}
+
+/// The pipe of a resident Nyxfall that is this same program, or `None` when there is none.
+fn connect(busy: Duration) -> Result<Option<File>, String> {
+    let name = pipe_name();
+    let deadline = Instant::now() + busy;
+    loop {
+        match OpenOptions::new().read(true).write(true).open(&name) {
+            Ok(pipe) => {
+                same_program(&pipe)?;
+                return Ok(Some(pipe));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            // ERROR_PIPE_BUSY: another goal runs.
+            Err(e) if e.raw_os_error() == Some(231) => {
+                if Instant::now() > deadline {
+                    return Err("Nyxfall şu an başka bir hedefle meşgul".into());
+                }
+                // SAFETY: plain wait on a name.
+                let _ = unsafe { WaitNamedPipeW(&HSTRING::from(&name), 500) };
+            }
+            Err(e) => return Err(format!("Nyxfall'a bağlanılamadı: {e}")),
+        }
+    }
+}
+
+/// Refuses a pipe served by another program that took the name first.
+fn same_program(pipe: &File) -> Result<(), String> {
+    let mut pid = 0;
+    // SAFETY: a valid pipe handle and a live out-pointer.
+    unsafe { GetNamedPipeServerProcessId(HANDLE(pipe.as_raw_handle()), &mut pid) }
+        .map_err(|e| e.to_string())?;
+    let theirs = image_of(pid).ok_or("Nyxfall sunucusu tanınamadı")?;
+    let ours = std::env::current_exe().map_err(|e| e.to_string())?;
+    let same = |a: &Path, b: &Path| {
+        let canon = |p: &Path| std::fs::canonicalize(p).ok();
+        canon(a).is_some() && canon(a) == canon(b)
+    };
+    if same(Path::new(&theirs), &ours) {
+        Ok(())
+    } else {
+        Err(format!("kanalı başka bir program tutuyor: {theirs}"))
+    }
+}
+
+fn image_of(pid: u32) -> Option<String> {
+    // SAFETY: the handle is closed once; the buffer's length goes with it.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let read = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = CloseHandle(process);
+        read.ok()?;
+        Some(String::from_utf16_lossy(&buf[..len as usize]))
+    }
+}
+
+fn spawn_daemon(model: &str) -> Result<(), String> {
+    server::model(model)?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    Command::new(exe)
+        .args(["--serve", "--model", model])
+        .creation_flags((DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP).0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("Nyxfall başlatılamadı: {e}"))
+}
+
+// ---- server ----
+
+static BUSY: AtomicBool = AtomicBool::new(false);
+static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// The resident process: loads `model` into VRAM at once, then serves goals until idle.
+pub fn serve(model: &str) -> Result<(), String> {
+    let model = server::model(model)?;
+    let name = HSTRING::from(pipe_name());
+    // SAFETY: a new pipe; only this process may create it first, and nobody else can add an
+    // instance while it holds the only one.
+    let pipe = unsafe {
+        CreateNamedPipeW(
+            &name,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            1,
+            64 << 10,
+            64 << 10,
+            0,
+            None,
+        )
+    };
+    if pipe == INVALID_HANDLE_VALUE {
+        return Err("Nyxfall zaten çalışıyor".into());
+    }
+    // SAFETY: COM for UI Automation on this thread, for the life of the process.
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+        .ok()
+        .map_err(|e| e.to_string())?;
+    let uia = Uia::new()?;
+    let overlay = Overlay::start()?;
+    let models = server::models_dir()?;
+    // Into VRAM now, so the first goal does not wait for it from scratch. A failure here is
+    // reported to the first goal, which tries again.
+    let mut server = Server::start(model, &models, false).ok();
+    touch();
+    std::thread::spawn(|| {
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            // A client that never finishes cannot keep the model loaded for ever.
+            let limit = if BUSY.load(Ordering::SeqCst) {
+                STUCK
+            } else {
+                IDLE
+            };
+            let over = LAST
+                .lock()
+                .ok()
+                .and_then(|last| *last)
+                .is_some_and(|last| last.elapsed() > limit);
+            if over {
+                // The job takes llama-server down with this process.
+                std::process::exit(0);
+            }
+        }
+    });
+    loop {
+        // SAFETY: the pipe handle lives for the whole process.
+        let connected = unsafe { ConnectNamedPipe(pipe, None) };
+        if let Err(e) = connected
+            && e.code() != ERROR_PIPE_CONNECTED.to_hresult()
+        {
+            // A client that left at once (ERROR_NO_DATA); reset the instance, without spinning.
+            // SAFETY: as above.
+            let _ = unsafe { DisconnectNamedPipe(pipe) };
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+        touch();
+        BUSY.store(true, Ordering::SeqCst);
+        // SAFETY: borrowed for this client only; never closed through the `File`.
+        let file = ManuallyDrop::new(unsafe { File::from_raw_handle(pipe.0) });
+        let unload = serve_one(&file, &mut server, &models, &overlay, &uia);
+        // SAFETY: as above.
+        unsafe {
+            let _ = FlushFileBuffers(pipe);
+            let _ = DisconnectNamedPipe(pipe);
+        }
+        touch();
+        BUSY.store(false, Ordering::SeqCst);
+        if unload {
+            return Ok(());
+        }
+    }
+}
+
+fn touch() {
+    if let Ok(mut last) = LAST.lock() {
+        *last = Some(Instant::now());
+    }
+}
+
+/// Serves one client; true when it asked to unload.
+fn serve_one(
+    pipe: &File,
+    server: &mut Option<Server>,
+    models: &Path,
+    overlay: &Overlay,
+    uia: &Uia,
+) -> bool {
+    let mut writer = pipe;
+    let mut send = |line: Line| {
+        if let Ok(mut bytes) = serde_json::to_vec(&line) {
+            bytes.push(b'\n');
+            let _ = writer.write_all(&bytes);
+        }
+    };
+    let mut text = String::new();
+    let read = BufReader::new(pipe).take(MAX_LINE).read_line(&mut text);
+    let request: Result<Request, String> = read
+        .map_err(|e| e.to_string())
+        .and_then(|_| serde_json::from_str(text.trim()).map_err(|e| e.to_string()))
+        .and_then(|r: Request| check(&r).map(|()| r));
+    let request = match request {
+        Ok(r) => r,
+        Err(why) => {
+            send(Line::End {
+                ok: false,
+                message: why,
+            });
+            return false;
+        }
+    };
+    if request.unload {
+        *server = None;
+        send(Line::End {
+            ok: true,
+            message: "Model kapatıldı.".into(),
+        });
+        return true;
+    }
+    let goal = request.goal.unwrap_or_default();
+    let end = (|| {
+        let wanted = server::model(request.model.as_deref().unwrap_or(server::DEFAULT))?;
+        if server.as_ref().is_none_or(|s| s.model.name != wanted.name) {
+            *server = None;
+            *server = Some(Server::start(wanted, models, false)?);
+        }
+        let running = server.as_mut().ok_or("model yok")?;
+        if let Err(why) = running.wait_ready() {
+            *server = None;
+            return Err(why);
+        }
+        Ok(run::run(goal.trim(), running, overlay, uia, &mut |say| {
+            send(Line::Say(say.to_owned()))
+        }))
+    })();
+    let (ok, message) = match end {
+        Ok(End::Done) => (true, "Hedefe ulaşıldı.".to_owned()),
+        Ok(End::Failed(why)) => (false, format!("Başarısız: {why}")),
+        Ok(End::Stopped(why)) => (false, format!("Durduruldu: {why}")),
+        Err(why) => (false, format!("Başarısız: {why}")),
+    };
+    send(Line::End { ok, message });
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn goal(text: &str) -> Request {
+        Request {
+            goal: Some(text.into()),
+            model: None,
+            unload: false,
+        }
+    }
+
+    #[test]
+    fn requests_are_checked_at_the_pipe() {
+        assert!(check(&goal("Ayarlar'a tıkla")).is_ok());
+        assert!(
+            check(&Request {
+                goal: None,
+                model: None,
+                unload: true
+            })
+            .is_ok()
+        );
+        for bad in [
+            goal(""),
+            goal("   "),
+            goal(&"a".repeat(MAX_GOAL + 1)),
+            goal("a\u{1b}b"),
+            Request {
+                goal: None,
+                model: None,
+                unload: false,
+            },
+            Request {
+                goal: Some("x".into()),
+                model: None,
+                unload: true,
+            },
+        ] {
+            assert!(check(&bad).is_err(), "{bad:?}");
+        }
+        assert!(serde_json::from_str::<Request>(r#"{"goal":"x","cmd":"calc"}"#).is_err());
+        assert!(is_unload(" Kapan ") && !is_unload("kapanı aç"));
+    }
+}

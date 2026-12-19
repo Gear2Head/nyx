@@ -1,0 +1,224 @@
+//! One goal: screenshot, one checked action from the model, the safety checks, the input; again
+//! until done, failed, stopped or out of steps or time.
+
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::HWND;
+
+use crate::action::{LIMITS, Step};
+use crate::guard::{self, Uia};
+use crate::overlay::Overlay;
+use crate::screen;
+use crate::server::{self, Server};
+
+/// The longest wait for one answer.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
+/// Time for the screen to react before the next screenshot.
+const SETTLE: Duration = Duration::from_millis(700);
+const POLL: Duration = Duration::from_millis(30);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum End {
+    Done,
+    Failed(String),
+    /// By the user (Esc, the mouse, a refused approval) or a safety rule.
+    Stopped(String),
+}
+
+/// Runs `goal`, sending each step's description to `report`.
+pub fn run(
+    goal: &str,
+    server: &Server,
+    overlay: &Overlay,
+    uia: &Uia,
+    report: &mut dyn FnMut(&str),
+) -> End {
+    overlay.begin(&format!(
+        "Nyxfall: {goal} — durdurmak için Esc ya da fareyi oynat"
+    ));
+    let end = steps(goal, server, overlay, uia, report);
+    overlay.end();
+    end
+}
+
+fn steps(
+    goal: &str,
+    server: &Server,
+    overlay: &Overlay,
+    uia: &Uia,
+    report: &mut dyn FnMut(&str),
+) -> End {
+    let started = Instant::now();
+    let mut asked = Duration::ZERO;
+    let mut target: Option<HWND> = None;
+    let mut history: Vec<String> = Vec::new();
+    let stopped = || End::Stopped("kullanıcı durdurdu".into());
+    loop {
+        let done = history.len() as u32;
+        let active = started.elapsed().saturating_sub(asked);
+        if let Some(why) = LIMITS.exceeded(done, active) {
+            return End::Stopped(why);
+        }
+        if overlay.stopped() {
+            return stopped();
+        }
+        if let Err(why) = guard::environment() {
+            return End::Stopped(why);
+        }
+        let shot = match screen::capture() {
+            Ok(shot) => shot,
+            Err(why) => return End::Failed(why),
+        };
+        let prepared = screen::prepare(&shot, server.model.coords);
+        drop(shot);
+        let (jpeg, frame) = match prepared {
+            Ok(p) => p,
+            Err(why) => return End::Failed(why),
+        };
+        let body = screen::request(&server.model, goal, &history, &jpeg, &frame);
+        drop(jpeg);
+        let wait = ANSWER_TIMEOUT.min(LIMITS.time.saturating_sub(active));
+        let reply = match ask(server, body, wait, overlay) {
+            Some(Ok(reply)) => reply,
+            Some(Err(why)) => return End::Failed(why),
+            None => return stopped(),
+        };
+        let step = match crate::action::parse(&reply, &frame) {
+            Ok(step) => step,
+            Err(why) => return End::Failed(why),
+        };
+        let n = done + 1;
+        let text = describe(&step);
+        overlay.say(&format!("Nyxfall {n}/{}: {text}", LIMITS.steps));
+        report(&format!("{n}. {text}"));
+        let question = match &step {
+            Step::Done => return End::Done,
+            Step::Fail(why) => return End::Failed(format!("model başaramadı: {why}")),
+            Step::Click { x, y } => {
+                let window = guard::root_at(*x, *y);
+                (Some(window) != target).then(|| {
+                    format!("Nyxfall bu pencereye tıklamak istiyor: \"{}\".\nOnaylarsan bu pencerede tıklama ve yazma için bir daha sormaz.", title(window))
+                })
+            }
+            Step::Type(_) if target.is_some_and(|t| t == guard::foreground_root()) => None,
+            other => Some(format!("Nyxfall şunu yapmak istiyor: {}", describe(other))),
+        };
+        if let Some(question) = question {
+            let asking = Instant::now();
+            let yes = overlay.approve(&format!("{question}\n\nHedef: {goal}"));
+            asked += asking.elapsed();
+            if !yes {
+                return End::Stopped("onay verilmedi".into());
+            }
+            if let Step::Click { x, y } = step {
+                target = Some(guard::root_at(x, y));
+            }
+        }
+        // Checked again right before the input: the screen may have changed while asking.
+        let checked = guard::environment().and_then(|()| match &step {
+            Step::Click { x, y } | Step::Scroll { x, y, .. } => uia.no_password_at(*x, *y),
+            _ => uia.no_password_focused(),
+        });
+        if let Err(why) = checked {
+            return End::Stopped(why);
+        }
+        if overlay.stopped() {
+            return stopped();
+        }
+        let size = frame.screen;
+        let sent = match &step {
+            Step::Click { x, y } => guard::click(*x, *y, size),
+            Step::Type(text) => guard::type_text(text),
+            Step::Key(combo) => guard::press(combo),
+            Step::Scroll { x, y, notches } => guard::scroll(*x, *y, *notches, size),
+            Step::Done | Step::Fail(_) => Ok(()),
+        };
+        if let Err(why) = sent {
+            return End::Failed(why);
+        }
+        history.push(model_note(&step, &frame));
+        let settle = Instant::now();
+        while settle.elapsed() < SETTLE {
+            if overlay.stopped() {
+                return stopped();
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+}
+
+/// The model's answer, or `None` once the user stopped; the request in flight is left to finish
+/// on its own thread and its answer dropped.
+fn ask(
+    server: &Server,
+    body: Vec<u8>,
+    wait: Duration,
+    overlay: &Overlay,
+) -> Option<Result<String, String>> {
+    let (port, key) = server.endpoint();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(server::chat_at(port, &key, &body, wait));
+    });
+    loop {
+        match rx.recv_timeout(POLL) {
+            Ok(reply) => return Some(reply),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Some(Err("yanıt gelmedi".into())),
+            Err(mpsc::RecvTimeoutError::Timeout) if overlay.stopped() => return None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
+fn describe(step: &Step) -> String {
+    match step {
+        Step::Click { x, y } => format!("tıkla ({x}, {y})"),
+        Step::Type(text) => format!("yaz \"{text}\""),
+        Step::Key(combo) => format!("tuşa bas {}", combo.name),
+        Step::Scroll { notches, .. } => format!("kaydır {notches}"),
+        Step::Done => "bitti".into(),
+        Step::Fail(why) => format!("başaramadı: {why}"),
+    }
+}
+
+/// The step as the model wrote it, in its own coordinates, for its history.
+fn model_note(step: &Step, frame: &crate::action::Frame) -> String {
+    match step {
+        Step::Click { x, y } => {
+            let (mx, my) = back(*x, *y, frame);
+            format!("clicked ({mx}, {my})")
+        }
+        Step::Type(text) => format!("typed {text:?}"),
+        Step::Key(combo) => format!("pressed {}", combo.name),
+        Step::Scroll { x, y, notches } => {
+            let (mx, my) = back(*x, *y, frame);
+            format!("scrolled {notches} at ({mx}, {my})")
+        }
+        Step::Done | Step::Fail(_) => String::new(),
+    }
+}
+
+fn back(x: i32, y: i32, frame: &crate::action::Frame) -> (i64, i64) {
+    let (w, h) = match frame.coords {
+        crate::action::Coords::Pixels => (frame.image.0, frame.image.1),
+        crate::action::Coords::Thousandths => (1000, 1000),
+    };
+    (
+        i64::from(x) * i64::from(w) / i64::from(frame.screen.0.max(1)),
+        i64::from(y) * i64::from(h) / i64::from(frame.screen.1.max(1)),
+    )
+}
+
+fn title(hwnd: HWND) -> String {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+    let mut buf = [0u16; 128];
+    // SAFETY: the buffer's length goes with it; a stale handle gives 0.
+    let len = unsafe { GetWindowTextW(hwnd, &mut buf) }.max(0) as usize;
+    let title = String::from_utf16_lossy(&buf[..len]);
+    if title.is_empty() {
+        "adsız pencere".into()
+    } else {
+        title
+    }
+}

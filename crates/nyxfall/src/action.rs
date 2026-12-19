@@ -1,0 +1,364 @@
+//! The one action the model may answer with, checked before anything touches the screen, and the
+//! step and time limits of a run. Pure logic, so every rule is tested without a screen.
+
+use std::time::Duration;
+
+use serde::Deserialize;
+
+/// The longest text the model may type in one step.
+pub const MAX_TEXT: usize = 200;
+/// At most this many wheel notches per scroll.
+pub const MAX_SCROLL: i32 = 10;
+/// The longest reason a `fail` answer keeps.
+const MAX_REASON: usize = 200;
+/// Screenshots shrink to about this many pixels, a multiple of the vision patch on each side.
+const MAX_PIXELS: u32 = 1288 * 728;
+const PATCH: u32 = 28;
+
+/// What the model answered, as it wrote it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Action {
+    Click { x: i64, y: i64 },
+    Type { text: String },
+    Key { combo: String },
+    Scroll { x: i64, y: i64, dy: i64 },
+    Done,
+    Fail { reason: String },
+}
+
+/// How a model writes a point: pixels of the image it saw, or thousandths of its sides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Coords {
+    Pixels,
+    Thousandths,
+}
+
+/// The image the model saw and the screen it shows.
+#[derive(Debug, Clone, Copy)]
+pub struct Frame {
+    pub image: (u32, u32),
+    pub screen: (u32, u32),
+    pub coords: Coords,
+}
+
+/// A key and the modifiers held while it is pressed, as virtual-key codes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Combo {
+    /// As checked: lower case, without spaces.
+    pub name: String,
+    pub modifiers: Vec<u16>,
+    pub key: u16,
+}
+
+/// A checked action, in screen pixels of the primary monitor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    Click { x: i32, y: i32 },
+    Type(String),
+    Key(Combo),
+    Scroll { x: i32, y: i32, notches: i32 },
+    Done,
+    Fail(String),
+}
+
+/// Parses and checks the model's answer; anything off is an error and nothing runs.
+pub fn parse(reply: &str, frame: &Frame) -> Result<Step, String> {
+    let action: Action = serde_json::from_str(reply.trim())
+        .map_err(|error| format!("modelin yanıtı geçersiz: {error}"))?;
+    check(action, frame)
+}
+
+pub fn check(action: Action, frame: &Frame) -> Result<Step, String> {
+    Ok(match action {
+        Action::Click { x, y } => {
+            let (x, y) = to_screen(x, y, frame).ok_or("tıklama noktası ekranın dışında")?;
+            Step::Click { x, y }
+        }
+        Action::Type { text } => {
+            if text.is_empty() || text.chars().count() > MAX_TEXT {
+                return Err(format!("yazı boş ya da {MAX_TEXT} karakterden uzun"));
+            }
+            if text.chars().any(char::is_control) {
+                return Err("yazıda denetim karakteri var".into());
+            }
+            Step::Type(text)
+        }
+        Action::Key { combo } => Step::Key(combo_of(&combo)?),
+        Action::Scroll { x, y, dy } => {
+            let (x, y) = to_screen(x, y, frame).ok_or("kaydırma noktası ekranın dışında")?;
+            let notches = i32::try_from(dy)
+                .ok()
+                .filter(|dy| *dy != 0 && dy.abs() <= MAX_SCROLL)
+                .ok_or(format!("kaydırma 1 ile {MAX_SCROLL} çentik arası olmalı"))?;
+            Step::Scroll { x, y, notches }
+        }
+        Action::Done => Step::Done,
+        Action::Fail { reason } => Step::Fail(reason.chars().take(MAX_REASON).collect()),
+    })
+}
+
+/// A point of the model's image on the screen, or `None` outside it.
+pub fn to_screen(x: i64, y: i64, frame: &Frame) -> Option<(i32, i32)> {
+    let (sw, sh) = (i64::from(frame.screen.0), i64::from(frame.screen.1));
+    let (w, h) = match frame.coords {
+        Coords::Pixels => (i64::from(frame.image.0), i64::from(frame.image.1)),
+        Coords::Thousandths => (1000, 1000),
+    };
+    if sw == 0 || sh == 0 || w == 0 || h == 0 || !(0..w).contains(&x) || !(0..h).contains(&y) {
+        return None;
+    }
+    // The middle of the screen pixels that image pixel covers.
+    let map = |v: i64, from: i64, to: i64| ((2 * v + 1) * to / (2 * from)).min(to - 1);
+    Some((map(x, w, sw) as i32, map(y, h, sh) as i32))
+}
+
+/// The size a screen of `w` x `h` shrinks to for the model: at most `MAX_PIXELS`, never larger
+/// than the screen, each side a multiple of the vision patch.
+pub fn image_size(w: u32, h: u32) -> (u32, u32) {
+    let pixels = f64::from(w) * f64::from(h);
+    let scale = (f64::from(MAX_PIXELS) / pixels.max(1.0)).sqrt().min(1.0);
+    let side = |v: u32| ((f64::from(v) * scale / f64::from(PATCH)).round() as u32).max(1) * PATCH;
+    (side(w), side(h))
+}
+
+/// `x` of a screen `w` pixels wide as `SendInput`'s 0..65535 absolute coordinate, which Windows
+/// maps back by truncating `n * w / 65536`.
+pub fn absolute(x: i32, w: u32) -> i32 {
+    let (x, w) = (i64::from(x.max(0)), i64::from(w.max(1)));
+    ((x * 65536 + w - 1) / w).min(65535) as i32
+}
+
+/// Ctrl, Shift and Alt; the Windows key is left out, since its shortcuts reach the whole system.
+const MODIFIERS: [(&str, u16); 4] = [
+    ("ctrl", 0x11),
+    ("control", 0x11),
+    ("shift", 0x10),
+    ("alt", 0x12),
+];
+
+/// "ctrl+s" style combos: at most two modifiers and one allowed key.
+pub fn combo_of(combo: &str) -> Result<Combo, String> {
+    let bad = || format!("izin verilmeyen tuş: {combo}");
+    let name: String = combo
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let parts: Vec<&str> = name.split('+').collect();
+    let (key, modifiers) = parts.split_last().ok_or_else(bad)?;
+    if modifiers.len() > 2 {
+        return Err(bad());
+    }
+    let mut held = Vec::new();
+    for name in modifiers {
+        let vk = MODIFIERS
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, vk)| *vk)
+            .ok_or_else(bad)?;
+        if held.contains(&vk) {
+            return Err(bad());
+        }
+        held.push(vk);
+    }
+    Ok(Combo {
+        name: name.clone(),
+        modifiers: held,
+        key: key_code(key).ok_or_else(bad)?,
+    })
+}
+
+/// Allowed keys. Escape is left out: it is the user's stop key.
+fn key_code(name: &str) -> Option<u16> {
+    let named = [
+        ("enter", 0x0D),
+        ("return", 0x0D),
+        ("tab", 0x09),
+        ("backspace", 0x08),
+        ("delete", 0x2E),
+        ("space", 0x20),
+        ("up", 0x26),
+        ("down", 0x28),
+        ("left", 0x25),
+        ("right", 0x27),
+        ("home", 0x24),
+        ("end", 0x23),
+        ("pageup", 0x21),
+        ("pagedown", 0x22),
+    ];
+    if let Some((_, vk)) = named.iter().find(|(n, _)| *n == name) {
+        return Some(*vk);
+    }
+    let mut chars = name.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c @ ('a'..='z' | '0'..='9')), None) => Some(c.to_ascii_uppercase() as u16),
+        (Some('f'), Some(_)) => name[1..]
+            .parse::<u16>()
+            .ok()
+            .filter(|n| (1..=12).contains(n))
+            .map(|n| 0x6F + n),
+        _ => None,
+    }
+}
+
+/// The step and time limits of one run. Time spent waiting for the user's approval is not
+/// counted.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub steps: u32,
+    pub time: Duration,
+}
+
+pub const LIMITS: Limits = Limits {
+    steps: 15,
+    time: Duration::from_secs(120),
+};
+
+impl Limits {
+    /// Why the run must stop before step `done + 1`, if it must.
+    pub fn exceeded(&self, done: u32, active: Duration) -> Option<String> {
+        if done >= self.steps {
+            Some(format!("{} adım sınırına ulaşıldı", self.steps))
+        } else if active >= self.time {
+            Some(format!("{} sn süre sınırına ulaşıldı", self.time.as_secs()))
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FRAME: Frame = Frame {
+        image: (1288, 728),
+        screen: (1920, 1080),
+        coords: Coords::Pixels,
+    };
+
+    #[test]
+    fn strict_json_is_required() {
+        for bad in [
+            "",
+            "click 3 4",
+            r#"{"action":"click","x":3}"#,
+            r#"{"action":"click","x":3.5,"y":4}"#,
+            r#"{"action":"click","x":3,"y":4,"extra":1}"#,
+            r#"{"action":"run","cmd":"calc"}"#,
+            r#"{"action":"type","text":""}"#,
+            r#"{"action":"type","text":"a\nb"}"#,
+            r#"{"action":"key","combo":"win+r"}"#,
+            r#"{"action":"key","combo":"escape"}"#,
+            r#"{"action":"key","combo":"ctrl+alt+shift+x"}"#,
+            r#"{"action":"key","combo":"ctrl+ctrl+x"}"#,
+            r#"{"action":"key","combo":"f13"}"#,
+            r#"{"action":"scroll","x":1,"y":1,"dy":0}"#,
+            r#"{"action":"scroll","x":1,"y":1,"dy":11}"#,
+            r#"[{"action":"done"}]"#,
+        ] {
+            assert!(parse(bad, &FRAME).is_err(), "{bad}");
+        }
+        let long = format!(
+            r#"{{"action":"type","text":"{}"}}"#,
+            "ş".repeat(MAX_TEXT + 1)
+        );
+        assert!(parse(&long, &FRAME).is_err());
+        let fits = format!(r#"{{"action":"type","text":"{}"}}"#, "ş".repeat(MAX_TEXT));
+        assert!(parse(&fits, &FRAME).is_ok());
+    }
+
+    #[test]
+    fn good_answers_become_steps() {
+        assert_eq!(parse(r#" {"action":"done"} "#, &FRAME), Ok(Step::Done));
+        assert_eq!(
+            parse(r#"{"action":"key","combo":"Ctrl + S"}"#, &FRAME),
+            Ok(Step::Key(Combo {
+                name: "ctrl+s".into(),
+                modifiers: vec![0x11],
+                key: u16::from(b'S')
+            }))
+        );
+        assert_eq!(
+            parse(r#"{"action":"key","combo":"f5"}"#, &FRAME).unwrap(),
+            Step::Key(Combo {
+                name: "f5".into(),
+                modifiers: vec![],
+                key: 0x74
+            })
+        );
+        assert_eq!(
+            parse(r#"{"action":"scroll","x":0,"y":0,"dy":-3}"#, &FRAME),
+            Ok(Step::Scroll {
+                x: 0,
+                y: 0,
+                notches: -3
+            })
+        );
+        let Ok(Step::Fail(reason)) = check(
+            Action::Fail {
+                reason: "x".repeat(500),
+            },
+            &FRAME,
+        ) else {
+            panic!()
+        };
+        assert_eq!(reason.len(), MAX_REASON);
+    }
+
+    #[test]
+    fn points_scale_to_the_screen_and_stay_on_it() {
+        assert_eq!(to_screen(0, 0, &FRAME), Some((0, 0)));
+        assert_eq!(to_screen(644, 364, &FRAME), Some((960, 540)));
+        assert_eq!(to_screen(1287, 727, &FRAME), Some((1919, 1079)));
+        for (x, y) in [(-1, 0), (0, -1), (1288, 0), (0, 728), (i64::MAX, 0)] {
+            assert_eq!(to_screen(x, y, &FRAME), None, "{x},{y}");
+        }
+        let thousandths = Frame {
+            coords: Coords::Thousandths,
+            ..FRAME
+        };
+        assert_eq!(to_screen(500, 500, &thousandths), Some((960, 540)));
+        assert_eq!(to_screen(999, 999, &thousandths), Some((1919, 1079)));
+        assert_eq!(to_screen(1000, 0, &thousandths), None);
+        let empty = Frame {
+            screen: (0, 0),
+            ..FRAME
+        };
+        assert_eq!(to_screen(1, 1, &empty), None);
+    }
+
+    #[test]
+    fn images_shrink_to_whole_patches() {
+        assert_eq!(image_size(1920, 1080), (1288, 728));
+        let (w, h) = image_size(2560, 1600);
+        assert!(w % PATCH == 0 && h % PATCH == 0 && w * h <= MAX_PIXELS * 11 / 10);
+        assert_eq!(
+            image_size(800, 600),
+            (812, 588),
+            "never much larger than the screen"
+        );
+        assert_eq!(image_size(0, 0), (28, 28));
+    }
+
+    #[test]
+    fn absolute_coordinates_map_back_to_the_same_pixel() {
+        for w in [1280u32, 1920, 2560, 3840] {
+            for x in [0, 1, w as i32 / 2, w as i32 - 1] {
+                let n = absolute(x, w);
+                assert!((0..=65535).contains(&n));
+                assert_eq!((i64::from(n) * i64::from(w) / 65536) as i32, x, "{w} {x}");
+            }
+        }
+    }
+
+    #[test]
+    fn limits_stop_at_steps_or_time() {
+        let at = Duration::from_secs;
+        assert_eq!(LIMITS.exceeded(0, at(0)), None);
+        assert_eq!(LIMITS.exceeded(14, at(119)), None);
+        assert!(LIMITS.exceeded(15, at(0)).is_some());
+        assert!(LIMITS.exceeded(0, at(120)).is_some());
+    }
+}

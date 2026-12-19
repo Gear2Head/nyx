@@ -1,0 +1,215 @@
+//! What must hold before any input is sent, and the input itself.
+
+use windows::Win32::Foundation::{HANDLE, HWND, POINT};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::StationsAndDesktops::{
+    CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, GetUserObjectInformationW,
+    OpenInputDesktop, UOI_NAME,
+};
+use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationElement};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
+    KEYEVENTF_UNICODE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VIRTUAL_KEY,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GA_ROOT, GUITHREADINFO, GWL_STYLE, GetAncestor, GetClassNameW, GetForegroundWindow,
+    GetGUIThreadInfo, GetWindowLongW, GetWindowThreadProcessId, WindowFromPoint,
+};
+
+use crate::action::{Combo, absolute};
+
+const ES_PASSWORD: i32 = 0x20;
+const WHEEL_DELTA: i32 = 120;
+
+/// Refuses the secure desktop (UAC, the lock screen) and a full-screen window such as a game.
+pub fn environment() -> Result<(), String> {
+    if !input_desktop_is_default() {
+        return Err("güvenli masaüstü (UAC ya da kilit ekranı) açık".into());
+    }
+    let primary = lantern_game::foreground::primary_monitor();
+    if lantern_game::foreground::current().is_some_and(|w| w.covers_monitor && w.monitor == primary)
+    {
+        return Err("önde tam ekran bir pencere (oyun) var".into());
+    }
+    Ok(())
+}
+
+/// Whether the desktop receiving input is the user's normal one. Opening it fails on the UAC
+/// prompt's secure desktop, which counts as no.
+fn input_desktop_is_default() -> bool {
+    // SAFETY: the handle is closed once; the buffer's length is passed with it.
+    unsafe {
+        let Ok(desktop) = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS)
+        else {
+            return false;
+        };
+        let mut name = [0u16; 64];
+        let mut needed = 0;
+        let read = GetUserObjectInformationW(
+            HANDLE(desktop.0),
+            UOI_NAME,
+            Some(name.as_mut_ptr().cast()),
+            (name.len() * 2) as u32,
+            Some(&mut needed),
+        );
+        let _ = CloseDesktop(desktop);
+        let len = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+        read.is_ok() && String::from_utf16_lossy(&name[..len]).eq_ignore_ascii_case("Default")
+    }
+}
+
+/// The top-level window at a screen point, or under the keyboard focus.
+pub fn root_at(x: i32, y: i32) -> HWND {
+    // SAFETY: plain queries; stale handles only give null.
+    unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) }
+}
+
+pub fn foreground_root() -> HWND {
+    // SAFETY: as above.
+    unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) }
+}
+
+/// UI Automation, for the password checks. Needs COM on the calling thread.
+pub struct Uia(IUIAutomation);
+
+impl Uia {
+    pub fn new() -> Result<Self, String> {
+        // SAFETY: plain COM creation; the caller initialised COM on this thread.
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
+            .map(Self)
+            .map_err(|e| format!("UI Automation: {e}"))
+    }
+
+    /// Refuses a password field at a point. A field that cannot be checked counts as one.
+    pub fn no_password_at(&self, x: i32, y: i32) -> Result<(), String> {
+        // SAFETY: COM call with a plain point.
+        let element = unsafe { self.0.ElementFromPoint(POINT { x, y }) };
+        not_password(element)
+    }
+
+    /// Refuses when the keyboard focus is in a password field, by its edit style or UI
+    /// Automation; a focus that cannot be checked counts as one.
+    pub fn no_password_focused(&self) -> Result<(), String> {
+        // SAFETY: plain queries into a zeroed struct of the given size.
+        unsafe {
+            let thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
+            let mut info = GUITHREADINFO {
+                cbSize: size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            if thread != 0 && GetGUIThreadInfo(thread, &mut info).is_ok() {
+                let focus = info.hwndFocus;
+                let mut class = [0u16; 64];
+                let len = GetClassNameW(focus, &mut class).max(0) as usize;
+                let class = String::from_utf16_lossy(&class[..len]).to_ascii_lowercase();
+                if class.contains("edit") && GetWindowLongW(focus, GWL_STYLE) & ES_PASSWORD != 0 {
+                    return Err("odak bir parola alanında".into());
+                }
+            }
+        }
+        // SAFETY: COM call.
+        not_password(unsafe { self.0.GetFocusedElement() })
+    }
+}
+
+fn not_password(element: windows::core::Result<IUIAutomationElement>) -> Result<(), String> {
+    let unknown = |e: windows::core::Error| format!("parola alanı denetlenemedi: {e}");
+    let element = element.map_err(unknown)?;
+    // SAFETY: COM property read.
+    if unsafe { element.CurrentIsPassword() }
+        .map_err(unknown)?
+        .as_bool()
+    {
+        Err("bir parola alanı".into())
+    } else {
+        Ok(())
+    }
+}
+
+fn mouse(flags: MOUSE_EVENT_FLAGS, x: i32, y: i32, data: i32, screen: (u32, u32)) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: absolute(x, screen.0),
+                dy: absolute(y, screen.1),
+                mouseData: data as u32,
+                dwFlags: flags | MOUSEEVENTF_ABSOLUTE,
+                ..Default::default()
+            },
+        },
+    }
+}
+
+fn key(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: scan,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    }
+}
+
+fn send(inputs: &[INPUT]) -> Result<(), String> {
+    // SAFETY: complete input events of the given size.
+    let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
+    if sent as usize == inputs.len() {
+        Ok(())
+    } else {
+        Err("girdi engellendi (yönetici penceresi olabilir)".into())
+    }
+}
+
+/// A left click on the primary monitor of size `screen`.
+pub fn click(x: i32, y: i32, screen: (u32, u32)) -> Result<(), String> {
+    send(&[
+        mouse(MOUSEEVENTF_MOVE, x, y, 0, screen),
+        mouse(MOUSEEVENTF_LEFTDOWN, x, y, 0, screen),
+        mouse(MOUSEEVENTF_LEFTUP, x, y, 0, screen),
+    ])
+}
+
+pub fn scroll(x: i32, y: i32, notches: i32, screen: (u32, u32)) -> Result<(), String> {
+    send(&[
+        mouse(MOUSEEVENTF_MOVE, x, y, 0, screen),
+        mouse(MOUSEEVENTF_WHEEL, x, y, notches * WHEEL_DELTA, screen),
+    ])
+}
+
+/// Types `text` as Unicode characters, whatever the keyboard layout.
+pub fn type_text(text: &str) -> Result<(), String> {
+    let inputs: Vec<INPUT> = text
+        .encode_utf16()
+        .flat_map(|unit| {
+            [
+                key(0, unit, KEYEVENTF_UNICODE),
+                key(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+            ]
+        })
+        .collect();
+    send(&inputs)
+}
+
+pub fn press(combo: &Combo) -> Result<(), String> {
+    let mut inputs: Vec<INPUT> = combo
+        .modifiers
+        .iter()
+        .map(|m| key(*m, 0, KEYBD_EVENT_FLAGS(0)))
+        .collect();
+    inputs.push(key(combo.key, 0, KEYBD_EVENT_FLAGS(0)));
+    inputs.push(key(combo.key, 0, KEYEVENTF_KEYUP));
+    inputs.extend(
+        combo
+            .modifiers
+            .iter()
+            .rev()
+            .map(|m| key(*m, 0, KEYEVENTF_KEYUP)),
+    );
+    send(&inputs)
+}

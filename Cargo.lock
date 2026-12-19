@@ -2824,6 +2824,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nyxfall"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "lantern-game",
+ "nyx-voice",
+ "serde",
+ "serde_json",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "objc-sys"
 version = "0.3.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

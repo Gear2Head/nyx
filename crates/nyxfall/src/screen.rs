@@ -1,0 +1,279 @@
+//! The primary monitor as the model sees it: captured with GDI, shrunk, sent as a JPEG. It lives
+//! in memory only and is never written or logged.
+
+use image::{RgbImage, codecs::jpeg::JpegEncoder, imageops::FilterType};
+use serde_json::json;
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
+    CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, HBITMAP, HDC,
+    ReleaseDC, SRCCOPY, SelectObject,
+};
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+
+use crate::action::{Coords, Frame, MAX_SCROLL, MAX_TEXT, image_size};
+use crate::server::Model;
+
+/// Steps of earlier answers the model is reminded of.
+const MAX_HISTORY: usize = 15;
+const JPEG_QUALITY: u8 = 85;
+
+/// The primary monitor's size in physical pixels (the process is DPI aware).
+pub fn primary_size() -> (u32, u32) {
+    // SAFETY: plain queries.
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    (w.max(0) as u32, h.max(0) as u32)
+}
+
+/// The primary monitor, whose top-left corner is the screen origin.
+pub fn capture() -> Result<RgbImage, String> {
+    let (w, h) = primary_size();
+    if w == 0 || h == 0 || w > 16384 || h > 16384 {
+        return Err("ekran boyutu okunamadı".into());
+    }
+    let (w, h) = (w as i32, h as i32);
+    struct Gdi {
+        screen: HDC,
+        memory: HDC,
+        bitmap: HBITMAP,
+    }
+    impl Drop for Gdi {
+        fn drop(&mut self) {
+            // SAFETY: each handle is released once, and only if it was made.
+            unsafe {
+                if !self.bitmap.is_invalid() {
+                    let _ = DeleteObject(self.bitmap.into());
+                }
+                if !self.memory.is_invalid() {
+                    let _ = DeleteDC(self.memory);
+                }
+                if !self.screen.is_invalid() {
+                    ReleaseDC(None, self.screen);
+                }
+            }
+        }
+    }
+    let failed = || "ekran görüntüsü alınamadı".to_owned();
+    // SAFETY: the guard frees every GDI object; the buffer holds `w * h` 32-bit pixels.
+    unsafe {
+        let mut gdi = Gdi {
+            screen: GetDC(None),
+            memory: HDC::default(),
+            bitmap: HBITMAP::default(),
+        };
+        if gdi.screen.is_invalid() {
+            return Err(failed());
+        }
+        gdi.memory = CreateCompatibleDC(Some(gdi.screen));
+        gdi.bitmap = CreateCompatibleBitmap(gdi.screen, w, h);
+        if gdi.memory.is_invalid() || gdi.bitmap.is_invalid() {
+            return Err(failed());
+        }
+        let old = SelectObject(gdi.memory, gdi.bitmap.into());
+        let copied = BitBlt(
+            gdi.memory,
+            0,
+            0,
+            w,
+            h,
+            Some(gdi.screen),
+            0,
+            0,
+            SRCCOPY | CAPTUREBLT,
+        );
+        SelectObject(gdi.memory, old);
+        copied.map_err(|_| failed())?;
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        let mut header = bitmap_info(w, h);
+        let lines = GetDIBits(
+            gdi.memory,
+            gdi.bitmap,
+            0,
+            h as u32,
+            Some(bgra.as_mut_ptr().cast()),
+            &mut header,
+            DIB_RGB_COLORS,
+        );
+        if lines != h {
+            return Err(failed());
+        }
+        Ok(from_bgra(&bgra, w as u32, h as u32))
+    }
+}
+
+/// A top-down 32-bit header for `w` x `h`.
+pub fn bitmap_info(w: i32, h: i32) -> BITMAPINFO {
+    BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// GDI's BGRA rows as an RGB image.
+pub fn from_bgra(bgra: &[u8], w: u32, h: u32) -> RgbImage {
+    RgbImage::from_fn(w, h, |x, y| {
+        let i = ((y * w + x) * 4) as usize;
+        image::Rgb([bgra[i + 2], bgra[i + 1], bgra[i]])
+    })
+}
+
+/// The screenshot shrunk for the model as a base64 JPEG, and the frame to map its answer back.
+pub fn prepare(shot: &RgbImage, coords: Coords) -> Result<(String, Frame), String> {
+    let screen = shot.dimensions();
+    let image = image_size(screen.0, screen.1);
+    let small = image::imageops::resize(shot, image.0, image.1, FilterType::Triangle);
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY)
+        .encode_image(&small)
+        .map_err(|e| format!("JPEG: {e}"))?;
+    Ok((
+        base64(&jpeg),
+        Frame {
+            image,
+            screen,
+            coords,
+        },
+    ))
+}
+
+/// The chat request for the next action: the goal, the earlier steps and the screenshot, with
+/// the answer held to the action schema by the server's grammar.
+pub fn request(
+    model: &Model,
+    goal: &str,
+    history: &[String],
+    jpeg: &str,
+    frame: &Frame,
+) -> Vec<u8> {
+    let points = match model.coords {
+        Coords::Pixels => format!(
+            "X and Y are pixel coordinates in the screenshot, which is {}x{} pixels; (0,0) is the top-left corner.",
+            frame.image.0, frame.image.1
+        ),
+        Coords::Thousandths => "X and Y are relative coordinates from 0 to 1000 across the screenshot's width and height; (0,0) is the top-left corner.".to_owned(),
+    };
+    let system = format!(
+        "You operate a Windows computer one action at a time. Look at the screenshot and answer with exactly one JSON object, the next action toward the user's goal:\n\
+         {{\"action\":\"click\",\"x\":X,\"y\":Y}} left-clicks a point.\n\
+         {{\"action\":\"type\",\"text\":\"...\"}} types text (at most {MAX_TEXT} characters) into the focused field.\n\
+         {{\"action\":\"key\",\"combo\":\"ctrl+s\"}} presses a key: enter, tab, backspace, delete, space, up, down, left, right, home, end, pageup, pagedown, f1-f12, a letter or a digit, with up to two of ctrl, shift, alt.\n\
+         {{\"action\":\"scroll\",\"x\":X,\"y\":Y,\"dy\":N}} scrolls at a point; N from -{MAX_SCROLL} to {MAX_SCROLL}, positive up, negative down.\n\
+         {{\"action\":\"done\"}} when the goal is reached.\n\
+         {{\"action\":\"fail\",\"reason\":\"...\"}} when it cannot be reached.\n\
+         {points}"
+    );
+    let start = history.len().saturating_sub(MAX_HISTORY);
+    let steps = if history.is_empty() {
+        "No steps yet.".to_owned()
+    } else {
+        history[start..]
+            .iter()
+            .enumerate()
+            .map(|(i, s)| format!("{}. {s}", start + i + 1))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let point = json!({"type": "integer", "minimum": 0});
+    let only = |name: &str, extra: serde_json::Value| {
+        let mut properties = json!({"action": {"const": name}});
+        let mut required = vec![json!("action")];
+        for (key, value) in extra.as_object().into_iter().flatten() {
+            properties[key] = value.clone();
+            required.push(json!(key));
+        }
+        json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false})
+    };
+    let text = json!({"type": "string", "maxLength": MAX_TEXT});
+    let schema = json!({"anyOf": [
+        only("click", json!({"x": point, "y": point})),
+        only("type", json!({"text": text})),
+        only("key", json!({"combo": {"type": "string", "maxLength": 32}})),
+        only("scroll", json!({"x": point, "y": point, "dy": {"type": "integer"}})),
+        only("done", json!({})),
+        only("fail", json!({"reason": text})),
+    ]});
+    json!({
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": [
+                {"type": "text", "text": format!("Goal: {goal}\nSteps so far:\n{steps}")},
+                {"type": "image_url", "image_url": {"url": format!("data:image/jpeg;base64,{jpeg}")}},
+            ]},
+        ],
+        "temperature": 0,
+        "max_tokens": 256,
+        "response_format": {"type": "json_schema", "json_schema": {"schema": schema}},
+    })
+    .to_string()
+    .into_bytes()
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() {
+                TABLE[(n >> (18 - 6 * i) & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_the_standard() {
+        for (raw, encoded) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foobar", "Zm9vYmFy"),
+            ("\u{ff}", "w78="),
+        ] {
+            assert_eq!(base64(raw.as_bytes()), encoded);
+        }
+    }
+
+    #[test]
+    fn requests_hold_the_goal_the_recent_steps_and_the_image() {
+        let model = crate::server::model("uitars").unwrap();
+        let shot = RgbImage::new(1920, 1080);
+        let (jpeg, frame) = prepare(&shot, model.coords).unwrap();
+        assert_eq!(frame.image, (1288, 728));
+        let history: Vec<String> = (1..=20).map(|i| format!("adım{i}")).collect();
+        let body =
+            String::from_utf8(request(&model, "Kaydet'e tıkla", &history, &jpeg, &frame)).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let text = value["messages"][1]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("Kaydet'e tıkla") && text.contains("20. adım20"));
+        assert!(
+            !text.contains("adım5\n"),
+            "only the last {MAX_HISTORY} steps"
+        );
+        assert!(
+            value["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("1288x728")
+        );
+        assert!(body.contains("data:image/jpeg;base64,/9j/"));
+    }
+}
