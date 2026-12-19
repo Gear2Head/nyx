@@ -42,34 +42,50 @@ component Cell inherits Rectangle {
 
 component PixelZ {
     in property <length> cell;
-    in property <color> ink: MatePalette.paper;
-    width: 4 * cell;
-    height: 4 * cell;
+    width: 5 * cell;
+    height: 5 * cell;
     Cell {
         cell: root.cell;
-        cx: 0;
-        cy: 0;
-        cw: 4;
-        background: root.ink;
+        cw: 5;
+    }
+    Cell {
+        cell: root.cell;
+        cx: 3;
+        cy: 1;
     }
     Cell {
         cell: root.cell;
         cx: 2;
-        cy: 1;
-        background: root.ink;
+        cy: 2;
     }
     Cell {
         cell: root.cell;
         cx: 1;
-        cy: 2;
-        background: root.ink;
+        cy: 3;
     }
     Cell {
         cell: root.cell;
-        cx: 0;
-        cy: 3;
-        cw: 4;
-        background: root.ink;
+        cy: 4;
+        cw: 5;
+    }
+}
+
+component PixelCode inherits Rectangle {
+    in property <length> cell;
+    width: 15 * cell;
+    height: 9 * cell;
+    background: MatePalette.navy;
+    border-color: MatePalette.gold;
+    border-width: cell;
+    for p in [
+        { x: 4, y: 2 }, { x: 3, y: 3 }, { x: 2, y: 4 }, { x: 3, y: 5 }, { x: 4, y: 6 },
+        { x: 8, y: 2 }, { x: 8, y: 3 }, { x: 7, y: 4 }, { x: 6, y: 5 }, { x: 6, y: 6 },
+        { x: 10, y: 2 }, { x: 11, y: 3 }, { x: 12, y: 4 }, { x: 11, y: 5 }, { x: 10, y: 6 },
+    ]: Cell {
+        cell: root.cell;
+        cx: p.x;
+        cy: p.y;
+        background: MatePalette.paper;
     }
 }
 
@@ -162,6 +178,7 @@ export component NyxMate {
     callback clicked();
     property <length> px: max(1, root.scale) * 1px;
     property <length> cell: max(1, Math.floor(root.frame-w / 32)) * root.px;
+    property <length> fine: max(1, Math.floor(root.cell / 2px)) * 1px;
     property <int> arcs-shown: max(1, Math.ceil(Math.clamp(root.level, 0, 1) * 3));
     property <bool> odd: Math.mod(root.frame-index, 2) == 1;
     property <length> head-x: root.anchors.head-x * root.px;
@@ -169,19 +186,26 @@ export component NyxMate {
     VerticalLayout {
         spacing: 4px;
         alignment: end;
-        if root.user-text != "": Bubble {
-            text: root.user-text;
-            width: root.bubble-width;
-            min-height: 28px;
+        if root.user-text != "": HorizontalLayout {
+            alignment: center;
+            Bubble {
+                text: root.user-text;
+                width: root.bubble-width;
+                min-height: 28px;
+            }
         }
-        if root.reply-text != "": Bubble {
-            text: root.reply-text;
-            reply: true;
-            width: root.bubble-width;
-            min-height: 28px;
+        if root.reply-text != "": HorizontalLayout {
+            alignment: center;
+            Bubble {
+                text: root.reply-text;
+                reply: true;
+                width: root.bubble-width;
+                min-height: 28px;
+            }
         }
         HorizontalLayout {
             alignment: center;
+            padding-top: root.user-text != "" || root.reply-text != "" ? 8 * root.cell : 0px;
             Rectangle {
                 width: root.frame-w * root.px;
                 height: root.frame-h * root.px;
@@ -201,10 +225,10 @@ export component NyxMate {
                     y: root.head-y - 4 * root.cell;
                     width: 15 * root.cell;
                     height: 5 * root.cell;
-                    for i in 16: Cell {
+                    for i in 32: Cell {
                         cell: root.cell;
-                        cx: 7 + Math.round(7 * Math.cos(i * 22.5deg));
-                        cy: 2 + Math.round(2 * Math.sin(i * 22.5deg));
+                        cx: 7 + Math.round(7 * Math.cos(i * 11.25deg));
+                        cy: 2 + Math.round(2 * Math.sin(i * 11.25deg));
                     }
                     for k in root.overlay.orbit-dots: Cell {
                         cell: root.cell;
@@ -226,31 +250,20 @@ export component NyxMate {
                         y: (root.anchors.ear-r-y + root.frame-dy) * root.px - 2 * root.cell;
                     }
                 }
-                if root.overlay.badge: Rectangle {
+                if root.overlay.badge: PixelCode {
+                    cell: root.fine;
                     x: root.anchors.hand-x * root.px + root.cell;
-                    y: (root.anchors.mouth-y + root.frame-dy) * root.px - 8 * root.cell;
-                    width: 9 * root.cell;
-                    height: 6 * root.cell;
-                    background: MatePalette.navy;
-                    border-color: MatePalette.gold;
-                    border-width: root.cell;
-                    Text {
-                        text: "</>";
-                        color: MatePalette.paper;
-                        font-size: 3 * root.cell;
-                        font-weight: 700;
-                    }
+                    y: (root.anchors.mouth-y + root.frame-dy) * root.px - 10 * root.fine;
                 }
                 if root.overlay.zs: Rectangle {
                     PixelZ {
-                        cell: root.cell;
+                        cell: root.fine;
                         x: root.head-x + 6 * root.cell;
-                        y: root.head-y - (root.odd ? 6 : 5) * root.cell;
+                        y: root.head-y - (root.odd ? 5 : 4) * root.cell;
                     }
                     PixelZ {
                         cell: root.cell;
-                        ink: MatePalette.gold;
-                        x: root.head-x + 11 * root.cell;
+                        x: root.head-x + 10 * root.cell;
                         y: root.head-y - (root.odd ? 11 : 10) * root.cell;
                     }
                 }

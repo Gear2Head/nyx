@@ -16,5 +16,8 @@ export component MateWindow inherits Window {
     in property <string> reply-text <=> mate.reply-text;
     callback clicked <=> mate.clicked;
     background: transparent;
-    mate := NyxMate { }
+    mate := NyxMate {
+        width: 100%;
+        height: 100%;
+    }
 }

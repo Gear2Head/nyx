@@ -1,5 +1,7 @@
 mod controller;
 mod sheet;
+#[cfg(test)]
+mod shots;
 mod state;
 
 pub use controller::{Animator, Frame, LEVEL_LEN, MIN_LEVEL_STEP};
@@ -90,7 +92,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(files.len(), 10);
+        assert_eq!(files.len(), 11);
         for path in files {
             let text = std::fs::read_to_string(&path).unwrap();
             assert!(!has_comment(&text), "{}", path.display());
