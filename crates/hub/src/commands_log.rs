@@ -72,9 +72,11 @@ pub fn on() -> bool {
     ON.get()
 }
 
-/// Logs one command while the log is on.
+/// Logs one routed Nyx command while the log is on. Only `respond` and the answers to its
+/// sentences call it, never the raw utterance events, so nothing said to Kübra or as her code is
+/// written.
 pub fn record(text: &str, tier: Tier, actions: &[Action]) {
-    if let Some(line) = line(on(), text, tier, actions, now()) {
+    if let Some(line) = line(on(), false, text, tier, actions, now()) {
         send(Job::Line(line));
     }
 }
@@ -90,9 +92,17 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// The JSON line for one command, or `None` while the log is off.
-fn line(on: bool, text: &str, tier: Tier, actions: &[Action], time: u64) -> Option<String> {
-    if !on {
+/// The JSON line for one command, or `None` while the log is off or the sentence was for Kübra
+/// or her security code (`private`), which the kubra crate audits on its own, without text.
+fn line(
+    on: bool,
+    private: bool,
+    text: &str,
+    tier: Tier,
+    actions: &[Action],
+    time: u64,
+) -> Option<String> {
+    if !on || private {
         return None;
     }
     let text: String = text.trim().chars().take(MAX_TEXT).collect();
@@ -172,15 +182,26 @@ mod tests {
 
     #[test]
     fn nothing_is_written_while_off() {
-        assert_eq!(line(false, "ışığı aç", Tier::Rule, &[], 1), None);
+        assert_eq!(line(false, false, "ışığı aç", Tier::Rule, &[], 1), None);
         set_on(false);
         assert!(!on());
+    }
+
+    #[test]
+    fn kubra_requests_and_codes_are_never_logged() {
+        for tier in [Tier::Rule, Tier::Qwen, Tier::None] {
+            assert_eq!(
+                line(true, true, "kübra kod dört iki", tier, &[Action::Time], 1),
+                None
+            );
+        }
     }
 
     #[test]
     fn a_line_holds_the_text_tier_and_actions() {
         let got = line(
             true,
+            false,
             "  youtube'da lofi aç ",
             Tier::Qwen,
             &[Action::Power(true), Action::Volume(-10)],
@@ -194,7 +215,7 @@ mod tests {
         assert_eq!(value["actions"][0], "Power(true)");
         assert_eq!(value["actions"][1], "Volume(-10)");
         assert!(!got.contains('\n'));
-        let none = line(true, &"a".repeat(2000), Tier::None, &[], 0).expect("on");
+        let none = line(true, false, &"a".repeat(2000), Tier::None, &[], 0).expect("on");
         let value: serde_json::Value = serde_json::from_str(&none).expect("json");
         assert_eq!(value["text"].as_str().map(str::len), Some(MAX_TEXT));
         assert_eq!(value["tier"], "none");
