@@ -6,7 +6,10 @@ use lantern_core::{
     action::{GradientStyle, LightAction},
     protocol::EffectFamily,
 };
-use std::time::{Duration, Instant};
+use std::{
+    sync::atomic::{AtomicUsize, Ordering},
+    time::{Duration, Instant},
+};
 
 use nyx_intent::{Match, Slot};
 use nyx_light::app::{self, App};
@@ -91,6 +94,7 @@ const fn app(name: &'static str, open: &'static str) -> Target {
 }
 
 /// The canonical names of the apps that can be opened.
+#[cfg(test)]
 pub fn app_names() -> impl Iterator<Item = &'static str> {
     APPS.iter().map(|app| app.name)
 }
@@ -210,6 +214,11 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
         Ok(()) => Outcome::Done(reply.clone()),
         Err(why) => Outcome::Failed(why),
     };
+    // Synthetic input never goes to a full-screen game.
+    let nudge = matches!(
+        action,
+        Action::Open(_) | Action::Site(_) | Action::Search(..)
+    ) && !island::covered_now();
     match action {
         Action::Power(on) => done(light(|app| {
             app.apply(vec![LightAction::Power { on }]);
@@ -265,19 +274,19 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
                 .map_err(|why| format!("Ses değiştirilemedi: {why}"))
         }),
         Action::Open(target) => later(ticket, move || {
-            shell_open(target.open)
+            shell_open(target.open, nudge)
                 .map(|()| reply)
                 .map_err(|why| format!("Açılamadı: {why}"))
         }),
         Action::Site(url) => later(ticket, move || {
-            shell_open(&url)
+            shell_open(&url, nudge)
                 .map(|()| reply)
                 .map_err(|why| format!("Açılamadı: {why}"))
         }),
         Action::Search(site, query) => {
             let target = search_target(site, &query);
             later(ticket, move || {
-                shell_open(&target)
+                shell_open(&target, nudge)
                     .map(|()| reply)
                     .map_err(|why| format!("Açılamadı: {why}"))
             })
@@ -320,43 +329,82 @@ fn flashes(actions: &[LightAction]) -> bool {
 
 /// Runs `job` on its own thread, which hands the result to the main thread.
 fn later(ticket: u64, job: impl FnOnce() -> Result<String, String> + Send + 'static) -> Outcome {
+    /// Gives its place back when the thread ends, or when it never starts.
+    struct Place;
+    impl Drop for Place {
+        fn drop(&mut self) {
+            RUNNING.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+    if RUNNING.fetch_add(1, Ordering::AcqRel) >= MAX_RUNNING {
+        drop(Place);
+        return Outcome::Failed("Meşgulüm, birazdan dene.".into());
+    }
+    let place = Place;
     let spawned = std::thread::Builder::new()
         .name("nyx-command".into())
         .spawn(move || {
+            let _place = place;
             let result = job();
             // Fails only while the app quits.
             let _ = slint::invoke_from_event_loop(move || crate::voice::finish(ticket, result));
         });
     match spawned {
         Ok(_) => Outcome::Running,
+        // The closure, and the place in it, is dropped with the error.
         Err(e) => Outcome::Failed(format!("Başlatılamadı: {e}")),
     }
 }
 
+/// Commands running on their own threads; a hung shell call cannot pile up more than this.
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+const MAX_RUNNING: usize = 4;
 /// How long an opened program gets to show its window before Nyx stops looking for it.
 const FRONT_WAIT: Duration = Duration::from_secs(3);
 const FRONT_POLL: Duration = Duration::from_millis(100);
 
 /// Opens a fixed program, URI or URL the way Explorer would and brings what opens to the front;
-/// nothing reaches a command line.
-fn shell_open(target: &str) -> Result<(), String> {
+/// nothing reaches a command line. `nudge` allows the synthetic input Windows may need for that;
+/// it is off while something full-screen, such as a game, is in front.
+fn shell_open(target: &str, nudge: bool) -> Result<(), String> {
     use windows::{
         Win32::{
             Foundation::{CloseHandle, WAIT_OBJECT_0},
             System::{
-                Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx},
+                Com::{
+                    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx,
+                    CoUninitialize,
+                },
                 Threading::{GetProcessId, WaitForInputIdle, WaitForSingleObject},
             },
             UI::{
                 Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW},
-                WindowsAndMessaging::SW_SHOWNORMAL,
+                WindowsAndMessaging::{ASFW_ANY, SW_SHOWNORMAL},
             },
         },
         core::{HSTRING, PCWSTR, w},
     };
-    // SAFETY: the shell wants COM on this short-lived thread; it ends with the thread.
-    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
-    unlock_foreground();
+    struct Com(bool);
+    impl Drop for Com {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: pairs the successful initialisation on this thread.
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+    // SAFETY: the shell wants COM on this thread; the guard releases it.
+    let _com =
+        Com(
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }
+                .is_ok(),
+        );
+    // A URL or URI goes to an app that may already run and raises its own window, so it gets
+    // the right first; a program started here gets it for its own process only.
+    let program = target.ends_with(".exe");
+    if !program {
+        allow(ASFW_ANY, nudge);
+    }
     let file = HSTRING::from(target);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -368,26 +416,26 @@ fn shell_open(target: &str) -> Result<(), String> {
     };
     // SAFETY: `info` and the strings it points to live through the call.
     unsafe { ShellExecuteExW(&mut info) }.map_err(|e| e.message())?;
-    // A URL or URI handed to a running app has no new process; that app raises its own window
-    // with the right `unlock_foreground` passed on.
     if info.hProcess.is_invalid() {
         return Ok(());
     }
     let process = info.hProcess;
     // SAFETY: the handle is ours until closed below; a process without a message loop or one
     // that already ended only makes the waits return early.
-    let pid = unsafe {
-        let _ = WaitForInputIdle(process, FRONT_WAIT.as_millis() as u32);
-        GetProcessId(process)
-    };
+    let pid = unsafe { GetProcessId(process) };
+    if program {
+        allow(pid, nudge);
+    }
+    // SAFETY: as above.
+    let _ = unsafe { WaitForInputIdle(process, FRONT_WAIT.as_millis() as u32) };
     let deadline = Instant::now() + FRONT_WAIT;
     while Instant::now() < deadline {
         if let Some(window) = window_of(pid) {
-            nyx_light::win::bring_to_front(window);
+            raise(window, nudge);
             break;
         }
         // A launcher such as chrome.exe hands the work to a running copy and ends; that copy
-        // raises its own window with the right passed on.
+        // raises its own window.
         // SAFETY: as above.
         if unsafe { WaitForSingleObject(process, FRONT_POLL.as_millis() as u32) } == WAIT_OBJECT_0 {
             break;
@@ -398,24 +446,46 @@ fn shell_open(target: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Windows lets only the process with the last input raise a window. A voice command has no
-/// input, so this sends an empty mouse move as Nyx's own, then passes the right on to whatever
-/// the shell starts or wakes.
-fn unlock_foreground() {
-    use windows::Win32::UI::{
-        Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput},
-        WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow},
+/// Lets process `pid` (or any, with `ASFW_ANY`) raise its window. Windows allows that only
+/// to the process with the last input; a voice command has none, so when the call is refused
+/// and `nudge` allows, an empty mouse move is sent as Nyx's own input and the call repeated.
+fn allow(pid: u32, nudge: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+    // SAFETY: plain calls; a refusal only leaves the window behind as before.
+    unsafe {
+        if AllowSetForegroundWindow(pid).is_err() && nudge {
+            send_nudge();
+            let _ = AllowSetForegroundWindow(pid);
+        }
+    }
+}
+
+/// Brings `window` to the front, nudging as [`allow`] does when Windows refuses.
+fn raise(window: windows::Win32::Foundation::HWND, nudge: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
     };
+    // SAFETY: a stale handle only makes these calls fail.
+    unsafe {
+        if IsIconic(window).as_bool() {
+            let _ = ShowWindow(window, SW_RESTORE);
+        }
+        if !SetForegroundWindow(window).as_bool() && nudge {
+            send_nudge();
+            let _ = SetForegroundWindow(window);
+        }
+    }
+}
+
+/// One zeroed relative mouse move: it moves nothing but counts as Nyx's input.
+fn send_nudge() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
     let input = INPUT {
         r#type: INPUT_MOUSE,
         ..Default::default()
     };
-    // SAFETY: one zeroed relative mouse move, which moves nothing. Both calls only fail when
-    // Windows keeps the lock, and then the window opens behind as before.
-    unsafe {
-        let _ = SendInput(&[input], size_of::<INPUT>() as i32);
-        let _ = AllowSetForegroundWindow(ASFW_ANY);
-    }
+    // SAFETY: one input from a local array.
+    let _ = unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
 }
 
 /// The first visible top-level window of process `pid`.
@@ -616,6 +686,21 @@ mod tests {
     }
 
     #[test]
+    fn running_commands_are_bounded() {
+        RUNNING.store(MAX_RUNNING, Ordering::Release);
+        assert_eq!(
+            later(0, || Ok(String::new())),
+            Outcome::Failed("Meşgulüm, birazdan dene.".into())
+        );
+        assert_eq!(
+            RUNNING.load(Ordering::Acquire),
+            MAX_RUNNING,
+            "the place is given back"
+        );
+        RUNNING.store(0, Ordering::Release);
+    }
+
+    #[test]
     fn flashing_scenes_are_told_apart() {
         let strobe = LightAction::Gradient {
             colors: Vec::new(),
@@ -649,7 +734,7 @@ mod tests {
             },
             core::PWSTR,
         };
-        shell_open("charmap.exe").expect("open");
+        shell_open("charmap.exe", true).expect("open");
         // SAFETY: plain queries on handles that live through the calls.
         let image = unsafe {
             let front = GetForegroundWindow();
