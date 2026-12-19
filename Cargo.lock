@@ -2740,6 +2740,7 @@ dependencies = [
  "lantern-game",
  "nyx-intent",
  "nyx-light",
+ "nyx-tts",
  "nyx-voice",
  "serde",
  "serde_json",
@@ -2784,6 +2785,17 @@ dependencies = [
  "serde_json",
  "slint",
  "slint-build",
+]
+
+[[package]]
+name = "nyx-tts"
+version = "0.1.0"
+dependencies = [
+ "nyx-voice",
+ "serde",
+ "serde_json",
+ "windows 0.101.0",
+ "windows-core 0.101.0",
 ]
 
 [[package]]

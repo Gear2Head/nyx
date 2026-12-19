@@ -161,7 +161,7 @@ impl Config {
     }
 }
 
-fn local_app_data() -> Result<PathBuf, VoiceError> {
+pub fn local_app_data() -> Result<PathBuf, VoiceError> {
     unsafe {
         let path = SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None)
             .map_err(VoiceError::NoAppData)?;

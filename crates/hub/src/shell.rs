@@ -5,13 +5,14 @@ use std::{cell::RefCell, time::Duration};
 
 use nyx_light::{
     app::{self, App},
-    ui::{AppWindow, Hub},
+    ui::{AppWindow, Hub, VoiceRow},
 };
-use slint::{CloseRequestResponse, ComponentHandle, Timer};
+use slint::{CloseRequestResponse, ComponentHandle, ModelRc, Timer, VecModel};
 
 use crate::{
     island,
     settings::{self, Source},
+    speech,
     tray::{Checks, Command},
     voice, win,
 };
@@ -135,6 +136,27 @@ fn bind(window: &AppWindow) {
     });
     hub.on_download_voice(voice::download);
     let weak = window.as_weak();
+    let refresh = move || {
+        if let Some(window) = weak.upgrade() {
+            show_voice(&window.global::<Hub>());
+        }
+    };
+    let again = refresh.clone();
+    hub.on_set_speak(move |on| {
+        speech::set_enabled(on);
+        again();
+    });
+    let again = refresh.clone();
+    hub.on_set_speak_voice(move |index| {
+        speech::set_voice(index);
+        again();
+    });
+    hub.on_set_speak_tune(move |speed, pitch| {
+        speech::set_tune(speed, pitch);
+        refresh();
+    });
+    hub.on_preview_speak(speech::preview);
+    let weak = window.as_weak();
     hub.on_page_changed(move || {
         if let Some(window) = weak.upgrade() {
             show_page(&window);
@@ -169,6 +191,20 @@ fn show_voice(hub: &Hub) {
     hub.set_voice_status(voice::status().into());
     hub.set_voice_note(voice::save_error().into());
     hub.set_voice_downloading(voice::downloading());
+    let (voices, chosen, speed, pitch) = speech::voices();
+    let rows: Vec<VoiceRow> = voices
+        .into_iter()
+        .map(|(name, detail)| VoiceRow {
+            name: name.into(),
+            detail: detail.into(),
+        })
+        .collect();
+    hub.set_speak(speech::enabled());
+    hub.set_speak_voices(ModelRc::new(VecModel::from(rows)));
+    hub.set_speak_voice(chosen);
+    hub.set_speak_speed(speed.into());
+    hub.set_speak_pitch(pitch.into());
+    hub.set_speak_note(speech::note().into());
 }
 
 /// The light pages stay attached with their drafts while the window lives; hidden, they rest.

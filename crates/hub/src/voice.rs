@@ -381,6 +381,8 @@ fn heard(generation: u64, event: Event) {
             match state {
                 _ if ignoring => {}
                 State::Listening => {
+                    crate::speech::stop();
+                    crate::speech::warm();
                     gpu(!island::covered_now());
                     show(NyxState::Listening, "Dinliyorum…", false);
                 }
@@ -472,6 +474,7 @@ fn respond(text: &str) {
         Err(why) => return show(NyxState::Error, why, true),
     };
     if action == Action::Stop {
+        crate::speech::stop();
         with(|s| s.ticket += 1);
         return show(NyxState::Idle, "", false);
     }
@@ -483,7 +486,6 @@ fn respond(text: &str) {
         s.ticket += 1;
         s.ticket
     });
-    // shortcut: replies are only shown; speak them here once the speech player exists.
     match command::run(action, reply, ticket) {
         Outcome::Done(reply) => show(NyxState::Happy, &reply, true),
         Outcome::Failed(why) => show(NyxState::Error, &why, true),
@@ -530,6 +532,10 @@ fn mood() -> Option<NyxState> {
 fn show(state: NyxState, line: &str, timed: bool) {
     with(|s| s.mood = (state != NyxState::Idle).then_some(state));
     island::voice(state, line);
+    // Only results are timed; "Dinliyorum…" and "Düşünüyorum…" stay silent.
+    if timed && !line.is_empty() {
+        crate::speech::say(line);
+    }
     AFTER.with(|after| {
         if timed {
             after.start(TimerMode::SingleShot, SHOW, || {
@@ -609,6 +615,7 @@ fn game_playing() -> bool {
 /// not restart whisper.
 fn gpu(free: bool) {
     let want = free && !game_playing();
+    crate::speech::gpu(want);
     GPU_LATER.with(Timer::stop);
     let wait = with(|s| {
         let voice = s.voice.as_ref()?;
