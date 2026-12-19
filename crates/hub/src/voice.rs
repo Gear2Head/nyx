@@ -35,6 +35,8 @@ const GPU_BACK: Duration = Duration::from_secs(2);
 const SCENE_NOTE: &str = "Sahneler sesle seçilemiyor: ";
 /// The longest engine message the settings page shows, in characters.
 const MAX_NOTE: usize = 300;
+/// The most of an unmatched sentence the island repeats, in characters.
+const MAX_HEARD: usize = 40;
 pub const HOTKEY: &str = "Win+Alt+N";
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -442,7 +444,8 @@ fn heard(generation: u64, event: Event) {
 /// Runs what was said and shows the answer.
 fn respond(text: &str) {
     let text = text.trim();
-    if text.is_empty() {
+    // Only punctuation or noise marks is nothing to repeat back.
+    if !text.chars().any(char::is_alphanumeric) {
         return show(NyxState::Error, "Seni duyamadım.", true);
     }
     let scenes = scenes();
@@ -462,7 +465,7 @@ fn respond(text: &str) {
         crate::shell::voice_changed();
     }
     let Some(found) = found else {
-        return show(NyxState::Error, "Bunu anlayamadım.", true);
+        return show(NyxState::Error, &unmatched(text), true);
     };
     let action = match command::action(&found) {
         Ok(action) => action,
@@ -486,6 +489,15 @@ fn respond(text: &str) {
         Outcome::Failed(why) => show(NyxState::Error, &why, true),
         Outcome::Running => show(NyxState::Thinking, "Düşünüyorum…", false),
     }
+}
+
+/// Repeats what was heard, so a misheard command shows why it failed.
+fn unmatched(text: &str) -> String {
+    let mut heard: String = text.chars().take(MAX_HEARD).collect();
+    if text.chars().nth(MAX_HEARD).is_some() {
+        heard.push('…');
+    }
+    format!("Anlamadım: «{heard}»")
 }
 
 /// The answer of a command that ran on a thread.
@@ -889,6 +901,20 @@ mod tests {
         stop();
         assert!(with(|s| s.relays.is_empty()));
         reset();
+    }
+
+    #[test]
+    fn an_unmatched_sentence_is_repeated_short() {
+        assert_eq!(unmatched("Dur dur."), "Anlamadım: «Dur dur.»");
+        let long = "ı".repeat(MAX_HEARD + 1);
+        assert_eq!(
+            unmatched(&long),
+            format!("Anlamadım: «{}…»", "ı".repeat(MAX_HEARD))
+        );
+        assert_eq!(
+            unmatched(&"ı".repeat(MAX_HEARD)),
+            format!("Anlamadım: «{}»", "ı".repeat(MAX_HEARD))
+        );
     }
 
     #[test]

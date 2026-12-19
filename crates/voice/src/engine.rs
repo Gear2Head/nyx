@@ -472,11 +472,16 @@ impl Engine {
         if asr.accept(Which::Command, tail, &self.events) {
             parts.push(asr.command.result());
         }
+        let heard = ongoing || tail.len() > SAME_BREATH;
         let mut voiced = false;
         let mut audio = Vec::new();
         if let Some(transcriber) = &mut self.transcriber {
             transcriber.begin(&self.events);
-            if let Some(silero) = &mut transcriber.vad {
+            // A tail holding only the wake word's end makes Silero report speech about a second
+            // later and end it then, cutting off a command said after a pause.
+            if let Some(silero) = &mut transcriber.vad
+                && heard
+            {
                 voiced = silero.push(tail);
             }
             audio.extend_from_slice(&tail[..tail.len().min(whisper::MAX_AUDIO)]);
@@ -485,14 +490,14 @@ impl Engine {
         self.mode = Mode::Command {
             by: Trigger::Wake,
             since: now,
-            heard: ongoing || tail_len > SAME_BREATH,
+            heard,
             fed: tail_len,
             parts,
             audio,
             voiced,
         };
         self.emit(Event::State(State::Listening));
-        if !ongoing && tail_len > SAME_BREATH {
+        if !ongoing && heard {
             self.finish();
         }
     }
@@ -888,6 +893,39 @@ mod tests {
         println!("{text:?}: Silero ended {after_ms} ms after the speech, whisper took {took:?}");
         assert!(plain(&text).contains("ışıkları aç"), "{text:?}");
         assert!(after_ms <= 600, "end of speech took {after_ms} ms");
+    }
+
+    #[test]
+    #[ignore = "needs libvosk, the Turkish model, whisper-server with its model, sherpa-onnx and Silero under %LOCALAPPDATA%\\GearTech\\Nyx\\models, and a GPU"]
+    fn a_command_after_a_pause_is_heard_whole() {
+        let (events, received) = mpsc::channel();
+        let config = Config::new().expect("config");
+        let mut engine = Engine::new(&config, events);
+        assert!(engine.asr.is_ok());
+        // Silero fed this wake word's end alone used to report speech a second later and end
+        // the command 1.5 s after the wake word, before or while it was said.
+        let audio = [
+            vec![0; 16_000],
+            wav(include_bytes!("../testdata/nyx_alone.wav")),
+            vec![0; 600 * SAMPLES_PER_MS],
+            wav(include_bytes!("../testdata/cmd_muzigi_durdur.wav")),
+            vec![0; 32_000],
+        ]
+        .concat();
+        let mut text = None;
+        for frame in audio.as_chunks::<FRAME>().0 {
+            engine.frame(frame);
+            for event in received.try_iter() {
+                match event {
+                    Event::Utterance { text: said, .. } => text = Some(said),
+                    Event::Error(error) => panic!("{error}"),
+                    _ => {}
+                }
+            }
+        }
+        let text = text.expect("utterance");
+        println!("{text:?}");
+        assert!(plain(&text).contains("müziği durdur"), "{text:?}");
     }
 
     #[test]
