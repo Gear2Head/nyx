@@ -225,15 +225,20 @@ impl Voice {
     }
 
     /// Starts a command as the wake word would, for a button; missing models arrive as `Event::Error`.
-    pub fn listen(&self) {
-        // Fails only once the engine has stopped.
-        let _ = self.input.send(Input::Listen);
+    /// Never blocks: `false` when the engine is busy transcribing or has stopped.
+    pub fn listen(&self) -> bool {
+        self.input.try_send(Input::Listen).is_ok()
     }
 
-    /// Drops the command being heard, if any, without an utterance.
-    pub fn cancel(&self) {
-        // Fails only once the engine has stopped.
-        let _ = self.input.send(Input::Cancel);
+    /// Drops the command being heard, if any, without an utterance. Never blocks: `false` when
+    /// the engine is busy transcribing or has stopped.
+    pub fn cancel(&self) -> bool {
+        self.input.try_send(Input::Cancel).is_ok()
+    }
+
+    /// [`Voice::set_gpu`] for a thread that must not wait; `false` when it did not get through.
+    pub fn try_set_gpu(&self, gpu: bool) -> bool {
+        self.input.try_send(Input::Gpu(gpu)).is_ok()
     }
 
     pub fn set_hotkey(&self, hotkey: Hotkey) -> Result<(), HotkeyError> {

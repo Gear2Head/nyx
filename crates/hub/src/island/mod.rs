@@ -966,9 +966,15 @@ pub fn jump() {
     });
 }
 
-/// Whether a full-screen window is in front; false while the island is off and cannot tell.
+/// Whether a full-screen window is in front.
 pub fn covered_now() -> bool {
-    live().is_some() && front::covered()
+    // shortcut: without the island nothing reports changes, so voice asks only when a command
+    // begins or a game starts or ends; run front::Watch on its own if that proves too late.
+    if live().is_some() {
+        front::covered()
+    } else {
+        front::check()
+    }
 }
 
 /// A media key for what plays: `None` toggles, `Some(true)` plays and `Some(false)` pauses only

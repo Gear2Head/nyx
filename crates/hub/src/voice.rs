@@ -18,6 +18,9 @@ use crate::{
 
 /// How long an answer or a failure stays in the pill.
 const SHOW: Duration = Duration::from_secs(3);
+/// How long nothing may cover the screen before whisper takes the GPU back.
+const GPU_BACK: Duration = Duration::from_secs(2);
+const SCENE_NOTE: &str = "Sahneler sesle seçilemiyor: ";
 /// The longest engine message the settings page shows, in characters.
 const MAX_NOTE: usize = 300;
 pub const HOTKEY: &str = "Win+Alt+N";
@@ -71,6 +74,7 @@ struct Speech {
 thread_local! {
     static SPEECH: RefCell<Speech> = RefCell::default();
     static AFTER: Timer = Timer::default();
+    static GPU_LATER: Timer = Timer::default();
 }
 
 fn with<R>(f: impl FnOnce(&mut Speech) -> R) -> R {
@@ -208,9 +212,6 @@ fn launch() {
                 let _ = slint::invoke_from_event_loop(move || {
                     let on = with(|s| {
                         s.starting = false;
-                        if s.on {
-                            s.generation = generation;
-                        }
                         s.on
                     });
                     engine(if on {
@@ -230,20 +231,29 @@ fn launch() {
 /// Stops the engine without waiting: its threads end on their own.
 fn halt() {
     let voice = with(|s| {
-        s.generation += 1;
+        // A start under way keeps its number: turned on again before it answers, it is taken.
+        if !s.starting {
+            s.generation += 1;
+        }
         s.heard = None;
         s.ignoring = false;
         s.ticket += 1;
         s.engine = Engine::Off;
+        s.note.clear();
         s.voice.take()
     });
     if let Some(voice) = voice {
-        let _ = thread::Builder::new()
-            .name("nyx-voice-stop".into())
-            .spawn(move || drop(voice));
+        retire(voice);
     }
     show(NyxState::Idle, "", false);
     crate::shell::voice_changed();
+}
+
+/// Drops an engine on a thread of its own, since dropping waits for its threads.
+fn retire(voice: Voice) {
+    let _ = thread::Builder::new()
+        .name("nyx-voice-stop".into())
+        .spawn(move || drop(voice));
 }
 
 fn engine(engine: Engine) {
@@ -256,21 +266,15 @@ fn engine(engine: Engine) {
 fn adopt(generation: u64, voice: Voice) {
     let stale = with(|s| {
         s.starting = false;
-        let stale = !s.on || s.voice.is_some();
-        if !stale {
-            s.generation = generation;
-        }
-        stale
+        !s.on || s.voice.is_some() || s.generation != generation
     });
     if stale {
-        let _ = thread::Builder::new()
-            .name("nyx-voice-stop".into())
-            .spawn(move || drop(voice));
-        return;
+        return retire(voice);
     }
     with(|s| {
         s.voice = Some(voice);
         s.gpu = None;
+        s.heard = None;
         s.engine = Engine::Running;
     });
     gpu(!island::covered_now());
@@ -326,28 +330,39 @@ fn heard(generation: u64, event: Event) {
         }
         Event::Error(error) => {
             let note: String = error.to_string().chars().take(MAX_NOTE).collect();
-            let fatal = with(|s| {
+            let fatal_voice = with(|s| {
                 let vosk = |path: &PathBuf| {
                     s.vosk
                         .as_ref()
                         .is_some_and(|(library, model)| path == library || path == model)
                 };
-                // Whisper and Silero only fall back to Vosk, and the microphone is reopened.
+                // Whisper and Silero only fall back to Vosk, and the microphone is reopened. Before
+                // its first state the engine has only loaded Vosk, so a library error then is
+                // libvosk's; Silero loads only once a command begins.
                 let fatal = match &error {
                     VoiceError::Grammar | VoiceError::Thread(_) => true,
+                    VoiceError::Library(_) => s.heard.is_none(),
                     VoiceError::ModelMissing(path)
                     | VoiceError::LibraryMissing(path)
                     | VoiceError::ModelLoad(path) => vosk(path),
                     _ => false,
                 };
-                if fatal {
-                    s.engine = Engine::Failed(note.clone());
-                } else {
+                if !fatal {
                     s.note = note;
+                    return None;
                 }
-                fatal
+                s.engine = Engine::Failed(note);
+                s.generation += 1;
+                s.heard = None;
+                s.ignoring = false;
+                Some(s.voice.take())
             });
             crate::shell::voice_changed();
+            let fatal = fatal_voice.is_some();
+            // The broken engine goes, so a download or a new start can bring a working one.
+            if let Some(Some(voice)) = fatal_voice {
+                retire(voice);
+            }
             if fatal {
                 show(NyxState::Error, "Ses motoru çalışmıyor.", true);
             } else if matches!(error, VoiceError::Audio(_)) {
@@ -367,11 +382,18 @@ fn respond(text: &str) {
     let found = with(|s| {
         let intents = s.intents.get_or_insert_with(Intents::builtin);
         // Only more than its limit of values is refused; scenes() stays far below it.
-        if let Err(e) = intents.set_query_values("scene.apply", &scenes) {
-            s.note = format!("Sahneler sesle seçilemiyor: {e}");
+        let before = s.note.clone();
+        match intents.set_query_values("scene.apply", &scenes) {
+            Err(e) => s.note = format!("{SCENE_NOTE}{e}"),
+            Ok(()) if s.note.starts_with(SCENE_NOTE) => s.note.clear(),
+            Ok(()) => {}
         }
-        intents.match_text(text)
+        (intents.match_text(text), s.note != before)
     });
+    let (found, noted) = found;
+    if noted {
+        crate::shell::voice_changed();
+    }
     let Some(found) = found else {
         return show(NyxState::Error, "Bunu anlayamadım.", true);
     };
@@ -466,11 +488,12 @@ pub fn mic() {
             s.ignoring = busy;
             s.ticket += 1;
             Click::Cancel
-        } else {
-            voice.listen();
+        } else if voice.listen() {
             // A Kübra wake whose cancel is still on its way must not drop this command.
             s.ignoring = false;
             Click::Listen
+        } else {
+            Click::Unavailable("Ses motoru meşgul, birazdan dene.")
         }
     });
     match click {
@@ -487,6 +510,9 @@ pub fn covered(covered: bool) {
 
 /// The light refreshed; a game that started or ended moves whisper off or back on the GPU.
 fn game_changed() {
+    if with(|s| s.voice.is_none()) {
+        return;
+    }
     let playing = game_playing();
     if with(|s| std::mem::replace(&mut s.playing, playing)) != playing {
         gpu(!island::covered_now());
@@ -499,17 +525,43 @@ fn game_playing() -> bool {
         .unwrap_or(false)
 }
 
-/// Whisper takes the GPU only while no game plays and nothing full-screen is in front.
+/// Whisper takes the GPU only while no game plays and nothing full-screen is in front. It gives
+/// the GPU up at once but takes it back only after [`GPU_BACK`], so an Alt+Tab out of a game does
+/// not restart whisper.
 fn gpu(free: bool) {
     let want = free && !game_playing();
-    with(|s| {
-        if let Some(voice) = &s.voice
-            && s.gpu != Some(want)
-        {
-            s.gpu = Some(want);
-            voice.set_gpu(want);
+    GPU_LATER.with(Timer::stop);
+    let wait = with(|s| {
+        let voice = s.voice.as_ref()?;
+        if s.gpu == Some(want) {
+            return None;
         }
+        if want && s.gpu.is_some() {
+            return Some(());
+        }
+        // Not waiting on a busy engine; the next listen or change tries again.
+        if voice.try_set_gpu(want) {
+            s.gpu = Some(want);
+        }
+        None
     });
+    if wait.is_some() {
+        GPU_LATER.with(|later| {
+            later.start(TimerMode::SingleShot, GPU_BACK, || {
+                let free = !island::covered_now();
+                let want = free && !game_playing();
+                with(|s| {
+                    if let Some(voice) = &s.voice
+                        && want
+                        && s.gpu != Some(true)
+                        && voice.try_set_gpu(true)
+                    {
+                        s.gpu = Some(true);
+                    }
+                });
+            });
+        });
+    }
 }
 
 /// Fetches libvosk, the Turkish model, whisper and Silero on a thread, then starts the engine.
@@ -676,6 +728,53 @@ mod tests {
         assert!(matches!(with(|s| s.engine.clone()), Engine::Failed(_)));
         assert_eq!(mood(), Some(NyxState::Error));
         assert!(status().starts_with("Başlatılamadı"));
+        assert_eq!(
+            with(|s| s.generation),
+            1,
+            "the broken engine's events stop counting"
+        );
+        heard(0, Event::State(State::Listening));
+        assert_eq!(mood(), Some(NyxState::Error));
+        reset();
+    }
+
+    #[test]
+    fn a_library_error_is_vosk_s_before_the_first_state_and_silero_s_after() {
+        reset();
+        with(|s| {
+            s.on = true;
+            s.engine = Engine::Running;
+        });
+        heard(0, Event::State(State::Idle));
+        heard(0, Event::Error(VoiceError::Library("onnxruntime".into())));
+        assert_eq!(
+            with(|s| s.engine.clone()),
+            Engine::Running,
+            "Silero falls back"
+        );
+        with(|s| s.heard = None);
+        heard(0, Event::Error(VoiceError::Library("libvosk".into())));
+        assert!(matches!(with(|s| s.engine.clone()), Engine::Failed(_)));
+        reset();
+    }
+
+    #[test]
+    fn turning_off_during_a_start_keeps_the_numbers_going_forward() {
+        reset();
+        with(|s| {
+            s.on = true;
+            s.starting = true;
+            s.generation = 4;
+            s.note = "eski".into();
+        });
+        set_enabled(false);
+        assert_eq!(with(|s| (s.generation, s.note.is_empty())), (4, true));
+        set_enabled(true);
+        assert_eq!(
+            with(|s| s.generation),
+            4,
+            "the start under way is the new one"
+        );
         reset();
     }
 
