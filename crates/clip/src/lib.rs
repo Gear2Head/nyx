@@ -1,0 +1,512 @@
+//! Clipboard history and text read off the screen, both only in memory.
+//!
+//! While it is on, a thread hears every copy and two hotkeys: [`HISTORY_HOTKEY`] opens the last
+//! [`MAX_ENTRIES`] texts to search and paste, [`OCR_HOTKEY`] lets the user frame part of the
+//! screen and puts its text on the clipboard. The history is dropped when it is turned off and at
+//! the end; nothing copied or read is written to disk or to a log.
+
+mod board;
+mod history;
+mod ocr;
+mod prefs;
+#[cfg(test)]
+mod shots;
+mod watch;
+
+use std::{
+    cell::RefCell,
+    path::PathBuf,
+    rc::Rc,
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
+
+use slint::{
+    ComponentHandle, Image, ModelRc, PhysicalPosition, PhysicalSize, Rgba8Pixel, SharedPixelBuffer,
+    SharedString, Timer, VecModel,
+    winit_030::{EventResult, WinitWindowAccessor, winit},
+};
+use windows::Win32::{
+    Foundation::HWND,
+    UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow},
+};
+
+pub use history::{MAX_ENTRIES, MAX_TEXT};
+pub use prefs::DEFAULT_EXCLUDE;
+
+use history::History;
+use prefs::Prefs;
+use watch::{Event, Shared, Watcher};
+
+pub mod ui {
+    slint::include_modules!();
+}
+
+pub const HISTORY_HOTKEY: &str = watch::HISTORY_KEY.1;
+pub const OCR_HOTKEY: &str = watch::OCR_KEY.1;
+/// Lets the window in front take the focus back before Ctrl+V reaches it.
+const PASTE_DELAY: Duration = Duration::from_millis(80);
+
+/// What the settings page shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Status {
+    pub on: bool,
+    pub paused: bool,
+    pub paste: bool,
+    /// The excluded programs, comma-separated.
+    pub exclude: String,
+    pub count: usize,
+    /// The last problem or result worth saying.
+    pub note: String,
+}
+
+#[derive(Default)]
+struct Clip {
+    path: Option<PathBuf>,
+    prefs: Prefs,
+    paused: bool,
+    history: History,
+    shared: Arc<Shared>,
+    watcher: Option<Watcher>,
+    /// Counts watcher starts, so the events of a stopped one are dropped.
+    generation: u64,
+    popup: Option<ui::ClipPopup>,
+    /// The history entries the popup lists, in its order.
+    shown: Vec<usize>,
+    /// The window that was in front when the popup opened.
+    front: isize,
+    overlay: Option<(ui::OcrOverlay, Rc<ocr::Shot>)>,
+    reading: bool,
+    note: String,
+    changed: Option<fn()>,
+}
+
+thread_local! {
+    static CLIP: RefCell<Clip> = RefCell::default();
+}
+
+fn with<R>(f: impl FnOnce(&mut Clip) -> R) -> R {
+    CLIP.with_borrow_mut(f)
+}
+
+/// Reads the choices kept at `prefs` and starts listening when it is on. `changed` is called
+/// on the main thread whenever [`status`] changes.
+pub fn start(prefs: PathBuf, changed: fn()) {
+    let loaded = Prefs::load(&prefs);
+    let on = loaded.on;
+    with(|c| {
+        *c.shared.exclude.lock().unwrap_or_else(|e| e.into_inner()) = loaded.exclude.clone();
+        c.prefs = loaded;
+        c.path = Some(prefs);
+        c.changed = Some(changed);
+    });
+    if on {
+        listen();
+    }
+}
+
+/// Stops listening and forgets everything copied; only after the event loop.
+pub fn stop() {
+    let (watcher, popup, overlay) = with(|c| {
+        c.generation += 1;
+        c.history.clear();
+        c.shown.clear();
+        (c.watcher.take(), c.popup.take(), c.overlay.take())
+    });
+    drop(watcher);
+    drop(popup);
+    drop(overlay);
+}
+
+pub fn status() -> Status {
+    with(|c| Status {
+        on: c.prefs.on,
+        paused: c.paused,
+        paste: c.prefs.paste,
+        exclude: c.prefs.exclude.join(", "),
+        count: c.history.len(),
+        note: c.note.clone(),
+    })
+}
+
+pub fn set_enabled(on: bool) {
+    if !change(|p| p.on = on) {
+        return;
+    }
+    if on {
+        listen();
+    } else {
+        stop();
+        tell(String::new());
+    }
+}
+
+/// Stops taking new copies for now; not kept, so the next start takes them again.
+pub fn set_paused(paused: bool) {
+    with(|c| {
+        c.paused = paused;
+        c.shared.paused.store(paused, Ordering::Release);
+    });
+    notify();
+}
+
+pub fn set_paste(paste: bool) {
+    change(|p| p.paste = paste);
+}
+
+/// Takes a typed list of program names; see [`prefs::parse_list`].
+pub fn set_exclude(text: &str) {
+    let list = prefs::parse_list(text);
+    with(|c| *c.shared.exclude.lock().unwrap_or_else(|e| e.into_inner()) = list.clone());
+    change(|p| p.exclude = list);
+}
+
+/// Forgets every entry.
+pub fn clear() {
+    with(|c| {
+        c.history.clear();
+        c.shown.clear();
+    });
+    refresh_popup("");
+    tell("Pano geçmişi temizlendi.".into());
+}
+
+/// Applies `edit` and saves; returns false when nothing changed.
+fn change(edit: impl FnOnce(&mut Prefs)) -> bool {
+    let (path, prefs) = with(|c| {
+        let before = c.prefs.clone();
+        edit(&mut c.prefs);
+        (c.path.clone(), (c.prefs != before).then(|| c.prefs.clone()))
+    });
+    let Some(prefs) = prefs else {
+        return false;
+    };
+    let saved = path.map_or(Ok(()), |p| prefs.save(&p));
+    tell(match saved {
+        Ok(()) => String::new(),
+        Err(e) => format!("Pano ayarı kaydedilemedi ({e}); yeniden başlatınca eski haline döner."),
+    });
+    true
+}
+
+fn tell(note: String) {
+    with(|c| c.note = note);
+    notify();
+}
+
+fn notify() {
+    if let Some(changed) = with(|c| c.changed) {
+        changed();
+    }
+}
+
+fn listen() {
+    let (shared, generation) = with(|c| {
+        c.generation += 1;
+        (c.shared.clone(), c.generation)
+    });
+    let started = Watcher::start(shared, move |event| {
+        // Fails only when the loop has ended, and then nothing waits for the event.
+        let _ = slint::invoke_from_event_loop(move || heard(generation, event));
+    });
+    match started {
+        Ok(watcher) => {
+            with(|c| c.watcher = Some(watcher));
+            tell(String::new());
+        }
+        Err(e) => tell(e),
+    }
+}
+
+fn heard(generation: u64, event: Event) {
+    if with(|c| c.generation != generation || c.watcher.is_none()) {
+        return;
+    }
+    match event {
+        Event::Copied(text) => {
+            if with(|c| !c.paused && c.history.push(text)) {
+                // Entry numbers moved; the popup lists them again for what is typed.
+                let query = with(|c| c.popup.as_ref().map(|p| p.get_query()));
+                if let Some(query) = query {
+                    refresh_popup(&query);
+                }
+                notify();
+            }
+        }
+        Event::History(front) => toggle_popup(front),
+        Event::Ocr => start_ocr(),
+        Event::Taken(keys) => tell(format!(
+            "{} kısayolunu başka bir uygulama kullanıyor.",
+            keys.join(" ve ")
+        )),
+    }
+}
+
+// --- History popup -----------------------------------------------------------------------
+
+fn hwnd(window: &slint::Window) -> Option<HWND> {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    window
+        .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as *mut _)),
+            _ => None,
+        })
+        .flatten()
+}
+
+fn to_front(window: &slint::Window) {
+    if let Some(hwnd) = hwnd(window) {
+        // SAFETY: a stale handle only makes the call fail.
+        let _ = unsafe { SetForegroundWindow(hwnd) };
+    }
+}
+
+/// Windows 11 rounds the popup like its own menus; older Windows keeps square corners.
+fn round(window: &slint::Window) {
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+    };
+    if let Some(hwnd) = hwnd(window) {
+        let round = DWMWCP_ROUND;
+        // SAFETY: the value is a live local of the size given.
+        let _ = unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw const round).cast(),
+                size_of_val(&round) as u32,
+            )
+        };
+    }
+}
+
+fn toggle_popup(front: isize) {
+    if with(|c| c.popup.is_some()) {
+        return close_popup();
+    }
+    let made = ui::ClipPopup::new().and_then(|popup| {
+        bind_popup(&popup);
+        with(|c| {
+            c.front = front;
+            c.popup = Some(popup.clone_strong());
+        });
+        refresh_popup("");
+        popup.show()?;
+        round(popup.window());
+        place_at_cursor(popup.window());
+        to_front(popup.window());
+        popup.invoke_start();
+        Ok(())
+    });
+    if let Err(e) = made {
+        close_popup();
+        tell(format!("Pano geçmişi açılamadı: {e}"));
+    }
+}
+
+fn bind_popup(popup: &ui::ClipPopup) {
+    popup.on_search(|query| refresh_popup(&query));
+    popup.on_pick(pick);
+    popup.on_dismiss(|| later(close_popup));
+    popup
+        .window()
+        .on_winit_window_event(|_, event| match event {
+            // Clicking elsewhere closes it, like the Windows one.
+            winit::event::WindowEvent::Focused(false) => {
+                later(close_popup);
+                EventResult::Propagate
+            }
+            _ => EventResult::Propagate,
+        });
+}
+
+/// Runs `f` after the current event, so a window is never dropped inside its own callback.
+fn later(f: fn()) {
+    Timer::single_shot(Duration::ZERO, f);
+}
+
+fn close_popup() {
+    let popup = with(|c| {
+        c.shown.clear();
+        c.popup.take()
+    });
+    if let Some(popup) = popup {
+        let _ = popup.hide();
+    }
+}
+
+fn refresh_popup(query: &str) {
+    let (popup, rows, paused) = with(|c| {
+        c.shown = c.history.find(query);
+        let rows: Vec<SharedString> = c
+            .shown
+            .iter()
+            .filter_map(|&i| c.history.get(i))
+            .map(|t| history::preview(t).into())
+            .collect();
+        (
+            c.popup.as_ref().map(ComponentHandle::clone_strong),
+            rows,
+            c.paused,
+        )
+    });
+    if let Some(popup) = popup {
+        popup.set_rows(ModelRc::new(VecModel::from(rows)));
+        popup.set_paused(paused);
+        if query.is_empty() {
+            popup.set_current(0);
+        }
+    }
+}
+
+fn pick(row: i32) {
+    let (text, front, paste) = with(|c| {
+        let text = usize::try_from(row)
+            .ok()
+            .and_then(|r| c.shown.get(r))
+            .and_then(|&i| c.history.get(i))
+            .map(str::to_owned);
+        (text, c.front, c.prefs.paste)
+    });
+    let Some(text) = text else { return };
+    later(close_popup);
+    if let Err(e) = board::write_text(&text) {
+        return tell(format!("Panoya yazılamadı: {e}"));
+    }
+    let front = HWND(front as *mut _);
+    // SAFETY: a stale handle only makes these calls fail.
+    if paste && !front.is_invalid() && unsafe { IsWindow(Some(front)) }.as_bool() {
+        let _ = unsafe { SetForegroundWindow(front) };
+        Timer::single_shot(PASTE_DELAY, board::press_paste);
+    }
+}
+
+/// Puts the window's top-left corner at the pointer, kept on the pointer's monitor.
+fn place_at_cursor(window: &slint::Window) {
+    let Some(area) = cursor_area() else { return };
+    let size = window.size();
+    let (w, h) = (size.width as i32, size.height as i32);
+    let (x, y, right, bottom, px, py) = area;
+    let x = px.min(right - w).max(x);
+    let y = py.min(bottom - h).max(y);
+    window.set_position(PhysicalPosition::new(x, y));
+}
+
+/// The work area of the pointer's monitor and the pointer, in pixels.
+fn cursor_area() -> Option<(i32, i32, i32, i32, i32, i32)> {
+    use windows::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
+        UI::WindowsAndMessaging::GetCursorPos,
+    };
+    // SAFETY: plain queries into local structs.
+    unsafe {
+        let mut p = POINT::default();
+        GetCursorPos(&mut p).ok()?;
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut info)
+            .as_bool()
+            .then_some(())?;
+        let r = info.rcWork;
+        Some((r.left, r.top, r.right, r.bottom, p.x, p.y))
+    }
+}
+
+// --- Text from the screen ------------------------------------------------------------------
+
+fn start_ocr() {
+    if with(|c| c.overlay.is_some() || c.reading) {
+        return;
+    }
+    let shot = match ocr::capture() {
+        Ok(shot) => Rc::new(shot),
+        Err(e) => return tell(e),
+    };
+    let made = ui::OcrOverlay::new().and_then(|overlay| {
+        let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(shot.width, shot.height);
+        for (out, p) in pixels
+            .make_mut_slice()
+            .iter_mut()
+            .zip(shot.bgra.as_chunks::<4>().0)
+        {
+            *out = Rgba8Pixel::new(p[2], p[1], p[0], 255);
+        }
+        overlay.set_shot(Image::from_rgba8(pixels));
+        overlay.on_dismiss(|| later(close_overlay));
+        overlay.on_picked(|x, y, w, h| picked([x, y, w, h]));
+        let window = overlay.window();
+        window.set_position(PhysicalPosition::new(shot.x, shot.y));
+        window.set_size(PhysicalSize::new(shot.width, shot.height));
+        with(|c| c.overlay = Some((overlay.clone_strong(), shot.clone())));
+        overlay.show()?;
+        to_front(overlay.window());
+        overlay.invoke_start();
+        Ok(())
+    });
+    if let Err(e) = made {
+        close_overlay();
+        tell(format!("Ekran seçimi açılamadı: {e}"));
+    }
+}
+
+fn close_overlay() {
+    if let Some((overlay, _)) = with(|c| c.overlay.take()) {
+        let _ = overlay.hide();
+    }
+}
+
+/// The user framed `logical` (x, y, width, height in the overlay's logical pixels).
+fn picked(logical: [f32; 4]) {
+    let open = with(|c| {
+        c.overlay
+            .as_ref()
+            .map(|(o, s)| (o.clone_strong(), s.clone()))
+    });
+    let Some((overlay, shot)) = open else {
+        return;
+    };
+    let window = overlay.window();
+    // Logical to the picture's pixels, even if Windows sized the window differently.
+    let shown = window.size().width.max(1) as f32;
+    let ratio = window.scale_factor() * shot.width as f32 / shown;
+    let [x, y, w, h] = logical.map(|v| (v.max(0.0) * ratio).round() as u32);
+    let area = ocr::Area {
+        x,
+        y,
+        width: w.min(shot.width.saturating_sub(x)),
+        height: h.min(shot.height.saturating_sub(y)),
+    };
+    later(close_overlay);
+    let Some((gray, width, height)) = ocr::cut(&shot, area, ocr::max_side()) else {
+        return tell("Seçilen yer metin okumak için çok küçük.".into());
+    };
+    drop(shot);
+    with(|c| c.reading = true);
+    let spawned = std::thread::Builder::new()
+        .name("nyx-clip-ocr".into())
+        .spawn(move || {
+            let result = ocr::read(&gray, width, height);
+            drop(gray);
+            // Fails only when the loop has ended.
+            let _ = slint::invoke_from_event_loop(move || read_done(result));
+        });
+    if let Err(e) = spawned {
+        read_done(Err(format!("Metin okunamadı: {e}")));
+    }
+}
+
+fn read_done(result: Result<String, String>) {
+    with(|c| c.reading = false);
+    let note = match result {
+        Ok(text) if text.trim().is_empty() => "Seçilen yerde metin bulunamadı.".to_owned(),
+        Ok(text) => match board::write_text(&text) {
+            Ok(()) => "Okunan metin panoya kopyalandı.".to_owned(),
+            Err(e) => format!("Panoya yazılamadı: {e}"),
+        },
+        Err(e) => e,
+    };
+    tell(note);
+}
