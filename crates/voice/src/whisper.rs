@@ -158,6 +158,11 @@ impl Server {
         Ok(())
     }
 
+    /// Whether a server is up or loading, so it may answer the next command.
+    pub fn running(&self) -> bool {
+        self.running.is_some()
+    }
+
     /// Stops the server once it has been idle for `idle`.
     pub fn unload_after(&mut self, idle: Duration) {
         if self.running.is_some() && self.last_used.elapsed() >= idle {
