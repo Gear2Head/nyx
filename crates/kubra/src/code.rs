@@ -2,6 +2,8 @@
 //! checked by Windows' own CNG; the check compares in constant time, and three wrong codes lock
 //! Kübra for five minutes. The code itself is never stored, logged or shown.
 
+use std::time::{Duration, Instant};
+
 use serde::{Deserialize, Serialize};
 use windows::Win32::Security::Cryptography::{
     BCRYPT_HMAC_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptDeriveKeyPBKDF2,
@@ -134,23 +136,33 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 #[serde(default)]
 pub struct Guard {
     pub fails: u8,
-    /// Unix seconds.
+    /// Unix seconds, so the lock outlives a restart.
     pub locked_until: u64,
+    /// The same end on the monotonic clock, so a clock moved forward does not lift the lock.
+    #[serde(skip)]
+    pub until: Option<Instant>,
 }
 
 impl Guard {
-    /// Seconds left of the lock at `now`, if locked; never more than [`LOCKOUT`], so a clock set
-    /// back does not lock for days.
-    pub fn locked(&self, now: u64) -> Option<u64> {
-        (now < self.locked_until).then(|| (self.locked_until - now).min(LOCKOUT))
+    /// Seconds left of the lock at `now` (Unix seconds) and `at`, if locked by either clock; the
+    /// wall clock's part never counts more than [`LOCKOUT`], so a clock set back does not lock
+    /// for days.
+    pub fn locked(&self, now: u64, at: Instant) -> Option<u64> {
+        let wall = (now < self.locked_until).then(|| (self.locked_until - now).min(LOCKOUT));
+        let mono = self
+            .until
+            .filter(|until| at < *until)
+            .map(|until| (until - at).as_secs_f32().ceil() as u64);
+        wall.max(mono)
     }
 
-    /// A wrong code at `now`; answers whether it locked Kübra.
-    pub fn failed(&mut self, now: u64) -> bool {
+    /// A wrong code at `now` and `at`; answers whether it locked Kübra.
+    pub fn failed(&mut self, now: u64, at: Instant) -> bool {
         self.fails = self.fails.saturating_add(1);
         if self.fails >= TRIES {
             self.fails = 0;
             self.locked_until = now + LOCKOUT;
+            self.until = Some(at + Duration::from_secs(LOCKOUT));
             return true;
         }
         false
@@ -218,21 +230,25 @@ mod tests {
 
     #[test]
     fn three_wrong_codes_lock_for_five_minutes() {
+        let t0 = Instant::now();
         let mut guard = Guard::default();
-        assert!(!guard.failed(100));
+        assert!(!guard.failed(100, t0));
         guard.passed();
-        assert!(!guard.failed(100));
-        assert!(!guard.failed(101));
-        assert!(guard.failed(102));
-        assert_eq!(guard.locked(102), Some(LOCKOUT));
-        assert_eq!(guard.locked(102 + LOCKOUT - 1), Some(1));
-        assert_eq!(guard.locked(102 + LOCKOUT), None);
+        assert!(!guard.failed(100, t0));
+        assert!(!guard.failed(101, t0));
+        assert!(guard.failed(102, t0));
+        assert_eq!(guard.locked(102, t0), Some(LOCKOUT));
+        let later = |secs| t0 + Duration::from_secs(secs);
+        assert_eq!(guard.locked(102 + LOCKOUT - 1, later(LOCKOUT - 1)), Some(1));
+        assert_eq!(guard.locked(102 + LOCKOUT, later(LOCKOUT)), None);
         assert_eq!(guard.fails, 0, "a new round of tries after the lock");
+        // A clock moved forward does not lift it while Nyx runs.
+        assert_eq!(guard.locked(102 + 3600, later(10)), Some(LOCKOUT - 10));
         let back = Guard {
-            fails: 0,
             locked_until: 1_000_000,
+            ..Guard::default()
         };
-        assert_eq!(back.locked(10), Some(LOCKOUT), "a clock set back");
+        assert_eq!(back.locked(10, t0), Some(LOCKOUT), "a clock set back");
     }
 
     #[test]

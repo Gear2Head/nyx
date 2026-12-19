@@ -122,14 +122,16 @@ pub fn start(prefs: &Path) {
 /// Drops whatever waits at the end; nothing runs after.
 pub fn stop() {
     TICKER.with(Timer::stop);
-    let shown = with(|s| {
-        matches!(
-            std::mem::take(&mut s.stage),
-            Stage::Sheet { .. } | Stage::Countdown { .. }
-        )
-    });
-    if shown {
-        island::sheet_closed();
+    let stage = with(|s| std::mem::take(&mut s.stage));
+    left(&stage);
+}
+
+/// Undoes what a stage being left still shows or hears: the sheet, or the listen for the code.
+fn left(stage: &Stage) {
+    match stage {
+        Stage::Sheet { .. } | Stage::Countdown { .. } => island::sheet_closed(),
+        Stage::Code { .. } => voice::end_code_listen(),
+        _ => {}
     }
 }
 
@@ -178,7 +180,7 @@ pub fn request(text: &str) {
     if !usable() {
         return say(NyxState::Error, "Kübra kapalı; Ayarlar > Sistem'den aç.");
     }
-    let locked = with(|s| s.config.guard.locked(unix_now()));
+    let locked = with(|s| s.config.guard.locked(unix_now(), Instant::now()));
     if let Some(left) = locked {
         log(Step::Decision, "?", "kilitli");
         let minutes = left.div_ceil(60);
@@ -189,6 +191,7 @@ pub fn request(text: &str) {
         return say(NyxState::Error, "Tam ekranda Kübra çalışmaz.");
     }
     if !island::enabled() {
+        log(Step::Decision, "?", "reddedildi: ada kapalı");
         return say(NyxState::Error, "Onay için dinamik adayı aç.");
     }
     if let Some(action) = rules::parse(text) {
@@ -363,7 +366,7 @@ fn checked(ticket: u64, ok: bool) {
             s.config.guard.passed();
             false
         } else {
-            s.config.guard.failed(now)
+            s.config.guard.failed(now, Instant::now())
         };
         if let Err(e) = save(s) {
             s.note = e;
@@ -471,6 +474,9 @@ fn tick() {
 }
 
 /// Whether `key` is still down.
+/// shortcut: injected input (SendInput) from a program of the same user can still hold
+/// "Onayla"; filter LLKHF_INJECTED / LLMHF_INJECTED with low-level hooks while the sheet shows if
+/// that threat matters.
 fn held(key: u16) -> bool {
     // SAFETY: a plain query.
     unsafe { GetAsyncKeyState(i32::from(key)) < 0 }
@@ -485,21 +491,22 @@ fn approved() {
         return execute(plan);
     }
     let text = format!("{} Durdurmak için İptal, Esc ya da \"iptal\".", plan.text);
-    island::sheet(&text, true);
-    island::sheet_shows(0.0, approval::COUNTDOWN.as_secs(), 0);
+    // The countdown must be seen to be cancellable; unseen, nothing runs.
     with(|s| {
         s.stage = Stage::Countdown {
             plan,
             start: Instant::now(),
         }
     });
+    if !island::sheet(&text, true) {
+        return deny("geri sayım gösterilemedi");
+    }
+    island::sheet_shows(0.0, approval::COUNTDOWN.as_secs(), 0);
 }
 
 fn deny(why: &str) {
     let stage = with(|s| std::mem::take(&mut s.stage));
-    if matches!(stage, Stage::Sheet { .. } | Stage::Countdown { .. }) {
-        island::sheet_closed();
-    }
+    left(&stage);
     log(
         Step::Decision,
         stage.action(),
@@ -516,8 +523,7 @@ pub fn cancel(why: &str) {
             with(|s| s.stage = stage);
             return;
         }
-        Stage::Sheet { .. } | Stage::Countdown { .. } => island::sheet_closed(),
-        _ => {}
+        _ => left(&stage),
     }
     log(Step::Decision, stage.action(), &format!("iptal: {why}"));
     say(NyxState::Happy, "İptal edildi.");
@@ -666,7 +672,7 @@ pub fn bind(page: &Page) {
 pub fn fill(page: &Page) {
     let (on, has_code, status, root, note, busy) = with(|s| {
         let has_code = s.config.code.is_some();
-        let mut status = match (has_code, s.config.guard.locked(unix_now())) {
+        let mut status = match (has_code, s.config.guard.locked(unix_now(), Instant::now())) {
             (_, Some(left)) => format!("Kilitli, {} dk daha.", left.div_ceil(60)),
             (true, None) => "Güvenlik kodu kayıtlı.".to_owned(),
             (false, None) => "Güvenlik kodu yok.".to_owned(),
@@ -753,8 +759,9 @@ fn set_root(text: &str) {
     let root = if text.is_empty() {
         None
     } else {
-        match root::real_root(Path::new(text)) {
-            Ok(_) => Some(PathBuf::from(text)),
+        // Kept as its real path, so a junction swapped in later cannot move the root.
+        match root::real_root(Path::new(text)).and_then(|real| root::plain(&real)) {
+            Ok(plain) => Some(plain),
             Err(why) => return changed(why),
         }
     };
@@ -762,7 +769,8 @@ fn set_root(text: &str) {
         s.config.root = root;
         save(s)
     });
-    log(Step::Result, "root.set", text);
+    let shown = with(|s| s.config.root.as_ref().map(|r| r.display().to_string()));
+    log(Step::Result, "root.set", shown.as_deref().unwrap_or(""));
     changed(
         result
             .err()
@@ -793,12 +801,16 @@ fn find_root() {
     }
 }
 
+/// Clears the log, leaving one entry that says it was cleared, so a wipe is never silent.
+/// shortcut: clearing asks for no code or hold; gate it behind the sheet if the log must survive
+/// someone at the keyboard.
 fn clear_log() {
     let result = with(|s| s.audit.as_ref().map(Audit::clear));
-    changed(match result {
-        Some(Err(e)) => format!("Günlük silinemedi: {e}"),
-        _ => "Günlük temizlendi.".into(),
-    });
+    if let Some(Err(e)) = result {
+        return changed(format!("Günlük silinemedi: {e}"));
+    }
+    log(Step::Result, "log.cleared", "");
+    changed("Günlük temizlendi.");
 }
 
 /// Turns Kübra on with the code "4721", or off, for tests elsewhere in the hub.
@@ -882,6 +894,21 @@ mod tests {
         assert_eq!(holding, (1, Some(VK_SPACE.0)));
         release();
         assert!(with(|s| matches!(s.stage, Stage::Sheet { key: None, .. })));
+        reset();
+    }
+
+    #[test]
+    fn leaving_the_code_stage_keeps_later_words_from_kubra() {
+        reset();
+        let plan = nyx_kubra::plan(Action::Lock, None).unwrap();
+        with(|s| {
+            s.stage = Stage::Code {
+                plan,
+                since: Instant::now() - CODE_WAIT,
+            }
+        });
+        tick();
+        assert!(!wants_speech(), "denied after the wait");
         reset();
     }
 

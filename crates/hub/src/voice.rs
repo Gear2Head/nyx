@@ -77,6 +77,9 @@ struct Speech {
     ignoring: bool,
     /// The command now heard began with "Kübra" and goes to her.
     kubra: bool,
+    /// A listen for Kübra's code was asked (`false`) and has begun (`true`). Until it ends, words
+    /// it brings that Kübra no longer waits for are dropped unseen: a late code never leaks.
+    code: Option<bool>,
     /// A wake word came while Nyx spoke: that command is her own echo, so its states and wake
     /// words are dropped until the engine is idle. Words of the hotkey or the button still run.
     echo: bool,
@@ -446,8 +449,15 @@ fn heard(generation: u64, event: Event) {
                 if state == State::Idle {
                     s.echo = false;
                     s.kubra = false;
+                    // The Idle of the command that asked for the code comes before its listen.
+                    if s.code == Some(true) {
+                        s.code = None;
+                    }
                     std::mem::take(&mut s.ignoring)
                 } else {
+                    if state == State::Listening && s.code == Some(false) {
+                        s.code = Some(true);
+                    }
                     s.ignoring || s.echo
                 }
             });
@@ -474,6 +484,9 @@ fn heard(generation: u64, event: Event) {
             // A code or a cancel for Kübra is hers alone: never shown, repeated or kept.
             if crate::kubra::wants_speech() {
                 return crate::kubra::spoken(text);
+            }
+            if by == Trigger::Listen && with(|s| s.code.is_some()) {
+                return nyx_kubra::code::wipe(text);
             }
             if with(|s| s.ignoring || (s.echo && by == Trigger::Wake)) {
                 return;
@@ -623,11 +636,22 @@ pub(crate) fn listen_code() -> bool {
                 s.ignoring = false;
                 s.echo = false;
                 s.kubra = false;
+                s.code = Some(false);
                 true
             }
             _ => false,
         }
     })
+}
+
+/// Kübra stopped waiting for her code: the listen for it is cancelled, and whatever it still
+/// brings is dropped.
+pub(crate) fn end_code_listen() {
+    with(|s| {
+        if let (Some(_), Some(voice)) = (s.code, &s.voice) {
+            voice.cancel();
+        }
+    });
 }
 
 /// The cloud help the user chose, if its CLI is signed in.
@@ -846,6 +870,7 @@ pub fn mic() {
             // A Kübra wake whose cancel is still on its way must not drop this command.
             s.ignoring = false;
             s.echo = false;
+            s.code = None;
             Click::Listen
         } else {
             Click::Unavailable("Ses motoru meşgul, birazdan dene.")
@@ -1108,6 +1133,37 @@ mod tests {
             "the next command is Nyx's again"
         );
         crate::kubra::enable_for_test(false);
+        reset();
+    }
+
+    #[test]
+    fn a_code_said_after_kubra_stopped_waiting_is_dropped() {
+        reset();
+        with(|s| {
+            s.on = true;
+            s.generation = 5;
+            s.code = Some(false);
+        });
+        // The Idle of the command that asked comes first and does not end the code's listen.
+        heard(5, Event::State(State::Idle));
+        heard(5, Event::State(State::Listening));
+        assert!(!crate::kubra::wants_speech(), "Kübra gave up waiting");
+        heard(
+            5,
+            Event::Utterance {
+                text: "dört yedi iki bir".into(),
+                by: Trigger::Listen,
+                confidence: 1.0,
+                audio_ms: 900,
+            },
+        );
+        assert_ne!(mood(), Some(NyxState::Error), "never answered as a command");
+        assert_eq!(mood(), Some(NyxState::Listening));
+        heard(5, Event::State(State::Idle));
+        assert_eq!(with(|s| s.code), None);
+        heard(5, Event::State(State::Listening));
+        heard(5, said("saat kaç"));
+        assert_eq!(mood(), Some(NyxState::Happy), "the next command runs");
         reset();
     }
 

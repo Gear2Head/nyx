@@ -169,6 +169,18 @@ pub fn stoppable(word: &str) -> Option<&'static str> {
         .map(|(name, _)| *name)
 }
 
+/// A fresh folder for a test, under the build folder: the temp folder is inside AppData, which
+/// is never a root.
+#[cfg(test)]
+pub(crate) fn test_dir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(r"..\..\target\kubra-tests")
+        .join(format!("{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

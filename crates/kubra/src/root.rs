@@ -29,8 +29,46 @@ pub enum Kind {
     File(&'static [&'static str]),
 }
 
-/// The real root, `\\?\X:\...`; refuses UNC, device and missing paths.
+/// The real root, `\\?\X:\...`; refuses UNC, device and missing paths, a drive's root, the
+/// Windows, program and Users folders and the user's own profile folder and its AppData.
 pub fn real_root(root: &Path) -> Result<PathBuf, String> {
+    let real = real_dir(root)?;
+    if real.parent().is_none() || forbidden(&real) {
+        return Err("Kök klasör bir sürücünün kökü ya da sistem klasörü olamaz.".into());
+    }
+    Ok(real)
+}
+
+/// Folders whose inside belongs to Windows, programs or the profile itself, and folders whose
+/// own root holds every user's or the whole profile's files.
+fn forbidden(real: &Path) -> bool {
+    let var = |name: &str| std::env::var_os(name).and_then(|v| real_dir(Path::new(&v)).ok());
+    let profile = var("USERPROFILE");
+    let below = [
+        "SystemRoot",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData",
+    ]
+    .into_iter()
+    .filter_map(var)
+    .chain(profile.as_ref().map(|p| p.join("AppData")))
+    .any(|system| inside(&system, real));
+    let exact = profile
+        .iter()
+        .chain(
+            profile
+                .as_ref()
+                .and_then(|p| p.parent())
+                .map(Path::to_path_buf)
+                .iter(),
+        )
+        .any(|top| same(top, real));
+    below || exact
+}
+
+/// A real, existing folder on a local drive, `\\?\X:\...`.
+pub(crate) fn real_dir(root: &Path) -> Result<PathBuf, String> {
     if !on_disk(root) {
         return Err("Kök klasör yerel bir sürücüde, tam yol olarak olmalı.".into());
     }
@@ -305,7 +343,7 @@ mod tests {
 
     impl Temp {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("nyx-kubra-{name}-{}", std::process::id()));
+            let dir = crate::test_dir(name);
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
             Self(dir)
@@ -389,6 +427,21 @@ mod tests {
         assert!(real_root(Path::new("\\\\.\\C:\\Windows")).is_err());
         assert!(real_root(Path::new("relative")).is_err());
         assert!(real_root(Path::new("C:\\no such folder here")).is_err());
+        assert!(real_root(Path::new("C:\\")).is_err(), "a drive's root");
+        let profile = std::env::var("USERPROFILE").unwrap();
+        for system in [
+            std::env::var("SystemRoot").unwrap(),
+            format!("{}\\System32", std::env::var("SystemRoot").unwrap()),
+            std::env::var("ProgramFiles").unwrap(),
+            std::env::var("ProgramData").unwrap(),
+            profile.clone(),
+            format!("{profile}\\AppData\\Local"),
+            format!("{profile}\\.."),
+            std::env::temp_dir().to_string_lossy().into_owned(),
+        ] {
+            assert!(real_root(Path::new(&system)).is_err(), "{system}");
+        }
+        assert!(real_root(&crate::test_dir("allowed")).is_ok());
     }
 
     #[test]

@@ -12,8 +12,18 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use windows::Win32::System::{
-    Power::SetSuspendState, Shutdown::LockWorkStation, SystemInformation::GetSystemDirectoryW,
+use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+
+use windows::Win32::{
+    Foundation::HANDLE,
+    Storage::FileSystem::{
+        DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FileDispositionInfo, GetFinalPathNameByHandleW, SetFileInformationByHandle,
+    },
+    System::{
+        Power::SetSuspendState, Shutdown::LockWorkStation, SystemInformation::GetSystemDirectoryW,
+    },
 };
 
 use crate::{Action, Plan, STOPPABLE, root};
@@ -166,7 +176,11 @@ pub fn execute(plan: &Plan, root: Option<&Path>, system: &dyn System) -> Result<
             let dir = path.parent().ok_or("Klasör yok.")?;
             system.start(path, dir).map(|()| "Çalıştırıldı.".into())
         }
-        Action::Delete(_) => delete(&path()?).map(|()| "Silindi.".into()),
+        Action::Delete(_) => {
+            let path = path()?;
+            let base = root::real_root(root.ok_or("Kök klasör ayarlanmadı.")?)?;
+            delete(&path, &base).map(|()| "Silindi.".into())
+        }
         Action::Stop(name) => {
             if !STOPPABLE.iter().any(|(allowed, _)| allowed == name) {
                 return Err("Bu program kapatılamaz.".into());
@@ -178,13 +192,41 @@ pub fn execute(plan: &Plan, root: Option<&Path>, system: &dyn System) -> Result<
     }
 }
 
-/// A plain file, not a link, removed for good. Folders are never deleted.
-fn delete(path: &Path) -> Result<(), String> {
-    let meta = fs::symlink_metadata(path).map_err(|_| "Dosya yok.".to_owned())?;
+/// A plain file, not a link, removed for good through one handle: the handle's real path must
+/// be inside `base`, so a folder swapped for a junction since the check deletes nothing outside.
+/// Folders are never deleted.
+fn delete(path: &Path, base: &Path) -> Result<(), String> {
+    let file = fs::OpenOptions::new()
+        .access_mode(DELETE.0 | FILE_READ_ATTRIBUTES.0)
+        .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)
+        .map_err(|_| "Dosya yok ya da açılamadı.".to_owned())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.file_attributes() & REPARSE != 0 {
         return Err("Yalnızca düz dosyalar silinir.".into());
     }
-    fs::remove_file(path).map_err(|e| format!("Silinemedi: {e}"))
+    let handle = HANDLE(file.as_raw_handle());
+    let mut buffer = [0u16; 1024];
+    // SAFETY: a live handle and a local buffer.
+    let len = unsafe { GetFinalPathNameByHandleW(handle, &mut buffer, FILE_NAME_NORMALIZED) };
+    let real = PathBuf::from(String::from_utf16_lossy(
+        buffer.get(..len as usize).unwrap_or(&[]),
+    ));
+    if len == 0 || len as usize >= buffer.len() || !root::inside(base, &real) || real == base {
+        return Err("Hedef değişti; işlem yapılmadı.".into());
+    }
+    let dispose = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+    // SAFETY: a live handle opened for delete, and a struct of the size given.
+    unsafe {
+        SetFileInformationByHandle(
+            handle,
+            FileDispositionInfo,
+            (&raw const dispose).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    }
+    .map_err(|e| format!("Silinemedi: {e}"))
 }
 
 /// The output's lines on one line, cut to [`MAX_RESULT`].
@@ -206,7 +248,7 @@ fn summary(out: &str, empty: &str) -> String {
 
 /// The temp folder as a real path on a local drive.
 fn temp() -> Result<PathBuf, String> {
-    root::real_root(&std::env::temp_dir()).map_err(|_| "Geçici klasör bulunamadı.".into())
+    root::real_dir(&std::env::temp_dir()).map_err(|_| "Geçici klasör bulunamadı.".into())
 }
 
 /// Every plain file under `dir`, links not followed, within the bounds.
@@ -250,7 +292,8 @@ fn temp_size() -> Result<String, String> {
 fn temp_clean() -> Result<String, String> {
     let now = SystemTime::now();
     let (mut removed, mut freed, mut kept) = (0u64, 0u64, 0u64);
-    for (path, meta) in temp_files(&temp()?) {
+    let temp = temp()?;
+    for (path, meta) in temp_files(&temp) {
         let old = meta
             .modified()
             .ok()
@@ -260,7 +303,7 @@ fn temp_clean() -> Result<String, String> {
             continue;
         }
         // In use or protected files stay; they are only counted.
-        if fs::remove_file(&path).is_ok() {
+        if delete(&path, &temp).is_ok() {
             removed += 1;
             freed += meta.len();
         } else {
@@ -408,8 +451,7 @@ mod tests {
 
     #[test]
     fn root_actions_check_the_path_again() {
-        let dir = std::env::temp_dir().join(format!("nyx-kubra-run-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = crate::test_dir("run");
         fs::create_dir_all(dir.join("sub")).unwrap();
         fs::write(dir.join("eski.txt"), b"x").unwrap();
         fs::write(dir.join("rapor.pdf"), b"x").unwrap();
@@ -442,6 +484,33 @@ mod tests {
             text: String::new(),
         };
         assert!(execute(&outside, root, &fake).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_delete_through_a_swapped_junction_deletes_nothing_outside() {
+        let dir = crate::test_dir("swap");
+        let (base, outside) = (dir.join("base"), dir.join("outside"));
+        fs::create_dir_all(&base).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("x.txt"), b"x").unwrap();
+        fs::write(base.join("own.txt"), b"x").unwrap();
+        let made = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(base.join("link"))
+            .arg(&outside)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        let real = fs::canonicalize(&base).unwrap();
+        assert!(delete(&real.join("link").join("x.txt"), &real).is_err());
+        assert!(outside.join("x.txt").exists());
+        assert!(
+            delete(&real.join("link"), &real).is_err(),
+            "the junction itself"
+        );
+        delete(&real.join("own.txt"), &real).unwrap();
+        assert!(!base.join("own.txt").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
