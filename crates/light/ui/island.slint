@@ -138,8 +138,7 @@ export global Island {
     in property <string> line;
     // The tick at which a wake word made Nyx jump.
     in property <int> jump-at: -100;
-    // shortcut: nothing feeds this yet; the speech player must set its output envelope, 0 to 1,
-    // while Nyx speaks.
+    // How open the mouth is while Nyx speaks, 0 to 1, from the speech player's envelope.
     in property <float> voice;
     // The panel shows the pixel girl instead of the crescent: one strip of her clip, the frame in it
     // and how far that frame lifts her, her frame size and how many physical pixels each of hers takes.

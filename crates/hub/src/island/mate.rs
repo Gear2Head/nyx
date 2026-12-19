@@ -1,6 +1,7 @@
 //! The desktop mate: with the girl skin on, she drops out of the notch when a command begins,
 //! shows what was said and Nyx's answer in bubbles, and climbs back [`STAY`] after Nyx went idle.
-//! Gone, nothing of her is left: no window, no timer, no strip.
+//! Gone, nothing of her is left: no window, no timer, no strip. Dragged elsewhere, she comes
+//! down there, on that monitor, from then on; a double-click sends her back under the island.
 
 use std::{
     cell::{Cell, RefCell},
@@ -13,13 +14,24 @@ use lantern_game::foreground;
 use nyx_light::ui::NyxState;
 use nyx_mate::{MateState, Tier, ui::MateWindow};
 use slint::{ComponentHandle, Timer, TimerMode};
+use windows::{
+    Win32::{
+        Foundation::{LPARAM, POINT, RECT},
+        Graphics::Gdi::{
+            EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
+            MONITORINFO, MONITORINFOEXW, MonitorFromPoint,
+        },
+        UI::{Input::KeyboardAndMouse::GetDoubleClickTime, WindowsAndMessaging::GetCursorPos},
+    },
+    core::BOOL,
+};
 
 use super::{
     NOTE, front, girl,
     girl::Sprite,
     layered::{self, Event, Layered},
 };
-use crate::platform;
+use crate::{platform, settings::MateSpot};
 
 /// Her window in DIP: room for the voice pill, the bubbles over her head and her 128 DIP frame at
 /// the bottom, so she sits just under the island.
@@ -39,6 +51,10 @@ const ZOOM: f32 = 2.0;
 /// The most of what was said and of the answer a bubble shows, in characters.
 pub(super) const MAX_SAID: usize = 60;
 pub(super) const MAX_REPLY: usize = 90;
+/// How far the pointer moves, in DIP, before a press on her is a drag and no longer a click.
+const SLOP: f32 = 4.0;
+/// Monitors read at most when looking for hers.
+const MAX_SCREENS: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Move {
@@ -60,10 +76,54 @@ struct Mate {
     /// Tells her of full-screen windows while the island, which otherwise does, is off.
     watch: RefCell<Option<front::Watch>>,
     calm: bool,
+    /// The press on her: where the pointer and her window were, and whether it became a drag.
+    grab: Cell<Option<Grab>>,
+    clicks: Cell<Clicks>,
+    /// Asks Nyx to listen once the double-click time passed without a second click.
+    click: Timer,
+}
+
+/// A click on her waits out the double-click time, so the double-click that sends her home never
+/// asks Nyx to listen.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Clicks {
+    pending: bool,
+}
+
+impl Clicks {
+    fn click(&mut self) {
+        self.pending = true;
+    }
+
+    fn double(&mut self) {
+        self.pending = false;
+    }
+
+    /// The wait ended: whether a lone click is still there to answer.
+    fn take(&mut self) -> bool {
+        std::mem::take(&mut self.pending)
+    }
+}
+
+/// A monitor, by its device name, and its work area in physical pixels.
+#[derive(Clone, Debug, PartialEq)]
+struct Screen {
+    name: String,
+    monitor: HMONITOR,
+    work: RECT,
+}
+
+#[derive(Clone, Copy)]
+struct Grab {
+    pointer: (i32, i32),
+    origin: (i32, i32),
+    moved: bool,
 }
 
 thread_local! {
     static MATE: RefCell<Option<Rc<Mate>>> = const { RefCell::new(None) };
+    /// Where the user left her, from `hub.json`; see [`crate::settings::HubPrefs::mate_at`].
+    static AT: RefCell<Option<MateSpot>> = const { RefCell::new(None) };
 }
 
 fn current() -> Option<Rc<Mate>> {
@@ -123,6 +183,47 @@ pub(super) fn lift(motion: Move, t: Duration, height: f32) -> (f32, bool) {
     }
 }
 
+/// Where her window's top-left corner goes for a `share` of the free room in `work`, in physical
+/// pixels; shares outside 0..1 are pulled in, so she is always whole on screen.
+pub(super) fn spot(work: RECT, size: (i32, i32), share: (f32, f32)) -> (i32, i32) {
+    let along = |lo: i32, hi: i32, len: i32, share: f32| {
+        let share = if share.is_nan() {
+            0.5
+        } else {
+            share.clamp(0.0, 1.0)
+        };
+        lo + ((hi - lo - len).max(0) as f32 * share).round() as i32
+    };
+    (
+        along(work.left, work.right, size.0, share.0),
+        along(work.top, work.bottom, size.1, share.1),
+    )
+}
+
+/// The share of the free room in `work` her window at `origin` stands at; the reverse of [`spot`].
+pub(super) fn share(work: RECT, size: (i32, i32), origin: (i32, i32)) -> (f32, f32) {
+    let along = |lo: i32, hi: i32, len: i32, at: i32| {
+        let room = hi - lo - len;
+        if room > 0 {
+            ((at - lo) as f32 / room as f32).clamp(0.0, 1.0)
+        } else {
+            0.5
+        }
+    };
+    (
+        along(work.left, work.right, size.0, origin.0),
+        along(work.top, work.bottom, size.1, origin.1),
+    )
+}
+
+/// The monitor she was left on and her share of it, or `None` for her place under the island
+/// when that monitor is gone.
+fn home<'a>(at: Option<&MateSpot>, screens: &'a [Screen]) -> Option<(&'a Screen, (f32, f32))> {
+    let at = at?;
+    let screen = screens.iter().find(|s| s.name == at.screen)?;
+    Some((screen, at.share))
+}
+
 /// At most `max` characters of `text`, with an ellipsis when cut.
 pub(super) fn cut(text: &str, max: usize) -> String {
     let mut out: String = text.chars().take(max).collect();
@@ -177,6 +278,11 @@ pub fn said(text: &str) {
     }
 }
 
+/// Where the user left her last time, read with the island's other choices.
+pub fn remember(at: Option<MateSpot>) {
+    AT.set(at);
+}
+
 /// A full-screen window came; she goes at once.
 pub fn covered(covered: bool) {
     if covered {
@@ -212,6 +318,7 @@ pub fn dismiss() {
     let Some(mate) = MATE.take() else { return };
     mate.frames.stop();
     mate.stay.stop();
+    mate.click.stop();
     mate.watch.take();
     mate.layered.frames(false);
     // Nothing is left to hide if this fails, because the window is dropped next.
@@ -220,15 +327,185 @@ pub fn dismiss() {
     nyx_light::win::trim_memory();
 }
 
-fn summon() -> Result<Rc<Mate>, String> {
+/// Her window's place and its scale: where the user left her, or just under the island on the
+/// primary monitor.
+fn place() -> Result<((i32, i32), f32), String> {
+    let at = AT.with_borrow(Clone::clone);
+    let screens = if at.is_some() { screens() } else { Vec::new() };
+    if let Some((screen, share)) = home(at.as_ref(), &screens) {
+        let scale = super::dpi(screen.monitor) as f32 / 96.0;
+        return Ok((spot(screen.work, pixels(scale), share), scale));
+    }
     let monitor = foreground::primary_monitor();
     let area = foreground::monitor_rect(monitor).ok_or("ekran bulunamadı")?;
     let scale = super::dpi(monitor) as f32 / 96.0;
-    let (width, _) = layered::pixels(scale, SIZE);
-    let origin = (
-        area.left + (area.right - area.left - width as i32) / 2,
-        area.top,
-    );
+    let width = pixels(scale).0;
+    Ok((
+        (area.left + (area.right - area.left - width) / 2, area.top),
+        scale,
+    ))
+}
+
+/// Her window in physical pixels at `scale`.
+fn pixels(scale: f32) -> (i32, i32) {
+    let (w, h) = layered::pixels(scale, SIZE);
+    (w as i32, h as i32)
+}
+
+/// A monitor's device name and work area, or `None` once it is unplugged.
+fn screen(monitor: HMONITOR) -> Option<Screen> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    // SAFETY: `info` is a live local of the size given, which the call reads as the larger form.
+    let read = unsafe {
+        GetMonitorInfoW(
+            monitor,
+            &mut info as *mut MONITORINFOEXW as *mut MONITORINFO,
+        )
+    };
+    let end = info
+        .szDevice
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(info.szDevice.len());
+    read.as_bool().then(|| Screen {
+        name: String::from_utf16_lossy(&info.szDevice[..end]),
+        monitor,
+        work: info.monitorInfo.rcWork,
+    })
+}
+
+/// The monitors now, at most [`MAX_SCREENS`].
+fn screens() -> Vec<Screen> {
+    unsafe extern "system" fn add(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+        // SAFETY: `data` is the list below, alive for the whole enumeration.
+        let list = unsafe { &mut *(data.0 as *mut Vec<HMONITOR>) };
+        list.push(monitor);
+        BOOL::from(list.len() < MAX_SCREENS)
+    }
+    let mut list: Vec<HMONITOR> = Vec::new();
+    // SAFETY: the callback only pushes into `list`, which outlives the call. A failure leaves what
+    // was found, and her place falls back to the primary monitor.
+    let _ = unsafe {
+        EnumDisplayMonitors(
+            None,
+            None,
+            Some(add),
+            LPARAM(&mut list as *mut Vec<HMONITOR> as isize),
+        )
+    };
+    list.into_iter().filter_map(screen).collect()
+}
+
+/// The monitor under the pointer at `at`, nearest if none.
+fn screen_at(at: (i32, i32)) -> Option<Screen> {
+    // SAFETY: no pointers.
+    let monitor = unsafe { MonitorFromPoint(POINT { x: at.0, y: at.1 }, MONITOR_DEFAULTTONEAREST) };
+    screen(monitor)
+}
+
+fn pointer() -> Option<(i32, i32)> {
+    let mut at = POINT::default();
+    // SAFETY: `at` is a live local.
+    unsafe { GetCursorPos(&mut at) }.ok()?;
+    Some((at.x, at.y))
+}
+
+fn grabbed() {
+    let Some(mate) = current() else { return };
+    let grab = pointer().map(|pointer| Grab {
+        pointer,
+        origin: mate.layered.origin(),
+        moved: false,
+    });
+    mate.grab.set(grab);
+}
+
+/// Her window follows the pointer once it left the slop, kept whole on the work area of the
+/// monitor under it.
+fn dragged() {
+    let Some(mate) = current() else { return };
+    let (Some(mut grab), Some(now)) = (mate.grab.get(), pointer()) else {
+        return;
+    };
+    let (dx, dy) = (now.0 - grab.pointer.0, now.1 - grab.pointer.1);
+    let slop = SLOP * mate.layered.scale();
+    grab.moved |= (dx as f32).hypot(dy as f32) > slop;
+    mate.grab.set(Some(grab));
+    let Some(screen) = screen_at(now).filter(|_| grab.moved) else {
+        return;
+    };
+    let size = size(&mate);
+    let wanted = (grab.origin.0 + dx, grab.origin.1 + dy);
+    let work = screen.work;
+    mate.layered
+        .move_to(spot(work, size, share(work, size, wanted)));
+}
+
+/// The press ended, or was taken away; a drag is kept for the next time she comes down.
+fn dropped() {
+    let Some(mate) = current() else { return };
+    let moved = mate.grab.take().is_some_and(|g| g.moved);
+    let Some(screen) = pointer().filter(|_| moved).and_then(screen_at) else {
+        return;
+    };
+    let share = share(screen.work, size(&mate), mate.layered.origin());
+    keep(Some(MateSpot {
+        screen: screen.name,
+        share,
+    }));
+}
+
+/// A press that did not drag her asks Nyx to listen, unless a second click makes it a
+/// double-click.
+fn clicked() {
+    let Some(mate) = current() else { return };
+    if mate.grab.get().is_some_and(|g| g.moved) {
+        return;
+    }
+    let mut clicks = mate.clicks.get();
+    clicks.click();
+    mate.clicks.set(clicks);
+    // SAFETY: no arguments.
+    let wait = Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }));
+    mate.click.start(TimerMode::SingleShot, wait, || {
+        if let Some(mate) = current() {
+            let mut clicks = mate.clicks.get();
+            let listen = clicks.take();
+            mate.clicks.set(clicks);
+            if listen {
+                crate::voice::mic();
+            }
+        }
+    });
+}
+
+/// Sends her back under the island and forgets where she was left.
+fn reset() {
+    let Some(mate) = current() else { return };
+    let mut clicks = mate.clicks.get();
+    clicks.double();
+    mate.clicks.set(clicks);
+    mate.click.stop();
+    keep(None);
+    if let Ok((origin, _)) = place() {
+        mate.layered.move_to(origin);
+    }
+}
+
+fn keep(at: Option<MateSpot>) {
+    AT.set(at.clone());
+    if let Err(e) = super::save(|prefs| prefs.mate_at = at) {
+        NOTE.set(e);
+    }
+}
+
+fn size(mate: &Mate) -> (i32, i32) {
+    pixels(mate.layered.scale())
+}
+
+fn summon() -> Result<Rc<Mate>, String> {
+    let (origin, scale) = place()?;
     let layered = Layered::mate(scale, origin, SIZE, on_event)?;
     let window = platform::island(layered.clone(), MateWindow::new).map_err(|e| e.to_string())?;
     // Surprised as she drops, then she listens.
@@ -237,7 +514,11 @@ fn summon() -> Result<Rc<Mate>, String> {
     fit(&window, &sprite, layered.scale());
     window.set_sheet(sheet);
     let shown = sprite.show(MateState::Listening, Instant::now());
-    window.on_clicked(crate::voice::mic);
+    window.on_clicked(clicked);
+    window.on_grabbed(grabbed);
+    window.on_dragged(dragged);
+    window.on_dropped(dropped);
+    window.on_reset(reset);
     window.show().map_err(|e| e.to_string())?;
     layered.show_box(SIZE.0, SIZE.1);
     let mate = Rc::new(Mate {
@@ -250,6 +531,9 @@ fn summon() -> Result<Rc<Mate>, String> {
         leaving: Cell::new(false),
         watch: RefCell::new(None),
         calm: !nyx_light::win::animations_enabled(),
+        grab: Cell::new(None),
+        clicks: Cell::new(Clicks::default()),
+        click: Timer::default(),
     });
     MATE.set(Some(mate.clone()));
     watch_alone();
@@ -272,6 +556,20 @@ pub(super) fn fit(window: &MateWindow, sprite: &Sprite, scale: f32) {
     // Her head stands this far down her frame.
     let head = sprite.manifest().clip(MateState::Idle).anchors().head_top[1];
     window.set_head_room(GAP - head as f32 * px);
+    // The bubbles' Press Start 2P, with its Turkish letters, from google/fonts ofl/pressstart2p,
+    // sha256 034c77f1f05ec89421e4a63f0e3a4ca1ecf852cc6d2bf611f126f275728e017d, SIL OFL 1.1
+    // (crates/mate/assets/fonts/OFL.txt). It is drawn on an 8 px grid of whole physical pixels.
+    window.set_text_px(text_px(scale));
+}
+
+/// DIP per pixel of the bubbles' 8 px font: whole physical pixels, as near one DIP as they get.
+pub(super) fn text_px(scale: f32) -> f32 {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    scale.round().max(1.0) / scale
 }
 
 /// Her marks and anchors for the clip that shows.
@@ -304,10 +602,18 @@ fn animate(mate: &Mate, shown: Result<Option<slint::Image>, nyx_mate::ManifestEr
     mate.window.set_frame_dy(dy);
     match sprite.next_due() {
         Some(due) => {
-            let wait = due.saturating_duration_since(Instant::now());
+            let mut wait = due.saturating_duration_since(Instant::now());
+            // Her mouth follows the voice at the island's pace while she talks.
+            if sprite.talking() {
+                wait = wait.min(super::PULSE);
+            }
             mate.frames.start(TimerMode::SingleShot, wait, || {
                 if let Some(mate) = current() {
-                    let shown = mate.sprite.borrow_mut().tick(Instant::now());
+                    let shown = {
+                        let mut sprite = mate.sprite.borrow_mut();
+                        sprite.speak(crate::speech::level());
+                        sprite.tick(Instant::now())
+                    };
                     animate(&mate, shown);
                 }
             });
@@ -337,8 +643,9 @@ fn on_event(event: Event) -> bool {
     match (event, current()) {
         (Event::Frame, Some(mate)) => frame(&mate),
         // Her place and scale belong to the old monitors; the next command brings her to the
-        // new ones. Not from inside her own window's message.
-        (Event::Display, Some(_)) => {
+        // new ones. Not from inside her own window's message. A drag onto a monitor of another
+        // scale says so too; she keeps hers until she comes down again.
+        (Event::Display, Some(mate)) if mate.grab.get().is_none() => {
             Timer::single_shot(Duration::ZERO, dismiss);
             false
         }
@@ -470,6 +777,114 @@ mod tests {
             reply(NyxState::Error, &long).unwrap().chars().count(),
             MAX_REPLY + 1
         );
+    }
+
+    #[test]
+    fn her_spot_is_kept_as_a_share_and_stays_whole_on_screen() {
+        let work = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1040,
+        };
+        let size = (216, 290);
+        assert_eq!(spot(work, size, (0.0, 0.0)), (-1920, 0));
+        assert_eq!(spot(work, size, (1.0, 1.0)), (-216, 750));
+        assert_eq!(spot(work, size, (0.5, 0.5)), (-1068, 375));
+        for (wild, want) in [
+            ((-3.0, 9.0), (-1920, 750)),
+            ((f32::NAN, f32::INFINITY), (-1068, 750)),
+            ((f32::NEG_INFINITY, f32::NAN), (-1920, 375)),
+        ] {
+            assert_eq!(spot(work, size, wild), want, "{wild:?}");
+        }
+        for origin in [(-1920, 0), (-216, 750), (-1000, 123)] {
+            assert_eq!(spot(work, size, share(work, size, origin)), origin);
+        }
+        // Dragged past an edge, she stops at it.
+        assert_eq!(spot(work, size, share(work, size, (500, -80))), (-216, 0));
+        // A new resolution keeps her side and height.
+        let small = RECT {
+            left: 0,
+            top: 0,
+            right: 1280,
+            bottom: 680,
+        };
+        assert_eq!(
+            spot(small, size, share(work, size, (-216, 750))),
+            (1064, 390)
+        );
+        // A work area smaller than her window puts her at its middle.
+        let tiny = RECT {
+            left: 0,
+            top: 0,
+            right: 100,
+            bottom: 100,
+        };
+        assert_eq!(share(tiny, size, (7, 7)), (0.5, 0.5));
+        assert_eq!(spot(tiny, size, (1.0, 0.0)), (0, 0));
+    }
+
+    #[test]
+    fn a_double_click_never_asks_nyx_to_listen() {
+        let mut c = Clicks::default();
+        assert!(!c.take(), "nothing clicked");
+        c.click();
+        assert!(c.take(), "a lone click listens once the wait ends");
+        assert!(!c.take(), "and only once");
+        // Slint calls clicked for both presses, then double-clicked.
+        c.click();
+        c.click();
+        c.double();
+        assert!(!c.take());
+    }
+
+    #[test]
+    fn she_comes_back_to_her_monitor_or_else_under_the_island() {
+        let work = |left| RECT {
+            left,
+            top: 0,
+            right: left + 1920,
+            bottom: 1040,
+        };
+        let screens = [
+            Screen {
+                name: r"\\.\DISPLAY1".into(),
+                monitor: HMONITOR::default(),
+                work: work(0),
+            },
+            Screen {
+                name: r"\\.\DISPLAY2".into(),
+                monitor: HMONITOR::default(),
+                work: work(1920),
+            },
+        ];
+        let at = |screen: &str| MateSpot {
+            screen: screen.into(),
+            share: (0.25, 1.0),
+        };
+        let (screen, share) = home(Some(&at(r"\\.\DISPLAY2")), &screens).unwrap();
+        assert_eq!((screen.work.left, share), (1920, (0.25, 1.0)));
+        assert_eq!(
+            home(Some(&at(r"\\.\DISPLAY3")), &screens),
+            None,
+            "unplugged"
+        );
+        assert_eq!(home(Some(&at("")), &screens), None);
+        assert_eq!(home(None, &screens), None);
+        assert_eq!(home(Some(&at(r"\\.\DISPLAY1")), &[]), None);
+    }
+
+    #[test]
+    fn the_bubble_font_lands_on_whole_pixels() {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 3.0, 4.0] {
+            let physical = text_px(scale) * scale;
+            assert!((physical - physical.round()).abs() < 1e-4, "{scale}");
+            assert!(physical >= 1.0 && text_px(scale) <= 1.34, "{scale}");
+        }
+        for wild in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(text_px(wild), 1.0, "{wild}");
+        }
     }
 
     #[test]

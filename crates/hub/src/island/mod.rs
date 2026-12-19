@@ -234,6 +234,7 @@ pub fn start(prefs: PathBuf) {
     let chosen = HubPrefs::load(&prefs);
     let on = chosen.island;
     GIRL.set(chosen.mascot == Skin::Girl);
+    mate::remember(chosen.mate_at);
     PREFS.set(Some(prefs));
     let shown = if on { create() } else { Ok(()) };
     ON.set(on && shown.is_ok());
@@ -277,14 +278,20 @@ pub fn set_skin(skin: Skin) -> Result<(), String> {
     save(|prefs| prefs.mascot = skin)
 }
 
+/// Keeps `change` in `hub.json`, or says that it holds only until Nyx restarts.
 fn save(change: impl FnOnce(&mut HubPrefs)) -> Result<(), String> {
+    write(change)
+        .map_err(|e| format!("Seçim kaydedilemedi ({e}), Nyx yeniden açılınca eski haline döner."))
+}
+
+/// Writes `change` into `hub.json`.
+pub(crate) fn write(change: impl FnOnce(&mut HubPrefs)) -> std::io::Result<()> {
     let path = PREFS.with_borrow(Clone::clone);
-    let saved = path.map_or(Ok(()), |path| {
+    path.map_or(Ok(()), |path| {
         let mut prefs = HubPrefs::load(&path);
         change(&mut prefs);
         prefs.save(&path)
-    });
-    saved.map_err(|e| format!("Seçim kaydedilemedi ({e}), Nyx yeniden açılınca eski haline döner."))
+    })
 }
 
 /// Frees the island, at the end or when it is turned off.
@@ -945,7 +952,9 @@ fn schedule(live: &Live) {
     // The mascot and the level bars move only where they show, and never for reduced motion;
     // paused bars lie flat, so nothing needs frames then.
     let playing = live.rest.get().playing();
-    let animate = !live.calm
+    // Reduced motion stops the pulse, except for the mouths that follow Nyx's voice.
+    let speaking = island.get_nyx() == NyxState::Speaking;
+    let animate = (!live.calm || speaking)
         && (matches!(shown, IslandState::Panel | IslandState::Live)
             || (shown == IslandState::Music && playing));
     if live.pulse_on.replace(animate) != animate {
@@ -956,7 +965,7 @@ fn schedule(live: &Live) {
             live.pulse.stop();
         }
     }
-    let metering = animate && shown == IslandState::Music;
+    let metering = animate && !live.calm && shown == IslandState::Music;
     if metering != live.meter.borrow().is_some() {
         // Without a meter the bars run their calm loop.
         let meter = metering.then(Meter::start).and_then(Result::ok);
@@ -1000,7 +1009,7 @@ fn dress(live: &Live, shown: IslandState) {
         (Ok(sheet), Some(sprite)) => {
             wear(&island, sprite, sheet);
             // The pulse moves her otherwise; without it she still finishes what she plays.
-            match sprite.next_due().filter(|_| live.calm) {
+            match sprite.next_due().filter(|_| !live.pulse_on.get()) {
                 Some(due) => live.girl_frames.start(
                     TimerMode::SingleShot,
                     due.saturating_duration_since(now),
@@ -1061,6 +1070,18 @@ fn pulse(live: &Live) {
             .map_or(-1.0, |peak| meter::ease(live.level.get(), peak));
         live.level.set(level.max(0.0));
         island.set_level(level);
+    }
+    // The mouths follow the voice only while Nyx speaks; silent, they shut once.
+    let voice = if island.get_nyx() == NyxState::Speaking {
+        crate::speech::level()
+    } else {
+        0.0
+    };
+    if voice > 0.0 || island.get_voice() != 0.0 {
+        island.set_voice(girl::mouth(voice));
+    }
+    if let Some(sprite) = live.girl.borrow_mut().as_mut() {
+        sprite.speak(voice);
     }
     let shown = view(live);
     let drowsy = shown == IslandState::Panel && live.last_input.get().elapsed() >= DROWSY;

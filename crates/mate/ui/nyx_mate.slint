@@ -1,3 +1,5 @@
+import "../assets/fonts/PressStart2P-Regular.ttf";
+
 export global MatePalette {
     out property <color> ink: #141821;
     out property <color> navy: #3B4B7A;
@@ -144,6 +146,7 @@ component PixelArc {
 component Bubble inherits Rectangle {
     in property <string> text;
     in property <bool> reply;
+    in property <length> text-px: 1px;
     background: reply ? MatePalette.navy : MatePalette.paper;
     border-color: reply ? MatePalette.gold : MatePalette.navy;
     border-width: 2px;
@@ -157,7 +160,8 @@ component Bubble inherits Rectangle {
             text: root.text;
             wrap: word-wrap;
             color: root.reply ? MatePalette.paper : MatePalette.ink;
-            font-size: 12px;
+            font-family: "Press Start 2P";
+            font-size: 8 * root.text-px;
         }
     }
 }
@@ -175,7 +179,12 @@ export component NyxMate {
     in property <string> user-text;
     in property <string> reply-text;
     in property <length> bubble-width: 200px;
+    in property <length> text-px: 1px;
     callback clicked();
+    callback grabbed();
+    callback dragged();
+    callback dropped();
+    callback reset();
     in property <length> px: max(1, root.scale) * 1px;
     in property <length> head-room: 12 * root.cell;
     property <length> cell: max(1, Math.floor(root.frame-w / 32)) * root.px;
@@ -191,6 +200,7 @@ export component NyxMate {
             alignment: center;
             Bubble {
                 text: root.user-text;
+                text-px: root.text-px;
                 width: root.bubble-width;
                 min-height: 28px;
             }
@@ -199,6 +209,7 @@ export component NyxMate {
             alignment: center;
             Bubble {
                 text: root.reply-text;
+                text-px: root.text-px;
                 reply: true;
                 width: root.bubble-width;
                 min-height: 28px;
@@ -286,12 +297,27 @@ export component NyxMate {
                 }
                 if root.overlay.alert: PixelBang {
                     cell: root.cell;
-                    x: root.head-x + 7 * root.cell;
-                    y: root.head-y - 7 * root.cell;
+                    x: root.head-x + 10 * root.cell;
+                    y: root.head-y;
                 }
                 TouchArea {
+                    pointer-event(event) => {
+                        if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                            root.grabbed();
+                        } else if event.kind == PointerEventKind.cancel || (event.button == PointerEventButton.left && event.kind == PointerEventKind.up) {
+                            root.dropped();
+                        }
+                    }
+                    moved => {
+                        if self.pressed {
+                            root.dragged();
+                        }
+                    }
                     clicked => {
                         root.clicked();
+                    }
+                    double-clicked => {
+                        root.reset();
                     }
                 }
             }

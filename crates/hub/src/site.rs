@@ -55,6 +55,8 @@ const FILLERS: &[&str] = &[
 /// The most user names kept; more are ignored.
 const MAX_ALIASES: usize = 64;
 const MAX_URL: usize = 2048;
+/// The longest site name the settings page takes, in characters.
+const MAX_NAME: usize = 40;
 
 /// The user's own site names as `hub.json` seeds them; the user asked for this one.
 pub fn default_aliases() -> BTreeMap<String, String> {
@@ -117,6 +119,28 @@ pub fn heard(text: &str, aliases: &BTreeMap<String, String>) -> Option<String> {
         _ => return None,
     };
     url(&joined, aliases)
+}
+
+/// Adds the user's site `name` for `link` from the settings page, or says why it cannot.
+pub fn add(aliases: &mut BTreeMap<String, String>, name: &str, link: &str) -> Result<(), String> {
+    let name = name.trim();
+    if key(name).is_empty() {
+        return Err("Site adı boş olamaz.".into());
+    }
+    if name.chars().count() > MAX_NAME {
+        return Err(format!("Site adı en çok {MAX_NAME} harf olabilir."));
+    }
+    if aliases.keys().any(|alias| key(alias) == key(name)) {
+        return Err(format!("\"{name}\" adında bir site zaten var."));
+    }
+    if aliases.len() >= MAX_ALIASES {
+        return Err(format!("En çok {MAX_ALIASES} site eklenebilir."));
+    }
+    let link = checked_link(link).ok_or(
+        "Bağlantı https:// ile başlayan bir site adresi olmalı; http:// yalnız bu bilgisayar ve ev ağı için.",
+    )?;
+    aliases.insert(name.to_owned(), link);
+    Ok(())
 }
 
 /// `name` as a lower-case domain of at least two labels with an alphabetic top level, so no
@@ -186,6 +210,38 @@ mod tests {
 
     fn mine() -> BTreeMap<String, String> {
         default_aliases()
+    }
+
+    #[test]
+    fn the_settings_page_adds_only_checked_new_names() {
+        let mut sites = mine();
+        add(&mut sites, "  Okul ", "https://okul.edu.tr/giris").unwrap();
+        assert_eq!(sites["Okul"], "https://okul.edu.tr/giris");
+        assert_eq!(
+            url("okul", &sites).as_deref(),
+            Some("https://okul.edu.tr/giris")
+        );
+        add(&mut sites, "nas", "http://192.168.1.10:5000").unwrap();
+        for (name, link) in [
+            ("", "https://a.com"),
+            (" ' ", "https://a.com"),
+            ("SİTEM", "https://a.com"),
+            ("okul", "https://b.com"),
+            ("kötü", "http://example.com"),
+            ("kötü", "javascript:alert(1)"),
+            ("kötü", "https://169.254.169.254/"),
+            ("kötü", "https://a.com/<x>"),
+            ("kötü", ""),
+        ] {
+            let before = sites.clone();
+            assert!(add(&mut sites, name, link).is_err(), "{name} {link}");
+            assert_eq!(sites, before, "{name} {link}");
+        }
+        assert!(add(&mut sites, &"a".repeat(MAX_NAME + 1), "https://a.com").is_err());
+        let mut full: BTreeMap<String, String> = (0..MAX_ALIASES)
+            .map(|i| (format!("s{i}"), "https://a.com".to_owned()))
+            .collect();
+        assert!(add(&mut full, "yeni", "https://a.com").is_err());
     }
 
     #[test]

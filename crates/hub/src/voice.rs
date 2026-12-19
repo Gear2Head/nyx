@@ -707,11 +707,15 @@ pub fn guessed(ticket: u64, result: Result<Option<Action>, String>) {
     }
 }
 
-/// The user's site names from `hub.json`, as read at the start; no disk is touched on the UI
-/// thread while a command runs. shortcut: an edit of the file counts after a restart; reload
-/// it here once a settings page edits the names.
-fn sites() -> BTreeMap<String, String> {
+/// The user's site names from `hub.json`, as read at the start and changed on the settings page;
+/// no disk is touched on the UI thread while a command runs.
+pub fn sites() -> BTreeMap<String, String> {
     with(|s| s.sites.clone()).unwrap_or_else(site::default_aliases)
+}
+
+/// The settings page changed the site names; the next command uses them.
+pub fn set_sites(sites: BTreeMap<String, String>) {
+    with(|s| s.sites = Some(sites));
 }
 
 /// Repeats what was heard, so a misheard command shows why it failed.
