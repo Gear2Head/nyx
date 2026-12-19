@@ -516,28 +516,21 @@ component VolumePill {
         border-radius: root.width / 2;
         background: Ink.button;
     }
+    // A soft fill, so the light icon reads on it and on the track alike.
     if root.known: Rectangle {
         y: root.height - self.height;
         height: max(root.width, root.height * Island.volume / 100);
         border-radius: root.width / 2;
-        background: Ink.text;
+        background: #FFFFFF38;
         animate height { duration: Theme.calm ? 0ms : 100ms; easing: ease-out; }
-        Rectangle {
-            x: 5px;
-            y: 5px;
-            width: 10px;
-            height: 2px;
-            border-radius: 1px;
-            background: #0000004D;
-        }
     }
     Icon {
         x: 4px;
-        y: root.height - 17px;
+        y: root.height - 16px;
         width: 12px;
         height: 12px;
         glyph: Glyphs.speaker;
-        ink: root.known ? #141417 : Ink.quiet;
+        ink: root.known ? Ink.text : Ink.quiet;
         weight: 1.6px;
     }
     touch := TouchArea {
@@ -692,14 +685,6 @@ component Panel {
     Divider { x: 326px; }
 
     // Nyx, in the middle: a click wakes it to listen.
-    Rectangle {
-        x: 402px + (root.jumping ? 4px : 0);
-        y: 86px;
-        width: root.jumping ? 28px : 36px;
-        height: 5px;
-        border-radius: 2.5px;
-        background: #00000066;
-    }
     if root.mood == NyxState.listening: Rectangle {
         // shortcut: these follow a loop, not the microphone; feed the microphone's level once
         // voice runs inside the hub.
@@ -761,8 +746,8 @@ component Panel {
     // Clock and calendar
     // Geist, not the mono: the mono's colon sits in a full cell and splits the time.
     Label {
-        x: 524px;
-        width: 116px;
+        x: 520px;
+        width: 126px;
         base: 46px;
         horizontal-alignment: center;
         text: Island.clock;
@@ -771,8 +756,8 @@ component Panel {
         letter-spacing: -0.5px;
     }
     Label {
-        x: 524px;
-        width: 116px;
+        x: 520px;
+        width: 126px;
         base: 64px;
         horizontal-alignment: center;
         text: Island.date;
@@ -781,8 +766,8 @@ component Panel {
         font-weight: 500;
     }
     for name[i] in ["P", "S", "Ç", "P", "C", "C", "P"]: Label {
-        x: 526px + i * 16px;
-        width: 16px;
+        x: 520px + i * 18px;
+        width: 18px;
         base: 86px;
         horizontal-alignment: center;
         text: name;
@@ -791,26 +776,27 @@ component Panel {
         font-weight: 500;
     }
     for day[i] in Island.week: Rectangle {
-        x: 526px + i * 16px - 1px;
-        y: 93px;
-        width: 18px;
-        height: 18px;
-        border-radius: 9px;
+        // 18 px columns and a 16 px circle keep 4 px between it and its neighbours' figures.
+        x: 520px + i * 18px + 1px;
+        y: 94px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
         // Dark figures on the accent keep 4.5:1 whatever the album's colour is.
         background: i == Island.today ? Island.accent : transparent;
         Label {
             x: 0;
             width: parent.width;
-            base: 13px;
+            base: 11.5px;
             horizontal-alignment: center;
             text: "\{day}";
             color: i == Island.today ? Ink.surface : Ink.text;
-            font-size: 11px;
+            font-size: 10px;
             font-weight: i == Island.today ? 700 : 400;
             accessible-label: i == Island.today ? "Bugün \{day}" : "\{day}";
         }
     }
-    Divider { x: 650px; }
+    Divider { x: 654px; }
 
     // System: three rings; a click on them opens the details under the panel.
     for row[i] in [
@@ -937,7 +923,7 @@ component Panel {
         width: 20px;
         height: 88px;
     }
-    if vol.active: Mono {
+    if vol.active && Island.volume >= 0: Mono {
         x: 790px;
         width: 40px;
         base: 18px;
@@ -1075,7 +1061,7 @@ component Music {
     accessible-role: text;
     accessible-label: Island.playing ? "Çalıyor: \{Island.title}" : "Duraklatıldı: \{Island.title}";
     if Island.playing: Rectangle {
-        x: 6px;
+        x: 8px;
         y: 0;
         width: 8px;
         height: 8px;
@@ -1083,7 +1069,7 @@ component Music {
         background: Island.accent.with-alpha(0.3);
     }
     Rectangle {
-        x: 8px;
+        x: 10px;
         y: 2px;
         width: 4px;
         height: 4px;
@@ -1098,7 +1084,7 @@ component Music {
             : Theme.calm ? [0.5, 0.9, 0.7][i]
             : Island.level >= 0 ? clamp(Island.level * (0.55 + 0.45 * self.wave), 0, 1)
             : 0.25 + 0.5 * abs(sin(Island.tick * 26deg + i * 100deg));
-        x: 78px + i * 4px;
+        x: 80px + i * 4px;
         y: (8px - self.height) / 2;
         width: 2px;
         height: 1.5px + 4.5px * self.v;
