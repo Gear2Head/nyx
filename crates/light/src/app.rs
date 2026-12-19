@@ -226,6 +226,12 @@ pub struct App {
 
 thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
+    static REFRESHED: Cell<Option<fn()>> = const { Cell::new(None) };
+}
+
+/// Calls `f` on the main thread after every refresh, such as when a game starts or ends.
+pub fn on_refresh(f: fn()) {
+    REFRESHED.set(Some(f));
 }
 
 /// Runs `f` with the app, on the main thread and only while there is one.
@@ -426,6 +432,9 @@ impl App {
         }
         self.sync_mirror();
         self.schedule(&snap);
+        if let Some(refreshed) = REFRESHED.get() {
+            refreshed();
+        }
     }
 
     pub fn with_ui(&self, f: impl FnOnce(&Ui)) {

@@ -219,6 +219,21 @@ mod tests {
     }
 
     #[test]
+    fn library_without_a_folder_or_in_a_partial_one_is_reported() {
+        assert!(matches!(
+            ensure_library(Path::new("libvosk.dll")),
+            Err(VoiceError::Download(message)) if message.starts_with("üst klasör yok")
+        ));
+        let dir = std::env::temp_dir().join(format!("nyx-voice-lib-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("temp dir");
+        assert!(matches!(
+            ensure_library(&dir.join("libvosk.dll")),
+            Err(VoiceError::Download(message)) if message.contains("libvosk.dll yok")
+        ));
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
     fn folder_without_model_is_reported_not_overwritten() {
         let dir = std::env::temp_dir().join(format!("nyx-voice-partial-{}", std::process::id()));
         fs::create_dir_all(&dir).expect("temp dir");

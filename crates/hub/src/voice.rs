@@ -41,6 +41,12 @@ struct Speech {
     /// Counts engine starts, so events of a stopped engine are dropped.
     generation: u64,
     engine: Engine,
+    /// A `Voice::start` runs on its thread; no second one may start until it answers.
+    starting: bool,
+    /// libvosk and the model folder the engine runs on; errors about them stop it for good.
+    vosk: Option<(PathBuf, PathBuf)>,
+    /// A game was playing when the light last refreshed.
+    playing: bool,
     /// What the engine last said it does.
     heard: Option<State>,
     /// What Nyx shows.
@@ -57,6 +63,8 @@ struct Speech {
     download: Option<String>,
     /// The last problem the engine or a download reported.
     note: String,
+    /// Why the choice could not be kept, until a save works.
+    save_error: String,
     intents: Option<Intents>,
 }
 
@@ -76,6 +84,7 @@ pub fn start(prefs: PathBuf) {
         s.prefs = Some(prefs);
         s.on = on;
     });
+    app::on_refresh(game_changed);
     if on {
         launch();
     }
@@ -98,8 +107,8 @@ pub fn downloading() -> bool {
     with(|s| s.download.is_some())
 }
 
-/// Turns spoken commands on or off and keeps the choice.
-pub fn set_enabled(on: bool) -> Result<(), String> {
+/// Turns spoken commands on or off and keeps the choice; [`save_error`] says if it was not kept.
+pub fn set_enabled(on: bool) {
     let path = with(|s| {
         s.on = on;
         s.prefs.clone()
@@ -114,7 +123,15 @@ pub fn set_enabled(on: bool) -> Result<(), String> {
         prefs.voice = on;
         prefs.save(&path)
     });
-    saved.map_err(|e| format!("Seçim kaydedilemedi ({e}), Nyx yeniden açılınca eski haline döner."))
+    let error = saved.err().map_or_else(String::new, |e| {
+        format!("Seçim kaydedilemedi ({e}), Nyx yeniden açılınca eski haline döner.")
+    });
+    with(|s| s.save_error = error);
+}
+
+/// Why the last choice could not be kept, empty once a save worked.
+pub fn save_error() -> String {
+    with(|s| s.save_error.clone())
 }
 
 /// What the settings page says about the engine.
@@ -153,14 +170,23 @@ fn launch() {
         c.whisper.model.is_file() && c.whisper.server.is_file() && c.vad.model.is_file()
     });
     let generation = with(|s| {
-        if s.voice.is_some() || s.engine == Engine::Starting {
+        if s.voice.is_some() || s.starting {
             return None;
         }
         s.whisper = whisper;
+        s.note.clear();
         s.generation += 1;
+        s.starting = present;
+        s.vosk = Some((config.library.clone(), config.model_dir.clone()));
         Some(s.generation)
     });
-    let Some(generation) = generation else { return };
+    let Some(generation) = generation else {
+        // The start under way is taken once it answers, if voice is still on then.
+        if with(|s| s.starting) {
+            engine(Engine::Starting);
+        }
+        return;
+    };
     if !present {
         return engine(Engine::Missing);
     }
@@ -180,13 +206,23 @@ fn launch() {
             }
             Err(e) => {
                 let _ = slint::invoke_from_event_loop(move || {
-                    if with(|s| s.generation) == generation {
-                        engine(Engine::Failed(e.to_string()));
-                    }
+                    let on = with(|s| {
+                        s.starting = false;
+                        if s.on {
+                            s.generation = generation;
+                        }
+                        s.on
+                    });
+                    engine(if on {
+                        Engine::Failed(e.to_string())
+                    } else {
+                        Engine::Off
+                    });
                 });
             }
         });
     if let Err(e) = spawned {
+        with(|s| s.starting = false);
         engine(Engine::Failed(e.to_string()));
     }
 }
@@ -215,8 +251,17 @@ fn engine(engine: Engine) {
     crate::shell::voice_changed();
 }
 
+/// Takes the engine a start brought, unless voice was turned off meanwhile. Turned off and on
+/// again, this start counts as the new one.
 fn adopt(generation: u64, voice: Voice) {
-    let stale = with(|s| s.generation != generation || !s.on);
+    let stale = with(|s| {
+        s.starting = false;
+        let stale = !s.on || s.voice.is_some();
+        if !stale {
+            s.generation = generation;
+        }
+        stale
+    });
     if stale {
         let _ = thread::Builder::new()
             .name("nyx-voice-stop".into())
@@ -280,21 +325,33 @@ fn heard(generation: u64, event: Event) {
             }
         }
         Event::Error(error) => {
-            let fatal = matches!(
-                error,
-                VoiceError::Audio(_)
-                    | VoiceError::Decode
-                    | VoiceError::Grammar
-                    | VoiceError::Thread(_)
-                    | VoiceError::ModelMissing(_)
-                    | VoiceError::LibraryMissing(_)
-                    | VoiceError::ModelLoad(_)
-            );
             let note: String = error.to_string().chars().take(MAX_NOTE).collect();
-            with(|s| s.note = note);
+            let fatal = with(|s| {
+                let vosk = |path: &PathBuf| {
+                    s.vosk
+                        .as_ref()
+                        .is_some_and(|(library, model)| path == library || path == model)
+                };
+                // Whisper and Silero only fall back to Vosk, and the microphone is reopened.
+                let fatal = match &error {
+                    VoiceError::Grammar | VoiceError::Thread(_) => true,
+                    VoiceError::ModelMissing(path)
+                    | VoiceError::LibraryMissing(path)
+                    | VoiceError::ModelLoad(path) => vosk(path),
+                    _ => false,
+                };
+                if fatal {
+                    s.engine = Engine::Failed(note.clone());
+                } else {
+                    s.note = note;
+                }
+                fatal
+            });
             crate::shell::voice_changed();
-            if fatal && matches!(mood(), Some(NyxState::Listening | NyxState::Thinking)) {
-                show(NyxState::Error, "Ses alınamadı.", true);
+            if fatal {
+                show(NyxState::Error, "Ses motoru çalışmıyor.", true);
+            } else if matches!(error, VoiceError::Audio(_)) {
+                show(NyxState::Error, "Mikrofon açılamadı.", true);
             }
         }
     }
@@ -309,8 +366,10 @@ fn respond(text: &str) {
     let scenes = scenes();
     let found = with(|s| {
         let intents = s.intents.get_or_insert_with(Intents::builtin);
-        // Values the matcher refuses only keep scenes from being matched by voice.
-        let _ = intents.set_query_values("scene.apply", &scenes);
+        // Only more than its limit of values is refused; scenes() stays far below it.
+        if let Err(e) = intents.set_query_values("scene.apply", &scenes) {
+            s.note = format!("Sahneler sesle seçilemiyor: {e}");
+        }
         intents.match_text(text)
     });
     let Some(found) = found else {
@@ -389,13 +448,16 @@ pub fn mic() {
         Cancel,
     }
     let click = with(|s| {
-        let Some(voice) = &s.voice else {
-            return Click::Unavailable(match s.engine {
-                _ if !s.on => "Sesli komut kapalı.",
-                Engine::Missing => "Ses modeli yok; Ayarlar'dan indir.",
-                Engine::Starting => "Ses motoru açılıyor…",
-                _ => "Ses motoru çalışmıyor.",
-            });
+        let voice = match (&s.voice, &s.engine) {
+            (Some(voice), Engine::Running) => voice,
+            _ => {
+                return Click::Unavailable(match s.engine {
+                    _ if !s.on => "Sesli komut kapalı.",
+                    Engine::Missing => "Ses modeli yok; Ayarlar'dan indir.",
+                    Engine::Starting => "Ses motoru açılıyor…",
+                    _ => "Ses motoru çalışmıyor.",
+                });
+            }
         };
         let busy = matches!(s.heard, Some(State::Listening | State::Processing));
         if busy || matches!(s.mood, Some(NyxState::Thinking)) {
@@ -406,6 +468,8 @@ pub fn mic() {
             Click::Cancel
         } else {
             voice.listen();
+            // A Kübra wake whose cancel is still on its way must not drop this command.
+            s.ignoring = false;
             Click::Listen
         }
     });
@@ -421,12 +485,23 @@ pub fn covered(covered: bool) {
     gpu(!covered);
 }
 
+/// The light refreshed; a game that started or ended moves whisper off or back on the GPU.
+fn game_changed() {
+    let playing = game_playing();
+    if with(|s| std::mem::replace(&mut s.playing, playing)) != playing {
+        gpu(!island::covered_now());
+    }
+}
+
+fn game_playing() -> bool {
+    app::with(|app| app.with_game(|g| g.live().playing))
+        .flatten()
+        .unwrap_or(false)
+}
+
 /// Whisper takes the GPU only while no game plays and nothing full-screen is in front.
 fn gpu(free: bool) {
-    let playing = app::with(|app| app.with_game(|g| g.live().playing))
-        .flatten()
-        .unwrap_or(false);
-    let want = free && !playing;
+    let want = free && !game_playing();
     with(|s| {
         if let Some(voice) = &s.voice
             && s.gpu != Some(want)
@@ -487,15 +562,15 @@ pub fn download() {
 }
 
 fn downloaded(result: Result<(), String>) {
+    let note: String = match &result {
+        Ok(()) => String::new(),
+        Err(why) => format!("İndirilemedi: {why}")
+            .chars()
+            .take(MAX_NOTE)
+            .collect(),
+    };
     let start = with(|s| {
         s.download = None;
-        s.note = match &result {
-            Ok(()) => String::new(),
-            Err(why) => format!("İndirilemedi: {why}")
-                .chars()
-                .take(MAX_NOTE)
-                .collect(),
-        };
         s.on && s.voice.is_none()
     });
     if start {
@@ -507,6 +582,8 @@ fn downloaded(result: Result<(), String>) {
         });
         launch();
     }
+    // After the start, which clears older notes.
+    with(|s| s.note = note);
     crate::shell::voice_changed();
 }
 
@@ -532,6 +609,89 @@ mod tests {
         with(|s| s.download = Some("Türkçe model indiriliyor (2/3)…".into()));
         assert!(status().starts_with("Türkçe model"));
         with(|s| *s = Speech::default());
+    }
+
+    fn reset() {
+        with(|s| *s = Speech::default());
+    }
+
+    fn said(text: &str) -> Event {
+        Event::Utterance {
+            text: text.into(),
+            by: nyx_voice::Trigger::Wake,
+            confidence: 1.0,
+            audio_ms: 900,
+        }
+    }
+
+    #[test]
+    fn kubra_is_refused_and_her_command_dropped() {
+        reset();
+        with(|s| {
+            s.on = true;
+            s.generation = 3;
+        });
+        heard(2, Event::State(State::Listening));
+        assert_eq!(mood(), None, "a stopped engine's event");
+        heard(
+            3,
+            Event::Wake {
+                word: WakeWord::Kubra,
+                confidence: 1.0,
+                at: std::time::Instant::now(),
+            },
+        );
+        assert_eq!(mood(), Some(NyxState::Error));
+        heard(3, Event::State(State::Listening));
+        heard(3, said("saat kaç"));
+        assert_eq!(mood(), Some(NyxState::Error), "her command never runs");
+        heard(3, Event::State(State::Idle));
+        assert!(!with(|s| s.ignoring));
+        heard(3, Event::State(State::Listening));
+        assert_eq!(mood(), Some(NyxState::Listening));
+        heard(3, said("saat kaç"));
+        assert_eq!(mood(), Some(NyxState::Happy));
+        heard(3, said("bugün hava nasıl acaba"));
+        assert_eq!(mood(), Some(NyxState::Error));
+        reset();
+    }
+
+    #[test]
+    fn engine_errors_stop_it_only_when_vosk_is_gone() {
+        reset();
+        let (library, model) = (
+            PathBuf::from(r"C:\m\libvosk.dll"),
+            PathBuf::from(r"C:\m\model"),
+        );
+        with(|s| {
+            s.on = true;
+            s.engine = Engine::Running;
+            s.vosk = Some((library, model.clone()));
+        });
+        heard(0, Event::Error(VoiceError::Whisper("kapandı".into())));
+        assert_eq!(with(|s| s.engine.clone()), Engine::Running);
+        assert_eq!(mood(), None);
+        assert!(status().contains("kapandı"));
+        heard(0, Event::Error(VoiceError::ModelLoad(model)));
+        assert!(matches!(with(|s| s.engine.clone()), Engine::Failed(_)));
+        assert_eq!(mood(), Some(NyxState::Error));
+        assert!(status().starts_with("Başlatılamadı"));
+        reset();
+    }
+
+    #[test]
+    fn the_listen_button_says_why_it_cannot_listen() {
+        reset();
+        mic();
+        assert_eq!(mood(), Some(NyxState::Error), "voice is off");
+        with(|s| {
+            s.on = true;
+            s.engine = Engine::Missing;
+        });
+        mic();
+        assert_eq!(mood(), Some(NyxState::Error));
+        assert!(scenes().is_empty(), "no light, no scenes");
+        reset();
     }
 
     #[test]

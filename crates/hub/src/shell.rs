@@ -128,12 +128,9 @@ fn bind(window: &AppWindow) {
     show_voice(&hub);
     let weak = window.as_weak();
     hub.on_set_voice(move |on| {
-        let result = voice::set_enabled(on);
-        let Some(window) = weak.upgrade() else { return };
-        let hub = window.global::<Hub>();
-        show_voice(&hub);
-        if let Err(e) = result {
-            hub.set_voice_note(e.into());
+        voice::set_enabled(on);
+        if let Some(window) = weak.upgrade() {
+            show_voice(&window.global::<Hub>());
         }
     });
     hub.on_download_voice(voice::download);
@@ -170,7 +167,7 @@ fn show_voice(hub: &Hub) {
     hub.set_voice(voice::enabled());
     hub.set_voice_hotkey(voice::HOTKEY.into());
     hub.set_voice_status(voice::status().into());
-    hub.set_voice_note("".into());
+    hub.set_voice_note(voice::save_error().into());
     hub.set_voice_downloading(voice::downloading());
 }
 

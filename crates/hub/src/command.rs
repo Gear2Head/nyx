@@ -250,30 +250,23 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
             Media::Next => island::media(Button::Next, None),
             Media::Previous => island::media(Button::Previous, None),
         }),
-        Action::Volume(delta) => {
-            later(ticket, move || {
-                island::volume::step(delta)
-                    .map(|percent| format!("Ses %{percent}."))
-                    .map_err(|why| format!("Ses değiştirilemedi: {why}"))
-            });
-            Outcome::Running
-        }
-        Action::Open(target) => {
-            later(ticket, move || {
-                shell_open(target.open)
-                    .map(|()| reply)
-                    .map_err(|why| format!("Açılamadı: {why}"))
-            });
-            Outcome::Running
-        }
+        Action::Volume(delta) => later(ticket, move || {
+            island::volume::step(delta)
+                .map(|percent| format!("Ses %{percent}."))
+                .map_err(|why| format!("Ses değiştirilemedi: {why}"))
+        }),
+        Action::Open(target) => later(ticket, move || {
+            shell_open(target.open)
+                .map(|()| reply)
+                .map_err(|why| format!("Açılamadı: {why}"))
+        }),
         Action::Search(site, query) => {
             let target = search_target(site, &query);
             later(ticket, move || {
                 shell_open(&target)
                     .map(|()| reply)
                     .map_err(|why| format!("Açılamadı: {why}"))
-            });
-            Outcome::Running
+            })
         }
         Action::Time => {
             let now = island::clock::now();
@@ -311,8 +304,8 @@ fn flashes(actions: &[LightAction]) -> bool {
     })
 }
 
-/// Runs `job` on its own thread and hands the result to the main thread.
-fn later(ticket: u64, job: impl FnOnce() -> Result<String, String> + Send + 'static) {
+/// Runs `job` on its own thread, which hands the result to the main thread.
+fn later(ticket: u64, job: impl FnOnce() -> Result<String, String> + Send + 'static) -> Outcome {
     let spawned = std::thread::Builder::new()
         .name("nyx-command".into())
         .spawn(move || {
@@ -320,8 +313,9 @@ fn later(ticket: u64, job: impl FnOnce() -> Result<String, String> + Send + 'sta
             // Fails only while the app quits.
             let _ = slint::invoke_from_event_loop(move || crate::voice::finish(ticket, result));
         });
-    if let Err(e) = spawned {
-        crate::voice::finish(ticket, Err(format!("Başlatılamadı: {e}")));
+    match spawned {
+        Ok(_) => Outcome::Running,
+        Err(e) => Outcome::Failed(format!("Başlatılamadı: {e}")),
     }
 }
 
@@ -494,6 +488,36 @@ mod tests {
             "spotify:search:Sezen%20Aksu"
         );
         assert_eq!(encode("aZ09-._~"), "aZ09-._~");
+    }
+
+    #[test]
+    fn run_answers_honestly_without_the_light_or_the_island() {
+        assert!(
+            matches!(run(Action::Time, String::new(), 0), Outcome::Done(t) if t.starts_with("Saat ") && t.ends_with('.') && t.chars().count() == 11)
+        );
+        assert_eq!(
+            run(Action::Stop, "Tamam durdum.".into(), 0),
+            Outcome::Done("Tamam durdum.".into())
+        );
+        let away = Outcome::Failed("Işık şu an Lantern'de.".into());
+        assert_eq!(run(Action::Power(true), "x".into(), 0), away);
+        assert_eq!(run(Action::Mode(Mode::Off), "x".into(), 0), away);
+        assert_eq!(run(Action::Scene("s1".into()), "x".into(), 0), away);
+        assert_eq!(
+            run(Action::Media(Media::Play), "x".into(), 0),
+            Outcome::Failed("Medya için dinamik adayı aç.".into())
+        );
+    }
+
+    #[test]
+    fn flashing_scenes_are_told_apart() {
+        let strobe = LightAction::Gradient {
+            colors: Vec::new(),
+            period_seconds: 1,
+            style: GradientStyle::Strobe,
+        };
+        assert!(flashes(&[LightAction::Power { on: true }, strobe]));
+        assert!(!flashes(&[LightAction::Brightness { percent: 40 }]));
     }
 
     #[test]
