@@ -53,7 +53,7 @@ const STRIP: (f32, f32) = (240.0, 10.0);
 /// How far outside the panel the pointer may wander before it closes, in DIP.
 const MARGIN: f32 = 12.0;
 /// Room for the drop shadow beside and under the box, in DIP.
-const SHADOW: (f32, f32) = (16.0, 20.0);
+const SHADOW: (f32, f32) = (20.0, 26.0);
 /// The old content fades out this fast before the new one comes.
 const CONTENT_OUT: Duration = Duration::from_millis(100);
 /// The new content fades in this long once the box is 60 % wide.
@@ -479,19 +479,49 @@ fn lean(live: &Live, on: bool) {
 fn show_view(live: &Live, next: i32) {
     live.heading.set(next);
     let island = live.window.global::<Island>();
-    match live.reveal.get() {
-        Some(Reveal::Out { start, .. }) => live.reveal.set(Some(Reveal::Out { start, next })),
-        _ if island.get_view() == next => {}
-        _ if island.get_view() == 0 || island.get_content() <= 0.0 => {
-            island.set_view(next);
+    let (reveal, now) = retarget(
+        live.reveal.get(),
+        island.get_view(),
+        island.get_content(),
+        next,
+        Instant::now(),
+    );
+    if let Some((view, content)) = now {
+        island.set_view(view);
+        island.set_content(content);
+    }
+    live.reveal.set(reveal);
+}
+
+/// How the content heads for `next` from the view shown with its opacity: what reveals it, and
+/// the view and opacity to set at once, if any. A running fade-out only changes its goal; empty
+/// or clear content is swapped at once.
+fn retarget(
+    reveal: Option<Reveal>,
+    shown: i32,
+    content: f32,
+    next: i32,
+    now: Instant,
+) -> (Option<Reveal>, Option<(i32, f32)>) {
+    match reveal {
+        Some(Reveal::Out { start, .. }) => (Some(Reveal::Out { start, next }), None),
+        _ if shown == next => (reveal, None),
+        _ if shown == 0 || content <= 0.0 => {
             let empty = next == 0;
-            island.set_content(if empty { 1.0 } else { 0.0 });
-            live.reveal.set((!empty).then_some(Reveal::Wait));
+            let content = if empty { 1.0 } else { 0.0 };
+            ((!empty).then_some(Reveal::Wait), Some((next, content)))
         }
-        _ => live.reveal.set(Some(Reveal::Out {
-            start: Instant::now(),
-            next,
-        })),
+        _ => (Some(Reveal::Out { start: now, next }), None),
+    }
+}
+
+/// Whether a box `width` wide is far enough on its way to `target` for the new content: 60 % of
+/// the target when it grows, within a quarter of it when it shrinks.
+fn ready(width: f32, target: f32) -> bool {
+    if width <= target {
+        width >= 0.6 * target
+    } else {
+        width <= 1.25 * target
     }
 }
 
@@ -532,6 +562,15 @@ fn fold(live: &Live, open: bool) {
         if open {
             motion.snap();
         }
+    }
+    // Hidden for a full-screen app, nothing is seen: land at once instead of running frames.
+    if !open && front::covered() {
+        motion.snap();
+        live.fade.set(None);
+        live.reveal.set(None);
+        island.set_view(index(target));
+        island.set_content(1.0);
+        island.set_fade(1.0);
     }
     live.motion.set(motion);
     run_frames(live);
@@ -580,7 +619,7 @@ fn frame(live: &Live) -> bool {
     let mut moving = !live.calm && motion.advance(elapsed);
     if let Some(reveal) = live.reveal.get() {
         let target = motion.target();
-        let wide = motion.shape().width >= 0.6 * target.width;
+        let wide = ready(motion.shape().width, target.width);
         let (next, content, view) = reveal.advance(now, wide);
         let island = live.window.global::<Island>();
         if let Some(view) = view {
@@ -977,11 +1016,11 @@ mod tests {
 
     #[test]
     fn the_strip_widens_the_notch_but_not_the_panel() {
-        assert_eq!(outline(NOTCH, true), (240.0, 26.0));
-        assert_eq!(outline(NOTCH, false), (158.0, 26.0));
-        assert_eq!(outline(PANEL, false), (896.0, 156.0));
-        assert_eq!(outline(PANEL, true), (896.0, 156.0));
-        assert_eq!(outline(COMPACT, true), (450.0, 62.0));
+        assert_eq!(outline(NOTCH, true), (240.0, 32.0));
+        assert_eq!(outline(NOTCH, false), (166.0, 32.0));
+        assert_eq!(outline(PANEL, false), (904.0, 162.0));
+        assert_eq!(outline(PANEL, true), (904.0, 162.0));
+        assert_eq!(outline(COMPACT, true), (458.0, 68.0));
         assert_eq!(
             outline(PANEL_TALL, false),
             layered::MAX_BOX,
@@ -1036,5 +1075,46 @@ mod tests {
             "1 − (1 − t)³, got {content}"
         );
         assert_eq!(fade_in.advance(ms(190), true), (None, 1.0, None));
+    }
+
+    #[test]
+    fn a_new_view_swaps_clear_content_and_fades_out_shown_content() {
+        let t0 = Instant::now();
+        let out = |next| Some(Reveal::Out { start: t0, next });
+        assert_eq!(
+            retarget(None, 0, 1.0, 3, t0),
+            (Some(Reveal::Wait), Some((3, 0.0)))
+        );
+        assert_eq!(
+            retarget(None, 1, 0.0, 0, t0),
+            (None, Some((0, 1.0))),
+            "clear to the notch"
+        );
+        assert_eq!(
+            retarget(None, 1, 1.0, 3, t0),
+            (out(3), None),
+            "shown content goes first"
+        );
+        let later = t0 + Duration::from_millis(40);
+        assert_eq!(
+            retarget(out(3), 1, 0.5, 4, later),
+            (out(4), None),
+            "only the goal changes"
+        );
+        let wait = Some(Reveal::Wait);
+        assert_eq!(
+            retarget(wait, 3, 0.0, 3, t0),
+            (wait, None),
+            "already heading there"
+        );
+    }
+
+    #[test]
+    fn content_waits_for_the_box_both_ways() {
+        assert!(!ready(400.0, 840.0));
+        assert!(ready(505.0, 840.0), "60 % grown");
+        assert!(!ready(400.0, 100.0), "far too wide for the notch");
+        assert!(ready(125.0, 100.0), "within a quarter");
+        assert!(ready(100.0, 100.0));
     }
 }

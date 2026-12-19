@@ -49,7 +49,9 @@ impl Rest {
             self.show = None;
             return None;
         }
+        // The panel or a game is in front: a moment shown now would only come back after it.
         if quiet {
+            self.show = None;
             return None;
         }
         // A change while music runs is only a change; from silence it is a start.
@@ -133,6 +135,15 @@ mod tests {
         );
         assert_eq!(rest.view(), Music);
         assert_eq!(rest.media(true, true, true, true), None);
+        let mut rest = Rest::default();
+        rest.media(true, true, true, false);
+        assert_eq!(rest.view(), Compact);
+        rest.media(true, true, false, true);
+        assert_eq!(
+            rest.view(),
+            Music,
+            "the panel opened over the bar: it is gone"
+        );
         let mut rest = Rest::default();
         rest.media(true, true, true, false);
         rest.hide();

@@ -200,18 +200,18 @@ fn fill(i: &Island<'_>, media: bool) {
     ])));
     i.set_today(5);
     i.set_clock("21:47".into());
-    i.set_cpu("34%".into());
+    i.set_cpu("%34".into());
     i.set_cpu_level(0);
     i.set_cpu_share(0.34);
     i.set_ghz("3,9 GHz".into());
-    i.set_ram("62%".into());
+    i.set_ram("%62".into());
     i.set_ram_level(1);
     i.set_ram_share(0.62);
-    i.set_ram_detail("9.9/16 GB".into());
-    i.set_disk("91%".into());
+    i.set_ram_detail("9,9/16 GB".into());
+    i.set_disk("%91".into());
     i.set_disk_level(2);
     i.set_disk_share(0.91);
-    i.set_disk_detail("C: 456/500".into());
+    i.set_disk_detail("C: 456/500 GB".into());
     i.set_volume(64);
     i.set_accent(Color::from_rgb_u8(0xE4, 0x5A, 0x6A));
 }
@@ -374,7 +374,7 @@ fn island_shots() {
         while m.advance(Duration::from_micros(16_667)) || reveal.is_some() {
             t += 1;
             if let Some(r) = reveal {
-                let wide = m.shape().width >= 0.6 * to.width;
+                let wide = super::ready(m.shape().width, to.width);
                 let (next, c, _) = r.advance(t0 + Duration::from_micros(16_667 * t), wide);
                 reveal = next;
                 content = c;

@@ -295,6 +295,19 @@ mod tests {
     }
 
     #[test]
+    fn the_lean_settles_without_a_bounce_and_targets_follow_the_aim() {
+        let mut motion = Motion::at(NOTCH);
+        motion.lean(NOTCH_LEAN);
+        assert_eq!(motion.target(), NOTCH_LEAN);
+        let (time, peak) = run(&mut motion, Duration::from_secs(1));
+        assert!(peak <= NOTCH_LEAN.width + 0.5, "peak {peak}");
+        assert!(time < Duration::from_millis(400), "took {time:?}");
+        assert_eq!(motion.shape(), NOTCH_LEAN);
+        motion.aim(PANEL, true);
+        assert_eq!(motion.target(), PANEL);
+    }
+
+    #[test]
     fn curves_stay_inside_the_box() {
         let flat = Shape {
             width: 30.0,

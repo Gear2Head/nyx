@@ -21,10 +21,14 @@ use windows::Win32::{
 };
 
 const EVERY: Duration = Duration::from_millis(50);
+/// After the speakers went away, try again this often and this many times.
+const RETRY: Duration = Duration::from_secs(1);
+const RETRIES: u32 = 30;
 
 /// The peak of everything the speakers play, not only the player.
 // shortcut: the whole endpoint's peak; ask the player's own audio session if other sounds ever
-// move the bars too much. It also stays on the speakers it found until it is started again.
+// move the bars too much. It moves to new default speakers only when the old ones go away;
+// listen to IMMNotificationClient if a plain switch ever leaves the bars still.
 pub struct Meter {
     /// The last peak as `f32` bits; NaN until the first reading or after a failure.
     peak: Arc<AtomicU32>,
@@ -61,8 +65,15 @@ fn run(peak: &AtomicU32, stop: &AtomicBool) {
     if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
         return;
     }
-    // A failure leaves NaN, and the bars fall back to their calm loop.
-    let _ = read(peak, stop);
+    // A failure leaves NaN, and the bars fall back to their calm loop. Unplugged or switched
+    // speakers fail the reads, so it opens the new default again, a bounded number of times.
+    for _ in 0..=RETRIES {
+        if read(peak, stop).is_ok() || stop.load(Ordering::Relaxed) {
+            break;
+        }
+        peak.store(f32::NAN.to_bits(), Ordering::Relaxed);
+        std::thread::sleep(RETRY);
+    }
     peak.store(f32::NAN.to_bits(), Ordering::Relaxed);
     // SAFETY: pairs the successful CoInitializeEx above; every COM object is gone by now.
     unsafe { CoUninitialize() };
