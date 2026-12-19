@@ -2773,6 +2773,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nyx-mate"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "serde",
+ "serde_json",
+ "slint",
+ "slint-build",
+]
+
+[[package]]
 name = "nyx-voice"
 version = "0.1.0"
 dependencies = [

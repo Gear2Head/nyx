@@ -1,0 +1,15 @@
+{
+  "frame_w": 32,
+  "frame_h": 32,
+  "fps": 12,
+  "states": {
+    "idle": { "row": 0, "frames": 4, "loop": true, "ms": [1800, 70, 70, 70], "bounds": [6, 6, 20, 26] },
+    "walking": { "row": 1, "frames": 4, "loop": true, "ms": [160, 140, 160, 140], "bounds": [4, 6, 22, 26] },
+    "listening": { "row": 2, "frames": 3, "loop": true, "ms": [220, 220, 220], "bounds": [0, 5, 32, 27] },
+    "thinking": { "row": 3, "frames": 3, "loop": true, "ms": [260, 260, 260], "bounds": [2, 4, 29, 28] },
+    "talking": { "row": 4, "frames": 3, "loop": true, "ms": [140, 140, 180], "bounds": [6, 6, 23, 26] },
+    "sleeping": { "row": 5, "frames": 3, "loop": true, "ms": [520, 520, 520], "bounds": [1, 0, 31, 31] },
+    "playful": { "row": 6, "frames": 3, "loop": true, "ms": [130, 200, 160], "bounds": [0, 0, 32, 32] },
+    "surprised": { "row": 7, "frames": 2, "loop": false, "ms": [160, 380], "bounds": [3, 0, 28, 32] }
+  }
+}
