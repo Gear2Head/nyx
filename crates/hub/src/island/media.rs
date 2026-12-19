@@ -35,6 +35,8 @@ pub struct Playing {
     pub can_previous: bool,
     pub can_toggle: bool,
     pub can_next: bool,
+    /// The player lets the position be changed.
+    pub can_seek: bool,
     /// How far the track is, when it was read.
     pub position: Duration,
     /// Zero when the player does not say.
@@ -62,8 +64,8 @@ pub struct Facts {
     pub status: Status,
     pub title: String,
     pub artist: String,
-    /// Previous, play or pause, next.
-    pub controls: [bool; 3],
+    /// Previous, play or pause, next, seek.
+    pub controls: [bool; 4],
     /// Position and length.
     pub timeline: (Duration, Duration),
 }
@@ -71,7 +73,7 @@ pub struct Facts {
 /// A closed session or one without a title has nothing to show.
 pub fn playing(facts: Option<Facts>) -> Option<Playing> {
     let facts = facts.filter(|f| f.status != Status::Closed && !f.title.trim().is_empty())?;
-    let [can_previous, can_toggle, can_next] = facts.controls;
+    let [can_previous, can_toggle, can_next, can_seek] = facts.controls;
     let (position, length) = facts.timeline;
     Some(Playing {
         position: position.min(length),
@@ -82,6 +84,7 @@ pub fn playing(facts: Option<Facts>) -> Option<Playing> {
         can_previous,
         can_toggle,
         can_next,
+        can_seek,
     })
 }
 
@@ -91,6 +94,8 @@ enum Job {
     /// The session's track or playback changed.
     Read,
     Press(Button),
+    /// Moves the track to this share of its length.
+    Seek(f32),
     Stop,
 }
 
@@ -131,6 +136,11 @@ impl Media {
     pub fn press(&self, button: Button) {
         // Fails only once the thread has ended, and then there is no session to press.
         let _ = self.jobs.send(Job::Press(button));
+    }
+
+    /// Moves the track to `share` of its length, 0 to 1.
+    pub fn seek(&self, share: f32) {
+        let _ = self.jobs.send(Job::Seek(share));
     }
 }
 
@@ -199,12 +209,13 @@ fn listen(inbox: &Receiver<Job>, me: &Sender<Job>, deliver: impl Fn(Update)) {
     let mut next = Some(Job::Session);
     'jobs: while let Some(job) = next {
         // Events come in bursts; one read answers them all.
-        let (mut session, mut read, mut presses) = (false, false, Vec::new());
+        let (mut session, mut read, mut presses, mut seek) = (false, false, Vec::new(), None);
         for job in std::iter::once(job).chain(inbox.try_iter()) {
             match job {
                 Job::Session => session = true,
                 Job::Read => read = true,
                 Job::Press(button) => presses.push(button),
+                Job::Seek(share) => seek = Some(share),
                 Job::Stop => break 'jobs,
             }
         }
@@ -219,6 +230,12 @@ fn listen(inbox: &Receiver<Job>, me: &Sender<Job>, deliver: impl Fn(Update)) {
         if let Some(w) = &watched {
             for button in presses {
                 press(&w.session, button);
+            }
+            // The player may not report its new position, or may refuse it; either way the
+            // island shows where it really is.
+            if let Some(share) = seek {
+                seek_to(&w.session, share);
+                read = true;
             }
         }
         if read {
@@ -264,6 +281,7 @@ fn describe(session: Option<&Session>) -> (Option<Playing>, Option<Properties>) 
                 controls.IsPreviousEnabled().unwrap_or(false),
                 controls.IsPlayPauseToggleEnabled().unwrap_or(false),
                 controls.IsNextEnabled().unwrap_or(false),
+                controls.IsPlaybackPositionEnabled().unwrap_or(false),
             ],
             timeline: session
                 .GetTimelineProperties()
@@ -290,7 +308,8 @@ fn describe(session: Option<&Session>) -> (Option<Playing>, Option<Properties>) 
 
 /// Position and length from the player's numbers in 100 ns ticks. A playing track moved on by
 /// `age` since the player last reported; a paused one did not.
-// shortcut: read at play, pause and track changes only, so a seek shows at the next of those;
+// shortcut: read at play, pause, track changes and the island's own seeks only, so a seek made in
+// the player shows at the next of those;
 // subscribe to TimelinePropertiesChanged if that ever feels late.
 fn timeline(start: i64, end: i64, position: i64, age: i64, playing: bool) -> (Duration, Duration) {
     let length = end.saturating_sub(start).max(0);
@@ -316,6 +335,34 @@ fn press(session: &Session, button: Button) {
     };
     // The player refuses quietly when it cannot; its next event shows the real state.
     let _ = pressed.and_then(|op| op.join());
+}
+
+/// Asks the player to move to `share` of the track. It refuses quietly when it cannot; the read
+/// after it shows where the track really is.
+fn seek_to(session: &Session, share: f32) {
+    let target = session.GetTimelineProperties().ok().and_then(|t| {
+        position(
+            t.StartTime().ok()?.duration,
+            t.EndTime().ok()?.duration,
+            share,
+        )
+    });
+    if let Some(target) = target {
+        let _ = session
+            .TryChangePlaybackPositionAsync(target)
+            .and_then(|op| op.join());
+    }
+}
+
+/// The player's position in 100 ns ticks for `share` of a track from `start` to `end`; `None`
+/// when the track has no length or the share is not a number.
+fn position(start: i64, end: i64, share: f32) -> Option<i64> {
+    let length = end.saturating_sub(start);
+    if length <= 0 || !share.is_finite() {
+        return None;
+    }
+    let share = f64::from(share.clamp(0.0, 1.0));
+    Some(start.saturating_add((length as f64 * share).round() as i64))
 }
 
 /// The cover, made small. A missing or unreadable one only leaves the frame empty.
@@ -427,7 +474,7 @@ mod tests {
             status,
             title: title.into(),
             artist: " Sanatçı ".into(),
-            controls: [false, true, true],
+            controls: [false, true, true, true],
             timeline: (Duration::from_secs(41), Duration::from_secs(184)),
         })
     }
@@ -453,6 +500,7 @@ mod tests {
                 can_previous: false,
                 can_toggle: true,
                 can_next: true,
+                can_seek: true,
                 position: Duration::from_secs(41),
                 length: Duration::from_secs(184),
             }
@@ -505,6 +553,18 @@ mod tests {
             timeline(0, i64::MAX, 0, 0, false).1 > Duration::ZERO,
             "a huge length does not wrap"
         );
+    }
+
+    #[test]
+    fn seeking_maps_the_share_to_the_players_ticks() {
+        let s = 10_000_000;
+        assert_eq!(position(0, 200 * s, 0.25), Some(50 * s));
+        assert_eq!(position(5 * s, 15 * s, 0.5), Some(10 * s), "from the start");
+        assert_eq!(position(0, 100 * s, 1.7), Some(100 * s), "held at the end");
+        assert_eq!(position(0, 100 * s, -1.0), Some(0));
+        assert_eq!(position(0, 0, 0.5), None, "no length");
+        assert_eq!(position(0, 100 * s, f32::NAN), None);
+        assert_eq!(position(0, i64::MAX, 1.0), Some(i64::MAX), "no overflow");
     }
 
     fn cover(rgb: [u8; 3]) -> SharedPixelBuffer<Rgba8Pixel> {

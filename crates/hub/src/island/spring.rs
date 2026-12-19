@@ -73,6 +73,14 @@ pub const VOICE: Shape = Shape {
     radius: 17.0,
 };
 
+/// The volume or the brightness: an icon, the level as a bar and in figures.
+pub const HUD: Shape = Shape {
+    width: 220.0,
+    height: 34.0,
+    shoulder: 8.0,
+    radius: 17.0,
+};
+
 pub const PANEL: Shape = Shape {
     width: 840.0,
     height: 136.0,
@@ -351,7 +359,7 @@ mod tests {
             }
         );
         for shape in [
-            NOTCH, MUSIC, NOTCH_LEAN, MUSIC_LEAN, COMPACT, PEEK, PANEL, PANEL_TALL,
+            NOTCH, MUSIC, NOTCH_LEAN, MUSIC_LEAN, COMPACT, PEEK, HUD, PANEL, PANEL_TALL,
         ] {
             assert_eq!(shape.clamped(), shape);
         }

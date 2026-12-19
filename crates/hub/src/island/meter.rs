@@ -11,14 +11,11 @@ use std::{
 };
 
 use windows::Win32::{
-    Media::Audio::{
-        Endpoints::IAudioMeterInformation, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole,
-        eRender,
-    },
-    System::Com::{
-        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
-    },
+    Media::Audio::{Endpoints::IAudioMeterInformation, eConsole, eRender},
+    System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
 };
+
+use super::volume;
 
 const EVERY: Duration = Duration::from_millis(50);
 /// After the speakers went away, try again after this, waiting longer each time up to [`SLOWEST`].
@@ -27,8 +24,7 @@ const SLOWEST: Duration = Duration::from_secs(5);
 
 /// The peak of everything the speakers play, not only the player.
 // shortcut: the whole endpoint's peak; ask the player's own audio session if other sounds ever
-// move the bars too much. It moves to new default speakers only when the old ones go away;
-// listen to IMMNotificationClient if a plain switch ever leaves the bars still.
+// move the bars too much.
 pub struct Meter {
     /// The last peak as `f32` bits; NaN until the first reading or after a failure.
     peak: Arc<AtomicU32>,
@@ -65,14 +61,27 @@ fn run(peak: &AtomicU32, stop: &AtomicBool) {
     if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
         return;
     }
+    // Other default speakers end the reads at once, and the meter opens the new ones. Without
+    // the watch it moves only when the old ones fail.
+    let moved = Arc::new(AtomicBool::new(false));
+    let flag = moved.clone();
+    let watch = volume::devices()
+        .and_then(|devices| {
+            volume::Watch::new(&devices, move || flag.store(true, Ordering::Relaxed))
+        })
+        .ok();
     // A failure leaves NaN, and the bars fall back to their calm loop. Unplugged or switched
     // speakers fail the reads, so it opens the new default again until it is stopped; the wait
     // starts short again once a read worked.
     let mut wait = RETRY;
     while !stop.load(Ordering::Relaxed) {
         let mut heard = false;
-        if read(peak, stop, &mut heard).is_ok() {
+        if read(peak, stop, &moved, &mut heard).is_ok() {
             break;
+        }
+        if moved.swap(false, Ordering::Relaxed) {
+            wait = RETRY;
+            continue;
         }
         peak.store(f32::NAN.to_bits(), Ordering::Relaxed);
         if heard {
@@ -82,6 +91,7 @@ fn run(peak: &AtomicU32, stop: &AtomicBool) {
         wait = backoff(wait);
     }
     peak.store(f32::NAN.to_bits(), Ordering::Relaxed);
+    drop(watch);
     // SAFETY: pairs the successful CoInitializeEx above; every COM object is gone by now.
     unsafe { CoUninitialize() };
 }
@@ -99,16 +109,24 @@ fn nap(time: Duration, stop: &AtomicBool) {
     }
 }
 
-/// Reads until stopped; `heard` turns true once a peak came through.
-fn read(peak: &AtomicU32, stop: &AtomicBool, heard: &mut bool) -> windows::core::Result<()> {
+/// Reads until stopped, or until other speakers became the default; `heard` turns true once a
+/// peak came through.
+fn read(
+    peak: &AtomicU32,
+    stop: &AtomicBool,
+    moved: &AtomicBool,
+    heard: &mut bool,
+) -> windows::core::Result<()> {
     // SAFETY: plain COM calls in this thread's apartment.
     let meter: IAudioMeterInformation = unsafe {
-        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        devices
+        volume::devices()?
             .GetDefaultAudioEndpoint(eRender, eConsole)?
             .Activate(CLSCTX_ALL, None)?
     };
     while !stop.load(Ordering::Relaxed) {
+        if moved.load(Ordering::Relaxed) {
+            return Err(windows::core::Error::empty());
+        }
         // SAFETY: a plain query.
         let now = unsafe { meter.GetPeakValue() }?;
         peak.store(now.to_bits(), Ordering::Relaxed);

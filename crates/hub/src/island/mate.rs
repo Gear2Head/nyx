@@ -336,6 +336,12 @@ fn leave() {
 fn on_event(event: Event) -> bool {
     match (event, current()) {
         (Event::Frame, Some(mate)) => frame(&mate),
+        // Her place and scale belong to the old monitors; the next command brings her to the
+        // new ones. Not from inside her own window's message.
+        (Event::Display, Some(_)) => {
+            Timer::single_shot(Duration::ZERO, dismiss);
+            false
+        }
         _ => false,
     }
 }

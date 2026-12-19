@@ -10,6 +10,8 @@ use super::hover::IslandState;
 pub const BAR: Duration = Duration::from_millis(2400);
 /// The peek pill shows a new track this long.
 pub const PEEK: Duration = Duration::from_secs(2);
+/// The volume or brightness pill stays this long after the last change.
+pub const HUD: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rest {
@@ -75,6 +77,21 @@ impl Rest {
     /// Nyx listens, thinks or answers, or is done.
     pub fn voice(&mut self, on: bool) {
         self.voice = on;
+    }
+
+    /// The volume or the brightness changed: its pill shows for a moment, over the music's
+    /// moments. `quiet` as for [`Rest::media`]. Answers how long it stays.
+    pub fn hud(&mut self, quiet: bool) -> Option<Duration> {
+        if quiet {
+            return None;
+        }
+        self.show = Some(IslandState::Hud);
+        Some(HUD)
+    }
+
+    /// A moment shows, maybe under the voice pill, so its timer must run on.
+    pub fn showing(self) -> bool {
+        self.show.is_some()
     }
 
     /// The bar's or the pill's moment is over.
@@ -151,6 +168,32 @@ mod tests {
         rest.voice(true);
         rest.voice(false);
         assert_eq!(rest.view(), Notch);
+    }
+
+    #[test]
+    fn the_hud_shows_for_a_moment_and_gives_the_music_back() {
+        let mut rest = Rest::default();
+        assert_eq!(rest.hud(true), None, "the panel shows the volume itself");
+        assert_eq!(rest.view(), Notch);
+        assert_eq!(rest.hud(false), Some(HUD));
+        assert_eq!(rest.view(), Hud);
+        assert_eq!(
+            rest.hud(false),
+            Some(HUD),
+            "each change starts the time again"
+        );
+        assert_eq!(rest.media(true, false, false, false), None);
+        assert_eq!(rest.view(), Hud, "a pause does not end it");
+        assert!(rest.showing());
+        rest.shown();
+        assert_eq!(rest.view(), Music);
+        rest.voice(true);
+        rest.hud(false);
+        assert_eq!(rest.view(), Live, "the voice pill stays over it");
+        assert!(rest.showing(), "its timer still runs under the pill");
+        rest.shown();
+        rest.voice(false);
+        assert_eq!(rest.view(), Music);
     }
 
     #[test]
