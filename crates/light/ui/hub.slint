@@ -4,8 +4,9 @@ import { Shell, Light, Music, Game, Plan, Device } from "state.slint";
 import { Room } from "room.slint";
 import { LightView } from "app.slint";
 import { Island, IslandWindow, NyxState, MateOverlay, MateAnchors } from "island.slint";
+import { Kubra, KubraPage } from "kubra.slint";
 
-export { Theme, Drag, Shell, Light, Music, Game, Plan, Device, Room, Island, IslandWindow, NyxState, MateOverlay, MateAnchors }
+export { Theme, Drag, Shell, Light, Music, Game, Plan, Device, Room, Island, IslandWindow, NyxState, MateOverlay, MateAnchors, Kubra }
 
 export struct VoiceRow {
     name: string,
@@ -121,7 +122,7 @@ export component AppWindow inherits Window {
             if Hub.page == 1 && Hub.light-busy: Empty { title: "Işık"; line: "Işık şu an Lantern uygulamasında açık"; }
             if Hub.page == 2: Empty { title: "Asistan"; }
             if Hub.page == 3: Empty { title: "Medya"; }
-            if Hub.page == 4: Empty { title: "Sistem"; }
+            if Hub.page == 4: KubraPage { }
             if Hub.page == 5: Page {
                 x: 0;
                 y: 0;

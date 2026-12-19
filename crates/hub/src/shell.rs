@@ -5,7 +5,7 @@ use std::{cell::RefCell, time::Duration};
 
 use nyx_light::{
     app::{self, App},
-    ui::{AppWindow, Hub, VoiceRow},
+    ui::{AppWindow, Hub, Kubra, VoiceRow},
 };
 use slint::{CloseRequestResponse, ComponentHandle, ModelRc, Timer, VecModel};
 
@@ -149,6 +149,7 @@ fn bind(window: &AppWindow) {
         }
     });
     hub.on_download_voice(voice::download);
+    crate::kubra::bind(&window.global::<Kubra>());
     show_clip(&hub);
     hub.on_set_clip(nyx_clip::set_enabled);
     hub.on_set_clip_paused(nyx_clip::set_paused);
@@ -205,6 +206,13 @@ fn bind(window: &AppWindow) {
 pub fn voice_changed() {
     if let Some(window) = window() {
         show_voice(&window.global::<Hub>());
+    }
+}
+
+/// Kübra's settings or log changed; the Sistem page shows them if the window is open.
+pub fn kubra_changed() {
+    if let Some(window) = window() {
+        crate::kubra::fill(&window.global::<Kubra>());
     }
 }
 

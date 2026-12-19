@@ -1,0 +1,244 @@
+//! The spoken security code. Only a salted PBKDF2-HMAC-SHA256 hash of it is kept, made and
+//! checked by Windows' own CNG; the check compares in constant time, and three wrong codes lock
+//! Kübra for five minutes. The code itself is never stored, logged or shown.
+
+use serde::{Deserialize, Serialize};
+use windows::Win32::Security::Cryptography::{
+    BCRYPT_HMAC_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptDeriveKeyPBKDF2,
+    BCryptGenRandom,
+};
+
+/// OWASP's count for PBKDF2-HMAC-SHA256; about half a second, so it runs off the UI thread.
+pub const ROUNDS: u32 = 600_000;
+/// Counts outside this are not from Nyx: a file edited to make the check slow or weak.
+const ROUNDS_OK: std::ops::RangeInclusive<u32> = 1_000..=10_000_000;
+const SALT: usize = 16;
+const KEY: usize = 32;
+/// The shortest and longest code, after [`normalize`].
+pub const MIN_LEN: usize = 4;
+pub const MAX_LEN: usize = 64;
+pub const TRIES: u8 = 3;
+/// How long Kübra stays locked after [`TRIES`] wrong codes, in seconds.
+pub const LOCKOUT: u64 = 5 * 60;
+
+const DIGITS: &[(&str, char)] = &[
+    ("sifir", '0'),
+    ("bir", '1'),
+    ("iki", '2'),
+    ("uc", '3'),
+    ("dort", '4'),
+    ("bes", '5'),
+    ("alti", '6'),
+    ("yedi", '7'),
+    ("sekiz", '8'),
+    ("dokuz", '9'),
+];
+
+/// The salted hash kept in the settings, in hex.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hashed {
+    pub salt: String,
+    pub hash: String,
+    pub rounds: u32,
+}
+
+/// The code as typed or as speech recognition wrote it: Turkish digit words become digits, the
+/// rest is folded to plain lower-case letters and digits, spaces and punctuation dropped. So
+/// "dört yedi, iki bir", "4 7 2 1" and "4721" are one code.
+pub fn normalize(text: &str) -> String {
+    nyx_intent::fold(text)
+        .split_whitespace()
+        .map(|word| {
+            DIGITS.iter().find(|(name, _)| *name == word).map_or_else(
+                || word.chars().filter(char::is_ascii_alphanumeric).collect(),
+                |(_, digit)| digit.to_string(),
+            )
+        })
+        .collect()
+}
+
+/// Hashes a new code with a fresh salt; refuses one that is too short or too long.
+pub fn hash(code: &str, rounds: u32) -> Result<Hashed, String> {
+    let code = normalize(code);
+    if !(MIN_LEN..=MAX_LEN).contains(&code.len()) {
+        return Err(format!(
+            "Kod en az {MIN_LEN}, en çok {MAX_LEN} harf ya da rakam olmalı."
+        ));
+    }
+    let mut salt = [0u8; SALT];
+    // SAFETY: a plain call on a local buffer.
+    unsafe { BCryptGenRandom(None, &mut salt, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }
+        .ok()
+        .map_err(|e| format!("Rastgele tuz üretilemedi: {e}"))?;
+    let key = derive(code.as_bytes(), &salt, rounds)?;
+    Ok(Hashed {
+        salt: hex(&salt),
+        hash: hex(&key),
+        rounds,
+    })
+}
+
+/// Whether `said` is the code behind `hashed`. A broken record never matches.
+pub fn verify(said: &str, hashed: &Hashed) -> bool {
+    let code = normalize(said);
+    let (Some(salt), Some(want)) = (unhex(&hashed.salt), unhex(&hashed.hash)) else {
+        return false;
+    };
+    if !ROUNDS_OK.contains(&hashed.rounds) || want.len() != KEY || code.is_empty() {
+        return false;
+    }
+    derive(code.as_bytes(), &salt, hashed.rounds).is_ok_and(|key| equal(&key, &want))
+}
+
+fn derive(code: &[u8], salt: &[u8], rounds: u32) -> Result<[u8; KEY], String> {
+    let mut key = [0u8; KEY];
+    // SAFETY: plain buffers; the HMAC-SHA256 pseudo-handle needs no opening.
+    unsafe {
+        BCryptDeriveKeyPBKDF2(
+            BCRYPT_HMAC_SHA256_ALG_HANDLE,
+            Some(code),
+            Some(salt),
+            u64::from(rounds),
+            &mut key,
+            0,
+        )
+    }
+    .ok()
+    .map_err(|e| format!("Kod özeti hesaplanamadı: {e}"))?;
+    Ok(key)
+}
+
+/// Compares in time that depends only on the length, which is fixed.
+fn equal(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len()
+        && std::hint::black_box(a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y))) == 0
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) || text.len() > 128 {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+/// Wrong codes in a row and the lock they bring, kept with the settings so a restart does not
+/// lift it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Guard {
+    pub fails: u8,
+    /// Unix seconds.
+    pub locked_until: u64,
+}
+
+impl Guard {
+    /// Seconds left of the lock at `now`, if locked; never more than [`LOCKOUT`], so a clock set
+    /// back does not lock for days.
+    pub fn locked(&self, now: u64) -> Option<u64> {
+        (now < self.locked_until).then(|| (self.locked_until - now).min(LOCKOUT))
+    }
+
+    /// A wrong code at `now`; answers whether it locked Kübra.
+    pub fn failed(&mut self, now: u64) -> bool {
+        self.fails = self.fails.saturating_add(1);
+        if self.fails >= TRIES {
+            self.fails = 0;
+            self.locked_until = now + LOCKOUT;
+            return true;
+        }
+        false
+    }
+
+    pub fn passed(&mut self) {
+        self.fails = 0;
+    }
+}
+
+/// Overwrites a transcript of the code before its memory is freed.
+pub fn wipe(text: String) {
+    let mut bytes = text.into_bytes();
+    for byte in &mut bytes {
+        // SAFETY: a valid, aligned byte of a live buffer; volatile, so the write stays.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    std::hint::black_box(&bytes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spoken_and_typed_codes_meet() {
+        assert_eq!(normalize("4721"), "4721");
+        assert_eq!(normalize("4 7 2 1"), "4721");
+        assert_eq!(normalize("Dört yedi, iki bir."), "4721");
+        assert_eq!(normalize("Mavi Kedi 9"), "mavikedi9");
+        assert_eq!(normalize("ŞİMŞEK"), "simsek");
+    }
+
+    #[test]
+    fn pbkdf2_matches_the_rfc_vector() {
+        // RFC 7914 §11, PBKDF2-HMAC-SHA256 "passwd" / "salt", 1 round, first 32 bytes.
+        let key = derive(b"passwd", b"salt", 1).unwrap();
+        assert_eq!(
+            hex(&key),
+            "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc"
+        );
+    }
+
+    #[test]
+    fn a_hash_checks_its_code_only() {
+        let hashed = hash("dört yedi iki bir", 1_000).unwrap();
+        assert!(verify("4721", &hashed));
+        assert!(verify("4 7 2 1", &hashed));
+        assert!(!verify("4722", &hashed));
+        assert!(!verify("", &hashed));
+        let again = hash("4721", 1_000).unwrap();
+        assert_ne!(again.salt, hashed.salt, "a fresh salt each time");
+        assert!(hash("12", 1_000).is_err(), "too short");
+        let weak = Hashed {
+            rounds: 1,
+            ..hashed.clone()
+        };
+        assert!(!verify("4721", &weak), "a weakened record never matches");
+        let broken = Hashed {
+            hash: "zz".into(),
+            ..hashed
+        };
+        assert!(!verify("4721", &broken));
+    }
+
+    #[test]
+    fn three_wrong_codes_lock_for_five_minutes() {
+        let mut guard = Guard::default();
+        assert!(!guard.failed(100));
+        guard.passed();
+        assert!(!guard.failed(100));
+        assert!(!guard.failed(101));
+        assert!(guard.failed(102));
+        assert_eq!(guard.locked(102), Some(LOCKOUT));
+        assert_eq!(guard.locked(102 + LOCKOUT - 1), Some(1));
+        assert_eq!(guard.locked(102 + LOCKOUT), None);
+        assert_eq!(guard.fails, 0, "a new round of tries after the lock");
+        let back = Guard {
+            fails: 0,
+            locked_until: 1_000_000,
+        };
+        assert_eq!(back.locked(10), Some(LOCKOUT), "a clock set back");
+    }
+
+    #[test]
+    fn equal_compares_whole_slices() {
+        assert!(equal(b"abcd", b"abcd"));
+        assert!(!equal(b"abcd", b"abce"));
+        assert!(!equal(b"abc", b"abcd"));
+    }
+}

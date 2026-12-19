@@ -7,6 +7,7 @@ mod cloud;
 mod command;
 mod guess;
 mod island;
+mod kubra;
 mod platform;
 mod settings;
 mod shell;
@@ -77,6 +78,7 @@ fn run(options: &Options) -> Result<(), String> {
     island::start(prefs.clone());
     speech::start(prefs.clone());
     nyx_clip::start(prefs.with_file_name("clip.json"), shell::clip_changed);
+    kubra::start(&prefs);
     voice::start(prefs);
     if !options.tray {
         shell::open(None);
@@ -84,6 +86,7 @@ fn run(options: &Options) -> Result<(), String> {
     let looped = slint::run_event_loop_until_quit();
     drop(tray);
     shell::close();
+    kubra::stop();
     voice::stop();
     speech::end();
     nyx_clip::stop();

@@ -108,6 +108,8 @@ pub enum Help {
     Actions(Vec<Action>),
     /// A short answer to a question, shown and spoken.
     Answer(String),
+    /// A checked Kübra action, still to be approved.
+    Kubra(nyx_kubra::Action),
 }
 
 struct Job {
@@ -116,6 +118,8 @@ struct Job {
     /// The user's site names, kept here to resolve the answer; they are not sent.
     aliases: BTreeMap<String, String>,
     ticket: u64,
+    /// A sentence for Kübra, mapped to her actions and answered through [`crate::kubra::helped`].
+    kubra: bool,
 }
 
 struct Worker {
@@ -300,12 +304,28 @@ fn login_args(provider: Provider) -> Option<&'static [&'static str]> {
 /// under way; the answer comes back through [`crate::voice::helped`] with `ticket`. `false` when
 /// no thread can start.
 pub fn ask(provider: Provider, text: &str, aliases: BTreeMap<String, String>, ticket: u64) -> bool {
-    let job = Job {
+    put(Job {
         provider,
         text: text.chars().take(MAX_TEXT).collect(),
         aliases,
         ticket,
-    };
+        kubra: false,
+    })
+}
+
+/// The same for a sentence said to Kübra; only it and her action list leave the machine, and
+/// the answer comes back through [`crate::kubra::helped`].
+pub fn ask_kubra(provider: Provider, text: &str, ticket: u64) -> bool {
+    put(Job {
+        provider,
+        text: text.chars().take(MAX_TEXT).collect(),
+        aliases: BTreeMap::new(),
+        ticket,
+        kubra: true,
+    })
+}
+
+fn put(job: Job) -> bool {
     WORKER.with_borrow_mut(|worker| {
         if worker.as_ref().is_some_and(|w| w.thread.is_finished()) {
             *worker = None;
@@ -339,6 +359,16 @@ fn start() -> Option<Worker> {
             while let Next::Job(job) = jobs.next(None) {
                 let result = answer(&job, &jobs);
                 let ticket = job.ticket;
+                if job.kubra {
+                    let result = result.map(|help| match help {
+                        Some(Help::Kubra(action)) => Some(action),
+                        _ => None,
+                    });
+                    let _ = slint::invoke_from_event_loop(move || {
+                        crate::kubra::helped(ticket, result);
+                    });
+                    continue;
+                }
                 let _ = slint::invoke_from_event_loop(move || {
                     crate::voice::helped(ticket, result);
                 });
@@ -350,8 +380,15 @@ fn start() -> Option<Worker> {
 
 fn answer(job: &Job, jobs: &Pending<Job>) -> Result<Option<Help>, String> {
     let exe = executable(job.provider).ok_or("bulut aracı bulunamadı")?;
-    let schema = schema().to_string();
-    let prompt = prompt(&job.text);
+    let (schema, prompt) = if job.kubra {
+        (
+            nyx_kubra::model::schema(),
+            nyx_kubra::model::prompt(&job.text),
+        )
+    } else {
+        (schema(), prompt(&job.text))
+    };
+    let schema = schema.to_string();
     let (args, stdin) = match job.provider {
         Provider::Off => return Ok(None),
         // Through stdin, as a command line is readable by every process.
@@ -365,6 +402,11 @@ fn answer(job: &Job, jobs: &Pending<Job>) -> Result<Option<Help>, String> {
     let mut command = Command::new(exe);
     command.args(args).current_dir(&dir.0);
     let output = run(&mut command, Some(&stdin), TIMEOUT, || jobs.waiting())?;
+    if job.kubra {
+        return Ok(structured(&output.out)
+            .and_then(nyx_kubra::model::answer_value)
+            .map(Help::Kubra));
+    }
     Ok(help(&output.out, &job.aliases))
 }
 
@@ -416,15 +458,15 @@ fn claude_args(schema: &str) -> Vec<String> {
 }
 
 /// A finished CLI run: whether it exited cleanly, and what it printed.
-struct Output {
-    ok: bool,
-    out: String,
-    err: String,
+pub(crate) struct Output {
+    pub(crate) ok: bool,
+    pub(crate) out: String,
+    pub(crate) err: String,
 }
 
 /// Runs `command` hidden in a job object, feeding it `stdin`; it is killed after `limit` or once
 /// `cancel` says a newer sentence or the end waits. Its output is never shown or logged.
-fn run(
+pub(crate) fn run(
     command: &mut Command,
     stdin: Option<&str>,
     limit: Duration,
@@ -563,18 +605,7 @@ struct Step {
 /// agy's stream. Both put the schema's answer under `structured_output`. Every command must
 /// pass the checks, or none runs. The user's site names are resolved here and never sent.
 fn help(output: &str, aliases: &BTreeMap<String, String>) -> Option<Help> {
-    if output.len() as u64 > MAX_OUTPUT {
-        return None;
-    }
-    let last = output.lines().rev().find(|line| !line.trim().is_empty())?;
-    let mut outer: serde_json::Value = serde_json::from_str(last.trim()).ok()?;
-    if outer["event"] == "result" {
-        outer = outer["result"].take();
-    }
-    if outer["is_error"] == true || outer["status"] == "ERROR" {
-        return None;
-    }
-    let reply: Reply = serde_json::from_value(outer.get("structured_output")?.clone()).ok()?;
+    let reply: Reply = serde_json::from_value(structured(output)?).ok()?;
     if !reply.actions.is_empty() {
         if reply.actions.len() > MAX_ACTIONS {
             return None;
@@ -595,6 +626,24 @@ fn help(output: &str, aliases: &BTreeMap<String, String>) -> Option<Help> {
         && answer.chars().count() <= MAX_ANSWER
         && !answer.chars().any(char::is_control);
     ok.then_some(Help::Answer(answer))
+}
+
+/// The schema's answer in a CLI's JSON output, unless the run failed.
+fn structured(output: &str) -> Option<serde_json::Value> {
+    if output.len() as u64 > MAX_OUTPUT {
+        return None;
+    }
+    let last = output.lines().rev().find(|line| !line.trim().is_empty())?;
+    let mut outer: serde_json::Value = serde_json::from_str(last.trim()).ok()?;
+    if outer["event"] == "result" {
+        outer = outer["result"].take();
+    }
+    if outer["is_error"] == true || outer["status"] == "ERROR" {
+        return None;
+    }
+    outer
+        .get_mut("structured_output")
+        .map(serde_json::Value::take)
 }
 
 /// The CLI's executable: on `PATH` first, then where its own installer puts it. Only `.exe`
@@ -981,6 +1030,7 @@ mod tests {
             text: "ışığı mora çevir, parlaklığı yüzde kırk yap ve müziği aç".into(),
             aliases: BTreeMap::new(),
             ticket: 1,
+            kubra: false,
         };
         let started = Instant::now();
         let result = answer(&job, &pending);

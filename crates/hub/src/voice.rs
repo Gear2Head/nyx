@@ -72,9 +72,11 @@ struct Speech {
     heard: Option<State>,
     /// What Nyx shows.
     mood: Option<NyxState>,
-    /// The command now heard was cancelled or began with "Kübra": its events are dropped until
-    /// the engine is idle again.
+    /// The command now heard was cancelled, or began with "Kübra" while she is off: its events
+    /// are dropped until the engine is idle again.
     ignoring: bool,
+    /// The command now heard began with "Kübra" and goes to her.
+    kubra: bool,
     /// A wake word came while Nyx spoke: that command is her own echo, so its states and wake
     /// words are dropped until the engine is idle. Words of the hotkey or the button still run.
     echo: bool,
@@ -419,22 +421,31 @@ fn heard(generation: u64, event: Event) {
         Event::Wake {
             word: WakeWord::Kubra,
             ..
-        } => {
-            // shortcut: Kübra's privileged mode does not exist yet, so her wake word does nothing.
+        } if !crate::kubra::usable() => {
             with(|s| {
                 s.ignoring = true;
+                s.kubra = false;
                 if let Some(voice) = &s.voice {
                     voice.cancel();
                 }
             });
-            show(NyxState::Error, "Kübra modu henüz hazır değil.", true);
+            show(
+                NyxState::Error,
+                "Kübra kapalı; Ayarlar > Sistem'den aç.",
+                true,
+            );
         }
-        Event::Wake { .. } => wake(crate::speech::speaking()),
+        Event::Wake { word, .. } => {
+            let speaking = crate::speech::speaking();
+            with(|s| s.kubra = word == WakeWord::Kubra && !speaking);
+            wake(speaking);
+        }
         Event::State(state) => {
             let ignoring = with(|s| {
                 s.heard = Some(state);
                 if state == State::Idle {
                     s.echo = false;
+                    s.kubra = false;
                     std::mem::take(&mut s.ignoring)
                 } else {
                     s.ignoring || s.echo
@@ -446,7 +457,10 @@ fn heard(generation: u64, event: Event) {
                     crate::speech::stop();
                     crate::speech::warm();
                     gpu(!island::covered_now());
-                    show(NyxState::Listening, "Dinliyorum…", false);
+                    let line = crate::kubra::listening_line()
+                        .or_else(|| with(|s| s.kubra).then_some("Kübra dinliyor…"))
+                        .unwrap_or("Dinliyorum…");
+                    show(NyxState::Listening, line, false);
                 }
                 State::Processing => show(NyxState::Thinking, "Düşünüyorum…", false),
                 // A command cancelled before it was said.
@@ -457,7 +471,17 @@ fn heard(generation: u64, event: Event) {
             }
         }
         Event::Utterance { text, by, .. } => {
-            if !with(|s| s.ignoring || (s.echo && by == Trigger::Wake)) {
+            // A code or a cancel for Kübra is hers alone: never shown, repeated or kept.
+            if crate::kubra::wants_speech() {
+                return crate::kubra::spoken(text);
+            }
+            if with(|s| s.ignoring || (s.echo && by == Trigger::Wake)) {
+                return;
+            }
+            if with(|s| std::mem::take(&mut s.kubra)) {
+                island::said(&text);
+                crate::kubra::request(&text);
+            } else {
                 respond(&text);
             }
         }
@@ -582,6 +606,30 @@ fn respond(text: &str) {
     }
 }
 
+/// What Kübra may ask when her rules miss: whether the local model is there and may use the
+/// GPU, and the cloud help in use, if any.
+pub(crate) fn helpers() -> (bool, bool, Option<cloud::Provider>) {
+    let gpu = !island::covered_now() && !game_playing();
+    (with(|s| s.llm), gpu, cloud_on().then(|| with(|s| s.cloud)))
+}
+
+/// Listens for Kübra's spoken code without a wake word; `false` when the engine is not running.
+pub(crate) fn listen_code() -> bool {
+    crate::speech::stop();
+    with(|s| {
+        let running = s.engine == Engine::Running;
+        match &s.voice {
+            Some(voice) if running && voice.listen() => {
+                s.ignoring = false;
+                s.echo = false;
+                s.kubra = false;
+                true
+            }
+            _ => false,
+        }
+    })
+}
+
 /// The cloud help the user chose, if its CLI is signed in.
 fn cloud_on() -> bool {
     cloud::usable(with(|s| s.cloud), cloud::accounts())
@@ -613,7 +661,7 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
     match result {
         Ok(Some(cloud::Help::Actions(actions))) => act_all(actions),
         Ok(Some(cloud::Help::Answer(answer))) => show(NyxState::Happy, &answer, true),
-        Ok(None) => show(NyxState::Error, &why, true),
+        Ok(Some(cloud::Help::Kubra(_)) | None) => show(NyxState::Error, &why, true),
         Err(error) => {
             with(|s| s.note = format!("Bulut: {error}").chars().take(MAX_NOTE).collect());
             crate::shell::voice_changed();
@@ -750,7 +798,7 @@ fn mood() -> Option<NyxState> {
 }
 
 /// Shows `state` and `line` on the island; `timed` returns to idle after [`SHOW`].
-fn show(state: NyxState, line: &str, timed: bool) {
+pub(crate) fn show(state: NyxState, line: &str, timed: bool) {
     with(|s| s.mood = (state != NyxState::Idle).then_some(state));
     island::voice(state, line);
     // Only results are timed; "Dinliyorum…" and "Düşünüyorum…" stay silent.
@@ -1022,6 +1070,44 @@ mod tests {
         assert_eq!(mood(), Some(NyxState::Happy));
         heard(3, said("bugün hava nasıl acaba"));
         assert_eq!(mood(), Some(NyxState::Error));
+        reset();
+    }
+
+    #[test]
+    fn kubra_hears_her_command_when_on() {
+        reset();
+        crate::kubra::enable_for_test(true);
+        with(|s| {
+            s.on = true;
+            s.generation = 4;
+        });
+        heard(
+            4,
+            Event::Wake {
+                word: WakeWord::Kubra,
+                confidence: 1.0,
+                at: std::time::Instant::now(),
+            },
+        );
+        heard(4, Event::State(State::Listening));
+        assert_eq!(mood(), Some(NyxState::Listening));
+        // No island in tests, so no approval can show: she refuses and Nyx's command never runs.
+        heard(4, said("saat kaç"));
+        assert_eq!(
+            mood(),
+            Some(NyxState::Error),
+            "the time is not Nyx's to tell here"
+        );
+        heard(4, Event::State(State::Idle));
+        assert!(!with(|s| s.kubra));
+        heard(4, Event::State(State::Listening));
+        heard(4, said("saat kaç"));
+        assert_eq!(
+            mood(),
+            Some(NyxState::Happy),
+            "the next command is Nyx's again"
+        );
+        crate::kubra::enable_for_test(false);
         reset();
     }
 

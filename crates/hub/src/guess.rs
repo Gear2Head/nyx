@@ -158,6 +158,8 @@ struct Job {
     aliases: BTreeMap<String, String>,
     gpu: bool,
     ticket: u64,
+    /// A sentence for Kübra, mapped to her actions and answered through [`crate::kubra::guessed`].
+    kubra: bool,
 }
 
 /// What a worker thread finds when it looks for work.
@@ -249,12 +251,28 @@ thread_local! {
 /// back through [`crate::voice::guessed`] with `ticket`. `false` when no thread can start, and
 /// nothing comes back. The caller checks that the model is downloaded.
 pub fn ask(text: &str, aliases: BTreeMap<String, String>, gpu: bool, ticket: u64) -> bool {
-    let job = Job {
+    put(Job {
         text: text.chars().take(MAX_TEXT).collect(),
         aliases,
         gpu,
         ticket,
-    };
+        kubra: false,
+    })
+}
+
+/// The same for a sentence said to Kübra; its answer comes back through
+/// [`crate::kubra::guessed`].
+pub fn ask_kubra(text: &str, gpu: bool, ticket: u64) -> bool {
+    put(Job {
+        text: text.chars().take(MAX_TEXT).collect(),
+        aliases: BTreeMap::new(),
+        gpu,
+        ticket,
+        kubra: true,
+    })
+}
+
+fn put(job: Job) -> bool {
     WORKER.with_borrow_mut(|worker| {
         // A thread that ended (it never does on its own) is started again.
         if worker.as_ref().is_some_and(|w| w.thread.is_finished()) {
@@ -317,15 +335,25 @@ fn start() -> Option<Worker> {
                     }
                     Next::Quit => break,
                 };
-                let result = match (&mut llm, &paths) {
-                    (Some(llm), _) => llm
-                        .chat(&request(&job.text, &job.aliases), job.gpu, TIMEOUT)
-                        .map(|answer| answer.and_then(|a| action(&a, &job.aliases)))
-                        .map_err(|e| e.to_string()),
+                let body = if job.kubra {
+                    nyx_kubra::model::request(&job.text)
+                } else {
+                    request(&job.text, &job.aliases)
+                };
+                let answer = match (&mut llm, &paths) {
+                    (Some(llm), _) => llm.chat(&body, job.gpu, TIMEOUT).map_err(|e| e.to_string()),
                     (None, Err(e)) => Err(e.to_string()),
                     (None, Ok(_)) => Ok(None),
                 };
                 let ticket = job.ticket;
+                if job.kubra {
+                    let result = answer.map(|a| a.and_then(|a| nyx_kubra::model::answer(&a)));
+                    let _ = slint::invoke_from_event_loop(move || {
+                        crate::kubra::guessed(ticket, result);
+                    });
+                    continue;
+                }
+                let result = answer.map(|a| a.and_then(|a| action(&a, &job.aliases)));
                 // Fails only while the app quits.
                 let _ = slint::invoke_from_event_loop(move || {
                     crate::voice::guessed(ticket, result);
@@ -610,6 +638,7 @@ mod tests {
             aliases: BTreeMap::new(),
             gpu: false,
             ticket,
+            kubra: false,
         }
     }
 

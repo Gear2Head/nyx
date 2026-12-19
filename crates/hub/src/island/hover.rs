@@ -26,6 +26,8 @@ pub enum IslandState {
     Panel,
     /// The volume or the brightness for a moment.
     Hud,
+    /// Kübra's approval sheet, over everything else.
+    Sheet,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
