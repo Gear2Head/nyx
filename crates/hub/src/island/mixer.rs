@@ -1,7 +1,10 @@
 //! The apps that play through the default speakers, each with its own volume and mute, for the
 //! panel's mixer. Read on the volume thread, and only while the mixer shows.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use windows::{
     Win32::{
@@ -25,6 +28,8 @@ use super::volume::{percent, scalar};
 
 /// The mixer shows at most this many apps: two rows of four.
 pub const MAX_APPS: usize = 8;
+/// Live sessions read at most; far more than the mixer shows.
+const MAX_SESSIONS: usize = 64;
 /// Names are kept for this many processes at most, and forgotten all at once past it.
 const NAMES: usize = 32;
 
@@ -83,6 +88,25 @@ pub fn apps(before: &[App], sessions: &[Session]) -> Vec<App> {
         .collect()
 }
 
+/// A row the pointer changed this recently keeps what the pointer set: a list read just before
+/// the change would pull a drag back.
+pub const HOLD: Duration = Duration::from_secs(1);
+
+/// Puts `changed`, the volume and mute the pointer set at its time, back over a list read
+/// before it.
+pub fn hold(apps: &mut [App], changed: Option<(u32, i32, bool, Instant)>, now: Instant) {
+    let Some((pid, percent, muted, at)) = changed else {
+        return;
+    };
+    if now.saturating_duration_since(at) >= HOLD {
+        return;
+    }
+    if let Some(app) = apps.iter_mut().find(|app| app.pid == pid) {
+        app.percent = percent;
+        app.muted = muted;
+    }
+}
+
 /// The sessions of `device`; `names` keeps what each process is called between reads.
 pub fn sessions(
     device: &IMMDevice,
@@ -97,8 +121,11 @@ pub fn sessions(
             names.clear();
         }
         let mut found = Vec::new();
-        // Windows keeps every session since the device started; the list stays small anyway.
-        for i in 0..count.min(64) {
+        // Windows keeps the expired sessions too, so all are walked and only the live ones count.
+        for i in 0..count {
+            if found.len() >= MAX_SESSIONS {
+                break;
+            }
             let Ok(control) = all.GetSession(i) else {
                 continue;
             };
@@ -146,7 +173,7 @@ pub fn change(
     unsafe {
         let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
         let all = manager.GetSessionEnumerator()?;
-        for i in 0..all.GetCount()?.clamp(0, 64) {
+        for i in 0..all.GetCount()?.max(0) {
             let Ok(control) = all.GetSession(i) else {
                 continue;
             };
@@ -264,6 +291,32 @@ mod tests {
         let many: Vec<Session> = (0..20).map(|p| session(p, 10, false, true)).collect();
         assert_eq!(apps(&[], &many).len(), MAX_APPS);
         assert_eq!(apps(&one, &[]), [], "nothing plays");
+    }
+
+    #[test]
+    fn a_row_just_changed_keeps_what_the_pointer_set() {
+        let t0 = Instant::now();
+        let read = || {
+            apps(
+                &[],
+                &[session(4, 50, false, true), session(9, 20, false, true)],
+            )
+        };
+        let mut list = read();
+        hold(
+            &mut list,
+            Some((4, 80, true, t0)),
+            t0 + Duration::from_millis(300),
+        );
+        assert_eq!((list[0].percent, list[0].muted), (80, true), "a stale read");
+        assert_eq!(list[1].percent, 20, "other rows as read");
+        let mut list = read();
+        hold(&mut list, Some((4, 80, true, t0)), t0 + HOLD);
+        assert_eq!(list[0].percent, 50, "a later read is the truth");
+        let mut list = read();
+        hold(&mut list, None, t0);
+        hold(&mut list, Some((77, 1, false, t0)), t0);
+        assert_eq!(list, read(), "nothing held, or an app that left");
     }
 
     #[test]

@@ -189,6 +189,8 @@ struct Live {
     /// The mixer's apps, in the order of its rows.
     apps: RefCell<Vec<App>>,
     rows: Rc<VecModel<AppRow>>,
+    /// The app whose row the pointer changed last: its volume, mute and when.
+    changed_app: Cell<Option<(u32, i32, bool, Instant)>>,
     /// The monitor's DPI and the bitmap's corner the island was made for.
     place: (u32, (i32, i32)),
     /// Ends the full-screen hooks when dropped.
@@ -310,6 +312,7 @@ fn create() -> Result<(), String> {
         mixer: Cell::new(false),
         apps: RefCell::new(Vec::new()),
         rows: Rc::new(VecModel::default()),
+        changed_app: Cell::new(None),
         place,
         // Without the hooks the island only stays over full-screen windows.
         _front: front::Watch::start(covered),
@@ -436,17 +439,22 @@ fn app_at(live: &Live, row: i32) -> Option<u32> {
     live.apps.borrow().get(row).map(|app| app.pid)
 }
 
+/// Shows the pointer's change in mixer row `row` at once, and holds it against older reads.
 fn set_row(live: &Live, row: i32, change: impl FnOnce(&mut AppRow)) {
+    let Some(pid) = app_at(live, row) else { return };
     let Ok(row) = usize::try_from(row) else {
         return;
     };
     if let Some(mut data) = live.rows.row_data(row) {
         change(&mut data);
+        live.changed_app
+            .set(Some((pid, data.2, data.0, Instant::now())));
         live.rows.set_row_data(row, data);
     }
 }
 
-fn show_apps(live: &Live, apps: Vec<App>) {
+fn show_apps(live: &Live, mut apps: Vec<App>) {
+    mixer::hold(&mut apps, live.changed_app.get(), Instant::now());
     let rows: Vec<AppRow> = apps
         .iter()
         .map(|app| (app.muted, app.name.as_str().into(), app.percent))
@@ -1057,6 +1065,7 @@ fn heard(generation: u64, heard: Heard) {
                     }
                 }
                 Heard::Apps(apps) => show_apps(live, apps),
+                Heard::NoSpeakers => live.window.global::<Island>().set_volume(-1),
                 Heard::Failed(e) => {
                     live.volume.take();
                     volume_failed(live, &e);

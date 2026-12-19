@@ -77,6 +77,8 @@ pub enum Heard {
     },
     /// The mixer's apps, when they differ from the last list.
     Apps(Vec<App>),
+    /// No speakers are left; the thread waits for new ones.
+    NoSpeakers,
     /// The thread has ended, and this is why.
     Failed(String),
 }
@@ -267,9 +269,68 @@ pub fn step(delta: i32) -> Result<i32, String> {
 }
 
 /// Why one binding to the speakers ended.
+#[derive(Debug, PartialEq)]
 enum End {
     Stop,
     Speakers,
+}
+
+/// The jobs that came together, folded: a drag sends many values and only the last of each
+/// matters.
+#[derive(Debug, Default, PartialEq)]
+struct Burst {
+    set: Option<f32>,
+    heard: Option<(f32, bool)>,
+    apps: Option<bool>,
+    /// The last volume and mute asked of each app, in the order the apps were first asked.
+    changes: Vec<(u32, Option<i32>, Option<bool>)>,
+    /// A stop wins over a speaker change anywhere in the burst.
+    end: Option<End>,
+}
+
+impl Burst {
+    fn of(jobs: impl Iterator<Item = Job>) -> Self {
+        let mut burst = Self::default();
+        for job in jobs {
+            match job {
+                Job::Set(v) => burst.set = Some(v),
+                Job::Changed(v, muted) => burst.heard = Some((v, muted)),
+                Job::Speakers => {
+                    burst.end.get_or_insert(End::Speakers);
+                }
+                Job::Stop => burst.end = Some(End::Stop),
+                Job::Apps(on) => burst.apps = Some(on),
+                Job::App { pid, level, mute } => {
+                    match burst.changes.iter_mut().find(|c| c.0 == pid) {
+                        Some(change) => {
+                            change.1 = level.or(change.1);
+                            change.2 = mute.or(change.2);
+                        }
+                        None => burst.changes.push((pid, level, mute)),
+                    }
+                }
+            }
+        }
+        burst
+    }
+}
+
+/// Without default speakers the island shows no volume and the thread waits for new ones;
+/// answers whether some came, or a stop. The mixer's showing is kept meanwhile; the rest waits
+/// for no one.
+fn wait_for_speakers(inbox: &Receiver<Job>, apps_on: &mut bool) -> End {
+    loop {
+        let Ok(job) = inbox.recv() else {
+            return End::Stop;
+        };
+        let burst = Burst::of(std::iter::once(job).chain(inbox.try_iter()));
+        if let Some(on) = burst.apps {
+            *apps_on = on;
+        }
+        if let Some(end) = burst.end {
+            return end;
+        }
+    }
 }
 
 /// What lasts across speaker changes.
@@ -287,10 +348,11 @@ fn serve(
     let devices = devices()?;
     let tx = me.clone();
     // Without it the volume stays on the old speakers until the island starts again.
-    let _watch = Watch::new(&devices, move || {
+    let watch = Watch::new(&devices, move || {
         let _ = tx.send(Job::Speakers);
     })
     .ok();
+    let watching = watch.is_some();
     let mut state = State {
         apps_on: false,
         apps: Vec::new(),
@@ -298,7 +360,22 @@ fn serve(
     };
     loop {
         // SAFETY: a plain COM call in this thread's apartment.
-        let device = unsafe { devices.GetDefaultAudioEndpoint(eRender, eConsole)? };
+        let device = match unsafe { devices.GetDefaultAudioEndpoint(eRender, eConsole) } {
+            Ok(device) => device,
+            // Unplugged and none left: wait for the next ones rather than end.
+            Err(_) if watching => {
+                deliver(Heard::NoSpeakers);
+                if !state.apps.is_empty() {
+                    state.apps.clear();
+                    deliver(Heard::Apps(Vec::new()));
+                }
+                match wait_for_speakers(inbox, &mut state.apps_on) {
+                    End::Stop => return Ok(()),
+                    End::Speakers => continue,
+                }
+            }
+            Err(e) => return Err(e),
+        };
         match bind(&device, inbox, me, deliver, &mut state)? {
             End::Stop => return Ok(()),
             End::Speakers => state.names.clear(),
@@ -366,30 +443,25 @@ fn listen(
                 Err(_) => return Ok(End::Stop),
             }
         };
-        // A drag sends many values; only the last of a burst matters.
-        let (mut set, mut heard) = (None, None);
-        for job in std::iter::once(job).chain(inbox.try_iter()) {
-            match job {
-                Job::Set(v) => set = Some(v),
-                Job::Changed(v, muted) => heard = Some((v, muted)),
-                Job::Speakers => return Ok(End::Speakers),
-                Job::Apps(on) => {
-                    if on && !state.apps_on {
-                        state.apps.clear();
-                        // Even an empty list is news: the mixer says nothing plays.
-                        deliver(Heard::Apps(Vec::new()));
-                    }
-                    state.apps_on = on;
-                    read_apps = on;
-                }
-                Job::App { pid, level, mute } => {
-                    // A player that quit in between only fails this once.
-                    let _ = mixer::change(device, pid, level, mute, &OURS);
-                    read_apps = true;
-                }
-                Job::Stop => return Ok(End::Stop),
-            }
+        let burst = Burst::of(std::iter::once(job).chain(inbox.try_iter()));
+        if let Some(end) = burst.end {
+            return Ok(end);
         }
+        if let Some(on) = burst.apps {
+            if on && !state.apps_on {
+                state.apps.clear();
+                // Even an empty list is news: the mixer says nothing plays.
+                deliver(Heard::Apps(Vec::new()));
+            }
+            state.apps_on = on;
+            read_apps = on;
+        }
+        for &(pid, level, mute) in &burst.changes {
+            // A player that quit in between only fails this once.
+            let _ = mixer::change(device, pid, level, mute, &OURS);
+            read_apps = true;
+        }
+        let Burst { set, heard, .. } = burst;
         if let Some(v) = set {
             // SAFETY: a plain call; the context outlives it.
             unsafe { endpoint.SetMasterVolumeLevelScalar(v, &OURS)? };
@@ -407,6 +479,60 @@ fn listen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn app(pid: u32, level: Option<i32>, mute: Option<bool>) -> Job {
+        Job::App { pid, level, mute }
+    }
+
+    #[test]
+    fn a_burst_keeps_the_last_of_each_and_a_stop_wins() {
+        let burst = Burst::of(
+            [
+                Job::Set(0.2),
+                Job::Set(0.4),
+                app(7, Some(10), None),
+                app(3, None, Some(true)),
+                app(7, Some(30), None),
+                app(7, None, Some(false)),
+                Job::Changed(0.5, true),
+                Job::Apps(true),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(burst.set, Some(0.4));
+        assert_eq!(burst.heard, Some((0.5, true)));
+        assert_eq!(burst.apps, Some(true));
+        assert_eq!(
+            burst.changes,
+            [(7, Some(30), Some(false)), (3, None, Some(true))],
+            "one change per app, its latest volume and mute"
+        );
+        assert_eq!(burst.end, None);
+        let end = |jobs: Vec<Job>| Burst::of(jobs.into_iter()).end;
+        assert_eq!(end(vec![Job::Speakers, Job::Stop]), Some(End::Stop));
+        assert_eq!(end(vec![Job::Stop, Job::Speakers]), Some(End::Stop));
+        assert_eq!(end(vec![Job::Set(0.1), Job::Speakers]), Some(End::Speakers));
+    }
+
+    #[test]
+    fn without_speakers_the_thread_waits_for_new_ones_or_a_stop() {
+        let (tx, rx) = channel();
+        let mut apps_on = false;
+        for job in [Job::Set(0.3), Job::Apps(true), Job::Speakers] {
+            tx.send(job).unwrap();
+        }
+        assert_eq!(wait_for_speakers(&rx, &mut apps_on), End::Speakers);
+        assert!(apps_on, "the mixer opened meanwhile");
+        tx.send(Job::Speakers).unwrap();
+        tx.send(Job::Stop).unwrap();
+        assert_eq!(wait_for_speakers(&rx, &mut apps_on), End::Stop);
+        drop(tx);
+        assert_eq!(
+            wait_for_speakers(&rx, &mut apps_on),
+            End::Stop,
+            "the island is gone"
+        );
+    }
 
     #[test]
     fn volume_converts_and_clamps() {

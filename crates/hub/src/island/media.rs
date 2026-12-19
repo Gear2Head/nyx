@@ -231,9 +231,11 @@ fn listen(inbox: &Receiver<Job>, me: &Sender<Job>, deliver: impl Fn(Update)) {
             for button in presses {
                 press(&w.session, button);
             }
-            // The player may not report its new position; read it again here.
+            // The player may not report its new position, or may refuse it; either way the
+            // island shows where it really is.
             if let Some(share) = seek {
-                read |= seek_to(&w.session, share);
+                seek_to(&w.session, share);
+                read = true;
             }
         }
         if read {
@@ -335,29 +337,24 @@ fn press(session: &Session, button: Button) {
     let _ = pressed.and_then(|op| op.join());
 }
 
-/// Asks the player to move to share of the track; answers whether it took it.
-fn seek_to(session: &Session, share: f32) -> bool {
-    let Some(target) = session
-        .GetTimelineProperties()
-        .ok()
-        .and_then(|t| {
-            Some(position(
-                t.StartTime().ok()?.duration,
-                t.EndTime().ok()?.duration,
-                share,
-            ))
-        })
-        .flatten()
-    else {
-        return false;
-    };
-    session
-        .TryChangePlaybackPositionAsync(target)
-        .and_then(|op| op.join())
-        .unwrap_or(false)
+/// Asks the player to move to `share` of the track. It refuses quietly when it cannot; the read
+/// after it shows where the track really is.
+fn seek_to(session: &Session, share: f32) {
+    let target = session.GetTimelineProperties().ok().and_then(|t| {
+        position(
+            t.StartTime().ok()?.duration,
+            t.EndTime().ok()?.duration,
+            share,
+        )
+    });
+    if let Some(target) = target {
+        let _ = session
+            .TryChangePlaybackPositionAsync(target)
+            .and_then(|op| op.join());
+    }
 }
 
-/// The player's position in 100 ns ticks for share of a track from start to nd; None
+/// The player's position in 100 ns ticks for `share` of a track from `start` to `end`; `None`
 /// when the track has no length or the share is not a number.
 fn position(start: i64, end: i64, share: f32) -> Option<i64> {
     let length = end.saturating_sub(start);
