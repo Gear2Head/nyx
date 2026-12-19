@@ -41,6 +41,11 @@ export global Hub {
     callback set-mascot(int);
     callback set-voice(bool);
     callback download-voice();
+    // The opt-in command log.
+    in property <bool> command-log;
+    callback set-command-log(bool);
+    callback clear-command-log();
+    callback open-command-log();
     // Spoken replies.
     in property <bool> speak;
     in property <[VoiceRow]> speak-voices;
@@ -213,6 +218,18 @@ export component AppWindow inherits Window {
                         enabled: !Hub.voice-downloading;
                         clicked => { Hub.download-voice(); }
                     }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    padding-top: 12px;
+                    Toggle { text: "Komut kaydı"; checked: Hub.command-log; toggled(on) => { Hub.set-command-log(on); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Note { text: "Duyulan cümleyi, onu neyin anladığını ve yapılanı bu bilgisayarda bir dosyaya yazar; ses ve bulutun yanıtı yazılmaz. Yerel yapay zekâyı eğitmek için."; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Btn { text: "Kaydı sil"; clicked => { Hub.clear-command-log(); } }
+                    Btn { text: "Klasörü aç"; label: "Komut kaydının klasörünü aç"; clicked => { Hub.open-command-log(); } }
                     Rectangle { horizontal-stretch: 1; }
                 }
                 HorizontalLayout {

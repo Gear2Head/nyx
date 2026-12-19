@@ -37,6 +37,8 @@ pub struct HubPrefs {
     pub speech: nyx_tts::Prefs,
     /// Which signed-in CLI helps with sentences Nyx cannot map; off unless the user chooses.
     pub cloud: crate::cloud::Provider,
+    /// Spoken commands and how they were mapped, kept for training; off unless the user chooses.
+    pub command_log: bool,
 }
 
 impl Default for HubPrefs {
@@ -48,6 +50,7 @@ impl Default for HubPrefs {
             sites: crate::site::default_aliases(),
             speech: nyx_tts::Prefs::default(),
             cloud: crate::cloud::Provider::Off,
+            command_log: false,
         }
     }
 }

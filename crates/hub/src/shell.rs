@@ -149,6 +149,9 @@ fn bind(window: &AppWindow) {
         }
     });
     hub.on_download_voice(voice::download);
+    hub.on_set_command_log(voice::set_command_log);
+    hub.on_clear_command_log(voice::clear_command_log);
+    hub.on_open_command_log(voice::open_command_log);
     show_clip(&hub);
     hub.on_set_clip(nyx_clip::set_enabled);
     hub.on_set_clip_paused(nyx_clip::set_paused);
@@ -241,6 +244,7 @@ fn show_voice(hub: &Hub) {
     hub.set_voice_status(voice::status().into());
     hub.set_voice_note(voice::save_error().into());
     hub.set_voice_downloading(voice::downloading());
+    hub.set_command_log(voice::command_log());
     let (voices, chosen, speed, pitch) = speech::voices();
     let rows: Vec<VoiceRow> = voices
         .into_iter()
