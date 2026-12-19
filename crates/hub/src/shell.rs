@@ -10,7 +10,7 @@ use nyx_light::{
 use slint::{CloseRequestResponse, ComponentHandle, ModelRc, Timer, VecModel};
 
 use crate::{
-    island,
+    cloud, island,
     settings::{self, Skin, Source},
     speech,
     tray::{Checks, Command},
@@ -176,6 +176,9 @@ fn bind(window: &AppWindow) {
         refresh();
     });
     hub.on_preview_speak(speech::preview);
+    // Both report back through voice_changed, which shows the page again.
+    hub.on_set_cloud(voice::set_cloud);
+    hub.on_sign_in(|index| cloud::sign_in(cloud::Provider::from_index(index)));
     let weak = window.as_weak();
     hub.on_page_changed(move || {
         if let Some(window) = weak.upgrade() {
@@ -252,6 +255,15 @@ fn show_voice(hub: &Hub) {
     hub.set_speak_speed(speed.into());
     hub.set_speak_pitch(pitch.into());
     hub.set_speak_note(speech::note().into());
+    let accounts = cloud::accounts();
+    if accounts.contains(&cloud::Account::Unknown) {
+        // The first look at the page checks the accounts; the check calls back here.
+        cloud::refresh();
+    }
+    let accounts = cloud::accounts();
+    hub.set_cloud(voice::cloud_index());
+    hub.set_agy_status(accounts[0].text().into());
+    hub.set_claude_status(accounts[1].text().into());
 }
 
 /// The light pages stay attached with their drafts while the window lives; hidden, they rest.

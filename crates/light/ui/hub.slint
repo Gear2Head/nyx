@@ -52,6 +52,12 @@ export global Hub {
     callback set-speak-voice(int);
     callback set-speak-tune(float, float);
     callback preview-speak();
+    // Cloud help: 0 off, 1 agy, 2 Claude; the accounts' state as text.
+    in property <int> cloud;
+    in property <string> agy-status;
+    in property <string> claude-status;
+    callback set-cloud(int);
+    callback sign-in(int);
     callback set-clip(bool);
     callback set-clip-paused(bool);
     callback set-clip-paste(bool);
@@ -255,6 +261,33 @@ export component AppWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                 }
                 if Hub.speak-note != "": Body { text: Hub.speak-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+                HorizontalLayout {
+                    padding-top: 12px;
+                    spacing: 12px;
+                    Body { text: "Bulut yardımı"; vertical-alignment: center; }
+                    Choice {
+                        label: "Bulut yardımı";
+                        options: ["Kapalı", "agy", "Claude"];
+                        index: Hub.cloud;
+                        selected(i) => { Hub.set-cloud(i); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Note { text: "Birden çok komut ya da soru içeren cümleleri giriş yaptığın hesaba gönderir. Yalnızca söylediğin cümle gider; açıkken kullanılır."; }
+                Title { text: "Hesaplar"; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Body { text: "agy: \{Hub.agy-status}"; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Btn { text: "Giriş yap"; label: "agy hesabına giriş yap"; clicked => { Hub.sign-in(1); } }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Body { text: "Claude: \{Hub.claude-status}"; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Btn { text: "Giriş yap"; label: "Claude hesabına giriş yap"; clicked => { Hub.sign-in(2); } }
+                }
+                Note { text: "Giriş kendi penceresinde açılır; kodu orada gir. Nyx kodu ya da oturumu görmez, saklamaz."; }
             }
         }
     }
