@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crate::vosk::Word;
+use crate::vosk::{Recognition, Word};
 
 pub const DEBOUNCE: Duration = Duration::from_millis(300);
 
@@ -43,6 +43,20 @@ impl Thresholds {
     }
 }
 
+/// Whether free decoding wrote one of `word`'s one-word spellings.
+pub fn hears(word: WakeWord, recognition: &Recognition) -> bool {
+    WakeWord::SPELLINGS
+        .iter()
+        .filter(|(wake, _)| *wake == word)
+        .flat_map(|(_, spellings)| spellings.iter())
+        .any(|spelling| {
+            recognition
+                .words
+                .iter()
+                .any(|heard| heard.word == *spelling)
+        })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Hit {
     pub word: WakeWord,
@@ -69,8 +83,14 @@ impl Detector {
         }
     }
 
-    /// `now` is audio time, so the debounce holds however fast audio is processed.
-    pub fn pick(&mut self, words: &[Word], now: Duration) -> Option<Hit> {
+    /// `now` is audio time, so the debounce holds however fast audio is processed. A hit `confirm`
+    /// rejects counts as not heard.
+    pub fn pick(
+        &mut self,
+        words: &[Word],
+        now: Duration,
+        mut confirm: impl FnMut(&Hit) -> bool,
+    ) -> Option<Hit> {
         let mut hits = Vec::new();
         for at in 0..words.len() {
             for (spelling, wake) in &self.spellings {
@@ -96,6 +116,7 @@ impl Detector {
                 }
             }
         }
+        hits.retain(|(_, hit)| confirm(hit));
         let first = hits.first()?.0;
         let window = DEBOUNCE.as_secs_f64();
         // When both words fire together, the one furthest above its own threshold wins.
@@ -131,6 +152,10 @@ mod tests {
         }
     }
 
+    fn all(_: &Hit) -> bool {
+        true
+    }
+
     fn fresh() -> Detector {
         Detector::new(
             Thresholds::default(),
@@ -145,7 +170,7 @@ mod tests {
     fn thresholds_are_per_word() {
         let now = Duration::ZERO;
         let mut detector = fresh();
-        assert_eq!(detector.pick(&[word("kübra", 0.7, 0.0)], now), None);
+        assert_eq!(detector.pick(&[word("kübra", 0.7, 0.0)], now, all), None);
         let hit = detector.pick(
             &[
                 word("[unk]", 1.0, 0.0),
@@ -153,6 +178,7 @@ mod tests {
                 word("x", 0.7, 0.6),
             ],
             now,
+            all,
         );
         assert_eq!(
             hit.map(|hit| (hit.word, hit.confidence, hit.end)),
@@ -161,14 +187,15 @@ mod tests {
         assert_eq!(
             detector.pick(
                 &[word("x", 1.0, 0.0), word("ni", 1.0, 0.5)],
-                now + Duration::from_secs(1)
+                now + Duration::from_secs(1),
+                all
             ),
             None
         );
         let later = now + Duration::from_secs(2);
         assert_eq!(
             detector
-                .pick(&[word("kübra", 0.9, 0.0)], later)
+                .pick(&[word("kübra", 0.9, 0.0)], later, all)
                 .map(|hit| hit.word),
             Some(WakeWord::Kubra)
         );
@@ -185,6 +212,7 @@ mod tests {
                 word("kübra", 0.99, 0.2),
             ],
             now,
+            all,
         );
         assert_eq!(hit.map(|hit| hit.word), Some(WakeWord::Kubra));
         let mut detector = fresh();
@@ -195,8 +223,49 @@ mod tests {
                 word("kübra", 0.99, 0.5),
             ],
             now,
+            all,
         );
         assert_eq!(hit.map(|hit| hit.word), Some(WakeWord::Nyx));
+    }
+
+    #[test]
+    fn a_rejected_hit_leaves_the_other_word_and_no_debounce() {
+        let mut detector = fresh();
+        let words = [
+            word("kübra", 0.99, 0.0),
+            word("ni", 0.9, 0.1),
+            word("x", 0.9, 0.2),
+        ];
+        let no_kubra = |hit: &Hit| hit.word != WakeWord::Kubra;
+        let hit = detector.pick(&words, Duration::ZERO, no_kubra);
+        assert_eq!(hit.map(|hit| hit.word), Some(WakeWord::Nyx));
+        let mut detector = fresh();
+        let now = Duration::ZERO;
+        assert_eq!(
+            detector.pick(&[word("kübra", 0.99, 0.0)], now, no_kubra),
+            None
+        );
+        let later = now + Duration::from_millis(100);
+        assert!(
+            detector
+                .pick(&[word("kübra", 0.99, 0.0)], later, all)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn free_decoding_must_spell_the_word() {
+        let heard = |words: &[&str]| Recognition {
+            text: words.join(" "),
+            words: words.iter().map(|text| word(text, 0.5, 0.0)).collect(),
+        };
+        assert!(hears(WakeWord::Kubra, &heard(&["kübra", "ışıkları", "aç"])));
+        assert!(hears(WakeWord::Kubra, &heard(&["kubra"])));
+        assert!(!hears(
+            WakeWord::Kubra,
+            &heard(&["i̇brahim", "ışıkları", "aç"])
+        ));
+        assert!(!hears(WakeWord::Kubra, &heard(&[])));
     }
 
     #[test]
@@ -205,14 +274,15 @@ mod tests {
         let mut detector = fresh();
         assert!(
             detector
-                .pick(&[word("ni", 0.9, 0.0), word("x", 0.9, 0.1)], now)
+                .pick(&[word("ni", 0.9, 0.0), word("x", 0.9, 0.1)], now, all)
                 .is_some()
         );
         assert!(
             detector
                 .pick(
                     &[word("kübra", 0.99, 0.0)],
-                    now + Duration::from_millis(200)
+                    now + Duration::from_millis(200),
+                    all
                 )
                 .is_none()
         );
@@ -220,13 +290,18 @@ mod tests {
             detector
                 .pick(
                     &[word("ni", 0.9, 0.0), word("x", 0.9, 0.1)],
-                    now + Duration::from_millis(350)
+                    now + Duration::from_millis(350),
+                    all
                 )
                 .is_some()
         );
         assert!(
             detector
-                .pick(&[word("hello", 1.0, 0.0)], now + Duration::from_secs(5))
+                .pick(
+                    &[word("hello", 1.0, 0.0)],
+                    now + Duration::from_secs(5),
+                    all
+                )
                 .is_none()
         );
     }

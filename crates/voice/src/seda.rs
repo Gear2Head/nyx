@@ -1,0 +1,254 @@
+//! seda-v0.1, a streaming Turkish zipformer transducer, through the sherpa-onnx C API on the CPU.
+//! Commands fall back to it when whisper cannot run; it beats free Vosk decoding on intents.
+
+use std::ffi::{CStr, CString, c_char, c_float, c_void};
+use std::mem;
+use std::path::{Path, PathBuf};
+
+use libloading::os::windows::{
+    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, Library,
+};
+
+use crate::VoiceError;
+use crate::whisper::Transcript;
+
+/// The release whose `c-api.h` the `Config` layout below was copied from.
+const VERSION: &str = "2.0.4";
+/// Two threads keep a game that took the GPU from losing much CPU as well.
+const THREADS: i32 = 2;
+
+#[derive(Debug, Clone)]
+pub struct Paths {
+    /// The sherpa-onnx C API, shared with Silero.
+    pub library: PathBuf,
+    /// Holds `encoder.int8.onnx`, `decoder.onnx`, `joiner.int8.onnx` and `tokens.txt`.
+    pub model: PathBuf,
+}
+
+impl Paths {
+    pub fn under(models: &Path) -> Self {
+        Self {
+            library: models.join(r"sherpa-onnx-2.0.4\lib\sherpa-onnx-c-api.dll"),
+            model: models.join("seda-v0.1"),
+        }
+    }
+}
+
+/// `SherpaOnnxOnlineRecognizerConfig` and its parts, as laid out in sherpa-onnx 2.0.4 `c-api.h`.
+#[repr(C)]
+struct Config {
+    sample_rate: i32,
+    feature_dim: i32,
+    encoder: *const c_char,
+    decoder: *const c_char,
+    joiner: *const c_char,
+    paraformer: [*const c_char; 2],
+    zipformer2_ctc: *const c_char,
+    tokens: *const c_char,
+    num_threads: i32,
+    provider: *const c_char,
+    debug: i32,
+    model_type: *const c_char,
+    modeling_unit: *const c_char,
+    bpe_vocab: *const c_char,
+    tokens_buf: *const c_char,
+    tokens_buf_size: i32,
+    nemo_ctc: *const c_char,
+    t_one_ctc: *const c_char,
+    kaldi: *const c_char,
+    decoding_method: *const c_char,
+    max_active_paths: i32,
+    enable_endpoint: i32,
+    rule1_min_trailing_silence: c_float,
+    rule2_min_trailing_silence: c_float,
+    rule3_min_utterance_length: c_float,
+    hotwords_file: *const c_char,
+    hotwords_score: c_float,
+    ctc_fst_graph: *const c_char,
+    ctc_fst_max_active: i32,
+    rule_fsts: *const c_char,
+    rule_fars: *const c_char,
+    blank_penalty: c_float,
+    hotwords_buf: *const c_char,
+    hotwords_buf_size: i32,
+    hr: [*const c_char; 3],
+}
+
+type Ptr = *const c_void;
+
+pub struct Seda {
+    destroy: unsafe extern "C" fn(Ptr),
+    stream_new: unsafe extern "C" fn(Ptr) -> Ptr,
+    stream_free: unsafe extern "C" fn(Ptr),
+    accept: unsafe extern "C" fn(Ptr, i32, *const c_float, i32),
+    finished: unsafe extern "C" fn(Ptr),
+    ready: unsafe extern "C" fn(Ptr, Ptr) -> i32,
+    decode: unsafe extern "C" fn(Ptr, Ptr),
+    json: unsafe extern "C" fn(Ptr, Ptr) -> *const c_char,
+    json_free: unsafe extern "C" fn(*const c_char),
+    ptr: Ptr,
+    _library: Library,
+}
+
+impl Seda {
+    pub fn load(paths: &Paths) -> Result<Self, VoiceError> {
+        let file = |name: &str| paths.model.join(name);
+        let files = [
+            file("encoder.int8.onnx"),
+            file("decoder.onnx"),
+            file("joiner.int8.onnx"),
+            file("tokens.txt"),
+        ];
+        for path in files.iter().chain([&paths.library]) {
+            if !path.is_absolute() || !path.is_file() {
+                return Err(VoiceError::ModelMissing(path.clone()));
+            }
+        }
+        // shortcut: sherpa-onnx opens files with narrow ANSI paths, like libvosk; pass a short path if that ever matters.
+        let [encoder, decoder, joiner, tokens] = files.map(|path| {
+            path.to_str()
+                .and_then(|text| CString::new(text).ok())
+                .ok_or(VoiceError::ModelLoad(path))
+        });
+        let (encoder, decoder, joiner, tokens) = (encoder?, decoder?, joiner?, tokens?);
+        let library_error = |error: libloading::Error| VoiceError::Library(error.to_string());
+        // onnxruntime.dll comes only from the same folder, never the current directory or PATH.
+        let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
+        let library =
+            unsafe { Library::load_with_flags(&paths.library, flags) }.map_err(library_error)?;
+        // Every pointer left null and every number left zero takes sherpa-onnx's default.
+        let mut config: Config = unsafe { mem::zeroed() };
+        config.sample_rate = 16_000;
+        config.feature_dim = 80;
+        config.encoder = encoder.as_ptr();
+        config.decoder = decoder.as_ptr();
+        config.joiner = joiner.as_ptr();
+        config.tokens = tokens.as_ptr();
+        config.num_threads = THREADS;
+        config.provider = c"cpu".as_ptr();
+        config.decoding_method = c"greedy_search".as_ptr();
+        unsafe {
+            macro_rules! symbol {
+                ($name:literal) => {
+                    *library.get($name).map_err(library_error)?
+                };
+            }
+            // A different release may lay `Config` out differently, which would crash or misread it.
+            let version: unsafe extern "C" fn() -> *const c_char =
+                symbol!(b"SherpaOnnxGetVersionStr\0");
+            let version = version();
+            let version = if version.is_null() {
+                String::new()
+            } else {
+                CStr::from_ptr(version).to_string_lossy().into_owned()
+            };
+            if version != VERSION {
+                return Err(VoiceError::Library(format!(
+                    "sherpa-onnx {version}, seda için {VERSION} gerekli"
+                )));
+            }
+            let create: unsafe extern "C" fn(*const Config) -> Ptr =
+                symbol!(b"SherpaOnnxCreateOnlineRecognizer\0");
+            let seda = Self {
+                destroy: symbol!(b"SherpaOnnxDestroyOnlineRecognizer\0"),
+                stream_new: symbol!(b"SherpaOnnxCreateOnlineStream\0"),
+                stream_free: symbol!(b"SherpaOnnxDestroyOnlineStream\0"),
+                accept: symbol!(b"SherpaOnnxOnlineStreamAcceptWaveform\0"),
+                finished: symbol!(b"SherpaOnnxOnlineStreamInputFinished\0"),
+                ready: symbol!(b"SherpaOnnxIsOnlineStreamReady\0"),
+                decode: symbol!(b"SherpaOnnxDecodeOnlineStream\0"),
+                json: symbol!(b"SherpaOnnxGetOnlineStreamResultAsJson\0"),
+                json_free: symbol!(b"SherpaOnnxDestroyOnlineStreamResultJson\0"),
+                ptr: create(&config),
+                _library: library,
+            };
+            if seda.ptr.is_null() {
+                return Err(VoiceError::ModelLoad(paths.model.clone()));
+            }
+            Ok(seda)
+        }
+    }
+
+    /// Decodes a whole command of 16 kHz audio; `None` when it heard no words.
+    pub fn transcribe(&mut self, pcm: &[i16]) -> Option<Transcript> {
+        let samples: Vec<c_float> = pcm
+            .iter()
+            .map(|&sample| f32::from(sample) / 32_768.0)
+            .collect();
+        let len = i32::try_from(samples.len()).unwrap_or(i32::MAX);
+        unsafe {
+            let stream = (self.stream_new)(self.ptr);
+            if stream.is_null() {
+                return None;
+            }
+            (self.accept)(stream, 16_000, samples.as_ptr(), len);
+            (self.finished)(stream);
+            while (self.ready)(self.ptr, stream) != 0 {
+                (self.decode)(self.ptr, stream);
+            }
+            let json = (self.json)(self.ptr, stream);
+            let transcript =
+                (!json.is_null()).then(|| parse(&CStr::from_ptr(json).to_string_lossy()));
+            if !json.is_null() {
+                (self.json_free)(json);
+            }
+            (self.stream_free)(stream);
+            transcript.flatten()
+        }
+    }
+}
+
+// The recognizer has no thread affinity: it loads on one thread and is then used by the engine alone.
+unsafe impl Send for Seda {}
+
+impl Drop for Seda {
+    fn drop(&mut self) {
+        // A failed create leaves it null, and `load` still drops the half-built value.
+        if !self.ptr.is_null() {
+            unsafe { (self.destroy)(self.ptr) };
+        }
+    }
+}
+
+/// Text and mean token probability of a sherpa-onnx result; `None` for no words.
+fn parse(json: &str) -> Option<Transcript> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let text = value["text"].as_str()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let probabilities: Vec<f64> = value["ys_probs"]
+        .as_array()
+        .map(|probs| {
+            probs
+                .iter()
+                .filter_map(|p| p.as_f64())
+                .map(f64::exp)
+                .collect()
+        })
+        .unwrap_or_default();
+    let confidence = if probabilities.is_empty() {
+        0.0
+    } else {
+        (probabilities.iter().sum::<f64>() / probabilities.len() as f64) as f32
+    };
+    Some(Transcript {
+        text: text.to_owned(),
+        confidence,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_text_and_token_probabilities() {
+        let got = parse(r#"{"text":" müziği durdur ","ys_probs":[-0.1,-0.3]}"#).expect("text");
+        assert_eq!(got.text, "müziği durdur");
+        assert!((got.confidence - ((-0.1f64).exp() + (-0.3f64).exp()) as f32 / 2.0).abs() < 1e-6);
+        assert_eq!(parse(r#"{"text":"  "}"#), None);
+        assert_eq!(parse("not json"), None);
+        assert_eq!(parse(r#"{"text":"aç"}"#).map(|t| t.confidence), Some(0.0));
+    }
+}

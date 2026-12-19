@@ -3,14 +3,15 @@ use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::capture::{self, Signal};
 use crate::gate::{FRAME, Gate, HANGOVER_FRAMES, Vad};
+use crate::seda::Seda;
 use crate::silero;
 use crate::vosk::{Model, Recognition, Recognizer};
-use crate::wake::{Detector, WakeWord};
+use crate::wake::{Detector, Hit, WakeWord, hears};
 use crate::whisper::{self, Server};
 use crate::{CommandAsr, Config, Event, Input, State, Trigger, VoiceError};
 
@@ -25,8 +26,18 @@ const MAX_PHRASES: usize = 4096;
 const CUT_GUARD_MS: usize = 100;
 /// 10 min of fed speech; a fresh wake recognizer keeps libvosk's word times small and exact.
 const RECYCLE_WAKE: usize = 600_000 * SAMPLES_PER_MS;
+/// Audio after a wake word's end that free decoding gets to finish the word.
+const CONFIRM_TAIL_MS: usize = 250;
+/// Free decoding gets at most this much audio before the wake word's end, so a long segment does
+/// not hold up the engine.
+const CONFIRM_HEAD: usize = 2_000 * SAMPLES_PER_MS;
 /// 1 s of failing 20 ms frames in a row.
 const REBUILD_AFTER: u32 = 50;
+/// seda holds about 150 MB; unloaded this long after its last command so idle RAM stays flat.
+const SEDA_IDLE: Duration = Duration::from_secs(2 * 60);
+/// How long a finished command waits for seda still loading (3 to 7 s measured) before taking Vosk's text.
+const SEDA_WAIT: Duration = Duration::from_millis(1500);
+const SEDA_POLL: Duration = Duration::from_millis(20);
 
 #[derive(Debug, Clone, Copy)]
 enum Which {
@@ -40,6 +51,8 @@ struct Asr {
     wake_grammar: String,
     command: Recognizer,
     command_grammar: Option<String>,
+    /// Free decoding that must also hear Kübra before her wake word counts; see [`Engine::wake`].
+    verify: Recognizer,
     /// Decoder failures in a row, per `Which`.
     failures: [u32; 2],
     detector: Detector,
@@ -74,6 +87,7 @@ impl Asr {
             wake_grammar: grammar,
             command: Recognizer::new(&model, None)?,
             command_grammar: None,
+            verify: Recognizer::new(&model, None)?,
             failures: [0; 2],
             model,
             detector: Detector::new(config.thresholds, spellings),
@@ -142,7 +156,8 @@ impl Asr {
     }
 }
 
-/// Silero ends commands and whisper transcribes them; both load on the first command and unload when idle.
+/// Silero ends commands and whisper transcribes them, or seda on the CPU while whisper cannot; each
+/// loads on its first command and unloads when idle.
 struct Transcriber {
     config: CommandAsr,
     server: Server,
@@ -154,6 +169,17 @@ struct Transcriber {
     last_used: Instant,
     /// One warning per run of server failures, so a missing server does not flood the log.
     warned: bool,
+    seda: SedaState,
+    seda_used: Instant,
+}
+
+/// seda loads on its own thread, as it takes seconds and the engine must keep taking frames.
+enum SedaState {
+    Off,
+    Loading(JoinHandle<Result<Seda, VoiceError>>),
+    Ready(Seda),
+    /// Reported once and not retried this run.
+    Failed,
 }
 
 impl Transcriber {
@@ -166,6 +192,8 @@ impl Transcriber {
             vad_warned: false,
             last_used: Instant::now(),
             warned: false,
+            seda: SedaState::Off,
+            seda_used: Instant::now(),
         }
     }
 
@@ -181,6 +209,10 @@ impl Transcriber {
         self.last_used = Instant::now();
         if let Err(error) = self.server.warm() {
             self.warn(error, events);
+        }
+        // Whisper will not hear this command, so seda gets the time the user speaks to load.
+        if !self.server.running() {
+            self.warm_seda(events);
         }
         match &mut self.vad {
             Some(vad) => vad.reset(),
@@ -198,13 +230,96 @@ impl Transcriber {
         }
     }
 
-    fn unload_idle(&mut self) {
+    fn unload_idle(&mut self, events: &Sender<Event>) {
+        let now = Instant::now();
+        // A load no command waited for would otherwise hold its memory until the next command.
+        self.settle_seda(events);
         self.server.unload_after(self.config.idle_unload);
-        if self.last_used.elapsed() >= self.config.idle_unload {
+        if idle(self.last_used, now, self.config.idle_unload) {
             self.vad = None;
             self.vad_failed = false;
         }
+        if let SedaState::Ready(_) = self.seda
+            && idle(self.seda_used, now, SEDA_IDLE)
+        {
+            self.seda = SedaState::Off;
+        }
     }
+
+    fn warm_seda(&mut self, events: &Sender<Event>) {
+        self.seda_used = Instant::now();
+        if let SedaState::Off = self.seda {
+            let paths = self.config.seda.clone();
+            match thread::Builder::new()
+                .name("nyx-voice-seda".into())
+                .spawn(move || Seda::load(&paths))
+            {
+                Ok(loading) => self.seda = SedaState::Loading(loading),
+                Err(error) => self.seda_failed(VoiceError::Thread(error.to_string()), events),
+            }
+        }
+    }
+
+    /// Takes a finished load without waiting; `false` while seda is still loading.
+    fn settle_seda(&mut self, events: &Sender<Event>) -> bool {
+        match mem::replace(&mut self.seda, SedaState::Off) {
+            SedaState::Loading(loading) if !loading.is_finished() => {
+                self.seda = SedaState::Loading(loading);
+                return false;
+            }
+            SedaState::Loading(loading) => match loading.join() {
+                Ok(Ok(seda)) => self.seda = SedaState::Ready(seda),
+                Ok(Err(error)) => self.seda_failed(error, events),
+                Err(_) => self.seda_failed(VoiceError::Thread("seda yüklenemedi".into()), events),
+            },
+            other => self.seda = other,
+        }
+        true
+    }
+
+    fn seda_failed(&mut self, error: VoiceError, events: &Sender<Event>) {
+        self.seda = SedaState::Failed;
+        let _ = events.send(Event::Error(error));
+    }
+
+    /// seda's text for the command; `None` when it was not readied as the command began, is
+    /// still loading after `SEDA_WAIT` or heard no words. A load started only now would not finish
+    /// in time, and a whisper that failed now leaves seda to the next command's `begin`.
+    fn seda(&mut self, audio: &[i16], events: &Sender<Event>) -> Option<whisper::Transcript> {
+        let deadline = Instant::now() + SEDA_WAIT;
+        while !self.settle_seda(events) {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            thread::sleep(SEDA_POLL);
+        }
+        let SedaState::Ready(seda) = &mut self.seda else {
+            return None;
+        };
+        let transcript = seda.transcribe(audio);
+        // Decoding can take a while on a busy CPU; the idle clock starts once it is done.
+        self.seda_used = Instant::now();
+        transcript
+    }
+}
+
+impl Drop for Transcriber {
+    fn drop(&mut self) {
+        // A detached load would still be inside the DLL and model files as the engine shuts down;
+        // it ends within seconds.
+        if let SedaState::Loading(loading) = mem::replace(&mut self.seda, SedaState::Off) {
+            let _ = loading.join();
+        }
+    }
+}
+
+fn idle(last_used: Instant, now: Instant, after: Duration) -> bool {
+    now.saturating_duration_since(last_used) >= after
+}
+
+/// Audio Silero heard no speech in is decoded by no model, which would invent words for silence.
+fn worth_decoding(audio: &[i16], silero: bool, voiced: bool) -> bool {
+    !audio.is_empty() && (voiced || !silero)
 }
 
 enum Mode {
@@ -352,7 +467,7 @@ impl Engine {
             Mode::Wake => match vad {
                 Vad::Silence => {
                     if let Some(transcriber) = &mut self.transcriber {
-                        transcriber.unload_idle();
+                        transcriber.unload_idle(&self.events);
                     }
                     if self.preroll.len() == PREROLL {
                         self.preroll.pop_front();
@@ -451,7 +566,22 @@ impl Engine {
         let Ok(asr) = &mut self.asr else { return };
         let now = Instant::now();
         let audio_time = Duration::from_millis(self.heard / SAMPLES_PER_MS as u64);
-        let Some(hit) = asr.detector.pick(&recognition.words, audio_time) else {
+        // The wake grammar forces any speech into its few words: a noisy "Nyx" or a command came
+        // out as "kübra" at 0.83 to 0.98, above her threshold. Free decoding of the same audio
+        // rarely hears her name then, so her privileged mode also needs it there.
+        let (segment, base) = (&self.segment, self.segment_base);
+        let verify = &mut asr.verify;
+        let confirm = |hit: &Hit| {
+            hit.word != WakeWord::Kubra || {
+                let end = ((hit.end * 1000.0) as usize + CONFIRM_TAIL_MS) * SAMPLES_PER_MS;
+                let end = end.saturating_sub(base).min(segment.len());
+                let audio = &segment[end.saturating_sub(CONFIRM_HEAD)..end];
+                // Failures here only mean the name was not heard.
+                let _ = verify.accept(audio);
+                hears(WakeWord::Kubra, &verify.finish())
+            }
+        };
+        let Some(hit) = asr.detector.pick(&recognition.words, audio_time, confirm) else {
             return;
         };
         self.emit(Event::Wake {
@@ -592,15 +722,15 @@ impl Engine {
         self.idle();
     }
 
-    /// Whisper's text for the command, or `None` to keep Vosk's. Audio Silero heard no speech in
-    /// never reaches whisper, which would otherwise invent a sentence for silence.
+    /// Whisper's text for the command, else seda's when it was readied for whisper being off;
+    /// `None` keeps Vosk's.
     fn transcribe(&mut self, audio: &[i16], voiced: bool) -> Option<whisper::Transcript> {
         let transcriber = self.transcriber.as_mut()?;
-        if audio.is_empty() || (transcriber.vad.is_some() && !voiced) {
+        if !worth_decoding(audio, transcriber.vad.is_some(), voiced) {
             return None;
         }
         transcriber.last_used = Instant::now();
-        match transcriber.server.transcribe(audio) {
+        let whisper = match transcriber.server.transcribe(audio) {
             Ok(transcript) => {
                 transcriber.warned = false;
                 transcript
@@ -609,7 +739,8 @@ impl Engine {
                 transcriber.warn(error, &self.events);
                 None
             }
-        }
+        };
+        whisper.or_else(|| transcriber.seda(audio, &self.events))
     }
 
     fn cancel(&mut self) {
@@ -778,6 +909,13 @@ mod tests {
         };
         let mut engine = Engine::new(&config, events);
         received.try_iter().for_each(drop);
+        // As a command begins, whisper fails to start and seda starts loading in its place.
+        let events = engine.events.clone();
+        engine
+            .transcriber
+            .as_mut()
+            .expect("transcriber")
+            .begin(&events);
         for _ in 0..3 {
             assert_eq!(engine.transcribe(&[100; FRAME], true), None);
         }
@@ -789,14 +927,49 @@ mod tests {
                 other => panic!("unexpected {other:?}"),
             })
             .collect();
-        // Zero when too little VRAM is free to even try the server; never one per command.
-        assert!(errors.len() <= 1, "{errors:?}");
+        // Silero's and seda's are reported once each, never one per command; whisper's is missing
+        // when too little VRAM is free to even try the server.
+        assert!(errors.len() <= 3, "{errors:?}");
+        assert_eq!(
+            errors
+                .iter()
+                .filter(|error| error.contains("seda-v0.1"))
+                .count(),
+            1,
+            "{errors:?}"
+        );
         assert!(
             errors
                 .iter()
                 .all(|error| error.starts_with("ses modeli yok")),
             "{errors:?}"
         );
+    }
+
+    #[test]
+    fn only_audio_with_speech_is_decoded() {
+        let audio = [100; FRAME];
+        assert!(!worth_decoding(&[], false, true));
+        assert!(
+            worth_decoding(&audio, false, false),
+            "no Silero: the gate decided"
+        );
+        assert!(!worth_decoding(&audio, true, false), "Silero heard nothing");
+        assert!(worth_decoding(&audio, true, true));
+    }
+
+    #[test]
+    fn seda_unloads_only_after_its_idle_time() {
+        let used = Instant::now();
+        assert!(!idle(used, used, SEDA_IDLE));
+        assert!(!idle(
+            used,
+            used + SEDA_IDLE - Duration::from_millis(1),
+            SEDA_IDLE
+        ));
+        assert!(idle(used, used + SEDA_IDLE, SEDA_IDLE));
+        // A clock read before the last use never counts as idle.
+        assert!(!idle(used + SEDA_IDLE, used, SEDA_IDLE));
     }
 
     /// Lower case with Turkish dotted and dotless I, letters and spaces only.
@@ -893,6 +1066,190 @@ mod tests {
         println!("{text:?}: Silero ended {after_ms} ms after the speech, whisper took {took:?}");
         assert!(plain(&text).contains("ışıkları aç"), "{text:?}");
         assert!(after_ms <= 600, "end of speech took {after_ms} ms");
+    }
+
+    /// Commands whose words must all be heard for the intent to count: the fixtures here, plus
+    /// `kind: "cmd"` entries of `manifest.json` in `NYX_VOICE_CORPUS` when that is set.
+    fn intent_cases() -> Vec<(Vec<i16>, Vec<String>)> {
+        let mut cases: Vec<(Vec<i16>, Vec<String>)> = [
+            (
+                &include_bytes!("../testdata/cmd_muzigi_durdur.wav")[..],
+                &["müzi", "durdur"][..],
+            ),
+            (
+                include_bytes!("../testdata/cmd_ekran_modunu_ac.wav"),
+                &["ekran", "mod", "aç"],
+            ),
+            (
+                include_bytes!("../testdata/cmd_discord_gurultu.wav"),
+                &["discord|diskor", "aç"],
+            ),
+        ]
+        .into_iter()
+        .map(|(bytes, keys)| (wav(bytes), keys.iter().map(|key| key.to_string()).collect()))
+        .collect();
+        let Ok(dir) = std::env::var("NYX_VOICE_CORPUS") else {
+            return cases;
+        };
+        let dir = std::path::Path::new(&dir);
+        let manifest = std::fs::read_to_string(dir.join("manifest.json")).expect("manifest");
+        let entries: Vec<serde_json::Value> = serde_json::from_str(&manifest).expect("json");
+        for entry in entries.iter().filter(|entry| entry["kind"] == "cmd") {
+            let bytes =
+                std::fs::read(dir.join(entry["file"].as_str().expect("file"))).expect("wav");
+            let keys = entry["keys"].as_array().expect("keys");
+            let keys = keys.iter().map(|key| key.as_str().expect("key").to_owned());
+            cases.push((wav(&bytes), keys.collect()));
+        }
+        cases
+    }
+
+    #[test]
+    #[ignore = "needs libvosk, the Turkish model, sherpa-onnx and seda-v0.1 under %LOCALAPPDATA%\\GearTech\\Nyx\\models"]
+    fn seda_hears_more_intents_than_vosk() {
+        let config = Config::new().expect("config");
+        let command = config.command.clone().expect("command asr");
+        let model = Model::load(&config.library, &config.model_dir).expect("vosk");
+        let before = rss_mb();
+        let started = Instant::now();
+        let mut seda = Seda::load(&command.seda).expect("seda");
+        println!(
+            "seda load {:?}, rss +{:.0} MB",
+            started.elapsed(),
+            rss_mb() - before
+        );
+        let cases = intent_cases();
+        let (mut by_vosk, mut by_seda, mut seda_time) = (0, 0, Duration::ZERO);
+        for (audio, keys) in &cases {
+            let mut vosk = Recognizer::new(&model, None).expect("recognizer");
+            let mut parts = Vec::new();
+            for chunk in audio.chunks(FRAME) {
+                if vosk.accept(chunk).expect("decode") {
+                    parts.push(vosk.result().text);
+                }
+            }
+            parts.push(vosk.finish().text);
+            let vosk = parts.join(" ");
+            let started = Instant::now();
+            let heard = seda.transcribe(audio).map(|t| t.text).unwrap_or_default();
+            seda_time += started.elapsed();
+            // Each key is a word start, with spellings a phonetic decoder may write after `|`.
+            let hit = |text: &str| {
+                let words = plain(text);
+                keys.iter().all(|key| {
+                    key.split('|')
+                        .any(|key| words.split_whitespace().any(|word| word.starts_with(key)))
+                })
+            };
+            by_vosk += usize::from(hit(&vosk));
+            by_seda += usize::from(hit(&heard));
+            println!("{keys:?}\n  vosk {vosk:?}\n  seda {heard:?}");
+        }
+        let percent = |hits: usize| hits * 100 / cases.len();
+        println!(
+            "{} commands: seda {by_seda} ({} %), vosk {by_vosk} ({} %), seda {:?} per command, rss +{:.0} MB",
+            cases.len(),
+            percent(by_seda),
+            percent(by_vosk),
+            seda_time / cases.len() as u32,
+            rss_mb() - before
+        );
+        assert!(by_seda >= by_vosk, "seda {by_seda}, vosk {by_vosk}");
+        drop(seda);
+        println!("after unload rss +{:.0} MB", rss_mb() - before);
+    }
+
+    #[test]
+    #[ignore = "needs libvosk, the Turkish model, sherpa-onnx, Silero and seda-v0.1 under %LOCALAPPDATA%\\GearTech\\Nyx\\models"]
+    fn without_the_gpu_seda_hears_the_command() {
+        let (events, received) = mpsc::channel();
+        let mut config = Config::new().expect("config");
+        config.command.as_mut().expect("command asr").gpu = false;
+        let mut engine = Engine::new(&config, events);
+        assert!(engine.asr.is_ok());
+        engine.hotkey_down();
+        let transcriber = engine.transcriber.as_mut().expect("transcriber");
+        assert!(
+            matches!(transcriber.seda, SedaState::Loading(_)),
+            "loads as the command begins"
+        );
+        let started = Instant::now();
+        while !transcriber.settle_seda(&engine.events) {
+            assert!(started.elapsed() < Duration::from_secs(30), "seda load");
+            thread::sleep(SEDA_POLL);
+        }
+        println!("seda loaded in {:?}", started.elapsed());
+        feed(
+            &mut engine,
+            &wav(include_bytes!("../testdata/cmd_ekran_modunu_ac.wav")),
+        );
+        let started = Instant::now();
+        engine.hotkey_up();
+        let took = started.elapsed();
+        let text = received
+            .try_iter()
+            .find_map(|event| match event {
+                Event::Utterance { text, .. } => Some(text),
+                Event::Error(error) => panic!("{error}"),
+                _ => None,
+            })
+            .expect("utterance");
+        println!("{text:?} in {took:?}");
+        // Vosk alone hears "ekran modunda".
+        assert!(plain(&text).contains("ekran modunu aç"), "{text:?}");
+    }
+
+    /// The wake words heard in `audio` led by `lead_ms` of silence, with `hum` mixed in.
+    fn wakes_in(
+        engine: &mut Engine,
+        received: &Receiver<Event>,
+        audio: &[i16],
+        lead_ms: usize,
+        hum_on: bool,
+    ) -> Vec<WakeWord> {
+        if let Mode::Command { .. } = engine.mode {
+            engine.cancel();
+        }
+        received.try_iter().for_each(drop);
+        let mut audio = [&vec![0; lead_ms * SAMPLES_PER_MS][..], audio, &[0; 32_000]].concat();
+        let len = audio.len();
+        if hum_on {
+            for (sample, noise) in audio.iter_mut().zip(hum(len / SAMPLES_PER_MS + 1)) {
+                *sample = sample.saturating_add(noise);
+            }
+        }
+        feed(engine, &audio);
+        received
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Wake { word, .. } => Some(word),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "needs libvosk.dll and the Turkish model under %LOCALAPPDATA%\\GearTech\\Nyx\\models"]
+    fn a_noisy_nyx_is_never_heard_as_kubra() {
+        let (events, received) = mpsc::channel();
+        let config = Config {
+            command: None,
+            ..Config::new().expect("config")
+        };
+        let mut engine = Engine::new(&config, events);
+        assert!(engine.asr.is_ok());
+        let nyx = wav(include_bytes!("../testdata/nyx_isiklari_ac.wav"));
+        let kubra = wav(include_bytes!("../testdata/kubra_alone.wav"));
+        // Under this hum the wake grammar alone heard "kübra" for this "Nyx" at one of these starts.
+        let mut heard = Vec::new();
+        for shift in 0..8 {
+            let lead = 500 + shift * 5;
+            heard.extend(wakes_in(&mut engine, &received, &nyx, lead, true));
+            let clean = wakes_in(&mut engine, &received, &kubra, lead, false);
+            assert_eq!(clean, [WakeWord::Kubra], "a clear Kübra still counts");
+        }
+        println!("{heard:?}");
+        assert!(!heard.contains(&WakeWord::Kubra), "{heard:?}");
     }
 
     /// Faint steady noise that holds the energy gate open while Vosk and Silero hear silence.
@@ -1091,7 +1448,11 @@ mod tests {
                 .collect();
             assert_eq!(wakes, 2);
             assert_eq!(texts.len(), 2);
-            assert!(texts.iter().all(|text| text.contains("ışık")), "{texts:?}");
+            // Whisper, when it is up, writes "Işıkları aç.".
+            assert!(
+                texts.iter().all(|text| plain(text).contains("ışık")),
+                "{texts:?}"
+            );
         }
 
         engine.pending_phrases = Some(vec![

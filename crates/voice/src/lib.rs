@@ -1,5 +1,6 @@
 //! Always-on wake words ("Nyx", "Kübra") and push-to-talk speech input, decoded locally.
-//! Vosk listens for the wake word; Silero VAD ends a command and whisper transcribes it, with Vosk as fallback.
+//! Vosk listens for the wake word; Silero VAD ends a command and whisper transcribes it, with seda
+//! on the CPU and then Vosk as fallbacks.
 
 mod capture;
 mod engine;
@@ -8,6 +9,7 @@ mod hotkey;
 pub mod job;
 pub mod model;
 mod resample;
+mod seda;
 mod silero;
 mod vosk;
 mod wake;
@@ -26,6 +28,7 @@ use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKno
 
 pub use hotkey::{Hotkey, HotkeyError};
 pub use model::{MODEL_URL, ensure_library, ensure_model};
+pub use seda::Paths as SedaPaths;
 pub use silero::Paths as VadPaths;
 pub use wake::{Thresholds, WakeWord};
 pub use whisper::{Paths as WhisperPaths, free_vram};
@@ -80,7 +83,7 @@ pub enum VoiceError {
     NoAppData(windows::core::Error),
     /// libvosk rejected audio it was given.
     Decode,
-    /// The whisper server failed; the command falls back to Vosk.
+    /// The whisper server failed; the command falls back to seda, else Vosk.
     Whisper(String),
 }
 
@@ -101,7 +104,9 @@ impl fmt::Display for VoiceError {
             Self::Thread(error) => write!(f, "iş parçacığı başlatılamadı: {error}"),
             Self::NoAppData(error) => write!(f, "LocalAppData klasörü bulunamadı: {error}"),
             Self::Decode => f.write_str("ses çözümlenemedi"),
-            Self::Whisper(error) => write!(f, "whisper kullanılamadı, Vosk devrede: {error}"),
+            Self::Whisper(error) => {
+                write!(f, "whisper kullanılamadı, yedek tanıyıcı devrede: {error}")
+            }
         }
     }
 }
@@ -123,7 +128,9 @@ pub struct Config {
 pub struct CommandAsr {
     pub whisper: whisper::Paths,
     pub vad: silero::Paths,
-    /// Whisper runs on the GPU only; while this is off or VRAM is short, commands stay on Vosk.
+    /// Decodes commands on the CPU while whisper cannot.
+    pub seda: seda::Paths,
+    /// Whisper runs on the GPU only; while this is off or VRAM is short, commands fall back to seda.
     /// The hub turns it off while a game runs.
     pub gpu: bool,
     /// The server and VAD are unloaded after this long without a command.
@@ -135,6 +142,7 @@ impl CommandAsr {
         Self {
             whisper: whisper::Paths::under(models),
             vad: silero::Paths::under(models),
+            seda: seda::Paths::under(models),
             gpu: true,
             idle_unload: Duration::from_secs(10 * 60),
         }
@@ -225,7 +233,8 @@ impl Voice {
         let _ = self.input.send(Input::Phrases(phrases));
     }
 
-    /// Keeps commands on Vosk and frees the GPU while `false`, e.g. while a game runs.
+    /// Keeps commands off whisper, on seda and the CPU, and frees the GPU while `false`, e.g. while
+    /// a game runs.
     pub fn set_gpu(&self, gpu: bool) {
         // Fails only once the engine has stopped.
         let _ = self.input.send(Input::Gpu(gpu));
