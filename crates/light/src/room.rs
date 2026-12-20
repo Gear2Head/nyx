@@ -557,19 +557,24 @@ mod tests {
 
     #[test]
     fn the_mirror_stops_at_once_and_frames_are_small() {
-        let (tx, frames) = std::sync::mpsc::channel();
+        let (tx, shown) = std::sync::mpsc::channel();
         let mirror = Mirror::start(move |s| {
-            if let Screen::Frame(f) = s {
-                let _ = tx.send((f.width(), f.height()));
-            }
+            let _ = tx.send(match s {
+                Screen::Frame(f) => Some((f.width(), f.height())),
+                Screen::Dark(_) => None,
+            });
         })
         .unwrap();
-        thread::sleep(Duration::from_millis(600));
+        // Its first frame, or the reason it is dark, means the capture is set up and the thread
+        // waits between frames. Setting up under load can take long; stopping must not.
+        let first = shown
+            .recv_timeout(Duration::from_secs(30))
+            .expect("first picture");
         let start = Instant::now();
         drop(mirror);
         assert!(start.elapsed() < Duration::from_secs(2));
         // Whether this machine lets the screen be read or not, no frame is too large.
-        for (w, h) in frames.try_iter() {
+        for (w, h) in std::iter::once(first).chain(shown.try_iter()).flatten() {
             assert!(w <= MIRROR_SIDE && h <= MIRROR_SIDE);
         }
     }
