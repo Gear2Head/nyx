@@ -147,9 +147,45 @@ fn whisper_transcripts() {
         assert_eq!(m.slots["level"], Slot::Level(level), "{s:?}");
     }
     assert_eq!(intent("ışığı al"), None);
-    assert_eq!(intent("sesi yüzde elliye al"), None);
     // A command cut short by the end of speech.
     assert_eq!(intent("Dur dur."), None);
+}
+
+/// Sentences from the command log that went wrong.
+#[test]
+fn logged_misses_map_to_the_right_device() {
+    for (s, want, level) in [
+        ("Ses seviyesini %100 yapın.", "volume.set", 100),
+        ("ses seviyesini yüzde yirmi yap", "volume.set", 20),
+        ("Sesi %30 yap.", "volume.set", 30),
+        ("sesi yüzde elliye al", "volume.set", 50),
+        ("Ses yüzde 100 olsun.", "volume.set", 100),
+        ("Parlaklı yüzde 20 yap.", "light.brightness", 20),
+        ("Parlaklığı yüzde 20 yap.", "light.brightness", 20),
+    ] {
+        let m = t().match_text(s).expect(s);
+        assert_eq!(m.intent, want, "{s:?}");
+        assert_eq!(m.slots["level"], Slot::Level(level), "{s:?}");
+    }
+    // whisper writes "kız" for "kıs"; only after "ses" is it read as the verb
+    for s in ["Sesi kız.", "sesi biraz kız", "ses seviyesini kız"] {
+        assert_eq!(intent(s).as_deref(), Some("volume.down"), "{s:?}");
+    }
+    for s in [
+        // the screen's brightness and a timer are not commands Nyx has
+        "Ekran parlaklığını kız.",
+        "Işıkları 20 saniye sonra kapatmaya ayarlı.",
+        "dev isimli çalman istemiyorum.",
+        "kızı ara",
+        // words said while she listened by mistake
+        "başlığı altında tek bir sayfada toplayalım",
+        "geliştirebileceğimize dair. Gerekirse Rust'a geçelim.",
+        "sayısını veriyoruz.",
+        "bu niye",
+        "ve şükürler aç.",
+    ] {
+        assert_eq!(intent(s), None, "{s:?}");
+    }
 }
 
 #[test]

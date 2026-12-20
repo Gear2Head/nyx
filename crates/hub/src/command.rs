@@ -32,6 +32,8 @@ pub enum Action {
     Media(Media),
     /// Percent up or down.
     Volume(i32),
+    /// To this percent.
+    SetVolume(u8),
     Open(Target),
     /// A checked `http(s)` URL from [`crate::site`].
     Site(String),
@@ -135,6 +137,10 @@ pub fn action(m: &Match) -> Result<Action, &'static str> {
         "media.prev" => Action::Media(Media::Previous),
         "volume.up" => Action::Volume(VOLUME_STEP),
         "volume.down" => Action::Volume(-VOLUME_STEP),
+        "volume.set" => match m.slots.get("level") {
+            Some(Slot::Level(level)) => Action::SetVolume((*level).min(100)),
+            _ => return Err(UNCLEAR),
+        },
         "app.open" => {
             let name = text().ok_or(UNCLEAR)?;
             let target = APPS.iter().find(|app| app.name == name);
@@ -273,17 +279,8 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
         })),
         Action::Media(media) if spotify_on() => later(ticket, move || spotify_media(media, reply)),
         Action::Media(media) => done(local_media(media)),
-        Action::Volume(delta) => later(ticket, move || {
-            // Spotify playing on a phone or speaker is turned there; otherwise this computer.
-            if spotify_on()
-                && let Ok(Some(percent)) = nyx_spotify::volume(delta)
-            {
-                return Ok(format!("Spotify sesi %{percent}."));
-            }
-            island::volume::step(delta)
-                .map(|percent| format!("Ses %{percent}."))
-                .map_err(|why| format!("Ses değiştirilemedi: {why}"))
-        }),
+        Action::Volume(delta) => volume(ticket, move |now| now + delta),
+        Action::SetVolume(level) => volume(ticket, move |_| i32::from(level)),
         Action::Open(target) => later(ticket, move || {
             shell_open(target.open, nudge)
                 .map(|()| reply)
@@ -419,6 +416,21 @@ fn flashes(actions: &[LightAction]) -> bool {
 }
 
 /// Runs `job` on its own thread, which hands the result to the main thread.
+/// Sets the volume to `to` of its current percent.
+fn volume(ticket: u64, to: impl Fn(i32) -> i32 + Send + 'static) -> Outcome {
+    later(ticket, move || {
+        // Spotify playing on a phone or speaker is turned there; otherwise this computer.
+        if spotify_on()
+            && let Ok(Some(percent)) = nyx_spotify::volume(&to)
+        {
+            return Ok(format!("Spotify sesi %{percent}."));
+        }
+        island::volume::change(&to)
+            .map(|percent| format!("Ses %{percent}."))
+            .map_err(|why| format!("Ses değiştirilemedi: {why}"))
+    })
+}
+
 fn later(ticket: u64, job: impl FnOnce() -> Result<String, String> + Send + 'static) -> Outcome {
     /// Gives its place back when the thread ends, or when it never starts.
     struct Place;
@@ -690,6 +702,14 @@ mod tests {
         assert_eq!(
             action(&matched("light.brightness", &[("level", Slot::Level(40))])),
             Ok(Action::Brightness(40))
+        );
+        assert_eq!(
+            heard("ses seviyesini yüzde yüz yap"),
+            Ok(Action::SetVolume(100))
+        );
+        assert_eq!(
+            action(&matched("volume.set", &[])),
+            Err("Bunu anlayamadım.")
         );
         assert_eq!(
             action(&matched(
