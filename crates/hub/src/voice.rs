@@ -627,6 +627,10 @@ fn respond(text: &str, by: Trigger) {
         };
     }
     island::said(text);
+    // A screen task's stop, its approval's cancel or a new "ekranda …" goal.
+    if crate::screen::heard(text) {
+        return;
+    }
     let scenes = scenes();
     let found = with(|s| {
         let intents = s.intents.get_or_insert_with(Intents::builtin);

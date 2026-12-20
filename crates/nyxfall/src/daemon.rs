@@ -422,6 +422,7 @@ fn serve_one(
         overlay.begin(&format!("Nyxfall: {goal}"));
         let mut host = Console {
             overlay,
+            goal,
             send: &mut send,
         };
         let end = run::run(goal, running, overlay, uia, &mut host);
@@ -469,6 +470,7 @@ pub fn ready<'a>(
 /// in a message box.
 struct Console<'a, F: FnMut(Line)> {
     overlay: &'a Overlay,
+    goal: &'a str,
     send: &'a mut F,
 }
 
@@ -482,7 +484,8 @@ impl<F: FnMut(Line)> run::Host for Console<'_, F> {
     }
 
     fn approve(&mut self, question: &str) -> bool {
-        self.overlay.approve(question)
+        self.overlay
+            .approve(&format!("{question}\n\nHedef: {}", self.goal))
     }
 }
 

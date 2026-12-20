@@ -319,6 +319,29 @@ fn island_shots() {
     rig.both("kubra-countdown", sw, sh);
     i.set_ask_countdown(false);
 
+    // The screen agent: its step and progress in the voice pill with the stop hint, and its
+    // approval on the same sheet.
+    i.set_ask_title("EKRAN · ONAY".into());
+    i.set_ask_text("\"Adsız - Not Defteri\" penceresine tıklayıp yazsın mı? Bu pencere için bir daha sorulmaz.".into());
+    i.set_ask_left(52);
+    rig.both("screen-sheet", sw, sh);
+    i.set_ask_title("KÜBRA · ONAY".into());
+    for (name, line, share) in [
+        ("loading", "Model yükleniyor…", 0.0),
+        ("step", "2/15 · aç: Not Defteri", 2.0 / 15.0),
+        ("late", "9/15 · yaz \"Merhaba, bu bir deneme metni\"", 0.6),
+    ] {
+        i.set_nyx(NyxState::Thinking);
+        i.set_line(line.into());
+        i.set_task(share);
+        i.set_tick(40);
+        rig.shape(VOICE, 5);
+        rig.both(&format!("screen-pill-{name}"), vw, vh);
+    }
+    i.set_task(-1.0);
+    i.set_nyx(NyxState::Idle);
+    i.set_line("".into());
+
     rig.shape(COMPACT, 1);
     let (w, h) = outline(COMPACT);
     rig.island().set_playing(false);

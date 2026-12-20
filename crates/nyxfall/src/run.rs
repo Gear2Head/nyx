@@ -94,7 +94,7 @@ pub fn run(
             Step::Done => return End::Done,
             Step::Fail(why) => return End::Failed(format!("model başaramadı: {why}")),
             Step::Open(name) => {
-                if let Err(end) = open(name, goal, overlay, host, &mut asked) {
+                if let Err(end) = open(name, overlay, host, &mut asked) {
                     return end;
                 }
                 history.push(format!("opened {name:?}"));
@@ -115,19 +115,20 @@ pub fn run(
         // Only clicks and typing in the approved window go without asking.
         let free = matches!(step, Step::Click { .. } | Step::Type(_)) && target == Some(window);
         if !free {
+            // Short, so the island's two lines hold it.
             let question = match &step {
                 Step::Click { .. } => format!(
-                    "Nyxfall bu pencereye tıklamak istiyor: \"{}\".\nOnaylarsan bu pencerede tıklama ve yazma için bir daha sormaz.",
+                    "\"{}\" penceresine tıklayıp yazsın mı? Bu pencere için bir daha sorulmaz.",
                     title(window.hwnd)
                 ),
                 other => format!(
-                    "Nyxfall \"{}\" penceresinde şunu yapmak istiyor: {}",
+                    "\"{}\": {} yapılsın mı?",
                     title(window.hwnd),
                     describe(other)
                 ),
             };
             let asking = Instant::now();
-            let yes = host.approve(&format!("{question}\nHedef: {goal}")) && !overlay.stopped();
+            let yes = host.approve(&question) && !overlay.stopped();
             asked += asking.elapsed();
             if !yes {
                 return End::Stopped("onay verilmedi".into());
@@ -188,17 +189,13 @@ fn settle(time: Duration, overlay: &Overlay) -> bool {
 /// Starts the app the model named, once resolved to an allowed one and approved.
 fn open(
     name: &str,
-    goal: &str,
     overlay: &Overlay,
     host: &mut dyn Host,
     asked: &mut Duration,
 ) -> Result<(), End> {
     let app = crate::apps::resolve(name).map_err(End::Failed)?;
     let asking = Instant::now();
-    let yes = host.approve(&format!(
-        "Nyxfall \"{}\" uygulamasını açmak istiyor.\nHedef: {goal}",
-        app.name
-    )) && !overlay.stopped();
+    let yes = host.approve(&format!("\"{}\" açılsın mı?", app.name)) && !overlay.stopped();
     *asked += asking.elapsed();
     if !yes {
         return Err(End::Stopped("onay verilmedi".into()));
@@ -286,7 +283,10 @@ fn title(hwnd: HWND) -> String {
     let mut buf = [0u16; 128];
     // SAFETY: the buffer's length goes with it; a stale handle gives 0.
     let len = unsafe { GetWindowTextW(hwnd, &mut buf) }.max(0) as usize;
-    let title = String::from_utf16_lossy(&buf[..len]);
+    let title: String = String::from_utf16_lossy(&buf[..len])
+        .chars()
+        .take(40)
+        .collect();
     if title.is_empty() {
         "adsız pencere".into()
     } else {
