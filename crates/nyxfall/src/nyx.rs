@@ -10,6 +10,7 @@
 //! ```
 
 use std::io::{BufRead, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,9 @@ const MAX_LINE: u64 = 4096;
 /// An approval Nyx never answers is a refusal after this; the island's own limit is 60 s.
 const ASK_LIMIT: Duration = Duration::from_secs(75);
 const POLL: Duration = Duration::from_millis(30);
+
+/// A goal is being run; a bad line then stops it, else it is answered with an end.
+static BUSY: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(tag = "cmd", rename_all = "lowercase", deny_unknown_fields)]
@@ -100,17 +104,23 @@ pub fn serve(owner: Option<u32>) -> Result<(), String> {
             match parse(&line) {
                 // Nyx sends one goal at a time; a second one meanwhile is dropped.
                 Ok(In::Goal { goal, model }) => {
-                    let _ = goals.try_send((goal.trim().to_owned(), model));
+                    if goals.try_send((goal.trim().to_owned(), model)).is_err() {
+                        emit(&Out::Note {
+                            text: "Bir hedef zaten çalışıyor; yenisi alınmadı.",
+                        });
+                    }
                 }
                 Ok(In::Answer { id, yes }) => {
                     let _ = answers.try_send((id, yes));
                 }
                 Ok(In::Stop) => overlay::stop(),
-                // Nyx is the only writer; a line it got wrong stops what runs, to be safe.
-                Err(why) => {
+                // Nyx is the only writer; a line it got wrong stops what runs, to be safe, and
+                // a goal it got wrong ends at once, so Nyx never waits for it.
+                Err(why) if BUSY.load(Ordering::SeqCst) => {
                     overlay::stop();
                     emit(&Out::Note { text: &why });
                 }
+                Err(why) => fail(&why),
             }
         }
         // Nyx closed the pipe or is gone: stop at once; the job takes llama-server down.
@@ -119,6 +129,7 @@ pub fn serve(owner: Option<u32>) -> Result<(), String> {
     });
     let mut server: Option<Loaded> = None;
     for (goal, model) in goal_rx {
+        BUSY.store(true, Ordering::SeqCst);
         // The glow and Esc are there from the start, the model's load included.
         overlay.begin("");
         if server.is_none() {
@@ -152,9 +163,18 @@ pub fn serve(owner: Option<u32>) -> Result<(), String> {
             Ok(End::Failed(why)) | Err(why) => (false, format!("Başarısız: {why}")),
             Ok(End::Stopped(why)) => (false, format!("Durduruldu: {why}")),
         };
+        BUSY.store(false, Ordering::SeqCst);
         emit(&Out::End { ok, text: &text });
     }
     Ok(())
+}
+
+/// Ends whatever Nyx waits for with `why`, as when this process cannot start.
+pub fn fail(why: &str) {
+    emit(&Out::End {
+        ok: false,
+        text: &format!("Başarısız: {why}"),
+    });
 }
 
 /// A run shown in Nyx's island: steps as events, approvals on the island's sheet.

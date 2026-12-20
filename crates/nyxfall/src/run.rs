@@ -128,8 +128,11 @@ pub fn run(
                 ),
             };
             let asking = Instant::now();
-            let yes = host.approve(&question) && !overlay.stopped();
+            let yes = host.approve(&question);
             asked += asking.elapsed();
+            if overlay.stopped() {
+                return stopped();
+            }
             if !yes {
                 return End::Stopped("onay verilmedi".into());
             }
@@ -195,8 +198,11 @@ fn open(
 ) -> Result<(), End> {
     let app = crate::apps::resolve(name).map_err(End::Failed)?;
     let asking = Instant::now();
-    let yes = host.approve(&format!("\"{}\" açılsın mı?", app.name)) && !overlay.stopped();
+    let yes = host.approve(&format!("\"{}\" açılsın mı?", app.name));
     *asked += asking.elapsed();
+    if overlay.stopped() {
+        return Err(End::Stopped("kullanıcı durdurdu".into()));
+    }
     if !yes {
         return Err(End::Stopped("onay verilmedi".into()));
     }

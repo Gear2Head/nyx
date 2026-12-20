@@ -62,7 +62,8 @@ fn cli(args: &[String]) -> Result<bool, String> {
     }
     match rest.as_slice() {
         ["--nyx"] => {
-            nyx::serve(owner)?;
+            // Nyx reads only stdout; a start that failed must still reach it.
+            nyx::serve(owner).inspect_err(|why| nyx::fail(why))?;
             Ok(true)
         }
         ["--serve"] => {

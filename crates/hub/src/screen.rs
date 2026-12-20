@@ -46,6 +46,9 @@ const STOP_GRACE: Duration = Duration::from_secs(3);
 /// RAM per process in the job; llama-server keeps its weights in VRAM.
 const RAM_LIMIT: usize = 8 << 30;
 const TICK: Duration = Duration::from_millis(50);
+/// A task silent this long is taken as hung: the model's first load (180 s) and one answer
+/// (60 s) with room to spare.
+const WATCHDOG: Duration = Duration::from_secs(300);
 
 /// One line from the child, as [`parse`] checked it.
 #[derive(Debug, Deserialize, PartialEq)]
@@ -83,13 +86,14 @@ enum Stage {
 struct Proc {
     child: Child,
     stdin: ChildStdin,
-    /// Killing the job ends the child and its llama-server.
-    _job: Job,
+    /// Closing the job ends the child and its llama-server.
+    job: Option<Job>,
 }
 
 impl Drop for Proc {
     fn drop(&mut self) {
-        // The job ends it anyway; this only reaps it.
+        // The job goes first and kills everything in it, so the wait below cannot hang.
+        drop(self.job.take());
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -101,6 +105,8 @@ struct State {
     stage: Stage,
     /// Messages of an earlier child are ignored.
     generation: u64,
+    /// When the running task last sent a line, for the watchdog.
+    last: Option<Instant>,
 }
 
 thread_local! {
@@ -153,11 +159,12 @@ pub fn heard(text: &str) -> bool {
             }
             return true;
         }
-        Now::Running if has_word(text, STOP_WORDS) => {
+        // "Kapan" ends the task and the model at once; the other stop words let it stop itself.
+        Now::Running if has_word(text, STOP_WORDS) && nyx_intent::fold(text) != "kapan" => {
             stop();
             return true;
         }
-        Now::Idle(true) if nyx_intent::fold(text) == "kapan" => {
+        Now::Idle(true) | Now::Running if nyx_intent::fold(text) == "kapan" => {
             unload();
             voice::show(NyxState::Happy, "Ekran modeli kapatıldı.", true);
             return true;
@@ -196,8 +203,12 @@ fn start(goal: &str) {
         unload();
         return voice::show(NyxState::Error, "Ekran ajanı başlamadı.", true);
     }
-    with(|s| s.stage = Stage::Running { stopping: None });
+    with(|s| {
+        s.stage = Stage::Running { stopping: None };
+        s.last = Some(Instant::now());
+    });
     island::task(Some(0.0));
+    ticking();
     voice::show(NyxState::Thinking, "Ekran ajanı hazırlanıyor…", false);
 }
 
@@ -231,7 +242,7 @@ fn spawn() -> Result<Proc, String> {
     let proc = Proc {
         child,
         stdin,
-        _job: job,
+        job: Some(job),
     };
     reader.map_err(|_| "Ekran ajanı okunamadı.".to_owned())?;
     Ok(proc)
@@ -310,18 +321,20 @@ fn received(generation: u64, message: Message) {
     }
     match message {
         Message::Event(event) => on_event(event),
-        Message::Bad(why) => {
-            unload();
-            if running() {
-                finish();
-                voice::show(
-                    NyxState::Error,
-                    &format!("Ekran ajanı durduruldu: {why}."),
-                    true,
-                );
-            }
+        Message::Bad(why) => gone(&format!("Ekran ajanı durduruldu: {why}.")),
+        Message::Gone => {
+            let code = with(|s| {
+                s.proc
+                    .as_mut()
+                    .and_then(|p| p.child.try_wait().ok().flatten())
+                    .and_then(|status| status.code())
+            });
+            let why = code.map_or_else(
+                || "Ekran ajanı beklenmedik şekilde kapandı.".to_owned(),
+                |code| format!("Ekran ajanı beklenmedik şekilde kapandı (kod {code})."),
+            );
+            gone(&why);
         }
-        Message::Gone => gone("Ekran ajanı beklenmedik şekilde kapandı."),
     }
 }
 
@@ -330,6 +343,7 @@ fn running() -> bool {
 }
 
 fn on_event(event: Event) {
+    with(|s| s.last = Some(Instant::now()));
     // Only a note may come while no task runs, as the child's answer to a bad line.
     if !running() && !matches!(event, Event::Note { .. }) {
         return received_bad("iş yokken olay geldi");
@@ -371,13 +385,13 @@ fn ask(id: u32, text: &str) {
     let asking = with(|s| matches!(s.stage, Stage::Running { stopping: None }));
     if !asking {
         // A question while stopping or already asking is refused.
-        return answer(id, false);
+        return answer(id, false, "");
     }
     if !island::screen_sheet(text) {
-        answer(id, false);
+        answer(id, false, "");
         return voice::show(
             NyxState::Error,
-            "Onay gösterilemedi; ekran ajanı durdu.",
+            "Onay gösterilemedi (tam ekran ya da başka bir onay açık); iş duruyor.",
             true,
         );
     }
@@ -392,7 +406,7 @@ fn ask(id: u32, text: &str) {
 }
 
 /// Sends the answer to question `id`, and closes the sheet if it showed it.
-fn answer(id: u32, yes: bool) {
+fn answer(id: u32, yes: bool, said: &str) {
     let was_asking = with(|s| {
         let asking = matches!(s.stage, Stage::Asking { .. });
         if asking {
@@ -402,8 +416,7 @@ fn answer(id: u32, yes: bool) {
     });
     if was_asking {
         island::sheet_closed();
-        let line = if yes { "Onaylandı." } else { "Reddedildi." };
-        voice::show(NyxState::Thinking, line, false);
+        voice::show(NyxState::Thinking, said, false);
     }
     let line = serde_json::json!({"cmd": "answer", "id": id, "yes": yes}).to_string();
     if !send(&line) {
@@ -507,33 +520,44 @@ fn tick() {
     enum Next {
         Nothing,
         Show(f32, u64, i32),
-        Answer(u32, bool),
+        Answer(u32, bool, &'static str),
         Kill,
+        Hung,
         Stop,
     }
     let now = Instant::now();
     let covered = island::covered_now();
     let next = with(|s| match &mut s.stage {
-        Stage::Asking { id, .. } if covered => Next::Answer(*id, false),
+        Stage::Asking { id, .. } if covered => {
+            Next::Answer(*id, false, "Tam ekran: onay iptal edildi.")
+        }
         Stage::Asking { id, hold } => match hold.at(now) {
             Verdict::Waiting { held, left } => Next::Show(held, left, hold.focus),
-            Verdict::Approved => Next::Answer(*id, true),
-            Verdict::TimedOut => Next::Answer(*id, false),
+            Verdict::Approved => Next::Answer(*id, true, "Onaylandı."),
+            Verdict::TimedOut => Next::Answer(*id, false, "Onay süresi doldu."),
         },
         Stage::Running {
             stopping: Some(since),
         } if now.duration_since(*since) >= STOP_GRACE => Next::Kill,
         Stage::Running { stopping: Some(_) } => Next::Nothing,
-        _ => Next::Stop,
+        Stage::Running { stopping: None }
+            if s.last
+                .is_some_and(|last| now.duration_since(last) >= WATCHDOG) =>
+        {
+            Next::Hung
+        }
+        Stage::Running { .. } => Next::Nothing,
+        Stage::Idle => Next::Stop,
     });
     match next {
         Next::Nothing => {}
         Next::Show(held, left, focus) => island::sheet_shows(held, left, focus),
-        Next::Answer(id, yes) => answer(id, yes),
+        Next::Answer(id, yes, said) => answer(id, yes, said),
         Next::Kill => {
             unload();
             voice::show(NyxState::Happy, "Ekran ajanı durduruldu.", true);
         }
+        Next::Hung => gone("Ekran ajanı yanıt vermedi; durduruldu."),
         Next::Stop => TICKER.with(Timer::stop),
     }
 }
@@ -541,7 +565,7 @@ fn tick() {
 /// Cancels the question on the sheet, by `why`: a button, a key, Esc or voice.
 pub fn cancel(_why: &str) {
     if let Some(id) = asked() {
-        answer(id, false);
+        answer(id, false, "Reddedildi.");
     }
 }
 
