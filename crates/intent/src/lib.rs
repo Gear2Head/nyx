@@ -492,7 +492,14 @@ impl Intents {
             return None;
         }
         let words = text::split(input, false);
-        let keys_of: Vec<String> = words.iter().map(|w| text::key_token(&w.1)).collect();
+        let mut keys_of: Vec<String> = words.iter().map(|w| text::key_token(&w.1)).collect();
+        // speech to text writes "kız" for "kıs" ("sesi kız"); only after "ses" is it the verb
+        if let Some(ses) = keys_of.iter().position(|k| k == "ses") {
+            keys_of[ses..]
+                .iter_mut()
+                .filter(|k| *k == "kiz")
+                .for_each(|k| *k = "kis".into());
+        }
         let toks: Vec<Tok> = words
             .into_iter()
             .enumerate()

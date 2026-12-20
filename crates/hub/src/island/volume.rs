@@ -248,9 +248,9 @@ fn endpoint() -> windows::core::Result<IAudioEndpointVolume> {
     }
 }
 
-/// Moves the master volume by `delta` percent and answers the new one. Core Audio can block, so
-/// this runs off the main thread.
-pub fn step(delta: i32) -> Result<i32, String> {
+/// Sets the master volume to `to` of its current percent and answers the new one. Core Audio can
+/// block, so this runs off the main thread.
+pub fn change(to: impl FnOnce(i32) -> i32) -> Result<i32, String> {
     // SAFETY: this thread joins the multithreaded apartment for the call and leaves it after.
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
         .ok()
@@ -258,7 +258,7 @@ pub fn step(delta: i32) -> Result<i32, String> {
     let moved = endpoint().and_then(|endpoint| {
         // SAFETY: plain calls; the context outlives them. A null context lets the island hear it.
         unsafe {
-            let next = scalar(percent(endpoint.GetMasterVolumeLevelScalar()?) + delta);
+            let next = scalar(to(percent(endpoint.GetMasterVolumeLevelScalar()?)));
             endpoint.SetMasterVolumeLevelScalar(next, &GUID::zeroed())?;
             Ok(percent(next))
         }

@@ -57,11 +57,37 @@ pub fn hears(word: WakeWord, recognition: &Recognition) -> bool {
         })
 }
 
+/// Whether free decoding of a Nyx hit's span, `from` to `to` seconds, backs it. The small model
+/// has no "Nyx", so it writes her name as an n-word and a "ks" ("neyi eksik") or as words it is
+/// unsure of ("müzik" at 0.27); plain speech the wake grammar forced into "ni x" comes out as
+/// sure words ("müziği durdur" at 0.99).
+pub fn sounds_like_nyx(heard: &[Word], from: f64, to: f64) -> bool {
+    // Measured on the fixtures: her name 0.17 to 0.27 when unspelled, forced speech 0.99.
+    const UNSURE: f32 = 0.5;
+    let over: Vec<&Word> = heard
+        .iter()
+        .filter(|word| word.end > from && word.start < to && word.word != "[unk]")
+        .collect();
+    let Some(first) = over.first() else {
+        return false;
+    };
+    let joined: String = over.iter().map(|word| word.word.as_str()).collect();
+    // A sure neighbour the decoder stretched a little into the span vetoes nothing.
+    let mostly_inside =
+        |word: &&&Word| word.end.min(to) - word.start.max(from) > (word.end - word.start) / 2.0;
+    (first.word.starts_with('n') && (joined.contains("ks") || joined.contains('x')))
+        || over
+            .iter()
+            .filter(mostly_inside)
+            .all(|word| word.confidence < UNSURE)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Hit {
     pub word: WakeWord,
     pub confidence: f32,
     /// Seconds from the start of the decoded audio.
+    pub start: f64,
     pub end: f64,
 }
 
@@ -110,6 +136,7 @@ impl Detector {
                     let hit = Hit {
                         word: *wake,
                         confidence,
+                        start: matched[0].start,
                         end,
                     };
                     hits.push((matched[0].start, hit));
@@ -266,6 +293,102 @@ mod tests {
             &heard(&["i̇brahim", "ışıkları", "aç"])
         ));
         assert!(!hears(WakeWord::Kubra, &heard(&[])));
+    }
+
+    #[test]
+    fn free_decoding_backs_only_a_nyx_like_span() {
+        let heard = |words: &[(&str, f32, f64, f64)]| -> Vec<Word> {
+            words
+                .iter()
+                .map(|&(word, confidence, start, end)| Word {
+                    word: word.to_owned(),
+                    confidence,
+                    start,
+                    end,
+                })
+                .collect()
+        };
+        // What libvosk wrote for the fixtures' "Nyx", alone and before "ışıkları aç".
+        assert!(sounds_like_nyx(
+            &heard(&[("müzik", 0.27, 0.24, 0.6)]),
+            0.24,
+            0.69
+        ));
+        assert!(sounds_like_nyx(
+            &heard(&[("mi\u{307}t", 0.17, 4.0, 4.48)]),
+            4.0,
+            4.45
+        ));
+        assert!(sounds_like_nyx(
+            &heard(&[
+                ("neyi", 0.90, 8.84, 9.17),
+                ("eksik", 0.86, 9.17, 9.51),
+                ("ışıkları", 0.99, 9.51, 9.9),
+            ]),
+            8.84,
+            9.49
+        ));
+        assert!(sounds_like_nyx(
+            &heard(&[("niks", 0.95, 1.0, 1.4)]),
+            1.0,
+            1.4
+        ));
+        assert!(sounds_like_nyx(
+            &heard(&[("ni", 0.95, 1.0, 1.2), ("x", 0.95, 1.2, 1.4)]),
+            1.0,
+            1.4
+        ));
+        // Plain talk the wake grammar forced into "ni x" at 0.81 to 0.84.
+        assert!(!sounds_like_nyx(
+            &heard(&[
+                ("müziği", 1.0, 18.97, 19.39),
+                ("durdur", 0.99, 19.39, 19.81)
+            ]),
+            18.97,
+            19.57
+        ));
+        assert!(!sounds_like_nyx(
+            &heard(&[("bu", 0.98, 0.0, 0.2), ("niye", 0.93, 0.2, 0.6)]),
+            0.2,
+            0.6
+        ));
+        // A sure word mostly inside the span outweighs an unsure one; one that only grazes it does not.
+        assert!(sounds_like_nyx(
+            &heard(&[("müzik", 0.27, 0.24, 0.6), ("ışıkları", 0.99, 0.6, 1.0)]),
+            0.24,
+            0.69
+        ));
+        assert!(!sounds_like_nyx(
+            &heard(&[("müzik", 0.3, 0.0, 0.3), ("durdur", 0.99, 0.3, 0.6)]),
+            0.0,
+            0.6
+        ));
+        // Words outside the span, or nothing heard at all, back nothing.
+        assert!(!sounds_like_nyx(
+            &heard(&[("müzik", 0.27, 0.0, 0.5)]),
+            0.6,
+            1.0
+        ));
+        assert!(!sounds_like_nyx(
+            &heard(&[("[unk]", 0.1, 0.0, 1.0)]),
+            0.0,
+            1.0
+        ));
+        assert!(!sounds_like_nyx(&[], 0.0, 1.0));
+    }
+
+    #[test]
+    fn a_hit_keeps_where_its_word_starts() {
+        let hit = fresh().pick(
+            &[
+                word("[unk]", 1.0, 0.0),
+                word("ni", 0.9, 0.5),
+                word("x", 0.9, 0.6),
+            ],
+            Duration::ZERO,
+            all,
+        );
+        assert_eq!(hit.map(|hit| (hit.start, hit.end)), Some((0.5, 1.0)));
     }
 
     #[test]

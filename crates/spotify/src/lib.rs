@@ -550,11 +550,12 @@ pub fn control(control: Control) -> Result<bool, Error> {
     Ok(true)
 }
 
-/// Moves Spotify's own volume by `delta` percent when it plays on another device, such as a
-/// phone or speaker, and returns the new level. `Ok(None)`: this computer's volume is the one.
+/// Sets Spotify's own volume to `to` of its current percent when it plays on another device,
+/// such as a phone or speaker, and returns the new level. `Ok(None)`: this computer's volume is
+/// the one.
 /// shortcut: any device of type "Computer" counts as this one; a second PC is turned through
 /// its own volume only.
-pub fn volume(delta: i32) -> Result<Option<u8>, Error> {
+pub fn volume(to: impl FnOnce(i32) -> i32) -> Result<Option<u8>, Error> {
     let Some(player) = player()? else {
         return Ok(None);
     };
@@ -566,7 +567,7 @@ pub fn volume(delta: i32) -> Result<Option<u8>, Error> {
         return Ok(None);
     }
     let now = device["volume_percent"].as_i64().unwrap_or(50) as i32;
-    let level = (now + delta).clamp(0, 100) as u8;
+    let level = to(now).clamp(0, 100) as u8;
     api(
         "PUT",
         &format!("/me/player/volume?volume_percent={level}"),

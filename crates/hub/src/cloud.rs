@@ -543,7 +543,7 @@ Türkçe yanıt olsun. Yapamıyorsan ikisi de boş kalsın.
 Eylemler (intent ve slot):
 - light.on, light.off; light.color: slot renk adı; light.brightness: slot 0-100 sayı
 - mode.game, mode.music, mode.screen, mode.off: ışık modları
-- media.play, media.pause, media.next, media.prev; volume.up, volume.down
+- media.play, media.pause, media.next, media.prev; volume.up, volume.down; volume.set: slot 0-100 sayı
 - app.open: slot şunlardan biri: {apps}
 - site.open: slot alan adı (ornek.com) ya da site adı (youtube, google, github, sitem)
 - youtube.search, spotify.play: slot aranacak sözcükler; spotify.playlist: slot kullanıcının çalma listesinin adı
