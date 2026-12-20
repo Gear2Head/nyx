@@ -323,6 +323,10 @@ pub fn command_fixed(note: Option<String>) {
 pub fn command_log_read(read: Result<Vec<commands_log::Entry>, String>) {
     let Some(window) = window() else { return };
     let hub = window.global::<Hub>();
+    // A correction is being typed; the rows are read again once it is saved or dropped.
+    if !hub.get_log_edit().is_empty() {
+        return;
+    }
     let now = commands_log::now();
     match read {
         Ok(entries) => {

@@ -9,7 +9,7 @@
 use std::{
     sync::{
         Mutex,
-        atomic::{AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -179,6 +179,14 @@ const WATCH: Duration = TIMEOUT.saturating_add(Duration::from_secs(5));
 
 /// Until when the hooks are wanted, and whether their thread runs.
 static WATCHED: Mutex<(Option<Instant>, bool)> = Mutex::new((None, false));
+/// The last try to put the hooks in failed, so nothing can hold "Onayla" now.
+static UNGUARDED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the hooks that tell the user's own input apart could be put in; without them the
+/// sheet can only cancel or time out.
+pub fn guarded() -> bool {
+    !UNGUARDED.load(Ordering::SeqCst)
+}
 
 /// Keeps the hooks on for a sheet opened at `now`, starting their thread if it does not run.
 fn watch(now: Instant) {
@@ -195,6 +203,7 @@ fn watch(now: Instant) {
             .spawn(hooks);
         // Without the thread nothing is ever real: the sheet can only cancel.
         watched.1 = spawned.is_ok();
+        UNGUARDED.store(spawned.is_err(), Ordering::SeqCst);
     }
 }
 
@@ -215,6 +224,7 @@ fn hooks() {
             }
         }
     };
+    UNGUARDED.store(hooks.is_none(), Ordering::SeqCst);
     let Some((mouse, keys)) = hooks else {
         return stop(&mut WATCHED.lock().unwrap_or_else(|e| e.into_inner()));
     };

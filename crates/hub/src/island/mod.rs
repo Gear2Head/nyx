@@ -1305,8 +1305,8 @@ fn heard(generation: u64, heard: Heard) {
     });
 }
 
-/// Shows the light's new brightness in the HUD pill for a moment, unless the panel or a
-/// full-screen window is in front. The volume's comes from Windows on its own.
+/// Shows the light's or the screen's new brightness in the HUD pill for a moment, unless the
+/// panel or a full-screen window is in front. The volume's comes from Windows on its own.
 pub fn brightness(percent: u8) {
     with_live(|live| show_hud(live, 1, i32::from(percent.min(100)), false));
 }
@@ -1437,10 +1437,18 @@ fn ask(text: &str, countdown: bool, asker: Asker) -> bool {
     true
 }
 
+/// Said on a sheet whose "Onayla" nothing can hold, see [`crate::hold::guarded`].
+const UNGUARDED: &str = "Onay için güvenli giriş kurulamadı, yalnız iptal edilebilir.";
+
 /// The sheet's hold on "Onayla", 0 to 1, the seconds left and the key's button: 0 "İptal".
 pub fn sheet_shows(held: f32, left: u64, focus: i32) {
     with_live(|live| {
         let island = live.window.global::<Island>();
+        let text = island.get_ask_text();
+        if !island.get_ask_countdown() && !crate::hold::guarded() && !text.starts_with(UNGUARDED) {
+            // First, so a long question's elided end cannot hide it.
+            island.set_ask_text(format!("{UNGUARDED}\n{text}").into());
+        }
         island.set_ask_held(held);
         island.set_ask_left(left.min(99) as i32);
         island.set_ask_focus(focus);

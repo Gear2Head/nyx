@@ -275,7 +275,7 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
             app.set_color(rgb.into());
             Ok(())
         })),
-        Action::Brightness(percent) => light_level(|_, _| Some((false, percent))),
+        Action::Brightness(percent) => light_level(|power, _| Some(absolute(power, percent))),
         Action::LightStep(delta) => light_level(|power, now| stepped(power, now, delta)),
         Action::Screen(delta) => screen(ticket, move |now| now + delta),
         Action::SetScreen(level) => screen(ticket, move |_| i32::from(level)),
@@ -284,7 +284,9 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
                 // Unknown counts as Bluetooth: asking once too often beats a deaf Nyx.
                 let mic = crate::system::mic_on_bluetooth().unwrap_or(true);
                 let mut asked = BLUETOOTH_ASKED.lock().unwrap_or_else(|e| e.into_inner());
-                if !may_cut_mic(mic, &mut asked, Instant::now()) {
+                // A timer only ever asks: the confirmation must be said by the user.
+                let said = ticket != crate::voice::TIMED;
+                if !may_cut_mic(mic, said, &mut asked, Instant::now()) {
                     return Ok("Mikrofon Bluetooth'ta olabilir; kapatırsam seni duyamam. \
                          Yine de kapatmak için yarım dakika içinde yeniden söyle."
                         .to_owned());
@@ -497,6 +499,11 @@ fn stepped(power: Option<bool>, now: Option<u8>, delta: i32) -> Option<(bool, u8
     ))
 }
 
+/// An absolute light level: a light that is off comes on at it, as at a step up, unless it is 0.
+fn absolute(power: Option<bool>, percent: u8) -> (bool, u8) {
+    (power == Some(false) && percent > 0, percent)
+}
+
 fn failed(app: &App) -> Result<(), String> {
     let notice = app.draft.borrow().notice.clone();
     if notice.is_empty() {
@@ -512,14 +519,21 @@ static BLUETOOTH_ASKED: Mutex<Option<Instant>> = Mutex::new(None);
 const CONFIRM_WAIT: Duration = Duration::from_secs(30);
 
 /// Whether Bluetooth may go off at `now`: at once when the microphone is not on it, otherwise
-/// only when the command comes again within [`CONFIRM_WAIT`] of the warning, which `asked` keeps.
-fn may_cut_mic(mic_on_bluetooth: bool, asked: &mut Option<Instant>, now: Instant) -> bool {
+/// only when the user `said` the command again within [`CONFIRM_WAIT`] of the warning, which
+/// `asked` keeps.
+fn may_cut_mic(
+    mic_on_bluetooth: bool,
+    said: bool,
+    asked: &mut Option<Instant>,
+    now: Instant,
+) -> bool {
     if !mic_on_bluetooth {
         return true;
     }
-    if asked
-        .take()
-        .is_some_and(|at| now.saturating_duration_since(at) <= CONFIRM_WAIT)
+    if said
+        && asked
+            .take()
+            .is_some_and(|at| now.saturating_duration_since(at) <= CONFIRM_WAIT)
     {
         return true;
     }
@@ -542,9 +556,14 @@ fn volume(ticket: u64, to: impl Fn(i32) -> i32 + Send + 'static) -> Outcome {
     })
 }
 
-/// Sets the screen's brightness to `to` of its current percent.
+/// Sets the screen's brightness to `to` of its current percent and shows it in the island's HUD.
 fn screen(ticket: u64, to: impl Fn(i32) -> i32 + Send + 'static) -> Outcome {
-    later(ticket, move || crate::system::screen(&to))
+    later(ticket, move || {
+        let (percent, reply) = crate::system::screen(&to)?;
+        // Fails only while the app quits.
+        let _ = slint::invoke_from_event_loop(move || island::brightness(percent));
+        Ok(reply)
+    })
 }
 
 /// Runs `job` on its own thread, which hands the result to the main thread.
@@ -979,24 +998,46 @@ mod tests {
         assert_eq!(stepped(Some(true), Some(10), -20), Some((false, 1)));
         assert_eq!(stepped(None, None, 20), Some((false, 100)));
         assert_eq!(stepped(Some(true), Some(90), 20), Some((false, 100)));
+        assert_eq!(
+            absolute(Some(false), 40),
+            (true, 40),
+            "an off light comes on"
+        );
+        assert_eq!(absolute(Some(false), 0), (false, 0), "a zero leaves it off");
+        assert_eq!(absolute(Some(true), 40), (false, 40));
+        assert_eq!(absolute(None, 40), (false, 40));
     }
 
     #[test]
     fn bluetooth_off_asks_again_only_when_the_microphone_is_on_it() {
         let now = Instant::now();
         let mut asked = None;
-        assert!(may_cut_mic(false, &mut asked, now));
+        assert!(may_cut_mic(false, true, &mut asked, now));
         assert_eq!(asked, None);
-        assert!(!may_cut_mic(true, &mut asked, now), "first it warns");
+        assert!(!may_cut_mic(true, true, &mut asked, now), "first it warns");
         assert!(
-            may_cut_mic(true, &mut asked, now + CONFIRM_WAIT),
+            may_cut_mic(true, true, &mut asked, now + CONFIRM_WAIT),
             "said again in time"
         );
         assert_eq!(asked, None, "one confirmation, one off");
-        assert!(!may_cut_mic(true, &mut asked, now));
+        assert!(!may_cut_mic(true, true, &mut asked, now));
         let late = now + CONFIRM_WAIT + Duration::from_secs(1);
-        assert!(!may_cut_mic(true, &mut asked, late), "too late warns again");
-        assert!(may_cut_mic(true, &mut asked, late + Duration::from_secs(1)));
+        assert!(
+            !may_cut_mic(true, true, &mut asked, late),
+            "too late warns again"
+        );
+        assert!(may_cut_mic(
+            true,
+            true,
+            &mut asked,
+            late + Duration::from_secs(1)
+        ));
+        assert!(!may_cut_mic(true, true, &mut asked, late), "warned again");
+        assert!(
+            !may_cut_mic(true, false, &mut asked, late),
+            "a timer never stands for the user's confirmation"
+        );
+        assert!(asked.is_some(), "it asks the user instead");
     }
 
     #[test]

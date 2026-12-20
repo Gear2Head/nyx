@@ -68,6 +68,9 @@ export global Hub {
     callback load-command-log();
     // Keeps the right command for the entry (time, heard text); an empty one takes it back.
     callback fix-command(string, string, string);
+    // The entry being corrected (time, a line break, heard text), empty for none; while it is set
+    // the rows are not read again, so the typed correction stays.
+    in-out property <string> log-edit;
     in property <[LogRow]> log-rows;
     in property <string> log-note;
     // Which recognizer takes commands now, and whether the local model is there.
@@ -442,12 +445,13 @@ component AssistantPage inherits Page {
         accessible-role: list;
         accessible-label: "Son komutlar";
         for row in Hub.log-rows: entry := VerticalLayout {
-            property <bool> editing;
+            property <string> key: row.time + "\n" + row.text;
+            property <bool> editing: Hub.log-edit == self.key;
             spacing: 2px;
             HorizontalLayout {
                 spacing: 8px;
                 Body { text: row.text == "" ? "(boş)" : row.text; overflow: elide; horizontal-stretch: 1; }
-                if !entry.editing: Btn { plain: true; text: "Düzelt"; label: "Bu komutun doğrusunu yaz"; clicked => { entry.editing = true; } }
+                if !entry.editing: Btn { plain: true; text: "Düzelt"; label: "Bu komutun doğrusunu yaz"; clicked => { Hub.log-edit = entry.key; } }
             }
             Note { text: row.detail; wrap: no-wrap; overflow: elide; }
             if row.fixed != "" && !entry.editing: Note { text: "Doğrusu: \{row.fixed}"; wrap: no-wrap; overflow: elide; }
@@ -460,19 +464,19 @@ component AssistantPage inherits Page {
                     field-width: 320px;
                     init => { self.start(); }
                     accepted(text) => {
+                        Hub.log-edit = "";
                         Hub.fix-command(row.time, row.text, text);
-                        entry.editing = false;
                     }
                 }
                 Btn {
                     text: "Kaydet";
                     label: "Düzeltmeyi kaydet";
                     clicked => {
+                        Hub.log-edit = "";
                         Hub.fix-command(row.time, row.text, fix.draft);
-                        entry.editing = false;
                     }
                 }
-                Btn { plain: true; text: "Vazgeç"; label: "Düzeltmeden çık"; clicked => { entry.editing = false; } }
+                Btn { plain: true; text: "Vazgeç"; label: "Düzeltmeden çık"; clicked => { Hub.log-edit = ""; Hub.load-command-log(); } }
                 Rectangle { horizontal-stretch: 1; }
             }
         }

@@ -170,10 +170,10 @@ fn bluetooth_bus(name: &str) -> bool {
     name.trim().to_ascii_uppercase().starts_with("BTH")
 }
 
-/// Sets the screen's brightness to `to` of its current percent and answers the new one: a
-/// laptop's own panel through WMI and every monitor that takes DDC/CI, each from its own level.
-/// The answer says when some screen did not change.
-pub fn screen(to: impl Fn(i32) -> i32) -> Result<String, String> {
+/// Sets the screen's brightness to `to` of its current percent and answers the new one with the
+/// reply: a laptop's own panel through WMI and every monitor that takes DDC/CI, each from its own
+/// level. The reply says when some screen did not change.
+pub fn screen(to: impl Fn(i32) -> i32) -> Result<(u8, String), String> {
     let _mta = Mta::join()?;
     let panel = panel(&to);
     let ddc = monitors(&to);
@@ -182,10 +182,11 @@ pub fn screen(to: impl Fn(i32) -> i32) -> Result<String, String> {
         _ => ddc.set,
     };
     match (set, panel) {
-        (Some(percent), panel) if panel.is_err() || ddc.failed => Ok(format!(
-            "Ekran parlaklığı %{percent}; bazı ekranlar değişmedi."
+        (Some(percent), panel) if panel.is_err() || ddc.failed => Ok((
+            percent,
+            format!("Ekran parlaklığı %{percent}; bazı ekranlar değişmedi."),
         )),
-        (Some(percent), _) => Ok(format!("Ekran parlaklığı %{percent}.")),
+        (Some(percent), _) => Ok((percent, format!("Ekran parlaklığı %{percent}."))),
         (None, Err(e)) => Err(format!("Ekran parlaklığı değiştirilemedi: {}", e.message())),
         (None, Ok(_)) if ddc.failed => {
             Err("Ekran parlaklığı değiştirilemedi; ekran yanıt vermedi.".into())

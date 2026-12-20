@@ -159,7 +159,7 @@ fn forget() -> io::Result<()> {
 fn commit(tokens: Tokens, generation: u64) -> Result<(), Error> {
     let _one = REFRESH.lock().unwrap_or_else(|e| e.into_inner());
     if GENERATION.load(Ordering::Acquire) != generation {
-        return Err(other("Bağlantı beklerken kesildi."));
+        return Err(other("Giriş iptal edildi."));
     }
     save(&tokens).map_err(|e| other(format!("Bağlantı kaydedilemedi: {e}")))?;
     with_state(|t| *t = Some(tokens));
@@ -343,7 +343,7 @@ fn wait_code(
     let deadline = Instant::now() + LOGIN_WAIT;
     while Instant::now() < deadline {
         if cancelled() {
-            return Err(other("Bağlantı beklerken kesildi."));
+            return Err(other("Giriş iptal edildi."));
         }
         let stream = match listener.accept() {
             Ok((stream, _)) => stream,
