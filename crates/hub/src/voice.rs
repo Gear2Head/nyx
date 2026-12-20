@@ -553,7 +553,7 @@ fn heard(generation: u64, event: Event) {
                 island::said(&text);
                 crate::kubra::request(&text);
             } else {
-                respond(&text);
+                respond(&text, by);
             }
         }
         Event::Error(error) => {
@@ -615,12 +615,16 @@ fn wake(speaking: bool) {
     });
 }
 
-/// Runs what was said and shows the answer.
-fn respond(text: &str) {
+/// Runs what was said and shows the answer. A sentence the wake word brought that nothing maps
+/// was most likely talk to someone else, so it is dropped quietly instead of answered.
+fn respond(text: &str, by: Trigger) {
     let text = text.trim();
     // Only punctuation or noise marks is nothing to repeat back.
     if !text.chars().any(char::is_alphanumeric) {
-        return show(NyxState::Error, "Seni duyamadım.", true);
+        return match by {
+            Trigger::Wake => show(NyxState::Idle, "", false),
+            _ => show(NyxState::Error, "Seni duyamadım.", true),
+        };
     }
     island::said(text);
     let scenes = scenes();
@@ -652,6 +656,8 @@ fn respond(text: &str) {
             return act(action, reply);
         }
         Some(Err(why)) => why.to_owned(),
+        // An empty answer is the quiet drop; see [`missed`].
+        None if by == Trigger::Wake => String::new(),
         None => unmatched(text),
     };
     let aliases = sites();
@@ -678,9 +684,19 @@ fn respond(text: &str) {
     if asked {
         show(NyxState::Thinking, "Düşünüyorum…", false);
     } else {
-        commands_log::record(text, Tier::None, &[]);
-        show(NyxState::Error, &why, true);
+        missed(text, &why);
     }
+}
+
+/// Nothing mapped `text`: shows and speaks `why`, or, when it is empty, drops back to idle
+/// without a word and logs the sentence as dropped, not as a command.
+fn missed(text: &str, why: &str) {
+    if why.is_empty() {
+        commands_log::record(text, Tier::Dropped, &[]);
+        return show(NyxState::Idle, "", false);
+    }
+    commands_log::record(text, Tier::None, &[]);
+    show(NyxState::Error, why, true);
 }
 
 /// What Kübra may ask when her rules miss: whether the local model is there and may use the
@@ -762,15 +778,11 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
             show(NyxState::Happy, &answer, true);
         }
         // A Kübra action never comes back for a Nyx sentence; it is taken as nothing mapped.
-        Ok(Some(cloud::Help::Kubra(_)) | None) => {
-            commands_log::record(&text, Tier::None, &[]);
-            show(NyxState::Error, &why, true);
-        }
+        Ok(Some(cloud::Help::Kubra(_)) | None) => missed(&text, &why),
         Err(error) => {
-            commands_log::record(&text, Tier::None, &[]);
             with(|s| s.note = format!("Bulut: {error}").chars().take(MAX_NOTE).collect());
             crate::shell::voice_changed();
-            show(NyxState::Error, &why, true);
+            missed(&text, &why);
         }
     }
 }
@@ -852,15 +864,11 @@ pub fn guessed(ticket: u64, result: Result<Option<Action>, String>) {
             };
             act(action, reply.to_owned());
         }
-        Ok(None) => {
-            commands_log::record(&text, Tier::None, &[]);
-            show(NyxState::Error, &why, true);
-        }
+        Ok(None) => missed(&text, &why),
         Err(error) => {
-            commands_log::record(&text, Tier::None, &[]);
             with(|s| s.note = error.chars().take(MAX_NOTE).collect());
             crate::shell::voice_changed();
-            show(NyxState::Error, &why, true);
+            missed(&text, &why);
         }
     }
 }
@@ -1187,7 +1195,63 @@ mod tests {
         heard(3, said("saat kaç"));
         assert_eq!(mood(), Some(NyxState::Happy));
         heard(3, said("bugün hava nasıl acaba"));
-        assert_eq!(mood(), Some(NyxState::Error));
+        assert_eq!(
+            mood(),
+            None,
+            "a wake word's sentence nothing maps is dropped quietly"
+        );
+        reset();
+    }
+
+    #[test]
+    fn only_a_wake_word_s_miss_is_dropped_quietly() {
+        reset();
+        with(|s| {
+            s.on = true;
+            s.generation = 9;
+        });
+        commands_log::recorded();
+        let spoken = |text: &str, by| Event::Utterance {
+            text: text.into(),
+            by,
+            confidence: 1.0,
+            audio_ms: 900,
+        };
+        // Talk that woke her in the command log; no local model or cloud here, so nothing maps it.
+        for text in ["bu niye", "sayısını veriyoruz."] {
+            heard(9, Event::State(State::Listening));
+            heard(9, spoken(text, Trigger::Wake));
+            assert_eq!(mood(), None, "{text}");
+        }
+        heard(9, Event::State(State::Listening));
+        heard(9, spoken("…", Trigger::Wake));
+        assert_eq!(mood(), None, "noise marks");
+        assert_eq!(
+            commands_log::recorded(),
+            [
+                ("bu niye".into(), Tier::Dropped),
+                ("sayısını veriyoruz.".into(), Tier::Dropped),
+            ]
+        );
+        for by in [Trigger::Hotkey, Trigger::Listen] {
+            heard(9, Event::State(State::Listening));
+            heard(9, spoken("bu niye", by));
+            assert_eq!(mood(), Some(NyxState::Error), "{by:?}");
+            heard(9, Event::State(State::Listening));
+            heard(9, spoken("…", by));
+            assert_eq!(mood(), Some(NyxState::Error), "{by:?}");
+        }
+        assert_eq!(
+            commands_log::recorded(),
+            [
+                ("bu niye".into(), Tier::None),
+                ("bu niye".into(), Tier::None)
+            ]
+        );
+        // A wake word's real command still runs.
+        heard(9, Event::State(State::Listening));
+        heard(9, spoken("saat kaç", Trigger::Wake));
+        assert_eq!(mood(), Some(NyxState::Happy));
         reset();
     }
 
@@ -1298,7 +1362,7 @@ mod tests {
         // Nyx's own command still reaches it.
         heard(6, Event::State(State::Listening));
         heard(6, said("saat kaç"));
-        assert_eq!(commands_log::recorded(), ["saat kaç"]);
+        assert_eq!(commands_log::recorded(), [("saat kaç".into(), Tier::Rule)]);
         crate::kubra::enable_for_test(false);
         reset();
     }

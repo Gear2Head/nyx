@@ -33,6 +33,9 @@ pub enum Tier {
     Claude,
     /// Nothing mapped the sentence.
     None,
+    /// Nothing mapped a sentence the wake word brought, so it was dropped unanswered: most likely
+    /// talk that woke Nyx by mistake, not a command.
+    Dropped,
 }
 
 impl Tier {
@@ -44,6 +47,7 @@ impl Tier {
             Tier::Agy => "agy",
             Tier::Claude => "claude",
             Tier::None => "none",
+            Tier::Dropped => "dropped",
         }
     }
 }
@@ -57,12 +61,12 @@ thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     /// Every sentence handed to [`record`] on this thread, so tests can see what reaches it.
     #[cfg(test)]
-    static RECORDED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static RECORDED: std::cell::RefCell<Vec<(String, Tier)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The sentences handed to [`record`] on this thread, taken.
 #[cfg(test)]
-pub fn recorded() -> Vec<String> {
+pub fn recorded() -> Vec<(String, Tier)> {
     RECORDED.take()
 }
 
@@ -88,7 +92,7 @@ pub fn on() -> bool {
 /// written.
 pub fn record(text: &str, tier: Tier, actions: &[Action]) {
     #[cfg(test)]
-    RECORDED.with_borrow_mut(|seen| seen.push(text.to_owned()));
+    RECORDED.with_borrow_mut(|seen| seen.push((text.to_owned(), tier)));
     if let Some(line) = line(on(), false, text, tier, actions, now()) {
         send(Job::Line(line));
     }

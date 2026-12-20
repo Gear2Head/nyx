@@ -58,6 +58,7 @@ pub(crate) const INTENTS: &[&str] = &[
     "media.prev",
     "volume.up",
     "volume.down",
+    "volume.set",
     "app.open",
     "site.open",
     "youtube.search",
@@ -79,6 +80,7 @@ Eylemler:
 - mode.game, mode.music, mode.screen, mode.off: ışığın oyun, müzik, ekran modu ya da modu kapat
 - media.play, media.pause, media.next, media.prev: müziği çal, durdur, sonraki, önceki
 - volume.up, volume.down: sesi aç, kıs
+- volume.set: slot 0-100 arası ses seviyesi
 - app.open: slot şunlardan biri: {apps}
 - site.open: slot alan adı (lutheus.fun gibi), site adı (youtube, google, github) ya da şu kayıtlı \
 adlardan biri: {aliases}
@@ -88,7 +90,8 @@ adlardan biri: {aliases}
 - assistant.time: saat kaç
 - assistant.stop: dur, vazgeç, sus
 Kurallar: slot için kullanıcının söylediği adı eksiksiz yaz. mode.* yalnızca ışık modları içindir; \
-ekranı kilitlemek, kapatmak gibi bilgisayar işleri none.";
+ekranı kilitlemek, kapatmak gibi bilgisayar işleri none. \"ses\" geçen cümle ışık değildir, \
+\"parlaklık\" ya da \"ışık\" geçen cümle ses değildir. Ekran parlaklığı ve zamanlayıcı yoktur: none.";
 
 /// Sentences and their answers, sent as earlier turns of the chat; a small model copies the form
 /// of turns better than a list.
@@ -140,6 +143,21 @@ const EXAMPLES: &[(&str, &str)] = &[
         r#"{"intent":"light.brightness","slot":"70"}"#,
     ),
     ("ekranı kapat", r#"{"intent":"none","slot":""}"#),
+    (
+        "ses seviyesini yüzde yüz yapın",
+        r#"{"intent":"volume.set","slot":"100"}"#,
+    ),
+    ("sesi kız", r#"{"intent":"volume.down","slot":""}"#),
+    ("ekran parlaklığını kıs", r#"{"intent":"none","slot":""}"#),
+    (
+        "ışıkları 20 saniye sonra kapat",
+        r#"{"intent":"none","slot":""}"#,
+    ),
+    ("şarkı değiş", r#"{"intent":"media.next","slot":""}"#),
+    (
+        "dev isimli çalma listemi çal",
+        r#"{"intent":"spotify.playlist","slot":"dev"}"#,
+    ),
     (
         "telegramı başlat",
         r#"{"intent":"app.open","slot":"telegram"}"#,
@@ -355,7 +373,10 @@ fn start() -> Option<Worker> {
                     });
                     continue;
                 }
-                let result = answer.map(|a| a.and_then(|a| action(&a, &job.aliases)));
+                let result = answer.map(|a| {
+                    a.and_then(|a| action(&a, &job.aliases))
+                        .filter(|act| fits(&job.text, act))
+                });
                 // Fails only while the app quits.
                 let _ = slint::invoke_from_event_loop(move || {
                     crate::voice::guessed(ticket, result);
@@ -427,6 +448,31 @@ fn action(answer: &str, aliases: &BTreeMap<String, String>) -> Option<Action> {
     checked(&intent, &slot, aliases)
 }
 
+/// Whether `action` is about the device `text` names. The small model mixes them up ("ekran
+/// parlaklığını kız" came back as volume down), so a sound answer to a sentence about light, a
+/// light answer to one about sound, or any answer to a timer Nyx does not have is no answer.
+fn fits(text: &str, action: &Action) -> bool {
+    let text = nyx_intent::fold(text);
+    let said = |stems: &[&str]| {
+        text.split(' ')
+            .any(|word| stems.iter().any(|stem| word.starts_with(stem)))
+    };
+    let light = said(&["parlak", "isik", "isig", "lamba", "led"]);
+    let sound = said(&["ses"]);
+    if said(&["saniye", "dakika"]) {
+        return false;
+    }
+    match action {
+        Action::Volume(_) | Action::SetVolume(_) => sound || !light,
+        Action::Power(_)
+        | Action::Color(_)
+        | Action::Brightness(_)
+        | Action::Scene(_)
+        | Action::Mode(_) => light || !sound,
+        _ => true,
+    }
+}
+
 /// The command `intent` with `slot` stands for, checked like a rule match; `None` for "none" and
 /// anything unknown or not allowed. Any model's answer goes through here.
 pub(crate) fn checked(
@@ -455,7 +501,7 @@ pub(crate) fn checked(
             HashMap::from([("query", Slot::Text(name))])
         }
         "light.color" => HashMap::from([("color", Slot::Color(nyx_intent::color(slot)?))]),
-        "light.brightness" => {
+        "light.brightness" | "volume.set" => {
             let level = slot
                 .parse::<u8>()
                 .ok()
@@ -509,7 +555,7 @@ mod tests {
         for intent in INTENTS {
             let slot = match *intent {
                 "light.color" => "mavi",
-                "light.brightness" => "40",
+                "light.brightness" | "volume.set" => "40",
                 "app.open" => "notepad",
                 "site.open" => "sitem",
                 "youtube.search" | "spotify.play" | "spotify.playlist" => "lofi",
@@ -593,6 +639,39 @@ mod tests {
             "a".repeat(600)
         );
         assert_eq!(action(&huge, &mine()), None);
+    }
+
+    #[test]
+    fn an_answer_about_another_device_is_refused() {
+        // What the model answered for sentences in the command log, and sound answers.
+        for (said, answer) in [
+            ("Ekran parlaklığını kız.", Action::Volume(-10)),
+            ("ışıkları biraz kıs", Action::Volume(-10)),
+            ("Ses seviyesini %100 yapın.", Action::Brightness(100)),
+            ("sesi kapat", Action::Power(false)),
+            (
+                "Işıkları 20 saniye sonra kapatmaya ayarlı.",
+                Action::Brightness(20),
+            ),
+            (
+                "beş dakika sonra müziği durdur",
+                Action::Media(Media::Pause),
+            ),
+        ] {
+            assert!(!fits(said, &answer), "{said:?}");
+        }
+        for (said, answer) in [
+            ("Ses seviyesini %100 yapın.", Action::SetVolume(100)),
+            ("sesi biraz kız", Action::Volume(-10)),
+            ("Parlaklı yüzde 20 yap.", Action::Brightness(20)),
+            ("odayı biraz karart", Action::Brightness(30)),
+            ("müziğin sesini aç", Action::Volume(10)),
+            ("Şarkı değiş.", Action::Media(Media::Next)),
+            ("ışığı kapat ve sesi kıs", Action::Volume(-10)),
+            ("ledleri yak", Action::Power(true)),
+        ] {
+            assert!(fits(said, &answer), "{said:?}");
+        }
     }
 
     #[test]
