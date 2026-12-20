@@ -223,6 +223,23 @@ thread_local! {
     static NOTE: RefCell<String> = const { RefCell::new(String::new()) };
     /// The volume's failure is told once per run, not at every opening.
     static VOLUME_NOTED: Cell<bool> = const { Cell::new(false) };
+    /// The hub's Medya page shows the mixer, so the apps are read while the island's is closed.
+    static HUB_APPS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Lets the hub read what the island knows and press its buttons; `None` while it is off.
+pub fn with_island<R>(f: impl FnOnce(&Island) -> R) -> Option<R> {
+    live().map(|live| f(&live.window.global::<Island>()))
+}
+
+/// Has the apps of the mixer read while the hub's Medya page shows them.
+pub fn watch_apps(on: bool) {
+    HUB_APPS.set(on);
+    with_live(|live| {
+        if let Some(volume) = live.volume.borrow().as_ref() {
+            volume.apps(on || live.mixer.get());
+        }
+    });
 }
 
 fn live() -> Option<Rc<Live>> {
@@ -482,7 +499,7 @@ fn show_mixer(live: &Live, on: bool) {
     }
     live.window.global::<Island>().set_mixer(on);
     if let Some(volume) = live.volume.borrow().as_ref() {
-        volume.apps(on);
+        volume.apps(on || HUB_APPS.get());
     }
 }
 
@@ -1212,7 +1229,7 @@ fn blink_later(live: &Live) {
 fn listen_volume(live: &Live) {
     match Volume::start(heard) {
         Ok(volume) => {
-            volume.apps(live.mixer.get() && view(live) == IslandState::Panel);
+            volume.apps(live.mixer.get() && view(live) == IslandState::Panel || HUB_APPS.get());
             live.volume.replace(Some(volume));
         }
         Err(e) => volume_failed(live, &e.to_string()),
@@ -1245,6 +1262,7 @@ fn heard(generation: u64, heard: Heard) {
                     volume_failed(live, &e);
                 }
             }
+            crate::shell::media_changed();
         });
     });
 }
@@ -1428,6 +1446,7 @@ fn deliver(generation: u64, update: Update) {
         let current = live().map(|live| live.media.generation());
         if media::is_current(current, generation) {
             with_live(|live| show_media(live, update));
+            crate::shell::media_changed();
         }
     });
 }

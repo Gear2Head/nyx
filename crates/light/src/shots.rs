@@ -387,11 +387,87 @@ fn every_page_is_drawn() {
         wait_for("the colour", |app| app.light.base_color().is_some());
     }
 
+    for (theme, dark) in [("koyu", true), ("acik", false)] {
+        hub.global::<Theme>().set_dark(dark);
+        hub_pages(&hub, &camera, theme);
+    }
+    hub.global::<Hub>().set_page(HUB_LIGHT_PAGE);
     the_mouse_and_the_keyboard_work(&camera);
     app::with(App::detach);
     drop(hub);
     assert_eq!(app::with(App::page), Some(None));
     App::stop().unwrap();
+}
+
+/// The Hub, Asistan and Medya pages, empty and then filled as Rust fills them.
+fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
+    use slint::{ModelRc, SharedString, VecModel};
+
+    use crate::ui::LogRow;
+
+    let h = hub.global::<Hub>();
+    let fill = |full: bool| {
+        h.set_light_ready(full);
+        h.set_light_on(full);
+        h.set_light_lit(full);
+        h.set_light_mode(if full { "renk #FF7814" } else { "bağlı değil" }.into());
+        h.set_light_color(slint::Color::from_rgb_u8(255, 120, 20));
+        h.set_island(full);
+        h.set_media(full);
+        h.set_title("Midnight City".into());
+        h.set_artist("M83".into());
+        h.set_playing(full);
+        h.set_can_previous(full);
+        h.set_can_toggle(full);
+        h.set_can_next(full);
+        h.set_volume(if full { 42 } else { -1 });
+        let apps: Vec<(bool, SharedString, i32)> = if full {
+            vec![
+                (false, "Spotify".into(), 80),
+                (true, "Discord".into(), 35),
+            ]
+        } else {
+            Vec::new()
+        };
+        h.set_apps(ModelRc::new(VecModel::from(apps)));
+        h.set_voice(full);
+        h.set_voice_hotkey("Win+Alt+N".into());
+        h.set_voice_status(if full { "Hazır." } else { "Kapalı." }.into());
+        h.set_recognizer("Whisper, ekran kartında".into());
+        h.set_local_model(full);
+        h.set_command_log(full);
+        let rows: Vec<LogRow> = if full {
+            [
+                ("ışığı mavi yap", "az önce · Kural · Color(Rgb { r: 0, g: 0, b: 255 })"),
+                ("youtube'da lofi aç", "4 dk önce · Yerel model · OpenUrl(\"https://youtube.com\")"),
+                ("bugün hava nasıl", "2 sa önce · Anlaşılmadı"),
+            ]
+            .map(|(text, detail)| LogRow {
+                text: text.into(),
+                detail: detail.into(),
+            })
+            .to_vec()
+        } else {
+            Vec::new()
+        };
+        h.set_log_rows(ModelRc::new(VecModel::from(rows)));
+        h.set_spotify_connected(full);
+        h.set_spotify_status(if full { "Bağlı." } else { "Bağlı değil." }.into());
+        let lists: Vec<SharedString> = if full {
+            vec!["Gece sürüşü".into(), "Odak".into()]
+        } else {
+            Vec::new()
+        };
+        h.set_playlists(ModelRc::new(VecModel::from(lists)));
+    };
+    camera.size(1080, 1400);
+    for (state, full) in [("bos", false), ("dolu", true)] {
+        fill(full);
+        for (page, name) in [(0, "hub"), (2, "asistan"), (3, "medya")] {
+            h.set_page(page);
+            camera.save(&format!("{name}-{state}-{theme}"));
+        }
+    }
 }
 
 /// Answers the questions about the strip, and leaves the settings as they were.

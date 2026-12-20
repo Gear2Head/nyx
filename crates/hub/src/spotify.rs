@@ -16,6 +16,12 @@ thread_local! {
     static CONNECTING: Cell<bool> = const { Cell::new(false) };
     /// Why the last step failed; empty after a success.
     static NOTE: RefCell<String> = const { RefCell::new(String::new()) };
+    /// The user's playlists as name and URI, once fetched for the Medya page.
+    static LISTS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    /// The playlists are being fetched or one started.
+    static LISTS_BUSY: Cell<bool> = const { Cell::new(false) };
+    /// What the last playlist step did or why it failed.
+    static LISTS_NOTE: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 /// Reads the Client ID kept at `prefs`.
@@ -120,7 +126,85 @@ pub fn connect(text: &str) {
 /// Forgets the tokens; the Client ID stays for the next connection.
 /// The file is deleted off the UI thread; a refresh running then is waited for.
 pub fn disconnect() {
+    LISTS.take();
+    LISTS_NOTE.take();
     background("nyx-spotify-disconnect", || {
         nyx_spotify::disconnect().map_err(|e| format!("Bağlantı silinemedi: {e}"))
     });
+}
+
+/// The playlists' names, whether a step runs, and what the last one did.
+pub fn playlists() -> (Vec<String>, bool, String) {
+    let names = LISTS.with_borrow(|lists| lists.iter().map(|(n, _)| n.clone()).collect());
+    (
+        names,
+        LISTS_BUSY.get(),
+        LISTS_NOTE.with_borrow(Clone::clone),
+    )
+}
+
+/// Fetches the user's playlists off the UI thread; one step at a time.
+pub fn load_playlists() {
+    lists_step(
+        "nyx-spotify-lists",
+        nyx_spotify::playlists,
+        |result| match result {
+            Ok(lists) => {
+                LISTS_NOTE.set(if lists.is_empty() {
+                    "Hiç çalma listen yok.".into()
+                } else {
+                    String::new()
+                });
+                LISTS.set(lists);
+            }
+            Err(e) => LISTS_NOTE.set(e),
+        },
+    );
+}
+
+/// Plays the playlist in row `index` of the fetched ones.
+pub fn play_playlist(index: i32) {
+    let Some((name, uri)) = usize::try_from(index)
+        .ok()
+        .and_then(|i| LISTS.with_borrow(|lists| lists.get(i).cloned()))
+    else {
+        return;
+    };
+    lists_step(
+        "nyx-spotify-play",
+        move || nyx_spotify::play_uri(&uri),
+        move |result| {
+            LISTS_NOTE.set(match result {
+                Ok(()) => format!("Çalıyor: {name}"),
+                Err(e) => e,
+            });
+        },
+    );
+}
+
+/// Runs `job` on a thread unless a step runs, then `done` on the UI thread and shows the page.
+fn lists_step<T: Send + 'static>(
+    name: &str,
+    job: impl FnOnce() -> Result<T, nyx_spotify::Error> + Send + 'static,
+    done: impl FnOnce(Result<T, String>) + Send + 'static,
+) {
+    if LISTS_BUSY.replace(true) {
+        return;
+    }
+    let spawned = thread::Builder::new().name(name.into()).spawn(move || {
+        let result = job().map_err(|e| e.to_string());
+        let _ = slint::invoke_from_event_loop(move || {
+            LISTS_BUSY.set(false);
+            done(result);
+            crate::shell::voice_changed();
+        });
+    });
+    match spawned {
+        Ok(_) => crate::shell::voice_changed(),
+        Err(e) => {
+            LISTS_BUSY.set(false);
+            LISTS_NOTE.set(e.to_string());
+            crate::shell::voice_changed();
+        }
+    }
 }

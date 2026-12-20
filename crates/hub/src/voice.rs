@@ -91,6 +91,8 @@ struct Speech {
     whisper: bool,
     /// The language model for sentences the rules miss is there.
     llm: bool,
+    /// seda is there to take commands on the CPU while whisper cannot have the GPU.
+    seda: bool,
     /// What a running download does.
     download: Option<String>,
     /// The last problem the engine or a download reported.
@@ -142,7 +144,10 @@ pub fn start(prefs: PathBuf) {
     if provider != cloud::Provider::Off {
         cloud::refresh();
     }
-    app::on_refresh(game_changed);
+    app::on_refresh(|| {
+        game_changed();
+        crate::shell::light_changed();
+    });
     if on {
         launch();
     }
@@ -277,6 +282,26 @@ pub fn set_enabled(on: bool) {
     with(|s| s.save_error = error);
 }
 
+/// Which recognizer takes commands now, for the Asistan page.
+pub fn recognizer() -> String {
+    with(|s| {
+        if !s.on || s.engine != Engine::Running {
+            return "Çalışmıyor".to_owned();
+        }
+        match (s.whisper, s.gpu, s.seda) {
+            (true, Some(false), true) => "seda, işlemcide (oyun ya da tam ekran var)".to_owned(),
+            (true, Some(false), false) => "Vosk (oyun ya da tam ekran var)".to_owned(),
+            (true, _, _) => "Whisper, ekran kartında".to_owned(),
+            (false, _, _) => "Vosk".to_owned(),
+        }
+    })
+}
+
+/// The local language model for sentences the rules miss is there.
+pub fn local_model() -> bool {
+    with(|s| s.llm)
+}
+
 /// Why the last choice could not be kept, empty once a save worked.
 pub fn save_error() -> String {
     with(|s| s.save_error.clone())
@@ -321,12 +346,17 @@ fn launch() {
         c.whisper.model.is_file() && c.whisper.server.is_file() && c.vad.model.is_file()
     });
     let llm = nyx_voice::llm::Paths::new().is_ok_and(|paths| paths.present());
+    let seda = config
+        .command
+        .as_ref()
+        .is_some_and(|c| c.seda.library.is_file() && c.seda.model.join("tokens.txt").is_file());
     let generation = with(|s| {
         if s.voice.is_some() || s.starting {
             return None;
         }
         s.whisper = whisper;
         s.llm = llm;
+        s.seda = seda;
         s.note.clear();
         s.retiring.retain(|engine| !engine.is_finished());
         s.relays.retain(|relay| !relay.is_finished());
