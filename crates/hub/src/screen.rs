@@ -28,9 +28,31 @@ use crate::{hold::Hold, island, voice};
 /// Words that start a task when they open the sentence.
 const TRIGGERS: &[&str] = &["ekranda", "bilgisayarda"];
 /// Words that stop a running task.
-const STOP_WORDS: &[&str] = &["dur", "durdur", "kapan", "iptal", "vazgec", "yeter"];
+const STOP_WORDS: &[&str] = &[
+    "dur",
+    "durdur",
+    "durur",
+    "kapan",
+    "iptal",
+    "vazgec",
+    "vazgectim",
+    "yeter",
+];
 /// Words that cancel its approval; voice can do nothing else there.
 const CANCEL_WORDS: &[&str] = &["iptal", "vazgec", "dur", "hayir"];
+/// Words that may come before a stop word without making it another command ("hey nyx dur").
+const STOP_FILLERS: &[&str] = &["tamam", "lutfen", "hey", "nyx", "artik", "hemen", "bir"];
+/// Words that carry no meaning at the end of a sentence ("… aç lütfen").
+const TAIL_FILLERS: &[&str] = &[
+    "lutfen", "nyx", "bakalim", "hemen", "simdi", "sunu", "bunu", "biraz", "artik", "ya", "be",
+    "hadi",
+];
+/// The last words of talk, not of an order: "ekranda çok güzel bir şey var".
+const TALK_WORDS: &[&str] = &["var", "yok", "degil", "iste", "ki"];
+/// Endings of a last word that tell of something going on or done ("oynuyorum", "sildi").
+const TALK_ENDINGS: &[&str] = &[
+    "yor", "yorum", "yoruz", "yorsun", "yorlar", "yordu", "mis", "mus", "di", "du", "ti", "tu",
+];
 /// The longest goal nyxfall takes.
 const MAX_GOAL: usize = 300;
 /// The longest line read from the child, its text and how many lines one task may send.
@@ -139,9 +161,42 @@ fn has_word(text: &str, words: &[&str]) -> bool {
         .any(|word| words.contains(&word))
 }
 
+/// The words of `text`, folded, without punctuation.
+fn words(text: &str) -> Vec<String> {
+    nyx_intent::fold(text)
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_owned())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// Whether `text` opens with a stop word, after fillers: "dur bir saniye", "hey nyx dur".
+/// "Müziği durdur" or "zamanlayıcıyı iptal et" open with what they act on and go on to those
+/// commands.
+fn opens_with_stop(text: &str) -> bool {
+    words(text)
+        .iter()
+        .find(|w| !STOP_FILLERS.contains(&w.as_str()))
+        .is_some_and(|w| STOP_WORDS.contains(&w.as_str()))
+}
+
+/// Whether a goal reads as talk rather than an order: its last word, after fillers, is one of
+/// [`TALK_WORDS`] or has one of [`TALK_ENDINGS`]. Anything else is taken as an order, so a real
+/// goal is rather started than dropped; the agent still asks before it acts.
+fn talk(goal: &str) -> bool {
+    words(goal)
+        .iter()
+        .rev()
+        .find(|w| !TAIL_FILLERS.contains(&w.as_str()))
+        .is_none_or(|w| {
+            TALK_WORDS.contains(&w.as_str()) || TALK_ENDINGS.iter().any(|end| w.ends_with(end))
+        })
+}
+
 /// Whether the screen agent took `text`: a stop or a cancel for what it does, "kapan" to unload
-/// it, or a new goal. Anything else goes on to the other commands.
-pub fn heard(text: &str) -> bool {
+/// it, or a new goal. Anything else goes on to the other commands. A goal the wake word brought
+/// (`wake`) must not read as talk, so chatter that woke Nyx does not start the agent.
+pub fn heard(text: &str, wake: bool) -> bool {
     enum Now {
         Idle(bool),
         Running,
@@ -156,11 +211,18 @@ pub fn heard(text: &str) -> bool {
         Now::Asking => {
             if has_word(text, CANCEL_WORDS) {
                 cancel("ses");
+            } else {
+                // Not left at "Düşünüyorum…": voice only cancels here.
+                voice::show(
+                    NyxState::Idle,
+                    "Onay ekranda; sesle yalnız iptal edilir.",
+                    false,
+                );
             }
             return true;
         }
         // "Kapan" ends the task and the model at once; the other stop words let it stop itself.
-        Now::Running if has_word(text, STOP_WORDS) && nyx_intent::fold(text) != "kapan" => {
+        Now::Running if opens_with_stop(text) && nyx_intent::fold(text) != "kapan" => {
             stop();
             return true;
         }
@@ -171,7 +233,7 @@ pub fn heard(text: &str) -> bool {
         }
         _ => {}
     }
-    let Some(goal) = goal(text) else {
+    let Some(goal) = goal(text).filter(|goal| !wake || !talk(goal)) else {
         return false;
     };
     start(goal);
@@ -198,6 +260,8 @@ fn start(goal: &str) {
             Err(why) => return voice::show(NyxState::Error, &why, true),
         }
     }
+    // The island leaves the screenshots before nyxfall can take its first one.
+    island::task(Some(0.0));
     let line = serde_json::json!({"cmd": "goal", "goal": goal}).to_string();
     if !send(&line) {
         unload();
@@ -207,7 +271,6 @@ fn start(goal: &str) {
         s.stage = Stage::Running { stopping: None };
         s.last = Some(Instant::now());
     });
-    island::task(Some(0.0));
     ticking();
     voice::show(NyxState::Thinking, "Ekran ajanı hazırlanıyor…", false);
 }
@@ -641,6 +704,64 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_word_first_stops_a_task() {
+        for stop in [
+            "dur",
+            "Dur!",
+            "tamam yeter",
+            "iptal et",
+            "Vazgeç.",
+            "lütfen durdur",
+            "dur bir saniye",
+            "hey nyx dur",
+            "durdur şunu",
+            "dur yapma",
+            "yeter be",
+            "durur musun",
+        ] {
+            assert!(opens_with_stop(stop), "{stop}");
+        }
+        for other in [
+            "müziği durdur",
+            "zamanlayıcıyı iptal et",
+            "dinlemeyi durdur",
+            "durum ne",
+            "tamam",
+            "",
+        ] {
+            assert!(!opens_with_stop(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_wake_word_s_goal_must_not_read_as_talk() {
+        for goal in [
+            "Not Defteri'ni aç",
+            "not defterini aç lütfen",
+            "hesap makinesini açar mısınız",
+            "ayarlardan bluetooth'u kapat.",
+            "chrome'u kapat nyx",
+            "youtube'da şarkı çal",
+            "bu sayfayı kontrol et",
+            "videoyu durdur",
+            "sayfayı aşağı kaydır",
+            "bunu özetle",
+            "bunu kaydetsene",
+        ] {
+            assert!(!talk(goal), "{goal}");
+        }
+        for chatter in [
+            "çok güzel bir şey var",
+            "oyun oynuyorum biraz",
+            "bir şey var ya",
+            "dosyayı sildi",
+            "lütfen",
+        ] {
+            assert!(talk(chatter), "{chatter}");
+        }
+    }
+
+    #[test]
     fn lines_from_the_child_are_checked() {
         assert_eq!(
             parse(r#"{"event":"step","n":1,"of":15,"text":"aç: Notepad"}"#),
@@ -707,22 +828,22 @@ mod tests {
                 hold: Hold::new(Instant::now()),
             }
         });
-        assert!(heard("onayla evet"), "every word goes to the sheet");
+        assert!(heard("onayla evet", false), "every word goes to the sheet");
         assert!(
             with(|s| matches!(s.stage, Stage::Asking { .. })),
             "voice never approves"
         );
-        assert!(heard("iptal"));
+        assert!(heard("iptal", false));
         assert!(
             !with(|s| matches!(s.stage, Stage::Asking { .. })),
             "cancelled"
         );
         reset();
         with(|s| s.stage = Stage::Running { stopping: None });
-        assert!(!heard("sesi kıs"), "other commands still work");
-        assert!(heard("dur"));
+        assert!(!heard("sesi kıs", false), "other commands still work");
+        assert!(heard("dur", false));
         reset();
-        assert!(!heard("kapan"), "nothing to unload");
+        assert!(!heard("kapan", false), "nothing to unload");
         reset();
     }
 

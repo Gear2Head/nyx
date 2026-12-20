@@ -313,7 +313,13 @@ pub fn command_logged() {
 /// A correction was written, or why not; the Asistan page shows which.
 pub fn command_fixed(note: Option<String>) {
     match (note, window()) {
-        (None, _) => command_logged(),
+        (None, window) => {
+            // Saved: the editor closes and the rows are read again.
+            if let Some(window) = window {
+                window.global::<Hub>().set_log_edit("".into());
+            }
+            command_logged();
+        }
         (Some(note), Some(window)) => window.global::<Hub>().set_log_note(note.into()),
         (Some(_), None) => {}
     }
@@ -323,6 +329,10 @@ pub fn command_fixed(note: Option<String>) {
 pub fn command_log_read(read: Result<Vec<commands_log::Entry>, String>) {
     let Some(window) = window() else { return };
     let hub = window.global::<Hub>();
+    // A correction is being typed; the rows are read again once it is saved or dropped.
+    if !hub.get_log_edit().is_empty() {
+        return;
+    }
     let now = commands_log::now();
     match read {
         Ok(entries) => {
@@ -526,7 +536,11 @@ fn show_page(window: &AppWindow) {
             show_light(&hub);
             show_media(&hub);
         }
-        ASSISTANT_PAGE => commands_log::load(),
+        ASSISTANT_PAGE => {
+            // The page was made anew, and an open correction with it is gone.
+            hub.set_log_edit("".into());
+            commands_log::load();
+        }
         MEDIA_PAGE => show_media(&hub),
         _ => {}
     }

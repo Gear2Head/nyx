@@ -24,13 +24,45 @@ pub fn split(text: &str) -> Option<(u64, String)> {
     let words: Vec<&str> = text.split_whitespace().take(64).collect();
     let folded: Vec<String> = words.iter().map(|w| nyx_intent::fold(w)).collect();
     let after = folded.iter().position(|w| w == "sonra")?;
-    let unit: u64 = match folded[..after].last()?.as_str() {
+    let (mut seconds, mut start) = before_unit(&folded, after.checked_sub(1)?)?;
+    // "1 saat 30 dakika sonra": every unit with its own amount before it adds up.
+    loop {
+        // "10 dakika ve 30 saniye"
+        let unit = start.checked_sub(if start > 1 && folded[start - 1] == "ve" {
+            2
+        } else {
+            1
+        });
+        let Some((more, from)) = unit.and_then(|at| before_unit(&folded, at)) else {
+            break;
+        };
+        seconds = seconds.saturating_add(more);
+        start = from;
+    }
+    let rest = words[..start]
+        .iter()
+        .chain(&words[after + 1..])
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ");
+    rest.chars()
+        .any(char::is_alphanumeric)
+        .then_some((seconds, rest))
+}
+
+/// The most number words one amount takes: "iki yüz elli beş".
+const MAX_PARTS: usize = 6;
+
+/// The seconds said by the unit at `at` and the amount before it, and where that amount starts;
+/// `None` when `at` is no unit or no whole amount comes before it.
+fn before_unit(folded: &[String], at: usize) -> Option<(u64, usize)> {
+    let unit: u64 = match folded.get(at)?.as_str() {
         "saniye" | "sn" => 1,
         "dakika" | "dk" => 60,
         "saat" => 3600,
         _ => return None,
     };
-    let mut start = after - 1;
+    let mut start = at;
     // "bir buçuk saat": half a unit more
     let half = start > 0 && folded[start - 1] == "bucuk";
     if half {
@@ -38,7 +70,7 @@ pub fn split(text: &str) -> Option<(u64, String)> {
     }
     let mut parts = Vec::new();
     while start > 0
-        && parts.len() < 3
+        && parts.len() < MAX_PARTS
         && let Some(part) = number(&folded[start - 1])
     {
         parts.insert(0, part);
@@ -51,15 +83,7 @@ pub fn split(text: &str) -> Option<(u64, String)> {
             .saturating_mul(unit)
             .saturating_add(if half { unit / 2 } else { 0 }),
     };
-    let rest = words[..start]
-        .iter()
-        .chain(&words[after + 1..])
-        .copied()
-        .collect::<Vec<_>>()
-        .join(" ");
-    rest.chars()
-        .any(char::is_alphanumeric)
-        .then_some((seconds, rest))
+    Some((seconds, start))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -229,6 +253,22 @@ mod tests {
                 "bilgisayarın sesini kıs",
             ),
             ("90 dk sonra ışıkları kapat", 5400, "ışıkları kapat"),
+            (
+                "2 saat 15 dakika sonra bilgisayarın sesini kıs",
+                8100,
+                "bilgisayarın sesini kıs",
+            ),
+            (
+                "1 saat 30 dakika sonra ışıkları kapat",
+                5400,
+                "ışıkları kapat",
+            ),
+            ("bir dakika on saniye sonra sesi kıs", 70, "sesi kıs"),
+            (
+                "iki yüz elli beş saniye sonra ışıkları aç",
+                255,
+                "ışıkları aç",
+            ),
         ] {
             assert_eq!(split(said), Some((seconds, rest.to_owned())), "{said:?}");
         }
