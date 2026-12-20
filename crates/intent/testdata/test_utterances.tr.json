@@ -157,7 +157,7 @@
   {"text": "senin adın neydi", "intent": null},
   {"text": "bilgisayarı yeniden başlat", "intent": null},
   {"text": "ekran görüntüsü alır mısın", "intent": null},
-  {"text": "wifi bağlantısını kapat", "intent": null},
+  {"text": "wifi bağlantısını kapat", "intent": "wifi.off"},
   {"text": "bluetooth cihazlarını tara", "intent": null},
   {"text": "maillerimi kontrol eder misin", "intent": null},
   {"text": "whatsapp mesajlarımı oku", "intent": null},

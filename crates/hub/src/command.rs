@@ -20,12 +20,26 @@ use crate::island::{self, Button};
 const MAX_QUERY: usize = 200;
 /// One volume step, in percent.
 const VOLUME_STEP: i32 = 10;
+/// One step of the light's or the screen's brightness, in percent.
+const BRIGHTNESS_STEP: i32 = 20;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Power(bool),
     Color([u8; 3]),
     Brightness(u8),
+    /// The light's brightness up or down by this many percent.
+    LightStep(i32),
+    /// The screen's brightness up or down by this many percent.
+    Screen(i32),
+    /// The screen's brightness to this percent.
+    SetScreen(u8),
+    /// Wi-Fi or Bluetooth on or off.
+    Radio(Wireless, bool),
+    /// An action run once after a while; see [`crate::timer`].
+    Later(Duration, Box<Action>),
+    /// Drops every waiting [`Action::Later`].
+    CancelTimers,
     /// A scene by its id.
     Scene(String),
     Mode(Mode),
@@ -58,6 +72,12 @@ pub enum Media {
     Pause,
     Next,
     Previous,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wireless {
+    Wifi,
+    Bluetooth,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +148,19 @@ pub fn action(m: &Match) -> Result<Action, &'static str> {
             Some(Slot::Level(level)) => Action::Brightness((*level).min(100)),
             _ => return Err(UNCLEAR),
         },
+        "light.up" => Action::LightStep(BRIGHTNESS_STEP),
+        "light.down" => Action::LightStep(-BRIGHTNESS_STEP),
+        "screen.up" => Action::Screen(BRIGHTNESS_STEP),
+        "screen.down" => Action::Screen(-BRIGHTNESS_STEP),
+        "screen.brightness" => match m.slots.get("level") {
+            Some(Slot::Level(level)) => Action::SetScreen((*level).min(100)),
+            _ => return Err(UNCLEAR),
+        },
+        "wifi.on" => Action::Radio(Wireless::Wifi, true),
+        "wifi.off" => Action::Radio(Wireless::Wifi, false),
+        "bluetooth.on" => Action::Radio(Wireless::Bluetooth, true),
+        "bluetooth.off" => Action::Radio(Wireless::Bluetooth, false),
+        "timer.cancel" => Action::CancelTimers,
         "scene.apply" => Action::Scene(text().ok_or(UNCLEAR)?.to_owned()),
         "mode.game" => Action::Mode(Mode::Game),
         "mode.music" => Action::Mode(Mode::Music),
@@ -242,16 +275,35 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
             app.set_color(rgb.into());
             Ok(())
         })),
-        Action::Brightness(percent) => match light(|app| {
-            app.apply(vec![LightAction::Brightness { percent }]);
-            Ok(())
-        }) {
-            Ok(()) => {
-                island::brightness(percent);
-                Outcome::Done(format!("Parlaklık %{percent}."))
+        Action::Brightness(percent) => light_level(|_| percent),
+        // An unknown level counts as full, as the light page shows it.
+        Action::LightStep(delta) => {
+            light_level(|now| (i32::from(now.unwrap_or(100)) + delta).clamp(1, 100) as u8)
+        }
+        Action::Screen(delta) => screen(ticket, move |now| now + delta),
+        Action::SetScreen(level) => screen(ticket, move |_| i32::from(level)),
+        Action::Radio(kind, on) => later(ticket, move || {
+            crate::system::set_radio(kind, on)?;
+            Ok(match (kind, on) {
+                (Wireless::Wifi, true) => "Wi-Fi açıldı.",
+                (Wireless::Wifi, false) => {
+                    "Wi-Fi kapatıldı. İnternet dönene kadar bulut yardımı çalışmaz."
+                }
+                (Wireless::Bluetooth, true) => "Bluetooth açıldı.",
+                (Wireless::Bluetooth, false) => {
+                    "Bluetooth kapatıldı. Işık, Bluetooth açılana kadar bağlanamaz."
+                }
             }
+            .to_owned())
+        }),
+        Action::Later(after, action) => match crate::timer::start(after, *action, reply) {
+            Ok(reply) => Outcome::Done(reply),
             Err(why) => Outcome::Failed(why),
         },
+        Action::CancelTimers => Outcome::Done(match crate::timer::cancel() {
+            0 => "Bekleyen zamanlayıcı yok.".to_owned(),
+            n => format!("{n} zamanlayıcı iptal edildi."),
+        }),
         Action::Scene(id) => done(light(|app| {
             let scene = app.light.settings().scenes.into_iter().find(|s| s.id == id);
             let scene = scene.ok_or("Bu sahneyi bulamadım.")?;
@@ -399,6 +451,23 @@ fn light(f: impl FnOnce(&App) -> Result<(), String>) -> Result<(), String> {
     .unwrap_or_else(|| Err("Işık şu an Lantern'de.".into()))
 }
 
+/// Sets the light's brightness to `to` of its current one, if known, and tells the island.
+fn light_level(to: impl FnOnce(Option<u8>) -> u8) -> Outcome {
+    let mut percent = 0;
+    let result = light(|app| {
+        percent = to(app.light.snapshot().light.brightness).min(100);
+        app.apply(vec![LightAction::Brightness { percent }]);
+        Ok(())
+    });
+    match result {
+        Ok(()) => {
+            island::brightness(percent);
+            Outcome::Done(format!("Parlaklık %{percent}."))
+        }
+        Err(why) => Outcome::Failed(why),
+    }
+}
+
 fn failed(app: &App) -> Result<(), String> {
     let notice = app.draft.borrow().notice.clone();
     if notice.is_empty() {
@@ -430,6 +499,11 @@ fn volume(ticket: u64, to: impl Fn(i32) -> i32 + Send + 'static) -> Outcome {
             .map(|percent| format!("Ses %{percent}."))
             .map_err(|why| format!("Ses değiştirilemedi: {why}"))
     })
+}
+
+/// Sets the screen's brightness to `to` of its current percent.
+fn screen(ticket: u64, to: impl Fn(i32) -> i32 + Send + 'static) -> Outcome {
+    later(ticket, move || crate::system::screen(&to))
 }
 
 /// Runs `job` on its own thread, which hands the result to the main thread.
@@ -698,6 +772,15 @@ mod tests {
             ("media.prev", Action::Media(Media::Previous)),
             ("volume.down", Action::Volume(-10)),
             ("assistant.stop", Action::Stop),
+            ("light.up", Action::LightStep(20)),
+            ("light.down", Action::LightStep(-20)),
+            ("screen.up", Action::Screen(20)),
+            ("screen.down", Action::Screen(-20)),
+            ("wifi.on", Action::Radio(Wireless::Wifi, true)),
+            ("wifi.off", Action::Radio(Wireless::Wifi, false)),
+            ("bluetooth.on", Action::Radio(Wireless::Bluetooth, true)),
+            ("bluetooth.off", Action::Radio(Wireless::Bluetooth, false)),
+            ("timer.cancel", Action::CancelTimers),
         ] {
             assert_eq!(action(&matched(intent, &[])), Ok(want), "{intent}");
         }
@@ -708,6 +791,19 @@ mod tests {
         assert_eq!(
             heard("ses seviyesini yüzde yüz yap"),
             Ok(Action::SetVolume(100))
+        );
+        assert_eq!(
+            heard("ekran parlaklığını yüzde 40 yap"),
+            Ok(Action::SetScreen(40))
+        );
+        assert_eq!(
+            heard("interneti kapat"),
+            Ok(Action::Radio(Wireless::Wifi, false))
+        );
+        assert_eq!(heard("ışıkları kıs"), Ok(Action::LightStep(-20)));
+        assert_eq!(
+            action(&matched("screen.brightness", &[])),
+            Err("Bunu anlayamadım.")
         );
         assert_eq!(
             action(&matched("volume.set", &[])),
@@ -809,6 +905,11 @@ mod tests {
         assert_eq!(run(Action::Power(true), "x".into(), 0), away);
         assert_eq!(run(Action::Mode(Mode::Off), "x".into(), 0), away);
         assert_eq!(run(Action::Scene("s1".into()), "x".into(), 0), away);
+        assert_eq!(run(Action::LightStep(-20), "x".into(), 0), away);
+        assert_eq!(
+            run(Action::CancelTimers, "x".into(), 0),
+            Outcome::Done("Bekleyen zamanlayıcı yok.".into())
+        );
         assert_eq!(
             run(Action::Media(Media::Play), "x".into(), 0),
             Outcome::Failed("Medya için dinamik adayı aç.".into())

@@ -15,6 +15,8 @@ mod shell;
 mod site;
 mod speech;
 mod spotify;
+mod system;
+mod timer;
 mod tray;
 mod voice;
 mod win;

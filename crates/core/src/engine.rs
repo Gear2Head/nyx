@@ -37,8 +37,8 @@ use crate::{
 const SCAN_WINDOW: Duration = Duration::from_secs(12);
 /// How long a wanted link waits for a scan to see it: a scan window plus time to start one.
 const HUNT_LIMIT: Duration = Duration::from_secs(14);
-/// How often a link is redialled while there is no adapter or no access. Nothing reports their
-/// return when no radio was ever found.
+/// How often a link is redialled while there is no adapter, no access or the radio is off.
+/// Nothing reports their return when no radio was ever found.
 const RADIO_RECHECK: Duration = Duration::from_secs(60);
 /// How long a stop waits for the last fade, so the strip is left at the base look.
 const DRAIN: Duration = Duration::from_millis(1200);
@@ -831,10 +831,14 @@ impl<T: Transport> Core<T> {
                 let unknown = link.address_type.is_none();
                 // A light that stays unplugged is not scanned for again and again.
                 let first = link.tries == 0;
+                // The radio itself said it is off, so it also says when it is back.
+                let radio_off = self.radio == Radio::Off;
                 self.lose(address, error.to_string(), now);
                 match error {
                     // Frequent retries cannot help; the radio coming back retries at once.
-                    BleError::Radio(Radio::NoAdapter | Radio::AccessDenied) => {
+                    BleError::Radio(
+                        radio @ (Radio::Off | Radio::NoAdapter | Radio::AccessDenied),
+                    ) if radio != Radio::Off || radio_off => {
                         if let Some(link) = self.links.get_mut(&address) {
                             link.retry_at = Some(now + RADIO_RECHECK);
                         }

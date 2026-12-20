@@ -604,6 +604,37 @@ fn a_missing_adapter_is_rechecked_slowly_and_at_once_when_the_radio_is_back() {
 }
 
 #[test]
+fn a_radio_turned_off_is_not_dialled_until_it_is_back() {
+    let mut rig = Rig::connected();
+    let attempt = rig.attempt(LAMP);
+    rig.event(BleEvent::Radio(Radio::Off));
+    rig.event(BleEvent::Lost {
+        address: LAMP,
+        attempt,
+        error: BleError::Radio(Radio::Off),
+    });
+    rig.run(59_000);
+    assert_eq!(rig.take(), [Call::Disconnect(LAMP)]);
+    rig.event(BleEvent::Radio(Radio::Ready));
+    rig.run(10);
+    assert!(matches!(rig.take()[..], [Call::Connect(LAMP, ..)]));
+    // An "off" error while the radio itself says it is on keeps the usual backoff.
+    let mut rig = Rig::connected();
+    let attempt = rig.attempt(LAMP);
+    rig.event(BleEvent::Lost {
+        address: LAMP,
+        attempt,
+        error: BleError::Radio(Radio::Off),
+    });
+    rig.run(20_000);
+    assert!(
+        rig.take()
+            .iter()
+            .any(|c| matches!(c, Call::Connect(LAMP, ..)))
+    );
+}
+
+#[test]
 fn scanning_classifies_hides_unrelated_devices_and_ends() {
     let mut rig = Rig::new();
     rig.core.handle(Message::Scan(true), rig.now);

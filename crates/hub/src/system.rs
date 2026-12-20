@@ -1,0 +1,426 @@
+//! Windows settings a voice command may change: the Wi-Fi and Bluetooth radios and the screen's
+//! brightness. Every call here may block, so it runs on a command thread, never the UI thread.
+
+use windows::{
+    Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState},
+    Win32::{
+        Devices::Display::{
+            DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
+            GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR, SetMonitorBrightness,
+        },
+        Foundation::{E_FAIL, ERROR_TIMEOUT, LPARAM, RECT},
+        Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
+        System::{
+            Com::{
+                CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+                CoSetProxyBlanket, CoUninitialize, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL,
+                RPC_C_IMP_LEVEL_IMPERSONATE,
+            },
+            Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE},
+            Variant::{VARENUM, VARIANT, VT_BSTR, VT_I4, VT_UI1, VT_UI4, VariantClear},
+            Wmi::{
+                IWbemClassObject, IWbemLocator, IWbemServices, WBEM_E_INVALID_CLASS,
+                WBEM_E_NOT_SUPPORTED, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY,
+                WBEM_GENERIC_FLAG_TYPE, WBEM_S_TIMEDOUT, WbemLocator,
+            },
+        },
+    },
+    core::{BOOL, BSTR, PCWSTR, w},
+};
+
+use crate::command::Wireless;
+
+/// The most display outputs looked at for DDC/CI.
+const MAX_MONITORS: usize = 16;
+/// How long one WMI row may take before the screen is given up on.
+const WMI_WAIT_MS: i32 = 5_000;
+
+/// This thread in the multithreaded apartment while the guard lives.
+struct Mta;
+
+impl Mta {
+    fn join() -> Result<Self, String> {
+        // SAFETY: the guard's drop pairs this successful call.
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+            .ok()
+            .map_err(|e| e.message())?;
+        Ok(Self)
+    }
+}
+
+impl Drop for Mta {
+    fn drop(&mut self) {
+        // SAFETY: pairs the successful CoInitializeEx in `join`; every COM object is gone by now.
+        unsafe { CoUninitialize() };
+    }
+}
+
+fn name(kind: Wireless) -> &'static str {
+    match kind {
+        Wireless::Wifi => "Wi-Fi",
+        Wireless::Bluetooth => "Bluetooth",
+    }
+}
+
+/// Turns every radio of `kind` on or off, as the Windows quick settings do.
+pub fn set_radio(kind: Wireless, on: bool) -> Result<(), String> {
+    let _mta = Mta::join()?;
+    let denied = |status: RadioAccessStatus| {
+        if status == RadioAccessStatus::DeniedByUser {
+            format!(
+                "Windows {} ayarını değiştirmeme izin vermiyor; Gizlilik > Radyolar'dan izin ver.",
+                name(kind)
+            )
+        } else {
+            format!(
+                "Windows {} ayarını değiştirmeme izin vermedi; uçak modu açık olabilir.",
+                name(kind)
+            )
+        }
+    };
+    let access = Radio::RequestAccessAsync()
+        .and_then(|op| op.join())
+        .map_err(|e| e.message())?;
+    if access != RadioAccessStatus::Allowed {
+        return Err(denied(access));
+    }
+    let wanted = match kind {
+        Wireless::Wifi => RadioKind::WiFi,
+        Wireless::Bluetooth => RadioKind::Bluetooth,
+    };
+    let state = if on { RadioState::On } else { RadioState::Off };
+    let radios = Radio::GetRadiosAsync()
+        .and_then(|op| op.join())
+        .map_err(|e| e.message())?;
+    let mut found = false;
+    let mut unreadable = None;
+    // shortcut: with two radios of one kind a failure on the second leaves the first changed;
+    // report each if such computers turn up.
+    for radio in radios {
+        match radio.Kind() {
+            Ok(of) if of == wanted => {}
+            Ok(_) => continue,
+            Err(e) => {
+                unreadable = Some(e.message());
+                continue;
+            }
+        }
+        found = true;
+        let set = radio
+            .SetStateAsync(state)
+            .and_then(|op| op.join())
+            .map_err(|e| e.message())?;
+        if set != RadioAccessStatus::Allowed {
+            return Err(denied(set));
+        }
+        // A hardware switch can leave the radio as it was although Windows allowed the change.
+        if radio.State().map_err(|e| e.message())? != state {
+            return Err(format!(
+                "{} durumu değişmedi; donanım anahtarına ya da uçak moduna bak.",
+                name(kind)
+            ));
+        }
+    }
+    match (found, unreadable) {
+        (true, _) => Ok(()),
+        (false, Some(why)) => Err(format!("{} okunamadı: {why}", name(kind))),
+        (false, None) => Err(format!("Bu bilgisayarda {} bulunamadı.", name(kind))),
+    }
+}
+
+/// Sets the screen's brightness to `to` of its current percent and answers the new one: a
+/// laptop's own panel through WMI and every monitor that takes DDC/CI, each from its own level.
+/// The answer says when some screen did not change.
+pub fn screen(to: impl Fn(i32) -> i32) -> Result<String, String> {
+    let _mta = Mta::join()?;
+    let panel = panel(&to);
+    let ddc = monitors(&to);
+    let set = match panel {
+        Ok(Some(percent)) => Some(percent),
+        _ => ddc.set,
+    };
+    match (set, panel) {
+        (Some(percent), panel) if panel.is_err() || ddc.failed => Ok(format!(
+            "Ekran parlaklığı %{percent}; bazı ekranlar değişmedi."
+        )),
+        (Some(percent), _) => Ok(format!("Ekran parlaklığı %{percent}.")),
+        (None, Err(e)) => Err(format!("Ekran parlaklığı değiştirilemedi: {}", e.message())),
+        (None, Ok(_)) if ddc.failed => {
+            Err("Ekran parlaklığı değiştirilemedi; ekran yanıt vermedi.".into())
+        }
+        (None, Ok(_)) => Err("Bu ekran parlaklık ayarına izin vermiyor.".into()),
+    }
+}
+
+fn percent(value: i32) -> u8 {
+    value.clamp(0, 100) as u8
+}
+
+/// The built-in panel through WMI; `None` when there is none, as on a desktop.
+fn panel(to: &dyn Fn(i32) -> i32) -> windows::core::Result<Option<u8>> {
+    // SAFETY: plain COM calls in this thread's apartment; every object lives through its calls.
+    unsafe {
+        let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)?;
+        let none = BSTR::new();
+        let wmi = locator.ConnectServer(
+            &BSTR::from("ROOT\\WMI"),
+            &none,
+            &none,
+            &none,
+            0,
+            &none,
+            None,
+        )?;
+        CoSetProxyBlanket(
+            &wmi,
+            RPC_C_AUTHN_WINNT,
+            RPC_C_AUTHZ_NONE,
+            PCWSTR::null(),
+            RPC_C_AUTHN_LEVEL_CALL,
+            RPC_C_IMP_LEVEL_IMPERSONATE,
+            None,
+            EOAC_NONE,
+        )?;
+        let Some(brightness) = first(&wmi, "SELECT * FROM WmiMonitorBrightness WHERE Active=TRUE")?
+        else {
+            return Ok(None);
+        };
+        let next = percent(to(number(&brightness, w!("CurrentBrightness"))?));
+        let Some(methods) = first(
+            &wmi,
+            "SELECT * FROM WmiMonitorBrightnessMethods WHERE Active=TRUE",
+        )?
+        else {
+            return Ok(None);
+        };
+        let path = text(&methods, w!("__PATH"))?;
+        let mut class = None;
+        wmi.GetObject(
+            &BSTR::from("WmiMonitorBrightnessMethods"),
+            WBEM_GENERIC_FLAG_TYPE(0),
+            None,
+            Some(&mut class),
+            None,
+        )?;
+        let mut input = None;
+        class.ok_or(E_FAIL)?.GetMethod(
+            w!("WmiSetBrightness"),
+            0,
+            &mut input,
+            std::ptr::null_mut(),
+        )?;
+        let params = input.ok_or(E_FAIL)?.SpawnInstance(0)?;
+        params.Put(w!("Timeout"), 0, &variant(VT_I4, 0), 0)?;
+        params.Put(w!("Brightness"), 0, &variant(VT_UI1, i32::from(next)), 0)?;
+        wmi.ExecMethod(
+            &path,
+            &BSTR::from("WmiSetBrightness"),
+            WBEM_GENERIC_FLAG_TYPE(0),
+            None,
+            &params,
+            None,
+            None,
+        )?;
+        Ok(Some(next))
+    }
+}
+
+/// The first row of `query`; `None` when there is none or the class is not on this computer.
+///
+/// # Safety
+/// `wmi` must belong to this thread's apartment.
+unsafe fn first(
+    wmi: &IWbemServices,
+    query: &str,
+) -> windows::core::Result<Option<IWbemClassObject>> {
+    let absent = |e: &windows::core::Error| {
+        [WBEM_E_NOT_SUPPORTED.0, WBEM_E_INVALID_CLASS.0].contains(&e.code().0)
+    };
+    // SAFETY: as the caller promises.
+    let rows = match unsafe {
+        wmi.ExecQuery(
+            &BSTR::from("WQL"),
+            &BSTR::from(query),
+            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+            None,
+        )
+    } {
+        Ok(rows) => rows,
+        Err(e) if absent(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut row = [None];
+    let mut got = 0;
+    // SAFETY: as above; `row` and `got` outlive the call.
+    let next = unsafe { rows.Next(WMI_WAIT_MS, &mut row, &mut got) };
+    // A slow answer is a success code with no row; it is not a missing screen.
+    if next.0 == WBEM_S_TIMEDOUT.0 {
+        return Err(ERROR_TIMEOUT.to_hresult().into());
+    }
+    match next.ok() {
+        Ok(()) => {}
+        Err(e) if absent(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let [row] = row;
+    Ok(row.filter(|_| got > 0))
+}
+
+/// A number property of a WMI object.
+///
+/// # Safety
+/// `object` must belong to this thread's apartment.
+unsafe fn number(object: &IWbemClassObject, name: PCWSTR) -> windows::core::Result<i32> {
+    let mut value = VARIANT::default();
+    // SAFETY: `value` outlives the call; the union is read by the type it says it holds, and a
+    // value of another type is cleared.
+    unsafe {
+        object.Get(name, 0, &mut value, None, None)?;
+        let inner = &value.Anonymous.Anonymous;
+        match inner.vt {
+            VT_UI1 => Ok(i32::from(inner.Anonymous.bVal)),
+            VT_I4 | VT_UI4 => Ok(inner.Anonymous.lVal),
+            _ => {
+                VariantClear(&mut value)?;
+                Err(E_FAIL.into())
+            }
+        }
+    }
+}
+
+/// A text property of a WMI object.
+///
+/// # Safety
+/// `object` must belong to this thread's apartment.
+unsafe fn text(object: &IWbemClassObject, name: PCWSTR) -> windows::core::Result<BSTR> {
+    let mut value = VARIANT::default();
+    // SAFETY: as in `number`; the string is copied before the variant frees its own.
+    unsafe {
+        object.Get(name, 0, &mut value, None, None)?;
+        let inner = &value.Anonymous.Anonymous;
+        let text = (inner.vt == VT_BSTR).then(|| (*inner.Anonymous.bstrVal).clone());
+        VariantClear(&mut value)?;
+        text.ok_or_else(|| E_FAIL.into())
+    }
+}
+
+/// A number as a variant of type `vt`, one of `VT_UI1` and `VT_I4`.
+fn variant(vt: VARENUM, value: i32) -> VARIANT {
+    let mut out = VARIANT::default();
+    // SAFETY: a zeroed variant holds no value that needs dropping; only plain fields are set.
+    let inner = unsafe { &mut out.Anonymous.Anonymous };
+    inner.vt = vt;
+    if vt == VT_UI1 {
+        inner.Anonymous.bVal = value as u8;
+    } else {
+        inner.Anonymous.lVal = value;
+    }
+    out
+}
+
+/// What the DDC/CI monitors did: the first new percent, and whether one that read its level
+/// refused the new one.
+struct Ddc {
+    set: Option<u8>,
+    failed: bool,
+}
+
+/// Every monitor that takes DDC/CI brightness, set from its own level. A monitor that cannot
+/// read its level is taken as one without DDC/CI.
+fn monitors(to: &dyn Fn(i32) -> i32) -> Ddc {
+    unsafe extern "system" fn found(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+        // SAFETY: `data` is the list below, alive for the whole enumeration.
+        let list = unsafe { &mut *(data.0 as *mut Vec<HMONITOR>) };
+        if list.len() < MAX_MONITORS {
+            list.push(monitor);
+        }
+        BOOL::from(list.len() < MAX_MONITORS)
+    }
+    let mut handles: Vec<HMONITOR> = Vec::new();
+    // SAFETY: `handles` outlives the call; stopping early only ends the walk.
+    let _ = unsafe {
+        EnumDisplayMonitors(None, None, Some(found), LPARAM((&raw mut handles) as isize))
+    };
+    let mut out = Ddc {
+        set: None,
+        failed: false,
+    };
+    for monitor in handles {
+        let mut count = 0;
+        // SAFETY: a stale handle only makes these calls fail.
+        if unsafe { GetNumberOfPhysicalMonitorsFromHMONITOR(monitor, &mut count) }.is_err() {
+            continue;
+        }
+        // One output drives more than one panel only in rare clone setups.
+        let mut physical =
+            vec![PHYSICAL_MONITOR::default(); count.min(MAX_MONITORS as u32) as usize];
+        // SAFETY: as above; the handles it fills are destroyed below.
+        if physical.is_empty()
+            || unsafe { GetPhysicalMonitorsFromHMONITOR(monitor, &mut physical) }.is_err()
+        {
+            continue;
+        }
+        for one in &physical {
+            let (mut min, mut now, mut max) = (0, 0, 0);
+            // DDC/CI often misses its first read after a while, so it gets a second try.
+            // SAFETY: the handle is ours until destroyed below.
+            let read = (0..2).any(|_| unsafe {
+                GetMonitorBrightness(one.hPhysicalMonitor, &mut min, &mut now, &mut max) != 0
+            });
+            if !read || max <= min {
+                continue;
+            }
+            let span = max - min;
+            let was = (now.clamp(min, max) - min) * 100 / span;
+            let next = percent(to(was as i32));
+            let raw = min + (u32::from(next) * span + 50) / 100;
+            // SAFETY: as above.
+            if unsafe { SetMonitorBrightness(one.hPhysicalMonitor, raw) } != 0 {
+                out.set.get_or_insert(next);
+            } else {
+                out.failed = true;
+            }
+        }
+        // SAFETY: destroys exactly the handles filled above, once; a failure leaves nothing to do.
+        let _ = unsafe { DestroyPhysicalMonitors(&physical) };
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variants_hold_their_numbers() {
+        let byte = variant(VT_UI1, 40);
+        let long = variant(VT_I4, 7);
+        // SAFETY: each is read by the type it was made with.
+        unsafe {
+            assert_eq!(byte.Anonymous.Anonymous.vt, VT_UI1);
+            assert_eq!(byte.Anonymous.Anonymous.Anonymous.bVal, 40);
+            assert_eq!(long.Anonymous.Anonymous.Anonymous.lVal, 7);
+        }
+        assert_eq!((percent(-5), percent(140), percent(55)), (0, 100, 55));
+    }
+
+    /// Reads, never changes: what this computer's radios and screens report.
+    #[test]
+    #[ignore = "reads this computer's radios and screens"]
+    fn this_computer_reports_its_radios_and_screens() {
+        let _mta = Mta::join().unwrap();
+        let radios = Radio::GetRadiosAsync().unwrap().join().unwrap();
+        for radio in radios {
+            println!(
+                "radio {:?} {:?} {:?}",
+                radio.Kind(),
+                radio.State(),
+                radio.Name().unwrap_or_default()
+            );
+        }
+        // An unchanged level is set back as it was.
+        println!("panel: {:?}", panel(&|now| now));
+        let ddc = monitors(&|now| now);
+        println!("monitors: {:?} failed {}", ddc.set, ddc.failed);
+    }
+}

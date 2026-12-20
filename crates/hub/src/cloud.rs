@@ -551,6 +551,10 @@ kalsın. Soruysa \"actions\" boş kalsın, \"answer\" en fazla {MAX_ANSWER} kara
 Türkçe yanıt olsun. Yapamıyorsan ikisi de boş kalsın.
 Eylemler (intent ve slot):
 - light.on, light.off; light.color: slot renk adı; light.brightness: slot 0-100 sayı
+- light.up, light.down: ışığı biraz parlat, kıs
+- screen.brightness: slot 0-100 ekran parlaklığı; screen.up, screen.down: ekranı parlat, karart
+- wifi.on, bluetooth.on: Wi-Fi'yi ya da Bluetooth'u aç (kapatmak yok); timer.cancel: zamanlayıcıları iptal et
+\"N dakika sonra\" gibi zamanlı komutlar yapılamaz: ikisi de boş kalsın.
 - mode.game, mode.music, mode.screen, mode.off: ışık modları
 - media.play, media.pause, media.next, media.prev; volume.up, volume.down; volume.set: slot 0-100 sayı
 - app.open: slot şunlardan biri: {apps}
