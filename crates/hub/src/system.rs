@@ -8,7 +8,7 @@ use windows::{
             DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
             GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR, SetMonitorBrightness,
         },
-        Foundation::{E_FAIL, LPARAM, RECT},
+        Foundation::{E_FAIL, ERROR_TIMEOUT, LPARAM, RECT},
         Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
         System::{
             Com::{
@@ -21,7 +21,7 @@ use windows::{
             Wmi::{
                 IWbemClassObject, IWbemLocator, IWbemServices, WBEM_E_INVALID_CLASS,
                 WBEM_E_NOT_SUPPORTED, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY,
-                WBEM_GENERIC_FLAG_TYPE, WbemLocator,
+                WBEM_GENERIC_FLAG_TYPE, WBEM_S_TIMEDOUT, WbemLocator,
             },
         },
     },
@@ -93,9 +93,17 @@ pub fn set_radio(kind: Wireless, on: bool) -> Result<(), String> {
         .and_then(|op| op.join())
         .map_err(|e| e.message())?;
     let mut found = false;
+    let mut unreadable = None;
+    // shortcut: with two radios of one kind a failure on the second leaves the first changed;
+    // report each if such computers turn up.
     for radio in radios {
-        if radio.Kind().ok() != Some(wanted) {
-            continue;
+        match radio.Kind() {
+            Ok(of) if of == wanted => {}
+            Ok(_) => continue,
+            Err(e) => {
+                unreadable = Some(e.message());
+                continue;
+            }
         }
         found = true;
         let set = radio
@@ -105,22 +113,42 @@ pub fn set_radio(kind: Wireless, on: bool) -> Result<(), String> {
         if set != RadioAccessStatus::Allowed {
             return Err(denied(set));
         }
+        // A hardware switch can leave the radio as it was although Windows allowed the change.
+        if radio.State().map_err(|e| e.message())? != state {
+            return Err(format!(
+                "{} durumu değişmedi; donanım anahtarına ya da uçak moduna bak.",
+                name(kind)
+            ));
+        }
     }
-    if found {
-        Ok(())
-    } else {
-        Err(format!("Bu bilgisayarda {} bulunamadı.", name(kind)))
+    match (found, unreadable) {
+        (true, _) => Ok(()),
+        (false, Some(why)) => Err(format!("{} okunamadı: {why}", name(kind))),
+        (false, None) => Err(format!("Bu bilgisayarda {} bulunamadı.", name(kind))),
     }
 }
 
 /// Sets the screen's brightness to `to` of its current percent and answers the new one: a
 /// laptop's own panel through WMI and every monitor that takes DDC/CI, each from its own level.
-pub fn screen(to: impl Fn(i32) -> i32) -> Result<u8, String> {
+/// The answer says when some screen did not change.
+pub fn screen(to: impl Fn(i32) -> i32) -> Result<String, String> {
     let _mta = Mta::join()?;
-    match (panel(&to), monitors(&to)) {
-        (Ok(Some(percent)), _) | (_, Some(percent)) => Ok(percent),
-        (Err(e), None) => Err(format!("Ekran parlaklığı değiştirilemedi: {}", e.message())),
-        (Ok(None), None) => Err("Bu ekran parlaklık ayarına izin vermiyor.".into()),
+    let panel = panel(&to);
+    let ddc = monitors(&to);
+    let set = match panel {
+        Ok(Some(percent)) => Some(percent),
+        _ => ddc.set,
+    };
+    match (set, panel) {
+        (Some(percent), panel) if panel.is_err() || ddc.failed => Ok(format!(
+            "Ekran parlaklığı %{percent}; bazı ekranlar değişmedi."
+        )),
+        (Some(percent), _) => Ok(format!("Ekran parlaklığı %{percent}.")),
+        (None, Err(e)) => Err(format!("Ekran parlaklığı değiştirilemedi: {}", e.message())),
+        (None, Ok(_)) if ddc.failed => {
+            Err("Ekran parlaklığı değiştirilemedi; ekran yanıt vermedi.".into())
+        }
+        (None, Ok(_)) => Err("Bu ekran parlaklık ayarına izin vermiyor.".into()),
     }
 }
 
@@ -224,7 +252,12 @@ unsafe fn first(
     let mut row = [None];
     let mut got = 0;
     // SAFETY: as above; `row` and `got` outlive the call.
-    match unsafe { rows.Next(WMI_WAIT_MS, &mut row, &mut got) }.ok() {
+    let next = unsafe { rows.Next(WMI_WAIT_MS, &mut row, &mut got) };
+    // A slow answer is a success code with no row; it is not a missing screen.
+    if next.0 == WBEM_S_TIMEDOUT.0 {
+        return Err(ERROR_TIMEOUT.to_hresult().into());
+    }
+    match next.ok() {
         Ok(()) => {}
         Err(e) if absent(&e) => return Ok(None),
         Err(e) => return Err(e),
@@ -285,9 +318,16 @@ fn variant(vt: VARENUM, value: i32) -> VARIANT {
     out
 }
 
-/// Every monitor that takes DDC/CI brightness, set from its own level; the first one's new
-/// percent, or `None` when none took it.
-fn monitors(to: &dyn Fn(i32) -> i32) -> Option<u8> {
+/// What the DDC/CI monitors did: the first new percent, and whether one that read its level
+/// refused the new one.
+struct Ddc {
+    set: Option<u8>,
+    failed: bool,
+}
+
+/// Every monitor that takes DDC/CI brightness, set from its own level. A monitor that cannot
+/// read its level is taken as one without DDC/CI.
+fn monitors(to: &dyn Fn(i32) -> i32) -> Ddc {
     unsafe extern "system" fn found(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
         // SAFETY: `data` is the list below, alive for the whole enumeration.
         let list = unsafe { &mut *(data.0 as *mut Vec<HMONITOR>) };
@@ -301,14 +341,19 @@ fn monitors(to: &dyn Fn(i32) -> i32) -> Option<u8> {
     let _ = unsafe {
         EnumDisplayMonitors(None, None, Some(found), LPARAM((&raw mut handles) as isize))
     };
-    let mut first = None;
+    let mut out = Ddc {
+        set: None,
+        failed: false,
+    };
     for monitor in handles {
         let mut count = 0;
         // SAFETY: a stale handle only makes these calls fail.
         if unsafe { GetNumberOfPhysicalMonitorsFromHMONITOR(monitor, &mut count) }.is_err() {
             continue;
         }
-        let mut physical = vec![PHYSICAL_MONITOR::default(); count.min(4) as usize];
+        // One output drives more than one panel only in rare clone setups.
+        let mut physical =
+            vec![PHYSICAL_MONITOR::default(); count.min(MAX_MONITORS as u32) as usize];
         // SAFETY: as above; the handles it fills are destroyed below.
         if physical.is_empty()
             || unsafe { GetPhysicalMonitorsFromHMONITOR(monitor, &mut physical) }.is_err()
@@ -317,10 +362,12 @@ fn monitors(to: &dyn Fn(i32) -> i32) -> Option<u8> {
         }
         for one in &physical {
             let (mut min, mut now, mut max) = (0, 0, 0);
+            // DDC/CI often misses its first read after a while, so it gets a second try.
             // SAFETY: the handle is ours until destroyed below.
-            let read =
-                unsafe { GetMonitorBrightness(one.hPhysicalMonitor, &mut min, &mut now, &mut max) };
-            if read == 0 || max <= min {
+            let read = (0..2).any(|_| unsafe {
+                GetMonitorBrightness(one.hPhysicalMonitor, &mut min, &mut now, &mut max) != 0
+            });
+            if !read || max <= min {
                 continue;
             }
             let span = max - min;
@@ -329,13 +376,15 @@ fn monitors(to: &dyn Fn(i32) -> i32) -> Option<u8> {
             let raw = min + (u32::from(next) * span + 50) / 100;
             // SAFETY: as above.
             if unsafe { SetMonitorBrightness(one.hPhysicalMonitor, raw) } != 0 {
-                first.get_or_insert(next);
+                out.set.get_or_insert(next);
+            } else {
+                out.failed = true;
             }
         }
-        // SAFETY: destroys exactly the handles filled above, once.
+        // SAFETY: destroys exactly the handles filled above, once; a failure leaves nothing to do.
         let _ = unsafe { DestroyPhysicalMonitors(&physical) };
     }
-    first
+    out
 }
 
 #[cfg(test)]
@@ -371,6 +420,7 @@ mod tests {
         }
         // An unchanged level is set back as it was.
         println!("panel: {:?}", panel(&|now| now));
-        println!("monitors: {:?}", monitors(&|now| now));
+        let ddc = monitors(&|now| now);
+        println!("monitors: {:?} failed {}", ddc.set, ddc.failed);
     }
 }

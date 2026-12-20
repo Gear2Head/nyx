@@ -503,9 +503,7 @@ fn volume(ticket: u64, to: impl Fn(i32) -> i32 + Send + 'static) -> Outcome {
 
 /// Sets the screen's brightness to `to` of its current percent.
 fn screen(ticket: u64, to: impl Fn(i32) -> i32 + Send + 'static) -> Outcome {
-    later(ticket, move || {
-        crate::system::screen(&to).map(|percent| format!("Ekran parlaklığı %{percent}."))
-    })
+    later(ticket, move || crate::system::screen(&to))
 }
 
 /// Runs `job` on its own thread, which hands the result to the main thread.

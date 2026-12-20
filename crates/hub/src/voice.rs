@@ -665,6 +665,11 @@ fn respond(text: &str, by: Trigger) {
         Some(Err(why)) => why.to_owned(),
         None => unmatched(text),
     };
+    // The models cannot keep a delay, so a timed sentence the rules missed ends here.
+    if delay.is_some() {
+        let why = if why.is_empty() { "" } else { TIMED_MISS };
+        return missed(text, why);
+    }
     let aliases = sites();
     if let Some(url) = site::heard(text, &aliases) {
         let action = Action::Site(url);
@@ -835,8 +840,22 @@ fn act_all(actions: Vec<Action>) {
     show(NyxState::Happy, &summary, true);
 }
 
+/// The ticket of commands a timer runs: their results always show, and they leave the ticket of
+/// what the user asked meanwhile alone.
+pub(crate) const TIMED: u64 = u64::MAX;
+const TIMED_MISS: &str = "Zamanlı komutu anlayamadım.";
+
+/// Runs a command a timer let go and shows how it went; a result still running shows when done.
+pub(crate) fn act_timed(action: Action, reply: String) {
+    match command::run(action, reply, TIMED) {
+        Outcome::Done(reply) => show(NyxState::Happy, &reply, true),
+        Outcome::Failed(why) => show(NyxState::Error, &why, true),
+        Outcome::Running => {}
+    }
+}
+
 /// Runs a command that was understood and shows how it went.
-pub(crate) fn act(action: Action, reply: String) {
+fn act(action: Action, reply: String) {
     if action == Action::Stop {
         crate::speech::stop();
         with(|s| s.ticket += 1);
@@ -912,7 +931,7 @@ fn unmatched(text: &str) -> String {
 
 /// The answer of a command that ran on a thread.
 pub fn finish(ticket: u64, result: Result<String, String>) {
-    if with(|s| s.ticket) != ticket {
+    if ticket != TIMED && with(|s| s.ticket) != ticket {
         return;
     }
     match result {

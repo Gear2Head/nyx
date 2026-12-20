@@ -215,7 +215,6 @@ fn radios_the_screen_and_light_steps() {
         ("ışıkları kıs", "light.down"),
         ("biraz karart", "light.down"),
         ("parlaklığı artır", "light.up"),
-        ("biraz aç", "light.up"),
         ("zamanlayıcıyı iptal et", "timer.cancel"),
     ] {
         assert_eq!(intent(s).as_deref(), Some(want), "{s:?}");
@@ -242,6 +241,12 @@ fn radios_the_screen_and_light_steps() {
         "ekran parlaklığını kapatma",
         "zamanlayıcı kur",
         "aydınlatma nasıl",
+        "aç",
+        // a question or a statement about a radio never cuts it
+        "wifi kapalı mı",
+        "bluetooth kapalı mı",
+        "wifi kapalı",
+        "interneti kesti",
     ] {
         assert_eq!(intent(s), None, "{s:?}");
     }

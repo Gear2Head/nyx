@@ -34,6 +34,8 @@ const NEUTRAL: &[&str] = &["yap", "et", "olsun", "old", "kac", "cok"];
 const DIMMABLE: &[&str] = &["ses", "isik", "led", "parlak", "ekran"];
 // a screen named in the input is only matched by a phrase that names it too, never by the light's
 const SCREEN: &[&str] = &["ekran", "monitor"];
+// cutting a radio must be said as written: a fuzzy "wifi kapalı mı" is a question, not a command
+const EXACT_ONLY: &[&str] = &["wifi.off", "bluetooth.off"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Match {
@@ -582,6 +584,9 @@ impl Intents {
         }
         let &(e, score, slotted) = cands.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
         let intent = &self.entries[e as usize].intent;
+        if EXACT_ONLY.contains(&intent.as_str()) {
+            return None;
+        }
         let runner = cands
             .iter()
             .filter(|c| self.entries[c.0 as usize].intent != *intent)

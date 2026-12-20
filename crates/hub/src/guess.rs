@@ -480,7 +480,10 @@ fn fits(text: &str, action: &Action) -> bool {
     // "ekranın ışığı" is the screen's light, not the strip's
     let light = said(&["lamba", "led"]) || (said(&["parlak", "isik", "isig"]) && !screen);
     let sound = said(&["ses"]);
-    let timer = said(&["saniye", "dakika"]);
+    // "saat" alone is the time ("saat kaç"); with "sonra" it is a delay
+    let timer = said(&["saniye", "dakika"])
+        || text.split(' ').any(|w| w == "sn" || w == "dk")
+        || (said(&["saat"]) && text.split(' ').any(|w| w == "sonra"));
     match action {
         Action::Volume(_)
         | Action::SetVolume(_)
@@ -703,6 +706,8 @@ mod tests {
                 "beş dakika sonra müziği durdur",
                 Action::Media(Media::Pause),
             ),
+            ("2 saat sonra ışıkları kapat", Action::Power(false)),
+            ("90 dk sonra ışıkları kapat", Action::Power(false)),
             ("ekran parlaklığını azalt", Action::LightStep(-20)),
             ("ekranın ışığını kıs", Action::Brightness(30)),
             ("ışıkları biraz kıs", Action::Screen(-20)),

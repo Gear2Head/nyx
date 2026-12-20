@@ -168,7 +168,7 @@ pub fn start(after: Duration, action: Action, reply: String) -> Result<String, S
         let mut job = Some((action, reply));
         timer.start(slint::TimerMode::SingleShot, after, move || {
             if let Some((action, reply)) = job.take() {
-                crate::voice::act(action, reply);
+                crate::voice::act_timed(action, reply);
             }
         });
         timers.push(timer);
