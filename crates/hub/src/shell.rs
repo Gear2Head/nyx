@@ -310,6 +310,15 @@ pub fn command_logged() {
     }
 }
 
+/// A correction was written, or why not; the Asistan page shows which.
+pub fn command_fixed(note: Option<String>) {
+    match (note, window()) {
+        (None, _) => command_logged(),
+        (Some(note), Some(window)) => window.global::<Hub>().set_log_note(note.into()),
+        (Some(_), None) => {}
+    }
+}
+
 /// The newest commands, read off the UI thread; newest first.
 pub fn command_log_read(read: Result<Vec<commands_log::Entry>, String>) {
     let Some(window) = window() else { return };

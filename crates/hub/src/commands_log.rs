@@ -228,9 +228,14 @@ fn send(job: Job) -> bool {
                         Job::Line(line) => append(&dir, &line, CAP),
                         Job::Clear => remove(&dir),
                         Job::Fix { time, text, fixed } => {
-                            let done = amend(&dir, time, &text, &fixed);
-                            let _ = slint::invoke_from_event_loop(crate::shell::command_logged);
-                            done
+                            // Shown on the log page itself, not as a disk failure elsewhere.
+                            let note = amend(&dir, time, &text, &fixed)
+                                .err()
+                                .map(|e| format!("Düzeltme kaydedilemedi: {e}"));
+                            let _ = slint::invoke_from_event_loop(move || {
+                                crate::shell::command_fixed(note);
+                            });
+                            Ok(())
                         }
                         Job::Read => {
                             let read = recent(&dir, SHOWN).map_err(|e| e.to_string());
@@ -360,8 +365,12 @@ fn amend(dir: &Path, time: u64, text: &str, fixed: &str) -> io::Result<()> {
         });
         if found.is_some() {
             let new = dir.join(format!("{name}.new"));
-            fs::write(&new, lines.join("\n") + "\n")?;
-            return fs::rename(new, path);
+            let written =
+                fs::write(&new, lines.join("\n") + "\n").and_then(|()| fs::rename(&new, path));
+            if written.is_err() {
+                let _ = fs::remove_file(&new);
+            }
+            return written;
         }
     }
     Err(io::Error::other("düzeltilecek komut kayıtta yok"))

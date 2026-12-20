@@ -156,7 +156,12 @@ pub fn mic_on_bluetooth() -> Result<bool, String> {
         let text = text.map_err(|e| e.message())?;
         let name = text.to_string();
         CoTaskMemFree(Some(text.0 as _));
-        Ok(bluetooth_bus(&name.map_err(|e| e.to_string())?))
+        let name = name.map_err(|e| e.to_string())?;
+        // No bus named is unknown, not "not Bluetooth".
+        if name.trim().is_empty() {
+            return Err("mikrofonun bağlantısı okunamadı".into());
+        }
+        Ok(bluetooth_bus(&name))
     }
 }
 
