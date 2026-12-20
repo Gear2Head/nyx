@@ -30,6 +30,10 @@ const MAX_QUERY_CHARS: usize = 64;
 const GENERIC: &[&str] = &["yap", "et", "olsun"];
 // common words that carry no device meaning, so they may precede a short command
 const NEUTRAL: &[&str] = &["yap", "et", "olsun", "old", "kac", "cok"];
+// keys after which a heard "kız" is the verb "kıs"
+const DIMMABLE: &[&str] = &["ses", "isik", "led", "parlak", "ekran"];
+// a screen named in the input is only matched by a phrase that names it too, never by the light's
+const SCREEN: &[&str] = &["ekran", "monitor"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Match {
@@ -140,7 +144,12 @@ impl Index {
         out: &mut Vec<(u32, f32, bool)>,
     ) {
         let il: usize = input.iter().map(String::len).sum();
+        let screen = |ts: &[String]| ts.iter().any(|t| SCREEN.iter().any(|s| t.starts_with(s)));
+        let screen_said = screen(input);
         for (toks, e, m) in &self.cands {
+            if screen_said && !screen(toks) {
+                continue;
+            }
             let pl: usize = toks.iter().map(String::len).sum();
             // one-word phrases are exact-only; a two-word phrase tolerates up to two leading unknown words (verb-final commands)
             let short = toks.len() <= 2;
@@ -493,8 +502,11 @@ impl Intents {
         }
         let words = text::split(input, false);
         let mut keys_of: Vec<String> = words.iter().map(|w| text::key_token(&w.1)).collect();
-        // speech to text writes "kız" for "kıs" ("sesi kız"); only after "ses" is it the verb
-        if let Some(ses) = keys_of.iter().position(|k| k == "ses") {
+        // speech to text writes "kız" for "kıs" ("sesi kız"); only after a dimmable thing is it the verb
+        if let Some(ses) = keys_of
+            .iter()
+            .position(|k| DIMMABLE.iter().any(|d| k.starts_with(d)))
+        {
             keys_of[ses..]
                 .iter_mut()
                 .filter(|k| *k == "kiz")

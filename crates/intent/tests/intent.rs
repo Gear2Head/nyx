@@ -170,9 +170,15 @@ fn logged_misses_map_to_the_right_device() {
     for s in ["Sesi kız.", "sesi biraz kız", "ses seviyesini kız"] {
         assert_eq!(intent(s).as_deref(), Some("volume.down"), "{s:?}");
     }
+    // and after the screen or the light
+    for (s, want) in [
+        ("Ekran parlaklığını kız.", "screen.down"),
+        ("ışıkları kız", "light.down"),
+    ] {
+        assert_eq!(intent(s).as_deref(), Some(want), "{s:?}");
+    }
     for s in [
-        // the screen's brightness and a timer are not commands Nyx has
-        "Ekran parlaklığını kız.",
+        // a timer is split off by the hub before the table sees the command
         "Işıkları 20 saniye sonra kapatmaya ayarlı.",
         "dev isimli çalman istemiyorum.",
         "kızı ara",
@@ -190,6 +196,61 @@ fn logged_misses_map_to_the_right_device() {
     ] {
         assert_eq!(intent(s), None, "{s:?}");
     }
+}
+
+#[test]
+fn radios_the_screen_and_light_steps() {
+    for (s, want) in [
+        ("interneti kapat", "wifi.off"),
+        ("Wi-Fi'yi kapatır mısın?", "wifi.off"),
+        ("kablosuzu kapat", "wifi.off"),
+        ("wifi'yi aç", "wifi.on"),
+        ("interneti aç", "wifi.on"),
+        ("bluetooth'u aç", "bluetooth.on"),
+        ("Bluetooth'u kapat.", "bluetooth.off"),
+        ("ekranı karart", "screen.down"),
+        ("ekran parlaklığını kıs", "screen.down"),
+        ("ekranın parlaklığını biraz azalt", "screen.down"),
+        ("ekran parlaklığını artır", "screen.up"),
+        ("ışıkları kıs", "light.down"),
+        ("biraz karart", "light.down"),
+        ("parlaklığı artır", "light.up"),
+        ("biraz aç", "light.up"),
+        ("zamanlayıcıyı iptal et", "timer.cancel"),
+    ] {
+        assert_eq!(intent(s).as_deref(), Some(want), "{s:?}");
+    }
+    let m = t().match_text("ekran parlaklığını yüzde 40 yap").unwrap();
+    assert_eq!(
+        (m.intent.as_str(), &m.slots["level"]),
+        ("screen.brightness", &Slot::Level(40))
+    );
+    let m = t().match_text("ekranın parlaklığını yüzde kırk olarak değiştir");
+    assert!(
+        m.as_ref().is_none_or(|m| m.intent.starts_with("screen")),
+        "{m:?}"
+    );
+    assert_eq!(
+        intent("parlaklığı yüzde 40 yap").as_deref(),
+        Some("light.brightness")
+    );
+    for s in [
+        "interneti kapatma",
+        "bluetooth'u kapatma",
+        "wifi şifresi ne",
+        "ekranın parlaklığı kaç",
+        "ekran parlaklığını kapatma",
+        "zamanlayıcı kur",
+        "aydınlatma nasıl",
+    ] {
+        assert_eq!(intent(s), None, "{s:?}");
+    }
+    let m = intent("ekranı kapat");
+    assert!(
+        m.as_deref()
+            .is_none_or(|m| !m.starts_with("screen") && !m.starts_with("light")),
+        "{m:?}"
+    );
 }
 
 #[test]
