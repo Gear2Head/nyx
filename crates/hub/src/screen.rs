@@ -28,18 +28,30 @@ use crate::{hold::Hold, island, voice};
 /// Words that start a task when they open the sentence.
 const TRIGGERS: &[&str] = &["ekranda", "bilgisayarda"];
 /// Words that stop a running task.
-const STOP_WORDS: &[&str] = &["dur", "durdur", "kapan", "iptal", "vazgec", "yeter"];
+const STOP_WORDS: &[&str] = &[
+    "dur",
+    "durdur",
+    "durur",
+    "kapan",
+    "iptal",
+    "vazgec",
+    "vazgectim",
+    "yeter",
+];
 /// Words that cancel its approval; voice can do nothing else there.
 const CANCEL_WORDS: &[&str] = &["iptal", "vazgec", "dur", "hayir"];
-/// Words that may stand around a stop word without making it another command ("tamam dur").
-const STOP_FILLERS: &[&str] = &["tamam", "lutfen", "et", "artik", "sus", "nyx", "hemen"];
-/// The last word of a goal the wake word brought: an order, as Turkish puts it last. Talk that
-/// woke Nyx by mistake ("ekranda çok güzel bir şey var") then starts nothing.
-const ORDERS: &[&str] = &[
-    "ac", "kapat", "kapa", "yaz", "tikla", "bul", "ara", "kaydet", "sil", "oynat", "gec", "git",
-    "gir", "sec", "indir", "yukle", "calistir", "baslat", "goster", "degistir", "ayarla", "yap",
-    "getir", "gonder", "kopyala", "yapistir", "olustur", "oku", "duzelt", "temizle", "kucult",
-    "buyut", "tasi", "ekle", "cikar", "doldur",
+/// Words that may come before a stop word without making it another command ("hey nyx dur").
+const STOP_FILLERS: &[&str] = &["tamam", "lutfen", "hey", "nyx", "artik", "hemen", "bir"];
+/// Words that carry no meaning at the end of a sentence ("… aç lütfen").
+const TAIL_FILLERS: &[&str] = &[
+    "lutfen", "nyx", "bakalim", "hemen", "simdi", "sunu", "bunu", "biraz", "artik", "ya", "be",
+    "hadi",
+];
+/// The last words of talk, not of an order: "ekranda çok güzel bir şey var".
+const TALK_WORDS: &[&str] = &["var", "yok", "degil", "iste", "ki"];
+/// Endings of a last word that tell of something going on or done ("oynuyorum", "sildi").
+const TALK_ENDINGS: &[&str] = &[
+    "yor", "yorum", "yoruz", "yorsun", "yorlar", "yordu", "mis", "mus", "di", "du", "ti", "tu",
 ];
 /// The longest goal nyxfall takes.
 const MAX_GOAL: usize = 300;
@@ -149,39 +161,41 @@ fn has_word(text: &str, words: &[&str]) -> bool {
         .any(|word| words.contains(&word))
 }
 
-/// Whether `text` only says stop: a stop word and fillers, nothing else. "Müziği durdur" or
-/// "zamanlayıcıyı iptal et" are other commands and go on to them.
-fn only_stop(text: &str) -> bool {
-    let folded = nyx_intent::fold(text);
-    let words: Vec<&str> = folded
+/// The words of `text`, folded, without punctuation.
+fn words(text: &str) -> Vec<String> {
+    nyx_intent::fold(text)
         .split_whitespace()
-        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_owned())
         .filter(|w| !w.is_empty())
-        .collect();
-    words.iter().any(|w| STOP_WORDS.contains(w))
-        && words
-            .iter()
-            .all(|w| STOP_WORDS.contains(w) || STOP_FILLERS.contains(w))
+        .collect()
 }
 
-/// Whether a goal ends in an order or a polite question ("açar mısın").
-fn ordered(goal: &str) -> bool {
-    let folded = nyx_intent::fold(goal);
-    folded
-        .split_whitespace()
-        .last()
-        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
-        .is_some_and(|w| {
-            ORDERS.contains(&w)
-                || ["misin", "musun", "mi", "mu"].contains(&w)
-                || w.ends_with("sana")
-                || w.ends_with("sene")
+/// Whether `text` opens with a stop word, after fillers: "dur bir saniye", "hey nyx dur".
+/// "Müziği durdur" or "zamanlayıcıyı iptal et" open with what they act on and go on to those
+/// commands.
+fn opens_with_stop(text: &str) -> bool {
+    words(text)
+        .iter()
+        .find(|w| !STOP_FILLERS.contains(&w.as_str()))
+        .is_some_and(|w| STOP_WORDS.contains(&w.as_str()))
+}
+
+/// Whether a goal reads as talk rather than an order: its last word, after fillers, is one of
+/// [`TALK_WORDS`] or has one of [`TALK_ENDINGS`]. Anything else is taken as an order, so a real
+/// goal is rather started than dropped; the agent still asks before it acts.
+fn talk(goal: &str) -> bool {
+    words(goal)
+        .iter()
+        .rev()
+        .find(|w| !TAIL_FILLERS.contains(&w.as_str()))
+        .is_none_or(|w| {
+            TALK_WORDS.contains(&w.as_str()) || TALK_ENDINGS.iter().any(|end| w.ends_with(end))
         })
 }
 
 /// Whether the screen agent took `text`: a stop or a cancel for what it does, "kapan" to unload
 /// it, or a new goal. Anything else goes on to the other commands. A goal the wake word brought
-/// (`wake`) must end in an order, so chatter that woke Nyx does not start the agent.
+/// (`wake`) must not read as talk, so chatter that woke Nyx does not start the agent.
 pub fn heard(text: &str, wake: bool) -> bool {
     enum Now {
         Idle(bool),
@@ -208,7 +222,7 @@ pub fn heard(text: &str, wake: bool) -> bool {
             return true;
         }
         // "Kapan" ends the task and the model at once; the other stop words let it stop itself.
-        Now::Running if only_stop(text) && nyx_intent::fold(text) != "kapan" => {
+        Now::Running if opens_with_stop(text) && nyx_intent::fold(text) != "kapan" => {
             stop();
             return true;
         }
@@ -219,7 +233,7 @@ pub fn heard(text: &str, wake: bool) -> bool {
         }
         _ => {}
     }
-    let Some(goal) = goal(text).filter(|goal| !wake || ordered(goal)) else {
+    let Some(goal) = goal(text).filter(|goal| !wake || !talk(goal)) else {
         return false;
     };
     start(goal);
@@ -690,7 +704,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_bare_stop_stops_a_task() {
+    fn a_stop_word_first_stops_a_task() {
         for stop in [
             "dur",
             "Dur!",
@@ -698,8 +712,14 @@ mod tests {
             "iptal et",
             "Vazgeç.",
             "lütfen durdur",
+            "dur bir saniye",
+            "hey nyx dur",
+            "durdur şunu",
+            "dur yapma",
+            "yeter be",
+            "durur musun",
         ] {
-            assert!(only_stop(stop), "{stop}");
+            assert!(opens_with_stop(stop), "{stop}");
         }
         for other in [
             "müziği durdur",
@@ -709,22 +729,35 @@ mod tests {
             "tamam",
             "",
         ] {
-            assert!(!only_stop(other), "{other}");
+            assert!(!opens_with_stop(other), "{other}");
         }
     }
 
     #[test]
-    fn a_wake_word_s_goal_must_be_an_order() {
+    fn a_wake_word_s_goal_must_not_read_as_talk() {
         for goal in [
             "Not Defteri'ni aç",
-            "hesap makinesini açar mısın",
+            "not defterini aç lütfen",
+            "hesap makinesini açar mısınız",
             "ayarlardan bluetooth'u kapat.",
+            "chrome'u kapat nyx",
+            "youtube'da şarkı çal",
+            "bu sayfayı kontrol et",
+            "videoyu durdur",
+            "sayfayı aşağı kaydır",
+            "bunu özetle",
             "bunu kaydetsene",
         ] {
-            assert!(ordered(goal), "{goal}");
+            assert!(!talk(goal), "{goal}");
         }
-        for talk in ["çok güzel bir şey var", "oyun oynuyorum biraz"] {
-            assert!(!ordered(talk), "{talk}");
+        for chatter in [
+            "çok güzel bir şey var",
+            "oyun oynuyorum biraz",
+            "bir şey var ya",
+            "dosyayı sildi",
+            "lütfen",
+        ] {
+            assert!(talk(chatter), "{chatter}");
         }
     }
 

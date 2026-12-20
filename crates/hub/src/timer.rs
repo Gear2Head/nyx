@@ -26,9 +26,16 @@ pub fn split(text: &str) -> Option<(u64, String)> {
     let after = folded.iter().position(|w| w == "sonra")?;
     let (mut seconds, mut start) = before_unit(&folded, after.checked_sub(1)?)?;
     // "1 saat 30 dakika sonra": every unit with its own amount before it adds up.
-    while start > 0
-        && let Some((more, from)) = before_unit(&folded, start - 1)
-    {
+    loop {
+        // "10 dakika ve 30 saniye"
+        let unit = start.checked_sub(if start > 1 && folded[start - 1] == "ve" {
+            2
+        } else {
+            1
+        });
+        let Some((more, from)) = unit.and_then(|at| before_unit(&folded, at)) else {
+            break;
+        };
         seconds = seconds.saturating_add(more);
         start = from;
     }

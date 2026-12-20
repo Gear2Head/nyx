@@ -463,8 +463,8 @@ component AssistantPage inherits Page {
                     value: row.fixed;
                     field-width: 320px;
                     init => { self.start(); }
+                    // The editor closes once the correction is written; a refusal keeps it.
                     accepted(text) => {
-                        Hub.log-edit = "";
                         Hub.fix-command(row.time, row.text, text);
                     }
                 }
@@ -472,7 +472,6 @@ component AssistantPage inherits Page {
                     text: "Kaydet";
                     label: "Düzeltmeyi kaydet";
                     clicked => {
-                        Hub.log-edit = "";
                         Hub.fix-command(row.time, row.text, fix.draft);
                     }
                 }

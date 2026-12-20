@@ -239,6 +239,8 @@ fn hooks() {
             if !more || msg.message == WM_TIMER {
                 let mut watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
                 if !more || watched.0.is_none_or(|until| Instant::now() >= until) {
+                    // A broken message loop, not the end of the sheets: nothing holds now.
+                    UNGUARDED.store(!more, Ordering::SeqCst);
                     // Ended under the lock, so a sheet opening now starts a new thread.
                     let _ = UnhookWindowsHookEx(mouse);
                     let _ = UnhookWindowsHookEx(keys);
