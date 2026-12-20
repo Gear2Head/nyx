@@ -779,6 +779,11 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
             commands_log::record(&text, tier, &actions);
             act_all(actions);
         }
+        // Talk that woke her by mistake gets no spoken reply, only a question does; an empty
+        // `why` marks a wake word's sentence, see [`respond`].
+        Ok(Some(cloud::Help::Answer(_))) if why.is_empty() && !cloud::asks(&text) => {
+            missed(&text, &why);
+        }
         // The answer itself is not logged, only that the cloud answered.
         Ok(Some(cloud::Help::Answer(answer))) => {
             commands_log::record(&text, tier, &[]);
@@ -1270,6 +1275,26 @@ mod tests {
         with(|s| s.guess = Some((ticket, String::new(), "bu niye".into())));
         guessed(ticket, Err("model kapandı".into()));
         assert_eq!(mood(), Some(NyxState::Error));
+        // The cloud's talk back to a wake word's chatter is dropped; its answer to a question, or
+        // to a sentence the hotkey brought, is shown.
+        commands_log::recorded();
+        for (why, text, shown) in [
+            ("", "sayısını veriyoruz.", false),
+            ("", "yarın hava nasıl", true),
+            ("Anlamadım: «bu niye»", "bu niye", true),
+        ] {
+            with(|s| s.guess = Some((ticket, why.into(), text.into())));
+            helped(ticket, Ok(Some(cloud::Help::Answer("Bilmem.".into()))));
+            assert_eq!(mood(), shown.then_some(NyxState::Happy), "{text}");
+        }
+        assert_eq!(
+            commands_log::recorded(),
+            [
+                ("sayısını veriyoruz.".into(), Tier::Dropped),
+                ("yarın hava nasıl".into(), Tier::None),
+                ("bu niye".into(), Tier::None),
+            ]
+        );
         reset();
     }
 

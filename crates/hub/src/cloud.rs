@@ -171,25 +171,34 @@ pub fn accounts() -> [Account; 2] {
 /// A sentence the local model is not meant for: several commands joined, or a question.
 pub fn complex(text: &str) -> bool {
     let lower = text.to_lowercase();
-    let words: Vec<&str> = lower
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect();
     let joined = text.contains(',')
-        || words
-            .iter()
-            .any(|w| ["ve", "sonra", "ardından", "ayrıca", "hem"].contains(w));
-    let asks = text.trim_end().ends_with('?')
-        || words.iter().any(|w| {
-            [
-                "mı", "mi", "mu", "mü", "mısın", "misin", "nedir", "nasıl", "neden", "niçin",
-                "kim", "kimdir", "nerede", "ne", "hangi", "kaç",
-            ]
-            .contains(w)
-        });
+        || words(&lower).any(|w| ["ve", "sonra", "ardından", "ayrıca", "hem"].contains(&w));
     // "saat kaç" and "... açar mısın" are plain commands the rules already know; this only
     // runs after they missed.
-    joined || asks
+    joined || asks(text)
+}
+
+/// Whether `text` asks something.
+pub fn asks(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    text.trim_end().ends_with('?')
+        || words(&lower).any(|w| {
+            [
+                "mı", "mi", "mu", "mü", "mısın", "misin", "musun", "müsün", "mısınız",
+                "misiniz", "musunuz", "müsünüz", "nedir", "neden", "niçin", "niye", "kim", "kimdir",
+                "nerede", "nereye", "nereden", "neresi", "ne", "hangi", "kaç", "kaçta", "anlat",
+                "söyle",
+            ]
+            .contains(&w)
+                // "nasıl", "nasılsın", "nasılsınız"
+                || w.starts_with("nasıl")
+        })
+}
+
+fn words(lower: &str) -> impl Iterator<Item = &str> {
+    lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
 }
 
 /// Checks both CLIs off the UI thread and shows the result in the settings.
@@ -825,6 +834,29 @@ mod tests {
                 "{}",
                 &reply[..reply.len().min(120)]
             );
+        }
+    }
+
+    #[test]
+    fn questions_and_requests_to_talk_ask() {
+        for text in [
+            "nyx nasılsın",
+            "beni duyuyor musun",
+            "bana bir fıkra anlat",
+            "hava durumunu söyle",
+            "bu niye böyle",
+            "kaçta kalkayım",
+            "türkiyenin başkenti neresi?",
+        ] {
+            assert!(asks(text), "{text}");
+        }
+        // Talk that woke her by mistake, from the command log.
+        for text in [
+            "sayısını veriyoruz.",
+            "başlığı altında tek bir sayfada toplayalım",
+            "ve şükürler aç.",
+        ] {
+            assert!(!asks(text), "{text}");
         }
     }
 
