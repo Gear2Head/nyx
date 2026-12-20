@@ -104,8 +104,10 @@ pub fn app_names() -> impl Iterator<Item = &'static str> {
 }
 
 /// What a match asks for, or the short reason it cannot be done.
+/// The reason a matched command lacks what it needs.
+pub const UNCLEAR: &str = "Bunu anlayamadım.";
+
 pub fn action(m: &Match) -> Result<Action, &'static str> {
-    const UNCLEAR: &str = "Bunu anlayamadım.";
     let text = || match m.slots.get("query") {
         Some(Slot::Text(text)) => Some(text.as_str()),
         _ => None,
@@ -415,7 +417,6 @@ fn flashes(actions: &[LightAction]) -> bool {
     })
 }
 
-/// Runs `job` on its own thread, which hands the result to the main thread.
 /// Sets the volume to `to` of its current percent.
 fn volume(ticket: u64, to: impl Fn(i32) -> i32 + Send + 'static) -> Outcome {
     later(ticket, move || {
@@ -431,6 +432,7 @@ fn volume(ticket: u64, to: impl Fn(i32) -> i32 + Send + 'static) -> Outcome {
     })
 }
 
+/// Runs `job` on its own thread, which hands the result to the main thread.
 fn later(ticket: u64, job: impl FnOnce() -> Result<String, String> + Send + 'static) -> Outcome {
     /// Gives its place back when the thread ends, or when it never starts.
     struct Place;

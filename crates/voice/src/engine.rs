@@ -572,6 +572,13 @@ impl Engine {
         // rarely hears her name then, so her privileged mode also needs it there. Plain talk
         // ("müziği durdur") came out as "ni x" at 0.81 to 0.84 the same way, so Nyx needs free
         // decoding to back her hit too.
+        // Like the wake recognizer, a fresh one keeps word times small and exact; a failed
+        // rebuild keeps the old one and tries again on the next hit.
+        if asr.verify.fed() >= RECYCLE_WAKE
+            && let Ok(fresh) = Recognizer::new(&asr.model, None)
+        {
+            asr.verify = fresh;
+        }
         let (segment, base) = (&self.segment, self.segment_base);
         let verify = &mut asr.verify;
         let confirm = |hit: &Hit| {

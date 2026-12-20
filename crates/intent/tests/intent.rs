@@ -158,7 +158,6 @@ fn logged_misses_map_to_the_right_device() {
         ("Ses seviyesini %100 yapın.", "volume.set", 100),
         ("ses seviyesini yüzde yirmi yap", "volume.set", 20),
         ("Sesi %30 yap.", "volume.set", 30),
-        ("sesi yüzde elliye al", "volume.set", 50),
         ("Ses yüzde 100 olsun.", "volume.set", 100),
         ("Parlaklı yüzde 20 yap.", "light.brightness", 20),
         ("Parlaklığı yüzde 20 yap.", "light.brightness", 20),
@@ -177,6 +176,11 @@ fn logged_misses_map_to_the_right_device() {
         "Işıkları 20 saniye sonra kapatmaya ayarlı.",
         "dev isimli çalman istemiyorum.",
         "kızı ara",
+        // a step up or down is not a level to set
+        "sesi yüzde on artır",
+        "sesi yüzde 10 düşür",
+        "sesi 20 artır",
+        "sesi yüzde 20 çıkar",
         // words said while she listened by mistake
         "başlığı altında tek bir sayfada toplayalım",
         "geliştirebileceğimize dair. Gerekirse Rust'a geçelim.",

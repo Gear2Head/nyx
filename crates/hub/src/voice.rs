@@ -655,9 +655,9 @@ fn respond(text: &str, by: Trigger) {
             commands_log::record(text, Tier::Rule, std::slice::from_ref(&action));
             return act(action, reply);
         }
-        Some(Err(why)) => why.to_owned(),
         // An empty answer is the quiet drop; see [`missed`].
-        None if by == Trigger::Wake => String::new(),
+        Some(Err(command::UNCLEAR)) | None if by == Trigger::Wake => String::new(),
+        Some(Err(why)) => why.to_owned(),
         None => unmatched(text),
     };
     let aliases = sites();
@@ -695,6 +695,13 @@ fn missed(text: &str, why: &str) {
         commands_log::record(text, Tier::Dropped, &[]);
         return show(NyxState::Idle, "", false);
     }
+    commands_log::record(text, Tier::None, &[]);
+    show(NyxState::Error, why, true);
+}
+
+/// The local model or the cloud failed on `text`: `why` is shown and spoken, or, for a sentence
+/// the wake word brought, the island only shows the error face, as it may have been chatter.
+fn failed(text: &str, why: &str) {
     commands_log::record(text, Tier::None, &[]);
     show(NyxState::Error, why, true);
 }
@@ -782,7 +789,7 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
         Err(error) => {
             with(|s| s.note = format!("Bulut: {error}").chars().take(MAX_NOTE).collect());
             crate::shell::voice_changed();
-            missed(&text, &why);
+            failed(&text, &why);
         }
     }
 }
@@ -868,7 +875,7 @@ pub fn guessed(ticket: u64, result: Result<Option<Action>, String>) {
         Err(error) => {
             with(|s| s.note = error.chars().take(MAX_NOTE).collect());
             crate::shell::voice_changed();
-            missed(&text, &why);
+            failed(&text, &why);
         }
     }
 }
@@ -1252,6 +1259,17 @@ mod tests {
         heard(9, Event::State(State::Listening));
         heard(9, spoken("saat kaç", Trigger::Wake));
         assert_eq!(mood(), Some(NyxState::Happy));
+        // The local model's miss of a wake word's sentence is quiet; its failure shows the error face.
+        let ticket = with(|s| {
+            s.ticket += 1;
+            s.guess = Some((s.ticket, String::new(), "bu niye".into()));
+            s.ticket
+        });
+        guessed(ticket, Ok(None));
+        assert_eq!(mood(), None);
+        with(|s| s.guess = Some((ticket, String::new(), "bu niye".into())));
+        guessed(ticket, Err("model kapandı".into()));
+        assert_eq!(mood(), Some(NyxState::Error));
         reset();
     }
 

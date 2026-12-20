@@ -450,7 +450,7 @@ fn action(answer: &str, aliases: &BTreeMap<String, String>) -> Option<Action> {
 
 /// Whether `action` is about the device `text` names. The small model mixes them up ("ekran
 /// parlaklığını kız" came back as volume down), so a sound answer to a sentence about light, a
-/// light answer to one about sound, or any answer to a timer Nyx does not have is no answer.
+/// light answer to one about sound, or a device answer to a timer Nyx does not have is no answer.
 fn fits(text: &str, action: &Action) -> bool {
     let text = nyx_intent::fold(text);
     let said = |stems: &[&str]| {
@@ -459,10 +459,20 @@ fn fits(text: &str, action: &Action) -> bool {
     };
     let light = said(&["parlak", "isik", "isig", "lamba", "led"]);
     let sound = said(&["ses"]);
-    if said(&["saniye", "dakika"]) {
-        return false;
-    }
+    let timer = said(&["saniye", "dakika"]);
     match action {
+        Action::Volume(_)
+        | Action::SetVolume(_)
+        | Action::Power(_)
+        | Action::Color(_)
+        | Action::Brightness(_)
+        | Action::Scene(_)
+        | Action::Mode(_)
+        | Action::Media(_)
+            if timer =>
+        {
+            false
+        }
         Action::Volume(_) | Action::SetVolume(_) => sound || !light,
         Action::Power(_)
         | Action::Color(_)
@@ -669,6 +679,10 @@ mod tests {
             ("Şarkı değiş.", Action::Media(Media::Next)),
             ("ışığı kapat ve sesi kıs", Action::Volume(-10)),
             ("ledleri yak", Action::Power(true)),
+            (
+                "on dakika şarkısını çal",
+                Action::Search(crate::command::Site::Spotify, "on dakika".into()),
+            ),
         ] {
             assert!(fits(said, &answer), "{said:?}");
         }

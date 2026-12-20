@@ -72,8 +72,14 @@ pub fn sounds_like_nyx(heard: &[Word], from: f64, to: f64) -> bool {
         return false;
     };
     let joined: String = over.iter().map(|word| word.word.as_str()).collect();
+    // A sure neighbour the decoder stretched a little into the span vetoes nothing.
+    let mostly_inside =
+        |word: &&&Word| word.end.min(to) - word.start.max(from) > (word.end - word.start) / 2.0;
     (first.word.starts_with('n') && (joined.contains("ks") || joined.contains('x')))
-        || over.iter().all(|word| word.confidence < UNSURE)
+        || over
+            .iter()
+            .filter(mostly_inside)
+            .all(|word| word.confidence < UNSURE)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -346,7 +352,12 @@ mod tests {
             0.2,
             0.6
         ));
-        // A sure word anywhere in the span outweighs an unsure one.
+        // A sure word mostly inside the span outweighs an unsure one; one that only grazes it does not.
+        assert!(sounds_like_nyx(
+            &heard(&[("müzik", 0.27, 0.24, 0.6), ("ışıkları", 0.99, 0.6, 1.0)]),
+            0.24,
+            0.69
+        ));
         assert!(!sounds_like_nyx(
             &heard(&[("müzik", 0.3, 0.0, 0.3), ("durdur", 0.99, 0.3, 0.6)]),
             0.0,

@@ -48,11 +48,6 @@ const HALLUCINATIONS: [&str; 4] = [
     "abone olmayı unutmayın",
     "bir sonraki videoda görüşmek",
 ];
-/// Nyx's words, so whisper spells them ("kıs", not "kız"). Nouns only: whisper may repeat its
-/// prompt over noise, and that must never read as a command.
-const PROMPT: &str = "Nyx. Işıklar, parlaklık, ses seviyesi, şarkı, çalma listesi, Spotify.";
-/// The part of [`PROMPT`] a repeat of it is known by.
-const PROMPT_ECHO: &str = "ses seviyesi, şarkı, çalma listesi";
 /// A warm GPU server answers in about 150 ms; this only catches a hung one.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(50);
@@ -304,11 +299,7 @@ fn multipart(pcm: &[i16]) -> Vec<u8> {
     )
     .into_bytes();
     body.extend_from_slice(&wav(pcm));
-    for (name, value) in [
-        ("response_format", "verbose_json"),
-        ("temperature", "0.0"),
-        ("prompt", PROMPT),
-    ] {
+    for (name, value) in [("response_format", "verbose_json"), ("temperature", "0.0")] {
         body.extend_from_slice(
             format!(
                 "\r\n--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}"
@@ -452,10 +443,7 @@ fn parse(body: &str) -> Result<Transcript, VoiceError> {
             .as_f64()
             .is_some_and(|p| p > NO_SPEECH)
     });
-    if silent
-        || lower.contains(PROMPT_ECHO)
-        || HALLUCINATIONS.iter().any(|credit| lower.contains(credit))
-    {
+    if silent || HALLUCINATIONS.iter().any(|credit| lower.contains(credit)) {
         text.clear();
     }
     let probabilities: Vec<f64> = segments
@@ -698,14 +686,6 @@ mod tests {
             parse(r#"{"text":" Altyazı M.K."}"#).expect("credit").text,
             ""
         );
-        assert_eq!(
-            parse(r#"{"text":" Işıklar, parlaklık, ses seviyesi, şarkı, çalma listesi."}"#)
-                .expect("prompt")
-                .text,
-            "",
-            "its own prompt repeated over noise"
-        );
-        assert!(String::from_utf8_lossy(&multipart(&[0; 4])).contains(PROMPT));
         let silent = r#"{"text":"Sesi kıs","segments":[{"avg_logprob":0.0,"no_speech_prob":0.9}]}"#;
         assert_eq!(parse(silent).expect("silence").text, "");
     }
