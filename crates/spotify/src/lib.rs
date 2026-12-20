@@ -188,7 +188,10 @@ pub fn connect(
         encode(SCOPES)
     );
     open(&url).map_err(|e| other(format!("Tarayıcı açılamadı: {e}")))?;
-    let code = wait_code(&listener, &state)?;
+    // A disconnect ends the wait at once, so the port is free for the next sign-in.
+    let code = wait_code(&listener, &state, || {
+        GENERATION.load(Ordering::Acquire) != generation
+    })?;
     let body = form(&[
         ("grant_type", "authorization_code"),
         ("code", &code),
@@ -327,13 +330,21 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0, |d, (x, y)| d | (x ^ y)) == 0
 }
 
-/// Waits for the browser on `listener` and answers it; other requests get a 404.
-fn wait_code(listener: &TcpListener, state: &str) -> Result<String, Error> {
+/// Waits for the browser on `listener` and answers it; other requests get a 404. Gives up as
+/// soon as `cancelled` says so.
+fn wait_code(
+    listener: &TcpListener,
+    state: &str,
+    cancelled: impl Fn() -> bool,
+) -> Result<String, Error> {
     listener
         .set_nonblocking(true)
         .map_err(|e| other(e.to_string()))?;
     let deadline = Instant::now() + LOGIN_WAIT;
     while Instant::now() < deadline {
+        if cancelled() {
+            return Err(other("Bağlantı beklerken kesildi."));
+        }
         let stream = match listener.accept() {
             Ok((stream, _)) => stream,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -804,7 +815,7 @@ mod tests {
                 get("/callback?code=c0de&state=st"),
             )
         });
-        assert_eq!(wait_code(&listener, "st"), Ok("c0de".into()));
+        assert_eq!(wait_code(&listener, "st", || false), Ok("c0de".into()));
         let (favicon, stale, callback) = browser.join().unwrap();
         assert!(favicon.starts_with("HTTP/1.1 404"));
         assert!(
@@ -812,6 +823,17 @@ mod tests {
             "answered, and the wait goes on"
         );
         assert!(callback.starts_with("HTTP/1.1 200"));
+    }
+
+    #[test]
+    fn a_cancelled_wait_lets_the_port_go_at_once() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let started = Instant::now();
+        assert!(wait_code(&listener, "st", || true).is_err());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        drop(listener);
+        TcpListener::bind(("127.0.0.1", port)).expect("the port is free again");
     }
 
     #[test]

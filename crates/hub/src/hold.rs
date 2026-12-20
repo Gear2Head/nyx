@@ -1,11 +1,35 @@
 //! The island's approval sheet as one asker sees it: "İptal" is the default button, "Onayla"
 //! counts only once held by the pointer or a key, and the sheet denies on its own after a
 //! minute. Kübra and the screen agent both ask through it.
+//!
+//! While a sheet may show, low-level hooks tell the user's own input from input another program
+//! injects (SendInput), and only the user's own click or key moves or holds "Onayla". Without the
+//! hooks nothing holds it: the sheet then only cancels or times out.
 
-use std::time::Instant;
+use std::{
+    sync::{
+        Mutex,
+        atomic::{AtomicU8, AtomicU64, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
 
-use nyx_kubra::approval::{Approval, Verdict};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_RETURN, VK_SPACE, VK_TAB};
+use nyx_kubra::approval::{Approval, TIMEOUT, Verdict};
+use windows::Win32::{
+    Foundation::{LPARAM, LRESULT, WPARAM},
+    System::{SystemInformation::GetTickCount64, Threading::GetCurrentProcessId},
+    UI::{
+        Input::KeyboardAndMouse::{GetAsyncKeyState, VK_RETURN, VK_SPACE, VK_TAB},
+        WindowsAndMessaging::{
+            CallNextHookEx, DispatchMessageW, GetMessageW, GetWindowThreadProcessId,
+            KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, SetTimer,
+            SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
+            WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+            WindowFromPoint,
+        },
+    },
+};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Hold {
@@ -14,58 +38,258 @@ pub struct Hold {
     pub focus: i32,
     /// The key holding "Onayla", until it is let go.
     pub key: Option<u16>,
+    /// The left button holds "Onayla", until it is let go.
+    pointer: bool,
 }
 
 impl Hold {
     pub fn new(now: Instant) -> Self {
+        watch(now);
         Self {
             approval: Approval::new(now),
             focus: 0,
             key: None,
+            pointer: false,
         }
     }
 
-    /// A pointer went down on "Onayla".
+    /// A pointer went down on "Onayla"; it counts only for the user's own click.
     pub fn press(&mut self, now: Instant) {
-        self.approval.press(now);
+        self.press_if(take_real_click(), now);
+    }
+
+    fn press_if(&mut self, real: bool, now: Instant) {
+        if real {
+            self.approval.press(now);
+            self.pointer = true;
+        }
     }
 
     pub fn release(&mut self) {
         self.approval.release();
         self.key = None;
+        self.pointer = false;
     }
 
     /// Tab moves between the buttons; Enter or Space on "İptal" cancels (true), held on
-    /// "Onayla" holds.
+    /// "Onayla" holds. Only the user's own key moves the focus or holds; any key cancels.
     pub fn key(&mut self, key: u16, now: Instant) -> bool {
+        self.key_if(key, real_key(key), now)
+    }
+
+    fn key_if(&mut self, key: u16, real: bool, now: Instant) -> bool {
+        let press = key == VK_RETURN.0 || key == VK_SPACE.0;
         if key == VK_TAB.0 {
-            self.focus = 1 - self.focus;
+            if real {
+                self.focus = 1 - self.focus;
+            }
             false
-        } else if (key == VK_RETURN.0 || key == VK_SPACE.0) && self.focus == 1 {
-            self.approval.press(now);
-            self.key = Some(key);
+        } else if press && self.focus == 1 {
+            if real {
+                self.approval.press(now);
+                self.key = Some(key);
+            }
             false
         } else {
-            key == VK_RETURN.0 || key == VK_SPACE.0
+            press
         }
     }
 
-    /// Where the sheet stands at `now`; a key let go since ends its hold.
+    /// Where the sheet stands at `now`; a key let go since, or pressed again by a program,
+    /// ends its hold.
     pub fn at(&mut self, now: Instant) -> Verdict {
-        if self.key.is_some_and(|key| !held(key)) {
+        self.at_with(now, BUTTON.load(Ordering::SeqCst) == REAL)
+    }
+
+    /// [`Hold::at`] with whether the user's own left button is down; a press posted to the
+    /// window holds no longer than the real button.
+    fn at_with(&mut self, now: Instant, button: bool) -> Verdict {
+        if self.key.is_some_and(|key| !held(key)) || (self.pointer && !button) {
             self.release();
         }
         self.approval.at(now)
     }
 }
 
-/// Whether `key` is still down.
-/// shortcut: injected input (SendInput) from a program of the same user can still hold
-/// "Onayla"; filter LLKHF_INJECTED / LLMHF_INJECTED with low-level hooks while the sheet shows if
-/// that threat matters.
+/// Whether the user's own press of `key` is still down.
 fn held(key: u16) -> bool {
     // SAFETY: a plain query.
-    unsafe { GetAsyncKeyState(i32::from(key)) < 0 }
+    real_key(key) && unsafe { GetAsyncKeyState(i32::from(key)) < 0 }
+}
+
+/// What the hooks last saw of a key or the left button.
+const UP: u8 = 0;
+const REAL: u8 = 1;
+const INJECTED: u8 = 2;
+
+/// The state after one event of a key: let go, or down by the user or by a program.
+fn seen(down: bool, injected: bool) -> u8 {
+    match (down, injected) {
+        (false, _) => UP,
+        (true, false) => REAL,
+        (true, true) => INJECTED,
+    }
+}
+
+static ENTER: AtomicU8 = AtomicU8::new(UP);
+static SPACE: AtomicU8 = AtomicU8::new(UP);
+static TAB: AtomicU8 = AtomicU8::new(UP);
+/// When the user's own last left-button press came, in [`GetTickCount64`] milliseconds; 0 for
+/// none, an injected one, or one a sheet already took.
+static CLICK: AtomicU64 = AtomicU64::new(0);
+/// The left button as the hooks last saw it.
+static BUTTON: AtomicU8 = AtomicU8::new(UP);
+/// How old a click may be when the sheet hears of it. A press message posted straight to the
+/// window passes no hook, so an older click of the user's elsewhere must not stand for it.
+const CLICK_FRESH_MS: u64 = 1_000;
+
+fn slot(key: u16) -> Option<&'static AtomicU8> {
+    match key {
+        k if k == VK_RETURN.0 => Some(&ENTER),
+        k if k == VK_SPACE.0 => Some(&SPACE),
+        k if k == VK_TAB.0 => Some(&TAB),
+        _ => None,
+    }
+}
+
+/// Records a key event as the keyboard hook saw it.
+pub fn note_key(key: u16, down: bool, injected: bool) {
+    if let Some(slot) = slot(key) {
+        slot.store(seen(down, injected), Ordering::SeqCst);
+    }
+}
+
+fn real_key(key: u16) -> bool {
+    slot(key).is_some_and(|slot| slot.load(Ordering::SeqCst) == REAL)
+}
+
+/// Whether the last left-button press was the user's own and just now; each press counts once,
+/// so a hook that Windows dropped cannot leave an old click standing.
+fn take_real_click() -> bool {
+    // SAFETY: a plain query.
+    fresh(CLICK.swap(0, Ordering::SeqCst), unsafe { GetTickCount64() })
+}
+
+fn fresh(click: u64, now: u64) -> bool {
+    click != 0 && now.saturating_sub(click) <= CLICK_FRESH_MS
+}
+
+/// How long the hooks stay after the newest sheet opened: its whole life and a little more.
+const WATCH: Duration = TIMEOUT.saturating_add(Duration::from_secs(5));
+
+/// Until when the hooks are wanted, and whether their thread runs.
+static WATCHED: Mutex<(Option<Instant>, bool)> = Mutex::new((None, false));
+
+/// Keeps the hooks on for a sheet opened at `now`, starting their thread if it does not run.
+fn watch(now: Instant) {
+    // Tests drive the hold directly and leave the system's input alone.
+    if cfg!(test) {
+        return;
+    }
+    let mut watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
+    let until = now + WATCH;
+    watched.0 = Some(watched.0.map_or(until, |was| was.max(until)));
+    if !watched.1 {
+        let spawned = thread::Builder::new()
+            .name("nyx-approval-hooks".into())
+            .spawn(hooks);
+        // Without the thread nothing is ever real: the sheet can only cancel.
+        watched.1 = spawned.is_ok();
+    }
+}
+
+/// Runs the low-level hooks until no sheet wants them, then forgets what they saw.
+fn hooks() {
+    // SAFETY: both hooks are made, pumped and ended on this thread; the callbacks only store
+    // atomics and pass every event on.
+    let hooks = unsafe {
+        let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0);
+        let keys = SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_hook), None, 0);
+        match (mouse, keys) {
+            (Ok(m), Ok(k)) => Some((m, k)),
+            (m, k) => {
+                for hook in [m, k].into_iter().flatten() {
+                    let _ = UnhookWindowsHookEx(hook);
+                }
+                None
+            }
+        }
+    };
+    let Some((mouse, keys)) = hooks else {
+        return stop(&mut WATCHED.lock().unwrap_or_else(|e| e.into_inner()));
+    };
+    let mut msg = MSG::default();
+    // SAFETY: the standard loop of this thread; a thread timer wakes it once a second.
+    unsafe {
+        // Without the timer nothing would ever end the hooks.
+        let timed = SetTimer(None, 0, 1000, None) != 0;
+        loop {
+            // -1 is an error, not a message.
+            let more = timed && GetMessageW(&mut msg, None, 0, 0).0 > 0;
+            if !more || msg.message == WM_TIMER {
+                let mut watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
+                if !more || watched.0.is_none_or(|until| Instant::now() >= until) {
+                    // Ended under the lock, so a sheet opening now starts a new thread.
+                    let _ = UnhookWindowsHookEx(mouse);
+                    let _ = UnhookWindowsHookEx(keys);
+                    return stop(&mut watched);
+                }
+            }
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+/// Forgets what the hooks saw and marks their thread ended; called with the lock held.
+fn stop(watched: &mut (Option<Instant>, bool)) {
+    for slot in [&ENTER, &SPACE, &TAB, &BUTTON] {
+        slot.store(UP, Ordering::SeqCst);
+    }
+    CLICK.store(0, Ordering::SeqCst);
+    *watched = (None, false);
+}
+
+unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let message = wparam.0 as u32;
+    if code >= 0 && matches!(message, WM_LBUTTONDOWN | WM_LBUTTONUP) {
+        // SAFETY: for WH_MOUSE_LL, lparam points to this struct.
+        let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+        let injected = info.flags & LLMHF_INJECTED != 0;
+        let down = message == WM_LBUTTONDOWN;
+        BUTTON.store(seen(down, injected), Ordering::SeqCst);
+        if down {
+            // Only the user's own click on one of Nyx's windows can be a press on the sheet.
+            // SAFETY: plain queries.
+            let ours = unsafe {
+                let mut pid = 0;
+                GetWindowThreadProcessId(WindowFromPoint(info.pt), Some(&mut pid));
+                pid == GetCurrentProcessId()
+            };
+            // SAFETY: a plain query.
+            let at = if !injected && ours {
+                unsafe { GetTickCount64() }
+            } else {
+                0
+            };
+            CLICK.store(at, Ordering::SeqCst);
+        }
+    }
+    // SAFETY: passes the event on unchanged.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let message = wparam.0 as u32;
+    let down = matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN);
+    if code >= 0 && (down || matches!(message, WM_KEYUP | WM_SYSKEYUP)) {
+        // SAFETY: for WH_KEYBOARD_LL, lparam points to this struct.
+        let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        if let Ok(key) = u16::try_from(info.vkCode) {
+            note_key(key, down, (info.flags & LLKHF_INJECTED).0 != 0);
+        }
+    }
+    // SAFETY: passes the event on unchanged.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
 #[cfg(test)]
@@ -76,11 +300,77 @@ mod tests {
     fn the_keyboard_holds_only_on_onayla() {
         let now = Instant::now();
         let mut hold = Hold::new(now);
-        assert!(hold.key(VK_RETURN.0, now), "Enter on İptal cancels");
-        assert!(!hold.key(VK_TAB.0, now));
-        assert!(!hold.key(VK_SPACE.0, now));
+        assert!(
+            hold.key_if(VK_RETURN.0, true, now),
+            "Enter on İptal cancels"
+        );
+        assert!(!hold.key_if(VK_TAB.0, true, now));
+        assert!(!hold.key_if(VK_SPACE.0, true, now));
         assert_eq!((hold.focus, hold.key), (1, Some(VK_SPACE.0)));
         hold.release();
         assert_eq!(hold.key, None);
+    }
+
+    #[test]
+    fn injected_input_never_moves_or_holds_onayla() {
+        let now = Instant::now();
+        let mut hold = Hold::new(now);
+        assert!(!hold.key_if(VK_TAB.0, false, now));
+        assert_eq!(hold.focus, 0, "an injected Tab leaves the focus on İptal");
+        assert!(
+            hold.key_if(VK_RETURN.0, false, now),
+            "any Enter on İptal cancels"
+        );
+        hold.focus = 1;
+        assert!(!hold.key_if(VK_RETURN.0, false, now));
+        assert_eq!(hold.key, None, "an injected Enter does not hold");
+        hold.press_if(false, now);
+        let later = now + nyx_kubra::approval::HOLD * 2;
+        assert!(
+            matches!(hold.at_with(later, true), Verdict::Waiting { held, .. } if held == 0.0),
+            "an injected click does not hold"
+        );
+        hold.press_if(true, later);
+        assert_eq!(
+            hold.at_with(later + nyx_kubra::approval::HOLD, true),
+            Verdict::Approved
+        );
+    }
+
+    #[test]
+    fn a_pointer_hold_ends_when_the_real_button_is_up() {
+        let now = Instant::now();
+        let mut hold = Hold::new(now);
+        hold.press_if(true, now);
+        let half = now + nyx_kubra::approval::HOLD / 2;
+        assert!(matches!(hold.at_with(half, false), Verdict::Waiting { .. }));
+        assert!(
+            matches!(
+                hold.at_with(now + nyx_kubra::approval::HOLD, true),
+                Verdict::Waiting { held, .. } if held == 0.0
+            ),
+            "a posted press with the button up holds nothing"
+        );
+    }
+
+    #[test]
+    fn the_hooks_tell_the_users_keys_from_injected_ones() {
+        assert_eq!(seen(true, false), REAL);
+        assert_eq!(seen(true, true), INJECTED);
+        assert_eq!(seen(false, false), UP);
+        assert_eq!(
+            seen(false, true),
+            UP,
+            "a key let go is up, whoever let it go"
+        );
+        assert!(fresh(5_000, 5_000 + CLICK_FRESH_MS));
+        assert!(
+            !fresh(5_000, 5_001 + CLICK_FRESH_MS),
+            "an old click is not this press"
+        );
+        assert!(!fresh(0, 5_000), "no click, or an injected one");
+        // F1 is not watched.
+        note_key(0x70, true, false);
+        assert!(!real_key(0x70));
     }
 }

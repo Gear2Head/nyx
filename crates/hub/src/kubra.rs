@@ -840,6 +840,9 @@ mod tests {
                 hold: Hold::new(Instant::now()),
             }
         });
+        // The user's own keys, as the hooks would see them.
+        crate::hold::note_key(VK_TAB.0, true, false);
+        crate::hold::note_key(VK_SPACE.0, true, false);
         key(VK_TAB.0);
         key(VK_SPACE.0);
         let holding = with(|s| match &s.stage {

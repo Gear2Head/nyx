@@ -447,8 +447,14 @@ fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
                 ("bugün hava nasıl", "2 sa önce · Anlaşılmadı"),
             ]
             .map(|(text, detail)| LogRow {
+                time: "0".into(),
                 text: text.into(),
                 detail: detail.into(),
+                fixed: if text == "bugün hava nasıl" {
+                    "hava durumunu aç".into()
+                } else {
+                    "".into()
+                },
             })
             .to_vec()
         } else {
