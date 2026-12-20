@@ -184,10 +184,14 @@ pub fn asks(text: &str) -> bool {
     text.trim_end().ends_with('?')
         || words(&lower).any(|w| {
             [
-                "mı", "mi", "mu", "mü", "mısın", "misin", "nedir", "nasıl", "neden", "niçin",
-                "kim", "kimdir", "nerede", "ne", "hangi", "kaç",
+                "mı", "mi", "mu", "mü", "mısın", "misin", "musun", "müsün", "mısınız",
+                "misiniz", "musunuz", "müsünüz", "nedir", "neden", "niçin", "niye", "kim", "kimdir",
+                "nerede", "nereye", "nereden", "neresi", "ne", "hangi", "kaç", "kaçta", "anlat",
+                "söyle",
             ]
             .contains(&w)
+                // "nasıl", "nasılsın", "nasılsınız"
+                || w.starts_with("nasıl")
         })
 }
 
@@ -830,6 +834,29 @@ mod tests {
                 "{}",
                 &reply[..reply.len().min(120)]
             );
+        }
+    }
+
+    #[test]
+    fn questions_and_requests_to_talk_ask() {
+        for text in [
+            "nyx nasılsın",
+            "beni duyuyor musun",
+            "bana bir fıkra anlat",
+            "hava durumunu söyle",
+            "bu niye böyle",
+            "kaçta kalkayım",
+            "türkiyenin başkenti neresi?",
+        ] {
+            assert!(asks(text), "{text}");
+        }
+        // Talk that woke her by mistake, from the command log.
+        for text in [
+            "sayısını veriyoruz.",
+            "başlığı altında tek bir sayfada toplayalım",
+            "ve şükürler aç.",
+        ] {
+            assert!(!asks(text), "{text}");
         }
     }
 

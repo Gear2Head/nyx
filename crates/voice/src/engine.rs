@@ -150,6 +150,7 @@ impl Asr {
             (recognizer, grammar),
             failures,
             REBUILD_AFTER,
+            false,
             samples,
             events,
         )
@@ -160,11 +161,14 @@ impl Asr {
 /// Feeds `samples` to `recognizer`: whether libvosk reached an endpoint, `None` when it failed.
 /// The recognizer is rebuilt from `model` and `grammar` after every `rebuild_after` failures in a
 /// row; of such a run only the first decoder failure and the first failed rebuild are reported.
+/// An `optional` recognizer's failed rebuild is left to that decoder failure's report, as the hub
+/// takes a recognizer that cannot be built for a dead engine.
 fn decode(
     model: &Model,
     (recognizer, grammar): (&mut Recognizer, Option<&str>),
     failures: &mut u32,
     rebuild_after: u32,
+    optional: bool,
     samples: &[i16],
     events: &Sender<Event>,
 ) -> Option<bool> {
@@ -181,7 +185,7 @@ fn decode(
             if rebuild {
                 match Recognizer::new(model, grammar) {
                     Ok(fresh) => *recognizer = fresh,
-                    Err(error) if *failures == rebuild_after => {
+                    Err(error) if *failures == rebuild_after && !optional => {
                         let _ = events.send(Event::Error(error));
                     }
                     Err(_) => {}
@@ -621,8 +625,10 @@ impl Engine {
         if asr.verify.fed() >= RECYCLE_WAKE {
             match asr.rebuild(Which::Verify) {
                 Ok(()) => asr.verify_recycle_warned = false,
-                Err(error) if !mem::replace(&mut asr.verify_recycle_warned, true) => {
-                    let _ = self.events.send(Event::Error(error));
+                // A recognizer that cannot be built reads as a dead engine to the hub; the old one
+                // still decodes, so this is a decoder failure.
+                Err(_) if !mem::replace(&mut asr.verify_recycle_warned, true) => {
+                    let _ = self.events.send(Event::Error(VoiceError::Decode));
                 }
                 Err(_) => {}
             }
@@ -644,7 +650,7 @@ impl Engine {
             let slot = &mut failures[Which::Verify as usize];
             // Fed once per hit, so it is rebuilt at its first failure: while it fails, Nyx's
             // grammar hits stand unchecked.
-            let failed = decode(model, (verify, None), slot, 1, audio, events).is_none();
+            let failed = decode(model, (verify, None), slot, 1, true, audio, events).is_none();
             let heard = verify.finish();
             match hit.word {
                 // A failure only means her name was not heard.
@@ -1440,6 +1446,10 @@ mod tests {
         let warm_by = Instant::now() + Duration::from_secs(60);
         let nyx = wav(include_bytes!("../testdata/nyx_alone.wav"));
         while server.transcribe(&nyx).expect("whisper-server").is_none() {
+            assert!(
+                server.running(),
+                "whisper-server is off: GPU off or short of VRAM"
+            );
             assert!(Instant::now() < warm_by, "whisper-server did not load");
         }
         let audio = [
