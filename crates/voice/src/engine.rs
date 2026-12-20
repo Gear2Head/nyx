@@ -44,6 +44,7 @@ const SEDA_POLL: Duration = Duration::from_millis(20);
 enum Which {
     Wake,
     Command,
+    Verify,
 }
 
 struct Asr {
@@ -52,10 +53,12 @@ struct Asr {
     wake_grammar: String,
     command: Recognizer,
     command_grammar: Option<String>,
-    /// Free decoding that must also hear Kübra before her wake word counts; see [`Engine::wake`].
+    /// Free decoding that must back a wake word's hit before it counts; see [`Engine::wake`].
     verify: Recognizer,
     /// Decoder failures in a row, per `Which`.
-    failures: [u32; 2],
+    failures: [u32; 3],
+    /// A failed recycle of `verify` was reported; the next is not until one succeeds.
+    verify_recycle_warned: bool,
     detector: Detector,
 }
 
@@ -89,7 +92,8 @@ impl Asr {
             command: Recognizer::new(&model, None)?,
             command_grammar: None,
             verify: Recognizer::new(&model, None)?,
-            failures: [0; 2],
+            failures: [0; 3],
+            verify_recycle_warned: false,
             model,
             detector: Detector::new(config.thresholds, spellings),
         })
@@ -118,6 +122,7 @@ impl Asr {
         match which {
             Which::Wake => &mut self.wake,
             Which::Command => &mut self.command,
+            Which::Verify => &mut self.verify,
         }
     }
 
@@ -125,34 +130,56 @@ impl Asr {
         let grammar = match which {
             Which::Wake => Some(self.wake_grammar.as_str()),
             Which::Command => self.command_grammar.as_deref(),
+            Which::Verify => None,
         };
         let fresh = Recognizer::new(&self.model, grammar)?;
         *self.recognizer(which) = fresh;
         Ok(())
     }
 
-    /// Returns whether libvosk reached an endpoint. Of a run of decoder failures only the first is
-    /// reported, and the recognizer is rebuilt after `REBUILD_AFTER` of them.
+    /// Returns whether libvosk reached an endpoint; see [`decode`].
     fn accept(&mut self, which: Which, samples: &[i16], events: &Sender<Event>) -> bool {
-        let slot = which as usize;
-        match self.recognizer(which).accept(samples) {
-            Ok(endpoint) => {
-                self.failures[slot] = 0;
-                endpoint
+        let (recognizer, grammar) = match which {
+            Which::Wake => (&mut self.wake, Some(self.wake_grammar.as_str())),
+            Which::Command => (&mut self.command, self.command_grammar.as_deref()),
+            Which::Verify => (&mut self.verify, None),
+        };
+        let failures = &mut self.failures[which as usize];
+        decode(&self.model, recognizer, grammar, failures, samples, events).unwrap_or(false)
+    }
+}
+
+/// Feeds `samples` to `recognizer`: whether libvosk reached an endpoint, `None` when it failed.
+/// Of a run of decoder failures only the first is reported, and the recognizer is rebuilt from
+/// `model` and `grammar` after `REBUILD_AFTER` of them.
+fn decode(
+    model: &Model,
+    recognizer: &mut Recognizer,
+    grammar: Option<&str>,
+    failures: &mut u32,
+    samples: &[i16],
+    events: &Sender<Event>,
+) -> Option<bool> {
+    match recognizer.accept(samples) {
+        Ok(endpoint) => {
+            *failures = 0;
+            Some(endpoint)
+        }
+        Err(error) => {
+            *failures += 1;
+            if *failures == 1 {
+                let _ = events.send(Event::Error(error));
             }
-            Err(error) => {
-                self.failures[slot] += 1;
-                if self.failures[slot] == 1 {
-                    let _ = events.send(Event::Error(error));
-                }
-                if self.failures[slot] >= REBUILD_AFTER {
-                    self.failures[slot] = 0;
-                    if let Err(error) = self.rebuild(which) {
+            if *failures >= REBUILD_AFTER {
+                *failures = 0;
+                match Recognizer::new(model, grammar) {
+                    Ok(fresh) => *recognizer = fresh,
+                    Err(error) => {
                         let _ = events.send(Event::Error(error));
                     }
                 }
-                false
             }
+            None
         }
     }
 }
@@ -499,7 +526,9 @@ impl Engine {
                     }
                 }
                 Vad::Speech => {
-                    if self.segment.len() < MAX_UTTERANCE {
+                    // The preroll comes on top of the gate's longest speech, so a wake word in its
+                    // last moments is still there for free decoding to check.
+                    if self.segment.len() < MAX_UTTERANCE + PREROLL * FRAME {
                         self.segment.extend_from_slice(frame);
                     }
                     if asr.accept(Which::Wake, frame, &self.events) {
@@ -573,21 +602,32 @@ impl Engine {
         // ("müziği durdur") came out as "ni x" at 0.81 to 0.84 the same way, so Nyx needs free
         // decoding to back her hit too.
         // Like the wake recognizer, a fresh one keeps word times small and exact; a failed
-        // rebuild keeps the old one and tries again on the next hit.
-        if asr.verify.fed() >= RECYCLE_WAKE
-            && let Ok(fresh) = Recognizer::new(&asr.model, None)
-        {
-            asr.verify = fresh;
+        // rebuild keeps the old one, tries again on the next hit and is reported once.
+        if asr.verify.fed() >= RECYCLE_WAKE {
+            match asr.rebuild(Which::Verify) {
+                Ok(()) => asr.verify_recycle_warned = false,
+                Err(error) if !mem::replace(&mut asr.verify_recycle_warned, true) => {
+                    let _ = self.events.send(Event::Error(error));
+                }
+                Err(_) => {}
+            }
         }
-        let (segment, base) = (&self.segment, self.segment_base);
-        let verify = &mut asr.verify;
+        let (segment, base, events) = (&self.segment, self.segment_base, &self.events);
+        let Asr {
+            model,
+            verify,
+            failures,
+            detector,
+            ..
+        } = asr;
         let confirm = |hit: &Hit| {
             let end = ((hit.end * 1000.0) as usize + CONFIRM_TAIL_MS) * SAMPLES_PER_MS;
             let end = end.saturating_sub(base).min(segment.len());
             let audio = &segment[end.saturating_sub(CONFIRM_HEAD)..end];
             // Free decoding keeps its own clock; this moves the hit onto it.
             let shift = (verify.fed() as f64 - (base + end - audio.len()) as f64) / SAMPLES_PER_SEC;
-            let failed = verify.accept(audio).is_err();
+            let slot = &mut failures[Which::Verify as usize];
+            let failed = decode(model, verify, None, slot, audio, events).is_none();
             let heard = verify.finish();
             match hit.word {
                 // A failure only means her name was not heard.
@@ -598,7 +638,7 @@ impl Engine {
                 }
             }
         };
-        let Some(hit) = asr.detector.pick(&recognition.words, audio_time, confirm) else {
+        let Some(hit) = detector.pick(&recognition.words, audio_time, confirm) else {
             return;
         };
         self.emit(Event::Wake {
@@ -989,6 +1029,14 @@ mod tests {
         assert!(!idle(used + SEDA_IDLE, used, SEDA_IDLE));
     }
 
+    /// Held by every test that starts whisper-server: servers loading side by side on one GPU
+    /// time out and leave the command to Vosk.
+    fn one_gpu_test() -> std::sync::MutexGuard<'static, ()> {
+        static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        GPU.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Lower case with Turkish dotted and dotless I, letters and spaces only.
     fn plain(text: &str) -> String {
         text.replace('I', "ı")
@@ -1002,6 +1050,7 @@ mod tests {
     #[test]
     #[ignore = "needs libvosk, the Turkish model, whisper-server with its model, sherpa-onnx and Silero under %LOCALAPPDATA%\\GearTech\\Nyx\\models, and a GPU"]
     fn whisper_transcribes_fixture_commands() {
+        let _gpu = one_gpu_test();
         let (events, received) = mpsc::channel();
         let config = Config::new().expect("config");
         config
@@ -1124,6 +1173,7 @@ mod tests {
     #[test]
     #[ignore = "needs libvosk, the Turkish model, sherpa-onnx and seda-v0.1 under %LOCALAPPDATA%\\GearTech\\Nyx\\models"]
     fn seda_hears_more_intents_than_vosk() {
+        let _gpu = one_gpu_test();
         let config = Config::new().expect("config");
         let command = config.command.clone().expect("command asr");
         let model = Model::load(&config.library, &config.model_dir).expect("vosk");
@@ -1179,6 +1229,7 @@ mod tests {
     #[test]
     #[ignore = "needs libvosk, the Turkish model, sherpa-onnx, Silero and seda-v0.1 under %LOCALAPPDATA%\\GearTech\\Nyx\\models"]
     fn without_the_gpu_seda_hears_the_command() {
+        let _gpu = one_gpu_test();
         let (events, received) = mpsc::channel();
         let mut config = Config::new().expect("config");
         config.command.as_mut().expect("command asr").gpu = false;
@@ -1291,6 +1342,34 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "needs libvosk.dll and the Turkish model under %LOCALAPPDATA%\\GearTech\\Nyx\\models"]
+    fn a_nyx_late_in_a_long_segment_still_wakes() {
+        let (events, received) = mpsc::channel();
+        let config = Config {
+            command: None,
+            ..Config::new().expect("config")
+        };
+        let mut engine = Engine::new(&config, events);
+        assert!(engine.asr.is_ok());
+        let nyx = wav(include_bytes!("../testdata/nyx_alone.wav"));
+        // Her name ends 573 ms into the clip.
+        const NAME_END_MS: usize = 573;
+        // A low tone holds the gate open to its 8 s limit, and her name ends in its last 0.3 s:
+        // past the 8 s of the segment once its preroll is counted, so free decoding got none of it.
+        for name_end in [1_500, 4_000, 7_750, 7_850, 7_950] {
+            let tone = (0..(name_end - NAME_END_MS) * SAMPLES_PER_MS).map(|i| {
+                (600.0 * (i as f32 * 100.0 * std::f32::consts::TAU / 16_000.0).sin()) as i16
+            });
+            let said: Vec<i16> = tone.chain(nyx.iter().copied()).collect();
+            assert_eq!(
+                wakes_in(&mut engine, &received, &said, 300, false),
+                [WakeWord::Nyx],
+                "her name ending {name_end} ms into the gate's speech"
+            );
+        }
+    }
+
     /// Faint steady noise that holds the energy gate open while Vosk and Silero hear silence.
     fn hum(ms: usize) -> Vec<i16> {
         let mut seed = 1u32;
@@ -1305,6 +1384,7 @@ mod tests {
     /// The wake word, `between`, then a command; returns what was heard and whether the wake word
     /// was found while the energy gate still heard speech.
     fn after_the_wake_word(between: &[i16]) -> (String, bool) {
+        let _gpu = one_gpu_test();
         let command = wav(include_bytes!("../testdata/cmd_muzigi_durdur.wav"));
         // Its leading silence is left out too, so an empty `between` is one breath.
         let start = command
@@ -1315,6 +1395,14 @@ mod tests {
         let config = Config::new().expect("config");
         let mut engine = Engine::new(&config, events);
         assert!(engine.asr.is_ok());
+        // A command said in the wake word's breath gives whisper 1.5 s to load, which a cold
+        // start may miss; these tests are about the cut and Silero, so it loads first.
+        let server = &mut engine.transcriber.as_mut().expect("whisper").server;
+        let warm_by = Instant::now() + Duration::from_secs(60);
+        let nyx = wav(include_bytes!("../testdata/nyx_alone.wav"));
+        while server.transcribe(&nyx).expect("whisper-server").is_none() {
+            assert!(Instant::now() < warm_by, "whisper-server did not load");
+        }
         let audio = [
             &[0; 16_000][..],
             // The clip's own trailing silence is left out, so `between` follows the word.
@@ -1384,6 +1472,7 @@ mod tests {
     #[test]
     #[ignore = "needs sherpa-onnx and Silero under %LOCALAPPDATA%\\GearTech\\Nyx\\models"]
     fn silero_ends_speech_and_ignores_noise() {
+        let _gpu = one_gpu_test();
         let config = Config::new().expect("config");
         let command = config.command.expect("command asr");
         command.ensure().expect("models");
@@ -1436,6 +1525,7 @@ mod tests {
     #[test]
     #[ignore = "needs libvosk.dll and the Turkish model under %LOCALAPPDATA%\\GearTech\\Nyx\\models"]
     fn recognises_generated_wav() {
+        let _gpu = one_gpu_test();
         let (events, received) = mpsc::channel();
         let before = rss_mb();
         let started = Instant::now();
@@ -1571,6 +1661,7 @@ mod tests {
     #[test]
     #[ignore = "decodes about 17 minutes of audio; needs libvosk.dll and the Turkish model"]
     fn commands_stay_aligned_over_hundreds_of_segments() {
+        let _gpu = one_gpu_test();
         const REPEATS: usize = 320;
         let (events, received) = mpsc::channel();
         let mut engine = Engine::new(&Config::new().expect("config"), events);
@@ -1619,10 +1710,12 @@ mod tests {
         assert_eq!(texts.len(), REPEATS);
         assert!(engine.recycled >= 1, "the run must cross a recycle window");
         // A correct cut keeps the whole command and at most one stray syllable of the wake word.
+        // Whisper, when it is up, writes "Işıkları aç." with its case and full stop.
         let bad: Vec<(usize, &String)> = texts
             .iter()
             .enumerate()
             .filter(|(_, text)| {
+                let text = plain(text);
                 !text.ends_with("ışıkları aç") || text.split_whitespace().count() > 3
             })
             .collect();
