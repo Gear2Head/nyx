@@ -145,18 +145,26 @@ impl Asr {
             Which::Verify => (&mut self.verify, None),
         };
         let failures = &mut self.failures[which as usize];
-        decode(&self.model, recognizer, grammar, failures, samples, events).unwrap_or(false)
+        decode(
+            &self.model,
+            (recognizer, grammar),
+            failures,
+            REBUILD_AFTER,
+            samples,
+            events,
+        )
+        .unwrap_or(false)
     }
 }
 
 /// Feeds `samples` to `recognizer`: whether libvosk reached an endpoint, `None` when it failed.
-/// Of a run of decoder failures only the first is reported, and the recognizer is rebuilt from
-/// `model` and `grammar` after `REBUILD_AFTER` of them.
+/// The recognizer is rebuilt from `model` and `grammar` after every `rebuild_after` failures in a
+/// row; of such a run only the first decoder failure and the first failed rebuild are reported.
 fn decode(
     model: &Model,
-    recognizer: &mut Recognizer,
-    grammar: Option<&str>,
+    (recognizer, grammar): (&mut Recognizer, Option<&str>),
     failures: &mut u32,
+    rebuild_after: u32,
     samples: &[i16],
     events: &Sender<Event>,
 ) -> Option<bool> {
@@ -166,22 +174,29 @@ fn decode(
             Some(endpoint)
         }
         Err(error) => {
-            *failures += 1;
-            if *failures == 1 {
+            let (report, rebuild) = failed_again(failures, rebuild_after);
+            if report {
                 let _ = events.send(Event::Error(error));
             }
-            if *failures >= REBUILD_AFTER {
-                *failures = 0;
+            if rebuild {
                 match Recognizer::new(model, grammar) {
                     Ok(fresh) => *recognizer = fresh,
-                    Err(error) => {
+                    Err(error) if *failures == rebuild_after => {
                         let _ = events.send(Event::Error(error));
                     }
+                    Err(_) => {}
                 }
             }
             None
         }
     }
+}
+
+/// Counts one more failure in a row: whether to report it, the first of the run, and whether to
+/// rebuild, every `rebuild_after` of them.
+fn failed_again(failures: &mut u32, rebuild_after: u32) -> (bool, bool) {
+    *failures = failures.saturating_add(1);
+    (*failures == 1, failures.is_multiple_of(rebuild_after))
 }
 
 /// Silero ends commands and whisper transcribes them, or seda on the CPU while whisper cannot; each
@@ -627,7 +642,9 @@ impl Engine {
             // Free decoding keeps its own clock; this moves the hit onto it.
             let shift = (verify.fed() as f64 - (base + end - audio.len()) as f64) / SAMPLES_PER_SEC;
             let slot = &mut failures[Which::Verify as usize];
-            let failed = decode(model, verify, None, slot, audio, events).is_none();
+            // Fed once per hit, so it is rebuilt at its first failure: while it fails, Nyx's
+            // grammar hits stand unchecked.
+            let failed = decode(model, (verify, None), slot, 1, audio, events).is_none();
             let heard = verify.finish();
             match hit.word {
                 // A failure only means her name was not heard.
@@ -1027,6 +1044,28 @@ mod tests {
         assert!(idle(used, used + SEDA_IDLE, SEDA_IDLE));
         // A clock read before the last use never counts as idle.
         assert!(!idle(used + SEDA_IDLE, used, SEDA_IDLE));
+    }
+
+    #[test]
+    fn a_failing_decoder_is_reported_once_and_rebuilt_on_schedule() {
+        let run = |rebuild_after, times| {
+            let mut failures = 0;
+            let (mut reports, mut rebuilds) = (Vec::new(), Vec::new());
+            for n in 1..=times {
+                let (report, rebuild) = failed_again(&mut failures, rebuild_after);
+                if report {
+                    reports.push(n);
+                }
+                if rebuild {
+                    rebuilds.push(n);
+                }
+            }
+            (reports, rebuilds)
+        };
+        assert_eq!(run(REBUILD_AFTER, 120), (vec![1], vec![50, 100]));
+        assert_eq!(run(1, 3), (vec![1], vec![1, 2, 3]));
+        let mut failures = u32::MAX;
+        assert_eq!(failed_again(&mut failures, 1), (false, true));
     }
 
     /// Held by every test that starts whisper-server: servers loading side by side on one GPU
