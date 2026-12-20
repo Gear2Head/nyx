@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::{
-    command::{self, Action},
+    command::{self, Action, Wireless},
     site,
 };
 
@@ -42,12 +42,20 @@ pub(crate) const LLM_APPS: &[&str] = &[
 ];
 
 /// Every command the model may answer, and "none". `scene.apply` is left out: scene names change
-/// at runtime and the rules already match them.
+/// at runtime and the rules already match them. So are [`RULE_ONLY`] commands.
 pub(crate) const INTENTS: &[&str] = &[
     "light.on",
     "light.off",
     "light.color",
     "light.brightness",
+    "light.up",
+    "light.down",
+    "screen.brightness",
+    "screen.up",
+    "screen.down",
+    "wifi.on",
+    "bluetooth.on",
+    "timer.cancel",
     "mode.game",
     "mode.music",
     "mode.screen",
@@ -69,6 +77,10 @@ pub(crate) const INTENTS: &[&str] = &[
     "none",
 ];
 
+/// Turning a radio off cuts the cloud or the light, so only a rule match does it.
+#[cfg(test)]
+const RULE_ONLY: &[&str] = &["wifi.off", "bluetooth.off"];
+
 const PROMPT: &str =
     "Sen Nyx adlı masaüstü asistanının komut çözücüsüsün. Konuşma tanıma hatalı olabilir; \
 kullanıcının ne istediğini düşün ve aşağıdaki eylemlerden tam birini seç. Hiçbiri uymuyorsa ya da \
@@ -77,6 +89,11 @@ Eylemler:
 - light.on / light.off: ışıkları aç / kapat
 - light.color: slot renk adı (kırmızı, mavi, mor...)
 - light.brightness: slot 0-100 arası sayı
+- light.up / light.down: ışığı biraz parlat / kıs, karart
+- screen.brightness: slot 0-100 arası ekran parlaklığı
+- screen.up / screen.down: ekranın parlaklığını artır / azalt, ekranı karart
+- wifi.on: Wi-Fi'yi, interneti aç; bluetooth.on: Bluetooth'u aç
+- timer.cancel: zamanlayıcıyı iptal et
 - mode.game, mode.music, mode.screen, mode.off: ışığın oyun, müzik, ekran modu ya da modu kapat
 - media.play, media.pause, media.next, media.prev: müziği çal, durdur, sonraki, önceki
 - volume.up, volume.down: sesi aç, kıs
@@ -91,7 +108,8 @@ adlardan biri: {aliases}
 - assistant.stop: dur, vazgeç, sus
 Kurallar: slot için kullanıcının söylediği adı eksiksiz yaz. mode.* yalnızca ışık modları içindir; \
 ekranı kilitlemek, kapatmak gibi bilgisayar işleri none. \"ses\" geçen cümle ışık değildir, \
-\"parlaklık\" ya da \"ışık\" geçen cümle ses değildir. Ekran parlaklığı ve zamanlayıcı yoktur: none.";
+\"parlaklık\" ya da \"ışık\" geçen cümle ses değildir. \"ekran\" geçen parlaklık cümlesi screen.*, \
+ışık değildir. Wi-Fi ya da Bluetooth kapatmak ve \"N dakika sonra\" gibi zamanlı komutlar none.";
 
 /// Sentences and their answers, sent as earlier turns of the chat; a small model copies the form
 /// of turns better than a list.
@@ -118,10 +136,7 @@ const EXAMPLES: &[(&str, &str)] = &[
         "kedi videoları izlemek istiyorum",
         r#"{"intent":"youtube.search","slot":"kedi videoları"}"#,
     ),
-    (
-        "odayı biraz karart",
-        r#"{"intent":"light.brightness","slot":"30"}"#,
-    ),
+    ("odayı biraz karart", r#"{"intent":"light.down","slot":""}"#),
     (
         "hesap makinesini getir",
         r#"{"intent":"app.open","slot":"calc"}"#,
@@ -148,7 +163,11 @@ const EXAMPLES: &[(&str, &str)] = &[
         r#"{"intent":"volume.set","slot":"100"}"#,
     ),
     ("sesi kız", r#"{"intent":"volume.down","slot":""}"#),
-    ("ekran parlaklığını kıs", r#"{"intent":"none","slot":""}"#),
+    (
+        "ekranın ışığını biraz kıs",
+        r#"{"intent":"screen.down","slot":""}"#,
+    ),
+    ("wifi'yi kapatsana", r#"{"intent":"none","slot":""}"#),
     (
         "ışıkları 20 saniye sonra kapat",
         r#"{"intent":"none","slot":""}"#,
@@ -457,7 +476,9 @@ fn fits(text: &str, action: &Action) -> bool {
         text.split(' ')
             .any(|word| stems.iter().any(|stem| word.starts_with(stem)))
     };
-    let light = said(&["parlak", "isik", "isig", "lamba", "led"]);
+    let screen = said(&["ekran", "monitor"]);
+    // "ekranın ışığı" is the screen's light, not the strip's
+    let light = said(&["lamba", "led"]) || (said(&["parlak", "isik", "isig"]) && !screen);
     let sound = said(&["ses"]);
     let timer = said(&["saniye", "dakika"]);
     match action {
@@ -466,6 +487,10 @@ fn fits(text: &str, action: &Action) -> bool {
         | Action::Power(_)
         | Action::Color(_)
         | Action::Brightness(_)
+        | Action::LightStep(_)
+        | Action::Screen(_)
+        | Action::SetScreen(_)
+        | Action::Radio(..)
         | Action::Scene(_)
         | Action::Mode(_)
         | Action::Media(_)
@@ -473,12 +498,18 @@ fn fits(text: &str, action: &Action) -> bool {
         {
             false
         }
-        Action::Volume(_) | Action::SetVolume(_) => sound || !light,
+        Action::Volume(_) | Action::SetVolume(_) => sound || !(light || screen),
         Action::Power(_)
         | Action::Color(_)
         | Action::Brightness(_)
+        | Action::LightStep(_)
         | Action::Scene(_)
-        | Action::Mode(_) => light || !sound,
+        | Action::Mode(_) => light || !(sound || screen),
+        Action::Screen(_) | Action::SetScreen(_) => screen,
+        Action::Radio(Wireless::Wifi, _) => {
+            said(&["wifi", "internet", "kablosuz"]) || text.contains("wi fi")
+        }
+        Action::Radio(Wireless::Bluetooth, _) => said(&["bluetoot", "blutut"]),
         _ => true,
     }
 }
@@ -511,7 +542,7 @@ pub(crate) fn checked(
             HashMap::from([("query", Slot::Text(name))])
         }
         "light.color" => HashMap::from([("color", Slot::Color(nyx_intent::color(slot)?))]),
-        "light.brightness" | "volume.set" => {
+        "light.brightness" | "volume.set" | "screen.brightness" => {
             let level = slot
                 .parse::<u8>()
                 .ok()
@@ -553,6 +584,11 @@ mod tests {
             .map(|e| e["intent"].as_str().unwrap())
             .collect();
         table.remove("scene.apply");
+        for intent in RULE_ONLY {
+            assert!(table.remove(intent), "{intent}");
+            let answer = json!({"intent": intent, "slot": ""}).to_string();
+            assert_eq!(action(&answer, &mine()), None, "{intent}");
+        }
         let schema = schema();
         let offered: HashSet<&str> = schema["properties"]["intent"]["enum"]
             .as_array()
@@ -565,7 +601,7 @@ mod tests {
         for intent in INTENTS {
             let slot = match *intent {
                 "light.color" => "mavi",
-                "light.brightness" | "volume.set" => "40",
+                "light.brightness" | "volume.set" | "screen.brightness" => "40",
                 "app.open" => "notepad",
                 "site.open" => "sitem",
                 "youtube.search" | "spotify.play" | "spotify.playlist" => "lofi",
@@ -667,6 +703,14 @@ mod tests {
                 "beş dakika sonra müziği durdur",
                 Action::Media(Media::Pause),
             ),
+            ("ekran parlaklığını azalt", Action::LightStep(-20)),
+            ("ekranın ışığını kıs", Action::Brightness(30)),
+            ("ışıkları biraz kıs", Action::Screen(-20)),
+            ("sesi biraz kıs", Action::Screen(-20)),
+            ("on dakika sonra ekranı karart", Action::Screen(-20)),
+            ("bluetooth'u aç", Action::Radio(Wireless::Wifi, true)),
+            ("windowsu aç", Action::Radio(Wireless::Wifi, true)),
+            ("ışıkları aç", Action::Radio(Wireless::Bluetooth, true)),
         ] {
             assert!(!fits(said, &answer), "{said:?}");
         }
@@ -679,6 +723,14 @@ mod tests {
             ("Şarkı değiş.", Action::Media(Media::Next)),
             ("ışığı kapat ve sesi kıs", Action::Volume(-10)),
             ("ledleri yak", Action::Power(true)),
+            ("odayı biraz karart", Action::LightStep(-20)),
+            ("ekranın ışığını biraz kıs", Action::Screen(-20)),
+            ("Ekran parlaklığını kız.", Action::Screen(-20)),
+            ("monitörü yüzde elli yap", Action::SetScreen(50)),
+            ("Wi-Fi'yi aç.", Action::Radio(Wireless::Wifi, true)),
+            ("interneti açar mısın", Action::Radio(Wireless::Wifi, true)),
+            ("blututu aç", Action::Radio(Wireless::Bluetooth, true)),
+            ("zamanlayıcıyı iptal et", Action::CancelTimers),
             (
                 "on dakika şarkısını çal",
                 Action::Search(crate::command::Site::Spotify, "on dakika".into()),
