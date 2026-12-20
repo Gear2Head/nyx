@@ -19,7 +19,7 @@ mod whisper;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -217,6 +217,19 @@ pub(crate) enum Input {
     Phrases(Vec<String>),
     Gpu(bool),
     Stop,
+}
+
+/// The microphone's loudness while a command is heard, as 32 bits.
+static MIC: AtomicU32 = AtomicU32::new(0);
+
+fn set_mic_level(level: f32) {
+    MIC.store(level.to_bits(), Ordering::Relaxed);
+}
+
+/// How loud the microphone hears, 0 to 1, while a command is heard; 0 otherwise. The engine
+/// writes it at every 20 ms frame, so a reader polls it at its own frame rate.
+pub fn mic_level() -> f32 {
+    f32::from_bits(MIC.load(Ordering::Relaxed))
 }
 
 /// Runs capture, recognition and the hotkey on their own threads until dropped.

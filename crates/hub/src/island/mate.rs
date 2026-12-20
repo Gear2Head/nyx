@@ -283,6 +283,13 @@ pub fn remember(at: Option<MateSpot>) {
     AT.set(at);
 }
 
+/// Her window follows [`layered::unseen`].
+pub fn follow_unseen() {
+    if let Some(mate) = current() {
+        mate.layered.follow_unseen();
+    }
+}
+
 /// A full-screen window came; she goes at once.
 pub fn covered(covered: bool) {
     if covered {

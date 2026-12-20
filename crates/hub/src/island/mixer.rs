@@ -3,12 +3,17 @@
 
 use std::{
     collections::HashMap,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HANDLE},
+        Foundation::{CloseHandle, HANDLE, S_FALSE},
+        Graphics::Gdi::{
+            BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS,
+            DeleteDC, DeleteObject, GetDIBits, GetObjectW, HBITMAP, HDC,
+        },
         Media::Audio::{
             AudioSessionStateActive, AudioSessionStateExpired, IAudioSessionControl2,
             IAudioSessionManager2, IMMDevice, ISimpleAudioVolume,
@@ -20,8 +25,12 @@ use windows::{
                 QueryFullProcessImageNameW,
             },
         },
+        UI::{
+            Shell::SHDefExtractIconW,
+            WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO},
+        },
     },
-    core::{GUID, Interface, PWSTR},
+    core::{GUID, Interface, PCWSTR, PWSTR},
 };
 
 use super::volume::{percent, scalar};
@@ -32,12 +41,20 @@ pub const MAX_APPS: usize = 8;
 const MAX_SESSIONS: usize = 64;
 /// Names are kept for this many processes at most, and forgotten all at once past it.
 const NAMES: usize = 32;
+/// Icons are kept for this many programs at most, and forgotten all at once past it.
+const ICONS: usize = 32;
+/// The icon's side in pixels: a row shows it at 14 px, sharp up to a scale of two.
+pub const ICON: i32 = 32;
+
+/// An app's icon: [ICON] rows of RGBA, top row first.
+pub type Icon = Arc<[u8]>;
 
 /// One audio session as Windows reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Session {
     pub pid: u32,
     pub name: String,
+    pub icon: Option<Icon>,
     pub percent: i32,
     pub muted: bool,
     /// Plays now; a paused or silent app's session is only inactive.
@@ -49,8 +66,38 @@ pub struct Session {
 pub struct App {
     pub pid: u32,
     pub name: String,
+    pub icon: Option<Icon>,
     pub percent: i32,
     pub muted: bool,
+}
+
+/// What each process is called and what its program looks like, kept between reads.
+#[derive(Default)]
+pub struct Known {
+    /// A process's name and the path of its program, when it could be read.
+    who: HashMap<u32, (String, Option<String>)>,
+    /// A program's icon, shared by all its processes; `None` when it has none.
+    icons: HashMap<String, Option<Icon>>,
+}
+
+impl Known {
+    /// The icon of the program at `path`, made by `extract` until it answers: `Ok(None)` is a
+    /// program without one, kept; an `Err` is tried again at the next read.
+    fn icon(
+        &mut self,
+        path: &str,
+        extract: impl FnOnce(&str) -> Result<Option<Icon>, ()>,
+    ) -> Option<Icon> {
+        if let Some(icon) = self.icons.get(path) {
+            return icon.clone();
+        }
+        let icon = extract(path).ok()?;
+        if self.icons.len() >= ICONS {
+            self.icons.clear();
+        }
+        self.icons.insert(path.to_owned(), icon.clone());
+        icon
+    }
 }
 
 /// The mixer's apps from the last list and the sessions now. An app stays while any of its
@@ -69,6 +116,7 @@ pub fn apps(before: &[App], sessions: &[Session]) -> Vec<App> {
                 App {
                     pid: s.pid,
                     name: s.name.clone(),
+                    icon: s.icon.clone(),
                     percent: s.percent,
                     muted: s.muted,
                 },
@@ -107,18 +155,16 @@ pub fn hold(apps: &mut [App], changed: Option<(u32, i32, bool, Instant)>, now: I
     }
 }
 
-/// The sessions of `device`; `names` keeps what each process is called between reads.
-pub fn sessions(
-    device: &IMMDevice,
-    names: &mut HashMap<u32, String>,
-) -> windows::core::Result<Vec<Session>> {
+/// The sessions of `device`; `known` keeps what each process is called and looks like between
+/// reads.
+pub fn sessions(device: &IMMDevice, known: &mut Known) -> windows::core::Result<Vec<Session>> {
     // SAFETY: plain COM calls in this thread's apartment.
     unsafe {
         let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
         let all = manager.GetSessionEnumerator()?;
         let count = all.GetCount()?.max(0);
-        if names.len() > NAMES {
-            names.clear();
+        if known.who.len() > NAMES {
+            known.who.clear();
         }
         let mut found = Vec::new();
         // Windows keeps the expired sessions too, so all are walked and only the live ones count.
@@ -141,17 +187,26 @@ pub fn sessions(
             };
             let pid = control.GetProcessId().unwrap_or(0);
             let system = control.IsSystemSoundsSession().0 == 0;
-            let name = if system {
-                "Sistem sesleri".to_owned()
+            let (name, icon) = if system {
+                ("Sistem sesleri".to_owned(), None)
             } else {
-                names
+                let (name, path) = known
+                    .who
                     .entry(pid)
-                    .or_insert_with(|| display_name(&control).unwrap_or_else(|| exe_name(pid)))
-                    .clone()
+                    .or_insert_with(|| {
+                        let path = exe_path(pid);
+                        let name = display_name(&control)
+                            .or_else(|| path.as_deref().and_then(stem))
+                            .unwrap_or_else(|| "Uygulama".into());
+                        (name, path)
+                    })
+                    .clone();
+                (name, path.and_then(|p| known.icon(&p, extract_icon)))
             };
             found.push(Session {
                 pid,
                 name,
+                icon,
                 percent: percent(volume.GetMasterVolume()?),
                 muted: volume.GetMute()?.as_bool(),
                 active: state == AudioSessionStateActive,
@@ -209,9 +264,9 @@ fn display_name(control: &IAudioSessionControl2) -> Option<String> {
     }
 }
 
-/// "Spotify" from the process's file name, or "Uygulama" when it cannot be read.
-fn exe_name(pid: u32) -> String {
-    let mut buffer = [0u16; 260];
+/// The path of the process's program, unless it cannot be read.
+fn exe_path(pid: u32) -> Option<String> {
+    let mut buffer = [0u16; 1024];
     let mut len = buffer.len() as u32;
     // SAFETY: the handle is closed below; the buffer and its length are live locals.
     let read = unsafe {
@@ -227,8 +282,113 @@ fn exe_name(pid: u32) -> String {
         })
     };
     read.ok()
-        .and_then(|()| stem(&String::from_utf16_lossy(&buffer[..len as usize])))
-        .unwrap_or_else(|| "Uygulama".into())
+        .map(|()| String::from_utf16_lossy(&buffer[..len as usize]))
+}
+
+/// The icon of the program at `path` at [`ICON`] pixels, `Ok(None)` when it has none, or
+/// `Err` when it could not be read now.
+pub(super) fn extract_icon(path: &str) -> Result<Option<Icon>, ()> {
+    let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut icon = HICON::default();
+    // SAFETY: the path is a live, terminated string; the icon is destroyed below.
+    unsafe {
+        let found = SHDefExtractIconW(
+            PCWSTR(wide.as_ptr()),
+            0,
+            0,
+            Some(&mut icon),
+            None,
+            ICON as u32,
+        );
+        if found == S_FALSE {
+            return Ok(None);
+        }
+        found.ok().map_err(|_| ())?;
+        let pixels = icon_pixels(icon);
+        let _ = DestroyIcon(icon);
+        pixels.ok_or(()).map(Some)
+    }
+}
+
+/// The colours of `icon`, with its alpha, or the mask's for an old icon without one.
+///
+/// # Safety
+/// `icon` must be a live icon.
+unsafe fn icon_pixels(icon: HICON) -> Option<Icon> {
+    let mut info = ICONINFO::default();
+    // SAFETY: the bitmaps GetIconInfo makes are deleted below.
+    unsafe {
+        GetIconInfo(icon, &mut info).ok()?;
+        let dc = CreateCompatibleDC(None);
+        let pixels = bgra(dc, info.hbmColor).and_then(|mut color| {
+            if color.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+                // Black in the mask is drawn; white is see-through.
+                // Without the mask the icon would be a solid square; it is not shown then.
+                let mask = bgra(dc, info.hbmMask)?;
+                let pairs = color.as_chunks_mut::<4>().0.iter_mut();
+                for (p, m) in pairs.zip(mask.as_chunks::<4>().0) {
+                    p[3] = if m[0] != 0 { 0 } else { 255 };
+                }
+            }
+            for p in color.as_chunks_mut::<4>().0 {
+                p.swap(0, 2);
+            }
+            Some(Icon::from(color))
+        });
+        let _ = DeleteDC(dc);
+        let _ = DeleteObject(info.hbmColor.into());
+        let _ = DeleteObject(info.hbmMask.into());
+        pixels
+    }
+}
+
+/// The 32-bit pixels of `bitmap`, top row first, when it is [`ICON`] pixels square.
+///
+/// # Safety
+/// `dc` and `bitmap`, when not null, must be live.
+unsafe fn bgra(dc: HDC, bitmap: HBITMAP) -> Option<Vec<u8>> {
+    if bitmap.is_invalid() {
+        return None;
+    }
+    let mut size = BITMAP::default();
+    // SAFETY: `size` is a live local of the size given.
+    let read = unsafe {
+        GetObjectW(
+            bitmap.into(),
+            size_of::<BITMAP>() as i32,
+            Some((&raw mut size).cast()),
+        )
+    };
+    if read == 0 || size.bmWidth != ICON || size.bmHeight != ICON {
+        return None;
+    }
+    let mut header = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: ICON,
+            // Negative: top row first.
+            biHeight: -ICON,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut pixels = vec![0u8; (ICON * ICON * 4) as usize];
+    // SAFETY: the buffer holds the 32-bit rows the header asks for.
+    let lines = unsafe {
+        GetDIBits(
+            dc,
+            bitmap,
+            0,
+            ICON as u32,
+            Some(pixels.as_mut_ptr().cast()),
+            &mut header,
+            DIB_RGB_COLORS,
+        )
+    };
+    (lines == ICON).then_some(pixels)
 }
 
 /// The file name without its folder and extension, its first letter capital.
@@ -248,6 +408,7 @@ mod tests {
         Session {
             pid,
             name: format!("app{pid}"),
+            icon: None,
             percent,
             muted,
             active,
@@ -317,6 +478,36 @@ mod tests {
         hold(&mut list, None, t0);
         hold(&mut list, Some((77, 1, false, t0)), t0);
         assert_eq!(list, read(), "nothing held, or an app that left");
+    }
+
+    #[test]
+    fn icons_are_made_once_per_program_and_the_cache_is_bounded() {
+        let mut known = Known::default();
+        let mut made = 0;
+        let mut extract = |_: &str| {
+            made += 1;
+            Ok(Some(Icon::from([0u8; 4])))
+        };
+        assert!(known.icon("a.exe", &mut extract).is_some());
+        assert!(known.icon("a.exe", &mut extract).is_some());
+        assert_eq!(made, 1, "the second process of a program reuses its icon");
+        assert_eq!(known.icon("none.exe", |_| Ok(None)), None);
+        assert_eq!(
+            known.icon("none.exe", |_| panic!("kept")),
+            None,
+            "no icon is kept too"
+        );
+        assert_eq!(known.icon("busy.exe", |_| Err(())), None);
+        assert!(
+            known
+                .icon("busy.exe", |_| Ok(Some(Icon::from([0u8; 4]))))
+                .is_some(),
+            "a failed read is tried again"
+        );
+        for i in 0..3 * ICONS {
+            known.icon(&format!("{i}.exe"), |_| Ok(None));
+            assert!(known.icons.len() <= ICONS);
+        }
     }
 
     #[test]

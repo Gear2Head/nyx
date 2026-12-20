@@ -7,7 +7,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::capture::{self, Signal};
-use crate::gate::{FRAME, Gate, HANGOVER_FRAMES, Vad};
+use crate::gate::{self, FRAME, Gate, HANGOVER_FRAMES, Vad};
 use crate::seda::Seda;
 use crate::silero;
 use crate::vosk::{Model, Recognition, Recognizer};
@@ -462,6 +462,8 @@ pub fn run(
             Input::Stop => break,
         }
     }
+    // A stopped engine hears nothing; the bars must not keep its last loudness.
+    crate::set_mic_level(0.0);
     if let Some((stop, thread)) = capture {
         stop.set();
         let _ = thread.join();
@@ -509,6 +511,12 @@ impl Engine {
     fn frame(&mut self, frame: &[i16; FRAME]) {
         self.heard += frame.len() as u64;
         let vad = self.gate.push(frame);
+        let hearing = matches!(self.mode, Mode::Command { .. });
+        crate::set_mic_level(if hearing {
+            gate::loudness(gate::rms(frame))
+        } else {
+            0.0
+        });
         let Ok(asr) = &mut self.asr else { return };
         match &mut self.mode {
             Mode::Wake => match vad {

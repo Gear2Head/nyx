@@ -41,13 +41,14 @@ use windows::{
                 VK_RETURN, VK_SPACE, VK_TAB,
             },
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetCursorPos,
-                GetWindowLongPtrW, IDC_ARROW, LoadCursorW, MA_NOACTIVATE, PostMessageW,
-                RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SetWindowLongPtrW, ShowWindow,
-                ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WM_APP, WM_HOTKEY,
-                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONDOWN,
-                WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-                WS_EX_TOPMOST, WS_POPUP,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GWLP_USERDATA,
+                GetCursorPos, GetWindowLongPtrW, IDC_ARROW, LoadCursorW, MA_NOACTIVATE,
+                PostMessageW, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE,
+                SetWindowDisplayAffinity, SetWindowLongPtrW, ShowWindow, ULW_ALPHA,
+                UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE,
+                WDA_NONE, WM_APP, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+                WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
@@ -60,6 +61,17 @@ use windows::{
 pub const MAX_BOX: (f32, f32) = (904.0, 230.0);
 /// Scales above this are not real monitors; they would only make the bitmap huge.
 const MAX_SCALE: f32 = 4.0;
+
+thread_local! {
+    /// The island's windows stay out of screenshots while the screen agent looks at the screen.
+    static UNSEEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Keeps every window made here out of screen capture while `on`, those made later too; each
+/// existing one follows through [`Layered::follow_unseen`]. Answers whether it changed.
+pub fn unseen(on: bool) -> bool {
+    UNSEEN.replace(on) != on
+}
 
 /// From Win32_UI_Controls, a whole feature for one number.
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -411,7 +423,34 @@ impl Layered {
         layered.window.dispatch_event(WindowEvent::Resized {
             size: LogicalSize::new(size.0 as f32 / scale, size.1 as f32 / scale),
         });
+        if UNSEEN.get() {
+            layered.follow_unseen();
+        }
         Ok(layered)
+    }
+
+    /// Leaves screen capture out or lets it in again, as [`unseen`] says. Unseen, the window
+    /// also lets clicks through, so the agent's clicks reach the app it saw there; only an
+    /// approval sheet, which holds its keys, stays clickable.
+    pub fn follow_unseen(&self) {
+        let unseen = UNSEEN.get();
+        let affinity = if unseen {
+            WDA_EXCLUDEFROMCAPTURE
+        } else {
+            WDA_NONE
+        };
+        let through = unseen && !self.sheet_keys.get();
+        // SAFETY: the window belongs to this thread. Windows before 10 2004 refuse the affinity;
+        // the agent's screenshots then show the island, as they did before.
+        unsafe {
+            let _ = SetWindowDisplayAffinity(self.hwnd, affinity);
+            let style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            let flag = WS_EX_TRANSPARENT.0 as isize;
+            let next = if through { style | flag } else { style & !flag };
+            if next != style {
+                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, next);
+            }
+        }
     }
 
     /// Whether Win+Alt+I was free to take.
@@ -460,6 +499,7 @@ impl Layered {
             };
             all &= done.is_ok();
         }
+        self.follow_unseen();
         all
     }
 

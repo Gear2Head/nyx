@@ -75,6 +75,8 @@ export global Island {
     in property <int> tick;
     // How loud the speakers play, 0 to 1; below 0 when no meter can be read.
     in property <float> level: -1;
+    // How loud the microphone hears while Nyx listens, 0 to 1; below 0 when no voice engine reports.
+    in property <float> mic-level: -1;
 
     in property <bool> media;
     // Windows did not give its media controls.
@@ -126,6 +128,8 @@ export global Island {
     in property <bool> mixer;
     // The apps that play: muted, the app's name, its volume in percent.
     in property <[{ muted: bool, name: string, percent: int }]> apps;
+    // Each app's icon in the order of `apps`; empty when it has none.
+    in property <[image]> app-icons;
     // The HUD pill: 0 the volume, 1 the light's brightness; the level in percent; the volume muted.
     in property <int> hud-kind;
     in property <int> hud-level;
@@ -376,12 +380,15 @@ component Seek {
     }
 }
 
-// One app in the mixer: a mute button, its name and volume, and a bar to press, drag or scroll.
+// One app in the mixer: a mute button, its icon, name and volume, and a bar to press, drag or
+// scroll.
 component AppRow {
     in property <int> index;
     in property <string> name;
+    in property <image> icon;
     in property <int> percent;
     in property <bool> muted;
+    property <bool> has-icon: root.icon.width > 0;
     function set(x: length) {
         Island.set-app-volume(root.index, round(clamp(x / level-area.width, 0, 1) * 100));
     }
@@ -398,9 +405,19 @@ component AppRow {
         label: root.muted ? "\{root.name} sesini aç" : "\{root.name} sesini kapat";
         clicked => { Island.mute-app(root.index); }
     }
-    Label {
+    if root.has-icon: Image {
         x: 30px;
-        width: 112px;
+        y: 1px;
+        width: 14px;
+        height: 14px;
+        source: root.icon;
+        image-rendering: smooth;
+        opacity: root.muted ? 0.45 : 1;
+        accessible-role: none;
+    }
+    Label {
+        x: root.has-icon ? 50px : 30px;
+        width: root.has-icon ? 92px : 112px;
         base: 12px;
         text: root.name;
         color: root.muted ? Ink.quiet : Ink.text;
@@ -874,11 +891,11 @@ component Panel {
 
     // Nyx, in the middle: a click wakes it to listen. The girl brings her own listening arcs.
     if root.mood == NyxState.listening && !Island.girl: Rectangle {
-        // shortcut: these follow a loop, not the microphone; feed the microphone's level once
-        // voice runs inside the hub.
+        // The microphone's level, each bar a little apart; a loop only while no level is known.
         for side in [364px, 460px]: Rectangle {
             for i in 3: Rectangle {
-                property <float> v: Theme.calm ? 0.6 : 0.25 + 0.75 * abs(sin(Island.tick * 41deg + i * 70deg + (side > 400px ? 35deg : 0deg)));
+                property <float> wave: abs(sin(Island.tick * 41deg + i * 70deg + (side > 400px ? 35deg : 0deg)));
+                property <float> v: Island.mic-level >= 0 ? Island.mic-level * (Theme.calm ? 1 : 0.7 + 0.3 * self.wave) : Theme.calm ? 0.6 : 0.25 + 0.75 * self.wave;
                 x: side + i * 7px;
                 y: 52px - self.height / 2;
                 width: 3px;
@@ -1148,6 +1165,7 @@ component Panel {
             y: 136px + floor(i / 4) * 32px;
             index: i;
             name: app.name;
+            icon: Island.app-icons[i];
             percent: app.percent;
             muted: app.muted;
         }
@@ -1384,11 +1402,11 @@ component Live {
             animate width { duration: Theme.calm ? 0ms : 240ms; easing: ease-out; }
         }
     }
-    // shortcut: these follow a loop, not the microphone; feed the microphone's level once the voice
-    // engine reports one.
+    // The microphone's level, each bar a little apart; a loop only while no level is known.
     if root.hearing: Rectangle {
         for i in 4: Rectangle {
-            property <float> v: Theme.calm ? [0.5, 0.9, 0.7, 0.6][i] : 0.25 + 0.75 * abs(sin(Island.tick * 41deg + i * 70deg));
+            property <float> wave: abs(sin(Island.tick * 41deg + i * 70deg));
+            property <float> v: Island.mic-level >= 0 ? Island.mic-level * (Theme.calm ? [0.8, 1, 0.9, 0.85][i] : 0.7 + 0.3 * self.wave) : Theme.calm ? [0.5, 0.9, 0.7, 0.6][i] : 0.25 + 0.75 * self.wave;
             x: 248px + i * 6px;
             y: 17px - self.height / 2;
             width: 3px;

@@ -82,11 +82,14 @@ Last updated: 2026-12-19. `main` passes all checks: fmt, clippy `-D warnings`, `
 - [ ] **Kubra:** a PowerShell policy limited to the `Lutheus Manage` folder, allowlisted verbs only, a 10 s countdown for shutdown/restart, and a spoken security code checked against a hash only, plus an audit log.
 - [ ] **Approval screen in the island:** "İptal" is the default; hold 1.2 s to confirm; voice can only cancel; denied after 60 s.
 - [ ] **Island leftovers:**
-  - the per-app volume sheet (WASAPI sessions);
-  - the volume and brightness HUD;
+  - [x] the per-app volume sheet (WASAPI sessions), with each program's icon;
+  - [x] the volume and light brightness HUD; the screen brightness command does not call
+    `island::brightness` yet;
   - the accessibility tree;
-  - handling monitor and DPI changes;
-  - progress seeking;
+  - [x] handling monitor and DPI changes, and other default speakers;
+  - [x] progress seeking;
+  - [x] the listening bars follow the microphone; the island and the desktop mate stay out of
+    screen capture while a screen task runs. Needs a live test.
   - the thinking / sleeping / happy / error mascot states;
   - Geist fonts.
 - [ ] OCR (in memory only) and clipboard history: 50 entries, with pause and exclusions.
