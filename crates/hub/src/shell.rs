@@ -164,6 +164,15 @@ fn bind(window: &AppWindow) {
     });
     hub.on_open_command_log(voice::open_command_log);
     hub.on_load_command_log(command_logged);
+    hub.on_fix_command(|time, text, fixed| {
+        let note = match time.parse() {
+            Ok(time) => commands_log::fix(time, &text, &fixed).err(),
+            Err(_) => Some("Bu kayıt düzeltilemedi."),
+        };
+        if let (Some(note), Some(window)) = (note, self::window()) {
+            window.global::<Hub>().set_log_note(note.into());
+        }
+    });
     hub.on_toggle_light(|| {
         app::with(App::toggle_power);
     });
@@ -327,8 +336,11 @@ pub fn command_log_read(read: Result<Vec<commands_log::Entry>, String>) {
                         detail.push_str(&names.join(", "));
                     }
                     LogRow {
+                        // Slint's int is 32 bits; Unix seconds go as text.
+                        time: e.time.to_string().into(),
                         text: e.text.into(),
                         detail: detail.into(),
+                        fixed: e.fixed.into(),
                     }
                 })
                 .collect();

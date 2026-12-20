@@ -20,8 +20,12 @@ export struct SiteRow {
 
 // One logged command: what was heard, then when, who mapped it and what was done.
 export struct LogRow {
+    // Unix seconds as text; with `text` it names the entry.
+    time: string,
     text: string,
     detail: string,
+    // The command the user wrote in for a wrong entry.
+    fixed: string,
 }
 
 // The hub around the features. Rust fills the properties and handles the callbacks.
@@ -62,6 +66,8 @@ export global Hub {
     callback open-command-log();
     // Reads the newest commands again; they arrive in `log-rows`, newest first.
     callback load-command-log();
+    // Keeps the right command for the entry (time, heard text); an empty one takes it back.
+    callback fix-command(string, string, string);
     in property <[LogRow]> log-rows;
     in property <string> log-note;
     // Which recognizer takes commands now, and whether the local model is there.
@@ -276,6 +282,8 @@ component HubPage inherits Page {
 }
 
 component AssistantPage inherits Page {
+    // "Kaydı sil" asks once before it deletes.
+    private property <bool> clearing;
     x: 0;
     y: 0;
     width: 100%;
@@ -411,7 +419,16 @@ component AssistantPage inherits Page {
     Note { text: "Duyulan cümleyi, onu neyin anladığını ve yapılanı bu bilgisayarda bir dosyaya yazar; ses ve bulutun yanıtı yazılmaz. Yerel yapay zekâyı eğitmek için."; }
     HorizontalLayout {
         spacing: 12px;
-        Btn { text: "Kaydı sil"; label: "Komut kaydını sil"; clicked => { Hub.clear-command-log(); } }
+        if !root.clearing: Btn { text: "Kaydı sil"; label: "Komut kaydını sil"; clicked => { root.clearing = true; } }
+        if root.clearing: Btn {
+            text: "Evet, sil";
+            label: "Komut kaydını silmeyi onayla";
+            clicked => {
+                root.clearing = false;
+                Hub.clear-command-log();
+            }
+        }
+        if root.clearing: Btn { plain: true; text: "Vazgeç"; label: "Komut kaydını silme"; clicked => { root.clearing = false; } }
         Btn { text: "Yenile"; label: "Son komutları yeniden oku"; clicked => { Hub.load-command-log(); } }
         Btn { text: "Klasörü aç"; label: "Komut kaydının klasörünü aç"; clicked => { Hub.open-command-log(); } }
         Rectangle { horizontal-stretch: 1; }
@@ -424,10 +441,40 @@ component AssistantPage inherits Page {
         spacing: 8px;
         accessible-role: list;
         accessible-label: "Son komutlar";
-        for row in Hub.log-rows: VerticalLayout {
+        for row in Hub.log-rows: entry := VerticalLayout {
+            property <bool> editing;
             spacing: 2px;
-            Body { text: row.text == "" ? "(boş)" : row.text; overflow: elide; }
+            HorizontalLayout {
+                spacing: 8px;
+                Body { text: row.text == "" ? "(boş)" : row.text; overflow: elide; horizontal-stretch: 1; }
+                if !entry.editing: Btn { plain: true; text: "Düzelt"; label: "Bu komutun doğrusunu yaz"; clicked => { entry.editing = true; } }
+            }
             Note { text: row.detail; wrap: no-wrap; overflow: elide; }
+            if row.fixed != "" && !entry.editing: Note { text: "Doğrusu: \{row.fixed}"; wrap: no-wrap; overflow: elide; }
+            if entry.editing: HorizontalLayout {
+                spacing: 8px;
+                fix := Field {
+                    label: "Doğru komut";
+                    placeholder: "Doğru komutu yaz";
+                    value: row.fixed;
+                    field-width: 320px;
+                    init => { self.start(); }
+                    accepted(text) => {
+                        Hub.fix-command(row.time, row.text, text);
+                        entry.editing = false;
+                    }
+                }
+                Btn {
+                    text: "Kaydet";
+                    label: "Düzeltmeyi kaydet";
+                    clicked => {
+                        Hub.fix-command(row.time, row.text, fix.draft);
+                        entry.editing = false;
+                    }
+                }
+                Btn { plain: true; text: "Vazgeç"; label: "Düzeltmeden çık"; clicked => { entry.editing = false; } }
+                Rectangle { horizontal-stretch: 1; }
+            }
         }
     }
     if Hub.log-rows.length > 0: Note { text: "En yeni \{Hub.log-rows.length} komut, en yenisi üstte."; }

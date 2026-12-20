@@ -59,6 +59,12 @@ impl Tier {
 enum Job {
     Line(String),
     Clear,
+    /// The user's own command for the entry heard at `time` as `text`.
+    Fix {
+        time: u64,
+        text: String,
+        fixed: String,
+    },
     /// Reads the newest commands in order with the writes, so a clear or a new line is seen.
     Read,
 }
@@ -70,6 +76,8 @@ pub struct Entry {
     pub text: String,
     pub tier: String,
     pub actions: Vec<String>,
+    /// The command the user wrote in for a wrong entry, for the fine-tune.
+    pub fixed: String,
 }
 
 /// The page's name for a tier, as it is written in the file.
@@ -145,6 +153,28 @@ pub fn clear() {
     send(Job::Clear);
 }
 
+/// Keeps `fixed` as the right command for the entry heard at `time` as `text`; an empty one
+/// takes a correction back. Answers why it was refused, if it was.
+pub fn fix(time: u64, text: &str, fixed: &str) -> Result<(), &'static str> {
+    let fixed = fixed.trim();
+    if fixed.chars().count() > MAX_TEXT {
+        return Err("Düzeltme çok uzun.");
+    }
+    if fixed.chars().any(char::is_control) {
+        return Err("Düzeltme tek satır olmalı.");
+    }
+    let job = Job::Fix {
+        time,
+        text: text.to_owned(),
+        fixed: fixed.to_owned(),
+    };
+    if send(job) {
+        Ok(())
+    } else {
+        Err("Komut kaydı yazılamadı.")
+    }
+}
+
 /// Reads the newest commands off the UI thread and hands them to the hub window.
 pub fn load() {
     if !send(Job::Read) {
@@ -197,6 +227,11 @@ fn send(job: Job) -> bool {
                     let result = match job {
                         Job::Line(line) => append(&dir, &line, CAP),
                         Job::Clear => remove(&dir),
+                        Job::Fix { time, text, fixed } => {
+                            let done = amend(&dir, time, &text, &fixed);
+                            let _ = slint::invoke_from_event_loop(crate::shell::command_logged);
+                            done
+                        }
                         Job::Read => {
                             let read = recent(&dir, SHOWN).map_err(|e| e.to_string());
                             let _ = slint::invoke_from_event_loop(move || {
@@ -290,7 +325,46 @@ fn entry(line: &str) -> Option<Entry> {
             .iter()
             .filter_map(|a| a.as_str().map(str::to_owned))
             .collect(),
+        fixed: value["fixed"].as_str().unwrap_or_default().to_owned(),
     })
+}
+
+/// Writes `fixed` into the newest entry heard at `time` as `text`, in the current file or the
+/// older half; an empty `fixed` removes the correction.
+fn amend(dir: &Path, time: u64, text: &str, fixed: &str) -> io::Result<()> {
+    for name in [FILE, OLD] {
+        let path = dir.join(name);
+        let size = match fs::metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            meta => meta?.len(),
+        };
+        // `append` keeps a file under its cap; one far past it is not ours to rewrite.
+        if size > 2 * CAP {
+            return Err(io::Error::other("kayıt dosyası beklenenden büyük"));
+        }
+        let mut lines: Vec<String> = fs::read_to_string(&path)?
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let found = lines.iter_mut().rev().find_map(|line| {
+            let mut value: serde_json::Value = serde_json::from_str(line).ok()?;
+            let same = value["time"].as_u64() == Some(time) && value["text"].as_str() == Some(text);
+            let entry = value.as_object_mut().filter(|_| same)?;
+            if fixed.is_empty() {
+                entry.remove("fixed");
+            } else {
+                entry.insert("fixed".into(), fixed.into());
+            }
+            *line = value.to_string();
+            Some(())
+        });
+        if found.is_some() {
+            let new = dir.join(format!("{name}.new"));
+            fs::write(&new, lines.join("\n") + "\n")?;
+            return fs::rename(new, path);
+        }
+    }
+    Err(io::Error::other("düzeltilecek komut kayıtta yok"))
 }
 
 fn remove(dir: &Path) -> io::Result<()> {
@@ -395,6 +469,53 @@ mod tests {
         let times: Vec<u64> = got.iter().map(|e| e.time).collect();
         assert_eq!(times, [9_999, 10 + many as u64 - 1, 10 + many as u64 - 2]);
         fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_fix_lands_in_its_own_entry_and_can_be_taken_back() {
+        let dir = std::env::temp_dir().join(format!("nyx-command-fix-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(amend(&dir, 1, "x", "y").is_err(), "no file, nothing to fix");
+        for (time, text) in [(1, "ışığı aç"), (2, "sesi kıs"), (2, "sesi aç")] {
+            let line = line(true, false, text, Tier::None, &[], time).expect("on");
+            append(&dir, &line, CAP).expect("append");
+        }
+        amend(&dir, 2, "sesi kıs", "sesi yüzde yirmi kıs").expect("fix");
+        let got = recent(&dir, 5).expect("read");
+        let fixes: Vec<&str> = got.iter().map(|e| e.fixed.as_str()).collect();
+        assert_eq!(fixes, ["", "sesi yüzde yirmi kıs", ""]);
+        assert!(
+            amend(&dir, 3, "sesi kıs", "z").is_err(),
+            "a wrong time fixes nothing"
+        );
+        amend(&dir, 2, "sesi kıs", "").expect("take back");
+        assert!(
+            recent(&dir, 5)
+                .expect("read")
+                .iter()
+                .all(|e| e.fixed.is_empty())
+        );
+        // An entry in the older half is fixed there.
+        fs::rename(dir.join(FILE), dir.join(OLD)).expect("rotate");
+        let line = line(true, false, "yeni", Tier::Rule, &[], 9).expect("on");
+        append(&dir, &line, CAP).expect("append");
+        amend(&dir, 1, "ışığı aç", "lambayı aç").expect("fix old");
+        assert_eq!(recent(&dir, 5).expect("read")[3].fixed, "lambayı aç");
+        assert_eq!(
+            fs::read_dir(&dir).expect("listing").count(),
+            2,
+            "no temp file is left"
+        );
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_fix_is_one_bounded_line() {
+        assert_eq!(
+            fix(1, "x", &"a".repeat(MAX_TEXT + 1)),
+            Err("Düzeltme çok uzun.")
+        );
+        assert_eq!(fix(1, "x", "a\nb"), Err("Düzeltme tek satır olmalı."));
     }
 
     #[test]
