@@ -30,7 +30,8 @@ use std::{
 use lantern_game::foreground;
 use nyx_light::ui::{Island, IslandWindow, NyxState, Theme};
 use slint::{
-    Color, ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel,
+    Color, ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, SharedString, Timer,
+    TimerMode, VecModel,
 };
 use windows::Win32::{
     Foundation::RECT,
@@ -201,6 +202,8 @@ struct Live {
     /// The mixer's apps, in the order of its rows.
     apps: RefCell<Vec<App>>,
     rows: Rc<VecModel<AppRow>>,
+    /// Each row's app icon, empty when it has none.
+    icons: Rc<VecModel<Image>>,
     /// The app whose row the pointer changed last: its volume, mute and when.
     changed_app: Cell<Option<(u32, i32, bool, Instant)>>,
     /// The monitor's DPI and the bitmap's corner the island was made for.
@@ -374,6 +377,7 @@ fn create() -> Result<(), String> {
         mixer: Cell::new(false),
         apps: RefCell::new(Vec::new()),
         rows: Rc::new(VecModel::default()),
+        icons: Rc::new(VecModel::default()),
         changed_app: Cell::new(None),
         place,
         girl: RefCell::new(None),
@@ -381,9 +385,9 @@ fn create() -> Result<(), String> {
         // Without the hooks the island only stays over full-screen windows.
         _front: front::Watch::start(covered),
     });
-    live.window
-        .global::<Island>()
-        .set_apps(ModelRc::from(live.rows.clone()));
+    let island = live.window.global::<Island>();
+    island.set_apps(ModelRc::from(live.rows.clone()));
+    island.set_app_icons(ModelRc::from(live.icons.clone()));
     LIVE.set(Some(live.clone()));
     listen_volume(&live);
     show_shape(&live);
@@ -536,7 +540,18 @@ fn show_apps(live: &Live, mut apps: Vec<App>) {
         .map(|app| (app.muted, app.name.as_str().into(), app.percent))
         .collect();
     live.rows.set_vec(rows);
+    live.icons.set_vec(
+        apps.iter()
+            .map(|app| app.icon.as_deref().map(icon_image).unwrap_or_default())
+            .collect::<Vec<_>>(),
+    );
     live.apps.replace(apps);
+}
+
+/// An app's icon as the mixer shows it.
+fn icon_image(rgba: &[u8]) -> Image {
+    let side = mixer::ICON as u32;
+    Image::from_rgba8(SharedPixelBuffer::clone_from_slice(rgba, side, side))
 }
 
 /// Moves the track to `share` of its length, and shows it there at once.
@@ -1000,9 +1015,10 @@ fn schedule(live: &Live) {
     // The mascot and the level bars move only where they show, and never for reduced motion;
     // paused bars lie flat, so nothing needs frames then.
     let playing = live.rest.get().playing();
-    // Reduced motion stops the pulse, except for the mouths that follow Nyx's voice.
-    let speaking = island.get_nyx() == NyxState::Speaking;
-    let animate = (!live.calm || speaking)
+    // Reduced motion stops the pulse, except for the mouths that follow Nyx's voice and the bars
+    // that follow the microphone.
+    let voiced = matches!(island.get_nyx(), NyxState::Speaking | NyxState::Listening);
+    let animate = (!live.calm || voiced)
         && (matches!(shown, IslandState::Panel | IslandState::Live)
             || (shown == IslandState::Music && playing));
     if live.pulse_on.replace(animate) != animate {
@@ -1118,6 +1134,14 @@ fn pulse(live: &Live) {
             .map_or(-1.0, |peak| meter::ease(live.level.get(), peak));
         live.level.set(level.max(0.0));
         island.set_level(level);
+    }
+    // The listening bars follow the microphone. `ease` takes a peak and eases its square root, so
+    // the level, already in decibels, goes in squared.
+    if island.get_listening() {
+        island.set_mic_level(meter::ease(
+            island.get_mic_level(),
+            nyx_voice::mic_level().powi(2),
+        ));
     }
     // The mouths follow the voice only while Nyx speaks; silent, they shut once.
     let voice = if island.get_nyx() == NyxState::Speaking {
@@ -1329,6 +1353,12 @@ pub fn voice(state: NyxState, line: &str) {
         let island = live.window.global::<Island>();
         island.set_nyx(state);
         island.set_listening(state == NyxState::Listening);
+        // Each listening starts its bars flat; the voice engine reports the microphone.
+        island.set_mic_level(if state == NyxState::Listening {
+            0.0
+        } else {
+            -1.0
+        });
         island.set_line(line.into());
         let mut rest = live.rest.get();
         rest.voice(state != NyxState::Idle);
@@ -1424,8 +1454,13 @@ pub fn sheet_closed() {
     });
 }
 
-/// The screen agent's progress in the voice pill, 0 to 1, or `None` when no task runs.
+/// The screen agent's progress in the voice pill, 0 to 1, or `None` when no task runs. While a
+/// task runs the island and the desktop mate stay out of its screenshots.
 pub fn task(progress: Option<f32>) {
+    if layered::unseen(progress.is_some()) {
+        mate::follow_unseen();
+        with_live(|live| live.layered.follow_unseen());
+    }
     with_live(|live| {
         let share = progress.map_or(-1.0, |p| p.clamp(0.0, 1.0));
         live.window.global::<Island>().set_task(share);

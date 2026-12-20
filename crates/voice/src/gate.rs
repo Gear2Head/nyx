@@ -70,7 +70,19 @@ impl Gate {
     }
 }
 
-fn rms(frame: &[i16]) -> f32 {
+/// A frame's RMS as 0 to 1 for the island's listening bars: -55 dBFS, a quiet room, is 0 and
+/// -15 dBFS, close loud speech, is 1, evenly in decibels as the ear hears it.
+pub(crate) fn loudness(rms: f32) -> f32 {
+    const QUIET: f32 = -55.0;
+    const LOUD: f32 = -15.0;
+    if rms.is_nan() || rms <= 0.0 {
+        return 0.0;
+    }
+    let db = 20.0 * (rms / 32768.0).log10();
+    ((db - QUIET) / (LOUD - QUIET)).clamp(0.0, 1.0)
+}
+
+pub(crate) fn rms(frame: &[i16]) -> f32 {
     if frame.is_empty() {
         return 0.0;
     }
@@ -135,6 +147,20 @@ mod tests {
                 .all(|&vad| vad == Vad::Speech)
         );
         assert_eq!(gate.push(&tone(3000.0)), Vad::Speech);
+    }
+
+    #[test]
+    fn loudness_runs_from_a_quiet_room_to_close_speech() {
+        assert_eq!(loudness(0.0), 0.0);
+        assert_eq!(loudness(f32::NAN), 0.0);
+        assert_eq!(loudness(30.0), 0.0, "-71 dBFS is below the floor");
+        assert_eq!(loudness(32767.0), 1.0);
+        let middle = loudness(32768.0 * 10f32.powf(-35.0 / 20.0));
+        assert!(
+            (middle - 0.5).abs() < 1e-3,
+            "-35 dBFS is half way: {middle}"
+        );
+        assert!(loudness(rms(&tone(3000.0))) > loudness(rms(&tone(300.0))));
     }
 
     #[test]

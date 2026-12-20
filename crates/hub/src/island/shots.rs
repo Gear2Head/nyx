@@ -283,6 +283,11 @@ fn island_shots() {
         let i = rig.island();
         i.set_nyx(state);
         i.set_listening(state == NyxState::Listening);
+        i.set_mic_level(if state == NyxState::Listening {
+            0.7
+        } else {
+            -1.0
+        });
         i.set_line(line.into());
         i.set_tick(40);
         rig.shape(VOICE, 5);
@@ -290,7 +295,17 @@ fn island_shots() {
         rig.shape(PANEL, 3);
         rig.both(&format!("voice-panel-{name}"), pw, ph);
     }
+    // Listening in a quiet room: the bars lie almost flat.
     let i = rig.island();
+    i.set_nyx(NyxState::Listening);
+    i.set_listening(true);
+    i.set_line("Dinliyorum…".into());
+    i.set_mic_level(0.05);
+    rig.shape(VOICE, 5);
+    rig.both("voice-pill-listening-quiet", vw, vh);
+    rig.shape(PANEL, 3);
+    rig.both("voice-panel-listening-quiet", pw, ph);
+    i.set_mic_level(-1.0);
     i.set_nyx(NyxState::Idle);
     i.set_listening(false);
     i.set_line("".into());
@@ -376,6 +391,28 @@ fn island_shots() {
     .collect();
     rig.island().set_apps(ModelRc::new(VecModel::from(apps)));
     rig.both("panel-mixer", tw, th);
+    // The same with the programs' own icons, read from Windows' files; the system sounds have none.
+    let icons: Vec<SlintImage> = [
+        r"C:\Windows\explorer.exe",
+        r"C:\Windows\System32\notepad.exe",
+        r"C:\Windows\System32\mspaint.exe",
+        "",
+        r"C:\Windows\System32\cmd.exe",
+    ]
+    .into_iter()
+    .map(|path| {
+        super::mixer::extract_icon(path)
+            .as_deref()
+            .map(super::icon_image)
+            .unwrap_or_default()
+    })
+    .collect();
+    assert!(icons[0].size().width > 0, "explorer.exe has an icon");
+    rig.island()
+        .set_app_icons(ModelRc::new(VecModel::from(icons)));
+    rig.both("panel-mixer-icons", tw, th);
+    rig.island()
+        .set_app_icons(ModelRc::new(VecModel::from(Vec::new())));
     rig.island()
         .set_apps(ModelRc::new(VecModel::from(Vec::new())));
     rig.both("panel-mixer-empty", tw, th);

@@ -3,7 +3,6 @@
 //! speakers, so nothing polls; only the open mixer reads the apps again every few seconds.
 
 use std::{
-    collections::HashMap,
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc::{Receiver, RecvTimeoutError, Sender, channel},
@@ -30,7 +29,7 @@ use windows::{
     core::{GUID, PCWSTR, implement},
 };
 
-use super::mixer::{self, App};
+use super::mixer::{self, App, Known};
 
 /// Marks the changes this thread makes, so their late echoes do not pull a drag back.
 const OURS: GUID = GUID::from_u128(0x6e79_7800_7600_4f6c_8000_6e79_7876_6f6c);
@@ -337,7 +336,7 @@ fn wait_for_speakers(inbox: &Receiver<Job>, apps_on: &mut bool) -> End {
 struct State {
     apps_on: bool,
     apps: Vec<App>,
-    names: HashMap<u32, String>,
+    known: Known,
 }
 
 fn serve(
@@ -356,7 +355,7 @@ fn serve(
     let mut state = State {
         apps_on: false,
         apps: Vec::new(),
-        names: HashMap::new(),
+        known: Known::default(),
     };
     loop {
         // SAFETY: a plain COM call in this thread's apartment.
@@ -378,7 +377,7 @@ fn serve(
         };
         match bind(&device, inbox, me, deliver, &mut state)? {
             End::Stop => return Ok(()),
-            End::Speakers => state.names.clear(),
+            End::Speakers => state.known = Known::default(),
         }
     }
 }
@@ -419,7 +418,7 @@ fn listen(
     loop {
         if read_apps && state.apps_on {
             // A session that fails to read leaves the last list.
-            if let Ok(sessions) = mixer::sessions(device, &mut state.names) {
+            if let Ok(sessions) = mixer::sessions(device, &mut state.known) {
                 let apps = mixer::apps(&state.apps, &sessions);
                 if apps != state.apps {
                     state.apps.clone_from(&apps);
