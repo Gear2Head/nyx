@@ -18,14 +18,15 @@ use std::{
 use nyx_kubra::approval::{Approval, TIMEOUT, Verdict};
 use windows::Win32::{
     Foundation::{LPARAM, LRESULT, WPARAM},
-    System::SystemInformation::GetTickCount64,
+    System::{SystemInformation::GetTickCount64, Threading::GetCurrentProcessId},
     UI::{
         Input::KeyboardAndMouse::{GetAsyncKeyState, VK_RETURN, VK_SPACE, VK_TAB},
         WindowsAndMessaging::{
-            CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
-            LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx,
-            WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_SYSKEYDOWN,
-            WM_SYSKEYUP, WM_TIMER,
+            CallNextHookEx, DispatchMessageW, GetMessageW, GetWindowThreadProcessId,
+            KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, SetTimer,
+            SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
+            WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+            WindowFromPoint,
         },
     },
 };
@@ -37,6 +38,8 @@ pub struct Hold {
     pub focus: i32,
     /// The key holding "Onayla", until it is let go.
     pub key: Option<u16>,
+    /// The left button holds "Onayla", until it is let go.
+    pointer: bool,
 }
 
 impl Hold {
@@ -46,6 +49,7 @@ impl Hold {
             approval: Approval::new(now),
             focus: 0,
             key: None,
+            pointer: false,
         }
     }
 
@@ -57,12 +61,14 @@ impl Hold {
     fn press_if(&mut self, real: bool, now: Instant) {
         if real {
             self.approval.press(now);
+            self.pointer = true;
         }
     }
 
     pub fn release(&mut self) {
         self.approval.release();
         self.key = None;
+        self.pointer = false;
     }
 
     /// Tab moves between the buttons; Enter or Space on "İptal" cancels (true), held on
@@ -92,7 +98,13 @@ impl Hold {
     /// Where the sheet stands at `now`; a key let go since, or pressed again by a program,
     /// ends its hold.
     pub fn at(&mut self, now: Instant) -> Verdict {
-        if self.key.is_some_and(|key| !held(key)) {
+        self.at_with(now, BUTTON.load(Ordering::SeqCst) == REAL)
+    }
+
+    /// [`Hold::at`] with whether the user's own left button is down; a press posted to the
+    /// window holds no longer than the real button.
+    fn at_with(&mut self, now: Instant, button: bool) -> Verdict {
+        if self.key.is_some_and(|key| !held(key)) || (self.pointer && !button) {
             self.release();
         }
         self.approval.at(now)
@@ -125,6 +137,8 @@ static TAB: AtomicU8 = AtomicU8::new(UP);
 /// When the user's own last left-button press came, in [`GetTickCount64`] milliseconds; 0 for
 /// none, an injected one, or one a sheet already took.
 static CLICK: AtomicU64 = AtomicU64::new(0);
+/// The left button as the hooks last saw it.
+static BUTTON: AtomicU8 = AtomicU8::new(UP);
 /// How old a click may be when the sheet hears of it. A press message posted straight to the
 /// window passes no hook, so an older click of the user's elsewhere must not stand for it.
 const CLICK_FRESH_MS: u64 = 1_000;
@@ -210,7 +224,8 @@ fn hooks() {
         // Without the timer nothing would ever end the hooks.
         let timed = SetTimer(None, 0, 1000, None) != 0;
         loop {
-            let more = timed && GetMessageW(&mut msg, None, 0, 0).as_bool();
+            // -1 is an error, not a message.
+            let more = timed && GetMessageW(&mut msg, None, 0, 0).0 > 0;
             if !more || msg.message == WM_TIMER {
                 let mut watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
                 if !more || watched.0.is_none_or(|until| Instant::now() >= until) {
@@ -227,7 +242,7 @@ fn hooks() {
 
 /// Forgets what the hooks saw and marks their thread ended; called with the lock held.
 fn stop(watched: &mut (Option<Instant>, bool)) {
-    for slot in [&ENTER, &SPACE, &TAB] {
+    for slot in [&ENTER, &SPACE, &TAB, &BUTTON] {
         slot.store(UP, Ordering::SeqCst);
     }
     CLICK.store(0, Ordering::SeqCst);
@@ -235,17 +250,29 @@ fn stop(watched: &mut (Option<Instant>, bool)) {
 }
 
 unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0 && wparam.0 as u32 == WM_LBUTTONDOWN {
+    let message = wparam.0 as u32;
+    if code >= 0 && matches!(message, WM_LBUTTONDOWN | WM_LBUTTONUP) {
         // SAFETY: for WH_MOUSE_LL, lparam points to this struct.
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
         let injected = info.flags & LLMHF_INJECTED != 0;
-        // SAFETY: a plain query.
-        let at = if injected {
-            0
-        } else {
-            unsafe { GetTickCount64() }
-        };
-        CLICK.store(at, Ordering::SeqCst);
+        let down = message == WM_LBUTTONDOWN;
+        BUTTON.store(seen(down, injected), Ordering::SeqCst);
+        if down {
+            // Only the user's own click on one of Nyx's windows can be a press on the sheet.
+            // SAFETY: plain queries.
+            let ours = unsafe {
+                let mut pid = 0;
+                GetWindowThreadProcessId(WindowFromPoint(info.pt), Some(&mut pid));
+                pid == GetCurrentProcessId()
+            };
+            // SAFETY: a plain query.
+            let at = if !injected && ours {
+                unsafe { GetTickCount64() }
+            } else {
+                0
+            };
+            CLICK.store(at, Ordering::SeqCst);
+        }
     }
     // SAFETY: passes the event on unchanged.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -300,13 +327,29 @@ mod tests {
         hold.press_if(false, now);
         let later = now + nyx_kubra::approval::HOLD * 2;
         assert!(
-            matches!(hold.at(later), Verdict::Waiting { held, .. } if held == 0.0),
+            matches!(hold.at_with(later, true), Verdict::Waiting { held, .. } if held == 0.0),
             "an injected click does not hold"
         );
         hold.press_if(true, later);
         assert_eq!(
-            hold.at(later + nyx_kubra::approval::HOLD),
+            hold.at_with(later + nyx_kubra::approval::HOLD, true),
             Verdict::Approved
+        );
+    }
+
+    #[test]
+    fn a_pointer_hold_ends_when_the_real_button_is_up() {
+        let now = Instant::now();
+        let mut hold = Hold::new(now);
+        hold.press_if(true, now);
+        let half = now + nyx_kubra::approval::HOLD / 2;
+        assert!(matches!(hold.at_with(half, false), Verdict::Waiting { .. }));
+        assert!(
+            matches!(
+                hold.at_with(now + nyx_kubra::approval::HOLD, true),
+                Verdict::Waiting { held, .. } if held == 0.0
+            ),
+            "a posted press with the button up holds nothing"
         );
     }
 
