@@ -11,11 +11,12 @@ use crate::gate::{FRAME, Gate, HANGOVER_FRAMES, Vad};
 use crate::seda::Seda;
 use crate::silero;
 use crate::vosk::{Model, Recognition, Recognizer};
-use crate::wake::{Detector, Hit, WakeWord, hears};
+use crate::wake::{Detector, Hit, WakeWord, hears, sounds_like_nyx};
 use crate::whisper::{self, Server};
 use crate::{CommandAsr, Config, Event, Input, State, Trigger, VoiceError};
 
 const SAMPLES_PER_MS: usize = 16;
+const SAMPLES_PER_SEC: f64 = 16_000.0;
 const PREROLL: usize = 15;
 const MAX_UTTERANCE: usize = 8_000 * SAMPLES_PER_MS;
 const WAIT_FOR_COMMAND: Duration = Duration::from_secs(4);
@@ -568,17 +569,26 @@ impl Engine {
         let audio_time = Duration::from_millis(self.heard / SAMPLES_PER_MS as u64);
         // The wake grammar forces any speech into its few words: a noisy "Nyx" or a command came
         // out as "kübra" at 0.83 to 0.98, above her threshold. Free decoding of the same audio
-        // rarely hears her name then, so her privileged mode also needs it there.
+        // rarely hears her name then, so her privileged mode also needs it there. Plain talk
+        // ("müziği durdur") came out as "ni x" at 0.81 to 0.84 the same way, so Nyx needs free
+        // decoding to back her hit too.
         let (segment, base) = (&self.segment, self.segment_base);
         let verify = &mut asr.verify;
         let confirm = |hit: &Hit| {
-            hit.word != WakeWord::Kubra || {
-                let end = ((hit.end * 1000.0) as usize + CONFIRM_TAIL_MS) * SAMPLES_PER_MS;
-                let end = end.saturating_sub(base).min(segment.len());
-                let audio = &segment[end.saturating_sub(CONFIRM_HEAD)..end];
-                // Failures here only mean the name was not heard.
-                let _ = verify.accept(audio);
-                hears(WakeWord::Kubra, &verify.finish())
+            let end = ((hit.end * 1000.0) as usize + CONFIRM_TAIL_MS) * SAMPLES_PER_MS;
+            let end = end.saturating_sub(base).min(segment.len());
+            let audio = &segment[end.saturating_sub(CONFIRM_HEAD)..end];
+            // Free decoding keeps its own clock; this moves the hit onto it.
+            let shift = (verify.fed() as f64 - (base + end - audio.len()) as f64) / SAMPLES_PER_SEC;
+            let failed = verify.accept(audio).is_err();
+            let heard = verify.finish();
+            match hit.word {
+                // A failure only means her name was not heard.
+                WakeWord::Kubra => hears(WakeWord::Kubra, &heard),
+                // A failing decoder must not leave Nyx deaf: her grammar hit stands then, as before.
+                WakeWord::Nyx => {
+                    failed || sounds_like_nyx(&heard.words, hit.start + shift, hit.end + shift)
+                }
             }
         };
         let Some(hit) = asr.detector.pick(&recognition.words, audio_time, confirm) else {
@@ -1250,6 +1260,28 @@ mod tests {
         }
         println!("{heard:?}");
         assert!(!heard.contains(&WakeWord::Kubra), "{heard:?}");
+    }
+
+    #[test]
+    #[ignore = "needs libvosk.dll and the Turkish model under %LOCALAPPDATA%\\GearTech\\Nyx\\models"]
+    fn plain_talk_does_not_wake_nyx() {
+        let (events, received) = mpsc::channel();
+        let config = Config {
+            command: None,
+            ..Config::new().expect("config")
+        };
+        let mut engine = Engine::new(&config, events);
+        assert!(engine.asr.is_ok());
+        // The wake grammar alone heard "ni x" at 0.81 to 0.84 in this command said without her name.
+        let talk = wav(include_bytes!("../testdata/cmd_muzigi_durdur.wav"));
+        let nyx = wav(include_bytes!("../testdata/nyx_alone.wav"));
+        for lead in [300, 500, 777, 1000, 1250] {
+            assert_eq!(wakes_in(&mut engine, &received, &talk, lead, false), []);
+            assert_eq!(
+                wakes_in(&mut engine, &received, &nyx, lead, false),
+                [WakeWord::Nyx]
+            );
+        }
     }
 
     /// Faint steady noise that holds the energy gate open while Vosk and Silero hear silence.
