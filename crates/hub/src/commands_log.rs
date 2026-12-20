@@ -5,8 +5,8 @@
 
 use std::{
     cell::Cell,
-    fs::{self, OpenOptions},
-    io::{self, Write},
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{OnceLock, mpsc},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -22,6 +22,10 @@ const OLD: &str = "commands.1.jsonl";
 const NOTE_EVERY: Duration = Duration::from_secs(60);
 /// A transcript longer than this is cut; commands are a few words.
 const MAX_TEXT: usize = 500;
+/// How many of the newest commands the Asistan page shows.
+pub const SHOWN: usize = 200;
+/// The newest commands are read from at most this much of the file's end; a line is under 2 KB.
+const TAIL: u64 = 512 * 1024;
 
 /// Who chose the actions: the intent rules, a site name, the local model or a cloud CLI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +59,42 @@ impl Tier {
 enum Job {
     Line(String),
     Clear,
+    /// Reads the newest commands in order with the writes, so a clear or a new line is seen.
+    Read,
+}
+
+/// One logged command, as the Asistan page shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub time: u64,
+    pub text: String,
+    pub tier: String,
+    pub actions: Vec<String>,
+}
+
+/// The page's name for a tier, as it is written in the file.
+pub fn tier_label(tier: &str) -> &str {
+    match tier {
+        "rule" => "Kural",
+        "site" => "Site",
+        "qwen" => "Yerel model",
+        "agy" => "agy",
+        "claude" => "Claude",
+        "none" => "Anlaşılmadı",
+        "dropped" => "Yok sayıldı",
+        other => other,
+    }
+}
+
+/// How long ago `time` was at `now`, both in Unix seconds.
+pub fn age(now: u64, time: u64) -> String {
+    let secs = now.saturating_sub(time);
+    match secs {
+        0..60 => "az önce".to_owned(),
+        60..3600 => format!("{} dk önce", secs / 60),
+        3600..86_400 => format!("{} sa önce", secs / 3600),
+        _ => format!("{} gün önce", secs / 86_400),
+    }
 }
 
 thread_local! {
@@ -93,8 +133,10 @@ pub fn on() -> bool {
 pub fn record(text: &str, tier: Tier, actions: &[Action]) {
     #[cfg(test)]
     RECORDED.with_borrow_mut(|seen| seen.push((text.to_owned(), tier)));
-    if let Some(line) = line(on(), false, text, tier, actions, now()) {
-        send(Job::Line(line));
+    if let Some(line) = line(on(), false, text, tier, actions, now())
+        && send(Job::Line(line))
+    {
+        crate::shell::command_logged();
     }
 }
 
@@ -103,7 +145,14 @@ pub fn clear() {
     send(Job::Clear);
 }
 
-fn now() -> u64 {
+/// Reads the newest commands off the UI thread and hands them to the hub window.
+pub fn load() {
+    if !send(Job::Read) {
+        crate::shell::command_log_read(Err("klasör ya da yazıcı yok".into()));
+    }
+}
+
+pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -135,7 +184,8 @@ fn line(
     )
 }
 
-fn send(job: Job) {
+/// Whether `job` was queued.
+fn send(job: Job) -> bool {
     let writer = WRITER.get_or_init(|| {
         let dir = folder().ok()?;
         let (jobs, inbox) = mpsc::channel();
@@ -147,6 +197,13 @@ fn send(job: Job) {
                     let result = match job {
                         Job::Line(line) => append(&dir, &line, CAP),
                         Job::Clear => remove(&dir),
+                        Job::Read => {
+                            let read = recent(&dir, SHOWN).map_err(|e| e.to_string());
+                            let _ = slint::invoke_from_event_loop(move || {
+                                crate::shell::command_log_read(read);
+                            });
+                            Ok(())
+                        }
                     };
                     if let Err(e) = result
                         && noted.is_none_or(|at| at.elapsed() >= NOTE_EVERY)
@@ -161,10 +218,11 @@ fn send(job: Job) {
     });
     match writer {
         // The thread only ends with the process.
-        Some(writer) => {
-            let _ = writer.send(job);
+        Some(writer) => writer.send(job).is_ok(),
+        None => {
+            failed("klasör ya da yazıcı yok".into());
+            false
         }
-        None => failed("klasör ya da yazıcı yok".into()),
     }
 }
 
@@ -187,6 +245,52 @@ fn append(dir: &Path, line: &str, cap: u64) -> io::Result<()> {
     }
     let mut out = OpenOptions::new().create(true).append(true).open(&file)?;
     out.write_all(format!("{line}\n").as_bytes())
+}
+
+/// The newest `max` commands, newest first, from the end of the current file; lines that do not
+/// parse are skipped.
+fn recent(dir: &Path, max: usize) -> io::Result<Vec<Entry>> {
+    let mut file = match File::open(dir.join(FILE)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        file => file?,
+    };
+    let mut entries = tail(&mut file, max)?;
+    // Just after a rotation the older half still holds the newest of the rest.
+    if entries.len() < max
+        && let Ok(mut old) = File::open(dir.join(OLD))
+    {
+        entries.extend(tail(&mut old, max - entries.len())?);
+    }
+    Ok(entries)
+}
+
+/// The newest `max` commands of `file`, newest first, from its last [`TAIL`] bytes.
+fn tail(file: &mut File, max: usize) -> io::Result<Vec<Entry>> {
+    let start = file.metadata()?.len().saturating_sub(TAIL);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(TAIL).read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let mut lines = text.lines();
+    if start > 0 {
+        // Begins inside a line.
+        lines.next();
+    }
+    Ok(lines.rev().filter_map(entry).take(max).collect())
+}
+
+fn entry(line: &str) -> Option<Entry> {
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    Some(Entry {
+        time: value["time"].as_u64()?,
+        text: value["text"].as_str()?.to_owned(),
+        tier: value["tier"].as_str()?.to_owned(),
+        actions: value["actions"]
+            .as_array()?
+            .iter()
+            .filter_map(|a| a.as_str().map(str::to_owned))
+            .collect(),
+    })
 }
 
 fn remove(dir: &Path) -> io::Result<()> {
@@ -243,6 +347,66 @@ mod tests {
         assert_eq!(value["text"].as_str().map(str::len), Some(MAX_TEXT));
         assert_eq!(value["tier"], "none");
         assert_eq!(value["actions"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn the_newest_commands_come_first_and_bad_lines_are_skipped() {
+        let dir = std::env::temp_dir().join(format!("nyx-command-read-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(recent(&dir, 5).expect("no file is empty"), Vec::new());
+        for i in 0..4 {
+            let line = line(
+                true,
+                false,
+                &format!("komut {i}"),
+                Tier::Rule,
+                &[Action::Time],
+                i,
+            )
+            .expect("on");
+            append(&dir, &line, CAP).expect("append");
+        }
+        append(&dir, "{not json", CAP).expect("append");
+        let got = recent(&dir, 3).expect("read");
+        let texts: Vec<&str> = got.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(texts, ["komut 3", "komut 2", "komut 1"]);
+        assert_eq!(got[0].tier, "rule");
+        assert_eq!(got[0].actions, ["Time"]);
+        assert_eq!(got[0].time, 3);
+        // A file past the tail is read from inside a line, which is dropped.
+        let long = "x".repeat(MAX_TEXT);
+        let many = TAIL as usize / MAX_TEXT + 50;
+        for i in 0..many {
+            let line = line(true, false, &long, Tier::Qwen, &[], 10 + i as u64).expect("on");
+            append(&dir, &line, CAP).expect("append");
+        }
+        let got = recent(&dir, many).expect("read");
+        assert!(
+            !got.is_empty() && got.len() < many,
+            "read from inside the file"
+        );
+        assert_eq!(got[0].time, 10 + many as u64 - 1);
+        assert!(got.iter().all(|e| e.text == long));
+        // After a rotation the older half fills up the rest.
+        fs::rename(dir.join(FILE), dir.join(OLD)).expect("rotate");
+        let line = line(true, false, "yeni", Tier::Site, &[], 9_999).expect("on");
+        append(&dir, &line, CAP).expect("append");
+        let got = recent(&dir, 3).expect("read");
+        let times: Vec<u64> = got.iter().map(|e| e.time).collect();
+        assert_eq!(times, [9_999, 10 + many as u64 - 1, 10 + many as u64 - 2]);
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn ages_and_tiers_read_turkish() {
+        assert_eq!(age(100, 100), "az önce");
+        assert_eq!(age(100, 200), "az önce", "a clock set back is not negative");
+        assert_eq!(age(3600, 0), "1 sa önce");
+        assert_eq!(age(150, 0), "2 dk önce");
+        assert_eq!(age(3 * 86_400, 0), "3 gün önce");
+        assert_eq!(tier_label("qwen"), "Yerel model");
+        assert_eq!(tier_label("dropped"), "Yok sayıldı");
+        assert_eq!(tier_label("yeni"), "yeni");
     }
 
     #[test]

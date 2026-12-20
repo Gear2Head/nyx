@@ -3,14 +3,15 @@
 
 use std::{cell::RefCell, collections::BTreeMap, time::Duration};
 
+use lantern_core::engine::LinkState;
 use nyx_light::{
     app::{self, App},
-    ui::{AppWindow, Hub, Kubra, SiteRow, VoiceRow},
+    ui::{AppWindow, Hub, Kubra, LogRow, SiteRow, VoiceRow},
 };
-use slint::{CloseRequestResponse, ComponentHandle, ModelRc, Timer, VecModel};
+use slint::{CloseRequestResponse, Color, ComponentHandle, ModelRc, Timer, VecModel};
 
 use crate::{
-    cloud, island,
+    cloud, commands_log, island,
     settings::{self, Skin, Source},
     site, speech, spotify,
     tray::{Checks, Command},
@@ -18,6 +19,9 @@ use crate::{
 };
 
 pub const LIGHT_PAGE: i32 = 1;
+const HUB_PAGE: i32 = 0;
+const ASSISTANT_PAGE: i32 = 2;
+const MEDIA_PAGE: i32 = 3;
 
 /// How often Nyx looks whether Lantern has given the light back.
 const LANTERN_CHECK: Duration = Duration::from_secs(3);
@@ -100,6 +104,7 @@ pub fn open(page: Option<i32>) {
 /// Frees the whole window. The light goes on.
 pub fn close() {
     let Some(window) = WINDOW.take() else { return };
+    island::watch_apps(false);
     // Nothing is left to hide if this fails, because the window is dropped next.
     let _ = window.hide();
     app::with(App::detach);
@@ -125,6 +130,8 @@ fn bind(window: &AppWindow) {
         let hub = window.global::<Hub>();
         hub.set_island(island::enabled());
         hub.set_island_note(result.err().unwrap_or_else(island::note).into());
+        // A new island reads the apps only if told the Medya page shows them.
+        show_page(&window);
     });
     hub.set_mascot(i32::from(island::girl()));
     let weak = window.as_weak();
@@ -151,8 +158,38 @@ fn bind(window: &AppWindow) {
     hub.on_download_voice(voice::download);
     crate::kubra::bind(&window.global::<Kubra>());
     hub.on_set_command_log(voice::set_command_log);
-    hub.on_clear_command_log(voice::clear_command_log);
+    hub.on_clear_command_log(|| {
+        voice::clear_command_log();
+        command_logged();
+    });
     hub.on_open_command_log(voice::open_command_log);
+    hub.on_load_command_log(command_logged);
+    hub.on_toggle_light(|| {
+        app::with(App::toggle_power);
+    });
+    let press = |f: fn(&nyx_light::ui::Island)| {
+        move || {
+            island::with_island(f);
+        }
+    };
+    hub.on_media_previous(press(|i| i.invoke_previous()));
+    hub.on_media_toggle(press(|i| i.invoke_play_pause()));
+    hub.on_media_next(press(|i| i.invoke_next()));
+    // The island shows the change at once; the page copies it from there.
+    hub.on_set_volume(|percent| {
+        island::with_island(|i| i.invoke_set_volume(percent));
+        media_changed();
+    });
+    hub.on_set_app_volume(|row, percent| {
+        island::with_island(|i| i.invoke_set_app_volume(row, percent));
+        media_changed();
+    });
+    hub.on_mute_app(|row| {
+        island::with_island(|i| i.invoke_mute_app(row));
+        media_changed();
+    });
+    hub.on_spotify_playlists(spotify::load_playlists);
+    hub.on_play_playlist(spotify::play_playlist);
     show_clip(&hub);
     hub.on_set_clip(nyx_clip::set_enabled);
     hub.on_set_clip_paused(nyx_clip::set_paused);
@@ -235,6 +272,123 @@ fn bind(window: &AppWindow) {
     });
 }
 
+/// What plays, the volume or the mixer changed; the Hub and Medya pages show it.
+pub fn media_changed() {
+    if let Some(window) = window() {
+        let hub = window.global::<Hub>();
+        if matches!(hub.get_page(), HUB_PAGE | MEDIA_PAGE) {
+            show_media(&hub);
+        }
+    }
+}
+
+/// The light refreshed; the Hub page shows it.
+pub fn light_changed() {
+    if let Some(window) = window() {
+        let hub = window.global::<Hub>();
+        if hub.get_page() == HUB_PAGE {
+            show_light(&hub);
+        }
+    }
+}
+
+/// A command was logged or the log cleared; the Asistan page reads it again.
+pub fn command_logged() {
+    if let Some(window) = window()
+        && window.global::<Hub>().get_page() == ASSISTANT_PAGE
+    {
+        commands_log::load();
+    }
+}
+
+/// The newest commands, read off the UI thread; newest first.
+pub fn command_log_read(read: Result<Vec<commands_log::Entry>, String>) {
+    let Some(window) = window() else { return };
+    let hub = window.global::<Hub>();
+    let now = commands_log::now();
+    match read {
+        Ok(entries) => {
+            let rows: Vec<LogRow> = entries
+                .into_iter()
+                .map(|e| {
+                    let mut detail = format!(
+                        "{} · {}",
+                        commands_log::age(now, e.time),
+                        commands_log::tier_label(&e.tier)
+                    );
+                    if !e.actions.is_empty() {
+                        detail.push_str(" · ");
+                        // The action's name, not its Rust payload.
+                        let names: Vec<&str> = e
+                            .actions
+                            .iter()
+                            .map(|a| a.split(['(', ' ', '{']).next().unwrap_or(a))
+                            .collect();
+                        detail.push_str(&names.join(", "));
+                    }
+                    LogRow {
+                        text: e.text.into(),
+                        detail: detail.into(),
+                    }
+                })
+                .collect();
+            hub.set_log_rows(ModelRc::new(VecModel::from(rows)));
+            hub.set_log_note("".into());
+        }
+        Err(e) => hub.set_log_note(format!("Komut kaydı okunamadı: {e}").into()),
+    }
+}
+
+/// The light at a glance, or that Lantern holds it.
+fn show_light(hub: &Hub) {
+    let glance = app::with(|app| {
+        let snap = app.light.snapshot();
+        let devices = &snap.devices;
+        let any = |wanted: &[LinkState]| devices.iter().any(|d| wanted.contains(&d.state));
+        let ready = any(&[LinkState::Ready]);
+        let connecting = any(&[LinkState::Connecting, LinkState::Reconnecting]);
+        (ready, connecting, nyx_light::glance(app))
+    });
+    let Some((ready, connecting, glance)) = glance else {
+        hub.set_light_ready(false);
+        hub.set_light_mode("Lantern uygulamasında açık".into());
+        hub.set_light_lit(false);
+        return;
+    };
+    hub.set_light_ready(ready);
+    hub.set_light_connecting(connecting);
+    hub.set_light_on(glance.on);
+    hub.set_light_mode(glance.mode.into());
+    hub.set_light_lit(glance.color.is_some());
+    if let Some([r, g, b]) = glance.color {
+        hub.set_light_color(Color::from_rgb_u8(r, g, b));
+    }
+}
+
+/// Copies what the island knows about media; without the island nothing is known.
+fn show_media(hub: &Hub) {
+    let known = island::with_island(|i| {
+        hub.set_media(i.get_media());
+        hub.set_media_failed(i.get_media_failed());
+        hub.set_title(i.get_title());
+        hub.set_artist(i.get_artist());
+        hub.set_art(i.get_art());
+        hub.set_has_art(i.get_has_art());
+        hub.set_playing(i.get_playing());
+        hub.set_can_previous(i.get_can_previous());
+        hub.set_can_toggle(i.get_can_toggle());
+        hub.set_can_next(i.get_can_next());
+        hub.set_volume(i.get_volume());
+        hub.set_apps(i.get_apps());
+    });
+    if known.is_none() {
+        hub.set_media(false);
+        hub.set_media_failed(false);
+        hub.set_volume(-1);
+        hub.set_apps(ModelRc::default());
+    }
+}
+
 /// The voice engine's state changed; the settings page shows it if the window is open.
 pub fn voice_changed() {
     if let Some(window) = window() {
@@ -309,6 +463,14 @@ fn show_voice(hub: &Hub) {
     hub.set_spotify_id(spotify::client_id().into());
     hub.set_spotify_redirect(nyx_spotify::REDIRECT_URI.into());
     hub.set_spotify_status(spotify::status().into());
+    hub.set_spotify_connected(nyx_spotify::connected());
+    let (lists, busy, note) = spotify::playlists();
+    let lists: Vec<slint::SharedString> = lists.into_iter().map(Into::into).collect();
+    hub.set_playlists(ModelRc::new(VecModel::from(lists)));
+    hub.set_playlists_busy(busy);
+    hub.set_playlist_note(note.into());
+    hub.set_recognizer(voice::recognizer().into());
+    hub.set_local_model(voice::local_model());
 }
 
 fn show_sites(hub: &Hub, note: &str) {
@@ -334,8 +496,19 @@ fn keep_sites(sites: BTreeMap<String, String>) -> Result<(), String> {
 
 /// The light pages stay attached with their drafts while the window lives; hidden, they rest.
 fn show_page(window: &AppWindow) {
-    let shown = window.global::<Hub>().get_page() == LIGHT_PAGE;
-    app::with(|app| app.show(shown));
+    let hub = window.global::<Hub>();
+    let page = hub.get_page();
+    app::with(|app| app.show(page == LIGHT_PAGE));
+    island::watch_apps(page == MEDIA_PAGE);
+    match page {
+        HUB_PAGE => {
+            show_light(&hub);
+            show_media(&hub);
+        }
+        ASSISTANT_PAGE => commands_log::load(),
+        MEDIA_PAGE => show_media(&hub),
+        _ => {}
+    }
 }
 
 pub fn tray_checks() -> Checks {

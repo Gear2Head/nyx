@@ -609,6 +609,16 @@ pub fn play_search(query: &str) -> Result<String, Error> {
 
 /// Plays the user's own playlist whose name is closest to `name`, and returns its name.
 pub fn play_playlist(name: &str) -> Result<String, Error> {
+    let lists = playlists()?;
+    let names: Vec<&str> = lists.iter().map(|(n, _)| n.as_str()).collect();
+    let best = best_match(name, &names).ok_or_else(|| other("Bu adla bir çalma listen yok."))?;
+    let (name, uri) = &lists[best];
+    play_uri(uri)?;
+    Ok(name.clone())
+}
+
+/// The user's own playlists as name and URI, at most `MAX_PAGES` pages of 50.
+pub fn playlists() -> Result<Vec<(String, String)>, Error> {
     let mut lists = Vec::new();
     for page in 0..MAX_PAGES {
         let (_, json) = api(
@@ -625,11 +635,15 @@ pub fn play_playlist(name: &str) -> Result<String, Error> {
             break;
         }
     }
-    let names: Vec<&str> = lists.iter().map(|(n, _)| n.as_str()).collect();
-    let best = best_match(name, &names).ok_or_else(|| other("Bu adla bir çalma listen yok."))?;
-    let (name, uri) = &lists[best];
-    start(&json!({ "context_uri": uri }))?;
-    Ok(name.clone())
+    Ok(lists)
+}
+
+/// Plays the playlist `uri`, one that [`playlists`] gave.
+pub fn play_uri(uri: &str) -> Result<(), Error> {
+    if !uri.starts_with("spotify:playlist:") {
+        return Err(other("Geçersiz çalma listesi."));
+    }
+    start(&json!({ "context_uri": uri }))
 }
 
 /// Starts `body` on the active device, or on the first one that is open but idle, such as
