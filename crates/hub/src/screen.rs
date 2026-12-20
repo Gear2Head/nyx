@@ -382,6 +382,9 @@ fn received_bad(why: &str) {
 
 /// The child asks; the island's sheet shows the question, or it is refused when it cannot.
 fn ask(id: u32, text: &str) {
+    if with(|s| matches!(s.stage, Stage::Asking { .. })) {
+        return received_bad("ikinci soru, ilki yanıtlanmadan");
+    }
     let asking = with(|s| matches!(s.stage, Stage::Running { stopping: None }));
     if !asking {
         // A question while stopping or already asking is refused.

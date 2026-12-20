@@ -419,6 +419,7 @@ fn serve_one(
             &|| false,
         )?;
         let goal = goal.trim();
+        crate::overlay::arm();
         overlay.begin(&format!("Nyxfall: {goal}"));
         let mut host = Console {
             overlay,

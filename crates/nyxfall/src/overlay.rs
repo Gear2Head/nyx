@@ -71,8 +71,9 @@ impl Overlay {
 
     /// Shows the glow, with `text` on a label unless it is empty, and starts listening for the
     /// user's stop.
+    /// The stop flag is not reset here: [`arm`] does that when a goal is taken, so a stop that
+    /// comes in between is kept.
     pub fn begin(&self, text: &str) {
-        STOP.store(false, Ordering::SeqCst);
         self.say(text);
         post(self.0, SHOW);
     }
@@ -117,6 +118,11 @@ impl Overlay {
         });
         answer == IDYES && !self.stopped()
     }
+}
+
+/// Clears an earlier stop for a new goal; called as the goal is taken.
+pub fn arm() {
+    STOP.store(false, Ordering::SeqCst);
 }
 
 /// Stops the run from any thread, as Esc does.

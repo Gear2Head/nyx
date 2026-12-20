@@ -59,6 +59,12 @@ const DENIED: &[&str] = &[
     "task scheduler",
     "gorev zamanlayicisi",
     "git bash",
+    // Its address bar runs commands; its shortcut points at a shell item, not a program.
+    "file explorer",
+    "explorer",
+    "dosya gezgini",
+    "this pc",
+    "bu bilgisayar",
     "developer command prompt",
     "developer powershell",
 ];
@@ -108,9 +114,75 @@ const DENIED_WORDS: &[&str] = &[
     "kaldir",
 ];
 
+/// Start menu folders of system and developer tools; nothing in them is opened.
+const DENIED_FOLDERS: &[&str] = &[
+    "administrative tools",
+    "windows tools",
+    "system tools",
+    "visual studio tools",
+    "command prompt",
+];
+
+/// Programs a shortcut may not start: shells, script hosts and system consoles, whatever the
+/// shortcut is called. Only `.exe` targets are opened at all.
+const DENIED_TARGETS: &[&str] = &[
+    "cmd.exe",
+    "powershell.exe",
+    "powershell_ise.exe",
+    "pwsh.exe",
+    "wt.exe",
+    "windowsterminal.exe",
+    "conhost.exe",
+    "bash.exe",
+    "wsl.exe",
+    "wslhost.exe",
+    "node.exe",
+    "python.exe",
+    "pythonw.exe",
+    "py.exe",
+    "wscript.exe",
+    "cscript.exe",
+    "mshta.exe",
+    "rundll32.exe",
+    "regsvr32.exe",
+    "mmc.exe",
+    "control.exe",
+    "explorer.exe",
+    "msiexec.exe",
+    "regedit.exe",
+    "taskmgr.exe",
+    "msconfig.exe",
+    "mdsched.exe",
+    "psql.exe",
+    "java.exe",
+    "javaw.exe",
+];
+
 /// Whether `key` (from [`key`]) names a shell, an uninstaller or a system tool.
 fn denied(key: &str) -> bool {
-    DENIED.contains(&key) || key.split(' ').any(|word| DENIED_WORDS.contains(&word))
+    DENIED.contains(&key)
+        || key.split(' ').any(|word| DENIED_WORDS.contains(&word))
+        || DENIED_FOLDERS.iter().any(|folder| key.contains(folder))
+}
+
+/// A shortcut's name or path in [`key`]'s form, with an apostrophe as a space: "Steam'i
+/// Kaldır" stays "steam i kaldir", so its suffix is not cut away.
+fn plain(name: &str) -> String {
+    key(&name.replace(['\'', '’'], " "))
+}
+
+/// Whether a shortcut that starts `target` with `arguments` may be opened: an `.exe` that is no
+/// shell or script host. An empty target is a Store app, which only its name can deny.
+fn target_allowed(target: &str, arguments: &str) -> bool {
+    if target.is_empty() {
+        return arguments.is_empty();
+    }
+    let program = target
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    program.ends_with(".exe") && !DENIED_TARGETS.contains(&program.as_str())
 }
 
 /// The built-in program for `key`, if it names one.
@@ -162,6 +234,11 @@ pub fn resolve(name: &str) -> Result<App, String> {
         }
     }
     pick(&wanted, &found)
+        .filter(|path| match link_target(path) {
+            Ok((target, arguments)) => target_allowed(&target, &arguments),
+            // A shortcut that cannot be read is not opened.
+            Err(_) => false,
+        })
         .map(|path| App {
             name: path
                 .file_stem()
@@ -171,16 +248,45 @@ pub fn resolve(name: &str) -> Result<App, String> {
         .ok_or_else(|| format!("\"{name}\" adlı bir uygulama bulunamadı"))
 }
 
-/// The one shortcut whose name is `wanted`; a denied target name is skipped too.
+/// The one shortcut whose name is `wanted`; one in a denied folder or with a denied word in its
+/// path is skipped.
 fn pick<'a>(wanted: &str, shortcuts: &'a [PathBuf]) -> Option<&'a Path> {
     shortcuts
         .iter()
         .filter(|p| {
             p.file_stem()
-                .is_some_and(|s| key(&s.to_string_lossy()) == wanted)
+                .is_some_and(|s| plain(&s.to_string_lossy()) == wanted)
         })
-        .find(|p| !denied(&key(&p.to_string_lossy())))
+        .find(|p| !denied(&plain(&p.to_string_lossy())))
         .map(PathBuf::as_path)
+}
+
+/// The program a shortcut starts and its arguments. Needs COM on the calling thread.
+fn link_target(path: &Path) -> Result<(String, String), String> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ,
+    };
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::Interface;
+    let mut target = [0u16; 1024];
+    let mut arguments = [0u16; 1024];
+    // SAFETY: COM calls on owned buffers whose lengths go with them.
+    unsafe {
+        let link: IShellLinkW =
+            CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
+        link.cast::<IPersistFile>()
+            .and_then(|file| file.Load(&HSTRING::from(path.as_os_str()), STGM_READ))
+            .map_err(|e| e.to_string())?;
+        link.GetPath(&mut target, std::ptr::null_mut(), 0)
+            .map_err(|e| e.to_string())?;
+        link.GetArguments(&mut arguments)
+            .map_err(|e| e.to_string())?;
+    }
+    let text = |buf: &[u16]| {
+        let len = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+        String::from_utf16_lossy(&buf[..len])
+    };
+    Ok((text(&target), text(&arguments)))
 }
 
 /// The `.lnk` files under `dir`, bounded in depth and count.
@@ -331,5 +437,43 @@ mod tests {
         assert_eq!(pick("spot", &links), None, "no partial names");
         // Reaching a shell through its folder is refused by the path too.
         assert_eq!(pick("windows powershell", &links), None);
+        let tools: Vec<PathBuf> = [
+            r"C:\Start\Programs\Steam\Steam'i Kaldır.lnk",
+            r"C:\Start\Programs\Administrative Tools\Memory Diagnostics Tool.lnk",
+            r"C:\Start\Programs\Visual Studio 2022\Visual Studio Tools\Developer Command Prompt for VS 2022.lnk",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        assert_eq!(pick("steam", &tools), None, "an uninstaller is not Steam");
+        assert_eq!(pick("memory diagnostics tool", &tools), None);
+        assert_eq!(
+            pick(&key("Developer Command Prompt for VS 2022"), &tools),
+            None
+        );
+    }
+
+    #[test]
+    fn only_plain_programs_are_started_by_a_shortcut() {
+        assert!(target_allowed(r"C:\Program Files\Spotify\Spotify.exe", ""));
+        assert!(target_allowed(
+            r"C:\Program Files\Steam\steam.exe",
+            "-silent"
+        ));
+        assert!(target_allowed("", ""), "a Store app");
+        for (target, arguments) in [
+            (r"C:\Windows\System32\cmd.exe", "/k vcvars64.bat"),
+            (r"C:\Program Files\nodejs\node.exe", ""),
+            (r"C:\Windows\explorer.exe", ""),
+            (
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                "",
+            ),
+            (r"C:\Tools\install.bat", ""),
+            (r"C:\Windows\System32\mmc.exe", "compmgmt.msc"),
+            ("", "--something"),
+        ] {
+            assert!(!target_allowed(target, arguments), "{target} {arguments}");
+        }
     }
 }

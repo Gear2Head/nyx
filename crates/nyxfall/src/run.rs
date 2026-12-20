@@ -53,6 +53,8 @@ pub fn run(
     let mut asked = Duration::ZERO;
     let mut target: Option<guard::Win> = None;
     let mut history: Vec<String> = Vec::new();
+    // Text typed without asking since the last approval.
+    let mut typed: Option<String> = None;
     let stopped = || End::Stopped("kullanıcı durdurdu".into());
     loop {
         let done = history.len() as u32;
@@ -121,11 +123,17 @@ pub fn run(
                     "\"{}\" penceresine tıklayıp yazsın mı? Bu pencere için bir daha sorulmaz.",
                     title(window.hwnd)
                 ),
-                other => format!(
-                    "\"{}\": {} yapılsın mı?",
-                    title(window.hwnd),
-                    describe(other)
-                ),
+                // A key such as Enter acts on what was typed without asking; that text is shown.
+                other => {
+                    let typed = typed
+                        .as_deref()
+                        .map_or_else(String::new, |t| format!(" (yazılan: \"{t}\")"));
+                    format!(
+                        "\"{}\": {}{typed} yapılsın mı?",
+                        title(window.hwnd),
+                        describe(other)
+                    )
+                }
             };
             let asking = Instant::now();
             let yes = host.approve(&question);
@@ -136,6 +144,7 @@ pub fn run(
             if !yes {
                 return End::Stopped("onay verilmedi".into());
             }
+            typed = None;
             if matches!(step, Step::Click { .. }) {
                 target = Some(window);
             }
@@ -169,6 +178,9 @@ pub fn run(
         };
         if let Err(why) = sent {
             return End::Failed(why);
+        }
+        if let Step::Type(text) = &step {
+            typed = Some(text.chars().take(60).collect());
         }
         history.push(model_note(&step, &frame));
         if !settle(SETTLE, overlay) {

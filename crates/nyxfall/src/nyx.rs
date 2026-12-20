@@ -104,6 +104,10 @@ pub fn serve(owner: Option<u32>) -> Result<(), String> {
             match parse(&line) {
                 // Nyx sends one goal at a time; a second one meanwhile is dropped.
                 Ok(In::Goal { goal, model }) => {
+                    // Cleared here, not as the run begins, so a stop right after it counts.
+                    if !BUSY.load(Ordering::SeqCst) {
+                        overlay::arm();
+                    }
                     if goals.try_send((goal.trim().to_owned(), model)).is_err() {
                         emit(&Out::Note {
                             text: "Bir hedef zaten çalışıyor; yenisi alınmadı.",
@@ -128,6 +132,8 @@ pub fn serve(owner: Option<u32>) -> Result<(), String> {
         std::process::exit(0);
     });
     let mut server: Option<Loaded> = None;
+    // Question ids stay unique for the whole process, so no answer fits a later goal.
+    let mut asked = 0;
     for (goal, model) in goal_rx {
         BUSY.store(true, Ordering::SeqCst);
         // The glow and Esc are there from the start, the model's load included.
@@ -152,7 +158,7 @@ pub fn serve(owner: Option<u32>) -> Result<(), String> {
             let mut host = Island {
                 overlay: &overlay,
                 answers: &answer_rx,
-                asked: 0,
+                asked: &mut asked,
                 owner,
             };
             run::run(&goal, running, &overlay, &uia, &mut host)
@@ -181,7 +187,7 @@ pub fn fail(why: &str) {
 struct Island<'a> {
     overlay: &'a Overlay,
     answers: &'a Receiver<(u32, bool)>,
-    asked: u32,
+    asked: &'a mut u32,
     owner: Option<u32>,
 }
 
@@ -195,8 +201,8 @@ impl Host for Island<'_> {
     }
 
     fn approve(&mut self, question: &str) -> bool {
-        self.asked += 1;
-        let id = self.asked;
+        *self.asked += 1;
+        let id = *self.asked;
         emit(&Out::Ask { id, text: question });
         let start = Instant::now();
         self.overlay.asking(|| {
