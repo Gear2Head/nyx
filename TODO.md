@@ -95,9 +95,9 @@ Last updated: 2026-12-19. `main` passes all checks: fmt, clippy `-D warnings`, `
   - compare Holo2-4B with UI-TARS-1.5-7B; Holo2 needs an mmproj file;
   - load VRAM first; keep the model loaded 5 min after the last command; a "kapan" command unloads it.
   - Built and merged (`crates/nyxfall`, UI-TARS default, Holo2 when VRAM is short). Still to do:
-    - [ ] Started from Nyx by voice ("Nyx, ekranda …"); one app for the user, separate process underneath.
-    - [ ] First live run failed: for "Not Defteri'ni aç" it typed its own command line into the terminal. Add an app-launch action or hint, hide the launching console, never type into its own console.
-    - [ ] **Interface redesign:** the user finds the current look very poor (red frame, step text, MessageBox approvals). Move it into the island in Nyx's style: a progress pill with step text, the approval inside the island instead of a MessageBox, a calm edge glow instead of the red frame, a clear stop hint (Esc).
+    - [x] Started from Nyx by voice ("Nyx, ekranda …" / "bilgisayarda …"): `nyxfall.exe --nyx` as a child in a job, JSON lines over stdin/stdout; "dur" stops, "kapan" unloads, the model stays 5 min. Needs a live test.
+    - [x] First live run failed (typed its own command line into the terminal): an `open` action (built-in apps and Start menu shortcuts only, shells refused), the console minimised before the first screenshot, no input into any console or terminal. Needs a live test.
+    - [x] **Interface redesign:** the step and progress in the voice pill with "Esc ile durdur", the approval on the island's sheet ("EKRAN · ONAY"), a calm accent glow at the edges instead of the red frame. Needs a live look.
 - [ ] Command log (transcript, chosen command, correction; never audio) that can be turned off and deleted. Later, a LoRA fine-tune of a 1.5B model on it.
 - [ ] Final full audit and benchmarks.
 
@@ -108,6 +108,6 @@ Last updated: 2026-12-19. `main` passes all checks: fmt, clippy `-D warnings`, `
 
 ## Desktop shortcuts (rule)
 - `Desktop\Nyx.lnk` points to `C:\Projects\nyx\target\release\nyx.exe`. `Desktop\Lantern of Magic.lnk` points to `...\Lantern of Magic by GearTech\desktop\target\release\lantern.exe`.
-- After each merge, rebuild the real release build with `cargo build --release -p nyx`. The shortcut then opens the new version on its own, with no uninstall or reinstall.
+- After each merge, rebuild the real release build with `cargo build --release -p nyx -p nyxfall` (Nyx starts `nyxfall.exe` from its own folder). The shortcut then opens the new version on its own, with no uninstall or reinstall.
 - Build test and fake-light builds ONLY with `--target-dir target/test`. A build in `target/release` would overwrite the exe behind the shortcut with the fake version.
 - While the app is open, Windows locks the exe. Close it before you build.

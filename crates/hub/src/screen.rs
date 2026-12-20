@@ -1,0 +1,743 @@
+//! The screen agent from Nyx. "Ekranda …" or "Bilgisayarda …" starts `nyxfall.exe --nyx` (next
+//! to nyx.exe) on demand and hands it the goal; it runs as a child in a kill-on-close job, so a
+//! crash or its VRAM stays apart from Nyx. Its steps show in the voice pill with progress and the
+//! stop hint, its approvals on the island's sheet, where only a held "Onayla" approves and voice
+//! can only cancel. "Dur", İptal or Esc stops a task; the model stays loaded five minutes after
+//! the last one, and "kapan" unloads it at once.
+//!
+//! Every line from the child is checked here: one JSON event of a known kind, bounded in length
+//! and count, in an order that fits the task. Anything else ends the child.
+
+use std::{
+    cell::RefCell,
+    io::{BufRead, BufReader, Read, Write},
+    process::{Child, ChildStdin, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use nyx_kubra::approval::Verdict;
+use nyx_light::ui::NyxState;
+use nyx_voice::job::{self, Job};
+use serde::Deserialize;
+use slint::{Timer, TimerMode};
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+use crate::{hold::Hold, island, voice};
+
+/// Words that start a task when they open the sentence.
+const TRIGGERS: &[&str] = &["ekranda", "bilgisayarda"];
+/// Words that stop a running task.
+const STOP_WORDS: &[&str] = &["dur", "durdur", "kapan", "iptal", "vazgec", "yeter"];
+/// Words that cancel its approval; voice can do nothing else there.
+const CANCEL_WORDS: &[&str] = &["iptal", "vazgec", "dur", "hayir"];
+/// The longest goal nyxfall takes.
+const MAX_GOAL: usize = 300;
+/// The longest line read from the child, its text and how many lines one task may send.
+const MAX_LINE: u64 = 4096;
+const MAX_TEXT: usize = 600;
+const MAX_LINES: u32 = 200;
+/// The most steps a task may claim to have.
+const MAX_STEPS: u32 = 50;
+/// The model stays loaded this long after the last task.
+const IDLE: Duration = Duration::from_secs(5 * 60);
+/// A child that does not stop this long after being told is ended.
+const STOP_GRACE: Duration = Duration::from_secs(3);
+/// RAM per process in the job; llama-server keeps its weights in VRAM.
+const RAM_LIMIT: usize = 8 << 30;
+const TICK: Duration = Duration::from_millis(50);
+/// A task silent this long is taken as hung: the model's first load (180 s) and one answer
+/// (60 s) with room to spare.
+const WATCHDOG: Duration = Duration::from_secs(300);
+
+/// One line from the child, as [`parse`] checked it.
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(tag = "event", rename_all = "lowercase", deny_unknown_fields)]
+enum Event {
+    Step { n: u32, of: u32, text: String },
+    Note { text: String },
+    Ask { id: u32, text: String },
+    End { ok: bool, text: String },
+}
+
+/// What the reader thread reports.
+enum Message {
+    Event(Event),
+    /// A line that broke the rules; the child is ended.
+    Bad(String),
+    /// Its output closed: it exited or crashed.
+    Gone,
+}
+
+#[derive(Default)]
+enum Stage {
+    #[default]
+    Idle,
+    Running {
+        /// Since when the child was told to stop.
+        stopping: Option<Instant>,
+    },
+    Asking {
+        id: u32,
+        hold: Hold,
+    },
+}
+
+struct Proc {
+    child: Child,
+    stdin: ChildStdin,
+    /// Closing the job ends the child and its llama-server.
+    job: Option<Job>,
+}
+
+impl Drop for Proc {
+    fn drop(&mut self) {
+        // The job goes first and kills everything in it, so the wait below cannot hang.
+        drop(self.job.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[derive(Default)]
+struct State {
+    proc: Option<Proc>,
+    stage: Stage,
+    /// Messages of an earlier child are ignored.
+    generation: u64,
+    /// When the running task last sent a line, for the watchdog.
+    last: Option<Instant>,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::default();
+    static TICKER: Timer = Timer::default();
+    static UNLOAD: Timer = Timer::default();
+}
+
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    STATE.with_borrow_mut(f)
+}
+
+/// The goal in a sentence that opens with a trigger word, as said; `None` for any other sentence
+/// or one with fewer than two words after the trigger.
+pub fn goal(text: &str) -> Option<&str> {
+    let text = text.trim_start();
+    let first = text.split_whitespace().next()?;
+    let word = nyx_intent::fold(first);
+    if !TRIGGERS.contains(&word.as_str()) {
+        return None;
+    }
+    let rest =
+        text[first.len()..].trim_matches(|c: char| c.is_whitespace() || ",.:;!?".contains(c));
+    (rest.split_whitespace().count() >= 2).then_some(rest)
+}
+
+fn has_word(text: &str, words: &[&str]) -> bool {
+    nyx_intent::fold(text)
+        .split_whitespace()
+        .any(|word| words.contains(&word))
+}
+
+/// Whether the screen agent took `text`: a stop or a cancel for what it does, "kapan" to unload
+/// it, or a new goal. Anything else goes on to the other commands.
+pub fn heard(text: &str) -> bool {
+    enum Now {
+        Idle(bool),
+        Running,
+        Asking,
+    }
+    let now = with(|s| match s.stage {
+        Stage::Idle => Now::Idle(s.proc.is_some()),
+        Stage::Running { .. } => Now::Running,
+        Stage::Asking { .. } => Now::Asking,
+    });
+    match now {
+        Now::Asking => {
+            if has_word(text, CANCEL_WORDS) {
+                cancel("ses");
+            }
+            return true;
+        }
+        // "Kapan" ends the task and the model at once; the other stop words let it stop itself.
+        Now::Running if has_word(text, STOP_WORDS) && nyx_intent::fold(text) != "kapan" => {
+            stop();
+            return true;
+        }
+        Now::Idle(true) | Now::Running if nyx_intent::fold(text) == "kapan" => {
+            unload();
+            voice::show(NyxState::Happy, "Ekran modeli kapatıldı.", true);
+            return true;
+        }
+        _ => {}
+    }
+    let Some(goal) = goal(text) else {
+        return false;
+    };
+    start(goal);
+    true
+}
+
+fn start(goal: &str) {
+    if !with(|s| matches!(s.stage, Stage::Idle)) {
+        return voice::show(NyxState::Error, "Ekranda zaten bir iş sürüyor.", true);
+    }
+    if goal.chars().count() > MAX_GOAL || goal.chars().any(char::is_control) {
+        return voice::show(NyxState::Error, "Bu hedef çok uzun.", true);
+    }
+    if island::covered_now() {
+        return voice::show(NyxState::Error, "Tam ekranda ekran ajanı çalışmaz.", true);
+    }
+    if !island::enabled() {
+        return voice::show(NyxState::Error, "Onay için dinamik adayı aç.", true);
+    }
+    UNLOAD.with(Timer::stop);
+    if with(|s| s.proc.is_none()) {
+        match spawn() {
+            Ok(proc) => with(|s| s.proc = Some(proc)),
+            Err(why) => return voice::show(NyxState::Error, &why, true),
+        }
+    }
+    let line = serde_json::json!({"cmd": "goal", "goal": goal}).to_string();
+    if !send(&line) {
+        unload();
+        return voice::show(NyxState::Error, "Ekran ajanı başlamadı.", true);
+    }
+    with(|s| {
+        s.stage = Stage::Running { stopping: None };
+        s.last = Some(Instant::now());
+    });
+    island::task(Some(0.0));
+    ticking();
+    voice::show(NyxState::Thinking, "Ekran ajanı hazırlanıyor…", false);
+}
+
+/// Starts the child with its output read on a thread.
+fn spawn() -> Result<Proc, String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name("nyxfall.exe");
+    if !exe.is_file() {
+        return Err("Ekran ajanı (nyxfall.exe) kurulu değil.".into());
+    }
+    let mut command = Command::new(&exe);
+    command
+        .args(["--nyx", "--owner", &std::process::id().to_string()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let (mut child, job) = job::spawn(&mut command, CREATE_NO_WINDOW, RAM_LIMIT)
+        .map_err(|e| format!("Ekran ajanı başlatılamadı: {e}"))?;
+    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let _ = child.kill();
+        return Err("Ekran ajanı başlatılamadı.".into());
+    };
+    let generation = with(|s| {
+        s.generation += 1;
+        s.generation
+    });
+    let reader = thread::Builder::new()
+        .name("nyx-screen".into())
+        .spawn(move || read(stdout, generation));
+    let proc = Proc {
+        child,
+        stdin,
+        job: Some(job),
+    };
+    reader.map_err(|_| "Ekran ajanı okunamadı.".to_owned())?;
+    Ok(proc)
+}
+
+/// Reads the child's lines until it closes them or breaks a rule, and hands each to the UI
+/// thread. Lines are bounded in length and, per task, in number.
+fn read(stdout: std::process::ChildStdout, generation: u64) {
+    let post = move |message: Message| {
+        let _ = slint::invoke_from_event_loop(move || received(generation, message));
+    };
+    let mut reader = BufReader::new(stdout);
+    let mut lines = 0;
+    loop {
+        let mut buf = Vec::new();
+        match (&mut reader).take(MAX_LINE).read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        lines += 1;
+        let checked = if !buf.ends_with(b"\n") {
+            Err("satır çok uzun".to_owned())
+        } else if lines > MAX_LINES {
+            Err("çok fazla satır".to_owned())
+        } else {
+            String::from_utf8(buf)
+                .map_err(|_| "UTF-8 değil".to_owned())
+                .and_then(|line| parse(&line))
+        };
+        match checked {
+            Ok(event) => {
+                if matches!(event, Event::End { .. }) {
+                    lines = 0;
+                }
+                post(Message::Event(event));
+            }
+            Err(why) => return post(Message::Bad(why)),
+        }
+    }
+    post(Message::Gone);
+}
+
+/// One line from the child, checked: a known event, its numbers in range and its text bounded,
+/// with line breaks and other control characters turned into spaces.
+fn parse(line: &str) -> Result<Event, String> {
+    let mut event: Event =
+        serde_json::from_str(line.trim()).map_err(|e| format!("bozuk satır: {e}"))?;
+    if let Event::Step { n, of, .. } = event
+        && (of == 0 || of > MAX_STEPS || n > of)
+    {
+        return Err("adım sayısı geçersiz".into());
+    }
+    let (Event::Step { text, .. }
+    | Event::Note { text }
+    | Event::Ask { text, .. }
+    | Event::End { text, .. }) = &mut event;
+    if text.chars().count() > MAX_TEXT {
+        return Err("metin çok uzun".into());
+    }
+    *text = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_owned();
+    if text.is_empty() {
+        return Err("metin boş".into());
+    }
+    Ok(event)
+}
+
+/// A message of the reader thread of child `generation`.
+fn received(generation: u64, message: Message) {
+    if with(|s| s.generation) != generation {
+        return;
+    }
+    match message {
+        Message::Event(event) => on_event(event),
+        Message::Bad(why) => gone(&format!("Ekran ajanı durduruldu: {why}.")),
+        Message::Gone => {
+            let code = with(|s| {
+                s.proc
+                    .as_mut()
+                    .and_then(|p| p.child.try_wait().ok().flatten())
+                    .and_then(|status| status.code())
+            });
+            let why = code.map_or_else(
+                || "Ekran ajanı beklenmedik şekilde kapandı.".to_owned(),
+                |code| format!("Ekran ajanı beklenmedik şekilde kapandı (kod {code})."),
+            );
+            gone(&why);
+        }
+    }
+}
+
+fn running() -> bool {
+    !with(|s| matches!(s.stage, Stage::Idle))
+}
+
+fn on_event(event: Event) {
+    with(|s| s.last = Some(Instant::now()));
+    // Only a note may come while no task runs, as the child's answer to a bad line.
+    if !running() && !matches!(event, Event::Note { .. }) {
+        return received_bad("iş yokken olay geldi");
+    }
+    match event {
+        Event::Step { n, of, text } => {
+            let line = if n == 0 {
+                text
+            } else {
+                format!("{n}/{of} · {text}")
+            };
+            island::task(Some(n as f32 / of as f32));
+            if !with(|s| matches!(s.stage, Stage::Asking { .. })) {
+                voice::show(NyxState::Thinking, &line, false);
+            }
+        }
+        Event::Note { text } => {
+            if running() {
+                voice::show(NyxState::Thinking, &text, false);
+            }
+        }
+        Event::Ask { id, text } => ask(id, &text),
+        Event::End { ok, text } => {
+            finish();
+            let state = if ok { NyxState::Happy } else { NyxState::Error };
+            voice::show(state, &text, true);
+            UNLOAD.with(|timer| timer.start(TimerMode::SingleShot, IDLE, unload));
+        }
+    }
+}
+
+fn received_bad(why: &str) {
+    let generation = with(|s| s.generation);
+    received(generation, Message::Bad(why.to_owned()));
+}
+
+/// The child asks; the island's sheet shows the question, or it is refused when it cannot.
+fn ask(id: u32, text: &str) {
+    if with(|s| matches!(s.stage, Stage::Asking { .. })) {
+        return received_bad("ikinci soru, ilki yanıtlanmadan");
+    }
+    let asking = with(|s| matches!(s.stage, Stage::Running { stopping: None }));
+    if !asking {
+        // A question while stopping or already asking is refused.
+        return answer(id, false, "");
+    }
+    if !island::screen_sheet(text) {
+        answer(id, false, "");
+        return voice::show(
+            NyxState::Error,
+            "Onay gösterilemedi (tam ekran ya da başka bir onay açık); iş duruyor.",
+            true,
+        );
+    }
+    with(|s| {
+        s.stage = Stage::Asking {
+            id,
+            hold: Hold::new(Instant::now()),
+        }
+    });
+    voice::show(NyxState::Idle, "", false);
+    ticking();
+}
+
+/// Sends the answer to question `id`, and closes the sheet if it showed it.
+fn answer(id: u32, yes: bool, said: &str) {
+    let was_asking = with(|s| {
+        let asking = matches!(s.stage, Stage::Asking { .. });
+        if asking {
+            s.stage = Stage::Running { stopping: None };
+        }
+        asking
+    });
+    if was_asking {
+        island::sheet_closed();
+        voice::show(NyxState::Thinking, said, false);
+    }
+    let line = serde_json::json!({"cmd": "answer", "id": id, "yes": yes}).to_string();
+    if !send(&line) {
+        gone("Ekran ajanına ulaşılamadı.");
+    }
+}
+
+/// Writes one line to the child; false when it is gone.
+fn send(line: &str) -> bool {
+    with(|s| {
+        s.proc.as_mut().is_some_and(|p| {
+            p.stdin
+                .write_all(format!("{line}\n").as_bytes())
+                .and_then(|()| p.stdin.flush())
+                .is_ok()
+        })
+    })
+}
+
+/// Tells a running task to stop; it is ended if it does not within [`STOP_GRACE`].
+pub fn stop() {
+    let stopping = with(|s| match &mut s.stage {
+        Stage::Running { stopping } if stopping.is_none() => {
+            *stopping = Some(Instant::now());
+            true
+        }
+        Stage::Asking { .. } => true,
+        _ => false,
+    });
+    if !stopping {
+        return;
+    }
+    if let Some(id) = asked() {
+        island::sheet_closed();
+        with(|s| {
+            s.stage = Stage::Running {
+                stopping: Some(Instant::now()),
+            }
+        });
+        let line = serde_json::json!({"cmd": "answer", "id": id, "yes": false}).to_string();
+        send(&line);
+    }
+    if !send(r#"{"cmd":"stop"}"#) {
+        return gone("Ekran ajanına ulaşılamadı.");
+    }
+    voice::show(NyxState::Thinking, "Durduruluyor…", false);
+    ticking();
+}
+
+fn asked() -> Option<u32> {
+    with(|s| match s.stage {
+        Stage::Asking { id, .. } => Some(id),
+        _ => None,
+    })
+}
+
+/// The task's island state goes; the child stays for the next goal.
+fn finish() {
+    let stage = with(|s| std::mem::take(&mut s.stage));
+    if matches!(stage, Stage::Asking { .. }) {
+        island::sheet_closed();
+    }
+    island::task(None);
+}
+
+/// The child is gone or must go: a running task ends with `why`.
+fn gone(why: &str) {
+    let was_running = running();
+    unload();
+    if was_running {
+        voice::show(NyxState::Error, why, true);
+    }
+}
+
+/// Ends the child and its model, and whatever task it had.
+fn unload() {
+    UNLOAD.with(Timer::stop);
+    finish();
+    let proc = with(|s| {
+        s.generation += 1;
+        s.proc.take()
+    });
+    drop(proc);
+}
+
+/// Ends everything at Nyx's exit.
+pub fn end() {
+    TICKER.with(Timer::stop);
+    unload();
+}
+
+fn ticking() {
+    TICKER.with(|timer| {
+        if !timer.running() {
+            timer.start(TimerMode::Repeated, TICK, tick);
+        }
+    });
+}
+
+fn tick() {
+    enum Next {
+        Nothing,
+        Show(f32, u64, i32),
+        Answer(u32, bool, &'static str),
+        Kill,
+        Hung,
+        Stop,
+    }
+    let now = Instant::now();
+    let covered = island::covered_now();
+    let next = with(|s| match &mut s.stage {
+        Stage::Asking { id, .. } if covered => {
+            Next::Answer(*id, false, "Tam ekran: onay iptal edildi.")
+        }
+        Stage::Asking { id, hold } => match hold.at(now) {
+            Verdict::Waiting { held, left } => Next::Show(held, left, hold.focus),
+            Verdict::Approved => Next::Answer(*id, true, "Onaylandı."),
+            Verdict::TimedOut => Next::Answer(*id, false, "Onay süresi doldu."),
+        },
+        Stage::Running {
+            stopping: Some(since),
+        } if now.duration_since(*since) >= STOP_GRACE => Next::Kill,
+        Stage::Running { stopping: Some(_) } => Next::Nothing,
+        Stage::Running { stopping: None }
+            if s.last
+                .is_some_and(|last| now.duration_since(last) >= WATCHDOG) =>
+        {
+            Next::Hung
+        }
+        Stage::Running { .. } => Next::Nothing,
+        Stage::Idle => Next::Stop,
+    });
+    match next {
+        Next::Nothing => {}
+        Next::Show(held, left, focus) => island::sheet_shows(held, left, focus),
+        Next::Answer(id, yes, said) => answer(id, yes, said),
+        Next::Kill => {
+            unload();
+            voice::show(NyxState::Happy, "Ekran ajanı durduruldu.", true);
+        }
+        Next::Hung => gone("Ekran ajanı yanıt vermedi; durduruldu."),
+        Next::Stop => TICKER.with(Timer::stop),
+    }
+}
+
+/// Cancels the question on the sheet, by `why`: a button, a key, Esc or voice.
+pub fn cancel(_why: &str) {
+    if let Some(id) = asked() {
+        answer(id, false, "Reddedildi.");
+    }
+}
+
+pub fn press() {
+    with(|s| {
+        if let Stage::Asking { hold, .. } = &mut s.stage {
+            hold.press(Instant::now());
+        }
+    });
+}
+
+pub fn release() {
+    with(|s| {
+        if let Stage::Asking { hold, .. } = &mut s.stage {
+            hold.release();
+        }
+    });
+}
+
+/// A key on the sheet: Tab, or Enter or Space on a button.
+pub fn key(key: u16) {
+    let cancel = with(|s| match &mut s.stage {
+        Stage::Asking { hold, .. } => hold.key(key, Instant::now()),
+        _ => false,
+    });
+    if cancel {
+        self::cancel("klavye");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reset() {
+        with(|s| *s = State::default());
+    }
+
+    #[test]
+    fn only_a_sentence_opening_with_a_trigger_is_a_goal() {
+        assert_eq!(goal("Ekranda Not Defteri'ni aç"), Some("Not Defteri'ni aç"));
+        assert_eq!(
+            goal("bilgisayarda, ayarlardan bluetooth'u aç."),
+            Some("ayarlardan bluetooth'u aç")
+        );
+        assert_eq!(
+            goal("  ekranda   hesap makinesini aç "),
+            Some("hesap makinesini aç")
+        );
+        for no in [
+            "ekranda",
+            "ekranda ara",
+            "ekranı kilitle",
+            "bu ekranda ne var",
+            "ışıkları aç",
+            "bilgisayarı kapat",
+            "",
+        ] {
+            assert_eq!(goal(no), None, "{no}");
+        }
+    }
+
+    #[test]
+    fn stop_and_cancel_words_are_found_in_a_sentence() {
+        assert!(has_word("Dur!", STOP_WORDS));
+        assert!(has_word("tamam yeter", STOP_WORDS));
+        assert!(has_word("Vazgeç", CANCEL_WORDS));
+        assert!(!has_word("onayla", CANCEL_WORDS));
+        assert!(!has_word("durum ne", STOP_WORDS));
+    }
+
+    #[test]
+    fn lines_from_the_child_are_checked() {
+        assert_eq!(
+            parse(r#"{"event":"step","n":1,"of":15,"text":"aç: Notepad"}"#),
+            Ok(Event::Step {
+                n: 1,
+                of: 15,
+                text: "aç: Notepad".into()
+            })
+        );
+        assert_eq!(
+            parse(r#"{"event":"ask","id":2,"text":"Açılsın mı?\nHedef: x"}"#),
+            Ok(Event::Ask {
+                id: 2,
+                text: "Açılsın mı? Hedef: x".into()
+            })
+        );
+        assert_eq!(
+            parse(r#"{"event":"end","ok":true,"text":"Hedefe ulaşıldı."}"#),
+            Ok(Event::End {
+                ok: true,
+                text: "Hedefe ulaşıldı.".into()
+            })
+        );
+        for bad in [
+            "",
+            "hello",
+            r#"{"event":"step","n":16,"of":15,"text":"x"}"#,
+            r#"{"event":"step","n":0,"of":0,"text":"x"}"#,
+            r#"{"event":"step","n":1,"of":999,"text":"x"}"#,
+            r#"{"event":"step","n":-1,"of":15,"text":"x"}"#,
+            r#"{"event":"ask","id":1,"text":""}"#,
+            r#"{"event":"ask","id":1,"text":"x","run":"calc"}"#,
+            r#"{"event":"exec","cmd":"calc"}"#,
+            r#"{"event":"end","ok":"yes","text":"x"}"#,
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        let long = format!(
+            r#"{{"event":"note","text":"{}"}}"#,
+            "a".repeat(MAX_TEXT + 1)
+        );
+        assert!(parse(&long).is_err());
+    }
+
+    #[test]
+    fn lines_match_what_nyxfall_writes() {
+        // The same lines as nyxfall's own test of its output.
+        for line in [
+            r#"{"event":"step","n":1,"of":15,"text":"aç: Notepad"}"#,
+            r#"{"event":"ask","id":3,"text":"?"}"#,
+            r#"{"event":"end","ok":false,"text":"x"}"#,
+            r#"{"event":"note","text":"n"}"#,
+        ] {
+            assert!(parse(line).is_ok(), "{line}");
+        }
+    }
+
+    #[test]
+    fn voice_only_cancels_a_question_and_stops_a_task() {
+        reset();
+        with(|s| {
+            s.stage = Stage::Asking {
+                id: 1,
+                hold: Hold::new(Instant::now()),
+            }
+        });
+        assert!(heard("onayla evet"), "every word goes to the sheet");
+        assert!(
+            with(|s| matches!(s.stage, Stage::Asking { .. })),
+            "voice never approves"
+        );
+        assert!(heard("iptal"));
+        assert!(
+            !with(|s| matches!(s.stage, Stage::Asking { .. })),
+            "cancelled"
+        );
+        reset();
+        with(|s| s.stage = Stage::Running { stopping: None });
+        assert!(!heard("sesi kıs"), "other commands still work");
+        assert!(heard("dur"));
+        reset();
+        assert!(!heard("kapan"), "nothing to unload");
+        reset();
+    }
+
+    #[test]
+    fn a_line_out_of_turn_ends_the_child() {
+        reset();
+        received(
+            0,
+            Message::Event(Event::Ask {
+                id: 1,
+                text: "?".into(),
+            }),
+        );
+        assert!(with(|s| matches!(s.stage, Stage::Idle)));
+        assert_eq!(with(|s| s.generation), 1, "the child was ended");
+        reset();
+    }
+}

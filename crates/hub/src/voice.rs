@@ -658,6 +658,10 @@ fn respond(text: &str, by: Trigger) {
         };
     }
     island::said(text);
+    // A screen task's stop, its approval's cancel or a new "ekranda …" goal.
+    if crate::screen::heard(text) {
+        return;
+    }
     // "ışıkları 20 saniye sonra kapat": the table sees the command without its delay.
     let (delay, said) =
         timer::split(text).map_or((None, text.to_owned()), |(s, rest)| (Some(s), rest));

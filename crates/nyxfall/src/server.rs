@@ -273,9 +273,12 @@ impl Server {
         })
     }
 
-    /// Waits until the model is in VRAM and the port is the server's own.
-    pub fn wait_ready(&mut self) -> Result<(), String> {
+    /// Waits until the model is in VRAM and the port is the server's own, or `stopped` says so.
+    pub fn wait_ready(&mut self, stopped: &dyn Fn() -> bool) -> Result<(), String> {
         while !self.ready {
+            if stopped() {
+                return Err("kullanıcı durdurdu".into());
+            }
             if let Ok(Some(status)) = self.child.try_wait() {
                 return Err(format!("llama-server kapandı: {status}"));
             }

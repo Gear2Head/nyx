@@ -14,7 +14,7 @@ use std::{
 
 use nyx_kubra::{
     Action, Plan,
-    approval::{self, Approval, Verdict},
+    approval::{self, Verdict},
     audit::{Audit, Step},
     code, root, rules,
     run::{self, Power, System},
@@ -22,9 +22,11 @@ use nyx_kubra::{
 };
 use nyx_light::ui::{Kubra as Page, NyxState};
 use slint::{Timer, TimerMode};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_RETURN, VK_SPACE, VK_TAB};
+#[cfg(test)]
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_TAB;
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_RETURN, VK_SPACE};
 
-use crate::{cloud, guess, island, voice};
+use crate::{cloud, guess, hold::Hold, island, voice};
 
 /// How often the sheet and the countdown look at the clock and the keys.
 const TICK: Duration = Duration::from_millis(50);
@@ -58,11 +60,7 @@ enum Stage {
     },
     Sheet {
         plan: Plan,
-        approval: Approval,
-        /// The keyboard's button: 0 "İptal", 1 "Onayla".
-        focus: i32,
-        /// The key holding "Onayla", until it is let go.
-        key: Option<u16>,
+        hold: Hold,
     },
     Countdown {
         plan: Plan,
@@ -402,9 +400,7 @@ fn open_sheet(plan: Plan) {
     with(|s| {
         s.stage = Stage::Sheet {
             plan,
-            approval: Approval::new(Instant::now()),
-            focus: 0,
-            key: None,
+            hold: Hold::new(Instant::now()),
         }
     });
     voice::show(NyxState::Idle, "", false);
@@ -437,22 +433,11 @@ fn tick() {
         }
         Stage::Code { .. } | Stage::Checking { .. } => Next::Nothing,
         Stage::Sheet { .. } | Stage::Countdown { .. } if covered => Next::Deny("tam ekran"),
-        Stage::Sheet {
-            approval,
-            focus,
-            key,
-            ..
-        } => {
-            if key.is_some_and(|key| !held(key)) {
-                *key = None;
-                approval.release();
-            }
-            match approval.at(now) {
-                Verdict::Waiting { held, left } => Next::Show(held, left, *focus),
-                Verdict::Approved => Next::Approved,
-                Verdict::TimedOut => Next::Deny("60 saniye doldu"),
-            }
-        }
+        Stage::Sheet { hold, .. } => match hold.at(now) {
+            Verdict::Waiting { held, left } => Next::Show(held, left, hold.focus),
+            Verdict::Approved => Next::Approved,
+            Verdict::TimedOut => Next::Deny("60 saniye doldu"),
+        },
         Stage::Countdown { start, .. } => match approval::countdown(*start, now) {
             Some(left) => Next::Show(0.0, left, 0),
             None => Next::Run,
@@ -471,15 +456,6 @@ fn tick() {
         }
         Next::Stop => TICKER.with(Timer::stop),
     }
-}
-
-/// Whether `key` is still down.
-/// shortcut: injected input (SendInput) from a program of the same user can still hold
-/// "Onayla"; filter LLKHF_INJECTED / LLMHF_INJECTED with low-level hooks while the sheet shows if
-/// that threat matters.
-fn held(key: u16) -> bool {
-    // SAFETY: a plain query.
-    unsafe { GetAsyncKeyState(i32::from(key)) < 0 }
 }
 
 fn approved() {
@@ -532,17 +508,16 @@ pub fn cancel(why: &str) {
 /// A pointer went down on "Onayla".
 pub fn press() {
     with(|s| {
-        if let Stage::Sheet { approval, .. } = &mut s.stage {
-            approval.press(Instant::now());
+        if let Stage::Sheet { hold, .. } = &mut s.stage {
+            hold.press(Instant::now());
         }
     });
 }
 
 pub fn release() {
     with(|s| {
-        if let Stage::Sheet { approval, key, .. } = &mut s.stage {
-            approval.release();
-            *key = None;
+        if let Stage::Sheet { hold, .. } = &mut s.stage {
+            hold.release();
         }
     });
 }
@@ -550,23 +525,7 @@ pub fn release() {
 /// Tab moves between the buttons; Enter or Space on "İptal" cancels, held on "Onayla" holds.
 pub fn key(key: u16) {
     let cancel = with(|s| match &mut s.stage {
-        Stage::Sheet {
-            approval,
-            focus,
-            key: holding,
-            ..
-        } => {
-            if key == VK_TAB.0 {
-                *focus = 1 - *focus;
-                false
-            } else if (key == VK_RETURN.0 || key == VK_SPACE.0) && *focus == 1 {
-                approval.press(Instant::now());
-                *holding = Some(key);
-                false
-            } else {
-                key == VK_RETURN.0 || key == VK_SPACE.0
-            }
-        }
+        Stage::Sheet { hold, .. } => hold.key(key, Instant::now()),
         Stage::Countdown { .. } => key == VK_RETURN.0 || key == VK_SPACE.0,
         _ => false,
     });
@@ -854,9 +813,7 @@ mod tests {
         with(|s| {
             s.stage = Stage::Sheet {
                 plan,
-                approval: Approval::new(Instant::now()),
-                focus: 0,
-                key: None,
+                hold: Hold::new(Instant::now()),
             }
         });
         assert!(wants_speech());
@@ -880,20 +837,20 @@ mod tests {
         with(|s| {
             s.stage = Stage::Sheet {
                 plan,
-                approval: Approval::new(Instant::now()),
-                focus: 0,
-                key: None,
+                hold: Hold::new(Instant::now()),
             }
         });
         key(VK_TAB.0);
         key(VK_SPACE.0);
         let holding = with(|s| match &s.stage {
-            Stage::Sheet { focus, key, .. } => (*focus, *key),
+            Stage::Sheet { hold, .. } => (hold.focus, hold.key),
             _ => (-1, None),
         });
         assert_eq!(holding, (1, Some(VK_SPACE.0)));
         release();
-        assert!(with(|s| matches!(s.stage, Stage::Sheet { key: None, .. })));
+        assert!(with(
+            |s| matches!(&s.stage, Stage::Sheet { hold, .. } if hold.key.is_none())
+        ));
         reset();
     }
 

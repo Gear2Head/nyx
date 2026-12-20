@@ -1,17 +1,20 @@
 //! Nyxfall: a local vision model clicks and types on the screen toward one goal, step by step,
-//! with a red frame while it works. Esc or moving the mouse stops it at once.
+//! with a calm glow at the screen's edges while it works. Esc or moving the mouse stops it at once.
 //!
 //! ```text
 //! nyxfall.exe "<hedef>" [--model holo2|uitars|qwen]
 //! nyxfall.exe --unload          (ya da: nyxfall.exe kapan)
+//! nyxfall.exe --nyx [--owner PID]   (Nyx'ın alt süreci; bkz. nyx.rs)
 //! nyxfall.exe --bench [model...]
 //! nyxfall.exe --download [model]
 //! ```
 
 mod action;
+mod apps;
 mod bench;
 mod daemon;
 mod guard;
+mod nyx;
 mod overlay;
 mod run;
 mod screen;
@@ -20,9 +23,12 @@ mod token;
 
 use std::process::ExitCode;
 
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Console::GetConsoleWindow;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
+use windows::Win32::UI::WindowsAndMessaging::{SW_MINIMIZE, SW_RESTORE, ShowWindow};
 
 fn main() -> ExitCode {
     // Screen pixels everywhere: screenshots, clicks and the frame agree on any scaling.
@@ -41,16 +47,25 @@ fn main() -> ExitCode {
 
 fn cli(args: &[String]) -> Result<bool, String> {
     let mut model = None;
+    let mut owner = None;
     let mut rest = Vec::new();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         if arg == "--model" {
             model = Some(iter.next().ok_or("--model bir ad ister")?.clone());
+        } else if arg == "--owner" {
+            let pid = iter.next().and_then(|p| p.parse::<u32>().ok());
+            owner = Some(pid.ok_or("--owner bir süreç numarası ister")?);
         } else {
             rest.push(arg.as_str());
         }
     }
     match rest.as_slice() {
+        ["--nyx"] => {
+            // Nyx reads only stdout; a start that failed must still reach it.
+            nyx::serve(owner).inspect_err(|why| nyx::fail(why))?;
+            Ok(true)
+        }
         ["--serve"] => {
             daemon::serve(model.as_deref().unwrap_or(server::DEFAULT))?;
             Ok(true)
@@ -77,13 +92,34 @@ fn cli(args: &[String]) -> Result<bool, String> {
             if daemon::is_unload(goal) {
                 return daemon::send(&unload());
             }
-            daemon::send(&daemon::Request {
+            // The terminal goes out of the way before the first screenshot, so the model neither
+            // sees nor types into it; it comes back with the result.
+            let console = minimise_console();
+            let reached = daemon::send(&daemon::Request {
                 goal: Some((*goal).to_owned()),
                 model,
                 unload: false,
-            })
+            });
+            if let Some(console) = console {
+                // SAFETY: a stale handle only fails.
+                let _ = unsafe { ShowWindow(console, SW_RESTORE) };
+            }
+            reached
         }
         _ => Err("kullanım: nyxfall \"<hedef>\" [--model ad] | --unload | --bench [ad...] | --download [ad]".into()),
+    }
+}
+
+/// Minimises this process's console window, if it has one; the handle restores it later.
+fn minimise_console() -> Option<HWND> {
+    // SAFETY: plain queries; no console gives a null handle.
+    unsafe {
+        let console = GetConsoleWindow();
+        if console.is_invalid() {
+            return None;
+        }
+        let _ = ShowWindow(console, SW_MINIMIZE);
+        Some(console)
     }
 }
 

@@ -151,7 +151,7 @@ pub fn bench(names: &[String]) -> Result<Vec<Row>, String> {
             }
             Err(why) => return Err(why),
         };
-        server.wait_ready()?;
+        server.wait_ready(&|| false)?;
         let load = started.elapsed();
         let mut times = Vec::new();
         let mut hits = 0;

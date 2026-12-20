@@ -141,6 +141,9 @@ export global Island {
     in property <int> jump-at: -100;
     // How open the mouth is while Nyx speaks, 0 to 1, from the speech player's envelope.
     in property <float> voice;
+    // The screen agent's progress, 0 to 1, under the voice pill's line with its stop hint; -1 when
+    // no task runs.
+    in property <float> task: -1;
     // The panel shows the pixel girl instead of the crescent: one strip of her clip, the frame in it
     // and how far that frame lifts her, her frame size and how many physical pixels each of hers takes.
     in property <bool> girl;
@@ -165,8 +168,10 @@ export global Island {
     callback mute-app(int);
     // 0 to 1 of the track.
     callback seek(float);
-    // Kübra's approval sheet: what will run, how far "Onayla" is held (0 to 1), the seconds before
-    // it denies or, in a countdown, before the shutdown, and the keyboard's button: 0 "İptal".
+    // The approval sheet of Kübra or the screen agent: who asks, what will run, how far "Onayla" is
+    // held (0 to 1), the seconds before it denies or, in a countdown, before the shutdown, and the
+    // keyboard's button: 0 "İptal".
+    in property <string> ask-title: "KÜBRA · ONAY";
     in property <string> ask-text;
     in property <float> ask-held;
     in property <int> ask-left;
@@ -1328,10 +1333,12 @@ component Live {
     property <int> jump-age: Island.tick - Island.jump-at;
     property <bool> jumping: !Theme.calm && root.jump-age >= 0 && root.jump-age < 7;
     property <bool> hearing: Island.nyx == NyxState.listening;
+    // The screen agent works: its step on the line, how far it is under it, and how to stop it.
+    property <bool> task: Island.task >= 0 && !root.hearing;
     width: 280px;
     height: 34px;
     accessible-role: text;
-    accessible-label: Island.line;
+    accessible-label: root.task ? "\{Island.line}. Esc ile durdur." : Island.line;
     Mascot {
         x: 12px;
         y: 5px + (root.jumping ? -4px * sin(min(1, root.jump-age / 6.4) * 180deg) : 0);
@@ -1343,13 +1350,39 @@ component Live {
     }
     Label {
         x: 46px;
-        width: root.hearing ? 192px : 222px;
-        base: 22px;
+        width: root.hearing ? 192px : root.task ? 140px : 222px;
+        base: root.task ? 19px : 22px;
         text: Island.line;
         color: Island.nyx == NyxState.error ? Ink.red : Ink.text;
         font-size: 12px;
         font-weight: 500;
         overflow: elide;
+    }
+    if root.task: Mono {
+        x: 190px;
+        width: 78px;
+        base: 19px;
+        horizontal-alignment: right;
+        text: "Esc ile durdur";
+        color: Ink.quiet;
+        font-size: 9px;
+        font-weight: 600;
+        accessible-role: none;
+    }
+    if root.task: Rectangle {
+        x: 46px;
+        y: 25px;
+        width: 222px;
+        height: 2px;
+        border-radius: 1px;
+        background: Ink.quiet.with-alpha(0.35);
+        Rectangle {
+            x: 0;
+            width: parent.width * clamp(Island.task, 0, 1);
+            border-radius: 1px;
+            background: Island.accent;
+            animate width { duration: Theme.calm ? 0ms : 240ms; easing: ease-out; }
+        }
     }
     // shortcut: these follow a loop, not the microphone; feed the microphone's level once the voice
     // engine reports one.
@@ -1372,11 +1405,11 @@ component Ask {
     width: 420px;
     height: 112px;
     accessible-role: groupbox;
-    accessible-label: "Kübra onayı";
+    accessible-label: Island.ask-title;
     Mono {
         x: 20px;
         base: 24px;
-        text: Island.ask-countdown ? "KÜBRA · GERİ SAYIM" : "KÜBRA · ONAY";
+        text: Island.ask-countdown ? "KÜBRA · GERİ SAYIM" : Island.ask-title;
         color: Ink.amber;
         font-size: 10px;
         font-weight: 600;
