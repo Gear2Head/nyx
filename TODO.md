@@ -98,16 +98,17 @@ Last updated: 2026-12-19. `main` passes all checks: fmt, clippy `-D warnings`, `
     - [x] Started from Nyx by voice ("Nyx, ekranda …" / "bilgisayarda …"): `nyxfall.exe --nyx` as a child in a job, JSON lines over stdin/stdout; "dur" stops, "kapan" unloads, the model stays 5 min. Needs a live test.
     - [x] First live run failed (typed its own command line into the terminal): an `open` action (built-in apps and Start menu shortcuts only, shells refused), the console minimised before the first screenshot, no input into any console or terminal. Needs a live test.
     - [x] **Interface redesign:** the step and progress in the voice pill with "Esc ile durdur", the approval on the island's sheet ("EKRAN · ONAY"), a calm accent glow at the edges instead of the red frame. Needs a live look.
-- [ ] Command log (transcript, chosen command, correction; never audio) that can be turned off and deleted. Later, a LoRA fine-tune of a 1.5B model on it.
+- [ ] Command log (transcript, chosen command, correction; never audio) that can be turned off and deleted. The correction is written from the Asistan page ("Düzelt", kept as `fixed`). Later, a LoRA fine-tune of a 1.5B model on it.
 - [ ] Final full audit and benchmarks.
 
 ## Waiting for the user
 - [ ] **Autostart switch:** the user must approve turning off Lantern's autostart and turning Nyx's on.
-- [ ] Lantern: the strobe confirmation policy and the Roblox recalibration.
+- [x] Lantern: the strobe confirmation policy. The user chose no prompt: strobes start at once, the flash limiter still applies to the software ones.
+- [ ] Lantern: the Roblox recalibration.
 - [ ] Disk cleanup: about 30 GB of old TTS test files (Python venvs) in `%LOCALAPPDATA%\GearTech\Nyx\tts-bench\`. Delete after the choice is final.
 
 ## Desktop shortcuts (rule)
 - `Desktop\Nyx.lnk` points to `C:\Projects\nyx\target\release\nyx.exe`. `Desktop\Lantern of Magic.lnk` points to `...\Lantern of Magic by GearTech\desktop\target\release\lantern.exe`.
-- After each merge, rebuild the real release build with `cargo build --release -p nyx -p nyxfall` (Nyx starts `nyxfall.exe` from its own folder). The shortcut then opens the new version on its own, with no uninstall or reinstall.
+- After each merge, rebuild the real release build with `cargo build --release` (the workspace's only two programs, `nyx.exe` and `nyxfall.exe`, land side by side) (Nyx starts `nyxfall.exe` from its own folder). The shortcut then opens the new version on its own, with no uninstall or reinstall.
 - Build test and fake-light builds ONLY with `--target-dir target/test`. A build in `target/release` would overwrite the exe behind the shortcut with the fake version.
 - While the app is open, Windows locks the exe. Close it before you build.
