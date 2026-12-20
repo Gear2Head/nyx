@@ -291,7 +291,8 @@ pub fn recognizer() -> String {
         match (s.whisper, s.gpu, s.seda) {
             (true, Some(false), true) => "seda, işlemcide (oyun ya da tam ekran var)".to_owned(),
             (true, Some(false), false) => "Vosk (oyun ya da tam ekran var)".to_owned(),
-            (true, _, _) => "Whisper, ekran kartında".to_owned(),
+            (true, Some(true), _) => "Whisper, ekran kartında".to_owned(),
+            (true, None, _) => "Whisper".to_owned(),
             (false, _, _) => "Vosk".to_owned(),
         }
     })

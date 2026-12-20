@@ -70,6 +70,7 @@ export global Hub {
     // The light at a glance: a strip is connected, it is on, what it does and its colour.
     in property <bool> light-ready;
     in property <bool> light-on;
+    in property <bool> light-connecting;
     in property <string> light-mode;
     in property <bool> light-lit;
     in property <color> light-color;
@@ -235,7 +236,7 @@ component HubPage inherits Page {
                 horizontal-stretch: 1;
                 overflow: elide;
                 text: Hub.light-busy ? "Lantern uygulamasında açık"
-                    : !Hub.light-ready ? (Hub.light-mode == "bağlanıyor" ? "Bağlanıyor…" : "Bağlı değil")
+                    : !Hub.light-ready ? (Hub.light-connecting ? "Bağlanıyor…" : "Bağlı değil")
                     : Hub.light-on ? "Açık, " + Hub.light-mode : "Kapalı";
                 accessible-role: text;
                 accessible-label: "Işık: " + self.text;
@@ -410,7 +411,7 @@ component AssistantPage inherits Page {
     Note { text: "Duyulan cümleyi, onu neyin anladığını ve yapılanı bu bilgisayarda bir dosyaya yazar; ses ve bulutun yanıtı yazılmaz. Yerel yapay zekâyı eğitmek için."; }
     HorizontalLayout {
         spacing: 12px;
-        Btn { text: "Kaydı sil"; clicked => { Hub.clear-command-log(); } }
+        Btn { text: "Kaydı sil"; label: "Komut kaydını sil"; clicked => { Hub.clear-command-log(); } }
         Btn { text: "Yenile"; label: "Son komutları yeniden oku"; clicked => { Hub.load-command-log(); } }
         Btn { text: "Klasörü aç"; label: "Komut kaydının klasörünü aç"; clicked => { Hub.open-command-log(); } }
         Rectangle { horizontal-stretch: 1; }
@@ -479,6 +480,7 @@ component MediaPage inherits Page {
                 }
                 Btn {
                     plain: true;
+                    width: 72px;
                     text: app.muted ? "Sesi aç" : "Sessiz";
                     label: app.muted ? app.name + " sesini aç" : app.name + " sesini kapat";
                     clicked => { Hub.mute-app(i); }

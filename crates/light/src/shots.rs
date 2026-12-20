@@ -410,7 +410,14 @@ fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
         h.set_light_ready(full);
         h.set_light_on(full);
         h.set_light_lit(full);
-        h.set_light_mode(if full { "renk #FF7814" } else { "bağlı değil" }.into());
+        h.set_light_mode(
+            if full {
+                "renk #FF7814"
+            } else {
+                "bağlı değil"
+            }
+            .into(),
+        );
         h.set_light_color(slint::Color::from_rgb_u8(255, 120, 20));
         h.set_island(full);
         h.set_media(full);
@@ -422,10 +429,7 @@ fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
         h.set_can_next(full);
         h.set_volume(if full { 42 } else { -1 });
         let apps: Vec<(bool, SharedString, i32)> = if full {
-            vec![
-                (false, "Spotify".into(), 80),
-                (true, "Discord".into(), 35),
-            ]
+            vec![(false, "Spotify".into(), 80), (true, "Discord".into(), 35)]
         } else {
             Vec::new()
         };
@@ -438,8 +442,8 @@ fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
         h.set_command_log(full);
         let rows: Vec<LogRow> = if full {
             [
-                ("ışığı mavi yap", "az önce · Kural · Color(Rgb { r: 0, g: 0, b: 255 })"),
-                ("youtube'da lofi aç", "4 dk önce · Yerel model · OpenUrl(\"https://youtube.com\")"),
+                ("ışığı mavi yap", "az önce · Kural · Color"),
+                ("youtube'da lofi aç", "4 dk önce · Yerel model · OpenUrl"),
                 ("bugün hava nasıl", "2 sa önce · Anlaşılmadı"),
             ]
             .map(|(text, detail)| LogRow {

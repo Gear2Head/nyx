@@ -22,6 +22,8 @@ thread_local! {
     static LISTS_BUSY: Cell<bool> = const { Cell::new(false) };
     /// What the last playlist step did or why it failed.
     static LISTS_NOTE: RefCell<String> = const { RefCell::new(String::new()) };
+    /// Counts disconnects, so a fetch that ends after one is dropped.
+    static LISTS_GEN: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Reads the Client ID kept at `prefs`.
@@ -128,6 +130,7 @@ pub fn connect(text: &str) {
 pub fn disconnect() {
     LISTS.take();
     LISTS_NOTE.take();
+    LISTS_GEN.set(LISTS_GEN.get() + 1);
     background("nyx-spotify-disconnect", || {
         nyx_spotify::disconnect().map_err(|e| format!("Bağlantı silinemedi: {e}"))
     });
@@ -145,10 +148,12 @@ pub fn playlists() -> (Vec<String>, bool, String) {
 
 /// Fetches the user's playlists off the UI thread; one step at a time.
 pub fn load_playlists() {
+    let generation = LISTS_GEN.get();
     lists_step(
         "nyx-spotify-lists",
         nyx_spotify::playlists,
-        |result| match result {
+        move |result| match result {
+            _ if LISTS_GEN.get() != generation => {}
             Ok(lists) => {
                 LISTS_NOTE.set(if lists.is_empty() {
                     "Hiç çalma listen yok.".into()

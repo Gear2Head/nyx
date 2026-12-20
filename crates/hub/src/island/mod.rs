@@ -237,7 +237,7 @@ pub fn watch_apps(on: bool) {
     HUB_APPS.set(on);
     with_live(|live| {
         if let Some(volume) = live.volume.borrow().as_ref() {
-            volume.apps(on || live.mixer.get());
+            volume.apps(on || live.mixer.get() && view(live) == IslandState::Panel);
         }
     });
 }
@@ -751,9 +751,9 @@ fn fold(live: &Live, open: bool) {
         show_mixer(live, false);
         live.last_input.set(Instant::now());
     } else if live.mixer.get() {
-        // The mixer fades out as it was; only its reads stop.
+        // The mixer fades out as it was; only its reads stop, unless the hub shows them.
         if let Some(volume) = live.volume.borrow().as_ref() {
-            volume.apps(false);
+            volume.apps(HUB_APPS.get());
         }
     }
     let target = view(live);

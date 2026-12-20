@@ -318,7 +318,13 @@ pub fn command_log_read(read: Result<Vec<commands_log::Entry>, String>) {
                     );
                     if !e.actions.is_empty() {
                         detail.push_str(" · ");
-                        detail.push_str(&e.actions.join(", "));
+                        // The action's name, not its Rust payload.
+                        let names: Vec<&str> = e
+                            .actions
+                            .iter()
+                            .map(|a| a.split(['(', ' ', '{']).next().unwrap_or(a))
+                            .collect();
+                        detail.push_str(&names.join(", "));
                     }
                     LogRow {
                         text: e.text.into(),
@@ -336,21 +342,21 @@ pub fn command_log_read(read: Result<Vec<commands_log::Entry>, String>) {
 /// The light at a glance, or that Lantern holds it.
 fn show_light(hub: &Hub) {
     let glance = app::with(|app| {
-        let ready = app
-            .light
-            .snapshot()
-            .devices
-            .iter()
-            .any(|d| d.state == LinkState::Ready);
-        (ready, nyx_light::glance(app))
+        let snap = app.light.snapshot();
+        let devices = &snap.devices;
+        let any = |wanted: &[LinkState]| devices.iter().any(|d| wanted.contains(&d.state));
+        let ready = any(&[LinkState::Ready]);
+        let connecting = any(&[LinkState::Connecting, LinkState::Reconnecting]);
+        (ready, connecting, nyx_light::glance(app))
     });
-    let Some((ready, glance)) = glance else {
+    let Some((ready, connecting, glance)) = glance else {
         hub.set_light_ready(false);
         hub.set_light_mode("Lantern uygulamasında açık".into());
         hub.set_light_lit(false);
         return;
     };
     hub.set_light_ready(ready);
+    hub.set_light_connecting(connecting);
     hub.set_light_on(glance.on);
     hub.set_light_mode(glance.mode.into());
     hub.set_light_lit(glance.color.is_some());

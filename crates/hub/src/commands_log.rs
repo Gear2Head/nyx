@@ -254,6 +254,18 @@ fn recent(dir: &Path, max: usize) -> io::Result<Vec<Entry>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         file => file?,
     };
+    let mut entries = tail(&mut file, max)?;
+    // Just after a rotation the older half still holds the newest of the rest.
+    if entries.len() < max
+        && let Ok(mut old) = File::open(dir.join(OLD))
+    {
+        entries.extend(tail(&mut old, max - entries.len())?);
+    }
+    Ok(entries)
+}
+
+/// The newest `max` commands of `file`, newest first, from its last [`TAIL`] bytes.
+fn tail(file: &mut File, max: usize) -> io::Result<Vec<Entry>> {
     let start = file.metadata()?.len().saturating_sub(TAIL);
     file.seek(SeekFrom::Start(start))?;
     let mut bytes = Vec::new();
@@ -362,16 +374,26 @@ mod tests {
         assert_eq!(got[0].actions, ["Time"]);
         assert_eq!(got[0].time, 3);
         // A file past the tail is read from inside a line, which is dropped.
-        let long = "x".repeat(1000);
-        let many = TAIL as usize / 1000 + 10;
+        let long = "x".repeat(MAX_TEXT);
+        let many = TAIL as usize / MAX_TEXT + 50;
         for i in 0..many {
             let line = line(true, false, &long, Tier::Qwen, &[], 10 + i as u64).expect("on");
             append(&dir, &line, CAP).expect("append");
         }
-        let got = recent(&dir, SHOWN).expect("read");
-        assert!(!got.is_empty() && got.len() < many);
+        let got = recent(&dir, many).expect("read");
+        assert!(
+            !got.is_empty() && got.len() < many,
+            "read from inside the file"
+        );
         assert_eq!(got[0].time, 10 + many as u64 - 1);
         assert!(got.iter().all(|e| e.text == long));
+        // After a rotation the older half fills up the rest.
+        fs::rename(dir.join(FILE), dir.join(OLD)).expect("rotate");
+        let line = line(true, false, "yeni", Tier::Site, &[], 9_999).expect("on");
+        append(&dir, &line, CAP).expect("append");
+        let got = recent(&dir, 3).expect("read");
+        let times: Vec<u64> = got.iter().map(|e| e.time).collect();
+        assert_eq!(times, [9_999, 10 + many as u64 - 1, 10 + many as u64 - 2]);
         fs::remove_dir_all(&dir).expect("cleanup");
     }
 
