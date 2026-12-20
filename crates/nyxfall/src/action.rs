@@ -23,6 +23,7 @@ pub enum Action {
     Type { text: String },
     Key { combo: String },
     Scroll { x: i64, y: i64, dy: i64 },
+    Open { app: String },
     Done,
     Fail { reason: String },
 }
@@ -54,10 +55,19 @@ pub struct Combo {
 /// A checked action, in screen pixels of the primary monitor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
-    Click { x: i32, y: i32 },
+    Click {
+        x: i32,
+        y: i32,
+    },
     Type(String),
     Key(Combo),
-    Scroll { x: i32, y: i32, notches: i32 },
+    Scroll {
+        x: i32,
+        y: i32,
+        notches: i32,
+    },
+    /// An app by name, resolved by [`crate::apps`] before anything starts.
+    Open(String),
     Done,
     Fail(String),
 }
@@ -93,6 +103,7 @@ pub fn check(action: Action, frame: &Frame) -> Result<Step, String> {
                 .ok_or(format!("kaydırma 1 ile {MAX_SCROLL} çentik arası olmalı"))?;
             Step::Scroll { x, y, notches }
         }
+        Action::Open { app } => Step::Open(crate::apps::check(&app)?),
         Action::Done => Step::Done,
         Action::Fail { reason } => Step::Fail(reason.chars().take(MAX_REASON).collect()),
     })
@@ -273,6 +284,9 @@ mod tests {
             r#"{"action":"scroll","x":1,"y":1,"dy":0}"#,
             r#"{"action":"scroll","x":1,"y":1,"dy":11}"#,
             r#"[{"action":"done"}]"#,
+            r#"{"action":"open","app":""}"#,
+            r#"{"action":"open","app":"C:\\Windows\\System32\\cmd.exe"}"#,
+            r#"{"action":"open","app":"notepad","args":"x"}"#,
         ] {
             assert!(parse(bad, &FRAME).is_err(), "{bad}");
         }
@@ -288,6 +302,10 @@ mod tests {
     #[test]
     fn good_answers_become_steps() {
         assert_eq!(parse(r#" {"action":"done"} "#, &FRAME), Ok(Step::Done));
+        assert_eq!(
+            parse(r#"{"action":"open","app":" Not Defteri "}"#, &FRAME),
+            Ok(Step::Open("Not Defteri".into()))
+        );
         assert_eq!(
             parse(r#"{"action":"key","combo":"Ctrl + S"}"#, &FRAME),
             Ok(Step::Key(Combo {

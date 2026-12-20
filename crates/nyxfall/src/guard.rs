@@ -103,6 +103,58 @@ pub fn is_live(w: Win) -> bool {
     win(w.hwnd) == Some(w)
 }
 
+/// Refuses a window nyxfall must never send input to: a console or terminal, where typed text
+/// becomes a command (its own launching console among them), and the windows of `owner`, the
+/// program that started it.
+pub fn allowed(w: Win, owner: Option<u32>) -> Result<(), String> {
+    if owner == Some(w.pid) || w.pid == std::process::id() {
+        return Err("Nyx'in kendi penceresine dokunulmaz".into());
+    }
+    let mut class = [0u16; 64];
+    // SAFETY: the buffer's length goes with it; a stale handle gives 0.
+    let len = unsafe { GetClassNameW(w.hwnd, &mut class) }.max(0) as usize;
+    let class = String::from_utf16_lossy(&class[..len]);
+    let image = crate::daemon::image_of(w.pid).ok_or("pencerenin programı denetlenemedi")?;
+    if terminal(&class, &image) {
+        return Err("komut penceresine yazılmaz ya da tıklanmaz".into());
+    }
+    Ok(())
+}
+
+/// Whether a window of `class` from the program at `image` is a console or terminal.
+fn terminal(class: &str, image: &str) -> bool {
+    const CLASSES: [&str; 6] = [
+        "ConsoleWindowClass",
+        "CASCADIA_HOSTING_WINDOW_CLASS",
+        "PseudoConsoleWindow",
+        "mintty",
+        "VirtualConsoleClass",
+        "PuTTY",
+    ];
+    const PROGRAMS: [&str; 14] = [
+        "cmd.exe",
+        "powershell.exe",
+        "powershell_ise.exe",
+        "pwsh.exe",
+        "windowsterminal.exe",
+        "wt.exe",
+        "conhost.exe",
+        "openconsole.exe",
+        "mintty.exe",
+        "conemu.exe",
+        "conemu64.exe",
+        "alacritty.exe",
+        "wezterm-gui.exe",
+        "putty.exe",
+    ];
+    let program = image
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    CLASSES.iter().any(|c| c.eq_ignore_ascii_case(class)) || PROGRAMS.contains(&program.as_str())
+}
+
 /// Gives `w` the keyboard focus again, as after the approval dialog took it.
 pub fn bring_to_front(w: Win) {
     // SAFETY: a failure only leaves the focus where it was, which the caller checks.
@@ -251,4 +303,35 @@ pub fn press(combo: &Combo) -> Result<(), String> {
             .map(|m| key(*m, 0, KEYEVENTF_KEYUP)),
     );
     send(&inputs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consoles_and_terminals_are_known_by_class_or_program() {
+        for (class, image, expected) in [
+            (
+                "ConsoleWindowClass",
+                r"C:\Windows\System32\conhost.exe",
+                true,
+            ),
+            (
+                "CASCADIA_HOSTING_WINDOW_CLASS",
+                r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal\WindowsTerminal.exe",
+                true,
+            ),
+            ("Notepad", r"C:\Program Files\PowerShell\7\pwsh.exe", true),
+            ("mintty", r"C:\Program Files\Git\usr\bin\mintty.exe", true),
+            ("Notepad", r"C:\Windows\System32\notepad.exe", false),
+            (
+                "Chrome_WidgetWin_1",
+                r"C:\Program Files\Google\Chrome\chrome.exe",
+                false,
+            ),
+        ] {
+            assert_eq!(terminal(class, image), expected, "{class} {image}");
+        }
+    }
 }

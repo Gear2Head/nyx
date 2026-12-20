@@ -165,6 +165,7 @@ pub fn request(
          {{\"action\":\"type\",\"text\":\"...\"}} types text (at most {MAX_TEXT} characters) into the focused field.\n\
          {{\"action\":\"key\",\"combo\":\"ctrl+s\"}} presses a key: enter, tab, backspace, delete, space, up, down, left, right, home, end, pageup, pagedown, f1-f12, a letter or a digit, with up to two of ctrl, shift, alt.\n\
          {{\"action\":\"scroll\",\"x\":X,\"y\":Y,\"dy\":N}} scrolls at a point; N from -{MAX_SCROLL} to {MAX_SCROLL}, positive up, negative down.\n\
+         {{\"action\":\"open\",\"app\":\"Notepad\"}} starts an installed app by its Start menu name. To start an app, always use this; never type its name into a window.\n\
          {{\"action\":\"done\"}} when the goal is reached.\n\
          {{\"action\":\"fail\",\"reason\":\"...\"}} when it cannot be reached.\n\
          {points}"
@@ -196,6 +197,7 @@ pub fn request(
         only("type", json!({"text": text})),
         only("key", json!({"combo": {"type": "string", "maxLength": 32}})),
         only("scroll", json!({"x": point, "y": point, "dy": {"type": "integer"}})),
+        only("open", json!({"app": {"type": "string", "maxLength": crate::apps::MAX_NAME}})),
         only("done", json!({})),
         only("fail", json!({"reason": text})),
     ]});

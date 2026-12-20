@@ -26,28 +26,28 @@ pub enum End {
     Stopped(String),
 }
 
-/// Runs `goal`, sending each step's description to `report`.
+/// Time for a started app to show its window.
+const APP_SETTLE: Duration = Duration::from_millis(2500);
+
+/// Where a run shows its steps and asks the user.
+pub trait Host {
+    /// Step `n` of at most [`LIMITS`]`.steps` is about to happen.
+    fn step(&mut self, n: u32, text: &str);
+    /// Asks the user; true only for an approval. Esc still stops the run meanwhile.
+    fn approve(&mut self, question: &str) -> bool;
+    /// The process that started nyxfall, whose windows it never touches.
+    fn owner(&self) -> Option<u32> {
+        None
+    }
+}
+
+/// Runs `goal` while the overlay watches for the user's stop; the caller shows and hides it.
 pub fn run(
     goal: &str,
     server: &mut Server,
     overlay: &Overlay,
     uia: &Uia,
-    report: &mut dyn FnMut(&str),
-) -> End {
-    overlay.begin(&format!(
-        "Nyxfall: {goal} — durdurmak için Esc ya da fareyi oynat"
-    ));
-    let end = steps(goal, server, overlay, uia, report);
-    overlay.end();
-    end
-}
-
-fn steps(
-    goal: &str,
-    server: &mut Server,
-    overlay: &Overlay,
-    uia: &Uia,
-    report: &mut dyn FnMut(&str),
+    host: &mut dyn Host,
 ) -> End {
     let started = Instant::now();
     let mut asked = Duration::ZERO;
@@ -89,17 +89,29 @@ fn steps(
             Err(why) => return End::Failed(why),
         };
         let n = done + 1;
-        let text = describe(&step);
-        overlay.say(&format!("Nyxfall {n}/{}: {text}", LIMITS.steps));
-        report(&format!("{n}. {text}"));
+        host.step(n, &describe(&step));
         match &step {
             Step::Done => return End::Done,
             Step::Fail(why) => return End::Failed(format!("model başaramadı: {why}")),
+            Step::Open(name) => {
+                if let Err(end) = open(name, goal, overlay, host, &mut asked) {
+                    return end;
+                }
+                history.push(format!("opened {name:?}"));
+                if !settle(APP_SETTLE, overlay) {
+                    return stopped();
+                }
+                continue;
+            }
             _ => {}
         }
         let Some(window) = place(&step) else {
             return End::Stopped("eylemin gideceği pencere yok".into());
         };
+        // Never a console (typed text there is a command) nor the starter's own windows.
+        if let Err(why) = guard::allowed(window, host.owner()) {
+            return End::Stopped(why);
+        }
         // Only clicks and typing in the approved window go without asking.
         let free = matches!(step, Step::Click { .. } | Step::Type(_)) && target == Some(window);
         if !free {
@@ -115,7 +127,7 @@ fn steps(
                 ),
             };
             let asking = Instant::now();
-            let yes = overlay.approve(&format!("{question}\n\nHedef: {goal}"));
+            let yes = host.approve(&format!("{question}\nHedef: {goal}")) && !overlay.stopped();
             asked += asking.elapsed();
             if !yes {
                 return End::Stopped("onay verilmedi".into());
@@ -149,20 +161,50 @@ fn steps(
             Step::Type(text) => guard::type_text(text),
             Step::Key(combo) => guard::press(combo),
             Step::Scroll { x, y, notches } => guard::scroll(*x, *y, *notches, size),
-            Step::Done | Step::Fail(_) => Ok(()),
+            Step::Open(_) | Step::Done | Step::Fail(_) => Ok(()),
         };
         if let Err(why) = sent {
             return End::Failed(why);
         }
         history.push(model_note(&step, &frame));
-        let settle = Instant::now();
-        while settle.elapsed() < SETTLE {
-            if overlay.stopped() {
-                return stopped();
-            }
-            std::thread::sleep(POLL);
+        if !settle(SETTLE, overlay) {
+            return stopped();
         }
     }
+}
+
+/// Waits `time` for the screen to react; false once the user stopped.
+fn settle(time: Duration, overlay: &Overlay) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < time {
+        if overlay.stopped() {
+            return false;
+        }
+        std::thread::sleep(POLL);
+    }
+    true
+}
+
+/// Starts the app the model named, once resolved to an allowed one and approved.
+fn open(
+    name: &str,
+    goal: &str,
+    overlay: &Overlay,
+    host: &mut dyn Host,
+    asked: &mut Duration,
+) -> Result<(), End> {
+    let app = crate::apps::resolve(name).map_err(End::Failed)?;
+    let asking = Instant::now();
+    let yes = host.approve(&format!(
+        "Nyxfall \"{}\" uygulamasını açmak istiyor.\nHedef: {goal}",
+        app.name
+    )) && !overlay.stopped();
+    *asked += asking.elapsed();
+    if !yes {
+        return Err(End::Stopped("onay verilmedi".into()));
+    }
+    guard::environment().map_err(End::Stopped)?;
+    crate::apps::launch(&app).map_err(End::Failed)
 }
 
 /// The window an input step lands in now: under the point, or with the keyboard focus.
@@ -205,6 +247,7 @@ fn describe(step: &Step) -> String {
         Step::Type(text) => format!("yaz \"{text}\""),
         Step::Key(combo) => format!("tuşa bas {}", combo.name),
         Step::Scroll { notches, .. } => format!("kaydır {notches}"),
+        Step::Open(name) => format!("aç: {name}"),
         Step::Done => "bitti".into(),
         Step::Fail(why) => format!("başaramadı: {why}"),
     }
@@ -223,7 +266,7 @@ fn model_note(step: &Step, frame: &crate::action::Frame) -> String {
             let (mx, my) = back(*x, *y, frame);
             format!("scrolled {notches} at ({mx}, {my})")
         }
-        Step::Done | Step::Fail(_) => String::new(),
+        Step::Open(_) | Step::Done | Step::Fail(_) => String::new(),
     }
 }
 

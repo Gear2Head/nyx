@@ -220,7 +220,7 @@ fn same_exe(pid: u32) -> Result<(), String> {
     }
 }
 
-fn image_of(pid: u32) -> Option<String> {
+pub(crate) fn image_of(pid: u32) -> Option<String> {
     // SAFETY: the handle is closed once; the buffer's length goes with it.
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
@@ -410,25 +410,23 @@ fn serve_one(
         return true;
     }
     let goal = request.goal.unwrap_or_default();
-    let end = (|| {
-        let wanted = server::model(request.model.as_deref().unwrap_or(server::DEFAULT))?;
-        // Compared with the model asked for, so a fallback is not reloaded for every goal.
-        if server.as_ref().is_none_or(|l| l.asked != wanted.name) {
-            *server = None;
-            *server = Some(server::start_fitting(wanted, models)?);
-        }
-        let loaded = server.as_mut().ok_or("model yok")?;
-        if let Some(note) = loaded.note.take() {
-            send(Line::Say(note));
-        }
-        if let Err(why) = loaded.server.wait_ready() {
-            *server = None;
-            return Err(why);
-        }
-        let running = &mut loaded.server;
-        Ok(run::run(goal.trim(), running, overlay, uia, &mut |say| {
-            send(Line::Say(say.to_owned()))
-        }))
+    let end = (|| -> Result<End, String> {
+        let running = ready(
+            server,
+            request.model.as_deref(),
+            models,
+            &mut |note| send(Line::Say(note)),
+            &|| false,
+        )?;
+        let goal = goal.trim();
+        overlay.begin(&format!("Nyxfall: {goal}"));
+        let mut host = Console {
+            overlay,
+            send: &mut send,
+        };
+        let end = run::run(goal, running, overlay, uia, &mut host);
+        overlay.end();
+        Ok(end)
     })();
     let (ok, message) = match end {
         Ok(End::Done) => (true, "Hedefe ulaşıldı.".to_owned()),
@@ -438,6 +436,54 @@ fn serve_one(
     };
     send(Line::End { ok, message });
     false
+}
+
+/// The server for `model` (the default when `None`), loaded and ready: the one already loaded
+/// when it was asked for the same model, else a new one. A fallback's note goes to `note` once.
+pub fn ready<'a>(
+    server: &'a mut Option<Loaded>,
+    model: Option<&str>,
+    models: &Path,
+    note: &mut dyn FnMut(String),
+    stopped: &dyn Fn() -> bool,
+) -> Result<&'a mut server::Server, String> {
+    let wanted = server::model(model.unwrap_or(server::DEFAULT))?;
+    // Compared with the model asked for, so a fallback is not reloaded for every goal.
+    if server.as_ref().is_none_or(|l| l.asked != wanted.name) {
+        *server = None;
+        *server = Some(server::start_fitting(wanted, models)?);
+    }
+    let loaded = server.as_mut().ok_or("model yok")?;
+    if let Some(text) = loaded.note.take() {
+        note(text);
+    }
+    if let Err(why) = loaded.server.wait_ready(stopped) {
+        *server = None;
+        return Err(why);
+    }
+    // Borrowed again, so the failure above could empty the slot.
+    Ok(&mut server.as_mut().ok_or("model yok")?.server)
+}
+
+/// A run started from a terminal: steps on the overlay's label and in the terminal, approvals
+/// in a message box.
+struct Console<'a, F: FnMut(Line)> {
+    overlay: &'a Overlay,
+    send: &'a mut F,
+}
+
+impl<F: FnMut(Line)> run::Host for Console<'_, F> {
+    fn step(&mut self, n: u32, text: &str) {
+        self.overlay.say(&format!(
+            "Nyxfall {n}/{}: {text}",
+            crate::action::LIMITS.steps
+        ));
+        (self.send)(Line::Say(format!("{n}. {text}")));
+    }
+
+    fn approve(&mut self, question: &str) -> bool {
+        self.overlay.approve(question)
+    }
 }
 
 #[cfg(test)]

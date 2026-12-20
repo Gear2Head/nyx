@@ -1,0 +1,269 @@
+//! `nyxfall.exe --nyx [--owner PID]`: the screen agent as Nyx's child process. Goals, answers
+//! and stops come as JSON lines on stdin; steps, questions and results go back as JSON lines on
+//! stdout, which Nyx shows in its island. The model stays loaded between goals until stdin
+//! closes: Nyx closes it to unload, and a Nyx that died closes it too.
+//!
+//! ```text
+//! in:  {"cmd":"goal","goal":"Not Defteri'ni aç"}   {"cmd":"answer","id":1,"yes":true}   {"cmd":"stop"}
+//! out: {"event":"step","n":1,"of":15,"text":"aç: Notepad"}   {"event":"note","text":"…"}
+//!      {"event":"ask","id":1,"text":"…"}   {"event":"end","ok":true,"text":"Hedefe ulaşıldı."}
+//! ```
+
+use std::io::{BufRead, Read, Write};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+
+use crate::action::LIMITS;
+use crate::daemon;
+use crate::guard::Uia;
+use crate::overlay::{self, Overlay};
+use crate::run::{self, End, Host};
+use crate::server::{self, Loaded};
+
+/// The longest line read from Nyx.
+const MAX_LINE: u64 = 4096;
+/// An approval Nyx never answers is a refusal after this; the island's own limit is 60 s.
+const ASK_LIMIT: Duration = Duration::from_secs(75);
+const POLL: Duration = Duration::from_millis(30);
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(tag = "cmd", rename_all = "lowercase", deny_unknown_fields)]
+pub enum In {
+    Goal {
+        goal: String,
+        #[serde(default)]
+        model: Option<String>,
+    },
+    Answer {
+        id: u32,
+        yes: bool,
+    },
+    Stop,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "event", rename_all = "lowercase")]
+pub enum Out<'a> {
+    Step { n: u32, of: u32, text: &'a str },
+    Note { text: &'a str },
+    Ask { id: u32, text: &'a str },
+    End { ok: bool, text: &'a str },
+}
+
+/// One line from Nyx, checked: a goal must pass the same check as the pipe's.
+pub fn parse(line: &str) -> Result<In, String> {
+    let input: In = serde_json::from_str(line.trim()).map_err(|e| format!("bozuk satır: {e}"))?;
+    if let In::Goal { goal, model } = &input {
+        daemon::check(&daemon::Request {
+            goal: Some(goal.clone()),
+            model: model.clone(),
+            unload: false,
+        })?;
+        if let Some(model) = model {
+            server::model(model)?;
+        }
+    }
+    Ok(input)
+}
+
+/// Writes one event as a line; stdout is locked per line, so lines never interleave.
+fn emit(out: &Out) {
+    if let Ok(mut line) = serde_json::to_vec(out) {
+        line.push(b'\n');
+        let mut stdout = std::io::stdout().lock();
+        // A Nyx that stopped reading has gone; its closed stdin ends this process.
+        let _ = stdout.write_all(&line).and_then(|()| stdout.flush());
+    }
+}
+
+pub fn serve(owner: Option<u32>) -> Result<(), String> {
+    // SAFETY: COM for UI Automation on this thread, for the life of the process.
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+        .ok()
+        .map_err(|e| e.to_string())?;
+    let uia = Uia::new()?;
+    let overlay = Overlay::start()?;
+    let models = server::models_dir()?;
+    let (goals, goal_rx) = mpsc::sync_channel::<(String, Option<String>)>(1);
+    let (answers, answer_rx) = mpsc::sync_channel::<(u32, bool)>(4);
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin().lock();
+        loop {
+            let mut line = String::new();
+            match (&mut stdin).take(MAX_LINE).read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            match parse(&line) {
+                // Nyx sends one goal at a time; a second one meanwhile is dropped.
+                Ok(In::Goal { goal, model }) => {
+                    let _ = goals.try_send((goal.trim().to_owned(), model));
+                }
+                Ok(In::Answer { id, yes }) => {
+                    let _ = answers.try_send((id, yes));
+                }
+                Ok(In::Stop) => overlay::stop(),
+                // Nyx is the only writer; a line it got wrong stops what runs, to be safe.
+                Err(why) => {
+                    overlay::stop();
+                    emit(&Out::Note { text: &why });
+                }
+            }
+        }
+        // Nyx closed the pipe or is gone: stop at once; the job takes llama-server down.
+        overlay::stop();
+        std::process::exit(0);
+    });
+    let mut server: Option<Loaded> = None;
+    for (goal, model) in goal_rx {
+        // The glow and Esc are there from the start, the model's load included.
+        overlay.begin("");
+        if server.is_none() {
+            emit(&Out::Step {
+                n: 0,
+                of: LIMITS.steps,
+                text: "Model yükleniyor…",
+            });
+        }
+        let end = daemon::ready(
+            &mut server,
+            model.as_deref(),
+            &models,
+            &mut |note| emit(&Out::Note { text: &note }),
+            &|| overlay.stopped(),
+        )
+        .map(|running| {
+            // Answers left from an earlier goal mean nothing now.
+            while answer_rx.try_recv().is_ok() {}
+            let mut host = Island {
+                overlay: &overlay,
+                answers: &answer_rx,
+                asked: 0,
+                owner,
+            };
+            run::run(&goal, running, &overlay, &uia, &mut host)
+        });
+        overlay.end();
+        let (ok, text) = match end {
+            Ok(End::Done) => (true, "Hedefe ulaşıldı.".to_owned()),
+            Ok(End::Failed(why)) | Err(why) => (false, format!("Başarısız: {why}")),
+            Ok(End::Stopped(why)) => (false, format!("Durduruldu: {why}")),
+        };
+        emit(&Out::End { ok, text: &text });
+    }
+    Ok(())
+}
+
+/// A run shown in Nyx's island: steps as events, approvals on the island's sheet.
+struct Island<'a> {
+    overlay: &'a Overlay,
+    answers: &'a Receiver<(u32, bool)>,
+    asked: u32,
+    owner: Option<u32>,
+}
+
+impl Host for Island<'_> {
+    fn step(&mut self, n: u32, text: &str) {
+        emit(&Out::Step {
+            n,
+            of: LIMITS.steps,
+            text,
+        });
+    }
+
+    fn approve(&mut self, question: &str) -> bool {
+        self.asked += 1;
+        let id = self.asked;
+        emit(&Out::Ask { id, text: question });
+        let start = Instant::now();
+        self.overlay.asking(|| {
+            loop {
+                match self.answers.recv_timeout(POLL) {
+                    Ok((answered, yes)) if answered == id => return yes,
+                    // An answer to an older question.
+                    Ok(_) => {}
+                    Err(RecvTimeoutError::Disconnected) => return false,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if self.overlay.stopped() || start.elapsed() > ASK_LIMIT {
+                            return false;
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    fn owner(&self) -> Option<u32> {
+        self.owner
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_from_nyx_are_checked() {
+        assert_eq!(
+            parse(r#"{"cmd":"goal","goal":"Not Defteri'ni aç"}"#),
+            Ok(In::Goal {
+                goal: "Not Defteri'ni aç".into(),
+                model: None
+            })
+        );
+        assert_eq!(
+            parse(r#" {"cmd":"answer","id":2,"yes":false} "#),
+            Ok(In::Answer { id: 2, yes: false })
+        );
+        assert_eq!(parse(r#"{"cmd":"stop"}"#), Ok(In::Stop));
+        for bad in [
+            "",
+            "stop",
+            r#"{"cmd":"goal","goal":""}"#,
+            r#"{"cmd":"goal","goal":"a\u001bb"}"#,
+            r#"{"cmd":"goal","goal":"x","model":"gpt"}"#,
+            r#"{"cmd":"goal","goal":"x","run":"calc"}"#,
+            r#"{"cmd":"answer","id":-1,"yes":true}"#,
+            r#"{"cmd":"answer","id":1}"#,
+            r#"{"cmd":"exec"}"#,
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        let long = format!(
+            r#"{{"cmd":"goal","goal":"{}"}}"#,
+            "a".repeat(daemon::MAX_GOAL + 1)
+        );
+        assert!(parse(&long).is_err());
+    }
+
+    #[test]
+    fn events_have_the_shape_nyx_reads() {
+        let line = |out: &Out| serde_json::to_string(out).unwrap();
+        assert_eq!(
+            line(&Out::Step {
+                n: 1,
+                of: 15,
+                text: "aç: Notepad"
+            }),
+            r#"{"event":"step","n":1,"of":15,"text":"aç: Notepad"}"#
+        );
+        assert_eq!(
+            line(&Out::Ask { id: 3, text: "?" }),
+            r#"{"event":"ask","id":3,"text":"?"}"#
+        );
+        assert_eq!(
+            line(&Out::End {
+                ok: false,
+                text: "x"
+            }),
+            r#"{"event":"end","ok":false,"text":"x"}"#
+        );
+        assert_eq!(
+            line(&Out::Note { text: "n" }),
+            r#"{"event":"note","text":"n"}"#
+        );
+    }
+}
