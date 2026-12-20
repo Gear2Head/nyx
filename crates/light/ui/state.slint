@@ -44,12 +44,6 @@ export global Light {
     in property <[string]> effects;
     in property <int> effect: -1;
     in property <float> effect-speed: 50;
-    // The strobe that waits for a confirmation.
-    in-out property <int> asked-effect: -1;
-    // The software strobe that waits for a confirmation.
-    in-out property <bool> asked-strobe;
-    // The id of a scene with a strobe that waits for a confirmation.
-    in-out property <string> asked-scene;
     in property <int> style: 0;
     in property <bool> style-running;
     in property <bool> uses-period: true;
@@ -62,20 +56,20 @@ export global Light {
     callback set-hex(string);
     callback set-channel(int, string);
     callback set-kelvin(float);
-    callback apply-scene(string, bool);
+    callback apply-scene(string);
     callback save-scene(string);
     callback rename-scene(string, string);
     callback delete-scene(string);
     callback export-scenes();
     callback import-scenes();
-    callback start-effect(int, bool);
+    callback start-effect(int);
     callback set-speed(float);
     callback set-style(int);
     callback set-period(float);
     callback palette-set(int, string);
     callback palette-remove(int);
     callback palette-add();
-    callback start-animation(bool);
+    callback start-animation();
 }
 
 export global Music {

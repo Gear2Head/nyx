@@ -8,7 +8,7 @@ use lantern_core::{
     ble::Address,
     color::{Hsv, Rgb, rgb},
     engine::{LinkState, OverlaySource, Snapshot},
-    protocol::{EffectFamily, Frame, HARDWARE_EFFECTS, HardwareEffect, NameMatch},
+    protocol::{Frame, HARDWARE_EFFECTS, HardwareEffect, NameMatch},
     strip::StripProfile,
 };
 use lantern_game::{
@@ -23,7 +23,7 @@ use slint::{
 
 use crate::{
     app::{App, GAME_PAGE, MUSIC_PAGE, ROOM_PAGE, Ui, own_look, reaction, usable, with},
-    room, scenefile, text,
+    room, text,
     ui::{
         AppWindow, Device, DeviceRow, FoundRow, Game, Light, Music, Plan, PlanRow, ReactionRow,
         Room, SceneRow, Shell, StripState, Theme,
@@ -455,9 +455,6 @@ fn fill_light(app: &App, ui: &Ui, snap: &Snapshot) {
         style,
         GradientStyle::Zen | GradientStyle::Rainbow
     ));
-    if style != GradientStyle::Strobe {
-        light.set_asked_strobe(false);
-    }
     light.set_period(draft.period.into());
     let palette = draft.palette.iter().copied();
     sync_palette(&ui.models.palette, &ui.models.palette_codes, palette);
@@ -871,17 +868,10 @@ fn bind_light(window: &AppWindow) {
         app.draft.borrow_mut().kelvin = kelvin;
         app.apply(vec![LightAction::White { kelvin }]);
     });
-    on!(light.on_apply_scene, |app, id, confirmed| {
+    on!(light.on_apply_scene, |app, id| {
         let scenes = app.light.settings().scenes;
         if let Some(scene) = scenes.into_iter().find(|s| s.id == *id) {
-            let ask = scenefile::flashes(&scene.actions) && !confirmed;
-            app.with_ui(|ui| {
-                let asked = if ask { id.clone() } else { "".into() };
-                ui.window.global::<Light>().set_asked_scene(asked);
-            });
-            if !ask {
-                app.apply(scene.actions);
-            }
+            app.apply(scene.actions);
         }
     });
     on!(light.on_save_scene, |app, name| app.save_scene(&name));
@@ -900,19 +890,12 @@ fn bind_light(window: &AppWindow) {
     });
     on!(light.on_export_scenes, |app| app.export_scenes());
     on!(light.on_import_scenes, |app| app.import_scenes());
-    on!(light.on_start_effect, |app, i, confirmed| {
+    on!(light.on_start_effect, |app, i| {
         let Some(effect) = index(i).and_then(|i| HARDWARE_EFFECTS.get(i)) else {
             return;
         };
-        let ask = effect.family == EffectFamily::Strobe && !confirmed;
-        app.with_ui(|ui| {
-            let light = ui.window.global::<Light>();
-            light.set_asked_effect(if ask { i } else { -1 });
-        });
-        if !ask {
-            let speed = app.draft.borrow().speed;
-            app.apply(vec![LightAction::Effect { effect, speed }]);
-        }
+        let speed = app.draft.borrow().speed;
+        app.apply(vec![LightAction::Effect { effect, speed }]);
     });
     on!(light.on_set_speed, |app, v| {
         let speed = v as u8;
@@ -938,23 +921,7 @@ fn bind_light(window: &AppWindow) {
     on!(light.on_palette_remove, |app, i| app
         .edit_palette(|p| remove_at(p, i)));
     on!(light.on_palette_add, |app| app.edit_palette(add_last));
-    on!(light.on_start_animation, |app, confirmed| {
-        let style = text::STYLES[app.draft.borrow().style].0;
-        // Same photosensitivity question as the controller's own strobes.
-        // A strobe that already runs was confirmed when it started.
-        let running = matches!(
-            app.light.snapshot().light.look,
-            Some(LightAction::Gradient {
-                style: GradientStyle::Strobe,
-                ..
-            })
-        );
-        let ask = style == GradientStyle::Strobe && !confirmed && !running;
-        app.with_ui(|ui| ui.window.global::<Light>().set_asked_strobe(ask));
-        if !ask {
-            app.start_animation();
-        }
-    });
+    on!(light.on_start_animation, |app| app.start_animation());
 }
 
 fn bind_music(window: &AppWindow) {

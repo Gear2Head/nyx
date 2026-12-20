@@ -8,13 +8,15 @@ use windows::{
             DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
             GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR, SetMonitorBrightness,
         },
-        Foundation::{E_FAIL, ERROR_TIMEOUT, LPARAM, RECT},
+        Foundation::{E_FAIL, ERROR_TIMEOUT, LPARAM, PROPERTYKEY, RECT},
         Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
+        Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eConsole},
         System::{
             Com::{
-                CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-                CoSetProxyBlanket, CoUninitialize, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL,
-                RPC_C_IMP_LEVEL_IMPERSONATE,
+                CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance,
+                CoInitializeEx, CoSetProxyBlanket, CoTaskMemFree, CoUninitialize, EOAC_NONE,
+                RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, STGM_READ,
+                StructuredStorage::{PropVariantClear, PropVariantToStringAlloc},
             },
             Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE},
             Variant::{VARENUM, VARIANT, VT_BSTR, VT_I4, VT_UI1, VT_UI4, VariantClear},
@@ -25,7 +27,7 @@ use windows::{
             },
         },
     },
-    core::{BOOL, BSTR, PCWSTR, w},
+    core::{BOOL, BSTR, GUID, PCWSTR, w},
 };
 
 use crate::command::Wireless;
@@ -126,6 +128,41 @@ pub fn set_radio(kind: Wireless, on: bool) -> Result<(), String> {
         (false, Some(why)) => Err(format!("{} okunamadı: {why}", name(kind))),
         (false, None) => Err(format!("Bu bilgisayarda {} bulunamadı.", name(kind))),
     }
+}
+
+/// PKEY_Device_EnumeratorName: the bus that enumerated a device, such as "USB" or "BTHENUM".
+const ENUMERATOR_NAME: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+    pid: 24,
+};
+
+/// Whether the microphone Nyx listens on, the default capture device, sits on Bluetooth.
+pub fn mic_on_bluetooth() -> Result<bool, String> {
+    let _mta = Mta::join()?;
+    // SAFETY: COM calls on this thread's apartment; the PROPVARIANT and its string are freed
+    // here.
+    unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| e.message())?;
+        let device = enumerator
+            .GetDefaultAudioEndpoint(eCapture, eConsole)
+            .map_err(|e| e.message())?;
+        let store = device
+            .OpenPropertyStore(STGM_READ)
+            .map_err(|e| e.message())?;
+        let mut value = store.GetValue(&ENUMERATOR_NAME).map_err(|e| e.message())?;
+        let text = PropVariantToStringAlloc(&value);
+        let _ = PropVariantClear(&mut value);
+        let text = text.map_err(|e| e.message())?;
+        let name = text.to_string();
+        CoTaskMemFree(Some(text.0 as _));
+        Ok(bluetooth_bus(&name.map_err(|e| e.to_string())?))
+    }
+}
+
+/// Whether a device enumerator name is Bluetooth: classic ("BTHENUM", "BTHHFENUM") or LE.
+fn bluetooth_bus(name: &str) -> bool {
+    name.trim().to_ascii_uppercase().starts_with("BTH")
 }
 
 /// Sets the screen's brightness to `to` of its current percent and answers the new one: a
@@ -389,6 +426,17 @@ fn monitors(to: &dyn Fn(i32) -> i32) -> Ddc {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn bluetooth_microphones_are_told_by_their_bus() {
+        for name in ["BTHENUM", "BTHHFENUM", "BTHLEDevice", " bthenum "] {
+            assert!(bluetooth_bus(name), "{name}");
+        }
+        for name in ["USB", "HDAUDIO", "SWD", "", "MMDEVAPI"] {
+            assert!(!bluetooth_bus(name), "{name}");
+        }
+    }
+
     use super::*;
 
     #[test]

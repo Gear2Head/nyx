@@ -27,7 +27,7 @@ component Scene {
             font-weight: root.data.active ? 600 : 400;
         }
         if root.mode == 0: HorizontalLayout {
-            Btn { plain: true; text: "Uygula"; label: root.data.name + " sahnesini uygula"; clicked => { Light.apply-scene(root.data.id, false); } }
+            Btn { plain: true; text: "Uygula"; label: root.data.name + " sahnesini uygula"; clicked => { Light.apply-scene(root.data.id); } }
             Btn { plain: true; text: "Adlandır"; label: root.data.name + " sahnesini yeniden adlandır"; clicked => { root.mode = 1; } }
             Btn { plain: true; text: "Sil"; label: root.data.name + " sahnesini sil"; clicked => { root.mode = 2; } }
         }
@@ -122,19 +122,6 @@ export component LightPage inherits Page {
             }
             Rectangle { horizontal-stretch: 1; }
         }
-        if Light.asked-scene != "": VerticalLayout {
-            spacing: 8px;
-            Body {
-                text: "Bu sahne hızlı yanıp söner. Işığa duyarlı epilepsisi olanlarda nöbet başlatabilir.";
-                wrap: word-wrap;
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                Btn { text: "Yine de uygula"; clicked => { Light.apply-scene(Light.asked-scene, true); } }
-                Btn { plain: true; text: "Vazgeç"; clicked => { Light.asked-scene = ""; } }
-                Rectangle { horizontal-stretch: 1; }
-            }
-        }
         HorizontalLayout {
             spacing: 8px;
             Btn { plain: true; text: "Dışa aktar"; label: "Tüm sahneleri bir dosyaya aktar"; clicked => { Light.export-scenes(); } }
@@ -175,22 +162,9 @@ export component LightPage inherits Page {
             Btn {
                 primary: true;
                 text: Light.style-running ? "Değişikliği uygula" : "Başlat";
-                clicked => { Light.start-animation(false); }
+                clicked => { Light.start-animation(); }
             }
             if !Light.uses-period: Rectangle { horizontal-stretch: 1; }
-        }
-        if Light.asked-strobe: VerticalLayout {
-            spacing: 8px;
-            Body {
-                text: "Çakar hızlı yanıp söner. Işığa duyarlı epilepsisi olanlarda nöbet başlatabilir.";
-                wrap: word-wrap;
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                Btn { text: "Yine de başlat"; clicked => { Light.start-animation(true); } }
-                Btn { plain: true; text: "Vazgeç"; clicked => { Light.asked-strobe = false; } }
-                Rectangle { horizontal-stretch: 1; }
-            }
         }
     }
 
@@ -201,19 +175,6 @@ export component LightPage inherits Page {
             value: Light.effect-speed;
             prefix: "%";
             moved(v) => { Light.set-speed(v); }
-        }
-        if Light.asked-effect >= 0: VerticalLayout {
-            spacing: 8px;
-            Body {
-                text: Light.effects[Light.asked-effect] + " hızlı yanıp söner. Işığa duyarlı epilepsisi olanlarda nöbet başlatabilir.";
-                wrap: word-wrap;
-            }
-            HorizontalLayout {
-                spacing: 8px;
-                Btn { text: "Yine de başlat"; clicked => { Light.start-effect(Light.asked-effect, true); } }
-                Btn { plain: true; text: "Vazgeç"; clicked => { Light.asked-effect = -1; } }
-                Rectangle { horizontal-stretch: 1; }
-            }
         }
         Rectangle {
             private property <int> columns: max(3, floor(root.inner / 200px));
@@ -229,7 +190,7 @@ export component LightPage inherits Page {
                 height: 28px;
                 text: name;
                 chosen: i == Light.effect;
-                clicked => { Light.start-effect(i, false); }
+                clicked => { Light.start-effect(i); }
             }
         }
     }

@@ -2,12 +2,12 @@
 //! intent table's allowlist, mapped here to a fixed target, and search words reach the browser or
 //! Spotify only percent-encoded and cut short.
 
-use lantern_core::{
-    action::{GradientStyle, LightAction},
-    protocol::EffectFamily,
-};
+use lantern_core::action::LightAction;
 use std::{
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -275,14 +275,21 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
             app.set_color(rgb.into());
             Ok(())
         })),
-        Action::Brightness(percent) => light_level(|_| percent),
-        // An unknown level counts as full, as the light page shows it.
-        Action::LightStep(delta) => {
-            light_level(|now| (i32::from(now.unwrap_or(100)) + delta).clamp(1, 100) as u8)
-        }
+        Action::Brightness(percent) => light_level(|_, _| Some((false, percent))),
+        Action::LightStep(delta) => light_level(|power, now| stepped(power, now, delta)),
         Action::Screen(delta) => screen(ticket, move |now| now + delta),
         Action::SetScreen(level) => screen(ticket, move |_| i32::from(level)),
         Action::Radio(kind, on) => later(ticket, move || {
+            if kind == Wireless::Bluetooth && !on {
+                // Unknown counts as Bluetooth: asking once too often beats a deaf Nyx.
+                let mic = crate::system::mic_on_bluetooth().unwrap_or(true);
+                let mut asked = BLUETOOTH_ASKED.lock().unwrap_or_else(|e| e.into_inner());
+                if !may_cut_mic(mic, &mut asked, Instant::now()) {
+                    return Ok("Mikrofon Bluetooth'ta olabilir; kapatırsam seni duyamam. \
+                         Yine de kapatmak için yarım dakika içinde yeniden söyle."
+                        .to_owned());
+                }
+            }
             crate::system::set_radio(kind, on)?;
             Ok(match (kind, on) {
                 (Wireless::Wifi, true) => "Wi-Fi açıldı.",
@@ -307,10 +314,6 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
         Action::Scene(id) => done(light(|app| {
             let scene = app.light.settings().scenes.into_iter().find(|s| s.id == id);
             let scene = scene.ok_or("Bu sahneyi bulamadım.")?;
-            // Flashing light waits for the confirmation on the light page.
-            if flashes(&scene.actions) {
-                return Err("Bu sahne yanıp sönüyor; Işık sayfasından onayla.".into());
-            }
             app.apply(scene.actions);
             Ok(())
         })),
@@ -451,21 +454,47 @@ fn light(f: impl FnOnce(&App) -> Result<(), String>) -> Result<(), String> {
     .unwrap_or_else(|| Err("Işık şu an Lantern'de.".into()))
 }
 
-/// Sets the light's brightness to `to` of its current one, if known, and tells the island.
-fn light_level(to: impl FnOnce(Option<u8>) -> u8) -> Outcome {
-    let mut percent = 0;
+/// Sets the light's brightness to what `to` makes of its power and level, if known, and tells
+/// the island; `to` answers whether to turn the light on too, or `None` to leave it as it is.
+fn light_level(to: impl FnOnce(Option<bool>, Option<u8>) -> Option<(bool, u8)>) -> Outcome {
+    let mut percent = None;
     let result = light(|app| {
-        percent = to(app.light.snapshot().light.brightness).min(100);
-        app.apply(vec![LightAction::Brightness { percent }]);
+        let state = &app.light.snapshot().light;
+        let Some((on, level)) = to(state.power, state.brightness) else {
+            return Ok(());
+        };
+        let level = level.min(100);
+        percent = Some(level);
+        let mut actions = Vec::with_capacity(2);
+        if on {
+            actions.push(LightAction::Power { on: true });
+        }
+        actions.push(LightAction::Brightness { percent: level });
+        app.apply(actions);
         Ok(())
     });
-    match result {
-        Ok(()) => {
+    match (result, percent) {
+        (Ok(()), None) => Outcome::Done("Işık kapalı.".into()),
+        (Ok(()), Some(percent)) => {
             island::brightness(percent);
             Outcome::Done(format!("Parlaklık %{percent}."))
         }
-        Err(why) => Outcome::Failed(why),
+        (Err(why), _) => Outcome::Failed(why),
     }
+}
+
+/// A light step from `now`: the new level and whether to turn the light on for it. A light
+/// that is off comes on at the step up and stays off at a step down (`None`).
+fn stepped(power: Option<bool>, now: Option<u8>, delta: i32) -> Option<(bool, u8)> {
+    let off = power == Some(false);
+    if off && delta < 0 {
+        return None;
+    }
+    // An unknown level counts as full, as the light page shows it.
+    Some((
+        off,
+        (i32::from(now.unwrap_or(100)) + delta).clamp(1, 100) as u8,
+    ))
 }
 
 fn failed(app: &App) -> Result<(), String> {
@@ -477,13 +506,25 @@ fn failed(app: &App) -> Result<(), String> {
     }
 }
 
-/// The same rule the light page uses before it asks for a confirmation.
-fn flashes(actions: &[LightAction]) -> bool {
-    actions.iter().any(|a| match a {
-        LightAction::Effect { effect, .. } => effect.family == EffectFamily::Strobe,
-        LightAction::Gradient { style, .. } => *style == GradientStyle::Strobe,
-        _ => false,
-    })
+/// When a Bluetooth off that would cut the microphone was last warned about.
+static BLUETOOTH_ASKED: Mutex<Option<Instant>> = Mutex::new(None);
+/// How long the warning waits for the same command again.
+const CONFIRM_WAIT: Duration = Duration::from_secs(30);
+
+/// Whether Bluetooth may go off at `now`: at once when the microphone is not on it, otherwise
+/// only when the command comes again within [`CONFIRM_WAIT`] of the warning, which `asked` keeps.
+fn may_cut_mic(mic_on_bluetooth: bool, asked: &mut Option<Instant>, now: Instant) -> bool {
+    if !mic_on_bluetooth {
+        return true;
+    }
+    if asked
+        .take()
+        .is_some_and(|at| now.saturating_duration_since(at) <= CONFIRM_WAIT)
+    {
+        return true;
+    }
+    *asked = Some(now);
+    false
 }
 
 /// Sets the volume to `to` of its current percent.
@@ -932,14 +973,30 @@ mod tests {
     }
 
     #[test]
-    fn flashing_scenes_are_told_apart() {
-        let strobe = LightAction::Gradient {
-            colors: Vec::new(),
-            period_seconds: 1,
-            style: GradientStyle::Strobe,
-        };
-        assert!(flashes(&[LightAction::Power { on: true }, strobe]));
-        assert!(!flashes(&[LightAction::Brightness { percent: 40 }]));
+    fn a_step_up_turns_an_off_light_on_and_a_step_down_leaves_it_off() {
+        assert_eq!(stepped(Some(false), Some(40), 20), Some((true, 60)));
+        assert_eq!(stepped(Some(false), Some(40), -20), None);
+        assert_eq!(stepped(Some(true), Some(10), -20), Some((false, 1)));
+        assert_eq!(stepped(None, None, 20), Some((false, 100)));
+        assert_eq!(stepped(Some(true), Some(90), 20), Some((false, 100)));
+    }
+
+    #[test]
+    fn bluetooth_off_asks_again_only_when_the_microphone_is_on_it() {
+        let now = Instant::now();
+        let mut asked = None;
+        assert!(may_cut_mic(false, &mut asked, now));
+        assert_eq!(asked, None);
+        assert!(!may_cut_mic(true, &mut asked, now), "first it warns");
+        assert!(
+            may_cut_mic(true, &mut asked, now + CONFIRM_WAIT),
+            "said again in time"
+        );
+        assert_eq!(asked, None, "one confirmation, one off");
+        assert!(!may_cut_mic(true, &mut asked, now));
+        let late = now + CONFIRM_WAIT + Duration::from_secs(1);
+        assert!(!may_cut_mic(true, &mut asked, late), "too late warns again");
+        assert!(may_cut_mic(true, &mut asked, late + Duration::from_secs(1)));
     }
 
     #[test]
