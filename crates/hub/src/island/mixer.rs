@@ -9,7 +9,7 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HANDLE},
+        Foundation::{CloseHandle, HANDLE, S_FALSE},
         Graphics::Gdi::{
             BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS,
             DeleteDC, DeleteObject, GetDIBits, GetObjectW, HBITMAP, HDC,
@@ -81,15 +81,22 @@ pub struct Known {
 }
 
 impl Known {
-    /// The icon of the program at `path`, made by `extract` only the first time.
-    fn icon(&mut self, path: &str, extract: impl FnOnce(&str) -> Option<Icon>) -> Option<Icon> {
-        if self.icons.len() >= ICONS && !self.icons.contains_key(path) {
+    /// The icon of the program at `path`, made by `extract` until it answers: `Ok(None)` is a
+    /// program without one, kept; an `Err` is tried again at the next read.
+    fn icon(
+        &mut self,
+        path: &str,
+        extract: impl FnOnce(&str) -> Result<Option<Icon>, ()>,
+    ) -> Option<Icon> {
+        if let Some(icon) = self.icons.get(path) {
+            return icon.clone();
+        }
+        let icon = extract(path).ok()?;
+        if self.icons.len() >= ICONS {
             self.icons.clear();
         }
-        self.icons
-            .entry(path.to_owned())
-            .or_insert_with(|| extract(path))
-            .clone()
+        self.icons.insert(path.to_owned(), icon.clone());
+        icon
     }
 }
 
@@ -278,25 +285,28 @@ fn exe_path(pid: u32) -> Option<String> {
         .map(|()| String::from_utf16_lossy(&buffer[..len as usize]))
 }
 
-/// The icon of the program at `path` at [`ICON`] pixels, or `None` when it has none.
-pub(super) fn extract_icon(path: &str) -> Option<Icon> {
+/// The icon of the program at `path` at [`ICON`] pixels, `Ok(None)` when it has none, or
+/// `Err` when it could not be read now.
+pub(super) fn extract_icon(path: &str) -> Result<Option<Icon>, ()> {
     let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
     let mut icon = HICON::default();
     // SAFETY: the path is a live, terminated string; the icon is destroyed below.
     unsafe {
-        SHDefExtractIconW(
+        let found = SHDefExtractIconW(
             PCWSTR(wide.as_ptr()),
             0,
             0,
             Some(&mut icon),
             None,
             ICON as u32,
-        )
-        .ok()
-        .ok()?;
+        );
+        if found == S_FALSE {
+            return Ok(None);
+        }
+        found.ok().map_err(|_| ())?;
         let pixels = icon_pixels(icon);
         let _ = DestroyIcon(icon);
-        pixels
+        pixels.ok_or(()).map(Some)
     }
 }
 
@@ -310,21 +320,20 @@ unsafe fn icon_pixels(icon: HICON) -> Option<Icon> {
     unsafe {
         GetIconInfo(icon, &mut info).ok()?;
         let dc = CreateCompatibleDC(None);
-        let pixels = bgra(dc, info.hbmColor).map(|mut color| {
-            if color.chunks_exact(4).all(|p| p[3] == 0) {
+        let pixels = bgra(dc, info.hbmColor).and_then(|mut color| {
+            if color.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
                 // Black in the mask is drawn; white is see-through.
-                let mask = bgra(dc, info.hbmMask);
-                for (i, p) in color.chunks_exact_mut(4).enumerate() {
-                    p[3] = match &mask {
-                        Some(mask) if mask[i * 4] != 0 => 0,
-                        _ => 255,
-                    };
+                // Without the mask the icon would be a solid square; it is not shown then.
+                let mask = bgra(dc, info.hbmMask)?;
+                let pairs = color.as_chunks_mut::<4>().0.iter_mut();
+                for (p, m) in pairs.zip(mask.as_chunks::<4>().0) {
+                    p[3] = if m[0] != 0 { 0 } else { 255 };
                 }
             }
-            for p in color.chunks_exact_mut(4) {
+            for p in color.as_chunks_mut::<4>().0 {
                 p.swap(0, 2);
             }
-            Icon::from(color)
+            Some(Icon::from(color))
         });
         let _ = DeleteDC(dc);
         let _ = DeleteObject(info.hbmColor.into());
@@ -477,19 +486,26 @@ mod tests {
         let mut made = 0;
         let mut extract = |_: &str| {
             made += 1;
-            Some(Icon::from([0u8; 4]))
+            Ok(Some(Icon::from([0u8; 4])))
         };
         assert!(known.icon("a.exe", &mut extract).is_some());
         assert!(known.icon("a.exe", &mut extract).is_some());
         assert_eq!(made, 1, "the second process of a program reuses its icon");
-        assert_eq!(known.icon("none.exe", |_| None), None);
+        assert_eq!(known.icon("none.exe", |_| Ok(None)), None);
         assert_eq!(
             known.icon("none.exe", |_| panic!("kept")),
             None,
             "no icon is kept too"
         );
+        assert_eq!(known.icon("busy.exe", |_| Err(())), None);
+        assert!(
+            known
+                .icon("busy.exe", |_| Ok(Some(Icon::from([0u8; 4]))))
+                .is_some(),
+            "a failed read is tried again"
+        );
         for i in 0..3 * ICONS {
-            known.icon(&format!("{i}.exe"), |_| None);
+            known.icon(&format!("{i}.exe"), |_| Ok(None));
             assert!(known.icons.len() <= ICONS);
         }
     }

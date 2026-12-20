@@ -41,14 +41,14 @@ use windows::{
                 VK_RETURN, VK_SPACE, VK_TAB,
             },
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetCursorPos,
-                GetWindowLongPtrW, IDC_ARROW, LoadCursorW, MA_NOACTIVATE, PostMessageW,
-                RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SetWindowDisplayAffinity,
-                SetWindowLongPtrW, ShowWindow, ULW_ALPHA, UPDATELAYEREDWINDOWINFO,
-                UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_HOTKEY,
-                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONDOWN,
-                WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-                WS_EX_TOPMOST, WS_POPUP,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GWLP_USERDATA,
+                GetCursorPos, GetWindowLongPtrW, IDC_ARROW, LoadCursorW, MA_NOACTIVATE,
+                PostMessageW, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE,
+                SetWindowDisplayAffinity, SetWindowLongPtrW, ShowWindow, ULW_ALPHA,
+                UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE,
+                WDA_NONE, WM_APP, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+                WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
@@ -429,16 +429,28 @@ impl Layered {
         Ok(layered)
     }
 
-    /// Leaves screen capture out or lets it in again, as [`unseen`] says.
+    /// Leaves screen capture out or lets it in again, as [`unseen`] says. Unseen, the window
+    /// also lets clicks through, so the agent's clicks reach the app it saw there; only an
+    /// approval sheet, which holds its keys, stays clickable.
     pub fn follow_unseen(&self) {
-        let affinity = if UNSEEN.get() {
+        let unseen = UNSEEN.get();
+        let affinity = if unseen {
             WDA_EXCLUDEFROMCAPTURE
         } else {
             WDA_NONE
         };
-        // SAFETY: the window belongs to this thread. Windows before 10 2004 refuse; the agent's
-        // screenshots then show the island, as they did before.
-        let _ = unsafe { SetWindowDisplayAffinity(self.hwnd, affinity) };
+        let through = unseen && !self.sheet_keys.get();
+        // SAFETY: the window belongs to this thread. Windows before 10 2004 refuse the affinity;
+        // the agent's screenshots then show the island, as they did before.
+        unsafe {
+            let _ = SetWindowDisplayAffinity(self.hwnd, affinity);
+            let style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            let flag = WS_EX_TRANSPARENT.0 as isize;
+            let next = if through { style | flag } else { style & !flag };
+            if next != style {
+                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, next);
+            }
+        }
     }
 
     /// Whether Win+Alt+I was free to take.
@@ -487,6 +499,7 @@ impl Layered {
             };
             all &= done.is_ok();
         }
+        self.follow_unseen();
         all
     }
 

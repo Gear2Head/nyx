@@ -462,6 +462,8 @@ pub fn run(
             Input::Stop => break,
         }
     }
+    // A stopped engine hears nothing; the bars must not keep its last loudness.
+    crate::set_mic_level(0.0);
     if let Some((stop, thread)) = capture {
         stop.set();
         let _ = thread.join();

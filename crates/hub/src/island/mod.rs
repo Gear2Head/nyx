@@ -540,17 +540,22 @@ fn show_apps(live: &Live, mut apps: Vec<App>) {
         .map(|app| (app.muted, app.name.as_str().into(), app.percent))
         .collect();
     live.rows.set_vec(rows);
-    live.icons.set_vec(
-        apps.iter()
-            .map(|app| app.icon.as_deref().map(icon_image).unwrap_or_default())
-            .collect::<Vec<_>>(),
-    );
+    // A drag changes only the volumes; the icons are made again only when they change.
+    let icons = |list: &[App]| list.iter().map(|app| app.icon.clone()).collect::<Vec<_>>();
+    if icons(&apps) != icons(&live.apps.borrow()) {
+        live.icons.set_vec(
+            apps.iter()
+                .map(|app| app.icon.as_deref().map(icon_image).unwrap_or_default())
+                .collect::<Vec<_>>(),
+        );
+    }
     live.apps.replace(apps);
 }
 
 /// An app's icon as the mixer shows it.
 fn icon_image(rgba: &[u8]) -> Image {
     let side = mixer::ICON as u32;
+    debug_assert_eq!(rgba.len(), (side * side * 4) as usize);
     Image::from_rgba8(SharedPixelBuffer::clone_from_slice(rgba, side, side))
 }
 

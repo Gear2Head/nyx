@@ -402,6 +402,8 @@ fn island_shots() {
     .into_iter()
     .map(|path| {
         super::mixer::extract_icon(path)
+            .ok()
+            .flatten()
             .as_deref()
             .map(super::icon_image)
             .unwrap_or_default()
