@@ -99,13 +99,13 @@ pub fn run(command: Command) -> Result<String, String> {
         Command::Remember(text) => {
             with(|m| m.remember(kind_of(&text), &text)).map(|_| "Tamam, hatırlayacağım.".into())
         }
-        Command::Forget(query) => {
-            match with(|m| m.forget(query.as_deref().map_or(Target::Last, Target::Query))) {
-                Ok(Some(_)) => Ok("Unuttum.".into()),
-                Ok(None) => return Err("Bunu hatırlamıyorum.".into()),
-                Err(e) => Err(e),
-            }
-        }
+        // A bare "unut" would delete whatever was told last, so the subject is asked for.
+        Command::Forget(None) => return Err("Neyi unutayım? Konuyu söyle.".into()),
+        Command::Forget(Some(query)) => match with(|m| m.forget(Target::Query(&query))) {
+            Ok(Some(_)) => Ok("Unuttum.".into()),
+            Ok(None) => return Err("Bunu hatırlamıyorum.".into()),
+            Err(e) => Err(e),
+        },
         Command::Status => with(|m| m.recent_facts(SPOKEN)).map(|(facts, total)| {
             if total == 0 {
                 return "Henüz bir şey hatırlamıyorum.".to_owned();
@@ -246,13 +246,18 @@ mod tests {
             Ok("Unuttum.".into())
         );
         assert_eq!(
-            run(Command::Forget(None)),
+            run(Command::Forget(Some("rengim".into()))),
             Err("Bunu hatırlamıyorum.".into())
         );
         assert_eq!(
             run(Command::Status),
             Ok("Henüz bir şey hatırlamıyorum.".into())
         );
+        // A bare "unut" deletes nothing.
+        run(Command::Remember("kedimin adı Pamuk".into())).unwrap();
+        assert!(run(Command::Forget(None)).is_err());
+        assert_eq!(notes("kedimin adı"), ["kedimin adı Pamuk"]);
+        forget_all();
         assert_eq!(
             run(Command::Remember(String::new())),
             Err("Neyi hatırlayayım?".into())

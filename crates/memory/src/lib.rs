@@ -238,7 +238,12 @@ impl Memory {
             tx.commit()?;
             return Ok(id);
         }
-        let total: i64 = tx.query_row("SELECT count(*) FROM facts", [], |row| row.get(0))?;
+        let mut total: i64 = tx.query_row("SELECT count(*) FROM facts", [], |row| row.get(0))?;
+        if total >= n(MAX_FACTS) {
+            // Replaced facts are never recalled; they go before the memory is called full.
+            tx.execute("DELETE FROM facts WHERE superseded_by IS NOT NULL", [])?;
+            total = tx.query_row("SELECT count(*) FROM facts", [], |row| row.get(0))?;
+        }
         if total >= n(MAX_FACTS) {
             return Err(Error::Full);
         }
@@ -303,7 +308,7 @@ impl Memory {
         let conn = self.conn();
         conn.execute_batch(
             "DELETE FROM facts; DELETE FROM episodes; \
-             PRAGMA wal_checkpoint(TRUNCATE); VACUUM;",
+             PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);",
         )?;
         Ok(())
     }
@@ -566,7 +571,8 @@ pub fn looks_secret(text: &str) -> bool {
             && list
                 .get(i + 1)
                 .is_some_and(|next| next.starts_with("key") || next.starts_with("anahtar"));
-        let spoken = word.starts_with("kod")
+        // "kodum 4721" or "pin 4721": the value follows at once.
+        let spoken = (word.starts_with("kod") || CODE_OF.contains(word))
             && list
                 .get(i + 1)
                 .is_some_and(|next| next.chars().filter(char::is_ascii_digit).count() >= 4);
@@ -769,6 +775,7 @@ mod tests {
             "token abc",
             "güvenlik kodu 482913",
             "kodum 472193",
+            "pin 4721",
             "sk-proj-abcdefghijklmnop",
             "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
             "kart numaram 4111 1111 1111 1111",
@@ -812,6 +819,40 @@ mod tests {
         // Still usable.
         m.remember(Kind::Fact, "yeni bilgi").unwrap();
         assert_eq!(m.recall("bilgi", 5).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn forget_all_leaves_no_trace_in_the_files() {
+        let dir = std::env::temp_dir().join(format!("nyx-memory-wipe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("memory.db");
+        let m = Memory::open(&path).unwrap();
+        m.remember(Kind::Fact, "kedimin adı Zeytinburnu").unwrap();
+        m.log_episode(Role::User, "kedim Zeytinburnu hasta", "s1")
+            .unwrap();
+        m.forget_all().unwrap();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+            assert!(!bytes.windows(10).any(|w| w == b"Zeytinburn"));
+        }
+        drop(m);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replaced_facts_do_not_fill_the_memory() {
+        let m = memory();
+        for i in 0..MAX_FACTS + 5 {
+            m.remember(Kind::Fact, &format!("sayaç: {i}")).unwrap();
+        }
+        assert_eq!(m.recent_facts(1).unwrap().1, 1);
+        for i in 0..MAX_FACTS - 1 {
+            m.remember(Kind::Fact, &format!("konu{i} değer")).unwrap();
+        }
+        assert!(matches!(
+            m.remember(Kind::Fact, "bir tane daha"),
+            Err(Error::Full)
+        ));
     }
 
     #[test]
