@@ -242,7 +242,7 @@ impl Memory {
         if total >= n(MAX_FACTS) {
             return Err(Error::Full);
         }
-        let subject = subject(&text);
+        let subject = subject(kind, &text);
         tx.execute(
             "INSERT INTO facts(kind, text, subject, created, updated) VALUES (?1, ?2, ?3, ?4, ?4)",
             params![kind.name(), text, subject, now],
@@ -274,7 +274,7 @@ impl Memory {
                     pair,
                 )
                 .optional()?,
-            Target::Query(query) => match match_query(query) {
+            Target::Query(query) => match match_query(query, " ") {
                 None => None,
                 Some(q) => tx
                     .query_row(
@@ -343,7 +343,7 @@ impl Memory {
     /// What matches `query`, facts first, at most `limit` (and [`MAX_RECALL`]) items.
     pub fn recall(&self, query: &str, limit: usize) -> Result<Vec<Item>, Error> {
         let limit = limit.min(MAX_RECALL);
-        let Some(q) = match_query(query) else {
+        let Some(q) = match_query(query, " OR ") else {
             return Ok(Vec::new());
         };
         if limit == 0 {
@@ -386,10 +386,12 @@ impl Memory {
                 continue;
             }
             let text: String = item.text.chars().take(ITEM_CHARS).collect();
-            if bytes + text.len() > max_bytes {
+            // As JSON a quote or backslash takes two bytes.
+            let cost = text.len() + text.matches(['"', '\\']).count();
+            if bytes + cost > max_bytes {
                 break;
             }
-            bytes += text.len();
+            bytes += cost;
             out.push(text);
         }
         Ok(out)
@@ -466,10 +468,10 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|w| !w.is_empty())
 }
 
-/// What a fact is about: the words before a ":" or "=", else its first two words. A fact of
-/// three words or fewer is only about itself, so only the same words replace it.
+/// What a fact is about: the words before a ":" or "=", else, for a preference only, its first
+/// two words. Any other fact is only about itself, so only the same words replace it.
 /// shortcut: a word guess, not a parse; a model could name the subject if this misses often.
-fn subject(text: &str) -> String {
+fn subject(kind: Kind, text: &str) -> String {
     let folded = lower(text);
     if let Some((head, _)) = folded.split_once([':', '=']) {
         let head: Vec<&str> = words(head).collect();
@@ -478,7 +480,11 @@ fn subject(text: &str) -> String {
         }
     }
     let all: Vec<&str> = words(&folded).collect();
-    let keep = if all.len() > 3 { 2 } else { all.len() };
+    let keep = if kind == Kind::Preference && all.len() > 3 {
+        2
+    } else {
+        all.len()
+    };
     all[..keep].join(" ")
 }
 
@@ -500,8 +506,8 @@ fn clean(text: &str) -> Result<String, Error> {
 }
 
 /// The FTS5 query for `text`: its longer words, each a quoted prefix of their first letters,
-/// any of them matching. Only letters and digits get in, so the text cannot add syntax.
-fn match_query(text: &str) -> Option<String> {
+/// joined by `join` (" OR " for any, " " for all). Only letters and digits get in, so the text cannot add syntax.
+fn match_query(text: &str, join: &str) -> Option<String> {
     let folded = lower(text);
     let mut seen: Vec<String> = Vec::new();
     for word in words(&folded) {
@@ -520,7 +526,7 @@ fn match_query(text: &str) -> Option<String> {
         seen.iter()
             .map(|w| format!("\"{w}\"*"))
             .collect::<Vec<_>>()
-            .join(" OR ")
+            .join(join)
     })
 }
 
@@ -560,9 +566,13 @@ pub fn looks_secret(text: &str) -> bool {
             && list
                 .get(i + 1)
                 .is_some_and(|next| next.starts_with("key") || next.starts_with("anahtar"));
+        let spoken = word.starts_with("kod")
+            && list
+                .get(i + 1)
+                .is_some_and(|next| next.chars().filter(char::is_ascii_digit).count() >= 4);
         let code = CODE_OF.contains(word) && list.get(i + 1).is_some_and(|n| n.starts_with("kod"));
         // "api key 123" has the value two words on.
-        if (keyword && after) || ((api || code) && i + 2 < list.len()) {
+        if spoken || (keyword && after) || ((api || code) && i + 2 < list.len()) {
             return true;
         }
     }
@@ -618,6 +628,13 @@ mod tests {
         );
         assert!(m.recall("kedim", 5).unwrap().is_empty());
         assert_eq!(m.forget(Target::Query("kedim")).unwrap(), None);
+        m.remember(Kind::Fact, "kedim Pamuk").unwrap();
+        m.remember(Kind::Fact, "kedim köpek sever").unwrap();
+        assert_eq!(
+            m.forget(Target::Query("kedim Pamuk")).unwrap().as_deref(),
+            Some("kedim Pamuk")
+        );
+        m.forget(Target::Query("köpek")).unwrap();
         assert_eq!(m.recent_facts(5).unwrap().1, 1);
         assert_eq!(
             m.forget(Target::Last).unwrap().as_deref(),
@@ -648,12 +665,19 @@ mod tests {
             .unwrap();
         assert_eq!(kept, 1);
         // A subject marked with ":" is exact.
+        let meeting = m
+            .remember(Kind::Date, "yarın saat 10'da toplantı var")
+            .unwrap();
+        let dentist = m
+            .remember(Kind::Date, "yarın saat 15'te dişçi randevum var")
+            .unwrap();
+        assert_ne!(meeting, dentist);
+        assert_eq!(m.recall("toplantı dişçi", 5).unwrap().len(), 2);
         m.remember(Kind::Fact, "toplantı: yarın 10").unwrap();
         m.remember(Kind::Fact, "toplantı: cuma 14").unwrap();
-        assert_eq!(
-            texts(&m.recall("toplantı", 5).unwrap()),
-            ["toplantı: cuma 14"]
-        );
+        let found = m.recall("toplantı", 5).unwrap();
+        assert!(texts(&found).contains(&"toplantı: cuma 14"));
+        assert!(!texts(&found).contains(&"toplantı: yarın 10"));
         // Forgetting the new fact takes the ones it replaced along.
         m.forget(Target::Id(new)).unwrap();
         assert!(m.recall("favori rengim", 5).unwrap().is_empty());
@@ -744,6 +768,7 @@ mod tests {
             "api key sk-live-abcdef",
             "token abc",
             "güvenlik kodu 482913",
+            "kodum 472193",
             "sk-proj-abcdefghijklmnop",
             "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
             "kart numaram 4111 1111 1111 1111",
