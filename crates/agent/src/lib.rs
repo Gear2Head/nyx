@@ -209,7 +209,7 @@ pub fn run(
             return failed(UNREADABLE, changed);
         };
         let call = format!("{}({})", step.arac, json!(step.girdi));
-        if !seen.insert((step.arac.clone(), step.girdi.to_lowercase())) {
+        if !seen.insert((step.arac.clone(), fold(&step.girdi))) {
             repeats += 1;
             if repeats > MAX_REPEATS {
                 return failed(STUCK, changed);
@@ -228,6 +228,8 @@ pub fn run(
         };
         if class == Class::Change && result.is_ok() {
             changed += 1;
+            // The world changed: reading again, or undoing, is no longer a repeat.
+            seen.clear();
         }
         let observation = match result {
             Ok(text) => text,
@@ -294,9 +296,11 @@ fn step(value: Value) -> Option<Step> {
     let mut step: Step = serde_json::from_value(value).ok()?;
     let fits =
         |text: &str, max: usize| text.chars().count() <= max && !text.chars().any(char::is_control);
-    if !fits(&step.dusunce, MAX_THOUGHT) || !fits(&step.girdi, MAX_INPUT) {
+    if !fits(&step.girdi, MAX_INPUT) {
         return None;
     }
+    // Never shown or run, so a long thought is cut, not a reason to drop the task.
+    step.dusunce = step.dusunce.chars().take(MAX_THOUGHT).collect();
     step.girdi = step.girdi.trim().to_owned();
     step.soru = plain(&step.soru);
     step.cevap = plain(&step.cevap);
@@ -315,6 +319,17 @@ fn step(value: Value) -> Option<Step> {
         }
     };
     ok.then_some(step)
+}
+
+/// `text` for telling calls apart: trimmed, lower case, the Turkish I's as one letter.
+fn fold(text: &str) -> String {
+    text.trim()
+        .chars()
+        .flat_map(|c| match c {
+            'I' | 'İ' | 'ı' => vec!['i'],
+            c => c.to_lowercase().filter(|c| *c != '\u{307}').collect(),
+        })
+        .collect()
 }
 
 /// `text` on one line.
@@ -523,20 +538,52 @@ mod tests {
     fn a_repeated_call_is_refused_then_ends_the_task() {
         let mut rig = Rig::new();
         let end = rig.go(
+            vec![call("saat", ""), call("saat", ""), call("saat", " ")],
+            true,
+            Limits::default(),
+        );
+        assert_eq!(end, End::Failed(STUCK.into()));
+        assert_eq!(rig.runs(), ["saat:"]);
+        assert!(rig.prompts.borrow()[2].contains(REPEATED));
+    }
+
+    #[test]
+    fn a_change_lets_the_same_read_or_an_undo_run_again() {
+        let mut rig = Rig::new();
+        let end = rig.go(
             vec![
+                call("saat", ""),
                 call("light.off", ""),
+                call("saat", ""),
                 call("light.off", ""),
-                call("light.off", " "),
+                done("Tamam."),
             ],
             true,
             Limits::default(),
         );
-        assert_eq!(
-            end,
-            End::Failed(format!("{STUCK} Öncesinde 1 değişiklik yaptım."))
+        assert_eq!(end, End::Done("Tamam.".into()));
+        assert_eq!(rig.runs(), ["saat:", "light.off:", "saat:", "light.off:"]);
+    }
+
+    #[test]
+    fn turkish_case_variants_are_the_same_call() {
+        let mut rig = Rig::new();
+        let end = rig.go(
+            vec![call("saat", "I"), call("saat", "ı"), call("saat", "İ")],
+            true,
+            Limits::default(),
         );
-        assert_eq!(rig.runs(), ["light.off:"]);
-        assert!(rig.prompts.borrow()[2].contains(REPEATED));
+        assert!(matches!(end, End::Failed(why) if why.starts_with(STUCK)));
+        assert_eq!(rig.runs(), ["saat:I"]);
+    }
+
+    #[test]
+    fn a_long_thought_is_cut_not_fatal() {
+        let mut rig = Rig::new();
+        let mut step = call("saat", "");
+        step["dusunce"] = json!("d".repeat(MAX_THOUGHT + 50));
+        let end = rig.go(vec![step, done("Tamam.")], true, Limits::default());
+        assert_eq!(end, End::Done("Tamam.".into()));
     }
 
     #[test]

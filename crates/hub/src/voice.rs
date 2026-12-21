@@ -700,9 +700,8 @@ fn wake(speaking: bool) {
 /// Runs what was said and shows the answer. A sentence the wake word brought that nothing maps
 /// was most likely talk to someone else, so it is dropped quietly instead of answered.
 fn respond(text: &str, by: Trigger) {
-    // A new sentence ends any question still open, and any task of several steps.
+    // A new sentence ends any question still open.
     end_dialog();
-    crate::plan::cancel();
     let text = text.trim();
     // Only punctuation or noise marks is nothing to repeat back.
     if !text.chars().any(char::is_alphanumeric) {
@@ -711,6 +710,8 @@ fn respond(text: &str, by: Trigger) {
             _ => show(NyxState::Error, "Seni duyamadım.", true),
         };
     }
+    // A real sentence ends a task of several steps; noise does not.
+    crate::plan::cancel();
     island::said(text);
     // A screen task's stop, its approval's cancel or a new "ekranda …" goal.
     if crate::screen::heard(text, by == Trigger::Wake) {
@@ -915,6 +916,10 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
             show(NyxState::Happy, &answer, true);
         }
         // Several steps that hang on each other: the planner runs them under the same ticket.
+        // Talk that woke her by mistake starts no task, as it gets no answer.
+        Ok(Some(cloud::Help::Plan)) if why.is_empty() && !cloud::asks(&text) => {
+            missed(&text, &why);
+        }
         Ok(Some(cloud::Help::Plan)) => {
             let may_ask = with(|s| {
                 s.guess = Some((ticket, why.clone(), text.clone()));
@@ -941,7 +946,7 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
 }
 
 /// How the task of several steps for the sentence of `ticket` ended: its short answer, a
-/// question, or why it stopped. A stopped task says nothing more; what stopped it already did.
+/// question, or why it stopped. A stopped task says nothing more: the sentence that stopped it gets its own answer.
 /// Only the request and the final line are kept as talk, never the steps.
 pub fn planned(ticket: u64, end: nyx_agent::End) {
     crate::plan::end(ticket);
@@ -2128,6 +2133,13 @@ mod tests {
         planned(8, End::Ask("Kaç olsun?".into()));
         assert_eq!(with(|s| s.dialog.as_ref().map(|d| d.asked)), Some(1));
         assert_eq!(mood(), Some(NyxState::Listening));
+        // Talk the wake word brought and the cloud took for a task starts nothing.
+        reset();
+        task(9);
+        with(|s| s.guess = Some((9, String::new(), "sonra şuna bakarız".into())));
+        helped(9, Ok(Some(cloud::Help::Plan)));
+        assert_eq!(mood(), None);
+        assert!(with(|s| s.guess.is_none()));
         reset();
     }
 
