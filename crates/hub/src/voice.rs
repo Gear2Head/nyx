@@ -18,6 +18,7 @@ use std::{
 
 use nyx_intent::Intents;
 use nyx_light::{app, ui::NyxState};
+use nyx_memory::Role;
 use nyx_voice::{Config, Event, State, Trigger, Voice, VoiceError, WakeWord};
 use slint::{Timer, TimerMode};
 
@@ -25,7 +26,7 @@ use crate::{
     cloud,
     command::{self, Action, Outcome},
     commands_log::{self, Tier},
-    guess, island,
+    guess, island, memory,
     settings::HubPrefs,
     site, timer,
 };
@@ -157,9 +158,11 @@ pub fn start(prefs: PathBuf) {
         sites,
         cloud: provider,
         command_log,
+        memory,
         ..
     } = HubPrefs::load(&prefs);
     commands_log::set_on(command_log);
+    memory::set_on(memory);
     with(|s| {
         s.prefs = Some(prefs);
         s.on = on;
@@ -236,6 +239,25 @@ pub fn set_command_log(on: bool) {
     let saved = with(|s| s.prefs.clone()).map_or(Ok(()), |path| {
         let mut prefs = HubPrefs::load(&path);
         prefs.command_log = on;
+        prefs.save(&path)
+    });
+    let error = saved.err().map_or_else(String::new, |e| {
+        format!("Seçim kaydedilemedi ({e}), Nyx yeniden açılınca eski haline döner.")
+    });
+    with(|s| s.save_error = error);
+    crate::shell::voice_changed();
+}
+
+pub fn memory() -> bool {
+    memory::on()
+}
+
+/// Turns the memory on or off and keeps the choice; what it holds stays until "Hepsini sil".
+pub fn set_memory(on: bool) {
+    memory::set_on(on);
+    let saved = with(|s| s.prefs.clone()).map_or(Ok(()), |path| {
+        let mut prefs = HubPrefs::load(&path);
+        prefs.memory = on;
         prefs.save(&path)
     });
     let error = saved.err().map_or_else(String::new, |e| {
@@ -693,6 +715,14 @@ fn respond(text: &str, by: Trigger) {
     if crate::screen::heard(text, by == Trigger::Wake) {
         return;
     }
+    // "hatırla …", "unut …": the memory's own commands, answered without a model.
+    if let Some(command) = memory::parse(text) {
+        return match memory::run(command) {
+            Ok(reply) => show(NyxState::Happy, &reply, true),
+            Err(why) => show(NyxState::Error, &why, true),
+        };
+    }
+    memory::episode(Role::User, text);
     // "ışıkları 20 saniye sonra kapat": the table sees the command without its delay.
     let (delay, said) =
         timer::split(text).map_or((None, text.to_owned()), |(s, rest)| (Some(s), rest));
@@ -824,7 +854,15 @@ fn cloud_on() -> bool {
 
 /// Hands the sentence to the cloud when it is on; `false` when it is off or cannot start.
 fn ask_cloud(text: &str, aliases: BTreeMap<String, String>, ticket: u64, may_ask: bool) -> bool {
-    cloud_on() && cloud::ask(with(|s| s.cloud), text, aliases, ticket, may_ask)
+    cloud_on()
+        && cloud::ask(
+            with(|s| s.cloud),
+            text,
+            aliases,
+            ticket,
+            may_ask,
+            memory::notes(text),
+        )
 }
 
 /// The sentence of `ticket` when it is still the latest, with what to show if nothing maps it;
@@ -872,6 +910,7 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
         // The answer itself is not logged, only that the cloud answered.
         Ok(Some(cloud::Help::Answer(answer))) => {
             commands_log::record(&text, tier, &[]);
+            memory::episode(Role::Nyx, &answer);
             show(NyxState::Happy, &answer, true);
         }
         // A Kübra action never comes back for a Nyx sentence; it is taken as nothing mapped.
@@ -935,6 +974,7 @@ fn ask_user(text: &str, question: &str) {
     if !dialog {
         return show(NyxState::Error, GIVE_UP, true);
     }
+    memory::episode(Role::Nyx, question);
     // Not timed: the pill stays up until the listen replaces it.
     show(NyxState::Listening, question, false);
     crate::speech::say(question);
@@ -1007,6 +1047,7 @@ fn follow_up(text: &str) {
         return show(NyxState::Idle, "", false);
     }
     island::said(text);
+    memory::episode(Role::User, text);
     let Some((said, asked)) = with(|s| s.dialog.as_ref().map(|d| (d.said.clone(), d.asked))) else {
         return;
     };
@@ -1651,6 +1692,61 @@ mod tests {
         heard(6, Event::State(State::Listening));
         heard(6, said("saat kaç"));
         assert_eq!(commands_log::recorded(), [("saat kaç".into(), Tier::Rule)]);
+        crate::kubra::enable_for_test(false);
+        reset();
+    }
+
+    #[test]
+    fn nothing_said_to_kubra_reaches_the_memory() {
+        reset();
+        memory::set_on(true);
+        crate::kubra::enable_for_test(true);
+        with(|s| {
+            s.on = true;
+            s.generation = 6;
+        });
+        heard(
+            6,
+            Event::Wake {
+                word: WakeWord::Kubra,
+                confidence: 1.0,
+                at: std::time::Instant::now(),
+            },
+        );
+        heard(6, Event::State(State::Listening));
+        heard(6, said("rapor dosyasını sil"));
+        heard(6, Event::State(State::Idle));
+        with(|s| s.code = Some(false));
+        heard(6, Event::State(State::Listening));
+        heard(
+            6,
+            Event::Utterance {
+                text: "dört yedi iki bir".into(),
+                by: Trigger::Listen,
+                confidence: 1.0,
+                audio_ms: 900,
+            },
+        );
+        heard(6, Event::State(State::Idle));
+        assert_eq!(
+            memory::run(memory::Command::Status),
+            Ok("Henüz bir şey hatırlamıyorum.".into())
+        );
+        assert!(memory::notes("rapor dosyasını sil dört yedi iki bir").is_empty());
+        // Nyx's own sentence is kept, and a spoken "hatırla" is a fact, not a model call.
+        heard(6, Event::State(State::Listening));
+        heard(6, said("saat kaç"));
+        assert_eq!(
+            memory::notes("saat kaç"),
+            Vec::<String>::new(),
+            "only the question itself"
+        );
+        heard(6, said("hatırla: kedimin adı Pamuk"));
+        assert_eq!(mood(), Some(NyxState::Happy));
+        assert_eq!(memory::notes("kedimin adı"), ["kedimin adı Pamuk"]);
+        assert_eq!(memory::notes("saat nedir"), ["saat kaç"]);
+        memory::forget_all();
+        memory::set_on(false);
         crate::kubra::enable_for_test(false);
         reset();
     }

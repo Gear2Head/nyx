@@ -16,6 +16,7 @@ nyx-clip = { version = "0.1.0", path = "../clip" }
 nyx-intent = { version = "0.1.0", path = "../intent" }
 nyx-kubra = { version = "0.1.0", path = "../kubra" }
 nyx-light = { version = "0.1.0", path = "../light" }
+nyx-memory = { version = "0.1.0", path = "../memory" }
 nyx-mate = { version = "0.1.0", path = "../mate" }
 nyx-spotify = { version = "0.1.0", path = "../spotify" }
 nyx-tts = { version = "0.1.0", path = "../tts" }

@@ -10,6 +10,7 @@ mod guess;
 mod hold;
 mod island;
 mod kubra;
+mod memory;
 mod platform;
 mod screen;
 mod settings;

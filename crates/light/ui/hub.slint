@@ -59,6 +59,10 @@ export global Hub {
     callback set-mascot(int);
     callback set-voice(bool);
     callback download-voice();
+    // The opt-in memory: what Nyx is told and what is said, kept on this computer.
+    in property <bool> memory;
+    callback set-memory(bool);
+    callback clear-memory();
     // The opt-in command log.
     in property <bool> command-log;
     callback set-command-log(bool);
@@ -287,6 +291,7 @@ component HubPage inherits Page {
 component AssistantPage inherits Page {
     // "Kaydı sil" asks once before it deletes.
     private property <bool> clearing;
+    private property <bool> forgetting;
     x: 0;
     y: 0;
     width: 100%;
@@ -414,6 +419,26 @@ component AssistantPage inherits Page {
         Rectangle { horizontal-stretch: 1; }
     }
     if Hub.sites-note != "": Body { text: Hub.sites-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    HorizontalLayout {
+        padding-top: 12px;
+        Toggle { text: "Hafıza"; checked: Hub.memory; toggled(on) => { Hub.set-memory(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "\"hatırla: …\", \"unut …\" ve \"ne hatırlıyorsun\" dersen; ayrıca söylediklerin ve Nyx'in yanıtları yalnızca bu bilgisayarda saklanır, ses saklanmaz. Şifre gibi şeyler ve Kübra'ya söylenenler hiç saklanmaz. Bulut yardımı açıksa ilgili birkaç not cümleyle birlikte gönderilir."; }
+    HorizontalLayout {
+        spacing: 12px;
+        if !root.forgetting: Btn { text: "Hepsini sil"; label: "Hafızadaki her şeyi sil"; clicked => { root.forgetting = true; } }
+        if root.forgetting: Btn {
+            text: "Evet, sil";
+            label: "Hafızayı silmeyi onayla";
+            clicked => {
+                root.forgetting = false;
+                Hub.clear-memory();
+            }
+        }
+        if root.forgetting: Btn { plain: true; text: "Vazgeç"; label: "Hafızayı silme"; clicked => { root.forgetting = false; } }
+        Rectangle { horizontal-stretch: 1; }
+    }
     HorizontalLayout {
         padding-top: 12px;
         Toggle { text: "Komut kaydı"; checked: Hub.command-log; toggled(on) => { Hub.set-command-log(on); } }
