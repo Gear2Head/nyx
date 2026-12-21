@@ -639,6 +639,7 @@ fn heard(generation: u64, event: Event) {
                     return None;
                 }
                 s.engine = Engine::Failed(note);
+                s.dialog = None;
                 s.generation += 1;
                 s.heard = None;
                 s.ignoring = false;
@@ -854,6 +855,10 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
         end_dialog();
     }
     match result {
+        // Talk that woke her by mistake gets no question, as with an answer.
+        Ok(Some(cloud::Help::Ask(_))) if why.is_empty() && !cloud::asks(&text) => {
+            missed(&text, &why);
+        }
         Ok(Some(cloud::Help::Ask(question))) => ask_user(&text, &question),
         Ok(Some(cloud::Help::Actions(actions))) => {
             commands_log::record(&text, tier, &actions);
@@ -890,19 +895,22 @@ fn next_dialog(before: Option<Dialog>, said: &str) -> Option<Dialog> {
 }
 
 /// `said` and the answer to the question about it as one sentence for the cloud, kept inside
-/// [`MAX_JOINED`] with the answer whole first and the older words cut.
+/// [`MAX_JOINED`] with the answer whole first and the oldest words cut.
 fn joined(said: &str, answer: &str) -> String {
     let answer: String = answer.trim().chars().take(MAX_ANSWER_PART).collect();
     let room = MAX_JOINED - answer.chars().count() - 1;
-    let said: String = said.chars().take(room).collect();
+    let skip = said.chars().count().saturating_sub(room);
+    let said: String = said.chars().skip(skip).collect();
     format!("{said} {answer}")
 }
 
-/// A word that ends the dialog: "dur" itself, not "durum".
+/// A short utterance with a cancel word ends the dialog: "dur" itself, not "durum"; a long
+/// answer that happens to hold one is an answer.
 fn cancels(text: &str) -> bool {
-    nyx_intent::fold(text)
-        .split_whitespace()
-        .any(|w| w == "dur" || w == "bos" || w.starts_with("iptal") || w.starts_with("vazgec"))
+    let folded = nyx_intent::fold(text);
+    let mut words = folded.split_whitespace();
+    let short = words.clone().count() <= 3;
+    short && words.any(|w| w == "dur" || w.starts_with("iptal") || w.starts_with("vazgec"))
 }
 
 /// Whether the spoken question is over: no voice, or it was heard and then fell quiet, or the
@@ -973,6 +981,10 @@ fn wait_for_question(ticks: u32, mut began: bool) {
 
 /// Nothing was said in time: the dialog ends without a word.
 fn no_answer() {
+    // A stale timer must not touch a newer listen.
+    if with(|s| !s.dialog.as_ref().is_some_and(|d| d.listening)) {
+        return;
+    }
     with(|s| {
         s.dialog = None;
         if let Some(voice) = &s.voice {
@@ -1189,6 +1201,7 @@ pub fn mic() {
         Listen,
         Cancel,
     }
+    end_dialog();
     let click = with(|s| {
         let voice = match (&s.voice, &s.engine) {
             (Some(voice), Engine::Running) => voice,
@@ -1202,7 +1215,6 @@ pub fn mic() {
             }
         };
         let busy = matches!(s.heard, Some(State::Listening | State::Processing));
-        s.dialog = None;
         if busy || matches!(s.mood, Some(NyxState::Thinking)) {
             voice.cancel();
             // A command being transcribed still sends its words; they are dropped.
@@ -1899,7 +1911,7 @@ mod tests {
         reset();
         with(|s| {
             s.ticket = 4;
-            s.guess = Some((4, String::new(), "ışığı ayarla".into()));
+            s.guess = Some((4, "Anlamadım: «x»".into(), "ışığı ayarla".into()));
             s.dialog = Some(Dialog {
                 said: "ışığı ayarla".into(),
                 asked: MAX_QUESTIONS,
@@ -1917,7 +1929,7 @@ mod tests {
         reset();
         with(|s| {
             s.ticket = 1;
-            s.guess = Some((1, String::new(), "ışığı ayarla".into()));
+            s.guess = Some((1, "Anlamadım: «x»".into(), "ışığı ayarla".into()));
         });
         helped(1, Ok(Some(cloud::Help::Ask("Hangi renk?".into()))));
         assert_eq!(with(|s| s.dialog.as_ref().map(|d| d.asked)), Some(1));
@@ -1939,6 +1951,7 @@ mod tests {
         }
         assert!(!cancels("durumu söyle"));
         assert!(!cancels("mor"));
+        assert!(!cancels("ışığı boş bırak ve dur diyene kadar mor yap"));
         reset();
         listening_dialog(1);
         no_answer();
@@ -1952,6 +1965,7 @@ mod tests {
         assert_eq!(joined("ışığı ayarla", " mor "), "ışığı ayarla mor");
         let long = joined(&"a".repeat(500), &"b".repeat(500));
         assert_eq!(long.chars().count(), MAX_JOINED);
+        assert_eq!(joined("bir iki üç", "x"), "bir iki üç x");
         assert!(
             long.ends_with(&"b".repeat(MAX_ANSWER_PART)),
             "the answer stays whole"
