@@ -11,6 +11,7 @@ mod hold;
 mod island;
 mod kubra;
 mod memory;
+mod plan;
 mod platform;
 mod screen;
 mod settings;

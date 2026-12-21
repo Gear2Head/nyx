@@ -700,8 +700,9 @@ fn wake(speaking: bool) {
 /// Runs what was said and shows the answer. A sentence the wake word brought that nothing maps
 /// was most likely talk to someone else, so it is dropped quietly instead of answered.
 fn respond(text: &str, by: Trigger) {
-    // A new sentence ends any question still open.
+    // A new sentence ends any question still open, and any task of several steps.
     end_dialog();
+    crate::plan::cancel();
     let text = text.trim();
     // Only punctuation or noise marks is nothing to repeat back.
     if !text.chars().any(char::is_alphanumeric) {
@@ -888,8 +889,8 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
         cloud::Provider::Claude => Tier::Claude,
         cloud::Provider::Off => Tier::None,
     };
-    // Only a question keeps a dialog open; any other answer ends it.
-    if !matches!(result, Ok(Some(cloud::Help::Ask(_)))) {
+    // Only a question, or a task that may ask one, keeps a dialog open; any other answer ends it.
+    if !matches!(result, Ok(Some(cloud::Help::Ask(_) | cloud::Help::Plan))) {
         end_dialog();
     }
     match result {
@@ -913,6 +914,22 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
             memory::episode(Role::Nyx, &answer);
             show(NyxState::Happy, &answer, true);
         }
+        // Several steps that hang on each other: the planner runs them under the same ticket.
+        Ok(Some(cloud::Help::Plan)) => {
+            let may_ask = with(|s| {
+                s.guess = Some((ticket, why.clone(), text.clone()));
+                s.dialog.as_ref().is_none_or(|d| d.asked < MAX_QUESTIONS)
+            });
+            crate::plan::begin(ticket);
+            if cloud::plan(with(|s| s.cloud), &text, ticket, may_ask) {
+                show(NyxState::Thinking, "Planlıyorum…", false);
+            } else {
+                crate::plan::end(ticket);
+                end_dialog();
+                with(|s| s.guess = None);
+                failed(&text, GIVE_UP);
+            }
+        }
         // A Kübra action never comes back for a Nyx sentence; it is taken as nothing mapped.
         Ok(Some(cloud::Help::Kubra(_)) | None) => missed(&text, &why),
         Err(error) => {
@@ -920,6 +937,37 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
             crate::shell::voice_changed();
             failed(&text, &why);
         }
+    }
+}
+
+/// How the task of several steps for the sentence of `ticket` ended: its short answer, a
+/// question, or why it stopped. A stopped task says nothing more; what stopped it already did.
+/// Only the request and the final line are kept as talk, never the steps.
+pub fn planned(ticket: u64, end: nyx_agent::End) {
+    crate::plan::end(ticket);
+    let Some((_, text)) = latest(ticket) else {
+        return;
+    };
+    let tier = match with(|s| s.cloud) {
+        cloud::Provider::Agy => Tier::Agy,
+        cloud::Provider::Claude => Tier::Claude,
+        cloud::Provider::Off => Tier::None,
+    };
+    if !matches!(end, nyx_agent::End::Ask(_)) {
+        end_dialog();
+    }
+    match end {
+        nyx_agent::End::Done(answer) => {
+            commands_log::record(&text, tier, &[]);
+            memory::episode(Role::Nyx, &answer);
+            show(NyxState::Happy, &answer, true);
+        }
+        nyx_agent::End::Ask(question) => ask_user(&text, &question),
+        nyx_agent::End::Failed(why) => {
+            memory::episode(Role::Nyx, &why);
+            failed(&text, &why);
+        }
+        nyx_agent::End::Cancelled => {}
     }
 }
 
@@ -1192,6 +1240,10 @@ fn unmatched(text: &str) -> String {
 
 /// The answer of a command that ran on a thread.
 pub fn finish(ticket: u64, result: Result<String, String>) {
+    // A step of a running task waits for its own result.
+    let Some(result) = crate::plan::finished(ticket, result) else {
+        return;
+    };
     if ticket != TIMED && with(|s| s.ticket) != ticket {
         return;
     }
@@ -1243,6 +1295,7 @@ pub fn mic() {
         Cancel,
     }
     end_dialog();
+    crate::plan::cancel();
     let click = with(|s| {
         let voice = match (&s.voice, &s.engine) {
             (Some(voice), Engine::Running) => voice,
@@ -2033,6 +2086,48 @@ mod tests {
         wait_for_question(SPEECH_WAIT, false);
         assert!(with(|s| s.dialog.is_none()), "no engine to listen with");
         assert_eq!(mood(), Some(NyxState::Error));
+        reset();
+    }
+
+    #[test]
+    fn a_task_s_end_is_shown_once_and_only_for_the_latest_sentence() {
+        use nyx_agent::End;
+        let task = |ticket: u64| {
+            with(|s| {
+                s.ticket = ticket;
+                s.guess = Some((
+                    ticket,
+                    String::new(),
+                    "ışığı kapat sonra saati söyle".into(),
+                ));
+            });
+        };
+        reset();
+        task(3);
+        planned(3, End::Done("Işığı kapattım, saat 14:05.".into()));
+        assert_eq!(mood(), Some(NyxState::Happy));
+        // A second end of the same task, or one the user moved past, shows nothing.
+        reset();
+        planned(3, End::Failed("Süre doldu.".into()));
+        assert_eq!(mood(), None);
+        task(4);
+        with(|s| s.ticket = 5);
+        planned(4, End::Done("eski".into()));
+        assert_eq!(mood(), None);
+        // A stop says nothing more; a failure says why.
+        reset();
+        task(6);
+        planned(6, End::Cancelled);
+        assert_eq!(mood(), None);
+        task(7);
+        planned(7, End::Failed("Süre doldu, görevi bıraktım.".into()));
+        assert_eq!(mood(), Some(NyxState::Error));
+        // A question opens the dialog that counts toward the limit.
+        reset();
+        task(8);
+        planned(8, End::Ask("Kaç olsun?".into()));
+        assert_eq!(with(|s| s.dialog.as_ref().map(|d| d.asked)), Some(1));
+        assert_eq!(mood(), Some(NyxState::Listening));
         reset();
     }
 

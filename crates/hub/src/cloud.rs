@@ -115,6 +115,8 @@ pub enum Help {
     Kubra(nyx_kubra::Action),
     /// What the sentence lacks, as one short question to ask the user.
     Ask(String),
+    /// A request of several steps that hang on what earlier ones find: it goes to the planner.
+    Plan,
 }
 
 struct Job {
@@ -129,6 +131,9 @@ struct Job {
     may_ask: bool,
     /// Short notes the memory recalled for the sentence; already capped in count and bytes.
     memory: Vec<String>,
+    /// A request the cloud found to take several steps: the planner loop runs it, see
+    /// [`crate::plan`], and its end comes back through [`crate::voice::planned`].
+    plan: bool,
 }
 
 struct Worker {
@@ -337,6 +342,22 @@ pub fn ask(
         kubra: false,
         may_ask,
         memory,
+        plan: false,
+    })
+}
+
+/// Runs the request `text` step by step on the cloud thread, replacing or stopping what it does
+/// as [`ask`] does; the end comes back through [`crate::voice::planned`] with `ticket`.
+pub fn plan(provider: Provider, text: &str, ticket: u64, may_ask: bool) -> bool {
+    put(Job {
+        provider,
+        text: text.chars().take(MAX_TEXT).collect(),
+        aliases: BTreeMap::new(),
+        ticket,
+        kubra: false,
+        may_ask,
+        memory: Vec::new(),
+        plan: true,
     })
 }
 
@@ -351,6 +372,7 @@ pub fn ask_kubra(provider: Provider, text: &str, ticket: u64) -> bool {
         kubra: true,
         may_ask: false,
         memory: Vec::new(),
+        plan: false,
     })
 }
 
@@ -386,8 +408,18 @@ fn start() -> Option<Worker> {
         .name("nyx-cloud".into())
         .spawn(move || {
             while let Next::Job(job) = jobs.next(None) {
-                let result = answer(&job, &jobs);
                 let ticket = job.ticket;
+                if job.plan {
+                    let end =
+                        crate::plan::run(job.provider, &job.text, ticket, job.may_ask, || {
+                            jobs.waiting()
+                        });
+                    let _ = slint::invoke_from_event_loop(move || {
+                        crate::voice::planned(ticket, end);
+                    });
+                    continue;
+                }
+                let result = answer(&job, &jobs);
                 if job.kubra {
                     let result = result.map(|help| match help {
                         Some(Help::Kubra(action)) => Some(action),
@@ -408,21 +440,36 @@ fn start() -> Option<Worker> {
 }
 
 fn answer(job: &Job, jobs: &Pending<Job>) -> Result<Option<Help>, String> {
-    let exe = executable(job.provider).ok_or("bulut aracı bulunamadı")?;
-    let (schema, prompt) = if job.kubra {
-        (
-            nyx_kubra::model::schema(),
-            nyx_kubra::model::prompt(&job.text),
-        )
-    } else {
-        (schema(), prompt(&job.text, job.may_ask, &job.memory))
-    };
+    if job.kubra {
+        let schema = nyx_kubra::model::schema();
+        let prompt = nyx_kubra::model::prompt(&job.text);
+        let value = call(job.provider, &schema, prompt, TIMEOUT, || jobs.waiting())?;
+        return Ok(value
+            .and_then(nyx_kubra::model::answer_value)
+            .map(Help::Kubra));
+    }
+    let prompt = prompt(&job.text, job.may_ask, &job.memory);
+    let value = call(job.provider, &schema(), prompt, TIMEOUT, || jobs.waiting())?;
+    Ok(value.and_then(|value| reply(value, &job.aliases, job.may_ask)))
+}
+
+/// Runs `provider`'s CLI once on `prompt`, held to `schema`, for at most `limit` (and never over
+/// [`TIMEOUT`]) or until `cancel`; its answer is untrusted JSON for the caller to check.
+pub(crate) fn call(
+    provider: Provider,
+    schema: &serde_json::Value,
+    prompt: String,
+    limit: Duration,
+    cancel: impl Fn() -> bool,
+) -> Result<Option<serde_json::Value>, String> {
+    let exe = executable(provider).ok_or("bulut aracı bulunamadı")?;
+    let limit = limit.min(TIMEOUT);
     let schema = schema.to_string();
-    let (args, stdin) = match job.provider {
+    let (args, stdin) = match provider {
         Provider::Off => return Ok(None),
         // Through stdin, as a command line is readable by every process.
         Provider::Agy => (
-            agy_args(&schema),
+            agy_args(&schema, limit),
             json!({"event": "user", "message": {"content": prompt}}).to_string() + "\n",
         ),
         Provider::Claude => (claude_args(&schema), prompt),
@@ -430,19 +477,14 @@ fn answer(job: &Job, jobs: &Pending<Job>) -> Result<Option<Help>, String> {
     let dir = Scratch::new()?;
     let mut command = Command::new(exe);
     command.args(args).current_dir(&dir.0);
-    let output = run(&mut command, Some(&stdin), TIMEOUT, || jobs.waiting())?;
-    if job.kubra {
-        return Ok(structured(&output.out)
-            .and_then(nyx_kubra::model::answer_value)
-            .map(Help::Kubra));
-    }
-    Ok(help(&output.out, &job.aliases, job.may_ask))
+    let output = run(&mut command, Some(&stdin), limit, cancel)?;
+    Ok(structured(&output.out))
 }
 
 /// agy headless in plan mode, sandboxed, with every tool permission denied; the prompt comes
 /// as one stream-json message on stdin.
-fn agy_args(schema: &str) -> Vec<String> {
-    let timeout = format!("{}s", TIMEOUT.as_secs());
+fn agy_args(schema: &str, limit: Duration) -> Vec<String> {
+    let timeout = format!("{}s", limit.as_secs().max(1));
     [
         "--mode",
         "plan",
@@ -581,6 +623,9 @@ karakterlik kısa Türkçe yanıt, \"arac_cagrisi\" boş. Komut için bilgi eksi
 olsun, hangi uygulama...) durum \"eksik_bilgi\": \"soru\" tek kısa Türkçe soru (en çok \
 {MAX_QUESTION} karakter), öteki ikisi boş. Soru sorma izni: {ask}; hayırsa tahmin et ya da boş \
 bırak. Yapamıyorsan hepsi boş kalsın.
+Bir adım öncekinin sonucuna bağlıysa ya da önce bir şeye bakıp (saat, sistem durumu, hafıza, \
+çalan şarkı) sonra ona göre davranmak ya da söylemek gerekiyorsa durum \"plan\": öteki üçü boş; \
+adımları başka bir planlayıcı yapar. Birbirinden bağımsız komutlar \"arac\" kalır.
 Eylemler (intent ve slot):
 - light.on, light.off; light.color: slot renk adı; light.brightness: slot 0-100 sayı
 - light.up, light.down: ışığı biraz parlat, kıs
@@ -609,7 +654,7 @@ fn schema() -> serde_json::Value {
     json!({
         "type": "object",
         "properties": {
-            "durum": {"type": "string", "enum": ["cevap", "arac", "eksik_bilgi"]},
+            "durum": {"type": "string", "enum": ["cevap", "arac", "eksik_bilgi", "plan"]},
             "arac_cagrisi": {
                 "type": "array",
                 "maxItems": MAX_ACTIONS,
@@ -651,6 +696,7 @@ enum Durum {
     Cevap,
     Arac,
     EksikBilgi,
+    Plan,
 }
 
 #[derive(Deserialize)]
@@ -664,10 +710,23 @@ struct Step {
 /// What a CLI's JSON output asks for: Claude's one JSON object, or the `result` event that ends
 /// agy's stream. Both put the schema's answer under `structured_output`. Every command must
 /// pass the checks, or none runs. The user's site names are resolved here and never sent.
+#[cfg(test)]
 fn help(output: &str, aliases: &BTreeMap<String, String>, may_ask: bool) -> Option<Help> {
-    let reply: Reply = serde_json::from_value(structured(output)?).ok()?;
+    reply(structured(output)?, aliases, may_ask)
+}
+
+/// The same for the schema's answer itself.
+fn reply(
+    value: serde_json::Value,
+    aliases: &BTreeMap<String, String>,
+    may_ask: bool,
+) -> Option<Help> {
+    let reply: Reply = serde_json::from_value(value).ok()?;
+    let alone =
+        reply.actions.is_empty() && reply.answer.trim().is_empty() && reply.soru.trim().is_empty();
     // A stated status must match what the answer holds, or nothing runs.
     match reply.durum {
+        Some(Durum::Plan) => return alone.then_some(Help::Plan),
         Some(Durum::EksikBilgi) => {
             let question = plain(&reply.soru, MAX_QUESTION)?;
             let alone = reply.actions.is_empty() && reply.answer.trim().is_empty();
@@ -900,6 +959,21 @@ mod tests {
     }
 
     #[test]
+    fn a_request_of_several_steps_goes_to_the_planner_only_alone() {
+        let mine = crate::site::default_aliases();
+        let plan = status("plan", json!([]), "", "");
+        assert_eq!(help(&plan, &mine, false), Some(Help::Plan));
+        let step = json!([{"intent": "light.on", "slot": ""}]);
+        for mixed in [
+            status("plan", step, "", ""),
+            status("plan", json!([]), "Tamam.", ""),
+            status("plan", json!([]), "", "Hangi renk?"),
+        ] {
+            assert_eq!(help(&mixed, &mine, true), None, "{mixed}");
+        }
+    }
+
+    #[test]
     fn a_question_is_refused_when_not_allowed_or_mixed_with_commands() {
         let mine = crate::site::default_aliases();
         let step = json!([{"intent": "light.on", "slot": ""}]);
@@ -933,7 +1007,7 @@ mod tests {
     fn a_refused_action_stays_refused_in_every_status() {
         let mine = crate::site::default_aliases();
         for intent in ["wifi.off", "bluetooth.off", "shell.run", "kubra.shutdown"] {
-            for durum in ["arac", "cevap", "eksik_bilgi"] {
+            for durum in ["arac", "cevap", "eksik_bilgi", "plan"] {
                 let reply = status(durum, json!([{"intent": intent, "slot": ""}]), "", "x");
                 assert_eq!(help(&reply, &mine, true), None, "{durum} {intent}");
             }
@@ -1134,7 +1208,7 @@ mod tests {
 
     #[test]
     fn the_clis_run_without_tools_and_get_the_sentence_on_stdin() {
-        let agy = agy_args("{}");
+        let agy = agy_args("{}", TIMEOUT);
         let joined = agy.join(" ");
         for flag in [
             "--mode plan",
@@ -1214,6 +1288,7 @@ mod tests {
             kubra: false,
             may_ask: true,
             memory: Vec::new(),
+            plan: false,
         };
         let started = Instant::now();
         let result = answer(&job, &pending);

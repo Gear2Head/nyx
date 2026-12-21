@@ -1,0 +1,600 @@
+//! Requests of several steps ("ışığı kapat, sonra sisteme bak ve söyle"): the cloud thread runs
+//! [`nyx_agent`]'s loop with the cloud model the user chose and the tools below, and no others.
+//! Reading tools look at the time, the system, the memory and what plays; changing ones are the
+//! light, screen brightness, media and volume commands, each checked through [`guess::checked`]
+//! like any model's answer and run by [`command::run`] on the main thread, as a spoken one is.
+//! Kübra, screen tasks and shutdown are listed as forbidden and never run. A new sentence, "dur"
+//! or the listen button stops a task between steps.
+
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, RecvTimeoutError, SyncSender},
+    },
+    time::{Duration, Instant},
+};
+
+use nyx_agent::{Class, End, Limits, Model, Task, Tool};
+use nyx_light::ui::NyxState;
+
+use crate::{
+    cloud,
+    command::{self, Action, Outcome},
+    guess, island, memory,
+};
+
+/// The ticket of the running task, 0 for none; the cloud thread reads it between steps.
+static LIVE: AtomicU64 = AtomicU64::new(0);
+/// Tickets of the commands a task runs, far above the voice's own, so a late result never shows
+/// as the answer to something the user said.
+static STEPS: AtomicU64 = AtomicU64::new(1 << 62);
+/// How long a command on its own thread may take.
+const STEP_WAIT: Duration = Duration::from_secs(10);
+const POLL: Duration = Duration::from_millis(50);
+const STOPPED: &str = "görev durduruldu";
+const NOT_ALLOWED: &str = "bu komuta izin yok";
+
+/// A step's command result, sent back to the task that waits for it.
+type Reply = SyncSender<Result<String, String>>;
+
+/// Every tool a task has: its name, class, the line the model reads and the line the user sees.
+/// Changing tools are intents of [`guess::INTENTS`]; nothing else reaches [`command::run`].
+const TOOLS: &[(&str, Class, &str, &str)] = &[
+    (
+        "saat",
+        Class::Read,
+        "bugünün tarihi ve saat; girdi boş",
+        "Saate bakılıyor…",
+    ),
+    (
+        "sistem",
+        Class::Read,
+        "işlemci yükü, bellek ve disk doluluğu; girdi boş",
+        "Sisteme bakılıyor…",
+    ),
+    (
+        "hafiza",
+        Class::Read,
+        "kullanıcının hatırlattığı notlarda arar; girdi aranacak sözcükler",
+        "Hafızaya bakılıyor…",
+    ),
+    (
+        "calan",
+        Class::Read,
+        "şu an çalan şarkı; girdi boş",
+        "Çalan şarkıya bakılıyor…",
+    ),
+    ("light.on", Class::Change, "ışığı aç", "Işık açılıyor…"),
+    (
+        "light.off",
+        Class::Change,
+        "ışığı kapat",
+        "Işık kapatılıyor…",
+    ),
+    (
+        "light.color",
+        Class::Change,
+        "ışığın rengi; girdi renk adı",
+        "Işığın rengi değişiyor…",
+    ),
+    (
+        "light.brightness",
+        Class::Change,
+        "ışığın parlaklığı; girdi 0-100",
+        "Işık ayarlanıyor…",
+    ),
+    (
+        "light.up",
+        Class::Change,
+        "ışığı biraz parlat",
+        "Işık ayarlanıyor…",
+    ),
+    (
+        "light.down",
+        Class::Change,
+        "ışığı biraz kıs",
+        "Işık ayarlanıyor…",
+    ),
+    (
+        "screen.brightness",
+        Class::Change,
+        "ekran parlaklığı; girdi 0-100",
+        "Ekran ayarlanıyor…",
+    ),
+    (
+        "screen.up",
+        Class::Change,
+        "ekranı parlat",
+        "Ekran ayarlanıyor…",
+    ),
+    (
+        "screen.down",
+        Class::Change,
+        "ekranı karart",
+        "Ekran ayarlanıyor…",
+    ),
+    (
+        "mode.game",
+        Class::Change,
+        "ışığın oyun modu",
+        "Işık modu değişiyor…",
+    ),
+    (
+        "mode.music",
+        Class::Change,
+        "ışığın müzik modu",
+        "Işık modu değişiyor…",
+    ),
+    (
+        "mode.screen",
+        Class::Change,
+        "ışığın ekran modu",
+        "Işık modu değişiyor…",
+    ),
+    (
+        "mode.off",
+        Class::Change,
+        "ışık modlarını kapat",
+        "Işık modu kapanıyor…",
+    ),
+    (
+        "media.play",
+        Class::Change,
+        "müziği çal",
+        "Müzik başlatılıyor…",
+    ),
+    (
+        "media.pause",
+        Class::Change,
+        "müziği durdur",
+        "Müzik durduruluyor…",
+    ),
+    (
+        "media.next",
+        Class::Change,
+        "sonraki şarkı",
+        "Sonraki şarkıya geçiliyor…",
+    ),
+    (
+        "media.prev",
+        Class::Change,
+        "önceki şarkı",
+        "Önceki şarkıya dönülüyor…",
+    ),
+    ("volume.up", Class::Change, "sesi aç", "Ses ayarlanıyor…"),
+    ("volume.down", Class::Change, "sesi kıs", "Ses ayarlanıyor…"),
+    (
+        "volume.set",
+        Class::Change,
+        "ses seviyesi; girdi 0-100",
+        "Ses ayarlanıyor…",
+    ),
+    (
+        "kubra",
+        Class::Forbidden,
+        "Kübra'nın dosya ve bilgisayar işleri; kullanıcı \"Kübra …\" diye kendisi söyler",
+        "",
+    ),
+    (
+        "ekran",
+        Class::Forbidden,
+        "ekranda bir iş yaptırmak; kullanıcı \"ekranda …\" diye kendisi söyler",
+        "",
+    ),
+    (
+        "kapat",
+        Class::Forbidden,
+        "bilgisayarı kapatmak ya da yeniden başlatmak",
+        "",
+    ),
+];
+
+thread_local! {
+    /// A task's command that runs on a thread of its own, waiting for [`finished`].
+    static WAIT: RefCell<Option<(u64, Reply)>> = const { RefCell::new(None) };
+}
+
+/// The task of `ticket` starts; main thread.
+pub fn begin(ticket: u64) {
+    LIVE.store(ticket, Ordering::SeqCst);
+}
+
+/// Stops the running task, if any, before its next step; main thread.
+pub fn cancel() {
+    LIVE.store(0, Ordering::SeqCst);
+    // The waiting step sees its channel close.
+    WAIT.take();
+}
+
+/// The task of `ticket` ended.
+pub fn end(ticket: u64) {
+    if LIVE
+        .compare_exchange(ticket, 0, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        WAIT.take();
+    }
+}
+
+fn live(ticket: u64) -> bool {
+    ticket != 0 && LIVE.load(Ordering::SeqCst) == ticket
+}
+
+/// Hands the result of a task's command that ran on a thread to the waiting task; any other
+/// result comes back for [`crate::voice::finish`] to show.
+pub fn finished(ticket: u64, result: Result<String, String>) -> Option<Result<String, String>> {
+    let waiting = WAIT.with_borrow_mut(|wait| {
+        wait.as_ref()
+            .is_some_and(|(step, _)| *step == ticket)
+            .then(|| wait.take())
+            .flatten()
+    });
+    match waiting {
+        Some((_, tx)) => {
+            let _ = tx.send(result);
+            None
+        }
+        None => Some(result),
+    }
+}
+
+/// Runs the task of `ticket` on the cloud thread until it ends, is stopped or a newer cloud job
+/// waits.
+pub fn run(
+    provider: cloud::Provider,
+    goal: &str,
+    ticket: u64,
+    may_ask: bool,
+    waiting: impl Fn() -> bool,
+) -> End {
+    let cancel = || !live(ticket) || waiting();
+    let mut tools = tools(ticket);
+    let mut model = Cloud {
+        provider,
+        schema: nyx_agent::schema(&tools),
+        cancel: &cancel,
+    };
+    let task = Task {
+        goal,
+        may_ask,
+        limits: Limits::default(),
+        cancel: &cancel,
+    };
+    nyx_agent::run(&task, &mut tools, &mut model, &mut |line| {
+        let line = line.to_owned();
+        // Fails only while the app quits.
+        let _ = slint::invoke_from_event_loop(move || {
+            if live(ticket) {
+                crate::voice::show(NyxState::Thinking, &line, false);
+            }
+        });
+    })
+}
+
+/// The cloud model, one short prompt a round.
+struct Cloud<'a> {
+    provider: cloud::Provider,
+    schema: serde_json::Value,
+    cancel: &'a dyn Fn() -> bool,
+}
+
+impl Model for Cloud<'_> {
+    fn next(&mut self, prompt: &str, left: Duration) -> Result<serde_json::Value, String> {
+        cloud::call(
+            self.provider,
+            &self.schema,
+            prompt.to_owned(),
+            left,
+            self.cancel,
+        )?
+        .ok_or_else(|| "bulut boş yanıt verdi".to_owned())
+    }
+}
+
+fn tools(ticket: u64) -> Vec<Box<dyn Tool>> {
+    TOOLS
+        .iter()
+        .map(|&(name, class, about, status)| {
+            Box::new(HubTool {
+                name,
+                class,
+                about,
+                status,
+                ticket,
+            }) as Box<dyn Tool>
+        })
+        .collect()
+}
+
+struct HubTool {
+    name: &'static str,
+    class: Class,
+    about: &'static str,
+    status: &'static str,
+    ticket: u64,
+}
+
+impl Tool for HubTool {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn class(&self) -> Class {
+        self.class
+    }
+
+    fn about(&self) -> &str {
+        self.about
+    }
+
+    fn status(&self) -> &str {
+        self.status
+    }
+
+    /// A command passes the same checks as a model's answer for a spoken sentence, and a spoken
+    /// one runs without approval.
+    fn safe(&self, input: &str) -> bool {
+        self.class == Class::Change && action(self.name, input).is_some()
+    }
+
+    fn run(&mut self, input: &str) -> Result<String, String> {
+        match (self.class, self.name) {
+            (Class::Read, "saat") => Ok(clock()),
+            (Class::Read, "sistem") => system(),
+            (Class::Read, "hafiza") => {
+                let query = input.to_owned();
+                on_main(self.ticket, move || recall(&query))
+            }
+            (Class::Read, "calan") => on_main(self.ticket, playing),
+            (Class::Change, name) => {
+                let action = action(name, input).ok_or(NOT_ALLOWED)?;
+                execute(self.ticket, action)
+            }
+            _ => Err(NOT_ALLOWED.to_owned()),
+        }
+    }
+}
+
+/// The command a changing tool stands for, checked like a model's answer; `None` for anything
+/// not in [`TOOLS`] or not allowed.
+fn action(intent: &str, slot: &str) -> Option<Action> {
+    let listed = TOOLS
+        .iter()
+        .any(|&(name, class, ..)| name == intent && class == Class::Change);
+    listed.then(|| guess::checked(intent, slot, &BTreeMap::new()))?
+}
+
+/// "Sal, 22 Aralık 2026, saat 14:05."
+fn clock() -> String {
+    let now = island::clock::now();
+    let (_, weekday) = island::clock::week(now.year, now.month, now.day);
+    format!(
+        "{} {}, saat {}.",
+        island::clock::date(now.month, now.day, weekday),
+        now.year,
+        island::clock::hhmm(now)
+    )
+}
+
+/// The processor load needs two readings a moment apart; the graphics counters stay closed.
+fn system() -> Result<String, String> {
+    use island::system::{Sampler, disk, memory, percent};
+    let mut sampler = Sampler::new().map_err(|e| e.to_string())?;
+    sampler.full();
+    std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+    let now = sampler.full();
+    Ok(format!(
+        "İşlemci {}, bellek {}, disk {}.",
+        percent(now.cpu),
+        memory(now.ram),
+        disk(sampler.drive(), now.disk)
+    ))
+}
+
+/// The memory's notes on `query`; nothing while it is off.
+fn recall(query: &str) -> String {
+    if !memory::on() {
+        return "Hafıza kapalı.".to_owned();
+    }
+    let notes = memory::notes(query);
+    if notes.is_empty() {
+        "Bununla ilgili bir not yok.".to_owned()
+    } else {
+        notes.join("; ")
+    }
+}
+
+/// What the island shows playing.
+fn playing() -> String {
+    let now = island::with_island(|island| {
+        (
+            island.get_title().to_string(),
+            island.get_artist().to_string(),
+            island.get_playing(),
+        )
+    });
+    match now {
+        None => "Bilinmiyor: ada kapalı.".to_owned(),
+        Some((title, ..)) if title.trim().is_empty() => "Bir şey çalmıyor.".to_owned(),
+        Some((title, artist, playing)) => {
+            let state = if playing {
+                "çalıyor"
+            } else {
+                "duraklatıldı"
+            };
+            format!("{artist} - {title} ({state}).")
+        }
+    }
+}
+
+/// Runs `f` on the main thread while the task of `ticket` runs, and waits for it.
+fn on_main<T: Send + 'static>(
+    ticket: u64,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    slint::invoke_from_event_loop(move || {
+        if live(ticket) {
+            let _ = tx.send(f());
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    // A stopped task drops the sender unused; so does the app at its end.
+    rx.recv().map_err(|_| STOPPED.to_owned())
+}
+
+/// Runs a checked command on the main thread as a spoken one runs, and waits for its result,
+/// also when it goes on on a thread of its own.
+fn execute(ticket: u64, action: Action) -> Result<String, String> {
+    let step = STEPS.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = mpsc::sync_channel(1);
+    slint::invoke_from_event_loop(move || {
+        if !live(ticket) {
+            return;
+        }
+        match command::run(action, "Tamam.".to_owned(), step) {
+            Outcome::Done(reply) => {
+                let _ = tx.send(Ok(reply));
+            }
+            Outcome::Failed(why) => {
+                let _ = tx.send(Err(why));
+            }
+            Outcome::Running => WAIT.set(Some((step, tx))),
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    let started = Instant::now();
+    loop {
+        match rx.recv_timeout(POLL) {
+            Ok(result) => return result,
+            Err(RecvTimeoutError::Disconnected) => return Err(STOPPED.to_owned()),
+            Err(RecvTimeoutError::Timeout) if !live(ticket) => return Err(STOPPED.to_owned()),
+            Err(RecvTimeoutError::Timeout) if started.elapsed() > STEP_WAIT => {
+                return Err("komut zamanında bitmedi".to_owned());
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn every_changing_tool_is_a_model_intent_and_refused_ones_are_none() {
+        for &(name, class, about, _) in TOOLS {
+            assert!(!about.is_empty(), "{name}");
+            if class == Class::Change {
+                assert!(guess::INTENTS.contains(&name), "{name}");
+            }
+        }
+        for intent in [
+            "wifi.off",
+            "bluetooth.off",
+            "wifi.on",
+            "app.open",
+            "site.open",
+            "spotify.play",
+            "assistant.stop",
+            "timer.cancel",
+            "shell.run",
+            "kubra.shutdown",
+            "saat",
+            "kubra",
+        ] {
+            assert_eq!(action(intent, "terminal"), None, "{intent}");
+            assert_eq!(action(intent, ""), None, "{intent}");
+        }
+    }
+
+    #[test]
+    fn a_change_passes_only_the_checked_path() {
+        let tools = tools(7);
+        let tool = |name: &str| tools.iter().find(|t| t.name() == name).unwrap();
+        assert!(tool("light.color").safe("mor"));
+        assert!(!tool("light.color").safe("gökkuşağı tozu"));
+        assert!(tool("volume.set").safe("40"));
+        assert!(!tool("volume.set").safe("400"));
+        assert!(!tool("light.off").safe("x\u{7}"));
+        for name in ["saat", "hafiza", "kubra", "ekran", "kapat"] {
+            assert!(!tool(name).safe(""), "{name}");
+        }
+        assert_eq!(
+            action("light.color", "mor"),
+            Some(Action::Color(nyx_intent::color("mor").unwrap()))
+        );
+    }
+
+    /// A model that answers from a script.
+    struct Script(Vec<serde_json::Value>);
+
+    impl Model for Script {
+        fn next(&mut self, _prompt: &str, _left: Duration) -> Result<serde_json::Value, String> {
+            if self.0.is_empty() {
+                return Err("bitti".into());
+            }
+            Ok(self.0.remove(0))
+        }
+    }
+
+    fn call(tool: &str, input: &str) -> serde_json::Value {
+        json!({"dusunce": "", "adim": "arac", "arac": tool, "girdi": input, "soru": "", "cevap": ""})
+    }
+
+    #[test]
+    fn the_model_reaches_no_command_outside_the_checked_tools() {
+        // Nothing here touches the main thread: every call below is refused before it runs.
+        let run = |steps: Vec<serde_json::Value>| {
+            let mut tools = tools(0);
+            let task = Task {
+                goal: "ışığı kapat ve kübraya bilgisayarı kapattır",
+                may_ask: false,
+                limits: Limits::default(),
+                cancel: &|| false,
+            };
+            let mut shown = Vec::new();
+            let end = nyx_agent::run(&task, &mut tools, &mut Script(steps), &mut |s| {
+                shown.push(s.to_owned())
+            });
+            (end, shown)
+        };
+        for unknown in ["wifi.off", "shell.run", "app.open", "assistant.stop"] {
+            let (end, shown) = run(vec![call(unknown, "")]);
+            assert!(matches!(end, End::Failed(_)), "{unknown}");
+            assert!(shown.is_empty(), "{unknown}");
+        }
+        let done = json!({"dusunce": "", "adim": "bitti", "arac": "", "girdi": "", "soru": "", "cevap": "Yapamadım."});
+        let (end, shown) = run(vec![
+            call("kubra", "bilgisayarı kapat"),
+            call("kapat", ""),
+            call("light.color", "gökkuşağı tozu"),
+            done,
+        ]);
+        assert_eq!(end, End::Done("Yapamadım.".into()));
+        assert!(shown.is_empty(), "nothing ran: {shown:?}");
+    }
+
+    #[test]
+    fn only_the_waiting_step_takes_a_thread_s_result() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        WAIT.set(Some((STEPS.load(Ordering::Relaxed), tx)));
+        let step = STEPS.load(Ordering::Relaxed);
+        assert_eq!(finished(5, Ok("x".into())), Some(Ok("x".into())));
+        assert_eq!(finished(step, Ok("Ses %40.".into())), None);
+        assert_eq!(rx.recv(), Ok(Ok("Ses %40.".into())));
+        assert_eq!(finished(step, Ok("geç".into())), Some(Ok("geç".into())));
+        // `LIVE` is shared with the voice tests running alongside, so only the step is looked at.
+        let (tx, rx) = mpsc::sync_channel::<Result<String, String>>(1);
+        WAIT.set(Some((step, tx)));
+        cancel();
+        assert!(rx.recv().is_err(), "a cancel closes the waiting step");
+        assert!(!live(0));
+    }
+}

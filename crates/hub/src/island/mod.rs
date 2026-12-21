@@ -16,7 +16,7 @@ mod rest;
 #[cfg(all(test, feature = "fake-light"))]
 mod shots;
 mod spring;
-mod system;
+pub mod system;
 pub mod volume;
 
 use std::{
