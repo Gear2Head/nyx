@@ -41,6 +41,18 @@ const SCENE_NOTE: &str = "Sahneler sesle seçilemiyor: ";
 const MAX_NOTE: usize = 300;
 /// The most of an unmatched sentence the island repeats, in characters.
 const MAX_HEARD: usize = 40;
+/// How long Nyx waits for the answer to her question, no wake word needed.
+const FOLLOW_UP: Duration = Duration::from_secs(8);
+/// How often the end of her spoken question is looked for.
+const SPEECH_TICK: Duration = Duration::from_millis(100);
+/// How long her question may take to finish before the listen starts anyway (10 s with the tick).
+const SPEECH_WAIT: u32 = 100;
+/// The most questions Nyx asks for one request.
+const MAX_QUESTIONS: u8 = 2;
+/// The most of a request and its answers the cloud gets, in characters.
+const MAX_JOINED: usize = 300;
+const MAX_ANSWER_PART: usize = 100;
+const GIVE_UP: &str = "Tam anlayamadım, sonra tekrar söyle.";
 pub const HOTKEY: &str = "Win+Alt+N";
 const SITE_REPLY: &str = "Site açılıyor.";
 
@@ -53,6 +65,15 @@ enum Engine {
     /// libvosk or the Turkish model is not there.
     Missing,
     Failed(String),
+}
+
+/// A request Nyx asks questions about: the sentence so far and how many she asked.
+#[derive(Debug, PartialEq)]
+struct Dialog {
+    said: String,
+    asked: u8,
+    /// The listen for the answer has begun; the words it brings are the answer.
+    listening: bool,
 }
 
 #[derive(Default)]
@@ -113,11 +134,15 @@ struct Speech {
     cloud: cloud::Provider,
     /// The user's site names, read with the other choices at the start.
     sites: Option<BTreeMap<String, String>>,
+    /// The question Nyx asked and waits to have answered, if any.
+    dialog: Option<Dialog>,
 }
 
 thread_local! {
     static SPEECH: RefCell<Speech> = RefCell::default();
     static AFTER: Timer = Timer::default();
+    /// Waits for a question to be spoken, then for its answer.
+    static FOLLOW: Timer = Timer::default();
     static GPU_LATER: Timer = Timer::default();
 }
 
@@ -580,6 +605,9 @@ fn heard(generation: u64, event: Event) {
             if with(|s| s.ignoring || (s.echo && by == Trigger::Wake)) {
                 return;
             }
+            if by == Trigger::Listen && with(|s| s.dialog.as_ref().is_some_and(|d| d.listening)) {
+                return follow_up(&text);
+            }
             if with(|s| std::mem::take(&mut s.kubra)) {
                 island::said(&text);
                 crate::kubra::request(&text);
@@ -649,6 +677,8 @@ fn wake(speaking: bool) {
 /// Runs what was said and shows the answer. A sentence the wake word brought that nothing maps
 /// was most likely talk to someone else, so it is dropped quietly instead of answered.
 fn respond(text: &str, by: Trigger) {
+    // A new sentence ends any question still open.
+    end_dialog();
     let text = text.trim();
     // Only punctuation or noise marks is nothing to repeat back.
     if !text.chars().any(char::is_alphanumeric) {
@@ -724,7 +754,7 @@ fn respond(text: &str, by: Trigger) {
     let asked = if local {
         guess::ask(text, aliases, gpu, ticket)
     } else {
-        ask_cloud(text, aliases, ticket)
+        ask_cloud(text, aliases, ticket, true)
     };
     if asked {
         show(NyxState::Thinking, "Düşünüyorum…", false);
@@ -792,8 +822,8 @@ fn cloud_on() -> bool {
 }
 
 /// Hands the sentence to the cloud when it is on; `false` when it is off or cannot start.
-fn ask_cloud(text: &str, aliases: BTreeMap<String, String>, ticket: u64) -> bool {
-    cloud_on() && cloud::ask(with(|s| s.cloud), text, aliases, ticket)
+fn ask_cloud(text: &str, aliases: BTreeMap<String, String>, ticket: u64, may_ask: bool) -> bool {
+    cloud_on() && cloud::ask(with(|s| s.cloud), text, aliases, ticket, may_ask)
 }
 
 /// The sentence of `ticket` when it is still the latest, with what to show if nothing maps it;
@@ -819,7 +849,12 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
         cloud::Provider::Claude => Tier::Claude,
         cloud::Provider::Off => Tier::None,
     };
+    // Only a question keeps a dialog open; any other answer ends it.
+    if !matches!(result, Ok(Some(cloud::Help::Ask(_)))) {
+        end_dialog();
+    }
     match result {
+        Ok(Some(cloud::Help::Ask(question))) => ask_user(&text, &question),
         Ok(Some(cloud::Help::Actions(actions))) => {
             commands_log::record(&text, tier, &actions);
             act_all(actions);
@@ -841,6 +876,144 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
             crate::shell::voice_changed();
             failed(&text, &why);
         }
+    }
+}
+
+/// The dialog after one more question about `said`, or `None` when [`MAX_QUESTIONS`] were asked.
+fn next_dialog(before: Option<Dialog>, said: &str) -> Option<Dialog> {
+    let asked = before.map_or(0, |d| d.asked);
+    (asked < MAX_QUESTIONS).then(|| Dialog {
+        said: said.to_owned(),
+        asked: asked + 1,
+        listening: false,
+    })
+}
+
+/// `said` and the answer to the question about it as one sentence for the cloud, kept inside
+/// [`MAX_JOINED`] with the answer whole first and the older words cut.
+fn joined(said: &str, answer: &str) -> String {
+    let answer: String = answer.trim().chars().take(MAX_ANSWER_PART).collect();
+    let room = MAX_JOINED - answer.chars().count() - 1;
+    let said: String = said.chars().take(room).collect();
+    format!("{said} {answer}")
+}
+
+/// A word that ends the dialog: "dur" itself, not "durum".
+fn cancels(text: &str) -> bool {
+    nyx_intent::fold(text)
+        .split_whitespace()
+        .any(|w| w == "dur" || w == "bos" || w.starts_with("iptal") || w.starts_with("vazgec"))
+}
+
+/// Whether the spoken question is over: no voice, or it was heard and then fell quiet, or the
+/// wait is up. `began` remembers that it was heard.
+fn question_over(voice: bool, speaking: bool, began: &mut bool, ticks: u32) -> bool {
+    *began |= speaking;
+    !voice || (*began && !speaking) || ticks >= SPEECH_WAIT
+}
+
+fn end_dialog() {
+    FOLLOW.with(Timer::stop);
+    with(|s| s.dialog = None);
+}
+
+/// The cloud needs more to go on: asks `question` aloud, then listens for the answer. After the
+/// last allowed question Nyx gives up with one line.
+fn ask_user(text: &str, question: &str) {
+    let dialog = with(|s| {
+        s.dialog = next_dialog(s.dialog.take(), text);
+        s.dialog.is_some()
+    });
+    if !dialog {
+        return show(NyxState::Error, GIVE_UP, true);
+    }
+    // Not timed: the pill stays up until the listen replaces it.
+    show(NyxState::Listening, question, false);
+    crate::speech::say(question);
+    wait_for_question(0, false);
+}
+
+/// Starts the listen once the question was spoken; ends the dialog quietly when it cannot.
+fn wait_for_question(ticks: u32, mut began: bool) {
+    if with(|s| s.dialog.is_none()) {
+        return;
+    }
+    if !question_over(
+        crate::speech::enabled(),
+        crate::speech::speaking(),
+        &mut began,
+        ticks,
+    ) {
+        return FOLLOW.with(|t| {
+            t.start(TimerMode::SingleShot, SPEECH_TICK, move || {
+                wait_for_question(ticks + 1, began);
+            });
+        });
+    }
+    let listening = with(|s| match &s.voice {
+        Some(voice) if s.engine == Engine::Running && voice.listen() => {
+            s.ignoring = false;
+            s.echo = false;
+            s.kubra = false;
+            s.code = None;
+            if let Some(dialog) = &mut s.dialog {
+                dialog.listening = true;
+            }
+            true
+        }
+        _ => false,
+    });
+    if listening {
+        FOLLOW.with(|t| t.start(TimerMode::SingleShot, FOLLOW_UP, no_answer));
+    } else {
+        end_dialog();
+        show(NyxState::Error, "Dinleyemedim.", true);
+    }
+}
+
+/// Nothing was said in time: the dialog ends without a word.
+fn no_answer() {
+    with(|s| {
+        s.dialog = None;
+        if let Some(voice) = &s.voice {
+            voice.cancel();
+        }
+        // A command half said or being transcribed is dropped with it.
+        s.ignoring = matches!(s.heard, Some(State::Listening | State::Processing));
+    });
+    show(NyxState::Idle, "", false);
+}
+
+/// The words heard after a question: a cancel word or nothing ends it; anything else is joined to
+/// the sentence and the cloud asked again.
+fn follow_up(text: &str) {
+    FOLLOW.with(Timer::stop);
+    let text = text.trim();
+    if cancels(text) || !text.chars().any(char::is_alphanumeric) {
+        crate::speech::stop();
+        end_dialog();
+        return show(NyxState::Idle, "", false);
+    }
+    island::said(text);
+    let Some((said, asked)) = with(|s| s.dialog.as_ref().map(|d| (d.said.clone(), d.asked))) else {
+        return;
+    };
+    let said = joined(&said, text);
+    let ticket = with(|s| {
+        s.ticket += 1;
+        s.guess = Some((s.ticket, GIVE_UP.to_owned(), said.clone()));
+        if let Some(dialog) = &mut s.dialog {
+            dialog.listening = false;
+        }
+        s.ticket
+    });
+    // The last allowed round may not ask again.
+    if ask_cloud(&said, sites(), ticket, asked < MAX_QUESTIONS) {
+        show(NyxState::Thinking, "Düşünüyorum…", false);
+    } else {
+        end_dialog();
+        with(|s| s.guess = None);
+        failed(&said, GIVE_UP);
     }
 }
 
@@ -920,7 +1093,7 @@ pub fn guessed(ticket: u64, result: Result<Option<Action>, String>) {
         }
         // The local model missed: the cloud gets the same sentence under the same ticket.
         with(|s| s.guess = Some((ticket, why.clone(), text.clone())));
-        if ask_cloud(&text, sites(), ticket) {
+        if ask_cloud(&text, sites(), ticket, true) {
             return;
         }
         with(|s| s.guess = None);
@@ -1029,6 +1202,7 @@ pub fn mic() {
             }
         };
         let busy = matches!(s.heard, Some(State::Listening | State::Processing));
+        s.dialog = None;
         if busy || matches!(s.mood, Some(NyxState::Thinking)) {
             voice.cancel();
             // A command being transcribed still sends its words; they are dropped.
@@ -1693,5 +1867,119 @@ mod tests {
         finish(1, Ok("Ses %50.".into()));
         assert_eq!(mood(), None);
         with(|s| *s = Speech::default());
+    }
+
+    fn listening_dialog(asked: u8) {
+        with(|s| {
+            s.dialog = Some(Dialog {
+                said: "ışığı ayarla".into(),
+                asked,
+                listening: true,
+            });
+        });
+    }
+
+    fn utterance(text: &str) -> Event {
+        Event::Utterance {
+            text: text.into(),
+            by: Trigger::Listen,
+            confidence: 1.0,
+            audio_ms: 900,
+        }
+    }
+
+    #[test]
+    fn at_most_two_questions_are_asked_then_nyx_gives_up() {
+        let first = next_dialog(None, "ışığı ayarla");
+        assert_eq!(first.as_ref().map(|d| d.asked), Some(1));
+        let second = next_dialog(first, "ışığı ayarla mor");
+        assert_eq!(second.as_ref().map(|d| d.asked), Some(2));
+        assert_eq!(next_dialog(second, "ışığı ayarla mor"), None);
+
+        reset();
+        with(|s| {
+            s.ticket = 4;
+            s.guess = Some((4, String::new(), "ışığı ayarla".into()));
+            s.dialog = Some(Dialog {
+                said: "ışığı ayarla".into(),
+                asked: MAX_QUESTIONS,
+                listening: false,
+            });
+        });
+        helped(4, Ok(Some(cloud::Help::Ask("Hangi renk?".into()))));
+        assert_eq!(mood(), Some(NyxState::Error), "gave up");
+        assert!(with(|s| s.dialog.is_none()));
+        reset();
+    }
+
+    #[test]
+    fn a_question_that_cannot_be_listened_to_ends_the_dialog() {
+        reset();
+        with(|s| {
+            s.ticket = 1;
+            s.guess = Some((1, String::new(), "ışığı ayarla".into()));
+        });
+        helped(1, Ok(Some(cloud::Help::Ask("Hangi renk?".into()))));
+        assert_eq!(with(|s| s.dialog.as_ref().map(|d| d.asked)), Some(1));
+        assert_eq!(mood(), Some(NyxState::Listening), "the question is up");
+        wait_for_question(SPEECH_WAIT, false);
+        assert!(with(|s| s.dialog.is_none()), "no engine to listen with");
+        assert_eq!(mood(), Some(NyxState::Error));
+        reset();
+    }
+
+    #[test]
+    fn a_cancel_word_or_silence_ends_the_dialog_quietly() {
+        for said in ["dur", "Nyx dur", "iptal et", "vazgeçtim", "..."] {
+            reset();
+            listening_dialog(1);
+            heard(0, utterance(said));
+            assert!(with(|s| s.dialog.is_none()), "{said}");
+            assert_eq!(mood(), None, "{said}");
+        }
+        assert!(!cancels("durumu söyle"));
+        assert!(!cancels("mor"));
+        reset();
+        listening_dialog(1);
+        no_answer();
+        assert!(with(|s| s.dialog.is_none()));
+        assert_eq!(mood(), None);
+        reset();
+    }
+
+    #[test]
+    fn the_answer_is_joined_to_the_sentence_and_the_cloud_asked_again() {
+        assert_eq!(joined("ışığı ayarla", " mor "), "ışığı ayarla mor");
+        let long = joined(&"a".repeat(500), &"b".repeat(500));
+        assert_eq!(long.chars().count(), MAX_JOINED);
+        assert!(
+            long.ends_with(&"b".repeat(MAX_ANSWER_PART)),
+            "the answer stays whole"
+        );
+        // With no cloud to ask, the follow-up fails loudly and the dialog is over.
+        reset();
+        listening_dialog(1);
+        heard(0, utterance("mor"));
+        assert!(with(|s| s.dialog.is_none()));
+        assert_eq!(mood(), Some(NyxState::Error));
+        reset();
+    }
+
+    #[test]
+    fn the_listen_waits_for_her_question_to_end() {
+        let mut began = false;
+        assert!(question_over(false, false, &mut began, 0), "no voice");
+        began = false;
+        assert!(
+            !question_over(true, false, &mut began, 3),
+            "not started yet"
+        );
+        assert!(!question_over(true, true, &mut began, 4), "speaking");
+        assert!(question_over(true, false, &mut began, 9), "fell quiet");
+        let mut never = false;
+        assert!(
+            question_over(true, false, &mut never, SPEECH_WAIT),
+            "gave up waiting"
+        );
     }
 }
