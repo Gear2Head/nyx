@@ -48,6 +48,7 @@ fn background(name: &str, job: impl FnOnce() -> Result<(), String> + Send + 'sta
     });
     if let Err(e) = spawned {
         NOTE.set(e.to_string());
+        crate::shell::voice_changed();
     }
 }
 
@@ -99,8 +100,12 @@ pub fn set_client_id(text: &str) -> bool {
 /// Keeps `text` as the Client ID, then opens Spotify's sign-in in the browser and waits for it
 /// off the UI thread. One sign-in at a time.
 pub fn connect(text: &str) {
-    if CONNECTING.get() || !set_client_id(text) {
-        if client_id().is_empty() {
+    if CONNECTING.get() {
+        return;
+    }
+    if !set_client_id(text) {
+        // An id that is no id keeps the note that says so.
+        if text.trim().is_empty() {
             NOTE.set("Önce Client ID'yi yapıştır.".into());
             crate::shell::voice_changed();
         }
@@ -211,5 +216,19 @@ fn lists_step<T: Send + 'static>(
             LISTS_NOTE.set(e.to_string());
             crate::shell::voice_changed();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wrong_id_is_told_apart_from_a_missing_one() {
+        connect("abc");
+        assert!(status().contains("32 karakterlik"), "{}", status());
+        connect("  ");
+        assert!(status().contains("yapıştır"), "{}", status());
+        assert!(!CONNECTING.get());
     }
 }
