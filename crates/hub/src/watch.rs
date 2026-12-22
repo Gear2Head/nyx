@@ -205,6 +205,21 @@ fn open(locked: Option<bool>) -> bool {
 const EMPTY: usize = 3;
 const LOW: usize = 4;
 
+/// What each of the alarms watches.
+fn values(reading: Reading) -> [Option<f64>; 5] {
+    // On mains it runs low as little as a full one.
+    let battery = reading
+        .battery
+        .map(|b| if b.mains { 100.0 } else { b.percent.into() });
+    [
+        reading.free.map(|b| b as f64 / GB),
+        reading.ram.map(f64::from),
+        reading.heat.map(f64::from),
+        battery,
+        battery,
+    ]
+}
+
 struct Watcher {
     /// When the look now is, in seconds since Nyx started, sleep included.
     at: u32,
@@ -305,6 +320,15 @@ impl Watcher {
         true
     }
 
+    /// The welcome's briefing told what `reading` holds, so no warning repeats it.
+    fn briefed(&mut self, reading: Reading) {
+        for (alarm, value) in self.alarms.iter_mut().zip(values(reading)) {
+            alarm.told |= alarm.step(value);
+        }
+        self.net.step(reading.online, self.at);
+        self.net.told |= reading.online == Some(false);
+    }
+
     /// The warning to give now, at most one. `free` is false while Nyx may not speak up.
     fn step(
         &mut self,
@@ -313,21 +337,9 @@ impl Watcher {
         now: clock::Now,
         free: bool,
     ) -> Option<String> {
-        let gb = reading.free.map(|b| b as f64 / GB);
-        // On mains it runs low as little as a full one.
-        let battery = reading
-            .battery
-            .map(|b| if b.mains { 100.0 } else { b.percent.into() });
-        let values = [
-            gb,
-            reading.ram.map(f64::from),
-            reading.heat.map(f64::from),
-            battery,
-            battery,
-        ];
         let mut owed = None;
         // Every alarm takes every reading, so one that recovers while waiting is dropped.
-        for (i, (alarm, value)) in self.alarms.iter_mut().zip(values).enumerate() {
+        for (i, (alarm, value)) in self.alarms.iter_mut().zip(values(reading)).enumerate() {
             if alarm.step(value) && owed.is_none() {
                 owed = value.map(|v| (i, v));
             }
@@ -435,13 +447,12 @@ saklanır.";
         let reading = reading(state.sampler.as_mut());
         let now = clock::now();
         let welcome = state.watcher.welcomes(moved, open, prefs, now, free);
-        // The welcome is this look's one line; the alarms take the reading all the same.
-        let warning = state.watcher.step(reading, prefs, now, free && !welcome);
         let line = if welcome {
+            state.watcher.briefed(reading);
             // Without the weather: nothing goes to the network unasked.
             briefing(now, timer::waiting(), reading)
         } else {
-            warning?
+            state.watcher.step(reading, prefs, now, free)?
         };
         let good = welcome || line == ONLINE_AGAIN;
         let mood = if good {
@@ -1067,6 +1078,37 @@ mod tests {
             assert_eq!(said, expected, "{second}");
             assert_eq!(w.count.2.is_some(), expected, "used up only when given");
         }
+    }
+
+    #[test]
+    fn no_warning_repeats_what_the_welcome_told() {
+        let prefs = Alerts::default();
+        let low = |percent| Reading {
+            free: Some(5 << 30),
+            online: Some(false),
+            ..charged(percent, false)
+        };
+        let mut w = Watcher::new(Count::default());
+        w.briefed(low(15));
+        for look in 0..4 {
+            assert_eq!(w.step(low(15), prefs, at(1, 8), true), None, "{look}");
+        }
+        // Worse than what was told is news, and so is the internet the user knows to be gone.
+        let said = w.step(low(8), prefs, at(1, 8), true).unwrap();
+        assert!(said.starts_with("Pil bitmek üzere"), "{said}");
+        let back = Reading {
+            online: Some(true),
+            ..low(8)
+        };
+        let said = w.step(back, prefs, at(1, 8), true);
+        assert_eq!(said.as_deref(), Some(ONLINE_AGAIN));
+        // What was fine, or could not be read, was not told and still warns.
+        let mut w = Watcher::new(Count::default());
+        w.briefed(charged(25, false));
+        let said = w.step(low(20), prefs, at(1, 8), true).unwrap();
+        assert!(said.starts_with("Diskte yer"), "{said}");
+        let said = w.step(low(20), prefs, at(1, 8), true).unwrap();
+        assert!(said.starts_with("Pil azalıyor"), "{said}");
     }
 
     #[test]
