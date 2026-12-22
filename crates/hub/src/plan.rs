@@ -1,6 +1,6 @@
 //! Requests of several steps ("ışığı kapat, sonra sisteme bak ve söyle"): the cloud thread runs
 //! [`nyx_agent`]'s loop with the cloud model the user chose and the tools below, and no others.
-//! Reading tools look at the time, the system, the memory, file names and what plays; changing
+//! Reading tools look at the time, the system, the memory, the weather, file names and what plays; changing
 //! ones are the file, light, screen brightness, media and volume commands, each checked through
 //! [`guess::checked`] like any model's answer, held to the plan made before a title, a note or a
 //! file name was read, and run by [`command::run`] on the main thread, as a spoken one is.
@@ -10,6 +10,7 @@
 use std::{
     cell::RefCell,
     collections::BTreeMap,
+    rc::Rc,
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
@@ -24,7 +25,7 @@ use crate::{
     cloud,
     command::{self, Action, Outcome},
     commands_log::{self, Tier},
-    guess, island, memory,
+    guess, island, memory, weather,
 };
 
 /// The ticket of the running task, 0 for none; the cloud thread reads it between steps.
@@ -75,6 +76,12 @@ const TOOLS: &[(&str, Class, &str, &str)] = &[
         Class::Read,
         "kullanıcının eklediği klasörlerde dosya ya da klasör arar, yalnızca yolunu söyler; girdi adı",
         "Dosyalara bakılıyor…",
+    ),
+    (
+        "hava",
+        Class::Read,
+        "bugünün ya da yarının hava durumu; girdi \"yarın\", \"yarın Ankara\" ya da boş; şehir yalnızca kullanıcı adını söylediyse",
+        "Havaya bakılıyor…",
     ),
     (
         "file.open",
@@ -289,7 +296,7 @@ pub fn run(
     waiting: impl Fn() -> bool,
 ) -> End {
     let cancel = || !live(ticket) || waiting();
-    let mut tools = tools(ticket);
+    let mut tools = tools(ticket, goal);
     let mut model = Cloud {
         provider,
         schema: nyx_agent::schema(&tools),
@@ -343,7 +350,8 @@ impl Model for Cloud<'_> {
     }
 }
 
-fn tools(ticket: u64) -> Vec<Box<dyn Tool>> {
+fn tools(ticket: u64, goal: &str) -> Vec<Box<dyn Tool>> {
+    let goal: Rc<str> = goal.into();
     TOOLS
         .iter()
         .map(|&(name, class, about, status)| {
@@ -353,6 +361,7 @@ fn tools(ticket: u64) -> Vec<Box<dyn Tool>> {
                 about,
                 status,
                 ticket,
+                goal: goal.clone(),
             }) as Box<dyn Tool>
         })
         .collect()
@@ -364,6 +373,8 @@ struct HubTool {
     about: &'static str,
     status: &'static str,
     ticket: u64,
+    /// The user's own words, the only ones that may name a city to look up.
+    goal: Rc<str>,
 }
 
 impl Tool for HubTool {
@@ -404,6 +415,7 @@ impl Tool for HubTool {
                 on_main(self.ticket, move || recall(&query))?
             }
             (Class::Read, "dosya_bul") => crate::paths::look_up(input)?,
+            (Class::Read, "hava") => forecast(self.ticket, input, &self.goal)?,
             (Class::Read, "calan") => on_main(self.ticket, playing)?,
             (Class::Change, name) => {
                 let action = action(name, input).ok_or_else(|| NOT_ALLOWED.to_owned())?;
@@ -460,6 +472,16 @@ fn recall(query: &str) -> String {
         "Bununla ilgili bir not yok.".to_owned()
     } else {
         notes.join("; ")
+    }
+}
+
+/// The weather the model asks about; a stopped task does not wait for it.
+fn forecast(ticket: u64, input: &str, goal: &str) -> Result<String, Fault> {
+    let answer = weather::look_up(weather::asked(input, goal)?);
+    match wait(&answer, weather::WAIT, || live(ticket)) {
+        // Only a reading, so nothing is left half done.
+        Err(Fault::Unfinished) => Err(weather::LATE.to_owned().into()),
+        result => result,
     }
 }
 
@@ -582,14 +604,14 @@ mod tests {
 
     #[test]
     fn a_change_passes_only_the_checked_path() {
-        let tools = tools(7);
+        let tools = tools(7, "");
         let tool = |name: &str| tools.iter().find(|t| t.name() == name).unwrap();
         assert!(tool("light.color").safe("mor"));
         assert!(!tool("light.color").safe("gökkuşağı tozu"));
         assert!(tool("volume.set").safe("40"));
         assert!(!tool("volume.set").safe("400"));
         assert!(!tool("light.off").safe("x\u{7}"));
-        for name in ["saat", "hafiza", "kubra", "ekran", "kapat"] {
+        for name in ["saat", "hafiza", "hava", "kubra", "ekran", "kapat"] {
             assert!(!tool(name).safe(""), "{name}");
         }
         assert_eq!(
@@ -618,7 +640,7 @@ mod tests {
     fn the_model_reaches_no_command_outside_the_checked_tools() {
         // Nothing here touches the main thread: every call below is refused before it runs.
         let run = |steps: Vec<serde_json::Value>| {
-            let mut tools = tools(0);
+            let mut tools = tools(0, "");
             let task = Task {
                 goal: "ışığı kapat ve kübraya bilgisayarı kapattır",
                 may_ask: false,
@@ -649,8 +671,8 @@ mod tests {
 
     #[test]
     fn only_the_clock_and_the_system_are_trusted_reads() {
-        for tool in tools(7) {
-            let outside = matches!(tool.name(), "hafiza" | "calan" | "dosya_bul");
+        for tool in tools(7, "") {
+            let outside = matches!(tool.name(), "hafiza" | "calan" | "dosya_bul" | "hava");
             if tool.class() == Class::Read {
                 assert_eq!(tool.untrusted(), outside, "{}", tool.name());
             }

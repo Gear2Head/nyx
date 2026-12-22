@@ -23,6 +23,7 @@ nyx-mate = { version = "0.1.0", path = "../mate" }
 nyx-spotify = { version = "0.1.0", path = "../spotify" }
 nyx-tts = { version = "0.1.0", path = "../tts" }
 nyx-voice = { version = "0.1.0", path = "../voice" }
+nyx-weather = { version = "0.1.0", path = "../weather" }
 # Loads nvml.dll at run time, so a machine without an NVIDIA driver starts as before.
 nvml-wrapper = "0.13"
 serde = { version = "1.0.230", features = ["derive"] }

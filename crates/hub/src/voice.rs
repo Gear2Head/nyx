@@ -28,7 +28,7 @@ use crate::{
     commands_log::{self, Tier},
     guess, island, memory, paths,
     settings::HubPrefs,
-    site, timer,
+    site, timer, weather,
 };
 
 /// How long an answer or a failure stays in the pill.
@@ -184,9 +184,11 @@ pub fn start(prefs: PathBuf) {
         command_log,
         memory,
         folders,
+        city,
         ..
     } = HubPrefs::load(&prefs);
     paths::set_roots(folders);
+    weather::set_city(city);
     commands_log::set_on(command_log);
     memory::set_on(memory);
     with(|s| {
@@ -803,11 +805,15 @@ fn respond(text: &str, by: Trigger) {
         });
     }
     // "uyarıları kapat" and the daily briefing, answered without a model.
-    if let Some(answer) = crate::watch::heard(text) {
-        return match answer {
-            Ok(reply) => show(NyxState::Happy, &reply, true),
-            Err(why) => show(NyxState::Error, &why, true),
-        };
+    if let Some(outcome) = watched(text) {
+        return shown(outcome);
+    }
+    // "yarın yağmur yağacak mı": looked up, never guessed by a model.
+    if let Some(ask) = nyx_weather::ask(text) {
+        memory::episode(Role::User, text);
+        let action = Action::Weather(ask);
+        ran(text, &action);
+        return act(action, String::new());
     }
     let (delayed, ruled) = rules(text);
     let why = match ruled {
@@ -867,6 +873,14 @@ fn respond(text: &str, by: Trigger) {
     } else {
         missed(text, &why);
     }
+}
+
+/// Does what [`crate::watch`] takes, under a ticket of its own; `None` when it is not for it.
+fn watched(text: &str) -> Option<Outcome> {
+    let ticket = with(|s| s.ticket) + 1;
+    let outcome = crate::watch::heard(text, ticket)?;
+    with(|s| s.ticket = ticket);
+    Some(outcome)
 }
 
 /// A rule's command and its reply, or why it is refused; `None` when no rule matches.
@@ -1328,6 +1342,13 @@ fn follow_up(text: &str) {
         end_dialog();
         return show(NyxState::Idle, "", false);
     }
+    // "uyarıları kapat" is no answer to anything she asks.
+    if let Some(outcome) = watched(text) {
+        end_dialog();
+        with(|s| s.choice = None);
+        island::said(text);
+        return shown(outcome);
+    }
     // A file's name is picked here: nothing of it is kept, logged or sent.
     if let Some(choice) = with(|s| s.choice.take()) {
         island::said(text);
@@ -1490,6 +1511,11 @@ fn act(action: Action, reply: String) {
     if outcome != Outcome::Running {
         log_bluetooth(ticket, false);
     }
+    shown(outcome);
+}
+
+/// Shows how a command went, or that it still runs.
+fn shown(outcome: Outcome) {
     match outcome {
         Outcome::Done(reply) => show(NyxState::Happy, &reply, true),
         Outcome::Failed(why) => show(NyxState::Error, &why, true),
@@ -1883,7 +1909,7 @@ mod tests {
         assert_eq!(mood(), Some(NyxState::Listening));
         heard(3, said("saat kaç"));
         assert_eq!(mood(), Some(NyxState::Happy));
-        heard(3, said("bugün hava nasıl acaba"));
+        heard(3, said("bugün ne yapsak acaba"));
         assert_eq!(
             mood(),
             None,
@@ -2577,6 +2603,56 @@ mod tests {
         follow_up("hayır");
         assert_eq!(mood(), None);
         assert!(with(|s| s.dialog.is_none() && s.choice.is_none()));
+        reset();
+    }
+
+    #[test]
+    fn a_warning_command_is_taken_from_an_answer_too() {
+        reset();
+        cloud::fake();
+        with(|s| s.cloud = cloud::Provider::Agy);
+        for about_files in [true, false] {
+            listening_dialog(1);
+            with(|s| s.choice = about_files.then(paths::Choice::sample));
+            follow_up("Uyarıları kapat.");
+            assert_eq!(mood(), Some(NyxState::Happy), "{about_files}");
+            assert!(with(|s| s.dialog.is_none()
+                && s.choice.is_none()
+                && s.guess.is_none()));
+        }
+        assert!(cloud::sent().is_empty());
+        reset();
+    }
+
+    #[test]
+    fn a_weather_question_is_looked_up_and_a_late_answer_dropped() {
+        reset();
+        commands_log::recorded();
+        memory::set_on(true);
+        respond("Ankara'da hava kaç derece", Trigger::Wake);
+        assert_eq!(mood(), Some(NyxState::Thinking));
+        let first = with(|s| s.ticket);
+        assert_eq!(
+            commands_log::recorded(),
+            [("Ankara'da hava kaç derece".into(), Tier::Rule)]
+        );
+        assert_eq!(memory::notes("Ankara nerede").len(), 1);
+        respond("yarın yağmur yağacak mı", Trigger::Hotkey);
+        finish(first, Ok("Ankara'da 6 derece.".into()));
+        assert_eq!(mood(), Some(NyxState::Thinking), "the newer one waits");
+        finish(with(|s| s.ticket), Err("ağ yok".into()));
+        assert_eq!(mood(), Some(NyxState::Error));
+        // A new question's answer never comes over a command.
+        respond("hava nasıl", Trigger::Hotkey);
+        let asked = with(|s| s.ticket);
+        respond("uyarıları aç", Trigger::Hotkey);
+        finish(asked, Err("ağ yok".into()));
+        assert_eq!(mood(), Some(NyxState::Happy));
+        for other in ["havalı bir şarkı aç", "hava durumunu youtube'da aç"] {
+            assert_eq!(nyx_weather::ask(other), None, "{other}");
+        }
+        memory::forget_all();
+        memory::set_on(false);
         reset();
     }
 

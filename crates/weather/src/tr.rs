@@ -495,6 +495,29 @@ mod tests {
     }
 
     #[test]
+    fn no_known_command_is_taken_for_the_weather() {
+        let table: serde_json::Value =
+            serde_json::from_str(include_str!("../../intent/data/phrases.tr.json")).unwrap();
+        let spoken: serde_json::Value = serde_json::from_str(include_str!(
+            "../../intent/testdata/test_utterances.tr.json"
+        ))
+        .unwrap();
+        let phrases = table.as_array().unwrap().iter();
+        let phrases = phrases.flat_map(|entry| entry["phrases"].as_array().unwrap());
+        let spoken = spoken.as_array().unwrap().iter();
+        let spoken = spoken
+            .filter(|entry| entry["intent"].is_string())
+            .map(|entry| &entry["text"]);
+        let mut seen = 0;
+        for phrase in phrases.chain(spoken) {
+            let phrase = phrase.as_str().unwrap();
+            assert_eq!(asked(phrase), None, "{phrase}");
+            seen += 1;
+        }
+        assert!(seen > 100, "{seen}");
+    }
+
+    #[test]
     fn city_names_take_the_right_suffix() {
         for right in [
             "Ankara'da",

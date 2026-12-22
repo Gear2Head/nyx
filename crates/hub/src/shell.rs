@@ -15,7 +15,7 @@ use crate::{
     settings::{self, Skin, Source},
     site, speech, spotify,
     tray::{Checks, Command},
-    voice, watch, win,
+    voice, watch, weather, win,
 };
 
 pub const LIGHT_PAGE: i32 = 1;
@@ -251,6 +251,7 @@ fn bind(window: &AppWindow) {
     // Both report back through voice_changed, which shows the page again.
     hub.on_set_cloud(voice::set_cloud);
     hub.on_sign_in(|index| cloud::sign_in(cloud::Provider::from_index(index)));
+    hub.set_city(weather::city().into());
     show_folders(&hub, "");
     let weak = window.as_weak();
     hub.on_add_folder(move |text| {
@@ -270,6 +271,15 @@ fn bind(window: &AppWindow) {
         let note = keep_folders(folders).err().unwrap_or_default();
         if let Some(window) = weak.upgrade() {
             show_folders(&window.global::<Hub>(), &note);
+        }
+    });
+    let weak = window.as_weak();
+    hub.on_set_city(move |text| {
+        let note = keep_city(&text).err().unwrap_or_default();
+        if let Some(window) = weak.upgrade() {
+            let hub = window.global::<Hub>();
+            hub.set_city(weather::city().into());
+            hub.set_city_note(note.into());
         }
     });
     show_sites(&hub, "");
@@ -584,6 +594,18 @@ fn keep_folders(folders: Vec<std::path::PathBuf>) -> Result<(), String> {
     island::write(|prefs| prefs.folders = folders.clone())
         .map_err(|e| format!("Klasörler kaydedilemedi ({e}), değişiklik yapılmadı."))?;
     crate::paths::set_roots(folders);
+    Ok(())
+}
+
+/// Keeps the city of the weather for the next start, then uses it, as [`keep_sites`].
+fn keep_city(text: &str) -> Result<(), String> {
+    let city = text.trim().to_owned();
+    if !city.is_empty() && !nyx_weather::valid(&city) {
+        return Err("Şehir adı geçersiz.".into());
+    }
+    island::write(|prefs| prefs.city = city.clone())
+        .map_err(|e| format!("Şehir kaydedilemedi ({e}), değişiklik yapılmadı."))?;
+    weather::set_city(city);
     Ok(())
 }
 

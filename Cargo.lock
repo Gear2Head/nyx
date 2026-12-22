@@ -3088,6 +3088,7 @@ dependencies = [
  "nyx-spotify",
  "nyx-tts",
  "nyx-voice",
+ "nyx-weather",
  "serde",
  "serde_json",
  "slint",

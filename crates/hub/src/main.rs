@@ -26,6 +26,7 @@ mod timer;
 mod tray;
 mod voice;
 mod watch;
+mod weather;
 mod win;
 
 use std::path::PathBuf;

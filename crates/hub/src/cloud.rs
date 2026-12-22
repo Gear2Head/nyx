@@ -655,7 +655,7 @@ olsun, hangi uygulama...) durum \"eksik_bilgi\": \"soru\" tek kısa Türkçe sor
 {MAX_QUESTION} karakter), öteki ikisi boş. Soru sorma izni: {ask}; hayırsa tahmin et ya da boş \
 bırak. Yapamıyorsan hepsi boş kalsın.
 Bir adım öncekinin sonucuna bağlıysa ya da önce bir şeye bakıp (saat, sistem durumu, hafıza, \
-çalan şarkı) sonra ona göre davranmak ya da söylemek gerekiyorsa durum \"plan\": öteki üçü boş; \
+hava, çalan şarkı) sonra ona göre davranmak ya da söylemek gerekiyorsa durum \"plan\": öteki üçü boş; \
 adımları başka bir planlayıcı yapar. Birbirinden bağımsız komutlar \"arac\" kalır.
 Eylemler (intent ve slot):
 - light.on, light.off; light.color: slot renk adı; light.brightness: slot 0-100 sayı

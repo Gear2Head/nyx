@@ -93,10 +93,14 @@ pub fn find(name: &str) -> Result<Vec<Place>, String> {
     places(&fetch(&url)?)
 }
 
+/// Whether `name` can be a city's: [`find`] sends no other.
+pub fn valid(name: &str) -> bool {
+    (2..=MAX_NAME).contains(&name.trim().chars().count()) && !name.contains(char::is_control)
+}
+
 fn search_url(name: &str) -> Option<String> {
     let name = name.trim();
-    let length = name.chars().count();
-    ((2..=MAX_NAME).contains(&length) && !name.contains(char::is_control)).then(|| {
+    valid(name).then(|| {
         format!(
             "{GEOCODING}?name={}&count={CANDIDATES}&language=tr&format=json",
             nyx_http::encode(name)
@@ -138,8 +142,9 @@ fn on_earth(lat: f64, lon: f64) -> bool {
 }
 
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    // Spoken, so without Windows' own text, which is empty for most network errors.
     let answer = nyx_http::get(url, MAX_BODY)
-        .map_err(|e| format!("Hava durumu servisine ulaşılamadı: {e}"))?;
+        .map_err(|_| "Hava durumuna ulaşamadım, internet bağlantını kontrol et.")?;
     match answer.status {
         200 => Ok(answer.body),
         429 => Err("Hava durumu servisi şu an yoğun; biraz sonra dene.".into()),

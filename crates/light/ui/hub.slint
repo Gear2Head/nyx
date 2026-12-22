@@ -148,6 +148,10 @@ export global Hub {
     // Answers whether the folder was added.
     callback add-folder(string) -> bool;
     callback remove-folder(string);
+    // The city whose weather is told, and why the last change was refused.
+    in property <string> city;
+    in property <string> city-note;
+    callback set-city(string);
     // Spotify: the user's own app's Client ID, the address to register, and the connection.
     in property <string> spotify-id;
     in property <string> spotify-redirect;
@@ -463,6 +467,15 @@ component AssistantPage inherits Page {
         Rectangle { horizontal-stretch: 1; }
     }
     if Hub.folders-note != "": Body { text: Hub.folders-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    Title { text: "Hava durumu"; }
+    Note { text: "Buraya yazdığın ya da sorarken söylediğin şehrin adı Open-Meteo'ya gönderilir; veriler de oradan gelir."; }
+    HorizontalLayout {
+        spacing: 12px;
+        Body { text: "Şehir"; vertical-alignment: center; }
+        Field { label: "Hava durumu şehri"; placeholder: "Ankara"; value: Hub.city; field-width: 200px; accepted(text) => { Hub.set-city(text); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.city-note != "": Body { text: Hub.city-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     HorizontalLayout {
         padding-top: 12px;
         Toggle { text: "Hafıza"; checked: Hub.memory; toggled(on) => { Hub.set-memory(on); } }

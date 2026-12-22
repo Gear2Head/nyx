@@ -47,6 +47,8 @@ pub struct HubPrefs {
     pub memory: bool,
     /// The folders spoken file commands may look and make things in; none until the user adds one.
     pub folders: Vec<PathBuf>,
+    /// The city whose weather is told; empty until given, and nothing is asked about it then.
+    pub city: String,
     /// The Client ID of the user's own Spotify app; empty until given. Not a secret.
     pub spotify: String,
     /// Warnings Nyx gives on her own, their quiet hours and daily cap.
@@ -70,6 +72,7 @@ impl Default for HubPrefs {
             command_log: false,
             memory: false,
             folders: Vec::new(),
+            city: String::new(),
             spotify: String::new(),
             alerts: crate::watch::Alerts::default(),
             alerted: None,

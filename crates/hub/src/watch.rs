@@ -9,10 +9,11 @@ use serde::{Deserialize, Serialize};
 use slint::{Timer, TimerMode};
 
 use crate::{
+    command::{self, Outcome},
     island::{self, clock, system::Sampler},
     nvidia,
     settings::HubPrefs,
-    speech, timer, voice,
+    speech, timer, voice, weather,
 };
 
 const EVERY: Duration = Duration::from_secs(30);
@@ -257,21 +258,37 @@ fn parse(text: &str) -> Option<Said> {
     }
 }
 
-/// Answers "uyarıları kapat", "uyarıları aç" and the briefing; `None` for anything else.
-pub fn heard(text: &str) -> Option<Result<String, String>> {
+/// Answers "uyarıları kapat", "uyarıları aç" and the briefing; `None` for anything else. The
+/// briefing waits for the weather on a thread, which reports under `ticket`.
+pub fn heard(text: &str, ticket: u64) -> Option<Outcome> {
     Some(match parse(text)? {
-        Said::Alerts(on) => change(|a| a.on = on).map(|()| {
-            crate::shell::voice_changed();
-            if on {
-                "Uyarılar açık.".to_owned()
-            } else {
-                "Uyarıları kapattım.".to_owned()
+        Said::Alerts(on) => match change(|a| a.on = on) {
+            Ok(()) => {
+                crate::shell::voice_changed();
+                Outcome::Done(if on {
+                    "Uyarılar açık.".to_owned()
+                } else {
+                    "Uyarıları kapattım.".to_owned()
+                })
             }
-        }),
+            Err(why) => Outcome::Failed(why),
+        },
         Said::Briefing => {
             let reading =
                 STATE.with_borrow_mut(|s| reading(s.as_mut().and_then(|s| s.sampler.as_mut())));
-            Ok(briefing(clock::now(), timer::waiting(), reading))
+            let line = briefing(clock::now(), timer::waiting(), reading);
+            if weather::city().is_empty() {
+                return Some(Outcome::Done(line));
+            }
+            let bare = line.clone();
+            let started = command::later(ticket, move || {
+                Ok(format!("{line} {}", weather::for_briefing()))
+            });
+            // No thread for the weather; the rest is known all the same.
+            match started {
+                Outcome::Failed(_) => Outcome::Done(format!("{bare} {}", weather::LATE)),
+                outcome => outcome,
+            }
         }
     })
 }
@@ -459,6 +476,24 @@ mod tests {
         assert_eq!(parse("uyarıları kapatma"), None);
         assert_eq!(parse("yarınki brifing toplantısını hatırlat"), None);
         assert_eq!(parse(""), None);
+    }
+
+    #[test]
+    fn the_briefing_waits_for_the_weather_only_with_a_city() {
+        let Some(Outcome::Done(line)) = heard("günlük özet", 1) else {
+            panic!("no city, no wait");
+        };
+        assert!(line.starts_with("Saat"), "{line}");
+        weather::set_city("Brifingşehir".into());
+        match heard("günlük özet", 1) {
+            Some(Outcome::Running) => {}
+            // Other tests may hold every place for a command's thread.
+            Some(Outcome::Done(line)) => assert!(line.ends_with(weather::LATE), "{line}"),
+            other => panic!("{other:?}"),
+        }
+        // Without the network the reason stands in its place.
+        assert_eq!(weather::for_briefing(), "ağ yok");
+        weather::set_city(String::new());
     }
 
     #[test]

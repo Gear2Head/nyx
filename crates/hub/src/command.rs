@@ -56,6 +56,8 @@ pub enum Action {
     Playlist(String),
     /// Opens or makes a file or folder; see [`crate::paths`].
     Path(crate::paths::Wish),
+    /// A question about the weather; see [`crate::weather`].
+    Weather(nyx_weather::Ask),
     Time,
     Stop,
 }
@@ -391,6 +393,7 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
             }
         }),
         Action::Path(wish) => later(ticket, move || crate::paths::run(wish, ticket)),
+        Action::Weather(ask) => later(ticket, move || crate::weather::tell(ask)),
         Action::Time => {
             let now = island::clock::now();
             Outcome::Done(format!("Saat {}.", island::clock::hhmm(now)))
@@ -578,7 +581,10 @@ fn screen(ticket: u64, to: impl Fn(i32) -> i32 + Send + 'static) -> Outcome {
 }
 
 /// Runs `job` on its own thread, which hands the result to the main thread.
-fn later(ticket: u64, job: impl FnOnce() -> Result<String, String> + Send + 'static) -> Outcome {
+pub(crate) fn later(
+    ticket: u64,
+    job: impl FnOnce() -> Result<String, String> + Send + 'static,
+) -> Outcome {
     /// Gives its place back when the thread ends, or when it never starts.
     struct Place;
     impl Drop for Place {
