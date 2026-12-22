@@ -287,9 +287,7 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
                 // A timer only ever asks: the confirmation must be said by the user.
                 let said = ticket != crate::voice::TIMED;
                 if !may_cut_mic(mic, said, &mut asked, Instant::now()) {
-                    return Ok("Mikrofon Bluetooth'ta olabilir; kapatırsam seni duyamam. \
-                         Yine de kapatmak için yarım dakika içinde yeniden söyle."
-                        .to_owned());
+                    return Ok(BLUETOOTH_WARNING.to_owned());
                 }
             }
             crate::system::set_radio(kind, on)?;
@@ -512,6 +510,10 @@ fn failed(app: &App) -> Result<(), String> {
         Err(notice)
     }
 }
+
+/// The answer of a Bluetooth off that did not run and asks to be said again.
+pub const BLUETOOTH_WARNING: &str = "Mikrofon Bluetooth'ta olabilir; kapatırsam seni duyamam. \
+     Yine de kapatmak için yarım dakika içinde yeniden söyle.";
 
 /// When a Bluetooth off that would cut the microphone was last warned about.
 static BLUETOOTH_ASKED: Mutex<Option<Instant>> = Mutex::new(None);

@@ -40,6 +40,12 @@ pub enum Tier {
     /// Nothing mapped a sentence the wake word brought, so it was dropped unanswered: most likely
     /// talk that woke Nyx by mistake, not a command.
     Dropped,
+    /// The command was not run: Nyx warned first and waits for it to be said again.
+    Warned,
+    /// Not the user's words: the question Nyx asked about the sentence.
+    Question,
+    /// Not the user's words: the line Nyx gave up with.
+    GaveUp,
 }
 
 impl Tier {
@@ -52,6 +58,9 @@ impl Tier {
             Tier::Claude => "claude",
             Tier::None => "none",
             Tier::Dropped => "dropped",
+            Tier::Warned => "warned",
+            Tier::Question => "question",
+            Tier::GaveUp => "gave_up",
         }
     }
 }
@@ -90,6 +99,9 @@ pub fn tier_label(tier: &str) -> &str {
         "claude" => "Claude",
         "none" => "Anlaşılmadı",
         "dropped" => "Yok sayıldı",
+        "warned" => "Uyarıldı, çalışmadı",
+        "question" => "Nyx'in sorusu",
+        "gave_up" => "Nyx vazgeçti",
         other => other,
     }
 }
@@ -135,9 +147,9 @@ pub fn on() -> bool {
     ON.get()
 }
 
-/// Logs one routed Nyx command while the log is on. Only `respond` and the answers to its
-/// sentences call it, never the raw utterance events, so nothing said to Kübra or as her code is
-/// written.
+/// Logs one routed Nyx command, or Nyx's question or give-up line about it, while the log is on.
+/// Only `respond`, `follow_up` and the answers to their sentences call it, never the raw utterance
+/// events, so nothing said to Kübra or as her code is written.
 pub fn record(text: &str, tier: Tier, actions: &[Action]) {
     #[cfg(test)]
     RECORDED.with_borrow_mut(|seen| seen.push((text.to_owned(), tier)));
