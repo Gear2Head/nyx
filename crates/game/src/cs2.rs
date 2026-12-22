@@ -256,6 +256,14 @@ impl Cs2State {
             self.team = Some(team);
         }
 
+        // Coming back in the middle of a round, the plant itself was never seen. How long ago it
+        // was is unknown, so the pulse starts calm; the game still tells how the bomb ends.
+        let planted_before = !self.seen
+            && round.bomb.as_deref() == Some("planted")
+            && round.phase.as_deref() != Some("over");
+        if planted_before {
+            events.push(GameEvent::BombPlanted);
+        }
         if self.seen && round.bomb != self.bomb {
             match round.bomb.as_deref() {
                 Some("planted") => events.push(GameEvent::BombPlanted),
@@ -533,6 +541,19 @@ mod tests {
         // Leaving the match while the bomb ticks must end its pulse.
         assert_eq!(step("me", 100, 0, 0, planted()), [BombPlanted]);
         assert_eq!(step("me", 100, 0, 0, json!({})), [BombDefused]);
+    }
+
+    #[test]
+    fn coming_back_to_a_planted_bomb_starts_its_pulse() {
+        use GameEvent::*;
+        let first =
+            |round| Cs2State::default().apply(parse(&body("me", 100, 0, 0, round), TOKEN).unwrap());
+        let planted = json!({ "phase": "live", "bomb": "planted" });
+        assert_eq!(first(planted), [BombPlanted, Health(Some(1.0))]);
+        let over = json!({ "phase": "over", "win_team": "T", "bomb": "planted" });
+        assert_eq!(first(over), [Health(Some(1.0))]);
+        let defused = json!({ "phase": "live", "bomb": "defused" });
+        assert_eq!(first(defused), [Health(Some(1.0))]);
     }
 
     #[test]

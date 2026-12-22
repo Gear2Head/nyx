@@ -813,3 +813,19 @@ fn a_cut_slows_down_evenly_and_then_the_light_sleeps() {
         assert!(r.tick().unwrap()[0] >= 247);
     }
 }
+
+#[test]
+fn a_game_that_stops_lets_its_reactions_fade_out_quickly() {
+    for event in [GameEvent::GameStopped, started("other.exe")] {
+        let mut r = Run::new();
+        r.event(GameEvent::MatchLost);
+        r.run(2000).unwrap();
+        r.event(event.clone());
+        r.out.drain(..r.out.len() - 1);
+        assert_eq!(r.run(800), None, "{event:?}");
+        let step = |w: &[(u64, [u8; 3])]| distance(perceived(w[0].1), perceived(w[1].1));
+        let largest = r.out.windows(2).map(step).fold(0.0, f32::max);
+        assert!(largest < 0.2, "no jump: {largest}");
+        assert_eq!(r.reactor.next_wake(), None);
+    }
+}
