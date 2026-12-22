@@ -6,9 +6,11 @@ use std::{
 };
 
 mod slots;
+mod sound;
 mod text;
 
 pub use slots::{Slot, color, level};
+pub use sound::Repair;
 pub use text::{fold, key, normalize};
 
 type BoxErr = Box<dyn Error>;
@@ -25,17 +27,99 @@ const MAX_VALUES: usize = 512;
 // nouns a leading owner word turns into someone else's thing ("bebeğin sesini", "komşu ışığını")
 const HEADS: &[&str] = &["ses", "isik", "led", "lamb"];
 const MARGIN: f32 = 0.1;
-const MAX_QUERY_WORDS: usize = 4;
+const MAX_QUERY_WORDS: usize = 8;
 const MAX_QUERY_CHARS: usize = 64;
 const GENERIC: &[&str] = &["yap", "et", "olsun"];
 // common words that carry no device meaning, so they may precede a short command
 const NEUTRAL: &[&str] = &["yap", "et", "olsun", "old", "kac", "cok"];
-// keys after which a heard "kız" is the verb "kıs"
+// keys after which a heard "kız", "kısım" or "kısmı" is the verb "kıs"
 const DIMMABLE: &[&str] = &["ses", "isik", "led", "parlak", "ekran"];
 // a screen named in the input is only matched by a phrase that names it too, never by the light's
 const SCREEN: &[&str] = &["ekran", "monitor"];
 // cutting a radio must be said as written: a fuzzy "wifi kapalı mı" is a question, not a command
 const EXACT_ONLY: &[&str] = &["wifi.off", "bluetooth.off"];
+
+// what plays anyway, and how: words that ask for playback and name no song ("güzel bir şeyler çal")
+const PLAYBACK: &[&str] = &[
+    "album",
+    "arka",
+    "ayni",
+    "aynisini",
+    "bana",
+    "baska",
+    "bir",
+    "biraz",
+    "bize",
+    "bu",
+    "bunu",
+    "cok",
+    "daha",
+    "devam",
+    "eglenceli",
+    "en",
+    "et",
+    "geri",
+    "guzel",
+    "hadi",
+    "hep",
+    "hepsi",
+    "hizli",
+    "iyi",
+    "karisik",
+    "karma",
+    "kisik",
+    "liste",
+    "lutfen",
+    "muzik",
+    "o",
+    "onu",
+    "parca",
+    "parcalari",
+    "planda",
+    "rastgele",
+    "sarki",
+    "sarkilari",
+    "sesle",
+    "sesli",
+    "sessiz",
+    "sey",
+    "seyler",
+    "simdi",
+    "sirayla",
+    "su",
+    "sunu",
+    "surekli",
+    "tekrar",
+    "video",
+    "yavas",
+    "yeni",
+    "yine",
+    "yuksek",
+];
+// what "çal" rings or strikes, with nothing to do with music that plays
+const RINGS: &[&str] = &[
+    "alarm", "davul", "duduk", "gitar", "islik", "kapi", "keman", "korna", "piyano", "telefon",
+    "zil",
+];
+// what a sentence put right by ear may do: nothing that cuts a radio, stops, cancels or makes files
+const REPAIRABLE: &[&str] = &[
+    "app.open",
+    "bluetooth.on",
+    "google.search",
+    "wifi.on",
+    "light.on",
+    "light.off",
+    "light.color",
+    "light.brightness",
+    "light.up",
+    "light.down",
+    "scene.apply",
+    "screen.brightness",
+    "screen.up",
+    "screen.down",
+    "spotify.play",
+    "youtube.search",
+];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Match {
@@ -215,6 +299,47 @@ pub struct Intents {
     bigrams: HashSet<String>,
     vocab: HashSet<String>,
     phrases: usize,
+}
+
+/// The words before "çal" as (raw, folded), or `None` for another verb.
+fn played(input: &str) -> Option<Vec<(String, String)>> {
+    if input.len() > MAX_INPUT {
+        return None;
+    }
+    let words = text::said(input);
+    let mut words: Vec<_> = words.into_iter().map(|w| (w.0, text::fold(&w.1))).collect();
+    let asked = words.pop_if(|w| w.1 == "misin").is_some();
+    let verb = words.pop()?.1;
+    (verb == if asked { "calar" } else { "cal" } || (!asked && verb == "calsana")).then_some(words)
+}
+
+/// Whether a sentence that ends in "çal" asks only for playback: "biraz müzik çal", "baştan
+/// çal", but not "kapıyı çal". `None` for any other sentence.
+pub fn playback(input: &str) -> Option<bool> {
+    let words = played(input)?;
+    Some(words.iter().all(|w| playback_word(&w.1) || placed(&w.1)))
+}
+
+fn playback_word(folded: &str) -> bool {
+    PLAYBACK.contains(&folded) || PLAYBACK.contains(&text::stem(folded).as_str())
+}
+
+/// A definite object: "zilini", "favorilerimi", "diziyi".
+fn pointed(folded: &str) -> bool {
+    folded.len() > 5
+        && ["ini", "unu", "imi", "umu", "yi", "yu"]
+            .iter()
+            .any(|end| folded.ends_with(end))
+}
+
+/// From where: "hoparlörden", "baştan".
+// shortcut: "mutfakta çal" is searched for, as titles end so too ("Elveda", "Yıldızların
+// Altında"); tell them apart once Nyx knows rooms.
+fn placed(folded: &str) -> bool {
+    folded.len() > 4
+        && ["dan", "den", "tan", "ten"]
+            .iter()
+            .any(|end| folded.ends_with(end))
 }
 
 fn prep(p: &str) -> Result<Prep, BoxErr> {
@@ -502,7 +627,7 @@ impl Intents {
         if input.len() > MAX_INPUT {
             return None;
         }
-        let words = text::split(input, false);
+        let words = text::said(input);
         let mut keys_of: Vec<String> = words.iter().map(|w| text::key_token(&w.1)).collect();
         // speech to text writes "kız" for "kıs" ("sesi kız"); only after a dimmable thing is it the verb
         if let Some(ses) = keys_of
@@ -511,7 +636,7 @@ impl Intents {
         {
             keys_of[ses..]
                 .iter_mut()
-                .filter(|k| *k == "kiz")
+                .filter(|k| ["kiz", "kisim", "kism"].contains(&k.as_str()))
                 .for_each(|k| *k = "kis".into());
         }
         let toks: Vec<Tok> = words
@@ -596,5 +721,80 @@ impl Intents {
             return None;
         }
         Some(self.hit(e, score, if slotted { slots } else { BTreeMap::new() }))
+    }
+
+    /// "Skapova çal", "bana Duman'ın bir şarkısını çal": what to look for on Spotify when no rule
+    /// knows the sentence. `None` when nothing in it could be a title.
+    pub fn song(&self, input: &str) -> Option<String> {
+        let mut words = played(input)?;
+        if words
+            .iter()
+            .any(|(_, w)| self.is_negative(w) || text::is_other_device(w))
+        {
+            return None;
+        }
+        let kinds = ["sarkisini", "parcasini", "sarkilarini", "albumunu"];
+        let kind = words.pop_if(|(_, w)| kinds.contains(&w.as_str())).is_some();
+        let filler = ["bana", "bize", "biraz", "hadi", "lutfen", "simdi"];
+        let from = words
+            .iter()
+            .take_while(|(_, w)| filler.contains(&w.as_str()))
+            .count();
+        let title = &words[from..];
+        // Turkish marks what "çal" is done to: a title is said bare ("Skapova"), while the thing
+        // pointed at ("kapının zilini", "favorilerimi") and the place or start ("hoparlörden",
+        // "baştan") carry an ending. "… şarkısını" carries it for the title before it, and after
+        // an apostrophe it follows a name ("Affet'ini").
+        let (raw, last) = title.last()?;
+        let marked = !kind && !raw.contains(['\'', '’']) && (pointed(last) || placed(last));
+        let named = title.iter().any(|(_, w)| !playback_word(w));
+        let rings = title.iter().any(|(_, w)| {
+            let end = RINGS.iter().find_map(|r| w.strip_prefix(r));
+            end.is_some_and(|end| ["", "i", "u", "yi"].contains(&end))
+        });
+        // "müzik listemi çal", "ışıkları çal": a half-understood command is no title
+        let ours = title
+            .iter()
+            .any(|(_, w)| w.starts_with("listem") || HEADS.contains(&text::stem(w).as_str()));
+        if marked || !named || rings || ours || title.len() > MAX_QUERY_WORDS {
+            return None;
+        }
+        // "spıt fayda çal" is Spotify misheard, not a title
+        if self.repairs(input, &[]).iter().any(|r| r.sure) {
+            return None;
+        }
+        let title: Vec<&str> = title.iter().map(|w| w.0.as_str()).collect();
+        let title = title.join(" ");
+        (title.chars().count() <= MAX_QUERY_CHARS).then_some(title)
+    }
+
+    /// [`Self::match_text`] for a sentence it misses because a name was written by ear ("bülü
+    /// tutaç"), with the sentence as it was put right.
+    pub fn match_sound(&self, input: &str) -> Option<(Match, Repair)> {
+        if input.len() > MAX_INPUT || key(input).split(' ').any(text::is_other_device) {
+            return None;
+        }
+        let scenes: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|e| e.intent == "scene.apply")
+            .filter_map(|e| e.allowed.as_ref())
+            .flat_map(|a| a.map.keys().cloned())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        self.repairs(input, &scenes)
+            .into_iter()
+            .find_map(|repair| Some((self.match_text(&repair.text)?, repair)))
+            .filter(|(found, _)| REPAIRABLE.contains(&found.intent.as_str()))
+    }
+
+    /// `input` with a name of `names`, or one Nyx knows, put right; likeliest first.
+    fn repairs(&self, input: &str, names: &[String]) -> Vec<Repair> {
+        let known = |word: &str| {
+            let key = text::key_token(word);
+            key.is_empty() || self.vocab.contains(&key)
+        };
+        sound::repairs(input, names, known)
     }
 }

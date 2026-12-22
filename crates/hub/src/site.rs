@@ -106,6 +106,14 @@ pub fn heard(text: &str, aliases: &BTreeMap<String, String>) -> Option<String> {
         }
         words.push(word.to_lowercase());
     }
+    // A lone "Spotify'dan" or "YouTube'da" is half a sentence, not a site to open.
+    let mut said = text.split_whitespace();
+    if let (Some(word), None) = (said.next(), said.next())
+        && let Some((_, case)) = word.split_once(['\'', '’'])
+        && case.starts_with(['d', 't'])
+    {
+        return None;
+    }
     let joined = match words.as_slice() {
         [] => return None,
         [one] => one.clone(),
@@ -282,6 +290,8 @@ mod tests {
             "127.0.0.1 aç",
             "localhost aç",
             "javascript:alert(1)",
+            "Spotify'dan",
+            "YouTube’da.",
         ] {
             assert_eq!(heard(said, &mine()), None, "{said}");
         }

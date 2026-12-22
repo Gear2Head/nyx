@@ -515,6 +515,17 @@ impl Layered {
         }
     }
 
+    /// Puts the bitmap on screen from `top` physical pixels down, so a window that reaches over the
+    /// edge of its monitor shows nothing there.
+    pub fn show_below(&self, top: i32) {
+        let (w, h) = (self.size.0 as i32, self.size.1 as i32);
+        let top = top.clamp(0, h - 1);
+        let wanted = (0, top, w, h - top);
+        if self.wanted.replace(wanted) != wanted {
+            self.request_redraw();
+        }
+    }
+
     /// Hides the window for a full-screen app and shows it again after, without Slint knowing.
     pub fn cover(&self, covered: bool) {
         if covered && self.release() {

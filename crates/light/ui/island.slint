@@ -142,6 +142,8 @@ export global Island {
     in property <bool> drowsy;
     // What Nyx says under itself and in the voice pill: listening, thinking, its answer or what failed.
     in property <string> line;
+    // As much of the line as the voice pill has written so far.
+    in property <string> typed;
     // The tick at which a wake word made Nyx jump.
     in property <int> jump-at: -100;
     // How open the mouth is while Nyx speaks, 0 to 1, from the speech player's envelope.
@@ -1347,6 +1349,16 @@ component Hud {
     }
 }
 
+// The voice pill's line as it wraps.
+component PillText inherits Text {
+    x: 0;
+    height: self.preferred-height;
+    text: Island.typed;
+    font-size: 12px;
+    font-weight: 500;
+    wrap: word-wrap;
+}
+
 // Nyx listening, thinking or answering while the island is closed.
 component Live {
     property <int> jump-age: Island.tick - Island.jump-at;
@@ -1354,8 +1366,13 @@ component Live {
     property <bool> hearing: Island.nyx == NyxState.listening;
     // The screen agent works: its step on the line, how far it is under it, and how to stop it.
     property <bool> task: Island.task >= 0 && !root.hearing;
+    property <bool> thinking: Island.nyx == NyxState.thinking && !root.task;
+    // The pill's height, and the width of its written line, once it is done growing.
+    in property <length> tall: 34px;
+    in property <length> line-width: 222px;
+    in property <length> line-height: 16px;
     width: 280px;
-    height: 34px;
+    height: root.tall;
     accessible-role: text;
     accessible-label: root.task ? "\{Island.line}. Esc ile durdur." : Island.line;
     Mascot {
@@ -1367,15 +1384,41 @@ component Live {
         jump-age: root.jumping ? root.jump-age : 100;
         voice: Island.voice;
     }
-    Label {
+    if root.task: Label {
         x: 46px;
-        width: root.hearing ? 192px : root.task ? 140px : 222px;
-        base: root.task ? 19px : 22px;
+        width: 140px;
+        base: 19px;
         text: Island.line;
-        color: Island.nyx == NyxState.error ? Ink.red : Ink.text;
         font-size: 12px;
         font-weight: 500;
         overflow: elide;
+    }
+    // Past the tallest pill the text scrolls to its newest line.
+    if !root.task: Rectangle {
+        x: 46px;
+        // One pixel lower than the text, so nothing of the line above shows when it scrolls.
+        y: 23px - 12px * 1.005;
+        width: root.line-width;
+        height: root.tall - 35px + root.line-height;
+        clip: true;
+        PillText {
+            y: min(-1px, parent.height - self.height);
+            width: root.line-width;
+            animate y { duration: Theme.calm ? 0ms : 160ms; easing: ease-out; }
+            color: Island.nyx == NyxState.error ? Ink.red : Ink.text;
+        }
+    }
+    // Three dots hop one after the other while Nyx thinks.
+    if root.thinking: Rectangle {
+        for i in 3: Rectangle {
+            property <float> hop: Theme.calm ? 0 : max(0, sin(Island.tick * 30deg - i * 60deg));
+            x: 252px + i * 6px;
+            y: 16px - 3px * self.hop;
+            width: 3px;
+            height: 3px;
+            border-radius: 1.5px;
+            background: Ink.text.with-alpha(0.5 + 0.5 * self.hop);
+        }
     }
     if root.task: Mono {
         x: 190px;
@@ -1573,6 +1616,12 @@ export component IslandWindow inherits Window {
     background: transparent;
     default-font-family: "Geist";
     default-font-size: 12px;
+    // The voice pill grows with its text up to five lines; Rust reads how tall it wants to be.
+    property <length> pill-line-width: Island.nyx == NyxState.listening || Island.nyx == NyxState.thinking ? 192px : 222px;
+    out property <length> pill-height: Island.task >= 0 && Island.nyx != NyxState.listening ? 34px
+        : 34px + max(0px, min(pill-text.preferred-height, 5 * pill-one.preferred-height) - pill-one.preferred-height);
+    pill-text := PillText { visible: false; width: root.pill-line-width; }
+    pill-one := PillText { visible: false; width: root.pill-line-width; text: "A"; }
     // Alpha 1 is invisible but still takes the pointer; alpha 0 lets clicks through.
     if Island.strip: Rectangle {
         x: (root.width - 240px) / 2;
@@ -1628,7 +1677,7 @@ export component IslandWindow inherits Window {
         if Island.view == 2: Peek { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 3: Panel { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 4: Music { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
-        if Island.view == 5: Live { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
+        if Island.view == 5: Live { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; tall: root.pill-height; line-width: root.pill-line-width; line-height: pill-one.preferred-height; }
         if Island.view == 6: Hud { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 7: Ask { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
     }

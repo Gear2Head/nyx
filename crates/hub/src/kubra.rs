@@ -8,6 +8,7 @@ use std::{
     cell::RefCell,
     path::{Path, PathBuf},
     process::Command,
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -100,7 +101,18 @@ thread_local! {
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    STATE.with_borrow_mut(f)
+    STATE.with_borrow_mut(|s| {
+        let result = f(s);
+        WAITS.store(!matches!(s.stage, Stage::Idle), Ordering::Release);
+        result
+    })
+}
+
+/// [`wants_speech`] for the voice engine's thread.
+static WAITS: AtomicBool = AtomicBool::new(false);
+
+pub fn waits() -> bool {
+    WAITS.load(Ordering::Acquire)
 }
 
 /// Reads Kübra's settings next to `prefs`; her log lives in the local app data.

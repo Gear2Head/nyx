@@ -146,22 +146,57 @@ component PixelArc {
 component Bubble inherits Rectangle {
     in property <string> text;
     in property <bool> reply;
+    in property <bool> dots;
+    in property <int> beat;
     in property <length> text-px: 1px;
+    in property <length> most;
+    in property <bool> calm;
+    property <length> line: 12 * root.text-px;
+    property <length> around: 16px + (root.dots ? 10 * root.text-px : 0px);
+    property <length> view: max(1, min(Math.round(words.preferred-height / root.line), Math.floor((root.most - root.around) / root.line))) * root.line;
+    out property <length> full: root.text != "" || root.dots ? root.view + root.around : 0px;
+    out property <length> tall: root.full;
+    animate tall { duration: root.calm ? 0ms : 140ms; easing: ease-out; }
+    height: root.tall;
+    visible: root.tall > 0;
+    opacity: root.full > 0 ? 1 : 0;
+    animate opacity { duration: root.calm ? 0ms : 140ms; easing: ease-out; }
+    clip: true;
     background: reply ? MatePalette.navy : MatePalette.paper;
     border-color: reply ? MatePalette.gold : MatePalette.navy;
     border-width: 2px;
     border-radius: 0px;
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
-        padding-top: 6px;
-        padding-bottom: 6px;
-        Text {
+    Rectangle {
+        x: 8px;
+        y: 8px;
+        width: root.width - 16px;
+        height: root.view;
+        clip: true;
+        words := Text {
+            x: 0;
+            y: min(0px, root.view - self.height);
+            width: 100%;
+            height: self.preferred-height;
+            animate y { duration: root.calm ? 0ms : 140ms; easing: ease-out; }
             text: root.text;
             wrap: word-wrap;
             color: root.reply ? MatePalette.paper : MatePalette.ink;
             font-family: "Press Start 2P";
             font-size: 8 * root.text-px;
+            line-height-factor: 1.5;
+        }
+    }
+    if root.dots: Rectangle {
+        x: 8px;
+        y: 8px + root.view + 4 * root.text-px;
+        width: 15 * root.text-px;
+        height: 5 * root.text-px;
+        for i in 3: Rectangle {
+            x: i * 6 * root.text-px;
+            y: Math.mod(root.beat, 3) == i ? 0px : 2 * root.text-px;
+            width: 3 * root.text-px;
+            height: 3 * root.text-px;
+            background: Math.mod(root.beat, 3) == i ? MatePalette.gold : MatePalette.paper;
         }
     }
 }
@@ -178,6 +213,9 @@ export component NyxMate {
     in property <MateAnchors> anchors;
     in property <string> user-text;
     in property <string> reply-text;
+    in property <bool> thinking;
+    in property <bool> calm;
+    in property <length> ceiling;
     in property <length> bubble-width: 200px;
     in property <length> text-px: 1px;
     callback clicked();
@@ -193,26 +231,32 @@ export component NyxMate {
     property <bool> odd: Math.mod(root.frame-index, 2) == 1;
     property <length> head-x: root.anchors.head-x * root.px;
     property <length> head-y: (root.anchors.head-y + root.frame-dy) * root.px;
+    property <length> room: root.height - root.ceiling - root.head-room - root.frame-h * root.px - 8px;
     VerticalLayout {
-        spacing: 4px;
         alignment: end;
-        if root.user-text != "": HorizontalLayout {
-            alignment: center;
-            Bubble {
+        Rectangle {
+            height: said.tall + min(4px, said.tall);
+            said := Bubble {
+                y: 0;
                 text: root.user-text;
                 text-px: root.text-px;
                 width: root.bubble-width;
-                min-height: 28px;
+                calm: root.calm;
+                most: min(root.room / 2, 16px + 36 * root.text-px);
             }
         }
-        if root.reply-text != "": HorizontalLayout {
-            alignment: center;
-            Bubble {
+        Rectangle {
+            height: answer.tall + min(4px, answer.tall);
+            answer := Bubble {
+                y: 0;
                 text: root.reply-text;
                 text-px: root.text-px;
                 reply: true;
                 width: root.bubble-width;
-                min-height: 28px;
+                calm: root.calm;
+                dots: root.thinking;
+                beat: root.frame-index;
+                most: root.room - said.full;
             }
         }
         HorizontalLayout {

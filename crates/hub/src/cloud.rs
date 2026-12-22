@@ -667,7 +667,7 @@ Eylemler (intent ve slot):
 - media.play, media.pause, media.next, media.prev; volume.up, volume.down; volume.set: slot 0-100 sayı
 - app.open: slot şunlardan biri: {apps}
 - site.open: slot alan adı (ornek.com) ya da site adı (youtube, google, github, sitem)
-- youtube.search, spotify.play: slot aranacak sözcükler; spotify.playlist: slot kullanıcının çalma listesinin adı
+- youtube.search, spotify.play, google.search: slot aranacak sözcükler; spotify.playlist: slot kullanıcının çalma listesinin adı
 - file.open, folder.open: slot dosyanın ya da klasörün yeri ve adı (\"src içindeki dashboard css\"); file.create, folder.create: slot yeni olanın yeri ve adı (\"masaüstünde raporlar\")
 - assistant.time, assistant.stop
 Diğer slotlar boş dize.

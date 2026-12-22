@@ -116,6 +116,50 @@ fn draw(screen: &MinimalSoftwareWindow, w: u32, h: u32) -> Shot {
     Shot { w, h, px }
 }
 
+fn bubbles_grow_up_to_the_ceiling(screen: &MinimalSoftwareWindow, win: &MateWindow) {
+    const CEILING: usize = 104;
+    let m = Manifest::bundled(Tier::S64).unwrap();
+    let s = strip(Tier::S64, &m, MateState::Idle).unwrap();
+    let (w, h) = (216, 394);
+    screen.set_size(PhysicalSize::new(w, h));
+    win.set_frame_w(64);
+    win.set_frame_h(64);
+    win.set_scale(2);
+    win.set_head_room(-8.0);
+    win.set_ceiling(CEILING as f32);
+    win.set_sheet(slint::Image::from_rgba8(s.pixels));
+    win.set_anchors(m.clip(MateState::Idle).anchors().into());
+    let row = (w * 4) as usize;
+    let look = |said: &str, lines: usize, thinking: bool| {
+        win.set_user_text(said.into());
+        win.set_reply_text(vec!["Işıklar açıldı."; lines].join("\n").into());
+        win.set_thinking(thinking);
+        let rgba = over(&draw(screen, w, h), DARK);
+        let top = rgba
+            .chunks(row)
+            .position(|r| r.chunks(4).any(|p| p[..3] != DARK));
+        (top.unwrap(), rgba[row * (h as usize - 110)..].to_vec())
+    };
+    let (bare, her) = look("", 0, false);
+    let mut last = bare;
+    for lines in [1, 2, 5, 12] {
+        let (top, feet) = look("", lines, false);
+        assert!(top < last, "{lines} lines are taller: {top}");
+        assert!(feet == her, "she does not move");
+        last = top;
+    }
+    let (dots, _) = look("", 1, true);
+    assert!(dots < look("", 1, false).0, "the dots have a row");
+    for lines in [30, 200] {
+        let (top, feet) = look(&vec!["Işıkları aç"; lines].join("\n"), lines, false);
+        assert!((CEILING..CEILING + 16).contains(&top), "{lines}: {top}");
+        assert!(feet == her, "she does not move");
+    }
+    assert_eq!(look("", 0, false).0, bare, "empty bubbles are gone");
+    win.set_head_room(12.0);
+    win.set_ceiling(0.0);
+}
+
 #[test]
 fn mate_renders_every_state_with_its_overlay() {
     let out = std::env::var_os("MATE_SHOTS").map(std::path::PathBuf::from);
@@ -130,6 +174,8 @@ fn mate_renders_every_state_with_its_overlay() {
     let screen = screen();
     let win = MateWindow::new().unwrap();
     win.show().unwrap();
+    win.set_calm(true);
+    bubbles_grow_up_to_the_ceiling(&screen, &win);
     for &(tier, scale) in tiers {
         let m = Manifest::bundled(tier).unwrap();
         let side = tier.size() * scale as u32;
