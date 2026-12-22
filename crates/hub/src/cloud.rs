@@ -1205,11 +1205,11 @@ mod tests {
         ] {
             assert!(asks(text), "{text}");
         }
-        // Talk that woke her by mistake, from the command log.
+        // Talk that woke her by mistake.
         for text in [
-            "sayısını veriyoruz.",
-            "başlığı altında tek bir sayfada toplayalım",
-            "ve şükürler aç.",
+            "listesini yazıyoruz.",
+            "rafın üstünde ayrı bir kutuda saklayalım",
+            "ve çiçekler aç.",
         ] {
             assert!(!asks(text), "{text}");
         }

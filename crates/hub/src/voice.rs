@@ -2393,8 +2393,8 @@ mod tests {
             confidence: 1.0,
             audio_ms: 900,
         };
-        // Talk that woke her in the command log; no local model or cloud here, so nothing maps it.
-        for text in ["bu niye", "sayısını veriyoruz."] {
+        // Talk that woke her by mistake; no local model or cloud here, so nothing maps it.
+        for text in ["bu niye", "listesini yazıyoruz."] {
             heard(9, Event::State(State::Listening));
             heard(9, spoken(text, Trigger::Wake));
             assert_eq!(mood(), None, "{text}");
@@ -2406,7 +2406,7 @@ mod tests {
             commands_log::recorded(),
             [
                 ("bu niye".into(), Tier::Dropped),
-                ("sayısını veriyoruz.".into(), Tier::Dropped),
+                ("listesini yazıyoruz.".into(), Tier::Dropped),
             ]
         );
         for by in [Trigger::Hotkey, Trigger::Listen] {
@@ -2443,7 +2443,7 @@ mod tests {
         // to a sentence the hotkey brought, is shown.
         commands_log::recorded();
         for (why, text, shown) in [
-            ("", "sayısını veriyoruz.", false),
+            ("", "listesini yazıyoruz.", false),
             ("", "yarın hava nasıl", true),
             ("Anlamadım: «bu niye»", "bu niye", true),
         ] {
@@ -2454,7 +2454,7 @@ mod tests {
         assert_eq!(
             commands_log::recorded(),
             [
-                ("sayısını veriyoruz.".into(), Tier::Dropped),
+                ("listesini yazıyoruz.".into(), Tier::Dropped),
                 ("yarın hava nasıl".into(), Tier::None),
                 ("bu niye".into(), Tier::None),
             ]

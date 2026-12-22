@@ -188,11 +188,11 @@ fn logged_misses_map_to_the_right_device() {
         "sesi 20 artır",
         "sesi yüzde 20 çıkar",
         // words said while she listened by mistake
-        "başlığı altında tek bir sayfada toplayalım",
+        "rafın üstünde ayrı bir kutuda saklayalım",
         "geliştirebileceğimize dair. Gerekirse Rust'a geçelim.",
-        "sayısını veriyoruz.",
+        "listesini yazıyoruz.",
         "bu niye",
-        "ve şükürler aç.",
+        "ve çiçekler aç.",
     ] {
         assert_eq!(intent(s), None, "{s:?}");
     }
