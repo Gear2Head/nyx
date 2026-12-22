@@ -158,6 +158,23 @@ pub fn list(span: &str, items: &[Item<'_>], now: i64, zone: &Zone) -> String {
     format!("{span} {} işin var: {}", items.len(), joined(&lines))
 }
 
+/// "yapılacaklar listende 2 iş var: süt almayı ve fatura öde"; items in the order given.
+pub fn todos(texts: &[&str]) -> String {
+    if texts.is_empty() {
+        return "yapılacaklar listen boş".to_owned();
+    }
+    let mut lines: Vec<String> = texts.iter().take(MAX_ITEMS).map(|t| short(t)).collect();
+    if texts.len() > MAX_ITEMS {
+        lines.push(format!("{} iş daha", texts.len() - MAX_ITEMS));
+    }
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    format!(
+        "yapılacaklar listende {} iş var: {}",
+        texts.len(),
+        joined(&lines)
+    )
+}
+
 /// "a, b ve c"
 fn joined(parts: &[&str]) -> String {
     match parts {
@@ -271,6 +288,16 @@ mod tests {
             };
             assert_eq!(every(&repeat), said);
         }
+    }
+
+    #[test]
+    fn the_to_do_list_is_said() {
+        assert_eq!(todos(&[]), "yapılacaklar listen boş");
+        assert_eq!(
+            todos(&["süt almayı", "fatura öde"]),
+            "yapılacaklar listende 2 iş var: süt almayı ve fatura öde"
+        );
+        assert!(todos(&["süt"; 8]).ends_with("süt ve 3 iş daha"));
     }
 
     #[test]

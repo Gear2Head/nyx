@@ -6,6 +6,7 @@
 //! What the hub does with it, never on the UI thread for [`Agenda`] and [`Calendar`]:
 //! - [`Zone::local`] before each use, or again after `WM_TIMECHANGE`.
 //! - [`Agenda::open`] once; say it when a broken file was set aside.
+//! - [`task`] first: a sentence about the to-do list, whose items have no time and never alert.
 //! - Sentences that list, cancel or ask about reminders are the hub's to tell apart first. The
 //!   rest goes to [`parse`]: see [`Claim`] for whose sentence it is, ask on [`Miss::NoTime`]
 //!   and when [`Said::guessed`], say why on the others.
@@ -22,10 +23,12 @@ mod repeat;
 mod speak;
 mod store;
 mod time;
+mod todo;
 
 pub use ics::{Calendar, Event, MAX_EVENTS, MAX_ICS, TooBig};
 pub use phrase::{Claim, Miss, Said, parse};
 pub use repeat::{Every, Repeat};
-pub use speak::{Item, every, list, when};
-pub use store::{Agenda, Cancelled, Due, Error, MAX_OPEN, MAX_TEXT, Reminder};
+pub use speak::{Item, every, list, todos, when};
+pub use store::{Agenda, Cancelled, Due, Error, MAX_OPEN, MAX_TEXT, Reminder, Todo};
 pub use time::{Wall, Zone};
+pub use todo::{Task, task};

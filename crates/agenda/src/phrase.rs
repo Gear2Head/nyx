@@ -12,7 +12,7 @@ use crate::{
 };
 
 /// The longest sentence read, in characters.
-const MAX_SAID: usize = 500;
+pub(crate) const MAX_SAID: usize = 500;
 /// The furthest moment taken, in days: about ten years.
 const MAX_AHEAD: i64 = 3660;
 /// The hour of a day named with no hour.
@@ -407,6 +407,11 @@ pub fn parse(text: &str, now: i64, zone: &Zone) -> Result<Said, Miss> {
     };
     let moment = before.map_or(moment, |span| span.from(moment, -1, zone));
     p.said(moment, None, guessed, claim, asked, now)
+}
+
+/// Whether `text` asks for a reminder, or says not to.
+pub(crate) fn wants_reminder(text: &str) -> bool {
+    Parser::new(text).asked() != Ok(false)
 }
 
 /// The first day of the week `day` is in.

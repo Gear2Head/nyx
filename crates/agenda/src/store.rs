@@ -58,13 +58,22 @@ pub struct Due {
     pub missed: bool,
 }
 
-/// What [`Agenda::cancel`] did.
+/// Something to do with no time: listed and ticked off, never alerted.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Cancelled {
+pub struct Todo {
+    pub id: i64,
+    pub text: String,
+    pub created: i64,
+}
+
+/// What [`Agenda::cancel`] or [`Agenda::tick`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cancelled<T = Reminder> {
     /// The one that was meant; it is gone.
-    One(Reminder),
-    /// The likeliest ones, soonest first; nothing is gone. Ask, then [`Agenda::remove`].
-    Which(Vec<Reminder>),
+    One(T),
+    /// The likeliest ones; nothing is gone. Ask, then [`Agenda::remove`] or
+    /// [`Agenda::remove_todo`].
+    Which(Vec<T>),
     Nothing,
 }
 
@@ -131,6 +140,11 @@ CREATE TABLE IF NOT EXISTS alerts(
     created INTEGER NOT NULL,
     again INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS todos(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    text TEXT NOT NULL,
+    created INTEGER NOT NULL
+);
 ";
 
 const COLUMNS: &str = "id, text, moment, repeat, created";
@@ -195,17 +209,7 @@ impl Agenda {
         repeat: Option<Repeat>,
         now: i64,
     ) -> Result<i64, Error> {
-        let text = text
-            .split(|c: char| c.is_whitespace() || c.is_control())
-            .filter(|w| !w.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        if text.is_empty() {
-            return Err(Error::Empty);
-        }
-        if text.chars().count() > MAX_TEXT {
-            return Err(Error::TooLong);
-        }
+        let text = clean(text)?;
         check_moment(moment, now)?;
         if repeat.is_some_and(|r| !r.valid()) {
             return Err(Error::Rule);
@@ -368,33 +372,72 @@ impl Agenda {
         let asked = search_words(words);
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let mut found: Vec<(usize, bool, Reminder)> =
-            select(&tx, "done IS NULL AND moment > ?1", i64::MIN)?
-                .into_iter()
-                .map(|reminder| {
-                    let own = own_words(&reminder, now, zone);
-                    let fits: Vec<Fit> = asked.iter().map(|word| fit(word, &own)).collect();
-                    let hits = fits.iter().filter(|f| **f != Fit::No).count();
-                    let sure = hits == asked.len() && fits.contains(&Fit::Sure);
-                    (hits, sure, reminder)
-                })
-                .collect();
-        if found.iter().any(|(_, sure, _)| *sure) {
-            found.retain(|(_, sure, _)| *sure);
-            if let [(_, _, one)] = found.as_slice() {
-                delete(&tx, one.id)?;
-                tx.commit()?;
-                return Ok(Cancelled::One(one.clone()));
-            }
+        let all = select(&tx, "done IS NULL AND moment > ?1", i64::MIN)?
+            .into_iter()
+            .map(|reminder| (own_words(&reminder, now, zone), reminder))
+            .collect();
+        let picked = pick(&asked, all);
+        if let Cancelled::One(reminder) = &picked {
+            delete(&tx, reminder.id)?;
+            tx.commit()?;
         }
-        let best = found.iter().map(|(hits, ..)| *hits).max().unwrap_or(0);
-        // "hatırlatıcıyı iptal et" names none, so any may be meant.
-        found.retain(|(hits, ..)| *hits == best && (best > 0 || asked.is_empty()));
-        if found.is_empty() {
-            return Ok(Cancelled::Nothing);
+        Ok(picked)
+    }
+
+    /// Puts `text` on the to-do list and returns its id; the same one again is the one already
+    /// there. At most [`MAX_OPEN`] wait.
+    pub fn add_todo(&self, text: &str, now: i64) -> Result<i64, Error> {
+        let text = clean(text)?;
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let same: Option<i64> = tx
+            .query_row("SELECT id FROM todos WHERE text = ?1", [&text], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if let Some(id) = same {
+            return Ok(id);
         }
-        let choices = found.into_iter().map(|(_, _, r)| r);
-        Ok(Cancelled::Which(choices.take(MAX_CHOICES).collect()))
+        let held: i64 = tx.query_row("SELECT count(*) FROM todos", [], |r| r.get(0))?;
+        if held >= MAX_OPEN as i64 {
+            return Err(Error::Full);
+        }
+        tx.execute(
+            "INSERT INTO todos(text, created) VALUES (?1, ?2)",
+            params![text, now],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// The to-do list, oldest first.
+    pub fn todos(&self) -> Result<Vec<Todo>, Error> {
+        todo_rows(&self.conn())
+    }
+
+    /// Ticks off the to-do the spoken `words` mean, by the rules of [`Agenda::cancel`].
+    pub fn tick(&self, words: &str) -> Result<Cancelled<Todo>, Error> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let all = todo_rows(&tx)?
+            .into_iter()
+            .map(|todo| (folded(&todo.text), todo))
+            .collect();
+        let picked = pick(&search_words(words), all);
+        if let Cancelled::One(todo) = &picked {
+            tx.execute("DELETE FROM todos WHERE id = ?1", [todo.id])?;
+            tx.commit()?;
+        }
+        Ok(picked)
+    }
+
+    /// Deletes the to-do `id`; whether it was there.
+    pub fn remove_todo(&self, id: i64) -> Result<bool, Error> {
+        Ok(self
+            .conn()
+            .execute("DELETE FROM todos WHERE id = ?1", [id])?
+            > 0)
     }
 
     /// Deletes the reminder `id`; whether it was there.
@@ -446,14 +489,80 @@ impl Agenda {
         Ok(true)
     }
 
-    /// Deletes every reminder and wipes the freed pages.
+    /// Deletes every reminder and to-do and wipes the freed pages.
     pub fn delete_all(&self) -> Result<(), Error> {
         self.conn().execute_batch(
-            "DELETE FROM reminders; DELETE FROM alerts; \
+            "DELETE FROM reminders; DELETE FROM alerts; DELETE FROM todos; \
              PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);",
         )?;
         Ok(())
     }
+}
+
+/// One line of at most [`MAX_TEXT`] characters; an error when nothing or too much is left.
+fn clean(text: &str) -> Result<String, Error> {
+    let text = text
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.is_empty() {
+        Err(Error::Empty)
+    } else if text.chars().count() > MAX_TEXT {
+        Err(Error::TooLong)
+    } else {
+        Ok(text)
+    }
+}
+
+fn todo_rows(conn: &Connection) -> Result<Vec<Todo>, Error> {
+    let sql = format!(
+        "SELECT id, text, created FROM todos WHERE typeof(text) = 'text' ORDER BY id LIMIT {MAX_ROWS}"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let rows = stmt.query_map([], |row| {
+        let text: String = row.get(1)?;
+        Ok(Todo {
+            id: row.get(0)?,
+            text: text.chars().take(MAX_TEXT).collect(),
+            created: row.get(2).unwrap_or_default(),
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Which of `all`, each with the words it can be named by, the `asked` words mean.
+fn pick<T: Clone>(asked: &[String], all: Vec<(Vec<String>, T)>) -> Cancelled<T> {
+    let mut found: Vec<(usize, bool, T)> = all
+        .into_iter()
+        .map(|(own, item)| {
+            let fits: Vec<Fit> = asked.iter().map(|word| fit(word, &own)).collect();
+            let hits = fits.iter().filter(|f| **f != Fit::No).count();
+            let sure = hits == asked.len() && fits.contains(&Fit::Sure);
+            (hits, sure, item)
+        })
+        .collect();
+    if found.iter().any(|(_, sure, _)| *sure) {
+        found.retain(|(_, sure, _)| *sure);
+        if let [(_, _, one)] = found.as_slice() {
+            return Cancelled::One(one.clone());
+        }
+    }
+    let best = found.iter().map(|(hits, ..)| *hits).max().unwrap_or(0);
+    // "hatırlatıcıyı iptal et" names none, so any may be meant.
+    found.retain(|(hits, ..)| *hits == best && (best > 0 || asked.is_empty()));
+    if found.is_empty() {
+        return Cancelled::Nothing;
+    }
+    let choices = found.into_iter().map(|(_, _, item)| item);
+    Cancelled::Which(choices.take(MAX_CHOICES).collect())
+}
+
+fn folded(text: &str) -> Vec<String> {
+    nyx_intent::fold(text)
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Deletes a reminder and what waits to be told of it; whether it was there.
@@ -663,10 +772,7 @@ fn own_words(reminder: &Reminder, now: i64, zone: &Zone) -> Vec<String> {
     };
     // "akşam 7'deki" is the one at 19:00.
     said.push_str(&format!(" {part} {}", hour % 12));
-    nyx_intent::fold(&said)
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect()
+    folded(&said)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1021,6 +1127,63 @@ mod tests {
             });
             assert_eq!(total, 20, "round {round}");
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn to_dos_are_kept_listed_ticked_and_never_due() {
+        let (a, z) = (agenda(), istanbul());
+        let now = at(&z, 0, 15, 0);
+        let id = a.add_todo("süt\n almayı", now).unwrap();
+        assert_eq!(a.add_todo("süt almayı", now + 1).unwrap(), id);
+        a.add_todo("fatura öde", now).unwrap();
+        a.add_todo("faturayı sakla", now).unwrap();
+        assert!(matches!(a.add_todo(" ", now), Err(Error::Empty)));
+        let long = "ç".repeat(MAX_TEXT + 1);
+        assert!(matches!(a.add_todo(&long, now), Err(Error::TooLong)));
+        let texts = || -> Vec<String> { a.todos().unwrap().into_iter().map(|t| t.text).collect() };
+        assert_eq!(texts(), ["süt almayı", "fatura öde", "faturayı sakla"]);
+        assert_eq!(a.next().unwrap(), None);
+        assert!(a.due(now + 3650 * DAY, &z).unwrap().is_empty());
+        assert!(matches!(a.tick("süt almayı").unwrap(), Cancelled::One(t) if t.id == id));
+        assert!(matches!(a.tick("faturayı").unwrap(), Cancelled::Which(t) if t.len() == 2));
+        assert_eq!(a.tick("ekmek").unwrap(), Cancelled::Nothing);
+        let left = a.todos().unwrap();
+        assert!(a.remove_todo(left[0].id).unwrap());
+        assert!(!a.remove_todo(left[0].id).unwrap());
+        for i in 1..MAX_OPEN {
+            a.add_todo(&format!("iş {i}"), now).unwrap();
+        }
+        assert!(matches!(a.add_todo("bir daha", now), Err(Error::Full)));
+        a.delete_all().unwrap();
+        assert!(a.todos().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_store_of_the_first_schema_opens_unchanged() {
+        let z = istanbul();
+        let now = at(&z, 0, 15, 0);
+        let dir = folder("old");
+        let path = dir.join("agenda.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE reminders(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL,
+                 moment INTEGER NOT NULL, repeat TEXT, created INTEGER NOT NULL,
+                 fired INTEGER, done INTEGER);",
+        )
+        .unwrap();
+        old.execute(
+            "INSERT INTO reminders(text, moment, created) VALUES ('çay', ?1, ?2)",
+            [now + 60, now],
+        )
+        .unwrap();
+        drop(old);
+        let (a, aside) = Agenda::open(&path).unwrap();
+        assert_eq!(aside, None);
+        a.add_todo("süt", now).unwrap();
+        assert_eq!(texts(&a.due(now + 60, &z).unwrap()), [("çay", false)]);
+        drop(a);
         let _ = fs::remove_dir_all(&dir);
     }
 
