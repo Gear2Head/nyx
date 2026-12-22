@@ -75,11 +75,15 @@ pub fn sounds_like_nyx(heard: &[Word], from: f64, to: f64) -> bool {
     // A sure neighbour the decoder stretched a little into the span vetoes nothing.
     let mostly_inside =
         |word: &&&Word| word.end.min(to) - word.start.max(from) > (word.end - word.start) / 2.0;
+    let inside: Vec<&&Word> = over.iter().filter(mostly_inside).collect();
+    // A span across two words with neither mostly inside is judged by both, not by none.
+    let judged = if inside.is_empty() {
+        over.iter().collect()
+    } else {
+        inside
+    };
     (first.word.starts_with('n') && (joined.contains("ks") || joined.contains('x')))
-        || over
-            .iter()
-            .filter(mostly_inside)
-            .all(|word| word.confidence < UNSURE)
+        || judged.iter().all(|word| word.confidence < UNSURE)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -363,6 +367,15 @@ mod tests {
             0.0,
             0.6
         ));
+        // A span straddling two sure words, neither mostly inside it, is sure speech; two unsure ones are not.
+        let straddled = |confidence| {
+            heard(&[
+                ("bunu", confidence, 0.0, 1.0),
+                ("kapat", confidence, 1.0, 2.0),
+            ])
+        };
+        assert!(!sounds_like_nyx(&straddled(0.99), 0.6, 1.4));
+        assert!(sounds_like_nyx(&straddled(0.2), 0.6, 1.4));
         // Words outside the span, or nothing heard at all, back nothing.
         assert!(!sounds_like_nyx(
             &heard(&[("müzik", 0.27, 0.0, 0.5)]),
