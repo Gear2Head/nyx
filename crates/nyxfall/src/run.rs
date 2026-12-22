@@ -102,7 +102,7 @@ pub fn run(
                 history.push(TOOK_OVER.into());
             }
         }
-        redirect(host, &mut history, &mut said);
+        redirect(host, &mut history, &mut said, &mut target, &mut typed);
         // Neither the user's answers nor the pauses count.
         let active = started.elapsed().saturating_sub(asked + paused);
         if let Some(why) = LIMITS.exceeded(done, active) {
@@ -150,7 +150,8 @@ pub fn run(
         };
         invalid = false;
         // Said while the model thought it was over: the new wish comes first.
-        if matches!(step, Step::Done(_) | Step::Fail(_)) && redirect(host, &mut history, &mut said)
+        if matches!(step, Step::Done(_) | Step::Fail(_))
+            && redirect(host, &mut history, &mut said, &mut target, &mut typed)
         {
             continue;
         }
@@ -329,8 +330,15 @@ fn pause(overlay: &Overlay, host: &mut dyn Host, left: Duration) -> Option<End> 
 }
 
 /// Takes what the user said meanwhile into the history, at most [`MAX_SAID`] times a run; true
-/// when something was taken.
-fn redirect(host: &mut dyn Host, history: &mut Vec<String>, said: &mut usize) -> bool {
+/// when something was taken. The approval of the window `target` was for the wish before, so the
+/// next click or typing asks again.
+fn redirect(
+    host: &mut dyn Host,
+    history: &mut Vec<String>,
+    said: &mut usize,
+    target: &mut Option<guard::Win>,
+    typed: &mut Option<String>,
+) -> bool {
     let before = *said;
     while let Some(text) = host.said() {
         if *said == MAX_SAID {
@@ -338,6 +346,8 @@ fn redirect(host: &mut dyn Host, history: &mut Vec<String>, said: &mut usize) ->
             continue;
         }
         *said += 1;
+        *target = None;
+        *typed = None;
         host.note(&format!("Yön değişti: {text}"));
         history.push(format!("{} {text:?}", screen::SAID));
     }
@@ -577,17 +587,28 @@ mod tests {
             notes: Vec::new(),
         };
         let (mut history, mut said) = (Vec::new(), 0);
-        assert!(redirect(&mut host, &mut history, &mut said));
+        let approved = || (Some(guard::Win::default()), Some("merhaba".to_owned()));
+        let mut taken = |host: &mut Said| {
+            let (mut target, mut typed) = approved();
+            let any = redirect(host, &mut history, &mut said, &mut target, &mut typed);
+            // Whatever was approved is asked again only after a new wish.
+            assert_eq!((target, typed), if any { (None, None) } else { approved() });
+            (any, history.clone())
+        };
+        let (any, history) = taken(&mut host);
+        assert!(any);
         assert_eq!(history, [r#"the user now says: "kırmızı olanı aç""#]);
         assert_eq!(host.notes, ["Yön değişti: kırmızı olanı aç"]);
-        assert!(!redirect(&mut host, &mut history, &mut said), "nothing new");
+        assert!(!taken(&mut host).0, "nothing new");
         host.says = vec!["iki", "üç", "dört", "beş"];
-        assert!(redirect(&mut host, &mut history, &mut said));
-        assert_eq!((history.len(), said), (3, 3));
+        let (any, history) = taken(&mut host);
+        assert!(any);
+        assert_eq!(history.len(), MAX_SAID);
         assert_eq!(host.notes[3..], [SAID_ENOUGH, SAID_ENOUGH]);
         host.says = vec!["altı"];
-        assert!(!redirect(&mut host, &mut history, &mut said));
-        assert_eq!(history.len(), 3);
+        let (any, history) = taken(&mut host);
+        assert!(!any);
+        assert_eq!(history.len(), MAX_SAID);
     }
 
     #[test]

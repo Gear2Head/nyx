@@ -80,6 +80,7 @@ fn input_desktop_is_default() -> bool {
 
 /// A live top-level window and its process, so a reused handle is not taken for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Default))]
 pub struct Win {
     pub hwnd: HWND,
     pid: u32,
