@@ -217,8 +217,8 @@ fn values(reading: Reading) -> [Option<f64>; 5] {
 /// What a look brings.
 #[derive(Debug, PartialEq)]
 enum Line {
-    /// The welcome with the briefing.
-    Welcome,
+    /// The welcome with the briefing on these values.
+    Welcome(Reading),
     /// The welcome in the quiet hours, to be read.
     Silent,
     Warning(String),
@@ -236,6 +236,8 @@ struct Watcher {
     active: Option<u32>,
     /// The user came back and was not welcomed yet; until when that may still be done.
     back: Option<u32>,
+    /// The last look that warned someone there of a nearly empty battery.
+    empty: Option<u32>,
     count: Count,
 }
 
@@ -254,6 +256,7 @@ impl Watcher {
             moved: None,
             active: Some(0),
             back: None,
+            empty: None,
             count,
         }
     }
@@ -300,7 +303,8 @@ impl Watcher {
     }
 
     /// Whether a welcome waits, or comes if the input just seen goes on. Its briefing tells what a
-    /// warning would, so the warnings wait for it.
+    /// warning would, so the warnings wait for it; only a nearly empty battery does not, as who
+    /// touches the computer now and then may be expected for hours.
     fn expects(&self, prefs: Alerts, now: clock::Now) -> bool {
         let comes = |look| self.fits(self.away(look), prefs, now);
         self.back.is_some() || self.lately().is_some_and(comes)
@@ -362,7 +366,6 @@ impl Watcher {
         free: bool,
     ) -> Option<Line> {
         if !self.welcomes(moved, open, prefs, now, free) {
-            let free = free && !self.expects(prefs, now);
             return self.step(reading, prefs, now, free).map(Line::Warning);
         }
         Some(if prefs.hushed(now.hour) {
@@ -371,7 +374,12 @@ impl Watcher {
             Line::Silent
         } else {
             self.briefed(reading);
-            Line::Welcome
+            let lately = |look| self.at.saturating_sub(look) <= STEADY;
+            let warned = self.empty.is_some_and(lately);
+            Line::Welcome(Reading {
+                battery: reading.battery.filter(|_| !warned),
+                ..reading
+            })
         })
     }
 
@@ -392,14 +400,16 @@ impl Watcher {
         now: clock::Now,
         free: bool,
     ) -> Option<String> {
+        let waits = self.expects(prefs, now);
         let mut owed = None;
         // Every alarm takes every reading, so one that recovers while waiting is dropped.
         for (i, (alarm, value)) in self.alarms.iter_mut().zip(values(reading)).enumerate() {
-            if alarm.step(value) && owed.is_none() {
+            if alarm.step(value) && owed.is_none() && (i == EMPTY || !waits) {
                 owed = value.map(|v| (i, v));
             }
         }
         let net = self.net.step(reading.online, self.at);
+        let net = net.filter(|_| !waits);
         if (owed.is_none() && net.is_none()) || !self.may(prefs, now, free) {
             return None;
         }
@@ -416,6 +426,7 @@ impl Watcher {
             EMPTY => {
                 // Nearly empty says low too.
                 self.alarms[LOW].told = true;
+                self.empty = self.lately().map(|_| self.at);
                 format!("Pil bitmek üzere, yüzde {value:.0}.")
             }
             _ => format!("Pil azalıyor, yüzde {value:.0} kaldı."),
@@ -506,16 +517,16 @@ saklanır.";
         state.input = input.or(state.input);
         let reading = reading(state.sampler.as_mut());
         let line = state.watcher.tell(moved, open, reading, prefs, now, free)?;
-        Some((line, now, reading, state.watcher.count))
+        Some((line, now, state.watcher.count))
     });
-    let Some((line, now, reading, count)) = line else {
+    let Some((line, now, count)) = line else {
         return;
     };
     // Unsaved, the count still holds until Nyx is restarted.
     let _ = island::write(|prefs| prefs.alerted = Some(count));
     match line {
         // Without the weather: nothing goes to the network unasked.
-        Line::Welcome => {
+        Line::Welcome(reading) => {
             let line = briefing(now, timer::waiting(), reading);
             voice::show(NyxState::Happy, &line, true);
         }
@@ -1215,11 +1226,11 @@ mod tests {
     fn a_warning_waits_for_the_welcome_that_would_tell_it() {
         let prefs = Alerts::default();
         // The disk filled up in the night; each look by its second, input and whether Nyx is free.
+        let full = Reading {
+            free: Some(5 << 30),
+            ..Reading::default()
+        };
         let after = |prefs: Alerts, hour, looks: &[(u32, bool, bool)]| {
-            let full = Reading {
-                free: Some(5 << 30),
-                ..Reading::default()
-            };
             let mut w = Watcher::new(Count::default());
             assert_eq!(w.tell(false, true, full, prefs, at(1, 3), true), None);
             let mut said = Vec::new();
@@ -1238,7 +1249,7 @@ mod tests {
         // Told once, in the briefing.
         assert_eq!(
             after(prefs, 8, &[come, stay, (30_060, true, true)]),
-            [None, Some(Line::Welcome), None]
+            [None, Some(Line::Welcome(full)), None]
         );
         // In the quiet hours nothing told it, so it still comes after them.
         assert_eq!(after(prefs, 7, &[come, stay])[1], Some(Line::Silent));
@@ -1262,6 +1273,66 @@ mod tests {
         };
         assert_eq!(after(off, 8, &[come]), [warning()]);
         assert_eq!(after(prefs, 12, &[come]), [warning()]);
+    }
+
+    #[test]
+    fn a_nearly_empty_battery_does_not_wait_for_the_welcome() {
+        // An hour at the computer with a touch every two minutes, each one maybe a return.
+        let hour = |percent, prefs: Alerts, hour, free| {
+            let reading = Reading {
+                free: Some(5 << 30),
+                online: Some(false),
+                ..charged(percent, false)
+            };
+            let mut w = Watcher::new(Count::default());
+            let mut said = Vec::new();
+            for second in (30_000..33_600).step_by(30) {
+                w.look(second);
+                let moved = second % 120 == 0;
+                said.extend(w.tell(moved, true, reading, prefs, at(1, hour), free));
+            }
+            said
+        };
+        let prefs = Alerts::default();
+        let empty = Line::Warning("Pil bitmek üzere, yüzde 5.".into());
+        assert_eq!(hour(5, prefs, 8, true), [empty]);
+        assert_eq!(hour(15, prefs, 8, true), [], "low, disk and internet wait");
+        // Every other gate holds it as before.
+        assert_eq!(hour(5, prefs, 8, false), [], "busy");
+        assert_eq!(hour(5, prefs, 7, true), [], "quiet hours");
+        let none = Alerts {
+            per_day: 0,
+            ..prefs
+        };
+        assert_eq!(hour(5, none, 8, true), [], "cap");
+    }
+
+    #[test]
+    fn the_briefing_leaves_out_a_battery_the_user_was_just_warned_of() {
+        let low = Reading {
+            free: Some(50 << 30),
+            ..charged(5, false)
+        };
+        let rest = Reading {
+            battery: None,
+            ..low
+        };
+        for (looks, told) in [
+            // Warned at the first touch, welcomed at the next.
+            (&[(30_000, true), (30_030, true)][..], rest),
+            // Warned at a touch long before, or while nobody was there to hear it.
+            (&[(30_000, true), (30_300, true), (30_330, true)], low),
+            (&[(30_000, false), (30_030, true), (30_060, true)], low),
+        ] {
+            let mut w = Watcher::new(Count::default());
+            let mut said = Vec::new();
+            for &(second, moved) in looks {
+                w.look(second);
+                said.extend(w.tell(moved, true, low, Alerts::default(), at(1, 8), true));
+            }
+            let empty = Line::Warning("Pil bitmek üzere, yüzde 5.".into());
+            assert_eq!(said, [empty, Line::Welcome(told)], "{looks:?}");
+        }
     }
 
     #[test]
