@@ -51,6 +51,8 @@ pub struct Reminder {
 /// A reminder whose moment has come; `reminder.moment` is that moment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Due {
+    /// Give this to [`Agenda::told`] once the user has been told.
+    pub alert: i64,
     pub reminder: Reminder,
     /// It came while nobody could hear it.
     pub missed: bool,
@@ -120,6 +122,15 @@ CREATE TABLE IF NOT EXISTS reminders(
     fired INTEGER,
     done INTEGER
 );
+CREATE TABLE IF NOT EXISTS alerts(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    reminder INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    moment INTEGER NOT NULL,
+    repeat TEXT,
+    created INTEGER NOT NULL,
+    again INTEGER NOT NULL DEFAULT 0
+);
 ";
 
 const COLUMNS: &str = "id, text, moment, repeat, created";
@@ -127,6 +138,8 @@ const COLUMNS: &str = "id, text, moment, repeat, created";
 /// One connection behind a mutex; every call is one short transaction.
 pub struct Agenda {
     conn: Mutex<Connection>,
+    /// The last alert of earlier runs; those still not told are given again.
+    earlier: i64,
 }
 
 impl Agenda {
@@ -159,7 +172,12 @@ impl Agenda {
         // Every transaction here writes; taking the lock at its start keeps a second handle from
         // adding the same one between the look and the insert.
         conn.set_transaction_behavior(TransactionBehavior::Immediate);
+        // Given a second time in an earlier run, so never a third.
+        conn.execute("DELETE FROM alerts WHERE again = 1", [])?;
+        let earlier =
+            conn.query_row("SELECT coalesce(max(id), 0) FROM alerts", [], |r| r.get(0))?;
         Ok(Self {
+            earlier,
             conn: Mutex::new(conn),
         })
     }
@@ -219,9 +237,10 @@ impl Agenda {
         Ok(id)
     }
 
-    /// The reminders whose moment has come, soonest first. Each is given once: it is marked in
-    /// the file before it is returned, so neither the next call nor a restart gives it again. A
-    /// repeat moves on to its next moment after `now`, however many it missed.
+    /// The reminders whose moment has come, soonest first. A call while running never gives one
+    /// twice. Tell the user, then [`Agenda::told`]: what an earlier run was given and never
+    /// confirmed comes once more, as missed, at the first call. A repeat moves on to its next
+    /// moment after `now`, however many it missed. One `Agenda` per running program.
     /// A repeat keeps its wall-clock time when the computer changes its zone, so call with the
     /// zone of the moment.
     pub fn due(&self, now: i64, zone: &Zone) -> Result<Vec<Due>, Error> {
@@ -238,6 +257,14 @@ impl Agenda {
         }
         rearm(&tx, zone)?;
         let mut due = Vec::new();
+        for (alert, reminder) in unheard(&tx, self.earlier)? {
+            tx.execute("UPDATE alerts SET again = 1 WHERE id = ?1", [alert])?;
+            due.push(Due {
+                alert,
+                reminder,
+                missed: true,
+            });
+        }
         for mut reminder in select(&tx, "done IS NULL AND moment <= ?1", now)? {
             let next = reminder.repeat.and_then(|r| r.next(now, zone));
             tx.execute(
@@ -253,27 +280,58 @@ impl Agenda {
             {
                 reminder.moment = last;
             }
+            let rule = reminder.repeat.and_then(|r| serde_json::to_string(&r).ok());
+            tx.execute(
+                "INSERT INTO alerts(reminder, text, moment, repeat, created) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    reminder.id,
+                    reminder.text,
+                    reminder.moment,
+                    rule,
+                    reminder.created
+                ],
+            )?;
             due.push(Due {
+                alert: tx.last_insert_rowid(),
                 missed: now.saturating_sub(reminder.moment) > GRACE,
                 reminder,
             });
         }
+        due.sort_by_key(|d| (d.reminder.moment, d.reminder.id));
         if !due.is_empty() {
             tx.execute(
                 "DELETE FROM reminders WHERE done IS NOT NULL AND id NOT IN \
                  (SELECT id FROM reminders WHERE done IS NOT NULL ORDER BY done DESC, id DESC LIMIT ?1)",
                 [MAX_DONE],
             )?;
+            // A caller that never confirms must not grow the file.
+            tx.execute(
+                "DELETE FROM alerts WHERE id NOT IN \
+                 (SELECT id FROM alerts ORDER BY id DESC LIMIT ?1)",
+                [MAX_OPEN as i64],
+            )?;
         }
         tx.commit()?;
         Ok(due)
     }
 
-    /// When the next reminder comes, for whoever waits for it.
+    /// The user has heard [`Due::alert`]; whether it was still waiting for that.
+    pub fn told(&self, alert: i64) -> Result<bool, Error> {
+        Ok(self
+            .conn()
+            .execute("DELETE FROM alerts WHERE id = ?1", [alert])?
+            > 0)
+    }
+
+    /// When the next reminder comes, for whoever waits for it; a past moment when one is to be
+    /// given again.
     pub fn next(&self) -> Result<Option<i64>, Error> {
         Ok(self.conn().query_row(
-            "SELECT min(moment) FROM reminders WHERE done IS NULL",
-            [],
+            "SELECT min(moment) FROM \
+             (SELECT moment FROM reminders WHERE done IS NULL UNION ALL \
+              SELECT moment FROM alerts WHERE id <= ?1 AND again = 0)",
+            [self.earlier],
             |row| row.get(0),
         )?)
     }
@@ -324,7 +382,7 @@ impl Agenda {
         if found.iter().any(|(_, sure, _)| *sure) {
             found.retain(|(_, sure, _)| *sure);
             if let [(_, _, one)] = found.as_slice() {
-                tx.execute("DELETE FROM reminders WHERE id = ?1", [one.id])?;
+                delete(&tx, one.id)?;
                 tx.commit()?;
                 return Ok(Cancelled::One(one.clone()));
             }
@@ -341,10 +399,11 @@ impl Agenda {
 
     /// Deletes the reminder `id`; whether it was there.
     pub fn remove(&self, id: i64) -> Result<bool, Error> {
-        Ok(self
-            .conn()
-            .execute("DELETE FROM reminders WHERE id = ?1", [id])?
-            > 0)
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let there = delete(&tx, id)?;
+        tx.commit()?;
+        Ok(there)
     }
 
     /// Brings the reminder `id` back at `until`; whether it is still there. A repeat keeps its
@@ -363,6 +422,8 @@ impl Agenda {
         else {
             return Ok(false);
         };
+        // Whoever asks for it again has heard it.
+        tx.execute("DELETE FROM alerts WHERE reminder = ?1", [id])?;
         if repeats || !open {
             check_room(&tx)?;
         }
@@ -388,11 +449,29 @@ impl Agenda {
     /// Deletes every reminder and wipes the freed pages.
     pub fn delete_all(&self) -> Result<(), Error> {
         self.conn().execute_batch(
-            "DELETE FROM reminders; \
+            "DELETE FROM reminders; DELETE FROM alerts; \
              PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);",
         )?;
         Ok(())
     }
+}
+
+/// Deletes a reminder and what waits to be told of it; whether it was there.
+fn delete(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
+    conn.execute("DELETE FROM alerts WHERE reminder = ?1", [id])?;
+    Ok(conn.execute("DELETE FROM reminders WHERE id = ?1", [id])? > 0)
+}
+
+/// The alerts up to `earlier` that nobody confirmed.
+fn unheard(conn: &Connection, earlier: i64) -> Result<Vec<(i64, Reminder)>, Error> {
+    let sql = format!(
+        "SELECT reminder, text, moment, repeat, created, id FROM alerts \
+         WHERE id <= ?1 AND again = 0 AND typeof(text) = 'text' AND typeof(moment) = 'integer' \
+         ORDER BY moment, id LIMIT {MAX_ROWS}"
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let rows = stmt.query_map([earlier], |row| Ok((row.get(5)?, reminder(row)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// Reads the whole file once; a damaged one is an error here and not at some later reminder.
@@ -781,10 +860,9 @@ mod tests {
         a.add("ilaç", at(&z, 1, 9, 0), daily(9), now).unwrap();
         drop(a);
         let a = open();
-        assert_eq!(
-            texts(&a.due(now + 60, &z).unwrap()),
-            [("Zeytinburnu gezisi", false)]
-        );
+        let due = a.due(now + 60, &z).unwrap();
+        assert_eq!(texts(&due), [("Zeytinburnu gezisi", false)]);
+        assert!(a.told(due[0].alert).unwrap());
         drop(a);
         let a = open();
         assert!(a.due(now + 61, &z).unwrap().is_empty());
@@ -886,6 +964,64 @@ mod tests {
             texts(&a.due(now + 60, &z).unwrap()),
             [("eski", true), ("sağlam", false)]
         );
+    }
+
+    #[test]
+    fn what_was_never_told_comes_again_once_at_the_next_start() {
+        let z = istanbul();
+        let now = at(&z, 0, 14, 59);
+        let dir = folder("told");
+        let path = dir.join("agenda.db");
+        let open = || Agenda::open(&path).unwrap().0;
+        let a = open();
+        a.add("çay", now + 60, None, now).unwrap();
+        a.add("fırın", now + 60, None, now).unwrap();
+        a.add("su iç", now + 60, daily(15), now).unwrap();
+        let gone = a.add("dişçi", now + 60, None, now).unwrap();
+        let due = a.due(now + 60, &z).unwrap();
+        assert!(a.told(due[0].alert).unwrap());
+        assert!(!a.told(due[0].alert).unwrap());
+        a.remove(gone).unwrap();
+        // Waiting to be told is not due again while it runs.
+        assert!(a.due(now + 61, &z).unwrap().is_empty());
+        drop(a);
+        // A crash: what was not told comes again, late, and only once.
+        let a = open();
+        assert_eq!(a.next().unwrap(), Some(now + 60));
+        let again = a.due(now + 62, &z).unwrap();
+        assert_eq!(texts(&again), [("fırın", true), ("su iç", true)]);
+        assert_eq!(again[1].reminder.repeat, daily(15));
+        assert!(a.due(now + 63, &z).unwrap().is_empty());
+        assert!(a.told(again[0].alert).unwrap());
+        drop(a);
+        let a = open();
+        assert!(a.due(now + 64, &z).unwrap().is_empty());
+        drop(a);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_calls_at_once_give_each_alert_once() {
+        let z = istanbul();
+        let now = at(&z, 0, 15, 0);
+        let dir = folder("once");
+        let path = dir.join("agenda.db");
+        for round in 0..2 {
+            let a = Agenda::open(&path).unwrap().0;
+            if round == 0 {
+                for i in 0..20 {
+                    a.add(&format!("iş {i}"), now + 60, None, now).unwrap();
+                }
+            }
+            let total: usize = std::thread::scope(|scope| {
+                let calls: Vec<_> = (0..4)
+                    .map(|_| scope.spawn(|| a.due(now + 60, &z).unwrap().len()))
+                    .collect();
+                calls.into_iter().map(|c| c.join().unwrap()).sum()
+            });
+            assert_eq!(total, 20, "round {round}");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
