@@ -1,6 +1,6 @@
 //! Windows settings a voice command may change: the Wi-Fi and Bluetooth radios and the screen's
 //! brightness. Every call here may block, so it runs on a command thread, never the UI thread;
-//! only the readings of the battery and the internet answer at once.
+//! only the readings of the battery, the internet and the user's last input answer at once.
 
 use windows::{
     Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState},
@@ -35,6 +35,7 @@ use windows::{
                 WBEM_GENERIC_FLAG_TYPE, WBEM_S_TIMEDOUT, WbemLocator,
             },
         },
+        UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
     },
     core::{BOOL, BSTR, GUID, PCWSTR, w},
 };
@@ -104,6 +105,29 @@ fn reach(level: NL_NETWORK_CONNECTIVITY_LEVEL_HINT) -> Option<bool> {
     } else {
         without.contains(&level).then_some(false)
     }
+}
+
+/// When the user last used the keyboard or the mouse, in Windows' milliseconds since it started,
+/// which run on through sleep and start over after 49 days.
+pub fn last_input() -> Option<u32> {
+    let mut info = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: the struct is a live local and says its size.
+    unsafe { GetLastInputInfo(&mut info) }
+        .as_bool()
+        .then_some(info.dwTime)
+}
+
+/// Seconds the user was away between the last inputs of two looks; 0 when there was none since,
+/// or one is unknown.
+pub fn away(before: Option<u32>, now: Option<u32>) -> u32 {
+    let (Some(before), Some(now)) = (before, now) else {
+        return 0;
+    };
+    // An input stamped a little earlier than the one before it is no absence of 49 days.
+    (now.wrapping_sub(before) as i32).max(0) as u32 / 1000
 }
 
 /// The processor load in percent. Two readings a moment apart, so never on the UI thread.
@@ -563,10 +587,39 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "reads this computer's battery and network"]
+    fn the_time_away_lies_between_two_inputs() {
+        for (before, now, expected) in [
+            (Some(1_000), Some(7_201_000), 7_200),
+            (Some(5_000), Some(5_000), 0),
+            // The count starts over after 49 days.
+            (Some(u32::MAX - 999), Some(9_000), 10),
+            // Stamped a little before the last one.
+            (Some(5_000), Some(4_990), 0),
+            (None, Some(7_201_000), 0),
+            (Some(1_000), None, 0),
+        ] {
+            assert_eq!(away(before, now), expected, "{before:?} {now:?}");
+        }
+    }
+
+    #[test]
+    fn variants_hold_their_numbers() {
+        let byte = variant(VT_UI1, 40);
+        let long = variant(VT_I4, 7);
+        // SAFETY: each is read by the type it was made with.
+        unsafe {
+            assert_eq!(byte.Anonymous.Anonymous.vt, VT_UI1);
+            assert_eq!(byte.Anonymous.Anonymous.Anonymous.bVal, 40);
+            assert_eq!(long.Anonymous.Anonymous.Anonymous.lVal, 7);
+        }
+        assert_eq!((percent(-5), percent(140), percent(55)), (0, 100, 55));
+    }
+
+    #[test]
+    #[ignore = "reads this computer's battery, network and last input"]
     fn this_computer_reports_its_state() {
         println!("battery {:?}, none {}", battery(), no_battery());
-        println!("online {:?}", online());
+        println!("online {:?}, last input {:?}", online(), last_input());
         println!("cpu {:?}", cpu());
     }
 

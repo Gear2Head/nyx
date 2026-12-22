@@ -1,6 +1,6 @@
 //! What Nyx says about the computer. On her own: a slow look at disk space, memory, graphics
-//! temperature, battery and internet that warns once when one runs low or is lost, and
-//! is told once more when the internet is back. These wait while the hours are quiet, Nyx
+//! temperature, battery and internet that warns once when one runs low or is lost, and a welcome
+//! with the briefing on the first return of the morning. These wait while the hours are quiet, Nyx
 //! is busy, a game or a full-screen app is in front, or today's cap is used up. Asked by voice: the
 //! briefing, the whole status and each value.
 
@@ -23,6 +23,8 @@ use crate::{
 const EVERY: Duration = Duration::from_secs(30);
 pub const MAX_PER_DAY: u8 = 10;
 const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+/// Seconds without input after which the next one is a return.
+const AWAY: u32 = 2 * 60 * 60;
 const ONLINE_AGAIN: &str = "İnternet geri geldi.";
 
 /// The user's choices about warnings, kept in `hub.json`.
@@ -35,6 +37,8 @@ pub struct Alerts {
     pub from: u8,
     pub to: u8,
     pub per_day: u8,
+    /// The briefing unasked on the first return of the morning.
+    pub greet: bool,
 }
 
 impl Default for Alerts {
@@ -45,6 +49,7 @@ impl Default for Alerts {
             from: 23,
             to: 8,
             per_day: 4,
+            greet: true,
         }
     }
 }
@@ -116,9 +121,10 @@ fn day(now: clock::Now) -> Day {
     (now.year, now.month, now.day)
 }
 
-/// A day and how many warnings it had; kept in `hub.json`, so a restart does not start the
-/// day's cap over.
-pub type Count = (Day, u8);
+/// A day, how many warnings it had, and the day of the last welcome; kept in `hub.json`, so a
+/// restart starts neither over. One kept before there was a welcome is dropped, which only starts
+/// that day's cap over once.
+pub type Count = (Day, u8, Option<Day>);
 
 /// The internet as the user knows it: lost only after two readings in a row without it.
 struct Net {
@@ -143,6 +149,11 @@ impl Net {
     }
 }
 
+/// Whether the user, back after `away` seconds, is welcomed with the briefing.
+fn welcome(away: u32, hour: u32, last: Option<Day>, today: Day, on: bool) -> bool {
+    on && away >= AWAY && (5..11).contains(&hour) && last != Some(today)
+}
+
 /// The places of the two battery alarms.
 const EMPTY: usize = 3;
 const LOW: usize = 4;
@@ -151,6 +162,8 @@ struct Watcher {
     /// Free GB, used memory percent, °C and the battery's percent, nearly empty and low.
     alarms: [Alarm; 5],
     net: Net,
+    /// The user came back and was not welcomed yet.
+    back: bool,
     count: Count,
 }
 
@@ -168,6 +181,7 @@ impl Watcher {
                 missed: 0,
                 told: false,
             },
+            back: false,
             count,
         }
     }
@@ -175,9 +189,24 @@ impl Watcher {
     /// Whether a line may be given now; a new day starts its count over.
     fn may(&mut self, prefs: Alerts, now: clock::Now, free: bool) -> bool {
         if self.count.0 != day(now) {
-            self.count = (day(now), 0);
+            self.count = (day(now), 0, self.count.2);
         }
         free && !prefs.hushed(now.hour) && self.count.1 < prefs.per_day.min(MAX_PER_DAY)
+    }
+
+    /// Whether to welcome the user now, who was `away` seconds before their newest input. Held
+    /// while Nyx may not speak, it is given only at a look that saw an input, never to an empty
+    /// room, and dropped when the morning is over.
+    fn welcomes(&mut self, away: u32, prefs: Alerts, now: clock::Now, free: bool) -> bool {
+        let gone = if self.back { AWAY } else { away };
+        self.back = welcome(gone, now.hour, self.count.2, day(now), prefs.greet);
+        if !self.back || away == 0 || !self.may(prefs, now, free) {
+            return false;
+        }
+        self.back = false;
+        self.count.1 += 1;
+        self.count.2 = Some(day(now));
+        true
     }
 
     /// The warning to give now, at most one. `free` is false while Nyx may not speak up.
@@ -235,6 +264,8 @@ struct State {
     prefs: PathBuf,
     sampler: Option<Sampler>,
     watcher: Watcher,
+    /// The user's last input as of the last look.
+    input: Option<u32>,
 }
 
 thread_local! {
@@ -253,6 +284,7 @@ pub fn start(prefs: PathBuf) {
         prefs,
         sampler,
         watcher: Watcher::new(count),
+        input: None,
     }));
     TICK.with(|t| t.start(TimerMode::Repeated, EVERY, tick));
 }
@@ -290,14 +322,27 @@ saklanır.";
     let line = STATE.with_borrow_mut(|state| {
         let state = state.as_mut()?;
         let prefs = HubPrefs::load(&state.prefs).alerts;
+        // Followed with the warnings off too, or turning them on would look like a return.
+        let input = system::last_input();
+        let away = system::away(state.input, input);
+        state.input = input.or(state.input);
         if !prefs.on {
             // Each look has the next temperature read, which the briefing tells.
             nvidia::temperature();
             return None;
         }
         let reading = reading(state.sampler.as_mut());
-        let line = state.watcher.step(reading, prefs, clock::now(), free)?;
-        let good = line == ONLINE_AGAIN;
+        let now = clock::now();
+        let welcome = state.watcher.welcomes(away, prefs, now, free);
+        // The welcome is this look's one line; the alarms take the reading all the same.
+        let warning = state.watcher.step(reading, prefs, now, free && !welcome);
+        let line = if welcome {
+            // Without the weather: nothing goes to the network unasked.
+            briefing(now, timer::waiting(), reading)
+        } else {
+            warning?
+        };
+        let good = welcome || line == ONLINE_AGAIN;
         let mood = if good {
             NyxState::Happy
         } else {
@@ -331,6 +376,7 @@ pub fn change(edit: impl FnOnce(&mut Alerts)) -> Result<(), String> {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Said {
     Alerts(bool),
+    Greet(bool),
     Briefing,
     Status,
     Value(Value),
@@ -401,6 +447,8 @@ pub(crate) fn parse(text: &str) -> Option<Said> {
         "brifing" | "brifing ver" | "gunluk brifing" | "gunluk ozet" | "gunun ozeti" => {
             Some(Said::Briefing)
         }
+        "karsilamayi kapat" => Some(Said::Greet(false)),
+        "karsilamayi ac" => Some(Said::Greet(true)),
         "sistem durumu" | "bilgisayar durumu" | "durum raporu" | "sistem nasil"
         | "bilgisayar nasil" => Some(Said::Status),
         "diskte ne kadar yer var" | "ne kadar yer kaldi" | "disk durumu" => {
@@ -425,7 +473,7 @@ fn read_now() -> Reading {
     STATE.with_borrow_mut(|s| reading(s.as_mut().and_then(|s| s.sampler.as_mut())))
 }
 
-/// Answers "uyarıları kapat", "uyarıları aç", the briefing and the questions about the
+/// Answers the switches of the warnings and the welcome, the briefing and the questions about the
 /// computer; `None` for anything else. The briefing waits for the weather and the whole status for
 /// the processor load on a thread, which reports under `ticket`.
 pub fn heard(text: &str, ticket: u64) -> Option<Outcome> {
@@ -439,6 +487,12 @@ pub fn heard(text: &str, ticket: u64) -> Option<Outcome> {
                     "Uyarıları kapattım.".to_owned()
                 })
             }
+            Err(why) => Outcome::Failed(why),
+        },
+        Said::Greet(on) => match change(|a| a.greet = on) {
+            Ok(()) if !on => Outcome::Done("Karşılamayı kapattım.".to_owned()),
+            Ok(()) if alerts().on => Outcome::Done("Karşılama açık.".to_owned()),
+            Ok(()) => Outcome::Done("Karşılama açık, ama uyarılar kapalıyken çalışmaz.".to_owned()),
             Err(why) => Outcome::Failed(why),
         },
         Said::Value(Value::Battery) if system::no_battery() => {
@@ -700,6 +754,63 @@ mod tests {
     }
 
     #[test]
+    fn a_welcome_needs_a_long_absence_a_morning_and_no_other_that_day() {
+        let (today, yesterday) = ((2026, 12, 22), (2026, 12, 21));
+        for (away, hour, last, on, expected) in [
+            (AWAY, 5, None, true, true),
+            (AWAY, 10, Some(yesterday), true, true),
+            (AWAY * 4, 8, None, true, true),
+            // Twice a day, after a short break, outside the morning, switched off.
+            (AWAY, 8, Some(today), true, false),
+            (AWAY - 1, 8, None, true, false),
+            (AWAY, 4, None, true, false),
+            (AWAY, 11, None, true, false),
+            (AWAY, 23, None, true, false),
+            (AWAY, 8, None, false, false),
+        ] {
+            let said = welcome(away, hour, last, today, on);
+            assert_eq!(said, expected, "{away} {hour} {last:?} {on}");
+        }
+    }
+
+    #[test]
+    fn a_welcome_waits_for_its_moment_and_counts_as_a_warning() {
+        let prefs = Alerts {
+            per_day: 1,
+            ..Alerts::default()
+        };
+        let mut w = Watcher::new(Count::default());
+        assert!(!w.welcomes(AWAY, prefs, at(1, 7), true), "quiet hours");
+        assert!(!w.welcomes(30, prefs, at(1, 8), false), "busy");
+        assert!(!w.welcomes(0, prefs, at(1, 8), true), "nobody there");
+        assert!(w.welcomes(30, prefs, at(1, 8), true));
+        assert_eq!(w.count, ((2026, 12, 1), 1, Some((2026, 12, 1))));
+        assert_eq!(w.step(hot(90), prefs, at(1, 9), true), None, "cap");
+        // Kept over a restart, and given again the next morning.
+        let kept = HubPrefs {
+            alerted: Some(w.count),
+            ..Default::default()
+        };
+        let back: HubPrefs = serde_json::from_str(&serde_json::to_string(&kept).unwrap()).unwrap();
+        let mut w = Watcher::new(back.alerted.unwrap());
+        let prefs = Alerts::default();
+        assert!(!w.welcomes(AWAY, prefs, at(1, 10), true));
+        assert!(w.welcomes(AWAY, prefs, at(2, 9), true));
+        // One still held when the morning ends is dropped.
+        assert!(!w.welcomes(AWAY, prefs, at(3, 10), false));
+        assert!(!w.welcomes(30, prefs, at(3, 11), true));
+        assert!(!w.back);
+    }
+
+    #[test]
+    fn files_from_before_the_welcome_still_load() {
+        let old = r#"{"alerts": {"on": false, "per_day": 7}, "alerted": [[2026, 12, 1], 3]}"#;
+        let old: HubPrefs = serde_json::from_str(old).unwrap();
+        assert!(!old.alerts.on && old.alerts.per_day == 7 && old.alerts.greet);
+        assert_eq!(old.alerted, None);
+    }
+
+    #[test]
     fn odd_choices_and_clock_changes_never_flood() {
         // Hours and caps a hand-edited file may hold.
         let odd = Alerts {
@@ -734,6 +845,9 @@ mod tests {
         assert_eq!(parse("uyarıları aç"), Some(Said::Alerts(true)));
         assert_eq!(parse("Günlük özet"), Some(Said::Briefing));
         assert_eq!(parse("brifing ver"), Some(Said::Briefing));
+        assert_eq!(parse("Karşılamayı kapat."), Some(Said::Greet(false)));
+        assert_eq!(parse("karşılamayı aç"), Some(Said::Greet(true)));
+        assert_eq!(parse("karşılamayı açma"), None);
         assert_eq!(parse("annemin bilgisayar durumu"), None);
         assert_eq!(parse("internet var mıydı"), None);
         assert_eq!(parse("uyarıları kapatma"), None);
@@ -766,13 +880,14 @@ mod tests {
     ];
 
     #[test]
-    fn no_question_takes_a_command_that_is_there() {
+    fn no_question_or_switch_takes_a_command_that_is_there() {
         let rules = nyx_intent::Intents::builtin();
         let aliases = crate::site::default_aliases();
         for (text, said) in QUESTIONS {
             assert_eq!(parse(text).as_ref(), Some(said), "{text}");
         }
-        for text in QUESTIONS.iter().map(|(text, _)| *text) {
+        let switches = ["karşılamayı kapat", "karşılamayı aç"];
+        for text in QUESTIONS.iter().map(|(text, _)| *text).chain(switches) {
             // These come before this module.
             assert!(crate::memory::parse(text).is_none(), "{text}");
             assert!(crate::screen::goal(text).is_none(), "{text}");
