@@ -1,5 +1,6 @@
-//! The screen agent from Nyx. "Ekranda …" or "Bilgisayarda …" starts `nyxfall.exe --nyx` (next
-//! to nyx.exe) on demand and hands it the goal; it runs as a child in a kill-on-close job, so a
+//! The screen agent from Nyx. "Ekranda …", "Ekrandaki …" or "Bilgisayarda …" starts
+//! `nyxfall.exe --nyx` (next to nyx.exe) on demand and hands it the goal, or changes the goal of
+//! the task that runs; it runs as a child in a kill-on-close job, so a
 //! crash or its VRAM stays apart from Nyx. Its steps show in the voice pill with progress and the
 //! stop hint, its approvals on the island's sheet, where only a held "Onayla" approves and voice
 //! can only cancel. "Dur", İptal or Esc stops a task; the model stays loaded five minutes after
@@ -26,7 +27,7 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use crate::{hold::Hold, island, voice};
 
 /// Words that start a task when they open the sentence.
-const TRIGGERS: &[&str] = &["ekranda", "bilgisayarda"];
+const TRIGGERS: &[&str] = &["ekranda", "ekrandaki", "bilgisayarda"];
 /// Words that stop a running task.
 const STOP_WORDS: &[&str] = &[
     "dur",
@@ -47,6 +48,32 @@ const TAIL_FILLERS: &[&str] = &[
     "lutfen", "nyx", "bakalim", "hemen", "simdi", "sunu", "bunu", "biraz", "artik", "ya", "be",
     "hadi",
 ];
+/// Words that ask something, wherever they stand: "ne yazıyor", "hata var mı".
+const QUESTION_WORDS: &[&str] = &[
+    "ne",
+    "neler",
+    "nedir",
+    "neden",
+    "niye",
+    "nerede",
+    "nerde",
+    "nereye",
+    "neresi",
+    "neresinde",
+    "nasil",
+    "kac",
+    "hangi",
+    "hangisi",
+    "kim",
+    "mi",
+    "mu",
+    "midir",
+    "mudur",
+    "miydi",
+    "muydu",
+];
+/// After "ne" or "ne kadar" these are wonder, not a question: "ne güzel bir şey var".
+const WONDER_WORDS: &[&str] = &["guzel", "hos", "komik", "tatli", "kotu"];
 /// The last words of talk, not of an order: "ekranda çok güzel bir şey var".
 const TALK_WORDS: &[&str] = &["var", "yok", "degil", "iste", "ki"];
 /// Endings of a last word that tell of something going on or done ("oynuyorum", "sildi").
@@ -63,6 +90,9 @@ const MAX_LINES: u32 = 200;
 const MAX_STEPS: u32 = 50;
 /// The model stays loaded this long after the last task.
 const IDLE: Duration = Duration::from_secs(5 * 60);
+/// The task's line comes back once the pill has been empty this long; until then a second click on
+/// the mascot still listens, as the first one only clears the pill.
+const EMPTY: Duration = Duration::from_secs(2);
 /// A child that does not stop this long after being told is ended.
 const STOP_GRACE: Duration = Duration::from_secs(3);
 /// RAM per process in the job; llama-server keeps its weights in VRAM.
@@ -129,6 +159,9 @@ struct State {
     generation: u64,
     /// When the running task last sent a line, for the watchdog.
     last: Option<Instant>,
+    /// What the running task last said, and since when the pill shows nothing in its place.
+    line: String,
+    empty: Option<Instant>,
 }
 
 thread_local! {
@@ -180,21 +213,36 @@ fn opens_with_stop(text: &str) -> bool {
         .is_some_and(|w| STOP_WORDS.contains(&w.as_str()))
 }
 
-/// Whether a goal reads as talk rather than an order: its last word, after fillers, is one of
-/// [`TALK_WORDS`] or has one of [`TALK_ENDINGS`]. Anything else is taken as an order, so a real
-/// goal is rather started than dropped; the agent still asks before it acts.
+/// Whether `words` ask something: one of [`QUESTION_WORDS`], but for a "ne" of wonder.
+fn asks(words: &[String]) -> bool {
+    words.iter().enumerate().any(|(i, word)| {
+        let wonder = word == "ne"
+            && words[i + 1..]
+                .iter()
+                .find(|w| *w != "kadar")
+                .is_some_and(|w| WONDER_WORDS.contains(&w.as_str()));
+        QUESTION_WORDS.contains(&word.as_str()) && !wonder
+    })
+}
+
+/// Whether a goal reads as talk rather than an order or a question: it asks nothing, and its last
+/// word, after fillers, is one of [`TALK_WORDS`] or has one of [`TALK_ENDINGS`]. Anything else is
+/// taken as an order, so a real goal is rather started than dropped; the agent still asks before
+/// it acts.
 fn talk(goal: &str) -> bool {
-    words(goal)
-        .iter()
-        .rev()
-        .find(|w| !TAIL_FILLERS.contains(&w.as_str()))
-        .is_none_or(|w| {
-            TALK_WORDS.contains(&w.as_str()) || TALK_ENDINGS.iter().any(|end| w.ends_with(end))
-        })
+    let words = words(goal);
+    !asks(&words)
+        && words
+            .iter()
+            .rev()
+            .find(|w| !TAIL_FILLERS.contains(&w.as_str()))
+            .is_none_or(|w| {
+                TALK_WORDS.contains(&w.as_str()) || TALK_ENDINGS.iter().any(|end| w.ends_with(end))
+            })
 }
 
 /// Whether the screen agent took `text`: a stop or a cancel for what it does, "kapan" to unload
-/// it, or a new goal. Anything else goes on to the other commands. A goal the wake word brought
+/// it, or a new goal, which changes the one of a running task. Anything else goes on to the other commands. A goal the wake word brought
 /// (`wake`) must not read as talk, so chatter that woke Nyx does not start the agent.
 pub fn heard(text: &str, wake: bool) -> bool {
     enum Now {
@@ -241,11 +289,15 @@ pub fn heard(text: &str, wake: bool) -> bool {
 }
 
 fn start(goal: &str) {
-    if !with(|s| matches!(s.stage, Stage::Idle)) {
-        return voice::show(NyxState::Error, "Ekranda zaten bir iş sürüyor.", true);
-    }
     if goal.chars().count() > MAX_GOAL || goal.chars().any(char::is_control) {
         return voice::show(NyxState::Error, "Bu hedef çok uzun.", true);
+    }
+    if with(|s| matches!(s.stage, Stage::Running { stopping: None })) {
+        return redirect(goal);
+    }
+    // One that is stopping takes nothing new.
+    if running() {
+        return voice::show(NyxState::Error, "Ekranda zaten bir iş sürüyor.", true);
     }
     if island::covered_now() {
         return voice::show(NyxState::Error, "Tam ekranda ekran ajanı çalışmaz.", true);
@@ -272,7 +324,36 @@ fn start(goal: &str) {
         s.last = Some(Instant::now());
     });
     ticking();
-    voice::show(NyxState::Thinking, "Ekran ajanı hazırlanıyor…", false);
+    tell("Ekran ajanı hazırlanıyor…".into());
+}
+
+/// Hands the running task what the user wants instead.
+fn redirect(goal: &str) {
+    let line = serde_json::json!({"cmd": "say", "text": goal}).to_string();
+    if !send(&line) {
+        return gone("Ekran ajanına ulaşılamadı.");
+    }
+    tell(format!("Tamam: {goal}"));
+}
+
+/// Shows what the running task does, and keeps it for [`line_back`].
+fn tell(line: String) {
+    voice::show(NyxState::Thinking, &line, false);
+    with(|s| s.line = line);
+}
+
+/// Puts the task's line back once the answer to another command left the pill empty.
+fn line_back(now: Instant) {
+    if voice::occupied() {
+        return with(|s| s.empty = None);
+    }
+    let line = with(|s| {
+        let since = *s.empty.get_or_insert(now);
+        (now.duration_since(since) >= EMPTY).then(|| s.line.clone())
+    });
+    if let Some(line) = line {
+        voice::show(NyxState::Thinking, &line, false);
+    }
 }
 
 /// Starts the child with its output read on a thread.
@@ -420,12 +501,12 @@ fn on_event(event: Event) {
             };
             island::task(Some(n as f32 / of as f32));
             if !with(|s| matches!(s.stage, Stage::Asking { .. })) {
-                voice::show(NyxState::Thinking, &line, false);
+                tell(line);
             }
         }
         Event::Note { text } => {
             if running() {
-                voice::show(NyxState::Thinking, &text, false);
+                tell(text);
             }
         }
         Event::Ask { id, text } => ask(id, &text),
@@ -589,6 +670,7 @@ fn tick() {
         Answer(u32, bool, &'static str),
         Kill,
         Hung,
+        Line,
         Stop,
     }
     let now = Instant::now();
@@ -612,7 +694,7 @@ fn tick() {
         {
             Next::Hung
         }
-        Stage::Running { .. } => Next::Nothing,
+        Stage::Running { .. } => Next::Line,
         Stage::Idle => Next::Stop,
     });
     match next {
@@ -624,6 +706,7 @@ fn tick() {
             voice::show(NyxState::Happy, "Ekran ajanı durduruldu.", true);
         }
         Next::Hung => gone("Ekran ajanı yanıt vermedi; durduruldu."),
+        Next::Line => line_back(now),
         Next::Stop => TICKER.with(Timer::stop),
     }
 }
@@ -681,7 +764,11 @@ mod tests {
             goal("  ekranda   hesap makinesini aç "),
             Some("hesap makinesini aç")
         );
+        assert_eq!(goal("Ekranda ne yazıyor?"), Some("ne yazıyor"));
+        assert_eq!(goal("ekrandaki hata ne diyor"), Some("hata ne diyor"));
         for no in [
+            "ekrandaki",
+            "ekrandaki yazı",
             "ekranda",
             "ekranda ara",
             "ekranı kilitle",
@@ -747,6 +834,18 @@ mod tests {
             "sayfayı aşağı kaydır",
             "bunu özetle",
             "bunu kaydetsene",
+            "ne yazıyor",
+            "hata ne diyor",
+            "ne var",
+            "neler oluyor",
+            "kaydet düğmesi nerede",
+            "kaydet düğmesi nerede duruyor",
+            "hangi dosyalar görünüyor",
+            "hata var mı",
+            "dosya silindi mi acaba",
+            "video oynuyor mu",
+            "bu düğme görünüyor mü",
+            "uyarı var mıydı",
         ] {
             assert!(!talk(goal), "{goal}");
         }
@@ -756,6 +855,9 @@ mod tests {
             "bir şey var ya",
             "dosyayı sildi",
             "lütfen",
+            "ne güzel bir şey var",
+            "ne kadar komik oynuyor",
+            "nefis bir oyun oynuyor",
         ] {
             assert!(talk(chatter), "{chatter}");
         }
@@ -843,7 +945,35 @@ mod tests {
         assert!(!heard("sesi kıs", false), "other commands still work");
         assert!(heard("dur", false));
         reset();
+        with(|s| s.stage = Stage::Running { stopping: None });
+        assert!(!heard("ekranda çok güzel bir şey var", true), "talk");
+        assert!(with(|s| matches!(s.stage, Stage::Running { .. })));
+        assert!(heard("ekranda kırmızı olanı seç", true));
+        // It went to the child, which this test does not have, so the task ends.
+        assert!(with(|s| matches!(s.stage, Stage::Idle)));
+        reset();
         assert!(!heard("kapan", false), "nothing to unload");
+        reset();
+    }
+
+    #[test]
+    fn a_task_s_line_comes_back_after_another_command() {
+        reset();
+        voice::show(NyxState::Idle, "", false);
+        with(|s| {
+            s.stage = Stage::Running { stopping: None };
+            s.line = "3/15 · kaydır 3".into();
+        });
+        let now = Instant::now();
+        line_back(now);
+        assert!(!voice::occupied(), "a second click may still listen");
+        line_back(now + EMPTY);
+        assert!(voice::occupied(), "the line is back");
+        // The pill filled and emptied again: the wait starts over.
+        line_back(now + EMPTY);
+        voice::show(NyxState::Idle, "", false);
+        line_back(now + EMPTY * 2);
+        assert!(!voice::occupied());
         reset();
     }
 
