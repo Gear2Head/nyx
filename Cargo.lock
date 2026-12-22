@@ -3202,6 +3202,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nyx-talk"
+version = "0.1.0"
+dependencies = [
+ "nyx-intent",
+ "nyx-voice",
+ "serde_json",
+]
+
+[[package]]
 name = "nyx-tts"
 version = "0.1.0"
 dependencies = [
