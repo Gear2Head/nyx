@@ -46,6 +46,18 @@ pub fn check_root(text: &str) -> Result<PathBuf, String> {
         .and_then(|real| nyx_kubra::root::plain(&real))
 }
 
+/// The chosen folder `root` by its plain path, refused once a link took its place and leads
+/// somewhere the user did not choose.
+pub(crate) fn unmoved(root: &Path) -> Result<PathBuf, String> {
+    use nyx_kubra::root::inside;
+    let real = check_root(&root.to_string_lossy())?;
+    if inside(&real, root) && inside(root, &real) {
+        Ok(real)
+    } else {
+        Err("Bu klasörün yerinde artık bir bağlantı var; Ayarlar'dan yeniden ekle.".into())
+    }
+}
+
 /// A fresh folder for a test under the build folder, removed at its end: the temp folder is
 /// inside AppData, which is never a root.
 #[cfg(test)]

@@ -10,6 +10,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::SystemTime,
 };
 
 use ignore::{DirEntry, WalkBuilder};
@@ -57,8 +58,13 @@ pub(crate) struct Entry {
 pub struct Finder {
     pub(crate) roots: Vec<PathBuf>,
     pub(crate) entries: Vec<Entry>,
+    /// The folders asked for and when each was made, to see one come, go or be replaced.
+    chosen: Vec<PathBuf>,
+    made: Vec<Option<SystemTime>>,
     /// A name changed since the last walk.
     stale: Arc<AtomicBool>,
+    /// A chosen folder was removed or could not be watched on; its watch is over.
+    lost: Arc<AtomicBool>,
     /// None when Windows refused to watch; every question then walks again.
     watcher: Option<RecommendedWatcher>,
 }
@@ -67,11 +73,13 @@ impl Finder {
     /// Indexes `roots`, at most [`MAX_ROOTS`]; one that is gone, not allowed or inside another
     /// is left out.
     pub fn new(roots: &[PathBuf]) -> Self {
+        // Read first, so a change from here on is seen at the next question.
+        let made = made(roots);
         let mut kept: Vec<PathBuf> = Vec::new();
         let mut real: Vec<PathBuf> = roots
             .iter()
             .take(MAX_ROOTS)
-            .filter_map(|root| crate::check_root(&root.to_string_lossy()).ok())
+            .filter_map(|root| crate::unmoved(root).ok())
             .collect();
         // Outer folders first, so the inner ones are seen as inside.
         real.sort_by_key(|root| root.components().count());
@@ -82,11 +90,15 @@ impl Finder {
         }
         // Watched before the walk, so a change during it is not missed.
         let stale = Arc::new(AtomicBool::new(false));
-        let watcher = watch(&kept, stale.clone()).ok();
+        let lost = Arc::new(AtomicBool::new(false));
+        let watcher = watch(&kept, stale.clone(), lost.clone()).ok();
         let mut finder = Self {
             roots: kept,
             entries: Vec::new(),
+            chosen: roots.to_vec(),
+            made,
             stale,
+            lost,
             watcher,
         };
         finder.walk();
@@ -98,9 +110,12 @@ impl Finder {
         self.roots.iter().any(|r| r == root)
     }
 
-    /// Walks again if a name changed since the last time.
+    /// Walks again if a name changed since the last time, and starts anew if a chosen folder
+    /// came, went or was replaced, as its watch does not follow.
     pub fn refresh(&mut self) {
-        if self.stale.swap(false, Ordering::AcqRel) || self.watcher.is_none() {
+        if self.lost.load(Ordering::Acquire) || made(&self.chosen) != self.made {
+            *self = Self::new(&std::mem::take(&mut self.chosen));
+        } else if self.stale.swap(false, Ordering::AcqRel) || self.watcher.is_none() {
             self.walk();
         }
     }
@@ -185,9 +200,25 @@ pub(crate) fn words(name: &str) -> Vec<String> {
         .collect()
 }
 
-fn watch(roots: &[PathBuf], stale: Arc<AtomicBool>) -> notify::Result<RecommendedWatcher> {
+fn made(roots: &[PathBuf]) -> Vec<Option<SystemTime>> {
+    let made = |root: &PathBuf| root.metadata().and_then(|m| m.created()).ok();
+    roots.iter().take(MAX_ROOTS).map(made).collect()
+}
+
+fn watch(
+    roots: &[PathBuf],
+    stale: Arc<AtomicBool>,
+    lost: Arc<AtomicBool>,
+) -> notify::Result<RecommendedWatcher> {
     let tops = roots.to_vec();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
+        let over = event.as_ref().map_or(true, |event| {
+            matches!(event.kind, EventKind::Remove(_))
+                && event.paths.iter().any(|path| tops.contains(path))
+        });
+        if over {
+            lost.store(true, Ordering::Release);
+        }
         // An error may stand for changes that were lost.
         if event.map_or(true, |event| renames(&event, &tops)) {
             stale.store(true, Ordering::Release);
@@ -287,6 +318,39 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
             finder.refresh();
         }
+    }
+
+    #[test]
+    fn a_root_that_goes_and_comes_back_is_indexed_and_watched_again() {
+        let temp = Temp::new("comeback");
+        let root = temp.root("kök", &["eski.txt"]);
+        let mut finder = Finder::new(std::slice::from_ref(&root));
+        let until_found = |finder: &mut Finder, name: &str| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !rels(finder).contains(&name) {
+                assert!(Instant::now() < until, "{name} was never seen");
+                std::thread::sleep(Duration::from_millis(20));
+                finder.refresh();
+            }
+        };
+        fs::remove_dir_all(&root).unwrap();
+        finder.refresh();
+        assert!(finder.entries.iter().all(|e| e.rel != "eski.txt"));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("bir.txt"), "x").unwrap();
+        until_found(&mut finder, "bir.txt");
+        fs::write(root.join("iki.txt"), "x").unwrap();
+        until_found(&mut finder, "iki.txt");
+        // One that was not there at the start, such as a stick put in later.
+        let late = temp.0.join("geç");
+        fs::create_dir(&late).unwrap();
+        let late = crate::check_root(&late.to_string_lossy()).unwrap();
+        fs::remove_dir(&late).unwrap();
+        let mut finder = Finder::new(std::slice::from_ref(&late));
+        assert!(finder.roots.is_empty());
+        fs::create_dir(&late).unwrap();
+        fs::write(late.join("üç.txt"), "x").unwrap();
+        until_found(&mut finder, "üç.txt");
     }
 
     #[test]

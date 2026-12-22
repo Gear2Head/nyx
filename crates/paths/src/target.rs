@@ -4,20 +4,22 @@
 use std::{
     fs,
     io::ErrorKind,
+    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
 use nyx_kubra::root::{confine, inside, names, plain, real_root, recheck};
 
-use crate::Hit;
+use crate::{Hit, unmoved};
 
 /// Files that open in their own app. Anything whose app could run what is in it, a script, a
-/// web page or a program, is left out and only shown in its folder.
+/// web page or a program, is left out and only shown in its folder; so are `xml`, which opens in
+/// the browser and may hold a script, and `jsx`, which Adobe's apps run.
 const OPENABLE: &[&str] = &[
-    "txt", "md", "log", "csv", "json", "toml", "yaml", "yml", "ini", "xml", "css", "scss", "less",
-    "rs", "ts", "tsx", "jsx", "sql", "slint", "c", "h", "cpp", "hpp", "cs", "java", "kt", "go",
-    "pdf", "docx", "xlsx", "pptx", "odt", "ods", "png", "jpg", "jpeg", "gif", "webp", "bmp", "mp3",
-    "wav", "flac", "ogg", "m4a", "mp4", "mkv", "webm", "mov",
+    "txt", "md", "log", "csv", "json", "toml", "yaml", "yml", "ini", "css", "scss", "less", "rs",
+    "ts", "tsx", "sql", "slint", "c", "h", "cpp", "hpp", "cs", "java", "kt", "go", "pdf", "docx",
+    "xlsx", "pptx", "odt", "ods", "png", "jpg", "jpeg", "gif", "webp", "bmp", "mp3", "wav", "flac",
+    "ogg", "m4a", "mp4", "mkv", "webm", "mov",
 ];
 /// Files that are valid when empty and never run on a double click.
 const CREATABLE: &[&str] = &[
@@ -44,6 +46,7 @@ pub enum Opened {
 
 /// The path to open for `hit`.
 pub fn open(hit: &Hit) -> Result<Opened, String> {
+    unmoved(&hit.root)?;
     // Links are resolved here, so the real file's extension counts, not the link's.
     let path = confine(&hit.root, &hit.rel)?;
     if path.is_dir() || listed(&path, OPENABLE) {
@@ -74,8 +77,10 @@ pub fn create(parent: &Hit, name: &str, folder: bool) -> Result<PathBuf, String>
     if !folder && !listed(Path::new(last), CREATABLE) {
         return Err("Bu türde dosya oluşturmam.".into());
     }
+    unmoved(&parent.root)?;
     let root = real_root(&parent.root)?;
     let mut at = confine(&parent.root, &parent.rel)?;
+    let mut _held = hold(&parent.root, &at)?;
     for part in before {
         at.push(part);
         // One at a time, so a link on the way is resolved before anything is made behind it.
@@ -84,6 +89,7 @@ pub fn create(parent: &Hit, name: &str, folder: bool) -> Result<PathBuf, String>
         if !inside(&root, &at) {
             return Err("Kök klasörün dışına çıkılamaz.".into());
         }
+        _held = hold(&parent.root, &at)?;
     }
     at.push(last);
     // Both fail on anything that exists, also when it appears just now.
@@ -94,6 +100,22 @@ pub fn create(parent: &Hit, name: &str, folder: bool) -> Result<PathBuf, String>
     }
     recheck(&parent.root, &at)?;
     plain(&at)
+}
+
+/// Keeps the real folder `dir` inside `root` where it is until the answer is dropped: neither it
+/// nor a folder above it can be renamed, removed or swapped for a link between check and use.
+fn hold(root: &Path, dir: &Path) -> Result<fs::File, String> {
+    const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(SHARE_READ_WRITE)
+        .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
+        .open(dir)
+        .map_err(|e| format!("Oluşturamadım: {e}"))?;
+    recheck(root, dir)?;
+    Ok(held)
 }
 
 fn listed(path: &Path, list: &[&str]) -> bool {
@@ -266,5 +288,180 @@ mod tests {
             "refused, not renamed"
         );
         assert_eq!(file_name(&["md"]), "md.txt");
+    }
+
+    #[test]
+    fn more_ways_out_of_the_root_are_closed() {
+        let temp = Temp::new("ways-out");
+        let outside = temp.root("dış", &["sır.txt"]);
+        let root = temp.root("kök", &["not.txt", "kur.exe", "Uzun Klasör Adı/"]);
+        let top = hit(&root, "");
+        for name in [
+            "a.txt:evil.exe",
+            "a.txt::$DATA",
+            "a.exe:b.txt",
+            "C:foo.txt",
+            "NUL.txt",
+            "con.tar.txt",
+            "AUX .txt",
+            "COM¹.txt",
+            "CONOUT$.txt",
+            "a.exe.",
+            "a.exe ",
+            "a./b.txt",
+            "a /b.txt",
+            "//?/C:/yeni.txt",
+            "//./NUL",
+            r"\??\C:\yeni.txt",
+            "\u{202e}txt.exe",
+            "a.tхt",
+            "a.txt\u{202e}exe",
+        ] {
+            assert!(create(&top, name, false).is_err(), "{name:?}");
+        }
+        // Look-alike dots and slashes are letters to Windows: the entry stays inside.
+        for name in ["․․", "．．", "．．／dış", "..․", "…"] {
+            if let Ok(made) = create(&top, name, true) {
+                assert_eq!(
+                    made.canonicalize().unwrap().parent(),
+                    root.canonicalize().ok().as_deref()
+                );
+            }
+        }
+        // A Turkish I is another letter, not another case, so nothing is taken for the root.
+        assert!(!inside(Path::new(r"C:\kIz"), Path::new(r"C:\kız\a")));
+        assert!(!inside(Path::new(r"C:\kök"), Path::new(r"C:\kök2\a")));
+        // A short name leads to its long one, or nowhere.
+        if let Ok(made) = create(&top, "UZUNKL~1/a", true) {
+            assert!(made.starts_with(&root), "{made:?}");
+        }
+        // A link made after the index was built, also as the entry itself.
+        let old = Hit {
+            root: root.clone(),
+            rel: "sonra".into(),
+        };
+        fs::create_dir(root.join("sonra")).unwrap();
+        fs::remove_dir(root.join("sonra")).unwrap();
+        junction(&root.join("sonra"), &outside);
+        assert!(open(&old).is_err());
+        assert!(create(&old, "a", true).is_err());
+        assert!(create(&top, "sonra/a", true).is_err());
+        assert!(create(&top, "sonra", true).is_err());
+        // A dangling link is an entry too: nothing is made where it points.
+        let gone = outside.join("yok");
+        fs::create_dir(&gone).unwrap();
+        junction(&root.join("boş"), &gone);
+        fs::remove_dir(&gone).unwrap();
+        assert!(create(&top, "boş", true).is_err());
+        assert!(create(&top, "boş/a", true).is_err());
+        // Links to files need a right the tests may not have.
+        if std::os::windows::fs::symlink_file(root.join("kur.exe"), root.join("masum.txt")).is_ok()
+        {
+            assert_eq!(
+                open(&hit(&root, "masum.txt")),
+                Ok(Opened::Folder(root.clone()))
+            );
+            std::os::windows::fs::symlink_file(outside.join("yeni.txt"), root.join("yeni.txt"))
+                .unwrap();
+            assert!(create(&top, "yeni.txt", false).is_err());
+        }
+        // Longer than Windows takes without its long form.
+        let mut at = top.clone();
+        for _ in 0..4 {
+            let name = "u".repeat(60);
+            create(&at, &name, true).unwrap();
+            at.rel = if at.rel.is_empty() {
+                name
+            } else {
+                format!("{}\\{name}", at.rel)
+            };
+        }
+        let deep = create(&at, "a.txt", false);
+        assert!(deep.as_ref().is_err() || deep.unwrap().starts_with(&root));
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_root_swapped_for_a_link_is_no_root() {
+        let temp = Temp::new("swapped-root");
+        let outside = temp.root("dış", &["sır.txt"]);
+        let root = temp.root("kök", &["sır.txt"]);
+        fs::remove_dir_all(&root).unwrap();
+        junction(&root, &outside);
+        assert!(open(&hit(&root, "sır.txt")).is_err());
+        assert!(create(&hit(&root, ""), "a", true).is_err());
+        let finder = crate::Finder::new(std::slice::from_ref(&root));
+        assert_eq!(finder.find("sır", crate::Want::Any), crate::Found::Nothing);
+        // The same folder in other letters of case is still it.
+        let lower = PathBuf::from(outside.to_string_lossy().to_ascii_lowercase());
+        assert_eq!(crate::unmoved(&lower), Ok(outside));
+    }
+
+    #[test]
+    fn what_a_browser_or_a_script_host_runs_only_shows_its_folder() {
+        let temp = Temp::new("runs");
+        let bad = [
+            "exe",
+            "bat",
+            "cmd",
+            "com",
+            "ps1",
+            "psm1",
+            "vbs",
+            "vbe",
+            "js",
+            "jse",
+            "wsf",
+            "wsh",
+            "lnk",
+            "url",
+            "scr",
+            "msi",
+            "hta",
+            "jar",
+            "py",
+            "pyw",
+            "pif",
+            "cpl",
+            "msc",
+            "reg",
+            "chm",
+            "html",
+            "svg",
+            "xml",
+            "jsx",
+            "appref-ms",
+            "docm",
+            "xlsm",
+            "settingcontent-ms",
+        ];
+        let files: Vec<String> = bad.iter().map(|e| format!("rapor.txt.{e}")).collect();
+        let root = temp.root("kök", &files.iter().map(String::as_str).collect::<Vec<_>>());
+        for file in &files {
+            assert_eq!(
+                open(&hit(&root, file)),
+                Ok(Opened::Folder(root.clone())),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_held_folder_cannot_be_swapped() {
+        let temp = Temp::new("held");
+        let root = temp.root("kök", &["a/b/"]);
+        let real = root.canonicalize().unwrap();
+        let held = hold(&root, &real.join(r"a\b")).unwrap();
+        for part in [r"a\b", "a"] {
+            assert!(
+                fs::rename(root.join(part), root.join("x")).is_err(),
+                "{part}"
+            );
+        }
+        assert!(fs::remove_dir(root.join(r"a\b")).is_err());
+        fs::File::create_new(root.join(r"a\b\c.txt")).unwrap();
+        drop(held);
+        fs::rename(root.join("a"), root.join("x")).unwrap();
+        assert!(hold(&root, &real.join("a")).is_err(), "gone");
     }
 }

@@ -92,9 +92,18 @@ pub fn roots() -> Vec<PathBuf> {
     lock(&ROOTS).clone()
 }
 
-/// Uses `roots` from now on; the next command builds their index, and none of them ends it.
+/// Uses `roots` from now on; the next command builds their index. The old one and its watch end
+/// now, on a thread, as a command may still be building it.
 pub fn set_roots(roots: Vec<PathBuf>) {
     *lock(&ROOTS) = roots;
+    // Without the thread the next command ends it.
+    let _ = std::thread::Builder::new()
+        .name("nyx-paths".into())
+        .spawn(|| {
+            let mut finder = lock(&FINDER);
+            let now = self::roots();
+            finder.take_if(|(built, _)| *built != now);
+        });
 }
 
 /// `roots` with the folder `text` names, or why it cannot be one.
@@ -352,7 +361,13 @@ mod tests {
         assert_eq!(heard("odadaki ışığı aç"), None);
         assert_eq!(heard("src içindeki dashboard css'i sil"), None);
 
+        assert!(lock(&FINDER).is_some());
         set_roots(Vec::new());
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while lock(&FINDER).is_some() {
+            assert!(std::time::Instant::now() < until, "the index was kept");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert!(run(picked, 9).is_err(), "the folder was removed meanwhile");
         let _ = std::fs::remove_dir_all(&dir);
     }
