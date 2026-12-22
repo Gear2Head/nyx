@@ -214,6 +214,16 @@ fn values(reading: Reading) -> [Option<f64>; 5] {
     ]
 }
 
+/// What a look brings.
+#[derive(Debug, PartialEq)]
+enum Line {
+    /// The welcome with the briefing.
+    Welcome,
+    /// The welcome in the quiet hours, to be read.
+    Silent,
+    Warning(String),
+}
+
 struct Watcher {
     /// When the look now is, in seconds since Nyx started, sleep included.
     at: u32,
@@ -273,6 +283,29 @@ impl Watcher {
         free && !prefs.hushed(now.hour) && self.count.1 < prefs.per_day.min(MAX_PER_DAY)
     }
 
+    /// The last look with input, while the next one with input makes the user at work.
+    fn lately(&self) -> Option<u32> {
+        self.moved
+            .filter(|look| self.at.saturating_sub(*look) <= STEADY)
+    }
+
+    /// Seconds the user was not at work before the look at `until`.
+    fn away(&self, until: u32) -> u32 {
+        self.active
+            .map_or(AWAY, |active| until.saturating_sub(active))
+    }
+
+    fn fits(&self, away: u32, prefs: Alerts, now: clock::Now) -> bool {
+        welcome(away, now.hour, self.count.2, day(now), prefs.greet)
+    }
+
+    /// Whether a welcome waits, or comes if the input just seen goes on. Its briefing tells what a
+    /// warning would, so the warnings wait for it.
+    fn expects(&self, prefs: Alerts, now: clock::Now) -> bool {
+        let comes = |look| self.fits(self.away(look), prefs, now);
+        self.back.is_some() || self.lately().is_some_and(comes)
+    }
+
     /// Whether to welcome the user now; `moved` says this look saw an input. Only input that goes
     /// on ends an absence, as a single one may be Nyx's own, and only once the session is `open`:
     /// who touches the lock screen is not back before it is unlocked. The quiet hours do not hold
@@ -289,22 +322,22 @@ impl Watcher {
         free: bool,
     ) -> bool {
         let at = self.at;
-        let near = |look: &u32| at.saturating_sub(*look) <= STEADY;
-        let mut away = 0;
-        if moved
-            && let Some(first) = self.moved.replace(at).filter(near)
-            && open
-        {
-            away = self
-                .active
-                .map_or(AWAY, |active| first.saturating_sub(active));
-            self.active = Some(at);
+        let mut returned = false;
+        if moved {
+            let first = self.lately();
+            self.moved = Some(at);
+            if let Some(first) = first
+                && open
+            {
+                returned = self.fits(self.away(first), prefs, now);
+                self.active = Some(at);
+            }
         }
-        let waits = self.back.filter(|until| at <= *until);
-        let there = self.moved.as_ref().is_some_and(near);
-        let gone = if waits.is_some() { AWAY } else { away };
-        self.back = welcome(gone, now.hour, self.count.2, day(now), prefs.greet)
-            .then(|| waits.unwrap_or(at + HOLD));
+        let waits = self
+            .back
+            .filter(|until| at <= *until && self.fits(AWAY, prefs, now));
+        self.back = waits.or(returned.then_some(at + HOLD));
+        let there = self.lately().is_some();
         let loud = Alerts {
             quiet: false,
             ..prefs
@@ -316,6 +349,30 @@ impl Watcher {
         self.count.1 += 1;
         self.count.2 = Some(day(now));
         true
+    }
+
+    /// The line of this look, at most one.
+    fn tell(
+        &mut self,
+        moved: bool,
+        open: bool,
+        reading: Reading,
+        prefs: Alerts,
+        now: clock::Now,
+        free: bool,
+    ) -> Option<Line> {
+        if !self.welcomes(moved, open, prefs, now, free) {
+            let free = free && !self.expects(prefs, now);
+            return self.step(reading, prefs, now, free).map(Line::Warning);
+        }
+        Some(if prefs.hushed(now.hour) {
+            // The values are not told here, so their warnings stay owed.
+            self.step(reading, prefs, now, false);
+            Line::Silent
+        } else {
+            self.briefed(reading);
+            Line::Welcome
+        })
     }
 
     /// The welcome's briefing told what `reading` holds, so no warning repeats it.
@@ -441,43 +498,30 @@ saklanır.";
         // With the warnings off all is followed the same but not told, so turning them on brings no
         // old news.
         let now = clock::now();
-        let hushed = prefs.hushed(now.hour);
         // In the quiet hours only the island is left to say anything.
-        let free = free && prefs.on && (island::enabled() || !hushed);
+        let free = free && prefs.on && (island::enabled() || !prefs.hushed(now.hour));
         state.watcher.look(state.started.elapsed().as_secs() as u32);
         let input = system::last_input();
         let moved = system::away(state.input, input) >= APART;
         state.input = input.or(state.input);
         let reading = reading(state.sampler.as_mut());
-        let welcome = state.watcher.welcomes(moved, open, prefs, now, free);
-        let silent = welcome && hushed;
-        let line = if silent {
-            // The values are not told here, so their warnings stay owed.
-            state.watcher.step(reading, prefs, now, false);
-            invitation(now.hour)
-        } else if welcome {
-            state.watcher.briefed(reading);
-            // Without the weather: nothing goes to the network unasked.
-            briefing(now, timer::waiting(), reading)
-        } else {
-            state.watcher.step(reading, prefs, now, free)?
-        };
-        let good = welcome || line == ONLINE_AGAIN;
-        let mood = if good {
-            NyxState::Happy
-        } else {
-            NyxState::Error
-        };
-        Some((mood, line, silent, state.watcher.count))
+        let line = state.watcher.tell(moved, open, reading, prefs, now, free)?;
+        Some((line, now, reading, state.watcher.count))
     });
-    if let Some((mood, line, silent, count)) = line {
-        // Unsaved, the count still holds until Nyx is restarted.
-        let _ = island::write(|prefs| prefs.alerted = Some(count));
-        if silent {
-            show_silently(&line);
-        } else {
-            voice::show(mood, &line, true);
+    let Some((line, now, reading, count)) = line else {
+        return;
+    };
+    // Unsaved, the count still holds until Nyx is restarted.
+    let _ = island::write(|prefs| prefs.alerted = Some(count));
+    match line {
+        // Without the weather: nothing goes to the network unasked.
+        Line::Welcome => {
+            let line = briefing(now, timer::waiting(), reading);
+            voice::show(NyxState::Happy, &line, true);
         }
+        Line::Silent => show_silently(&invitation(now.hour)),
+        Line::Warning(line) if line == ONLINE_AGAIN => voice::show(NyxState::Happy, &line, true),
+        Line::Warning(line) => voice::show(NyxState::Error, &line, true),
     }
 }
 
@@ -1165,6 +1209,59 @@ mod tests {
         assert!(said.starts_with("Diskte yer"), "{said}");
         let said = w.step(low(20), prefs, at(1, 8), true).unwrap();
         assert!(said.starts_with("Pil azalıyor"), "{said}");
+    }
+
+    #[test]
+    fn a_warning_waits_for_the_welcome_that_would_tell_it() {
+        let prefs = Alerts::default();
+        // The disk filled up in the night; each look by its second, input and whether Nyx is free.
+        let after = |prefs: Alerts, hour, looks: &[(u32, bool, bool)]| {
+            let full = Reading {
+                free: Some(5 << 30),
+                ..Reading::default()
+            };
+            let mut w = Watcher::new(Count::default());
+            assert_eq!(w.tell(false, true, full, prefs, at(1, 3), true), None);
+            let mut said = Vec::new();
+            for &(second, moved, free) in looks {
+                w.look(second);
+                said.push(w.tell(moved, true, full, prefs, at(1, hour), free));
+            }
+            said
+        };
+        let warning = || {
+            Some(Line::Warning(
+                "Diskte yer azalıyor, 5 gigabayt kaldı.".into(),
+            ))
+        };
+        let (come, stay) = ((30_000, true, true), (30_030, true, true));
+        // Told once, in the briefing.
+        assert_eq!(
+            after(prefs, 8, &[come, stay, (30_060, true, true)]),
+            [None, Some(Line::Welcome), None]
+        );
+        // In the quiet hours nothing told it, so it still comes after them.
+        assert_eq!(after(prefs, 7, &[come, stay])[1], Some(Line::Silent));
+        // The welcome found no moment and was dropped.
+        let late = 30_030 + HOLD;
+        let looks = [
+            come,
+            (30_030, true, false),
+            (30_150, false, true),
+            (late, false, true),
+            (late + 30, false, true),
+        ];
+        assert_eq!(after(prefs, 8, &looks), [None, None, None, None, warning()]);
+        // A lone nudge brings no welcome.
+        let looks = [come, (30_090, false, true), (30_120, false, true)];
+        assert_eq!(after(prefs, 8, &looks), [None, None, warning()]);
+        // Where no welcome can come, nothing waits for one.
+        let off = Alerts {
+            greet: false,
+            ..prefs
+        };
+        assert_eq!(after(off, 8, &[come]), [warning()]);
+        assert_eq!(after(prefs, 12, &[come]), [warning()]);
     }
 
     #[test]
