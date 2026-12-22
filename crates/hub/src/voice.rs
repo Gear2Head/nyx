@@ -2096,6 +2096,23 @@ mod tests {
     }
 
     #[test]
+    fn no_warning_starts_while_she_listens_answers_or_asks() {
+        reset();
+        assert!(!occupied());
+        for heard in [State::Listening, State::Processing] {
+            with(|s| s.heard = Some(heard));
+            assert!(occupied());
+        }
+        reset();
+        with(|s| s.mood = Some(NyxState::Thinking));
+        assert!(occupied());
+        reset();
+        with(|s| s.dialog = next_dialog(None, "ışığı"));
+        assert!(occupied());
+        reset();
+    }
+
+    #[test]
     fn a_question_that_cannot_be_listened_to_ends_the_dialog() {
         reset();
         with(|s| {

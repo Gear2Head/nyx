@@ -101,23 +101,25 @@ struct Reading {
     heat: Option<u32>,
 }
 
+/// A day and how many warnings it had; kept in `hub.json`, so a restart does not start the
+/// day's cap over.
+pub type Count = ((i32, u32, u32), u8);
+
 struct Watcher {
     /// Free GB, used memory percent and °C.
     alarms: [Alarm; 3],
-    day: (i32, u32, u32),
-    said: u8,
+    count: Count,
 }
 
 impl Watcher {
-    const fn new() -> Self {
+    const fn new(count: Count) -> Self {
         Self {
             alarms: [
                 Alarm::new(10.0, 15.0),
                 Alarm::new(92.0, 85.0),
                 Alarm::new(85.0, 78.0),
             ],
-            day: (0, 0, 0),
-            said: 0,
+            count,
         }
     }
 
@@ -130,9 +132,8 @@ impl Watcher {
         free: bool,
     ) -> Option<String> {
         let day = (now.year, now.month, now.day);
-        if self.day != day {
-            self.day = day;
-            self.said = 0;
+        if self.count.0 != day {
+            self.count = (day, 0);
         }
         let gb = reading.free.map(|b| b as f64 / GB);
         let values = [gb, reading.ram.map(f64::from), reading.heat.map(f64::from)];
@@ -144,12 +145,11 @@ impl Watcher {
             }
         }
         let (i, value) = owed?;
-        // shortcut: the count lives in memory, so a restart starts today's over.
-        if !free || prefs.hushed(now.hour) || self.said >= prefs.per_day.min(MAX_PER_DAY) {
+        if !free || prefs.hushed(now.hour) || self.count.1 >= prefs.per_day.min(MAX_PER_DAY) {
             return None;
         }
         self.alarms[i].told = true;
-        self.said += 1;
+        self.count.1 += 1;
         Some(match i {
             0 => format!("Diskte yer azalıyor, {value:.0} gigabayt kaldı."),
             1 => format!("Bellek doluyor, yüzde {value:.0} kullanımda."),
@@ -173,10 +173,11 @@ thread_local! {
 pub fn start(prefs: PathBuf) {
     // A sampler that cannot start leaves disk and memory unwatched; the island says why.
     let sampler = Sampler::new().ok();
+    let count = HubPrefs::load(&prefs).alerted.unwrap_or_default();
     STATE.set(Some(State {
         prefs,
         sampler,
-        watcher: Watcher::new(),
+        watcher: Watcher::new(count),
     }));
     TICK.with(|t| t.start(TimerMode::Repeated, EVERY, tick));
 }
@@ -208,9 +209,12 @@ fn tick() {
             return None;
         }
         let reading = reading(state.sampler.as_mut());
-        state.watcher.step(reading, prefs, clock::now(), free)
+        let line = state.watcher.step(reading, prefs, clock::now(), free)?;
+        Some((line, state.watcher.count))
     });
-    if let Some(line) = line {
+    if let Some((line, count)) = line {
+        // Unsaved, the count still holds until Nyx is restarted.
+        let _ = island::write(|prefs| prefs.alerted = Some(count));
         voice::show(NyxState::Error, &line, true);
     }
 }
@@ -320,7 +324,7 @@ mod tests {
 
     #[test]
     fn a_warning_is_given_once_until_the_value_recovers() {
-        let mut w = Watcher::new();
+        let mut w = Watcher::new(Count::default());
         let prefs = Alerts::default();
         assert_eq!(w.step(hot(84), prefs, at(1, 12), true), None);
         assert!(w.step(hot(85), prefs, at(1, 12), true).is_some());
@@ -375,12 +379,12 @@ mod tests {
             .hushed(0)
         );
 
-        let mut w = Watcher::new();
+        let mut w = Watcher::new(Count::default());
         assert_eq!(w.step(hot(90), prefs, at(1, 2), true), None, "night");
         assert_eq!(w.step(hot(90), prefs, at(1, 12), false), None, "busy");
         assert!(w.step(hot(90), prefs, at(1, 12), true).is_some(), "kept");
         // One that recovers while held is dropped.
-        let mut w = Watcher::new();
+        let mut w = Watcher::new(Count::default());
         assert_eq!(w.step(hot(90), prefs, at(1, 2), true), None);
         assert_eq!(w.step(hot(60), prefs, at(1, 12), true), None);
     }
@@ -396,7 +400,7 @@ mod tests {
             ram: Some(99.0),
             heat: None,
         };
-        let mut w = Watcher::new();
+        let mut w = Watcher::new(Count::default());
         assert!(
             w.step(all, prefs, at(1, 12), true)
                 .unwrap()
@@ -405,6 +409,45 @@ mod tests {
         assert_eq!(w.step(all, prefs, at(1, 13), true), None);
         let next = w.step(all, prefs, at(2, 12), true).unwrap();
         assert!(next.contains("Bellek"), "{next}");
+        // A restart goes on with the day's count, as `hub.json` keeps it.
+        let kept = HubPrefs {
+            alerted: Some(w.count),
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&kept).unwrap();
+        let back: HubPrefs = serde_json::from_str(&text).unwrap();
+        let mut w = Watcher::new(back.alerted.unwrap());
+        assert_eq!(w.step(all, prefs, at(2, 13), true), None);
+        assert!(w.step(all, prefs, at(3, 12), true).is_some());
+    }
+
+    #[test]
+    fn odd_choices_and_clock_changes_never_flood() {
+        // Hours and caps a hand-edited file may hold.
+        let odd = Alerts {
+            from: 99,
+            to: 200,
+            per_day: 255,
+            ..Alerts::default()
+        };
+        let mut w = Watcher::new(Count::default());
+        let mut said = 0;
+        for minute in 0..200 {
+            let heat = if minute % 2 == 0 { 90 } else { 60 };
+            said += u8::from(w.step(hot(heat), odd, at(1, 12), true).is_some());
+        }
+        assert_eq!(said, MAX_PER_DAY);
+        // Still hot when the clock goes back a day: told is told.
+        let mut w = Watcher::new(Count::default());
+        assert!(
+            w.step(hot(90), Alerts::default(), at(2, 12), true)
+                .is_some()
+        );
+        assert_eq!(w.step(hot(90), Alerts::default(), at(1, 12), true), None);
+        let bad: HubPrefs =
+            serde_json::from_str(r#"{"alerts": {"from": -1}, "alerted": "x", "memory": true}"#)
+                .unwrap();
+        assert!(bad.alerts == Alerts::default() && bad.alerted.is_none() && bad.memory);
     }
 
     #[test]

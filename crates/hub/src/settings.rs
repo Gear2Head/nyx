@@ -50,6 +50,9 @@ pub struct HubPrefs {
     /// Warnings Nyx gives on her own, their quiet hours and daily cap.
     #[serde(deserialize_with = "lenient_alerts")]
     pub alerts: crate::watch::Alerts,
+    /// The last day with a warning and how many it had.
+    #[serde(deserialize_with = "lenient")]
+    pub alerted: Option<crate::watch::Count>,
 }
 
 impl Default for HubPrefs {
@@ -66,6 +69,7 @@ impl Default for HubPrefs {
             memory: false,
             spotify: String::new(),
             alerts: crate::watch::Alerts::default(),
+            alerted: None,
         }
     }
 }
