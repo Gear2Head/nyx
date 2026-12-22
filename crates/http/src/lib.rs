@@ -5,6 +5,8 @@
 
 use std::{
     ptr::null_mut,
+    sync::mpsc,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -22,8 +24,9 @@ use windows::{
 
 /// Resolve, connect, send and receive, each in milliseconds.
 const TIMEOUT_MS: i32 = 10_000;
-/// How long the body of a [`get`] may take: a server that drips bytes never hits [`TIMEOUT_MS`].
-const BODY_WAIT: Duration = Duration::from_secs(60);
+/// How long a whole call may take: a server that drips bytes never hits [`TIMEOUT_MS`].
+const LIMIT: Duration = Duration::from_secs(60);
+const LATE: &str = "yanıt çok uzun sürdü";
 const MAX_URL: usize = 4096;
 
 pub struct Response {
@@ -55,7 +58,8 @@ impl Drop for Handle {
 
 /// One HTTPS request to `host` on 443, with an answer of at most `max_body` bytes. `headers` are
 /// CRLF-separated lines; they and the body may carry tokens, so neither is ever logged.
-/// A redirect is not followed: its 3xx status comes back.
+/// A redirect is not followed: its 3xx status comes back. The request runs on a thread of its own,
+/// so the caller waits [`LIMIT`] at most.
 pub fn https(
     method: &str,
     host: &str,
@@ -64,7 +68,11 @@ pub fn https(
     body: &[u8],
     max_body: usize,
 ) -> Result<Response, String> {
-    send(method, host, path, headers, body, max_body, None)
+    let [method, host, path, headers] = [method, host, path, headers].map(str::to_owned);
+    let body = body.to_vec();
+    within(LIMIT, move || {
+        talk(&method, &host, &path, &headers, &body, max_body)
+    })
 }
 
 /// Gets a full `https://` URL that came from outside, such as one the user pasted. Refused:
@@ -74,7 +82,7 @@ pub fn https(
 /// after the lookup once a URL can come from anyone but the user.
 pub fn get(url: &str, max_body: usize) -> Result<Response, String> {
     let (host, path) = target(url)?;
-    send("GET", &host, &path, "", &[], max_body, Some(BODY_WAIT))
+    https("GET", &host, &path, "", &[], max_body)
 }
 
 /// The host and the path with the query.
@@ -109,15 +117,33 @@ fn target(url: &str) -> Result<(String, String), &'static str> {
     Ok((host, format!("{slash}{path}")))
 }
 
-fn send(
+/// What `call` gives, or [`LATE`] after `limit`; WinHTTP only bounds each step, so a call past it
+/// is left to end on its own.
+fn within<T: Send + 'static>(
+    limit: Duration,
+    call: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::Builder::new()
+        .name("nyx-http".into())
+        .spawn(move || {
+            // Nobody listens any more after the wait ran out.
+            let _ = tx.send(call());
+        })
+        .map_err(|e| e.to_string())?;
+    rx.recv_timeout(limit)
+        .unwrap_or_else(|_| Err(LATE.to_owned()))
+}
+
+fn talk(
     method: &str,
     host: &str,
     path: &str,
     headers: &str,
     body: &[u8],
     max_body: usize,
-    body_wait: Option<Duration>,
 ) -> Result<Response, String> {
+    let started = Instant::now();
     // SAFETY: every pointer handed on lives through its call; the handles close on drop, the
     // request before the connection before the session.
     unsafe {
@@ -180,10 +206,10 @@ fn send(
         let status = number(WINHTTP_QUERY_STATUS_CODE).ok_or("durum kodu yok")? as u16;
         let retry_after = number(WINHTTP_QUERY_RETRY_AFTER).map(u64::from);
         let mut body = Vec::new();
-        let started = Instant::now();
         loop {
-            if body_wait.is_some_and(|wait| started.elapsed() > wait) {
-                return Err("yanıt çok uzun sürdü".into());
+            // The caller is gone by then; this ends the thread and the connection.
+            if started.elapsed() > LIMIT {
+                return Err(LATE.into());
             }
             let mut available = 0u32;
             WinHttpQueryDataAvailable(request.0, &mut available).map_err(|e| e.message())?;
@@ -284,6 +310,22 @@ mod tests {
             assert!(!why.contains("secret") && !why.contains("example"), "{why}");
         }
         assert!(target(&format!("https://example.com/{}", "a".repeat(MAX_URL))).is_err());
+    }
+
+    #[test]
+    fn a_call_that_does_not_end_is_left_after_the_limit() {
+        let started = Instant::now();
+        let slow = within(Duration::from_millis(50), || {
+            thread::sleep(Duration::from_secs(5));
+            Ok(())
+        });
+        assert_eq!(slow, Err(LATE.into()));
+        assert!(started.elapsed() < Duration::from_secs(4));
+        assert_eq!(within(LIMIT, || Ok(5)), Ok(5));
+        assert_eq!(
+            within::<()>(LIMIT, || Err("ağ yok".into())),
+            Err("ağ yok".into())
+        );
     }
 
     #[test]
