@@ -24,7 +24,8 @@ const MAX_WHY: usize = 200;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum End {
-    Done,
+    /// Reached, with the answer when the goal was a question.
+    Done(Option<String>),
     Failed(String),
     /// By the user (Esc, the mouse, a refused approval) or a safety rule.
     Stopped(String),
@@ -34,7 +35,7 @@ impl End {
     /// Whether the goal was reached, and what the user is told.
     pub fn told(self) -> (bool, String) {
         match self {
-            Self::Done => (true, "Hedefe ulaşıldı.".into()),
+            Self::Done(answer) => (true, answer.unwrap_or_else(|| "Hedefe ulaşıldı.".into())),
             Self::Failed(why) => (false, format!("Başarısız: {why}")),
             Self::Stopped(why) => (false, format!("Durduruldu: {why}")),
         }
@@ -115,11 +116,11 @@ pub fn run(
         };
         invalid = false;
         // The end is told by itself; only a step that does something is shown.
-        if !matches!(step, Step::Done | Step::Fail(_)) {
+        if !matches!(step, Step::Done(_) | Step::Fail(_)) {
             host.step(done, &describe(&step));
         }
         match &step {
-            Step::Done => return End::Done,
+            Step::Done(answer) => return End::Done(answer.clone()),
             Step::Fail(why) => return End::Failed(format!("model başaramadı: {why}")),
             Step::Open(name) => {
                 let before = match open(name, overlay, host, &mut asked) {
@@ -205,7 +206,7 @@ pub fn run(
             Step::Type(text) => guard::type_text(text),
             Step::Key(combo) => guard::press(combo),
             Step::Scroll { x, y, notches } => guard::scroll(*x, *y, *notches, size),
-            Step::Open(_) | Step::Done | Step::Fail(_) => Ok(()),
+            Step::Open(_) | Step::Done(_) | Step::Fail(_) => Ok(()),
         };
         if let Err(why) = sent {
             return End::Failed(why);
@@ -340,7 +341,7 @@ fn describe(step: &Step) -> String {
         Step::Key(combo) => format!("tuşa bas {}", combo.name),
         Step::Scroll { notches, .. } => format!("kaydır {notches}"),
         Step::Open(name) => format!("aç: {name}"),
-        Step::Done => "bitti".into(),
+        Step::Done(_) => "bitti".into(),
         Step::Fail(why) => format!("başaramadı: {why}"),
     }
 }
@@ -359,7 +360,7 @@ fn model_note(step: &Step, frame: &crate::action::Frame) -> String {
             format!("scrolled {notches} at ({mx}, {my})")
         }
         Step::Open(name) => format!("opened {name:?}"),
-        Step::Done | Step::Fail(_) => String::new(),
+        Step::Done(_) | Step::Fail(_) => String::new(),
     }
 }
 
@@ -393,6 +394,15 @@ fn title(hwnd: HWND) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_end_tells_the_answer_when_there_is_one() {
+        assert_eq!(End::Done(None).told(), (true, "Hedefe ulaşıldı.".into()));
+        assert_eq!(
+            End::Done(Some("Disk dolu yazıyor.".into())).told(),
+            (true, "Disk dolu yazıyor.".into())
+        );
+    }
 
     #[test]
     fn a_step_without_effect_says_so_and_an_unknown_one_does_not() {

@@ -7,6 +7,8 @@ use serde::Deserialize;
 
 /// The longest text the model may type in one step.
 pub const MAX_TEXT: usize = 200;
+/// The longest answer to a question about the screen.
+pub const MAX_ANSWER: usize = 300;
 /// At most this many wheel notches per scroll.
 pub const MAX_SCROLL: i32 = 10;
 /// The longest reason a `fail` answer keeps.
@@ -24,7 +26,7 @@ pub enum Action {
     Key { combo: String },
     Scroll { x: i64, y: i64, dy: i64 },
     Open { app: String },
-    Done,
+    Done { answer: Option<String> },
     Fail { reason: String },
 }
 
@@ -68,7 +70,8 @@ pub enum Step {
     },
     /// An app by name, resolved by [`crate::apps`] before anything starts.
     Open(String),
-    Done,
+    /// The goal is reached, with the answer when it was a question.
+    Done(Option<String>),
     Fail(String),
 }
 
@@ -104,9 +107,22 @@ pub fn check(action: Action, frame: &Frame) -> Result<Step, String> {
             Step::Scroll { x, y, notches }
         }
         Action::Open { app } => Step::Open(crate::apps::check(&app)?),
-        Action::Done => Step::Done,
+        Action::Done { answer } => Step::Done(optional(answer, MAX_ANSWER)?),
         Action::Fail { reason } => Step::Fail(reason.chars().take(MAX_REASON).collect()),
     })
+}
+
+/// Text the model may leave out: trimmed, `None` when empty; too long or with control characters
+/// it is refused.
+fn optional(text: Option<String>, max: usize) -> Result<Option<String>, String> {
+    let text = text.as_deref().unwrap_or_default().trim();
+    if text.chars().count() > max {
+        return Err(format!("metin {max} karakterden uzun"));
+    }
+    if text.chars().any(char::is_control) {
+        return Err("metinde denetim karakteri var".into());
+    }
+    Ok((!text.is_empty()).then(|| text.to_owned()))
 }
 
 /// A point of the model's image on the screen, or `None` outside it.
@@ -287,6 +303,9 @@ mod tests {
             r#"{"action":"open","app":""}"#,
             r#"{"action":"open","app":"C:\\Windows\\System32\\cmd.exe"}"#,
             r#"{"action":"open","app":"notepad","args":"x"}"#,
+            r#"{"action":"done","answer":"iki\nsatır"}"#,
+            r#"{"action":"done","answer":3}"#,
+            r#"{"action":"done","reason":"x"}"#,
         ] {
             assert!(parse(bad, &FRAME).is_err(), "{bad}");
         }
@@ -297,11 +316,27 @@ mod tests {
         assert!(parse(&long, &FRAME).is_err());
         let fits = format!(r#"{{"action":"type","text":"{}"}}"#, "ş".repeat(MAX_TEXT));
         assert!(parse(&fits, &FRAME).is_ok());
+        let answer = |n| format!(r#"{{"action":"done","answer":"{}"}}"#, "ş".repeat(n));
+        assert!(parse(&answer(MAX_ANSWER), &FRAME).is_ok());
+        assert!(parse(&answer(MAX_ANSWER + 1), &FRAME).is_err());
     }
 
     #[test]
     fn good_answers_become_steps() {
-        assert_eq!(parse(r#" {"action":"done"} "#, &FRAME), Ok(Step::Done));
+        for none in [
+            r#" {"action":"done"} "#,
+            r#"{"action":"done","answer":" "}"#,
+            r#"{"action":"done","answer":null}"#,
+        ] {
+            assert_eq!(parse(none, &FRAME), Ok(Step::Done(None)), "{none}");
+        }
+        assert_eq!(
+            parse(
+                r#"{"action":"done","answer":" Disk dolu yazıyor. "}"#,
+                &FRAME
+            ),
+            Ok(Step::Done(Some("Disk dolu yazıyor.".into())))
+        );
         assert_eq!(
             parse(r#"{"action":"open","app":" Not Defteri "}"#, &FRAME),
             Ok(Step::Open("Not Defteri".into()))

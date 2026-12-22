@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
 
-use crate::action::{Coords, Frame, MAX_SCROLL, MAX_TEXT, image_size};
+use crate::action::{Coords, Frame, MAX_ANSWER, MAX_SCROLL, MAX_TEXT, image_size};
 use crate::server::Model;
 
 /// Steps of earlier answers the model is reminded of.
@@ -166,7 +166,7 @@ pub fn request(
          {{\"action\":\"key\",\"combo\":\"ctrl+s\"}} presses a key: enter, tab, backspace, delete, space, up, down, left, right, home, end, pageup, pagedown, f1-f12, a letter or a digit, with up to two of ctrl, shift, alt.\n\
          {{\"action\":\"scroll\",\"x\":X,\"y\":Y,\"dy\":N}} scrolls at a point; N from -{MAX_SCROLL} to {MAX_SCROLL}, positive up, negative down.\n\
          {{\"action\":\"open\",\"app\":\"Notepad\"}} starts an installed app by its Start menu name. To start an app, always use this; never type its name into a window.\n\
-         {{\"action\":\"done\"}} when the goal is reached.\n\
+         {{\"action\":\"done\"}} when the goal is reached. When the goal is a question about what is on the screen, do not act: answer it with {{\"action\":\"done\",\"answer\":\"...\"}}, a short answer in Turkish on one line (at most {MAX_ANSWER} characters).\n\
          {{\"action\":\"fail\",\"reason\":\"...\"}} when it cannot be reached.\n\
          {points}"
     );
@@ -191,14 +191,20 @@ pub fn request(
         }
         json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false})
     };
+    // The same with one more property that may be left out.
+    let with = |mut object: serde_json::Value, key: &str, value: serde_json::Value| {
+        object["properties"][key] = value;
+        object
+    };
     let text = json!({"type": "string", "maxLength": MAX_TEXT});
+    let answer = json!({"type": "string", "maxLength": MAX_ANSWER});
     let schema = json!({"anyOf": [
         only("click", json!({"x": point, "y": point})),
         only("type", json!({"text": text})),
         only("key", json!({"combo": {"type": "string", "maxLength": 32}})),
         only("scroll", json!({"x": point, "y": point, "dy": {"type": "integer"}})),
         only("open", json!({"app": {"type": "string", "maxLength": crate::apps::MAX_NAME}})),
-        only("done", json!({})),
+        with(only("done", json!({})), "answer", answer),
         only("fail", json!({"reason": text})),
     ]});
     json!({
@@ -277,5 +283,24 @@ mod tests {
                 .contains("1288x728")
         );
         assert!(body.contains("data:image/jpeg;base64,/9j/"));
+    }
+
+    #[test]
+    fn the_schema_takes_a_done_with_or_without_an_answer() {
+        let model = crate::server::model("holo2").unwrap();
+        let (jpeg, frame) = prepare(&RgbImage::new(64, 64), model.coords).unwrap();
+        let body = request(&model, "ekranda ne yazıyor", &[], &jpeg, &frame);
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let kinds = &value["response_format"]["json_schema"]["schema"]["anyOf"];
+        let kind = |name: &str| {
+            let kinds = kinds.as_array().unwrap();
+            let found = kinds
+                .iter()
+                .find(|k| k["properties"]["action"]["const"] == name);
+            found.unwrap().clone()
+        };
+        let done = kind("done");
+        assert_eq!(done["properties"]["answer"]["maxLength"], MAX_ANSWER);
+        assert_eq!(done["required"], json!(["action"]));
     }
 }
