@@ -841,7 +841,9 @@ mod tests {
             }
         });
         // The user's own keys, as the hooks would see them.
+        // Tab is let go before the sheet hears of it, as in a quick tap.
         crate::hold::note_key(VK_TAB.0, true, false);
+        crate::hold::note_key(VK_TAB.0, false, false);
         crate::hold::note_key(VK_SPACE.0, true, false);
         key(VK_TAB.0);
         key(VK_SPACE.0);
