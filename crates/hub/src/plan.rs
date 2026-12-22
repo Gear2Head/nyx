@@ -58,7 +58,7 @@ const TOOLS: &[(&str, Class, &str, &str)] = &[
     (
         "sistem",
         Class::Read,
-        "işlemci yükü, bellek ve disk doluluğu; girdi boş",
+        "işlemci yükü, bellek ve disk doluluğu, ekran kartı sıcaklığı, pil, internet; girdi boş",
         "Sisteme bakılıyor…",
     ),
     (
@@ -453,12 +453,27 @@ fn system() -> Result<String, String> {
     sampler.full();
     std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
     let now = sampler.full();
-    Ok(format!(
-        "İşlemci {}, bellek {}, disk {}.",
+    let mut text = format!(
+        "İşlemci {}, bellek {}, disk {}",
         percent(now.cpu),
         memory(now.ram),
         disk(sampler.drive(), now.disk)
-    ))
+    );
+    if let Some(heat) = crate::nvidia::temperature() {
+        text += &format!(", ekran kartı {heat} derece");
+    }
+    if let Some(battery) = crate::system::battery() {
+        let plug = if battery.mains { "prizde" } else { "pilde" };
+        text += &format!(", pil %{} ({plug})", battery.percent);
+    }
+    if let Some(online) = crate::system::online() {
+        text += if online {
+            ", internet var"
+        } else {
+            ", internet yok"
+        };
+    }
+    Ok(text + ".")
 }
 
 /// The memory's notes on `query`; nothing while it is off. The main thread knows whether it is on,
