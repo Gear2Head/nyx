@@ -1,6 +1,8 @@
-//! What Nyx says on her own: a slow look at disk space, memory and graphics temperature that warns
-//! once when one runs out of room, and the briefing asked for by voice. A warning waits while the
-//! hours are quiet, Nyx is busy, a game or a full-screen app is in front, or today's cap is used up.
+//! What Nyx says about the computer. On her own: a slow look at disk space, memory, graphics
+//! temperature, battery and internet that warns once when one runs low or is lost, and
+//! is told once more when the internet is back. These wait while the hours are quiet, Nyx
+//! is busy, a game or a full-screen app is in front, or today's cap is used up. Asked by voice: the
+//! briefing.
 
 use std::{cell::RefCell, path::PathBuf, time::Duration};
 
@@ -13,12 +15,15 @@ use crate::{
     island::{self, clock, system::Sampler},
     nvidia,
     settings::{self, HubPrefs},
-    speech, timer, voice, weather,
+    speech,
+    system::{self, Battery},
+    timer, voice, weather,
 };
 
 const EVERY: Duration = Duration::from_secs(30);
 pub const MAX_PER_DAY: u8 = 10;
 const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+const ONLINE_AGAIN: &str = "İnternet geri geldi.";
 
 /// The user's choices about warnings, kept in `hub.json`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -100,15 +105,52 @@ struct Reading {
     ram: Option<f32>,
     /// Graphics temperature in °C.
     heat: Option<u32>,
+    battery: Option<Battery>,
+    /// Whether the internet can be reached.
+    online: Option<bool>,
+}
+
+type Day = (i32, u32, u32);
+
+fn day(now: clock::Now) -> Day {
+    (now.year, now.month, now.day)
 }
 
 /// A day and how many warnings it had; kept in `hub.json`, so a restart does not start the
 /// day's cap over.
-pub type Count = ((i32, u32, u32), u8);
+pub type Count = (Day, u8);
+
+/// The internet as the user knows it: lost only after two readings in a row without it.
+struct Net {
+    missed: u8,
+    /// The user was told it is lost, and not yet that it is back.
+    told: bool,
+}
+
+impl Net {
+    /// Takes one reading; the line owed now, if any. An unknown one changes and owes nothing.
+    fn step(&mut self, online: Option<bool>) -> Option<&'static str> {
+        self.missed = if online? {
+            0
+        } else {
+            self.missed.saturating_add(1)
+        };
+        match (self.missed, self.told) {
+            (0, true) => Some(ONLINE_AGAIN),
+            (2.., false) => Some("İnternet bağlantısı koptu."),
+            _ => None,
+        }
+    }
+}
+
+/// The places of the two battery alarms.
+const EMPTY: usize = 3;
+const LOW: usize = 4;
 
 struct Watcher {
-    /// Free GB, used memory percent and °C.
-    alarms: [Alarm; 3],
+    /// Free GB, used memory percent, °C and the battery's percent, nearly empty and low.
+    alarms: [Alarm; 5],
+    net: Net,
     count: Count,
 }
 
@@ -119,9 +161,23 @@ impl Watcher {
                 Alarm::new(10.0, 15.0),
                 Alarm::new(92.0, 85.0),
                 Alarm::new(85.0, 78.0),
+                Alarm::new(8.0, 30.0),
+                Alarm::new(20.0, 30.0),
             ],
+            net: Net {
+                missed: 0,
+                told: false,
+            },
             count,
         }
+    }
+
+    /// Whether a line may be given now; a new day starts its count over.
+    fn may(&mut self, prefs: Alerts, now: clock::Now, free: bool) -> bool {
+        if self.count.0 != day(now) {
+            self.count = (day(now), 0);
+        }
+        free && !prefs.hushed(now.hour) && self.count.1 < prefs.per_day.min(MAX_PER_DAY)
     }
 
     /// The warning to give now, at most one. `free` is false while Nyx may not speak up.
@@ -132,12 +188,18 @@ impl Watcher {
         now: clock::Now,
         free: bool,
     ) -> Option<String> {
-        let day = (now.year, now.month, now.day);
-        if self.count.0 != day {
-            self.count = (day, 0);
-        }
         let gb = reading.free.map(|b| b as f64 / GB);
-        let values = [gb, reading.ram.map(f64::from), reading.heat.map(f64::from)];
+        // On mains it runs low as little as a full one.
+        let battery = reading
+            .battery
+            .map(|b| if b.mains { 100.0 } else { b.percent.into() });
+        let values = [
+            gb,
+            reading.ram.map(f64::from),
+            reading.heat.map(f64::from),
+            battery,
+            battery,
+        ];
         let mut owed = None;
         // Every alarm takes every reading, so one that recovers while waiting is dropped.
         for (i, (alarm, value)) in self.alarms.iter_mut().zip(values).enumerate() {
@@ -145,16 +207,26 @@ impl Watcher {
                 owed = value.map(|v| (i, v));
             }
         }
-        let (i, value) = owed?;
-        if !free || prefs.hushed(now.hour) || self.count.1 >= prefs.per_day.min(MAX_PER_DAY) {
+        let net = self.net.step(reading.online);
+        if (owed.is_none() && net.is_none()) || !self.may(prefs, now, free) {
             return None;
         }
-        self.alarms[i].told = true;
         self.count.1 += 1;
+        let Some((i, value)) = owed else {
+            self.net.told = !self.net.told;
+            return net.map(str::to_owned);
+        };
+        self.alarms[i].told = true;
         Some(match i {
             0 => format!("Diskte yer azalıyor, {value:.0} gigabayt kaldı."),
             1 => format!("Bellek doluyor, yüzde {value:.0} kullanımda."),
-            _ => format!("Ekran kartı ısındı, {value:.0} derece."),
+            2 => format!("Ekran kartı ısındı, {value:.0} derece."),
+            EMPTY => {
+                // Nearly empty says low too.
+                self.alarms[LOW].told = true;
+                format!("Pil bitmek üzere, yüzde {value:.0}.")
+            }
+            _ => format!("Pil azalıyor, yüzde {value:.0} kaldı."),
         })
     }
 }
@@ -196,6 +268,8 @@ fn reading(sampler: Option<&mut Sampler>) -> Reading {
         free: disk.map(|(used, total)| total.saturating_sub(used)),
         ram: island::system::share(ram),
         heat: nvidia::temperature(),
+        battery: system::battery(),
+        online: system::online(),
     }
 }
 
@@ -223,12 +297,18 @@ saklanır.";
         }
         let reading = reading(state.sampler.as_mut());
         let line = state.watcher.step(reading, prefs, clock::now(), free)?;
-        Some((line, state.watcher.count))
+        let good = line == ONLINE_AGAIN;
+        let mood = if good {
+            NyxState::Happy
+        } else {
+            NyxState::Error
+        };
+        Some((mood, line, state.watcher.count))
     });
-    if let Some((line, count)) = line {
+    if let Some((mood, line, count)) = line {
         // Unsaved, the count still holds until Nyx is restarted.
         let _ = island::write(|prefs| prefs.alerted = Some(count));
-        voice::show(NyxState::Error, &line, true);
+        voice::show(mood, &line, true);
     }
 }
 
@@ -428,7 +508,7 @@ mod tests {
         let all = Reading {
             free: Some(1 << 30),
             ram: Some(99.0),
-            heat: None,
+            ..Reading::default()
         };
         let mut w = Watcher::new(Count::default());
         assert!(
@@ -449,6 +529,78 @@ mod tests {
         let mut w = Watcher::new(back.alerted.unwrap());
         assert_eq!(w.step(all, prefs, at(2, 13), true), None);
         assert!(w.step(all, prefs, at(3, 12), true).is_some());
+    }
+
+    fn charged(percent: u8, mains: bool) -> Reading {
+        Reading {
+            battery: Some(Battery { percent, mains }),
+            ..Reading::default()
+        }
+    }
+
+    #[test]
+    fn the_battery_warns_low_and_nearly_empty_but_never_on_mains() {
+        let mut w = Watcher::new(Count::default());
+        let prefs = Alerts {
+            per_day: MAX_PER_DAY,
+            ..Alerts::default()
+        };
+        let low = |n| Some(format!("Pil azalıyor, yüzde {n} kaldı."));
+        let empty = |n| Some(format!("Pil bitmek üzere, yüzde {n}."));
+        for (percent, mains, expected) in [
+            (21, false, None),
+            (20, false, low(20)),
+            (19, false, None),
+            // Charged a little, not enough to be ready again.
+            (29, false, None),
+            (20, false, None),
+            (8, false, empty(8)),
+            (7, false, None),
+            (5, true, None),
+            // The plug made both ready; nearly empty is said alone.
+            (5, false, empty(5)),
+            (5, false, None),
+            (30, false, None),
+            (18, false, low(18)),
+        ] {
+            let said = w.step(charged(percent, mains), prefs, at(1, 12), true);
+            assert_eq!(said, expected, "{percent} {mains}");
+            // A battery that cannot be read changes nothing.
+            assert_eq!(w.step(Reading::default(), prefs, at(1, 12), true), None);
+        }
+    }
+
+    #[test]
+    fn a_lost_internet_is_told_after_two_looks_and_its_return_only_then() {
+        let net = |online| Reading {
+            online,
+            ..Reading::default()
+        };
+        let lost = Some("İnternet bağlantısı koptu.");
+        let mut w = Watcher::new(Count::default());
+        for (i, (online, free, expected)) in [
+            // One look without it is no loss, nor is its end news.
+            (Some(false), true, None),
+            (Some(true), true, None),
+            (Some(false), true, None),
+            (None, true, None),
+            (Some(false), true, lost),
+            (Some(false), true, None),
+            (None, true, None),
+            (Some(true), true, Some(ONLINE_AGAIN)),
+            (Some(true), true, None),
+            // Lost and back while Nyx was busy: never told, so no return either.
+            (Some(false), false, None),
+            (Some(false), false, None),
+            (Some(true), true, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let said = w.step(net(online), Alerts::default(), at(1, 12), free);
+            assert_eq!(said.as_deref(), expected, "look {i}");
+        }
+        assert_eq!(w.count.1, 2);
     }
 
     #[test]
@@ -518,6 +670,7 @@ mod tests {
             free: Some(50 << 30),
             ram: Some(40.0),
             heat: Some(55),
+            ..Reading::default()
         };
         let full = briefing(at(22, 9), 2, full);
         for part in ["2 zamanlayıcı", "50 gigabayt", "yüzde 40", "55 derece"] {

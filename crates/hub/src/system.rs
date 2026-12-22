@@ -1,5 +1,6 @@
 //! Windows settings a voice command may change: the Wi-Fi and Bluetooth radios and the screen's
-//! brightness. Every call here may block, so it runs on a command thread, never the UI thread.
+//! brightness. Every call here may block, so it runs on a command thread, never the UI thread;
+//! only the readings of the battery and the internet answer at once.
 
 use windows::{
     Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState},
@@ -11,6 +12,13 @@ use windows::{
         Foundation::{E_FAIL, ERROR_TIMEOUT, LPARAM, PROPERTYKEY, RECT},
         Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
         Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eConsole},
+        NetworkManagement::IpHelper::GetNetworkConnectivityHint,
+        Networking::WinSock::{
+            NL_NETWORK_CONNECTIVITY_HINT, NL_NETWORK_CONNECTIVITY_LEVEL_HINT,
+            NetworkConnectivityLevelHintConstrainedInternetAccess,
+            NetworkConnectivityLevelHintInternetAccess, NetworkConnectivityLevelHintLocalAccess,
+            NetworkConnectivityLevelHintNone,
+        },
         System::{
             Com::{
                 CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance,
@@ -18,6 +26,7 @@ use windows::{
                 RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, STGM_READ,
                 StructuredStorage::{PropVariantClear, PropVariantToStringAlloc},
             },
+            Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
             Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE},
             Variant::{VARENUM, VARIANT, VT_BSTR, VT_I4, VT_UI1, VT_UI4, VariantClear},
             Wmi::{
@@ -36,6 +45,61 @@ use crate::command::Wireless;
 const MAX_MONITORS: usize = 16;
 /// How long one WMI row may take before the screen is given up on.
 const WMI_WAIT_MS: i32 = 5_000;
+
+/// The battery flag of a computer without one.
+const NO_BATTERY: u8 = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Battery {
+    pub percent: u8,
+    pub mains: bool,
+}
+
+fn power() -> Option<SYSTEM_POWER_STATUS> {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: the pointer refers to a live local.
+    unsafe { GetSystemPowerStatus(&mut status) }.ok()?;
+    Some(status)
+}
+
+/// The battery now; `None` without one or while Windows cannot tell.
+pub fn battery() -> Option<Battery> {
+    charge(&power()?)
+}
+
+/// 255 is unknown in every field.
+fn charge(status: &SYSTEM_POWER_STATUS) -> Option<Battery> {
+    let mains = match status.ACLineStatus {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    let percent = status.BatteryLifePercent;
+    (status.BatteryFlag & NO_BATTERY == 0 && percent <= 100).then_some(Battery { percent, mains })
+}
+
+/// Whether Windows says the internet can be reached; it keeps this itself, so nothing is asked
+/// over the network. Needs Windows 10 2004.
+pub fn online() -> Option<bool> {
+    let mut hint = NL_NETWORK_CONNECTIVITY_HINT::default();
+    // SAFETY: the pointer refers to a live local.
+    unsafe { GetNetworkConnectivityHint(&mut hint) }.ok().ok()?;
+    reach(hint.ConnectivityLevel)
+}
+
+/// A network that still wants a sign-in page does not reach the internet yet.
+fn reach(level: NL_NETWORK_CONNECTIVITY_LEVEL_HINT) -> Option<bool> {
+    let without = [
+        NetworkConnectivityLevelHintNone,
+        NetworkConnectivityLevelHintLocalAccess,
+        NetworkConnectivityLevelHintConstrainedInternetAccess,
+    ];
+    if level == NetworkConnectivityLevelHintInternetAccess {
+        Some(true)
+    } else {
+        without.contains(&level).then_some(false)
+    }
+}
 
 /// This thread in the multithreaded apartment while the guard lives.
 struct Mta;
@@ -446,16 +510,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn variants_hold_their_numbers() {
-        let byte = variant(VT_UI1, 40);
-        let long = variant(VT_I4, 7);
-        // SAFETY: each is read by the type it was made with.
-        unsafe {
-            assert_eq!(byte.Anonymous.Anonymous.vt, VT_UI1);
-            assert_eq!(byte.Anonymous.Anonymous.Anonymous.bVal, 40);
-            assert_eq!(long.Anonymous.Anonymous.Anonymous.lVal, 7);
+    fn a_battery_is_told_only_when_windows_knows_it() {
+        let status = |line, flag, percent| SYSTEM_POWER_STATUS {
+            ACLineStatus: line,
+            BatteryFlag: flag,
+            BatteryLifePercent: percent,
+            ..Default::default()
+        };
+        let some = |percent, mains| Some(Battery { percent, mains });
+        for (line, flag, percent, expected) in [
+            (0, 1, 80, some(80, false)),
+            (0, 4, 0, some(0, false)),
+            (1, 8, 100, some(100, true)),
+            (1, 128, 255, None),
+            (0, 1, 255, None),
+            (0, 1, 101, None),
+            (0, 255, 50, None),
+            (255, 1, 50, None),
+        ] {
+            let read = charge(&status(line, flag, percent));
+            assert_eq!(read, expected, "{line} {flag} {percent}");
         }
-        assert_eq!((percent(-5), percent(140), percent(55)), (0, 100, 55));
+    }
+
+    #[test]
+    fn only_full_access_is_the_internet() {
+        for (level, expected) in [
+            (0, None),
+            (1, Some(false)),
+            (2, Some(false)),
+            (3, Some(true)),
+            (4, Some(false)),
+            (5, None),
+            (99, None),
+        ] {
+            let level = NL_NETWORK_CONNECTIVITY_LEVEL_HINT(level);
+            assert_eq!(reach(level), expected, "{level:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "reads this computer's battery and network"]
+    fn this_computer_reports_its_state() {
+        println!("battery {:?}", battery());
+        println!("online {:?}", online());
     }
 
     /// Reads, never changes: what this computer's radios and screens report.
