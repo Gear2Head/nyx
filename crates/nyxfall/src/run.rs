@@ -69,13 +69,15 @@ pub trait Host {
     }
 }
 
-/// The course of a run: what the model is told of it, how often the user changed it, and the
-/// window approved for clicks and typing.
+/// The course of a run: what the model is told of it, how often the user changed it, the window
+/// approved for clicks and typing, and the text typed since the last approval that showed it, with
+/// its window.
 #[derive(Default)]
 struct Course {
     history: Vec<String>,
     said: usize,
     target: Option<guard::Win>,
+    typed: Option<(guard::Win, String)>,
 }
 
 impl Course {
@@ -103,6 +105,23 @@ impl Course {
             self.history.push(format!("{} {text:?}", screen::SAID));
         }
         self.said > before
+    }
+
+    /// The typed text a step into `window` acts on.
+    fn typed_in(&self, window: guard::Win) -> Option<&str> {
+        let (place, text) = self.typed.as_ref()?;
+        (*place == window).then_some(text)
+    }
+
+    /// Keeps or forgets the typed text once `step` was really sent to `window`; an approved step
+    /// that was dropped asks again, with that text.
+    fn sent(&mut self, step: &Step, window: guard::Win) {
+        match step {
+            Step::Type(text) => self.typed = Some((window, text.chars().take(60).collect())),
+            // Its question does not show the text, so the next key's in that window still has to.
+            Step::Click { .. } if self.typed_in(window).is_some() => {}
+            _ => self.typed = None,
+        }
     }
 }
 
@@ -154,8 +173,6 @@ pub fn run(
     let mut done = 0;
     let mut invalid = false;
     let mut streak = Streak::default();
-    // Text typed since the last approval that showed it.
-    let mut typed: Option<String> = None;
     loop {
         if overlay.paused() {
             let since = Instant::now();
@@ -278,8 +295,8 @@ pub fn run(
                 ),
                 // A key such as Enter acts on what was typed without asking; that text is shown.
                 other => {
-                    let typed = typed
-                        .as_deref()
+                    let typed = course
+                        .typed_in(window)
                         .map_or_else(String::new, |t| format!(" (yazılan: \"{t}\")"));
                     format!(
                         "\"{}\": {}{typed} yapılsın mı?",
@@ -359,13 +376,7 @@ pub fn run(
         if let Err(why) = sent {
             return End::Failed(why);
         }
-        // Only now: an approved step that was dropped asks again, with that text.
-        match &step {
-            Step::Type(text) => typed = Some(text.chars().take(60).collect()),
-            // Its question does not show the text, so the next key's still has to.
-            Step::Click { .. } => {}
-            _ => typed = None,
-        }
+        course.sent(&step, window);
         let after = settle(Settling::after_input(seen.clone()), overlay);
         if overlay.stopped() {
             return stopped();
@@ -679,6 +690,30 @@ mod tests {
         course.history.push("clicked (1, 2)".into());
         course.took_over();
         assert_eq!(course.history.len(), 3);
+    }
+
+    #[test]
+    fn typed_text_is_shown_only_for_the_window_it_is_in() {
+        let a = guard::Win::default();
+        let mut b = a;
+        b.hwnd = HWND(1 as _);
+        let (click, text) = (Step::Click { x: 1, y: 2 }, Step::Type("merhaba".into()));
+        let enter = Step::Key(crate::action::combo_of("enter").unwrap());
+        let mut course = Course::default();
+        course.sent(&text, a);
+        assert_eq!(course.typed_in(a), Some("merhaba"));
+        assert_eq!(course.typed_in(b), None, "Enter there does not act on it");
+        course.sent(&click, a);
+        assert_eq!(
+            course.typed_in(a),
+            Some("merhaba"),
+            "a click does not show it"
+        );
+        course.sent(&enter, a);
+        assert_eq!(course.typed_in(a), None, "the key's question showed it");
+        course.sent(&text, a);
+        course.sent(&click, b);
+        assert_eq!((course.typed_in(a), course.typed_in(b)), (None, None));
     }
 
     #[test]
