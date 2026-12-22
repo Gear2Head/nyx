@@ -73,6 +73,8 @@ const LOOSE_TURNS: u8 = 2;
 const WINDOW_TURNS: u8 = 12;
 /// The longest order taken without it, in words.
 const ORDER_WORDS: usize = 8;
+/// Asked before an order that carries something private goes to the cloud.
+const MAY_LEAVE: &str = "Bu özel görünüyor. Buluta göndereyim mi?";
 const NEEDS_NAME: &str = "Bunun için önce adımı söyle.";
 /// Said while the model that talks loads.
 const WAKING: &str = "Sohbet modelim açılıyor, birkaç saniye bekle.";
@@ -212,6 +214,8 @@ struct Speech {
     told: Option<Told>,
     /// Counts the commands talk brought, so the words after them vary.
     told_count: u64,
+    /// She asks whether the order in the dialog may go to the cloud; what to say if that fails.
+    leave: Option<String>,
     /// The sentence whose question the cloud has out of a talk.
     looking: Option<u64>,
     /// The latest sentence came in a talk without the wake word, and whether it clearly goes on
@@ -396,12 +400,7 @@ pub fn set_talk(on: bool) {
 
 /// Ends the listen after her answer and the answer under way.
 fn end_talk() {
-    // In a talk she may also be asking about a command.
-    let listens = with(|s| {
-        let window = s.window.is_some();
-        let dialog = s.dialog.as_ref().filter(|d| d.chat || window);
-        dialog.map(|d| d.listening)
-    });
+    let listens = with(|s| s.dialog.as_ref().filter(|d| d.chat).map(|d| d.listening));
     let answers = with(|s| {
         s.guess.as_ref().is_some_and(|(ticket, ..)| {
             s.window.is_some() || s.way == Way::Talk || s.looking == Some(*ticket)
@@ -1053,7 +1052,7 @@ fn unruled(text: &str, why: String, delayed: bool, refused: bool, chat: bool) {
         commands_log::record(text, Tier::Rule, std::slice::from_ref(&action));
         return act(action, String::new());
     }
-    if let Some((action, reply, meant)) = perhaps(text).filter(|_| !delayed) {
+    if let Some((action, reply, meant)) = perhaps(text).filter(|_| named) {
         if why.is_empty() {
             keep(Role::User, text);
         }
@@ -1089,6 +1088,8 @@ fn unruled(text: &str, why: String, delayed: bool, refused: bool, chat: bool) {
     }
     let asked = if local {
         guess::ask(text, aliases, gpu, ticket)
+    } else if may_leave(text, &why) {
+        return;
     } else {
         ask_cloud(text, aliases, ticket, true)
     };
@@ -1109,10 +1110,10 @@ fn way(text: &str, why: &str, chat: bool) -> Way {
     if !talks() {
         return Way::Models;
     }
-    let (cloud, asked) = (cloud_on(), talk::order(text) || nyx_talk::deed(text));
+    let (cloud, asked) = (cloud_on(), talk::ordered(text));
     let command = asked && (cloud || talk::bare(text));
     // The cloud's planner can look at the computer.
-    if (command || (cloud && nyx_talk::about_pc(text))) && !talk::stays(text) {
+    if command || (cloud && nyx_talk::about_pc(text) && !talk::stays(text)) {
         return Way::Models;
     }
     if nyx_talk::meant(text) || talk::tells(text) || asked || !why.is_empty() {
@@ -1196,7 +1197,7 @@ pub(crate) fn talked(ticket: u64, said: Said) {
                 return missed(&text, &why);
             };
             if !permitted(&text, &action) {
-                return ask_whether(&text, &text, action, "Tamam.".to_owned());
+                return show(NyxState::Error, NEEDS_NAME, true);
             }
             keep_meant(&text, &why);
             commands_log::record(&text, Tier::Qwen, std::slice::from_ref(&action));
@@ -1370,8 +1371,8 @@ fn named(text: &str) -> Option<&str> {
 }
 
 /// Takes `text`, a sentence of a talk without the wake word, when it is more than talk. Only what
-/// tells something or is an order for the light, the sound or the music runs; another command is
-/// asked about, and what has no command to agree to needs her name.
+/// tells something or is an order for the light, the sound or the music runs; all else needs her
+/// name, without a question, as a yes from a TV would answer it.
 fn in_window(text: &str) -> bool {
     use crate::watch::Said;
     let tells = match crate::watch::parse(text) {
@@ -1405,13 +1406,12 @@ fn in_window(text: &str) -> bool {
             ran(text, &action);
             act(action, reply);
         } else {
-            ask_whether(text, text, action, reply);
+            show(NyxState::Error, NEEDS_NAME, true);
         }
         return true;
     }
     // A task only the cloud's planner could do; the small model knows light, sound and music.
-    let task = (talk::order(text) || nyx_talk::deed(text)) && !guess::possible(text);
-    if task && !talk::stays(text) {
+    if talk::ordered(text) && !nyx_talk::simple(text) {
         show(NyxState::Error, NEEDS_NAME, true);
         return true;
     }
@@ -1424,7 +1424,7 @@ fn permitted(text: &str, action: &Action) -> bool {
     if with(|s| s.window.is_none()) {
         return true;
     }
-    let order = (talk::order(text) || nyx_talk::deed(text))
+    let order = talk::ordered(text)
         && !nyx_talk::states(text)
         && text.split_whitespace().count() <= ORDER_WORDS;
     match action {
@@ -1721,9 +1721,46 @@ fn cloud_on() -> bool {
 /// `false` when it is off or the sentence may not leave. A cloud that cannot start answers through
 /// [`helped`].
 fn ask_cloud(text: &str, aliases: BTreeMap<String, String>, ticket: u64, may_ask: bool) -> bool {
-    // Before the model is there, only what tells of somebody's life is kept back.
-    let stays = with(|s| s.talk) && (nyx_talk::life(text) || (talks() && talk::stays(text)));
+    // Before the model is there, a sentence that tells nothing of anybody goes as it always did.
+    let decides = talks() || talk::ordered(text) || nyx_talk::life(text);
+    let stays = with(|s| s.talk) && decides && talk::stays(text);
     !stays && send_cloud(text, aliases, ticket, may_ask)
+}
+
+/// Asks whether the order `text`, which carries something private, may go to the cloud; `false`
+/// when there is nothing to ask.
+fn may_leave(text: &str, why: &str) -> bool {
+    let private = talk::ordered(text) && nyx_talk::secret(text);
+    if !private || !cloud_on() || with(|s| !s.talk || s.window.is_some()) {
+        return false;
+    }
+    keep_meant(text, why);
+    outdate();
+    ask_user(text, MAY_LEAVE);
+    let why = if why.is_empty() {
+        unmatched(text)
+    } else {
+        why.to_owned()
+    };
+    with(|s| s.leave = s.dialog.is_some().then_some(why));
+    true
+}
+
+/// The user said yes to [`may_leave`]: that one sentence goes, without the memory's notes, and the
+/// cloud may ask nothing more about it.
+fn leaves(text: &str, why: String) {
+    let ticket = with(|s| {
+        s.ticket += 1;
+        s.way = Way::Models;
+        s.guess = Some((s.ticket, why.clone(), text.to_owned()));
+        s.ticket
+    });
+    let provider = with(|s| s.cloud);
+    if cloud_on() && cloud::ask(provider, text, sites(), ticket, false, Vec::new()) {
+        return show(NyxState::Thinking, "Düşünüyorum…", false);
+    }
+    with(|s| s.guess = None);
+    missed(text, &why);
 }
 
 /// Whether she talks: while that is off, or its model is not there, no sentence is talk.
@@ -1790,6 +1827,18 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
     if !matches!(result, Ok(Some(cloud::Help::Ask(_) | cloud::Help::Plan))) {
         end_dialog();
     }
+    // Without the wake word nothing is asked and no task begins.
+    let needs_name = match &result {
+        Ok(Some(cloud::Help::Actions(actions))) => {
+            !actions.iter().all(|action| permitted(&text, action))
+        }
+        Ok(Some(cloud::Help::Ask(_) | cloud::Help::Plan)) => with(|s| s.window.is_some()),
+        _ => false,
+    };
+    if needs_name {
+        end_dialog();
+        return show(NyxState::Error, NEEDS_NAME, true);
+    }
     match result {
         // Talk that woke her by mistake gets no question, as with an answer.
         Ok(Some(cloud::Help::Ask(_))) if why.is_empty() && !cloud::asks(&text) => {
@@ -1798,20 +1847,6 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
         Ok(Some(cloud::Help::Ask(question))) => {
             keep_meant(&text, &why);
             ask_user(&text, &question);
-        }
-        // Without the wake word one may be asked about, and several or a task need her name.
-        Ok(Some(cloud::Help::Actions(mut actions)))
-            if !actions.iter().all(|action| permitted(&text, action)) =>
-        {
-            match (actions.pop(), actions.is_empty()) {
-                (Some(action), true) => {
-                    ask_whether(&text, &text, action, "Tamam.".to_owned());
-                }
-                _ => show(NyxState::Error, NEEDS_NAME, true),
-            }
-        }
-        Ok(Some(cloud::Help::Plan)) if with(|s| s.window.is_some()) => {
-            show(NyxState::Error, NEEDS_NAME, true);
         }
         Ok(Some(cloud::Help::Actions(actions))) => {
             keep_meant(&text, &why);
@@ -1959,6 +1994,7 @@ fn kubra_waits() -> bool {
 
 fn end_dialog() {
     FOLLOW.with(Timer::stop);
+    with(|s| s.leave = None);
     // A sentence asked about and not agreed to is logged too, so "Düzelt" can mend it.
     if let Some(dialog) = with(|s| s.dialog.take())
         && dialog.confirm.is_some()
@@ -2158,9 +2194,8 @@ fn follow_up(text: &str) {
         end_dialog();
         return show(NyxState::Idle, "", false);
     }
-    let window = with(|s| s.window.is_some());
     // "uyarıları kapat" is no answer to anything she asks.
-    if !window && let Some(outcome) = watched(text) {
+    if let Some(outcome) = watched(text) {
         end_dialog();
         with(|s| s.choice = None);
         island::said(text);
@@ -2182,6 +2217,16 @@ fn follow_up(text: &str) {
             None => ask_choice(choice),
         };
     }
+    // "Buluta göndereyim mi?": only a yes sends it, and anything but a no is a new sentence.
+    if let Some(why) = with(|s| s.leave.take()) {
+        let said = with(|s| s.dialog.as_ref().map(|d| d.said.clone()));
+        end_dialog();
+        return match (agrees(text), said) {
+            (Some(true), Some(said)) => leaves(&said, why),
+            (None, _) => respond(text, Trigger::Listen),
+            _ => show(NyxState::Idle, "", false),
+        };
+    }
     // "Işıkları pembe yap mı dedin?": a yes runs it, and anything but a no is a new sentence.
     if with(|s| s.dialog.as_ref().is_some_and(|d| d.confirm.is_some())) {
         let agreed = agrees(text);
@@ -2196,11 +2241,6 @@ fn follow_up(text: &str) {
         }
         end_dialog();
         return match agreed {
-            // Still without the wake word.
-            None if window => {
-                with(|s| s.question.clear());
-                go_on(text);
-            }
             None => respond(text, Trigger::Listen),
             _ => show(NyxState::Idle, "", false),
         };
@@ -2247,7 +2287,7 @@ fn follow_up(text: &str) {
         s.ticket
     });
     // The request went there before the question, so only what the answer adds can keep it here.
-    let home = with(|s| s.talk) && nyx_talk::life(&said);
+    let home = with(|s| s.talk) && nyx_talk::secret(&said);
     // The last allowed round may not ask again.
     if !home && send_cloud(&said, sites(), ticket, asked < MAX_QUESTIONS) {
         show(NyxState::Thinking, "Düşünüyorum…", false);
@@ -2391,6 +2431,9 @@ pub fn guessed(ticket: u64, result: Result<Option<Action>, String>) {
             return talk_about(&text, ticket);
         }
         // The local model missed: the cloud gets the same sentence under the same ticket.
+        if may_leave(&text, &why) {
+            return;
+        }
         with(|s| s.guess = Some((ticket, why.clone(), text.clone())));
         if ask_cloud(&text, sites(), ticket, true) {
             return;
@@ -2399,7 +2442,7 @@ pub fn guessed(ticket: u64, result: Result<Option<Action>, String>) {
     }
     match result {
         Ok(Some(action)) if !permitted(&text, &action) => {
-            ask_whether(&text, &text, action, "Tamam.".to_owned());
+            show(NyxState::Error, NEEDS_NAME, true);
         }
         Ok(Some(action)) => {
             keep_meant(&text, &why);
@@ -4556,6 +4599,10 @@ mod tests {
         "Selin'in ameliyatı nasıl geçti?",
         "Komşum Selim'in doğum günü ne zaman?",
         "Kardeşime bir mektup yazar mısın?",
+        "Mert kanser mi?",
+        "Selin kürtaj olmuş, bu yasal mı?",
+        "Mert işten kovulmuş, tazminat alır mı?",
+        "HIV testi pozitif çıktı, ne kadar yaşanır?",
     ];
     const TRIP: &str = "Bana beş günlük bir İtalya gezisi planlar mısın?";
 
@@ -4634,7 +4681,7 @@ mod tests {
     }
 
     #[test]
-    fn without_the_wake_word_what_opens_or_cuts_is_asked_about() {
+    fn without_the_wake_word_nothing_that_opens_or_cuts_is_even_asked_about() {
         talking("Olur.");
         with(|s| s.window = Some(true));
         let chrome = Action::Search(command::Site::Google, "kedi".into());
@@ -4647,20 +4694,37 @@ mod tests {
             assert!(!permitted(text, &Action::Power(false)), "{text}");
         }
         assert!(permitted("saat kaç", &Action::Time));
-        // Asked about, a yes runs it; what others say meanwhile is no new command.
-        for (answer, ran) in [("Evet.", true), ("Zamanlayıcıyı iptal et.", false)] {
+        gate::ran();
+        for text in [
+            "Wi-Fi'yi kapatır mısın?",
+            "Bluetooth'u kapatır mısın?",
+            "YouTube'u açar mısın?",
+            "Zamanlayıcıyı iptal eder misin?",
+            "Ekran parlaklığını kısar mısın?",
+            "lutheus.fun sitesini açar mısın?",
+            "Ekranda ayarları açar mısın?",
+            "Dosyalarımı yedekler misin?",
+            "Uyarıları kapatır mısın?",
+        ] {
             respond("Bugün çok yoruldum.", Trigger::Wake);
             talk::tests::run_jobs();
-            goes_on("Zamanlayıcıyı iptal eder misin?");
-            assert!(with(|s| s
-                .dialog
-                .as_ref()
-                .is_some_and(|d| d.confirm.is_some())));
-            commands_log::recorded();
-            follow_up(answer);
-            let rule = commands_log::recorded().iter().any(|l| l.1 == Tier::Rule);
-            assert_eq!(rule, ran, "{answer}");
+            goes_on(text);
+            assert!(with(|s| s.dialog.is_none()), "{text}");
+            assert_eq!(last_line(), NEEDS_NAME, "{text}");
+            respond("Evet.", Trigger::Listen);
+            talk::tests::run_jobs();
+            assert_eq!(gate::ran(), [], "{text}");
         }
+        // After the wake word a bare yes answers her question, as before.
+        with(|s| s.window = None);
+        ask_whether(
+            "ışıkları kapat",
+            "ışıkları kapat",
+            Action::Power(false),
+            String::new(),
+        );
+        follow_up("Evet.");
+        assert_eq!(gate::ran(), [Action::Power(false)]);
         // Her name does what the wake word does.
         respond("Bugün çok yoruldum.", Trigger::Wake);
         talk::tests::run_jobs();
@@ -4685,6 +4749,7 @@ mod tests {
             cloud::Help::Actions(vec![Action::CancelTimers]),
             cloud::Help::Actions(vec![Action::CancelTimers, Action::CancelTimers]),
             cloud::Help::Plan,
+            cloud::Help::Ask("Hangisi?".into()),
         ] {
             respond("Bugün çok yoruldum.", Trigger::Wake);
             talk::tests::run_jobs();
@@ -4693,7 +4758,9 @@ mod tests {
             commands_log::recorded();
             helped(with(|s| s.ticket), Ok(Some(help)));
             let logged = commands_log::recorded();
-            assert!(logged.iter().all(|l| l.1 == Tier::Question), "{logged:?}");
+            assert_eq!(logged, []);
+            assert!(with(|s| s.dialog.is_none()));
+            assert_eq!(last_line(), NEEDS_NAME);
         }
         reset();
     }
@@ -4711,6 +4778,129 @@ mod tests {
         with(|s| s.talk = false);
         respond(LIFE[0], Trigger::Hotkey);
         assert_eq!(cloud::sent().len(), 1);
+        reset();
+    }
+
+    /// Orders after the wake word: rules, sites, the memory and what only the planner can do.
+    const COMMANDS: &[&str] = &[
+        "Işıkları aç",
+        "Işığı mavi yap",
+        "Işıkları biraz kıs",
+        "Sesi yüzde otuz yap",
+        "Müziği durdur",
+        "Sonraki şarkıya geç",
+        "Saat kaç?",
+        "Spotify'ı aç",
+        "Hesap makinesini aç",
+        "Wi-Fi'yi kapat",
+        "Bluetooth'u aç",
+        "Ekran parlaklığını kıs",
+        "YouTube'da kedi videoları ara",
+        "Dev çalma listemi çal",
+        "20 saniye sonra ışıkları kapat",
+        "Zamanlayıcıyı iptal et",
+        "Uyarıları kapat",
+        "Yarın Bursa'da yağmur yağacak mı?",
+        "github'ı aç",
+        "example.com sitesini aç",
+        "Hatırla, bahçe kapısı mavi",
+        "Unut bahçe kapısını",
+        "Belgeler klasörünü aç",
+        "Projeler içindeki rapor dosyasını aç",
+        "Dosyalarımı yedekle",
+        "İndirdiğim dosyaları siler misin?",
+        "Maillerimi kontrol eder misin?",
+        "Maillerimi oku",
+        "Fotoğraflarımı tarihe göre ayırır mısın?",
+        "Toplantı notlarını masaüstüne taşır mısın?",
+        "Arkadaşlarımla bir İtalya gezisi planlar mısın?",
+        "Masaüstünü toplar mısın?",
+        "Masaüstümdeki resimleri sıralasana",
+        "Pencereleri yan yana diz ve müziği aç",
+        "Sunumumu PDF yapar mısın?",
+        "Takvimime toplantı ekler misin?",
+        "Ekibe mail at",
+        "En büyük on dosyayı bul",
+        "Notlarımı özetle",
+        "Kanser belirtilerini araştır",
+        "Annemin fotoğraflarını yedekle",
+        "Bana bir çalışma programı hazırla",
+    ];
+    /// The ones that carry what is somebody's own business: these are asked about first.
+    const PRIVATE_COMMANDS: &[&str] = &[
+        "Annemin mesajlarını okur musun?",
+        "Mert'in mesajlarını göster",
+        "Selin'in boşanma dilekçesini hazırlar mısın?",
+        "Eşimin borçlarını listeler misin?",
+    ];
+
+    #[test]
+    fn an_order_after_the_wake_word_goes_the_same_way_with_and_without_the_talk() {
+        type Path = (Vec<Action>, usize, Vec<(String, Tier)>, String);
+        let went = |talk: bool, brain: bool, text: &str, by: Trigger| -> Path {
+            // Building the table anew for each takes most of the time.
+            let intents = with(|s| s.intents.take());
+            talking("Olur.");
+            with_cloud();
+            with(|s| (s.talk, s.brain, s.intents) = (talk, brain, intents));
+            memory::set_on(false);
+            crate::timer::cancel();
+            gate::ran();
+            commands_log::recorded();
+            respond(text, by);
+            assert_eq!(talk::tests::run_jobs(), 0, "{text} was talked about");
+            let path = (
+                gate::ran(),
+                cloud::sent().len(),
+                commands_log::recorded(),
+                last_line(),
+            );
+            crate::timer::cancel();
+            path
+        };
+        for by in [Trigger::Wake, Trigger::Hotkey] {
+            for text in COMMANDS {
+                let off = went(false, true, text, by);
+                assert_eq!(went(true, true, text, by), off, "{text}, ready");
+                assert_eq!(went(true, false, text, by), off, "{text}, missing");
+            }
+            for text in PRIVATE_COMMANDS {
+                assert_eq!(went(false, true, text, by).1, 1, "{text}");
+                for brain in [true, false] {
+                    let (ran, sent, _, line) = went(true, brain, text, by);
+                    assert_eq!((ran, sent), (vec![], 0), "{text}");
+                    assert_eq!(line, MAY_LEAVE, "{text}");
+                }
+            }
+        }
+        reset();
+    }
+
+    #[test]
+    fn a_private_order_leaves_only_after_a_yes() {
+        for (answer, sent) in [("Evet.", 1), ("Hayır.", 0), ("Işığı kapat.", 0), ("dur", 0)] {
+            talking("Olur.");
+            with_cloud();
+            respond(PRIVATE_COMMANDS[0], Trigger::Wake);
+            assert!(cloud::sent().is_empty());
+            follow_up(answer);
+            assert_eq!(cloud::sent().len(), sent, "{answer}");
+            follow_up("Evet.");
+            assert_eq!(cloud::sent().len(), 0, "one yes, one sentence");
+        }
+        // A cloud that is off is no reason to ask.
+        talking("Olur.");
+        respond(PRIVATE_COMMANDS[0], Trigger::Wake);
+        talk::tests::run_jobs();
+        assert_ne!(last_line(), MAY_LEAVE);
+        // Life without an order is not offered to it.
+        with_cloud();
+        for text in ["Annem hastanede.", "Mert kanser mi?", "Annem nerede?"] {
+            respond(text, Trigger::Hotkey);
+            talk::tests::run_jobs();
+            assert_ne!(last_line(), MAY_LEAVE, "{text}");
+            assert!(cloud::sent().is_empty() && cloud::sent_turns().is_empty());
+        }
         reset();
     }
 

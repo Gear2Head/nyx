@@ -460,9 +460,19 @@ pub(crate) fn order(text: &str) -> bool {
     clauses(text).iter().any(|words| does(words))
 }
 
+/// Whether `text` asks for something to be done or planned, so it goes where it went before there
+/// was a talk.
+pub(crate) fn ordered(text: &str) -> bool {
+    order(text) || nyx_talk::deed(text) || nyx_talk::plans(text)
+}
+
 /// Whether `text` must stay on this PC: it tells of the user's own life or of somebody in it, or it
-/// asks for nothing at all. While the talk is on, this decides for every way to the cloud.
+/// asks for nothing at all; an order stays only for what is really private. While the talk is on,
+/// this decides for every way to the cloud.
 pub(crate) fn stays(text: &str) -> bool {
+    if self::ordered(text) {
+        return nyx_talk::secret(text);
+    }
     let ordered = || {
         let words = nyx_intent::normalize(text);
         words
@@ -471,11 +481,7 @@ pub(crate) fn stays(text: &str) -> bool {
     };
     nyx_talk::life(text)
         || nyx_talk::states(text)
-        || !(cloud::asks(text)
-            || nyx_talk::deed(text)
-            || nyx_talk::worldly(text)
-            || ordered()
-            || guess::possible(text))
+        || !(cloud::asks(text) || nyx_talk::worldly(text) || ordered() || guess::possible(text))
 }
 
 /// Whether `text` asks her to tell something ("bir fıkra anlat").
