@@ -49,6 +49,8 @@ pub enum Error {
     NotConnected,
     /// Spotify runs on no device of the account.
     NoDevice,
+    /// A skip was sent and no answer came: it may have worked, so nothing should send it again.
+    Unsure(String),
     Other(String),
 }
 
@@ -57,7 +59,7 @@ impl fmt::Display for Error {
         match self {
             Error::NotConnected => f.write_str("Spotify bağlı değil."),
             Error::NoDevice => f.write_str("Spotify açık bir cihaz bulamadı."),
-            Error::Other(why) => f.write_str(why),
+            Error::Unsure(why) | Error::Other(why) => f.write_str(why),
         }
     }
 }
@@ -484,6 +486,16 @@ fn access(force: bool) -> Result<String, Error> {
     Ok(fresh.access)
 }
 
+/// The error of a call that got no answer; only a POST (the skips) does more when sent twice.
+fn lost(method: &str, why: &str) -> Error {
+    let why = format!("Spotify'a ulaşılamadı: {why}");
+    if method == "POST" {
+        Error::Unsure(why)
+    } else {
+        Error::Other(why)
+    }
+}
+
 /// One Web API call: refreshes once on 401, waits out a short 429 once.
 fn api(method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value), Error> {
     let body = body.map(Value::to_string).unwrap_or_default();
@@ -501,7 +513,7 @@ fn api(method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value), E
             &headers,
             body.as_bytes(),
         )
-        .map_err(|e| other(format!("Spotify'a ulaşılamadı: {e}")))?;
+        .map_err(|e| lost(method, &e))?;
         let json: Value = serde_json::from_slice(&answer.body).unwrap_or_default();
         match answer.status {
             200..=299 => return Ok((answer.status, json)),
@@ -733,6 +745,14 @@ fn edits(a: &str, b: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_unanswered_skip_may_have_landed() {
+        assert!(matches!(lost("POST", "zaman aşımı"), Error::Unsure(_)));
+        for method in ["GET", "PUT"] {
+            assert!(matches!(lost(method, "zaman aşımı"), Error::Other(_)));
+        }
+    }
 
     #[test]
     fn pkce_challenge_follows_rfc_7636() {

@@ -427,6 +427,8 @@ fn spotify_media(media: Media, reply: String) -> Result<String, String> {
     let spotify = match nyx_spotify::control(control) {
         Ok(true) => return Ok(reply),
         Ok(false) | Err(nyx_spotify::Error::NotConnected) => None,
+        // The skip may have landed; the media key would skip a second song.
+        Err(why @ nyx_spotify::Error::Unsure(_)) => return Err(why.to_string()),
         Err(why) => Some(why.to_string()),
     };
     match on_main(move || local_media(media)) {
