@@ -32,6 +32,9 @@ const AWAY: u32 = 2 * 60 * 60;
 /// Seconds that news or a welcome may wait for its moment; after that it is old and is dropped. The
 /// other warnings tell what still is so, with the value of the look they are given at.
 const HOLD: u32 = 10 * 60;
+/// Nyx started at most this many seconds after the user signed in was started by it: the programs
+/// that start with Windows come within minutes. Later it is only a restart.
+const SIGN_IN: u32 = 10 * 60;
 /// Seconds between two inputs that count apart. A knock on the desk is one, and so are the nudges
 /// [`command`] sends within its three seconds to bring a window to the front.
 const APART: u32 = 5;
@@ -182,6 +185,15 @@ fn welcome(away: u32, hour: u32, last: Option<Day>, today: Day, on: bool) -> boo
     on && away >= AWAY && (5..11).contains(&hour) && last != Some(today)
 }
 
+/// A return that was not welcomed yet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Back {
+    /// The last moment to do it, as [`Watcher::at`].
+    until: u32,
+    /// It was a sign-in, which only the user does, so no input has to show they are there.
+    signed_in: bool,
+}
+
 /// Whether the session is taken as unlocked. An unknown one is: else the welcome and every warning
 /// would silently never come on a computer that cannot tell, and at worst the lock screen hears a
 /// briefing with nothing private in it.
@@ -202,8 +214,7 @@ struct Watcher {
     /// The last look that saw an input, and the last that saw the user at work.
     moved: Option<u32>,
     active: u32,
-    /// The user came back and was not welcomed yet; until when that may still be done.
-    back: Option<u32>,
+    back: Option<Back>,
     count: Count,
 }
 
@@ -233,6 +244,15 @@ impl Watcher {
             self.net = Net::new();
         }
         self.at = at;
+    }
+
+    /// Nyx starts `ago` seconds after the user signed in. Soon after, that is a return, however
+    /// short the absence.
+    fn start(&mut self, ago: Option<u32>) {
+        self.back = ago.filter(|ago| *ago <= SIGN_IN).map(|_| Back {
+            until: self.at + HOLD,
+            signed_in: true,
+        });
     }
 
     /// Whether a line may be given now; a new day starts its count over.
@@ -266,11 +286,16 @@ impl Watcher {
             away = first.saturating_sub(self.active);
             self.active = at;
         }
-        let there = self.moved.as_ref().is_some_and(near);
-        let waits = self.back.filter(|until| at <= *until);
+        let waits = self.back.filter(|back| at <= back.until);
+        let there =
+            waits.is_some_and(|back| back.signed_in) || self.moved.as_ref().is_some_and(near);
         let gone = if waits.is_some() { AWAY } else { away };
-        self.back = welcome(gone, now.hour, self.count.2, day(now), prefs.greet)
-            .then(|| waits.unwrap_or(at + HOLD));
+        self.back = welcome(gone, now.hour, self.count.2, day(now), prefs.greet).then(|| {
+            waits.unwrap_or(Back {
+                until: at + HOLD,
+                signed_in: false,
+            })
+        });
         if self.back.is_none() || !there || !self.may(prefs, now, free) {
             return false;
         }
@@ -353,10 +378,12 @@ pub fn start(prefs: PathBuf) {
     let count = HubPrefs::load(&prefs).alerted.unwrap_or_default();
     // Reads the first temperature, so a briefing before the first look has it too.
     nvidia::temperature();
+    let mut watcher = Watcher::new(count);
+    watcher.start(system::signed_in());
     STATE.set(Some(State {
         prefs,
         sampler,
-        watcher: Watcher::new(count),
+        watcher,
         started: Instant::now(),
         input: None,
     }));
@@ -999,6 +1026,47 @@ mod tests {
             assert!(!w.welcomes(second < 30_100, false, prefs, at(1, 9), false));
         }
         assert_eq!((w.back, w.active), (None, 0));
+    }
+
+    #[test]
+    fn signing_in_is_a_return_but_a_restart_later_is_not() {
+        let prefs = Alerts::default();
+        let off = Alerts {
+            greet: false,
+            ..prefs
+        };
+        let given = ((2026, 12, 1), 1, Some((2026, 12, 1)));
+        for (ago, count, prefs, hour, expected) in [
+            (Some(0), Count::default(), prefs, 8, true),
+            (Some(SIGN_IN), Count::default(), prefs, 10, true),
+            // Restarted in the middle of the session, or nobody knows.
+            (Some(SIGN_IN + 1), Count::default(), prefs, 8, false),
+            (None, Count::default(), prefs, 8, false),
+            // Every other gate holds: once a day, the switch, the morning, the quiet hours.
+            (Some(30), given, prefs, 8, false),
+            (Some(30), Count::default(), off, 8, false),
+            (Some(30), Count::default(), prefs, 11, false),
+            (Some(30), Count::default(), prefs, 7, false),
+        ] {
+            let mut w = Watcher::new(count);
+            w.start(ago);
+            w.look(30);
+            let said = w.welcomes(false, true, prefs, at(1, hour), true);
+            assert_eq!(said, expected, "{ago:?} {hour}");
+        }
+        // Not ready to speak, or locked, at first: held as long as any other, then dropped.
+        for (second, expected) in [(300, true), (HOLD, true), (HOLD + 30, false)] {
+            let mut w = Watcher::new(Count::default());
+            w.start(Some(30));
+            for before in (30..second).step_by(30) {
+                w.look(before);
+                assert!(!w.welcomes(false, false, prefs, at(1, 8), false));
+            }
+            w.look(second);
+            let said = w.welcomes(false, true, prefs, at(1, 8), true);
+            assert_eq!(said, expected, "{second}");
+            assert_eq!(w.count.2.is_some(), expected, "used up only when given");
+        }
     }
 
     #[test]

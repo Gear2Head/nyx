@@ -162,6 +162,19 @@ pub fn locked() -> Option<bool> {
     lock(session()?.SessionFlags as u32)
 }
 
+/// Seconds since the user signed in; `None` when Windows cannot tell. Unlocking is no new sign-in,
+/// and unlike the time since Windows started it is right with Fast Startup too.
+pub fn signed_in() -> Option<u32> {
+    let session = session()?;
+    since(session.LogonTime, session.CurrentTime)
+}
+
+/// Seconds between two of Windows' times, which count 100 ns; 0 is a time it does not know.
+fn since(then: i64, now: i64) -> Option<u32> {
+    let gone = now.checked_sub(then).filter(|_| then > 0)?;
+    u32::try_from(gone / 10_000_000).ok().filter(|_| gone >= 0)
+}
+
 /// Windows 7 has the two the other way round; Nyx does not run there.
 fn lock(flags: u32) -> Option<bool> {
     match flags {
@@ -640,6 +653,22 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_in_time_that_makes_no_sense_is_unknown() {
+        const SECOND: i64 = 10_000_000;
+        for (then, now, expected) in [
+            (SECOND, 61 * SECOND, Some(60)),
+            (SECOND, SECOND, Some(0)),
+            (0, 61 * SECOND, None),
+            (-1, 61 * SECOND, None),
+            // The clock was set back.
+            (61 * SECOND, 61 * SECOND - 1, None),
+            (1, i64::MAX, None),
+        ] {
+            assert_eq!(since(then, now), expected, "{then} {now}");
+        }
+    }
+
+    #[test]
     fn the_time_away_lies_between_two_inputs() {
         for (before, now, expected) in [
             (Some(1_000), Some(7_201_000), 7_200),
@@ -675,6 +704,7 @@ mod tests {
         println!("online {:?}, last input {:?}", online(), last_input());
         let started = std::time::Instant::now();
         println!("locked {:?} in {:?}", locked(), started.elapsed());
+        println!("signed in {:?} s ago", signed_in());
         println!("cpu {:?}", cpu());
     }
 
