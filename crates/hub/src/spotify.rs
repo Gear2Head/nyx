@@ -65,12 +65,17 @@ pub fn status() -> String {
     } else {
         "Bağlı değil."
     };
-    let note = NOTE.with_borrow(Clone::clone);
-    if note.is_empty() {
-        state.to_owned()
-    } else {
-        format!("{state} {note}")
+    let mut line = state.to_owned();
+    let unsaved = nyx_spotify::unsaved().map(|e| {
+        format!("Yenilenen bağlantı kaydedilemedi ({e}); Nyx yeniden açılınca yeniden bağlanman gerekebilir.")
+    });
+    for part in [NOTE.with_borrow(Clone::clone), unsaved.unwrap_or_default()] {
+        if !part.is_empty() {
+            line.push(' ');
+            line.push_str(&part);
+        }
     }
+    line
 }
 
 /// Keeps `text` as the Client ID when it is one; an empty field forgets it.
