@@ -652,3 +652,122 @@ fn file_commands_carry_what_was_said() {
     assert_eq!(intent("notlar dosyasını sil"), None);
     assert_eq!(intent("dosya gezgini aç").as_deref(), Some("app.open"));
 }
+
+/// What a sentence put right by ear comes to, and whether it may run without a question.
+fn by_ear(said: &str) -> Option<(String, String, bool)> {
+    assert_eq!(t().match_text(said), None, "{said} needs no repair");
+    let (found, repair) = t().match_sound(said)?;
+    let query = match found.slots.get("query") {
+        Some(Slot::Text(query)) => query.clone(),
+        _ => String::new(),
+    };
+    Some((found.intent, query, repair.sure))
+}
+
+#[test]
+fn a_name_written_by_ear_is_put_right() {
+    for (said, intent, query) in [
+        ("Bülü tutaç.", "bluetooth.on", ""),
+        ("Bülü tutu aç", "bluetooth.on", ""),
+        ("Bulu tut aç.", "bluetooth.on", ""),
+        ("Bluetooth touch", "bluetooth.on", ""),
+        ("Fifi aç.", "wifi.on", ""),
+        ("Epic Arch", "app.open", "epic"),
+        ("Epic Game Chart.", "app.open", "epic"),
+        ("Epic Games Watch", "app.open", "epic"),
+        ("Epik geymsi aç", "app.open", "epic"),
+        ("Stime aç.", "app.open", "steam"),
+        ("Hroma aç.", "app.open", "chrome"),
+        ("Hat sapı aç", "app.open", "whatsapp"),
+        ("Diskordu aç", "app.open", "discord"),
+        ("Duman spıt fayda çal", "spotify.play", "duman"),
+        ("Yutupta kedi videosu ara", "youtube.search", "kedi"),
+        ("Karlaklığı kız.", "light.down", ""),
+    ] {
+        assert_eq!(
+            by_ear(said),
+            Some((intent.into(), query.into(), true)),
+            "{said}"
+        );
+    }
+    // Far enough off to ask first; so is what no light could be told from by ear.
+    for said in ["Vışılır pembe yap", "Saçları pembe yap"] {
+        assert_eq!(
+            by_ear(said),
+            Some(("light.color".into(), String::new(), false)),
+            "{said}"
+        );
+    }
+}
+
+#[test]
+fn an_ordinary_sentence_is_never_put_right() {
+    let cases: Vec<Case> =
+        serde_json::from_str(include_str!("../testdata/test_utterances.tr.json")).unwrap();
+    let table = cases
+        .iter()
+        .filter(|c| c.intent.is_none())
+        .map(|c| c.text.as_str());
+    let said = [
+        // Radios, stops and the like stay with what was really said.
+        "Bu lütutu kapat",
+        "Bulu tut, kapat",
+        "Bülü tutu kapat",
+        "Fifi kapat",
+        "Bluetooth kapatsız",
+        "Bülü tutu açma",
+        "Stimi kapat",
+        "Bilgisayarı kapat",
+        // Turkish that sounds a little like a name.
+        "Bulutu aç",
+        "Bulut aç",
+        "Bulutları göster",
+        "Bütün kutuları aç",
+        "Sistemi aç",
+        "Stili aç",
+        "Şimdi aç",
+        "Kremi aç",
+        "Kapıyı aç",
+        "Kutuyu aç",
+        "Hesabı aç",
+        "Kitabı aç",
+        "Mesajı aç",
+        "Vitesi aç",
+        "Vanayı aç",
+        "Sayfayı aç",
+        "Kaşıkları aç",
+        "Ayakları aç",
+        "Epey aç",
+        "Etek al",
+        "Pencereyi aç",
+        "Kahveyi aç",
+        "Dosyayı aç",
+        "Defteri aç",
+        "Çok aç",
+        "Karnım aç",
+        "Tüpü aç",
+        "Süt al",
+        "Gram altın kaç",
+        "Yazıyı kırmızı yap",
+        "Arka planı mavi yap",
+        "Başlığı kırmızı yap",
+        "Duvarı beyaz yap",
+        "Yemeği sıcak yap",
+        "Bardakları kır",
+        "Aşkları anlat",
+        "Bana bir hikaye anlat",
+        "Bugün hava nasıl",
+        "Yarın ne yapacağız",
+        "Telefonu aç",
+        "Televizyonu aç",
+        "Bunu Türkçeye çevir",
+        "Ne kadar kaldı",
+        "Sana ne",
+    ];
+    let bad: Vec<String> = said
+        .into_iter()
+        .chain(table)
+        .filter_map(|said| Some(format!("{said}: {:?}", t().match_sound(said)?)))
+        .collect();
+    assert!(bad.is_empty(), "{bad:#?}");
+}

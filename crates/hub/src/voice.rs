@@ -841,7 +841,7 @@ fn respond(text: &str, by: Trigger) {
         return missed(text, why);
     }
     let aliases = sites();
-    if let Some(url) = site::heard(text, &aliases) {
+    if let Some(url) = site_heard(text, &aliases) {
         if why.is_empty() {
             memory::episode(Role::User, text);
         }
@@ -887,6 +887,18 @@ fn watched(text: &str) -> Option<Outcome> {
     Some(outcome)
 }
 
+/// The site `text` asks for, also when its name was written by ear.
+fn site_heard(text: &str, aliases: &BTreeMap<String, String>) -> Option<String> {
+    site::heard(text, aliases).or_else(|| {
+        let repairs = with(|s| {
+            let intents = s.intents.get_or_insert_with(Intents::builtin);
+            intents.repairs(text, &site::names(aliases))
+        });
+        let mut sure = repairs.iter().filter(|r| r.sure);
+        sure.find_map(|r| site::heard(&r.text, aliases))
+    })
+}
+
 /// A rule's command and its reply, or why it is refused; `None` when no rule matches.
 type Ruled = Option<Result<(Action, String), &'static str>>;
 
@@ -905,7 +917,12 @@ fn rules(text: &str) -> (bool, Ruled) {
             Ok(()) if s.note.starts_with(SCENE_NOTE) => s.note.clear(),
             Ok(()) => {}
         }
-        (intents.match_text(&said), s.note != before)
+        // A name written by ear ("bülü tutaç") counts only when it is surely the one meant.
+        let found = intents.match_text(&said).or_else(|| {
+            let (found, repair) = intents.match_sound(&said)?;
+            repair.sure.then_some(found)
+        });
+        (found, s.note != before)
     });
     let (found, noted) = found;
     if noted {
@@ -975,6 +992,7 @@ fn whole(text: &str) -> bool {
         .is_some_and(|last| verbs.iter().any(|v| v == last));
     (several && (ends || said.trim_end().ends_with('?')))
         || rules.match_text(&said).is_some()
+        || rules.match_sound(&said).is_some()
         || ["evet", "hayır"].contains(&nyx_intent::normalize(text).as_str())
         || nyx_weather::ask(text).is_some()
         || crate::watch::parse(text).is_some()
@@ -1983,6 +2001,24 @@ mod tests {
         ] {
             assert!(!whole(text), "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_name_written_by_ear_opens_the_app_or_site_and_never_cuts_a_radio() {
+        for (text, app) in [("Epic Arch.", "epic"), ("Stime aç.", "steam")] {
+            let (_, Some(Ok((Action::Open(target), _)))) = rules(text) else {
+                panic!("{text}");
+            };
+            assert_eq!(target.name, app);
+        }
+        for text in ["Bu lütutu kapat", "Bulu tut, kapat", "Fifi kapat"] {
+            assert!(rules(text).1.is_none(), "{text}");
+        }
+        let mine = site::default_aliases();
+        let instagram = Some("https://www.instagram.com/".to_owned());
+        assert_eq!(site_heard("İnstagıramı aç", &mine), instagram);
+        assert_eq!(site_heard("Sistemi aç", &mine), None);
+        assert_eq!(site_heard("İnstagıramı kapat", &mine), None);
     }
 
     #[test]

@@ -115,6 +115,7 @@ const APPS: &[Target] = &[
     app("telegram", "tg:"),
     app("obs", "obs64.exe"),
     app("settings", "ms-settings:"),
+    app("epic", "com.epicgames.launcher:"),
 ];
 
 const fn app(name: &'static str, open: &'static str) -> Target {

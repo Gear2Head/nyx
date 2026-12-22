@@ -87,6 +87,14 @@ pub fn url(name: &str, aliases: &BTreeMap<String, String>) -> Option<String> {
     domain(name).map(|domain| format!("https://{domain}/"))
 }
 
+/// Every name a site may be asked for by, for a transcript that misspells one.
+pub fn names(aliases: &BTreeMap<String, String>) -> Vec<String> {
+    let known = KNOWN.iter().map(|(name, _)| (*name).to_owned());
+    known
+        .chain(aliases.keys().take(MAX_ALIASES).cloned())
+        .collect()
+}
+
 /// The URL a whole transcript asks for when it only names a site: "youtube'a geç",
 /// "lutheus.fun adresini aç", "lutheus nokta fun", "sitemi aç". `None` for anything more.
 pub fn heard(text: &str, aliases: &BTreeMap<String, String>) -> Option<String> {

@@ -6,9 +6,11 @@ use std::{
 };
 
 mod slots;
+mod sound;
 mod text;
 
 pub use slots::{Slot, color, level};
+pub use sound::Repair;
 pub use text::{fold, key, normalize};
 
 type BoxErr = Box<dyn Error>;
@@ -36,6 +38,25 @@ const DIMMABLE: &[&str] = &["ses", "isik", "led", "parlak", "ekran"];
 const SCREEN: &[&str] = &["ekran", "monitor"];
 // cutting a radio must be said as written: a fuzzy "wifi kapalı mı" is a question, not a command
 const EXACT_ONLY: &[&str] = &["wifi.off", "bluetooth.off"];
+
+// what a sentence put right by ear may do: nothing that cuts a radio, stops, cancels or makes files
+const REPAIRABLE: &[&str] = &[
+    "app.open",
+    "bluetooth.on",
+    "wifi.on",
+    "light.on",
+    "light.off",
+    "light.color",
+    "light.brightness",
+    "light.up",
+    "light.down",
+    "scene.apply",
+    "screen.brightness",
+    "screen.up",
+    "screen.down",
+    "spotify.play",
+    "youtube.search",
+];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Match {
@@ -596,5 +617,35 @@ impl Intents {
             return None;
         }
         Some(self.hit(e, score, if slotted { slots } else { BTreeMap::new() }))
+    }
+
+    /// [`Self::match_text`] for a sentence it misses because a name was written by ear ("bülü
+    /// tutaç"), with the sentence as it was put right.
+    pub fn match_sound(&self, input: &str) -> Option<(Match, Repair)> {
+        if input.len() > MAX_INPUT || key(input).split(' ').any(text::is_other_device) {
+            return None;
+        }
+        let scenes: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|e| e.intent == "scene.apply")
+            .filter_map(|e| e.allowed.as_ref())
+            .flat_map(|a| a.map.keys().cloned())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        self.repairs(input, &scenes)
+            .into_iter()
+            .find_map(|repair| Some((self.match_text(&repair.text)?, repair)))
+            .filter(|(found, _)| REPAIRABLE.contains(&found.intent.as_str()))
+    }
+
+    /// `input` with a name of `names`, or one Nyx knows, put right; likeliest first.
+    pub fn repairs(&self, input: &str, names: &[String]) -> Vec<Repair> {
+        let known = |word: &str| {
+            let key = text::key_token(word);
+            key.is_empty() || self.vocab.contains(&key)
+        };
+        sound::repairs(input, names, known)
     }
 }

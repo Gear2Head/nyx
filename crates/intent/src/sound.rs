@@ -1,0 +1,226 @@
+//! Puts right the names speech to text writes by ear: "bülü tutaç" is "Bluetooth aç". A stretch of
+//! up to three words is compared, sound by sound, with the names Nyx knows; the caller keeps a
+//! repair only when a rule then takes the whole sentence.
+
+use crate::text;
+
+/// Foreign names as the rules write them, and how they sound to a Turkish speller.
+const NAMES: &[(&str, &[&str])] = &[
+    ("bluetooth", &["blutut", "bluetooth"]),
+    ("wifi", &["vifi"]),
+    ("spotify", &["spotifay", "spotify"]),
+    ("youtube", &["yutub", "yutüp", "youtube"]),
+    (
+        "epic games",
+        &["epik geyms", "epic games", "epik geym", "epic game"],
+    ),
+    ("epic", &["epik", "epic"]),
+    ("steam", &["stim", "steam"]),
+    ("discord", &["diskord"]),
+    ("chrome", &["krom", "chrome"]),
+    ("whatsapp", &["vatsap", "votsap", "whatsapp"]),
+    ("telegram", &["telegram"]),
+    ("firefox", &["fayrfoks", "firefox"]),
+    ("visual studio code", &["vijual studyo kod"]),
+    ("instagram", &["instagram"]),
+    ("netflix", &["netfliks"]),
+    ("github", &["githab", "github"]),
+    ("twitch", &["tiviç", "tviç"]),
+];
+/// Words of the light, looked for only as they stand here.
+const LIGHT: &[&str] = &["parlaklığı", "parlaklığını"];
+const LIGHTS: &str = "ışıkları";
+/// A lone word after an app's name that is "aç" misheard ("Epic Games Watch").
+const OPENS: &[&str] = &[
+    "arch", "art", "at", "ac", "aş", "act", "chart", "match", "watch", "touch", "ach", "hatch",
+];
+/// Endings a name may carry; the second group asks for the place ("spotify'da").
+const CASE: &[&str] = &["", "ı", "i", "u", "a", "e", "yi", "yu", "ya", "ye"];
+const PLACE: &[&str] = &["da", "de", "ta", "te", "dan", "den", "tan", "ten"];
+const WINDOW: usize = 3;
+/// Shorter names are too easily something else.
+const MIN_SOUNDS: usize = 4;
+/// How far a repair may be from what was heard, a sound: surely meant, and worth a question.
+const SURE: f32 = 0.15;
+const MAYBE: f32 = 0.2;
+/// A name of few sounds forgives one slip of the voice ("fifi") and no more.
+const SHORT: f32 = 0.1;
+/// Beside a colour and "yap" only the light is missing, but only a question may say so.
+const PAINTED: f32 = 0.3;
+const MAX_REPAIRS: usize = 4;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Repair {
+    pub text: String,
+    /// Close enough to run; otherwise it is only worth a question.
+    pub sure: bool,
+}
+
+/// The word as sounds: what Turkish and English spell differently comes out alike.
+fn sounds(word: &str) -> Vec<char> {
+    let mut s = text::tr_lower(word);
+    for (from, to) in [
+        ("tch", "ç"),
+        ("ch", "ç"),
+        ("sh", "ş"),
+        ("ph", "f"),
+        ("ck", "k"),
+        ("x", "ks"),
+        ("w", "v"),
+        ("q", "k"),
+        ("ğ", ""),
+    ] {
+        s = s.replace(from, to);
+    }
+    let mut out: Vec<char> = Vec::with_capacity(s.len());
+    for c in s.chars().filter(|c| c.is_alphanumeric()) {
+        if out.last() != Some(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn vowel(c: char) -> bool {
+    "aeıioöuüâîû".contains(c)
+}
+
+/// What hearing `b` for `a` costs.
+fn swap(a: char, b: char) -> f32 {
+    const NEAR: &[&str] = &["ıi", "uü", "oö", "uo", "üö", "ae", "ıa", "ie", "ıu"];
+    const ALIKE: &[&str] = &[
+        "pb", "td", "kg", "kh", "gh", "fv", "sz", "sş", "zj", "çc", "cj", "çş", "mn", "lr",
+    ];
+    let paired = |pairs: &[&str]| pairs.iter().any(|p| p.contains(a) && p.contains(b));
+    match (vowel(a), vowel(b)) {
+        _ if a == b => 0.0,
+        _ if soft(a) && soft(b) => 0.5,
+        (true, true) if paired(NEAR) => 0.25,
+        (true, true) => 0.5,
+        (false, false) if paired(ALIKE) => 0.35,
+        (false, false) => 1.0,
+        _ => 1.5,
+    }
+}
+
+/// Often heard where none was said, and for one another.
+fn soft(c: char) -> bool {
+    "hyv".contains(c)
+}
+
+fn extra(c: char) -> f32 {
+    if vowel(c) || soft(c) { 0.5 } else { 1.0 }
+}
+
+/// How far `name` is from every beginning of `heard`: `costs[n]` for its first `n` sounds.
+fn costs(name: &[char], heard: &[char]) -> Vec<f32> {
+    let mut row = vec![0.0; heard.len() + 1];
+    for (j, c) in heard.iter().enumerate() {
+        row[j + 1] = row[j] + extra(*c);
+    }
+    for a in name {
+        let mut diagonal = row[0];
+        row[0] += extra(*a);
+        for (j, b) in heard.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (diagonal + swap(*a, *b))
+                .min(above + extra(*a))
+                .min(row[j] + extra(*b));
+            diagonal = above;
+        }
+    }
+    row
+}
+
+/// What is left of a stretch after the name: a case ending and a run-on "aç"; `None` for more.
+fn ending(rest: &[char]) -> Option<(&'static str, bool)> {
+    let rest: String = rest.iter().collect();
+    let (rest, opens) = match rest.strip_suffix("aç") {
+        Some(rest) => (rest, true),
+        None => (rest.as_str(), false),
+    };
+    if CASE.contains(&rest) {
+        Some(("", opens))
+    } else if PLACE.contains(&rest) && !opens {
+        Some(("'da", false))
+    } else {
+        None
+    }
+}
+
+/// `input` with one misheard name put right, likeliest first. `names` are the user's own, such as
+/// scenes and sites; `known` tells the words a rule may already mean, which are left alone.
+pub fn repairs(input: &str, names: &[String], known: impl Fn(&str) -> bool) -> Vec<Repair> {
+    let words: Vec<String> = text::split(input, false).into_iter().map(|w| w.0).collect();
+    let n = words.len();
+    if n == 0 || n > crate::MAX_TOKENS {
+        return Vec::new();
+    }
+    let forms: Vec<(&str, Vec<char>)> = NAMES
+        .iter()
+        .flat_map(|(name, spoken)| spoken.iter().map(|s| (*name, sounds(s))))
+        .chain(names.iter().map(|n| (n.as_str(), sounds(n))))
+        .filter(|(_, form)| form.len() >= MIN_SOUNDS)
+        .collect();
+    let mut found: Vec<(f32, Repair)> = Vec::new();
+    let mut keep = |distance: f32, limit: (f32, f32), parts: [&str; 3]| {
+        let text = parts.join(" ").trim().to_owned();
+        if distance <= limit.1 && text != words.join(" ") {
+            let sure = distance <= limit.0;
+            found.push((distance, Repair { text, sure }));
+        }
+    };
+    let whole: Vec<Vec<char>> = words.iter().map(|w| sounds(w)).collect();
+    for from in 0..n {
+        for to in from + 1..=n.min(from + WINDOW) {
+            let opened = matches!(&words[to..], [last] if OPENS.contains(&last.as_str()));
+            if !opened && words[from..to].iter().all(|w| known(w)) {
+                continue;
+            }
+            let heard = whole[from..to].concat();
+            let (before, after) = (words[..from].join(" "), &words[to..]);
+            for (name, form) in &forms {
+                let limit = if form.len() < 6 {
+                    (SHORT, SHORT)
+                } else {
+                    (SURE, MAYBE)
+                };
+                for (used, cost) in costs(form, &heard).into_iter().enumerate() {
+                    let Some((case, opens)) = ending(&heard[used..]) else {
+                        continue;
+                    };
+                    let after = match after {
+                        [] if opens => "aç".to_owned(),
+                        _ if opens => continue,
+                        _ if opened => "aç".to_owned(),
+                        after => after.join(" "),
+                    };
+                    let name = format!("{name}{case}");
+                    keep(cost / form.len() as f32, limit, [&before, &name, &after]);
+                }
+            }
+        }
+        // One word of the light, and nothing before it that would make it someone else's.
+        if from == 0 && !known(&words[0]) {
+            let after = &words[1..];
+            let painted = matches!(after, [.., verb] if after.len() <= 3 && verb == "yap")
+                && crate::color(&after[..after.len() - 1].join(" ")).is_some();
+            // "ışıkları" sounds like many plurals ("kaşıkları aç"), so it is never sure.
+            let lights = painted.then_some((LIGHTS, (0.0, PAINTED)));
+            let nouns = LIGHT.iter().map(|name| (*name, (SURE, MAYBE)));
+            for (name, limit) in nouns.chain(lights) {
+                let form = sounds(name);
+                let cost = costs(&form, &whole[0])[whole[0].len()] / form.len() as f32;
+                keep(cost, limit, ["", name, &after.join(" ")]);
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<Repair> = Vec::new();
+    for (_, repair) in found {
+        if out.len() < MAX_REPAIRS && !out.iter().any(|r| r.text == repair.text) {
+            out.push(repair);
+        }
+    }
+    out
+}

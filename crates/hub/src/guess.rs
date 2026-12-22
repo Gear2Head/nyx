@@ -38,7 +38,7 @@ const MAX_ALIASES: usize = 16;
 /// system, so only a rule match opens them.
 pub(crate) const LLM_APPS: &[&str] = &[
     "chrome", "vscode", "spotify", "discord", "steam", "youtube", "edge", "firefox", "notepad",
-    "calc", "whatsapp", "telegram", "obs",
+    "calc", "whatsapp", "telegram", "obs", "epic",
 ];
 
 /// Every command the model may answer, and "none". `scene.apply` is left out: scene names change
