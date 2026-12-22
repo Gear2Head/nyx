@@ -21,6 +21,8 @@ const MAX_FOUND: usize = 200;
 const MAX_RANGE: i64 = 366;
 /// The longest event that may repeat, in days; a longer one is junk and would overlap itself.
 const MAX_REPEATED: i64 = 31;
+/// The longest `DURATION` taken, in days.
+const MAX_LENGTH: i64 = 3660;
 /// The most different zone names looked up.
 const MAX_NAMES: usize = 64;
 /// A title or place is cut to this many characters.
@@ -123,6 +125,8 @@ struct Draft {
     uid: String,
     start: Option<Stamp>,
     end: Option<Stamp>,
+    /// Given instead of an end: whole days, then seconds.
+    duration: Option<(i64, i64)>,
     rule: Option<String>,
     except: Vec<Stamp>,
     /// The start of the one repetition this event stands in for.
@@ -486,8 +490,10 @@ impl Reader {
             }
             // More dates by hand, or an old exception rule: the times would be wrong.
             "RDATE" | "EXRULE" => draft.broken = true,
-            // shortcut: an event with a DURATION and no DTEND takes no time; read it if a
-            // calendar in use writes one.
+            "DURATION" => {
+                draft.duration = duration(line.value);
+                draft.broken |= draft.duration.is_none();
+            }
             _ => {}
         }
     }
@@ -533,6 +539,23 @@ impl Reader {
         }
         let start = draft.start?;
         let length = match draft.end {
+            // Both at once says two things.
+            Some(_) if draft.duration.is_some() => return None,
+            None if draft.duration.is_some() => {
+                let (days, secs) = draft.duration?;
+                if start.date {
+                    // A whole day has no hours to add.
+                    (secs == 0).then_some(days.max(1))?
+                } else {
+                    // Days keep the clock time over a daylight saving change, hours do not.
+                    let later = Wall(start.wall.0 + days * DAY);
+                    self.moment(Stamp {
+                        wall: later,
+                        ..start
+                    }) + secs
+                        - self.moment(start)
+                }
+            }
             None => i64::from(start.date),
             Some(end) if start.date != end.date => return None,
             // An end on or before the start is one some programs write for a single day.
@@ -680,6 +703,36 @@ fn stamp(value: &str) -> Option<Stamp> {
         zone,
         unknown: false,
     })
+}
+
+/// `P2W` or `P1DT2H30M` as whole days and seconds; `None` for one that is negative, broken or
+/// longer than [`MAX_LENGTH`] days.
+fn duration(value: &str) -> Option<(i64, i64)> {
+    let value = value.trim().to_ascii_uppercase();
+    let rest = value
+        .strip_prefix('+')
+        .unwrap_or(&value)
+        .strip_prefix('P')?;
+    let (date, time) = match rest.split_once('T') {
+        Some((_, "")) => return None,
+        Some((date, time)) => (date, time),
+        None => (rest, ""),
+    };
+    let sum = |mut part: &str, units: &[(char, i64)]| {
+        let mut total = 0i64;
+        while !part.is_empty() {
+            let digits = part.bytes().take_while(u8::is_ascii_digit).count();
+            let unit = part[digits..].chars().next()?;
+            let (_, size) = units.iter().find(|(u, _)| *u == unit)?;
+            let n = i64::from(part[..digits].parse::<u32>().ok()?);
+            total = total.checked_add(n.checked_mul(*size)?)?;
+            part = &part[digits + 1..];
+        }
+        Some(total)
+    };
+    let days = sum(date, &[('W', 7), ('D', 1)])?;
+    let secs = sum(time, &[('H', 3600), ('M', 60), ('S', 1)])?;
+    (!rest.is_empty() && days <= MAX_LENGTH && secs <= MAX_LENGTH * DAY).then_some((days, secs))
 }
 
 /// 0 = Monday
@@ -1088,6 +1141,37 @@ mod tests {
         )));
         assert!(c.entries[0].summary.starts_with("a b c ç"));
         assert_eq!(c.entries[0].summary.chars().count(), MAX_TEXT);
+    }
+
+    #[test]
+    fn a_duration_gives_the_end() {
+        for (start, duration, secs) in [
+            ("DTSTART:20261225T070000Z", "PT1H30M", 5400),
+            ("DTSTART:20261225T070000Z", "+P1DT2H0M5S", 93_605),
+            ("DTSTART:20261225T070000Z", "P2W", 14 * DAY),
+            ("DTSTART;VALUE=DATE:20261225", "P2D", 2 * DAY),
+        ] {
+            let c = calendar(&event(&format!("{start}\nDURATION:{duration}")));
+            let zone = istanbul();
+            let from = zone.utc(wall(2026, 12, 25, 0, 0));
+            let found = c.between(from, from + DAY);
+            assert_eq!(found[0].end - found[0].start, secs, "{duration}");
+        }
+        for bad in [
+            "DTSTART:20261225T070000Z\nDURATION:-PT1H",
+            "DTSTART:20261225T070000Z\nDURATION:P",
+            "DTSTART:20261225T070000Z\nDURATION:PT",
+            "DTSTART:20261225T070000Z\nDURATION:1H",
+            "DTSTART:20261225T070000Z\nDURATION:PT1X",
+            "DTSTART:20261225T070000Z\nDURATION:PT5",
+            "DTSTART:20261225T070000Z\nDURATION:P99999999999D",
+            "DTSTART:20261225T070000Z\nDURATION:P4000D",
+            "DTSTART:20261225T070000Z\nDURATION:PT1H\nDTEND:20261225T090000Z",
+            "DTSTART;VALUE=DATE:20261225\nDURATION:PT1H",
+        ] {
+            let c = calendar(&event(bad));
+            assert_eq!((c.skipped, c.entries.len()), (1, 0), "{bad}");
+        }
     }
 
     #[test]
