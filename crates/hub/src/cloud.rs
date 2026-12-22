@@ -45,6 +45,10 @@ const MAX_OUTPUT: u64 = 1 << 20;
 const MAX_ERRORS: u64 = 16 << 10;
 /// What agy prints when a sign-in check meets a flaky TLS connection; it is tried once more.
 const TLS_HICCUP: &str = "did not echo the legacy session ID";
+/// The most of a failed CLI's reason kept, in characters.
+const MAX_WHY: usize = 120;
+/// A run of this many characters shared with the prompt means a reason repeats it.
+const ECHOED: usize = 12;
 /// agy has no switch that turns its tools off, so every kind of permission it asks is denied:
 /// no command, file, URL, download or MCP call runs. Its server-side web search still can, and
 /// sees no more than the sentence agy already has.
@@ -503,13 +507,45 @@ pub(crate) fn call(
             agy_args(&schema, limit),
             json!({"event": "user", "message": {"content": prompt}}).to_string() + "\n",
         ),
-        Provider::Claude => (claude_args(&schema), prompt),
+        Provider::Claude => (claude_args(&schema), prompt.clone()),
     };
     let dir = Scratch::new()?;
     let mut command = Command::new(exe);
     command.args(args).current_dir(&dir.0);
     let output = run(&mut command, Some(&stdin), limit, cancel)?;
-    Ok(structured(&output.out))
+    let answer = structured(&output.out);
+    if answer.is_none() && !output.ok {
+        return Err(failure(&output.err, &prompt));
+    }
+    Ok(answer)
+}
+
+/// Why a CLI failed: the first line of its error output, short, with any key in it left out. A
+/// line that repeats some of `prompt` is not kept, as the reason is shown and logged.
+fn failure(err: &str, prompt: &str) -> String {
+    let words = |line: &str| {
+        line.split(|c: char| c.is_whitespace() || c.is_control())
+            .filter(|w| !w.is_empty())
+            .map(|w| {
+                if nyx_memory::looks_secret(w) {
+                    "…"
+                } else {
+                    w
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let line = err.lines().map(words).find(|line| !line.is_empty());
+    let line: Vec<char> = line.unwrap_or_default().chars().take(MAX_WHY).collect();
+    let echoes = line
+        .windows(ECHOED)
+        .any(|part| prompt.contains(&String::from_iter(part)));
+    if line.is_empty() || echoes {
+        "bulut aracı hata verdi".to_owned()
+    } else {
+        format!("bulut aracı hata verdi: {}", String::from_iter(line))
+    }
 }
 
 /// agy headless in plan mode, sandboxed, with every tool permission denied; the prompt comes
@@ -594,27 +630,27 @@ pub(crate) fn run(
     };
     let stdout = read(child.stdout.take().map(|p| Box::new(p) as _), MAX_OUTPUT);
     let stderr = read(child.stderr.take().map(|p| Box::new(p) as _), MAX_ERRORS);
-    let fed = match (stdin, child.stdin.take()) {
-        // Dropping the pipe ends the input.
-        (Some(text), Some(mut input)) => {
-            input.write_all(text.as_bytes()).map_err(|e| e.to_string())
-        }
-        _ => Ok(()),
-    };
+    if let (Some(text), Some(mut input)) = (stdin, child.stdin.take()) {
+        let text = text.to_owned();
+        // On a thread, as a CLI that never reads would hold a long text here past the limit; its
+        // end closes the pipe and the thread with it. A write fails only once the CLI closed its
+        // input, and then its exit says why. Dropping the pipe ends the input.
+        thread::spawn(move || {
+            let _ = input.write_all(text.as_bytes());
+        });
+    }
     let started = Instant::now();
-    let outcome = fed.and_then(|()| {
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Ok(status.success()),
-                Ok(None) if cancel() => break Err("yeni bir komut geldi".to_owned()),
-                Ok(None) if started.elapsed() > limit => {
-                    break Err("bulut zamanında yanıt vermedi".to_owned());
-                }
-                Ok(None) => thread::sleep(POLL),
-                Err(e) => break Err(e.to_string()),
+    let outcome = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status.success()),
+            Ok(None) if cancel() => break Err("yeni bir komut geldi".to_owned()),
+            Ok(None) if started.elapsed() > limit => {
+                break Err("bulut zamanında yanıt vermedi".to_owned());
             }
+            Ok(None) => thread::sleep(POLL),
+            Err(e) => break Err(e.to_string()),
         }
-    });
+    };
     if outcome.is_err() {
         let _ = child.kill();
         let _ = child.wait();
@@ -1187,11 +1223,35 @@ mod tests {
             started.elapsed() > Duration::from_millis(200)
         });
         assert_eq!(cancelled.err(), Some("yeni bir komut geldi".to_owned()));
+        // Nor does a text longer than the pipe holds wait for one that never reads it.
+        let mut deaf = Command::new("cmd.exe");
+        deaf.args(["/c", "ping -n 20 127.0.0.1 >nul"]);
+        let started = Instant::now();
+        let long = "x".repeat(1 << 20);
+        assert!(run(&mut deaf, Some(&long), Duration::from_millis(300), || false).is_err());
+        assert!(started.elapsed() < Duration::from_secs(3));
         let mut echo = Command::new("cmd.exe");
         echo.args(["/c", "findstr x & echo oops 1>&2 & exit 3"]);
         let output = run(&mut echo, Some("x\r\n"), TIMEOUT, || false).unwrap();
         assert_eq!((output.ok, output.out.trim()), (false, "x"));
         assert_eq!(output.err.trim(), "oops");
+    }
+
+    #[test]
+    fn a_failed_cli_says_why_but_never_repeats_the_prompt_or_a_key() {
+        let prompt = "Cümle: \"kedimin adı Pamuk\"";
+        assert_eq!(
+            failure("\r\n  \nError: token has  expired\nat main.rs", prompt),
+            "bulut aracı hata verdi: Error: token has expired"
+        );
+        let bare = "bulut aracı hata verdi";
+        for hidden in ["", " \n", "bad input: \"kedimin adı Pamuk\""] {
+            assert_eq!(failure(hidden, prompt), bare, "{hidden}");
+        }
+        let key = failure("bad key sk-ant-abcdefghijkl", prompt);
+        assert_eq!(key, format!("{bare}: bad key …"));
+        let long = failure(&"é ".repeat(500), prompt);
+        assert_eq!(long.chars().count(), bare.chars().count() + 2 + MAX_WHY);
     }
 
     #[test]
