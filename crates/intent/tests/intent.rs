@@ -712,6 +712,8 @@ fn a_title_is_looked_for_only_when_there_is_one() {
         "parçaları çal",
         "daha yüksek çal",
         "daha kısık çal",
+        "kısık sesle çal",
+        "yüksek sesle çal",
         "hoparlörden çal",
         "arka planda çal",
         "güzel bir şeyler çal",

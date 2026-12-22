@@ -173,12 +173,17 @@ fn keep_learned(corrections: HashMap<String, String>) {
 }
 
 /// What the user wrote as the right command for exactly these words, whatever their case and
-/// punctuation; `None` for any others, and while the log is off. Until the next sentence
+/// punctuation; `None` for any others, and while the log is off. Until the next sentence or answer
 /// [`record`] writes `text` for it, as only what was heard can be corrected again.
 pub fn learned(text: &str) -> Option<String> {
     let fixed = LEARNED.with_borrow(|all| all.get(&nyx_intent::normalize(text)).cloned());
     TAKEN.set(fixed.clone().map(|fixed| (fixed, text.to_owned())));
     fixed
+}
+
+/// From here on [`record`] writes every sentence as it is given.
+pub fn answered() {
+    TAKEN.set(None);
 }
 
 /// Turns the log on with these corrections.

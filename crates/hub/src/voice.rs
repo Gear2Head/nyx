@@ -1402,7 +1402,20 @@ fn agrees(text: &str) -> Option<bool> {
         "evet", "aynen", "olur", "tamam", "dogru", "tabii", "tabi", "he", "hihi",
     ];
     const NO: &[&str] = &["hayir", "yok", "degil", "istemiyorum", "yanlis", "demedim"];
-    const FILLER: &[&str] = &["lutfen", "oyle", "onu", "bunu", "dedim", "ya", "nyx"];
+    const FILLER: &[&str] = &[
+        "lutfen",
+        "oyle",
+        "onu",
+        "bunu",
+        "dedim",
+        "ya",
+        "nyx",
+        "ki",
+        "yap",
+        "tesekkurler",
+        "tesekkur",
+        "ederim",
+    ];
     let folded = nyx_intent::fold(text);
     let said = |list: &[&str]| folded.split(' ').any(|w| list.contains(&w));
     let only = folded
@@ -1505,6 +1518,10 @@ fn needs_question(text: &str, action: &Action) -> bool {
 /// the sentence and the cloud asked again.
 fn follow_up(text: &str) {
     FOLLOW.with(Timer::stop);
+    // Only the sentence being confirmed is still logged as it was heard; an answer is its own.
+    if !with(|s| s.dialog.as_ref().is_some_and(|d| d.confirm.is_some())) {
+        commands_log::answered();
+    }
     let text = text.trim();
     if cancels(text) || !text.chars().any(char::is_alphanumeric) {
         crate::speech::stop();
@@ -2171,6 +2188,13 @@ mod tests {
             ("sesi aç tamam", None),
             ("tamam sesi kıs", None),
             ("yok sesi aç", None),
+            ("tabii ki", Some(true)),
+            ("evet yap", Some(true)),
+            ("hayır teşekkürler", Some(false)),
+            ("yok, teşekkür ederim", Some(false)),
+            ("yap", None),
+            ("teşekkür ederim", None),
+            ("evet ışığı yap", None),
             ("olur mu", None),
             ("dedim", None),
             ("", None),
@@ -2213,6 +2237,7 @@ mod tests {
             ("Sarkat kaç", "saat kaç"),
             ("Bulu tut kapat", "bilgisayarı kapat"),
             ("Zurna", "Sarkat kaç"),
+            ("Zırva", "Vışılır pembe yap"),
         ]);
         commands_log::recorded();
         respond("Sarkat, kaç?", Trigger::Listen);
@@ -2223,6 +2248,21 @@ mod tests {
         );
         respond("saat kaç", Trigger::Listen);
         assert_eq!(commands_log::recorded(), [("saat kaç".into(), Tier::Rule)]);
+        // The answer to a later question is logged as itself, not as what was once heard.
+        respond("Sarkat kaç", Trigger::Listen);
+        ask_user("ışıkları yap", "Hangi renk?");
+        commands_log::recorded();
+        follow_up("saat kaç");
+        assert_eq!(commands_log::recorded(), [("saat kaç".into(), Tier::Rule)]);
+        // A corrected sentence that is asked about is logged as heard, whatever the answer.
+        for answer in ["Hayır", "Evet"] {
+            respond("Zırva", Trigger::Listen);
+            commands_log::recorded();
+            follow_up(answer);
+            let logged = commands_log::recorded();
+            assert_eq!(logged.len(), 1, "{answer}");
+            assert_eq!(logged[0].0, "Zırva", "{answer}");
+        }
         // What no rule takes does nothing more for being written in, and a correction is used once.
         for text in ["Bulu tut kapat.", "Zurna."] {
             respond(text, Trigger::Wake);

@@ -79,6 +79,7 @@ const PLAYBACK: &[&str] = &[
     "rastgele",
     "sarki",
     "sarkilari",
+    "sesle",
     "sesli",
     "sessiz",
     "sey",
