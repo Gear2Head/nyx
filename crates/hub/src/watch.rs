@@ -530,7 +530,7 @@ saklanır.";
             let line = briefing(now, timer::waiting(), reading);
             voice::show(NyxState::Happy, &line, true);
         }
-        Line::Silent => show_silently(&invitation(now.hour)),
+        Line::Silent => show_silently(&invitation(now.hour, voice::enabled())),
         Line::Warning(line) if line == ONLINE_AGAIN => voice::show(NyxState::Happy, &line, true),
         Line::Warning(line) => voice::show(NyxState::Error, &line, true),
     }
@@ -728,9 +728,14 @@ fn greeting(hour: u32) -> &'static str {
     }
 }
 
-/// The welcome in the quiet hours, to be read.
-fn invitation(hour: u32) -> String {
-    format!("{} Brifing için «brifing ver» de.", greeting(hour))
+/// The welcome in the quiet hours, to be read; while Nyx does not `listen` it asks for no words.
+fn invitation(hour: u32, listen: bool) -> String {
+    let words = if listen {
+        " Brifing için «brifing ver» de."
+    } else {
+        ""
+    };
+    format!("{}{words}", greeting(hour))
 }
 
 fn briefing(now: clock::Now, timers: usize, reading: Reading) -> String {
@@ -1559,7 +1564,8 @@ derece, pil yüzde 80 ve prize takılı, internet var."
 
     #[test]
     fn the_silent_welcome_names_the_words_that_open_the_briefing() {
-        let line = invitation(7);
+        assert_eq!(invitation(7, false), "Günaydın.", "nobody hears them");
+        let line = invitation(7, true);
         assert!(line.starts_with("Günaydın. "), "{line}");
         let (_, words) = line.split_once('«').unwrap();
         let (words, _) = words.split_once('»').unwrap();
