@@ -2,7 +2,8 @@
 //! [`nyx_agent`]'s loop with the cloud model the user chose and the tools below, and no others.
 //! Reading tools look at the time, the system, the memory and what plays; changing ones are the
 //! light, screen brightness, media and volume commands, each checked through [`guess::checked`]
-//! like any model's answer and run by [`command::run`] on the main thread, as a spoken one is.
+//! like any model's answer, held to the plan made before a title or a note was read, and run by
+//! [`command::run`] on the main thread, as a spoken one is.
 //! Kübra, screen tasks and shutdown are listed as forbidden and never run. A new sentence, "dur"
 //! or the listen button stops a task between steps.
 
@@ -11,17 +12,18 @@ use std::{
     collections::BTreeMap,
     sync::{
         atomic::{AtomicU64, Ordering},
-        mpsc::{self, RecvTimeoutError, SyncSender},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     time::{Duration, Instant},
 };
 
-use nyx_agent::{Class, End, Limits, Model, Task, Tool};
+use nyx_agent::{Class, End, Fault, Limits, Model, Task, Tool};
 use nyx_light::ui::NyxState;
 
 use crate::{
     cloud,
     command::{self, Action, Outcome},
+    commands_log::{self, Tier},
     guess, island, memory,
 };
 
@@ -30,8 +32,9 @@ static LIVE: AtomicU64 = AtomicU64::new(0);
 /// Tickets of the commands a task runs, far above the voice's own, so a late result never shows
 /// as the answer to something the user said.
 static STEPS: AtomicU64 = AtomicU64::new(1 << 62);
-/// How long a command on its own thread may take.
-const STEP_WAIT: Duration = Duration::from_secs(10);
+/// How long a command on its own thread is waited for; Spotify's retries can take over ten
+/// seconds. One still running then ends the task, as it may yet land.
+const STEP_WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(50);
 const STOPPED: &str = "görev durduruldu";
 const NOT_ALLOWED: &str = "bu komuta izin yok";
@@ -291,6 +294,17 @@ impl Model for Cloud<'_> {
         )?
         .ok_or_else(|| "bulut boş yanıt verdi".to_owned())
     }
+
+    fn fault(&mut self, why: &str) {
+        let tier = match self.provider {
+            cloud::Provider::Agy => Tier::Agy,
+            cloud::Provider::Claude => Tier::Claude,
+            cloud::Provider::Off => Tier::None,
+        };
+        let why = why.to_owned();
+        // The log's switch lives on the main thread. Fails only while the app quits.
+        let _ = slint::invoke_from_event_loop(move || commands_log::fault(tier, &why));
+    }
 }
 
 fn tools(ticket: u64) -> Vec<Box<dyn Tool>> {
@@ -339,21 +353,27 @@ impl Tool for HubTool {
         self.class == Class::Change && action(self.name, input).is_some()
     }
 
-    fn run(&mut self, input: &str) -> Result<String, String> {
-        match (self.class, self.name) {
-            (Class::Read, "saat") => Ok(clock()),
-            (Class::Read, "sistem") => system(),
+    /// Notes and titles hold others' words; the clock, the system and a command's reply are
+    /// Nyx's own.
+    fn untrusted(&self) -> bool {
+        self.class == Class::Read && !matches!(self.name, "saat" | "sistem")
+    }
+
+    fn run(&mut self, input: &str) -> Result<String, Fault> {
+        Ok(match (self.class, self.name) {
+            (Class::Read, "saat") => clock(),
+            (Class::Read, "sistem") => system()?,
             (Class::Read, "hafiza") => {
                 let query = input.to_owned();
-                on_main(self.ticket, move || recall(&query))
+                on_main(self.ticket, move || recall(&query))?
             }
-            (Class::Read, "calan") => on_main(self.ticket, playing),
+            (Class::Read, "calan") => on_main(self.ticket, playing)?,
             (Class::Change, name) => {
-                let action = action(name, input).ok_or(NOT_ALLOWED)?;
-                execute(self.ticket, action)
+                let action = action(name, input).ok_or_else(|| NOT_ALLOWED.to_owned())?;
+                execute(self.ticket, action)?
             }
-            _ => Err(NOT_ALLOWED.to_owned()),
-        }
+            _ => return Err(NOT_ALLOWED.to_owned().into()),
+        })
     }
 }
 
@@ -447,7 +467,7 @@ fn on_main<T: Send + 'static>(
 
 /// Runs a checked command on the main thread as a spoken one runs, and waits for its result,
 /// also when it goes on on a thread of its own.
-fn execute(ticket: u64, action: Action) -> Result<String, String> {
+fn execute(ticket: u64, action: Action) -> Result<String, Fault> {
     let step = STEPS.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = mpsc::sync_channel(1);
     slint::invoke_from_event_loop(move || {
@@ -465,14 +485,23 @@ fn execute(ticket: u64, action: Action) -> Result<String, String> {
         }
     })
     .map_err(|e| e.to_string())?;
+    wait(&rx, STEP_WAIT, || live(ticket))
+}
+
+/// The result a command sends to `rx` while `live`, or [`Fault::Unfinished`] after `limit`.
+fn wait(
+    rx: &Receiver<Result<String, String>>,
+    limit: Duration,
+    live: impl Fn() -> bool,
+) -> Result<String, Fault> {
     let started = Instant::now();
     loop {
         match rx.recv_timeout(POLL) {
-            Ok(result) => return result,
-            Err(RecvTimeoutError::Disconnected) => return Err(STOPPED.to_owned()),
-            Err(RecvTimeoutError::Timeout) if !live(ticket) => return Err(STOPPED.to_owned()),
-            Err(RecvTimeoutError::Timeout) if started.elapsed() > STEP_WAIT => {
-                return Err("komut zamanında bitmedi".to_owned());
+            Ok(result) => return result.map_err(Fault::Failed),
+            Err(RecvTimeoutError::Disconnected) => return Err(STOPPED.to_owned().into()),
+            Err(RecvTimeoutError::Timeout) if !live() => return Err(STOPPED.to_owned().into()),
+            Err(RecvTimeoutError::Timeout) if started.elapsed() > limit => {
+                return Err(Fault::Unfinished);
             }
             Err(RecvTimeoutError::Timeout) => {}
         }
@@ -579,6 +608,38 @@ mod tests {
         ]);
         assert_eq!(end, End::Done("Yapamadım.".into()));
         assert!(shown.is_empty(), "nothing ran: {shown:?}");
+    }
+
+    #[test]
+    fn only_the_clock_and_the_system_are_trusted_reads() {
+        for tool in tools(7) {
+            let outside = matches!(tool.name(), "hafiza" | "calan");
+            if tool.class() == Class::Read {
+                assert_eq!(tool.untrusted(), outside, "{}", tool.name());
+            }
+        }
+    }
+
+    #[test]
+    fn a_slow_command_is_unfinished_not_failed() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        assert_eq!(wait(&rx, Duration::ZERO, || true), Err(Fault::Unfinished));
+        assert_eq!(
+            wait(&rx, STEP_WAIT, || false),
+            Err(Fault::Failed(STOPPED.into()))
+        );
+        tx.send(Ok("Ses %40.".into())).unwrap();
+        assert_eq!(wait(&rx, Duration::ZERO, || true), Ok("Ses %40.".into()));
+        tx.send(Err("olmadı".into())).unwrap();
+        assert_eq!(
+            wait(&rx, STEP_WAIT, || true),
+            Err(Fault::Failed("olmadı".into()))
+        );
+        drop(tx);
+        assert_eq!(
+            wait(&rx, STEP_WAIT, || true),
+            Err(Fault::Failed(STOPPED.into()))
+        );
     }
 
     #[test]

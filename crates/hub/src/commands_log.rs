@@ -1,7 +1,7 @@
 //! The command log, off unless the user turns it on: what was heard, which tier mapped it and the
 //! actions chosen, one JSON line each in `%LOCALAPPDATA%\GearTech\Nyx\log\commands.jsonl`. No
-//! audio and no cloud answer is kept. It feeds a later fine-tune of the local model. A thread of
-//! its own writes it, so the UI never waits on the disk.
+//! audio and no cloud answer is kept, only why one ended a task ([`fault`]). It feeds a later
+//! fine-tune of the local model. A thread of its own writes it, so the UI never waits on the disk.
 
 use std::{
     cell::Cell,
@@ -22,6 +22,8 @@ const OLD: &str = "commands.1.jsonl";
 const NOTE_EVERY: Duration = Duration::from_secs(60);
 /// A transcript longer than this is cut; commands are a few words.
 const MAX_TEXT: usize = 500;
+/// The most of a model's error kept, in characters.
+const MAX_FAULT: usize = 200;
 /// How many of the newest commands the Asistan page shows.
 pub const SHOWN: usize = 200;
 /// The newest commands are read from at most this much of the file's end; a line is under 2 KB.
@@ -146,6 +148,19 @@ pub fn record(text: &str, tier: Tier, actions: &[Action]) {
     {
         crate::shell::command_logged();
     }
+}
+
+/// Logs why a cloud model's answer ended a task, while the log is on; main thread. The line has no
+/// `text`, so the Asistan page and its corrections pass over it.
+pub fn fault(tier: Tier, why: &str) {
+    if let Some(line) = fault_line(on(), tier, why, now()) {
+        send(Job::Line(line));
+    }
+}
+
+fn fault_line(on: bool, tier: Tier, why: &str, time: u64) -> Option<String> {
+    let why: String = why.trim().chars().take(MAX_FAULT).collect();
+    on.then(|| serde_json::json!({"time": time, "tier": tier.name(), "error": why}).to_string())
 }
 
 /// Deletes the log and its older half.
@@ -430,6 +445,19 @@ mod tests {
         assert_eq!(value["text"].as_str().map(str::len), Some(MAX_TEXT));
         assert_eq!(value["tier"], "none");
         assert_eq!(value["actions"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn a_fault_is_one_bounded_line_the_page_skips() {
+        assert_eq!(fault_line(false, Tier::Agy, "zaman aşımı", 1), None);
+        let got = fault_line(true, Tier::Agy, &format!("a\nb{}", "ç".repeat(900)), 7).expect("on");
+        assert!(!got.contains('\n'));
+        let value: serde_json::Value = serde_json::from_str(&got).expect("json");
+        assert_eq!(value["time"], 7);
+        assert_eq!(value["tier"], "agy");
+        let error = value["error"].as_str().expect("text");
+        assert_eq!(error.chars().count(), MAX_FAULT);
+        assert_eq!(entry(&got), None);
     }
 
     #[test]
