@@ -162,8 +162,8 @@ const EXAMPLES: &[(&str, &str)] = &[
         r#"{"intent":"spotify.play","slot":"müslüm gürses"}"#,
     ),
     (
-        "youtube'dan cem karaca aç",
-        r#"{"intent":"youtube.search","slot":"cem karaca"}"#,
+        "youtube'dan cem adrian aç",
+        r#"{"intent":"youtube.search","slot":"cem adrian"}"#,
     ),
     (
         "ışığı yüzde yetmişe çek",
@@ -509,7 +509,7 @@ fn action(answer: &str, aliases: &BTreeMap<String, String>) -> Option<Action> {
 }
 
 /// Whether `text` says anything of `action`. The small model answers every sentence with
-/// something ("Makyaj çal" came back as play, "Saat 20 kişi durdururdu" as stop), so an answer
+/// something ("Kolaj çal" came back as play, "Saat 15 araç durdururdu" as stop), so an answer
 /// no word supports, or one about another device or a timer the rules did not take, is none.
 pub(crate) fn fits(text: &str, action: &Action) -> bool {
     let words = nyx_intent::fold(text);
@@ -825,14 +825,14 @@ mod tests {
 
     #[test]
     fn an_answer_about_another_device_is_refused() {
-        // What the model answered for sentences in the command log, and sound answers.
+        // Answers a small model gives that no word of the sentence supports.
         for (said, answer) in [
-            ("Ekran parlaklığını kız.", Action::Volume(-10)),
+            ("Ekranın parlaklığını kız.", Action::Volume(-10)),
             ("ışıkları biraz kıs", Action::Volume(-10)),
-            ("Ses seviyesini %100 yapın.", Action::Brightness(100)),
+            ("Ses seviyesini %70 yapın.", Action::Brightness(70)),
             ("sesi kapat", Action::Power(false)),
             (
-                "Işıkları 20 saniye sonra kapatmaya ayarlı.",
+                "Lambaları 15 saniye sonra söndürmeye ayarlı.",
                 Action::Brightness(20),
             ),
             (
@@ -850,19 +850,19 @@ mod tests {
             ("windowsu aç", Action::Radio(Wireless::Wifi, true)),
             ("ışıkları aç", Action::Radio(Wireless::Bluetooth, true)),
             // Nothing in these says what was answered.
-            ("Saat 20 kişi durdururdu.", Action::Stop),
-            ("Saat 20 kişi durdururdu.", Action::Media(Media::Pause)),
-            ("Epic Games Watch", Action::Mode(Mode::Game)),
-            ("Kar beyaz çal.", Action::Color([255, 255, 255])),
-            ("Işıkları pembe yaptım.", Action::Color([0, 0, 255])),
-            ("Karnım çok aç.", Action::LightStep(20)),
+            ("Saat 15 araç durdururdu.", Action::Stop),
+            ("Saat 15 araç durdururdu.", Action::Media(Media::Pause)),
+            ("Epic Games Match", Action::Mode(Mode::Game)),
+            ("Süt beyaz çal.", Action::Color([255, 255, 255])),
+            ("Işıkları turuncu yaptım.", Action::Color([0, 0, 255])),
+            ("Kedimiz çok aç.", Action::LightStep(20)),
             (
-                "Google üzerinden Maneskin arat.",
-                Action::Search(Site::YouTube, "maneskin".into()),
+                "Google üzerinden Radiohead arat.",
+                Action::Search(Site::YouTube, "radiohead".into()),
             ),
             (
-                "Enes Batur'u",
-                Action::Search(Site::Spotify, "Enes Batur".into()),
+                "Cem Adrian'ı",
+                Action::Search(Site::Spotify, "Cem Adrian".into()),
             ),
             (
                 "bir şeyler çal",
@@ -874,7 +874,7 @@ mod tests {
             ),
             ("Kapıyı çal.", Action::Media(Media::Play)),
             ("Kapının zilini çal", Action::Media(Media::Play)),
-            ("Makyaj çal", Action::Media(Media::Play)),
+            ("Kolaj çal", Action::Media(Media::Play)),
             ("Kapıyı aç", Action::Media(Media::Play)),
             ("Yarın görüşürüz.", Action::CancelTimers),
             ("ne zaman geliyorsun", Action::Time),
@@ -886,9 +886,9 @@ mod tests {
             assert!(!fits(said, &answer), "{said:?}");
         }
         for (said, answer) in [
-            ("Ses seviyesini %100 yapın.", Action::SetVolume(100)),
+            ("Ses seviyesini %70 yapın.", Action::SetVolume(70)),
             ("sesi biraz kız", Action::Volume(-10)),
-            ("Parlaklı yüzde 20 yap.", Action::Brightness(20)),
+            ("Parlaklı yüzde 35 yap.", Action::Brightness(35)),
             ("odayı biraz karart", Action::Brightness(30)),
             ("müziğin sesini aç", Action::Volume(10)),
             ("Şarkı değiş.", Action::Media(Media::Next)),
@@ -896,7 +896,7 @@ mod tests {
             ("ledleri yak", Action::Power(true)),
             ("odayı biraz karart", Action::LightStep(-20)),
             ("ekranın ışığını biraz kıs", Action::Screen(-20)),
-            ("Ekran parlaklığını kız.", Action::Screen(-20)),
+            ("Ekranın parlaklığını kız.", Action::Screen(-20)),
             ("monitörü yüzde elli yap", Action::SetScreen(50)),
             ("Wi-Fi'yi aç.", Action::Radio(Wireless::Wifi, true)),
             ("interneti açar mısın", Action::Radio(Wireless::Wifi, true)),

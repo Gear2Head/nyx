@@ -26,7 +26,7 @@ const NAMES: &[(&str, &[&str])] = &[
 /// Words of the light, looked for only as they stand here.
 const LIGHT: &[&str] = &["parlaklığı", "parlaklığını"];
 const LIGHTS: &str = "ışıkları";
-/// A lone word after an app's name that is "aç" misheard ("Epic Games Watch").
+/// A lone word after an app's name that is "aç" misheard ("Epic Games Match").
 const OPENS: &[&str] = &[
     "arch", "art", "at", "ac", "aş", "act", "chart", "match", "watch", "touch", "ach", "hatch",
 ];
@@ -166,7 +166,7 @@ pub fn repairs(input: &str, names: &[String], known: impl Fn(&str) -> bool) -> V
             found.push((distance, Repair { text, sure }));
         }
     };
-    // "Enes Baturaç" has its verb run on, and "şal" at the end is "çal"; a rule must take the rest.
+    // "Cem Adrianaç" has its verb run on, and "şal" at the end is "çal"; a rule must take the rest.
     let (last, before) = (&words[n - 1], words[..n - 1].join(" "));
     if last == "şal" {
         keep(SURE, (SURE, SURE), [&before, "çal", ""]);

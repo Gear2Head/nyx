@@ -1254,7 +1254,7 @@ mod tests {
             "beni duyuyor musun",
             "bana bir fıkra anlat",
             "hava durumunu söyle",
-            "bu niye böyle",
+            "şu niçin öyle",
             "kaçta kalkayım",
             "türkiyenin başkenti neresi?",
             "BU NEDİR",
@@ -1266,7 +1266,7 @@ mod tests {
         }
         // Talk that woke her by mistake.
         for text in [
-            "listesini yazıyoruz.",
+            "defterini dolduruyoruz.",
             "rafın üstünde ayrı bir kutuda saklayalım",
             "ve çiçekler aç.",
         ] {

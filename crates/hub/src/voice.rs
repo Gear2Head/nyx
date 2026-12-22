@@ -2798,7 +2798,7 @@ mod tests {
             "",
             "…",
             "Spotify'dan.",
-            "Enes Batur'u",
+            "Cem Adrian'ı",
             "YouTube'da",
             "Bilgisayarın bluetooth bağlantısını.",
             "Işıkları",
@@ -3068,7 +3068,7 @@ mod tests {
             audio_ms: 900,
         };
         // Talk that woke her by mistake; no local model or cloud here, so nothing maps it.
-        for text in ["bu niye", "listesini yazıyoruz."] {
+        for text in ["şu niçin", "defterini dolduruyoruz."] {
             heard(9, Event::State(State::Listening));
             heard(9, spoken(text, Trigger::Wake));
             assert_eq!(mood(), None, "{text}");
@@ -3079,13 +3079,13 @@ mod tests {
         assert_eq!(
             commands_log::recorded(),
             [
-                ("bu niye".into(), Tier::Dropped),
-                ("listesini yazıyoruz.".into(), Tier::Dropped),
+                ("şu niçin".into(), Tier::Dropped),
+                ("defterini dolduruyoruz.".into(), Tier::Dropped),
             ]
         );
         for by in [Trigger::Hotkey, Trigger::Listen] {
             heard(9, Event::State(State::Listening));
-            heard(9, spoken("bu niye", by));
+            heard(9, spoken("şu niçin", by));
             assert_eq!(mood(), Some(NyxState::Error), "{by:?}");
             heard(9, Event::State(State::Listening));
             heard(9, spoken("…", by));
@@ -3094,8 +3094,8 @@ mod tests {
         assert_eq!(
             commands_log::recorded(),
             [
-                ("bu niye".into(), Tier::None),
-                ("bu niye".into(), Tier::None)
+                ("şu niçin".into(), Tier::None),
+                ("şu niçin".into(), Tier::None)
             ]
         );
         // A wake word's real command still runs.
@@ -3105,21 +3105,21 @@ mod tests {
         // The local model's miss of a wake word's sentence is quiet; its failure shows the error face.
         let ticket = with(|s| {
             s.ticket += 1;
-            s.guess = Some((s.ticket, String::new(), "bu niye".into()));
+            s.guess = Some((s.ticket, String::new(), "şu niçin".into()));
             s.ticket
         });
         guessed(ticket, Ok(None));
         assert_eq!(mood(), None);
-        with(|s| s.guess = Some((ticket, String::new(), "bu niye".into())));
+        with(|s| s.guess = Some((ticket, String::new(), "şu niçin".into())));
         guessed(ticket, Err("model kapandı".into()));
         assert_eq!(mood(), Some(NyxState::Error));
         // The cloud's talk back to a wake word's chatter is dropped; its answer to a question, or
         // to a sentence the hotkey brought, is shown.
         commands_log::recorded();
         for (why, text, shown) in [
-            ("", "listesini yazıyoruz.", false),
+            ("", "defterini dolduruyoruz.", false),
             ("", "yarın hava nasıl", true),
-            ("Anlamadım: «bu niye»", "bu niye", true),
+            ("Anlamadım: «şu niçin»", "şu niçin", true),
         ] {
             with(|s| s.guess = Some((ticket, why.into(), text.into())));
             helped(ticket, Ok(Some(cloud::Help::Answer("Bilmem.".into()))));
@@ -3128,9 +3128,9 @@ mod tests {
         assert_eq!(
             commands_log::recorded(),
             [
-                ("listesini yazıyoruz.".into(), Tier::Dropped),
+                ("defterini dolduruyoruz.".into(), Tier::Dropped),
                 ("yarın hava nasıl".into(), Tier::None),
-                ("bu niye".into(), Tier::None),
+                ("şu niçin".into(), Tier::None),
             ]
         );
         reset();

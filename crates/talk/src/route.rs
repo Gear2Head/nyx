@@ -1299,7 +1299,7 @@ mod tests {
         }
         for text in [
             "",
-            "listesini yazıyoruz.",
+            "defterini dolduruyoruz.",
             "rafın üstünde ayrı bir kutuda saklayalım",
             "ve çiçekler aç.",
             "Evimizde kalabalık vardı.",
