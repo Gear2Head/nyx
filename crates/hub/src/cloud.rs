@@ -188,7 +188,7 @@ pub fn accounts() -> [Account; 2] {
 
 /// A sentence the local model is not meant for: several commands joined, or a question.
 pub fn complex(text: &str) -> bool {
-    let lower = text.to_lowercase();
+    let lower = nyx_memory::lower(text);
     let joined = text.contains(',')
         || words(&lower).any(|w| ["ve", "sonra", "ardından", "ayrıca", "hem"].contains(&w));
     // "saat kaç" and "... açar mısın" are plain commands the rules already know; this only
@@ -198,7 +198,7 @@ pub fn complex(text: &str) -> bool {
 
 /// Whether `text` asks something.
 pub fn asks(text: &str) -> bool {
-    let lower = text.to_lowercase();
+    let lower = nyx_memory::lower(text);
     text.trim_end().ends_with('?')
         || words(&lower).any(|w| {
             [
@@ -1129,6 +1129,10 @@ mod tests {
             "bu niye böyle",
             "kaçta kalkayım",
             "türkiyenin başkenti neresi?",
+            "BU NEDİR",
+            "HANGİ ŞEHİR",
+            "KİM GELDİ",
+            "HAVA NASIL",
         ] {
             assert!(asks(text), "{text}");
         }
@@ -1150,6 +1154,7 @@ mod tests {
             "türkiyenin başkenti neresi?",
             "yarın hava nasıl",
             "bugün günlerden ne",
+            "IŞIĞI AÇ ARDINDAN MÜZİĞİ KAPAT",
         ] {
             assert!(complex(text), "{text}");
         }
