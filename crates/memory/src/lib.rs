@@ -611,9 +611,9 @@ fn match_query(text: &str, join: &str) -> Option<String> {
 }
 
 /// Whether the words before a closing "şifresi" hold more than what the password is for, as in
-/// "pamuk wifi şifresi" but not "evin wifi şifresi".
-/// shortcut: a value that ends like a genitive ("aydın") passes, and a thing not listed here is
-/// taken for a value; a grammar would tell them apart.
+/// "pamuk wifi şifresi" and "aydın wifi şifresi" but not "evin wifi şifresi".
+/// shortcut: a thing or an owner not listed here ("annemin") is taken for a value; a grammar
+/// would tell them apart.
 fn names_value(before: &[&str]) -> bool {
     const THING: &[&str] = &[
         "wifi",
@@ -630,6 +630,7 @@ fn names_value(before: &[&str]) -> bool {
         "telefon",
         "bilgisayar",
         "hesap",
+        "hesab",
         "mail",
         "posta",
         "e",
@@ -647,16 +648,23 @@ fn names_value(before: &[&str]) -> bool {
         "ve",
     ];
     const GENITIVE: &[&str] = &["ın", "in", "un", "ün"];
-    let owns = |w: &&str| GENITIVE.iter().any(|end| w.ends_with(end));
+    // "Ahmet'in" and "Ayşe'nin" come as two words.
+    let ending = |w: &str| GENITIVE.contains(&w.strip_prefix('n').unwrap_or(w));
+    // "evin", "evimin", "postanın": a thing and nothing but endings. The one-letter ones would
+    // make a name like "Emin" an owner.
+    let owns = |w: &str| {
+        THING
+            .iter()
+            .filter(|thing| thing.len() > 1)
+            .filter_map(|thing| w.strip_prefix(thing))
+            .any(|rest| {
+                GENITIVE.iter().any(|end| rest.ends_with(end))
+                    && rest.chars().all(|c| "ıiuümn".contains(c))
+            })
+    };
     before.iter().enumerate().any(|(i, w)| {
-        // "Ahmet'in" comes as two words.
-        let split = before.get(i + 1).is_some_and(|next| {
-            GENITIVE.contains(next)
-                || next
-                    .strip_prefix('n')
-                    .is_some_and(|n| GENITIVE.contains(&n))
-        });
-        !THING.contains(w) && !owns(w) && !split
+        let split = before.get(i + 1).is_some_and(|next| ending(next));
+        !THING.contains(w) && !ending(w) && !owns(w) && !split
     })
 }
 
@@ -685,8 +693,11 @@ pub fn looks_secret(text: &str) -> bool {
         "ASIA",
         "AIza",
         "eyJ",
-        "-----BEGIN",
     ];
+    // A pasted key file, whose first word is too short for the prefixes below.
+    if text.contains("-----BEGIN") {
+        return true;
+    }
     /// How many words before its keyword a value is looked for.
     const VALUE_BACK: usize = 4;
     let folded = lower(text);
@@ -994,6 +1005,14 @@ mod tests {
             "4721 kodum bu",
             "kart numaram 4111 1111 1111 1111",
             "bunu al Zm9vYmFyMTIzNDU2Nzg5MDEyMzQ1Njc4OTAx",
+            "-----BEGIN PRIVATE KEY-----",
+            "anahtar:-----BEGIN OPENSSH PRIVATE KEY----- abc",
+            "aydın wifi şifresi",
+            "Aydın wi-fi şifresi",
+            "yasemin evin wifi şifresi",
+            "emin wifi şifresi",
+            "aydın wifi şifresi pamuk",
+            "Aydın Wi-Fi şifresi pamuk",
         ] {
             assert!(looks_secret(text), "{text}");
             assert!(
@@ -1013,6 +1032,11 @@ mod tests {
             "evin wifi şifresi",
             "Ahmet'in wifi şifresi",
             "yeni modemin parolası",
+            "Ayşe'nin wi-fi şifresi",
+            "evimin wifi şifresi",
+            "telefonumun şifresi",
+            "e-postanın şifresi",
+            "hesabımın şifresi",
             "2025 bütçesi için onay bekliyorum",
             "1500 lira onay bekliyor",
             "5000 sms hakkım var",
