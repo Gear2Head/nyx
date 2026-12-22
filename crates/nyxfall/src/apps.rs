@@ -74,7 +74,7 @@ const DENIED: &[&str] = &[
 pub struct App {
     pub name: String,
     path: PathBuf,
-    /// The program the shortcut starts; empty when it names none, as for a Store app.
+    /// The program the shortcut starts.
     target: String,
 }
 
@@ -85,12 +85,6 @@ impl App {
     /// The name and what it really starts, for the approval: the program's file name first, so a
     /// cut line keeps it, the whole path after the question.
     pub fn question(&self) -> String {
-        if self.target.is_empty() {
-            return format!(
-                "\"{}\" (hedef dosyası yok, Mağaza uygulaması olabilir) açılsın mı?",
-                self.name
-            );
-        }
         let program = self.target.rsplit(['\\', '/']).next().unwrap_or_default();
         let skipped = self.target.chars().count().saturating_sub(MAX_SHOWN);
         let cut = if skipped > 0 { "…" } else { "" };
@@ -162,9 +156,6 @@ const DENIED_TARGETS: &[&str] = &[
     "bash.exe",
     "wsl.exe",
     "wslhost.exe",
-    "ubuntu.exe",
-    "debian.exe",
-    "kali.exe",
     // MSYS2, Git for Windows and Cygwin launchers.
     "msys2.exe",
     "mingw32.exe",
@@ -213,6 +204,26 @@ const DENIED_TARGETS: &[&str] = &[
     "javaw.exe",
 ];
 
+/// Starts of the distro launchers' names, such as `ubuntu2204.exe`; each opens a shell.
+const DENIED_STARTS: &[&str] = &[
+    "ubuntu",
+    "debian",
+    "kali",
+    "opensuse",
+    "sles",
+    "suse",
+    "fedora",
+    "almalinux",
+    "oraclelinux",
+    "archlinux",
+    "alpine",
+];
+
+/// Script files; one named in a shortcut's arguments would be run by its program.
+const SCRIPTS: &[&str] = &[
+    ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".hta",
+];
+
 /// Whether `key` (from [`key`]) names a shell, an uninstaller or a system tool.
 fn denied(key: &str) -> bool {
     DENIED.contains(&key)
@@ -227,17 +238,30 @@ fn plain(name: &str) -> String {
 }
 
 /// Whether a shortcut that starts `target` with `arguments` may be opened: an `.exe` that is no
-/// shell or script host. An empty target is a Store app, which only its name can deny.
+/// shell or script host, with none named in its arguments either. A shortcut with no target file
+/// (a web page, a shell folder, a Store app) cannot be checked, so it is refused.
 fn target_allowed(target: &str, arguments: &str) -> bool {
-    if target.is_empty() {
-        return arguments.is_empty();
-    }
-    let program = target
-        .rsplit(['\\', '/'])
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    program.ends_with(".exe") && !DENIED_TARGETS.contains(&program.as_str())
+    let file = |path: &str| {
+        path.rsplit(['\\', '/'])
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+    };
+    let shell = |program: &str| {
+        DENIED_TARGETS.contains(&program)
+            || (program.ends_with(".exe") && DENIED_STARTS.iter().any(|s| program.starts_with(s)))
+    };
+    let program = file(target);
+    let mut words = arguments
+        .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | ',' | ';' | '&' | '|'))
+        .map(file);
+    program.ends_with(".exe")
+        && !shell(&program)
+        && !words.any(|word| {
+            shell(&word)
+                || shell(&format!("{word}.exe"))
+                || SCRIPTS.iter().any(|script| word.ends_with(script))
+        })
 }
 
 /// The built-in program for `key`, if it names one.
@@ -532,10 +556,6 @@ mod tests {
             app(r"C:\Apps\Other.exe").question(),
             "\"Spotify\" (Other.exe) açılsın mı? Hedef: C:\\Apps\\Other.exe"
         );
-        assert_eq!(
-            app("").question(),
-            "\"Spotify\" (hedef dosyası yok, Mağaza uygulaması olabilir) açılsın mı?"
-        );
         let long = app(&format!(r"C:\{}\x.exe", "ş".repeat(1000))).question();
         assert!(long.chars().count() < MAX_SHOWN + 80 && long.ends_with(r"\x.exe"));
     }
@@ -582,7 +602,10 @@ mod tests {
             r"C:\Program Files\Steam\steam.exe",
             "-silent"
         ));
-        assert!(target_allowed("", ""), "a Store app");
+        assert!(target_allowed(
+            r"C:\Users\a\AppData\Local\Discord\Discord.exe",
+            "--processStart Discord.exe"
+        ));
         for (target, arguments) in [
             (r"C:\Windows\System32\cmd.exe", "/k vcvars64.bat"),
             (r"C:\Program Files\nodejs\node.exe", ""),
@@ -598,6 +621,23 @@ mod tests {
             (r"C:\Tools\install.bat", ""),
             (r"C:\Windows\System32\mmc.exe", "compmgmt.msc"),
             ("", "--something"),
+            ("", ""),
+            (r"C:\Start\Other.lnk", ""),
+            (r"C:\Tools\run.ps1", ""),
+            (r"C:\Tools\run.vbs", ""),
+            (r"C:\Tools\run.js", ""),
+            (r"C:\Apps\ubuntu2204.exe", ""),
+            (r"C:\Apps\openSUSE-Leap-15.6.exe", ""),
+            (r"C:\Apps\start.exe", "cmd /c calc"),
+            (
+                r"C:\Apps\start.exe",
+                r#"--run="C:\Windows\System32\CMD.EXE" /k"#,
+            ),
+            (
+                r"C:\Windows\System32\forfiles.exe",
+                "/c \"powershell -c calc\"",
+            ),
+            (r"C:\Apps\start.exe", r#""C:\My Tools\setup.bat""#),
         ] {
             assert!(!target_allowed(target, arguments), "{target} {arguments}");
         }
