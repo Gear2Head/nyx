@@ -59,6 +59,17 @@ export global Hub {
     callback set-mascot(int);
     callback set-voice(bool);
     callback download-voice();
+    // Warnings Nyx gives on her own: quiet hours by the clock and at most so many a day.
+    in property <bool> alerts;
+    in property <bool> quiet;
+    in-out property <int> quiet-from;
+    in-out property <int> quiet-to;
+    in-out property <int> alerts-per-day;
+    in property <string> alerts-note;
+    callback set-alerts(bool);
+    callback set-quiet(bool);
+    // From, to and the daily cap, once a slider is let go.
+    callback set-alert-limits(int, int, int);
     // The opt-in memory: what Nyx is told and what is said, kept on this computer.
     in property <bool> memory;
     callback set-memory(bool);
@@ -750,6 +761,41 @@ export component AppWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                 }
                 Note { text: "Nyx kız seçiliyken sesli komutta ekrana iner, söylediğini ve cevabını gösterir."; }
+                HorizontalLayout {
+                    padding-top: 12px;
+                    Toggle { text: "Uyarılar"; checked: Hub.alerts; toggled(on) => { Hub.set-alerts(on); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Note { text: "Disk dolunca, bellek azalınca ya da ekran kartı ısınınca Nyx söyler. Dinlerken, oyunda ve tam ekranda bekler. \"uyarıları kapat\" diyerek de kapatılır; \"günlük özet\" dersen durumu okur."; }
+                if Hub.alerts-note != "": Body { text: Hub.alerts-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+                if Hub.alerts: HorizontalLayout {
+                    Toggle { text: "Sessiz saatler"; checked: Hub.quiet; toggled(on) => { Hub.set-quiet(on); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if Hub.alerts && Hub.quiet: Slider {
+                    label: "Sessizlik başı";
+                    value: Hub.quiet-from;
+                    minimum: 0;
+                    maximum: 23;
+                    moved(v) => { Hub.quiet-from = round(v); }
+                    released => { Hub.set-alert-limits(Hub.quiet-from, Hub.quiet-to, Hub.alerts-per-day); }
+                }
+                if Hub.alerts && Hub.quiet: Slider {
+                    label: "Sessizlik sonu";
+                    value: Hub.quiet-to;
+                    minimum: 0;
+                    maximum: 23;
+                    moved(v) => { Hub.quiet-to = round(v); }
+                    released => { Hub.set-alert-limits(Hub.quiet-from, Hub.quiet-to, Hub.alerts-per-day); }
+                }
+                if Hub.alerts: Slider {
+                    label: "Günde en çok";
+                    value: Hub.alerts-per-day;
+                    minimum: 1;
+                    maximum: 10;
+                    moved(v) => { Hub.alerts-per-day = round(v); }
+                    released => { Hub.set-alert-limits(Hub.quiet-from, Hub.quiet-to, Hub.alerts-per-day); }
+                }
             }
         }
     }

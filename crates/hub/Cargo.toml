@@ -22,6 +22,8 @@ nyx-mate = { version = "0.1.0", path = "../mate" }
 nyx-spotify = { version = "0.1.0", path = "../spotify" }
 nyx-tts = { version = "0.1.0", path = "../tts" }
 nyx-voice = { version = "0.1.0", path = "../voice" }
+# Loads nvml.dll at run time, so a machine without an NVIDIA driver starts as before.
+nvml-wrapper = "0.13"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 slint = { version = "1.19.1", default-features = false, features = ["compat-1-2", "std", "backend-winit", "renderer-software", "accessibility", "raw-window-handle-06", "unstable-winit-030"] }

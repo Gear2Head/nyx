@@ -11,6 +11,7 @@ mod hold;
 mod island;
 mod kubra;
 mod memory;
+mod nvidia;
 mod plan;
 mod platform;
 mod screen;
@@ -23,6 +24,7 @@ mod system;
 mod timer;
 mod tray;
 mod voice;
+mod watch;
 mod win;
 
 use std::path::PathBuf;
@@ -88,6 +90,7 @@ fn run(options: &Options) -> Result<(), String> {
     spotify::start(prefs.clone());
     nyx_clip::start(prefs.with_file_name("clip.json"), shell::clip_changed);
     kubra::start(&prefs);
+    watch::start(prefs.clone());
     voice::start(prefs);
     if !options.tray {
         shell::open(None);
@@ -96,6 +99,7 @@ fn run(options: &Options) -> Result<(), String> {
     drop(tray);
     shell::close();
     kubra::stop();
+    watch::stop();
     screen::end();
     voice::stop();
     speech::end();

@@ -724,6 +724,13 @@ fn respond(text: &str, by: Trigger) {
             Err(why) => show(NyxState::Error, &why, true),
         };
     }
+    // "uyarıları kapat" and the daily briefing, answered without a model.
+    if let Some(answer) = crate::watch::heard(text) {
+        return match answer {
+            Ok(reply) => show(NyxState::Happy, &reply, true),
+            Err(why) => show(NyxState::Error, &why, true),
+        };
+    }
     memory::episode(Role::User, text);
     // "ışıkları 20 saniye sonra kapat": the table sees the command without its delay.
     let (delay, said) =
@@ -1273,6 +1280,16 @@ fn mood() -> Option<NyxState> {
     with(|s| s.mood)
 }
 
+/// Listening, thinking, answering or asking: no moment to speak up on her own.
+pub(crate) fn occupied() -> bool {
+    with(|s| {
+        s.mood.is_some()
+            || s.dialog.is_some()
+            || matches!(s.heard, Some(State::Listening | State::Processing))
+    }) || crate::speech::speaking()
+        || crate::kubra::wants_speech()
+}
+
 /// Shows `state` and `line` on the island; `timed` returns to idle after [`SHOW`].
 pub(crate) fn show(state: NyxState, line: &str, timed: bool) {
     with(|s| s.mood = (state != NyxState::Idle).then_some(state));
@@ -1353,7 +1370,7 @@ fn game_changed() {
     }
 }
 
-fn game_playing() -> bool {
+pub(crate) fn game_playing() -> bool {
     app::with(|app| app.with_game(|g| g.live().playing))
         .flatten()
         .unwrap_or(false)

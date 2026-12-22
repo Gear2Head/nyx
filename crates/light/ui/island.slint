@@ -106,7 +106,8 @@ export global Island {
     in property <string> cpu: "—";
     in property <int> cpu-level: -1;
     in property <float> cpu-share;
-    // The busiest graphics engine; no temperature, Windows gives none without a driver's tools.
+    // The busiest graphics engine, and its temperature such as "54°"; empty without an NVIDIA driver.
+    in property <string> gpu-temp;
     in property <string> gpu: "—";
     in property <int> gpu-level: -1;
     in property <float> gpu-share;
@@ -1025,7 +1026,7 @@ component Panel {
     // System: three rings; a click on them opens the details under the panel.
     for row[i] in [
         { name: "CPU", value: Island.cpu, level: Island.cpu-level, share: Island.cpu-share },
-        { name: "GPU", value: Island.gpu, level: Island.gpu-level, share: Island.gpu-share },
+        { name: Island.gpu-temp == "" ? "GPU" : "GPU " + Island.gpu-temp, value: Island.gpu, level: Island.gpu-level, share: Island.gpu-share },
         { name: "RAM", value: Island.ram, level: Island.ram-level, share: Island.ram-share },
     ]: Rectangle {
         x: 664px + i * 42px;
@@ -1119,7 +1120,7 @@ component Panel {
     if Island.details && !Island.mixer: Rectangle {
         for row[i] in [
             { name: "İşlemci", value: Island.cpu + " · " + Island.ghz, level: Island.cpu-level, share: Island.cpu-share },
-            { name: "Ekran kartı", value: Island.gpu, level: Island.gpu-level, share: Island.gpu-share },
+            { name: "Ekran kartı", value: Island.gpu-temp == "" ? Island.gpu : Island.gpu + " · " + Island.gpu-temp + "C", level: Island.gpu-level, share: Island.gpu-share },
             { name: "Bellek", value: Island.ram + " · " + Island.ram-detail, level: Island.ram-level, share: Island.ram-share },
             { name: "Disk", value: Island.disk + " · " + Island.disk-detail, level: Island.disk-level, share: Island.disk-share },
         ]: Rectangle {

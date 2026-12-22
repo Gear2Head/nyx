@@ -1,0 +1,436 @@
+//! What Nyx says on her own: a slow look at disk space, memory and graphics temperature that warns
+//! once when one runs out of room, and the briefing asked for by voice. A warning waits while the
+//! hours are quiet, Nyx is busy, a game or a full-screen app is in front, or today's cap is used up.
+
+use std::{cell::RefCell, path::PathBuf, time::Duration};
+
+use nyx_light::ui::NyxState;
+use serde::{Deserialize, Serialize};
+use slint::{Timer, TimerMode};
+
+use crate::{
+    island::{self, clock, system::Sampler},
+    nvidia,
+    settings::HubPrefs,
+    speech, timer, voice,
+};
+
+const EVERY: Duration = Duration::from_secs(30);
+pub const MAX_PER_DAY: u8 = 10;
+const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+/// The user's choices about warnings, kept in `hub.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Alerts {
+    pub on: bool,
+    pub quiet: bool,
+    /// Quiet from this hour up to, not including, `to`; may run over midnight.
+    pub from: u8,
+    pub to: u8,
+    pub per_day: u8,
+}
+
+impl Default for Alerts {
+    fn default() -> Self {
+        Self {
+            on: true,
+            quiet: true,
+            from: 23,
+            to: 8,
+            per_day: 4,
+        }
+    }
+}
+
+impl Alerts {
+    fn hushed(&self, hour: u32) -> bool {
+        let (from, to) = (u32::from(self.from), u32::from(self.to));
+        self.quiet
+            && if from <= to {
+                (from..to).contains(&hour)
+            } else {
+                hour >= from || hour < to
+            }
+    }
+}
+
+/// A threshold with hysteresis: it trips at `trip` and is ready again only past `clear`. With
+/// `trip` below `clear` it watches a value running low.
+struct Alarm {
+    trip: f64,
+    clear: f64,
+    tripped: bool,
+    told: bool,
+}
+
+impl Alarm {
+    const fn new(trip: f64, clear: f64) -> Self {
+        Self {
+            trip,
+            clear,
+            tripped: false,
+            told: false,
+        }
+    }
+
+    /// Takes one reading; true while a warning is owed. A missing reading changes nothing and
+    /// owes nothing.
+    fn step(&mut self, value: Option<f64>) -> bool {
+        let Some(value) = value.filter(|v| v.is_finite()) else {
+            return false;
+        };
+        let high = self.trip > self.clear;
+        if (high && value >= self.trip) || (!high && value <= self.trip) {
+            self.tripped = true;
+        } else if (high && value <= self.clear) || (!high && value >= self.clear) {
+            self.tripped = false;
+            self.told = false;
+        }
+        self.tripped && !self.told
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Reading {
+    /// Free bytes on the system drive.
+    free: Option<u64>,
+    /// Memory in use, in percent.
+    ram: Option<f32>,
+    /// Graphics temperature in °C.
+    heat: Option<u32>,
+}
+
+struct Watcher {
+    /// Free GB, used memory percent and °C.
+    alarms: [Alarm; 3],
+    day: (i32, u32, u32),
+    said: u8,
+}
+
+impl Watcher {
+    const fn new() -> Self {
+        Self {
+            alarms: [
+                Alarm::new(10.0, 15.0),
+                Alarm::new(92.0, 85.0),
+                Alarm::new(85.0, 78.0),
+            ],
+            day: (0, 0, 0),
+            said: 0,
+        }
+    }
+
+    /// The warning to give now, at most one. `free` is false while Nyx may not speak up.
+    fn step(
+        &mut self,
+        reading: Reading,
+        prefs: Alerts,
+        now: clock::Now,
+        free: bool,
+    ) -> Option<String> {
+        let day = (now.year, now.month, now.day);
+        if self.day != day {
+            self.day = day;
+            self.said = 0;
+        }
+        let gb = reading.free.map(|b| b as f64 / GB);
+        let values = [gb, reading.ram.map(f64::from), reading.heat.map(f64::from)];
+        let mut owed = None;
+        // Every alarm takes every reading, so one that recovers while waiting is dropped.
+        for (i, (alarm, value)) in self.alarms.iter_mut().zip(values).enumerate() {
+            if alarm.step(value) && owed.is_none() {
+                owed = value.map(|v| (i, v));
+            }
+        }
+        let (i, value) = owed?;
+        // shortcut: the count lives in memory, so a restart starts today's over.
+        if !free || prefs.hushed(now.hour) || self.said >= prefs.per_day.min(MAX_PER_DAY) {
+            return None;
+        }
+        self.alarms[i].told = true;
+        self.said += 1;
+        Some(match i {
+            0 => format!("Diskte yer azalıyor, {value:.0} gigabayt kaldı."),
+            1 => format!("Bellek doluyor, yüzde {value:.0} kullanımda."),
+            _ => format!("Ekran kartı ısındı, {value:.0} derece."),
+        })
+    }
+}
+
+struct State {
+    prefs: PathBuf,
+    sampler: Option<Sampler>,
+    watcher: Watcher,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    static TICK: Timer = Timer::default();
+}
+
+/// Starts the slow look; the choices are read from `prefs` at each one.
+pub fn start(prefs: PathBuf) {
+    // A sampler that cannot start leaves disk and memory unwatched; the island says why.
+    let sampler = Sampler::new().ok();
+    STATE.set(Some(State {
+        prefs,
+        sampler,
+        watcher: Watcher::new(),
+    }));
+    TICK.with(|t| t.start(TimerMode::Repeated, EVERY, tick));
+}
+
+pub fn stop() {
+    TICK.with(Timer::stop);
+    STATE.set(None);
+}
+
+fn reading(sampler: Option<&mut Sampler>) -> Reading {
+    let (ram, disk) = sampler.map_or((None, None), Sampler::room);
+    Reading {
+        free: disk.map(|(used, total)| total.saturating_sub(used)),
+        ram: island::system::share(ram),
+        heat: nvidia::temperature(),
+    }
+}
+
+fn tick() {
+    // With neither the island nor the voice, a warning would be lost unseen.
+    let free = (island::enabled() || speech::enabled())
+        && !voice::occupied()
+        && !voice::game_playing()
+        && !island::covered_now();
+    let line = STATE.with_borrow_mut(|state| {
+        let state = state.as_mut()?;
+        let prefs = HubPrefs::load(&state.prefs).alerts;
+        if !prefs.on {
+            return None;
+        }
+        let reading = reading(state.sampler.as_mut());
+        state.watcher.step(reading, prefs, clock::now(), free)
+    });
+    if let Some(line) = line {
+        voice::show(NyxState::Error, &line, true);
+    }
+}
+
+/// The choices as they are kept.
+pub fn alerts() -> Alerts {
+    STATE.with_borrow(|state| {
+        state
+            .as_ref()
+            .map(|s| HubPrefs::load(&s.prefs).alerts)
+            .unwrap_or_default()
+    })
+}
+
+/// Changes the choices and keeps them.
+pub fn change(edit: impl FnOnce(&mut Alerts)) -> Result<(), String> {
+    island::write(|prefs| edit(&mut prefs.alerts))
+        .map_err(|e| format!("Uyarı ayarı kaydedilemedi ({e})."))
+}
+
+#[derive(Debug, PartialEq)]
+enum Said {
+    Alerts(bool),
+    Briefing,
+}
+
+fn parse(text: &str) -> Option<Said> {
+    let words: Vec<String> = text
+        .split_whitespace()
+        .take(8)
+        .map(|w| nyx_intent::fold(w.trim_matches(|c: char| !c.is_alphanumeric())))
+        .collect();
+    match words.join(" ").as_str() {
+        "uyarilari kapat" => Some(Said::Alerts(false)),
+        "uyarilari ac" => Some(Said::Alerts(true)),
+        "brifing" | "brifing ver" | "gunluk brifing" | "gunluk ozet" | "gunun ozeti" => {
+            Some(Said::Briefing)
+        }
+        _ => None,
+    }
+}
+
+/// Answers "uyarıları kapat", "uyarıları aç" and the briefing; `None` for anything else.
+pub fn heard(text: &str) -> Option<Result<String, String>> {
+    Some(match parse(text)? {
+        Said::Alerts(on) => change(|a| a.on = on).map(|()| {
+            crate::shell::voice_changed();
+            if on {
+                "Uyarılar açık.".to_owned()
+            } else {
+                "Uyarıları kapattım.".to_owned()
+            }
+        }),
+        Said::Briefing => {
+            let reading =
+                STATE.with_borrow_mut(|s| reading(s.as_mut().and_then(|s| s.sampler.as_mut())));
+            Ok(briefing(clock::now(), timer::waiting(), reading))
+        }
+    })
+}
+
+fn briefing(now: clock::Now, timers: usize, reading: Reading) -> String {
+    let (_, weekday) = clock::week(now.year, now.month, now.day);
+    let mut parts = vec![format!(
+        "Saat {}, {}.",
+        clock::hhmm(now),
+        clock::date(now.month, now.day, weekday)
+    )];
+    parts.push(match timers {
+        0 => "Bekleyen zamanlayıcı yok.".into(),
+        n => format!("{n} zamanlayıcı bekliyor."),
+    });
+    if let Some(free) = reading.free {
+        parts.push(format!("Diskte {:.0} gigabayt boş.", free as f64 / GB));
+    }
+    if let Some(ram) = reading.ram {
+        parts.push(format!("Bellek yüzde {ram:.0} dolu."));
+    }
+    if let Some(heat) = reading.heat {
+        parts.push(format!("Ekran kartı {heat} derece."));
+    }
+    parts.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(day: u32, hour: u32) -> clock::Now {
+        clock::Now {
+            year: 2026,
+            month: 12,
+            day,
+            hour,
+            minute: 5,
+            second: 0,
+            millis: 0,
+        }
+    }
+
+    fn hot(c: u32) -> Reading {
+        Reading {
+            heat: Some(c),
+            ..Reading::default()
+        }
+    }
+
+    #[test]
+    fn a_warning_is_given_once_until_the_value_recovers() {
+        let mut w = Watcher::new();
+        let prefs = Alerts::default();
+        assert_eq!(w.step(hot(84), prefs, at(1, 12), true), None);
+        assert!(w.step(hot(85), prefs, at(1, 12), true).is_some());
+        // Still hot, a little cooler, then hot again: no repeat.
+        for c in [90, 80, 86] {
+            assert_eq!(w.step(hot(c), prefs, at(1, 12), true), None, "{c}");
+        }
+        // A missing sensor neither warns nor re-arms.
+        assert_eq!(w.step(Reading::default(), prefs, at(1, 12), true), None);
+        assert_eq!(w.step(hot(78), prefs, at(1, 12), true), None);
+        assert!(w.step(hot(85), prefs, at(1, 12), true).is_some());
+    }
+
+    #[test]
+    fn low_disk_space_trips_downwards() {
+        let mut alarm = Alarm::new(10.0, 15.0);
+        assert!(!alarm.step(Some(11.0)));
+        assert!(alarm.step(Some(10.0)));
+        alarm.told = true;
+        assert!(!alarm.step(Some(14.0)));
+        assert!(!alarm.step(Some(9.0)), "not cleared yet");
+        assert!(!alarm.step(Some(15.0)));
+        assert!(alarm.step(Some(9.0)));
+    }
+
+    #[test]
+    fn quiet_hours_and_a_busy_nyx_hold_the_warning() {
+        let prefs = Alerts::default();
+        for (hour, quiet) in [(22, false), (23, true), (0, true), (7, true), (8, false)] {
+            assert_eq!(prefs.hushed(hour), quiet, "{hour}");
+        }
+        let day = Alerts {
+            from: 9,
+            to: 17,
+            ..prefs
+        };
+        assert!(day.hushed(9) && !day.hushed(17));
+        assert!(
+            !Alerts {
+                from: 5,
+                to: 5,
+                ..prefs
+            }
+            .hushed(5),
+            "empty"
+        );
+        assert!(
+            !Alerts {
+                quiet: false,
+                ..prefs
+            }
+            .hushed(0)
+        );
+
+        let mut w = Watcher::new();
+        assert_eq!(w.step(hot(90), prefs, at(1, 2), true), None, "night");
+        assert_eq!(w.step(hot(90), prefs, at(1, 12), false), None, "busy");
+        assert!(w.step(hot(90), prefs, at(1, 12), true).is_some(), "kept");
+        // One that recovers while held is dropped.
+        let mut w = Watcher::new();
+        assert_eq!(w.step(hot(90), prefs, at(1, 2), true), None);
+        assert_eq!(w.step(hot(60), prefs, at(1, 12), true), None);
+    }
+
+    #[test]
+    fn the_daily_cap_holds_until_the_next_day() {
+        let prefs = Alerts {
+            per_day: 1,
+            ..Alerts::default()
+        };
+        let all = Reading {
+            free: Some(1 << 30),
+            ram: Some(99.0),
+            heat: None,
+        };
+        let mut w = Watcher::new();
+        assert!(
+            w.step(all, prefs, at(1, 12), true)
+                .unwrap()
+                .contains("Disk")
+        );
+        assert_eq!(w.step(all, prefs, at(1, 13), true), None);
+        let next = w.step(all, prefs, at(2, 12), true).unwrap();
+        assert!(next.contains("Bellek"), "{next}");
+    }
+
+    #[test]
+    fn only_the_whole_phrases_are_taken() {
+        assert_eq!(parse("Uyarıları kapat."), Some(Said::Alerts(false)));
+        assert_eq!(parse("uyarıları aç"), Some(Said::Alerts(true)));
+        assert_eq!(parse("Günlük özet"), Some(Said::Briefing));
+        assert_eq!(parse("brifing ver"), Some(Said::Briefing));
+        assert_eq!(parse("uyarıları kapatma"), None);
+        assert_eq!(parse("yarınki brifing toplantısını hatırlat"), None);
+        assert_eq!(parse(""), None);
+    }
+
+    #[test]
+    fn the_briefing_says_only_what_it_knows() {
+        let bare = briefing(at(22, 9), 0, Reading::default());
+        assert!(bare.starts_with("Saat 09:05"), "{bare}");
+        assert!(bare.ends_with("Bekleyen zamanlayıcı yok."), "{bare}");
+        let full = Reading {
+            free: Some(50 << 30),
+            ram: Some(40.0),
+            heat: Some(55),
+        };
+        let full = briefing(at(22, 9), 2, full);
+        for part in ["2 zamanlayıcı", "50 gigabayt", "yüzde 40", "55 derece"] {
+            assert!(full.contains(part), "{full}");
+        }
+    }
+}
