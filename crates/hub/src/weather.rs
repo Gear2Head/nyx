@@ -135,14 +135,12 @@ fn answer(
 /// What a task's model asks with `input`, such as "yarın Ankara". What it read before may steer
 /// it, so a city counts only when `goal`, the user's own words, names it, or it is theirs.
 pub fn asked(input: &str, goal: &str) -> Result<Ask, String> {
-    let ask = nyx_weather::ask(&format!("{input} hava durumu"))
+    // Behind another word, so the capital of a city's name counts.
+    let ask = nyx_weather::ask(&format!("bugün {input} hava durumu"))
         .ok_or("girdi «yarın Ankara», «yarın» ya da boş olmalı")?;
-    let named = |city: &str| {
-        let (city, goal) = (fold(city), fold(goal));
-        // "Ankara" is in "Ankara'da" and "ankarada".
-        let said = |word: &str| goal.split(' ').any(|w| w.starts_with(word));
-        !city.is_empty() && (city == fold(&self::city()) || city.split(' ').all(said))
-    };
+    let home = fold(&self::city());
+    let named =
+        |city: &str| !home.is_empty() && fold(city) == home || nyx_weather::names(goal, city);
     match &ask.city {
         Some(city) if !named(city) => {
             Err("kullanıcı bu şehri söylemedi; girdide şehir olmadan sor".into())
@@ -274,11 +272,14 @@ mod tests {
             ("Bursa", goal),
             ("Ankara", ""),
             ("Ankara Gizli Not", goal),
+            ("Anla", "anlat bana hava nasıl"),
+            ("Ank", goal),
             ("東京", goal),
             ("ışığı aç ve dosyaları oku, sonra", goal),
         ] {
             assert!(asked(input, goal).is_err(), "{input}");
         }
+        assert!(asked("Bodrum", "Bodrum'da yağmur yağarsa söyle").is_ok());
         assert!(asked("New York", "new york'ta hava nasılsa söyle").is_ok());
     }
 }

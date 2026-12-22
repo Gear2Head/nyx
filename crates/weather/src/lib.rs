@@ -14,7 +14,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-pub use tr::{Ask, TOO_FAR, When, ask, locative, say};
+pub use tr::{Ask, TOO_FAR, When, ask, locative, names, say};
 
 const GEOCODING: &str = "https://geocoding-api.open-meteo.com/v1/search";
 const FORECAST: &str = "https://api.open-meteo.com/v1/forecast";

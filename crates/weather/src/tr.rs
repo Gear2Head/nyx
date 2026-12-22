@@ -57,56 +57,84 @@ const NOT_CITIES: &str = "\
     ev evim evimiz oda odam salon mutfak banyo balkon bahce iceri ic dis araba arabam arac \
     firin klima buzdolabi bilgisayar ekran telefon okul is ofis oyun film sehir koy deniz \
     dag plaj yol sokak nere ora ara temiz islemci motor lastik icer yukari asagi yakin aslin \
-    etraf taraf bolge ilce mahalle sahil yazlik genel";
+    etraf taraf bolge ilce mahalle sahil yazlik genel gelecek youtube spotify netflix twitch \
+    radyo televizyon tv kanal liste";
+/// The provinces, then well-known towns whose names are no ordinary words ("bodrum" is also a
+/// basement, so it is not here). Known in any case and with or without an apostrophe.
+const PLACES: &str = "\
+    Adana Adıyaman Afyonkarahisar Ağrı Aksaray Amasya Ankara Antalya Ardahan Artvin Aydın \
+    Balıkesir Bartın Batman Bayburt Bilecik Bingöl Bitlis Bolu Burdur Bursa Çanakkale Çankırı \
+    Çorum Denizli Diyarbakır Düzce Edirne Elazığ Erzincan Erzurum Eskişehir Gaziantep Giresun \
+    Gümüşhane Hakkari Hatay Iğdır Isparta İstanbul İzmir Kahramanmaraş Karabük Karaman Kars \
+    Kastamonu Kayseri Kırıkkale Kırklareli Kırşehir Kilis Kocaeli Konya Kütahya Malatya Manisa \
+    Mardin Mersin Muğla Muş Nevşehir Niğde Ordu Osmaniye Rize Sakarya Samsun Siirt Sinop Sivas \
+    Şanlıurfa Şırnak Tekirdağ Tokat Trabzon Tunceli Uşak Van Yalova Yozgat Zonguldak \
+    Adapazarı Alanya Antakya Ayvalık Beşiktaş Çorlu Datça Didim Fethiye Gebze İskenderun İzmit \
+    Kadıköy Kuşadası Manavgat Marmaris Tarsus Üsküdar";
+/// What people call some of them, folded, and the name to ask for.
+const SHORT_NAMES: [(&str, &str); 4] = [
+    ("afyon", "Afyonkarahisar"),
+    ("antep", "Gaziantep"),
+    ("maras", "Kahramanmaraş"),
+    ("urfa", "Şanlıurfa"),
+];
+/// First words of foreign cities that are no Turkish words: "New York'ta" may begin a sentence.
+const FIRST_WORDS: &str = "new san los las sao santa saint rio buenos kuala tel abu hong cape";
 /// Case suffixes after an apostrophe that can mark the place asked about, folded.
 const CASES: &str = "\
     da de ta te nda nde daki deki taki teki ndaki ndeki a e ya ye na ne in un nin nun";
+/// Those with which the user names a city without asking about it, "Ankara'dan" or "Ankara'yı".
+const OTHER_CASES: &str = "dan den tan ten ndan nden i u yi yu ni nu";
 
 const APOSTROPHES: [char; 3] = ['\'', '’', '‘'];
 
-enum Word {
+enum Word<'a> {
     /// Folded, from the lists above.
     Known(String),
-    /// Part of a city name; `marked` when a suffix ends the name here.
-    Name { text: String, marked: bool },
+    /// One of [`PLACES`].
+    Place(String),
+    Name(Name<'a>),
+}
+
+/// A word this does not know: part of a city's name, or an ordinary one.
+struct Name<'a> {
+    /// Without its suffix after an apostrophe.
+    text: &'a str,
+    /// A case suffix after an apostrophe ends the name here.
+    marked: bool,
+    /// The word without the locative suffix it seems to end in: "bodrumda", but also "Kanada".
+    base: Option<String>,
+    /// Written with a capital that the start of a sentence does not explain.
+    capital: bool,
 }
 
 /// What `sentence` asks about the weather. `None` when it is no weather question, or holds a
 /// word this does not know: a wrong guess would take the sentence from whoever understands it.
-/// Give it the sentence as heard: capitals do not matter, the apostrophe of a city name does.
+/// Give it the sentence as heard: the apostrophe and the capital of a city's name matter.
+///
+/// The city leaves the computer, so no ordinary word may pass for one. [`PLACES`] always count;
+/// any other word only when it is written as a name, by an apostrophe before its suffix or a
+/// capital inside the sentence. "güncel hava durumu" is why that form alone proves nothing. An
+/// ordinary place ("bende", "günün sonunda") is passed over and means the user's own city.
+/// shortcut: a town outside the list, heard without capital and apostrophe, is passed over too;
+/// add it to [`PLACES`] once it is missed.
 /// shortcut: one day and one city a question, and no clock: "sabah" asked at night still means
 /// today; split the question, or pass the hour in, once people miss it.
 pub fn ask(sentence: &str) -> Option<Ask> {
     if sentence.len() > MAX_SENTENCE {
         return None;
     }
-    let words: Vec<Word> = sentence
-        .split(|c: char| {
-            !(c.is_alphanumeric()
-                || ('\u{300}'..='\u{36f}').contains(&c)
-                || c == '-'
-                || APOSTROPHES.contains(&c))
-        })
-        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
-        .filter(|w| !w.is_empty())
-        .map(word)
-        .collect();
+    let words = words(sentence);
     let has = |list: &str| {
         words
             .iter()
             .any(|w| matches!(w, Word::Known(w) if listed(list, w)))
     };
-    let city = city(&words)?;
-
-    let topic = has(TOPICS)
-        || has(FALLS)
-        || has(UMBRELLA)
-        || has(OUTSIDE) && (has(FEELS) || has("nasil"))
-        || has(FEELS)
-            && (city.is_some() && sentence.contains(APOSTROPHES)
-                || has(TODAY)
-                || has(TOMORROW)
-                || has(OTHER_DAYS));
+    let weather =
+        has(TOPICS) || has(FALLS) || has(UMBRELLA) || has(OUTSIDE) && (has(FEELS) || has("nasil"));
+    let city = city(&words, weather)?;
+    let topic =
+        weather || has(FEELS) && (city.is_some() || has(TODAY) || has(TOMORROW) || has(OTHER_DAYS));
     if !topic || !(has(QUESTIONS) || has(REPORTS) || sentence.trim_end().ends_with('?')) {
         return None;
     }
@@ -123,6 +151,40 @@ pub fn ask(sentence: &str) -> Option<Ask> {
         When::Today
     };
     Some(Ask { day, city })
+}
+
+/// Whether `sentence` names `city`: the whole name, alone or with a case suffix. One that is
+/// not in [`PLACES`] must be written as a name there, as in [`ask`].
+pub fn names(sentence: &str, city: &str) -> bool {
+    let said: Vec<(String, bool)> = split(sentence)
+        .map(|w| {
+            let capital = !begins(sentence, w) && w.starts_with(char::is_uppercase);
+            let written = capital || w.contains(APOSTROPHES);
+            (fold(&w.replace(APOSTROPHES, "")), written)
+        })
+        .collect();
+    let folded = fold(city);
+    let parts: Vec<&str> = folded.split_whitespace().collect();
+    let Some((last, before)) = parts.split_last() else {
+        return false;
+    };
+    let listed_place = PLACES.split(' ').any(|name| name == city);
+    let ends = |(word, written): &(String, bool)| {
+        (listed_place || *written)
+            && word
+                .strip_prefix(last)
+                .is_some_and(|s| s.is_empty() || listed(CASES, s) || listed(OTHER_CASES, s))
+    };
+    said.windows(parts.len())
+        .any(|w| w.iter().zip(before).all(|(w, part)| w.0 == *part) && ends(&w[before.len()]))
+        || said.iter().any(|w| place(&w.0).as_deref() == Some(city))
+}
+
+/// Whether `word`, a part of `sentence`, is the first of a sentence.
+fn begins(sentence: &str, word: &str) -> bool {
+    let before = &sentence[..word.as_ptr() as usize - sentence.as_ptr() as usize];
+    let text = before.trim_end_matches(|c: char| !c.is_alphanumeric());
+    text.is_empty() || before[text.len()..].contains(['.', '?', '!', '…', ':', '\n'])
 }
 
 fn number(word: &str) -> bool {
@@ -143,19 +205,88 @@ fn listed(list: &str, word: &str) -> bool {
     list.split(' ').any(|w| w == word)
 }
 
-fn word(raw: &str) -> Word {
-    let name = |text: &str, marked| Word::Name {
-        text: capitalized(text),
-        marked,
+/// The place a folded word names, alone or with a case suffix, however it goes with the name:
+/// speech gets those wrong.
+fn place(folded: &str) -> Option<String> {
+    let is = |name: &str| {
+        folded
+            .strip_prefix(name)
+            .is_some_and(|s| s.is_empty() || listed(CASES, s))
     };
-    if let Some((base, suffix)) = raw.rsplit_once(APOSTROPHES) {
-        let folded = fold(base);
-        return if known(&folded) {
-            Word::Known(folded)
-        } else if listed(CASES, &fold(suffix)) {
-            name(base, true)
-        } else {
-            name(raw, false)
+    PLACES
+        .split(' ')
+        .find(|name| is(&fold(name)))
+        .or_else(|| {
+            SHORT_NAMES
+                .iter()
+                .find(|(s, _)| is(s))
+                .map(|(_, name)| *name)
+        })
+        .map(str::to_owned)
+}
+
+fn split(sentence: &str) -> impl Iterator<Item = &str> {
+    sentence
+        .split(|c: char| {
+            !(c.is_alphanumeric()
+                || ('\u{300}'..='\u{36f}').contains(&c)
+                || c == '-'
+                || APOSTROPHES.contains(&c))
+        })
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.is_empty())
+}
+
+fn words(sentence: &str) -> Vec<Word<'_>> {
+    let mut words: Vec<Word> = Vec::new();
+    // "Bende Hava Nasıl": where every word has a capital, it marks no name.
+    let mut titled = false;
+    let mut called = false;
+    for raw in split(sentence) {
+        // "Ankara da": speech sets the suffix apart.
+        if listed("da de ta te nda nde", raw) {
+            match words.last_mut() {
+                Some(Word::Place(_)) => continue,
+                Some(Word::Name(name)) if !name.marked && name.base.is_none() => {
+                    name.base = Some(normalize(name.text));
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        let capital = !called && !begins(sentence, raw) && raw.starts_with(char::is_uppercase);
+        let word = word(raw, capital);
+        // What follows her name begins the sentence.
+        called = matches!(&word, Word::Known(w) if listed("hey nyx", w));
+        titled |= capital && !called && matches!(word, Word::Known(_));
+        words.push(word);
+    }
+    if titled {
+        for word in &mut words {
+            if let Word::Name(name) = word {
+                name.capital = false;
+            }
+        }
+    }
+    words
+}
+
+fn word(raw: &str, capital: bool) -> Word<'_> {
+    if let Some((text, suffix)) = raw.rsplit_once(APOSTROPHES) {
+        let folded = fold(text);
+        if known(&folded) {
+            return Word::Known(folded);
+        }
+        let marked = listed(CASES, &fold(suffix));
+        return match place(&folded) {
+            Some(place) if marked => Word::Place(place),
+            // "Bursa'dan" asks about no place; without a capital it is none here.
+            _ => Word::Name(Name {
+                text: if marked { text } else { raw },
+                marked,
+                base: None,
+                capital: capital && marked,
+            }),
         };
     }
     let low = normalize(raw);
@@ -164,16 +295,23 @@ fn word(raw: &str) -> Word {
     if known(&folded) && !["kâr", "su"].contains(&low.as_str()) {
         return Word::Known(folded);
     }
-    // Speech and quick typing leave the apostrophe out: "bursada", "kocaelinde". Only the
-    // suffix the name really takes is cut, so "moda" stays whole.
+    if let Some(place) = place(&folded) {
+        return Word::Place(place);
+    }
+    // Speech and quick typing leave the apostrophe out. Only the suffix the word really takes
+    // is cut.
     let base = ["nda", "nde", "da", "de", "ta", "te"].iter().find_map(|s| {
         let base = low.strip_suffix(s)?;
-        (base.chars().count() >= 2 && suffix(base) == *s).then_some(base)
+        (base.chars().count() >= 2 && suffix(base) == *s).then(|| base.to_owned())
     });
     match base {
-        Some(base) if known(&fold(base)) => Word::Known(fold(base)),
-        Some(base) => name(base, true),
-        None => name(raw, false),
+        Some(base) if known(&fold(&base)) => Word::Known(fold(&base)),
+        base => Word::Name(Name {
+            text: raw,
+            marked: false,
+            base,
+            capital,
+        }),
     }
 }
 
@@ -187,39 +325,85 @@ fn capitalized(text: &str) -> String {
     }
 }
 
-/// The one city of the sentence; the outer `None` when the unknown words are no city.
-fn city(words: &[Word]) -> Option<Option<String>> {
-    let is_name = |w: &Word| matches!(w, Word::Name { .. });
-    let Some(first) = words.iter().position(is_name) else {
-        return Some(None);
-    };
-    let run: Vec<(&str, bool)> = words[first..]
-        .iter()
-        .map_while(|w| match w {
-            Word::Name { text, marked } => Some((text.as_str(), *marked)),
-            Word::Known(_) => None,
-        })
-        .collect();
-    let rest = &words[first + run.len()..];
-    // "Ankara hava durumu" and "Ankara için" go without a suffix. Before a bare "hava" any
-    // word may stand, such as a greeting.
-    let led = match rest {
-        [Word::Known(w), ..] if w == "icin" => true,
-        [Word::Known(w), Word::Known(next), ..] => w == "hava" && listed(REPORTS, next),
-        _ => false,
-    };
-    let (last, before) = run.split_last()?;
-    let text = run.iter().map(|w| w.0).collect::<Vec<_>>().join(" ");
-    let common = |w: &&str| {
-        let folded = fold(w);
-        folded.starts_with("hava") || listed(NOT_CITIES, &folded)
-    };
-    (!rest.iter().any(is_name)
-        && run.len() <= MAX_CITY_WORDS
-        && (last.1 || led && !text.contains(APOSTROPHES))
-        && !before.iter().any(|w| w.1)
-        && !run.iter().any(|w| common(&w.0)))
-    .then_some(Some(text))
+/// The one city of the sentence; the outer `None` when a word is neither a city nor, in a
+/// sentence that is about the `weather` for sure, an ordinary place to pass over.
+fn city(words: &[Word], weather: bool) -> Option<Option<String>> {
+    let mut city = None;
+    let mut rest = words;
+    while let [word, after @ ..] = rest {
+        rest = after;
+        let found = match word {
+            Word::Known(_) => continue,
+            Word::Place(place) => place.clone(),
+            Word::Name(name) => {
+                let ordinary = !name.marked && !name.capital && name.base.is_some();
+                if ordinary && weather && !name.common() {
+                    continue;
+                }
+                let (found, after) = written(name, after)?;
+                rest = after;
+                found
+            }
+        };
+        // Two cities are two questions.
+        if city.replace(found).is_some() {
+            return None;
+        }
+    }
+    Some(city)
+}
+
+/// The city written as a name from `first` on, and the words after it.
+fn written<'w, 'a>(
+    first: &'w Name<'a>,
+    mut after: &'w [Word<'a>],
+) -> Option<(String, &'w [Word<'a>])> {
+    let mut name = first;
+    let mut parts: Vec<String> = Vec::new();
+    loop {
+        if name.common() || parts.len() >= MAX_CITY_WORDS {
+            return None;
+        }
+        // "Bodrum hava durumu" and "Bodrum için" go without a suffix, so "Kanada" stays whole.
+        let led = match after {
+            [Word::Known(w), ..] if w == "icin" => true,
+            [Word::Known(w), Word::Known(next), ..] => w == "hava" && listed(REPORTS, next),
+            _ => false,
+        };
+        if name.marked || led && name.capital {
+            parts.push(capitalized(name.text));
+            break;
+        }
+        // "Gökçeada" has no suffix, and what is left of "Moda" is no name.
+        let vowel = |c: char| "aeıioöuü".contains(c);
+        let cut = name
+            .base
+            .as_deref()
+            .filter(|base| base.chars().count() >= 3 && !base.chars().rev().take(2).all(vowel));
+        if let Some(base) = cut.filter(|_| name.capital) {
+            parts.push(capitalized(base));
+            break;
+        }
+        if !name.capital && !listed(FIRST_WORDS, &fold(name.text)) {
+            return None;
+        }
+        parts.push(capitalized(name.text));
+        let [Word::Name(next), rest @ ..] = after else {
+            return None;
+        };
+        (name, after) = (next, rest);
+    }
+    Some((parts.join(" "), after))
+}
+
+impl Name<'_> {
+    fn common(&self) -> bool {
+        [Some(self.text), self.base.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(fold)
+            .any(|w| w.starts_with("hava") || listed(NOT_CITIES, &w))
+    }
 }
 
 /// "Ankara'da", "Muş'ta", "Kocaeli'nde".
@@ -492,6 +676,133 @@ mod tests {
         }
         let long = format!("hava nasıl {}", "bugün ".repeat(100));
         assert_eq!(asked(&long), None);
+    }
+
+    #[test]
+    fn every_province_is_known_however_it_is_said() {
+        let provinces: Vec<&str> = PLACES.split(' ').take(81).collect();
+        assert_eq!((provinces[0], provinces[80]), ("Adana", "Zonguldak"));
+        for name in PLACES.split(' ') {
+            let (low, cased) = (normalize(name), locative(name));
+            let (_, suffix) = cased.rsplit_once('\'').unwrap();
+            for sentence in [
+                format!("{name} hava durumu"),
+                format!("{low} hava durumu"),
+                format!("{name} hava nasıl"),
+                format!("{cased} hava nasıl"),
+                format!("{low}'{suffix} hava nasıl"),
+                format!("{low}{suffix} hava nasıl"),
+                format!("{low} {suffix} hava nasıl"),
+                format!("{} hava nasıl", fold(name)),
+            ] {
+                let city = Some(name.to_owned());
+                assert_eq!(asked(&sentence), Some((When::Today, city)), "{sentence}");
+            }
+            assert_eq!(
+                asked(&format!("yarın {low} hava nasıl")),
+                Some((When::Tomorrow, Some(name.to_owned())))
+            );
+        }
+    }
+
+    #[test]
+    fn an_ordinary_word_is_never_a_city() {
+        for word in [
+            "bende",
+            "sende",
+            "bizde",
+            "sizde",
+            "şurada",
+            "oralarda",
+            "yanımda",
+            "annemde",
+            "şu sırada",
+            "yurtta",
+            "arkada",
+            "bodrumda",
+            "günün sonunda",
+            "sabah saatlerinde",
+        ] {
+            for sentence in [
+                format!("{word} hava nasıl"),
+                format!("{} hava nasıl", capitalized(word)),
+                format!("Hey Nyx, {} hava nasıl", capitalized(word)),
+                format!("{} Hava Nasıl", capitalized(word)),
+                format!("{word} yağmur yağacak mı"),
+                format!("{word} hava durumu"),
+            ] {
+                assert_eq!(asked(&sentence), Some((When::Today, None)), "{sentence}");
+            }
+            let city = Some("Ankara".to_owned());
+            assert_eq!(
+                asked(&format!("Ankara'da {word} hava nasıl")),
+                Some((When::Today, city)),
+                "{word}"
+            );
+        }
+        for sentence in [
+            "gelecekte hava nasıl",
+            "güncel hava durumu",
+            "Güncel hava durumu",
+            "Merhaba. Güncel hava durumu",
+            "abi hava durumu",
+            "annemin Bursa'da hava nasıl",
+            "Eski Bodrum'da hava nasıl",
+            "çorbada bugün sıcak mı",
+            "youtubeda yağmur var mı",
+            "yarın Bursa'dan hava durumu",
+        ] {
+            assert_eq!(asked(sentence), None, "{sentence}");
+        }
+    }
+
+    #[test]
+    fn other_towns_count_when_written_as_names() {
+        for (sentence, city) in [
+            ("Alanya'da hava nasıl", "Alanya"),
+            ("Bodrum'da hava nasıl", "Bodrum"),
+            ("bodrum'da hava nasıl", "Bodrum"),
+            ("bugün Bodrum'da kaç derece", "Bodrum"),
+            ("bugün Bodrumda hava nasıl", "Bodrum"),
+            ("bugün Bodrum hava durumu nasıl", "Bodrum"),
+            ("bugün Kanada hava durumu nasıl", "Kanada"),
+            ("bugün Gökçeada için hava nasıl", "Gökçeada"),
+            ("bugün New York hava durumu", "New York"),
+            ("urfada hava nasıl", "Şanlıurfa"),
+        ] {
+            let city = Some(city.to_owned());
+            assert_eq!(asked(sentence), Some((When::Today, city)), "{sentence}");
+        }
+        assert_eq!(asked("bugün Moda hava nasıl"), None);
+        assert_eq!(asked("bugün Gökçeada hava nasıl"), None);
+    }
+
+    #[test]
+    fn a_city_is_named_only_whole() {
+        for (sentence, city) in [
+            ("Ankara'da yağmur yağarsa", "Ankara"),
+            ("ankarada", "Ankara"),
+            ("ankaradan çıkınca", "Ankara"),
+            ("Bodrum'dan çıkınca", "Bodrum"),
+            ("Ankara'dan çıkınca", "Ankara"),
+            ("new york'ta hava nasılsa", "New York"),
+            ("urfa'da hava", "Şanlıurfa"),
+        ] {
+            assert!(names(sentence, city), "{sentence}");
+        }
+        for (sentence, city) in [
+            ("anlat bana", "An"),
+            ("anlat bana", "Anla"),
+            ("Ankara'da yağmur", "Ank"),
+            ("annemde yağmur yağarsa", "Annem"),
+            ("Annemde yağmur yağarsa", "Annem"),
+            ("new york'ta hava", "York New"),
+            ("new york'ta hava", "New Yo"),
+            ("ankara", ""),
+            ("ankara", "東京"),
+        ] {
+            assert!(!names(sentence, city), "{sentence}: {city}");
+        }
     }
 
     #[test]
