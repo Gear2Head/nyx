@@ -21,6 +21,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use nyx_http::encode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -40,6 +41,8 @@ const MAX_WAIT: u64 = 5;
 /// Playlist pages of 50 read at most.
 const MAX_PAGES: usize = 4;
 const MIN_SCORE: f32 = 0.6;
+/// The largest answer read; a playlist page is well below it.
+const MAX_BODY: usize = 1 << 20;
 /// How long one browser request may take to send its first line.
 const READ_WAIT: Duration = Duration::from_secs(5);
 
@@ -231,19 +234,6 @@ fn base64url(bytes: &[u8]) -> String {
     out
 }
 
-/// RFC 3986 percent-encoding: only unreserved characters stay.
-fn encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
-
 fn decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -424,12 +414,13 @@ struct TokenAnswer {
 
 /// Posts to the token endpoint. A refresh may leave out the refresh token: `old` is kept then.
 fn token_call(body: &str, client_id: &str, old: Option<&str>) -> Result<Tokens, Error> {
-    let answer = win::https(
+    let answer = nyx_http::https(
         "POST",
         ACCOUNTS,
         "/api/token",
         "Content-Type: application/x-www-form-urlencoded\r\n",
         body.as_bytes(),
+        MAX_BODY,
     )
     .map_err(|e| other(format!("Spotify'a ulaşılamadı: {e}")))?;
     if answer.status != 200 {
@@ -506,12 +497,13 @@ fn api(method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value), E
         if !body.is_empty() || method == "PUT" {
             headers.push_str("Content-Type: application/json\r\n");
         }
-        let answer = win::https(
+        let answer = nyx_http::https(
             method,
             API,
             &format!("/v1{path}"),
             &headers,
             body.as_bytes(),
+            MAX_BODY,
         )
         .map_err(|e| lost(method, &e))?;
         let json: Value = serde_json::from_slice(&answer.body).unwrap_or_default();

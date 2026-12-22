@@ -1,0 +1,8 @@
+[package]
+name = "nyx-http"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Networking_WinHttp"] }

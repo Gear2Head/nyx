@@ -2915,6 +2915,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nyx-http"
+version = "0.1.0"
+dependencies = [
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "nyx-intent"
 version = "0.1.0"
 dependencies = [
@@ -2973,6 +2980,7 @@ dependencies = [
 name = "nyx-spotify"
 version = "0.1.0"
 dependencies = [
+ "nyx-http",
  "nyx-intent",
  "serde",
  "serde_json",
@@ -3000,6 +3008,16 @@ dependencies = [
  "sha2",
  "windows 0.101.0",
  "windows-core 0.101.0",
+]
+
+[[package]]
+name = "nyx-weather"
+version = "0.1.0"
+dependencies = [
+ "nyx-http",
+ "nyx-intent",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
