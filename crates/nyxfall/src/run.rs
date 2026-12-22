@@ -210,7 +210,7 @@ fn open(
 ) -> Result<(), End> {
     let app = crate::apps::resolve(name).map_err(End::Failed)?;
     let asking = Instant::now();
-    let yes = host.approve(&format!("\"{}\" açılsın mı?", app.name));
+    let yes = host.approve(&app.question());
     *asked += asking.elapsed();
     if overlay.stopped() {
         return Err(End::Stopped("kullanıcı durdurdu".into()));
