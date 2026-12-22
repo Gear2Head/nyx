@@ -39,6 +39,9 @@ pub fn start(prefs: PathBuf) {
 
 /// Runs `job` on a thread and shows its error, if any, in the settings line.
 fn background(name: &str, job: impl FnOnce() -> Result<(), String> + Send + 'static) {
+    if crate::gate::pass(name).is_err() {
+        return;
+    }
     let spawned = thread::Builder::new().name(name.into()).spawn(move || {
         let result = job();
         let _ = slint::invoke_from_event_loop(move || {
@@ -114,6 +117,9 @@ pub fn connect(text: &str) {
             NOTE.set("Önce Client ID'yi yapıştır.".into());
             crate::shell::voice_changed();
         }
+        return;
+    }
+    if crate::gate::pass("spotify login").is_err() {
         return;
     }
     let id = client_id();
@@ -203,7 +209,7 @@ fn lists_step<T: Send + 'static>(
     job: impl FnOnce() -> Result<T, nyx_spotify::Error> + Send + 'static,
     done: impl FnOnce(Result<T, String>) + Send + 'static,
 ) {
-    if LISTS_BUSY.replace(true) {
+    if crate::gate::pass(name).is_err() || LISTS_BUSY.replace(true) {
         return;
     }
     let spawned = thread::Builder::new().name(name.into()).spawn(move || {

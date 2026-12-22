@@ -76,6 +76,7 @@ pub fn autostart() -> bool {
 }
 
 pub fn set_autostart(on: bool) -> io::Result<()> {
+    crate::gate::pass("autostart").map_err(io::Error::other)?;
     let result = if on {
         let exe = std::env::current_exe()?;
         let command = HSTRING::from(format!("\"{}\" --tray", exe.display()));

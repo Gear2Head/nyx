@@ -47,7 +47,7 @@ use windows::{
     core::{BOOL, BSTR, GUID, PCSTR, PCWSTR, PWSTR, s, w},
 };
 
-use crate::{command::Wireless, island::system::Sampler};
+use crate::{command::Wireless, gate, island::system::Sampler};
 
 /// The most display outputs looked at for DDC/CI.
 const MAX_MONITORS: usize = 16;
@@ -248,6 +248,7 @@ fn name(kind: Wireless) -> &'static str {
 
 /// Turns every radio of `kind` on or off, as the Windows quick settings do.
 pub fn set_radio(kind: Wireless, on: bool) -> Result<(), String> {
+    gate::pass("radio")?;
     let _mta = Mta::join()?;
     let denied = |status: RadioAccessStatus| {
         if status == RadioAccessStatus::DeniedByUser {
@@ -356,6 +357,7 @@ fn bluetooth_bus(name: &str) -> bool {
 /// reply: a laptop's own panel through WMI and every monitor that takes DDC/CI, each from its own
 /// level. The reply says when some screen did not change.
 pub fn screen(to: impl Fn(i32) -> i32) -> Result<(u8, String), String> {
+    gate::pass("screen")?;
     let _mta = Mta::join()?;
     let panel = panel(&to);
     let ddc = monitors(&to);
@@ -434,6 +436,9 @@ fn panel(to: &dyn Fn(i32) -> i32) -> windows::core::Result<Option<u8>> {
             &mut input,
             std::ptr::null_mut(),
         )?;
+        if gate::pass("screen").is_err() {
+            return Ok(Some(next));
+        }
         let params = input.ok_or(E_FAIL)?.SpawnInstance(0)?;
         params.Put(w!("Timeout"), 0, &variant(VT_I4, 0), 0)?;
         params.Put(w!("Brightness"), 0, &variant(VT_UI1, i32::from(next)), 0)?;
@@ -599,6 +604,10 @@ fn monitors(to: &dyn Fn(i32) -> i32) -> Ddc {
             let was = (now.clamp(min, max) - min) * 100 / span;
             let next = percent(to(was as i32));
             let raw = min + (u32::from(next) * span + 50) / 100;
+            if gate::pass("screen").is_err() {
+                out.set.get_or_insert(next);
+                continue;
+            }
             // SAFETY: as above.
             if unsafe { SetMonitorBrightness(one.hPhysicalMonitor, raw) } != 0 {
                 out.set.get_or_insert(next);
@@ -772,7 +781,6 @@ mod tests {
                 radio.Name().unwrap_or_default()
             );
         }
-        // An unchanged level is set back as it was.
         println!("panel: {:?}", panel(&|now| now));
         let ddc = monitors(&|now| now);
         println!("monitors: {:?} failed {}", ddc.set, ddc.failed);

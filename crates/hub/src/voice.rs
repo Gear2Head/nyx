@@ -26,7 +26,7 @@ use crate::{
     cloud,
     command::{self, Action, Outcome, Wireless},
     commands_log::{self, Tier},
-    guess, island, memory, paths,
+    gate, guess, island, memory, paths,
     settings::HubPrefs,
     site,
     talk::{self, Said},
@@ -469,7 +469,8 @@ pub fn clear_command_log() {
 
 /// Opens the command log's folder in Explorer.
 pub fn open_command_log() {
-    let opened = commands_log::folder().and_then(|dir| {
+    let opened = gate::pass("explorer").and_then(|()| {
+        let dir = commands_log::folder()?;
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let explorer = std::env::var_os("SystemRoot")
             .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
@@ -630,6 +631,9 @@ fn launch() {
         return engine(Engine::Missing);
     }
     engine(Engine::Starting);
+    if gate::pass("microphone").is_err() {
+        return;
+    }
     // Starting registers the hotkey and waits for its thread, so it stays off the main thread.
     let spawned = thread::Builder::new()
         .name("nyx-voice-relay".into())
@@ -2628,6 +2632,9 @@ fn gpu(free: bool) {
 /// Fetches libvosk, the Turkish model, whisper, Silero, seda, the language model, the one that talks
 /// while the talk is on, and the voices on a thread, then starts the engine.
 pub fn download() {
+    if gate::pass("download").is_err() {
+        return;
+    }
     let config = match Config::new() {
         Ok(config) => config,
         Err(e) => {

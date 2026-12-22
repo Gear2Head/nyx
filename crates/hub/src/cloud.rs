@@ -242,6 +242,9 @@ fn words(lower: &str) -> impl Iterator<Item = &str> {
 
 /// Checks both CLIs off the UI thread and shows the result in the settings.
 pub fn refresh() {
+    if crate::gate::pass("cloud check").is_err() {
+        return;
+    }
     for (slot, provider) in [(0, Provider::Agy), (1, Provider::Claude)] {
         let mut accounts = ACCOUNTS.get();
         if accounts[slot] == Account::Checking {
@@ -304,6 +307,7 @@ pub fn sign_in(provider: Provider) {
 
 /// Runs the sign-in console in an empty folder of its own and waits for it to close.
 fn login(provider: Provider, args: &[&str]) -> Result<(), String> {
+    crate::gate::pass("cloud login")?;
     let exe = executable(provider).ok_or("kurulu değil")?;
     let dir = Scratch::new()?;
     let mut child = Command::new(exe)
@@ -466,6 +470,9 @@ fn put(job: Job) -> bool {
             .map(|sent| sent.push((job.ticket, job.memory.clone())))
             .is_some()
     }) {
+        return true;
+    }
+    if crate::gate::pass("cloud").is_err() {
         return true;
     }
     WORKER.with_borrow_mut(|worker| {

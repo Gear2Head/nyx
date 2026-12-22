@@ -328,6 +328,9 @@ fn timeline(start: i64, end: i64, position: i64, age: i64, playing: bool) -> (Du
 }
 
 fn press(session: &Session, button: Button) {
+    if crate::gate::pass("media key").is_err() {
+        return;
+    }
     let pressed = match button {
         Button::Previous => session.TrySkipPreviousAsync(),
         Button::Toggle => session.TryTogglePlayPauseAsync(),
@@ -340,6 +343,9 @@ fn press(session: &Session, button: Button) {
 /// Asks the player to move to `share` of the track. It refuses quietly when it cannot; the read
 /// after it shows where the track really is.
 fn seek_to(session: &Session, share: f32) {
+    if crate::gate::pass("media key").is_err() {
+        return;
+    }
     let target = session.GetTimelineProperties().ok().and_then(|t| {
         position(
             t.StartTime().ok()?.duration,

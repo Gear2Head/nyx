@@ -273,6 +273,7 @@ fn put(job: Job) -> bool {
 }
 
 fn start() -> Option<Worker> {
+    crate::gate::pass("talk model").ok()?;
     let (jobs, inbox) = mpsc::channel();
     let thread = thread::Builder::new()
         .name("nyx-talk".into())

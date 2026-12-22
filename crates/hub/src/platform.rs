@@ -96,6 +96,7 @@ impl Platform for NyxPlatform {
     }
 
     fn open_url(&self, url: &str) -> Result<(), PlatformError> {
+        crate::gate::pass("open")?;
         self.0.open_url(url)
     }
 }

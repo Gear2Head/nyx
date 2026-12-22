@@ -250,6 +250,7 @@ fn endpoint() -> windows::core::Result<IAudioEndpointVolume> {
 /// Sets the master volume to `to` of its current percent and answers the new one. Core Audio can
 /// block, so this runs off the main thread.
 pub fn change(to: impl FnOnce(i32) -> i32) -> Result<i32, String> {
+    crate::gate::pass("volume")?;
     // SAFETY: this thread joins the multithreaded apartment for the call and leaves it after.
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
         .ok()
@@ -456,12 +457,17 @@ fn listen(
             read_apps = on;
         }
         for &(pid, level, mute) in &burst.changes {
+            if crate::gate::pass("app volume").is_err() {
+                continue;
+            }
             // A player that quit in between only fails this once.
             let _ = mixer::change(device, pid, level, mute, &OURS);
             read_apps = true;
         }
         let Burst { set, heard, .. } = burst;
-        if let Some(v) = set {
+        if let Some(v) = set
+            && crate::gate::pass("volume").is_ok()
+        {
             // SAFETY: a plain call; the context outlives it.
             unsafe { endpoint.SetMasterVolumeLevelScalar(v, &OURS)? };
         }

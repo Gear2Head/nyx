@@ -343,6 +343,9 @@ pub fn ask_kubra(text: &str, gpu: bool, ticket: u64) -> bool {
 }
 
 fn put(job: Job) -> bool {
+    if crate::gate::pass("small model").is_err() {
+        return true;
+    }
     WORKER.with_borrow_mut(|worker| {
         // A thread that ended (it never does on its own) is started again.
         if worker.as_ref().is_some_and(|w| w.thread.is_finished()) {

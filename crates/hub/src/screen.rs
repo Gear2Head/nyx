@@ -354,6 +354,7 @@ fn line_back(now: Instant) {
 
 /// Starts the child with its output read on a thread.
 fn spawn() -> Result<Proc, String> {
+    crate::gate::pass("nyxfall")?;
     let exe = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .with_file_name("nyxfall.exe");
