@@ -143,6 +143,14 @@ pub fn wants_speech() -> bool {
     with(|s| !matches!(s.stage, Stage::Idle))
 }
 
+/// A sentence that begins with her name though no wake word brought it, as in the answer to Nyx's
+/// question. The name alone may be an answer.
+pub fn named(text: &str) -> bool {
+    let folded = nyx_intent::fold(text);
+    let mut words = folded.split_whitespace();
+    words.next() == Some("kubra") && words.next().is_some()
+}
+
 /// What the voice pill says while she listens for her code.
 pub fn listening_line() -> Option<&'static str> {
     with(|s| matches!(s.stage, Stage::Code { .. }).then_some("Güvenlik kodunu söyle…"))

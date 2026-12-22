@@ -72,6 +72,10 @@ pub(crate) const INTENTS: &[&str] = &[
     "youtube.search",
     "spotify.play",
     "spotify.playlist",
+    "file.open",
+    "folder.open",
+    "file.create",
+    "folder.create",
     "assistant.time",
     "assistant.stop",
     "none",
@@ -104,6 +108,8 @@ adlardan biri: {aliases}
 - youtube.search: slot YouTube'da aranacak sözcükler
 - spotify.play: slot Spotify'da çalınacak şarkı ya da sanatçı
 - spotify.playlist: slot kullanıcının kendi çalma listesinin adı
+- file.open, folder.open: bilgisayardaki bir dosyayı, klasörü aç; slot yeri ve adı
+- file.create, folder.create: yeni dosya, klasör oluştur; slot yeri ve adı (\"masaüstünde raporlar\")
 - assistant.time: saat kaç
 - assistant.stop: dur, vazgeç, sus
 Kurallar: slot için kullanıcının söylediği adı eksiksiz yaz. mode.* yalnızca ışık modları içindir; \
@@ -513,6 +519,7 @@ fn fits(text: &str, action: &Action) -> bool {
             said(&["wifi", "internet", "kablosuz"]) || text.contains("wi fi")
         }
         Action::Radio(Wireless::Bluetooth, _) => said(&["bluetoot", "blutut"]),
+        Action::Path(_) => said(&["dosya", "klasor", "icinde"]),
         _ => true,
     }
 }
@@ -553,7 +560,8 @@ pub(crate) fn checked(
                 .filter(|level| *level <= 100)?;
             HashMap::from([("level", Slot::Level(level))])
         }
-        "youtube.search" | "spotify.play" | "spotify.playlist" => text(),
+        "youtube.search" | "spotify.play" | "spotify.playlist" | "file.open" | "folder.open"
+        | "file.create" | "folder.create" => text(),
         _ => HashMap::new(),
     };
     command::action(&Match {
@@ -607,7 +615,8 @@ mod tests {
                 "light.brightness" | "volume.set" | "screen.brightness" => "40",
                 "app.open" => "notepad",
                 "site.open" => "sitem",
-                "youtube.search" | "spotify.play" | "spotify.playlist" => "lofi",
+                "youtube.search" | "spotify.play" | "spotify.playlist" | "file.open"
+                | "folder.open" | "file.create" | "folder.create" => "lofi",
                 _ => "",
             };
             let answer = json!({"intent": intent, "slot": slot}).to_string();

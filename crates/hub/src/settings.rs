@@ -45,8 +45,16 @@ pub struct HubPrefs {
     /// Whether Nyx remembers what is told and said, in a file on this computer; off unless the
     /// user chooses.
     pub memory: bool,
+    /// The folders spoken file commands may look and make things in; none until the user adds one.
+    pub folders: Vec<PathBuf>,
     /// The Client ID of the user's own Spotify app; empty until given. Not a secret.
     pub spotify: String,
+    /// Warnings Nyx gives on her own, their quiet hours and daily cap.
+    #[serde(deserialize_with = "lenient_alerts")]
+    pub alerts: crate::watch::Alerts,
+    /// The last day with a warning and how many it had.
+    #[serde(deserialize_with = "lenient")]
+    pub alerted: Option<crate::watch::Count>,
 }
 
 impl Default for HubPrefs {
@@ -61,7 +69,10 @@ impl Default for HubPrefs {
             cloud: crate::cloud::Provider::Off,
             command_log: false,
             memory: false,
+            folders: Vec::new(),
             spotify: String::new(),
+            alerts: crate::watch::Alerts::default(),
+            alerted: None,
         }
     }
 }
@@ -103,6 +114,14 @@ where
 {
     let value = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
     Ok(serde_json::from_value(value).ok())
+}
+
+/// As [`lenient`], for the warnings' choices.
+fn lenient_alerts<'de, D>(d: D) -> Result<crate::watch::Alerts, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(lenient(d)?.unwrap_or_default())
 }
 
 impl HubPrefs {

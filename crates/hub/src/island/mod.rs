@@ -1181,6 +1181,8 @@ fn sample(live: &Live) {
     island.set_gpu(system::percent(now.gpu).into());
     island.set_gpu_level(system::level(now.gpu));
     island.set_gpu_share(now.gpu.unwrap_or(0.0) / 100.0);
+    let heat = crate::nvidia::temperature().map(|c| format!("{c}°"));
+    island.set_gpu_temp(heat.unwrap_or_default().into());
     island.set_ghz(system::ghz(now.ghz).into());
     let ram = system::share(now.ram);
     island.set_ram(system::percent(ram).into());

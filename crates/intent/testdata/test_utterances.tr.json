@@ -169,7 +169,7 @@
   {"text": "yarınki toplantımı hatırlat", "intent": null},
   {"text": "bilgisayarın şarjı yüzde kaç", "intent": null},
   {"text": "tarayıcı geçmişini temizle", "intent": null},
-  {"text": "masaüstünde yeni klasör oluştur", "intent": null},
+  {"text": "masaüstünde yeni klasör oluştur", "intent": "folder.create"},
   {"text": "hava cok sicak bugun", "intent": null},
   {"text": "sey ne diyecektim unuttum ya", "intent": null},
   {"text": "turkiyenin baskenti neresidir", "intent": null},

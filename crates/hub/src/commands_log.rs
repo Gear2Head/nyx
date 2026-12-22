@@ -42,6 +42,12 @@ pub enum Tier {
     /// Nothing mapped a sentence the wake word brought, so it was dropped unanswered: most likely
     /// talk that woke Nyx by mistake, not a command.
     Dropped,
+    /// The command was not run: Nyx warned first and waits for it to be said again.
+    Warned,
+    /// Not the user's words: the question Nyx asked about the sentence.
+    Question,
+    /// Not the user's words: the line Nyx gave up with.
+    GaveUp,
 }
 
 impl Tier {
@@ -54,6 +60,9 @@ impl Tier {
             Tier::Claude => "claude",
             Tier::None => "none",
             Tier::Dropped => "dropped",
+            Tier::Warned => "warned",
+            Tier::Question => "question",
+            Tier::GaveUp => "gave_up",
         }
     }
 }
@@ -92,6 +101,9 @@ pub fn tier_label(tier: &str) -> &str {
         "claude" => "Claude",
         "none" => "Anlaşılmadı",
         "dropped" => "Yok sayıldı",
+        "warned" => "Uyarıldı, çalışmadı",
+        "question" => "Nyx'in sorusu",
+        "gave_up" => "Nyx vazgeçti",
         other => other,
     }
 }
@@ -137,9 +149,9 @@ pub fn on() -> bool {
     ON.get()
 }
 
-/// Logs one routed Nyx command while the log is on. Only `respond` and the answers to its
-/// sentences call it, never the raw utterance events, so nothing said to Kübra or as her code is
-/// written.
+/// Logs one routed Nyx command, or Nyx's question or give-up line about it, while the log is on.
+/// Only `respond`, `follow_up` and the answers to their sentences call it, never the raw utterance
+/// events, so nothing said to Kübra or as her code is written.
 pub fn record(text: &str, tier: Tier, actions: &[Action]) {
     #[cfg(test)]
     RECORDED.with_borrow_mut(|seen| seen.push((text.to_owned(), tier)));
@@ -203,6 +215,9 @@ pub fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Written instead of a sentence that seems to hold a password or a code.
+const SECRET: &str = "(gizli)";
+
 /// The JSON line for one command, or `None` while the log is off or the sentence was for Kübra
 /// or her security code (`private`), which the kubra crate audits on its own, without text.
 fn line(
@@ -216,8 +231,16 @@ fn line(
     if !on || private {
         return None;
     }
-    let text: String = text.trim().chars().take(MAX_TEXT).collect();
-    let actions: Vec<String> = actions.iter().map(|a| format!("{a:?}")).collect();
+    // What the memory refuses as a credential is not written here either.
+    let secret = nyx_memory::looks_secret(text);
+    let text: String = if secret { SECRET } else { text.trim() }
+        .chars()
+        .take(MAX_TEXT)
+        .collect();
+    let actions: Vec<String> = if secret { &[] } else { actions }
+        .iter()
+        .map(|a| format!("{a:?}"))
+        .collect();
     Some(
         serde_json::json!({
             "time": time,
@@ -404,6 +427,16 @@ fn remove(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_credential_is_not_written() {
+        let search = [Action::Playlist("kedi1234".into())];
+        let line = line(true, false, "kedi1234 wifi şifresi", Tier::Agy, &search, 5).unwrap();
+        assert!(
+            line.contains(SECRET) && !line.contains("kedi1234"),
+            "{line}"
+        );
+    }
 
     #[test]
     fn nothing_is_written_while_off() {

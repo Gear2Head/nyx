@@ -376,7 +376,38 @@ pub fn ask_kubra(provider: Provider, text: &str, ticket: u64) -> bool {
     })
 }
 
+/// A ticket and the notes that went with it.
+#[cfg(test)]
+type Handed = (u64, Vec<String>);
+
+#[cfg(test)]
+thread_local! {
+    /// What a test's cloud was handed: the ticket and the notes; `None` runs the real one.
+    static SENT: RefCell<Option<Vec<Handed>>> = const { RefCell::new(None) };
+}
+
+/// Signs a test in to a cloud that only counts what it is handed; see [`sent`].
+#[cfg(test)]
+pub fn fake() {
+    ACCOUNTS.set([Account::SignedIn; 2]);
+    SENT.set(Some(Vec::new()));
+}
+
+/// What the cloud of [`fake`] was handed since the last call.
+#[cfg(test)]
+pub fn sent() -> Vec<Handed> {
+    SENT.replace(Some(Vec::new())).unwrap_or_default()
+}
+
 fn put(job: Job) -> bool {
+    #[cfg(test)]
+    if SENT.with_borrow_mut(|sent| {
+        sent.as_mut()
+            .map(|sent| sent.push((job.ticket, job.memory.clone())))
+            .is_some()
+    }) {
+        return true;
+    }
     WORKER.with_borrow_mut(|worker| {
         if worker.as_ref().is_some_and(|w| w.thread.is_finished()) {
             *worker = None;
@@ -637,6 +668,7 @@ Eylemler (intent ve slot):
 - app.open: slot şunlardan biri: {apps}
 - site.open: slot alan adı (ornek.com) ya da site adı (youtube, google, github, sitem)
 - youtube.search, spotify.play: slot aranacak sözcükler; spotify.playlist: slot kullanıcının çalma listesinin adı
+- file.open, folder.open: slot dosyanın ya da klasörün yeri ve adı (\"src içindeki dashboard css\"); file.create, folder.create: slot yeni olanın yeri ve adı (\"masaüstünde raporlar\")
 - assistant.time, assistant.stop
 Diğer slotlar boş dize.
 {notes}Cümle: {}",

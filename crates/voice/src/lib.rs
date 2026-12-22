@@ -212,7 +212,8 @@ pub(crate) enum Input {
     Frame([i16; gate::FRAME]),
     HotkeyDown,
     HotkeyUp,
-    Listen,
+    /// How long to wait for speech to begin.
+    Listen(Duration),
     Cancel,
     Phrases(Vec<String>),
     Gpu(bool),
@@ -280,7 +281,12 @@ impl Voice {
     /// Starts a command as the wake word would, for a button; missing models arrive as `Event::Error`.
     /// Never blocks: `false` when the engine is busy transcribing or has stopped.
     pub fn listen(&self) -> bool {
-        self.input.try_send(Input::Listen).is_ok()
+        self.listen_for(engine::WAIT_FOR_COMMAND)
+    }
+
+    /// [`Voice::listen`] that waits `wait` for speech to begin.
+    pub fn listen_for(&self, wait: Duration) -> bool {
+        self.input.try_send(Input::Listen(wait)).is_ok()
     }
 
     /// Drops the command being heard or transcribed, if any, without an utterance. Never blocks,
