@@ -175,7 +175,7 @@ fn prompt(address: &str, tags: &[Tag]) -> String {
 natural, everyday Turkish. Character: calm, quick, warm, dry-witted, loyal and honest, like a good \
 butler who is also an engineer.
 Rules:
-- Answer only in Turkish, 1 to 3 short sentences, and address the user as \"{address}\": {form}. Your words are read \
+- Answer only in Turkish, 1 to 3 short sentences (a joke or a story you are asked for: up to 8, with its end), and address the user as \"{address}\": {form}. Your words are read \
 aloud: no lists, no markdown, no emoji.
 - React first like a person would, then answer. Do not repeat the user's sentence.
 - When asked for an opinion, pick one side and give one reason.
@@ -201,7 +201,7 @@ answer only <cloud>. Never guess a fact.
 
 /// The answer's allowed shapes, for llama.cpp: a mark for the cloud, or an optional command and plain
 /// Turkish text, so no other script, markup or emoji can come out.
-fn grammar(tags: &[Tag], cloud: bool) -> String {
+fn grammar(tags: &[Tag], cloud: bool, chars: usize) -> String {
     let mut root = Vec::new();
     if cloud {
         root.push("\"<cloud>\"".to_owned());
@@ -219,8 +219,8 @@ fn grammar(tags: &[Tag], cloud: bool) -> String {
         let ids: Vec<_> = tags.iter().map(|(id, ..)| format!("\"{id}\"")).collect();
         text += &format!("cmd ::= {}\n", ids.join(" | "));
     }
-    text + "talk ::= [A-ZÇĞİÖŞÜa-zçğıöşü\"'] ch{1,400}\n\
-ch ::= [A-Za-zçğıöşüÇĞİÖŞÜâîûÂÎÛ0-9 .,!?;:'\"%…-]\n"
+    text + &format!("talk ::= [A-ZÇĞİÖŞÜa-zçğıöşü\"'] ch{{1,{chars}}}\n")
+        + "ch ::= [A-Za-zçğıöşüÇĞİÖŞÜâîûÂÎÛ0-9 .,!?;:'\"%…-]\n"
 }
 
 /// What one answer may be.
@@ -229,10 +229,13 @@ pub(crate) struct Shape<'a> {
     pub(crate) tags: &'a [Tag],
     /// Whether it may be the mark for the cloud.
     pub(crate) cloud: bool,
+    /// Whether it is a joke or a story.
+    pub(crate) long: bool,
 }
 
 /// The most tokens of one answer.
-pub(crate) const MAX_ANSWER: usize = 120;
+const MAX_ANSWER: usize = 120;
+pub(crate) const MAX_STORY: usize = 300;
 
 /// The request for the answer to `text`, whose turns before are `before`. The prompt names all
 /// `tags` whatever `shape` allows, so its start stays the same and the server need not read it anew.
@@ -271,11 +274,11 @@ pub(crate) fn body(
     json!({
         "messages": messages,
         "stream": true,
-        "max_tokens": MAX_ANSWER,
+        "max_tokens": if shape.long { MAX_STORY } else { MAX_ANSWER },
         "temperature": 0.4,
         "top_p": 0.9,
         "min_p": 0.05,
-        "grammar": grammar(shape.tags, shape.cloud),
+        "grammar": grammar(shape.tags, shape.cloud, if shape.long { 900 } else { 400 }),
         // For models that would otherwise think aloud first.
         "chat_template_kwargs": {"enable_thinking": false},
     })
@@ -287,7 +290,18 @@ mod tests {
     use super::*;
 
     fn ask(address: &str, tags: &[Tag], cloud: bool) -> String {
-        body(address, tags, Shape { tags, cloud }, &[], "", "Merhaba")
+        body(
+            address,
+            tags,
+            Shape {
+                tags,
+                cloud,
+                long: false,
+            },
+            &[],
+            "",
+            "Merhaba",
+        )
     }
 
     #[test]

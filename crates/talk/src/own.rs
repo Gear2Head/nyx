@@ -23,6 +23,94 @@ const KIN: &[&str] = &[
     "halam",
     "dayım",
 ];
+/// People of anybody's life, by how the word begins. The user's own ("babam") tell by their ending.
+const PEOPLE: &[&str] = &[
+    "anne",
+    "baba",
+    "abisi",
+    "abla",
+    "kardeş",
+    "teyze",
+    "amca",
+    "yengesi",
+    "enişte",
+    "kuzen",
+    "yeğen",
+    "torun",
+    "ninesi",
+    "dedesi",
+    "dayısı",
+    "halası",
+    "kocası",
+    "karısı",
+    "oğlu",
+    "çocuk",
+    "çocuğ",
+    "bebek",
+    "bebeğ",
+    "sevgili",
+    "nişanlı",
+    "arkadaş",
+    "dostu",
+    "komşu",
+    "patron",
+    "müdür",
+    "akraba",
+    "kayınv",
+    "kayınp",
+    "kayınb",
+    "aile",
+    "ebeveyn",
+    "öğretmeni",
+    "hocası",
+    "doktoru",
+    "damad",
+    "gelini",
+];
+/// The same for short words that others begin with: "eşit", "kızıl".
+const PEOPLE_WHOLE: &[&str] = &[
+    "eş",
+    "eşi",
+    "eşin",
+    "eşinin",
+    "eşine",
+    "eşini",
+    "eşiyle",
+    "kız",
+    "kızı",
+    "kızın",
+    "kızının",
+    "kızına",
+    "kızını",
+    "kızıyla",
+    "abi",
+    "dede",
+    "nine",
+    "dayı",
+    "yenge",
+    "koca",
+];
+/// Days named after them, which are in every calendar.
+const DAYS: &[&str] = &[
+    "anneler günü",
+    "babalar günü",
+    "sevgililer günü",
+    "çocuk bayramı",
+    "öğretmenler günü",
+];
+/// What is told of somebody rather than of the world, once it has an owner or took place.
+const TROUBLES: &[&str] = &[
+    "ameliyat", "hastane", "kanser", "cenaze", "boşan", "hamile", "borc", "borç", "maaş", "sınav",
+    "kavga", "düğün", "tedavi", "intihar",
+];
+/// What a verb is that a sentence about something past, present or to come ends in.
+const TENSES: &[&str] = &[
+    "dı", "di", "du", "dü", "tı", "ti", "tu", "tü", "mış", "miş", "muş", "müş", "yor", "acak",
+    "ecek", "lar", "ler", "var", "yok", "değil",
+];
+/// Words that only end like one.
+const UNTENSED: &[&str] = &["kedi", "şimdi", "hadi", "haydi", "yedi", "kendi"];
+
 /// Common nouns, and names a sentence may begin with, whose own last letters look like "my": matched
 /// as the part up to the "m". A noun that is missing here only keeps a question at home.
 const NOUNS: &[&str] = &[
@@ -238,6 +326,65 @@ fn words(text: &str) -> Vec<(String, bool)> {
     out
 }
 
+/// Whether `text` names somebody of anybody's life, or a trouble that is somebody's.
+pub(crate) fn people(text: &str) -> bool {
+    let mut text = normalize(text);
+    for day in DAYS {
+        text = text.replace(day, "");
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let trouble = |word: &str| TROUBLES.iter().any(|start| word.starts_with(start));
+    let owned = words.windows(2).any(|pair| {
+        let owner = ["ın", "in", "un", "ün"]
+            .iter()
+            .any(|end| pair[0].ends_with(end));
+        owner && !trouble(pair[0]) && trouble(pair[1])
+    });
+    let past = |word: &&str| tensed(word) && !["lar", "ler"].iter().any(|end| word.ends_with(end));
+    words.iter().any(|word| {
+        PEOPLE_WHOLE.contains(word) || PEOPLE.iter().any(|start| word.starts_with(start))
+    }) || owned
+        || (words.iter().any(|word| trouble(word)) && words.iter().any(past))
+}
+
+/// Whether a sentence that ends in `word` tells how something is or was.
+pub(crate) fn tensed(word: &str) -> bool {
+    !UNTENSED.contains(&word)
+        && word.chars().count() > 2
+        && (TENSES.iter().any(|end| word.ends_with(end)) || first_person(word))
+}
+
+/// "açar mısın", "temizleyebilir misin", "açmaz mısın", "açsana": the forms of a request, whatever
+/// the verb. What only she herself can do or feel ("anlatır mısın", "sever misin") is none.
+pub(crate) fn requests(words: &[&str]) -> bool {
+    const HERS: &[&str] = &[
+        "söyle", "anlat", "açıkla", "oku", "öner", "sev", "iste", "inan", "bil", "iç", "yer",
+        "konuş", "düşün", "tanı", "kız", "küs", "özle", "kork", "uyu", "gül", "hatırla", "dinle",
+        "sus", "ol", "evlen",
+    ];
+    let deed = |word: &str| !HERS.iter().any(|verb| word.starts_with(verb));
+    words.windows(2).any(|pair| {
+        let asked = [
+            "mısın",
+            "misin",
+            "musun",
+            "müsün",
+            "mısınız",
+            "misiniz",
+            "musunuz",
+            "müsünüz",
+        ]
+        .contains(&pair[1]);
+        asked && ["r", "maz", "mez"].iter().any(|end| pair[0].ends_with(end)) && deed(pair[0])
+    }) || words.iter().any(|word| {
+        word.chars().count() > 5
+            && ["sana", "sene", "sanıza", "senize"]
+                .iter()
+                .any(|end| word.ends_with(end))
+            && deed(word)
+    })
+}
+
 /// Whether the user speaks of themselves. "Bana" with a wish to be told or given something is only
 /// politeness.
 pub(crate) fn own(text: &str) -> bool {
@@ -257,6 +404,8 @@ pub(crate) fn own(text: &str) -> bool {
         "hazırlar",
         "göster",
         "gösterir",
+        "aç",
+        "çal",
         "bul",
         "bulur",
         "öner",
@@ -273,9 +422,8 @@ pub(crate) fn own(text: &str) -> bool {
         "özetler",
     ];
     let words = words(text);
-    let wish = words
-        .iter()
-        .any(|(word, _)| WISHES.contains(&word.as_str()));
+    let plain: Vec<&str> = words.iter().map(|(word, _)| word.as_str()).collect();
+    let wish = requests(&plain) || plain.iter().any(|word| WISHES.contains(word));
     let name = |at: usize| {
         words
             .get(at)

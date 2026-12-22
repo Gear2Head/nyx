@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use nyx_intent::{fold, normalize};
 
-use crate::own::{advice, mine, own};
+use crate::own::{advice, mine, own, people, requests, tensed};
 
 /// Who can answer a sentence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +48,9 @@ fn says(padded: &str, phrases: &[&str]) -> bool {
 // own mark and the check of its sentences. Replace them once a model is trusted to tell what it does
 // not know.
 pub(crate) fn need(text: &str, talked: bool, trusted: bool) -> Need {
+    if story(text) {
+        return Need::Chat;
+    }
     // "Güzel oldu, değil mi" asks for a nod, not for a fact.
     let folded = padded(&[&fold(text)]).replace(" degil mi ", " ");
     let words: Vec<&str> = folded.split_whitespace().collect();
@@ -59,12 +62,14 @@ pub(crate) fn need(text: &str, talked: bool, trusted: bool) -> Need {
     }
     let ask = asks(&words) || (mark && !words.is_empty());
     // "Bilgisayarım kaç derece" is about the PC, however much it is the user's.
-    if ask && here(&words, &all) && !own(&without_pc(text)) {
+    let own = own(&without_device(text)) || people(text);
+    if ask && here(&words, &all) && !own {
         return Need::Here;
     }
     // Before all that goes to the cloud, so that nothing below can send the user's life away.
-    if own(text) || (ask && implied(&words, &all, talked)) {
-        return if ask && !advice(text) {
+    if own || (ask && implied(&words, &all, talked)) {
+        // Asked to do something about it, she can only talk.
+        return if ask && !advice(text) && !deed(text) && !likes(&words) {
             Need::Private
         } else {
             Need::Chat
@@ -412,14 +417,31 @@ fn somebody(words: &[&str], all: &str) -> bool {
     ];
     const MOVES: &[&str] = &[
         "gel", "gid", "git", "don", "ara", "ugra", "uyu", "uyan", "kalk", "yas", "calis", "otur",
+        "agl", "kiz", "kus", "bagir",
     ];
     const TENSES: &[&str] = &[
         "iyor", "uyor", "yor", "di", "ti", "du", "tu", "ecek", "acak", "mis", "mus", "ecekti",
         "acakti", "iyordu", "uyordu", "iyormus", "uyormus",
     ];
     const STATES: &[&str] = &[
-        "evli", "bekar", "hasta", "iyi", "musait", "mesgul", "uyanik", "hamile", "ayakta",
-        "yalniz", "disarida", "burada", "orada",
+        "evli",
+        "bekar",
+        "hasta",
+        "iyi",
+        "musait",
+        "mesgul",
+        "uyanik",
+        "hamile",
+        "ayakta",
+        "yalniz",
+        "disarida",
+        "burada",
+        "orada",
+        "uzgun",
+        "kizgin",
+        "sinirli",
+        "mutsuz",
+        "hastanede",
     ];
     let small = words.len() <= 3;
     // "Bu ne yapıyor" points at a thing, "bu akşam" at none.
@@ -443,7 +465,8 @@ fn somebody(words: &[&str], all: &str) -> bool {
         && words
             .windows(2)
             .any(|pair| ["mi", "mu"].contains(&pair[1]) && STATES.contains(&pair[0]));
-    if place || state || has(words, &["kiminle", "kimle"]) {
+    let why = has(words, &["neden", "niye"]) && words.last().is_some_and(|w| STATES.contains(w));
+    if place || state || why || has(words, &["kiminle", "kimle"]) {
         return true;
     }
     if says(all, &["dogum gunu", "telefonu kac", "telefonu ne"]) && !says(all, &["ne kadar"])
@@ -531,18 +554,194 @@ fn pc(word: &str) -> bool {
         || ["ram", "rami", "ramin", "fan", "fani", "fanlar"].contains(&word)
 }
 
-/// `text` without the words for the PC, whose "my" tells nothing about the user.
-fn without_pc(text: &str) -> String {
+/// The PC and what it shows, plays and lights: "my" before one tells nothing about the user.
+fn device(word: &str) -> bool {
+    pc(word)
+        || [
+            "masaustu",
+            "klasor",
+            "indirilen",
+            "ekran",
+            "monitor",
+            "isik",
+            "isig",
+            "lamba",
+            "muzi",
+            "sarki",
+            "pencere",
+            "sekme",
+            "tarayici",
+            "klavye",
+            "hoparlor",
+            "disk",
+            "bluetooth",
+            "wifi",
+            "internet",
+        ]
+        .iter()
+        .any(|start| word.starts_with(start))
+}
+
+/// `text` without the words for the PC.
+fn without_device(text: &str) -> String {
+    let mut before = String::new();
     text.split_whitespace()
-        .filter(|word| !fold(word).split(' ').any(pc))
+        .filter(|word| {
+            let word = fold(word);
+            let playlist = before == "calma" && word.starts_with("listem");
+            let drop = playlist || word.split(' ').any(device);
+            before = word;
+            !drop
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-/// Whether `text` asks about the user's own life or somebody in it, so it must stay on this PC. A
-/// wish to have something done ("ışığımı açar mısın") asks nothing.
-pub fn private(text: &str) -> bool {
-    !wish(text) && need(text, true, false) == Need::Private
+/// Whether `text` tells or asks of the user's own life or of somebody in it, whatever it wants done
+/// about it. It must stay on this PC, whoever cannot answer it here.
+// shortcut: the same word lists as `need`; a stranger's name alone ("Selin kim") is not caught.
+pub fn life(text: &str) -> bool {
+    own(&without_device(text)) || people(text) || need(text, true, false) == Need::Private
+}
+
+/// Whether `text` only tells how something is or was: it asks nothing and ends in a verb of that.
+pub fn states(text: &str) -> bool {
+    let folded = fold(text);
+    let words: Vec<&str> = folded.split_whitespace().collect();
+    !asks(&words)
+        && !text.trim_end().ends_with('?')
+        && normalize(text)
+            .split_whitespace()
+            .last()
+            .is_some_and(tensed)
+}
+
+/// Whether only the world outside can answer `text`.
+pub fn worldly(text: &str) -> bool {
+    need(text, true, false) == Need::Cloud
+}
+
+/// Whether `text` asks for something to be done on the PC, told by the form of the request. A plan
+/// ("bir gezi planlar mısın") is thought up, not done.
+pub fn deed(text: &str) -> bool {
+    // Bare orders end like many nouns, so these few verbs must have an object: "masaüstünü topla".
+    const ORDERS: &[&str] = &[
+        "sil",
+        "bul",
+        "taşı",
+        "kur",
+        "kaldır",
+        "çıkar",
+        "indir",
+        "gönder",
+        "yedekle",
+        "araştır",
+    ];
+    let folded = fold(text);
+    if planning(&folded.split_whitespace().collect::<Vec<_>>()) {
+        return false;
+    }
+    let normal = normalize(text);
+    let words: Vec<&str> = normal.split_whitespace().collect();
+    let Some((last, before)) = words.split_last() else {
+        return false;
+    };
+    let object = before
+        .iter()
+        .any(|word| word.chars().count() > 3 && word.ends_with(['ı', 'i', 'u', 'ü']));
+    let order = (last.chars().count() > 3 && (last.ends_with("la") || last.ends_with("le")))
+        || ORDERS.contains(last);
+    requests(&words) || (object && order)
+}
+
+/// Whether a joke or a story is asked for, which takes longer than any other answer.
+pub(crate) fn story(text: &str) -> bool {
+    let folded = fold(text);
+    let words: Vec<&str> = folded.split_whitespace().collect();
+    starts(&words, &["fikra", "hikaye", "masal", "saka", "espri"]) && starts(&words, TELL)
+}
+
+/// "Bir tane daha anlat" after one.
+pub(crate) fn another(text: &str) -> bool {
+    let folded = fold(text);
+    let words: Vec<&str> = folded.split_whitespace().collect();
+    words.contains(&"daha") && words.len() < 6 && (starts(&words, TELL) || words.contains(&"tane"))
+}
+
+const TELL: &[&str] = &["anlat", "soyle", "patlat", "yap", "uydur"];
+
+/// Whether `text`, heard after her `answer` with no name called, clearly goes on with it: it names
+/// her, picks up a word of hers, points back or begins as only a next question does.
+pub fn follows(text: &str, answer: &str) -> bool {
+    const BEGINS: &[&str] = &["peki", "baska", "yani", "ayrica"];
+    const BACK: &[&str] = &[
+        "onun", "ondan", "onunla", "bunun", "bundan", "orasi", "orada",
+    ];
+    /// A question of nothing but these can only be about what was just said.
+    const BARE: &[&str] = &[
+        "neden",
+        "niye",
+        "nasil",
+        "ne",
+        "zaman",
+        "kim",
+        "kac",
+        "nerede",
+        "hangisi",
+        "yani",
+        "oyle",
+        "mi",
+        "gercekten",
+        "sahi",
+        "sonra",
+        "ya",
+        "sence",
+    ];
+    /// In too many sentences to tie two of them.
+    const COMMON: &[&str] = &[
+        "bugun",
+        "yarin",
+        "simdi",
+        "guzel",
+        "zaman",
+        "neden",
+        "nasil",
+        "degil",
+        "kadar",
+        "daha",
+        "sonra",
+        "icin",
+        "olur",
+        "oldu",
+        "biraz",
+        "boyle",
+        "soyle",
+        "oyle",
+        "gibi",
+        "bence",
+        "evet",
+        "hayir",
+        "tamam",
+        "belki",
+        "herkes",
+        "bilmiyorum",
+        "bana",
+        "sana",
+        "beni",
+        "seni",
+    ];
+    let (text, answer) = (fold(text), fold(answer));
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let hers: Vec<&str> = answer.split_whitespace().collect();
+    let shared = |word: &&str| {
+        let start = word.get(..5).unwrap_or(word);
+        word.len() > 3 && !COMMON.contains(word) && hers.iter().any(|her| her.starts_with(start))
+    };
+    has(&words, &["nyx"])
+        || words.first().is_some_and(|word| BEGINS.contains(word))
+        || has(&words, BACK)
+        || (!words.is_empty() && words.iter().all(|word| BARE.contains(word)))
+        || words.iter().any(shared)
 }
 
 /// Whether `text` asks what this PC does right now.
@@ -826,6 +1025,12 @@ mod tests {
             ("Peru'nun başkenti neresi?", Need::Cloud),
             ("Komşum Selim'in doğum günü ne zaman?", Need::Private),
             ("Kardeşimin adı neydi?", Need::Private),
+            ("Mehmet'in babası neden hastanede?", Need::Private),
+            ("Selin'in ameliyatı nasıl geçti?", Need::Private),
+            ("Mert neden üzgün?", Need::Private),
+            ("Anneler Günü ne zaman?", Need::Cloud),
+            ("Kanser neden olur?", Need::Cloud),
+            ("Bana Nasreddin Hoca fıkrası anlatır mısın?", Need::Chat),
             ("O kişinin adı neydi?", Need::Private),
             ("Doğum günüm ne zaman?", Need::Private),
             ("Arkadaşım Mert'e ne alsam?", Need::Chat),
@@ -950,7 +1155,7 @@ mod tests {
             for trusted in [false, true] {
                 assert_eq!(need(text, false, trusted), Need::Private, "{text}");
             }
-            assert!(private(text), "{text}");
+            assert!(life(text), "{text}");
         }
         for text in [
             "Nöbetçi eczane nerede?",
@@ -968,7 +1173,98 @@ mod tests {
             "Işığımı açar mısın?",
             "Mavi güzel.",
         ] {
-            assert!(!private(text), "{text}");
+            assert!(!life(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn life_is_told_whatever_is_wanted_of_it() {
+        for text in [
+            "Patronum bana bağırdı, ne yapmalıyım?",
+            "Annem kanser olmuş, ne yapsam?",
+            "Bana annemin mesajlarını gösterir misin?",
+            "Mehmet'in babası neden hastanede?",
+            "Selin'in ameliyatı nasıl geçti?",
+            "Selin neden boşandı?",
+            "Ayşe'nin eşi kim?",
+            "Bana kızdı.",
+            "Bugün çok yoruldum.",
+            "Kedimin mamasını sipariş eder misin?",
+        ] {
+            assert!(life(text), "{text}");
+        }
+        for text in [
+            "Bana beş günlük bir İtalya gezisi planlar mısın?",
+            "Bana bir oyun açar mısın?",
+            "Masaüstümü toplar mısın?",
+            "Dev çalma listemi karıştır",
+            "Kanser neden olur?",
+            "Anneler Günü ne zaman?",
+            "Eşit ne demek?",
+            "Kızılay kaç yılında kuruldu?",
+            "Bu film güzel mi?",
+            "",
+        ] {
+            assert!(!life(text), "{text}");
+        }
+        assert!(states("Mert hastaneye kaldırıldı.") && states("Işıkları kapattı"));
+        for text in [
+            "Mert geldi mi?",
+            "Işığı kapat.",
+            "Videoyu aç mavi",
+            "Hadi",
+            "",
+        ] {
+            assert!(!states(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_deed_is_told_by_the_form_of_the_request() {
+        for text in [
+            "Masaüstünü toplar mısın?",
+            "İndirilenler klasörünü temizleyebilir misin?",
+            "Resimleri sıralasana",
+            "Pencereleri küçültmez misin?",
+            "Masaüstünü topla.",
+            "Eski dosyaları sil",
+        ] {
+            assert!(deed(text), "{text}");
+        }
+        for text in [
+            "Bana bir fıkra anlatır mısın?",
+            "Beni sever misin?",
+            "Kahve içer misin?",
+            "Bana bir gezi planlar mısın?",
+            "Bugün masaya geldi mi?",
+            "Mert'in durumu kötü",
+            "Ne yapıyorsun?",
+            "Bu sene",
+            "",
+        ] {
+            assert!(!deed(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn only_what_goes_on_with_her_words_follows() {
+        let answer = "Bence kahve, sabahları daha iyi gider.";
+        for text in [
+            "Peki Newton kim?",
+            "Nyx, Einstein kim?",
+            "Kahvenin zararı ne?",
+            "Neden?",
+            "Onun babası kimdi?",
+        ] {
+            assert!(follows(text, answer), "{text}");
+        }
+        for text in [
+            "Sen neden gittin?",
+            "Einstein kim?",
+            "Bugün çok yoruldum.",
+            "",
+        ] {
+            assert!(!follows(text, answer), "{text}");
         }
     }
 

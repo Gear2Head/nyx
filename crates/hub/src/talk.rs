@@ -22,7 +22,10 @@ use nyx_voice::{
     model::{self, Artifact},
 };
 
-use crate::{cloud::Turns, guess, island, plan, speech, system};
+use crate::{
+    cloud::{self, Turns},
+    guess, island, plan, speech, system,
+};
 
 /// The model that talks.
 const BRAIN: Brain = nyx_talk::GEMMA_4_E4B;
@@ -312,7 +315,7 @@ fn stream(
     body: &str,
     on_text: &mut dyn FnMut(&str) -> bool,
 ) -> Result<End, VoiceError> {
-    if turn.gpu && !llm.loaded() {
+    if turn.gpu && llm.loads() {
         hand(turn, Said::Loading);
     }
     for tried in 0..ROOM_TRIES {
@@ -454,6 +457,24 @@ fn does(words: &[String]) -> bool {
 /// Whether `text` orders something done, so the ways for commands come first.
 pub(crate) fn order(text: &str) -> bool {
     clauses(text).iter().any(|words| does(words))
+}
+
+/// Whether `text` must stay on this PC: it tells of the user's own life or of somebody in it, or it
+/// asks for nothing at all. While the talk is on, this decides for every way to the cloud.
+pub(crate) fn stays(text: &str) -> bool {
+    let ordered = || {
+        let words = nyx_intent::normalize(text);
+        words
+            .split_whitespace()
+            .any(|word| crate::voice::ORDERS.contains(&word))
+    };
+    nyx_talk::life(text)
+        || nyx_talk::states(text)
+        || !(cloud::asks(text)
+            || nyx_talk::deed(text)
+            || nyx_talk::worldly(text)
+            || ordered()
+            || guess::possible(text))
 }
 
 /// Whether `text` asks her to tell something ("bir fıkra anlat").

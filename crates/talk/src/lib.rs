@@ -25,7 +25,7 @@ use sentence::Sentences;
 
 pub use dialogue::Facts;
 pub use persona::{CHARACTER, TAGS, Tag};
-pub use route::{about_pc, meant, private};
+pub use route::{about_pc, deed, follows, life, meant, states, worldly};
 pub use small::{Ending, Reactions, closes, command_reply, ends};
 
 /// A model file under Nyx's `models` folder and how it is loaded. A context under 3072 tokens is too
@@ -114,12 +114,15 @@ const MAX_TEXT: usize = 400;
 /// The most of an answer that is handed out.
 const MAX_SENTENCES: usize = 3;
 const MAX_CHARS: usize = 420;
+/// The same for a joke or a story: about 45 s aloud.
+const STORY_SENTENCES: usize = 12;
+const STORY_CHARS: usize = 700;
 /// The longest mark a reply can begin with.
 const MAX_MARK: usize = 40;
 /// The most turns [`Talk::shared`] gives.
 const MAX_SHARED: usize = 4;
 
-const UNKNOWN: &str = "Onu bilmiyorum, bana söylenmedi.";
+pub const UNKNOWN: &str = "Onu bilmiyorum, bana söylenmedi.";
 const NO_DEED: &str = "Sohbet ederken bir şeye dokunmuyorum, yaptım da demeyeyim.";
 const LOST: &str = "Bunu toparlayamadım, bir daha söyler misin?";
 const LOST_FORMAL: &str = "Bunu toparlayamadım, bir daha alabilir miyim?";
@@ -139,9 +142,11 @@ impl Talk {
     }
 
     /// Notes a turn that was answered elsewhere, so she can refer to it: by the cloud, or by
-    /// [`Reactions`]. Nothing private may come here, as [`Talk::shared`] gives it out again.
+    /// [`Reactions`]. [`Talk::shared`] gives it out again unless it tells of somebody's life.
     pub fn remember(&mut self, user: &str, reply: &str, now: Instant) {
-        self.dialogue.add(user, &tidy(reply, MAX_CHARS), true, now);
+        let shared = !route::life(user);
+        self.dialogue
+            .add(user, &tidy(reply, MAX_CHARS), shared, now);
     }
 
     /// The last few remembered turns, shortened, to go with a question for the cloud. What the local
@@ -180,11 +185,17 @@ impl Talk {
         if text.is_empty() {
             return Ok(Outcome::Talk(String::new()));
         }
-        let need = route::need(text, !self.dialogue.is_empty(), self.config.facts);
+        let before = self.dialogue.shown(self.config.history);
+        let long = route::story(text)
+            || (route::another(text) && before.last().is_some_and(|(user, _)| route::story(user)));
+        let need = if long {
+            Need::Chat
+        } else {
+            route::need(text, !self.dialogue.is_empty(), self.config.facts)
+        };
         if need == Need::Cloud {
             return Ok(Outcome::Cloud);
         }
-        let before = self.dialogue.shown(self.config.history);
         let facts = facts.block(text, need == Need::Private);
         // The clock is shown for any "bugün"; the rest is there because it was asked about.
         let told = facts.lines().any(|line| {
@@ -220,7 +231,11 @@ impl Talk {
         let body = persona::body(
             &self.config.address,
             self.config.tags,
-            persona::Shape { tags: &tags, cloud },
+            persona::Shape {
+                tags: &tags,
+                cloud,
+                long,
+            },
             &before,
             &facts,
             text,
@@ -230,7 +245,8 @@ impl Talk {
             tags,
             cloud,
             need,
-            guarded: matches!(need, Need::Private | Need::Here) || !self.config.facts,
+            guarded: matches!(need, Need::Private | Need::Here) || !(self.config.facts || long),
+            long,
             known: route::known(sides.map(String::as_str).chain([text.as_str(), &facts])),
             before: before
                 .iter()
@@ -322,6 +338,8 @@ struct Reply {
     need: Need,
     /// Whether numbers must come from `known`.
     guarded: bool,
+    /// A joke or a story: longer, and what is done and counted in it claims nothing.
+    long: bool,
     known: HashSet<String>,
     /// The sentences of her replies in view, folded; a small model likes to copy them.
     before: HashSet<String>,
@@ -398,7 +416,7 @@ impl Reply {
         if self.before.contains(&folded) && folded.split(' ').count() > 2 {
             return;
         }
-        if route::lie(&sentence, command) {
+        if !self.long && route::lie(&sentence, command) {
             self.lied = true;
             return;
         }
@@ -409,7 +427,12 @@ impl Reply {
             return;
         }
         let chars: usize = self.said.iter().map(|said| said.chars().count()).sum();
-        if chars + sentence.chars().count() > MAX_CHARS {
+        let (sentences, most) = if self.long {
+            (STORY_SENTENCES, STORY_CHARS)
+        } else {
+            (MAX_SENTENCES, MAX_CHARS)
+        };
+        if chars + sentence.chars().count() > most {
             self.over = true;
             return;
         }
@@ -417,7 +440,7 @@ impl Reply {
             say(&sentence);
         }
         self.said.push(sentence);
-        self.over = self.said.len() == if command { 1 } else { MAX_SENTENCES };
+        self.over = self.said.len() == if command { 1 } else { sentences };
     }
 }
 
@@ -512,6 +535,27 @@ mod tests {
         assert!(!rig.body.contains("fizikçi"));
         assert_eq!(rig.turn(" \n", "Efendim?"), Outcome::Talk(String::new()));
         assert!(rig.body.is_empty() && rig.heard.is_empty());
+    }
+
+    #[test]
+    fn a_joke_is_told_to_its_end_but_not_for_ever() {
+        let mut rig = rig();
+        let joke = "Temel eve 3 anahtarla gelmiş. Dursun sormuş. Neden bu kadar? Biri kapıyı açtım \
+demek için. Öbürü kapattım demek için.";
+        let said = rig.turn("Bana bir fıkra anlat.", &format!("{joke} Bitti."));
+        assert_eq!(said, Outcome::Talk(format!("{joke} Bitti.")));
+        let other = "Kedi suya bakmış. Balık da kediye. Biri acıkmış. Öbürü yüzmüş.";
+        assert_eq!(
+            rig.turn("Bir tane daha anlat.", other),
+            Outcome::Talk(other.into())
+        );
+        let endless: String = (0..99).map(|n| format!("Dev {n} adım attı. ")).collect();
+        let Outcome::Talk(said) = rig.turn("Bir masal anlatır mısın?", &endless) else {
+            panic!("no tale");
+        };
+        assert!(rig.heard.len() < 15 && said.chars().count() < 800, "{said}");
+        rig.turn("Bugün ne yapsam?", "Dinlen. Yürü. Oku. Uyu.");
+        assert_eq!(rig.heard.len(), MAX_SENTENCES);
     }
 
     #[test]
@@ -852,7 +896,7 @@ mod tests {
             .map(|m| m["content"].as_str().unwrap().chars().count() * 10 / 25 + 5)
             .sum();
         assert!(
-            tokens + persona::MAX_ANSWER < GEMMA_4_E4B.setup.ctx as usize,
+            tokens + persona::MAX_STORY < GEMMA_4_E4B.setup.ctx as usize,
             "{tokens}"
         );
     }
