@@ -377,7 +377,8 @@ impl Hud {
                 (self.in_match, self.lost_at) = (false, Some(now));
                 events.push(GameEvent::MatchLost);
             }
-            if self.score.is_waiting() {
+            // While buying, so that the fight is lit as soon as it begins.
+            if self.score.is_waiting() || self.buying {
                 self.slow_at = Some(now + FAST);
             }
         }

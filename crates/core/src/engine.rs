@@ -2,7 +2,8 @@
 //!
 //! The *base look* is what the user asked for (power, brightness, colour or effect). An *overlay*
 //! is a temporary colour from a game or audio reaction. While an overlay is set only its colour is
-//! streamed, at the base brightness; base changes are remembered and sent when it ends.
+//! streamed, at the base brightness, which the user can still change; other base changes are
+//! remembered and sent when it ends.
 //! The way from one look to the next is the business of [`crate::output`].
 
 use std::{
@@ -40,6 +41,8 @@ const HUNT_LIMIT: Duration = Duration::from_secs(14);
 /// How often a link is redialled while there is no adapter, no access or the radio is off.
 /// Nothing reports their return when no radio was ever found.
 const RADIO_RECHECK: Duration = Duration::from_secs(60);
+/// Tries that keep the usual backoff while no adapter is found, before [`RADIO_RECHECK`].
+const QUICK_TRIES: usize = 5;
 /// How long a stop waits for the last fade, so the strip is left at the base look.
 const DRAIN: Duration = Duration::from_millis(1200);
 const MAX_FOUND: usize = 64;
@@ -534,7 +537,8 @@ struct Core<T> {
     /// The source of the overlay being streamed now.
     shown: Option<OverlaySource>,
     output: Output,
-    /// Something was applied in this run, so a reconnecting controller gets the base look.
+    /// Something was applied or switched on at the start in this run, so a reconnecting
+    /// controller gets the base look.
     applied: bool,
     /// Controllers that were ready at least once in this run.
     started: BTreeSet<Address>,
@@ -830,7 +834,7 @@ impl<T: Transport> Core<T> {
                 };
                 let unknown = link.address_type.is_none();
                 // A light that stays unplugged is not scanned for again and again.
-                let first = link.tries == 0;
+                let hunted = link.hunted;
                 // The radio itself said it is off, so it also says when it is back.
                 let radio_off = self.radio == Radio::Off;
                 self.lose(address, error.to_string(), now);
@@ -839,12 +843,17 @@ impl<T: Transport> Core<T> {
                     BleError::Radio(
                         radio @ (Radio::Off | Radio::NoAdapter | Radio::AccessDenied),
                     ) if radio != Radio::Off || radio_off => {
-                        if let Some(link) = self.links.get_mut(&address) {
+                        // Without an adapter nothing may report its return, and at the start of
+                        // the PC it can be seconds late. So the first tries keep the backoff.
+                        let soon = radio == Radio::NoAdapter;
+                        if let Some(link) = self.links.get_mut(&address)
+                            && !(soon && link.tries <= QUICK_TRIES)
+                        {
                             link.retry_at = Some(now + RADIO_RECHECK);
                         }
                     }
                     BleError::Radio(_) => {}
-                    BleError::Unreachable if unknown || first => self.hunt(address, now),
+                    BleError::Unreachable if unknown || !hunted => self.hunt(address, now),
                     BleError::Unreachable => {}
                     BleError::Other(_) if unknown => self.hunt(address, now),
                     BleError::Other(_) => {}
@@ -936,14 +945,15 @@ impl<T: Transport> Core<T> {
         let wake = first && !self.applied && self.shared.store.read(|s| s.power_on_start);
         if wake {
             // No state readback exists. Power-on is harmless for a light that is already on.
+            // It counts as applied, so a strip that loses its supply gets the look again.
+            self.applied = true;
             lock(&self.shared.base).light.power = Some(true);
             let light = lock(&self.shared.base).stored();
             self.update_store(|s| s.light = light);
         }
+        // The whole look: a strip that lost its supply comes back dark or in its own default.
         if self.applied || self.tinted {
             frames.extend(self.base_frames(now));
-        } else if wake {
-            frames.push(Frame::power(true));
         }
         // The only controller has just got the look as a whole.
         if self.links.values().filter(|l| l.ready()).count() == 1 {

@@ -668,6 +668,9 @@ impl Session {
         let fresh = Session::new(self.window.clone(), self.info.clone());
         let old = std::mem::replace(self, fresh);
         self.released = true;
+        // Or a return at low health would learn the red edges as normal.
+        self.gate = old.gate;
+        self.gate.pause();
         (self.covered, self.away) = (old.covered, old.away);
         self.pictured = old.pictured;
         self.next_tick = old.next_tick;
@@ -778,7 +781,7 @@ impl Session {
             }
             // Also without a usable picture: an old cue must not linger.
             _ => {
-                self.gate = VignetteGate::default();
+                self.gate.pause();
                 self.set_cue(false, out);
             }
         }
@@ -790,8 +793,9 @@ impl Session {
         if toasts
             && !black
             && let Some(thumb) = &self.screen.thumb
-            && self.settle.feed(thumb.crop(TOAST_PROBE), dt)
-            && now >= self.toast_at
+            && self
+                .settle
+                .feed(thumb.crop(TOAST_PROBE), dt, now >= self.toast_at)
         {
             self.read_toast(now, out);
         }
@@ -1188,6 +1192,33 @@ mod tests {
             events.try_iter().collect::<Vec<_>>(),
             [[GameEvent::GameStarted(info)]]
         );
+    }
+
+    #[test]
+    fn a_release_keeps_what_was_learnt_about_the_red_edges() {
+        let out = Output::new(Box::new(|_| {}), Arc::default());
+        let info = GameInfo {
+            exe: "game.exe".into(),
+            name: "Game".into(),
+        };
+        let popup = crate::foreground::tests::Popup::new(
+            -10_000,
+            -20_000,
+            400,
+            300,
+            windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE(0),
+        );
+        let mut session = Session::new(foreground::describe(popup.0).unwrap(), info);
+        let dt = Duration::from_millis(100);
+        for _ in 0..50 {
+            session.gate.feed(0.05, 0.0, dt);
+        }
+        session.release(&out);
+        // Coming back hurt, the red edge must not be learnt as normal.
+        let cues: Vec<_> = (0..10)
+            .filter_map(|_| session.gate.feed(0.5, 0.0, dt))
+            .collect();
+        assert_eq!(cues, [true]);
     }
 
     #[test]

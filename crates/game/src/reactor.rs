@@ -22,10 +22,16 @@ const MIN_ATTACK: f32 = 0.12;
 const BASE_RATE: f32 = 13.0;
 /// Time constants of the colour below the reactions.
 const AMBIENT_FADE: f32 = 0.4;
+/// The screen colour follows a cut this fast, so that it settles in about 0.4 s. From the small
+/// to the large end of `CUT`, in perceived light still to go, a change counts more as a cut.
+const CUT_FADE: f32 = 0.1;
+const CUT: (f32, f32) = (0.05, 0.25);
 const AGENT_FADE: f32 = 0.6;
 const COMBAT_FADE: f32 = 1.5;
 /// A drifting colour is never reached, only followed this closely.
 const AGENT_NEAR: f32 = 0.15;
+/// How long the reactions of a game that stopped or gave way take to go.
+const LEAVE: f32 = 0.4;
 /// The end of a match is the slow version of the end of a round.
 const MATCH_STRETCH: f32 = 2.5;
 /// Level of the light below the reactions while weapons are bought.
@@ -274,11 +280,17 @@ struct Pulse {
     peak: f32,
     /// How many times longer than usual it lasts.
     stretch: f32,
+    /// When its game went, and its level then.
+    left: Option<(Instant, f32)>,
 }
 
 impl Pulse {
     /// `None` once the pulse is over.
     fn level(&self, (attack, hold, release): (f32, f32, f32), now: Instant) -> Option<f32> {
+        if let Some((at, from)) = self.left {
+            let t = now.saturating_duration_since(at).as_secs_f32() / LEAVE;
+            return (t < 1.0).then(|| from * (1.0 - ease(t)));
+        }
         let [attack, hold, release] = [attack, hold, release].map(|t| t * self.stretch);
         let t = now.saturating_duration_since(self.start).as_secs_f32();
         if t < attack {
@@ -306,6 +318,10 @@ pub struct Reactor {
     bomb_since: Option<Instant>,
     ambient_target: Option<[u8; 3]>,
     ambient_color: Rgb,
+    /// The look and whether it was dimmed for buying, at the last tick.
+    looked: (Look, bool),
+    /// That just changed, which is no scene cut and stays slow.
+    turning: bool,
     valorant: bool,
     /// Weapons are being bought.
     calm: bool,
@@ -352,6 +368,8 @@ impl Reactor {
             bomb_since: None,
             ambient_target: None,
             ambient_color: [0.0; 3],
+            looked: (Look::Screen, false),
+            turning: false,
             valorant: false,
             calm: false,
             drift_since: None,
@@ -409,6 +427,14 @@ impl Reactor {
                 self.died = false;
                 self.bomb_since = None;
                 self.ambient_target = None;
+                let pace = self.config.pace();
+                for reaction in Reaction::ALL {
+                    let slot = &mut self.pulses[reaction as usize];
+                    if let Some(pulse) = slot.as_mut().filter(|p| p.left.is_none()) {
+                        let level = pulse.level(reaction.envelope(pace), now);
+                        pulse.left = level.map(|level| (now, level));
+                    }
+                }
             }
             GameEvent::Health(health) => {
                 let health = health.filter(|h| h.is_finite()).map(|h| h.clamp(0.0, 1.0));
@@ -510,6 +536,7 @@ impl Reactor {
             from,
             peak: peak.max(from),
             stretch,
+            left: None,
         });
     }
 
@@ -627,6 +654,9 @@ impl Reactor {
             look if self.valorant && !testing => look,
             _ => Look::Screen,
         };
+        if (own, self.calm) != self.looked {
+            (self.looked, self.turning) = ((own, self.calm), true);
+        }
         if own != Look::Agent {
             self.drift_since = None;
         }
@@ -653,7 +683,18 @@ impl Reactor {
             }
         });
         let (fade, near) = match own {
-            Look::Screen => (AMBIENT_FADE * pace, 0.002),
+            Look::Screen => {
+                // By what is left of the way, so the speed never jumps while it slows down.
+                let left = target.map_or(0.0, |goal| distance(goal, self.ambient_color));
+                self.turning &= left > CUT.0;
+                let cut = if self.turning {
+                    0.0
+                } else {
+                    ((left - CUT.0) / (CUT.1 - CUT.0)).clamp(0.0, 1.0)
+                };
+                let fade = AMBIENT_FADE + (CUT_FADE - AMBIENT_FADE) * cut;
+                (fade * pace, 0.002)
+            }
             Look::Agent => (AGENT_FADE, AGENT_NEAR),
             Look::Combat => (COMBAT_FADE * pace, 0.002),
         };
