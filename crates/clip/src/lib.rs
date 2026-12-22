@@ -112,26 +112,26 @@ pub fn start(prefs: PathBuf, changed: fn()) {
     }
 }
 
-/// Stops listening and forgets everything copied; only after the event loop.
+/// Stops for good, also waiting for a reading under way; only after the event loop.
 pub fn stop() {
-    let (watcher, popup, overlay, reading) = with(|c| {
+    forget();
+    if let Some(reading) = with(|c| c.reading.take()) {
+        let _ = reading.join();
+    }
+}
+
+/// Stops listening and forgets everything copied. A reading under way goes on, as it may take
+/// seconds; its result is dropped by the generation check in [`read_done`].
+fn forget() {
+    let (watcher, popup, overlay) = with(|c| {
         c.generation += 1;
         c.history.clear();
         c.shown.clear();
-        (
-            c.watcher.take(),
-            c.popup.take(),
-            c.overlay.take(),
-            c.reading.take(),
-        )
+        (c.watcher.take(), c.popup.take(), c.overlay.take())
     });
     drop(watcher);
     drop(popup);
     drop(overlay);
-    // Its result is dropped by the generation check in `read_done`.
-    if let Some(reading) = reading {
-        let _ = reading.join();
-    }
 }
 
 pub fn status() -> Status {
@@ -152,7 +152,7 @@ pub fn set_enabled(on: bool) {
     if on {
         listen();
     } else {
-        stop();
+        forget();
         tell(String::new());
     }
 }
@@ -548,4 +548,36 @@ fn read_done(generation: u64, result: Result<String, String>) {
         Err(e) => e,
     };
     tell(note);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turning_it_off_does_not_wait_for_a_reading() {
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        with(|c| {
+            c.prefs.on = true;
+            c.history.push("gizli".into());
+            c.reading = Some(std::thread::spawn(move || {
+                let _ = wait.recv_timeout(Duration::from_secs(10));
+            }));
+        });
+        let started = std::time::Instant::now();
+        set_enabled(false);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            status(),
+            Status {
+                exclude: status().exclude,
+                paste: true,
+                ..Status::default()
+            }
+        );
+        assert!(with(|c| c.reading.is_some()), "the end still waits for it");
+        drop(done);
+        stop();
+        assert!(with(|c| c.reading.is_none()));
+    }
 }

@@ -17,8 +17,6 @@ const NOTE_BYTES: usize = 600;
 const SPOKEN: usize = 3;
 const SPOKEN_CHARS: usize = 60;
 const MAX_REPLY: usize = 220;
-/// The longest [`notes`] waits.
-const NOTE_WAIT: Duration = Duration::from_millis(250);
 /// The longest the end waits for jobs still queued, a delete among them.
 #[cfg(not(test))]
 const QUIT_WAIT: Duration = Duration::from_secs(3);
@@ -178,24 +176,12 @@ pub fn with_notes(text: &str, done: impl FnOnce(Vec<String>) + Send + 'static) {
     }));
 }
 
-/// The same for a step of a task, which needs them at once; nothing when the memory does not
-/// answer within [`NOTE_WAIT`].
-/// shortcut: the main thread waits that long at most; use [`with_notes`] once the planner can.
+/// The same at once, for tests, whose jobs run as they are queued.
+#[cfg(test)]
 pub fn notes(text: &str) -> Vec<String> {
-    if !on() {
-        return Vec::new();
-    }
     let (tx, rx) = mpsc::sync_channel(1);
-    let text = text.to_owned();
-    queue(Box::new(move |store| {
-        let found = with(store, |m| m.context(&text, NOTES, NOTE_BYTES));
-        // Nobody listens any more after the wait ran out.
-        let _ = tx.send(found.unwrap_or_default());
-    }));
-    rx.recv_timeout(NOTE_WAIT).unwrap_or_else(|_| {
-        crate::voice::noted("Hafıza geç yanıt verdi, notlar okunmadı.".into());
-        Vec::new()
-    })
+    with_notes(text, move |notes| tx.send(notes).unwrap());
+    rx.try_recv().unwrap_or_default()
 }
 
 /// Deletes everything remembered; the file is made first if it is not there yet.

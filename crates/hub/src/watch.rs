@@ -12,7 +12,7 @@ use crate::{
     command::{self, Outcome},
     island::{self, clock, system::Sampler},
     nvidia,
-    settings::HubPrefs,
+    settings::{self, HubPrefs},
     speech, timer, voice, weather,
 };
 
@@ -175,6 +175,8 @@ pub fn start(prefs: PathBuf) {
     // A sampler that cannot start leaves disk and memory unwatched; the island says why.
     let sampler = Sampler::new().ok();
     let count = HubPrefs::load(&prefs).alerted.unwrap_or_default();
+    // Reads the first temperature, so a briefing before the first look has it too.
+    nvidia::temperature();
     STATE.set(Some(State {
         prefs,
         sampler,
@@ -203,10 +205,20 @@ fn tick() {
         && !voice::occupied()
         && !voice::game_playing()
         && !island::covered_now();
+    // No warning about the machine, so neither its switch, the quiet hours nor the cap hold it.
+    let broken = free && settings::take_broken();
+    if broken {
+        let line = "Ayar dosyası bozuk, varsayılanlar kullanılıyor; eskisi hub.json.bad olarak \
+saklanır.";
+        voice::show(NyxState::Error, line, true);
+    }
+    let free = free && !broken;
     let line = STATE.with_borrow_mut(|state| {
         let state = state.as_mut()?;
         let prefs = HubPrefs::load(&state.prefs).alerts;
         if !prefs.on {
+            // Each look has the next temperature read, which the briefing tells.
+            nvidia::temperature();
             return None;
         }
         let reading = reading(state.sampler.as_mut());

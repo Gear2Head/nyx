@@ -93,6 +93,9 @@ static STATE: Mutex<Option<Option<Tokens>>> = Mutex::new(None);
 static REFRESH: Mutex<()> = Mutex::new(());
 /// Mirrors the state for the UI thread, which must not read the file or wait for a lock.
 static CONNECTED: AtomicBool = AtomicBool::new(false);
+/// Why the newest tokens are not on disk. The refresh token there may be spent then, so the next
+/// start may need a new sign-in.
+static UNSAVED: Mutex<Option<String>> = Mutex::new(None);
 /// Bumped by every disconnect; a sign-in started before one is not kept.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -137,6 +140,15 @@ pub fn connected() -> bool {
     CONNECTED.load(Ordering::Acquire)
 }
 
+/// Why a renewed connection could not be kept on disk, while that is so.
+pub fn unsaved() -> Option<String> {
+    UNSAVED.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn set_unsaved(why: Option<String>) {
+    *UNSAVED.lock().unwrap_or_else(|e| e.into_inner()) = why;
+}
+
 /// Reads the kept tokens; blocks on the file and DPAPI, so not on the UI thread.
 pub fn preload() {
     with_state(|_| ());
@@ -157,6 +169,7 @@ fn forget() -> io::Result<()> {
         _ => {}
     }
     with_state(|t| *t = None);
+    set_unsaved(None);
     Ok(())
 }
 
@@ -168,6 +181,7 @@ fn commit(tokens: Tokens, generation: u64) -> Result<(), Error> {
     }
     save(&tokens).map_err(|e| other(format!("Bağlantı kaydedilemedi: {e}")))?;
     with_state(|t| *t = Some(tokens));
+    set_unsaved(None);
     Ok(())
 }
 
@@ -473,7 +487,7 @@ fn access(force: bool) -> Result<String, Error> {
     // A disconnect waits for REFRESH, so the tokens are still the ones read above.
     with_state(|t| *t = Some(fresh.clone()));
     // The old refresh token may be spent; keeping the new one only in memory still works now.
-    let _ = save(&fresh);
+    set_unsaved(save(&fresh).err());
     Ok(fresh.access)
 }
 

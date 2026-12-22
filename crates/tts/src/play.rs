@@ -16,6 +16,9 @@ const BUFFER: i64 = 5_000_000;
 /// How far writing runs ahead of what is heard, so the mouth level lags by at most this.
 const LEAD: Duration = Duration::from_millis(120);
 const TICK: Duration = Duration::from_millis(5);
+/// How long the device may take nothing: one that stops consuming must not hold the speaker
+/// for ever.
+const STALL: Duration = Duration::from_secs(2);
 /// RMS of loud speech maps to about 1.
 const LEVEL_GAIN: f32 = 3.0;
 
@@ -64,7 +67,8 @@ impl Output {
         }
     }
 
-    /// Writes `samples` as room frees up; `Ok(false)` once `stopped` says so, with the sound cut.
+    /// Writes `samples` as room frees up; `Ok(false)` with the sound cut once `stopped` says so or
+    /// the device takes nothing for [`STALL`]. That is no error, as an error blames the voice.
     pub fn write(
         &mut self,
         samples: &[i16],
@@ -73,6 +77,7 @@ impl Output {
     ) -> windows::core::Result<bool> {
         let lead = (self.rate as u128 * LEAD.as_millis() / 1000) as u32;
         let mut rest = samples;
+        let mut moved = Instant::now();
         while !rest.is_empty() {
             if stopped() {
                 self.halt();
@@ -81,6 +86,10 @@ impl Output {
             let padding = unsafe { self.client.GetCurrentPadding()? };
             let room = (self.frames - padding.min(self.frames)).min(lead.saturating_sub(padding));
             if room == 0 {
+                if moved.elapsed() > STALL {
+                    self.halt();
+                    return Ok(false);
+                }
                 self.begin()?;
                 thread::sleep(TICK);
                 continue;
@@ -94,6 +103,7 @@ impl Output {
             }
             level.store(loudness(now).to_bits(), Ordering::Relaxed);
             rest = later;
+            moved = Instant::now();
         }
         Ok(true)
     }
@@ -101,8 +111,7 @@ impl Output {
     /// Waits until everything written was heard; `Ok(false)` if `stopped` cut it.
     pub fn drain(&mut self, stopped: &dyn Fn() -> bool) -> windows::core::Result<bool> {
         self.begin()?;
-        // A device that stops consuming must not hold the speaker forever.
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + STALL;
         while unsafe { self.client.GetCurrentPadding()? } > 0 && Instant::now() < deadline {
             if stopped() {
                 self.halt();

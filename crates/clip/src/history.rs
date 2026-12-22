@@ -43,14 +43,24 @@ impl History {
 
     /// The entries holding `query`, case-insensitively, newest first.
     pub fn find(&self, query: &str) -> Vec<usize> {
-        let query = query.trim().to_lowercase();
+        let query = fold(query.trim());
         self.entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| query.is_empty() || e.to_lowercase().contains(&query))
+            .filter(|(_, e)| query.is_empty() || fold(e).contains(&query))
             .map(|(i, _)| i)
             .collect()
     }
+}
+
+/// Lowercase with "I", "İ" and "ı" all as "i", as a copied text may be Turkish or English.
+fn fold(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| match c {
+            'I' | 'İ' | 'ı' => 'i'.to_lowercase(),
+            c => c.to_lowercase(),
+        })
+        .collect()
 }
 
 /// One line of at most [`PREVIEW`] characters, with runs of whitespace as one space.
@@ -123,6 +133,12 @@ mod tests {
         assert_eq!(h.find("dünya"), vec![0, 2]);
         assert_eq!(h.find("  "), vec![0, 1, 2]);
         assert!(h.find("yok").is_empty());
+        h.push("İstanbul IŞIK".into());
+        h.push("INSTALL".into());
+        for query in ["istanbul", "İSTANBUL", "ışık", "IŞIK"] {
+            assert_eq!(h.find(query), vec![1], "{query}");
+        }
+        assert_eq!(h.find("install"), vec![0]);
     }
 
     #[test]

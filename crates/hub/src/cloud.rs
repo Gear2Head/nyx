@@ -7,7 +7,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     ffi::OsString,
     hash::{BuildHasher, RandomState},
     io::{Read, Write},
@@ -45,6 +45,24 @@ const MAX_OUTPUT: u64 = 1 << 20;
 const MAX_ERRORS: u64 = 16 << 10;
 /// What agy prints when a sign-in check meets a flaky TLS connection; it is tried once more.
 const TLS_HICCUP: &str = "did not echo the legacy session ID";
+/// The most of a failed CLI's reason kept, in characters.
+const MAX_WHY: usize = 120;
+/// A run of this many characters shared with the prompt means a reason repeats it.
+const ECHOED: usize = 12;
+/// Words that name a credential, folded, so "x-api-key" is "x api key". Its value may be cut over
+/// the words around, where no single one looks like a key.
+const CREDENTIALS: &[&str] = &[
+    "authorization",
+    "bearer",
+    "api key",
+    "apikey",
+    "token",
+    "secret",
+    "password",
+    "sifre",
+    "parola",
+    "cookie",
+];
 /// agy has no switch that turns its tools off, so every kind of permission it asks is denied:
 /// no command, file, URL, download or MCP call runs. Its server-side web search still can, and
 /// sees no more than the sentence agy already has.
@@ -184,7 +202,7 @@ pub fn accounts() -> [Account; 2] {
 
 /// A sentence the local model is not meant for: several commands joined, or a question.
 pub fn complex(text: &str) -> bool {
-    let lower = text.to_lowercase();
+    let lower = nyx_memory::lower(text);
     let joined = text.contains(',')
         || words(&lower).any(|w| ["ve", "sonra", "ardından", "ayrıca", "hem"].contains(&w));
     // "saat kaç" and "... açar mısın" are plain commands the rules already know; this only
@@ -194,7 +212,7 @@ pub fn complex(text: &str) -> bool {
 
 /// Whether `text` asks something.
 pub fn asks(text: &str) -> bool {
-    let lower = text.to_lowercase();
+    let lower = nyx_memory::lower(text);
     text.trim_end().ends_with('?')
         || words(&lower).any(|w| {
             [
@@ -503,13 +521,100 @@ pub(crate) fn call(
             agy_args(&schema, limit),
             json!({"event": "user", "message": {"content": prompt}}).to_string() + "\n",
         ),
-        Provider::Claude => (claude_args(&schema), prompt),
+        Provider::Claude => (claude_args(&schema), prompt.clone()),
     };
     let dir = Scratch::new()?;
     let mut command = Command::new(exe);
     command.args(args).current_dir(&dir.0);
     let output = run(&mut command, Some(&stdin), limit, cancel)?;
-    Ok(structured(&output.out))
+    let answer = structured(&output.out);
+    if answer.is_none() && !output.ok {
+        return Err(failure(&output.err, &prompt));
+    }
+    Ok(answer)
+}
+
+/// Why a CLI failed: the plain words of the first line of its error output, short. The reason is
+/// shown and logged, so a line that names a credential or repeats some of `prompt` is not kept at
+/// all.
+fn failure(err: &str, prompt: &str) -> String {
+    let words = |line: &str| {
+        line.split(|c: char| c.is_whitespace() || c.is_control())
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let line = err.lines().map(words).find(|line| !line.is_empty());
+    let line = line.unwrap_or_default();
+    let folded = nyx_intent::fold(&line);
+    let secret =
+        nyx_memory::looks_secret(&line) || CREDENTIALS.iter().any(|name| folded.contains(name));
+    let echoes = line
+        .chars()
+        .collect::<Vec<_>>()
+        .windows(ECHOED)
+        .any(|part| prompt.contains(&String::from_iter(part)));
+    let mut shown: Vec<&str> = line
+        .split(' ')
+        .map(|w| if plain_word(w) { w } else { "…" })
+        .collect();
+    shown.dedup_by(|a, b| *a == "…" && *b == "…");
+    let bare = shown.iter().all(|w| *w == "…");
+    if bare || secret || echoes || repeats(&folded, &nyx_intent::fold(prompt)) {
+        "bulut aracı hata verdi".to_owned()
+    } else {
+        // Cut last: a key cut first could leave a piece that looks plain.
+        let shown: String = shown.join(" ").chars().take(MAX_WHY).collect();
+        format!("bulut aracı hata verdi: {shown}")
+    }
+}
+
+/// Whether `word` is a few letters or digits and nothing else inside its punctuation. A key, a
+/// link, a path or a name with a mark in it is none, whatever its shape.
+fn plain_word(word: &str) -> bool {
+    let word = word.trim_matches(|c| ".,:;!?()[]\"'`“”‘’«»".contains(c));
+    let count = word.chars().count();
+    (1..=20).contains(&count) && word.chars().all(char::is_alphabetic)
+        || (1..=4).contains(&count) && word.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Whether `line` is one word of `prompt` or has two words that follow each other there, both
+/// folded: a short private phrase is under [`ECHOED`].
+fn repeats(line: &str, prompt: &str) -> bool {
+    let line: Vec<&str> = line.split_whitespace().collect();
+    let prompt: Vec<&str> = prompt.split_whitespace().collect();
+    if let [word] = line[..] {
+        return prompt.contains(&word);
+    }
+    let pairs: HashSet<&[&str]> = prompt.windows(2).collect();
+    line.windows(2).any(|pair| pairs.contains(pair))
+}
+
+/// Checks that what a CLI prints for an ordinary failure stays readable beside `prompt`: all of
+/// it but an option's name.
+#[cfg(test)]
+pub(crate) fn check_ordinary_errors(prompt: &str) {
+    for line in [
+        "Error: model not found",
+        "rate limit exceeded",
+        "API Error: 529 overloaded",
+        "429 Too Many Requests",
+        "error: unknown option '--json-schema'",
+        "Error: request timed out after 20 s",
+        "timeout",
+        "connection refused",
+        "network is unreachable",
+        "Credit balance is too low",
+        "Not signed in.",
+        "failed to parse JSON input",
+        "cannot open file: permission denied",
+        "failed to create directory",
+        "tls: server did not echo the legacy session ID",
+    ] {
+        let reads = line.replace("'--json-schema'", "…");
+        let why = failure(line, prompt);
+        assert_eq!(why, format!("bulut aracı hata verdi: {reads}"));
+    }
 }
 
 /// agy headless in plan mode, sandboxed, with every tool permission denied; the prompt comes
@@ -594,27 +699,27 @@ pub(crate) fn run(
     };
     let stdout = read(child.stdout.take().map(|p| Box::new(p) as _), MAX_OUTPUT);
     let stderr = read(child.stderr.take().map(|p| Box::new(p) as _), MAX_ERRORS);
-    let fed = match (stdin, child.stdin.take()) {
-        // Dropping the pipe ends the input.
-        (Some(text), Some(mut input)) => {
-            input.write_all(text.as_bytes()).map_err(|e| e.to_string())
-        }
-        _ => Ok(()),
-    };
+    if let (Some(text), Some(mut input)) = (stdin, child.stdin.take()) {
+        let text = text.to_owned();
+        // On a thread, as a CLI that never reads would hold a long text here past the limit; its
+        // end closes the pipe and the thread with it. A write fails only once the CLI closed its
+        // input, and then its exit says why. Dropping the pipe ends the input.
+        thread::spawn(move || {
+            let _ = input.write_all(text.as_bytes());
+        });
+    }
     let started = Instant::now();
-    let outcome = fed.and_then(|()| {
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Ok(status.success()),
-                Ok(None) if cancel() => break Err("yeni bir komut geldi".to_owned()),
-                Ok(None) if started.elapsed() > limit => {
-                    break Err("bulut zamanında yanıt vermedi".to_owned());
-                }
-                Ok(None) => thread::sleep(POLL),
-                Err(e) => break Err(e.to_string()),
+    let outcome = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status.success()),
+            Ok(None) if cancel() => break Err("yeni bir komut geldi".to_owned()),
+            Ok(None) if started.elapsed() > limit => {
+                break Err("bulut zamanında yanıt vermedi".to_owned());
             }
+            Ok(None) => thread::sleep(POLL),
+            Err(e) => break Err(e.to_string()),
         }
-    });
+    };
     if outcome.is_err() {
         let _ = child.kill();
         let _ = child.wait();
@@ -1093,6 +1198,10 @@ mod tests {
             "bu niye böyle",
             "kaçta kalkayım",
             "türkiyenin başkenti neresi?",
+            "BU NEDİR",
+            "HANGİ ŞEHİR",
+            "KİM GELDİ",
+            "HAVA NASIL",
         ] {
             assert!(asks(text), "{text}");
         }
@@ -1114,6 +1223,7 @@ mod tests {
             "türkiyenin başkenti neresi?",
             "yarın hava nasıl",
             "bugün günlerden ne",
+            "IŞIĞI AÇ ARDINDAN MÜZİĞİ KAPAT",
         ] {
             assert!(complex(text), "{text}");
         }
@@ -1187,11 +1297,84 @@ mod tests {
             started.elapsed() > Duration::from_millis(200)
         });
         assert_eq!(cancelled.err(), Some("yeni bir komut geldi".to_owned()));
+        // Nor does a text longer than the pipe holds wait for one that never reads it.
+        let mut deaf = Command::new("cmd.exe");
+        deaf.args(["/c", "ping -n 20 127.0.0.1 >nul"]);
+        let started = Instant::now();
+        let long = "x".repeat(1 << 20);
+        assert!(run(&mut deaf, Some(&long), Duration::from_millis(300), || false).is_err());
+        assert!(started.elapsed() < Duration::from_secs(3));
         let mut echo = Command::new("cmd.exe");
         echo.args(["/c", "findstr x & echo oops 1>&2 & exit 3"]);
         let output = run(&mut echo, Some("x\r\n"), TIMEOUT, || false).unwrap();
         assert_eq!((output.ok, output.out.trim()), (false, "x"));
         assert_eq!(output.err.trim(), "oops");
+    }
+
+    #[test]
+    fn a_failed_cli_says_why_but_never_repeats_the_prompt_or_a_key() {
+        let prompt = prompt("kedim Pamuk, evim Gül Sokağı'nda", true, &[]);
+        assert_eq!(
+            failure("\r\n  \nError: model  not found\nat main.rs", &prompt),
+            "bulut aracı hata verdi: Error: model not found"
+        );
+        let bare = "bulut aracı hata verdi";
+        for hidden in [
+            "",
+            " \n",
+            "bad input: \"kedim Pamuk, evim Gül\"",
+            // Short parts of it, in any case and between any marks.
+            "kedim Pamuk",
+            "PAMUK!",
+            "bad: evim Gül",
+            "{\"text\":\"EVİM/GÜL\"}",
+            // A key in one word, or cut over several.
+            "bad key sk-ant-abcdefghijkl",
+            "Authorization: Bearer abc123def456ghi",
+            "invalid x-api-key abcDEF123456xyz",
+            "API_KEY=abcDEF rejected",
+            "set-cookie: sid=abc",
+            "ŞİFRE yanlış: kedi",
+            // Nothing plain is left of these.
+            "key=sk-abc123",
+            "pwd=hunter2",
+            "...?sig=Zm9vYmFy123",
+            "... 48291 --",
+            &"a".repeat(MAX_ERRORS as usize),
+        ] {
+            assert_eq!(failure(hidden, &prompt), bare, "{hidden}");
+        }
+        for (line, reads) in [
+            (
+                "GET https://x.y/v1?key=AIzaSyA1234567890abcdef failed",
+                "GET … failed",
+            ),
+            ("key=sk-abc123 pwd=hunter2, rejected", "… rejected"),
+            ("model gemini-4-hydrogen-low not found", "model … not found"),
+            (
+                "HTTP 429 rate limit exceeded",
+                "HTTP 429 rate limit exceeded",
+            ),
+            ("(\"ağ\") yok!", "(\"ağ\") yok!"),
+        ] {
+            assert_eq!(failure(line, &prompt), format!("{bare}: {reads}"));
+        }
+        // A key over the cut leaves no plain piece of itself.
+        let cut = format!("{}abcdefgh12345", "é ".repeat(MAX_WHY / 2 - 2));
+        assert!(failure(&cut, &prompt).ends_with("é …"));
+        let long = failure(&"é ".repeat(5_000), &prompt);
+        assert_eq!(long.chars().count(), bare.chars().count() + 2 + MAX_WHY);
+    }
+
+    #[test]
+    fn an_ordinary_error_is_kept_with_the_real_prompts() {
+        let notes = vec!["kedimin adı Pamuk".to_owned()];
+        for prompt in [
+            prompt("ışığı aç ve müziği kapat", true, &notes),
+            nyx_kubra::model::prompt("bilgisayarı kapat"),
+        ] {
+            check_ordinary_errors(&prompt);
+        }
     }
 
     #[test]

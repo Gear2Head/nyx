@@ -38,6 +38,8 @@ const FIRST_STEP: u64 = 1 << 62;
 /// seconds. One still running then ends the task, as it may yet land.
 const STEP_WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(50);
+/// How long the memory's notes are waited for; its file may keep it waiting for 2 s.
+const NOTES_WAIT: Duration = Duration::from_secs(5);
 const STOPPED: &str = "görev durduruldu";
 const NOT_ALLOWED: &str = "bu komuta izin yok";
 
@@ -410,10 +412,7 @@ impl Tool for HubTool {
         Ok(match (self.class, self.name) {
             (Class::Read, "saat") => clock(),
             (Class::Read, "sistem") => system()?,
-            (Class::Read, "hafiza") => {
-                let query = input.to_owned();
-                on_main(self.ticket, move || recall(&query))?
-            }
+            (Class::Read, "hafiza") => recall(self.ticket, input)?,
             (Class::Read, "dosya_bul") => crate::paths::look_up(input)?,
             (Class::Read, "hava") => forecast(self.ticket, input, &self.goal)?,
             (Class::Read, "calan") => on_main(self.ticket, playing)?,
@@ -462,16 +461,32 @@ fn system() -> Result<String, String> {
     ))
 }
 
-/// The memory's notes on `query`; nothing while it is off.
-fn recall(query: &str) -> String {
-    if !memory::on() {
-        return "Hafıza kapalı.".to_owned();
-    }
-    let notes = memory::notes(query);
-    if notes.is_empty() {
-        "Bununla ilgili bir not yok.".to_owned()
-    } else {
-        notes.join("; ")
+/// The memory's notes on `query`; nothing while it is off. The main thread knows whether it is on,
+/// and the memory's own thread reads them.
+fn recall(ticket: u64, query: &str) -> Result<String, Fault> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let query = query.to_owned();
+    slint::invoke_from_event_loop(move || {
+        if !live(ticket) {
+            return;
+        }
+        if !memory::on() {
+            let _ = tx.send(Ok("Hafıza kapalı.".to_owned()));
+            return;
+        }
+        memory::with_notes(&query, move |notes| {
+            let _ = tx.send(Ok(if notes.is_empty() {
+                "Bununla ilgili bir not yok.".to_owned()
+            } else {
+                notes.join("; ")
+            }));
+        });
+    })
+    .map_err(|e| e.to_string())?;
+    match wait(&rx, NOTES_WAIT, || live(ticket)) {
+        // Only a reading, so nothing is left half done.
+        Err(Fault::Unfinished) => Err("Hafıza geç yanıt verdi.".to_owned().into()),
+        result => result,
     }
 }
 
@@ -667,6 +682,25 @@ mod tests {
         ]);
         assert_eq!(end, End::Done("Yapamadım.".into()));
         assert!(shown.is_empty(), "nothing ran: {shown:?}");
+    }
+
+    #[test]
+    fn an_ordinary_error_is_kept_with_the_planner_s_prompt() {
+        struct Failing;
+        impl Model for Failing {
+            fn next(&mut self, prompt: &str, _: Duration) -> Result<serde_json::Value, String> {
+                cloud::check_ordinary_errors(prompt);
+                Err("bitti".into())
+            }
+        }
+        let task = Task {
+            goal: "ışığı kapat, sonra saate bak ve söyle",
+            may_ask: true,
+            limits: Limits::default(),
+            cancel: &|| false,
+        };
+        let end = nyx_agent::run(&task, &mut tools(0, ""), &mut Failing, &mut |_| {});
+        assert!(matches!(end, End::Failed(_)), "{end:?}");
     }
 
     #[test]
