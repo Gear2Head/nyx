@@ -1608,7 +1608,8 @@ mod tests {
             .position(|sample| sample.unsigned_abs() > 500)
             .expect("speech");
         let (events, received) = mpsc::channel();
-        let config = Config::new().expect("config");
+        let mut config = Config::new().expect("config");
+        config.complete = Some(Complete::new(|text| plain(text).contains("durdur")));
         let mut engine = Engine::new(&config, events);
         assert!(engine.asr.is_ok());
         // A command said in the wake word's breath gives whisper 1.5 s to load, which a cold
