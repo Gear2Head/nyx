@@ -13,7 +13,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavio
 use crate::{
     repeat::Repeat,
     speak,
-    time::{DAY, Zone},
+    time::{DAY, Wall, Zone},
 };
 
 /// The longest text of a reminder, in characters.
@@ -222,9 +222,8 @@ impl Agenda {
     /// The reminders whose moment has come, soonest first. Each is given once: it is marked in
     /// the file before it is returned, so neither the next call nor a restart gives it again. A
     /// repeat moves on to its next moment after `now`, however many it missed.
-    /// shortcut: a repeat waits at a moment reckoned in the zone it last came in, so after the
-    /// computer changes its zone it comes once at the old hour; re-arm on the change if users
-    /// travel with it.
+    /// A repeat keeps its wall-clock time when the computer changes its zone, so call with the
+    /// zone of the moment.
     pub fn due(&self, now: i64, zone: &Zone) -> Result<Vec<Due>, Error> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
@@ -237,6 +236,7 @@ impl Agenda {
                 )?;
             }
         }
+        rearm(&tx, zone)?;
         let mut due = Vec::new();
         for mut reminder in select(&tx, "done IS NULL AND moment <= ?1", now)? {
             let next = reminder.repeat.and_then(|r| r.next(now, zone));
@@ -428,6 +428,39 @@ fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
     Ok(aside)
 }
 
+/// Moves each repeat whose moment is not one of its times in `zone`, as after a change of the
+/// zone, to the time nearest to it, never one on a day it has already come.
+/// shortcut: nearest within 12 hours; a move over more of the globe may shift it by a day once.
+fn rearm(conn: &Connection, zone: &Zone) -> Result<(), Error> {
+    for reminder in select(conn, "done IS NULL AND repeat IS NOT ?1", 0)? {
+        let Some(rule) = reminder.repeat else {
+            continue;
+        };
+        let secs = i64::from(rule.hour) * 3600 + i64::from(rule.minute) * 60;
+        let day = zone.wall(reminder.moment).day();
+        if zone.utc(Wall::on(day, secs)) == reminder.moment {
+            continue;
+        }
+        let fired: Option<i64> = conn.query_row(
+            "SELECT fired FROM reminders WHERE id = ?1",
+            [reminder.id],
+            |row| row.get(0),
+        )?;
+        let mut after = reminder.moment.saturating_sub(DAY / 2);
+        if let Some(fired) = fired {
+            let next_day = zone.utc(Wall::on(zone.wall(fired).day() + 1, 0));
+            after = after.max(next_day - 1);
+        }
+        if let Some(next) = rule.next(after, zone) {
+            conn.execute(
+                "UPDATE reminders SET moment = ?1 WHERE id = ?2",
+                params![next, reminder.id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn check_moment(moment: i64, now: i64) -> Result<(), Error> {
     if moment > now && moment - now <= MAX_AHEAD {
         Ok(())
@@ -611,10 +644,7 @@ mod tests {
     use super::*;
     use crate::{
         repeat::Every,
-        time::{
-            Wall,
-            tests::{berlin, istanbul, wall},
-        },
+        time::tests::{berlin, istanbul, wall},
     };
 
     fn agenda() -> Agenda {
@@ -695,6 +725,31 @@ mod tests {
     }
 
     #[test]
+    fn a_change_of_time_zone_keeps_the_wall_clock_time() {
+        let (east, west) = (istanbul(), berlin());
+        // Berlin is two hours behind Istanbul in December.
+        let now = at(&east, 0, 7, 0);
+        let a = agenda();
+        a.add("su iç", at(&east, 0, 8, 0), daily(8), now).unwrap();
+        // Westward: nothing at the old hour, once at the new one.
+        assert!(a.due(at(&east, 0, 8, 0), &west).unwrap().is_empty());
+        let due = a.due(at(&west, 0, 8, 0), &west).unwrap();
+        assert_eq!(texts(&due), [("su iç", false)]);
+        assert_eq!(a.next().unwrap(), Some(at(&west, 1, 8, 0)));
+        // Back eastward before the next one: at 08:00 there, not two hours late.
+        assert!(a.due(at(&west, 0, 9, 0), &east).unwrap().is_empty());
+        assert_eq!(a.next().unwrap(), Some(at(&east, 1, 8, 0)));
+        // Changed when today's has passed in the new zone and not in the old: it comes at once.
+        assert!(a.due(at(&west, 1, 7, 0), &west).unwrap().is_empty());
+        let due = a.due(at(&east, 1, 9, 0), &east).unwrap();
+        assert_eq!(texts(&due), [("su iç", true)]);
+        // Westward after it has come today: not a second time that day.
+        assert_eq!(a.due(at(&east, 2, 8, 0), &east).unwrap().len(), 1);
+        assert!(a.due(at(&west, 2, 8, 0), &west).unwrap().is_empty());
+        assert_eq!(a.next().unwrap(), Some(at(&west, 3, 8, 0)));
+    }
+
+    #[test]
     fn the_clock_set_back_repeats_nothing_but_does_not_silence_a_repeat() {
         let (a, z) = (agenda(), istanbul());
         let now = at(&z, 0, 7, 0);
@@ -723,7 +778,7 @@ mod tests {
         let open = || Agenda::open(&path).unwrap().0;
         let a = open();
         a.add("Zeytinburnu gezisi", now + 60, None, now).unwrap();
-        a.add("ilaç", now + 120, daily(9), now).unwrap();
+        a.add("ilaç", at(&z, 1, 9, 0), daily(9), now).unwrap();
         drop(a);
         let a = open();
         assert_eq!(
@@ -733,7 +788,7 @@ mod tests {
         drop(a);
         let a = open();
         assert!(a.due(now + 61, &z).unwrap().is_empty());
-        let left = a.upcoming(now, now + 600, 10, &z).unwrap();
+        let left = a.upcoming(now, now + 2 * DAY, 10, &z).unwrap();
         assert_eq!((left.len(), left[0].repeat), (1, daily(9)));
         a.delete_all().unwrap();
         assert_eq!(a.next().unwrap(), None);
