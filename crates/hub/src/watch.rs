@@ -182,6 +182,13 @@ fn welcome(away: u32, hour: u32, last: Option<Day>, today: Day, on: bool) -> boo
     on && away >= AWAY && (5..11).contains(&hour) && last != Some(today)
 }
 
+/// Whether the session is taken as unlocked. An unknown one is: else the welcome and every warning
+/// would silently never come on a computer that cannot tell, and at worst the lock screen hears a
+/// briefing with nothing private in it.
+fn open(locked: Option<bool>) -> bool {
+    locked != Some(true)
+}
+
 /// The places of the two battery alarms.
 const EMPTY: usize = 3;
 const LOW: usize = 4;
@@ -237,14 +244,25 @@ impl Watcher {
     }
 
     /// Whether to welcome the user now; `moved` says this look saw an input. Only input that goes
-    /// on ends an absence, as a single one may be Nyx's own. Held while Nyx may not speak, the
+    /// on ends an absence, as a single one may be Nyx's own, and only once the session is `open`:
+    /// who touches the lock screen is not back before it is unlocked. Held while Nyx may not speak, the
     /// welcome is given only soon after an input, never to an empty room, and dropped after
     /// [`HOLD`] or with the morning's end; the day's welcome is then still to come.
-    fn welcomes(&mut self, moved: bool, prefs: Alerts, now: clock::Now, free: bool) -> bool {
+    fn welcomes(
+        &mut self,
+        moved: bool,
+        open: bool,
+        prefs: Alerts,
+        now: clock::Now,
+        free: bool,
+    ) -> bool {
         let at = self.at;
         let near = |look: &u32| at.saturating_sub(*look) <= STEADY;
         let mut away = 0;
-        if moved && let Some(first) = self.moved.replace(at).filter(near) {
+        if moved
+            && let Some(first) = self.moved.replace(at).filter(near)
+            && open
+        {
             away = first.saturating_sub(self.active);
             self.active = at;
         }
@@ -363,7 +381,9 @@ fn reading(sampler: Option<&mut Sampler>) -> Reading {
 
 fn tick() {
     // With neither the island nor the voice, a warning would be lost unseen.
-    let free = (island::enabled() || speech::enabled())
+    let open = open(system::locked());
+    let free = open
+        && (island::enabled() || speech::enabled())
         && !voice::occupied()
         && !voice::game_playing()
         && !island::covered_now();
@@ -387,7 +407,7 @@ saklanır.";
         state.input = input.or(state.input);
         let reading = reading(state.sampler.as_mut());
         let now = clock::now();
-        let welcome = state.watcher.welcomes(moved, prefs, now, free);
+        let welcome = state.watcher.welcomes(moved, open, prefs, now, free);
         // The welcome is this look's one line; the alarms take the reading all the same.
         let warning = state.watcher.step(reading, prefs, now, free && !welcome);
         let line = if welcome {
@@ -882,9 +902,9 @@ mod tests {
     /// The user is back at work: a look with input, and the next one, at `second`, too.
     fn returns(w: &mut Watcher, second: u32, prefs: Alerts, now: clock::Now, free: bool) -> bool {
         w.look(second - 30);
-        assert!(!w.welcomes(true, prefs, now, free), "one input");
+        assert!(!w.welcomes(true, true, prefs, now, free), "one input");
         w.look(second);
-        w.welcomes(true, prefs, now, free)
+        w.welcomes(true, true, prefs, now, free)
     }
 
     #[test]
@@ -896,11 +916,14 @@ mod tests {
         let mut w = Watcher::new(Count::default());
         assert!(!returns(&mut w, 30_000, prefs, at(1, 7), true), "quiet");
         w.look(30_030);
-        assert!(!w.welcomes(true, prefs, at(1, 8), false), "busy");
+        assert!(!w.welcomes(true, true, prefs, at(1, 8), false), "busy");
         w.look(30_150);
-        assert!(!w.welcomes(false, prefs, at(1, 8), true), "nobody there");
+        assert!(
+            !w.welcomes(false, true, prefs, at(1, 8), true),
+            "nobody there"
+        );
         w.look(30_180);
-        assert!(w.welcomes(true, prefs, at(1, 8), true));
+        assert!(w.welcomes(true, true, prefs, at(1, 8), true));
         assert_eq!(w.count, ((2026, 12, 1), 1, Some((2026, 12, 1))));
         assert_eq!(w.step(hot(90), prefs, at(1, 9), true), None, "cap");
         // Kept over a restart, and given again the next morning.
@@ -916,7 +939,7 @@ mod tests {
         // One still held when the morning ends is dropped.
         assert!(!returns(&mut w, 90_000, prefs, at(3, 10), false));
         w.look(90_030);
-        assert!(!w.welcomes(true, prefs, at(3, 11), true));
+        assert!(!w.welcomes(true, true, prefs, at(3, 11), true));
         assert_eq!(w.back, None);
     }
 
@@ -928,11 +951,11 @@ mod tests {
         assert!(!returns(&mut w, 30_000, prefs, at(1, 7), true));
         for second in (30_030..31_800).step_by(30) {
             w.look(second);
-            assert!(!w.welcomes(true, prefs, at(1, 7), true), "{second}");
+            assert!(!w.welcomes(true, true, prefs, at(1, 7), true), "{second}");
         }
         w.look(31_800);
         assert!(
-            !w.welcomes(true, prefs, at(1, 8), true),
+            !w.welcomes(true, true, prefs, at(1, 8), true),
             "no alarm at eight"
         );
         assert_eq!((w.count.1, w.count.2), (0, None), "not used up");
@@ -942,8 +965,40 @@ mod tests {
             let mut w = Watcher::new(Count::default());
             assert!(!returns(&mut w, 30_000, prefs, at(1, 7), true));
             w.look(30_000 + wait);
-            assert_eq!(w.welcomes(true, prefs, at(1, 8), true), expected, "{wait}");
+            assert_eq!(
+                w.welcomes(true, true, prefs, at(1, 8), true),
+                expected,
+                "{wait}"
+            );
         }
+    }
+
+    #[test]
+    fn a_return_to_the_lock_screen_is_welcomed_once_it_is_unlocked() {
+        assert_eq!(
+            [Some(true), Some(false), None].map(open),
+            [false, true, true]
+        );
+        let prefs = Alerts::default();
+        // Someone touches the locked computer for a while; it is unlocked at `second`.
+        for second in [30_060, 30_600, 33_000] {
+            let mut w = Watcher::new(Count::default());
+            for before in (30_000..second).step_by(30) {
+                w.look(before);
+                assert!(!w.welcomes(true, false, prefs, at(1, 9), false), "{before}");
+            }
+            assert_eq!(w.count.2, None, "not used up");
+            // The input that unlocked it and the next are one user.
+            w.look(second);
+            assert!(w.welcomes(true, true, prefs, at(1, 9), true), "{second}");
+        }
+        // Touched and left alone: nobody is back.
+        let mut w = Watcher::new(Count::default());
+        for second in (30_000..32_000).step_by(30) {
+            w.look(second);
+            assert!(!w.welcomes(second < 30_100, false, prefs, at(1, 9), false));
+        }
+        assert_eq!((w.back, w.active), (None, 0));
     }
 
     #[test]
@@ -954,7 +1009,7 @@ mod tests {
         for second in (30_000..32_000).step_by(30) {
             w.look(second);
             let moved = second == 30_000 || second == 31_500;
-            assert!(!w.welcomes(moved, prefs, at(1, 9), true), "{second}");
+            assert!(!w.welcomes(moved, true, prefs, at(1, 9), true), "{second}");
         }
         // Neither ended the absence, so who comes now was away all along.
         assert!(returns(&mut w, 33_000, prefs, at(1, 9), true));
@@ -963,7 +1018,7 @@ mod tests {
         for second in (0..4 * AWAY).step_by(30) {
             w.look(second);
             let moved = second % 90 != 0;
-            assert!(!w.welcomes(moved, prefs, at(1, 9), true), "{second}");
+            assert!(!w.welcomes(moved, true, prefs, at(1, 9), true), "{second}");
         }
         assert!(!returns(&mut w, 4 * AWAY + 3_600, prefs, at(1, 9), true));
     }

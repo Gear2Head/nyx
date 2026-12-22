@@ -1,6 +1,7 @@
 //! Windows settings a voice command may change: the Wi-Fi and Bluetooth radios and the screen's
 //! brightness. Every call here may block, so it runs on a command thread, never the UI thread;
-//! only the readings of the battery, the internet and the user's last input answer at once.
+//! only the readings of the battery, the internet, the session's lock and the user's last
+//! input answer at once.
 
 use windows::{
     Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState},
@@ -27,6 +28,10 @@ use windows::{
                 StructuredStorage::{PropVariantClear, PropVariantToStringAlloc},
             },
             Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
+            RemoteDesktop::{
+                WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTS_SESSIONSTATE_UNLOCK, WTSFreeMemory,
+                WTSINFOEX_LEVEL1_W, WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
+            },
             Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE},
             Variant::{VARENUM, VARIANT, VT_BSTR, VT_I4, VT_UI1, VT_UI4, VariantClear},
             Wmi::{
@@ -37,7 +42,7 @@ use windows::{
         },
         UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
     },
-    core::{BOOL, BSTR, GUID, PCWSTR, w},
+    core::{BOOL, BSTR, GUID, PCWSTR, PWSTR, w},
 };
 
 use crate::{command::Wireless, island::system::Sampler};
@@ -128,6 +133,42 @@ pub fn away(before: Option<u32>, now: Option<u32>) -> u32 {
     };
     // An input stamped a little earlier than the one before it is no absence of 49 days.
     (now.wrapping_sub(before) as i32).max(0) as u32 / 1000
+}
+
+/// What Windows keeps about this sign-in session.
+fn session() -> Option<WTSINFOEX_LEVEL1_W> {
+    let (mut buffer, mut size) = (PWSTR::null(), 0);
+    // SAFETY: on success the buffer holds `size` bytes until it is freed below, and level 1 is
+    // the only layout of the union.
+    unsafe {
+        WTSQuerySessionInformationW(
+            None,
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut buffer,
+            &mut size,
+        )
+        .ok()?;
+        let info = buffer.0.cast::<WTSINFOEXW>();
+        let session = (size as usize >= size_of::<WTSINFOEXW>() && (*info).Level == 1)
+            .then(|| (*info).Data.WTSInfoExLevel1);
+        WTSFreeMemory(buffer.0.cast());
+        session
+    }
+}
+
+/// Whether the lock screen is up; `None` when Windows cannot tell.
+pub fn locked() -> Option<bool> {
+    lock(session()?.SessionFlags as u32)
+}
+
+/// Windows 7 has the two the other way round; Nyx does not run there.
+fn lock(flags: u32) -> Option<bool> {
+    match flags {
+        WTS_SESSIONSTATE_LOCK => Some(true),
+        WTS_SESSIONSTATE_UNLOCK => Some(false),
+        _ => None,
+    }
 }
 
 /// The processor load in percent. Two readings a moment apart, so never on the UI thread.
@@ -587,6 +628,18 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_lock_is_neither_open_nor_shut() {
+        for (flags, expected) in [
+            (0, Some(true)),
+            (1, Some(false)),
+            (2, None),
+            (u32::MAX, None),
+        ] {
+            assert_eq!(lock(flags), expected, "{flags}");
+        }
+    }
+
+    #[test]
     fn the_time_away_lies_between_two_inputs() {
         for (before, now, expected) in [
             (Some(1_000), Some(7_201_000), 7_200),
@@ -616,10 +669,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "reads this computer's battery, network and last input"]
+    #[ignore = "reads this computer's battery, network, session and last input"]
     fn this_computer_reports_its_state() {
         println!("battery {:?}, none {}", battery(), no_battery());
         println!("online {:?}, last input {:?}", online(), last_input());
+        let started = std::time::Instant::now();
+        println!("locked {:?} in {:?}", locked(), started.elapsed());
         println!("cpu {:?}", cpu());
     }
 
