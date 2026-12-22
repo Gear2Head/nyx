@@ -534,9 +534,10 @@ pub(crate) fn call(
     Ok(answer)
 }
 
-/// Why a CLI failed: the first line of its error output, short. The reason is shown and logged,
-/// so a line that may hold a key or repeats some of `prompt` is not kept at all.
-pub(crate) fn failure(err: &str, prompt: &str) -> String {
+/// Why a CLI failed: the plain words of the first line of its error output, short. The reason is
+/// shown and logged, so a line that names a credential or repeats some of `prompt` is not kept at
+/// all.
+fn failure(err: &str, prompt: &str) -> String {
     let words = |line: &str| {
         line.split(|c: char| c.is_whitespace() || c.is_control())
             .filter(|w| !w.is_empty())
@@ -548,15 +549,33 @@ pub(crate) fn failure(err: &str, prompt: &str) -> String {
     let folded = nyx_intent::fold(&line);
     let secret =
         nyx_memory::looks_secret(&line) || CREDENTIALS.iter().any(|name| folded.contains(name));
-    let shown: Vec<char> = line.chars().take(MAX_WHY).collect();
-    let echoes = shown
+    let echoes = line
+        .chars()
+        .collect::<Vec<_>>()
         .windows(ECHOED)
         .any(|part| prompt.contains(&String::from_iter(part)));
-    if line.is_empty() || secret || echoes || repeats(&folded, &nyx_intent::fold(prompt)) {
+    let mut shown: Vec<&str> = line
+        .split(' ')
+        .map(|w| if plain_word(w) { w } else { "…" })
+        .collect();
+    shown.dedup_by(|a, b| *a == "…" && *b == "…");
+    let bare = shown.iter().all(|w| *w == "…");
+    if bare || secret || echoes || repeats(&folded, &nyx_intent::fold(prompt)) {
         "bulut aracı hata verdi".to_owned()
     } else {
-        format!("bulut aracı hata verdi: {}", String::from_iter(shown))
+        // Cut last: a key cut first could leave a piece that looks plain.
+        let shown: String = shown.join(" ").chars().take(MAX_WHY).collect();
+        format!("bulut aracı hata verdi: {shown}")
     }
+}
+
+/// Whether `word` is a few letters or digits and nothing else inside its punctuation. A key, a
+/// link, a path or a name with a mark in it is none, whatever its shape.
+fn plain_word(word: &str) -> bool {
+    let word = word.trim_matches(|c| ".,:;!?()[]\"'`“”‘’«»".contains(c));
+    let count = word.chars().count();
+    (1..=20).contains(&count) && word.chars().all(char::is_alphabetic)
+        || (1..=4).contains(&count) && word.chars().all(|c| c.is_ascii_digit())
 }
 
 /// Whether `line` is one word of `prompt` or has two words that follow each other there, both
@@ -571,25 +590,32 @@ fn repeats(line: &str, prompt: &str) -> bool {
     line.windows(2).any(|pair| pairs.contains(pair))
 }
 
-/// What a CLI may print for an ordinary failure; every prompt must leave these readable.
+/// Checks that what a CLI prints for an ordinary failure stays readable beside `prompt`: all of
+/// it but an option's name.
 #[cfg(test)]
-pub(crate) const ORDINARY: &[&str] = &[
-    "Error: model not found",
-    "rate limit exceeded",
-    "API Error: 529 overloaded",
-    "429 Too Many Requests",
-    "error: unknown option '--json-schema'",
-    "Error: request timed out after 20 s",
-    "timeout",
-    "connection refused",
-    "network is unreachable",
-    "Credit balance is too low",
-    "Not signed in.",
-    "failed to parse JSON input",
-    "cannot open file: permission denied",
-    "failed to create directory",
-    "tls: server did not echo the legacy session ID",
-];
+pub(crate) fn check_ordinary_errors(prompt: &str) {
+    for line in [
+        "Error: model not found",
+        "rate limit exceeded",
+        "API Error: 529 overloaded",
+        "429 Too Many Requests",
+        "error: unknown option '--json-schema'",
+        "Error: request timed out after 20 s",
+        "timeout",
+        "connection refused",
+        "network is unreachable",
+        "Credit balance is too low",
+        "Not signed in.",
+        "failed to parse JSON input",
+        "cannot open file: permission denied",
+        "failed to create directory",
+        "tls: server did not echo the legacy session ID",
+    ] {
+        let reads = line.replace("'--json-schema'", "…");
+        let why = failure(line, prompt);
+        assert_eq!(why, format!("bulut aracı hata verdi: {reads}"));
+    }
+}
 
 /// agy headless in plan mode, sandboxed, with every tool permission denied; the prompt comes
 /// as one stream-json message on stdin.
@@ -1309,10 +1335,34 @@ mod tests {
             "API_KEY=abcDEF rejected",
             "set-cookie: sid=abc",
             "ŞİFRE yanlış: kedi",
+            // Nothing plain is left of these.
+            "key=sk-abc123",
+            "pwd=hunter2",
+            "...?sig=Zm9vYmFy123",
+            "... 48291 --",
+            &"a".repeat(MAX_ERRORS as usize),
         ] {
             assert_eq!(failure(hidden, &prompt), bare, "{hidden}");
         }
-        let long = failure(&"é ".repeat(500), &prompt);
+        for (line, reads) in [
+            (
+                "GET https://x.y/v1?key=AIzaSyA1234567890abcdef failed",
+                "GET … failed",
+            ),
+            ("key=sk-abc123 pwd=hunter2, rejected", "… rejected"),
+            ("model gemini-4-hydrogen-low not found", "model … not found"),
+            (
+                "HTTP 429 rate limit exceeded",
+                "HTTP 429 rate limit exceeded",
+            ),
+            ("(\"ağ\") yok!", "(\"ağ\") yok!"),
+        ] {
+            assert_eq!(failure(line, &prompt), format!("{bare}: {reads}"));
+        }
+        // A key over the cut leaves no plain piece of itself.
+        let cut = format!("{}abcdefgh12345", "é ".repeat(MAX_WHY / 2 - 2));
+        assert!(failure(&cut, &prompt).ends_with("é …"));
+        let long = failure(&"é ".repeat(5_000), &prompt);
         assert_eq!(long.chars().count(), bare.chars().count() + 2 + MAX_WHY);
     }
 
@@ -1323,9 +1373,7 @@ mod tests {
             prompt("ışığı aç ve müziği kapat", true, &notes),
             nyx_kubra::model::prompt("bilgisayarı kapat"),
         ] {
-            for line in ORDINARY {
-                assert!(failure(line, &prompt).ends_with(line), "{line}");
-            }
+            check_ordinary_errors(&prompt);
         }
     }
 

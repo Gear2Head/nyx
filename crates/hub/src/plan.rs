@@ -686,14 +686,10 @@ mod tests {
 
     #[test]
     fn an_ordinary_error_is_kept_with_the_planner_s_prompt() {
-        /// Fails as the cloud would, with each line as its CLI's error output.
         struct Failing;
         impl Model for Failing {
             fn next(&mut self, prompt: &str, _: Duration) -> Result<serde_json::Value, String> {
-                for line in cloud::ORDINARY {
-                    let why = cloud::failure(line, prompt);
-                    assert!(why.ends_with(line), "{line}");
-                }
+                cloud::check_ordinary_errors(prompt);
                 Err("bitti".into())
             }
         }
