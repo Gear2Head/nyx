@@ -186,8 +186,8 @@ struct Watcher {
     /// Free GB, used memory percent, °C and the battery's percent, nearly empty and low.
     alarms: [Alarm; 5],
     net: Net,
-    /// The user came back and was not welcomed yet.
-    back: bool,
+    /// The user came back and was not welcomed yet; until when that may still be done.
+    back: Option<u32>,
     count: Count,
 }
 
@@ -203,7 +203,7 @@ impl Watcher {
                 Alarm::new(20.0, 30.0),
             ],
             net: Net::new(),
-            back: false,
+            back: None,
             count,
         }
     }
@@ -227,14 +227,17 @@ impl Watcher {
 
     /// Whether to welcome the user now, who was `away` seconds before their newest input. Held
     /// while Nyx may not speak, it is given only at a look that saw an input, never to an empty
-    /// room, and dropped when the morning is over.
+    /// room, and dropped after [`HOLD`] or with the morning's end; the day's welcome is then still
+    /// to come.
     fn welcomes(&mut self, away: u32, prefs: Alerts, now: clock::Now, free: bool) -> bool {
-        let gone = if self.back { AWAY } else { away };
-        self.back = welcome(gone, now.hour, self.count.2, day(now), prefs.greet);
-        if !self.back || away == 0 || !self.may(prefs, now, free) {
+        let waits = self.back.filter(|until| self.at <= *until);
+        let gone = if waits.is_some() { AWAY } else { away };
+        self.back = welcome(gone, now.hour, self.count.2, day(now), prefs.greet)
+            .then(|| waits.unwrap_or(self.at + HOLD));
+        if self.back.is_none() || away == 0 || !self.may(prefs, now, free) {
             return false;
         }
-        self.back = false;
+        self.back = None;
         self.count.1 += 1;
         self.count.2 = Some(day(now));
         true
@@ -883,7 +886,32 @@ mod tests {
         // One still held when the morning ends is dropped.
         assert!(!w.welcomes(AWAY, prefs, at(3, 10), false));
         assert!(!w.welcomes(30, prefs, at(3, 11), true));
-        assert!(!w.back);
+        assert_eq!(w.back, None);
+    }
+
+    #[test]
+    fn a_welcome_held_too_long_is_dropped_and_the_day_keeps_its_own() {
+        let prefs = Alerts::default();
+        // Back at 7:30, half an hour before the quiet hours end.
+        let mut w = Watcher::new(Count::default());
+        for second in (0..1800).step_by(30) {
+            w.look(100_000 + second);
+            let away = if second == 0 { AWAY } else { 30 };
+            assert!(!w.welcomes(away, prefs, at(1, 7), true), "{second}");
+        }
+        w.look(101_800);
+        assert!(!w.welcomes(30, prefs, at(1, 8), true), "no alarm at eight");
+        assert_eq!((w.count.1, w.count.2), (0, None), "not used up");
+        // Back at 7:55 it is still a welcome at eight, and the next return has one too.
+        for (wait, expected) in [(HOLD, true), (HOLD + 1, false)] {
+            w.count = Count::default();
+            w.look(200_000);
+            assert!(!w.welcomes(AWAY, prefs, at(1, 7), true));
+            w.look(200_000 + wait);
+            assert_eq!(w.welcomes(30, prefs, at(1, 8), true), expected, "{wait}");
+        }
+        w.look(210_000);
+        assert!(w.welcomes(AWAY, prefs, at(1, 10), true));
     }
 
     #[test]
