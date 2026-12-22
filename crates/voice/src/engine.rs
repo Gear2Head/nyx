@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::mem;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -210,8 +210,8 @@ fn failed_again(failures: &mut u32, rebuild_after: u32) -> (bool, bool) {
 /// loads on its first command and unloads when idle.
 struct Transcriber {
     config: CommandAsr,
-    /// Shared with the one background decoding of a command, which ends before anything else here
-    /// is asked for; see [`Early`].
+    /// Shared with the one background decoding of a command. A cancelled command leaves its own
+    /// running, for seconds when the server hangs, so only a command's end waits for it.
     decoders: Arc<Mutex<Decoders>>,
     vad: Option<silero::Vad>,
     /// Silero failed to load; retried after the next idle unload.
@@ -258,14 +258,41 @@ impl Transcriber {
         }
     }
 
+    /// Waits for a decoding still under way.
     fn decoders(&self) -> MutexGuard<'_, Decoders> {
-        lock(&self.decoders)
+        let mut decoders = lock(&self.decoders);
+        decoders.switch_gpu(self.config.gpu);
+        decoders
+    }
+
+    /// `None` while a decoding is under way.
+    fn free_decoders(&self) -> Option<MutexGuard<'_, Decoders>> {
+        let mut decoders = match self.decoders.try_lock() {
+            Ok(decoders) => decoders,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        decoders.switch_gpu(self.config.gpu);
+        Some(decoders)
+    }
+
+    /// Whether a background decoding is alive: its thread holds the only other handle.
+    fn decoding(&self) -> bool {
+        Arc::strong_count(&self.decoders) > 1
+    }
+
+    /// Takes hold at once, or when a decoding under way is done.
+    fn switch_gpu(&mut self, gpu: bool) {
+        self.config.gpu = gpu;
+        drop(self.free_decoders());
     }
 
     /// Starts loading the server and readies the VAD as a command begins.
     fn begin(&mut self, events: &Sender<Event>) {
         self.last_used = Instant::now();
-        self.decoders().begin(events);
+        if let Some(mut decoders) = self.free_decoders() {
+            decoders.begin(events);
+        }
         match &mut self.vad {
             Some(vad) => vad.reset(),
             None if self.vad_failed => {}
@@ -283,22 +310,37 @@ impl Transcriber {
     }
 
     fn unload_idle(&mut self, events: &Sender<Event>) {
-        self.decoders().unload_idle(self.config.idle_unload, events);
+        if let Some(mut decoders) = self.free_decoders() {
+            decoders.unload_idle(self.config.idle_unload, events);
+        }
         if idle(self.last_used, Instant::now(), self.config.idle_unload) {
             self.vad = None;
             self.vad_failed = false;
         }
     }
 
-    /// Starts transcribing `audio`, which holds speech, on a thread of its own; `None` when no
-    /// thread starts.
+    /// Starts transcribing `audio`, which holds speech, on a thread of its own; `None` while a
+    /// cancelled command's is still alive, or when no thread starts.
     fn decode(&mut self, audio: &[i16], events: &Sender<Event>) -> Option<Decoding> {
         self.last_used = Instant::now();
+        if self.decoding() {
+            return None;
+        }
+        drop(self.free_decoders());
         let (decoders, audio, events) = (self.decoders.clone(), audio.to_vec(), events.clone());
         thread::Builder::new()
             .name("nyx-voice-early".into())
             .spawn(move || lock(&decoders).transcribe(&audio, &events))
             .ok()
+    }
+}
+
+impl Drop for Transcriber {
+    /// A stopped engine leaves no decoding inside the model files; each ends within seconds.
+    fn drop(&mut self) {
+        while self.decoding() {
+            thread::sleep(SEDA_POLL);
+        }
     }
 }
 
@@ -312,6 +354,14 @@ impl Decoders {
         if !self.warned {
             self.warned = true;
             let _ = events.send(Event::Error(error));
+        }
+    }
+
+    /// Off frees the VRAM right away for whatever asked for the GPU.
+    fn switch_gpu(&mut self, gpu: bool) {
+        self.server.gpu = gpu;
+        if !gpu {
+            self.server.stop();
         }
     }
 
@@ -551,12 +601,7 @@ pub fn run(
             }
             Input::Gpu(gpu) => {
                 if let Some(transcriber) = &mut engine.transcriber {
-                    let server = &mut transcriber.decoders().server;
-                    server.gpu = gpu;
-                    // Frees the VRAM right away for whatever asked for the GPU.
-                    if !gpu {
-                        server.stop();
-                    }
+                    transcriber.switch_gpu(gpu);
                 }
             }
             Input::Stop => break,
@@ -1032,6 +1077,35 @@ mod tests {
             slowest = slowest.max(started.elapsed());
         }
         slowest
+    }
+
+    /// Every call here is made on the engine's thread, which must keep taking audio while a server
+    /// that hangs still holds a cancelled command's decoding.
+    #[test]
+    fn a_hung_decoding_blocks_nothing_and_stays_the_only_one() {
+        let nowhere = std::env::temp_dir().join("nyx-no-models-here");
+        let mut transcriber = Transcriber::new(CommandAsr::under(&nowhere));
+        let (events, _received) = mpsc::channel();
+        let (locked, hangs) = mpsc::channel();
+        let (release, hung) = mpsc::channel::<()>();
+        let decoders = transcriber.decoders.clone();
+        let old = thread::spawn(move || {
+            let _held = lock(&decoders);
+            let _ = locked.send(());
+            let _ = hung.recv();
+        });
+        hangs.recv().expect("decoding");
+        transcriber.begin(&events);
+        transcriber.unload_idle(&events);
+        transcriber.switch_gpu(false);
+        assert!(transcriber.decode(&[0; FRAME], &events).is_none());
+        assert!(transcriber.free_decoders().is_none(), "still hung");
+        release.send(()).expect("hung");
+        old.join().expect("ends");
+        let server_on = transcriber.free_decoders().map(|d| d.server.gpu);
+        assert_eq!(server_on, Some(false), "the switch is not lost");
+        let next = transcriber.decode(&[0; FRAME], &events).expect("decodes");
+        assert_eq!(next.join().expect("ends"), None);
     }
 
     #[test]

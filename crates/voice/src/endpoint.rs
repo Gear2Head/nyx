@@ -55,8 +55,8 @@ pub struct Early {
 
 impl Early {
     /// Takes one more frame of a command speech has begun in and answers whether the command is
-    /// over. `decode` starts transcribing what was heard so far; `None` means it cannot, and then,
-    /// as when it hears no words, the short pause ends the command.
+    /// over. `decode` starts transcribing what was heard so far; while it answers `None` it is
+    /// asked again, and only the long pause ends the command. Hearing no words ends it at once.
     pub fn over(
         &mut self,
         speaking: bool,
@@ -85,16 +85,13 @@ impl Early {
                 }
             }
         }
-        if let State::Nothing = self.state {
-            match decode() {
-                Some(thread) => {
-                    self.state = State::Decoding {
-                        thread,
-                        stale: false,
-                    }
-                }
-                None => return true,
-            }
+        if let State::Nothing = self.state
+            && let Some(thread) = decode()
+        {
+            self.state = State::Decoding {
+                thread,
+                stale: false,
+            };
         }
         self.quiet >= LONG_PAUSE
     }
@@ -116,13 +113,6 @@ impl Early {
             State::Decoding { thread, .. } => thread.join().ok().flatten(),
             _ => None,
         }
-    }
-}
-
-impl Drop for Early {
-    /// A dropped command's decoding ends before the next one asks for the recognizers.
-    fn drop(&mut self) {
-        self.join();
     }
 }
 
@@ -208,28 +198,38 @@ mod tests {
     }
 
     #[test]
-    fn without_words_or_a_recognizer_the_short_pause_ends_it() {
+    fn without_words_the_short_pause_ends_it() {
         let mut early = Early::default();
         assert_eq!(silence(&mut early, ""), 2);
         assert_eq!(text(early).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn a_busy_recognizer_is_asked_again_and_cuts_no_sentence_short() {
         let mut early = Early::default();
-        assert!(early.over(false, &whole(), || None));
+        for _ in 0..5 {
+            assert!(!early.over(false, &whole(), || None));
+        }
+        assert_eq!(silence(&mut early, "müziği çal"), 2);
+        assert_eq!(text(early).as_deref(), Some("müziği çal"));
+        let mut early = Early::default();
+        let ended = (1..=100).find(|_| early.over(false, &whole(), || None));
+        assert_eq!(ended, Some(LONG_PAUSE / FRAME));
         assert_eq!(text(early), None);
     }
 
     #[test]
-    fn a_dropped_command_leaves_no_decoding_behind() {
-        let done = Arc::new(());
-        let held = done.clone();
+    fn dropping_a_command_does_not_wait_for_its_decoding() {
+        let (release, hung) = std::sync::mpsc::channel::<()>();
         let mut early = Early::default();
         early.over(false, &whole(), || {
             Some(thread::spawn(move || {
-                thread::sleep(std::time::Duration::from_millis(50));
-                drop(held);
+                let _ = hung.recv();
                 None
             }))
         });
+        // A drop that waited would never come back.
         drop(early);
-        assert_eq!(Arc::strong_count(&done), 1);
+        release.send(()).expect("still decoding");
     }
 }
