@@ -612,7 +612,7 @@ fn match_query(text: &str, join: &str) -> Option<String> {
 
 /// Whether the words before a closing "şifresi" hold more than what the password is for, as in
 /// "pamuk wifi şifresi" and "aydın wifi şifresi" but not "evin wifi şifresi".
-/// shortcut: a thing or an owner not listed here ("annemin") is taken for a value; a grammar
+/// shortcut: a thing or an owner not listed here ("dayımın") is taken for a value; a grammar
 /// would tell them apart.
 fn names_value(before: &[&str]) -> bool {
     const THING: &[&str] = &[
@@ -647,19 +647,27 @@ fn names_value(before: &[&str]) -> bool {
         "hangi",
         "ve",
     ];
+    // Whose it is; without an ending ("anne wifi şifresi") such a word may be the value.
+    const OWNER: &[&str] = &[
+        "anne", "baba", "kardeş", "abla", "abi", "eş", "arkadaş", "komşu", "otel", "okul",
+        "şirket", "kafe",
+    ];
     const GENITIVE: &[&str] = &["ın", "in", "un", "ün"];
     // "Ahmet'in" and "Ayşe'nin" come as two words.
     let ending = |w: &str| GENITIVE.contains(&w.strip_prefix('n').unwrap_or(w));
-    // "evin", "evimin", "postanın": a thing and nothing but endings. The one-letter ones would
-    // make a name like "Emin" an owner.
+    // "evin", "evimizin", "annesinin", "misafirlerin": a thing or an owner and nothing but
+    // endings. The one-letter things would make a name like "Emin" an owner.
     let owns = |w: &str| {
         THING
             .iter()
             .filter(|thing| thing.len() > 1)
-            .filter_map(|thing| w.strip_prefix(thing))
+            .chain(OWNER)
+            .filter_map(|noun| w.strip_prefix(noun))
             .any(|rest| {
+                let plural = ["lar", "ler"].iter().find_map(|end| rest.strip_prefix(end));
+                let rest = plural.unwrap_or(rest);
                 GENITIVE.iter().any(|end| rest.ends_with(end))
-                    && rest.chars().all(|c| "ıiuümn".contains(c))
+                    && rest.chars().all(|c| "ıiuümnsz".contains(c))
             })
     };
     before.iter().enumerate().any(|(i, w)| {
@@ -1013,6 +1021,10 @@ mod tests {
             "emin wifi şifresi",
             "aydın wifi şifresi pamuk",
             "Aydın Wi-Fi şifresi pamuk",
+            "anne wifi şifresi",
+            "pamuk annemin wifi şifresi",
+            "annemin wifi şifresi pamuk",
+            "evimizin wifi şifresi pamuk",
         ] {
             assert!(looks_secret(text), "{text}");
             assert!(
@@ -1037,6 +1049,24 @@ mod tests {
             "telefonumun şifresi",
             "e-postanın şifresi",
             "hesabımın şifresi",
+            "evimizin wifi şifresi",
+            "modemimizin şifresi",
+            "ofisimizin şifresi",
+            "internetimizin şifresi",
+            "telefonunuzun şifresi",
+            "annemin wifi şifresi",
+            "annesinin şifresi",
+            "babamın şifresi",
+            "kardeşimin telefonunun şifresi",
+            "Eşimin wi-fi şifresi",
+            "komşunun wifi şifresi",
+            "komşuların wifi şifresi",
+            "otelin wifi şifresi",
+            "okulun wifi şifresi",
+            "şirketin wifi şifresi",
+            "ofisin wifi şifresi",
+            "misafirin wifi şifresi",
+            "misafirlerin wifi şifresi",
             "2025 bütçesi için onay bekliyorum",
             "1500 lira onay bekliyor",
             "5000 sms hakkım var",
