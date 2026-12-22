@@ -1,8 +1,9 @@
 //! Requests of several steps ("ışığı kapat, sonra sisteme bak ve söyle"): the cloud thread runs
 //! [`nyx_agent`]'s loop with the cloud model the user chose and the tools below, and no others.
-//! Reading tools look at the time, the system, the memory and what plays; changing ones are the
-//! light, screen brightness, media and volume commands, each checked through [`guess::checked`]
-//! like any model's answer and run by [`command::run`] on the main thread, as a spoken one is.
+//! Reading tools look at the time, the system, the memory, file names and what plays; changing
+//! ones are the file, light, screen brightness, media and volume commands, each checked through
+//! [`guess::checked`] like any model's answer and run by [`command::run`] on the main thread, as
+//! a spoken one is.
 //! Kübra, screen tasks and shutdown are listed as forbidden and never run. A new sentence, "dur"
 //! or the listen button stops a task between steps.
 
@@ -29,7 +30,8 @@ use crate::{
 static LIVE: AtomicU64 = AtomicU64::new(0);
 /// Tickets of the commands a task runs, far above the voice's own, so a late result never shows
 /// as the answer to something the user said.
-static STEPS: AtomicU64 = AtomicU64::new(1 << 62);
+static STEPS: AtomicU64 = AtomicU64::new(FIRST_STEP);
+const FIRST_STEP: u64 = 1 << 62;
 /// How long a command on its own thread may take.
 const STEP_WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(50);
@@ -65,6 +67,36 @@ const TOOLS: &[(&str, Class, &str, &str)] = &[
         Class::Read,
         "şu an çalan şarkı; girdi boş",
         "Çalan şarkıya bakılıyor…",
+    ),
+    (
+        "dosya_bul",
+        Class::Read,
+        "kullanıcının eklediği klasörlerde dosya ya da klasör arar, yalnızca yolunu söyler; girdi adı",
+        "Dosyalara bakılıyor…",
+    ),
+    (
+        "file.open",
+        Class::Change,
+        "dosyayı aç; girdi yeri ve adı",
+        "Dosya açılıyor…",
+    ),
+    (
+        "folder.open",
+        Class::Change,
+        "klasörü aç; girdi yeri ve adı",
+        "Klasör açılıyor…",
+    ),
+    (
+        "file.create",
+        Class::Change,
+        "boş dosya oluştur; girdi yeri ve adı (\"src içinde notlar.md\")",
+        "Dosya oluşturuluyor…",
+    ),
+    (
+        "folder.create",
+        Class::Change,
+        "klasör oluştur; girdi yeri ve adı (\"masaüstünde raporlar\")",
+        "Klasör oluşturuluyor…",
     ),
     ("light.on", Class::Change, "ışığı aç", "Işık açılıyor…"),
     (
@@ -208,6 +240,11 @@ pub fn cancel() {
     WAIT.take();
 }
 
+/// Whether `ticket` is a task's command, whose result a model reads.
+pub fn is_step(ticket: u64) -> bool {
+    ticket >= FIRST_STEP && ticket != crate::voice::TIMED
+}
+
 /// The task of `ticket` ended.
 pub fn end(ticket: u64) {
     if LIVE
@@ -347,6 +384,7 @@ impl Tool for HubTool {
                 let query = input.to_owned();
                 on_main(self.ticket, move || recall(&query))
             }
+            (Class::Read, "dosya_bul") => crate::paths::look_up(input),
             (Class::Read, "calan") => on_main(self.ticket, playing),
             (Class::Change, name) => {
                 let action = action(name, input).ok_or(NOT_ALLOWED)?;

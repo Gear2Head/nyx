@@ -45,6 +45,8 @@ pub struct HubPrefs {
     /// Whether Nyx remembers what is told and said, in a file on this computer; off unless the
     /// user chooses.
     pub memory: bool,
+    /// The folders spoken file commands may look and make things in; none until the user adds one.
+    pub folders: Vec<PathBuf>,
     /// The Client ID of the user's own Spotify app; empty until given. Not a secret.
     pub spotify: String,
 }
@@ -61,6 +63,7 @@ impl Default for HubPrefs {
             cloud: crate::cloud::Provider::Off,
             command_log: false,
             memory: false,
+            folders: Vec::new(),
             spotify: String::new(),
         }
     }

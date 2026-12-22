@@ -26,7 +26,7 @@ use crate::{
     cloud,
     command::{self, Action, Outcome},
     commands_log::{self, Tier},
-    guess, island, memory,
+    guess, island, memory, paths,
     settings::HubPrefs,
     site, timer,
 };
@@ -137,6 +137,8 @@ struct Speech {
     sites: Option<BTreeMap<String, String>>,
     /// The question Nyx asked and waits to have answered, if any.
     dialog: Option<Dialog>,
+    /// The files or folders the open question is about; the answer picks one here, not in the cloud.
+    choice: Option<paths::Choice>,
 }
 
 thread_local! {
@@ -159,8 +161,10 @@ pub fn start(prefs: PathBuf) {
         cloud: provider,
         command_log,
         memory,
+        folders,
         ..
     } = HubPrefs::load(&prefs);
+    paths::set_roots(folders);
     commands_log::set_on(command_log);
     memory::set_on(memory);
     with(|s| {
@@ -774,6 +778,11 @@ fn respond(text: &str, by: Trigger) {
         commands_log::record(text, Tier::Site, std::slice::from_ref(&action));
         return act(action, SITE_REPLY.to_owned());
     }
+    if let Some(wish) = paths::heard(text) {
+        let action = Action::Path(wish);
+        commands_log::record(text, Tier::Rule, std::slice::from_ref(&action));
+        return act(action, String::new());
+    }
     // The rules missed: the local model gets a try, then the cloud if the user turned it on,
     // and `why` is the answer if they miss too. Joined commands and questions go to the cloud
     // at once, as the local model only maps one command.
@@ -1022,6 +1031,7 @@ fn end_dialog() {
 fn ask_user(text: &str, question: &str) {
     let dialog = with(|s| {
         s.dialog = next_dialog(s.dialog.take(), text);
+        s.choice = None;
         s.dialog.is_some()
     });
     if !dialog {
@@ -1031,6 +1041,23 @@ fn ask_user(text: &str, question: &str) {
     // Not timed: the pill stays up until the listen replaces it.
     show(NyxState::Listening, question, false);
     crate::speech::say(question);
+    wait_for_question(0, false);
+}
+
+/// Asks which file or folder was meant. The question names paths, so neither the memory nor the
+/// cloud gets it or its answer.
+fn ask_choice(choice: paths::Choice) {
+    let question = choice.question();
+    let dialog = with(|s| {
+        s.dialog = next_dialog(s.dialog.take(), "");
+        s.choice = Some(choice);
+        s.dialog.is_some()
+    });
+    if !dialog {
+        return show(NyxState::Error, GIVE_UP, true);
+    }
+    show(NyxState::Listening, &question, false);
+    crate::speech::say(&question);
     wait_for_question(0, false);
 }
 
@@ -1100,6 +1127,20 @@ fn follow_up(text: &str) {
         return show(NyxState::Idle, "", false);
     }
     island::said(text);
+    if let Some(choice) = with(|s| s.choice.take()) {
+        let refused = ["hayır", "hiçbiri"].contains(&nyx_intent::normalize(text).as_str());
+        return match choice.pick(text) {
+            Some(wish) => {
+                end_dialog();
+                act(Action::Path(wish), String::new());
+            }
+            None if refused => {
+                end_dialog();
+                show(NyxState::Idle, "", false);
+            }
+            None => ask_choice(choice),
+        };
+    }
     memory::episode(Role::User, text);
     let Some((said, asked)) = with(|s| s.dialog.as_ref().map(|d| (d.said.clone(), d.asked))) else {
         return;
@@ -1251,6 +1292,10 @@ pub fn finish(ticket: u64, result: Result<String, String>) {
     };
     if ticket != TIMED && with(|s| s.ticket) != ticket {
         return;
+    }
+    // A timer's command has nobody waiting to answer, so its question is only shown.
+    if let Some(choice) = paths::choice(ticket).filter(|_| ticket != TIMED) {
+        return ask_choice(choice);
     }
     match result {
         Ok(reply) => show(NyxState::Happy, &reply, true),
@@ -2075,6 +2120,26 @@ mod tests {
         helped(4, Ok(Some(cloud::Help::Ask("Hangi renk?".into()))));
         assert_eq!(mood(), Some(NyxState::Error), "gave up");
         assert!(with(|s| s.dialog.is_none()));
+        reset();
+    }
+
+    #[test]
+    fn an_answer_about_files_stays_here_and_is_asked_again_at_most_once() {
+        reset();
+        ask_choice(paths::Choice::sample());
+        assert_eq!(mood(), Some(NyxState::Listening), "the question is up");
+        follow_up("bilmem ki");
+        assert_eq!(with(|s| s.dialog.as_ref().map(|d| d.asked)), Some(2));
+        follow_up("bilmem ki");
+        assert_eq!(mood(), Some(NyxState::Error), "gave up");
+        assert!(
+            with(|s| s.dialog.is_none() && s.guess.is_none()),
+            "nothing went to a model"
+        );
+        ask_choice(paths::Choice::sample());
+        follow_up("hayır");
+        assert_eq!(mood(), None);
+        assert!(with(|s| s.dialog.is_none() && s.choice.is_none()));
         reset();
     }
 

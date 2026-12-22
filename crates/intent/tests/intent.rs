@@ -617,3 +617,38 @@ fn corpus() {
     assert!(hit * 10 >= pos * 9, "accuracy {hit}/{pos}");
     assert_eq!(fp, 0);
 }
+
+#[test]
+fn file_commands_carry_what_was_said() {
+    for (said, intent, query) in [
+        (
+            "src içindeki dashboard css dosyasını aç",
+            "file.open",
+            "src içindeki dashboard css",
+        ),
+        ("nyx klasörünü açar mısın", "folder.open", "nyx"),
+        (
+            "masaüstünde raporlar klasörü oluştur",
+            "folder.create",
+            "masaüstünde raporlar",
+        ),
+        (
+            "masaüstünde raporlar adında bir klasör aç",
+            "folder.create",
+            "masaüstünde raporlar",
+        ),
+        (
+            "src içinde notlar md dosyası oluştur",
+            "file.create",
+            "src içinde notlar md",
+        ),
+    ] {
+        let m = t().match_text(said).unwrap_or_else(|| panic!("{said}"));
+        assert_eq!(m.intent, intent, "{said}");
+        assert_eq!(m.slots["query"], Slot::Text(query.into()), "{said}");
+    }
+    assert_eq!(intent("notlar klasörü oluşturma"), None);
+    assert_eq!(intent("notlar dosyasını açma"), None);
+    assert_eq!(intent("notlar dosyasını sil"), None);
+    assert_eq!(intent("dosya gezgini aç").as_deref(), Some("app.open"));
+}
