@@ -835,6 +835,7 @@ fn respond(text: &str, by: Trigger) {
         }
         Some(Err(command::WHICH_LIST)) => {
             memory::episode(Role::User, text);
+            outdate();
             return ask_user(text, command::WHICH_LIST);
         }
         // An empty answer is the quiet drop; see [`missed`].
@@ -852,7 +853,7 @@ fn respond(text: &str, by: Trigger) {
         return missed(text, why);
     }
     let aliases = sites();
-    if let Some(url) = site_heard(text, &aliases) {
+    if let Some(url) = site::heard(text, &aliases) {
         if why.is_empty() {
             memory::episode(Role::User, text);
         }
@@ -896,6 +897,14 @@ fn respond(text: &str, by: Trigger) {
     }
 }
 
+/// A model still at an older sentence must not answer into the question about to be asked.
+fn outdate() {
+    with(|s| {
+        s.ticket += 1;
+        s.guess = None;
+    });
+}
+
 /// Does what [`crate::watch`] takes, under a ticket of its own; `None` when it is not for it.
 fn watched(text: &str) -> Option<Outcome> {
     let ticket = with(|s| s.ticket) + 1;
@@ -918,18 +927,6 @@ fn perhaps(text: &str) -> Option<(Action, String, String)> {
         reply.unwrap_or_else(|| "Tamam.".to_owned()),
         repair.text,
     ))
-}
-
-/// The site `text` asks for, also when its name was written by ear.
-fn site_heard(text: &str, aliases: &BTreeMap<String, String>) -> Option<String> {
-    site::heard(text, aliases).or_else(|| {
-        let repairs = with(|s| {
-            let intents = s.intents.get_or_insert_with(Intents::builtin);
-            intents.repairs(text, &site::names(aliases))
-        });
-        let mut sure = repairs.iter().filter(|r| r.sure);
-        sure.find_map(|r| site::heard(&r.text, aliases))
-    })
 }
 
 /// A rule's command and its reply, or why it is refused; `None` when no rule matches.
@@ -1339,7 +1336,12 @@ fn kubra_waits() -> bool {
 
 fn end_dialog() {
     FOLLOW.with(Timer::stop);
-    with(|s| s.dialog = None);
+    // A sentence asked about and not agreed to is logged too, so "Düzelt" can mend it.
+    if let Some(dialog) = with(|s| s.dialog.take())
+        && dialog.confirm.is_some()
+    {
+        commands_log::record(&dialog.said, Tier::None, &[]);
+    }
 }
 
 /// The cloud needs more to go on: asks `question` aloud, then listens for the answer. After the
@@ -1367,6 +1369,7 @@ fn ask_user(text: &str, question: &str) {
 
 /// Asks whether `meant` is what the user said, and runs `action` only on a yes.
 fn ask_whether(text: &str, meant: &str, action: Action, reply: String) {
+    outdate();
     ask_user(
         text,
         &format!(
@@ -1392,26 +1395,20 @@ fn ask_word(text: &str) -> &'static str {
     }
 }
 
-/// Whether `text` says yes, no, or something else; more than three words are a sentence of their
-/// own ("sesi biraz aç, olur mu"), and a yes comes first.
+/// Whether `text` is only a yes or only a no; any word more makes it a sentence of its own
+/// ("tamam sesi kıs", "olur mu").
 fn agrees(text: &str) -> Option<bool> {
-    let folded = nyx_intent::fold(text);
-    if folded.split(' ').count() > 3 {
-        return None;
-    }
-    let first = folded.split(' ').next().unwrap_or_default();
-    let said = |words: &[&str]| folded.split(' ').any(|w| words.contains(&w));
-    if said(&["hayir", "yok", "degil", "istemiyorum", "yanlis"]) {
-        Some(false)
-    } else if [
+    const YES: &[&str] = &[
         "evet", "aynen", "olur", "tamam", "dogru", "tabii", "tabi", "he", "hihi",
-    ]
-    .contains(&first)
-    {
-        Some(true)
-    } else {
-        None
-    }
+    ];
+    const NO: &[&str] = &["hayir", "yok", "degil", "istemiyorum", "yanlis", "demedim"];
+    const FILLER: &[&str] = &["lutfen", "oyle", "onu", "bunu", "dedim", "ya", "nyx"];
+    let folded = nyx_intent::fold(text);
+    let said = |list: &[&str]| folded.split(' ').any(|w| list.contains(&w));
+    let only = folded
+        .split(' ')
+        .all(|w| [YES, NO, FILLER].iter().any(|list| list.contains(&w)));
+    (only && (said(YES) || said(NO))).then(|| !said(NO))
 }
 
 /// Asks which file or folder was meant. The question names paths, so neither the memory nor the
@@ -1482,8 +1479,8 @@ fn no_answer() {
     if with(|s| !s.dialog.as_ref().is_some_and(|d| d.listening)) {
         return;
     }
+    end_dialog();
     with(|s| {
-        s.dialog = None;
         if let Some(voice) = &s.voice {
             voice.cancel();
         }
@@ -1538,19 +1535,21 @@ fn follow_up(text: &str) {
         };
     }
     // "Işıkları pembe yap mı dedin?": a yes runs it, and anything but a no is a new sentence.
-    if let Some((said, (action, reply))) = with(|s| {
-        let dialog = s.dialog.as_mut()?;
-        Some((dialog.said.clone(), dialog.confirm.take()?))
-    }) {
+    if with(|s| s.dialog.as_ref().is_some_and(|d| d.confirm.is_some())) {
+        let agreed = agrees(text);
+        if agreed == Some(true)
+            && let Some(dialog) = with(|s| s.dialog.take())
+            && let Some((action, reply)) = dialog.confirm
+        {
+            FOLLOW.with(Timer::stop);
+            island::said(text);
+            ran(&dialog.said, &action);
+            return act(action, reply);
+        }
         end_dialog();
-        return match agrees(text) {
-            Some(true) => {
-                island::said(text);
-                ran(&said, &action);
-                act(action, reply);
-            }
-            Some(false) => show(NyxState::Idle, "", false),
+        return match agreed {
             None => respond(text, Trigger::Listen),
+            _ => show(NyxState::Idle, "", false),
         };
     }
     // "kedi1234" is a password only beside "Şifre nedir?": not kept, logged or sent.
@@ -2138,7 +2137,8 @@ mod tests {
         );
         follow_up("Hayır.");
         assert!(with(|s| s.dialog.is_none()));
-        assert_eq!(commands_log::recorded(), [], "a no runs nothing");
+        let missed = [("Vışılır pembe yap.".into(), Tier::None)];
+        assert_eq!(commands_log::recorded(), missed, "a no runs nothing");
         respond("Vışılır pembe yap.", Trigger::Listen);
         commands_log::recorded();
         follow_up("Evet.");
@@ -2151,14 +2151,29 @@ mod tests {
         respond("Vışılır pembe yap.", Trigger::Listen);
         commands_log::recorded();
         follow_up("Saat kaç?");
-        assert_eq!(commands_log::recorded(), [("Saat kaç?".into(), Tier::Rule)]);
+        assert_eq!(
+            commands_log::recorded(),
+            [missed[0].clone(), ("Saat kaç?".into(), Tier::Rule)]
+        );
+        // Neither is a question left unanswered lost.
+        respond("Vışılır pembe yap.", Trigger::Listen);
+        with(|s| s.dialog.iter_mut().for_each(|d| d.listening = true));
+        commands_log::recorded();
+        no_answer();
+        assert_eq!(commands_log::recorded(), missed);
         for (text, yes) in [
             ("aynen öyle", Some(true)),
             ("evet değil", Some(false)),
             ("yok", Some(false)),
             ("mavi", None),
+            ("evet, onu dedim", Some(true)),
+            ("öyle demedim", Some(false)),
             ("sesi aç tamam", None),
-            ("evet ama önce sesi kapat", None),
+            ("tamam sesi kıs", None),
+            ("yok sesi aç", None),
+            ("olur mu", None),
+            ("dedim", None),
+            ("", None),
         ] {
             assert_eq!(agrees(text), yes, "{text}");
         }
@@ -2201,6 +2216,12 @@ mod tests {
         ]);
         commands_log::recorded();
         respond("Sarkat, kaç?", Trigger::Listen);
+        // The log keeps what was heard, so a wrong correction can be mended there.
+        assert_eq!(
+            commands_log::recorded(),
+            [("Sarkat, kaç?".into(), Tier::Rule)]
+        );
+        respond("saat kaç", Trigger::Listen);
         assert_eq!(commands_log::recorded(), [("saat kaç".into(), Tier::Rule)]);
         // What no rule takes does nothing more for being written in, and a correction is used once.
         for text in ["Bulu tut kapat.", "Zurna."] {
@@ -2228,11 +2249,53 @@ mod tests {
         for text in ["Bu lütutu kapat", "Bulu tut, kapat", "Fifi kapat"] {
             assert!(rules(text).1.is_none(), "{text}");
         }
+    }
+
+    #[test]
+    fn an_ordinary_sentence_opens_searches_and_asks_nothing() {
         let mine = site::default_aliases();
-        let instagram = Some("https://www.instagram.com/".to_owned());
-        assert_eq!(site_heard("İnstagıramı aç", &mine), instagram);
-        assert_eq!(site_heard("Sistemi aç", &mine), None);
-        assert_eq!(site_heard("İnstagıramı kapat", &mine), None);
+        for text in [
+            "Kitabı aç.",
+            "Kitaba geç.",
+            "Bu kitabı aç",
+            "Tivi aç",
+            "Teyzeyi getir",
+            "Sistemi aç",
+            "Resmi göster",
+            "Kapıyı aç",
+            "Camı aç",
+            "Kapıyı çal.",
+            "Kapının zilini çal",
+            "Gitarı çal",
+            "Baştan çal",
+            "Hoparlörden çal",
+            "Daha yüksek çal",
+            "Güzel bir şeyler çal",
+        ] {
+            assert!(rules(text).1.is_none(), "{text}");
+            assert_eq!(site::heard(text, &mine), None, "{text}");
+            assert!(perhaps(text).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_late_answer_to_an_older_sentence_leaves_the_question_alone() {
+        for (text, confirms) in [("Vışılır pembe yap", true), ("Çalma listemi çal", false)] {
+            reset();
+            with(|s| {
+                s.ticket += 1;
+                s.guess = Some((s.ticket, "eski".into(), "ışığı aç".into()));
+            });
+            let old = with(|s| s.ticket);
+            respond(text, Trigger::Listen);
+            commands_log::recorded();
+            guessed(old, Ok(Some(Action::Power(true))));
+            helped(old, Ok(Some(cloud::Help::Answer("eski".into()))));
+            assert_eq!(commands_log::recorded(), [], "{text}");
+            let open = with(|s| s.dialog.as_ref().map(|d| d.confirm.is_some()));
+            assert_eq!(open, Some(confirms), "{text}");
+        }
+        reset();
     }
 
     #[test]

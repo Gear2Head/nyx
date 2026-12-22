@@ -4,7 +4,7 @@
 
 use crate::text;
 
-/// Foreign names as the rules write them, and how they sound to a Turkish speller.
+/// Foreign names as the rules write them, all apps and radios, and how they sound to a Turkish speller.
 const NAMES: &[(&str, &[&str])] = &[
     ("bluetooth", &["blutut", "bluetooth"]),
     ("wifi", &["vifi"]),
@@ -22,10 +22,6 @@ const NAMES: &[(&str, &[&str])] = &[
     ("telegram", &["telegram"]),
     ("firefox", &["fayrfoks", "firefox"]),
     ("visual studio code", &["vijual studyo kod"]),
-    ("instagram", &["instagram"]),
-    ("netflix", &["netfliks"]),
-    ("github", &["githab", "github"]),
-    ("twitch", &["tiviç", "tviç"]),
 ];
 /// Words of the light, looked for only as they stand here.
 const LIGHT: &[&str] = &["parlaklığı", "parlaklığını"];
@@ -148,8 +144,8 @@ fn ending(rest: &[char]) -> Option<(&'static str, bool)> {
     }
 }
 
-/// `input` with one misheard name put right, likeliest first. `names` are the user's own, such as
-/// scenes and sites; `known` tells the words a rule may already mean, which are left alone.
+/// `input` with one misheard name put right, likeliest first. `names` are the user's scenes;
+/// `known` tells the words a rule may already mean, which are left alone.
 pub fn repairs(input: &str, names: &[String], known: impl Fn(&str) -> bool) -> Vec<Repair> {
     let words: Vec<String> = text::said(input).into_iter().map(|w| w.0).collect();
     let n = words.len();

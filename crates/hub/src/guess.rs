@@ -558,7 +558,9 @@ fn fits(text: &str, action: &Action) -> bool {
                     .any(|w| w[0] == "wi" && w[1].starts_with("fi"))
         }
         Action::Radio(Wireless::Bluetooth, _) => said(&["bluetoot", "blutut"]),
-        Action::Media(Media::Play) => plays || said(&["devam", "basla", "surdur"]) || word(&["ac"]),
+        // "kapıyı çal" plays nothing
+        Action::Media(Media::Play) => nyx_intent::playback(text)
+            .unwrap_or_else(|| plays || said(&["devam", "basla", "surdur"])),
         Action::Media(Media::Pause) => {
             said(&["durakla", "beklet", "kes", "sus"])
                 || word(&["dur", "durdur", "durdursana", "bekle"])
@@ -820,6 +822,10 @@ mod tests {
                 "Spotify'dan",
                 Action::Search(Site::Spotify, "Spotify".into()),
             ),
+            ("Kapıyı çal.", Action::Media(Media::Play)),
+            ("Kapının zilini çal", Action::Media(Media::Play)),
+            ("Makyaj çal", Action::Media(Media::Play)),
+            ("Kapıyı aç", Action::Media(Media::Play)),
             ("Yarın görüşürüz.", Action::CancelTimers),
             ("ne zaman geliyorsun", Action::Time),
             (
@@ -851,6 +857,8 @@ mod tests {
                 Action::Search(Site::Spotify, "on dakika".into()),
             ),
             ("Bir şeyler çal.", Action::Media(Media::Play)),
+            ("Baştan çal", Action::Media(Media::Play)),
+            ("müziği devam ettirsene", Action::Media(Media::Play)),
             ("oyun modunu başlatsana", Action::Mode(Mode::Game)),
             ("çok gürültülü, kıs şunu", Action::Volume(-10)),
             ("boşver, vazgeçtim", Action::Stop),

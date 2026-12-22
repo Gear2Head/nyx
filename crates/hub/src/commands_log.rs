@@ -128,6 +128,8 @@ thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     /// What the user wrote with "Düzelt", by the normalised words it was heard as.
     static LEARNED: RefCell<HashMap<String, String>> = RefCell::default();
+    /// The correction the latest sentence was taken as, and what was heard.
+    static TAKEN: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
     /// Every sentence handed to [`record`] on this thread, so tests can see what reaches it.
     #[cfg(test)]
     static RECORDED: std::cell::RefCell<Vec<(String, Tier)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -171,9 +173,12 @@ fn keep_learned(corrections: HashMap<String, String>) {
 }
 
 /// What the user wrote as the right command for exactly these words, whatever their case and
-/// punctuation; `None` for any others, and while the log is off.
+/// punctuation; `None` for any others, and while the log is off. Until the next sentence
+/// [`record`] writes `text` for it, as only what was heard can be corrected again.
 pub fn learned(text: &str) -> Option<String> {
-    LEARNED.with_borrow(|all| all.get(&nyx_intent::normalize(text)).cloned())
+    let fixed = LEARNED.with_borrow(|all| all.get(&nyx_intent::normalize(text)).cloned());
+    TAKEN.set(fixed.clone().map(|fixed| (fixed, text.to_owned())));
+    fixed
 }
 
 /// Turns the log on with these corrections.
@@ -196,6 +201,11 @@ pub fn on() -> bool {
 /// Only `respond`, `follow_up` and the answers to their sentences call it, never the raw utterance
 /// events, so nothing said to Kübra or as her code is written.
 pub fn record(text: &str, tier: Tier, actions: &[Action]) {
+    let taken = TAKEN.with_borrow(|taken| {
+        let (fixed, heard) = taken.as_ref()?;
+        (fixed == text).then(|| heard.clone())
+    });
+    let text = taken.as_deref().unwrap_or(text);
     #[cfg(test)]
     RECORDED.with_borrow_mut(|seen| seen.push((text.to_owned(), tier)));
     if let Some(line) = line(on(), false, text, tier, actions, now())
