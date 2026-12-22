@@ -118,7 +118,11 @@ pub fn run(
         // The end is told by itself; only a step that does something is shown.
         if !matches!(step, Step::Done(_) | Step::Fail(_)) {
             overlay.unmark();
-            host.step(done, &describe(&step));
+            let label = match &step {
+                Step::Click { x, y } | Step::Point { x, y, text: None } => uia.label_at(*x, *y),
+                _ => None,
+            };
+            host.step(done, &shown(&step, label.as_deref()));
         }
         match &step {
             Step::Done(answer) => return End::Done(answer.clone()),
@@ -361,6 +365,21 @@ fn ask(
     }
 }
 
+/// The step as the user reads it: with what is clicked or pointed at by name where it has one.
+/// The approval's question does not use that name, as another app chose it.
+fn shown(step: &Step, label: Option<&str>) -> String {
+    match (step, label) {
+        (Step::Click { .. }, Some(label)) => match label.chars().last() {
+            // The noun's ending: "düğmesine", "kutusuna".
+            Some('ı' | 'u') => format!("{label}na tıkla"),
+            Some('i') => format!("{label}ne tıkla"),
+            _ => format!("tıkla: {label}"),
+        },
+        (Step::Point { .. }, Some(label)) => format!("göster: {label}"),
+        _ => describe(step),
+    }
+}
+
 fn describe(step: &Step) -> String {
     match step {
         Step::Click { x, y } => format!("tıkla ({x}, {y})"),
@@ -437,6 +456,27 @@ mod tests {
             End::Done(Some("Disk dolu yazıyor.".into())).told(),
             (true, "Disk dolu yazıyor.".into())
         );
+    }
+
+    #[test]
+    fn a_click_is_told_by_what_it_hits() {
+        let click = Step::Click { x: 3, y: 4 };
+        for (label, text) in [
+            (Some("\"Kaydet\" düğmesi"), "\"Kaydet\" düğmesine tıkla"),
+            (Some("\"Ara\" kutusu"), "\"Ara\" kutusuna tıkla"),
+            (Some("\"Giriş\" bağlantısı"), "\"Giriş\" bağlantısına tıkla"),
+            (Some("\"Belge\""), "tıkla: \"Belge\""),
+            (None, "tıkla (3, 4)"),
+        ] {
+            assert_eq!(shown(&click, label), text);
+        }
+        let point = |text| Step::Point { x: 3, y: 4, text };
+        assert_eq!(
+            shown(&point(None), Some("\"Kaydet\" düğmesi")),
+            "göster: \"Kaydet\" düğmesi"
+        );
+        assert_eq!(shown(&point(Some("Burada".into())), None), "göster: Burada");
+        assert_eq!(shown(&point(None), None), "göster (3, 4)");
     }
 
     #[test]

@@ -8,7 +8,12 @@ use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, GetUserObjectInformationW,
     OpenInputDesktop, UOI_NAME,
 };
-use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationElement};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationElement, UIA_ButtonControlTypeId,
+    UIA_CONTROLTYPE_ID, UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId,
+    UIA_EditControlTypeId, UIA_HyperlinkControlTypeId, UIA_ListItemControlTypeId,
+    UIA_MenuItemControlTypeId, UIA_TabItemControlTypeId,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
     KEYEVENTF_UNICODE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
@@ -24,6 +29,8 @@ use crate::action::{Combo, absolute};
 
 const ES_PASSWORD: i32 = 0x20;
 const WHEEL_DELTA: i32 = 120;
+/// The longest part of an element's name that is shown.
+const MAX_NAME: usize = 40;
 /// The longest the cursor takes to its target, in this many moves.
 pub const GLIDE: Duration = Duration::from_millis(160);
 const GLIDE_MOVES: usize = 9;
@@ -166,7 +173,8 @@ pub fn bring_to_front(w: Win) {
     let _ = unsafe { SetForegroundWindow(w.hwnd) };
 }
 
-/// UI Automation, for the password checks. Needs COM on the calling thread.
+/// UI Automation, for the password checks and the names of what is clicked. Needs COM on the
+/// calling thread.
 pub struct Uia(IUIAutomation);
 
 impl Uia {
@@ -182,6 +190,21 @@ impl Uia {
         // SAFETY: COM call with a plain point.
         let element = unsafe { self.0.ElementFromPoint(POINT { x, y }) };
         not_password(element)
+    }
+
+    /// What the element at a point is called, as `"Kaydet" düğmesi`; `None` without a name and
+    /// for a password field. The name comes from another app: only to be shown.
+    pub fn label_at(&self, x: i32, y: i32) -> Option<String> {
+        // SAFETY: COM calls with a plain point and property reads.
+        unsafe {
+            let element = self.0.ElementFromPoint(POINT { x, y }).ok()?;
+            if element.CurrentIsPassword().ok()?.as_bool() {
+                return None;
+            }
+            let kind = element.CurrentControlType().ok()?;
+            let name = String::from_utf16_lossy(&element.CurrentName().ok()?);
+            label(&name, kind)
+        }
     }
 
     /// Refuses when the keyboard focus is in a password field, by its edit style or UI
@@ -207,6 +230,35 @@ impl Uia {
         // SAFETY: COM call.
         not_password(unsafe { self.0.GetFocusedElement() })
     }
+}
+
+/// An element's name on one line and cut short, in quotes, with the Turkish noun for what it is.
+#[allow(
+    non_upper_case_globals,
+    reason = "the names Windows gives its constants"
+)]
+fn label(name: &str, kind: UIA_CONTROLTYPE_ID) -> Option<String> {
+    let line = name
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let short: String = line.chars().take(MAX_NAME).collect();
+    if short.is_empty() {
+        return None;
+    }
+    let noun = match kind {
+        UIA_ButtonControlTypeId => " düğmesi",
+        UIA_EditControlTypeId => " kutusu",
+        UIA_HyperlinkControlTypeId => " bağlantısı",
+        UIA_MenuItemControlTypeId => " menü öğesi",
+        UIA_TabItemControlTypeId => " sekmesi",
+        UIA_CheckBoxControlTypeId => " onay kutusu",
+        UIA_ListItemControlTypeId => " öğesi",
+        UIA_ComboBoxControlTypeId => " listesi",
+        _ => "",
+    };
+    Some(format!("\"{}\"{noun}", short.trim_end()))
 }
 
 fn not_password(element: windows::core::Result<IUIAutomationElement>) -> Result<(), String> {
@@ -351,6 +403,32 @@ pub fn press(combo: &Combo) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_element_is_called_by_its_name_and_kind() {
+        for (name, kind, expected) in [
+            ("Kaydet", UIA_ButtonControlTypeId, "\"Kaydet\" düğmesi"),
+            (" Ara\r\n...\t", UIA_EditControlTypeId, "\"Ara ...\" kutusu"),
+            (
+                "a\u{1b}[31mb",
+                UIA_TabItemControlTypeId,
+                "\"a [31mb\" sekmesi",
+            ),
+            (
+                "Koyu tema",
+                UIA_CheckBoxControlTypeId,
+                "\"Koyu tema\" onay kutusu",
+            ),
+            ("Belge", UIA_CONTROLTYPE_ID(50030), "\"Belge\""),
+        ] {
+            assert_eq!(label(name, kind).as_deref(), Some(expected));
+        }
+        for none in ["", "  \n", "\u{0}\u{7}"] {
+            assert_eq!(label(none, UIA_ButtonControlTypeId), None);
+        }
+        let long = label(&"ş".repeat(500), UIA_ListItemControlTypeId).unwrap();
+        assert_eq!(long, format!("\"{}\" öğesi", "ş".repeat(MAX_NAME)));
+    }
 
     #[test]
     fn the_cursor_glides_to_its_target_and_slows_down() {
