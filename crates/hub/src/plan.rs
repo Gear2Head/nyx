@@ -58,7 +58,7 @@ const TOOLS: &[(&str, Class, &str, &str)] = &[
     (
         "sistem",
         Class::Read,
-        "işlemci yükü, bellek ve disk doluluğu; girdi boş",
+        "işlemci yükü, bellek ve disk doluluğu, ekran kartı sıcaklığı, pil, internet; girdi boş",
         "Sisteme bakılıyor…",
     ),
     (
