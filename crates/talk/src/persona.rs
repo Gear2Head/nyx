@@ -134,7 +134,12 @@ const SHOTS: &[(&str, &str, &str, bool)] = &[
         "Güzel, evi kahve kokusu sarsın. Yanına kurabiye koy, sohbet uzar.",
         true,
     ),
-    ("Kim uğrayacaktı?", "", "Elif. Öğlene uğrayacaktı.", false),
+    (
+        "O gelecek kişinin adı neydi?",
+        "",
+        "Elif. Öğlene uğrayacaktı.",
+        false,
+    ),
     (
         "Sen gerçek misin?",
         "",
