@@ -31,7 +31,7 @@ use crate::{
     site, timer, weather,
 };
 
-/// How long an answer or a failure stays in the pill.
+/// How long an answer or a failure stays in the pill at least; a long one stays until it was read.
 const SHOW: Duration = Duration::from_secs(3);
 /// How often a relay with no events looks whether the app ends.
 const RELAY_CHECK: Duration = Duration::from_millis(100);
@@ -1844,7 +1844,8 @@ pub(crate) fn occupied() -> bool {
         || crate::kubra::wants_speech()
 }
 
-/// Shows `state` and `line` on the island; `timed` returns to idle after [`SHOW`].
+/// Shows `state` and `line` on the island; `timed` returns to idle after [`SHOW`],
+/// or once a long line was written out and read.
 pub(crate) fn show(state: NyxState, line: &str, timed: bool) {
     with(|s| s.mood = (state != NyxState::Idle).then_some(state));
     island::voice(state, line);
@@ -1854,9 +1855,13 @@ pub(crate) fn show(state: NyxState, line: &str, timed: bool) {
     }
     AFTER.with(|after| {
         if timed {
-            after.start(TimerMode::SingleShot, SHOW, || {
-                show(NyxState::Idle, "", false);
-            });
+            after.start(
+                TimerMode::SingleShot,
+                SHOW.max(island::reading(line)),
+                || {
+                    show(NyxState::Idle, "", false);
+                },
+            );
         } else {
             after.stop();
         }

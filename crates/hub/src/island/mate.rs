@@ -30,12 +30,18 @@ use super::{
     NOTE, front, girl,
     girl::Sprite,
     layered::{self, Event, Layered},
+    typing::Typing,
 };
 use crate::{platform, settings::MateSpot};
 
-/// Her window in DIP: room for the voice pill, the bubbles over her head and her 128 DIP frame at
-/// the bottom, so she sits just under the island.
-pub const SIZE: (f32, f32) = (216.0, 290.0);
+/// Her place in DIP: the bubbles over her head and her 128 DIP frame at the bottom. Where the user
+/// left her counts for this box, which stays whole on screen.
+const SEAT: (f32, f32) = (216.0, 290.0);
+/// The tallest voice pill and a gap. Under the island her place starts below it.
+pub(super) const PILL: f32 = 104.0;
+/// Her window in DIP, whose bottom is her place: under the island it reaches up to the screen's
+/// edge for her fall, elsewhere the bubbles may use the rest of it too.
+pub const SIZE: (f32, f32) = (SEAT.0, SEAT.1 + PILL);
 /// The gap between the lower bubble and the top of her head, in DIP.
 const GAP: f32 = 6.0;
 /// How long she falls, and the share of it before she lands and bounces.
@@ -48,9 +54,15 @@ const CLIMB: Duration = Duration::from_millis(420);
 const STAY: Duration = Duration::from_secs(6);
 /// DIP per pixel of her 64 tier.
 const ZOOM: f32 = 2.0;
-/// The most of what was said and of the answer a bubble shows, in characters.
-pub(super) const MAX_SAID: usize = 60;
-pub(super) const MAX_REPLY: usize = 90;
+/// The most of what was said and of the answer a bubble takes, in characters: as much as is spoken.
+pub(super) const MAX_SAID: usize = 300;
+pub(super) const MAX_REPLY: usize = 600;
+/// The width of a bubble's text in DIP, as in `nyx_mate.slint`: 200 without its 8 px on each side.
+const TEXT_WIDTH: f32 = 184.0;
+/// The time between two steps of the text that is written.
+const WRITE: Duration = Duration::from_millis(40);
+/// How often she looks whether she still speaks before she leaves.
+const SPEAKING: Duration = Duration::from_millis(500);
 /// How far the pointer moves, in DIP, before a press on her is a drag and no longer a click.
 const SLOP: f32 = 4.0;
 /// Monitors read at most when looking for hers.
@@ -68,6 +80,11 @@ struct Mate {
     sprite: RefCell<Sprite>,
     /// Her next animation frame.
     frames: Timer,
+    /// What was heard and the answer, as they are written.
+    said: RefCell<Typing>,
+    reply: RefCell<Typing>,
+    /// Runs only while one of them is being written.
+    writing: Timer,
     /// Sends her back once Nyx stayed idle.
     stay: Timer,
     motion: Cell<Option<(Move, Instant)>>,
@@ -136,23 +153,66 @@ fn summons(state: NyxState, girl: bool, covered: bool) -> bool {
     state == NyxState::Listening && girl && !covered
 }
 
-/// How long she waits before she climbs back; only an idle Nyx sends her off.
-fn stay(state: NyxState) -> Option<Duration> {
-    (state == NyxState::Idle).then_some(STAY)
+/// How long she waits before she climbs back; only an idle Nyx sends her off, and not before what
+/// takes `left` was written and read.
+fn stay(state: NyxState, left: Duration) -> Option<Duration> {
+    (state == NyxState::Idle).then_some(STAY.max(left))
 }
 
 /// What a voice state does to her when she may be leaving: whether she still leaves, and whether
 /// she has to fall back down.
 fn turn(leaving: bool, state: NyxState) -> (bool, bool) {
-    match stay(state) {
-        Some(_) => (leaving, false),
-        None => (false, leaving),
+    if state == NyxState::Idle {
+        (leaving, false)
+    } else {
+        (false, leaving)
     }
 }
 
 /// The new text of her answer bubble, or `None` to keep it: a new command clears the old answer.
+/// While she thinks, the bubble's moving dots stand for the line's own.
 fn reply(state: NyxState, line: &str) -> Option<String> {
+    let line = match line.strip_suffix('…') {
+        Some(rest) if state == NyxState::Thinking => rest,
+        _ => line,
+    };
     (state == NyxState::Listening || !line.is_empty()).then(|| cut(line, MAX_REPLY))
+}
+
+/// `text` in lines of at most `columns` characters, broken between words, or inside one longer
+/// than a line. The bubbles' font is as wide for every letter, so a word being written never jumps
+/// to the next line.
+pub(super) fn wrap(text: &str, columns: usize) -> String {
+    let columns = columns.max(1);
+    let mut out = String::with_capacity(text.len());
+    let mut used = 0;
+    for word in text.split_whitespace() {
+        let len = word.chars().count();
+        if used > 0 {
+            if used + 1 + len <= columns {
+                out.push(' ');
+                used += 1;
+            } else {
+                out.push('\n');
+                used = 0;
+            }
+        }
+        for c in word.chars() {
+            if used == columns {
+                out.push('\n');
+                used = 0;
+            }
+            out.push(c);
+            used += 1;
+        }
+    }
+    out
+}
+
+/// The characters a bubble's line holds at `scale`.
+pub(super) fn columns(scale: f32) -> usize {
+    // The little more keeps an exact fit from being rounded down.
+    (TEXT_WIDTH / (8.0 * text_px(scale)) + 0.01) as usize
 }
 
 /// Whether she needs full-screen hooks of her own: only while shown and the island is off.
@@ -246,12 +306,16 @@ pub fn voice(state: NyxState, line: &str) {
         },
         None => return,
     };
+    let now = Instant::now();
+    let columns = columns(mate.layered.scale());
     if state == NyxState::Listening {
-        mate.window.set_user_text("".into());
+        mate.said.borrow_mut().set(String::new(), now);
     }
     if let Some(text) = reply(state, line) {
-        mate.window.set_reply_text(text.into());
+        mate.reply.borrow_mut().set(wrap(&text, columns), now);
     }
+    mate.window.set_thinking(state == NyxState::Thinking);
+    write_in(&mate, Duration::ZERO);
     let shown = mate
         .sprite
         .borrow_mut()
@@ -259,7 +323,12 @@ pub fn voice(state: NyxState, line: &str) {
     animate(&mate, shown);
     let (leaving, back) = turn(mate.leaving.get(), state);
     mate.leaving.set(leaving);
-    match stay(state) {
+    let left = mate
+        .said
+        .borrow()
+        .left(now)
+        .max(mate.reply.borrow().left(now));
+    match stay(state, left) {
         // Already on her way up, she is not sent again.
         Some(wait) if !leaving => mate.stay.start(TimerMode::SingleShot, wait, leave),
         Some(_) => {}
@@ -274,8 +343,33 @@ pub fn voice(state: NyxState, line: &str) {
 /// What was heard, in her upper bubble.
 pub fn said(text: &str) {
     if let Some(mate) = current() {
-        mate.window.set_user_text(cut(text, MAX_SAID).into());
+        let text = wrap(&cut(text, MAX_SAID), columns(mate.layered.scale()));
+        mate.said.borrow_mut().set(text, Instant::now());
+        write_in(&mate, Duration::ZERO);
     }
+}
+
+/// Shows what is written by now of both bubbles, and comes back while more is to come.
+fn write(mate: &Mate) {
+    let now = Instant::now();
+    let (said, reply) = (mate.said.borrow(), mate.reply.borrow());
+    let (said, more_said) = said.shown(now);
+    let (reply, more_reply) = reply.shown(now);
+    mate.window.set_user_text(said.into());
+    mate.window.set_reply_text(reply.into());
+    if more_said || more_reply {
+        write_in(mate, WRITE);
+    }
+}
+
+/// Writes after `wait`. Always from a timer: Slint dates an animation from its last tick, which is
+/// old when a voice event comes, and a bubble that grows would jump to its end.
+fn write_in(mate: &Mate, wait: Duration) {
+    mate.writing.start(TimerMode::SingleShot, wait, || {
+        if let Some(mate) = current() {
+            write(&mate);
+        }
+    });
 }
 
 /// Where the user left her last time, read with the island's other choices.
@@ -324,6 +418,7 @@ fn alone_covered(covered: bool) {
 pub fn dismiss() {
     let Some(mate) = MATE.take() else { return };
     mate.frames.stop();
+    mate.writing.stop();
     mate.stay.stop();
     mate.click.stop();
     mate.watch.take();
@@ -334,28 +429,76 @@ pub fn dismiss() {
     nyx_light::win::trim_memory();
 }
 
-/// Her window's place and its scale: where the user left her, or just under the island on the
-/// primary monitor.
-fn place() -> Result<((i32, i32), f32), String> {
+/// Where she sits: her place's top-left corner and the top of the screen over it, in physical
+/// pixels, and whether that is under the island, whose voice pill the bubbles then stay clear of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Seat {
+    at: (i32, i32),
+    top: i32,
+    home: bool,
+}
+
+impl Seat {
+    /// Her window's corner, how much of its top is over the screen's edge, both in physical pixels,
+    /// and how much of it the bubbles stay out of, in DIP.
+    fn window(self, scale: f32) -> ((i32, i32), i32, f32) {
+        let origin = (self.at.0, self.at.1 - rise(scale));
+        let over = (self.top - origin.1).max(0);
+        let ceiling = if self.home { PILL } else { over as f32 / scale };
+        (origin, over, ceiling)
+    }
+}
+
+/// How far her window reaches over her place, in physical pixels.
+fn rise(scale: f32) -> i32 {
+    layered::pixels(scale, SIZE).1 as i32 - pixels(scale).1
+}
+
+/// Puts her window where `seat` says.
+fn sit(window: &MateWindow, layered: &Layered, seat: Seat) {
+    let (origin, over, ceiling) = seat.window(layered.scale());
+    window.set_ceiling(ceiling);
+    layered.move_to(origin);
+    layered.show_below(over);
+}
+
+/// Her place now, as [`Seat::at`].
+fn seated(mate: &Mate) -> (i32, i32) {
+    let (x, y) = mate.layered.origin();
+    (x, y + rise(mate.layered.scale()))
+}
+
+/// Her place and its scale: where the user left her, or under the island on the primary monitor.
+fn place() -> Result<(Seat, f32), String> {
     let at = AT.with_borrow(Clone::clone);
     let screens = if at.is_some() { screens() } else { Vec::new() };
     if let Some((screen, share)) = home(at.as_ref(), &screens) {
         let scale = super::dpi(screen.monitor) as f32 / 96.0;
-        return Ok((spot(screen.work, pixels(scale), share), scale));
+        let seat = Seat {
+            at: spot(screen.work, pixels(scale), share),
+            top: screen.work.top,
+            home: false,
+        };
+        return Ok((seat, scale));
     }
     let monitor = foreground::primary_monitor();
     let area = foreground::monitor_rect(monitor).ok_or("ekran bulunamadı")?;
     let scale = super::dpi(monitor) as f32 / 96.0;
     let width = pixels(scale).0;
-    Ok((
-        (area.left + (area.right - area.left - width) / 2, area.top),
-        scale,
-    ))
+    let seat = Seat {
+        at: (
+            area.left + (area.right - area.left - width) / 2,
+            area.top + rise(scale),
+        ),
+        top: area.top,
+        home: true,
+    };
+    Ok((seat, scale))
 }
 
-/// Her window in physical pixels at `scale`.
+/// Her place in physical pixels at `scale`.
 fn pixels(scale: f32) -> (i32, i32) {
-    let (w, h) = layered::pixels(scale, SIZE);
+    let (w, h) = layered::pixels(scale, SEAT);
     (w as i32, h as i32)
 }
 
@@ -422,13 +565,13 @@ fn grabbed() {
     let Some(mate) = current() else { return };
     let grab = pointer().map(|pointer| Grab {
         pointer,
-        origin: mate.layered.origin(),
+        origin: seated(&mate),
         moved: false,
     });
     mate.grab.set(grab);
 }
 
-/// Her window follows the pointer once it left the slop, kept whole on the work area of the
+/// She follows the pointer once it left the slop, her place kept whole on the work area of the
 /// monitor under it.
 fn dragged() {
     let Some(mate) = current() else { return };
@@ -445,8 +588,12 @@ fn dragged() {
     let size = size(&mate);
     let wanted = (grab.origin.0 + dx, grab.origin.1 + dy);
     let work = screen.work;
-    mate.layered
-        .move_to(spot(work, size, share(work, size, wanted)));
+    let seat = Seat {
+        at: spot(work, size, share(work, size, wanted)),
+        top: work.top,
+        home: false,
+    };
+    sit(&mate.window, &mate.layered, seat);
 }
 
 /// The press ended, or was taken away; a drag is kept for the next time she comes down.
@@ -456,7 +603,7 @@ fn dropped() {
     let Some(screen) = pointer().filter(|_| moved).and_then(screen_at) else {
         return;
     };
-    let share = share(screen.work, size(&mate), mate.layered.origin());
+    let share = share(screen.work, size(&mate), seated(&mate));
     keep(Some(MateSpot {
         screen: screen.name,
         share,
@@ -495,8 +642,8 @@ fn reset() {
     mate.clicks.set(clicks);
     mate.click.stop();
     keep(None);
-    if let Ok((origin, _)) = place() {
-        mate.layered.move_to(origin);
+    if let Ok((seat, _)) = place() {
+        sit(&mate.window, &mate.layered, seat);
     }
 }
 
@@ -512,8 +659,8 @@ fn size(mate: &Mate) -> (i32, i32) {
 }
 
 fn summon() -> Result<Rc<Mate>, String> {
-    let (origin, scale) = place()?;
-    let layered = Layered::mate(scale, origin, SIZE, on_event)?;
+    let (seat, scale) = place()?;
+    let layered = Layered::mate(scale, seat.at, SIZE, on_event)?;
     let window = platform::island(layered.clone(), MateWindow::new).map_err(|e| e.to_string())?;
     // Surprised as she drops, then she listens.
     let (mut sprite, sheet) =
@@ -521,23 +668,29 @@ fn summon() -> Result<Rc<Mate>, String> {
     fit(&window, &sprite, layered.scale());
     window.set_sheet(sheet);
     let shown = sprite.show(MateState::Listening, Instant::now());
+    let calm = !nyx_light::win::animations_enabled();
+    window.set_calm(calm);
     window.on_clicked(clicked);
     window.on_grabbed(grabbed);
     window.on_dragged(dragged);
     window.on_dropped(dropped);
     window.on_reset(reset);
     window.show().map_err(|e| e.to_string())?;
-    layered.show_box(SIZE.0, SIZE.1);
+    sit(&window, &layered, seat);
+    let nothing = Typing::new(String::new(), Instant::now());
     let mate = Rc::new(Mate {
         window,
         layered,
         sprite: RefCell::new(sprite),
         frames: Timer::default(),
+        said: RefCell::new(nothing.clone()),
+        reply: RefCell::new(nothing),
+        writing: Timer::default(),
         stay: Timer::default(),
         motion: Cell::new(None),
         leaving: Cell::new(false),
         watch: RefCell::new(None),
-        calm: !nyx_light::win::animations_enabled(),
+        calm,
         grab: Cell::new(None),
         clicks: Cell::new(Clicks::default()),
         click: Timer::default(),
@@ -638,6 +791,10 @@ fn start(mate: &Mate, motion: Move) {
 
 fn leave() {
     let Some(mate) = current() else { return };
+    // The voice may take longer than the reading; she stays until it is done.
+    if crate::speech::speaking() {
+        return mate.stay.start(TimerMode::SingleShot, SPEAKING, leave);
+    }
     if mate.calm {
         dismiss();
     } else {
@@ -701,8 +858,11 @@ mod tests {
     }
 
     #[test]
-    fn only_idle_sends_her_off_after_six_seconds() {
-        assert_eq!(stay(NyxState::Idle), Some(Duration::from_secs(6)));
+    fn only_idle_sends_her_off_after_six_seconds_or_once_the_text_was_read() {
+        let short = Duration::from_secs(2);
+        assert_eq!(stay(NyxState::Idle, short), Some(Duration::from_secs(6)));
+        let long = Duration::from_secs(15);
+        assert_eq!(stay(NyxState::Idle, long), Some(long));
         for state in [
             NyxState::Listening,
             NyxState::Thinking,
@@ -710,7 +870,7 @@ mod tests {
             NyxState::Happy,
             NyxState::Error,
         ] {
-            assert_eq!(stay(state), None, "{state:?}");
+            assert_eq!(stay(state, long), None, "{state:?}");
         }
     }
 
@@ -775,6 +935,11 @@ mod tests {
         );
         assert_eq!(reply(NyxState::Happy, "Tamam."), Some("Tamam.".into()));
         assert_eq!(
+            reply(NyxState::Thinking, "Düşünüyorum…"),
+            Some("Düşünüyorum".into()),
+            "the moving dots stand for the line's own"
+        );
+        assert_eq!(
             reply(NyxState::Idle, ""),
             None,
             "the answer stays while she waits"
@@ -830,6 +995,39 @@ mod tests {
         };
         assert_eq!(share(tiny, size, (7, 7)), (0.5, 0.5));
         assert_eq!(spot(tiny, size, (1.0, 0.0)), (0, 0));
+    }
+
+    #[test]
+    fn her_window_reaches_up_from_her_place_but_not_over_the_screens_edge() {
+        let seat = |y, home| Seat {
+            at: (100, y),
+            top: 0,
+            home,
+        };
+        assert_eq!(seat(104, true).window(1.0), ((100, 0), 0, PILL));
+        assert_eq!(seat(500, false).window(1.0), ((100, 396), 0, 0.0));
+        assert_eq!(
+            seat(0, false).window(1.0),
+            ((100, -104), 104, 104.0),
+            "at the top edge the part above it is not shown nor used"
+        );
+        assert_eq!(seat(0, false).window(1.5), ((100, -156), 156, 104.0));
+    }
+
+    #[test]
+    fn a_bubble_wraps_between_words_and_keeps_every_letter() {
+        assert_eq!(wrap("Işıkları mavi yap", 8), "Işıkları\nmavi yap");
+        assert_eq!(wrap("çokuzunbirkelime ve", 6), "çokuzu\nnbirke\nlime\nve");
+        assert_eq!(wrap("a b", 0), "a\nb");
+        assert_eq!(wrap("  \n ", 10), "");
+        let text = "Salondaki ışıkları yavaşça mora çevirip parlaklığı yüzde kırka indir";
+        for columns in 1..30 {
+            let lines = wrap(text, columns);
+            assert!(lines.lines().all(|l| l.chars().count() <= columns));
+            let bare = |s: &str| s.split_whitespace().collect::<String>();
+            assert_eq!(bare(&lines), bare(text));
+        }
+        assert_eq!([1.0, 1.25, 1.5, 2.0].map(columns), [23, 28, 17, 23]);
     }
 
     #[test]
