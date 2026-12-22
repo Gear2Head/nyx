@@ -117,6 +117,7 @@ pub fn run(
         invalid = false;
         // The end is told by itself; only a step that does something is shown.
         if !matches!(step, Step::Done(_) | Step::Fail(_)) {
+            overlay.unmark();
             host.step(done, &describe(&step));
         }
         match &step {
@@ -133,6 +134,15 @@ pub fn run(
                 }
                 history.push(outcome(model_note(&step, &frame), &before, after.as_ref()));
                 if after.is_some_and(|after| streak.stuck(&step, &before, &after)) {
+                    return stuck();
+                }
+                continue;
+            }
+            // Touches nothing, so nothing is asked and there is nothing to wait for.
+            Step::Point { x, y, text } => {
+                overlay.point(*x, *y, text.as_deref().unwrap_or_default());
+                history.push(model_note(&step, &frame));
+                if streak.stuck(&step, &seen, &seen) {
                     return stuck();
                 }
                 continue;
@@ -186,27 +196,44 @@ pub fn run(
             }
         }
         // Checked again right before the input: the screen may have changed while asking.
-        let checked = guard::environment().and_then(|()| match &step {
-            Step::Click { x, y } | Step::Scroll { x, y, .. } => uia.no_password_at(*x, *y),
-            _ => uia.no_password_focused(),
-        });
-        if let Err(why) = checked {
-            return End::Stopped(why);
+        let checked = || {
+            guard::environment()?;
+            match &step {
+                Step::Click { x, y } | Step::Scroll { x, y, .. } => uia.no_password_at(*x, *y),
+                _ => uia.no_password_focused(),
+            }?;
+            // Still the same, live window that was approved or decided.
+            if place(&step) == Some(window) && guard::is_live(window) {
+                Ok(())
+            } else {
+                Err("eylemin penceresi değişti".to_owned())
+            }
+        };
+        let size = frame.screen;
+        let mut ready = checked();
+        if let Step::Click { x, y } | Step::Scroll { x, y, .. } = &step
+            && ready.is_ok()
+            && !overlay.stopped()
+        {
+            overlay.ring(*x, *y);
+            if let Err(why) = guard::glide(*x, *y, size, &|| overlay.stopped()) {
+                return End::Failed(why);
+            }
+            // All of it once more, as the glide took its time.
+            ready = checked();
         }
         if overlay.stopped() {
             return stopped();
         }
-        // Last check before the input: still the same, live window that was approved or decided.
-        if place(&step) != Some(window) || !guard::is_live(window) {
-            return End::Stopped("eylemin penceresi değişti".into());
+        if let Err(why) = ready {
+            return End::Stopped(why);
         }
-        let size = frame.screen;
         let sent = match &step {
             Step::Click { x, y } => guard::click(*x, *y, size),
             Step::Type(text) => guard::type_text(text),
             Step::Key(combo) => guard::press(combo),
             Step::Scroll { x, y, notches } => guard::scroll(*x, *y, *notches, size),
-            Step::Open(_) | Step::Done(_) | Step::Fail(_) => Ok(()),
+            Step::Open(_) | Step::Point { .. } | Step::Done(_) | Step::Fail(_) => Ok(()),
         };
         if let Err(why) = sent {
             return End::Failed(why);
@@ -341,6 +368,10 @@ fn describe(step: &Step) -> String {
         Step::Key(combo) => format!("tuşa bas {}", combo.name),
         Step::Scroll { notches, .. } => format!("kaydır {notches}"),
         Step::Open(name) => format!("aç: {name}"),
+        Step::Point { x, y, text: None } => format!("göster ({x}, {y})"),
+        Step::Point {
+            text: Some(text), ..
+        } => format!("göster: {text}"),
         Step::Done(_) => "bitti".into(),
         Step::Fail(why) => format!("başaramadı: {why}"),
     }
@@ -360,6 +391,10 @@ fn model_note(step: &Step, frame: &crate::action::Frame) -> String {
             format!("scrolled {notches} at ({mx}, {my})")
         }
         Step::Open(name) => format!("opened {name:?}"),
+        Step::Point { x, y, .. } => {
+            let (mx, my) = back(*x, *y, frame);
+            format!("pointed at ({mx}, {my})")
+        }
         Step::Done(_) | Step::Fail(_) => String::new(),
     }
 }

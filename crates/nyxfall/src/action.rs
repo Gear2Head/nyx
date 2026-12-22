@@ -7,6 +7,8 @@ use serde::Deserialize;
 
 /// The longest text the model may type in one step.
 pub const MAX_TEXT: usize = 200;
+/// The longest text beside a point shown to the user.
+pub const MAX_LABEL: usize = 60;
 /// The longest answer to a question about the screen.
 pub const MAX_ANSWER: usize = 300;
 /// At most this many wheel notches per scroll.
@@ -21,13 +23,35 @@ const PATCH: u32 = 28;
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Action {
-    Click { x: i64, y: i64 },
-    Type { text: String },
-    Key { combo: String },
-    Scroll { x: i64, y: i64, dy: i64 },
-    Open { app: String },
-    Done { answer: Option<String> },
-    Fail { reason: String },
+    Click {
+        x: i64,
+        y: i64,
+    },
+    Type {
+        text: String,
+    },
+    Key {
+        combo: String,
+    },
+    Scroll {
+        x: i64,
+        y: i64,
+        dy: i64,
+    },
+    Open {
+        app: String,
+    },
+    Point {
+        x: i64,
+        y: i64,
+        text: Option<String>,
+    },
+    Done {
+        answer: Option<String>,
+    },
+    Fail {
+        reason: String,
+    },
 }
 
 /// How a model writes a point: pixels of the image it saw, or thousandths of its sides.
@@ -70,6 +94,12 @@ pub enum Step {
     },
     /// An app by name, resolved by [`crate::apps`] before anything starts.
     Open(String),
+    /// Shows the user a place, with a few words; touches nothing.
+    Point {
+        x: i32,
+        y: i32,
+        text: Option<String>,
+    },
     /// The goal is reached, with the answer when it was a question.
     Done(Option<String>),
     Fail(String),
@@ -107,6 +137,11 @@ pub fn check(action: Action, frame: &Frame) -> Result<Step, String> {
             Step::Scroll { x, y, notches }
         }
         Action::Open { app } => Step::Open(crate::apps::check(&app)?),
+        Action::Point { x, y, text } => {
+            let (x, y) = to_screen(x, y, frame).ok_or("gösterilen nokta ekranın dışında")?;
+            let text = optional(text, MAX_LABEL)?;
+            Step::Point { x, y, text }
+        }
         Action::Done { answer } => Step::Done(optional(answer, MAX_ANSWER)?),
         Action::Fail { reason } => Step::Fail(reason.chars().take(MAX_REASON).collect()),
     })
@@ -303,6 +338,9 @@ mod tests {
             r#"{"action":"open","app":""}"#,
             r#"{"action":"open","app":"C:\\Windows\\System32\\cmd.exe"}"#,
             r#"{"action":"open","app":"notepad","args":"x"}"#,
+            r#"{"action":"point","x":1}"#,
+            r#"{"action":"point","x":1288,"y":1}"#,
+            r#"{"action":"point","x":1,"y":1,"text":"a\tb"}"#,
             r#"{"action":"done","answer":"iki\nsatır"}"#,
             r#"{"action":"done","answer":3}"#,
             r#"{"action":"done","reason":"x"}"#,
@@ -319,6 +357,12 @@ mod tests {
         let answer = |n| format!(r#"{{"action":"done","answer":"{}"}}"#, "ş".repeat(n));
         assert!(parse(&answer(MAX_ANSWER), &FRAME).is_ok());
         assert!(parse(&answer(MAX_ANSWER + 1), &FRAME).is_err());
+        let point = |n| {
+            let text = "ş".repeat(n);
+            format!(r#"{{"action":"point","x":1,"y":1,"text":"{text}"}}"#)
+        };
+        assert!(parse(&point(MAX_LABEL), &FRAME).is_ok());
+        assert!(parse(&point(MAX_LABEL + 1), &FRAME).is_err());
     }
 
     #[test]
@@ -365,6 +409,16 @@ mod tests {
                 notches: -3
             })
         );
+        for (json, text) in [
+            (r#"{"action":"point","x":0,"y":0}"#, None),
+            (r#"{"action":"point","x":0,"y":0,"text":""}"#, None),
+            (
+                r#"{"action":"point","x":0,"y":0,"text":"Kaydet burada"}"#,
+                Some("Kaydet burada".to_owned()),
+            ),
+        ] {
+            assert_eq!(parse(json, &FRAME), Ok(Step::Point { x: 0, y: 0, text }));
+        }
         let Ok(Step::Fail(reason)) = check(
             Action::Fail {
                 reason: "x".repeat(500),

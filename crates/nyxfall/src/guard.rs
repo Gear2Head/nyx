@@ -1,5 +1,7 @@
 //! What must hold before any input is sent, and the input itself.
 
+use std::time::{Duration, Instant};
+
 use windows::Win32::Foundation::{HANDLE, HWND, POINT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::StationsAndDesktops::{
@@ -13,15 +15,18 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GUITHREADINFO, GWL_STYLE, GetAncestor, GetClassNameW, GetForegroundWindow,
-    GetGUIThreadInfo, GetWindowLongW, GetWindowThreadProcessId, IsWindow, SetForegroundWindow,
-    WindowFromPoint,
+    GA_ROOT, GUITHREADINFO, GWL_STYLE, GetAncestor, GetClassNameW, GetCursorPos,
+    GetForegroundWindow, GetGUIThreadInfo, GetWindowLongW, GetWindowThreadProcessId, IsWindow,
+    SetForegroundWindow, WindowFromPoint,
 };
 
 use crate::action::{Combo, absolute};
 
 const ES_PASSWORD: i32 = 0x20;
 const WHEEL_DELTA: i32 = 120;
+/// The longest the cursor takes to its target, in this many moves.
+pub const GLIDE: Duration = Duration::from_millis(160);
+const GLIDE_MOVES: usize = 9;
 
 /// Refuses the secure desktop (UAC, the lock screen) and a full-screen window such as a game.
 pub fn environment() -> Result<(), String> {
@@ -257,6 +262,44 @@ fn send(inputs: &[INPUT]) -> Result<(), String> {
     }
 }
 
+/// The points the cursor passes from `from` to `to`, slowing down as it comes near; all of them on
+/// the screen, as `from` may be on another monitor.
+fn path(from: (i32, i32), to: (i32, i32), screen: (u32, u32)) -> [(i32, i32); GLIDE_MOVES] {
+    std::array::from_fn(|i| {
+        let left = 1.0 - (i + 1) as f32 / GLIDE_MOVES as f32;
+        let eased = 1.0 - left.powi(3);
+        let at = |from: i32, to: i32, side: u32| {
+            let v = from as f32 + (to - from) as f32 * eased;
+            (v.round() as i32).clamp(0, side.max(1) as i32 - 1)
+        };
+        (at(from.0, to.0, screen.0), at(from.1, to.1, screen.1))
+    })
+}
+
+/// Moves the real cursor to a point on the primary monitor of size `screen` in small steps, so the
+/// user sees where it goes. Ends early once `halted`; the caller checks again before it clicks.
+pub fn glide(x: i32, y: i32, screen: (u32, u32), halted: &dyn Fn() -> bool) -> Result<(), String> {
+    let mut from = POINT::default();
+    // SAFETY: plain query into a live local.
+    if unsafe { GetCursorPos(&mut from) }.is_err() {
+        // Only the show is lost: the click moves the cursor by itself.
+        return Ok(());
+    }
+    let start = Instant::now();
+    for (i, (px, py)) in path((from.x, from.y), (x, y), screen)
+        .into_iter()
+        .enumerate()
+    {
+        if halted() {
+            return Ok(());
+        }
+        send(&[mouse(MOUSEEVENTF_MOVE, px, py, 0, screen)])?;
+        let next = GLIDE * (i as u32 + 1) / (GLIDE_MOVES as u32 + 1);
+        std::thread::sleep(next.saturating_sub(start.elapsed()));
+    }
+    Ok(())
+}
+
 /// A left click on the primary monitor of size `screen`.
 pub fn click(x: i32, y: i32, screen: (u32, u32)) -> Result<(), String> {
     send(&[
@@ -308,6 +351,41 @@ pub fn press(combo: &Combo) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cursor_glides_to_its_target_and_slows_down() {
+        let screen = (1920, 1080);
+        let way = path((100, 1000), (1000, 100), screen);
+        assert_eq!(way[GLIDE_MOVES - 1], (1000, 100), "it ends on the target");
+        let steps: Vec<i32> = [(100, 1000)]
+            .iter()
+            .chain(&way)
+            .zip(&way)
+            .map(|(a, b)| b.0 - a.0)
+            .collect();
+        assert!(
+            steps.is_sorted_by(|a, b| a >= b) && steps[8] >= 0,
+            "{steps:?}"
+        );
+        // From another monitor, to a corner and without moving.
+        for (from, to) in [
+            ((-1500, 300), (0, 0)),
+            ((4000, 2000), (1919, 1079)),
+            ((5, 5), (5, 5)),
+        ] {
+            let way = path(from, to, screen);
+            assert!(
+                way.iter()
+                    .all(|(x, y)| (0..1920).contains(x) && (0..1080).contains(y))
+            );
+            assert_eq!(way[GLIDE_MOVES - 1], to);
+        }
+        assert_eq!(
+            path((0, 0), (9, 9), (0, 0))[0],
+            (0, 0),
+            "no screen, no panic"
+        );
+    }
 
     #[test]
     fn consoles_and_terminals_are_known_by_class_or_program() {

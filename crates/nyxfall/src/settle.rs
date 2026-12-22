@@ -138,7 +138,8 @@ fn alike(a: &Step, b: &Step) -> bool {
     };
     match (a, b) {
         (Step::Click { x, y }, Step::Click { x: u, y: v })
-        | (Step::Scroll { x, y, .. }, Step::Scroll { x: u, y: v, .. }) => near((*x, *y), (*u, *v)),
+        | (Step::Scroll { x, y, .. }, Step::Scroll { x: u, y: v, .. })
+        | (Step::Point { x, y, .. }, Step::Point { x: u, y: v, .. }) => near((*x, *y), (*u, *v)),
         (Step::Type(a), Step::Type(b)) | (Step::Open(a), Step::Open(b)) => a == b,
         (Step::Key(a), Step::Key(b)) => a == b,
         _ => false,
