@@ -23,6 +23,9 @@ const SAMPLE: Duration = Duration::from_millis(100);
 const PAUSE_LIMIT: Duration = Duration::from_secs(60);
 /// The model's note of a pause.
 const TOOK_OVER: &str = "the user took control for a moment; look at the screen again";
+/// How often the user may redirect one run, and what is said to one time more.
+pub const MAX_SAID: usize = 3;
+pub const SAID_ENOUGH: &str = "Yön bir işte en çok 3 kez değişir.";
 /// The longest reason for an invalid answer the model is told.
 const MAX_WHY: usize = 200;
 
@@ -54,6 +57,10 @@ pub trait Host {
     fn note(&mut self, text: &str);
     /// Asks the user; true only for an approval. Esc still stops the run meanwhile.
     fn approve(&mut self, question: &str) -> bool;
+    /// What the user says to change the goal meanwhile, once each; checked like a goal.
+    fn said(&mut self) -> Option<String> {
+        None
+    }
     /// The process that started nyxfall, whose windows it never touches.
     fn owner(&self) -> Option<u32> {
         None
@@ -77,6 +84,7 @@ pub fn run(
     let mut done = 0;
     let mut invalid = false;
     let mut streak = Streak::default();
+    let mut said = 0;
     // Text typed without asking since the last approval.
     let mut typed: Option<String> = None;
     let stopped = || End::Stopped("kullanıcı durdurdu".into());
@@ -94,6 +102,7 @@ pub fn run(
                 history.push(TOOK_OVER.into());
             }
         }
+        redirect(host, &mut history, &mut said);
         // Neither the user's answers nor the pauses count.
         let active = started.elapsed().saturating_sub(asked + paused);
         if let Some(why) = LIMITS.exceeded(done, active) {
@@ -140,6 +149,11 @@ pub fn run(
             }
         };
         invalid = false;
+        // Said while the model thought it was over: the new wish comes first.
+        if matches!(step, Step::Done(_) | Step::Fail(_)) && redirect(host, &mut history, &mut said)
+        {
+            continue;
+        }
         // The end is told by itself; only a step that does something is shown.
         if !matches!(step, Step::Done(_) | Step::Fail(_)) {
             overlay.unmark();
@@ -312,6 +326,22 @@ fn pause(overlay: &Overlay, host: &mut dyn Host, left: Duration) -> Option<End> 
     }
     host.note("Devam ediyor…");
     None
+}
+
+/// Takes what the user said meanwhile into the history, at most [`MAX_SAID`] times a run; true
+/// when something was taken.
+fn redirect(host: &mut dyn Host, history: &mut Vec<String>, said: &mut usize) -> bool {
+    let before = *said;
+    while let Some(text) = host.said() {
+        if *said == MAX_SAID {
+            host.note(SAID_ENOUGH);
+            continue;
+        }
+        *said += 1;
+        host.note(&format!("Yön değişti: {text}"));
+        history.push(format!("the user now says: {text:?}"));
+    }
+    *said > before
 }
 
 /// Watches the screen until `wait` is over and returns its last look; `None` once the user
@@ -519,6 +549,45 @@ mod tests {
             End::Done(Some("Disk dolu yazıyor.".into())).told(),
             (true, "Disk dolu yazıyor.".into())
         );
+    }
+
+    /// A host whose user says `says`, in order.
+    struct Said {
+        says: Vec<&'static str>,
+        notes: Vec<String>,
+    }
+
+    impl Host for Said {
+        fn step(&mut self, _: u32, _: &str) {}
+        fn note(&mut self, text: &str) {
+            self.notes.push(text.into());
+        }
+        fn approve(&mut self, _: &str) -> bool {
+            false
+        }
+        fn said(&mut self) -> Option<String> {
+            (!self.says.is_empty()).then(|| self.says.remove(0).into())
+        }
+    }
+
+    #[test]
+    fn a_run_is_redirected_at_most_three_times() {
+        let mut host = Said {
+            says: vec!["kırmızı olanı aç"],
+            notes: Vec::new(),
+        };
+        let (mut history, mut said) = (Vec::new(), 0);
+        assert!(redirect(&mut host, &mut history, &mut said));
+        assert_eq!(history, [r#"the user now says: "kırmızı olanı aç""#]);
+        assert_eq!(host.notes, ["Yön değişti: kırmızı olanı aç"]);
+        assert!(!redirect(&mut host, &mut history, &mut said), "nothing new");
+        host.says = vec!["iki", "üç", "dört", "beş"];
+        assert!(redirect(&mut host, &mut history, &mut said));
+        assert_eq!((history.len(), said), (3, 3));
+        assert_eq!(host.notes[3..], [SAID_ENOUGH, SAID_ENOUGH]);
+        host.says = vec!["altı"];
+        assert!(!redirect(&mut host, &mut history, &mut said));
+        assert_eq!(history.len(), 3);
     }
 
     #[test]

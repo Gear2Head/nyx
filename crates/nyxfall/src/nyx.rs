@@ -4,7 +4,8 @@
 //! closes: Nyx closes it to unload, and a Nyx that died closes it too.
 //!
 //! ```text
-//! in:  {"cmd":"goal","goal":"Not Defteri'ni aç"}   {"cmd":"answer","id":1,"yes":true}   {"cmd":"stop"}
+//! in:  {"cmd":"goal","goal":"Not Defteri'ni aç"}   {"cmd":"say","text":"hayır, Paint'i aç"}
+//!      {"cmd":"answer","id":1,"yes":true}   {"cmd":"stop"}
 //! out: {"event":"step","n":1,"of":15,"text":"aç: Notepad"}   {"event":"note","text":"…"}
 //!      {"event":"ask","id":1,"text":"…"}   {"event":"end","ok":true,"text":"Hedefe ulaşıldı."}
 //! ```
@@ -41,6 +42,10 @@ pub enum In {
         #[serde(default)]
         model: Option<String>,
     },
+    /// The user changes the running goal.
+    Say {
+        text: String,
+    },
     Answer {
         id: u32,
         yes: bool,
@@ -57,18 +62,21 @@ pub enum Out<'a> {
     End { ok: bool, text: &'a str },
 }
 
-/// One line from Nyx, checked: a goal must pass the same check as the pipe's.
+/// One line from Nyx, checked: a goal and what changes it must pass the same check as the pipe's.
 pub fn parse(line: &str) -> Result<In, String> {
     let input: In = serde_json::from_str(line.trim()).map_err(|e| format!("bozuk satır: {e}"))?;
-    if let In::Goal { goal, model } = &input {
+    if let In::Goal { goal: text, .. } | In::Say { text } = &input {
         daemon::check(&daemon::Request {
-            goal: Some(goal.clone()),
-            model: model.clone(),
+            goal: Some(text.clone()),
+            model: None,
             unload: false,
         })?;
-        if let Some(model) = model {
-            server::model(model)?;
-        }
+    }
+    if let In::Goal {
+        model: Some(model), ..
+    } = &input
+    {
+        server::model(model)?;
     }
     Ok(input)
 }
@@ -93,6 +101,7 @@ pub fn serve(owner: Option<u32>) -> Result<(), String> {
     let models = server::models_dir()?;
     let (goals, goal_rx) = mpsc::sync_channel::<(String, Option<String>)>(1);
     let (answers, answer_rx) = mpsc::sync_channel::<(u32, bool)>(4);
+    let (says, said_rx) = mpsc::sync_channel::<String>(run::MAX_SAID);
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
         loop {
@@ -111,6 +120,15 @@ pub fn serve(owner: Option<u32>) -> Result<(), String> {
                     if goals.try_send((goal.trim().to_owned(), model)).is_err() {
                         emit(&Out::Note {
                             text: "Bir hedef zaten çalışıyor; yenisi alınmadı.",
+                        });
+                    }
+                }
+                Ok(In::Say { text }) => {
+                    // Without a run there is nothing to change.
+                    if BUSY.load(Ordering::SeqCst) && says.try_send(text.trim().to_owned()).is_err()
+                    {
+                        emit(&Out::Note {
+                            text: run::SAID_ENOUGH,
                         });
                     }
                 }
@@ -135,6 +153,8 @@ pub fn serve(owner: Option<u32>) -> Result<(), String> {
     // Question ids stay unique for the whole process, so no answer fits a later goal.
     let mut asked = 0;
     for (goal, model) in goal_rx {
+        // Said too late for the goal before; what comes while the model loads is for this one.
+        while said_rx.try_recv().is_ok() {}
         BUSY.store(true, Ordering::SeqCst);
         // The glow and Esc are there from the start, the model's load included.
         overlay.begin("");
@@ -162,6 +182,7 @@ pub fn serve(owner: Option<u32>) -> Result<(), String> {
             let mut host = Island {
                 overlay: &overlay,
                 answers: &answer_rx,
+                says: &said_rx,
                 asked: &mut asked,
                 owner,
             };
@@ -197,6 +218,7 @@ pub fn fail(why: &str) {
 struct Island<'a> {
     overlay: &'a Overlay,
     answers: &'a Receiver<(u32, bool)>,
+    says: &'a Receiver<String>,
     asked: &'a mut u32,
     owner: Option<u32>,
 }
@@ -236,6 +258,10 @@ impl Host for Island<'_> {
         })
     }
 
+    fn said(&mut self) -> Option<String> {
+        self.says.try_recv().ok()
+    }
+
     fn owner(&self) -> Option<u32> {
         self.owner
     }
@@ -259,6 +285,12 @@ mod tests {
             Ok(In::Answer { id: 2, yes: false })
         );
         assert_eq!(parse(r#"{"cmd":"stop"}"#), Ok(In::Stop));
+        assert_eq!(
+            parse(r#"{"cmd":"say","text":"hayır, Paint'i aç"}"#),
+            Ok(In::Say {
+                text: "hayır, Paint'i aç".into()
+            })
+        );
         for bad in [
             "",
             "stop",
@@ -269,14 +301,18 @@ mod tests {
             r#"{"cmd":"answer","id":-1,"yes":true}"#,
             r#"{"cmd":"answer","id":1}"#,
             r#"{"cmd":"exec"}"#,
+            r#"{"cmd":"say"}"#,
+            r#"{"cmd":"say","text":" "}"#,
+            r#"{"cmd":"say","text":"a\nb"}"#,
+            r#"{"cmd":"say","text":"x","goal":"y"}"#,
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
-        let long = format!(
-            r#"{{"cmd":"goal","goal":"{}"}}"#,
-            "a".repeat(daemon::MAX_GOAL + 1)
-        );
-        assert!(parse(&long).is_err());
+        for (cmd, key) in [("goal", "goal"), ("say", "text")] {
+            let line = |n| format!(r#"{{"cmd":"{cmd}","{key}":"{}"}}"#, "ş".repeat(n));
+            assert!(parse(&line(daemon::MAX_GOAL)).is_ok(), "{cmd}");
+            assert!(parse(&line(daemon::MAX_GOAL + 1)).is_err(), "{cmd}");
+        }
     }
 
     #[test]
