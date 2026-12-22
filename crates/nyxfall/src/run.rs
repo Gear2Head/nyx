@@ -296,7 +296,7 @@ pub fn run(
             // Only now: an approved step the user's pause dropped asks again, with that text.
             typed = None;
         }
-        let after = settle(Settling::after_input(), overlay);
+        let after = settle(Settling::after_input(seen.clone()), overlay);
         if overlay.stopped() {
             return stopped();
         }

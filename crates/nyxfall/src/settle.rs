@@ -2,6 +2,7 @@
 //! picture is still, and the same step chosen again and again for nothing. Pure logic, so every
 //! rule is tested without a screen.
 
+use std::hash::{DefaultHasher, Hasher};
 use std::time::Duration;
 
 use image::RgbImage;
@@ -15,10 +16,10 @@ const CELLS: usize = (COLS * ROWS) as usize;
 const CARET_CELLS: usize = 3;
 const CARET_LEVEL: u8 = 4;
 
-/// The wait after an input: at least and at most this long.
-const STILL_FROM: Duration = Duration::from_millis(150);
-const STILL_LIMIT: Duration = Duration::from_millis(1500);
-/// A started app may take this long to show anything, and this long in all.
+/// What an input does may take this long to begin, and this long in all.
+const INPUT_SHOWS: Duration = Duration::from_millis(700);
+const INPUT_LIMIT: Duration = Duration::from_millis(1500);
+/// The same for a started app.
 const APP_SHOWS: Duration = Duration::from_millis(2500);
 const APP_LIMIT: Duration = Duration::from_millis(4000);
 
@@ -27,9 +28,14 @@ const STUCK: u32 = 3;
 /// Points this close are the same target.
 const SAME_POINT: i32 = 6;
 
-/// The mean brightness of each cell of a coarse grid over the screen.
+/// A screenshot, small enough to keep.
 #[derive(Clone)]
-pub struct Signature([u8; CELLS]);
+pub struct Signature {
+    /// The mean brightness of each cell of a coarse grid over the screen.
+    grid: [u8; CELLS],
+    /// A hash of every pixel.
+    pixels: u64,
+}
 
 impl Signature {
     pub fn of(shot: &RgbImage) -> Self {
@@ -45,17 +51,25 @@ impl Signature {
                 counts[first + col] += 1;
             }
         }
-        Self(std::array::from_fn(|i| {
-            (sums[i] / (counts[i].max(1) * 1000)) as u8
-        }))
+        let mut hasher = DefaultHasher::new();
+        hasher.write(shot.as_raw());
+        Self {
+            grid: std::array::from_fn(|i| (sums[i] / (counts[i].max(1) * 1000)) as u8),
+            pixels: hasher.finish(),
+        }
     }
 
-    /// Whether both show the same screen, but for what a blinking caret changes.
-    // shortcut: a single typed letter is as small as a caret, so it reads as no change; keep the
-    // caret's own place out of the comparison if that misleads the model.
+    /// Whether both show exactly the same screen: what the model is told, as one typed letter is
+    /// an effect. A blinking caret or a clock then counts as one too, which misleads nobody.
     pub fn same(&self, other: &Self) -> bool {
+        self.pixels == other.pixels
+    }
+
+    /// Whether both look the same but for what a blinking caret changes. Only for the wait, which a
+    /// caret must neither cut short nor keep up.
+    fn still(&self, other: &Self) -> bool {
         let mut slight = 0;
-        self.0.iter().zip(&other.0).all(|(a, b)| {
+        self.grid.iter().zip(&other.grid).all(|(a, b)| {
             let by = a.abs_diff(*b);
             slight += usize::from(by > 0);
             by <= CARET_LEVEL && slight <= CARET_CELLS
@@ -65,45 +79,43 @@ impl Signature {
 
 /// The wait after one input, fed with a sample of the screen every now and then.
 pub struct Settling {
-    /// For a started app: the screen before it, which must change first.
-    before: Option<Signature>,
+    /// The screen before it, which must change first.
+    before: Signature,
     last: Option<Signature>,
+    /// How long that may take, and how long all of it.
+    shows: Duration,
     limit: Duration,
 }
 
 impl Settling {
-    pub fn after_input() -> Self {
+    pub fn after_input(before: Signature) -> Self {
         Self {
-            before: None,
+            before,
             last: None,
-            limit: STILL_LIMIT,
+            shows: INPUT_SHOWS,
+            limit: INPUT_LIMIT,
         }
     }
 
     pub fn after_open(before: Signature) -> Self {
         Self {
-            before: Some(before),
+            before,
             last: None,
+            shows: APP_SHOWS,
             limit: APP_LIMIT,
         }
     }
 
     /// Takes the sample `now`, made `at` after the input; true once the wait is over.
     pub fn over(&mut self, at: Duration, now: &Signature) -> bool {
-        let still = self.last.as_ref().is_some_and(|last| last.same(now));
+        let still = self.last.as_ref().is_some_and(|last| last.still(now));
         self.last = Some(now.clone());
-        if at >= self.limit {
-            return true;
-        }
-        match &self.before {
-            Some(before) if before.same(now) => at >= APP_SHOWS,
-            // It showed something; from here on only stillness counts.
-            Some(_) => {
-                self.before = None;
-                false
+        at >= self.limit
+            || if self.before.still(now) {
+                at >= self.shows
+            } else {
+                still
             }
-            None => still && at >= STILL_FROM,
-        }
     }
 }
 
@@ -118,8 +130,8 @@ impl Streak {
     pub fn stuck(&mut self, step: &Step, before: &Signature, after: &Signature) -> bool {
         let unchanged = before.same(after);
         let (first, count) = match self.0.take() {
-            // Also held against the screen before the first one: three letters deleted one by one
-            // are each as small as a caret, but not together.
+            // Also held against the screen before the first one: an effect that came only after the
+            // wait is one too.
             Some((last, first, count)) if unchanged && alike(&last, step) && first.same(after) => {
                 (first, count + 1)
             }
@@ -154,6 +166,9 @@ mod tests {
 
     const MS: fn(u64) -> Duration = Duration::from_millis;
 
+    /// One typed letter is as small as a caret.
+    const LETTER: (u32, u32, u32, u32) = (490, 300, 3, 16);
+
     /// A white 1920x1080 screen with `dark` rectangles (x, y, w, h) on it.
     fn screen(dark: &[(u32, u32, u32, u32)]) -> Signature {
         let mut shot = RgbImage::from_pixel(1920, 1080, Rgb([255; 3]));
@@ -166,39 +181,68 @@ mod tests {
     }
 
     #[test]
-    fn a_blinking_caret_is_no_change_but_a_control_is() {
+    fn one_letter_is_a_change_though_the_screen_counts_as_still() {
         let empty = screen(&[]);
         assert!(empty.same(&screen(&[])));
-        assert!(empty.same(&screen(&[(500, 300, 2, 24)])), "a caret");
-        assert!(
-            empty.same(&screen(&[(500, 290, 2, 24)])),
-            "a caret over the edge of two cells"
-        );
-        assert!(!empty.same(&screen(&[(500, 300, 16, 16)])), "a ticked box");
-        assert!(!empty.same(&screen(&[(400, 200, 300, 400)])), "a menu");
-        let carets: Vec<_> = (0..5).map(|i| (100 + 200 * i, 300, 2, 24)).collect();
-        assert!(!empty.same(&screen(&carets)), "small changes all over");
-        // Sizes that do not divide evenly, and one smaller than the grid.
-        for (w, h) in [(1366, 768), (5, 3), (0, 0)] {
-            let shot = RgbImage::new(w, h);
-            assert!(Signature::of(&shot).same(&Signature::of(&shot)));
+        let mut shot = RgbImage::from_pixel(1920, 1080, Rgb([255; 3]));
+        shot.put_pixel(1919, 1079, Rgb([255, 255, 254]));
+        for small in [screen(&[LETTER]), Signature::of(&shot)] {
+            assert!(!empty.same(&small));
+            assert!(empty.still(&small));
         }
     }
 
     #[test]
-    fn an_input_is_over_once_the_screen_is_still() {
-        let (a, b) = (screen(&[]), screen(&[(0, 0, 600, 600)]));
-        let mut wait = Settling::after_input();
-        assert!(!wait.over(MS(50), &a), "nothing to compare with");
-        assert!(!wait.over(MS(100), &a), "still, but too early");
-        assert!(wait.over(MS(200), &a));
-        let mut wait = Settling::after_input();
-        for (at, now) in [(100, &a), (200, &b), (300, &a), (400, &b)] {
-            assert!(!wait.over(MS(at), now), "moving at {at}");
+    fn a_blinking_caret_is_still_but_a_control_is_not() {
+        let empty = screen(&[]);
+        assert!(empty.still(&screen(&[])));
+        assert!(empty.still(&screen(&[(500, 300, 2, 24)])), "a caret");
+        assert!(
+            empty.still(&screen(&[(500, 290, 2, 24)])),
+            "a caret over the edge of two cells"
+        );
+        assert!(!empty.still(&screen(&[(500, 300, 16, 16)])), "a ticked box");
+        assert!(!empty.still(&screen(&[(400, 200, 300, 400)])), "a menu");
+        let carets: Vec<_> = (0..5).map(|i| (100 + 200 * i, 300, 2, 24)).collect();
+        assert!(!empty.still(&screen(&carets)), "small changes all over");
+        // Sizes that do not divide evenly, and one smaller than the grid.
+        for (w, h) in [(1366, 768), (5, 3), (0, 0)] {
+            let shot = RgbImage::new(w, h);
+            assert!(Signature::of(&shot).same(&Signature::of(&shot)));
+            assert!(Signature::of(&shot).still(&Signature::of(&shot)));
         }
-        assert!(wait.over(MS(500), &b));
-        let mut wait = Settling::after_input();
-        assert!(!wait.over(MS(1400), &a));
+    }
+
+    #[test]
+    fn an_input_is_over_once_the_screen_changed_and_is_still() {
+        let (a, b) = (screen(&[]), screen(&[(0, 0, 600, 600)]));
+        let (caret, letter) = (screen(&[(900, 300, 2, 24)]), screen(&[LETTER]));
+        // (what is seen every 100 ms, when the wait is over, whether something changed)
+        for (seen, over, changed) in [
+            (vec![&b, &b], 200, true),
+            // It starts late: the wait goes on until then.
+            (vec![&a, &a, &b, &b], 400, true),
+            (vec![&a; 7], 700, false),
+            // A caret does not cut the wait short, and a letter is told as a change.
+            (vec![&a, &caret, &caret, &a, &a, &a, &a], 700, false),
+            (vec![&letter; 7], 700, true),
+            // A button that only flashed: what it does may still come.
+            (vec![&b, &a, &a, &b, &b], 500, true),
+        ] {
+            let mut wait = Settling::after_input(a.clone());
+            let mut at = 0;
+            let last = seen.into_iter().find(|now| {
+                at += 100;
+                wait.over(MS(at), now)
+            });
+            assert_eq!(at, over);
+            assert_eq!(!a.same(last.unwrap()), changed, "over at {over}");
+        }
+        let c = screen(&[(900, 0, 600, 600)]);
+        let mut wait = Settling::after_input(a);
+        for (i, now) in [&b, &c].into_iter().cycle().take(14).enumerate() {
+            assert!(!wait.over(MS(100 * (i as u64 + 1)), now), "moving");
+        }
         assert!(wait.over(MS(1500), &b), "a video never stands still");
     }
 
@@ -218,6 +262,11 @@ mod tests {
         assert!(wait.over(MS(2650), &window));
         let mut wait = Settling::after_open(before.clone());
         assert!(wait.over(MS(2500), &before), "it never showed anything");
+        // A splash that is gone again is not the app yet.
+        let mut wait = Settling::after_open(before.clone());
+        for (at, now) in [(300, &splash), (400, &before), (500, &before)] {
+            assert!(!wait.over(MS(at), now), "at {at}");
+        }
         let mut wait = Settling::after_open(before);
         assert!(!wait.over(MS(3900), &splash));
         assert!(wait.over(MS(4000), &window), "never still");
@@ -251,20 +300,18 @@ mod tests {
     }
 
     #[test]
-    fn small_changes_that_add_up_are_not_stuck() {
-        // Three letters deleted one by one, each no bigger than a caret.
-        let letters = |n: u32| {
-            screen(
-                &(0..n)
-                    .map(|i| (490 + 12 * i, 300, 3, 16))
-                    .collect::<Vec<_>>(),
-            )
-        };
+    fn letters_and_late_effects_are_not_stuck() {
         let key = Step::Key(crate::action::combo_of("backspace").unwrap());
+        let (letter, empty) = (screen(&[LETTER]), screen(&[]));
         let mut streak = Streak::default();
-        for left in [4, 3, 2, 1] {
-            assert!(letters(left).same(&letters(left - 1)), "{left}");
-            assert!(!streak.stuck(&key, &letters(left), &letters(left - 1)));
+        for _ in 0..4 {
+            assert!(!streak.stuck(&key, &letter, &empty), "a letter goes");
         }
+        // Each effect came only after its wait, so the next step starts from another screen.
+        let mut streak = Streak::default();
+        for before in [&letter, &letter, &empty, &empty] {
+            assert!(!streak.stuck(&key, before, before));
+        }
+        assert!(streak.stuck(&key, &empty, &empty));
     }
 }
