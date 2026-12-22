@@ -4,10 +4,14 @@ use nyx_intent::fold;
 
 /// A sentence that runs longer is cut at a comma or a space, in characters.
 const MAX_SENTENCE: usize = 220;
-/// Abbreviations a sentence never ends with, folded and without their dot.
+/// Abbreviations, folded and without their dot. A sentence that really ends with one, as with "vs.",
+/// is only read together with the next.
 const TITLES: &[&str] = &[
-    "alb", "av", "bkz", "doc", "dr", "hz", "muh", "no", "op", "orn", "prof", "sn", "st", "uz",
-    "yrd",
+    "alb", "apt", "ars", "as", "av", "bkz", "blv", "bnb", "cad", "cev", "cm", "dk", "doc", "dr",
+    "dt", "ecz", "ed", "fak", "gen", "gor", "gr", "haz", "hz", "jr", "kd", "kg", "km", "ltd",
+    "mah", "mr", "mrs", "muh", "no", "ogr", "op", "ord", "org", "orn", "ort", "prof", "sf", "sn",
+    "sok", "st", "sti", "tegm", "tel", "tl", "univ", "uz", "vb", "vd", "vet", "vs", "yrd", "yy",
+    "yzb",
 ];
 const QUOTES: &[char] = &['"', '\'', '”', '’', ')'];
 
@@ -68,7 +72,7 @@ impl Sentences {
             .trim_end_matches(QUOTES)
             .ends_with(['.', '!', '?', '…']);
         if !whole && !ended {
-            let comma = self.pending.rfind(',').filter(|_| needed);
+            let comma = self.pending.rfind(", ").filter(|_| needed);
             self.pending.truncate(comma.unwrap_or(0));
             if comma.is_some() {
                 self.pending.push('.');
@@ -79,9 +83,14 @@ impl Sentences {
 
     fn take(&mut self) -> Option<String> {
         let text = std::mem::take(&mut self.pending);
-        let text = text
-            .trim_start_matches(['-', '–', ' ', ',', '.'])
-            .trim_end();
+        let mut text = text.trim();
+        // A list's dash goes, the minus of "-5 derece" stays.
+        while let Some(rest) = ["- ", "– ", " ", ",", "."]
+            .iter()
+            .find_map(|start| text.strip_prefix(start))
+        {
+            text = rest;
+        }
         text.contains(char::is_alphanumeric)
             .then(|| text.to_owned())
     }
@@ -203,6 +212,19 @@ mod tests {
                 "\"Olmaz!\" Dedi ki \"gel.\" Sonra gitti.",
                 vec!["\"Olmaz!\"", "Dedi ki \"gel.\"", "Sonra gitti."],
             ),
+            (
+                "Dışarısı -5 derece. -5 derece olsun.",
+                vec!["Dışarısı -5 derece.", "-5 derece olsun."],
+            ),
+            ("- -3 olur. – Tamam.", vec!["-3 olur.", "Tamam."]),
+            (
+                "Kalem, silgi vs. Ali'de. Atatürk Cad. No. 5'te.",
+                vec!["Kalem, silgi vs. Ali'de.", "Atatürk Cad. No. 5'te."],
+            ),
+            (
+                "XX. yy. Sonu gibi, Öğr. Gör. Ece anlattı. Güzel.",
+                vec!["XX. yy. Sonu gibi, Öğr. Gör. Ece anlattı.", "Güzel."],
+            ),
             ("Gerçekten mi?! Vay.", vec!["Gerçekten mi?!", "Vay."]),
             (
                 "- **Kahve** 😀 al\n- Çay `iç`\n\n",
@@ -242,6 +264,10 @@ mod tests {
             assert_eq!(sentences.rest(false, needed).as_deref(), expected);
         }
         let mut sentences = Sentences::default();
+        sentences.push("Yaklaşık 3,5 kilo eder ve");
+        assert_eq!(sentences.rest(false, true), None);
+        sentences.push("Az değil, yaklaşık 3,5 kilo eder ve");
+        assert_eq!(sentences.rest(false, true).as_deref(), Some("Az değil."));
         sentences.push("Bitti.");
         assert_eq!(sentences.rest(false, false).as_deref(), Some("Bitti."));
     }

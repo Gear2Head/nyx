@@ -105,6 +105,7 @@ enum Part {
     Night,
 }
 
+/// None of them may state anything about the PC: nobody measured it.
 fn lines(kind: Kind, part: Part) -> &'static [&'static str] {
     use Part::{Day, Evening, Morning, Night};
     match (kind, part) {
@@ -130,7 +131,7 @@ fn lines(kind: Kind, part: Part) -> &'static [&'static str] {
         ],
         (Kind::Morning, Morning) => &[
             "Günaydın! Kahve hazırsa başlayalım.",
-            "Günaydın. Sistemler ayakta, sıra insanlarda.",
+            "Günaydın. Ben hazırım, sıra insanlarda.",
             "Günaydın, güzel bir gün olsun.",
         ],
         (Kind::Morning, _) => &[
@@ -148,14 +149,14 @@ fn lines(kind: Kind, part: Part) -> &'static [&'static str] {
         ],
         (Kind::HowAreYou, Night) => &[
             "İyiyim, gece sessizliği bana yarıyor. Orada durumlar nasıl?",
-            "Fena değil, fanlar bile yavaşladı.",
+            "Fena değil, gece vardiyasını severim.",
             "İyiyim. Bu saatte asıl soru, uyku ne durumda?",
         ],
         (Kind::HowAreYou, _) => &[
-            "İyiyim, sıcaklıklar normal, keyfim yerinde. Orada durumlar nasıl?",
-            "Gayet iyi. Şikâyet edecek bir şey bulamadım, aradım da.",
+            "İyiyim, keyfim yerinde. Orada durumlar nasıl?",
+            "Gayet iyi, şikâyetim yok.",
             "İyiyim, teşekkürler. Gün nasıl gidiyor?",
-            "Her şey yolunda, dinliyorum.",
+            "Keyfim yerinde, dinliyorum.",
         ],
         (Kind::Name, _) => &[
             "Nyx.",
@@ -440,6 +441,23 @@ mod tests {
                 .unwrap()
                 .contains("yapay zekâ")
         );
+    }
+
+    #[test]
+    fn no_line_reports_on_the_pc() {
+        for (kind, _) in PHRASES {
+            for part in [Part::Morning, Part::Day, Part::Evening, Part::Night] {
+                for line in lines(*kind, part) {
+                    let line = fold(line);
+                    for word in [
+                        "sicaklik", "fan", "sistem", "islemci", "bellek", "disk", "pil", "yolunda",
+                        "derece",
+                    ] {
+                        assert!(!line.split(' ').any(|w| w.starts_with(word)), "{line}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

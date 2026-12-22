@@ -3,16 +3,20 @@
 
 use std::collections::HashSet;
 
-use nyx_intent::fold;
+use nyx_intent::{fold, normalize};
+
+use crate::own::{advice, own};
 
 /// Who can answer a sentence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Need {
     /// Live data, long planning or, for a model that is not trusted with facts, a fact.
     Cloud,
-    /// The user's own life or what was said before. The cloud knows nothing of it and must not hear
-    /// it, and what the model does not find in the conversation it does not know.
+    /// The user's own life or what was said before. The cloud must not hear it, and what neither the
+    /// notes nor the conversation tell, she does not know.
     Private,
+    /// The state of this PC: what plays, whether the light is on. Only the facts tell.
+    Here,
     /// The model, unless it marks the question as one for the cloud.
     Open,
     /// The model alone: no question, or one about her, the user or taste.
@@ -40,169 +44,336 @@ fn says(padded: &str, phrases: &[&str]) -> bool {
         .any(|phrase| padded.contains(&format!(" {phrase} ")))
 }
 
-// shortcut: word lists, not understanding; a question they miss still has the model's own mark and
-// the check of its sentences. Replace them once a model is trusted to tell what it does not know.
+// shortcut: word lists and endings, not understanding; a question they miss still has the model's
+// own mark and the check of its sentences. Replace them once a model is trusted to tell what it does
+// not know.
 pub(crate) fn need(text: &str, talked: bool, trusted: bool) -> Need {
-    let folded = fold(text);
+    // "Güzel oldu, değil mi" asks for a nod, not for a fact.
+    let folded = padded(&[&fold(text)]).replace(" degil mi ", " ");
     let words: Vec<&str> = folded.split_whitespace().collect();
     let all = padded(&words);
-    if live(&words, &all) || planning(&words) {
-        return Need::Cloud;
+    let nod = text.trim_end_matches(['?', ' ']).ends_with("değil mi");
+    let mark = text.trim_end().ends_with('?') && !nod;
+    if remark(&words, &all, mark) {
+        return Need::Chat;
     }
-    if private(&words, &all, talked) {
+    let ask = asks(&words) || (mark && !words.is_empty());
+    // First of all, so that nothing below can send the user's life away.
+    if own(text) || (ask && implied(&words, &all, talked)) {
+        return if ask && !advice(text) {
+            Need::Private
+        } else {
+            Need::Chat
+        };
+    }
+    if ask && here(&words, &all) {
+        return Need::Here;
+    }
+    if ask && calendar(&words, &all) {
         return Need::Private;
     }
-    let about_us = personal(&words);
-    if !about_us && fact(&words, &all) {
+    let tell = starts(&words, &["soyle", "oku", "ozetle", "goster"]);
+    if planning(&words)
+        || searching(&words, &all)
+        || ((ask || tell) && live(&words, &all) && !likes(&words))
+    {
+        return Need::Cloud;
+    }
+    if happened(&words) {
+        return Need::Private;
+    }
+    if ask && today(&words, &all) && !likes(&words) {
+        return Need::Cloud;
+    }
+    if personal(&words) || advice(text) {
+        return Need::Chat;
+    }
+    if fact(&words, &all) {
         return if trusted { Need::Open } else { Need::Cloud };
     }
-    if about_us || !(asks(&words) || text.trim_end().ends_with('?')) {
-        Need::Chat
-    } else {
-        Need::Open
-    }
+    if ask { Need::Open } else { Need::Chat }
 }
 
-/// News, prices, scores, the weather and anything to be looked up.
-fn live(words: &[&str], all: &str) -> bool {
-    let asks = has(
-        words,
-        &[
-            "ne", "neler", "kac", "kaca", "kacta", "nasil", "mi", "mu", "var", "kim",
-        ],
-    );
-    let price = says(
+/// Words of a question in a sentence that asks nothing: "kim bilir", "ne güzel".
+fn remark(words: &[&str], all: &str, mark: bool) -> bool {
+    says(
         all,
         &[
-            "ne kadar",
-            "kac",
-            "kaca",
-            "kac lira",
-            "kac para",
-            "ne oldu",
-            "ne durumda",
-            "mi",
-            "mu",
+            "kim bilir",
+            "ne bileyim",
+            "bir bilsen",
+            "ne yazik ki",
+            "ne de olsa",
+            "ne var ki",
         ],
-    );
+    ) || words
+        .last()
+        .is_some_and(|word| ["bilsen", "bilseniz", "bilsek"].contains(word))
+        || (!mark
+            && says(
+                all,
+                &[
+                    "ne guzel",
+                    "ne iyi",
+                    "ne kotu",
+                    "ne mutlu",
+                    "ne gun",
+                    "ne gundu",
+                    "ne kadar da",
+                    "nasil da",
+                    "nasil ama",
+                    "ne zor",
+                    "ne kadar guzel",
+                    "ne kadar iyi",
+                ],
+            ))
+}
+
+/// News, prices, scores, the weather and anything else that was different yesterday. Whether it is
+/// asked for is checked by the caller.
+fn live(words: &[&str], all: &str) -> bool {
     let money = starts(
         words,
         &[
-            "dolar", "euro", "avro", "sterlin", "altin", "bitcoin", "borsa", "benzin", "mazot",
+            "dolar",
+            "euro",
+            "avro",
+            "sterlin",
+            "bitcoin",
+            "kripto",
+            "borsa",
+            "benzin",
+            "mazot",
             "faiz",
+            "fiyat",
+            "asgari",
+            "ucret",
+            "maas",
+            "emekli",
+            "enflasyon",
+            "doviz",
+            "petrol",
+            "vergi",
         ],
-    );
-    let game = has(
+    ) || has(
         words,
         &[
-            "mac", "maci", "macta", "derbi", "derbiyi", "derbide", "skor",
+            "altin", "altini", "altinin", "kur", "zam", "zamlar", "kira", "kiralar",
         ],
-    ) && (says(
-        all,
+    ) || says(all, &["kac para", "kac lira"]);
+    let sport = starts(
+        words,
         &[
-            "kim kazandi",
-            "kac kac",
-            "kac bitti",
-            "ne oldu",
-            "kim yendi",
-            "sonucu ne",
-            "saat kacta",
+            "fenerbahce",
+            "galatasaray",
+            "besiktas",
+            "trabzonspor",
+            "basaksehir",
+            "derbi",
+            "skor",
+            "sampiyon",
+            "transfer",
+            "yendi",
+            "yenildi",
+            "berabere",
         ],
-    ) || has(words, &["skor"]) && asks);
-    let weather = has(words, &["hava", "havalar"])
-        && (says(all, &["nasil", "kac derece", "hava durumu"])
-            || starts(words, &["yagmur", "yagacak"]));
-    (money && price)
-        || (starts(words, &["fiyat"]) && asks)
-        || says(all, &["kac para", "kac lira"])
-        || game
-        || weather
+    ) || has(
+        words,
+        &[
+            "mac", "maci", "macin", "macta", "maclar", "maclari", "macini", "lig", "ligi", "ligde",
+            "gol", "golu", "kazandi",
+        ],
+    ) || says(all, &["milli takim", "puan durumu"]);
+    let weather = starts(words, &["yagmur", "yagis", "sicaklik", "firtina", "ruzgar"])
+        || has(words, &["hava", "havalar", "havasi", "kar", "sis"])
+        || says(all, &["kac derece"]);
+    let news = starts(
+        words,
+        &[
+            "deprem", "haber", "gundem", "secim", "yangin", "patlama", "savas",
+        ],
+    ) || has(words, &["sel", "kaza"])
         || says(
             all,
             &[
-                "yagmur yagacak mi",
-                "kar yagacak mi",
                 "son dakika",
                 "dunyada ne",
                 "dunyada neler",
+                "ulkede ne",
                 "ulkede neler",
             ],
-        )
-        || (has(words, &["haberler", "haberleri", "gundem", "gundemde"]) && asks)
-        || says(
-            all,
-            &["internetten bak", "internette ara", "internetten arastir"],
-        )
-        || has(words, &["arastir", "arastirsana", "arastirir"])
+        );
+    let town = starts(
+        words,
+        &[
+            "vizyon",
+            "sinemada",
+            "tiyatroda",
+            "konser",
+            "nobetci",
+            "eczane",
+            "trafik",
+            "ucus",
+            "sefer",
+            "metro",
+            "otobus",
+            "iftar",
+            "ezan",
+        ],
+    ) || says(all, &["televizyonda ne", "tv de ne", "yol durumu"]);
+    let newest = says(
+        all,
+        &[
+            "en yeni",
+            "en son",
+            "son surum",
+            "son surumu",
+            "son model",
+            "yeni cikan",
+            "cikti mi",
+            "cikacak mi",
+            "ne zaman cikacak",
+            "ne zaman cikiyor",
+            "su anki",
+            "simdiki",
+        ],
+    ) || starts(words, &["guncel"]);
+    money || sport || weather || news || town || newest
+}
+
+/// "Kargo geldi mi", "bugün Mert aradı mı": whether something took place is, unless it is in the
+/// news, a matter of the user's own day.
+fn happened(words: &[&str]) -> bool {
+    words.windows(2).any(|pair| {
+        ["mi", "mu"].contains(&pair[1])
+            && ["di", "du", "ti", "tu"]
+                .iter()
+                .any(|end| pair[0].ends_with(end))
+    })
+}
+
+fn searching(words: &[&str], all: &str) -> bool {
+    starts(words, &["arastir"]) || says(all, &["internetten bak", "internette ara"])
+}
+
+/// A question about a day or this moment has another answer tomorrow, whatever it names. The clock
+/// on show tells the date.
+fn today(words: &[&str], all: &str) -> bool {
+    (has(
+        words,
+        &[
+            "dun", "bugun", "yarin", "simdi", "bugunku", "dunku", "yarinki",
+        ],
+    ) || says(
+        all,
+        &[
+            "su an", "su anda", "bu hafta", "bu ay", "bu yil", "bu sene", "bu gece",
+        ],
+    )) && !says(all, &["saat kac", "ayin kaci"])
+        && !has(words, &["gunlerden", "tarih"])
+        && !personal(words)
+}
+
+/// "Fenerbahçe'yi seviyor musun" asks for her taste, whatever it names.
+fn likes(words: &[&str]) -> bool {
+    let bare = bare(words);
+    let words: Vec<&str> = bare.split_whitespace().collect();
+    words
+        .windows(2)
+        .any(|pair| pair[0].ends_with("yor") && pair[1] == "musun")
+        || words.iter().any(|word| word.ends_with("yorsun"))
 }
 
 /// "Bana beş günlük bir gezi planlar mısın", but not "yarını planladım".
 fn planning(words: &[&str]) -> bool {
-    has(
-        words,
-        &[
-            "planla",
-            "planlar",
-            "planlasana",
-            "planlayalim",
-            "planlayabilir",
-        ],
-    ) || (has(words, &["plani", "programi", "rotasi", "takvimi"])
-        && has(
-            words,
-            &[
-                "yap",
-                "yapar",
-                "yapsana",
-                "hazirla",
-                "hazirlar",
-                "hazirlasana",
-                "cikar",
-                "olustur",
-            ],
-        ))
+    has(words, &["planla", "planlar", "planlasana", "planlayabilir"])
+        || (has(words, &["plani", "programi", "rotasi", "takvimi"])
+            && has(
+                words,
+                &[
+                    "yap",
+                    "yapar",
+                    "yapsana",
+                    "hazirla",
+                    "hazirlar",
+                    "hazirlasana",
+                    "cikar",
+                    "olustur",
+                ],
+            ))
 }
 
-fn private(words: &[&str], all: &str, talked: bool) -> bool {
-    const OWN: &[&str] = &[
-        "benim",
-        "bizim",
-        "annem",
-        "babam",
-        "kardesim",
-        "abim",
-        "ablam",
-        "esim",
-        "karim",
-        "kocam",
-        "komsum",
-        "arkadasim",
-        "sevgilim",
-        "oglum",
-        "kizim",
-        "kedim",
-        "kopegim",
-        "patronum",
-        "hocam",
-        "gunum",
-        "randevum",
-        "sifrem",
-    ];
-    let earlier = &[
-        "o kisi",
-        "o kisinin",
-        "adi neydi",
-        "ne demistim",
-        "ne dedim",
-        "ne soylemistim",
-        "az once",
-        "demin",
-        "hatirliyor musun",
-        "ne konustuk",
-        "ne konusuyorduk",
-    ];
-    // "Kardeşime ne alsam" wants advice, not something from the user's life.
-    asks(words) && ((starts(words, OWN) && !personal(words)) || (talked && says(all, earlier)))
+/// What points at something said before.
+const EARLIER: &[&str] = &[
+    "o kisi",
+    "o kisinin",
+    "adi neydi",
+    "az once",
+    "demin",
+    "hatirliyor musun",
+    "ne konusuyorduk",
+    "nerede kalmistik",
+    "ne demistim",
+    "ne dedim",
+    "ne soylemistim",
+];
+
+pub(crate) fn points_back(text: &str) -> bool {
+    says(&padded(&[&fold(text)]), EARLIER)
+}
+
+/// Questions about the user's life or this conversation that no ending gives away.
+fn implied(words: &[&str], all: &str, talked: bool) -> bool {
+    // Who wrote a book is no secret, who wrote today is.
+    let someone = has(words, &["kim", "kimler", "kimse", "biri"])
+        && (starts(
+            words,
+            &["arad", "aray", "geldi", "gelecek", "ugra", "mesaj"],
+        ) || (starts(words, &["yazdi"]) && has(words, &["bugun", "dun"])));
+    someone || (talked && says(all, EARLIER))
+}
+
+/// The user's day: no name of an owner in it, and yet nobody else's business.
+fn calendar(words: &[&str], all: &str) -> bool {
+    (starts(words, &["toplanti", "randevu", "ajanda", "hatirlatici"])
+        && !says(all, &["ne demek"])
+        && !has(words, &["nedir"]))
+        || says(
+            all,
+            &[
+                "bugun ne var",
+                "yarin ne var",
+                "bugun neler var",
+                "yarin neler var",
+                "aksama ne var",
+            ],
+        )
+}
+
+/// What the PC itself does right now.
+fn here(words: &[&str], all: &str) -> bool {
+    let plays = has(words, &["caliyor", "calan"]);
+    let state = has(
+        words,
+        &["acik", "kapali", "kacta", "seviyesi", "dolu", "sarjda"],
+    ) || says(all, &["yuzde kac", "ne kadar kaldi", "ne durumda"]);
+    plays
+        || (state
+            && (starts(
+                words,
+                &[
+                    "isik",
+                    "isig",
+                    "ses",
+                    "ekran",
+                    "bilgisayar",
+                    "bluetooth",
+                    "disk",
+                ],
+            ) || has(
+                words,
+                &["pil", "pilin", "sarj", "sarji", "wifi", "internet"],
+            )))
 }
 
 /// Whether the sentence is a question; whisper does not always write the mark.
@@ -210,11 +381,42 @@ fn asks(words: &[&str]) -> bool {
     has(
         words,
         &[
-            "ne", "neydi", "nedir", "neden", "niye", "nicin", "kim", "kimdi", "kimdir", "kimin",
-            "kac", "kacta", "hangi", "hangisi", "nerede", "neresi", "nasil", "mi", "mu",
+            "ne", "neler", "neyi", "neye", "neydi", "neymis", "nedir", "neden", "niye", "nicin",
+            "hani", "kim", "kimdi", "kimdir", "kimin", "kime", "kimi", "kimle", "kiminle",
+            "kimler", "kac", "kaca", "kacta", "kacinci", "hangi", "hangisi", "nerede", "nerde",
+            "nereye", "nereden", "neresi", "nereli", "nasil", "mi", "mu",
         ],
-    ) || starts(words, &["misin", "musun", "miyim", "muyum"])
-        || words.last().is_some_and(|word| *word == "neymis")
+    ) || starts(
+        words,
+        &["misin", "musun", "miyi", "muyu", "miydi", "muydu", "miymis"],
+    )
+}
+
+/// Whether the sentence may want something done: it asks nothing, or asks for it ("açar mısın").
+/// "Ne çalıyor" came back as play from the real model.
+pub(crate) fn wish(text: &str) -> bool {
+    let folded = fold(text);
+    let words: Vec<&str> = folded.split_whitespace().collect();
+    !asks(&words)
+        || (starts(&words, &["misin", "musun"])
+            && !likes(&words)
+            && !has(
+                &words,
+                &["ne", "neden", "niye", "kim", "kac", "hangi", "nerede"],
+            ))
+}
+
+/// Whether the user's own words touch one of `subjects`: the beginning of a word, or all of it when
+/// the subject ends with a dot. Letters count, so "kış" is not "kıs".
+pub(crate) fn touches(text: &str, subjects: &[&str]) -> bool {
+    normalize(text).split_whitespace().any(|word| {
+        subjects
+            .iter()
+            .any(|subject| match subject.strip_suffix('.') {
+                Some(whole) => word == whole,
+                None => word.starts_with(subject),
+            })
+    })
 }
 
 /// The sentence without what only makes it polite: "Einstein kim, biliyor musun" is no question
@@ -238,30 +440,20 @@ fn bare(words: &[&str]) -> String {
     all
 }
 
-/// Whether the sentence is about her or the user: their view, their mood, what to do.
+/// Whether the sentence is about her or asks for her view.
 fn personal(words: &[&str]) -> bool {
-    let all = bare(words);
-    let rest: Vec<&str> = all.split_whitespace().collect();
-    has(
-        &rest,
-        &[
-            "sen", "seni", "sana", "sence", "senin", "ben", "beni", "bence", "biz",
-        ],
-    ) || rest.iter().any(|word| {
-        // The endings of "yapayım", "gidelim", "alsam" and "tanıyorsun", which few names share.
-        !["aksam", "yasin"].contains(word)
-            && [
-                "yorum", "yorsun", "yoruz", "misin", "musun", "miyim", "muyum", "ayim", "eyim",
-                "liyim", "yalim", "yelim", "palim", "kalim", "ralim", "delim", "telim", "sam",
-                "sem", "acagim", "ecegim", "sin", "sun",
-            ]
-            .iter()
-            .any(|end| word.ends_with(end))
+    let bare = bare(words);
+    bare.split_whitespace().any(|word| {
+        ["sen", "seni", "sana", "sence", "senin"].contains(&word)
+            || (word != "yasin"
+                && ["yorsun", "misin", "musun", "sin", "sun"]
+                    .iter()
+                    .any(|end| word.ends_with(end)))
     })
 }
 
 /// A question about the world with one right answer, such as who, when, how many and why, or a wish
-/// to have it explained; not one about her or the user, which [`personal`] finds.
+/// to have it explained.
 fn fact(words: &[&str], all: &str) -> bool {
     let tell = has(
         words,
@@ -279,7 +471,7 @@ fn fact(words: &[&str], all: &str) -> bool {
     );
     let bare = bare(words);
     let rest: Vec<&str> = bare.split_whitespace().collect();
-    if rest.len() < 2 || says(all, &["saat kac"]) {
+    if rest.len() < 2 || says(all, &["saat kac"]) || has(words, &["gunlerden"]) {
         return false;
     }
     tell || has(
@@ -300,9 +492,7 @@ fn fact(words: &[&str], all: &str) -> bool {
             "hangi sehir",
             "hangi sehirde",
         ],
-    ) || (rest.len() > 2
-        && has(&rest, &["neden", "niye", "nicin", "nasil"])
-        && !has(words, &["bugun"]))
+    ) || (rest.len() > 2 && has(&rest, &["neden", "niye", "nicin", "nasil"]))
 }
 
 /// A sentence that says she did or is doing something, or that she is human. She only talks, so
@@ -467,6 +657,15 @@ mod tests {
             ("Neden?", Need::Open),
             ("Yanına ne iyi gider?", Need::Open),
             ("Bu film güzel mi?", Need::Open),
+            ("Bugün günlerden ne?", Need::Open),
+            ("Şu an ne çalıyor?", Need::Here),
+            ("Işık açık mı?", Need::Here),
+            ("Pil yüzde kaç?", Need::Here),
+            ("Fenerbahçe'yi seviyor musun?", Need::Chat),
+            ("Matematik nedir?", Need::Cloud),
+            ("Sefiller'i kim yazdı?", Need::Cloud),
+            ("Fransız devrimi ne zaman oldu?", Need::Cloud),
+            ("Güneş sistemi kaç gezegenden oluşur?", Need::Cloud),
         ] {
             assert_eq!(need(text, true, false), expected, "{text}");
         }
@@ -475,6 +674,144 @@ mod tests {
         assert_eq!(need("Dolar kaç lira?", false, true), Need::Cloud);
         // Nothing was said before, so nothing can be meant.
         assert_eq!(need("O filmin adı neydi?", false, false), Need::Open);
+    }
+
+    #[test]
+    fn the_users_own_life_never_leaves() {
+        for text in [
+            "Bugün kim aradı?",
+            "Telefonum nerede?",
+            "Doktorum kimdi?",
+            "Maaşım ne zaman yatacak?",
+            "Nerede kalmıştık?",
+            "Dün ne yaptım?",
+            "Adım ne?",
+            "Kaç yaşındayım?",
+            "Arabamı nereye park ettim?",
+            "Annemin doğum günü ne zaman?",
+            "Anahtarlarım nerede",
+            "Dün gece kaçta yattım?",
+            "Kirayı ödedim mi?",
+            "İlacımı içtim mi?",
+            "Geçen hafta kiminle buluştuk?",
+            "Bana kim mesaj attı?",
+            "Beni kim arayacaktı?",
+            "Benim kan grubum ne?",
+            "Toplantımız saat kaçta?",
+            "Yarın ne var?",
+            "Toplantı kaçta?",
+            "Evimizin adresi neydi?",
+            "Şifrem neydi?",
+            "Borcum ne kadar?",
+            "Kaç kilo verdim?",
+            "Eşim ne zaman gelecek?",
+            "Köpeğimin adı ne?",
+            "Hangi filmi izliyorduk?",
+            "En son ne konuşuyorduk?",
+            "Dolar hesabımda kaç lira var?",
+            "Oğlumun maçı ne zaman?",
+            "Kargo geldi mi?",
+            "Bugün Mert aradı mı?",
+            "Çamaşır bitti mi?",
+            "Bugün kim yazdı?",
+            "Uçuşum saat kaçta?",
+            "Doktor randevum hangi gün?",
+            "Maaşıma zam geldi mi?",
+            "Kapıya biri geldi mi?",
+            "Bugün hava alanına kaçta gitmeliydim?",
+        ] {
+            for talked in [false, true] {
+                for trusted in [false, true] {
+                    assert_eq!(need(text, talked, trusted), Need::Private, "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_changes_by_the_day_never_reaches_the_model() {
+        for text in [
+            "Fenerbahçe dün yendi mi?",
+            "Yarın yağmur var mı?",
+            "Deprem mi oldu?",
+            "Asgari ücret ne oldu?",
+            "Bugün vizyonda ne var?",
+            "Nöbetçi eczane hangisi?",
+            "En yeni iPhone hangisi?",
+            "Euro kaç lira",
+            "Gram altın ne kadar?",
+            "Galatasaray maçı kaç kaç bitti?",
+            "Hafta sonu kar yağacak mı?",
+            "Dışarıda hava kaç derece?",
+            "Seçimi kim kazandı?",
+            "Son dakika haberleri neler?",
+            "Haberleri oku.",
+            "Bugün trafik nasıl?",
+            "Benzine zam mı geldi?",
+            "Bitcoin yükseldi mi?",
+            "Windows'un son sürümü ne?",
+            "Şu anki cumhurbaşkanı kim?",
+            "Bu gece konser var mı?",
+            "Puan durumu ne?",
+            "İftar saat kaçta?",
+            "Bugün metro çalışıyor mu?",
+            "Dün İzmir'de ne oldu?",
+            "GTA 6 çıktı mı?",
+            "Bana hava durumunu söyle.",
+            "Dolar kaç, biliyor musun?",
+        ] {
+            for trusted in [false, true] {
+                assert_eq!(need(text, false, trusted), Need::Cloud, "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_remark_is_no_question() {
+        for text in [
+            "Kim bilir.",
+            "Bugün kaç kere düştüm bilsen.",
+            "Kim bilir ne zaman biter.",
+            "Ne güzel bir gün.",
+            "Bugün hava çok güzel.",
+            "Fenerbahçe yine yaktı beni.",
+            "Dolar yine uçmuş.",
+            "Yağmuru severim.",
+            "Akşam film izledik.",
+            "Maç çok sıkıcıydı.",
+            "Ne kadar da çabuk bitti.",
+            "Haber kanallarından sıkıldım.",
+            "Masanın altında uyuyor kedi.",
+            "Bugün hiç keyfim yok.",
+            "Güzel oldu, değil mi?",
+            "Nasıl da yoruldum.",
+            "Trafik canımdan bezdirdi.",
+            "Deprem çantası hazırladım.",
+            "Ne yazık ki gelemedi.",
+            "Sinemaya gittik dün.",
+            "Bir bilsen neler oldu.",
+            "Yarın sınavım var.",
+        ] {
+            assert_eq!(need(text, true, false), Need::Chat, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_command_needs_the_users_own_words() {
+        let light = &["ışı", "lamba", "karanlık"];
+        assert!(touches("Çok karanlık burası.", light) && touches("Işığı aç", light));
+        assert!(!touches("Bugün hiç keyfim yok.", light));
+        assert!(touches("Biraz kıs.", &["kıs."]) && !touches("Kış geldi.", &["kıs."]));
+        for text in ["Işığı açsana.", "Işığı açar mısın?", "Müziği durdur."] {
+            assert!(wish(text), "{text}");
+        }
+        for text in [
+            "Şu an ne çalıyor?",
+            "Işık açık mı?",
+            "Müziği seviyor musun?",
+        ] {
+            assert!(!wish(text), "{text}");
+        }
     }
 
     #[test]

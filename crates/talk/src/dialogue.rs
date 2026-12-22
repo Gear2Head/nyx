@@ -115,6 +115,17 @@ impl Dialogue {
     }
 }
 
+/// Whether two texts have words that begin with the same `letters`, as "annem" and "anneye" do.
+pub(crate) fn related(a: &str, b: &str, letters: usize) -> bool {
+    let (a, b) = (fold(a), fold(b));
+    a.split_whitespace().any(|a| {
+        b.split_whitespace().any(|b| {
+            let same = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count();
+            same >= letters
+        })
+    })
+}
+
 /// What Nyx knows at the moment, from the clock, the player, the system and her memory. All of it
 /// is outside text: it is cut short, stripped of marks and shown to the model as data.
 #[derive(Debug, Default, Clone, Copy)]
@@ -136,7 +147,7 @@ const MAX_SEEN: usize = 200;
 impl Facts<'_> {
     /// The block put before `text`: only what it asks about, since a small model works everything
     /// it is shown into its answer (measured: the song came up in talk of a promotion). A question
-    /// about the user's life gets only the notes.
+    /// about the user's life gets only the notes, and more of them.
     pub(crate) fn block(&self, text: &str, private: bool) -> String {
         let folded = fold(text);
         let words: Vec<&str> = folded.split_whitespace().collect();
@@ -160,15 +171,8 @@ impl Facts<'_> {
                 "acik",
                 "kapali",
             ]);
-        // A note counts when it shares a word's beginning with the sentence.
-        let fits = |note: &&String| {
-            fold(&tidy(note, 100)).split_whitespace().any(|n| {
-                words.iter().any(|w| {
-                    let same = w.bytes().zip(n.bytes()).take_while(|(a, b)| a == b).count();
-                    same >= 4
-                })
-            })
-        };
+        let letters = if private { 3 } else { 4 };
+        let fits = |note: &&String| related(text, &tidy(note, 100), letters);
         let mut out = String::new();
         let notes = self
             .notes

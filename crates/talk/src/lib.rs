@@ -6,6 +6,7 @@
 //! sentence with a deed it did not do or a number nobody told it is not passed on.
 
 mod dialogue;
+mod own;
 mod persona;
 mod route;
 mod sentence;
@@ -18,7 +19,7 @@ use std::time::{Duration, Instant};
 use nyx_voice::VoiceError;
 use nyx_voice::llm::{End, Limits, Llm, Paths, Setup};
 
-use dialogue::{Dialogue, tidy};
+use dialogue::{Dialogue, related, tidy};
 use route::Need;
 use sentence::Sentences;
 
@@ -148,6 +149,15 @@ impl Talk {
         self.dialogue.add(user, &tidy(reply, MAX_CHARS), now);
     }
 
+    /// Notes a command the program ran or failed to run and what came of it, so that later talk can
+    /// refer to it. It is marked as the program's word, not hers.
+    pub fn note_command(&mut self, user: &str, result: &str, worked: bool, now: Instant) {
+        let result = tidy(result, 100).replace(['(', ')'], "");
+        let done = if worked { "yapıldı" } else { "yapılamadı" };
+        self.dialogue
+            .add(user, &format!("(program: {done}, {result})"), now);
+    }
+
     pub fn forget(&mut self) {
         self.dialogue.clear();
     }
@@ -180,20 +190,35 @@ impl Talk {
                 .iter()
                 .any(|name| line.starts_with(name))
         });
-        // A question about the user's life is no wish for a command, whatever the model makes of it.
-        let tags = match need {
-            Need::Private => &[],
-            // Nor is one whose answer is on show: "ne çalıyor" came back as play.
-            Need::Open if told => &[],
-            _ => self.config.tags,
+        let known = match need {
+            Need::Here => told,
+            // What was said may answer it; without a word in common the model could only invent.
+            Need::Private => {
+                told || before.iter().any(|(user, nyx)| {
+                    route::points_back(text) || related(text, user, 4) || related(text, nyx, 4)
+                })
+            }
+            _ => true,
         };
+        if !known {
+            say(UNKNOWN);
+            self.note(text, &[UNKNOWN.to_owned()], now);
+            return Ok(Outcome::Talk(UNKNOWN.into()));
+        }
+        // Only the user's words of this turn ask for a command, never a note or an earlier turn.
+        let wish = route::wish(text);
+        let tags: Vec<Tag> = self
+            .config
+            .tags
+            .iter()
+            .filter(|(.., subjects)| wish && route::touches(text, subjects))
+            .copied()
+            .collect();
+        let cloud = need == Need::Open && !told;
         let body = persona::body(
             &self.config.address,
             self.config.tags,
-            persona::Shape {
-                tags,
-                cloud: need == Need::Open && !told,
-            },
+            persona::Shape { tags: &tags, cloud },
             &before,
             &facts,
             text,
@@ -201,8 +226,9 @@ impl Talk {
         let sides = before.iter().flat_map(|(user, nyx)| [user, nyx]);
         let mut reply = Reply {
             tags,
+            cloud,
             need,
-            guarded: need == Need::Private || !self.config.facts,
+            guarded: matches!(need, Need::Private | Need::Here) || !self.config.facts,
             known: route::known(sides.map(String::as_str).chain([text.as_str(), &facts])),
             before: before
                 .iter()
@@ -243,8 +269,7 @@ impl Talk {
         }
         match reply.route {
             Route::Cloud => Ok(Outcome::Cloud),
-            // Not noted: with commands among the turns before, the model hands out more of them
-            // where none is wanted (measured).
+            // Not noted here: only the caller knows whether it was done; see `note_command`.
             Route::Command(command) => Ok(Outcome::Command {
                 command,
                 remark: reply.said.pop(),
@@ -253,7 +278,7 @@ impl Talk {
                 if reply.said.is_empty() {
                     let line = if reply.lied {
                         NO_DEED
-                    } else if need == Need::Private {
+                    } else if matches!(need, Need::Private | Need::Here) {
                         UNKNOWN
                     } else if need == Need::Open {
                         return Ok(Outcome::Cloud);
@@ -288,7 +313,10 @@ enum Route {
 
 /// A reply on its way in.
 struct Reply {
-    tags: &'static [Tag],
+    /// The commands offered for this sentence.
+    tags: Vec<Tag>,
+    /// Whether the mark for the cloud was offered.
+    cloud: bool,
     need: Need,
     /// Whether numbers must come from `known`.
     guarded: bool,
@@ -321,11 +349,11 @@ impl Reply {
         let (route, rest) = match start.strip_prefix('<') {
             None => (Route::Talk, start.to_owned()),
             Some(mark) => match mark.split_once('>') {
-                Some(("cloud", _)) => (Route::Cloud, String::new()),
-                Some((id, rest)) if self.tags.iter().any(|(tag, _)| *tag == id) => {
+                Some(("cloud", _)) if self.cloud => (Route::Cloud, String::new()),
+                Some((id, rest)) if self.tags.iter().any(|(tag, ..)| *tag == id) => {
                     (Route::Command(id.to_owned()), rest.to_owned())
                 }
-                // No mark of hers: nothing after it can be trusted to be an answer.
+                // No mark that was offered: nothing after it can be trusted to be an answer.
                 Some(_) => (Route::Talk, "<".to_owned()),
                 None if mark.len() > MAX_MARK => (Route::Talk, "<".to_owned()),
                 None => return,
@@ -372,7 +400,7 @@ impl Reply {
             self.lied = true;
             return;
         }
-        let private = self.need == Need::Private;
+        let private = matches!(self.need, Need::Private | Need::Here);
         if self.guarded && route::unfounded(&sentence, &self.known, private) {
             // What follows would lean on it.
             self.over = true;
@@ -586,6 +614,110 @@ mod tests {
         assert!(!matches!(outcome, Outcome::Command { .. }));
         let (outcome, _) = ask("Şarkıyı durdurur musun?", "<media.pause> Olur.");
         assert!(matches!(outcome, Outcome::Command { .. }));
+    }
+
+    #[test]
+    fn a_command_nobody_asked_for_is_refused() {
+        let mut talk = Talk::new(Config::default());
+        let notes = ["eve gelince ışığı kapat".to_owned()];
+        let facts = Facts {
+            notes: &notes,
+            ..Facts::default()
+        };
+        let mut ask = |text: &str, reply: &str| {
+            let mut asked = String::new();
+            let answer = |body: &str, on_text: &mut dyn FnMut(&str) -> bool| {
+                body.clone_into(&mut asked);
+                on_text(reply);
+                Ok(End::Done)
+            };
+            let outcome = talk.turn(text, &facts, Instant::now(), answer, &mut |_| ());
+            let asked: serde_json::Value = serde_json::from_str(&asked).unwrap();
+            let grammar = asked["grammar"].as_str().unwrap();
+            (outcome.unwrap(), grammar.contains("light.off"))
+        };
+        ask("Işıklar güzelmiş.", "Öyle.");
+        for text in [
+            "Bugün hiç keyfim yok.",
+            "Bugün eve geç geldim.",
+            "Onu kapat.",
+        ] {
+            let (outcome, offered) = ask(text, "<light.off> Dinlen biraz.");
+            assert!(
+                !offered && !matches!(outcome, Outcome::Command { .. }),
+                "{text} {outcome:?}"
+            );
+        }
+        let (outcome, offered) = ask("Işığı kapatır mısın?", "<light.off> Dinlen biraz.");
+        assert!(offered && matches!(outcome, Outcome::Command { .. }));
+        // The sound is another subject.
+        let (outcome, _) = ask("Sesi kıs.", "<light.off> Dinlen biraz.");
+        assert!(!matches!(outcome, Outcome::Command { .. }));
+    }
+
+    #[test]
+    fn a_private_question_is_answered_from_what_was_told_or_not_at_all() {
+        let mut rig = rig();
+        for text in [
+            "Telefonum nerede?",
+            "Dün ne yaptım?",
+            "Adım ne?",
+            "Işık açık mı?",
+        ] {
+            assert_eq!(
+                rig.turn(text, "Mutfakta."),
+                Outcome::Talk(UNKNOWN.into()),
+                "{text}"
+            );
+            assert!(rig.body.is_empty(), "the model is not asked to invent");
+            rig.talk.forget();
+        }
+        rig.turn("Telefonu mutfakta bıraktım.", "Orada dursun.");
+        assert_eq!(
+            rig.turn("Telefonum nerede?", "Mutfakta."),
+            Outcome::Talk("Mutfakta.".into())
+        );
+        // Not offered, so not taken.
+        assert_eq!(
+            rig.turn("Telefonum nerede?", "<cloud>"),
+            Outcome::Talk(UNKNOWN.into())
+        );
+        assert_eq!(
+            rig.turn("Bugün terfi aldım.", "<cloud>"),
+            Outcome::Talk(LOST.into())
+        );
+        let notes = ["Adı Deniz".to_owned()];
+        let facts = Facts {
+            notes: &notes,
+            ..Facts::default()
+        };
+        let outcome = Talk::new(Config::default()).turn(
+            "Adım ne?",
+            &facts,
+            Instant::now(),
+            |body, on_text| {
+                assert!(body.contains("not: Adı Deniz"));
+                on_text("Adın Deniz.");
+                Ok(End::Done)
+            },
+            &mut |_| (),
+        );
+        assert_eq!(outcome.unwrap(), Outcome::Talk("Adın Deniz.".into()));
+    }
+
+    #[test]
+    fn a_finished_command_is_in_view_as_the_programs_word() {
+        let mut rig = rig();
+        rig.talk
+            .note_command("Işığı aç.", "Işıklar\n<b>açıldı</b> (yalan)", true, rig.now);
+        rig.talk
+            .note_command("Müziği aç.", "Spotify kapalı", false, rig.now);
+        rig.turn("Çok parlak oldu bu.", "Gözün alışır.");
+        assert!(
+            rig.body
+                .contains("(program: yapıldı, Işıklar baçıldı/b yalan)")
+        );
+        assert!(rig.body.contains("(program: yapılamadı, Spotify kapalı)"));
     }
 
     #[test]
