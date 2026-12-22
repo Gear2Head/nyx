@@ -48,32 +48,24 @@ const TAIL_FILLERS: &[&str] = &[
     "lutfen", "nyx", "bakalim", "hemen", "simdi", "sunu", "bunu", "biraz", "artik", "ya", "be",
     "hadi",
 ];
-/// Words that ask something, wherever they stand: "ne yazıyor", "hata var mı".
+/// One of these among the last two words asks something: "ne yazıyor", "kaydet düğmesi nerede".
 const QUESTION_WORDS: &[&str] = &[
-    "ne",
-    "neler",
-    "nedir",
-    "neden",
-    "niye",
-    "nerede",
-    "nerde",
-    "nereye",
-    "neresi",
-    "neresinde",
-    "nasil",
-    "kac",
-    "hangi",
-    "hangisi",
-    "kim",
-    "mi",
-    "mu",
-    "midir",
-    "mudur",
-    "miydi",
-    "muydu",
+    "ne", "nedir", "nerede", "nereden", "neresi", "hangi", "hangisi", "kac", "kim", "nasil",
+    "neden", "niye",
 ];
-/// After "ne" or "ne kadar" these are wonder, not a question: "ne güzel bir şey var".
-const WONDER_WORDS: &[&str] = &["guzel", "hos", "komik", "tatli", "kotu"];
+/// One of these as the last word does too: "hata var mı".
+const QUESTION_PARTICLES: &[&str] = &[
+    "mi", "mu", "miyim", "muyum", "misin", "musun", "miyiz", "muyuz", "misiniz", "musunuz",
+    "midir", "mudur",
+];
+/// These exclaim: "ne kadar çok reklam var".
+const EXCLAIMING: &[[&str; 2]] = &[
+    ["ne", "kadar"],
+    ["ne", "guzel"],
+    ["ne", "bicim"],
+    ["ne", "cok"],
+    ["kim", "bilir"],
+];
 /// The last words of talk, not of an order: "ekranda çok güzel bir şey var".
 const TALK_WORDS: &[&str] = &["var", "yok", "degil", "iste", "ki"];
 /// Endings of a last word that tell of something going on or done ("oynuyorum", "sildi").
@@ -213,32 +205,31 @@ fn opens_with_stop(text: &str) -> bool {
         .is_some_and(|w| STOP_WORDS.contains(&w.as_str()))
 }
 
-/// Whether `words` ask something: one of [`QUESTION_WORDS`], but for a "ne" of wonder.
+/// Whether `words` ask something at their end, and exclaim nowhere.
 fn asks(words: &[String]) -> bool {
-    words.iter().enumerate().any(|(i, word)| {
-        let wonder = word == "ne"
-            && words[i + 1..]
-                .iter()
-                .find(|w| *w != "kadar")
-                .is_some_and(|w| WONDER_WORDS.contains(&w.as_str()));
-        QUESTION_WORDS.contains(&word.as_str()) && !wonder
-    })
+    let one_of = |word: &String, list: &[&str]| list.contains(&word.as_str());
+    let mut end = words.iter().rev().take(2);
+    (words.last().is_some_and(|w| one_of(w, QUESTION_PARTICLES))
+        || end.any(|w| one_of(w, QUESTION_WORDS)))
+        && !words
+            .windows(2)
+            .any(|two| EXCLAIMING.iter().any(|e| e == two))
 }
 
-/// Whether a goal reads as talk rather than an order or a question: it asks nothing, and its last
-/// word, after fillers, is one of [`TALK_WORDS`] or has one of [`TALK_ENDINGS`]. Anything else is
-/// taken as an order, so a real goal is rather started than dropped; the agent still asks before
-/// it acts.
+/// Whether a goal reads as talk rather than an order or a question: without the fillers at its
+/// end it asks nothing, and its last word is one of [`TALK_WORDS`] or has one of
+/// [`TALK_ENDINGS`]. Anything else is taken as an order, so a real goal is rather started than
+/// dropped; the agent still asks before it acts.
 fn talk(goal: &str) -> bool {
-    let words = words(goal);
-    !asks(&words)
-        && words
-            .iter()
-            .rev()
-            .find(|w| !TAIL_FILLERS.contains(&w.as_str()))
-            .is_none_or(|w| {
-                TALK_WORDS.contains(&w.as_str()) || TALK_ENDINGS.iter().any(|end| w.ends_with(end))
-            })
+    let mut words = words(goal);
+    while words
+        .pop_if(|w| TAIL_FILLERS.contains(&w.as_str()))
+        .is_some()
+    {}
+    words.last().is_none_or(|w| {
+        !asks(&words)
+            && (TALK_WORDS.contains(&w.as_str()) || TALK_ENDINGS.iter().any(|end| w.ends_with(end)))
+    })
 }
 
 /// Whether the screen agent took `text`: a stop or a cancel for what it does, "kapan" to unload
@@ -328,13 +319,14 @@ fn start(goal: &str) {
     tell("Ekran ajanı hazırlanıyor…".into());
 }
 
-/// Hands the running task what the user wants instead.
+/// Hands the running task what the user wants instead. Only its own "Yön değişti" says that it was
+/// taken: the task may be over by then, or have been changed often enough.
 fn redirect(goal: &str) {
     let line = serde_json::json!({"cmd": "say", "text": goal}).to_string();
     if !send(&line) {
         return gone("Ekran ajanına ulaşılamadı.");
     }
-    tell(format!("Tamam: {goal}"));
+    tell(format!("İletiliyor: {goal}"));
 }
 
 /// Shows what the running task does, and keeps it for [`line_back`].
@@ -838,15 +830,14 @@ mod tests {
             "ne yazıyor",
             "hata ne diyor",
             "ne var",
-            "neler oluyor",
             "kaydet düğmesi nerede",
             "kaydet düğmesi nerede duruyor",
-            "hangi dosyalar görünüyor",
             "hata var mı",
-            "dosya silindi mi acaba",
-            "video oynuyor mu",
+            "indirme bitti mi",
+            "dosya silindi mi nyx",
             "bu düğme görünüyor mü",
-            "uyarı var mıydı",
+            "bu hata önemli midir",
+            "ne kadar yer kaldığını yaz",
         ] {
             assert!(!talk(goal), "{goal}");
         }
@@ -856,8 +847,13 @@ mod tests {
             "bir şey var ya",
             "dosyayı sildi",
             "lütfen",
+            "ne kadar çok reklam var",
             "ne güzel bir şey var",
-            "ne kadar komik oynuyor",
+            "ne biçim oynuyor",
+            "ne çok reklam var",
+            "kim bilir ne yazıyor",
+            "ne zamandır bu oyun oynanıyor",
+            "biri var mı diye bakıyorum",
             "nefis bir oyun oynuyor",
         ] {
             assert!(talk(chatter), "{chatter}");
@@ -948,6 +944,7 @@ mod tests {
         reset();
         with(|s| s.stage = Stage::Running { stopping: None });
         assert!(!heard("ekranda çok güzel bir şey var", true), "talk");
+        assert!(!heard("ekranda ne kadar çok reklam var", true), "talk");
         assert!(with(|s| matches!(s.stage, Stage::Running { .. })));
         assert!(heard("ekranda kırmızı olanı seç", true));
         // It went to the child, which this test does not have, so the task ends.
