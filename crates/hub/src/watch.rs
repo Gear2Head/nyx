@@ -206,12 +206,13 @@ fn tick() {
         && !voice::game_playing()
         && !island::covered_now();
     // No warning about the machine, so neither its switch, the quiet hours nor the cap hold it.
-    let reset = free && settings::take_reset();
-    if reset {
-        let line = "Ayar dosyası bozuktu ve sıfırlandı; eskisi hub.json.bad olarak duruyor.";
+    let broken = free && settings::take_broken();
+    if broken {
+        let line = "Ayar dosyası bozuk, varsayılanlar kullanılıyor; eskisi hub.json.bad olarak \
+saklanır.";
         voice::show(NyxState::Error, line, true);
     }
-    let free = free && !reset;
+    let free = free && !broken;
     let line = STATE.with_borrow_mut(|state| {
         let state = state.as_mut()?;
         let prefs = HubPrefs::load(&state.prefs).alerts;

@@ -138,10 +138,16 @@ impl HubPrefs {
         source.file().with_file_name("hub.json")
     }
 
-    /// A missing or broken file gives the defaults; the hub's choices are not worth a stop.
+    /// A missing or broken file gives the defaults; the hub's choices are not worth a stop. The
+    /// user is told of a broken one, see [`take_broken`].
     pub fn load(path: &Path) -> Self {
         match fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+                if BROKEN.get().is_none() {
+                    BROKEN.set(Some(true));
+                }
+                Self::default()
+            }),
             Err(e) => Self {
                 unread: (e.kind() != io::ErrorKind::NotFound).then(|| e.to_string()),
                 ..Self::default()
@@ -158,29 +164,29 @@ impl HubPrefs {
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
         }
-        let broken = fs::read(path).is_ok_and(|old| serde_json::from_slice::<Self>(&old).is_err());
-        if broken {
+        if fs::read(path).is_ok_and(|old| serde_json::from_slice::<Self>(&old).is_err()) {
             fs::copy(path, path.with_extension("json.bad"))?;
         }
         let part = path.with_extension("json.part");
         fs::write(&part, serde_json::to_vec_pretty(self)?)?;
-        fs::rename(&part, path)?;
-        if broken {
-            RESET.set(true);
-        }
-        Ok(())
+        fs::rename(&part, path)
     }
 }
 
 thread_local! {
-    /// A broken `hub.json` was replaced and the user does not know yet. Every save is on the main
-    /// thread.
-    static RESET: Cell<bool> = const { Cell::new(false) };
+    /// Whether the user has yet to hear that `hub.json` is broken; `None` while it was not. Every
+    /// load is on the main thread.
+    static BROKEN: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
-/// Whether a broken `hub.json` was replaced since the last call; true once for each time.
-pub fn take_reset() -> bool {
-    RESET.take()
+/// Whether to tell the user now that `hub.json` is broken: true once a run, as it is read again
+/// and again.
+pub fn take_broken() -> bool {
+    let untold = BROKEN.get() == Some(true);
+    if untold {
+        BROKEN.set(Some(false));
+    }
+    untold
 }
 
 /// What the light starts with.
@@ -403,20 +409,24 @@ mod tests {
         let dir = TempDir::new("hub-prefs-kept");
         let path = dir.0.join("hub.json");
         let bad = dir.0.join("hub.json.bad");
+        BROKEN.set(None);
+        HubPrefs::load(&path);
+        assert!(!take_broken(), "no file is not a broken one");
         // Broken by hand: kept aside once a choice is saved over it, and only then.
         fs::write(&path, "{\"city\":\"Bursa\",}").unwrap();
         let mut prefs = HubPrefs::load(&path);
-        assert!(!bad.exists() && !take_reset());
+        assert!(!bad.exists());
+        assert!(take_broken(), "told before any save");
+        HubPrefs::load(&path);
+        assert!(!take_broken(), "and only once");
         prefs.voice = false;
         prefs.save(&path).unwrap();
         assert_eq!(read(bad.clone()), "{\"city\":\"Bursa\",}");
         assert_eq!(HubPrefs::load(&path), prefs);
-        assert!(take_reset(), "the user is told");
         // The good file that follows leaves the copy alone.
         prefs.city = "Bursa".into();
         prefs.save(&path).unwrap();
         assert_eq!(read(bad), "{\"city\":\"Bursa\",}");
-        assert!(!take_reset(), "and only once");
         // Held by another program while it is read, free again when the choice is saved.
         let held = fs::OpenOptions::new()
             .read(true)
