@@ -471,10 +471,20 @@ pub fn heard(text: &str, ticket: u64) -> Option<Outcome> {
     })
 }
 
+fn greeting(hour: u32) -> &'static str {
+    match hour {
+        5..11 => "Günaydın.",
+        11..18 => "İyi günler.",
+        18..23 => "İyi akşamlar.",
+        _ => "İyi geceler.",
+    }
+}
+
 fn briefing(now: clock::Now, timers: usize, reading: Reading) -> String {
     let (_, weekday) = clock::week(now.year, now.month, now.day);
     let mut parts = vec![format!(
-        "Saat {}, {}.",
+        "{} Saat {}, {}.",
+        greeting(now.hour),
         clock::hhmm(now),
         clock::date(now.month, now.day, weekday)
     )];
@@ -482,15 +492,16 @@ fn briefing(now: clock::Now, timers: usize, reading: Reading) -> String {
         0 => "Bekleyen zamanlayıcı yok.".into(),
         n => format!("{n} zamanlayıcı bekliyor."),
     });
-    if let Some(free) = reading.free {
-        parts.push(format!("Diskte {:.0} gigabayt boş.", free as f64 / GB));
+    let mut values = vec![Value::Disk, Value::Memory, Value::Heat];
+    // A battery on mains and an internet that is there are no news.
+    if reading.battery.is_some_and(|b| !b.mains) {
+        values.push(Value::Battery);
     }
-    if let Some(ram) = reading.ram {
-        parts.push(format!("Bellek yüzde {ram:.0} dolu."));
+    if reading.online == Some(false) {
+        values.push(Value::Internet);
     }
-    if let Some(heat) = reading.heat {
-        parts.push(format!("Ekran kartı {heat} derece."));
-    }
+    let known = values.into_iter().filter_map(|v| known(v, reading));
+    parts.extend(known.map(|words| command::sentence(&words)));
     parts.join(" ")
 }
 
@@ -826,7 +837,7 @@ derece, pil yüzde 80 ve prize takılı, internet var."
         let Some(Outcome::Done(line)) = heard("günlük özet", 1) else {
             panic!("no city, no wait");
         };
-        assert!(line.starts_with("Saat"), "{line}");
+        assert!(line.contains(". Saat "), "{line}");
         weather::set_city("Brifingşehir".into());
         match heard("günlük özet", 1) {
             Some(Outcome::Running) => {}
@@ -842,17 +853,52 @@ derece, pil yüzde 80 ve prize takılı, internet var."
     #[test]
     fn the_briefing_says_only_what_it_knows() {
         let bare = briefing(at(22, 9), 0, Reading::default());
-        assert!(bare.starts_with("Saat 09:05"), "{bare}");
+        assert!(bare.starts_with("Günaydın. Saat 09:05"), "{bare}");
         assert!(bare.ends_with("Bekleyen zamanlayıcı yok."), "{bare}");
         let full = Reading {
             free: Some(50 << 30),
             ram: Some(40.0),
             heat: Some(55),
-            ..Reading::default()
+            ..charged(35, false)
         };
-        let full = briefing(at(22, 9), 2, full);
-        for part in ["2 zamanlayıcı", "50 gigabayt", "yüzde 40", "55 derece"] {
-            assert!(full.contains(part), "{full}");
+        let full = Reading {
+            online: Some(false),
+            ..full
+        };
+        let line = briefing(at(22, 9), 2, full);
+        for part in [
+            "2 zamanlayıcı",
+            "50 gigabayt",
+            "Bellek yüzde 40",
+            "55 derece.",
+            "Pil yüzde 35.",
+            "İnternet bağlantısı yok.",
+        ] {
+            assert!(line.contains(part), "{line}");
+        }
+        let fine = Reading {
+            online: Some(true),
+            ..charged(35, true)
+        };
+        let line = briefing(at(22, 9), 0, fine);
+        assert!(
+            !line.contains("Pil") && !line.contains("İnternet"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn the_greeting_follows_the_hour() {
+        for (hours, expected) in [
+            (0..5, "İyi geceler."),
+            (5..11, "Günaydın."),
+            (11..18, "İyi günler."),
+            (18..23, "İyi akşamlar."),
+            (23..24, "İyi geceler."),
+        ] {
+            for hour in hours {
+                assert_eq!(greeting(hour), expected, "{hour}");
+            }
         }
     }
 }
