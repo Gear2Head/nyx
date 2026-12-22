@@ -19,7 +19,9 @@ const SAMPLES_PER_MS: usize = 16;
 const SAMPLES_PER_SEC: f64 = 16_000.0;
 const PREROLL: usize = 15;
 const MAX_UTTERANCE: usize = 8_000 * SAMPLES_PER_MS;
-const WAIT_FOR_COMMAND: Duration = Duration::from_secs(4);
+pub(crate) const WAIT_FOR_COMMAND: Duration = Duration::from_secs(4);
+/// Audio kept from before a listen's speech is noticed, so its first syllable is not lost.
+const LEAD: usize = 1_000 * SAMPLES_PER_MS;
 /// Speech left after the wake word beyond the gate's hangover means the command was said in the same breath.
 const SAME_BREATH: usize = HANGOVER_FRAMES * FRAME + 250 * SAMPLES_PER_MS;
 const MAX_PHRASES: usize = 4096;
@@ -369,6 +371,30 @@ fn worth_decoding(audio: &[i16], silero: bool, voiced: bool) -> bool {
     !audio.is_empty() && (voiced || !silero)
 }
 
+/// How long a command waits for speech to begin, and the most samples it hears. A listen gets all
+/// the audio whisper takes, as its wait is not counted.
+fn window(by: Trigger, listen_wait: Duration) -> (Duration, usize) {
+    match by {
+        Trigger::Listen => (listen_wait, whisper::MAX_AUDIO),
+        Trigger::Wake | Trigger::Hotkey => (WAIT_FOR_COMMAND, MAX_UTTERANCE),
+    }
+}
+
+/// Whether a command's speech is over: Silero heard it end, or the energy gate did, so a command
+/// too quiet or short for Silero finishes on Vosk instead of waiting to be cancelled. The gate
+/// also ends any speech after 8 s, which must not cut a listen Silero still hears.
+/// shortcut: without Silero a listen still ends at the gate's 8 s, until the gate gets its own cap.
+fn speech_over(by: Trigger, voiced: bool, speaking: bool, gate_end: bool) -> bool {
+    (voiced && !speaking) || (gate_end && !(by == Trigger::Listen && speaking))
+}
+
+/// Drops all but the newest [`LEAD`] samples of a listen no speech has begun in, so the wait takes
+/// nothing from the answer.
+fn trim_wait(audio: &mut Vec<i16>, fed: &mut usize) {
+    audio.drain(..audio.len().saturating_sub(LEAD));
+    *fed = (*fed).min(LEAD);
+}
+
 enum Mode {
     Wake,
     Command {
@@ -400,6 +426,8 @@ struct Engine {
     heard: u64,
     mode: Mode,
     pending_phrases: Option<Vec<String>>,
+    /// How long the last `Input::Listen` waits for speech to begin.
+    listen_wait: Duration,
     transcriber: Option<Transcriber>,
     /// Set by `Voice::cancel`; read between inputs and once a transcription returns, so a cancel
     /// is never lost to a full input ring.
@@ -443,7 +471,10 @@ pub fn run(
             Input::Frame(frame) => engine.frame(&frame),
             Input::HotkeyDown => engine.hotkey_down(),
             Input::HotkeyUp => engine.hotkey_up(),
-            Input::Listen => engine.begin(Trigger::Listen),
+            Input::Listen(wait) => {
+                engine.listen_wait = wait;
+                engine.begin(Trigger::Listen);
+            }
             // Only wakes the loop; the flag above did the work.
             Input::Cancel => {}
             Input::Phrases(phrases) => {
@@ -489,6 +520,7 @@ impl Engine {
             heard: 0,
             mode: Mode::Wake,
             pending_phrases: None,
+            listen_wait: WAIT_FOR_COMMAND,
             transcriber: config.command.clone().map(Transcriber::new),
             cancelled: Arc::default(),
         }
@@ -580,36 +612,39 @@ impl Engine {
                 audio,
                 voiced,
             } => {
-                if *fed < MAX_UTTERANCE {
+                let (wait, cap) = window(*by, self.listen_wait);
+                if *fed < cap {
                     *fed += frame.len();
                     if asr.accept(Which::Command, frame, &self.events) {
                         parts.push(asr.command.result());
                     }
                 }
                 *heard |= vad == Vad::Start;
-                let full = *fed >= MAX_UTTERANCE;
+                let full = *fed >= cap;
                 let silero = self.transcriber.as_mut().and_then(|t| t.vad.as_mut());
                 // Without Silero the energy gate's own end decides, as before.
                 let (ended, waiting) = match silero {
                     Some(silero) => {
                         let speaking = silero.push(frame);
                         *voiced |= speaking;
-                        // The energy gate's end still counts, so a command too quiet or short for
-                        // Silero finishes on Vosk instead of waiting to be cancelled.
                         let gate_end = *heard && vad == Vad::End;
-                        ((*voiced && !speaking) || gate_end, !*voiced && !*heard)
+                        (
+                            speech_over(*by, *voiced, speaking, gate_end),
+                            !*voiced && !*heard,
+                        )
                     }
                     None => (*heard && vad == Vad::End, !*heard),
                 };
                 if self.transcriber.is_some() && audio.len() < whisper::MAX_AUDIO {
                     audio.extend_from_slice(frame);
                 }
+                if waiting && *by == Trigger::Listen {
+                    trim_wait(audio, fed);
+                }
                 match by {
                     Trigger::Hotkey if full => self.finish(),
                     Trigger::Wake | Trigger::Listen if ended || full => self.finish(),
-                    Trigger::Wake | Trigger::Listen
-                        if waiting && since.elapsed() > WAIT_FOR_COMMAND =>
-                    {
+                    Trigger::Wake | Trigger::Listen if waiting && since.elapsed() > wait => {
                         self.cancel()
                     }
                     _ => {}
@@ -952,7 +987,7 @@ mod tests {
             ..Config::new().expect("config")
         };
         let (inputs_tx, inputs) = mpsc::sync_channel(8);
-        for input in [Input::Cancel, Input::Listen, Input::Stop] {
+        for input in [Input::Cancel, Input::Listen(WAIT_FOR_COMMAND), Input::Stop] {
             inputs_tx.send(input).expect("queued");
         }
         run(config.clone(), inputs, inputs_tx, events, Arc::default());
@@ -983,6 +1018,36 @@ mod tests {
             received.try_iter().collect::<Vec<_>>().as_slice(),
             [Event::State(State::Idle)]
         ));
+    }
+
+    #[test]
+    fn a_listen_waits_as_asked_and_hears_past_a_command_s_length() {
+        let eight = Duration::from_secs(8);
+        assert_eq!(window(Trigger::Listen, eight), (eight, whisper::MAX_AUDIO));
+        for by in [Trigger::Wake, Trigger::Hotkey] {
+            assert_eq!(window(by, eight), (WAIT_FOR_COMMAND, MAX_UTTERANCE));
+        }
+    }
+
+    #[test]
+    fn the_gate_s_longest_speech_does_not_cut_a_listen() {
+        assert!(!speech_over(Trigger::Listen, true, true, true));
+        assert!(speech_over(Trigger::Wake, true, true, true));
+        assert!(speech_over(Trigger::Listen, true, false, false), "silence");
+        assert!(speech_over(Trigger::Listen, false, false, true), "quiet");
+        assert!(!speech_over(Trigger::Listen, false, false, false));
+    }
+
+    #[test]
+    fn the_wait_takes_nothing_from_the_answer() {
+        let (mut audio, mut fed) = (vec![0; LEAD], LEAD + FRAME);
+        audio.extend([7; FRAME]);
+        trim_wait(&mut audio, &mut fed);
+        assert_eq!((audio.len(), fed), (LEAD, LEAD));
+        assert!(audio.ends_with(&[7; FRAME]), "the newest stays");
+        let (mut audio, mut fed) = (Vec::new(), FRAME);
+        trim_wait(&mut audio, &mut fed);
+        assert_eq!((audio.len(), fed), (0, FRAME));
     }
 
     #[test]
