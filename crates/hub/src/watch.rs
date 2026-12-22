@@ -2,7 +2,7 @@
 //! temperature, battery and internet that warns once when one runs low or is lost, and
 //! is told once more when the internet is back. These wait while the hours are quiet, Nyx
 //! is busy, a game or a full-screen app is in front, or today's cap is used up. Asked by voice: the
-//! briefing.
+//! briefing, the whole status and each value.
 
 use std::{cell::RefCell, path::PathBuf, time::Duration};
 
@@ -332,6 +332,60 @@ pub fn change(edit: impl FnOnce(&mut Alerts)) -> Result<(), String> {
 pub(crate) enum Said {
     Alerts(bool),
     Briefing,
+    Status,
+    Value(Value),
+}
+
+/// One thing the user can ask about the computer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Value {
+    Disk,
+    Memory,
+    Heat,
+    Battery,
+    Internet,
+}
+
+/// `value` in words, or `None` while it is not known; [`command::sentence`] makes it a sentence.
+fn known(value: Value, reading: Reading) -> Option<String> {
+    Some(match value {
+        Value::Disk => format!("diskte {:.0} gigabayt boş", reading.free? as f64 / GB),
+        Value::Memory => format!("bellek yüzde {:.0} dolu", reading.ram?),
+        Value::Heat => format!("ekran kartı {} derece", reading.heat?),
+        Value::Battery => {
+            let Battery { percent, mains } = reading.battery?;
+            let plug = if mains { " ve prize takılı" } else { "" };
+            format!("pil yüzde {percent}{plug}")
+        }
+        Value::Internet if reading.online? => "internet var".to_owned(),
+        Value::Internet => "internet bağlantısı yok".to_owned(),
+    })
+}
+
+/// As [`known`], saying so when it is not.
+fn told(value: Value, reading: Reading) -> String {
+    known(value, reading).unwrap_or_else(|| {
+        let what = match value {
+            Value::Disk => "diskteki boş yeri",
+            Value::Memory => "belleği",
+            Value::Heat => "ekran kartı sıcaklığını",
+            Value::Battery => "pil durumunu",
+            Value::Internet => "internet durumunu",
+        };
+        format!("{what} okuyamıyorum")
+    })
+}
+
+/// Everything at once; a battery only when there is one.
+fn status(cpu: Option<f32>, reading: Reading) -> String {
+    let mut parts = vec![cpu.map_or_else(
+        || "işlemci yükünü okuyamıyorum".to_owned(),
+        |c| format!("işlemci yüzde {c:.0}"),
+    )];
+    parts.extend([Value::Memory, Value::Disk, Value::Heat].map(|v| told(v, reading)));
+    parts.extend(known(Value::Battery, reading));
+    parts.push(told(Value::Internet, reading));
+    command::sentence(&parts.join(", "))
 }
 
 /// What `text` asks this module for, without doing it.
@@ -347,12 +401,33 @@ pub(crate) fn parse(text: &str) -> Option<Said> {
         "brifing" | "brifing ver" | "gunluk brifing" | "gunluk ozet" | "gunun ozeti" => {
             Some(Said::Briefing)
         }
+        "sistem durumu" | "bilgisayar durumu" | "durum raporu" | "sistem nasil"
+        | "bilgisayar nasil" => Some(Said::Status),
+        "diskte ne kadar yer var" | "ne kadar yer kaldi" | "disk durumu" => {
+            Some(Said::Value(Value::Disk))
+        }
+        "bellek ne kadar dolu" | "ram ne kadar dolu" | "bellek durumu" => {
+            Some(Said::Value(Value::Memory))
+        }
+        "ekran karti kac derece" | "ekran karti sicakligi" => Some(Said::Value(Value::Heat)),
+        "pil kac" | "sarj kac" | "pil durumu" | "pil ne kadar kaldi" => {
+            Some(Said::Value(Value::Battery))
+        }
+        "internet var mi" | "internet durumu" | "baglanti var mi" => {
+            Some(Said::Value(Value::Internet))
+        }
         _ => None,
     }
 }
 
-/// Answers "uyarıları kapat", "uyarıları aç" and the briefing; `None` for anything else. The
-/// briefing waits for the weather on a thread, which reports under `ticket`.
+/// The values now, for an answer.
+fn read_now() -> Reading {
+    STATE.with_borrow_mut(|s| reading(s.as_mut().and_then(|s| s.sampler.as_mut())))
+}
+
+/// Answers "uyarıları kapat", "uyarıları aç", the briefing and the questions about the
+/// computer; `None` for anything else. The briefing waits for the weather and the whole status for
+/// the processor load on a thread, which reports under `ticket`.
 pub fn heard(text: &str, ticket: u64) -> Option<Outcome> {
     Some(match parse(text)? {
         Said::Alerts(on) => match change(|a| a.on = on) {
@@ -366,10 +441,20 @@ pub fn heard(text: &str, ticket: u64) -> Option<Outcome> {
             }
             Err(why) => Outcome::Failed(why),
         },
+        Said::Value(Value::Battery) if system::no_battery() => {
+            Outcome::Done("Bu bilgisayarda pil yok.".to_owned())
+        }
+        Said::Value(value) => Outcome::Done(command::sentence(&told(value, read_now()))),
+        Said::Status => {
+            let reading = read_now();
+            match command::later(ticket, move || Ok(status(system::cpu(), reading))) {
+                // No thread for the processor load; the rest is known all the same.
+                Outcome::Failed(_) => Outcome::Done(status(None, reading)),
+                outcome => outcome,
+            }
+        }
         Said::Briefing => {
-            let reading =
-                STATE.with_borrow_mut(|s| reading(s.as_mut().and_then(|s| s.sampler.as_mut())));
-            let line = briefing(clock::now(), timer::waiting(), reading);
+            let line = briefing(clock::now(), timer::waiting(), read_now());
             if weather::city().is_empty() {
                 return Some(Outcome::Done(line));
             }
@@ -638,9 +723,102 @@ mod tests {
         assert_eq!(parse("uyarıları aç"), Some(Said::Alerts(true)));
         assert_eq!(parse("Günlük özet"), Some(Said::Briefing));
         assert_eq!(parse("brifing ver"), Some(Said::Briefing));
+        assert_eq!(parse("annemin bilgisayar durumu"), None);
+        assert_eq!(parse("internet var mıydı"), None);
         assert_eq!(parse("uyarıları kapatma"), None);
         assert_eq!(parse("yarınki brifing toplantısını hatırlat"), None);
         assert_eq!(parse(""), None);
+    }
+
+    /// Every question, as said and as heard with capitals and a question mark.
+    const QUESTIONS: &[(&str, Said)] = &[
+        ("sistem durumu", Said::Status),
+        ("bilgisayar durumu", Said::Status),
+        ("durum raporu", Said::Status),
+        ("Sistem nasıl?", Said::Status),
+        ("Bilgisayar nasıl?", Said::Status),
+        ("Diskte ne kadar yer var?", Said::Value(Value::Disk)),
+        ("ne kadar yer kaldı", Said::Value(Value::Disk)),
+        ("disk durumu", Said::Value(Value::Disk)),
+        ("bellek ne kadar dolu", Said::Value(Value::Memory)),
+        ("RAM ne kadar dolu?", Said::Value(Value::Memory)),
+        ("bellek durumu", Said::Value(Value::Memory)),
+        ("Ekran kartı kaç derece?", Said::Value(Value::Heat)),
+        ("ekran kartı sıcaklığı", Said::Value(Value::Heat)),
+        ("pil kaç", Said::Value(Value::Battery)),
+        ("Şarj kaç?", Said::Value(Value::Battery)),
+        ("pil durumu", Said::Value(Value::Battery)),
+        ("pil ne kadar kaldı", Said::Value(Value::Battery)),
+        ("İnternet var mı?", Said::Value(Value::Internet)),
+        ("internet durumu", Said::Value(Value::Internet)),
+        ("bağlantı var mı", Said::Value(Value::Internet)),
+    ];
+
+    #[test]
+    fn no_question_takes_a_command_that_is_there() {
+        let rules = nyx_intent::Intents::builtin();
+        let aliases = crate::site::default_aliases();
+        for (text, said) in QUESTIONS {
+            assert_eq!(parse(text).as_ref(), Some(said), "{text}");
+        }
+        for text in QUESTIONS.iter().map(|(text, _)| *text) {
+            // These come before this module.
+            assert!(crate::memory::parse(text).is_none(), "{text}");
+            assert!(crate::screen::goal(text).is_none(), "{text}");
+            assert!(!crate::kubra::named(text), "{text}");
+            // And these after it.
+            assert!(nyx_weather::ask(text).is_none(), "{text}");
+            assert!(timer::split(text).is_none(), "{text}");
+            assert_eq!(rules.match_text(text), None, "{text}");
+            assert!(rules.match_sound(text).is_none(), "{text}");
+            assert_eq!(rules.song(text), None, "{text}");
+            assert_eq!(crate::site::heard(text, &aliases), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn answers_give_the_numbers_or_say_they_are_not_known() {
+        let full = Reading {
+            free: Some(50 << 30),
+            ram: Some(40.4),
+            heat: Some(55),
+            battery: Some(Battery {
+                percent: 80,
+                mains: true,
+            }),
+            online: Some(true),
+        };
+        assert_eq!(
+            status(Some(12.3), full),
+            "İşlemci yüzde 12, bellek yüzde 40 dolu, diskte 50 gigabayt boş, ekran kartı 55 \
+derece, pil yüzde 80 ve prize takılı, internet var."
+        );
+        let none = Reading::default();
+        let bare = status(None, none);
+        assert!(bare.starts_with("İşlemci yükünü okuyamıyorum, "), "{bare}");
+        assert!(!bare.contains("pil"), "{bare}");
+        for (value, answer, missing) in [
+            (Value::Disk, "Diskte 50", "Diskteki boş yeri"),
+            (Value::Memory, "Bellek yüzde 40 dolu.", "Belleği"),
+            (Value::Heat, "Ekran kartı 55", "Ekran kartı sıcaklığını"),
+            (Value::Battery, "Pil yüzde 80 ve", "Pil durumunu"),
+            (Value::Internet, "İnternet var.", "İnternet durumunu"),
+        ] {
+            let said = command::sentence(&told(value, full));
+            assert!(said.starts_with(answer), "{said}");
+            let said = command::sentence(&told(value, none));
+            assert_eq!(said, format!("{missing} okuyamıyorum."));
+        }
+    }
+
+    #[test]
+    fn the_whole_status_answers_off_the_main_thread() {
+        match heard("sistem durumu", 1) {
+            Some(Outcome::Running) => {}
+            // Other tests may hold every place for a command's thread.
+            Some(Outcome::Done(line)) => assert!(line.starts_with("İşlemci"), "{line}"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

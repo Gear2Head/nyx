@@ -39,7 +39,7 @@ use windows::{
     core::{BOOL, BSTR, GUID, PCWSTR, w},
 };
 
-use crate::command::Wireless;
+use crate::{command::Wireless, island::system::Sampler};
 
 /// The most display outputs looked at for DDC/CI.
 const MAX_MONITORS: usize = 16;
@@ -65,6 +65,11 @@ fn power() -> Option<SYSTEM_POWER_STATUS> {
 /// The battery now; `None` without one or while Windows cannot tell.
 pub fn battery() -> Option<Battery> {
     charge(&power()?)
+}
+
+/// Whether Windows is sure there is no battery, so one it cannot read is not called missing.
+pub fn no_battery() -> bool {
+    power().is_some_and(|p| p.BatteryFlag == NO_BATTERY)
 }
 
 /// 255 is unknown in every field.
@@ -99,6 +104,14 @@ fn reach(level: NL_NETWORK_CONNECTIVITY_LEVEL_HINT) -> Option<bool> {
     } else {
         without.contains(&level).then_some(false)
     }
+}
+
+/// The processor load in percent. Two readings a moment apart, so never on the UI thread.
+pub fn cpu() -> Option<f32> {
+    let mut sampler = Sampler::new().ok()?;
+    sampler.full();
+    std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+    sampler.full().cpu
 }
 
 /// This thread in the multithreaded apartment while the guard lives.
@@ -552,8 +565,9 @@ mod tests {
     #[test]
     #[ignore = "reads this computer's battery and network"]
     fn this_computer_reports_its_state() {
-        println!("battery {:?}", battery());
+        println!("battery {:?}, none {}", battery(), no_battery());
         println!("online {:?}", online());
+        println!("cpu {:?}", cpu());
     }
 
     /// Reads, never changes: what this computer's radios and screens report.
