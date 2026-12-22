@@ -162,7 +162,7 @@ pub fn bench(names: &[String]) -> Result<Vec<Row>, String> {
             let asked = Instant::now();
             let reply = server.endpoint().and_then(|endpoint| {
                 let stream = endpoint.connect()?;
-                endpoint.chat(stream, &body, ANSWER_TIMEOUT)
+                endpoint.chat(&stream, &body, ANSWER_TIMEOUT)
             });
             times.push(asked.elapsed());
             let items = if *scene == 0 { SETTINGS } else { SHOP };

@@ -2,7 +2,7 @@
 //! until done, failed, stopped or out of steps or time.
 
 use std::net::Shutdown;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HWND;
@@ -19,6 +19,10 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(30);
 /// How often the screen is looked at while it settles after an input.
 const SAMPLE: Duration = Duration::from_millis(100);
+/// The longest the user may have the screen during one run, all pauses together.
+const PAUSE_LIMIT: Duration = Duration::from_secs(60);
+/// The model's note of a pause.
+const TOOK_OVER: &str = "the user took control for a moment; look at the screen again";
 /// The longest reason for an invalid answer the model is told.
 const MAX_WHY: usize = 200;
 
@@ -46,6 +50,8 @@ impl End {
 pub trait Host {
     /// Step `n` of at most [`LIMITS`]`.steps` is about to happen.
     fn step(&mut self, n: u32, text: &str);
+    /// Something the user should know that is no step.
+    fn note(&mut self, text: &str);
     /// Asks the user; true only for an approval. Esc still stops the run meanwhile.
     fn approve(&mut self, question: &str) -> bool;
     /// The process that started nyxfall, whose windows it never touches.
@@ -64,6 +70,7 @@ pub fn run(
 ) -> End {
     let started = Instant::now();
     let mut asked = Duration::ZERO;
+    let mut paused = Duration::ZERO;
     let mut target: Option<guard::Win> = None;
     let mut history: Vec<String> = Vec::new();
     // Steps taken, an invalid answer included.
@@ -74,15 +81,32 @@ pub fn run(
     let mut typed: Option<String> = None;
     let stopped = || End::Stopped("kullanıcı durdurdu".into());
     loop {
-        let active = started.elapsed().saturating_sub(asked);
+        if overlay.paused() {
+            let since = Instant::now();
+            let end = pause(overlay, host, PAUSE_LIMIT.saturating_sub(paused));
+            paused += since.elapsed();
+            if let Some(end) = end {
+                return end;
+            }
+            // What the user did meanwhile is no effect of the last step.
+            streak = Streak::default();
+            if history.last().is_none_or(|last| last != TOOK_OVER) {
+                history.push(TOOK_OVER.into());
+            }
+        }
+        // Neither the user's answers nor the pauses count.
+        let active = started.elapsed().saturating_sub(asked + paused);
         if let Some(why) = LIMITS.exceeded(done, active) {
             return End::Stopped(why);
         }
         if overlay.stopped() {
             return stopped();
         }
-        if let Err(why) = guard::environment() {
-            return End::Stopped(why);
+        match guard::environment() {
+            Ok(()) => {}
+            // The user is switching windows; the pause comes first.
+            Err(_) if overlay.paused() => continue,
+            Err(why) => return End::Stopped(why),
         }
         let shot = match screen::capture() {
             Ok(shot) => shot,
@@ -101,7 +125,8 @@ pub fn run(
         let reply = match ask(server, body, wait, overlay) {
             Some(Ok(reply)) => reply,
             Some(Err(why)) => return End::Failed(why),
-            None => return stopped(),
+            None if overlay.stopped() => return stopped(),
+            None => continue,
         };
         done += 1;
         let step = match crate::action::parse(&reply, &frame) {
@@ -129,7 +154,8 @@ pub fn run(
             Step::Fail(why) => return End::Failed(format!("model başaramadı: {why}")),
             Step::Open(name) => {
                 let before = match open(name, overlay, host, &mut asked) {
-                    Ok(before) => before,
+                    Ok(Some(before)) => before,
+                    Ok(None) => continue,
                     Err(end) => return end,
                 };
                 let after = settle(Settling::after_open(before.clone()), overlay);
@@ -153,13 +179,18 @@ pub fn run(
             }
             _ => {}
         }
-        let Some(window) = place(&step) else {
-            return End::Stopped("eylemin gideceği pencere yok".into());
-        };
-        // Never a console (typed text there is a command) nor the starter's own windows.
-        if let Err(why) = guard::allowed(window, host.owner()) {
-            return End::Stopped(why);
+        let window = place(&step)
+            .ok_or_else(|| "eylemin gideceği pencere yok".to_owned())
+            // Never a console (typed text there is a command) nor the starter's own windows.
+            .and_then(|window| guard::allowed(window, host.owner()).map(|()| window));
+        // The user took over: the step is dropped, whatever window is there now.
+        if overlay.paused() {
+            continue;
         }
+        let window = match window {
+            Ok(window) => window,
+            Err(why) => return End::Stopped(why),
+        };
         // Only clicks and typing in the approved window go without asking.
         let free = matches!(step, Step::Click { .. } | Step::Type(_)) && target == Some(window);
         if !free {
@@ -190,7 +221,6 @@ pub fn run(
             if !yes {
                 return End::Stopped("onay verilmedi".into());
             }
-            typed = None;
             if matches!(step, Step::Click { .. }) {
                 target = Some(window);
             }
@@ -217,10 +247,10 @@ pub fn run(
         let mut ready = checked();
         if let Step::Click { x, y } | Step::Scroll { x, y, .. } = &step
             && ready.is_ok()
-            && !overlay.stopped()
+            && !overlay.halted()
         {
             overlay.ring(*x, *y);
-            if let Err(why) = guard::glide(*x, *y, size, &|| overlay.stopped()) {
+            if let Err(why) = guard::glide(*x, *y, size, &|| overlay.halted()) {
                 return End::Failed(why);
             }
             // All of it once more, as the glide took its time.
@@ -228,6 +258,10 @@ pub fn run(
         }
         if overlay.stopped() {
             return stopped();
+        }
+        // Dropped, never sent late; what the checks say of the user's own doing does not matter.
+        if overlay.paused() {
+            continue;
         }
         if let Err(why) = ready {
             return End::Stopped(why);
@@ -244,6 +278,9 @@ pub fn run(
         }
         if let Step::Type(text) = &step {
             typed = Some(text.chars().take(60).collect());
+        } else if !free {
+            // Only now: an approved step the user's pause dropped asks again, with that text.
+            typed = None;
         }
         let after = settle(Settling::after_input(), overlay);
         if overlay.stopped() {
@@ -260,13 +297,30 @@ fn stuck() -> End {
     End::Failed("aynı adım üç kez sonuçsuz kaldı".into())
 }
 
+/// Waits while the user has the screen, at most `left`; why the run ends, if it does.
+fn pause(overlay: &Overlay, host: &mut dyn Host, left: Duration) -> Option<End> {
+    host.note("Duraklatıldı · bırakınca devam eder · Esc durdurur");
+    let since = Instant::now();
+    while !overlay.resume() {
+        if overlay.stopped() {
+            return Some(End::Stopped("kullanıcı durdurdu".into()));
+        }
+        if since.elapsed() > left {
+            return Some(End::Stopped("kullanıcı devraldı".into()));
+        }
+        std::thread::sleep(POLL);
+    }
+    host.note("Devam ediyor…");
+    None
+}
+
 /// Watches the screen until `wait` is over and returns its last look; `None` once the user
-/// stopped or the screen cannot be read, which the next turn reports.
+/// stopped or took over, or when the screen cannot be read, which the next turn reports.
 fn settle(mut wait: Settling, overlay: &Overlay) -> Option<Signature> {
     let start = Instant::now();
     let mut next = SAMPLE;
     loop {
-        if overlay.stopped() {
+        if overlay.halted() {
             return None;
         }
         if start.elapsed() < next {
@@ -298,14 +352,17 @@ fn refused(why: &str) -> String {
 }
 
 /// Starts the app the model named, once resolved to an allowed one and approved; returns the
-/// screen right before it.
+/// screen right before it, or `None` when the user took over and nothing was started.
 fn open(
     name: &str,
     overlay: &Overlay,
     host: &mut dyn Host,
     asked: &mut Duration,
-) -> Result<Signature, End> {
+) -> Result<Option<Signature>, End> {
     let app = crate::apps::resolve(name).map_err(End::Failed)?;
+    if overlay.paused() {
+        return Ok(None);
+    }
     let asking = Instant::now();
     let yes = host.approve(&app.question());
     *asked += asking.elapsed();
@@ -316,9 +373,16 @@ fn open(
         return Err(End::Stopped("onay verilmedi".into()));
     }
     let before = Signature::of(&screen::capture().map_err(End::Failed)?);
-    guard::environment().map_err(End::Stopped)?;
+    let safe = guard::environment();
+    if overlay.stopped() {
+        return Err(End::Stopped("kullanıcı durdurdu".into()));
+    }
+    if overlay.paused() {
+        return Ok(None);
+    }
+    safe.map_err(End::Stopped)?;
     crate::apps::launch(&app).map_err(End::Failed)?;
-    Ok(before)
+    Ok(Some(before))
 }
 
 /// The window an input step lands in now: under the point, or with the keyboard focus.
@@ -329,32 +393,31 @@ fn place(step: &Step) -> Option<guard::Win> {
     }
 }
 
-/// The model's answer, or `None` once the user stopped; the connection is then closed, so the
-/// server drops the request and its only slot is free for the next goal.
+/// The model's answer, or `None` once the user stopped or took over, even as it came; the
+/// connection is then closed, so the server drops the request and its only slot is free again.
 fn ask(
     server: &mut Server,
     body: Vec<u8>,
     wait: Duration,
     overlay: &Overlay,
 ) -> Option<Result<String, String>> {
-    let connected = server.endpoint().and_then(|endpoint| {
-        let stream = endpoint.connect()?;
-        let closer = stream.try_clone().map_err(|e| e.to_string())?;
-        Ok((endpoint, stream, closer))
-    });
-    let (endpoint, stream, closer) = match connected {
+    let connected = server
+        .endpoint()
+        .and_then(|endpoint| Ok((Arc::new(endpoint.connect()?), endpoint)));
+    let (stream, endpoint) = match connected {
         Ok(connected) => connected,
         Err(why) => return Some(Err(why)),
     };
     let (tx, rx) = mpsc::channel();
+    let shared = Arc::clone(&stream);
     std::thread::spawn(move || {
-        let _ = tx.send(endpoint.chat(stream, &body, wait));
+        let _ = tx.send(endpoint.chat(&shared, &body, wait));
     });
     loop {
         let reply = rx.recv_timeout(POLL);
-        if overlay.stopped() {
+        if overlay.halted() {
             // Fails only when the server closed it first. The thread ends as the server lets go.
-            let _ = closer.shutdown(Shutdown::Both);
+            let _ = stream.shutdown(Shutdown::Both);
             return None;
         }
         match reply {

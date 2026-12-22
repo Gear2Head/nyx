@@ -150,7 +150,11 @@ pub fn serve(owner: Option<u32>) -> Result<(), String> {
             model.as_deref(),
             &models,
             &mut |note| emit(&Out::Note { text: &note }),
-            &|| overlay.stopped(),
+            // Nothing to pause yet: the glow only turns back once the user lets go.
+            &|| {
+                overlay.resume();
+                overlay.stopped()
+            },
         )
         .map(|running| {
             // Answers left from an earlier goal mean nothing now.
@@ -204,6 +208,10 @@ impl Host for Island<'_> {
             of: LIMITS.steps,
             text,
         });
+    }
+
+    fn note(&mut self, text: &str) {
+        emit(&Out::Note { text });
     }
 
     fn approve(&mut self, question: &str) -> bool {

@@ -1,8 +1,8 @@
 //! While a run lasts: a calm glow in Nyx's accent along the edges of the primary monitor, with
 //! the current step on a small label when nyxfall runs on its own (Nyx shows it in the island
 //! instead), and a ring where it clicks, scrolls or points. Both are left out of screenshots and
-//! let clicks through. The user stops the run with
-//! Esc or any real mouse movement.
+//! let clicks through. The user stops the run with Esc; the user's own mouse or any other key
+//! pauses it, and it goes on once both have been left alone.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
@@ -39,10 +39,14 @@ const REDRAW: u32 = WM_APP + 3;
 const REMARK: u32 = WM_APP + 4;
 /// Nyx's accent, #3B82F6.
 const ACCENT: [u8; 3] = [0x3B, 0x82, 0xF6];
+/// The glow while the user has the screen.
+const AMBER: [u8; 3] = [0xF5, 0x9E, 0x0B];
 /// The glow's strongest opacity, at the very edge, out of 255.
 const GLOW_ALPHA: f32 = 120.0;
-/// The mouse is the user's for this long after an approval, so reaching back does not stop.
+/// The mouse is the user's for this long after an approval, so reaching back does not pause.
 const GRACE_MS: u64 = 1500;
+/// A paused run goes on this long after the user's last input.
+const RESUME_MS: u64 = 2000;
 /// The ring's radius and half the side of the square it is drawn in.
 const RING: i32 = 28;
 const RING_BOX: i32 = 32;
@@ -55,10 +59,12 @@ const FADE_TICK_MS: u64 = 40;
 
 static STOP: AtomicBool = AtomicBool::new(false);
 static WATCHING: AtomicBool = AtomicBool::new(false);
-/// Mouse movement is the user's while an approval asks for it.
+/// The mouse and the keyboard are the user's while an approval asks for them.
 static ASKING: AtomicBool = AtomicBool::new(false);
-/// Until this tick count the mouse does not stop the run either.
+/// Until this tick count they do not pause the run either.
 static QUIET_UNTIL: AtomicU64 = AtomicU64::new(0);
+/// The tick count of the user's last own input while the run is paused; 0 while it is not.
+static TOUCHED: AtomicU64 = AtomicU64::new(0);
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static TEXT: Mutex<String> = Mutex::new(String::new());
 /// The small window of the ring, apart from the glow's so that a fade redraws little on the thread
@@ -138,8 +144,38 @@ impl Overlay {
         STOP.load(Ordering::SeqCst)
     }
 
-    /// Runs `wait` while the user answers a question: the mouse does not stop the run meanwhile
-    /// nor right after, Esc still does.
+    /// Whether the user has the screen. It stays so until [`Overlay::resume`], so no touch between
+    /// two looks is missed.
+    pub fn paused(&self) -> bool {
+        TOUCHED.load(Ordering::SeqCst) != 0
+    }
+
+    /// Whether no input may be sent now.
+    pub fn halted(&self) -> bool {
+        self.stopped() || self.paused()
+    }
+
+    /// Ends a pause once the user has left the mouse and the keyboard alone for a while; true when
+    /// the run is not paused any more.
+    pub fn resume(&self) -> bool {
+        let last = TOUCHED.load(Ordering::SeqCst);
+        if last == 0 {
+            return true;
+        }
+        // A touch that comes just now keeps the pause: only the one seen here is cleared.
+        if tick().saturating_sub(last) < RESUME_MS
+            || TOUCHED
+                .compare_exchange(last, 0, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+        {
+            return false;
+        }
+        post(self.0, REDRAW);
+        true
+    }
+
+    /// Runs `wait` while the user answers a question: the mouse and the keys do not pause the run
+    /// meanwhile nor right after, Esc still stops it.
     pub fn asking<T>(&self, wait: impl FnOnce() -> T) -> T {
         ASKING.store(true, Ordering::SeqCst);
         let answer = wait();
@@ -163,9 +199,10 @@ impl Overlay {
     }
 }
 
-/// Clears an earlier stop for a new goal; called as the goal is taken.
+/// Clears an earlier stop or pause for a new goal; called as the goal is taken.
 pub fn arm() {
     STOP.store(false, Ordering::SeqCst);
+    TOUCHED.store(0, Ordering::SeqCst);
 }
 
 /// Stops the run from any thread, as Esc does.
@@ -300,25 +337,38 @@ enum Event {
     Key { escape: bool },
 }
 
-fn stops(event: Event, injected: bool) -> bool {
-    let quiet = tick() < QUIET_UNTIL.load(Ordering::SeqCst);
-    stop_rule(
-        event,
-        injected,
-        WATCHING.load(Ordering::SeqCst),
-        ASKING.load(Ordering::SeqCst) || quiet,
-    )
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reaction {
+    Ignore,
+    Pause,
+    Stop,
 }
 
-/// Whether an input event stops the run: only the user's own (not injected) input while a run
-/// is watched; Esc always, the mouse except while an approval needs it.
-fn stop_rule(event: Event, injected: bool, watching: bool, asking: bool) -> bool {
-    watching
-        && !injected
-        && match event {
-            Event::Mouse => !asking,
-            Event::Key { escape } => escape,
+/// Does what an input event means for the run. Runs on the overlay thread, in its hooks.
+fn react(event: Event, injected: bool) {
+    let quiet = tick() < QUIET_UNTIL.load(Ordering::SeqCst);
+    let asking = ASKING.load(Ordering::SeqCst) || quiet;
+    match rule(event, injected, WATCHING.load(Ordering::SeqCst), asking) {
+        Reaction::Ignore => {}
+        Reaction::Stop => stop_now(),
+        Reaction::Pause => {
+            // The glow changes once, not with every movement.
+            if TOUCHED.swap(tick(), Ordering::SeqCst) == 0 {
+                post(HWND(WINDOW.load(Ordering::SeqCst) as _), REDRAW);
+            }
         }
+    }
+}
+
+/// What an input event does to the run: only the user's own (not injected) input while a run is
+/// watched counts; Esc always stops it, the rest pauses it except while an approval needs it.
+fn rule(event: Event, injected: bool, watching: bool, asking: bool) -> Reaction {
+    match event {
+        _ if !watching || injected => Reaction::Ignore,
+        Event::Key { escape: true } => Reaction::Stop,
+        _ if asking => Reaction::Ignore,
+        _ => Reaction::Pause,
+    }
 }
 
 fn stop_now() {
@@ -334,9 +384,7 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
     if code >= 0 {
         // SAFETY: for WH_MOUSE_LL, lparam points to this struct.
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-        if stops(Event::Mouse, info.flags & LLMHF_INJECTED != 0) {
-            stop_now();
-        }
+        react(Event::Mouse, info.flags & LLMHF_INJECTED != 0);
     }
     // SAFETY: passes the event on unchanged.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -347,9 +395,7 @@ unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
         // SAFETY: for WH_KEYBOARD_LL, lparam points to this struct.
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         let escape = info.vkCode == u32::from(VK_ESCAPE.0);
-        if stops(Event::Key { escape }, (info.flags & LLKHF_INJECTED).0 != 0) {
-            stop_now();
-        }
+        react(Event::Key { escape }, (info.flags & LLKHF_INJECTED).0 != 0);
     }
     // SAFETY: passes the event on unchanged.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -375,8 +421,8 @@ fn glow(d: u32, band: u32) -> u8 {
     (GLOW_ALPHA * t * t) as u8
 }
 
-/// The premultiplied BGRA pixels of the glow over a `w` x `h` screen.
-fn glow_pixels(w: u32, h: u32) -> Vec<u8> {
+/// The premultiplied BGRA pixels of the glow in `color` over a `w` x `h` screen.
+fn glow_pixels(w: u32, h: u32, color: [u8; 3]) -> Vec<u8> {
     let band = (w.min(h) / 48).max(8);
     let mut px = vec![0u8; (w as usize) * (h as usize) * 4];
     for y in 0..h {
@@ -385,17 +431,17 @@ fn glow_pixels(w: u32, h: u32) -> Vec<u8> {
             let a = glow(d, band);
             if a > 0 {
                 let i = ((y * w + x) * 4) as usize;
-                px[i..i + 4].copy_from_slice(&accent(a));
+                px[i..i + 4].copy_from_slice(&tint(color, a));
             }
         }
     }
     px
 }
 
-/// The accent at opacity `a` as a premultiplied BGRA pixel.
-fn accent(a: u8) -> [u8; 4] {
-    let pre = |c: u8| (u16::from(c) * u16::from(a) / 255) as u8;
-    [pre(ACCENT[2]), pre(ACCENT[1]), pre(ACCENT[0]), a]
+/// An RGB colour at opacity `a` as a premultiplied BGRA pixel.
+fn tint(color: [u8; 3], a: u8) -> [u8; 4] {
+    let [r, g, b] = color.map(|c| (u16::from(c) * u16::from(a) / 255) as u8);
+    [b, g, r, a]
 }
 
 /// The premultiplied BGRA pixels of a ring around `centre` in a `w` x `h` bitmap.
@@ -406,7 +452,7 @@ fn ring_pixels(w: i32, h: i32, centre: (i32, i32)) -> Vec<u8> {
             let d = ((x - centre.0) as f32).hypot((y - centre.1) as f32);
             // A line about 4 px wide with soft sides.
             let cover = (2.5 - (d - RING as f32).abs()).clamp(0.0, 1.0);
-            px.extend_from_slice(&accent((cover * 255.0) as u8));
+            px.extend_from_slice(&tint(ACCENT, (cover * 255.0) as u8));
         }
     }
     px
@@ -494,7 +540,8 @@ fn paint(hwnd: HWND) {
         return;
     }
     let (w, h) = (w as i32, h as i32);
-    let pixels = glow_pixels(w as u32, h as u32);
+    let paused = TOUCHED.load(Ordering::SeqCst) != 0;
+    let pixels = glow_pixels(w as u32, h as u32, if paused { AMBER } else { ACCENT });
     // At the top centre, with the stop hint.
     let top = RECT {
         left: (w / 2 - 360).max(0),
@@ -619,22 +666,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_users_own_input_stops_a_watched_run() {
+    fn only_the_users_own_input_pauses_or_stops_a_watched_run() {
+        use Reaction::{Ignore, Pause, Stop};
+        let mouse = Event::Mouse;
         let esc = Event::Key { escape: true };
         let other = Event::Key { escape: false };
-        // (event, injected, watching, asking, stops)
+        // (event, injected, watching, asking, what it does)
         for (event, injected, watching, asking, expected) in [
-            (Event::Mouse, false, true, false, true),
-            (Event::Mouse, true, true, false, false),
-            (Event::Mouse, false, false, false, false),
-            (Event::Mouse, false, true, true, false),
-            (esc, false, true, false, true),
-            (esc, false, true, true, true),
-            (esc, true, true, false, false),
-            (esc, false, false, false, false),
-            (other, false, true, false, false),
+            (mouse, false, true, false, Pause),
+            (other, false, true, false, Pause),
+            (esc, false, true, false, Stop),
+            // An approval, or the moment after it, needs the mouse and the keys; Esc still stops.
+            (mouse, false, true, true, Ignore),
+            (other, false, true, true, Ignore),
+            (esc, false, true, true, Stop),
         ] {
-            assert_eq!(stop_rule(event, injected, watching, asking), expected);
+            assert_eq!(rule(event, injected, watching, asking), expected);
+        }
+        for event in [mouse, esc, other] {
+            for asking in [false, true] {
+                for watching in [false, true] {
+                    assert_eq!(rule(event, true, watching, asking), Ignore, "injected");
+                }
+                assert_eq!(rule(event, false, false, asking), Ignore, "not watched");
+            }
         }
     }
 
@@ -644,11 +699,12 @@ mod tests {
         assert!(glow(5, 20) > glow(10, 20));
         assert_eq!(glow(20, 20), 0);
         assert_eq!(glow(3, 0), 0);
-        let px = glow_pixels(200, 100);
+        let px = glow_pixels(200, 100, AMBER);
         let alpha = |x: usize, y: usize| px[(y * 200 + x) * 4 + 3];
         assert_eq!(alpha(100, 50), 0, "the middle stays clear");
         assert!(alpha(0, 50) > 0 && alpha(199, 50) > 0 && alpha(100, 0) > 0);
         assert!(premultiplied(&px));
+        assert_eq!(tint(AMBER, 255), [0x0B, 0x9E, 0xF5, 255], "BGRA");
     }
 
     /// No channel above its alpha.

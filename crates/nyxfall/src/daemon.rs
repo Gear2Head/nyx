@@ -479,6 +479,10 @@ impl<F: FnMut(Line)> run::Host for Console<'_, F> {
         (self.send)(Line::Say(format!("{n}. {text}")));
     }
 
+    fn note(&mut self, text: &str) {
+        (self.send)(Line::Say(text.to_owned()));
+    }
+
     fn approve(&mut self, question: &str) -> bool {
         self.overlay
             .approve(&format!("{question}\n\nHedef: {}", self.goal))

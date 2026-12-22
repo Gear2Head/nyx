@@ -287,7 +287,7 @@ impl Server {
             // The exact reply, so another program that grabbed the port is not trusted.
             let wait = Duration::from_millis(500);
             if connect(self.port, wait)
-                .and_then(|stream| request(stream, "/health", None, b"", wait))
+                .and_then(|stream| request(&stream, "/health", None, b"", wait))
                 .is_ok_and(|body| body.trim() == r#"{"status":"ok"}"#)
             {
                 // Its port was free when picked but not held; a program that took it meanwhile
@@ -337,8 +337,9 @@ impl Endpoint {
         }
     }
 
-    /// A connection for one [`Endpoint::chat`]. Shutting down a clone of it ends that request, and
-    /// the server then stops working on it instead of keeping its only slot busy.
+    /// A connection for one [`Endpoint::chat`]. Shutting it down from another thread ends that
+    /// request, and the server then stops working on it instead of keeping its only slot busy.
+    /// Share it, do not clone it: Windows may take a cloned handle for not connected yet.
     pub fn connect(&self) -> Result<TcpStream, String> {
         connect(self.port, CONNECT_TIMEOUT)
     }
@@ -347,7 +348,7 @@ impl Endpoint {
     /// checked to still be the server's right before the key and the screenshot are sent.
     pub fn chat(
         &self,
-        stream: TcpStream,
+        stream: &TcpStream,
         body: &[u8],
         timeout: Duration,
     ) -> Result<String, String> {
@@ -360,7 +361,7 @@ impl Endpoint {
 }
 
 fn chat_over(
-    stream: TcpStream,
+    stream: &TcpStream,
     key: &str,
     body: &[u8],
     timeout: Duration,
@@ -442,7 +443,7 @@ fn connect(port: u16, timeout: Duration) -> Result<TcpStream, String> {
 
 /// One HTTP/1.1 request to 127.0.0.1: GET for an empty body, else a JSON POST.
 fn request(
-    mut stream: TcpStream,
+    mut stream: &TcpStream,
     path: &str,
     bearer: Option<&str>,
     body: &[u8],
@@ -545,15 +546,15 @@ mod tests {
     fn a_server_sees_at_once_that_its_request_was_shut_down() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let stream = connect(port, CONNECT_TIMEOUT).unwrap();
-        let closer = stream.try_clone().unwrap();
+        let stream = std::sync::Arc::new(connect(port, CONNECT_TIMEOUT).unwrap());
+        let shared = stream.clone();
         let (mut server, _) = listener.accept().unwrap();
         server
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         let asked = Instant::now();
         let asking = std::thread::spawn(move || {
-            chat_over(stream, "k", b"{}", Duration::from_secs(60)).unwrap_err()
+            chat_over(&shared, "k", b"{}", Duration::from_secs(60)).unwrap_err()
         });
         // The whole request is in before it is ended, as when the server works on the answer.
         let mut got = Vec::new();
@@ -563,7 +564,7 @@ mod tests {
             assert_ne!(read, 0);
             got.extend_from_slice(&chunk[..read]);
         }
-        closer.shutdown(std::net::Shutdown::Both).unwrap();
+        stream.shutdown(std::net::Shutdown::Both).unwrap();
         assert_eq!(server.read(&mut [0; 16]).unwrap(), 0, "the server is told");
         // It then drops the connection, which ends the asking thread too.
         drop(server);
