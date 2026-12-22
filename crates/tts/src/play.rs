@@ -5,7 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Media::Audio::{
-    AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+    AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioClient, IAudioRenderClient, IMMDeviceEnumerator,
     MMDeviceEnumerator, WAVE_FORMAT_PCM, WAVEFORMATEX, eConsole, eRender,
 };
@@ -67,7 +67,8 @@ impl Output {
         }
     }
 
-    /// Writes `samples` as room frees up; `Ok(false)` once `stopped` says so, with the sound cut.
+    /// Writes `samples` as room frees up; `Ok(false)` with the sound cut once `stopped` says so or
+    /// the device takes nothing for [`STALL`]. That is no error, as an error blames the voice.
     pub fn write(
         &mut self,
         samples: &[i16],
@@ -87,7 +88,7 @@ impl Output {
             if room == 0 {
                 if moved.elapsed() > STALL {
                     self.halt();
-                    return Err(AUDCLNT_E_DEVICE_INVALIDATED.into());
+                    return Ok(false);
                 }
                 self.begin()?;
                 thread::sleep(TICK);
