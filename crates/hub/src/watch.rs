@@ -188,15 +188,6 @@ fn welcome(away: u32, hour: u32, last: Option<Day>, today: Day, on: bool) -> boo
     on && away >= AWAY && (5..11).contains(&hour) && last != Some(today)
 }
 
-/// A return that was not welcomed yet.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Back {
-    /// The last moment to do it, as [`Watcher::at`].
-    until: u32,
-    /// It was a sign-in, which only the user does, so no input has to show they are there.
-    signed_in: bool,
-}
-
 /// Whether the session is taken as unlocked. An unknown one is: else the welcome and every warning
 /// would silently never come on a computer that cannot tell, and at worst the lock screen hears a
 /// briefing with nothing private in it.
@@ -229,10 +220,12 @@ struct Watcher {
     /// Free GB, used memory percent, °C and the battery's percent, nearly empty and low.
     alarms: [Alarm; 5],
     net: Net,
-    /// The last look that saw an input, and the last that saw the user at work.
+    /// The last look that saw an input.
     moved: Option<u32>,
-    active: u32,
-    back: Option<Back>,
+    /// The last look that saw the user at work; `None` when there was none since they signed in.
+    active: Option<u32>,
+    /// The user came back and was not welcomed yet; until when that may still be done.
+    back: Option<u32>,
     count: Count,
 }
 
@@ -249,7 +242,7 @@ impl Watcher {
             ],
             net: Net::new(),
             moved: None,
-            active: 0,
+            active: Some(0),
             back: None,
             count,
         }
@@ -264,13 +257,12 @@ impl Watcher {
         self.at = at;
     }
 
-    /// Nyx starts `ago` seconds after the user signed in. Soon after, that is a return, however
-    /// short the absence.
+    /// Nyx starts `ago` seconds after the user signed in. Soon after, whoever is first at work was
+    /// away long enough; the sign-in alone shows nobody there, as Windows may do it by itself.
     fn start(&mut self, ago: Option<u32>) {
-        self.back = ago.filter(|ago| *ago <= SIGN_IN).map(|_| Back {
-            until: self.at + HOLD,
-            signed_in: true,
-        });
+        if ago.is_some_and(|ago| ago <= SIGN_IN) {
+            self.active = None;
+        }
     }
 
     /// Whether a line may be given now; a new day starts its count over.
@@ -303,19 +295,16 @@ impl Watcher {
             && let Some(first) = self.moved.replace(at).filter(near)
             && open
         {
-            away = first.saturating_sub(self.active);
-            self.active = at;
+            away = self
+                .active
+                .map_or(AWAY, |active| first.saturating_sub(active));
+            self.active = Some(at);
         }
-        let waits = self.back.filter(|back| at <= back.until);
-        let there =
-            waits.is_some_and(|back| back.signed_in) || self.moved.as_ref().is_some_and(near);
+        let waits = self.back.filter(|until| at <= *until);
+        let there = self.moved.as_ref().is_some_and(near);
         let gone = if waits.is_some() { AWAY } else { away };
-        self.back = welcome(gone, now.hour, self.count.2, day(now), prefs.greet).then(|| {
-            waits.unwrap_or(Back {
-                until: at + HOLD,
-                signed_in: false,
-            })
-        });
+        self.back = welcome(gone, now.hour, self.count.2, day(now), prefs.greet)
+            .then(|| waits.unwrap_or(at + HOLD));
         let loud = Alerts {
             quiet: false,
             ..prefs
@@ -408,7 +397,7 @@ pub fn start(prefs: PathBuf) {
         sampler,
         watcher,
         started: Instant::now(),
-        input: None,
+        input: system::last_input(),
     }));
     TICK.with(|t| t.start(TimerMode::Repeated, EVERY, tick));
 }
@@ -1089,7 +1078,7 @@ mod tests {
             w.look(second);
             assert!(!w.welcomes(second < 30_100, false, prefs, at(1, 9), false));
         }
-        assert_eq!((w.back, w.active), (None, 0));
+        assert_eq!((w.back, w.active), (None, Some(0)));
     }
 
     #[test]
@@ -1114,23 +1103,37 @@ mod tests {
         ] {
             let mut w = Watcher::new(count);
             w.start(ago);
-            w.look(30);
-            let said = w.welcomes(false, true, prefs, at(1, hour), true);
+            let said = returns(&mut w, 60, prefs, at(1, hour), true);
             assert_eq!(said, expected, "{ago:?} {hour}");
         }
-        // Not ready to speak, or locked, at first: held as long as any other, then dropped.
-        for (second, expected) in [(300, true), (HOLD, true), (HOLD + 30, false)] {
-            let mut w = Watcher::new(Count::default());
-            w.start(Some(30));
-            for before in (30..second).step_by(30) {
-                w.look(before);
-                assert!(!w.welcomes(false, false, prefs, at(1, 8), false));
-            }
+    }
+
+    #[test]
+    fn a_sign_in_waits_for_someone_to_be_there() {
+        let prefs = Alerts::default();
+        // Signed in by itself, or by a user who went for a coffee: nobody touches anything.
+        let mut w = Watcher::new(Count::default());
+        w.start(Some(30));
+        for second in (30..900).step_by(30) {
             w.look(second);
             let said = w.welcomes(false, true, prefs, at(1, 8), true);
-            assert_eq!(said, expected, "{second}");
-            assert_eq!(w.count.2.is_some(), expected, "used up only when given");
+            assert!(!said, "{second}");
         }
+        assert!(returns(&mut w, 930, prefs, at(1, 8), true));
+        // Not ready to speak when they come: held from then on, as any other.
+        for (wait, expected) in [(HOLD, true), (HOLD + 1, false)] {
+            let mut w = Watcher::new(Count::default());
+            w.start(Some(30));
+            assert!(!returns(&mut w, 900, prefs, at(1, 8), false));
+            w.look(900 + wait);
+            let said = w.welcomes(true, true, prefs, at(1, 8), true);
+            assert_eq!(said, expected, "{wait}");
+        }
+        // Someone at work from the sign-in on is not away until they leave.
+        let mut w = Watcher::new(Count::default());
+        w.start(Some(30));
+        assert!(!returns(&mut w, 60, prefs, at(1, 4), true), "night");
+        assert!(!returns(&mut w, 3_660, prefs, at(1, 5), true));
     }
 
     #[test]
