@@ -188,6 +188,9 @@ pub fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Written instead of a sentence that seems to hold a password or a code.
+const SECRET: &str = "(gizli)";
+
 /// The JSON line for one command, or `None` while the log is off or the sentence was for Kübra
 /// or her security code (`private`), which the kubra crate audits on its own, without text.
 fn line(
@@ -201,8 +204,16 @@ fn line(
     if !on || private {
         return None;
     }
-    let text: String = text.trim().chars().take(MAX_TEXT).collect();
-    let actions: Vec<String> = actions.iter().map(|a| format!("{a:?}")).collect();
+    // What the memory refuses as a credential is not written here either.
+    let secret = nyx_memory::looks_secret(text);
+    let text: String = if secret { SECRET } else { text.trim() }
+        .chars()
+        .take(MAX_TEXT)
+        .collect();
+    let actions: Vec<String> = if secret { &[] } else { actions }
+        .iter()
+        .map(|a| format!("{a:?}"))
+        .collect();
     Some(
         serde_json::json!({
             "time": time,
@@ -389,6 +400,16 @@ fn remove(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_credential_is_not_written() {
+        let search = [Action::Playlist("kedi1234".into())];
+        let line = line(true, false, "kedi1234 wifi şifresi", Tier::Agy, &search, 5).unwrap();
+        assert!(
+            line.contains(SECRET) && !line.contains("kedi1234"),
+            "{line}"
+        );
+    }
 
     #[test]
     fn nothing_is_written_while_off() {

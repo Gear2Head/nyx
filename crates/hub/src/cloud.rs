@@ -376,7 +376,38 @@ pub fn ask_kubra(provider: Provider, text: &str, ticket: u64) -> bool {
     })
 }
 
+/// A ticket and the notes that went with it.
+#[cfg(test)]
+type Handed = (u64, Vec<String>);
+
+#[cfg(test)]
+thread_local! {
+    /// What a test's cloud was handed: the ticket and the notes; `None` runs the real one.
+    static SENT: RefCell<Option<Vec<Handed>>> = const { RefCell::new(None) };
+}
+
+/// Signs a test in to a cloud that only counts what it is handed; see [`sent`].
+#[cfg(test)]
+pub fn fake() {
+    ACCOUNTS.set([Account::SignedIn; 2]);
+    SENT.set(Some(Vec::new()));
+}
+
+/// What the cloud of [`fake`] was handed since the last call.
+#[cfg(test)]
+pub fn sent() -> Vec<Handed> {
+    SENT.replace(Some(Vec::new())).unwrap_or_default()
+}
+
 fn put(job: Job) -> bool {
+    #[cfg(test)]
+    if SENT.with_borrow_mut(|sent| {
+        sent.as_mut()
+            .map(|sent| sent.push((job.ticket, job.memory.clone())))
+            .is_some()
+    }) {
+        return true;
+    }
     WORKER.with_borrow_mut(|worker| {
         if worker.as_ref().is_some_and(|w| w.thread.is_finished()) {
             *worker = None;

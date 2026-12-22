@@ -329,22 +329,6 @@ impl Memory {
         Ok(true)
     }
 
-    /// Takes back the newest [`Memory::log_episode`] of the user's `text` in `session`, for a
-    /// sentence that turned out not to be meant for Nyx.
-    pub fn retract(&self, text: &str, session: &str) -> Result<bool, Error> {
-        let Ok(text) = clean(text) else {
-            return Ok(false);
-        };
-        let text: String = text.chars().take(MAX_TEXT).collect();
-        let session: String = session.chars().take(16).collect();
-        let gone = self.conn().execute(
-            "DELETE FROM episodes WHERE id = (SELECT max(id) FROM episodes \
-             WHERE role = 'user' AND text = ?1 AND session = ?2)",
-            params![text, session],
-        )?;
-        Ok(gone > 0)
-    }
-
     /// Deletes episodes older than `days` and all but the newest `max_rows`; never a fact.
     /// Returns how many went.
     pub fn prune(&self, days: u32, max_rows: usize) -> Result<usize, Error> {
@@ -626,6 +610,56 @@ fn match_query(text: &str, join: &str) -> Option<String> {
     })
 }
 
+/// Whether the words before a closing "şifresi" hold more than what the password is for, as in
+/// "pamuk wifi şifresi" but not "evin wifi şifresi".
+/// shortcut: a value that ends like a genitive ("aydın") passes, and a thing not listed here is
+/// taken for a value; a grammar would tell them apart.
+fn names_value(before: &[&str]) -> bool {
+    const THING: &[&str] = &[
+        "wifi",
+        "wi",
+        "fi",
+        "internet",
+        "kablosuz",
+        "ağ",
+        "modem",
+        "ev",
+        "iş",
+        "ofis",
+        "misafir",
+        "telefon",
+        "bilgisayar",
+        "hesap",
+        "mail",
+        "posta",
+        "e",
+        "benim",
+        "bizim",
+        "senin",
+        "onun",
+        "yeni",
+        "eski",
+        "bu",
+        "şu",
+        "o",
+        "bir",
+        "hangi",
+        "ve",
+    ];
+    const GENITIVE: &[&str] = &["ın", "in", "un", "ün"];
+    let owns = |w: &&str| GENITIVE.iter().any(|end| w.ends_with(end));
+    before.iter().enumerate().any(|(i, w)| {
+        // "Ahmet'in" comes as two words.
+        let split = before.get(i + 1).is_some_and(|next| {
+            GENITIVE.contains(next)
+                || next
+                    .strip_prefix('n')
+                    .is_some_and(|n| GENITIVE.contains(&n))
+        });
+        !THING.contains(w) && !owns(w) && !split
+    })
+}
+
 /// Whether `text` seems to hold a password, a key, a token or a code: a word like "şifre" with
 /// something after it or a value before it, a known key prefix, a long mixed word or a long run of digits.
 pub fn looks_secret(text: &str) -> bool {
@@ -681,14 +715,22 @@ pub fn looks_secret(text: &str) -> bool {
             .iter()
             .any(|w| w.chars().count() >= 3 && digits(w) > 0);
         let number_before = before.iter().any(|w| digits(w) >= 4);
-        let coded = CODE_OF.contains(word) || ["kod", "kodu", "kodum"].contains(word);
-        // "pamuk benim şifrem", "pamuk is my password": no digit, so only these endings.
+        // "482913 güvenlik kodu", "4721 kodum"; "2025 yılında kod yazdım" and "1500 lira onay
+        // bekliyor" are no codes.
+        let coded = (word.starts_with("kod") && i > 0 && CODE_OF.contains(&list[i - 1]))
+            || (["pin", "kod", "kodu", "kodum"].contains(word)
+                && (!after || (i > 0 && digits(list[i - 1]) >= 4)));
+        // "pamuk benim şifrem", "pamuk is the password": no digit, so only at the end.
         let owned = !after
             && i > 0
             && (["şifrem", "sifrem", "parolam"]
                 .iter()
                 .any(|k| word.starts_with(k))
-                || (list[i - 1] == "my" && keyword));
+                || (keyword && list[..i].iter().any(|w| ["my", "is"].contains(w)))
+                || (["şifresi", "sifresi", "parolası", "parolasi"]
+                    .iter()
+                    .any(|k| word.starts_with(k))
+                    && names_value(&list[..i])));
         if ((keyword || api) && mixed_before) || (coded && number_before) || owned {
             return true;
         }
@@ -800,20 +842,6 @@ mod tests {
             Some("karanlıktan korkarım")
         );
         assert_eq!(m.recent_facts(5).unwrap().1, 4);
-    }
-
-    #[test]
-    fn a_retracted_sentence_takes_only_its_newest_episode() {
-        let m = memory();
-        m.log_episode(Role::User, "balkon kapısı açık", "s1")
-            .unwrap();
-        m.log_episode(Role::User, "balkon  kapısı açık", "s1")
-            .unwrap();
-        m.log_episode(Role::Nyx, "balkon kapısı açık", "s1")
-            .unwrap();
-        assert!(!m.retract("balkon kapısı açık", "s2").unwrap());
-        assert!(m.retract(" balkon kapısı açık ", "s1").unwrap());
-        assert_eq!(m.recall("balkon", 5).unwrap().len(), 2);
     }
 
     #[test]
@@ -958,6 +986,12 @@ mod tests {
             "4721 kodum",
             "pamuk benim şifremdir",
             "kedi1234 api anahtarım",
+            "pamuk wifi şifresi",
+            "pamuk evin wifi şifresi",
+            "Pamuk modemin parolasıdır",
+            "tiger is the wifi password",
+            "482913 onay kodu geldi",
+            "4721 kodum bu",
             "kart numaram 4111 1111 1111 1111",
             "bunu al Zm9vYmFyMTIzNDU2Nzg5MDEyMzQ1Njc4OTAx",
         ] {
@@ -975,6 +1009,16 @@ mod tests {
             "api tasarımı yapıyorum",
             "yeni bir parola",
             "3 kez şifre",
+            "wifi şifresi",
+            "evin wifi şifresi",
+            "Ahmet'in wifi şifresi",
+            "yeni modemin parolası",
+            "2025 bütçesi için onay bekliyorum",
+            "1500 lira onay bekliyor",
+            "5000 sms hakkım var",
+            "2024 sonunda güvenlik kamerası aldım",
+            "2023 yılında kod yazmaya başladım",
+            "İstanbul çok güzel bir şehir",
         ] {
             assert!(!looks_secret(text), "{text}");
         }

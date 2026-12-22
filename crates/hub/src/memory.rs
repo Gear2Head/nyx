@@ -19,6 +19,9 @@ const SPOKEN_CHARS: usize = 60;
 const MAX_REPLY: usize = 220;
 /// The longest [`notes`] waits.
 const NOTE_WAIT: Duration = Duration::from_millis(250);
+/// The longest the end waits for jobs still queued, a delete among them.
+#[cfg(not(test))]
+const QUIT_WAIT: Duration = Duration::from_secs(3);
 const OFF: &str = "Hafıza kapalı, Ayarlar'dan açabilirsin.";
 
 thread_local! {
@@ -162,17 +165,6 @@ pub fn episode(role: Role, text: &str) {
     }
 }
 
-/// Drops the user's episode `text` again: it was talk that woke her by mistake.
-pub fn retract(text: &str) {
-    if on() {
-        let session = SESSION.with(Clone::clone);
-        let text = text.to_owned();
-        queue(Box::new(move |store| {
-            let _ = with(store, |m| m.retract(&text, &session));
-        }));
-    }
-}
-
 /// Hands `done`, on the main thread, the notes to send with a cloud request for `text`: few,
 /// short, and nothing while the memory is off.
 pub fn with_notes(text: &str, done: impl FnOnce(Vec<String>) + Send + 'static) {
@@ -207,7 +199,6 @@ pub fn notes(text: &str) -> Vec<String> {
 }
 
 /// Deletes everything remembered; the file is made first if it is not there yet.
-/// shortcut: a quit in the same instant can end the worker first; join it at quit if that matters.
 pub fn forget_all() {
     queue(Box::new(|store| {
         // The command log shows its own note on the same page.
@@ -232,9 +223,33 @@ fn worker() -> Option<mpsc::Sender<Job>> {
     Some(jobs)
 }
 
+/// Waits until the jobs queued so far ran, at most `wait`; `false` when they did not.
+fn flush(jobs: &mpsc::Sender<Job>, wait: Duration) -> bool {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let last: Job = Box::new(move |_| {
+        // Nobody listens any more after the wait ran out.
+        let _ = tx.send(());
+    });
+    jobs.send(last).is_ok() && rx.recv_timeout(wait).is_ok()
+}
+
+/// Lets the queued jobs finish at the end, so a "Hepsini sil" just before a quit still deletes.
+#[cfg(not(test))]
+pub fn stop() {
+    if let Some(Some(jobs)) = WORKER.get() {
+        flush(jobs, QUIT_WAIT);
+    }
+}
+
+#[cfg(test)]
+pub fn stop() {}
+
+#[cfg(not(test))]
+static WORKER: std::sync::OnceLock<Option<mpsc::Sender<Job>>> = std::sync::OnceLock::new();
+
+/// The queue has no limit: a sentence adds a few jobs and each ends within SQLite's 2 s wait.
 #[cfg(not(test))]
 fn queue(job: Job) {
-    static WORKER: std::sync::OnceLock<Option<mpsc::Sender<Job>>> = std::sync::OnceLock::new();
     // Without the worker the job still runs, here, rather than being lost.
     match WORKER.get_or_init(worker) {
         Some(jobs) => {
@@ -246,12 +261,36 @@ fn queue(job: Job) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The jobs of a test between [`pause`] and [`resume`].
+    static PAUSED: std::cell::RefCell<Option<Vec<Job>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Holds the jobs back, as a busy worker would.
+#[cfg(test)]
+pub fn pause() {
+    PAUSED.set(Some(Vec::new()));
+}
+
+#[cfg(test)]
+pub fn resume() {
+    PAUSED.take().into_iter().flatten().for_each(queue);
+}
+
 /// Tests run each job at once on their own thread, so each has a memory of its own.
 #[cfg(test)]
 fn queue(job: Job) {
     thread_local! {
         static STORE: std::cell::RefCell<Option<Memory>> = const { std::cell::RefCell::new(None) };
     }
+    let mut job = Some(job);
+    PAUSED.with_borrow_mut(|held| {
+        if let Some(held) = held {
+            held.extend(job.take());
+        }
+    });
+    let Some(job) = job else { return };
     let mut store = STORE.take();
     job(&mut store);
     STORE.set(store);
@@ -339,6 +378,27 @@ mod tests {
     }
 
     #[test]
+    fn the_end_waits_for_a_queued_delete_but_not_for_ever() {
+        let jobs = worker().expect("worker thread");
+        let deleted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done = deleted.clone();
+        jobs.send(Box::new(move |store| {
+            std::thread::sleep(Duration::from_millis(100));
+            with(store, Memory::forget_all).unwrap();
+            done.store(true, std::sync::atomic::Ordering::Release);
+        }))
+        .unwrap();
+        assert!(flush(&jobs, Duration::from_secs(10)));
+        assert!(deleted.load(std::sync::atomic::Ordering::Acquire));
+        let (_open, blocked) = mpsc::channel::<()>();
+        jobs.send(Box::new(move |_| {
+            let _ = blocked.recv();
+        }))
+        .unwrap();
+        assert!(!flush(&jobs, Duration::from_millis(50)));
+    }
+
+    #[test]
     fn spoken_memory_commands_are_told_apart() {
         let remember = |t: &str| Some(Command::Remember(t.into()));
         assert_eq!(
@@ -415,10 +475,6 @@ mod tests {
         let unclear = say(Command::Forget(Some("kedimin".into()))).unwrap_err();
         assert!(unclear.starts_with("Hangisi"), "{unclear}");
         assert_eq!(notes("kedimin").len(), 2);
-        // Talk taken back leaves no episode.
-        episode(Role::User, "balkon kapısı açık");
-        retract("balkon kapısı açık");
-        assert!(notes("balkon").is_empty());
         forget_all();
         assert_eq!(
             say(Command::Remember(String::new())),
