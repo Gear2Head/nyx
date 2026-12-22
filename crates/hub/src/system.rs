@@ -3,6 +3,8 @@
 //! only the readings of the battery, the internet, the session's lock and the user's last
 //! input answer at once.
 
+use std::sync::LazyLock;
+
 use windows::{
     Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState},
     Win32::{
@@ -10,10 +12,9 @@ use windows::{
             DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
             GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR, SetMonitorBrightness,
         },
-        Foundation::{E_FAIL, ERROR_TIMEOUT, LPARAM, PROPERTYKEY, RECT},
+        Foundation::{E_FAIL, ERROR_TIMEOUT, FARPROC, LPARAM, PROPERTYKEY, RECT, WIN32_ERROR},
         Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
         Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eConsole},
-        NetworkManagement::IpHelper::GetNetworkConnectivityHint,
         Networking::WinSock::{
             NL_NETWORK_CONNECTIVITY_HINT, NL_NETWORK_CONNECTIVITY_LEVEL_HINT,
             NetworkConnectivityLevelHintConstrainedInternetAccess,
@@ -27,6 +28,7 @@ use windows::{
                 RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, STGM_READ,
                 StructuredStorage::{PropVariantClear, PropVariantToStringAlloc},
             },
+            LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
             Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
             RemoteDesktop::{
                 WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTS_SESSIONSTATE_UNLOCK, WTSFreeMemory,
@@ -42,7 +44,7 @@ use windows::{
         },
         UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
     },
-    core::{BOOL, BSTR, GUID, PCWSTR, PWSTR, w},
+    core::{BOOL, BSTR, GUID, PCSTR, PCWSTR, PWSTR, s, w},
 };
 
 use crate::{command::Wireless, island::system::Sampler};
@@ -89,13 +91,38 @@ fn charge(status: &SYSTEM_POWER_STATUS) -> Option<Battery> {
     (status.BatteryFlag & NO_BATTERY == 0 && percent <= 100).then_some(Battery { percent, mains })
 }
 
+/// `GetNetworkConnectivityHint` of netioapi.h: a `DWORD` error code, `WINAPI`, one out pointer.
+type ConnectivityHint = unsafe extern "system" fn(*mut NL_NETWORK_CONNECTIVITY_HINT) -> WIN32_ERROR;
+
 /// Whether Windows says the internet can be reached; it keeps this itself, so nothing is asked
-/// over the network. Needs Windows 10 2004.
+/// over the network. `None` when it cannot tell, as before Windows 10 2004, which has no such
+/// function: it is looked up at run time, or Nyx would not even start there.
 pub fn online() -> Option<bool> {
-    let mut hint = NL_NETWORK_CONNECTIVITY_HINT::default();
-    // SAFETY: the pointer refers to a live local.
-    unsafe { GetNetworkConnectivityHint(&mut hint) }.ok().ok()?;
-    reach(hint.ConnectivityLevel)
+    static HINT: LazyLock<Option<ConnectivityHint>> = LazyLock::new(|| {
+        let found = export(w!("iphlpapi.dll"), s!("GetNetworkConnectivityHint"))?;
+        // SAFETY: the export of this name has the documented signature, which the type repeats.
+        Some(unsafe {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, ConnectivityHint>(found)
+        })
+    });
+    hinted(*HINT)
+}
+
+fn hinted(hint: Option<ConnectivityHint>) -> Option<bool> {
+    let mut answer = NL_NETWORK_CONNECTIVITY_HINT::default();
+    // SAFETY: the pointer refers to a live local of the type the function fills.
+    unsafe { hint?(&mut answer) }.ok().ok()?;
+    reach(answer.ConnectivityLevel)
+}
+
+/// The function `name` of one of Windows' own libraries, if this Windows has it.
+fn export(library: PCWSTR, name: PCSTR) -> FARPROC {
+    // SAFETY: both names are valid strings. The library comes from System32 alone and is never
+    // freed, so the address stays good.
+    unsafe {
+        let library = LoadLibraryExW(library, None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
+        GetProcAddress(library, name)
+    }
 }
 
 /// A network that still wants a sign-in page does not reach the internet yet.
@@ -641,6 +668,27 @@ mod tests {
     }
 
     #[test]
+    fn a_windows_without_the_connectivity_hint_cannot_tell() {
+        unsafe extern "system" fn reached(hint: *mut NL_NETWORK_CONNECTIVITY_HINT) -> WIN32_ERROR {
+            // SAFETY: `hinted` passes a live local.
+            unsafe { (*hint).ConnectivityLevel = NetworkConnectivityLevelHintInternetAccess };
+            WIN32_ERROR(0)
+        }
+        unsafe extern "system" fn fails(hint: *mut NL_NETWORK_CONNECTIVITY_HINT) -> WIN32_ERROR {
+            // SAFETY: as above.
+            let _ = unsafe { reached(hint) };
+            ERROR_TIMEOUT
+        }
+        assert_eq!(hinted(None), None);
+        assert_eq!(hinted(Some(fails)), None);
+        assert_eq!(hinted(Some(reached)), Some(true));
+        let library = w!("iphlpapi.dll");
+        assert!(export(library, s!("GetNetworkParams")).is_some());
+        assert!(export(library, s!("NyxNoSuchFunction")).is_none());
+        assert!(export(w!("nyx-no-such-library.dll"), s!("GetNetworkParams")).is_none());
+    }
+
+    #[test]
     fn an_unreadable_lock_is_neither_open_nor_shut() {
         for (flags, expected) in [
             (0, Some(true)),
@@ -701,6 +749,8 @@ mod tests {
     #[ignore = "reads this computer's battery, network, session and last input"]
     fn this_computer_reports_its_state() {
         println!("battery {:?}, none {}", battery(), no_battery());
+        let hint = export(w!("iphlpapi.dll"), s!("GetNetworkConnectivityHint"));
+        println!("connectivity hint found: {}", hint.is_some());
         println!("online {:?}, last input {:?}", online(), last_input());
         let started = std::time::Instant::now();
         println!("locked {:?} in {:?}", locked(), started.elapsed());
