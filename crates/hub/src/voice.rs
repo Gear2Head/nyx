@@ -949,7 +949,7 @@ fn take(text: &str, by: Trigger, chat: bool) {
         if in_window(text) {
             return;
         }
-        return unruled(text, String::new(), false, false, chat);
+        return unruled(text, String::new(), rules(text).0, false, chat);
     }
     with(|s| {
         s.window = None;
@@ -1051,7 +1051,7 @@ fn unruled(text: &str, why: String, delayed: bool, refused: bool, chat: bool) {
     }
     if let Some((action, reply, meant)) = perhaps(text).filter(|_| !delayed) {
         if why.is_empty() {
-            memory::episode(Role::User, text);
+            keep(Role::User, text);
         }
         return ask_whether(text, &meant, action, reply);
     }
@@ -1098,12 +1098,12 @@ fn unruled(text: &str, why: String, delayed: bool, refused: bool, chat: bool) {
 /// Who takes `text`, which no rule knows; see [`respond`] for an empty `why`. While the talk is off
 /// or its model is not there, all is as without it.
 fn way(text: &str, why: &str, chat: bool) -> Way {
-    if !talks() {
-        return Way::Models;
-    }
     // Without the wake word nothing of it is a task for the cloud.
     if chat {
         return Way::Talk;
+    }
+    if !talks() {
+        return Way::Models;
     }
     let (cloud, asked) = (cloud_on(), talk::order(text) || nyx_talk::deed(text));
     let command = asked && (cloud || talk::bare(text));
@@ -1326,20 +1326,22 @@ fn go_on(text: &str) {
         crate::speech::stop();
         return show(NyxState::Idle, "", false);
     }
+    let named = named(text);
+    // A question is no answer to hers.
+    let short = text.split_whitespace().count() <= 3 && !cloud::asks(text);
+    let clear = agrees(text).is_some()
+        || (short && question.trim_end().ends_with('?'))
+        || nyx_talk::follows(text, &question);
+    if named.is_none() && !clear && !nyx_talk::meant(text) && !talk::tells(text) {
+        return show(NyxState::Idle, "", false);
+    }
     // "kedi1234" is a password only beside "Şifren neydi?": not kept or logged.
     if nyx_memory::looks_secret(&format!("{question} {text}")) {
         return show(NyxState::Error, "Şifre gibi şeyleri aklımda tutmam.", true);
     }
     // Her name does what the wake word does.
-    if let Some(rest) = named(text) {
+    if let Some(rest) = named {
         return respond(rest, Trigger::Wake);
-    }
-    let short = text.split_whitespace().count() <= 3;
-    let clear = agrees(text).is_some()
-        || (short && question.trim_end().ends_with('?'))
-        || nyx_talk::follows(text, &question);
-    if !clear && !nyx_talk::meant(text) && !talk::tells(text) {
-        return show(NyxState::Idle, "", false);
     }
     with(|s| {
         let (turns, loose) = s.turns;
@@ -1715,10 +1717,12 @@ fn cloud_on() -> bool {
 /// `false` when it is off or the sentence may not leave. A cloud that cannot start answers through
 /// [`helped`].
 fn ask_cloud(text: &str, aliases: BTreeMap<String, String>, ticket: u64, may_ask: bool) -> bool {
-    !(talks() && talk::stays(text)) && send_cloud(text, aliases, ticket, may_ask)
+    // Before the model is there, only what tells of somebody's life is kept back.
+    let stays = with(|s| s.talk) && (nyx_talk::life(text) || (talks() && talk::stays(text)));
+    !stays && send_cloud(text, aliases, ticket, may_ask)
 }
 
-/// Whether she talks: while that is off or its model is not there, all is as without it.
+/// Whether she talks: while that is off, or its model is not there, no sentence is talk.
 fn talks() -> bool {
     with(|s| s.talk && s.brain)
 }
@@ -2239,7 +2243,7 @@ fn follow_up(text: &str) {
         s.ticket
     });
     // The request went there before the question, so only what the answer adds can keep it here.
-    let home = talks() && nyx_talk::life(&said);
+    let home = with(|s| s.talk) && nyx_talk::life(&said);
     // The last allowed round may not ask again.
     if !home && send_cloud(&said, sites(), ticket, asked < MAX_QUESTIONS) {
         show(NyxState::Thinking, "Düşünüyorum…", false);
@@ -4684,6 +4688,52 @@ mod tests {
             let logged = commands_log::recorded();
             assert!(logged.iter().all(|l| l.1 == Tier::Question), "{logged:?}");
         }
+        reset();
+    }
+
+    #[test]
+    fn what_tells_of_the_users_life_stays_before_the_model_is_there() {
+        talking("Olur.");
+        with_cloud();
+        with(|s| s.brain = false);
+        for (text, sent) in LIFE.iter().map(|text| (*text, 0)).chain([(TRIP, 1)]) {
+            respond(text, Trigger::Hotkey);
+            assert_eq!(cloud::sent().len(), sent, "{text}");
+        }
+        // Switched off, all is as it was before there was a talk.
+        with(|s| s.talk = false);
+        respond(LIFE[0], Trigger::Hotkey);
+        assert_eq!(cloud::sent().len(), 1);
+        reset();
+    }
+
+    #[test]
+    fn speech_that_is_not_hers_gets_no_answer_and_no_look_up() {
+        talking("Sen nasılsın?");
+        with_cloud();
+        let begin = || {
+            respond("Bugün çok yoruldum.", Trigger::Wake);
+            talk::tests::run_jobs();
+            commands_log::recorded();
+        };
+        // Not even that it holds a password.
+        begin();
+        goes_on("Onların kapısının şifresi kedi1234 olmuştu herhalde.");
+        assert!(!last_line().starts_with("Şifre"), "{}", last_line());
+        // A question is no answer to hers.
+        begin();
+        goes_on("Dolar kaç lira?");
+        talk::tests::run_jobs();
+        assert!(cloud::sent().is_empty() && cloud::sent_turns().is_empty());
+        assert_eq!(last_line(), NEEDS_NAME);
+        assert_eq!(commands_log::recorded(), []);
+        // An order for later that no rule knows is not done at once.
+        begin();
+        let later = "20 saniye sonra ışıkları deniz gibi yap.";
+        assert!(matches!(rules(later), (true, None)));
+        goes_on(later);
+        assert!(with(|s| s.guess.is_none()));
+        assert_eq!(talk::tests::run_jobs(), 0);
         reset();
     }
 
