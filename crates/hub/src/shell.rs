@@ -15,7 +15,7 @@ use crate::{
     settings::{self, Skin, Source},
     site, speech, spotify,
     tray::{Checks, Command},
-    voice, win,
+    voice, watch, win,
 };
 
 pub const LIGHT_PAGE: i32 = 1;
@@ -159,6 +159,26 @@ fn bind(window: &AppWindow) {
     crate::kubra::bind(&window.global::<Kubra>());
     hub.on_set_memory(voice::set_memory);
     hub.on_clear_memory(voice::forget_memory);
+    let weak = window.as_weak();
+    let alerts = move |edit: &dyn Fn(&mut watch::Alerts)| {
+        let result = watch::change(edit);
+        let Some(window) = weak.upgrade() else { return };
+        let hub = window.global::<Hub>();
+        show_alerts(&hub);
+        hub.set_alerts_note(result.err().unwrap_or_default().into());
+    };
+    let change = alerts.clone();
+    hub.on_set_alerts(move |on| change(&|a| a.on = on));
+    let change = alerts.clone();
+    hub.on_set_quiet(move |on| change(&|a| a.quiet = on));
+    hub.on_set_alert_limits(move |from, to, per_day| {
+        // The sliders stay inside these; a bad value only rounds to an edge.
+        alerts(&|a| {
+            a.from = from.clamp(0, 23) as u8;
+            a.to = to.clamp(0, 23) as u8;
+            a.per_day = per_day.clamp(1, i32::from(watch::MAX_PER_DAY)) as u8;
+        });
+    });
     hub.on_set_command_log(voice::set_command_log);
     hub.on_clear_command_log(|| {
         voice::clear_command_log();
@@ -484,7 +504,17 @@ fn show_clip(hub: &Hub) {
     hub.set_clip_note(s.note.into());
 }
 
+fn show_alerts(hub: &Hub) {
+    let alerts = watch::alerts();
+    hub.set_alerts(alerts.on);
+    hub.set_quiet(alerts.quiet);
+    hub.set_quiet_from(alerts.from.into());
+    hub.set_quiet_to(alerts.to.into());
+    hub.set_alerts_per_day(alerts.per_day.into());
+}
+
 fn show_voice(hub: &Hub) {
+    show_alerts(hub);
     hub.set_voice(voice::enabled());
     hub.set_voice_hotkey(voice::HOTKEY.into());
     hub.set_voice_status(voice::status().into());

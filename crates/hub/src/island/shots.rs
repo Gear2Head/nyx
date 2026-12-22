@@ -211,6 +211,7 @@ fn fill(i: &Island<'_>, media: bool) {
     i.set_gpu("%57".into());
     i.set_gpu_level(1);
     i.set_gpu_share(0.57);
+    i.set_gpu_temp("54°".into());
     i.set_can_seek(media);
     i.set_ram("%62".into());
     i.set_ram_level(1);

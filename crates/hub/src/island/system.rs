@@ -1,6 +1,6 @@
 //! Processor, graphics, memory and system drive numbers for the island, read only when it asks.
 //! The graphics load comes from the GPU Engine counters Task Manager reads, which need no admin
-//! and no driver; its temperature has no such source, so it is not shown.
+//! and no driver; its temperature has no such source and comes from [`crate::nvidia`].
 
 use std::collections::HashMap;
 
@@ -19,6 +19,9 @@ use windows::{
 
 /// Engines read at most; a real machine has a few hundred with every process counted.
 const MAX_ENGINES: usize = 4096;
+
+/// Used and total bytes, `None` until really known.
+pub type Bytes = Option<(u64, u64)>;
 
 /// What the island shows; `None` until a value is really known.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -181,6 +184,15 @@ impl Sampler {
             ram: (total > 0).then(|| (self.system.used_memory(), total)),
             disk: self.disk(),
         }
+    }
+
+    /// Memory and system drive alone, used and total bytes, for the slow watch.
+    pub fn room(&mut self) -> (Bytes, Bytes) {
+        self.system
+            .refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
+        let total = self.system.total_memory();
+        let ram = (total > 0).then(|| (self.system.used_memory(), total));
+        (ram, self.disk())
     }
 
     fn disk(&self) -> Option<(u64, u64)> {

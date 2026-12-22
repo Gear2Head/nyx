@@ -802,6 +802,13 @@ fn respond(text: &str, by: Trigger) {
             }
         });
     }
+    // "uyarıları kapat" and the daily briefing, answered without a model.
+    if let Some(answer) = crate::watch::heard(text) {
+        return match answer {
+            Ok(reply) => show(NyxState::Happy, &reply, true),
+            Err(why) => show(NyxState::Error, &why, true),
+        };
+    }
     let (delayed, ruled) = rules(text);
     let why = match ruled {
         Some(Ok((action, reply))) => {
@@ -1589,6 +1596,16 @@ fn mood() -> Option<NyxState> {
     with(|s| s.mood)
 }
 
+/// Listening, thinking, answering or asking: no moment to speak up on her own.
+pub(crate) fn occupied() -> bool {
+    with(|s| {
+        s.mood.is_some()
+            || s.dialog.is_some()
+            || matches!(s.heard, Some(State::Listening | State::Processing))
+    }) || crate::speech::speaking()
+        || crate::kubra::wants_speech()
+}
+
 /// Shows `state` and `line` on the island; `timed` returns to idle after [`SHOW`].
 pub(crate) fn show(state: NyxState, line: &str, timed: bool) {
     with(|s| s.mood = (state != NyxState::Idle).then_some(state));
@@ -1669,7 +1686,7 @@ fn game_changed() {
     }
 }
 
-fn game_playing() -> bool {
+pub(crate) fn game_playing() -> bool {
     app::with(|app| app.with_game(|g| g.live().playing))
         .flatten()
         .unwrap_or(false)
@@ -2570,6 +2587,23 @@ mod tests {
         ask_choice(paths::Choice::sample());
         follow_up("kedi1234");
         assert_eq!(with(|s| s.dialog.as_ref().map(|d| d.asked)), Some(2));
+        reset();
+    }
+
+    #[test]
+    fn no_warning_starts_while_she_listens_answers_or_asks() {
+        reset();
+        assert!(!occupied());
+        for heard in [State::Listening, State::Processing] {
+            with(|s| s.heard = Some(heard));
+            assert!(occupied());
+        }
+        reset();
+        with(|s| s.mood = Some(NyxState::Thinking));
+        assert!(occupied());
+        reset();
+        with(|s| s.dialog = next_dialog(None, "ışığı"));
+        assert!(occupied());
         reset();
     }
 

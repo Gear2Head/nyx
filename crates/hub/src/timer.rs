@@ -200,6 +200,11 @@ pub fn start(after: Duration, action: Action, reply: String) -> Result<String, S
     })
 }
 
+/// How many commands wait. Main thread only.
+pub fn waiting() -> usize {
+    TIMERS.with_borrow(|timers| timers.iter().filter(|t| t.running()).count())
+}
+
 /// Cancels every waiting command and answers how many there were. Main thread only.
 pub fn cancel() -> usize {
     TIMERS.with_borrow_mut(|timers| {
