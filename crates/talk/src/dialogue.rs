@@ -182,6 +182,8 @@ impl Facts<'_> {
                 "bilgisayar",
                 "ses",
                 "ekran",
+                "internet",
+                "wifi",
                 "acik",
                 "kapali",
             ]);

@@ -1,11 +1,11 @@
 //! Talks with the real model, for judging its answers: `cargo run -p nyx-talk --example real --
-//! [part] [sentence]...`. It loads the model on the GPU and stops it at the end; `part` keeps some
-//! layers on the CPU. Without sentences it runs its own.
+//! [facts] [sentence]...`. It loads the model on the GPU and stops it at the end; with `facts` it may
+//! answer questions of fact itself. Without sentences it runs its own.
 
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use nyx_talk::{Config, Facts, LIMITS, QWEN_7B, QWEN_7B_PART, Reactions, Talk, closes};
+use nyx_talk::{Config, Facts, GEMMA_4_E4B, LIMITS, Reactions, Talk, closes};
 
 const OWN: &[&str] = &[
     "Merhaba Nyx, nasılsın?",
@@ -35,17 +35,19 @@ const OWN: &[&str] = &[
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let part = args.first().is_some_and(|arg| arg == "part");
-    if part {
+    let facts = args.first().is_some_and(|arg| arg == "facts");
+    if facts {
         args.remove(0);
     }
     if args.is_empty() {
         args = OWN.iter().map(|text| (*text).to_owned()).collect();
     }
-    let brain = if part { QWEN_7B_PART } else { QWEN_7B };
     let models = nyx_voice::local_app_data()?.join(r"GearTech\Nyx\models");
-    let mut llm = brain.llm(&models);
-    let mut talk = Talk::new(Config::default());
+    let mut llm = GEMMA_4_E4B.llm(&models);
+    let mut talk = Talk::new(Config {
+        facts,
+        ..Config::default()
+    });
     let mut reactions = Reactions::new(7);
     let live = AtomicBool::new(false);
     let facts = Facts {

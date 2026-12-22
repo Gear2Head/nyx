@@ -36,24 +36,15 @@ pub struct Brain {
     pub setup: Setup,
 }
 
-/// The best Turkish of the models here, all on the GPU: 4.6 GB of VRAM (measured).
-pub const QWEN_7B: Brain = Brain {
-    file: "Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf",
+/// Gemma 4 E4B, all on the GPU: about 3.3 GB of VRAM (measured), so it fits beside whisper.
+pub const GEMMA_4_E4B: Brain = Brain {
+    file: r"talk\gemma-4-E4B-it-Q4_K_M.gguf",
     setup: Setup {
-        ctx: 3072,
+        ctx: 4096,
         gpu_layers: 99,
-        vram: 5_000 << 20,
+        vram: 3_800 << 20,
         ram: 8 << 30,
         cpu: false,
-    },
-};
-/// The same with 20 of its 28 layers on the GPU: 3.4 GB, and half as fast (measured).
-pub const QWEN_7B_PART: Brain = Brain {
-    file: QWEN_7B.file,
-    setup: Setup {
-        gpu_layers: 20,
-        vram: 3_800 << 20,
-        ..QWEN_7B.setup
     },
 };
 
@@ -580,6 +571,11 @@ mod tests {
             rig.turn(neighbour, "Selim'in doğum günü 12 Mart."),
             Outcome::Talk(UNKNOWN.into())
         );
+        assert_eq!(
+            rig.turn(neighbour, "<cloud>"),
+            Outcome::Talk(UNKNOWN.into()),
+            "the model's mark does not send it away"
+        );
         assert!(!rig.body.contains(r#"\"<cloud>\" | "#));
         assert_eq!(
             rig.turn(neighbour, "<light.on> Hemen."),
@@ -856,7 +852,7 @@ mod tests {
             .map(|m| m["content"].as_str().unwrap().chars().count() * 10 / 25 + 5)
             .sum();
         assert!(
-            tokens + persona::MAX_ANSWER < QWEN_7B.setup.ctx as usize,
+            tokens + persona::MAX_ANSWER < GEMMA_4_E4B.setup.ctx as usize,
             "{tokens}"
         );
     }
