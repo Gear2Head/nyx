@@ -4,7 +4,11 @@
 //! is busy, a game or a full-screen app is in front, or today's cap is used up. Asked by voice: the
 //! briefing, the whole status and each value.
 
-use std::{cell::RefCell, path::PathBuf, time::Duration};
+use std::{
+    cell::RefCell,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use nyx_light::ui::NyxState;
 use serde::{Deserialize, Serialize};
@@ -25,6 +29,9 @@ pub const MAX_PER_DAY: u8 = 10;
 const GB: f64 = 1024.0 * 1024.0 * 1024.0;
 /// Seconds without input after which the next one is a return.
 const AWAY: u32 = 2 * 60 * 60;
+/// Seconds that news or a welcome may wait for its moment; after that it is old and is dropped. The
+/// other warnings tell what still is so, with the value of the look they are given at.
+const HOLD: u32 = 10 * 60;
 const ONLINE_AGAIN: &str = "İnternet geri geldi.";
 
 /// The user's choices about warnings, kept in `hub.json`.
@@ -129,21 +136,36 @@ pub type Count = (Day, u8, Option<Day>);
 /// The internet as the user knows it: lost only after two readings in a row without it.
 struct Net {
     missed: u8,
+    /// When it was last lost or came back, as [`Watcher::at`].
+    since: u32,
     /// The user was told it is lost, and not yet that it is back.
     told: bool,
 }
 
 impl Net {
-    /// Takes one reading; the line owed now, if any. An unknown one changes and owes nothing.
-    fn step(&mut self, online: Option<bool>) -> Option<&'static str> {
-        self.missed = if online? {
-            0
-        } else {
-            self.missed.saturating_add(1)
-        };
+    const fn new() -> Self {
+        Self {
+            missed: 0,
+            since: 0,
+            told: false,
+        }
+    }
+
+    /// Takes the reading of the look at `at`; the line owed now, if any. An unknown one changes
+    /// and owes nothing.
+    fn step(&mut self, online: Option<bool>, at: u32) -> Option<&'static str> {
+        let up = online?;
+        if up != (self.missed == 0) {
+            self.since = at;
+        }
+        self.missed = if up { 0 } else { self.missed.saturating_add(1) };
+        let old = at.saturating_sub(self.since) > HOLD;
+        if up && old {
+            self.told = false;
+        }
         match (self.missed, self.told) {
             (0, true) => Some(ONLINE_AGAIN),
-            (2.., false) => Some("İnternet bağlantısı koptu."),
+            (2.., false) if !old => Some("İnternet bağlantısı koptu."),
             _ => None,
         }
     }
@@ -159,6 +181,8 @@ const EMPTY: usize = 3;
 const LOW: usize = 4;
 
 struct Watcher {
+    /// When the look now is, in seconds since Nyx started, sleep included.
+    at: u32,
     /// Free GB, used memory percent, °C and the battery's percent, nearly empty and low.
     alarms: [Alarm; 5],
     net: Net,
@@ -170,6 +194,7 @@ struct Watcher {
 impl Watcher {
     const fn new(count: Count) -> Self {
         Self {
+            at: 0,
             alarms: [
                 Alarm::new(10.0, 15.0),
                 Alarm::new(92.0, 85.0),
@@ -177,13 +202,19 @@ impl Watcher {
                 Alarm::new(8.0, 30.0),
                 Alarm::new(20.0, 30.0),
             ],
-            net: Net {
-                missed: 0,
-                told: false,
-            },
+            net: Net::new(),
             back: false,
             count,
         }
+    }
+
+    /// Begins the look at `at`. After a sleep the internet is judged anew, as nothing from before
+    /// it is news any more.
+    fn look(&mut self, at: u32) {
+        if at.saturating_sub(self.at) > HOLD {
+            self.net = Net::new();
+        }
+        self.at = at;
     }
 
     /// Whether a line may be given now; a new day starts its count over.
@@ -236,7 +267,7 @@ impl Watcher {
                 owed = value.map(|v| (i, v));
             }
         }
-        let net = self.net.step(reading.online);
+        let net = self.net.step(reading.online, self.at);
         if (owed.is_none() && net.is_none()) || !self.may(prefs, now, free) {
             return None;
         }
@@ -264,6 +295,8 @@ struct State {
     prefs: PathBuf,
     sampler: Option<Sampler>,
     watcher: Watcher,
+    /// Runs on through sleep.
+    started: Instant,
     /// The user's last input as of the last look.
     input: Option<u32>,
 }
@@ -284,6 +317,7 @@ pub fn start(prefs: PathBuf) {
         prefs,
         sampler,
         watcher: Watcher::new(count),
+        started: Instant::now(),
         input: None,
     }));
     TICK.with(|t| t.start(TimerMode::Repeated, EVERY, tick));
@@ -322,15 +356,13 @@ saklanır.";
     let line = STATE.with_borrow_mut(|state| {
         let state = state.as_mut()?;
         let prefs = HubPrefs::load(&state.prefs).alerts;
-        // Followed with the warnings off too, or turning them on would look like a return.
+        // With the warnings off all is followed the same but not told, so turning them on brings no
+        // old news.
+        let free = free && prefs.on;
+        state.watcher.look(state.started.elapsed().as_secs() as u32);
         let input = system::last_input();
         let away = system::away(state.input, input);
         state.input = input.or(state.input);
-        if !prefs.on {
-            // Each look has the next temperature read, which the briefing tells.
-            nvidia::temperature();
-            return None;
-        }
         let reading = reading(state.sampler.as_mut());
         let now = clock::now();
         let welcome = state.watcher.welcomes(away, prefs, now, free);
@@ -751,6 +783,58 @@ mod tests {
             assert_eq!(said.as_deref(), expected, "look {i}");
         }
         assert_eq!(w.count.1, 2);
+    }
+
+    fn net(online: bool) -> Reading {
+        Reading {
+            online: Some(online),
+            ..Reading::default()
+        }
+    }
+
+    #[test]
+    fn news_of_the_internet_never_waits_for_the_next_morning() {
+        let prefs = Alerts::default();
+        // Lost and told at 22; what the looks after it said, each by its second.
+        let after = |looks: &[(u32, bool, clock::Now, bool)]| {
+            let mut w = Watcher::new(Count::default());
+            w.step(net(false), prefs, at(1, 22), true);
+            assert!(w.step(net(false), prefs, at(1, 22), true).is_some());
+            let mut said = Vec::new();
+            for &(second, online, now, free) in looks {
+                w.look(second);
+                said.push(w.step(net(online), prefs, now, free));
+            }
+            said
+        };
+        let (busy, free) = (false, true);
+        let quiet_night: Vec<_> = (1..=1080)
+            .map(|look| (look * 30, true, at(1, 23), free))
+            .chain([(32_430, true, at(2, 8), free)])
+            .collect();
+        assert!(after(&quiet_night).iter().all(Option::is_none));
+        // Busy for a while: still news, then not any more.
+        let back = |second| (second, true, at(1, 22), free);
+        let held = (30, true, at(1, 22), busy);
+        assert_eq!(
+            after(&[held, back(30 + HOLD)])[1].as_deref(),
+            Some(ONLINE_AGAIN)
+        );
+        assert_eq!(after(&[held, back(300), back(31 + HOLD)])[2], None);
+        // The computer slept in between.
+        assert_eq!(after(&[(36_000, true, at(2, 8), free)]), [None]);
+    }
+
+    #[test]
+    fn a_loss_that_could_not_be_told_is_dropped_too() {
+        let prefs = Alerts::default();
+        let mut w = Watcher::new(Count::default());
+        for second in (0..=HOLD + 30).step_by(30) {
+            w.look(second);
+            assert_eq!(w.step(net(false), prefs, at(1, 23), true), None, "quiet");
+        }
+        assert_eq!(w.step(net(false), prefs, at(2, 8), true), None, "old");
+        assert_eq!(w.step(net(true), prefs, at(2, 8), true), None);
     }
 
     #[test]
