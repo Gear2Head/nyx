@@ -8,7 +8,7 @@ use std::{
     collections::BTreeMap,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, LazyLock,
         atomic::{AtomicBool, Ordering},
         mpsc::RecvTimeoutError,
     },
@@ -19,7 +19,7 @@ use std::{
 use nyx_intent::Intents;
 use nyx_light::{app, ui::NyxState};
 use nyx_memory::Role;
-use nyx_voice::{Config, Event, State, Trigger, Voice, VoiceError, WakeWord};
+use nyx_voice::{Complete, Config, Event, State, Trigger, Voice, VoiceError, WakeWord};
 use slint::{Timer, TimerMode};
 
 use crate::{
@@ -434,10 +434,14 @@ pub fn status() -> String {
 
 /// Starts the engine on a thread unless it runs; missing models only show in the settings.
 fn launch() {
-    let config = match Config::new() {
+    let mut config = match Config::new() {
         Ok(config) => config,
         Err(e) => return engine(Engine::Failed(e.to_string())),
     };
+    config.complete = Some(Complete::new(|text| {
+        // What Kübra waits for, such as her code, is not looked at.
+        !crate::kubra::waits() && whole(text)
+    }));
     let present = config.library.is_file() && config.model_dir.join("final.mdl").is_file();
     let whisper = config.command.as_ref().is_some_and(|c| {
         c.whisper.model.is_file() && c.whisper.server.is_file() && c.vad.model.is_file()
@@ -919,6 +923,63 @@ fn rules(text: &str) -> (bool, Ruled) {
     (delay.is_some(), ruled)
 }
 
+/// The verbs that end an order; Turkish puts them last, so a sentence that ends in one is whole
+/// even when no rule knows what it names ("Skapova çal").
+const ORDERS: &[&str] = &[
+    "aç",
+    "kapat",
+    "çal",
+    "oynat",
+    "durdur",
+    "yap",
+    "ara",
+    "arat",
+    "izle",
+    "dinle",
+    "başlat",
+    "çalıştır",
+    "geç",
+    "git",
+    "gir",
+    "getir",
+    "göster",
+    "kıs",
+    "artır",
+    "azalt",
+    "söndür",
+    "yak",
+    "ayarla",
+    "değiştir",
+    "döndür",
+    "söyle",
+    "anlat",
+    "oku",
+    "oluştur",
+];
+
+/// Whether `text` is a whole order, question or bare yes or no, so the engine need not wait for
+/// more of it; on the engine's thread.
+fn whole(text: &str) -> bool {
+    /// The rules' table and the verbs' keys; a check must not wait for the main thread's table.
+    static RULES: LazyLock<(Intents, Vec<String>)> = LazyLock::new(|| {
+        let verbs = ORDERS.iter().map(|v| nyx_intent::key(v)).collect();
+        (Intents::builtin(), verbs)
+    });
+    let (rules, verbs) = &*RULES;
+    let said = timer::split(text).map_or_else(|| text.to_owned(), |(_, rest)| rest);
+    let keys = nyx_intent::key(&said);
+    let several = said.split_whitespace().nth(1).is_some();
+    let ends = keys
+        .rsplit(' ')
+        .next()
+        .is_some_and(|last| verbs.iter().any(|v| v == last));
+    (several && (ends || said.trim_end().ends_with('?')))
+        || rules.match_text(&said).is_some()
+        || ["evet", "hayır"].contains(&nyx_intent::normalize(text).as_str())
+        || nyx_weather::ask(text).is_some()
+        || crate::watch::parse(text).is_some()
+}
+
 /// A Bluetooth off, which may only warn; only the rules map it, never a model.
 const BLUETOOTH_OFF: Action = Action::Radio(Wireless::Bluetooth, false);
 
@@ -984,7 +1045,7 @@ pub(crate) fn listen_code() -> bool {
     with(|s| {
         let running = s.engine == Engine::Running;
         match &s.voice {
-            Some(voice) if running && voice.listen() => {
+            Some(voice) if running && voice.listen_code() => {
                 s.ignoring = false;
                 s.echo = false;
                 s.kubra = false;
@@ -1879,6 +1940,48 @@ mod tests {
             by: nyx_voice::Trigger::Wake,
             confidence: 1.0,
             audio_ms: 900,
+        }
+    }
+
+    #[test]
+    fn only_a_whole_sentence_ends_at_a_short_pause() {
+        for text in [
+            "Müziği durdur.",
+            "Saat kaç?",
+            "Sonraki şarkı.",
+            "Işıkları 20 saniye sonra kapat.",
+            "Parlaklığı yüzde elli yap.",
+            "Skapova çal.",
+            "Sitemi açar mısın?",
+            "Epic Games'i aç.",
+            "Oyun modu.",
+            "dur",
+            "Evet.",
+            "hayır",
+            "Yarın yağmur yağacak mı?",
+            "Türkiye'nin başkenti neresi?",
+            "Günlük brifing.",
+        ] {
+            assert!(whole(text), "{text:?}");
+        }
+        for text in [
+            "",
+            "…",
+            "Spotify'dan.",
+            "Enes Batur'u",
+            "YouTube'da",
+            "Bilgisayarın bluetooth bağlantısını.",
+            "Işıkları",
+            "Işıkları 20 saniye sonra...",
+            "Beş dakika sonra.",
+            "Ekran parlaklığını",
+            "Sesi",
+            "Google üzerinden.",
+            "Dev isimli",
+            "Zakkum.",
+            "aç",
+        ] {
+            assert!(!whole(text), "{text:?}");
         }
     }
 

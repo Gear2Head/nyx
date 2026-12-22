@@ -237,12 +237,13 @@ pub fn change(edit: impl FnOnce(&mut Alerts)) -> Result<(), String> {
 }
 
 #[derive(Debug, PartialEq)]
-enum Said {
+pub(crate) enum Said {
     Alerts(bool),
     Briefing,
 }
 
-fn parse(text: &str) -> Option<Said> {
+/// What `text` asks this module for, without doing it.
+pub(crate) fn parse(text: &str) -> Option<Said> {
     let words: Vec<String> = text
         .split_whitespace()
         .take(8)

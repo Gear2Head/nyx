@@ -33,8 +33,8 @@ pub const SERVER_GPU: Artifact = Artifact {
     root: None,
 };
 
-/// Speech longer than this is cut; the server never sees more.
-pub const MAX_AUDIO: usize = 15 * 16_000;
+/// Speech longer than this is cut: whisper hears 30 s at once and its server never sees more.
+pub const MAX_AUDIO: usize = 30 * 16_000;
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a finished command waits for a server that is still loading.
 const FINISH_WAIT: Duration = Duration::from_millis(1500);
