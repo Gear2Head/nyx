@@ -1,8 +1,9 @@
 //! What Nyx says about the computer. On her own: a slow look at disk space, memory, graphics
 //! temperature, battery and internet that warns once when one runs low or is lost, and a welcome
-//! with the briefing on the first return of the morning. These wait while the hours are quiet, Nyx
-//! is busy, a game or a full-screen app is in front, or today's cap is used up. Asked by voice: the
-//! briefing, the whole status and each value.
+//! with the briefing on the first return of the morning. These wait while Nyx is busy, the computer
+//! is locked, a game or a full-screen app is in front, or today's cap is used up. In the quiet hours
+//! the warnings wait too, and the welcome is only a written line. Asked by voice: the briefing, the
+//! whole status and each value.
 
 use std::{
     cell::RefCell,
@@ -41,6 +42,8 @@ const APART: u32 = 5;
 /// Seconds between two looks with input that make a user at work. Looks are 30 s apart, so one
 /// without input may lie between; a lone nudge has no second one.
 const STEADY: u32 = 90;
+/// How long the silent welcome stays; no voice calls the eye to it, so longer than it takes to read.
+const SILENT: Duration = Duration::from_secs(10);
 const ONLINE_AGAIN: &str = "İnternet geri geldi.";
 
 /// The user's choices about warnings, kept in `hub.json`.
@@ -280,9 +283,11 @@ impl Watcher {
 
     /// Whether to welcome the user now; `moved` says this look saw an input. Only input that goes
     /// on ends an absence, as a single one may be Nyx's own, and only once the session is `open`:
-    /// who touches the lock screen is not back before it is unlocked. Held while Nyx may not speak, the
-    /// welcome is given only soon after an input, never to an empty room, and dropped after
-    /// [`HOLD`] or with the morning's end; the day's welcome is then still to come.
+    /// who touches the lock screen is not back before it is unlocked. The quiet hours do not hold
+    /// it, as it is only written then, and it counts all the same: it is one more line unasked.
+    /// Held while Nyx is not `free`, it is given only soon after an input, never to an empty room,
+    /// and dropped after [`HOLD`] or with the morning's end; the day's welcome is then still to
+    /// come.
     fn welcomes(
         &mut self,
         moved: bool,
@@ -311,7 +316,11 @@ impl Watcher {
                 signed_in: false,
             })
         });
-        if self.back.is_none() || !there || !self.may(prefs, now, free) {
+        let loud = Alerts {
+            quiet: false,
+            ..prefs
+        };
+        if self.back.is_none() || !there || !self.may(loud, now, free) {
             return false;
         }
         self.back = None;
@@ -381,6 +390,8 @@ struct State {
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     static TICK: Timer = Timer::default();
+    /// Takes the silent welcome away.
+    static CLEAR: Timer = Timer::default();
 }
 
 /// Starts the slow look; the choices are read from `prefs` at each one.
@@ -404,6 +415,7 @@ pub fn start(prefs: PathBuf) {
 
 pub fn stop() {
     TICK.with(Timer::stop);
+    CLEAR.with(Timer::stop);
     STATE.set(None);
 }
 
@@ -439,15 +451,22 @@ saklanır.";
         let prefs = HubPrefs::load(&state.prefs).alerts;
         // With the warnings off all is followed the same but not told, so turning them on brings no
         // old news.
-        let free = free && prefs.on;
+        let now = clock::now();
+        let hushed = prefs.hushed(now.hour);
+        // In the quiet hours only the island is left to say anything.
+        let free = free && prefs.on && (island::enabled() || !hushed);
         state.watcher.look(state.started.elapsed().as_secs() as u32);
         let input = system::last_input();
         let moved = system::away(state.input, input) >= APART;
         state.input = input.or(state.input);
         let reading = reading(state.sampler.as_mut());
-        let now = clock::now();
         let welcome = state.watcher.welcomes(moved, open, prefs, now, free);
-        let line = if welcome {
+        let silent = welcome && hushed;
+        let line = if silent {
+            // The values are not told here, so their warnings stay owed.
+            state.watcher.step(reading, prefs, now, false);
+            invitation(now.hour)
+        } else if welcome {
             state.watcher.briefed(reading);
             // Without the weather: nothing goes to the network unasked.
             briefing(now, timer::waiting(), reading)
@@ -460,13 +479,32 @@ saklanır.";
         } else {
             NyxState::Error
         };
-        Some((mood, line, state.watcher.count))
+        Some((mood, line, silent, state.watcher.count))
     });
-    if let Some((mood, line, count)) = line {
+    if let Some((mood, line, silent, count)) = line {
         // Unsaved, the count still holds until Nyx is restarted.
         let _ = island::write(|prefs| prefs.alerted = Some(count));
-        voice::show(mood, &line, true);
+        if silent {
+            show_silently(&line);
+        } else {
+            voice::show(mood, &line, true);
+        }
     }
+}
+
+/// Writes `line` on the island for a while. [`voice::show`] speaks every line it takes away again,
+/// and one it leaves would keep Nyx occupied for good, so it does not go through there.
+fn show_silently(line: &str) {
+    island::voice(NyxState::Happy, line);
+    CLEAR.with(|clear| {
+        clear.start(TimerMode::Repeated, SILENT, || {
+            // Whatever Nyx does by now has its own line there and ends it itself.
+            if !voice::occupied() {
+                island::voice(NyxState::Idle, "");
+                CLEAR.with(Timer::stop);
+            }
+        });
+    });
 }
 
 /// The choices as they are kept.
@@ -644,6 +682,11 @@ fn greeting(hour: u32) -> &'static str {
         18..23 => "İyi akşamlar.",
         _ => "İyi geceler.",
     }
+}
+
+/// The welcome in the quiet hours, to be read.
+fn invitation(hour: u32) -> String {
+    format!("{} Brifing için «brifing ver» de.", greeting(hour))
 }
 
 fn briefing(now: clock::Now, timers: usize, reading: Reading) -> String {
@@ -952,9 +995,7 @@ mod tests {
             ..Alerts::default()
         };
         let mut w = Watcher::new(Count::default());
-        assert!(!returns(&mut w, 30_000, prefs, at(1, 7), true), "quiet");
-        w.look(30_030);
-        assert!(!w.welcomes(true, true, prefs, at(1, 8), false), "busy");
+        assert!(!returns(&mut w, 30_000, prefs, at(1, 8), false), "busy");
         w.look(30_150);
         assert!(
             !w.welcomes(false, true, prefs, at(1, 8), true),
@@ -982,26 +1023,38 @@ mod tests {
     }
 
     #[test]
+    fn in_the_quiet_hours_the_welcome_is_given_too() {
+        let prefs = Alerts::default();
+        let mut w = Watcher::new(Count::default());
+        assert!(returns(&mut w, 30_000, prefs, at(1, 7), true));
+        assert_eq!(w.count, ((2026, 12, 1), 1, Some((2026, 12, 1))));
+        // No second one at eight, nor at the next return.
+        w.look(30_030);
+        assert!(!w.welcomes(true, true, prefs, at(1, 8), true));
+        assert!(!returns(&mut w, 40_000, prefs, at(1, 10), true));
+        // A warning still waits for the quiet hours' end.
+        assert_eq!(w.step(charged(15, false), prefs, at(1, 7), true), None);
+        assert!(w.step(charged(15, false), prefs, at(1, 8), true).is_some());
+    }
+
+    #[test]
     fn a_welcome_held_too_long_is_dropped_and_the_day_keeps_its_own() {
         let prefs = Alerts::default();
-        // Back at 7:30, half an hour before the quiet hours end.
+        // A film or a game is in front for half an hour.
         let mut w = Watcher::new(Count::default());
-        assert!(!returns(&mut w, 30_000, prefs, at(1, 7), true));
+        assert!(!returns(&mut w, 30_000, prefs, at(1, 8), false));
         for second in (30_030..31_800).step_by(30) {
             w.look(second);
-            assert!(!w.welcomes(true, true, prefs, at(1, 7), true), "{second}");
+            let said = w.welcomes(true, true, prefs, at(1, 8), false);
+            assert!(!said, "{second}");
         }
         w.look(31_800);
-        assert!(
-            !w.welcomes(true, true, prefs, at(1, 8), true),
-            "no alarm at eight"
-        );
+        assert!(!w.welcomes(true, true, prefs, at(1, 8), true), "too late");
         assert_eq!((w.count.1, w.count.2), (0, None), "not used up");
         assert!(returns(&mut w, 40_000, prefs, at(1, 10), true));
-        // Back at 7:55 it is still a welcome at eight.
         for (wait, expected) in [(HOLD, true), (HOLD + 1, false)] {
             let mut w = Watcher::new(Count::default());
-            assert!(!returns(&mut w, 30_000, prefs, at(1, 7), true));
+            assert!(!returns(&mut w, 30_000, prefs, at(1, 8), false));
             w.look(30_000 + wait);
             assert_eq!(
                 w.welcomes(true, true, prefs, at(1, 8), true),
@@ -1053,11 +1106,11 @@ mod tests {
             // Restarted in the middle of the session, or nobody knows.
             (Some(SIGN_IN + 1), Count::default(), prefs, 8, false),
             (None, Count::default(), prefs, 8, false),
-            // Every other gate holds: once a day, the switch, the morning, the quiet hours.
+            // Every other gate holds: once a day, the switch, the morning.
             (Some(30), given, prefs, 8, false),
             (Some(30), Count::default(), off, 8, false),
             (Some(30), Count::default(), prefs, 11, false),
-            (Some(30), Count::default(), prefs, 7, false),
+            (Some(30), Count::default(), prefs, 7, true),
         ] {
             let mut w = Watcher::new(count);
             w.start(ago);
@@ -1331,6 +1384,15 @@ derece, pil yüzde 80 ve prize takılı, internet var."
             !line.contains("Pil") && !line.contains("İnternet"),
             "{line}"
         );
+    }
+
+    #[test]
+    fn the_silent_welcome_names_the_words_that_open_the_briefing() {
+        let line = invitation(7);
+        assert!(line.starts_with("Günaydın. "), "{line}");
+        let (_, words) = line.split_once('«').unwrap();
+        let (words, _) = words.split_once('»').unwrap();
+        assert_eq!(parse(words), Some(Said::Briefing), "{words}");
     }
 
     #[test]
