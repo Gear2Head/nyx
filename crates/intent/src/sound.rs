@@ -151,7 +151,7 @@ fn ending(rest: &[char]) -> Option<(&'static str, bool)> {
 /// `input` with one misheard name put right, likeliest first. `names` are the user's own, such as
 /// scenes and sites; `known` tells the words a rule may already mean, which are left alone.
 pub fn repairs(input: &str, names: &[String], known: impl Fn(&str) -> bool) -> Vec<Repair> {
-    let words: Vec<String> = text::split(input, false).into_iter().map(|w| w.0).collect();
+    let words: Vec<String> = text::said(input).into_iter().map(|w| w.0).collect();
     let n = words.len();
     if n == 0 || n > crate::MAX_TOKENS {
         return Vec::new();
@@ -170,6 +170,17 @@ pub fn repairs(input: &str, names: &[String], known: impl Fn(&str) -> bool) -> V
             found.push((distance, Repair { text, sure }));
         }
     };
+    // "Enes Baturaç" has its verb run on, and "şal" at the end is "çal"; a rule must take the rest.
+    let (last, before) = (&words[n - 1], words[..n - 1].join(" "));
+    if last == "şal" {
+        keep(SURE, (SURE, SURE), [&before, "çal", ""]);
+    } else if n > 1 {
+        for verb in ["aç", "çal"] {
+            if let Some(name) = last.strip_suffix(verb).filter(|w| w.chars().count() > 2) {
+                keep(SURE, (SURE, SURE), [&before, name, verb]);
+            }
+        }
+    }
     let whole: Vec<Vec<char>> = words.iter().map(|w| sounds(w)).collect();
     for from in 0..n {
         for to in from + 1..=n.min(from + WINDOW) {

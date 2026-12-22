@@ -159,6 +159,15 @@ pub fn split(s: &str, placeholders: bool) -> Vec<(String, String)> {
     out
 }
 
+/// [`split`] for a transcript, whose last word whisper may write twice ("aç, aç").
+pub fn said(s: &str) -> Vec<(String, String)> {
+    let mut words = split(s, false);
+    while words.len() > 2 && words[words.len() - 1] == words[words.len() - 2] {
+        words.pop();
+    }
+    words
+}
+
 pub fn words(s: &str, placeholders: bool) -> Vec<String> {
     split(s, placeholders).into_iter().map(|w| w.1).collect()
 }

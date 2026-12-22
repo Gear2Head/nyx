@@ -88,6 +88,7 @@ pub enum Wireless {
 pub enum Site {
     YouTube,
     Spotify,
+    Google,
 }
 
 /// An app of the intent table's `app.open` allowlist and what Windows opens for it.
@@ -131,6 +132,8 @@ pub fn app_names() -> impl Iterator<Item = &'static str> {
 /// What a match asks for, or the short reason it cannot be done.
 /// The reason a matched command lacks what it needs.
 pub const UNCLEAR: &str = "Bunu anlayamadım.";
+/// "Çalma listemi çal" does not say which one.
+pub const WHICH_LIST: &str = "Hangi çalma listesini çalayım?";
 
 pub fn action(m: &Match) -> Result<Action, &'static str> {
     let text = || match m.slots.get("query") {
@@ -187,8 +190,14 @@ pub fn action(m: &Match) -> Result<Action, &'static str> {
             Action::Open(*target.ok_or("Bu uygulamayı tanımıyorum.")?)
         }
         "youtube.search" => search(Site::YouTube)?,
+        "google.search" => search(Site::Google)?,
         "spotify.play" => search(Site::Spotify)?,
         "spotify.playlist" => match search(Site::Spotify)? {
+            Action::Search(_, name)
+                if ["calma", "muzik"].contains(&nyx_intent::fold(&name).as_str()) =>
+            {
+                return Err(WHICH_LIST);
+            }
             Action::Search(_, name) => Action::Playlist(name),
             _ => return Err(UNCLEAR),
         },
@@ -238,6 +247,7 @@ pub fn search_target(site: Site, query: &str) -> String {
             encode(query)
         ),
         Site::Spotify => format!("spotify:search:{}", encode(query)),
+        Site::Google => format!("https://www.google.com/search?q={}", encode(query)),
     }
 }
 
@@ -966,6 +976,10 @@ mod tests {
         assert_eq!(
             search_target(Site::Spotify, "Sezen Aksu"),
             "spotify:search:Sezen%20Aksu"
+        );
+        assert_eq!(
+            search_target(Site::Google, "a&b #c"),
+            "https://www.google.com/search?q=a%26b%20%23c"
         );
         assert_eq!(encode("aZ09-._~"), "aZ09-._~");
     }

@@ -27,22 +27,29 @@ const MAX_VALUES: usize = 512;
 // nouns a leading owner word turns into someone else's thing ("bebeğin sesini", "komşu ışığını")
 const HEADS: &[&str] = &["ses", "isik", "led", "lamb"];
 const MARGIN: f32 = 0.1;
-const MAX_QUERY_WORDS: usize = 4;
+const MAX_QUERY_WORDS: usize = 8;
 const MAX_QUERY_CHARS: usize = 64;
 const GENERIC: &[&str] = &["yap", "et", "olsun"];
 // common words that carry no device meaning, so they may precede a short command
 const NEUTRAL: &[&str] = &["yap", "et", "olsun", "old", "kac", "cok"];
-// keys after which a heard "kız" is the verb "kıs"
+// keys after which a heard "kız", "kısım" or "kısmı" is the verb "kıs"
 const DIMMABLE: &[&str] = &["ses", "isik", "led", "parlak", "ekran"];
 // a screen named in the input is only matched by a phrase that names it too, never by the light's
 const SCREEN: &[&str] = &["ekran", "monitor"];
 // cutting a radio must be said as written: a fuzzy "wifi kapalı mı" is a question, not a command
 const EXACT_ONLY: &[&str] = &["wifi.off", "bluetooth.off"];
 
+// "bir şey çal" and the like name no song, and a door or an alarm is not played on Spotify
+const NO_SONG: &[&str] = &[
+    "alarm", "bir", "bun", "bunu", "hep", "islik", "kapi", "kapiyi", "korna", "liste", "muzik",
+    "o", "on", "onu", "parca", "sarki", "sarkilar", "sey", "seyi", "seyler", "son", "sun", "sunu",
+    "video", "zil",
+];
 // what a sentence put right by ear may do: nothing that cuts a radio, stops, cancels or makes files
 const REPAIRABLE: &[&str] = &[
     "app.open",
     "bluetooth.on",
+    "google.search",
     "wifi.on",
     "light.on",
     "light.off",
@@ -523,7 +530,7 @@ impl Intents {
         if input.len() > MAX_INPUT {
             return None;
         }
-        let words = text::split(input, false);
+        let words = text::said(input);
         let mut keys_of: Vec<String> = words.iter().map(|w| text::key_token(&w.1)).collect();
         // speech to text writes "kız" for "kıs" ("sesi kız"); only after a dimmable thing is it the verb
         if let Some(ses) = keys_of
@@ -532,7 +539,7 @@ impl Intents {
         {
             keys_of[ses..]
                 .iter_mut()
-                .filter(|k| *k == "kiz")
+                .filter(|k| ["kiz", "kisim", "kism"].contains(&k.as_str()))
                 .for_each(|k| *k = "kis".into());
         }
         let toks: Vec<Tok> = words
@@ -617,6 +624,48 @@ impl Intents {
             return None;
         }
         Some(self.hit(e, score, if slotted { slots } else { BTreeMap::new() }))
+    }
+
+    /// "Skapova çal", "bana Duman'ın bir şarkısını çal": what to look for on Spotify when no rule
+    /// knows the sentence. `None` when nothing in it could be a title.
+    pub fn song(&self, input: &str) -> Option<String> {
+        if input.len() > MAX_INPUT {
+            return None;
+        }
+        let words = text::split(input, false);
+        let keys: Vec<String> = words.iter().map(|w| text::fold(&w.1)).collect();
+        let asked = keys.last().is_some_and(|k| k == "misin");
+        let (verb, rest) = keys[..keys.len() - usize::from(asked)].split_last()?;
+        let plays = if asked { "calar" } else { "cal" };
+        if (verb != plays && (asked || verb != "calsana"))
+            || keys
+                .iter()
+                .any(|k| self.is_negative(k) || text::is_other_device(k))
+        {
+            return None;
+        }
+        let filler =
+            |k: &String| ["bana", "bize", "biraz", "hadi", "lutfen", "simdi"].contains(&k.as_str());
+        let from = rest.iter().take_while(|k| filler(k)).count();
+        let kind = |k: &String| {
+            ["sarkisini", "parcasini", "sarkilarini", "albumunu"].contains(&k.as_str())
+        };
+        let to = rest.len() - usize::from(rest.last().is_some_and(kind));
+        let title = words.get(from..to).filter(|t| t.len() <= MAX_QUERY_WORDS)?;
+        let named = keys[from..to]
+            .iter()
+            .any(|k| !NO_SONG.contains(&k.as_str()) && !NO_SONG.contains(&text::stem(k).as_str()));
+        // "müzik listemi çal", "ışıkları çal": a half-understood command is no title
+        let ours = keys[from..to]
+            .iter()
+            .any(|k| k.starts_with("listem") || HEADS.iter().any(|h| text::stem(k) == *h));
+        // "spıt fayda çal" is Spotify misheard, not a title
+        if self.repairs(input, &[]).iter().any(|r| r.sure) {
+            return None;
+        }
+        let title: Vec<&str> = title.iter().map(|w| w.0.as_str()).collect();
+        let title = title.join(" ");
+        (named && !ours && title.chars().count() <= MAX_QUERY_CHARS).then_some(title)
     }
 
     /// [`Self::match_text`] for a sentence it misses because a name was written by ear ("bülü

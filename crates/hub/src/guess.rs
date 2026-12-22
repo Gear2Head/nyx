@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::{
-    command::{self, Action, Wireless},
+    command::{self, Action, Media, Site, Wireless},
     site,
 };
 
@@ -70,6 +70,7 @@ pub(crate) const INTENTS: &[&str] = &[
     "app.open",
     "site.open",
     "youtube.search",
+    "google.search",
     "spotify.play",
     "spotify.playlist",
     "file.open",
@@ -106,6 +107,7 @@ Eylemler:
 - site.open: slot alan adı (lutheus.fun gibi), site adı (youtube, google, github) ya da şu kayıtlı \
 adlardan biri: {aliases}
 - youtube.search: slot YouTube'da aranacak sözcükler
+- google.search: slot Google'da, internette aranacak sözcükler
 - spotify.play: slot Spotify'da çalınacak şarkı ya da sanatçı
 - spotify.playlist: slot kullanıcının kendi çalma listesinin adı
 - file.open, folder.open: bilgisayardaki bir dosyayı, klasörü aç; slot yeri ve adı
@@ -141,6 +143,10 @@ const EXAMPLES: &[(&str, &str)] = &[
     (
         "kedi videoları izlemek istiyorum",
         r#"{"intent":"youtube.search","slot":"kedi videoları"}"#,
+    ),
+    (
+        "internetten uçak bileti bak",
+        r#"{"intent":"google.search","slot":"uçak bileti"}"#,
     ),
     ("odayı biraz karart", r#"{"intent":"light.down","slot":""}"#),
     (
@@ -473,23 +479,44 @@ fn action(answer: &str, aliases: &BTreeMap<String, String>) -> Option<Action> {
     checked(&intent, &slot, aliases)
 }
 
-/// Whether `action` is about the device `text` names. The small model mixes them up ("ekran
-/// parlaklığını kız" came back as volume down), so a sound answer to a sentence about light, a
-/// light answer to one about sound, or a device answer to a timer Nyx does not have is no answer.
+/// Whether `text` says anything of `action`. The small model answers every sentence with
+/// something ("Makyaj çal" came back as play, "Saat 20 kişi durdururdu" as stop), so an answer
+/// no word supports, or one about another device or a timer the rules did not take, is none.
 fn fits(text: &str, action: &Action) -> bool {
-    let text = nyx_intent::fold(text);
+    let words = nyx_intent::fold(text);
+    let words: Vec<&str> = words.split(' ').collect();
     let said = |stems: &[&str]| {
-        text.split(' ')
-            .any(|word| stems.iter().any(|stem| word.starts_with(stem)))
+        words
+            .iter()
+            .any(|w| stems.iter().any(|stem| w.starts_with(stem)))
     };
+    let word = |whole: &[&str]| words.iter().any(|w| whole.contains(w));
     let screen = said(&["ekran", "monitor"]);
     // "ekranın ışığı" is the screen's light, not the strip's
     let light = said(&["lamba", "led"]) || (said(&["parlak", "isik", "isig"]) && !screen);
-    let sound = said(&["ses"]);
+    // The room itself, with no device named ("odayı biraz karart").
+    let room = said(&["oda", "karart", "karanli", "aydin", "parlat", "los"]) && !screen;
+    let sound = said(&["ses", "volum"]);
+    let opens = said(&[
+        "gec", "git", "gir", "getir", "goster", "basla", "calistir", "bak",
+    ]) || said(&[
+        "acar", "acil", "acsana", "acabil", "acalim", "istiyor", "lazim",
+    ]) || word(&["ac", "acin", "acik"]);
     // "saat" alone is the time ("saat kaç"); with "sonra" it is a delay
-    let timer = said(&["saniye", "dakika"])
-        || text.split(' ').any(|w| w == "sn" || w == "dk")
-        || (said(&["saat"]) && text.split(' ').any(|w| w == "sonra"));
+    let timer =
+        said(&["saniye", "dakika"]) || word(&["sn", "dk"]) || (said(&["saat"]) && word(&["sonra"]));
+    // The model may mend a title, not make one up; "Spotify'dan" alone names none.
+    let named = |title: &str| {
+        let title = nyx_intent::fold(title);
+        let sites = ["spotify", "youtube", "google"];
+        title.split(' ').filter(|t| !sites.contains(t)).any(|part| {
+            let start: String = part.chars().take(3).collect();
+            !start.is_empty() && words.iter().any(|w| w.starts_with(&start))
+        })
+    };
+    let plays = said(&[
+        "cal", "oynat", "dinle", "spotify", "sarki", "muzi", "parca", "album",
+    ]);
     match action {
         Action::Volume(_)
         | Action::SetVolume(_)
@@ -507,20 +534,65 @@ fn fits(text: &str, action: &Action) -> bool {
         {
             false
         }
-        Action::Volume(_) | Action::SetVolume(_) => sound || !(light || screen),
-        Action::Power(_)
-        | Action::Color(_)
-        | Action::Brightness(_)
-        | Action::LightStep(_)
-        | Action::Scene(_)
-        | Action::Mode(_) => light || !(sound || screen),
+        Action::Volume(_) => {
+            sound || (!(light || room || screen) && said(&["kis", "kiz", "gurul", "duy", "bagir"]))
+        }
+        Action::SetVolume(_) => sound,
+        Action::Color(rgb) => {
+            let colors: Vec<_> = words.iter().filter_map(|w| nyx_intent::color(w)).collect();
+            if colors.is_empty() {
+                light || room
+            } else {
+                colors.contains(rgb) && !(sound || screen || plays)
+            }
+        }
+        Action::Power(_) | Action::Brightness(_) | Action::LightStep(_) | Action::Scene(_) => {
+            light || (room && !sound)
+        }
+        Action::Mode(_) => !sound && (said(&["mod", "ritim", "ambil"]) || light),
         Action::Screen(_) | Action::SetScreen(_) => screen,
         Action::Radio(Wireless::Wifi, _) => {
-            said(&["wifi", "internet", "kablosuz"]) || text.contains("wi fi")
+            said(&["wifi", "internet", "kablosuz"])
+                || words
+                    .windows(2)
+                    .any(|w| w[0] == "wi" && w[1].starts_with("fi"))
         }
         Action::Radio(Wireless::Bluetooth, _) => said(&["bluetoot", "blutut"]),
+        Action::Media(Media::Play) => plays || said(&["devam", "basla", "surdur"]) || word(&["ac"]),
+        Action::Media(Media::Pause) => {
+            said(&["durakla", "beklet", "kes", "sus"])
+                || word(&["dur", "durdur", "durdursana", "bekle"])
+                || (plays && said(&["dur", "kapat"]))
+        }
+        Action::Media(Media::Next) => {
+            said(&[
+                "sonra", "atla", "degis", "ileri", "sirada", "baska", "diger", "next",
+            ]) || word(&["gec", "gecsene", "gecer"])
+        }
+        Action::Media(Media::Previous) => {
+            said(&["once", "geri", "demin", "prev"]) || word(&["basa"])
+        }
+        Action::Open(_) | Action::Site(_) => opens,
+        Action::Search(Site::YouTube, title) => {
+            named(title)
+                && said(&["youtub", "video", "izle", "film", "dizi", "klip", "fragman"])
+                && !said(&["google"])
+        }
+        Action::Search(Site::Google, title) => {
+            named(title) && said(&["google", "internet", "ara", "bak", "web"])
+        }
+        Action::Search(Site::Spotify, title) => named(title) && plays,
+        Action::Playlist(name) => named(name) && said(&["list", "playlist"]),
         Action::Path(_) => said(&["dosya", "klasor", "icinde"]),
-        _ => true,
+        Action::CancelTimers => said(&["zaman", "sayac", "sure", "alarm", "geri", "timer"]),
+        Action::Time => said(&["saat"]),
+        Action::Stop => {
+            words.len() <= 4
+                && (word(&["dur", "durun", "sus", "susun", "tamam"])
+                    || said(&["vazgec", "iptal", "yeter", "bosver", "sessiz", "kapan"]))
+        }
+        // The model gives neither.
+        Action::Weather(_) | Action::Later(..) => false,
     }
 }
 
@@ -560,8 +632,8 @@ pub(crate) fn checked(
                 .filter(|level| *level <= 100)?;
             HashMap::from([("level", Slot::Level(level))])
         }
-        "youtube.search" | "spotify.play" | "spotify.playlist" | "file.open" | "folder.open"
-        | "file.create" | "folder.create" => text(),
+        "youtube.search" | "spotify.play" | "spotify.playlist" | "google.search" | "file.open"
+        | "folder.open" | "file.create" | "folder.create" => text(),
         _ => HashMap::new(),
     };
     command::action(&Match {
@@ -578,7 +650,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
-    use crate::command::{Media, Site};
+    use crate::command::Mode;
 
     fn mine() -> BTreeMap<String, String> {
         site::default_aliases()
@@ -615,8 +687,8 @@ mod tests {
                 "light.brightness" | "volume.set" | "screen.brightness" => "40",
                 "app.open" => "notepad",
                 "site.open" => "sitem",
-                "youtube.search" | "spotify.play" | "spotify.playlist" | "file.open"
-                | "folder.open" | "file.create" | "folder.create" => "lofi",
+                "youtube.search" | "spotify.play" | "spotify.playlist" | "google.search"
+                | "file.open" | "folder.open" | "file.create" | "folder.create" => "lofi",
                 _ => "",
             };
             let answer = json!({"intent": intent, "slot": slot}).to_string();
@@ -725,6 +797,35 @@ mod tests {
             ("bluetooth'u aç", Action::Radio(Wireless::Wifi, true)),
             ("windowsu aç", Action::Radio(Wireless::Wifi, true)),
             ("ışıkları aç", Action::Radio(Wireless::Bluetooth, true)),
+            // Nothing in these says what was answered.
+            ("Saat 20 kişi durdururdu.", Action::Stop),
+            ("Saat 20 kişi durdururdu.", Action::Media(Media::Pause)),
+            ("Epic Games Watch", Action::Mode(Mode::Game)),
+            ("Kar beyaz çal.", Action::Color([255, 255, 255])),
+            ("Işıkları pembe yaptım.", Action::Color([0, 0, 255])),
+            ("Karnım çok aç.", Action::LightStep(20)),
+            (
+                "Google üzerinden Maneskin arat.",
+                Action::Search(Site::YouTube, "maneskin".into()),
+            ),
+            (
+                "Enes Batur'u",
+                Action::Search(Site::Spotify, "Enes Batur".into()),
+            ),
+            (
+                "bir şeyler çal",
+                Action::Search(Site::Spotify, "tarkan".into()),
+            ),
+            (
+                "Spotify'dan",
+                Action::Search(Site::Spotify, "Spotify".into()),
+            ),
+            ("Yarın görüşürüz.", Action::CancelTimers),
+            ("ne zaman geliyorsun", Action::Time),
+            (
+                "bunu ona söyle",
+                Action::Site("https://www.youtube.com/".into()),
+            ),
         ] {
             assert!(!fits(said, &answer), "{said:?}");
         }
@@ -747,7 +848,19 @@ mod tests {
             ("zamanlayıcıyı iptal et", Action::CancelTimers),
             (
                 "on dakika şarkısını çal",
-                Action::Search(crate::command::Site::Spotify, "on dakika".into()),
+                Action::Search(Site::Spotify, "on dakika".into()),
+            ),
+            ("Bir şeyler çal.", Action::Media(Media::Play)),
+            ("oyun modunu başlatsana", Action::Mode(Mode::Game)),
+            ("çok gürültülü, kıs şunu", Action::Volume(-10)),
+            ("boşver, vazgeçtim", Action::Stop),
+            (
+                "bana kedi videoları izlet",
+                Action::Search(Site::YouTube, "kedi videoları".into()),
+            ),
+            (
+                "internetten uçak bileti bak",
+                Action::Search(Site::Google, "uçak bileti".into()),
             ),
         ] {
             assert!(fits(said, &answer), "{said:?}");

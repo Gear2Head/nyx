@@ -512,7 +512,11 @@ fn near_miss_nulls() {
 #[test]
 fn query_limits() {
     let tb = t();
-    assert_eq!(tb.match_text("spotify'da bir iki üç dört beş çal"), None);
+    let long = "bir iki üç dört beş altı yedi sekiz";
+    let m = tb.match_text(&format!("spotify'da {long} çal")).unwrap();
+    assert_eq!(m.slots["query"], Slot::Text(long.into()));
+    let longer = format!("spotify'da {long} dokuz çal");
+    assert_eq!(tb.match_text(&longer), None);
     assert!(
         tb.match_text(&format!("spotify'da {} çal", "a".repeat(70)))
             .is_none()
@@ -653,6 +657,81 @@ fn file_commands_carry_what_was_said() {
     assert_eq!(intent("dosya gezgini aç").as_deref(), Some("app.open"));
 }
 
+#[test]
+fn a_title_is_looked_for_only_when_there_is_one() {
+    let tb = t();
+    for (said, title) in [
+        ("Makyaj çal.", "makyaj"),
+        ("Skapova çal", "skapova"),
+        ("Bana biraz Duman çal", "duman"),
+        ("Mor ve Ötesi çalar mısın?", "mor ve ötesi"),
+        ("Sertab Erener Aşk şarkısını çal", "sertab erener aşk"),
+        ("Müslüm Gürses çalsana", "müslüm gürses"),
+    ] {
+        assert_eq!(tb.match_text(said), None, "{said}");
+        assert_eq!(tb.song(said).as_deref(), Some(title), "{said}");
+    }
+    for said in [
+        "",
+        "çal",
+        "mısın",
+        "bir şey çal",
+        "bir şeyler çal",
+        "bana bir şarkı çal",
+        "onu çal",
+        "kapıyı çal",
+        "zili çal",
+        "alarmı çal",
+        "telefonu çal",
+        "sakın Duman çal",
+        "Duman çalma",
+        "Duman çaldı",
+        "çalma listemi çal",
+        "yeni listemi çal",
+        "bebeğin sesini çal",
+        "a b c d e f g h i çal",
+        "spıt fayda çal",
+    ] {
+        assert_eq!(tb.song(said), None, "{said}");
+    }
+}
+
+#[test]
+fn searches_name_their_site_and_lists_their_name() {
+    for (said, intent, query) in [
+        (
+            "Google üzerinden Maneskin arat.",
+            "google.search",
+            "maneskin",
+        ),
+        ("Google'da hava durumu ara", "google.search", "hava durumu"),
+        (
+            "YouTube üzerinden Maneskin arat",
+            "youtube.search",
+            "maneskin",
+        ),
+        ("Dev isimli çalma listemi çal", "spotify.playlist", "dev"),
+        (
+            "Belki başka bir biz isimli çalma listemi çal",
+            "spotify.playlist",
+            "belki başka bir biz",
+        ),
+    ] {
+        let m = t().match_text(said).unwrap_or_else(|| panic!("{said}"));
+        assert_eq!(m.intent, intent, "{said}");
+        assert_eq!(m.slots["query"], Slot::Text(query.into()), "{said}");
+    }
+    for (said, want) in [
+        ("Şarkı değiş.", "media.next"),
+        ("Şarkıyı değiştir.", "media.next"),
+        ("Bluetooth aç, aç.", "bluetooth.on"),
+        ("Sesi kısmı.", "volume.down"),
+        ("Parlaklığı kısım.", "light.down"),
+    ] {
+        assert_eq!(intent(said).as_deref(), Some(want), "{said}");
+    }
+}
+
 /// What a sentence put right by ear comes to, and whether it may run without a question.
 fn by_ear(said: &str) -> Option<(String, String, bool)> {
     assert_eq!(t().match_text(said), None, "{said} needs no repair");
@@ -681,8 +760,11 @@ fn a_name_written_by_ear_is_put_right() {
         ("Hat sapı aç", "app.open", "whatsapp"),
         ("Diskordu aç", "app.open", "discord"),
         ("Duman spıt fayda çal", "spotify.play", "duman"),
+        ("Hat sapı aç, aç.", "app.open", "whatsapp"),
         ("Yutupta kedi videosu ara", "youtube.search", "kedi"),
         ("Karlaklığı kız.", "light.down", ""),
+        ("YouTube'da Enes Baturaç", "youtube.search", "enes batur"),
+        ("Duman Spotify'da şal", "spotify.play", "duman"),
     ] {
         assert_eq!(
             by_ear(said),
@@ -737,6 +819,9 @@ fn an_ordinary_sentence_is_never_put_right() {
         "Sayfayı aç",
         "Kaşıkları aç",
         "Ayakları aç",
+        "Bir araç",
+        "Kırmızı şal",
+        "Buna ihtiyaç var",
         "Epey aç",
         "Etek al",
         "Pencereyi aç",
