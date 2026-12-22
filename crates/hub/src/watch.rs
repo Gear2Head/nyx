@@ -175,6 +175,8 @@ pub fn start(prefs: PathBuf) {
     // A sampler that cannot start leaves disk and memory unwatched; the island says why.
     let sampler = Sampler::new().ok();
     let count = HubPrefs::load(&prefs).alerted.unwrap_or_default();
+    // Reads the first temperature, so a briefing before the first look has it too.
+    nvidia::temperature();
     STATE.set(Some(State {
         prefs,
         sampler,
@@ -214,6 +216,8 @@ fn tick() {
         let state = state.as_mut()?;
         let prefs = HubPrefs::load(&state.prefs).alerts;
         if !prefs.on {
+            // Each look has the next temperature read, which the briefing tells.
+            nvidia::temperature();
             return None;
         }
         let reading = reading(state.sampler.as_mut());
