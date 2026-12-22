@@ -6,6 +6,7 @@
 
 use std::{
     cell::RefCell,
+    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicBool, Ordering},
@@ -33,6 +34,9 @@ use crate::{cloud, guess, hold::Hold, island, voice};
 const TICK: Duration = Duration::from_millis(50);
 /// How long the spoken code is waited for.
 const CODE_WAIT: Duration = Duration::from_secs(20);
+/// How long one model is waited for; the cloud, the slower one, has 20 s. A job that a newer one
+/// replaced before it started never answers.
+const ASK_WAIT: Duration = Duration::from_secs(30);
 /// How long a PowerShell script may run.
 const PS_LIMIT: Duration = Duration::from_secs(15);
 /// How many audit entries the settings page shows.
@@ -50,6 +54,7 @@ enum Stage {
         ticket: u64,
         text: String,
         cloud_next: bool,
+        since: Instant,
     },
     Code {
         plan: Plan,
@@ -234,9 +239,11 @@ pub fn request(text: &str) {
             ticket,
             text,
             cloud_next,
+            since: Instant::now(),
         }
     });
     voice::show(NyxState::Thinking, "Kübra düşünüyor…", false);
+    ticking();
 }
 
 fn unknown() {
@@ -251,6 +258,7 @@ fn asked(ticket: u64) -> Option<(String, bool)> {
             ticket: asked,
             text,
             cloud_next,
+            ..
         } if asked == ticket => Some((text, cloud_next)),
         other => {
             s.stage = other;
@@ -275,9 +283,10 @@ pub fn guessed(ticket: u64, result: Result<Option<Action>, String>) {
                 ticket,
                 text: String::new(),
                 cloud_next: false,
+                since: Instant::now(),
             }
         });
-        return;
+        return ticking();
     }
     unknown();
 }
@@ -437,6 +446,7 @@ fn ticking() {
 
 enum Next {
     Nothing,
+    Unanswered,
     Show(f32, u64, i32),
     Approved,
     Deny(&'static str),
@@ -448,6 +458,8 @@ fn tick() {
     let now = Instant::now();
     let covered = island::covered_now();
     let next = with(|s| match &mut s.stage {
+        Stage::Asking { since, .. } if now.duration_since(*since) >= ASK_WAIT => Next::Unanswered,
+        Stage::Asking { .. } => Next::Nothing,
         Stage::Code { since, .. } if now.duration_since(*since) >= CODE_WAIT => {
             Next::Deny("kod söylenmedi")
         }
@@ -466,6 +478,11 @@ fn tick() {
     });
     match next {
         Next::Nothing => {}
+        Next::Unanswered => {
+            with(|s| s.stage = Stage::Idle);
+            log(Step::Request, "bilinmiyor", "yanıt gelmedi");
+            say(NyxState::Error, "Kübra yanıt alamadı, yeniden söyle.");
+        }
         Next::Show(held, left, focus) => island::sheet_shows(held, left, focus),
         Next::Approved => approved(),
         Next::Deny(why) => deny(why),
@@ -615,8 +632,7 @@ impl System for Machine {
         let windows = run::system_dir()
             .parent()
             .map_or_else(|| PathBuf::from(r"C:\Windows"), Path::to_owned);
-        Command::new(windows.join("explorer.exe"))
-            .arg(path)
+        explorer_command(&windows.join("explorer.exe"), path)
             .spawn()
             .map(drop)
             .map_err(|e| e.to_string())
@@ -629,6 +645,17 @@ impl System for Machine {
             .map(drop)
             .map_err(|e| e.to_string())
     }
+}
+
+/// As in [`crate::paths`]: Explorer splits an unquoted argument at commas, which Rust leaves
+/// unquoted; a Windows path never holds a quote, so quoting it is safe.
+fn explorer_command(explorer: &Path, path: &Path) -> Command {
+    let mut command = Command::new(explorer);
+    let mut quoted = std::ffi::OsString::from("\"");
+    quoted.push(path);
+    quoted.push("\"");
+    command.raw_arg(quoted);
+    command
 }
 
 fn save(s: &State) -> Result<(), String> {
@@ -689,10 +716,15 @@ fn changed(note: impl Into<String>) {
 }
 
 fn set_on(on: bool) {
+    let refused = on && with(|s| s.config.code.is_none());
     let result = with(|s| {
-        s.config.on = on && s.config.code.is_some();
+        s.config.on = on && !refused;
         save(s)
     });
+    if refused {
+        let why = "Kübra'yı açmak için önce bir güvenlik kodu kaydet.";
+        return changed(result.err().unwrap_or_else(|| why.into()));
+    }
     log(Step::Result, if on { "kubra.on" } else { "kubra.off" }, "");
     changed(result.err().unwrap_or_default());
 }
@@ -816,9 +848,40 @@ mod tests {
         assert!(!usable());
         with(|s| s.config.on = true);
         assert!(!usable(), "on without a code");
+        let log = std::env::temp_dir().join(format!("nyx-kubra-on-{}.jsonl", std::process::id()));
+        with(|s| s.audit = Some(Audit::new(log.clone())));
         set_on(true);
         assert!(!with(|s| s.config.on), "the switch needs a code");
+        assert!(with(|s| s.note.contains("güvenlik kodu")), "and says so");
+        assert!(!log.exists(), "nothing was turned on, so nothing is logged");
         reset();
+    }
+
+    #[test]
+    fn a_sentence_no_model_answers_ends_after_the_wait() {
+        reset();
+        let asking = |since| Stage::Asking {
+            ticket: 7,
+            text: String::new(),
+            cloud_next: false,
+            since,
+        };
+        with(|s| s.stage = asking(Instant::now()));
+        tick();
+        assert!(wants_speech(), "still waiting");
+        with(|s| s.stage = asking(Instant::now() - ASK_WAIT));
+        tick();
+        assert!(!wants_speech(), "given up");
+        helped(7, Ok(Some(Action::Lock)));
+        assert!(!wants_speech(), "a late answer runs nothing");
+        reset();
+    }
+
+    #[test]
+    fn explorer_gets_one_quoted_path() {
+        let command = explorer_command(Path::new("explorer.exe"), Path::new(r"C:\a, b\c,d"));
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, [r#""C:\a, b\c,d""#]);
     }
 
     #[test]
