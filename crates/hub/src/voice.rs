@@ -13,7 +13,7 @@ use std::{
         mpsc::RecvTimeoutError,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use nyx_intent::Intents;
@@ -24,7 +24,7 @@ use slint::{Timer, TimerMode};
 
 use crate::{
     cloud,
-    command::{self, Action, Outcome},
+    command::{self, Action, Outcome, Wireless},
     commands_log::{self, Tier},
     guess, island, memory,
     settings::HubPrefs,
@@ -42,12 +42,20 @@ const SCENE_NOTE: &str = "Sahneler sesle seçilemiyor: ";
 const MAX_NOTE: usize = 300;
 /// The most of an unmatched sentence the island repeats, in characters.
 const MAX_HEARD: usize = 40;
-/// How long Nyx waits for the answer to her question, no wake word needed.
+/// How long Nyx waits for the answer to her question to begin, no wake word needed.
 const FOLLOW_UP: Duration = Duration::from_secs(8);
+/// The engine ends the listen itself; this only closes a dialog whose listen never reports back.
+const ANSWER_CAP: Duration = Duration::from_secs(60);
 /// How often the end of her spoken question is looked for.
 const SPEECH_TICK: Duration = Duration::from_millis(100);
-/// How long her question may take to finish before the listen starts anyway (10 s with the tick).
+/// How long her question may take to begin before the listen starts anyway (10 s with the tick).
 const SPEECH_WAIT: u32 = 100;
+/// The most a question still being spoken holds the listen back (30 s).
+const SPEECH_CAP: u32 = 300;
+/// Quiet ticks after her question before the listen, so the room's echo of it is over.
+const ECHO_GAP: u32 = 3;
+/// The most a timer's result waits for its turn, so a state that never ends cannot hold it.
+const HOLD_MAX: Duration = Duration::from_secs(120);
 /// The most questions Nyx asks for one request.
 const MAX_QUESTIONS: u8 = 2;
 /// The most of a request and its answers the cloud gets, in characters.
@@ -75,6 +83,8 @@ struct Dialog {
     asked: u8,
     /// The listen for the answer has begun; the words it brings are the answer.
     listening: bool,
+    /// The engine reported that listen; its next idle ends it.
+    opened: bool,
 }
 
 #[derive(Default)]
@@ -137,6 +147,12 @@ struct Speech {
     sites: Option<BTreeMap<String, String>>,
     /// The question Nyx asked and waits to have answered, if any.
     dialog: Option<Dialog>,
+    /// Bluetooth offs by ticket, logged once their answer says whether they ran.
+    unlogged: Vec<(u64, String)>,
+    /// Timers' results that wait for Nyx to stop listening and answering.
+    held: Vec<(NyxState, String)>,
+    /// When the first of them began to wait.
+    held_since: Option<Instant>,
 }
 
 thread_local! {
@@ -144,6 +160,8 @@ thread_local! {
     static AFTER: Timer = Timer::default();
     /// Waits for a question to be spoken, then for its answer.
     static FOLLOW: Timer = Timer::default();
+    /// Looks for the end of a listen a timer's result waits for.
+    static HELD: Timer = Timer::default();
     static GPU_LATER: Timer = Timer::default();
 }
 
@@ -500,12 +518,15 @@ fn halt() {
         s.heard = None;
         s.ignoring = false;
         s.echo = false;
+        // Its events are dropped from here on, so the listen for a code never reports its end.
+        s.code = None;
         s.ticket += 1;
         s.engine = Engine::Off;
         s.note.clear();
         s.voice.take()
     });
     GPU_LATER.with(Timer::stop);
+    end_dialog();
     if let Some(voice) = voice {
         retire(voice);
     }
@@ -580,6 +601,13 @@ fn heard(generation: u64, event: Event) {
             wake(speaking);
         }
         Event::State(state) => {
+            let unanswered = with(|s| {
+                let Some(dialog) = s.dialog.as_mut().filter(|d| d.listening) else {
+                    return false;
+                };
+                dialog.opened |= state == State::Listening;
+                state == State::Idle && dialog.opened
+            });
             let ignoring = with(|s| {
                 s.heard = Some(state);
                 if state == State::Idle {
@@ -615,6 +643,11 @@ fn heard(generation: u64, event: Event) {
                 }
                 State::Idle => {}
             }
+            // Nothing was said: the dialog ends without a word.
+            if unanswered {
+                end_dialog();
+                show(NyxState::Idle, "", false);
+            }
         }
         Event::Utterance { text, by, .. } => {
             // A code or a cancel for Kübra is hers alone: never shown, repeated or kept.
@@ -626,6 +659,11 @@ fn heard(generation: u64, event: Event) {
             }
             if with(|s| s.ignoring || (s.echo && by == Trigger::Wake)) {
                 return;
+            }
+            // Meant for Kübra but not brought by her wake word: neither run, kept nor sent.
+            if !with(|s| s.kubra) && crate::kubra::named(&text) {
+                end_dialog();
+                return show(NyxState::Error, "Kübra için önce adını söyle, bekle.", true);
             }
             if by == Trigger::Listen && with(|s| s.dialog.as_ref().is_some_and(|d| d.listening)) {
                 return follow_up(&text);
@@ -666,6 +704,7 @@ fn heard(generation: u64, event: Event) {
                 s.heard = None;
                 s.ignoring = false;
                 s.echo = false;
+                s.code = None;
                 Some(s.voice.take())
             });
             crate::shell::voice_changed();
@@ -725,37 +764,10 @@ fn respond(text: &str, by: Trigger) {
         };
     }
     memory::episode(Role::User, text);
-    // "ışıkları 20 saniye sonra kapat": the table sees the command without its delay.
-    let (delay, said) =
-        timer::split(text).map_or((None, text.to_owned()), |(s, rest)| (Some(s), rest));
-    let scenes = scenes();
-    let found = with(|s| {
-        let intents = s.intents.get_or_insert_with(Intents::builtin);
-        // Only more than its limit of values is refused; scenes() stays far below it.
-        let before = s.note.clone();
-        match intents.set_query_values("scene.apply", &scenes) {
-            Err(e) => s.note = format!("{SCENE_NOTE}{e}"),
-            Ok(()) if s.note.starts_with(SCENE_NOTE) => s.note.clear(),
-            Ok(()) => {}
-        }
-        (intents.match_text(&said), s.note != before)
-    });
-    let (found, noted) = found;
-    if noted {
-        crate::shell::voice_changed();
-    }
-    let ruled = found.map(|found| {
-        let reply = found
-            .reply
-            .as_deref()
-            .map_or_else(|| "Tamam.".to_owned(), command::sentence);
-        command::action(&found)
-            .and_then(|action| timer::delayed(delay, action))
-            .map(|action| (action, reply))
-    });
+    let (delayed, ruled) = rules(text);
     let why = match ruled {
         Some(Ok((action, reply))) => {
-            commands_log::record(text, Tier::Rule, std::slice::from_ref(&action));
+            ran(text, &action);
             return act(action, reply);
         }
         // An empty answer is the quiet drop; see [`missed`].
@@ -764,7 +776,7 @@ fn respond(text: &str, by: Trigger) {
         None => unmatched(text),
     };
     // The models cannot keep a delay, so a timed sentence the rules missed ends here.
-    if delay.is_some() {
+    if delayed {
         let why = if why.is_empty() { "" } else { TIMED_MISS };
         return missed(text, why);
     }
@@ -796,6 +808,67 @@ fn respond(text: &str, by: Trigger) {
     }
 }
 
+/// A rule's command and its reply, or why it is refused; `None` when no rule matches.
+type Ruled = Option<Result<(Action, String), &'static str>>;
+
+/// What the rules make of `text`, and whether it names a delay.
+fn rules(text: &str) -> (bool, Ruled) {
+    // "ışıkları 20 saniye sonra kapat": the table sees the command without its delay.
+    let (delay, said) =
+        timer::split(text).map_or((None, text.to_owned()), |(s, rest)| (Some(s), rest));
+    let scenes = scenes();
+    let found = with(|s| {
+        let intents = s.intents.get_or_insert_with(Intents::builtin);
+        // Only more than its limit of values is refused; scenes() stays far below it.
+        let before = s.note.clone();
+        match intents.set_query_values("scene.apply", &scenes) {
+            Err(e) => s.note = format!("{SCENE_NOTE}{e}"),
+            Ok(()) if s.note.starts_with(SCENE_NOTE) => s.note.clear(),
+            Ok(()) => {}
+        }
+        (intents.match_text(&said), s.note != before)
+    });
+    let (found, noted) = found;
+    if noted {
+        crate::shell::voice_changed();
+    }
+    let ruled = found.map(|found| {
+        let reply = found
+            .reply
+            .as_deref()
+            .map_or_else(|| "Tamam.".to_owned(), command::sentence);
+        command::action(&found)
+            .and_then(|action| timer::delayed(delay, action))
+            .map(|action| (action, reply))
+    });
+    (delay.is_some(), ruled)
+}
+
+/// A Bluetooth off, which may only warn; only the rules map it, never a model.
+const BLUETOOTH_OFF: Action = Action::Radio(Wireless::Bluetooth, false);
+
+/// Logs a rule's command about to run. A Bluetooth off waits for its answer, under the ticket
+/// [`act`] takes next.
+fn ran(text: &str, action: &Action) {
+    if *action == BLUETOOTH_OFF {
+        with(|s| s.unlogged.push((s.ticket + 1, text.to_owned())));
+    } else {
+        commands_log::record(text, Tier::Rule, std::slice::from_ref(action));
+    }
+}
+
+/// Logs the Bluetooth off of `ticket`, if it was one, by whether it only warned.
+fn log_bluetooth(ticket: u64, warned: bool) {
+    let text = with(|s| {
+        let at = s.unlogged.iter().position(|(t, _)| *t == ticket)?;
+        Some(s.unlogged.remove(at).1)
+    });
+    if let Some(text) = text {
+        let tier = if warned { Tier::Warned } else { Tier::Rule };
+        commands_log::record(&text, tier, &[BLUETOOTH_OFF]);
+    }
+}
+
 /// Nothing mapped `text`: shows and speaks `why`, or, when it is empty, drops back to idle
 /// without a word and logs the sentence as dropped, not as a command.
 fn missed(text: &str, why: &str) {
@@ -804,13 +877,22 @@ fn missed(text: &str, why: &str) {
         return show(NyxState::Idle, "", false);
     }
     commands_log::record(text, Tier::None, &[]);
+    log_give_up(why);
     show(NyxState::Error, why, true);
+}
+
+/// Nyx's give-up line is logged beside the sentence she gave up on.
+fn log_give_up(why: &str) {
+    if why == GIVE_UP {
+        commands_log::record(why, Tier::GaveUp, &[]);
+    }
 }
 
 /// The local model or the cloud failed on `text`: `why` is shown and spoken, or, for a sentence
 /// the wake word brought, the island only shows the error face, as it may have been chatter.
 fn failed(text: &str, why: &str) {
     commands_log::record(text, Tier::None, &[]);
+    log_give_up(why);
     show(NyxState::Error, why, true);
 }
 
@@ -983,6 +1065,7 @@ fn next_dialog(before: Option<Dialog>, said: &str) -> Option<Dialog> {
         said: said.to_owned(),
         asked: asked + 1,
         listening: false,
+        opened: false,
     })
 }
 
@@ -1005,11 +1088,29 @@ fn cancels(text: &str) -> bool {
     short && words.any(|w| w == "dur" || w.starts_with("iptal") || w.starts_with("vazgec"))
 }
 
-/// Whether the spoken question is over: no voice, or it was heard and then fell quiet, or the
-/// wait is up. `began` remembers that it was heard.
-fn question_over(voice: bool, speaking: bool, began: &mut bool, ticks: u32) -> bool {
-    *began |= speaking;
-    !voice || (*began && !speaking) || ticks >= SPEECH_WAIT
+/// Whether the spoken question is over: no voice, or it was heard and then stayed quiet for
+/// [`ECHO_GAP`], or it never began in time. `quiet` counts the quiet ticks once it was heard.
+fn question_over(voice: bool, speaking: bool, quiet: &mut Option<u32>, ticks: u32) -> bool {
+    if !voice {
+        return true;
+    }
+    if speaking {
+        *quiet = Some(0);
+        return ticks >= SPEECH_CAP;
+    }
+    match quiet {
+        Some(n) => {
+            *n += 1;
+            *n > ECHO_GAP
+        }
+        None => ticks >= SPEECH_WAIT,
+    }
+}
+
+/// Kübra waits for words or her code is being heard: Nyx asks nothing then, or the code would be
+/// taken for the answer.
+fn kubra_waits() -> bool {
+    crate::kubra::wants_speech() || with(|s| s.code.is_some())
 }
 
 fn end_dialog() {
@@ -1020,39 +1121,46 @@ fn end_dialog() {
 /// The cloud needs more to go on: asks `question` aloud, then listens for the answer. After the
 /// last allowed question Nyx gives up with one line.
 fn ask_user(text: &str, question: &str) {
+    if kubra_waits() {
+        return end_dialog();
+    }
     let dialog = with(|s| {
         s.dialog = next_dialog(s.dialog.take(), text);
         s.dialog.is_some()
     });
     if !dialog {
-        return show(NyxState::Error, GIVE_UP, true);
+        return failed(text, GIVE_UP);
     }
     memory::episode(Role::Nyx, question);
+    commands_log::record(question, Tier::Question, &[]);
     // Not timed: the pill stays up until the listen replaces it.
     show(NyxState::Listening, question, false);
     crate::speech::say(question);
-    wait_for_question(0, false);
+    wait_for_question(0, None);
 }
 
 /// Starts the listen once the question was spoken; ends the dialog quietly when it cannot.
-fn wait_for_question(ticks: u32, mut began: bool) {
+fn wait_for_question(ticks: u32, mut quiet: Option<u32>) {
     if with(|s| s.dialog.is_none()) {
         return;
+    }
+    if kubra_waits() {
+        return end_dialog();
     }
     if !question_over(
         crate::speech::enabled(),
         crate::speech::speaking(),
-        &mut began,
+        &mut quiet,
         ticks,
     ) {
         return FOLLOW.with(|t| {
             t.start(TimerMode::SingleShot, SPEECH_TICK, move || {
-                wait_for_question(ticks + 1, began);
+                wait_for_question(ticks + 1, quiet);
             });
         });
     }
     let listening = with(|s| match &s.voice {
-        Some(voice) if s.engine == Engine::Running && voice.listen() => {
+        Some(voice) if s.engine == Engine::Running && voice.listen_for(FOLLOW_UP) => {
             s.ignoring = false;
             s.echo = false;
             s.kubra = false;
@@ -1065,7 +1173,7 @@ fn wait_for_question(ticks: u32, mut began: bool) {
         _ => false,
     });
     if listening {
-        FOLLOW.with(|t| t.start(TimerMode::SingleShot, FOLLOW_UP, no_answer));
+        FOLLOW.with(|t| t.start(TimerMode::SingleShot, ANSWER_CAP, no_answer));
     } else {
         end_dialog();
         show(NyxState::Error, "Dinleyemedim.", true);
@@ -1089,6 +1197,17 @@ fn no_answer() {
     show(NyxState::Idle, "", false);
 }
 
+/// A bare "devam et" or "sonraki" is a media command on its own, but after a question it most
+/// likely answers it, so only one that names what plays runs without the cloud.
+fn needs_question(text: &str, action: &Action) -> bool {
+    const PLAYED: &[&str] = &["muzi", "sarki", "parca", "video", "medya"];
+    let folded = nyx_intent::fold(text);
+    matches!(action, Action::Media(_))
+        && !folded
+            .split_whitespace()
+            .any(|w| PLAYED.iter().any(|p| w.starts_with(p)))
+}
+
 /// The words heard after a question: a cancel word or nothing ends it; anything else is joined to
 /// the sentence and the cloud asked again.
 fn follow_up(text: &str) {
@@ -1101,6 +1220,14 @@ fn follow_up(text: &str) {
     }
     island::said(text);
     memory::episode(Role::User, text);
+    // An answer that is a command by itself needs no cloud.
+    if let (_, Some(Ok((action, reply)))) = rules(text)
+        && !needs_question(text, &action)
+    {
+        end_dialog();
+        ran(text, &action);
+        return act(action, reply);
+    }
     let Some((said, asked)) = with(|s| s.dialog.as_ref().map(|d| (d.said.clone(), d.asked))) else {
         return;
     };
@@ -1110,6 +1237,7 @@ fn follow_up(text: &str) {
         s.guess = Some((s.ticket, GIVE_UP.to_owned(), said.clone()));
         if let Some(dialog) = &mut s.dialog {
             dialog.listening = false;
+            dialog.opened = false;
         }
         s.ticket
     });
@@ -1162,10 +1290,48 @@ const TIMED_MISS: &str = "Zamanlı komutu anlayamadım.";
 /// Runs a command a timer let go and shows how it went; a result still running shows when done.
 pub(crate) fn act_timed(action: Action, reply: String) {
     match command::run(action, reply, TIMED) {
-        Outcome::Done(reply) => show(NyxState::Happy, &reply, true),
-        Outcome::Failed(why) => show(NyxState::Error, &why, true),
+        Outcome::Done(reply) => timed_result(NyxState::Happy, reply),
+        Outcome::Failed(why) => timed_result(NyxState::Error, why),
         Outcome::Running => {}
     }
+}
+
+/// Whether the microphone is open to the user, or about to be, or the answer to what it heard is
+/// still being found or said.
+fn busy() -> bool {
+    with(|s| {
+        s.voice.is_some()
+            && (matches!(s.heard, Some(State::Listening | State::Processing)) || s.code.is_some())
+            || s.dialog.is_some()
+            || s.mood.is_some()
+    }) || crate::speech::speaking()
+}
+
+/// Shows a timer's result, after the listen under way and its answer, so her voice is not taken
+/// for the user's and the answer is not cut.
+fn timed_result(state: NyxState, line: String) {
+    with(|s| s.held.push((state, line)));
+    say_held();
+}
+
+/// Says the held results as one, as a second reply would cut the first.
+fn say_held() {
+    let late = with(|s| s.held_since.get_or_insert_with(Instant::now).elapsed() >= HOLD_MAX);
+    if busy() && !late {
+        return HELD.with(|t| t.start(TimerMode::SingleShot, SPEECH_TICK, say_held));
+    }
+    let held = with(|s| {
+        s.held_since = None;
+        std::mem::take(&mut s.held)
+    });
+    let Some(&(mut state, _)) = held.first() else {
+        return;
+    };
+    if held.iter().any(|(s, _)| *s == NyxState::Error) {
+        state = NyxState::Error;
+    }
+    let lines: Vec<String> = held.into_iter().map(|(_, line)| line).collect();
+    show(state, &lines.join(" "), true);
 }
 
 /// Runs a command that was understood and shows how it went.
@@ -1179,7 +1345,12 @@ fn act(action: Action, reply: String) {
         s.ticket += 1;
         s.ticket
     });
-    match command::run(action, reply, ticket) {
+    let outcome = command::run(action, reply, ticket);
+    // One that never started has no answer to wait for.
+    if outcome != Outcome::Running {
+        log_bluetooth(ticket, false);
+    }
+    match outcome {
         Outcome::Done(reply) => show(NyxState::Happy, &reply, true),
         Outcome::Failed(why) => show(NyxState::Error, &why, true),
         Outcome::Running => show(NyxState::Thinking, "Düşünüyorum…", false),
@@ -1249,7 +1420,14 @@ pub fn finish(ticket: u64, result: Result<String, String>) {
     let Some(result) = crate::plan::finished(ticket, result) else {
         return;
     };
-    if ticket != TIMED && with(|s| s.ticket) != ticket {
+    if ticket == TIMED {
+        return match result {
+            Ok(reply) => timed_result(NyxState::Happy, reply),
+            Err(why) => timed_result(NyxState::Error, why),
+        };
+    }
+    log_bluetooth(ticket, result.as_deref() == Ok(command::BLUETOOTH_WARNING));
+    if with(|s| s.ticket) != ticket {
         return;
     }
     match result {
@@ -2041,6 +2219,7 @@ mod tests {
                 said: "ışığı ayarla".into(),
                 asked,
                 listening: true,
+                opened: false,
             });
         });
     }
@@ -2070,6 +2249,7 @@ mod tests {
                 said: "ışığı ayarla".into(),
                 asked: MAX_QUESTIONS,
                 listening: false,
+                opened: false,
             });
         });
         helped(4, Ok(Some(cloud::Help::Ask("Hangi renk?".into()))));
@@ -2088,7 +2268,7 @@ mod tests {
         helped(1, Ok(Some(cloud::Help::Ask("Hangi renk?".into()))));
         assert_eq!(with(|s| s.dialog.as_ref().map(|d| d.asked)), Some(1));
         assert_eq!(mood(), Some(NyxState::Listening), "the question is up");
-        wait_for_question(SPEECH_WAIT, false);
+        wait_for_question(SPEECH_WAIT, None);
         assert!(with(|s| s.dialog.is_none()), "no engine to listen with");
         assert_eq!(mood(), Some(NyxState::Error));
         reset();
@@ -2183,20 +2363,177 @@ mod tests {
     }
 
     #[test]
-    fn the_listen_waits_for_her_question_to_end() {
-        let mut began = false;
-        assert!(question_over(false, false, &mut began, 0), "no voice");
-        began = false;
+    fn the_listen_waits_for_her_question_and_its_echo_to_end() {
+        assert!(question_over(false, false, &mut None, 0), "no voice");
+        let mut quiet = None;
         assert!(
-            !question_over(true, false, &mut began, 3),
+            !question_over(true, false, &mut quiet, 3),
             "not started yet"
         );
-        assert!(!question_over(true, true, &mut began, 4), "speaking");
-        assert!(question_over(true, false, &mut began, 9), "fell quiet");
-        let mut never = false;
+        assert!(!question_over(true, true, &mut quiet, 4), "speaking");
+        for tick in 0..ECHO_GAP {
+            assert!(!question_over(true, false, &mut quiet, 5 + tick), "echo");
+        }
+        assert!(question_over(true, false, &mut quiet, 9), "stayed quiet");
         assert!(
-            question_over(true, false, &mut never, SPEECH_WAIT),
+            question_over(true, false, &mut None, SPEECH_WAIT),
             "gave up waiting"
         );
+        assert!(
+            !question_over(true, true, &mut None, SPEECH_WAIT),
+            "a long question is not cut into"
+        );
+        assert!(question_over(true, true, &mut None, SPEECH_CAP));
+    }
+
+    #[test]
+    fn a_listen_that_heard_nothing_ends_the_dialog() {
+        reset();
+        listening_dialog(1);
+        heard(0, Event::State(State::Idle));
+        assert!(with(|s| s.dialog.is_some()), "an older command's idle");
+        heard(0, Event::State(State::Listening));
+        heard(0, Event::State(State::Processing));
+        assert!(with(|s| s.dialog.is_some()), "a long answer is not cut");
+        heard(0, Event::State(State::Idle));
+        assert!(with(|s| s.dialog.is_none()));
+        assert_eq!(mood(), None);
+        reset();
+    }
+
+    #[test]
+    fn an_answer_that_is_a_command_needs_no_cloud() {
+        reset();
+        commands_log::recorded();
+        listening_dialog(1);
+        heard(0, utterance("saat kaç"));
+        assert_eq!(mood(), Some(NyxState::Happy));
+        assert!(with(|s| s.dialog.is_none()));
+        assert_eq!(commands_log::recorded(), [("saat kaç".into(), Tier::Rule)]);
+        reset();
+    }
+
+    #[test]
+    fn her_question_and_her_give_up_line_are_logged() {
+        reset();
+        commands_log::recorded();
+        ask_user("ışığı ayarla", "Hangi renk?");
+        with(|s| s.dialog.iter_mut().for_each(|d| d.asked = MAX_QUESTIONS));
+        ask_user("ışığı ayarla", "Hangi renk?");
+        end_dialog();
+        missed("mor gibi", GIVE_UP);
+        assert_eq!(
+            commands_log::recorded(),
+            [
+                ("Hangi renk?".into(), Tier::Question),
+                ("ışığı ayarla".into(), Tier::None),
+                (GIVE_UP.into(), Tier::GaveUp),
+                ("mor gibi".into(), Tier::None),
+                (GIVE_UP.into(), Tier::GaveUp),
+            ]
+        );
+        reset();
+    }
+
+    #[test]
+    fn only_an_answer_that_is_surely_a_command_runs_by_the_rules() {
+        for free in ["evet", "hayır", "kırmızı olan", "Ahmet", "wifi", "kapat"] {
+            assert!(rules(free).1.is_none(), "{free}");
+        }
+        for (text, bare) in [
+            ("devam et", true),
+            ("sonraki", true),
+            ("müziği durdur", false),
+            ("sonraki şarkı", false),
+            ("saat kaç", false),
+        ] {
+            let (_, Some(Ok((action, _)))) = rules(text) else {
+                panic!("{text}");
+            };
+            assert_eq!(needs_question(text, &action), bare, "{text}");
+        }
+    }
+
+    #[test]
+    fn nothing_for_kubra_reaches_the_log_or_memory_through_a_question() {
+        reset();
+        memory::set_on(true);
+        commands_log::recorded();
+        // Said to her in the listen for Nyx's answer, which hears no wake word.
+        listening_dialog(1);
+        heard(0, utterance("Kübra, rapor dosyasını sil."));
+        assert!(with(|s| s.dialog.is_none()));
+        // A question that comes while her code is awaited is not asked.
+        with(|s| s.code = Some(false));
+        ask_user("ışığı ayarla", "Hangi renk?");
+        assert!(with(|s| s.dialog.is_none()));
+        // One already being spoken gives way: a late code finds no dialog to answer.
+        listening_dialog(1);
+        with(|s| s.dialog.iter_mut().for_each(|d| d.listening = false));
+        wait_for_question(0, None);
+        assert!(with(|s| s.dialog.is_none()));
+        assert_eq!(with(|s| s.code), Some(false));
+        heard(0, utterance("dört yedi iki bir"));
+        assert_eq!(commands_log::recorded(), []);
+        assert!(memory::notes("rapor dosyasını dört yedi hangi renk").is_empty());
+        memory::set_on(false);
+        assert!(!crate::kubra::named("Kübra"), "a name may be the answer");
+        reset();
+    }
+
+    #[test]
+    fn a_state_that_never_ends_does_not_hold_a_timer_s_result() {
+        reset();
+        show(NyxState::Thinking, "Düşünüyorum…", false);
+        finish(TIMED, Ok("Ses %50.".into()));
+        assert_eq!(mood(), Some(NyxState::Thinking));
+        with(|s| s.held_since = Instant::now().checked_sub(HOLD_MAX));
+        say_held();
+        assert_eq!(mood(), Some(NyxState::Happy));
+        assert!(with(|s| s.held.is_empty() && s.held_since.is_none()));
+        reset();
+    }
+
+    #[test]
+    fn a_bluetooth_off_is_logged_by_what_it_did() {
+        reset();
+        commands_log::recorded();
+        for (answer, tier) in [
+            (command::BLUETOOTH_WARNING, Tier::Warned),
+            ("Bluetooth kapatıldı.", Tier::Rule),
+        ] {
+            ran("bluetooth'u kapat", &BLUETOOTH_OFF);
+            assert!(commands_log::recorded().is_empty(), "not known yet");
+            let ticket = with(|s| {
+                s.ticket += 1;
+                s.ticket
+            });
+            // A newer sentence drops the answer from the pill, not from the log.
+            with(|s| s.ticket += 1);
+            finish(ticket, Ok(answer.into()));
+            assert_eq!(
+                commands_log::recorded(),
+                [("bluetooth'u kapat".into(), tier)]
+            );
+        }
+        reset();
+    }
+
+    #[test]
+    fn a_timer_s_result_waits_for_the_listen_to_end() {
+        reset();
+        listening_dialog(1);
+        finish(TIMED, Ok("Ses %50.".into()));
+        assert_eq!(mood(), None, "she is listening");
+        finish(TIMED, Err("Olmadı.".into()));
+        end_dialog();
+        show(NyxState::Thinking, "Düşünüyorum…", false);
+        say_held();
+        assert_eq!(mood(), Some(NyxState::Thinking), "the answer comes first");
+        show(NyxState::Idle, "", false);
+        say_held();
+        assert_eq!(mood(), Some(NyxState::Error));
+        assert!(with(|s| s.held.is_empty()));
+        reset();
     }
 }
