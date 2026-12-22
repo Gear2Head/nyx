@@ -153,6 +153,10 @@ struct Speech {
     held: Vec<(NyxState, String)>,
     /// When the first of them began to wait.
     held_since: Option<Instant>,
+    /// Her last question, to tell a password said as its answer.
+    question: String,
+    /// The sentence that was the latest at the last "Hepsini sil": nothing more of it is kept.
+    wiped: Option<u64>,
 }
 
 thread_local! {
@@ -283,6 +287,27 @@ pub fn set_memory(on: bool) {
     });
     with(|s| s.save_error = error);
     crate::shell::voice_changed();
+}
+
+/// Deletes everything remembered; what the latest sentence still brings is not kept after it.
+pub fn forget_memory() {
+    with(|s| s.wiped = Some(s.ticket));
+    memory::forget_all();
+}
+
+/// Keeps something said about the latest sentence, unless the memory was emptied since it was said.
+fn keep(role: Role, text: &str) {
+    if with(|s| s.wiped != Some(s.ticket)) {
+        memory::episode(role, text);
+    }
+}
+
+/// Keeps a wake word's sentence (an empty `why`, see [`respond`]) once it was surely meant for
+/// Nyx; any other was kept when it was said.
+fn keep_meant(text: &str, why: &str) {
+    if why.is_empty() {
+        keep(Role::User, text);
+    }
 }
 
 /// Deletes the command log.
@@ -758,15 +783,25 @@ fn respond(text: &str, by: Trigger) {
     }
     // "hatırla …", "unut …": the memory's own commands, answered without a model.
     if let Some(command) = memory::parse(text) {
-        return match memory::run(command) {
-            Ok(reply) => show(NyxState::Happy, &reply, true),
-            Err(why) => show(NyxState::Error, &why, true),
-        };
+        let ticket = with(|s| {
+            s.ticket += 1;
+            s.ticket
+        });
+        return memory::run(command, move |done| {
+            // A newer sentence is on the island by now.
+            if with(|s| s.ticket) != ticket {
+                return;
+            }
+            match done {
+                Ok(reply) => show(NyxState::Happy, &reply, true),
+                Err(why) => show(NyxState::Error, &why, true),
+            }
+        });
     }
-    memory::episode(Role::User, text);
     let (delayed, ruled) = rules(text);
     let why = match ruled {
         Some(Ok((action, reply))) => {
+            memory::episode(Role::User, text);
             ran(text, &action);
             return act(action, reply);
         }
@@ -775,6 +810,10 @@ fn respond(text: &str, by: Trigger) {
         Some(Err(why)) => why.to_owned(),
         None => unmatched(text),
     };
+    // A wake word's sentence nothing maps yet may be talk to someone else: see [`keep_meant`].
+    if !why.is_empty() {
+        memory::episode(Role::User, text);
+    }
     // The models cannot keep a delay, so a timed sentence the rules missed ends here.
     if delayed {
         let why = if why.is_empty() { "" } else { TIMED_MISS };
@@ -782,6 +821,9 @@ fn respond(text: &str, by: Trigger) {
     }
     let aliases = sites();
     if let Some(url) = site::heard(text, &aliases) {
+        if why.is_empty() {
+            memory::episode(Role::User, text);
+        }
         let action = Action::Site(url);
         commands_log::record(text, Tier::Site, std::slice::from_ref(&action));
         return act(action, SITE_REPLY.to_owned());
@@ -936,17 +978,37 @@ fn cloud_on() -> bool {
     cloud::usable(with(|s| s.cloud), cloud::accounts())
 }
 
-/// Hands the sentence to the cloud when it is on; `false` when it is off or cannot start.
+/// Hands the sentence to the cloud when it is on, with the memory's notes once they are read;
+/// `false` when it is off. A cloud that cannot start answers through [`helped`].
 fn ask_cloud(text: &str, aliases: BTreeMap<String, String>, ticket: u64, may_ask: bool) -> bool {
-    cloud_on()
-        && cloud::ask(
+    if !cloud_on() {
+        return false;
+    }
+    if !memory::on() {
+        return cloud::ask(
             with(|s| s.cloud),
             text,
             aliases,
             ticket,
             may_ask,
-            memory::notes(text),
-        )
+            Vec::new(),
+        );
+    }
+    let said = text.to_owned();
+    memory::with_notes(text, move |notes| {
+        // A newer sentence or a cancel meanwhile leaves this one unsent.
+        if with(|s| s.ticket != ticket) {
+            return;
+        }
+        // Read before a "Hepsini sil", they are not sent after it.
+        let wiped = with(|s| s.wiped == Some(ticket));
+        let notes = if wiped { Vec::new() } else { notes };
+        let provider = with(|s| s.cloud);
+        if !cloud_on() || !cloud::ask(provider, &said, aliases, ticket, may_ask, notes) {
+            helped(ticket, Err("başlatılamadı".into()));
+        }
+    });
+    true
 }
 
 /// The sentence of `ticket` when it is still the latest, with what to show if nothing maps it;
@@ -981,8 +1043,12 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
         Ok(Some(cloud::Help::Ask(_))) if why.is_empty() && !cloud::asks(&text) => {
             missed(&text, &why);
         }
-        Ok(Some(cloud::Help::Ask(question))) => ask_user(&text, &question),
+        Ok(Some(cloud::Help::Ask(question))) => {
+            keep_meant(&text, &why);
+            ask_user(&text, &question);
+        }
         Ok(Some(cloud::Help::Actions(actions))) => {
+            keep_meant(&text, &why);
             commands_log::record(&text, tier, &actions);
             act_all(actions);
         }
@@ -993,8 +1059,9 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
         }
         // The answer itself is not logged, only that the cloud answered.
         Ok(Some(cloud::Help::Answer(answer))) => {
+            keep_meant(&text, &why);
             commands_log::record(&text, tier, &[]);
-            memory::episode(Role::Nyx, &answer);
+            keep(Role::Nyx, &answer);
             show(NyxState::Happy, &answer, true);
         }
         // Several steps that hang on each other: the planner runs them under the same ticket.
@@ -1003,6 +1070,7 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
             missed(&text, &why);
         }
         Ok(Some(cloud::Help::Plan)) => {
+            keep_meant(&text, &why);
             let may_ask = with(|s| {
                 s.guess = Some((ticket, why.clone(), text.clone()));
                 s.dialog.as_ref().is_none_or(|d| d.asked < MAX_QUESTIONS)
@@ -1046,12 +1114,12 @@ pub fn planned(ticket: u64, end: nyx_agent::End) {
     match end {
         nyx_agent::End::Done(answer) => {
             commands_log::record(&text, tier, &[]);
-            memory::episode(Role::Nyx, &answer);
+            keep(Role::Nyx, &answer);
             show(NyxState::Happy, &answer, true);
         }
         nyx_agent::End::Ask(question) => ask_user(&text, &question),
         nyx_agent::End::Failed(why) => {
-            memory::episode(Role::Nyx, &why);
+            keep(Role::Nyx, &why);
             failed(&text, &why);
         }
         nyx_agent::End::Cancelled => {}
@@ -1131,7 +1199,8 @@ fn ask_user(text: &str, question: &str) {
     if !dialog {
         return failed(text, GIVE_UP);
     }
-    memory::episode(Role::Nyx, question);
+    keep(Role::Nyx, question);
+    with(|s| s.question = question.to_owned());
     commands_log::record(question, Tier::Question, &[]);
     // Not timed: the pill stays up until the listen replaces it.
     show(NyxState::Listening, question, false);
@@ -1218,20 +1287,34 @@ fn follow_up(text: &str) {
         end_dialog();
         return show(NyxState::Idle, "", false);
     }
+    // "kedi1234" is a password only beside "Şifre nedir?": not kept, logged or sent.
+    let question = with(|s| s.question.clone());
+    if nyx_memory::looks_secret(&format!("{question} {text}")) {
+        end_dialog();
+        return show(
+            NyxState::Error,
+            "Şifre gibi şeyleri buluta göndermem.",
+            true,
+        );
+    }
     island::said(text);
-    memory::episode(Role::User, text);
+    let Some((said, asked)) = with(|s| s.dialog.as_ref().map(|d| (d.said.clone(), d.asked))) else {
+        return;
+    };
+    let said = joined(&said, text);
+    let secret = nyx_memory::looks_secret(&said);
+    if !secret {
+        memory::episode(Role::User, text);
+    }
     // An answer that is a command by itself needs no cloud.
     if let (_, Some(Ok((action, reply)))) = rules(text)
         && !needs_question(text, &action)
     {
         end_dialog();
-        ran(text, &action);
+        // The log hides a password only when it sees the words that make it one.
+        ran(if secret { &said } else { text }, &action);
         return act(action, reply);
     }
-    let Some((said, asked)) = with(|s| s.dialog.as_ref().map(|d| (d.said.clone(), d.asked))) else {
-        return;
-    };
-    let said = joined(&said, text);
     let ticket = with(|s| {
         s.ticket += 1;
         s.guess = Some((s.ticket, GIVE_UP.to_owned(), said.clone()));
@@ -1377,6 +1460,7 @@ pub fn guessed(ticket: u64, result: Result<Option<Action>, String>) {
     }
     match result {
         Ok(Some(action)) => {
+            keep_meant(&text, &why);
             commands_log::record(&text, Tier::Qwen, std::slice::from_ref(&action));
             let reply = if matches!(action, Action::Site(_)) {
                 SITE_REPLY
@@ -1964,10 +2048,9 @@ mod tests {
             },
         );
         heard(6, Event::State(State::Idle));
-        assert_eq!(
-            memory::run(memory::Command::Status),
-            Ok("Henüz bir şey hatırlamıyorum.".into())
-        );
+        memory::run(memory::Command::Status, |reply| {
+            assert_eq!(reply, Ok("Henüz bir şey hatırlamıyorum.".into()));
+        });
         assert!(memory::notes("rapor dosyasını sil dört yedi iki bir").is_empty());
         // Nyx's own sentence is kept, and a spoken "hatırla" is a fact, not a model call.
         heard(6, Event::State(State::Listening));
@@ -1981,9 +2064,157 @@ mod tests {
         assert_eq!(mood(), Some(NyxState::Happy));
         assert_eq!(memory::notes("kedimin adı"), ["kedimin adı Pamuk"]);
         assert_eq!(memory::notes("saat nedir"), ["saat kaç"]);
+        // Talk that woke her by mistake is not kept.
+        respond("balkonda hava güzelmiş", Trigger::Wake);
+        assert!(memory::notes("balkonda").is_empty());
         memory::forget_all();
         memory::set_on(false);
         crate::kubra::enable_for_test(false);
+        reset();
+    }
+
+    #[test]
+    fn the_cloud_gets_only_the_latest_sentence_once_its_notes_are_read() {
+        reset();
+        cloud::fake();
+        memory::set_on(true);
+        memory::run(
+            memory::Command::Remember("kedimin adı Pamuk".into()),
+            |done| drop(done.unwrap()),
+        );
+        let latest = |ticket: u64| {
+            with(|s| {
+                s.cloud = cloud::Provider::Agy;
+                s.ticket = ticket;
+                s.guess = Some((ticket, "Anlamadım.".into(), "kedim nerede".into()));
+            });
+        };
+        let ask = |ticket| ask_cloud("kedim nerede", sites(), ticket, true);
+        memory::pause();
+        latest(1);
+        assert!(ask(1));
+        assert!(cloud::sent().is_empty(), "the notes are not read yet");
+        // A new sentence takes the place of the first before its notes came.
+        latest(2);
+        assert!(ask(2));
+        memory::resume();
+        let notes = vec!["kedimin adı Pamuk".to_owned()];
+        assert_eq!(cloud::sent(), [(2, notes)]);
+        // The first one's answer comes late and shows nothing.
+        helped(1, Ok(Some(cloud::Help::Answer("eski".into()))));
+        assert_eq!(mood(), None);
+        // "Dur" while the notes are read.
+        memory::pause();
+        latest(3);
+        assert!(ask(3));
+        act(Action::Stop, String::new());
+        memory::resume();
+        assert!(cloud::sent().is_empty());
+        // Notes read before a "Hepsini sil" are not sent after it.
+        memory::pause();
+        latest(5);
+        assert!(ask(5));
+        with(|s| s.wiped = Some(5));
+        memory::resume();
+        assert_eq!(cloud::sent(), [(5, Vec::new())]);
+        // The cloud turned off meanwhile: the sentence fails instead of waiting for ever.
+        memory::pause();
+        latest(6);
+        assert!(ask(6));
+        with(|s| s.cloud = cloud::Provider::Off);
+        memory::resume();
+        assert_eq!(mood(), Some(NyxState::Error));
+        assert!(with(|s| s.guess.is_none()));
+        memory::forget_all();
+        memory::set_on(false);
+        reset();
+    }
+
+    #[test]
+    fn a_late_memory_reply_does_not_cover_a_newer_sentence() {
+        reset();
+        memory::set_on(true);
+        memory::pause();
+        respond("hatırla kedimin adı Pamuk", Trigger::Hotkey);
+        respond("saat kaç", Trigger::Hotkey);
+        show(NyxState::Idle, "", false);
+        memory::resume();
+        assert_eq!(mood(), None);
+        assert_eq!(memory::notes("kedimin adı"), ["kedimin adı Pamuk"]);
+        memory::forget_all();
+        memory::set_on(false);
+        reset();
+    }
+
+    #[test]
+    fn a_wake_word_s_sentence_is_kept_only_once_it_was_meant_for_nyx() {
+        reset();
+        memory::set_on(true);
+        let asked = |ticket: u64, text: &str| {
+            with(|s| {
+                s.ticket = ticket;
+                s.guess = Some((ticket, String::new(), text.into()));
+            });
+        };
+        asked(1, "balkonda hava güzelmiş");
+        helped(1, Ok(Some(cloud::Help::Answer("Evet.".into()))));
+        asked(2, "balkonda hava bozuk");
+        helped(2, Err("zaman aşımı".into()));
+        assert!(memory::notes("balkonda hava").is_empty());
+        asked(3, "balkonda hava nasıl");
+        helped(3, Ok(Some(cloud::Help::Answer("Güneşli.".into()))));
+        assert_eq!(memory::notes("balkonda"), ["balkonda hava nasıl"]);
+        // An answer that comes after "Hepsini sil" brings nothing back.
+        asked(4, "balkonda hava kaç derece");
+        forget_memory();
+        helped(4, Ok(Some(cloud::Help::Answer("Balkonda yirmi.".into()))));
+        assert_eq!(mood(), Some(NyxState::Happy));
+        assert!(memory::notes("balkonda").is_empty());
+        respond("saat kaç", Trigger::Wake);
+        assert_eq!(memory::notes("saat nedir"), ["saat kaç"], "said after it");
+        memory::forget_all();
+        memory::set_on(false);
+        reset();
+    }
+
+    #[test]
+    fn a_password_said_as_an_answer_is_not_kept_logged_or_sent() {
+        reset();
+        cloud::fake();
+        memory::set_on(true);
+        with(|s| {
+            s.cloud = cloud::Provider::Agy;
+            s.question = "Wi-Fi şifresi nedir?".into();
+        });
+        listening_dialog(1);
+        commands_log::recorded();
+        heard(0, utterance("kedi1234"));
+        assert!(with(|s| s.dialog.is_none()));
+        assert!(cloud::sent().is_empty() && commands_log::recorded().is_empty());
+        assert!(memory::notes("kedi1234").is_empty());
+        memory::set_on(false);
+        reset();
+    }
+
+    #[test]
+    fn a_command_answer_beside_a_password_is_logged_with_what_hides_it() {
+        reset();
+        memory::set_on(true);
+        listening_dialog(1);
+        with(|s| {
+            s.question = "Ne yapayım?".into();
+            s.dialog
+                .iter_mut()
+                .for_each(|d| d.said = "kedi1234 wifi şifresi".into());
+        });
+        commands_log::recorded();
+        heard(0, utterance("saat kaç"));
+        assert_eq!(mood(), Some(NyxState::Happy));
+        let logged = commands_log::recorded();
+        assert_eq!(logged.len(), 1);
+        assert!(nyx_memory::looks_secret(&logged[0].0), "{logged:?}");
+        assert!(memory::notes("saat kaç").is_empty());
+        memory::set_on(false);
         reset();
     }
 

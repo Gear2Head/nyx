@@ -158,7 +158,7 @@ fn bind(window: &AppWindow) {
     hub.on_download_voice(voice::download);
     crate::kubra::bind(&window.global::<Kubra>());
     hub.on_set_memory(voice::set_memory);
-    hub.on_clear_memory(crate::memory::forget_all);
+    hub.on_clear_memory(voice::forget_memory);
     hub.on_set_command_log(voice::set_command_log);
     hub.on_clear_command_log(|| {
         voice::clear_command_log();

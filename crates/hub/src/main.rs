@@ -98,6 +98,7 @@ fn run(options: &Options) -> Result<(), String> {
     kubra::stop();
     screen::end();
     voice::stop();
+    memory::stop();
     speech::end();
     nyx_clip::stop();
     island::stop();
