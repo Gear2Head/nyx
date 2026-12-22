@@ -20,7 +20,7 @@ use nyx_kubra::{
     audit::{Audit, Step},
     code, root, rules,
     run::{self, Power, System},
-    store::Config,
+    store::{Config, Lost},
 };
 use nyx_light::ui::{Kubra as Page, NyxState};
 use slint::{Timer, TimerMode};
@@ -124,6 +124,15 @@ pub fn waits() -> bool {
 pub fn start(prefs: &Path) {
     let path = prefs.with_file_name("kubra.json");
     let config = Config::load(&path);
+    let note = match &config.lost {
+        None => String::new(),
+        Some(Lost::Broken) => "kubra.json bozuk olduğu için Kübra kapalı: kodu ve klasörü yeniden \
+kaydet. Eski dosya kubra.json.bad olarak saklanır."
+            .to_owned(),
+        Some(Lost::Unread(why)) => {
+            format!("kubra.json okunamadığı için Kübra kapalı ({why}); Nyx'i yeniden aç.")
+        }
+    };
     let audit = nyx_voice::local_app_data()
         .ok()
         .map(|dir| Audit::new(dir.join(r"GearTech\Nyx\log\kubra.jsonl")));
@@ -131,6 +140,7 @@ pub fn start(prefs: &Path) {
         s.path = Some(path);
         s.config = config;
         s.audit = audit;
+        s.note = note;
     });
 }
 
@@ -855,6 +865,18 @@ mod tests {
         assert!(with(|s| s.note.contains("güvenlik kodu")), "and says so");
         assert!(!log.exists(), "nothing was turned on, so nothing is logged");
         reset();
+    }
+
+    #[test]
+    fn a_broken_settings_file_leaves_kubra_off_and_says_so() {
+        let dir = std::env::temp_dir().join(format!("nyx-kubra-broken-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("kubra.json"), r#"{"on": true, "code": {"#).unwrap();
+        start(&dir.join("hub.json"));
+        assert!(!usable());
+        assert!(with(|s| s.note.contains("kubra.json.bad")));
+        reset();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
