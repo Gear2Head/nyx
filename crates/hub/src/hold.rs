@@ -20,7 +20,10 @@ use windows::Win32::{
     Foundation::{LPARAM, LRESULT, WPARAM},
     System::{SystemInformation::GetTickCount64, Threading::GetCurrentProcessId},
     UI::{
-        Input::KeyboardAndMouse::{GetAsyncKeyState, VK_RETURN, VK_SPACE, VK_TAB},
+        Input::KeyboardAndMouse::{
+            GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN,
+            VK_SHIFT, VK_SPACE, VK_TAB,
+        },
         WindowsAndMessaging::{
             CallNextHookEx, DispatchMessageW, GetMessageW, GetWindowThreadProcessId,
             KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, SetTimer,
@@ -169,6 +172,13 @@ pub fn note_key(key: u16, down: bool, injected: bool) {
     }
 }
 
+/// Whether a Tab event is recorded: an injected one always, as it ends the user's; the user's own
+/// only as a fresh press of Tab alone. The sheet never gets Alt+Tab or a repeat, so their record
+/// would stand for a message another program posts.
+fn tab_counts(injected: bool, repeat: bool, modified: bool) -> bool {
+    injected || (!repeat && !modified)
+}
+
 fn real_key(key: u16) -> bool {
     slot(key).is_some_and(|slot| slot.load(Ordering::SeqCst) == REAL)
 }
@@ -211,8 +221,9 @@ fn watch(now: Instant) {
     if cfg!(test) {
         return;
     }
-    // A Tab from before this sheet is not for it.
+    // A Tab or a click from before this sheet is not for it.
     TAB.store(0, Ordering::SeqCst);
+    CLICK.store(0, Ordering::SeqCst);
     let mut watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
     let until = now + WATCH;
     watched.0 = Some(watched.0.map_or(until, |was| was.max(until)));
@@ -311,7 +322,15 @@ unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
         // SAFETY: for WH_KEYBOARD_LL, lparam points to this struct.
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         if let Ok(key) = u16::try_from(info.vkCode) {
-            note_key(key, down, (info.flags & LLKHF_INJECTED).0 != 0);
+            let injected = (info.flags & LLKHF_INJECTED).0 != 0;
+            // The hook runs before this event counts, so a key already down is an auto-repeat.
+            // SAFETY: a plain query.
+            let is_down = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 };
+            let modified = || [VK_MENU, VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN].map(is_down);
+            if key != VK_TAB.0 || tab_counts(injected, is_down(VK_TAB), modified().contains(&true))
+            {
+                note_key(key, down, injected);
+            }
         }
     }
     // SAFETY: passes the event on unchanged.
@@ -389,6 +408,14 @@ mod tests {
         note_press(&press, true);
         note_press(&press, false);
         assert!(!take(&press), "an injected press replaces the user's");
+    }
+
+    #[test]
+    fn only_a_fresh_tab_alone_is_recorded_for_the_sheet() {
+        assert!(tab_counts(false, false, false));
+        assert!(!tab_counts(false, false, true), "Alt+Tab");
+        assert!(!tab_counts(false, true, false), "Tab held since before");
+        assert!(tab_counts(true, true, true), "an injected one wipes");
     }
 
     #[test]
