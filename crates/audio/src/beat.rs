@@ -39,6 +39,8 @@ pub struct BeatTracker {
     line: [f32; HOPS],
     hop: f64,
     last: f64,
+    /// Seconds between the two blocks before this one.
+    gap: f64,
     estimated: f64,
     /// When the last sound was.
     heard: f64,
@@ -65,6 +67,7 @@ impl BeatTracker {
             line: [0.0; HOPS],
             hop: 0.0,
             last: 0.0,
+            gap: 0.0,
             estimated: 0.0,
             heard: 0.0,
             locked: false,
@@ -102,7 +105,13 @@ impl BeatTracker {
             self.filled = 0;
             (self.locked, self.good, self.bpm) = (false, 0, None);
         }
-        if (0.005..0.2).contains(&dt) && (dt / self.hop - 1.0).abs() > 0.05 && strength > 0.0 {
+        // A single odd gap is a stall or a short quiet; a new block length shows twice.
+        let steady = (dt / std::mem::replace(&mut self.gap, dt) - 1.0).abs() < 0.05;
+        if (0.005..0.2).contains(&dt)
+            && (dt / self.hop - 1.0).abs() > 0.05
+            && steady
+            && strength > 0.0
+        {
             self.hop = dt;
             self.filled = 0;
         }
@@ -311,6 +320,24 @@ fn for_light(mut period: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_odd_gap_does_not_wipe_what_was_heard() {
+        let hop = 1024.0 / 48_000.0;
+        let mut tracker = BeatTracker::new();
+        let mut time = 0.0;
+        for i in 0..400 {
+            time += if i == 390 { 0.1 } else { hop };
+            tracker.push(0.5, time);
+        }
+        assert!(tracker.filled > 300, "{}", tracker.filled);
+        // A stream that really changed its rate is learnt again.
+        for _ in 0..10 {
+            time += 2.0 * hop;
+            tracker.push(0.5, time);
+        }
+        assert!((tracker.hop - 2.0 * hop).abs() < 1e-9 && tracker.filled < 20);
+    }
 
     #[test]
     fn slow_headset_rates_still_have_a_beat() {

@@ -5,6 +5,11 @@ use crate::beat::{Beat, BeatTracker};
 pub const BLOCK: usize = 1024;
 const BINS: usize = BLOCK / 2;
 const SILENCE_DB: f32 = -55.0;
+/// A sound that was gone for less than this is compared with what it was, not with silence.
+const REMEMBERED: f64 = 0.5;
+/// A band is scaled to its own loudest, but never to one this far below the strongest band's:
+/// 45 dB, under the highs of ordinary music and over the hiss of a recording.
+const BAND_FLOOR: f32 = 3e-5;
 const BASS_HZ: f32 = 250.0;
 const MID_HZ: f32 = 4000.0;
 const REFRACTORY: f64 = 0.12;
@@ -87,6 +92,8 @@ pub struct AudioAnalyzer {
     re: [f32; BLOCK],
     im: [f32; BLOCK],
     previous: [f32; BINS],
+    /// When the last block with sound was.
+    sounded: f64,
     peaks: [f32; 3],
     flux: History<43>,
     strongest: f32,
@@ -115,6 +122,7 @@ impl AudioAnalyzer {
             re: [0.0; BLOCK],
             im: [0.0; BLOCK],
             previous: [0.0; BINS],
+            sounded: -10.0,
             peaks: [1e-6; 3],
             flux: History::new(),
             strongest: 1e-6,
@@ -146,11 +154,15 @@ impl AudioAnalyzer {
         };
         if frame.silent {
             // A silent spectrum is negligible, so the transform can be skipped.
-            self.previous.fill(0.0);
             frame.beat = self.tracker.push(0.0, time);
             (frame.bpm, frame.beat_passed) = (self.tracker.bpm, self.tracker.passed);
             return frame;
         }
+
+        if time - self.sounded > REMEMBERED {
+            self.previous.fill(0.0);
+        }
+        self.sounded = time;
 
         self.re.fill(0.0);
         self.im.fill(0.0);
@@ -193,10 +205,14 @@ impl AudioAnalyzer {
         frame.hit = (flux / self.strongest).sqrt() * sharp * sharp;
         frame.beat = self.tracker.push(frame.hit, time);
         (frame.bpm, frame.beat_passed) = (self.tracker.bpm, self.tracker.passed);
+        for (peak, power) in self.peaks.iter_mut().zip(bands) {
+            *peak = (*peak * 0.997).max(power).max(1e-6);
+        }
+        let floor = BAND_FLOOR * self.peaks.iter().copied().fold(0.0, f32::max);
         [frame.bass, frame.mid, frame.high] = std::array::from_fn(|band| {
-            let peak = (self.peaks[band] * 0.997).max(bands[band]).max(1e-6);
-            self.peaks[band] = peak;
-            (bands[band] / peak).sqrt().clamp(0.0, 1.0)
+            (bands[band] / self.peaks[band].max(floor))
+                .sqrt()
+                .clamp(0.0, 1.0)
         });
         frame
     }
@@ -316,6 +332,33 @@ mod tests {
             assert_eq!(frame.energy(), 0.0);
         }
         assert!(AudioAnalyzer::new().process(&[], 48_000.0, 0.0).silent);
+    }
+
+    #[test]
+    fn hiss_far_below_the_bass_is_no_treble_and_real_treble_stays() {
+        let high = |treble: f64| {
+            let frames = run(80, |n| {
+                let t = TAU * n as f64 / RATE;
+                0.5 * (t * 100.0).sin() + 0.5 * treble * (t * 9000.0).sin()
+            });
+            frames.last().unwrap().high
+        };
+        // Hiss 60 dB below the bass, and the highs of an ordinary mix 40 dB below it.
+        assert!(high(0.001) < 0.25, "{}", high(0.001));
+        assert!(high(0.01) > 0.9, "{}", high(0.01));
+    }
+
+    #[test]
+    fn a_sound_hovering_at_the_silence_edge_starts_no_beats() {
+        // A steady tone that dips under -55 dB for two blocks of every ten.
+        let frames = run(300, |n| {
+            let amp = if (n / BLOCK) % 10 < 8 { 0.0027 } else { 0.0023 };
+            amp * (TAU * 1000.0 * n as f64 / RATE).sin()
+        });
+        let silent = frames.iter().filter(|f| f.silent).count();
+        assert!((40..=80).contains(&silent), "{silent}");
+        let onsets = frames.iter().skip(30).filter(|f| f.onset).count();
+        assert_eq!(onsets, 0);
     }
 
     #[test]

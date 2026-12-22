@@ -23,6 +23,8 @@ const BASS_OUT: f32 = 1.5;
 /// has less time to get loud.
 const CALM_PART: f32 = 25.0;
 const SILENCE_COUNTS: f32 = 5.0;
+/// Silence this long is the gap between two songs, not a break or a short pause inside one.
+const SONG_GAP: f32 = 2.0;
 /// Seconds before another section may bring another colour.
 const COLOR_HOLD: f64 = 6.0;
 /// A song without sections moves on to the next colour after this long.
@@ -125,6 +127,8 @@ pub struct Live {
     ranges: [Range; 3],
     /// Seconds for which the music stayed far below its loud parts, weighed by how far.
     dull: f32,
+    /// Seconds of silence in a row.
+    hushed: f32,
     /// Mean energy of every quarter of a second.
     quarters: [f32; QUARTERS],
     filled: usize,
@@ -174,6 +178,7 @@ impl Live {
             // The loud parts of ordinary recordings.
             ranges: [range(-12.0), range(-14.0), range(-32.0)],
             dull: 0.0,
+            hushed: 0.0,
             quarters: [0.0; QUARTERS],
             filled: 0,
             quarter: 0.0,
@@ -269,11 +274,16 @@ impl Live {
             *value += (power - *value) * (1.0 - (-dt / 0.4).exp());
         }
         if f.silent {
+            self.hushed += dt;
             return 0.0;
         }
         // A calm part ends. What stays quiet is another, quieter song, and silence hints at one.
         if self.presence == 0.0 {
             self.dull = SILENCE_COUNTS;
+        }
+        // The next song may be far quieter, so it is taken for one until it proves loud.
+        if std::mem::take(&mut self.hushed) >= SONG_GAP {
+            self.dull = CALM_PART;
         }
         let quiet_song = self.dull > CALM_PART;
         let (db, _) = self.ranges[0].find(self.power[0]);
@@ -532,5 +542,47 @@ mod tests {
             assert!(live.open && live.swell.goal == 1.0);
             assert_eq!(live.swelled[0] >= 10.0, restarts);
         }
+    }
+
+    const DT: f32 = 1024.0 / 44_100.0;
+    const SET: Setting = Setting {
+        palette: &[[255, 47, 0]],
+        sensitivity: 1.0,
+        smoothing: 0.5,
+    };
+
+    /// Thirty seconds of a loud song, a silence, and a song 15 dB quieter. The energy of the
+    /// quiet one after `seconds`.
+    fn after_a_gap(gap: f32, seconds: f32) -> f32 {
+        let mut live = Live::new(SET.palette);
+        let loud = [0.1, 0.05, 0.001];
+        let parts = [
+            (30.0, loud),
+            (gap, [0.0; 3]),
+            (seconds, loud.map(|p| p * 0.03)),
+        ];
+        let mut time = 0.0;
+        for (part, power) in parts {
+            for _ in 0..(part / DT) as u32 {
+                time += f64::from(DT);
+                let frame = AudioFrame {
+                    time,
+                    power,
+                    silent: power == [0.0; 3],
+                    ..AudioFrame::default()
+                };
+                live.map(&frame, DT, SET);
+            }
+        }
+        live.ranges[0].high
+    }
+
+    #[test]
+    fn a_quiet_song_after_a_gap_is_learnt_quickly_and_a_break_is_not_a_gap() {
+        let next_song = after_a_gap(2.5, 8.0);
+        let break_in_song = after_a_gap(0.8, 8.0);
+        // The loud part of the song was at -6 dB, the quiet one is at -25 dB.
+        assert!(next_song < -16.0, "{next_song}");
+        assert!(break_in_song > -12.0, "{break_in_song}");
     }
 }
