@@ -32,6 +32,12 @@ const AWAY: u32 = 2 * 60 * 60;
 /// Seconds that news or a welcome may wait for its moment; after that it is old and is dropped. The
 /// other warnings tell what still is so, with the value of the look they are given at.
 const HOLD: u32 = 10 * 60;
+/// Seconds between two inputs that count apart. A knock on the desk is one, and so are the nudges
+/// [`command`] sends within its three seconds to bring a window to the front.
+const APART: u32 = 5;
+/// Seconds between two looks with input that make a user at work. Looks are 30 s apart, so one
+/// without input may lie between; a lone nudge has no second one.
+const STEADY: u32 = 90;
 const ONLINE_AGAIN: &str = "İnternet geri geldi.";
 
 /// The user's choices about warnings, kept in `hub.json`.
@@ -186,6 +192,9 @@ struct Watcher {
     /// Free GB, used memory percent, °C and the battery's percent, nearly empty and low.
     alarms: [Alarm; 5],
     net: Net,
+    /// The last look that saw an input, and the last that saw the user at work.
+    moved: Option<u32>,
+    active: u32,
     /// The user came back and was not welcomed yet; until when that may still be done.
     back: Option<u32>,
     count: Count,
@@ -203,6 +212,8 @@ impl Watcher {
                 Alarm::new(20.0, 30.0),
             ],
             net: Net::new(),
+            moved: None,
+            active: 0,
             back: None,
             count,
         }
@@ -225,16 +236,24 @@ impl Watcher {
         free && !prefs.hushed(now.hour) && self.count.1 < prefs.per_day.min(MAX_PER_DAY)
     }
 
-    /// Whether to welcome the user now, who was `away` seconds before their newest input. Held
-    /// while Nyx may not speak, it is given only at a look that saw an input, never to an empty
-    /// room, and dropped after [`HOLD`] or with the morning's end; the day's welcome is then still
-    /// to come.
-    fn welcomes(&mut self, away: u32, prefs: Alerts, now: clock::Now, free: bool) -> bool {
-        let waits = self.back.filter(|until| self.at <= *until);
+    /// Whether to welcome the user now; `moved` says this look saw an input. Only input that goes
+    /// on ends an absence, as a single one may be Nyx's own. Held while Nyx may not speak, the
+    /// welcome is given only soon after an input, never to an empty room, and dropped after
+    /// [`HOLD`] or with the morning's end; the day's welcome is then still to come.
+    fn welcomes(&mut self, moved: bool, prefs: Alerts, now: clock::Now, free: bool) -> bool {
+        let at = self.at;
+        let near = |look: &u32| at.saturating_sub(*look) <= STEADY;
+        let mut away = 0;
+        if moved && let Some(first) = self.moved.replace(at).filter(near) {
+            away = first.saturating_sub(self.active);
+            self.active = at;
+        }
+        let there = self.moved.as_ref().is_some_and(near);
+        let waits = self.back.filter(|until| at <= *until);
         let gone = if waits.is_some() { AWAY } else { away };
         self.back = welcome(gone, now.hour, self.count.2, day(now), prefs.greet)
-            .then(|| waits.unwrap_or(self.at + HOLD));
-        if self.back.is_none() || away == 0 || !self.may(prefs, now, free) {
+            .then(|| waits.unwrap_or(at + HOLD));
+        if self.back.is_none() || !there || !self.may(prefs, now, free) {
             return false;
         }
         self.back = None;
@@ -364,11 +383,11 @@ saklanır.";
         let free = free && prefs.on;
         state.watcher.look(state.started.elapsed().as_secs() as u32);
         let input = system::last_input();
-        let away = system::away(state.input, input);
+        let moved = system::away(state.input, input) >= APART;
         state.input = input.or(state.input);
         let reading = reading(state.sampler.as_mut());
         let now = clock::now();
-        let welcome = state.watcher.welcomes(away, prefs, now, free);
+        let welcome = state.watcher.welcomes(moved, prefs, now, free);
         // The welcome is this look's one line; the alarms take the reading all the same.
         let warning = state.watcher.step(reading, prefs, now, free && !welcome);
         let line = if welcome {
@@ -860,6 +879,14 @@ mod tests {
         }
     }
 
+    /// The user is back at work: a look with input, and the next one, at `second`, too.
+    fn returns(w: &mut Watcher, second: u32, prefs: Alerts, now: clock::Now, free: bool) -> bool {
+        w.look(second - 30);
+        assert!(!w.welcomes(true, prefs, now, free), "one input");
+        w.look(second);
+        w.welcomes(true, prefs, now, free)
+    }
+
     #[test]
     fn a_welcome_waits_for_its_moment_and_counts_as_a_warning() {
         let prefs = Alerts {
@@ -867,10 +894,13 @@ mod tests {
             ..Alerts::default()
         };
         let mut w = Watcher::new(Count::default());
-        assert!(!w.welcomes(AWAY, prefs, at(1, 7), true), "quiet hours");
-        assert!(!w.welcomes(30, prefs, at(1, 8), false), "busy");
-        assert!(!w.welcomes(0, prefs, at(1, 8), true), "nobody there");
-        assert!(w.welcomes(30, prefs, at(1, 8), true));
+        assert!(!returns(&mut w, 30_000, prefs, at(1, 7), true), "quiet");
+        w.look(30_030);
+        assert!(!w.welcomes(true, prefs, at(1, 8), false), "busy");
+        w.look(30_150);
+        assert!(!w.welcomes(false, prefs, at(1, 8), true), "nobody there");
+        w.look(30_180);
+        assert!(w.welcomes(true, prefs, at(1, 8), true));
         assert_eq!(w.count, ((2026, 12, 1), 1, Some((2026, 12, 1))));
         assert_eq!(w.step(hot(90), prefs, at(1, 9), true), None, "cap");
         // Kept over a restart, and given again the next morning.
@@ -881,11 +911,12 @@ mod tests {
         let back: HubPrefs = serde_json::from_str(&serde_json::to_string(&kept).unwrap()).unwrap();
         let mut w = Watcher::new(back.alerted.unwrap());
         let prefs = Alerts::default();
-        assert!(!w.welcomes(AWAY, prefs, at(1, 10), true));
-        assert!(w.welcomes(AWAY, prefs, at(2, 9), true));
+        assert!(!returns(&mut w, 30_000, prefs, at(1, 10), true));
+        assert!(returns(&mut w, 60_000, prefs, at(2, 9), true));
         // One still held when the morning ends is dropped.
-        assert!(!w.welcomes(AWAY, prefs, at(3, 10), false));
-        assert!(!w.welcomes(30, prefs, at(3, 11), true));
+        assert!(!returns(&mut w, 90_000, prefs, at(3, 10), false));
+        w.look(90_030);
+        assert!(!w.welcomes(true, prefs, at(3, 11), true));
         assert_eq!(w.back, None);
     }
 
@@ -894,24 +925,47 @@ mod tests {
         let prefs = Alerts::default();
         // Back at 7:30, half an hour before the quiet hours end.
         let mut w = Watcher::new(Count::default());
-        for second in (0..1800).step_by(30) {
-            w.look(100_000 + second);
-            let away = if second == 0 { AWAY } else { 30 };
-            assert!(!w.welcomes(away, prefs, at(1, 7), true), "{second}");
+        assert!(!returns(&mut w, 30_000, prefs, at(1, 7), true));
+        for second in (30_030..31_800).step_by(30) {
+            w.look(second);
+            assert!(!w.welcomes(true, prefs, at(1, 7), true), "{second}");
         }
-        w.look(101_800);
-        assert!(!w.welcomes(30, prefs, at(1, 8), true), "no alarm at eight");
+        w.look(31_800);
+        assert!(
+            !w.welcomes(true, prefs, at(1, 8), true),
+            "no alarm at eight"
+        );
         assert_eq!((w.count.1, w.count.2), (0, None), "not used up");
-        // Back at 7:55 it is still a welcome at eight, and the next return has one too.
+        assert!(returns(&mut w, 40_000, prefs, at(1, 10), true));
+        // Back at 7:55 it is still a welcome at eight.
         for (wait, expected) in [(HOLD, true), (HOLD + 1, false)] {
-            w.count = Count::default();
-            w.look(200_000);
-            assert!(!w.welcomes(AWAY, prefs, at(1, 7), true));
-            w.look(200_000 + wait);
-            assert_eq!(w.welcomes(30, prefs, at(1, 8), true), expected, "{wait}");
+            let mut w = Watcher::new(Count::default());
+            assert!(!returns(&mut w, 30_000, prefs, at(1, 7), true));
+            w.look(30_000 + wait);
+            assert_eq!(w.welcomes(true, prefs, at(1, 8), true), expected, "{wait}");
         }
-        w.look(210_000);
-        assert!(w.welcomes(AWAY, prefs, at(1, 10), true));
+    }
+
+    #[test]
+    fn only_input_that_goes_on_is_a_return() {
+        let prefs = Alerts::default();
+        // One nudge at 30 000, then nobody; another long after it.
+        let mut w = Watcher::new(Count::default());
+        for second in (30_000..32_000).step_by(30) {
+            w.look(second);
+            let moved = second == 30_000 || second == 31_500;
+            assert!(!w.welcomes(moved, prefs, at(1, 9), true), "{second}");
+        }
+        // Neither ended the absence, so who comes now was away all along.
+        assert!(returns(&mut w, 33_000, prefs, at(1, 9), true));
+        // At work all morning, with a look in between that saw no input; a break of an hour.
+        let mut w = Watcher::new(Count::default());
+        for second in (0..4 * AWAY).step_by(30) {
+            w.look(second);
+            let moved = second % 90 != 0;
+            assert!(!w.welcomes(moved, prefs, at(1, 9), true), "{second}");
+        }
+        assert!(!returns(&mut w, 4 * AWAY + 3_600, prefs, at(1, 9), true));
     }
 
     #[test]
