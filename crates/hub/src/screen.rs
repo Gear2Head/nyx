@@ -48,15 +48,17 @@ const TAIL_FILLERS: &[&str] = &[
     "lutfen", "nyx", "bakalim", "hemen", "simdi", "sunu", "bunu", "biraz", "artik", "ya", "be",
     "hadi",
 ];
-/// One of these among the last two words asks something: "ne yazıyor", "kaydet düğmesi nerede".
+/// One of these anywhere asks something: "hangi dosyalar görünüyor".
+const ASKING_ANYWHERE: &[&str] = &["hangi", "kac"];
+/// One of these among the last two words does: "ne yazıyor", "kaydet düğmesi nerede".
 const QUESTION_WORDS: &[&str] = &[
-    "ne", "nedir", "nerede", "nereden", "neresi", "hangi", "hangisi", "kac", "kim", "nasil",
+    "ne", "neler", "nelerdir", "nedir", "nerede", "nereden", "neresi", "hangisi", "kim", "nasil",
     "neden", "niye",
 ];
 /// One of these as the last word does too: "hata var mı".
 const QUESTION_PARTICLES: &[&str] = &[
     "mi", "mu", "miyim", "muyum", "misin", "musun", "miyiz", "muyuz", "misiniz", "musunuz",
-    "midir", "mudur",
+    "midir", "mudur", "miydi", "muydu",
 ];
 /// These exclaim: "ne kadar çok reklam var".
 const EXCLAIMING: &[[&str; 2]] = &[
@@ -205,12 +207,13 @@ fn opens_with_stop(text: &str) -> bool {
         .is_some_and(|w| STOP_WORDS.contains(&w.as_str()))
 }
 
-/// Whether `words` ask something at their end, and exclaim nowhere.
+/// Whether `words` ask something and exclaim nowhere.
 fn asks(words: &[String]) -> bool {
     let one_of = |word: &String, list: &[&str]| list.contains(&word.as_str());
     let mut end = words.iter().rev().take(2);
     (words.last().is_some_and(|w| one_of(w, QUESTION_PARTICLES))
-        || end.any(|w| one_of(w, QUESTION_WORDS)))
+        || end.any(|w| one_of(w, QUESTION_WORDS))
+        || words.iter().any(|w| one_of(w, ASKING_ANYWHERE)))
         && !words
             .windows(2)
             .any(|two| EXCLAIMING.iter().any(|e| e == two))
@@ -830,6 +833,12 @@ mod tests {
             "ne yazıyor",
             "hata ne diyor",
             "ne var",
+            "neler oluyor",
+            "sorunlar nelerdir",
+            "hangi dosyalar görünüyor",
+            "kaç tane hata mesajı var",
+            "uyarı var mıydı",
+            "indirme sürüyor muydu",
             "kaydet düğmesi nerede",
             "kaydet düğmesi nerede duruyor",
             "hata var mı",
