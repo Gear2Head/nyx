@@ -143,7 +143,14 @@ pub fn check(action: Action, frame: &Frame) -> Result<Step, String> {
             Step::Point { x, y, text }
         }
         Action::Done { answer } => Step::Done(optional(answer, MAX_ANSWER)?),
-        Action::Fail { reason } => Step::Fail(reason.chars().take(MAX_REASON).collect()),
+        // Cleaned, not refused: a run that failed ends either way.
+        Action::Fail { reason } => Step::Fail(
+            reason
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .take(MAX_REASON)
+                .collect(),
+        ),
     })
 }
 
@@ -428,6 +435,13 @@ mod tests {
             panic!()
         };
         assert_eq!(reason.len(), MAX_REASON);
+        assert_eq!(
+            parse(
+                r#"{"action":"fail","reason":"düğme\nyok\u001b[31m"}"#,
+                &FRAME
+            ),
+            Ok(Step::Fail("düğme yok [31m".into()))
+        );
     }
 
     #[test]
