@@ -9,7 +9,7 @@ use windows::Win32::Foundation::HWND;
 
 use crate::action::{LIMITS, Step};
 use crate::guard::{self, Uia};
-use crate::overlay::Overlay;
+use crate::overlay::{self, Overlay};
 use crate::screen;
 use crate::server::Server;
 use crate::settle::{Settling, Signature, Streak};
@@ -17,6 +17,8 @@ use crate::settle::{Settling, Signature, Streak};
 /// The longest wait for one answer.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(30);
+/// The longest wait for the user to let go of a mouse button before an input.
+const LET_GO: Duration = Duration::from_secs(3);
 /// How often the screen is looked at while it settles after an input.
 const SAMPLE: Duration = Duration::from_millis(100);
 /// The longest the user may have the screen during one run, all pauses together.
@@ -67,6 +69,75 @@ pub trait Host {
     }
 }
 
+/// The course of a run: what the model is told of it, how often the user changed it, and the
+/// window approved for clicks and typing.
+#[derive(Default)]
+struct Course {
+    history: Vec<String>,
+    said: usize,
+    target: Option<guard::Win>,
+}
+
+impl Course {
+    /// After a pause. The user may have changed the tab or the field in the approved window too,
+    /// so the next click or typing asks again.
+    fn took_over(&mut self) {
+        self.target = None;
+        if self.history.last().is_none_or(|last| last != TOOK_OVER) {
+            self.history.push(TOOK_OVER.into());
+        }
+    }
+
+    /// Takes what the user said meanwhile, at most [`MAX_SAID`] times a run; true when something
+    /// was taken. The window was approved for the wish before, so it is asked for again.
+    fn redirect(&mut self, host: &mut dyn Host) -> bool {
+        let before = self.said;
+        while let Some(text) = host.said() {
+            if self.said == MAX_SAID {
+                host.note(SAID_ENOUGH);
+                continue;
+            }
+            self.said += 1;
+            self.target = None;
+            host.note(&format!("Yön değişti: {text}"));
+            self.history.push(format!("{} {text:?}", screen::SAID));
+        }
+        self.said > before
+    }
+}
+
+/// What holds right before an input.
+struct Now {
+    /// The environment, no password field and still the same, live window.
+    checked: Result<(), String>,
+    redirected: bool,
+    /// The user holds a mouse button.
+    button: bool,
+    paused: bool,
+    stopped: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Go {
+    Send,
+    /// The step is dropped, never sent late, and the model looks again.
+    Retry,
+    End(End),
+}
+
+/// The last word on a decided step. A failed check ends the run only when the user did nothing
+/// that explains it.
+fn decide(now: Now) -> Go {
+    if now.stopped {
+        return Go::End(stopped());
+    }
+    if now.paused || now.redirected || now.button {
+        return Go::Retry;
+    }
+    now.checked
+        .map_or_else(|why| Go::End(End::Stopped(why)), |()| Go::Send)
+}
+
 /// Runs `goal` while the overlay watches for the user's stop; the caller shows and hides it.
 pub fn run(
     goal: &str,
@@ -78,16 +149,13 @@ pub fn run(
     let started = Instant::now();
     let mut asked = Duration::ZERO;
     let mut paused = Duration::ZERO;
-    let mut target: Option<guard::Win> = None;
-    let mut history: Vec<String> = Vec::new();
+    let mut course = Course::default();
     // Steps taken, an invalid answer included.
     let mut done = 0;
     let mut invalid = false;
     let mut streak = Streak::default();
-    let mut said = 0;
-    // Text typed without asking since the last approval.
+    // Text typed since the last approval that showed it.
     let mut typed: Option<String> = None;
-    let stopped = || End::Stopped("kullanıcı durdurdu".into());
     loop {
         if overlay.paused() {
             let since = Instant::now();
@@ -98,11 +166,9 @@ pub fn run(
             }
             // What the user did meanwhile is no effect of the last step.
             streak = Streak::default();
-            if history.last().is_none_or(|last| last != TOOK_OVER) {
-                history.push(TOOK_OVER.into());
-            }
+            course.took_over();
         }
-        redirect(host, &mut history, &mut said, &mut target, &mut typed);
+        course.redirect(host);
         // Neither the user's answers nor the pauses count.
         let active = started.elapsed().saturating_sub(asked + paused);
         if let Some(why) = LIMITS.exceeded(done, active) {
@@ -128,7 +194,7 @@ pub fn run(
             Ok(p) => p,
             Err(why) => return End::Failed(why),
         };
-        let body = screen::request(&server.model, goal, &history, &jpeg, &frame);
+        let body = screen::request(&server.model, goal, &course.history, &jpeg, &frame);
         drop(jpeg);
         let wait = ANSWER_TIMEOUT.min(LIMITS.time.saturating_sub(active));
         let reply = match ask(server, body, wait, overlay) {
@@ -138,28 +204,25 @@ pub fn run(
             None => continue,
         };
         done += 1;
+        // An answer to the wish before is void, whatever it says.
+        if course.redirect(host) {
+            continue;
+        }
         let step = match crate::action::parse(&reply, &frame) {
             Ok(step) => step,
             // One more chance; the second invalid answer in a row ends the run.
             Err(why) if invalid => return End::Failed(why),
             Err(why) => {
                 invalid = true;
-                history.push(refused(&why));
+                course.history.push(refused(&why));
                 continue;
             }
         };
         invalid = false;
-        // Said while the model thought it was over: the new wish comes first.
-        if matches!(step, Step::Done(_) | Step::Fail(_))
-            && redirect(host, &mut history, &mut said, &mut target, &mut typed)
-        {
-            continue;
-        }
         // The end is told by itself; only a step that does something is shown.
-        if !matches!(step, Step::Done(_) | Step::Fail(_)) {
-            overlay.unmark();
+        if !matches!(step, Step::Point { .. } | Step::Done(_) | Step::Fail(_)) {
             let label = match &step {
-                Step::Click { x, y } | Step::Point { x, y, text: None } => uia.label_at(*x, *y),
+                Step::Click { x, y } => uia.label_at(*x, *y),
                 _ => None,
             };
             host.step(done, &shown(&step, label.as_deref()));
@@ -167,8 +230,13 @@ pub fn run(
         match &step {
             Step::Done(answer) => return End::Done(answer.clone()),
             Step::Fail(why) => return End::Failed(format!("model başaramadı: {why}")),
+            // The answer to "where": the ring stays a while after the run.
+            Step::Point { x, y, text } => {
+                overlay.point(*x, *y, text.as_deref().unwrap_or_default());
+                return End::Done(Some(text.clone().unwrap_or_else(|| "Burada.".into())));
+            }
             Step::Open(name) => {
-                let before = match open(name, overlay, host, &mut asked) {
+                let before = match open(name, overlay, host, &mut course, &mut asked) {
                     Ok(Some(before)) => before,
                     Ok(None) => continue,
                     Err(end) => return end,
@@ -177,17 +245,9 @@ pub fn run(
                 if overlay.stopped() {
                     return stopped();
                 }
-                history.push(outcome(model_note(&step, &frame), &before, after.as_ref()));
+                let note = outcome(model_note(&step, &frame), &before, after.as_ref());
+                course.history.push(note);
                 if after.is_some_and(|after| streak.stuck(&step, &before, &after)) {
-                    return stuck();
-                }
-                continue;
-            }
-            // Touches nothing, so nothing is asked and there is nothing to wait for.
-            Step::Point { x, y, text } => {
-                overlay.point(*x, *y, text.as_deref().unwrap_or_default());
-                history.push(model_note(&step, &frame));
-                if streak.stuck(&step, &seen, &seen) {
                     return stuck();
                 }
                 continue;
@@ -207,7 +267,8 @@ pub fn run(
             Err(why) => return End::Stopped(why),
         };
         // Only clicks and typing in the approved window go without asking.
-        let free = matches!(step, Step::Click { .. } | Step::Type(_)) && target == Some(window);
+        let free =
+            matches!(step, Step::Click { .. } | Step::Type(_)) && course.target == Some(window);
         if !free {
             // Short, so the island's two lines hold it.
             let question = match &step {
@@ -237,14 +298,15 @@ pub fn run(
                 return End::Stopped("onay verilmedi".into());
             }
             if matches!(step, Step::Click { .. }) {
-                target = Some(window);
-            }
-            // The dialog took the keyboard focus; keys go back to the window they were meant for.
-            if matches!(step, Step::Type(_) | Step::Key(_)) {
-                guard::bring_to_front(window);
+                course.target = Some(window);
             }
         }
-        // Checked again right before the input: the screen may have changed while asking.
+        // An approval is a held button, still down as it comes.
+        let_go(overlay);
+        // The dialog took the keyboard focus; keys go back to the window they were meant for.
+        if !free && matches!(step, Step::Type(_) | Step::Key(_)) && !overlay.halted() {
+            guard::bring_to_front(window);
+        }
         let checked = || {
             guard::environment()?;
             match &step {
@@ -258,28 +320,34 @@ pub fn run(
                 Err("eylemin penceresi değişti".to_owned())
             }
         };
+        // Right before the input: the screen may have changed while asking. The slow checks come
+        // first, so what the user does during them still counts.
+        let mut last = || {
+            decide(Now {
+                checked: checked(),
+                redirected: course.redirect(host),
+                button: overlay::held(),
+                paused: overlay.paused(),
+                stopped: overlay.stopped(),
+            })
+        };
         let size = frame.screen;
-        let mut ready = checked();
+        let mut go = last();
         if let Step::Click { x, y } | Step::Scroll { x, y, .. } = &step
-            && ready.is_ok()
-            && !overlay.halted()
+            && go == Go::Send
         {
             overlay.ring(*x, *y);
-            if let Err(why) = guard::glide(*x, *y, size, &|| overlay.halted()) {
+            let halted = || overlay.halted() || overlay::held();
+            if let Err(why) = guard::glide(*x, *y, size, &halted) {
                 return End::Failed(why);
             }
             // All of it once more, as the glide took its time.
-            ready = checked();
+            go = last();
         }
-        if overlay.stopped() {
-            return stopped();
-        }
-        // Dropped, never sent late; what the checks say of the user's own doing does not matter.
-        if overlay.paused() {
-            continue;
-        }
-        if let Err(why) = ready {
-            return End::Stopped(why);
+        match go {
+            Go::Send => {}
+            Go::Retry => continue,
+            Go::End(end) => return end,
         }
         let sent = match &step {
             Step::Click { x, y } => guard::click(*x, *y, size),
@@ -291,17 +359,19 @@ pub fn run(
         if let Err(why) = sent {
             return End::Failed(why);
         }
-        if let Step::Type(text) = &step {
-            typed = Some(text.chars().take(60).collect());
-        } else if !free {
-            // Only now: an approved step the user's pause dropped asks again, with that text.
-            typed = None;
+        // Only now: an approved step that was dropped asks again, with that text.
+        match &step {
+            Step::Type(text) => typed = Some(text.chars().take(60).collect()),
+            // Its question does not show the text, so the next key's still has to.
+            Step::Click { .. } => {}
+            _ => typed = None,
         }
         let after = settle(Settling::after_input(seen.clone()), overlay);
         if overlay.stopped() {
             return stopped();
         }
-        history.push(outcome(model_note(&step, &frame), &seen, after.as_ref()));
+        let note = outcome(model_note(&step, &frame), &seen, after.as_ref());
+        course.history.push(note);
         if after.is_some_and(|after| streak.stuck(&step, &seen, &after)) {
             return stuck();
         }
@@ -312,13 +382,26 @@ fn stuck() -> End {
     End::Failed("aynı adım üç kez sonuçsuz kaldı".into())
 }
 
+fn stopped() -> End {
+    End::Stopped("kullanıcı durdurdu".into())
+}
+
+/// Waits until no mouse button is down, as one would turn the glide into a drag; not for long, as
+/// [`decide`] drops the step if one still is.
+fn let_go(overlay: &Overlay) {
+    let since = Instant::now();
+    while overlay::held() && !overlay.halted() && since.elapsed() < LET_GO {
+        std::thread::sleep(POLL);
+    }
+}
+
 /// Waits while the user has the screen, at most `left`; why the run ends, if it does.
 fn pause(overlay: &Overlay, host: &mut dyn Host, left: Duration) -> Option<End> {
     host.note("Duraklatıldı · bırakınca devam eder · Esc durdurur");
     let since = Instant::now();
     while !overlay.resume() {
         if overlay.stopped() {
-            return Some(End::Stopped("kullanıcı durdurdu".into()));
+            return Some(stopped());
         }
         if since.elapsed() > left {
             return Some(End::Stopped("kullanıcı devraldı".into()));
@@ -327,31 +410,6 @@ fn pause(overlay: &Overlay, host: &mut dyn Host, left: Duration) -> Option<End> 
     }
     host.note("Devam ediyor…");
     None
-}
-
-/// Takes what the user said meanwhile into the history, at most [`MAX_SAID`] times a run; true
-/// when something was taken. The approval of the window `target` was for the wish before, so the
-/// next click or typing asks again.
-fn redirect(
-    host: &mut dyn Host,
-    history: &mut Vec<String>,
-    said: &mut usize,
-    target: &mut Option<guard::Win>,
-    typed: &mut Option<String>,
-) -> bool {
-    let before = *said;
-    while let Some(text) = host.said() {
-        if *said == MAX_SAID {
-            host.note(SAID_ENOUGH);
-            continue;
-        }
-        *said += 1;
-        *target = None;
-        *typed = None;
-        host.note(&format!("Yön değişti: {text}"));
-        history.push(format!("{} {text:?}", screen::SAID));
-    }
-    *said > before
 }
 
 /// Watches the screen until `wait` is over and returns its last look; `None` once the user
@@ -392,11 +450,13 @@ fn refused(why: &str) -> String {
 }
 
 /// Starts the app the model named, once resolved to an allowed one and approved; returns the
-/// screen right before it, or `None` when the user took over and nothing was started.
+/// screen right before it, or `None` when the user took over or changed the goal and nothing was
+/// started.
 fn open(
     name: &str,
     overlay: &Overlay,
     host: &mut dyn Host,
+    course: &mut Course,
     asked: &mut Duration,
 ) -> Result<Option<Signature>, End> {
     let app = crate::apps::resolve(name).map_err(End::Failed)?;
@@ -407,20 +467,24 @@ fn open(
     let yes = host.approve(&app.question());
     *asked += asking.elapsed();
     if overlay.stopped() {
-        return Err(End::Stopped("kullanıcı durdurdu".into()));
+        return Err(stopped());
     }
     if !yes {
         return Err(End::Stopped("onay verilmedi".into()));
     }
     let before = Signature::of(&screen::capture().map_err(End::Failed)?);
-    let safe = guard::environment();
-    if overlay.stopped() {
-        return Err(End::Stopped("kullanıcı durdurdu".into()));
+    match decide(Now {
+        checked: guard::environment(),
+        redirected: course.redirect(host),
+        // Nothing is clicked, so a held button changes nothing.
+        button: false,
+        paused: overlay.paused(),
+        stopped: overlay.stopped(),
+    }) {
+        Go::Send => {}
+        Go::Retry => return Ok(None),
+        Go::End(end) => return Err(end),
     }
-    if overlay.paused() {
-        return Ok(None);
-    }
-    safe.map_err(End::Stopped)?;
     crate::apps::launch(&app).map_err(End::Failed)?;
     Ok(Some(before))
 }
@@ -468,7 +532,7 @@ fn ask(
     }
 }
 
-/// The step as the user reads it: with what is clicked or pointed at by name where it has one.
+/// The step as the user reads it: with what is clicked by name where it has one.
 /// The approval's question does not use that name, as another app chose it.
 fn shown(step: &Step, label: Option<&str>) -> String {
     match (step, label) {
@@ -478,7 +542,6 @@ fn shown(step: &Step, label: Option<&str>) -> String {
             Some('i') => format!("{label}ne tıkla"),
             _ => format!("tıkla: {label}"),
         },
-        (Step::Point { .. }, Some(label)) => format!("göster: {label}"),
         _ => describe(step),
     }
 }
@@ -490,10 +553,7 @@ fn describe(step: &Step) -> String {
         Step::Key(combo) => format!("tuşa bas {}", combo.name),
         Step::Scroll { notches, .. } => format!("kaydır {notches}"),
         Step::Open(name) => format!("aç: {name}"),
-        Step::Point { x, y, text: None } => format!("göster ({x}, {y})"),
-        Step::Point {
-            text: Some(text), ..
-        } => format!("göster: {text}"),
+        Step::Point { x, y, .. } => format!("göster ({x}, {y})"),
         Step::Done(_) => "bitti".into(),
         Step::Fail(why) => format!("başaramadı: {why}"),
     }
@@ -513,11 +573,7 @@ fn model_note(step: &Step, frame: &crate::action::Frame) -> String {
             format!("scrolled {notches} at ({mx}, {my})")
         }
         Step::Open(name) => format!("opened {name:?}"),
-        Step::Point { x, y, .. } => {
-            let (mx, my) = back(*x, *y, frame);
-            format!("pointed at ({mx}, {my})")
-        }
-        Step::Done(_) | Step::Fail(_) => String::new(),
+        Step::Point { .. } | Step::Done(_) | Step::Fail(_) => String::new(),
     }
 }
 
@@ -586,14 +642,14 @@ mod tests {
             says: vec!["kırmızı olanı aç"],
             notes: Vec::new(),
         };
-        let (mut history, mut said) = (Vec::new(), 0);
-        let approved = || (Some(guard::Win::default()), Some("merhaba".to_owned()));
+        let mut course = Course::default();
         let mut taken = |host: &mut Said| {
-            let (mut target, mut typed) = approved();
-            let any = redirect(host, &mut history, &mut said, &mut target, &mut typed);
-            // Whatever was approved is asked again only after a new wish.
-            assert_eq!((target, typed), if any { (None, None) } else { approved() });
-            (any, history.clone())
+            let approved = Some(guard::Win::default());
+            course.target = approved;
+            let any = course.redirect(host);
+            // The window is asked for again only after a new wish.
+            assert_eq!(course.target, if any { None } else { approved });
+            (any, course.history.clone())
         };
         let (any, history) = taken(&mut host);
         assert!(any);
@@ -612,6 +668,55 @@ mod tests {
     }
 
     #[test]
+    fn a_takeover_ends_the_approval_and_is_told_once() {
+        let mut course = Course::default();
+        for _ in 0..2 {
+            course.target = Some(guard::Win::default());
+            course.took_over();
+            assert_eq!(course.target, None);
+            assert_eq!(course.history, [TOOK_OVER]);
+        }
+        course.history.push("clicked (1, 2)".into());
+        course.took_over();
+        assert_eq!(course.history.len(), 3);
+    }
+
+    #[test]
+    fn a_step_is_sent_only_when_nothing_speaks_against_it() {
+        let retry = || Go::Retry;
+        let changed = || Go::End(End::Stopped("değişti".into()));
+        // (stopped, paused, redirected, button, checks passed, what happens)
+        for (stopped, paused, redirected, button, passed, expected) in [
+            (false, false, false, false, true, Go::Send),
+            (false, false, false, false, false, changed()),
+            (false, true, false, false, true, retry()),
+            (false, false, true, false, true, retry()),
+            (false, false, false, true, true, retry()),
+            // The user's own doing explains a failed check; the next turn checks again.
+            (false, true, false, false, false, retry()),
+            (false, false, true, false, false, retry()),
+            (false, false, false, true, false, retry()),
+            // A stop wins over all.
+            (true, false, false, false, true, Go::End(super::stopped())),
+            (true, true, true, true, false, Go::End(super::stopped())),
+        ] {
+            let now = Now {
+                checked: if passed {
+                    Ok(())
+                } else {
+                    Err("değişti".into())
+                },
+                redirected,
+                button,
+                paused,
+                stopped,
+            };
+            let case = (stopped, paused, redirected, button, passed);
+            assert_eq!(decide(now), expected, "{case:?}");
+        }
+    }
+
+    #[test]
     fn a_click_is_told_by_what_it_hits() {
         let click = Step::Click { x: 3, y: 4 };
         for (label, text) in [
@@ -623,13 +728,6 @@ mod tests {
         ] {
             assert_eq!(shown(&click, label), text);
         }
-        let point = |text| Step::Point { x: 3, y: 4, text };
-        assert_eq!(
-            shown(&point(None), Some("\"Kaydet\" düğmesi")),
-            "göster: \"Kaydet\" düğmesi"
-        );
-        assert_eq!(shown(&point(Some("Burada".into())), None), "göster: Burada");
-        assert_eq!(shown(&point(None), None), "göster (3, 4)");
     }
 
     #[test]

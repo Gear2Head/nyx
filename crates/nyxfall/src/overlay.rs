@@ -136,11 +136,6 @@ impl Overlay {
         mark(x, y, text, POINT_MS - FADE_MS);
     }
 
-    /// Takes the mark away, as a new step begins.
-    pub fn unmark(&self) {
-        set_mark(None);
-    }
-
     /// Whether the user stopped the run.
     pub fn stopped(&self) -> bool {
         STOP.load(Ordering::SeqCst)
@@ -164,12 +159,8 @@ impl Overlay {
         if last == 0 {
             return true;
         }
-        // A button held still sends nothing, but a glide would drag what it holds.
-        // SAFETY: plain query.
-        let held = |button: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(button.0)) } < 0;
         // A touch that comes just now keeps the pause: only the one seen here is cleared.
-        if tick().saturating_sub(last) < RESUME_MS
-            || [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].into_iter().any(held)
+        if !resumes(tick().saturating_sub(last), held())
             || TOUCHED
                 .compare_exchange(last, 0, Ordering::SeqCst, Ordering::SeqCst)
                 .is_err()
@@ -205,8 +196,22 @@ impl Overlay {
     }
 }
 
-/// Clears an earlier stop or pause for a new goal; called as the goal is taken.
+/// Whether the user holds a mouse button now, which a moved cursor would drag with.
+pub fn held() -> bool {
+    // SAFETY: plain query.
+    let down = |button: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(button.0)) } < 0;
+    [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].into_iter().any(down)
+}
+
+/// Whether a pause is over: nothing touched for a while, and no button held still meanwhile.
+fn resumes(quiet: u64, held: bool) -> bool {
+    quiet >= RESUME_MS && !held
+}
+
+/// Clears an earlier stop or pause and what was pointed at, for a new goal; called as the goal is
+/// taken.
 pub fn arm() {
+    set_mark(None);
     STOP.store(false, Ordering::SeqCst);
     TOUCHED.store(0, Ordering::SeqCst);
 }
@@ -507,12 +512,13 @@ fn layout(at: (i32, i32), chars: usize, w: i32, h: i32) -> Layout {
 }
 
 /// Draws the mark as it looks now and comes back until it has faded; hides it once it is gone or
-/// the run is over. Runs on the overlay thread.
+/// the run was stopped. The run's own end leaves it, as pointing ends the run. Runs on the overlay
+/// thread.
 fn draw_mark() {
     let hwnd = HWND(MARK_WINDOW.load(Ordering::SeqCst) as _);
     let mark = MARK.lock().ok().and_then(|m| m.clone());
     let shown = mark
-        .filter(|_| WATCHING.load(Ordering::SeqCst))
+        .filter(|_| !STOP.load(Ordering::SeqCst))
         .map(|m| {
             let age = tick().saturating_sub(m.since);
             (fade(age, m.stays), age, m)
@@ -673,6 +679,19 @@ unsafe fn label(dc: HDC, dib: &mut [u8], w: i32, rect: RECT, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pause_is_over_once_the_mouse_is_let_go_and_all_is_quiet() {
+        for (quiet, held, over) in [
+            (0, false, false),
+            (RESUME_MS - 1, false, false),
+            (RESUME_MS, false, true),
+            (RESUME_MS, true, false),
+            (60 * RESUME_MS, true, false),
+        ] {
+            assert_eq!(resumes(quiet, held), over, "{quiet} ms, held: {held}");
+        }
+    }
 
     #[test]
     fn only_the_users_own_input_pauses_or_stops_a_watched_run() {

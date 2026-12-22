@@ -94,7 +94,7 @@ pub enum Step {
     },
     /// An app by name, resolved by [`crate::apps`] before anything starts.
     Open(String),
-    /// Shows the user a place, with a few words; touches nothing.
+    /// Shows the user a place, with a few words, and ends the run; touches nothing.
     Point {
         x: i32,
         y: i32,

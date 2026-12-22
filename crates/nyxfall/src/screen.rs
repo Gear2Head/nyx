@@ -168,7 +168,7 @@ pub fn request(
          {{\"action\":\"key\",\"combo\":\"ctrl+s\"}} presses a key: enter, tab, backspace, delete, space, up, down, left, right, home, end, pageup, pagedown, f1-f12, a letter or a digit, with up to two of ctrl, shift, alt.\n\
          {{\"action\":\"scroll\",\"x\":X,\"y\":Y,\"dy\":N}} scrolls at a point; N from -{MAX_SCROLL} to {MAX_SCROLL}, positive up, negative down.\n\
          {{\"action\":\"open\",\"app\":\"Notepad\"}} starts an installed app by its Start menu name. To start an app, always use this; never type its name into a window.\n\
-         {{\"action\":\"point\",\"x\":X,\"y\":Y,\"text\":\"...\"}} only shows the user a place on the screen, with a few optional words in Turkish (at most {MAX_LABEL} characters). Use it when the user asks where something is or wants to be shown how to do it themselves.\n\
+         {{\"action\":\"point\",\"x\":X,\"y\":Y,\"text\":\"...\"}} only shows the user a place on the screen, with a few optional words in Turkish (at most {MAX_LABEL} characters), and ends the task. Use it when the user asks where something is or wants to be shown how to do it themselves.\n\
          {{\"action\":\"done\"}} when the goal is reached. When the goal is a question about what is on the screen, do not act: answer it with {{\"action\":\"done\",\"answer\":\"...\"}}, a short answer in Turkish on one line (at most {MAX_ANSWER} characters).\n\
          {{\"action\":\"fail\",\"reason\":\"...\"}} when it cannot be reached.\n\
          When a step below is something the user now says, it changes the goal: follow it.\n\
