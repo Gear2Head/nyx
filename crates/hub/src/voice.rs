@@ -1392,15 +1392,22 @@ fn ask_word(text: &str) -> &'static str {
     }
 }
 
-/// Whether `text` says yes, no, or something else.
+/// Whether `text` says yes, no, or something else; more than three words are a sentence of their
+/// own ("sesi biraz aç, olur mu"), and a yes comes first.
 fn agrees(text: &str) -> Option<bool> {
     let folded = nyx_intent::fold(text);
+    if folded.split(' ').count() > 3 {
+        return None;
+    }
+    let first = folded.split(' ').next().unwrap_or_default();
     let said = |words: &[&str]| folded.split(' ').any(|w| words.contains(&w));
     if said(&["hayir", "yok", "degil", "istemiyorum", "yanlis"]) {
         Some(false)
-    } else if said(&[
+    } else if [
         "evet", "aynen", "olur", "tamam", "dogru", "tabii", "tabi", "he", "hihi",
-    ]) {
+    ]
+    .contains(&first)
+    {
         Some(true)
     } else {
         None
@@ -2150,6 +2157,8 @@ mod tests {
             ("evet değil", Some(false)),
             ("yok", Some(false)),
             ("mavi", None),
+            ("sesi aç tamam", None),
+            ("evet ama önce sesi kapat", None),
         ] {
             assert_eq!(agrees(text), yes, "{text}");
         }
