@@ -2,10 +2,11 @@
 //! and her answers kept as episodes, and the notes that ride along with a cloud request. Only
 //! while the user turned the memory on. Nothing said to Kübra reaches it: her sentences and
 //! codes never go through `voice::respond`, which is the only caller of [`episode`]. The file
-//! lives in `%LOCALAPPDATA%\GearTech\Nyx\memory.db`; no audio is kept. It is used on the main
-//! thread only, one short statement at a time.
+//! lives in `%LOCALAPPDATA%\GearTech\Nyx\memory.db`; no audio is kept. One worker thread owns
+//! it and takes the jobs in the order the main thread queued them, so a delete wins over every
+//! write queued before it.
 
-use std::cell::{Cell, RefCell};
+use std::{cell::Cell, sync::mpsc, time::Duration};
 
 use nyx_memory::{Error, Kind, Memory, Role, Target};
 
@@ -16,11 +17,12 @@ const NOTE_BYTES: usize = 600;
 const SPOKEN: usize = 3;
 const SPOKEN_CHARS: usize = 60;
 const MAX_REPLY: usize = 220;
+/// The longest [`notes`] waits.
+const NOTE_WAIT: Duration = Duration::from_millis(250);
 const OFF: &str = "Hafıza kapalı, Ayarlar'dan açabilirsin.";
 
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
-    static STORE: RefCell<Option<Memory>> = const { RefCell::new(None) };
     /// Tells this run's talk from another's.
     static SESSION: String = format!("{:x}", crate::commands_log::now());
 }
@@ -89,31 +91,39 @@ fn kind_of(text: &str) -> Kind {
     }
 }
 
-/// Runs a memory command and answers with what Nyx says: `Ok` for what was done, `Err` for why
-/// not.
-pub fn run(command: Command) -> Result<String, String> {
+/// Runs a memory command and hands `done`, on the main thread, what Nyx says: `Ok` for what was
+/// done, `Err` for why not.
+pub fn run(command: Command, done: impl FnOnce(Result<String, String>) + Send + 'static) {
     if !on() {
-        return Err(OFF.to_owned());
+        return done(Err(OFF.to_owned()));
     }
+    // A bare "unut" would delete whatever was told last, so the subject is asked for.
+    if command == Command::Forget(None) {
+        return done(Err("Neyi unutayım? Konuyu söyle.".into()));
+    }
+    queue(Box::new(move |store| {
+        let reply = answer(store, command);
+        deliver(move || done(reply));
+    }));
+}
+
+fn answer(store: &mut Option<Memory>, command: Command) -> Result<String, String> {
     let done = match command {
-        Command::Remember(text) => {
-            with(|m| m.remember(kind_of(&text), &text)).map(|_| "Tamam, hatırlayacağım.".into())
+        Command::Remember(text) => with(store, |m| m.remember(kind_of(&text), &text))
+            .map(|_| "Tamam, hatırlayacağım.".into()),
+        Command::Forget(query) => {
+            let query = query.unwrap_or_default();
+            match with(store, |m| m.forget(Target::Query(&query))) {
+                Ok(Some(gone)) => Ok(format!("Unuttum: {}.", short(&gone))),
+                Ok(None) => return Err("Bunu hatırlamıyorum.".into()),
+                Err(e) => Err(e),
+            }
         }
-        // A bare "unut" would delete whatever was told last, so the subject is asked for.
-        Command::Forget(None) => return Err("Neyi unutayım? Konuyu söyle.".into()),
-        Command::Forget(Some(query)) => match with(|m| m.forget(Target::Query(&query))) {
-            Ok(Some(_)) => Ok("Unuttum.".into()),
-            Ok(None) => return Err("Bunu hatırlamıyorum.".into()),
-            Err(e) => Err(e),
-        },
-        Command::Status => with(|m| m.recent_facts(SPOKEN)).map(|(facts, total)| {
+        Command::Status => with(store, |m| m.recent_facts(SPOKEN)).map(|(facts, total)| {
             if total == 0 {
                 return "Henüz bir şey hatırlamıyorum.".to_owned();
             }
-            let shown: Vec<String> = facts
-                .iter()
-                .map(|f| f.text.chars().take(SPOKEN_CHARS).collect())
-                .collect();
+            let shown: Vec<String> = facts.iter().map(|f| short(&f.text)).collect();
             format!("{total} şey hatırlıyorum: {}.", shown.join("; "))
                 .chars()
                 .take(MAX_REPLY)
@@ -125,8 +135,18 @@ pub fn run(command: Command) -> Result<String, String> {
         Error::TooLong => "Bu çok uzun, kısaltıp söyle.".into(),
         Error::Secret => "Şifre ya da anahtar gibi şeyleri saklamam.".into(),
         Error::Full => "Hafıza dolu, bazı şeyleri unutmamı söyle.".into(),
+        Error::Unclear(found) => {
+            let found: Vec<String> = found.iter().map(|t| short(t)).collect();
+            let found: String = found.join("; ").chars().take(MAX_REPLY).collect();
+            format!("Hangisi, emin olamadım: {found}. Bir şey silmedim, daha açık söyle.")
+        }
         Error::Folder(_) | Error::Db(_) => "Kaydedemedim.".into(),
     })
+}
+
+/// A fact as it is named aloud.
+fn short(text: &str) -> String {
+    text.chars().take(SPOKEN_CHARS).collect()
 }
 
 /// Keeps one thing said as an episode while the memory is on. Only the main thread's `respond`,
@@ -134,35 +154,134 @@ pub fn run(command: Command) -> Result<String, String> {
 pub fn episode(role: Role, text: &str) {
     if on() {
         let session = SESSION.with(Clone::clone);
-        // A refused secret is no failure; a broken file is told once per sentence.
-        let _ = with(|m| m.log_episode(role, text, &session));
+        let text = text.to_owned();
+        queue(Box::new(move |store| {
+            // A refused secret is no failure; a broken file is told once per sentence.
+            let _ = with(store, |m| m.log_episode(role, &text, &session));
+        }));
     }
 }
 
-/// The notes to send with a cloud request for `text`: few, short, and nothing while the memory
-/// is off.
+/// Drops the user's episode `text` again: it was talk that woke her by mistake.
+pub fn retract(text: &str) {
+    if on() {
+        let session = SESSION.with(Clone::clone);
+        let text = text.to_owned();
+        queue(Box::new(move |store| {
+            let _ = with(store, |m| m.retract(&text, &session));
+        }));
+    }
+}
+
+/// Hands `done`, on the main thread, the notes to send with a cloud request for `text`: few,
+/// short, and nothing while the memory is off.
+pub fn with_notes(text: &str, done: impl FnOnce(Vec<String>) + Send + 'static) {
+    if !on() {
+        return done(Vec::new());
+    }
+    let text = text.to_owned();
+    queue(Box::new(move |store| {
+        let found = with(store, |m| m.context(&text, NOTES, NOTE_BYTES));
+        deliver(move || done(found.unwrap_or_default()));
+    }));
+}
+
+/// The same for a step of a task, which needs them at once; nothing when the memory does not
+/// answer within [`NOTE_WAIT`].
+/// shortcut: the main thread waits that long at most; use [`with_notes`] once the planner can.
 pub fn notes(text: &str) -> Vec<String> {
     if !on() {
         return Vec::new();
     }
-    with(|m| m.context(text, NOTES, NOTE_BYTES)).unwrap_or_default()
+    let (tx, rx) = mpsc::sync_channel(1);
+    let text = text.to_owned();
+    queue(Box::new(move |store| {
+        let found = with(store, |m| m.context(&text, NOTES, NOTE_BYTES));
+        // Nobody listens any more after the wait ran out.
+        let _ = tx.send(found.unwrap_or_default());
+    }));
+    rx.recv_timeout(NOTE_WAIT).unwrap_or_else(|_| {
+        crate::voice::noted("Hafıza geç yanıt verdi, notlar okunmadı.".into());
+        Vec::new()
+    })
 }
 
 /// Deletes everything remembered; the file is made first if it is not there yet.
+/// shortcut: a quit in the same instant can end the worker first; join it at quit if that matters.
 pub fn forget_all() {
-    // The command log shows its own note on the same page.
-    let _ = with(Memory::forget_all);
+    queue(Box::new(|store| {
+        // The command log shows its own note on the same page.
+        let _ = with(store, Memory::forget_all);
+    }));
 }
 
-/// Runs `f` on the one open memory, opening it first. A failure is shown on the settings page
-/// and handed back, so no caller takes it for success.
-fn with<R>(f: impl FnOnce(&Memory) -> Result<R, Error>) -> Result<R, Error> {
-    let result = STORE.with_borrow_mut(|store| match store {
+type Job = Box<dyn FnOnce(&mut Option<Memory>) + Send>;
+
+/// The thread that owns the memory; `None` when it could not start.
+fn worker() -> Option<mpsc::Sender<Job>> {
+    let (jobs, inbox) = mpsc::channel::<Job>();
+    std::thread::Builder::new()
+        .name("nyx-memory".into())
+        .spawn(move || {
+            let mut store = None;
+            for job in inbox {
+                job(&mut store);
+            }
+        })
+        .ok()?;
+    Some(jobs)
+}
+
+#[cfg(not(test))]
+fn queue(job: Job) {
+    static WORKER: std::sync::OnceLock<Option<mpsc::Sender<Job>>> = std::sync::OnceLock::new();
+    // Without the worker the job still runs, here, rather than being lost.
+    match WORKER.get_or_init(worker) {
+        Some(jobs) => {
+            if let Err(mpsc::SendError(job)) = jobs.send(job) {
+                job(&mut None);
+            }
+        }
+        None => job(&mut None),
+    }
+}
+
+/// Tests run each job at once on their own thread, so each has a memory of its own.
+#[cfg(test)]
+fn queue(job: Job) {
+    thread_local! {
+        static STORE: std::cell::RefCell<Option<Memory>> = const { std::cell::RefCell::new(None) };
+    }
+    let mut store = STORE.take();
+    job(&mut store);
+    STORE.set(store);
+}
+
+/// Runs `f` on the main thread.
+#[cfg(not(test))]
+fn deliver(f: impl FnOnce() + Send + 'static) {
+    // Fails only while the app quits.
+    let _ = slint::invoke_from_event_loop(f);
+}
+
+#[cfg(test)]
+fn deliver(f: impl FnOnce() + Send + 'static) {
+    f();
+}
+
+/// Runs `f` on the open memory, opening it first. A failure is shown on the settings page and
+/// handed back, so no caller takes it for success.
+fn with<R>(
+    store: &mut Option<Memory>,
+    f: impl FnOnce(&Memory) -> Result<R, Error>,
+) -> Result<R, Error> {
+    let result = match store {
         Some(memory) => f(memory),
-        None => f(store.insert(open()?)),
-    });
+        None => open().and_then(|memory| f(store.insert(memory))),
+    };
     if let Err(e @ (Error::Db(_) | Error::Folder(_))) = &result {
-        crate::voice::noted(format!("Hafıza çalışmıyor: {e}"));
+        let note = format!("Hafıza çalışmıyor: {e}");
+        deliver(move || crate::voice::noted(note));
     }
     result
 }
@@ -187,6 +306,37 @@ fn open() -> Result<Memory, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a command answers; in tests it is done at once.
+    fn say(command: Command) -> Result<String, String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        run(command, move |reply| tx.send(reply).unwrap());
+        rx.try_recv().expect("answered at once")
+    }
+
+    #[test]
+    fn the_worker_runs_jobs_off_this_thread_in_order_and_a_delete_wins() {
+        let jobs = worker().expect("worker thread");
+        let (tx, rx) = mpsc::channel();
+        let here = std::thread::current().id();
+        let write = |text: &'static str| -> Job {
+            Box::new(move |store| {
+                with(store, |m| m.remember(Kind::Fact, text)).unwrap();
+            })
+        };
+        jobs.send(write("kedim Pamuk")).unwrap();
+        jobs.send(Box::new(|store| with(store, Memory::forget_all).unwrap()))
+            .unwrap();
+        jobs.send(write("yeni bilgi")).unwrap();
+        jobs.send(Box::new(move |store| {
+            let total = with(store, |m| m.recent_facts(SPOKEN)).unwrap().1;
+            tx.send((total, std::thread::current().id())).unwrap();
+        }))
+        .unwrap();
+        let (total, there) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(total, 1);
+        assert_ne!(there, here);
+    }
 
     #[test]
     fn spoken_memory_commands_are_told_apart() {
@@ -226,44 +376,56 @@ mod tests {
     fn the_memory_is_shut_while_off_and_works_while_on() {
         set_on(false);
         assert_eq!(
-            run(Command::Remember("kedim Pamuk".into())),
+            say(Command::Remember("kedim Pamuk".into())),
             Err(OFF.into())
         );
         episode(Role::User, "kedim Pamuk");
         assert!(notes("kedim").is_empty());
         set_on(true);
         assert_eq!(
-            run(Command::Remember("favori rengim mavi".into())),
+            say(Command::Remember("favori rengim mavi".into())),
             Ok("Tamam, hatırlayacağım.".into())
         );
         assert_eq!(
-            run(Command::Status),
+            say(Command::Status),
             Ok("1 şey hatırlıyorum: favori rengim mavi.".into())
         );
         assert_eq!(notes("rengim ne"), ["favori rengim mavi"]);
+        let (tx, rx) = mpsc::sync_channel(1);
+        with_notes("rengim ne", move |notes| tx.send(notes).unwrap());
+        assert_eq!(rx.try_recv().unwrap(), ["favori rengim mavi"]);
         assert_eq!(
-            run(Command::Forget(Some("rengim".into()))),
-            Ok("Unuttum.".into())
+            say(Command::Forget(Some("rengim".into()))),
+            Ok("Unuttum: favori rengim mavi.".into())
         );
         assert_eq!(
-            run(Command::Forget(Some("rengim".into()))),
+            say(Command::Forget(Some("rengim".into()))),
             Err("Bunu hatırlamıyorum.".into())
         );
         assert_eq!(
-            run(Command::Status),
+            say(Command::Status),
             Ok("Henüz bir şey hatırlamıyorum.".into())
         );
         // A bare "unut" deletes nothing.
-        run(Command::Remember("kedimin adı Pamuk".into())).unwrap();
-        assert!(run(Command::Forget(None)).is_err());
+        say(Command::Remember("kedimin adı Pamuk".into())).unwrap();
+        assert!(say(Command::Forget(None)).is_err());
         assert_eq!(notes("kedimin adı"), ["kedimin adı Pamuk"]);
+        // Several matches are named and kept.
+        say(Command::Remember("kedimin maması balıklı".into())).unwrap();
+        let unclear = say(Command::Forget(Some("kedimin".into()))).unwrap_err();
+        assert!(unclear.starts_with("Hangisi"), "{unclear}");
+        assert_eq!(notes("kedimin").len(), 2);
+        // Talk taken back leaves no episode.
+        episode(Role::User, "balkon kapısı açık");
+        retract("balkon kapısı açık");
+        assert!(notes("balkon").is_empty());
         forget_all();
         assert_eq!(
-            run(Command::Remember(String::new())),
+            say(Command::Remember(String::new())),
             Err("Neyi hatırlayayım?".into())
         );
         // A credential is told no, and nothing of it is kept, as a fact or as talk.
-        assert!(run(Command::Remember("wifi şifresi kedi1234".into())).is_err());
+        assert!(say(Command::Remember("wifi şifresi kedi1234".into())).is_err());
         episode(Role::User, "şifrem kedi1234");
         assert!(notes("wifi şifresi kedi1234").is_empty());
         forget_all();
@@ -274,7 +436,7 @@ mod tests {
     fn a_cloud_request_carries_few_short_notes() {
         set_on(true);
         for i in 0..40 {
-            let _ = run(Command::Remember(format!(
+            let _ = say(Command::Remember(format!(
                 "lamba notu {i}: {}",
                 "ayrıntı ".repeat(25)
             )));

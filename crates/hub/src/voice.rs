@@ -719,10 +719,10 @@ fn respond(text: &str, by: Trigger) {
     }
     // "hatırla …", "unut …": the memory's own commands, answered without a model.
     if let Some(command) = memory::parse(text) {
-        return match memory::run(command) {
+        return memory::run(command, |done| match done {
             Ok(reply) => show(NyxState::Happy, &reply, true),
             Err(why) => show(NyxState::Error, &why, true),
-        };
+        });
     }
     memory::episode(Role::User, text);
     // "ışıkları 20 saniye sonra kapat": the table sees the command without its delay.
@@ -800,6 +800,7 @@ fn respond(text: &str, by: Trigger) {
 /// without a word and logs the sentence as dropped, not as a command.
 fn missed(text: &str, why: &str) {
     if why.is_empty() {
+        memory::retract(text);
         commands_log::record(text, Tier::Dropped, &[]);
         return show(NyxState::Idle, "", false);
     }
@@ -810,6 +811,9 @@ fn missed(text: &str, why: &str) {
 /// The local model or the cloud failed on `text`: `why` is shown and spoken, or, for a sentence
 /// the wake word brought, the island only shows the error face, as it may have been chatter.
 fn failed(text: &str, why: &str) {
+    if why.is_empty() {
+        memory::retract(text);
+    }
     commands_log::record(text, Tier::None, &[]);
     show(NyxState::Error, why, true);
 }
@@ -854,17 +858,34 @@ fn cloud_on() -> bool {
     cloud::usable(with(|s| s.cloud), cloud::accounts())
 }
 
-/// Hands the sentence to the cloud when it is on; `false` when it is off or cannot start.
+/// Hands the sentence to the cloud when it is on, with the memory's notes once they are read;
+/// `false` when it is off. A cloud that cannot start answers through [`helped`].
 fn ask_cloud(text: &str, aliases: BTreeMap<String, String>, ticket: u64, may_ask: bool) -> bool {
-    cloud_on()
-        && cloud::ask(
+    if !cloud_on() {
+        return false;
+    }
+    if !memory::on() {
+        return cloud::ask(
             with(|s| s.cloud),
             text,
             aliases,
             ticket,
             may_ask,
-            memory::notes(text),
-        )
+            Vec::new(),
+        );
+    }
+    let said = text.to_owned();
+    memory::with_notes(text, move |notes| {
+        // A newer sentence or a cancel meanwhile leaves this one unsent.
+        if with(|s| s.ticket != ticket) {
+            return;
+        }
+        let provider = with(|s| s.cloud);
+        if !cloud_on() || !cloud::ask(provider, &said, aliases, ticket, may_ask, notes) {
+            helped(ticket, Err("başlatılamadı".into()));
+        }
+    });
+    true
 }
 
 /// The sentence of `ticket` when it is still the latest, with what to show if nothing maps it;
@@ -1786,10 +1807,9 @@ mod tests {
             },
         );
         heard(6, Event::State(State::Idle));
-        assert_eq!(
-            memory::run(memory::Command::Status),
-            Ok("Henüz bir şey hatırlamıyorum.".into())
-        );
+        memory::run(memory::Command::Status, |reply| {
+            assert_eq!(reply, Ok("Henüz bir şey hatırlamıyorum.".into()));
+        });
         assert!(memory::notes("rapor dosyasını sil dört yedi iki bir").is_empty());
         // Nyx's own sentence is kept, and a spoken "hatırla" is a fact, not a model call.
         heard(6, Event::State(State::Listening));
@@ -1803,6 +1823,9 @@ mod tests {
         assert_eq!(mood(), Some(NyxState::Happy));
         assert_eq!(memory::notes("kedimin adı"), ["kedimin adı Pamuk"]);
         assert_eq!(memory::notes("saat nedir"), ["saat kaç"]);
+        // Talk that woke her by mistake is not kept.
+        respond("balkonda hava güzelmiş", Trigger::Wake);
+        assert!(memory::notes("balkonda").is_empty());
         memory::forget_all();
         memory::set_on(false);
         crate::kubra::enable_for_test(false);

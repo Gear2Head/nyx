@@ -27,6 +27,9 @@ const ITEM_CHARS: usize = 120;
 /// Words of a search kept, and how many characters of each (a rough stem for Turkish endings).
 const QUERY_WORDS: usize = 8;
 const STEM: usize = 5;
+/// A longer subject to forget matches nothing, and this many facts are named when it is unclear.
+const MAX_QUERY_TERMS: usize = 32;
+const UNCLEAR_SHOWN: usize = 3;
 /// Words every sentence has; searching for them only finds noise.
 const COMMON: &[&str] = &[
     "nasıl",
@@ -110,7 +113,8 @@ pub struct Item {
 #[derive(Clone, Copy, Debug)]
 pub enum Target<'a> {
     Id(i64),
-    /// The fact that matches the words best.
+    /// The one fact that holds every word, or is exactly these words; several, or one that only
+    /// starts alike, are [`Error::Unclear`] and none of them is deleted.
     Query(&'a str),
     /// The fact told or changed last.
     Last,
@@ -123,6 +127,8 @@ pub enum Error {
     /// Looks like a password, a key or a code, so it is not kept.
     Secret,
     Full,
+    /// No single fact is surely the one to forget: the first few that may be meant.
+    Unclear(Vec<String>),
     /// The folder or its path could not be had.
     Folder(String),
     Db(rusqlite::Error),
@@ -135,6 +141,7 @@ impl std::fmt::Display for Error {
             Error::TooLong => f.write_str("text too long"),
             Error::Secret => f.write_str("text looks like a secret"),
             Error::Full => f.write_str("memory is full"),
+            Error::Unclear(_) => f.write_str("no single fact surely matches"),
             Error::Folder(why) => write!(f, "folder: {why}"),
             Error::Db(e) => write!(f, "database: {e}"),
         }
@@ -279,18 +286,7 @@ impl Memory {
                     pair,
                 )
                 .optional()?,
-            Target::Query(query) => match match_query(query, " ") {
-                None => None,
-                Some(q) => tx
-                    .query_row(
-                        "SELECT f.id, f.text FROM facts_fts JOIN facts f ON f.id = facts_fts.rowid \
-                         WHERE facts_fts MATCH ?1 AND f.superseded_by IS NULL \
-                         ORDER BY facts_fts.rank LIMIT 1",
-                        [q],
-                        pair,
-                    )
-                    .optional()?,
-            },
+            Target::Query(query) => only_match(&tx, query)?,
         };
         let Some((id, text)) = found else {
             return Ok(None);
@@ -331,6 +327,22 @@ impl Memory {
         trim_episodes(&tx, MAX_EPISODES)?;
         tx.commit()?;
         Ok(true)
+    }
+
+    /// Takes back the newest [`Memory::log_episode`] of the user's `text` in `session`, for a
+    /// sentence that turned out not to be meant for Nyx.
+    pub fn retract(&self, text: &str, session: &str) -> Result<bool, Error> {
+        let Ok(text) = clean(text) else {
+            return Ok(false);
+        };
+        let text: String = text.chars().take(MAX_TEXT).collect();
+        let session: String = session.chars().take(16).collect();
+        let gone = self.conn().execute(
+            "DELETE FROM episodes WHERE id = (SELECT max(id) FROM episodes \
+             WHERE role = 'user' AND text = ?1 AND session = ?2)",
+            params![text, session],
+        )?;
+        Ok(gone > 0)
     }
 
     /// Deletes episodes older than `days` and all but the newest `max_rows`; never a fact.
@@ -422,6 +434,85 @@ impl Memory {
 
 fn pair(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, String)> {
     Ok((row.get(0)?, row.get(1)?))
+}
+
+/// Whether `asked` and `word` are one word but for its ending: "kedimin" and "kedim", not
+/// "karanlık" and "karanfil". A word under four letters must be the same.
+fn same_word(asked: &str, word: &str) -> bool {
+    let (a, w) = (asked.chars().count(), word.chars().count());
+    let common = asked
+        .chars()
+        .zip(word.chars())
+        .take_while(|(a, w)| a == w)
+        .count();
+    asked == word || (common > 3 && common + 2 >= a.min(w))
+}
+
+/// The fact [`Target::Query`] may delete. Unlike a search, no word is left out but filler and a
+/// short one must be whole, so "ev adresim" never takes "iş adresim".
+fn only_match(conn: &Connection, query: &str) -> Result<Option<(i64, String)>, Error> {
+    const FILLER: &[&str] = &[
+        "benim",
+        "hakkında",
+        "olan",
+        "bunu",
+        "şunu",
+        "bu",
+        "şu",
+        "o",
+        "ve",
+        "ile",
+    ];
+    let folded = lower(query);
+    let asked: Vec<&str> = words(&folded).collect();
+    let wanted: Vec<&str> = asked
+        .iter()
+        .copied()
+        .filter(|w| !FILLER.contains(w))
+        .collect();
+    let terms: Vec<String> = wanted
+        .iter()
+        .map(|w| {
+            if w.chars().count() < 3 {
+                format!("\"{w}\"")
+            } else {
+                format!("\"{}\"*", w.chars().take(STEM).collect::<String>())
+            }
+        })
+        .collect();
+    if terms.is_empty() || terms.len() > MAX_QUERY_TERMS {
+        return Ok(None);
+    }
+    let mut stmt = conn.prepare_cached(
+        "SELECT f.id, f.text FROM facts_fts JOIN facts f ON f.id = facts_fts.rowid \
+         WHERE facts_fts MATCH ?1 AND f.superseded_by IS NULL ORDER BY facts_fts.rank",
+    )?;
+    // Rows are bounded by MAX_FACTS; all are read so an exact one is never missed.
+    let mut found = stmt
+        .query_map([terms.join(" ")], pair)?
+        .collect::<Result<Vec<_>, _>>()?;
+    let exact = found
+        .iter()
+        .position(|(_, text)| words(&lower(text)).eq(asked.iter().copied()));
+    if let Some(exact) = exact {
+        return Ok(Some(found.swap_remove(exact)));
+    }
+    // The search only compares first letters, so what it found is checked word by word.
+    let sure = |text: &str| {
+        let text = lower(text);
+        wanted
+            .iter()
+            .all(|asked| words(&text).any(|word| same_word(asked, word)))
+    };
+    let mut clear = (0..found.len()).filter(|&i| sure(&found[i].1));
+    match (clear.next(), clear.next()) {
+        (Some(only), None) => Ok(Some(found.swap_remove(only))),
+        _ if found.is_empty() => Ok(None),
+        _ => {
+            let some = found.into_iter().take(UNCLEAR_SHOWN).map(|(_, text)| text);
+            Err(Error::Unclear(some.collect()))
+        }
+    }
 }
 
 /// Rows of `(id, kind or 'episode', text)`.
@@ -536,7 +627,7 @@ fn match_query(text: &str, join: &str) -> Option<String> {
 }
 
 /// Whether `text` seems to hold a password, a key, a token or a code: a word like "şifre" with
-/// something after it, a known key prefix, a long mixed word or a long run of digits.
+/// something after it or a value before it, a known key prefix, a long mixed word or a long run of digits.
 pub fn looks_secret(text: &str) -> bool {
     const KEYWORDS: &[&str] = &[
         "şifre", "sifre", "parola", "token", "password", "passwd", "secret", "apikey", "otp",
@@ -562,6 +653,8 @@ pub fn looks_secret(text: &str) -> bool {
         "eyJ",
         "-----BEGIN",
     ];
+    /// How many words before its keyword a value is looked for.
+    const VALUE_BACK: usize = 4;
     let folded = lower(text);
     let list: Vec<&str> = words(&folded).collect();
     for (i, word) in list.iter().enumerate() {
@@ -579,6 +672,24 @@ pub fn looks_secret(text: &str) -> bool {
         let code = CODE_OF.contains(word) && list.get(i + 1).is_some_and(|n| n.starts_with("kod"));
         // "api key 123" has the value two words on.
         if spoken || (keyword && after) || ((api || code) && i + 2 < list.len()) {
+            return true;
+        }
+        // "kedi1234 benim şifrem", "482913 doğrulama kodu": the value came first.
+        let before = &list[i.saturating_sub(VALUE_BACK)..i];
+        let digits = |w: &str| w.chars().filter(char::is_ascii_digit).count();
+        let mixed_before = before
+            .iter()
+            .any(|w| w.chars().count() >= 3 && digits(w) > 0);
+        let number_before = before.iter().any(|w| digits(w) >= 4);
+        let coded = CODE_OF.contains(word) || ["kod", "kodu", "kodum"].contains(word);
+        // "pamuk benim şifrem", "pamuk is my password": no digit, so only these endings.
+        let owned = !after
+            && i > 0
+            && (["şifrem", "sifrem", "parolam"]
+                .iter()
+                .any(|k| word.starts_with(k))
+                || (list[i - 1] == "my" && keyword));
+        if ((keyword || api) && mixed_before) || (coded && number_before) || owned {
             return true;
         }
     }
@@ -646,6 +757,63 @@ mod tests {
             m.forget(Target::Last).unwrap().as_deref(),
             Some("çayı şekersiz içerim")
         );
+    }
+
+    #[test]
+    fn forgetting_never_guesses_between_facts() {
+        let m = memory();
+        m.remember(Kind::Fact, "iş adresim Levent").unwrap();
+        // The short word counts, so the other address is not taken.
+        assert_eq!(m.forget(Target::Query("ev adresim")).unwrap(), None);
+        m.remember(Kind::Fact, "ev adresim Moda").unwrap();
+        let unclear = m.forget(Target::Query("adresim"));
+        assert!(matches!(unclear, Err(Error::Unclear(found)) if found.len() == 2));
+        assert_eq!(m.recent_facts(5).unwrap().1, 2);
+        assert_eq!(
+            m.forget(Target::Query("benim ev adresim"))
+                .unwrap()
+                .as_deref(),
+            Some("ev adresim Moda")
+        );
+        // The exact words pick a fact another one also holds.
+        m.remember(Kind::Fact, "kedim Pamuk").unwrap();
+        m.remember(Kind::Fact, "kedim Pamuk hasta").unwrap();
+        assert_eq!(
+            m.forget(Target::Query("Kedim Pamuk")).unwrap().as_deref(),
+            Some("kedim Pamuk")
+        );
+        assert_eq!(m.forget(Target::Query("ve bu")).unwrap(), None);
+        assert_eq!(m.recent_facts(5).unwrap().1, 2);
+        // One fact that only starts alike is named, not deleted.
+        m.remember(Kind::Fact, "karanfil severim").unwrap();
+        m.remember(Kind::Fact, "adana kebabı severim").unwrap();
+        for query in ["karanlık", "ada"] {
+            let unclear = m.forget(Target::Query(query));
+            assert!(
+                matches!(unclear, Err(Error::Unclear(found)) if found.len() == 1),
+                "{query}"
+            );
+        }
+        m.remember(Kind::Fact, "karanlıktan korkarım").unwrap();
+        assert_eq!(
+            m.forget(Target::Query("karanlığı")).unwrap().as_deref(),
+            Some("karanlıktan korkarım")
+        );
+        assert_eq!(m.recent_facts(5).unwrap().1, 4);
+    }
+
+    #[test]
+    fn a_retracted_sentence_takes_only_its_newest_episode() {
+        let m = memory();
+        m.log_episode(Role::User, "balkon kapısı açık", "s1")
+            .unwrap();
+        m.log_episode(Role::User, "balkon  kapısı açık", "s1")
+            .unwrap();
+        m.log_episode(Role::Nyx, "balkon kapısı açık", "s1")
+            .unwrap();
+        assert!(!m.retract("balkon kapısı açık", "s2").unwrap());
+        assert!(m.retract(" balkon kapısı açık ", "s1").unwrap());
+        assert_eq!(m.recall("balkon", 5).unwrap().len(), 2);
     }
 
     #[test]
@@ -778,6 +946,18 @@ mod tests {
             "pin 4721",
             "sk-proj-abcdefghijklmnop",
             "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            "kedi1234 şifrem",
+            "kedi1234 wifi şifresi",
+            "4455 benim parolam",
+            "pamuk şifrem",
+            "pamuk benim parolam",
+            "hunter2 is my password",
+            "tiger is my password",
+            "482913 güvenlik kodu",
+            "4721 pin",
+            "4721 kodum",
+            "pamuk benim şifremdir",
+            "kedi1234 api anahtarım",
             "kart numaram 4111 1111 1111 1111",
             "bunu al Zm9vYmFyMTIzNDU2Nzg5MDEyMzQ1Njc4OTAx",
         ] {
@@ -793,6 +973,8 @@ mod tests {
             "saat üçte toplantı var",
             "2025 yılında taşındım",
             "api tasarımı yapıyorum",
+            "yeni bir parola",
+            "3 kez şifre",
         ] {
             assert!(!looks_secret(text), "{text}");
         }
