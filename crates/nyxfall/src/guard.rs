@@ -1,27 +1,39 @@
 //! What must hold before any input is sent, and the input itself.
 
+use std::time::{Duration, Instant};
+
 use windows::Win32::Foundation::{HANDLE, HWND, POINT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, GetUserObjectInformationW,
     OpenInputDesktop, UOI_NAME,
 };
-use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationElement};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationElement, UIA_ButtonControlTypeId,
+    UIA_CONTROLTYPE_ID, UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId,
+    UIA_EditControlTypeId, UIA_HyperlinkControlTypeId, UIA_ListItemControlTypeId,
+    UIA_MenuItemControlTypeId, UIA_TabItemControlTypeId,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
     KEYEVENTF_UNICODE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GUITHREADINFO, GWL_STYLE, GetAncestor, GetClassNameW, GetForegroundWindow,
-    GetGUIThreadInfo, GetWindowLongW, GetWindowThreadProcessId, IsWindow, SetForegroundWindow,
-    WindowFromPoint,
+    GA_ROOT, GUITHREADINFO, GWL_STYLE, GetAncestor, GetClassNameW, GetCursorPos,
+    GetForegroundWindow, GetGUIThreadInfo, GetWindowLongW, GetWindowThreadProcessId, IsWindow,
+    SetForegroundWindow, WindowFromPoint,
 };
 
 use crate::action::{Combo, absolute};
 
 const ES_PASSWORD: i32 = 0x20;
 const WHEEL_DELTA: i32 = 120;
+/// The longest part of an element's name that is shown.
+const MAX_NAME: usize = 40;
+/// The longest the cursor takes to its target, in this many moves.
+pub const GLIDE: Duration = Duration::from_millis(160);
+const GLIDE_MOVES: usize = 9;
 
 /// Refuses the secure desktop (UAC, the lock screen) and a full-screen window such as a game.
 pub fn environment() -> Result<(), String> {
@@ -68,6 +80,7 @@ fn input_desktop_is_default() -> bool {
 
 /// A live top-level window and its process, so a reused handle is not taken for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Default))]
 pub struct Win {
     pub hwnd: HWND,
     pid: u32,
@@ -161,7 +174,8 @@ pub fn bring_to_front(w: Win) {
     let _ = unsafe { SetForegroundWindow(w.hwnd) };
 }
 
-/// UI Automation, for the password checks. Needs COM on the calling thread.
+/// UI Automation, for the password checks and the names of what is clicked. Needs COM on the
+/// calling thread.
 pub struct Uia(IUIAutomation);
 
 impl Uia {
@@ -177,6 +191,21 @@ impl Uia {
         // SAFETY: COM call with a plain point.
         let element = unsafe { self.0.ElementFromPoint(POINT { x, y }) };
         not_password(element)
+    }
+
+    /// What the element at a point is called, as `"Kaydet" düğmesi`; `None` without a name and
+    /// for a password field. The name comes from another app: only to be shown.
+    pub fn label_at(&self, x: i32, y: i32) -> Option<String> {
+        // SAFETY: COM calls with a plain point and property reads.
+        unsafe {
+            let element = self.0.ElementFromPoint(POINT { x, y }).ok()?;
+            if element.CurrentIsPassword().ok()?.as_bool() {
+                return None;
+            }
+            let kind = element.CurrentControlType().ok()?;
+            let name = String::from_utf16_lossy(&element.CurrentName().ok()?);
+            label(&name, kind)
+        }
     }
 
     /// Refuses when the keyboard focus is in a password field, by its edit style or UI
@@ -202,6 +231,35 @@ impl Uia {
         // SAFETY: COM call.
         not_password(unsafe { self.0.GetFocusedElement() })
     }
+}
+
+/// An element's name on one line and cut short, in quotes, with the Turkish noun for what it is.
+#[allow(
+    non_upper_case_globals,
+    reason = "the names Windows gives its constants"
+)]
+fn label(name: &str, kind: UIA_CONTROLTYPE_ID) -> Option<String> {
+    let line = name
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let short: String = line.chars().take(MAX_NAME).collect();
+    if short.is_empty() {
+        return None;
+    }
+    let noun = match kind {
+        UIA_ButtonControlTypeId => " düğmesi",
+        UIA_EditControlTypeId => " kutusu",
+        UIA_HyperlinkControlTypeId => " bağlantısı",
+        UIA_MenuItemControlTypeId => " menü öğesi",
+        UIA_TabItemControlTypeId => " sekmesi",
+        UIA_CheckBoxControlTypeId => " onay kutusu",
+        UIA_ListItemControlTypeId => " öğesi",
+        UIA_ComboBoxControlTypeId => " listesi",
+        _ => "",
+    };
+    Some(format!("\"{}\"{noun}", short.trim_end()))
 }
 
 fn not_password(element: windows::core::Result<IUIAutomationElement>) -> Result<(), String> {
@@ -257,6 +315,44 @@ fn send(inputs: &[INPUT]) -> Result<(), String> {
     }
 }
 
+/// The points the cursor passes from `from` to `to`, slowing down as it comes near; all of them on
+/// the screen, as `from` may be on another monitor.
+fn path(from: (i32, i32), to: (i32, i32), screen: (u32, u32)) -> [(i32, i32); GLIDE_MOVES] {
+    std::array::from_fn(|i| {
+        let left = 1.0 - (i + 1) as f32 / GLIDE_MOVES as f32;
+        let eased = 1.0 - left.powi(3);
+        let at = |from: i32, to: i32, side: u32| {
+            let v = from as f32 + (to - from) as f32 * eased;
+            (v.round() as i32).clamp(0, side.max(1) as i32 - 1)
+        };
+        (at(from.0, to.0, screen.0), at(from.1, to.1, screen.1))
+    })
+}
+
+/// Moves the real cursor to a point on the primary monitor of size `screen` in small steps, so the
+/// user sees where it goes. Ends early once `halted`; the caller checks again before it clicks.
+pub fn glide(x: i32, y: i32, screen: (u32, u32), halted: &dyn Fn() -> bool) -> Result<(), String> {
+    let mut from = POINT::default();
+    // SAFETY: plain query into a live local.
+    if unsafe { GetCursorPos(&mut from) }.is_err() {
+        // Only the show is lost: the click moves the cursor by itself.
+        return Ok(());
+    }
+    let start = Instant::now();
+    for (i, (px, py)) in path((from.x, from.y), (x, y), screen)
+        .into_iter()
+        .enumerate()
+    {
+        if halted() {
+            return Ok(());
+        }
+        send(&[mouse(MOUSEEVENTF_MOVE, px, py, 0, screen)])?;
+        let next = GLIDE * (i as u32 + 1) / (GLIDE_MOVES as u32 + 1);
+        std::thread::sleep(next.saturating_sub(start.elapsed()));
+    }
+    Ok(())
+}
+
 /// A left click on the primary monitor of size `screen`.
 pub fn click(x: i32, y: i32, screen: (u32, u32)) -> Result<(), String> {
     send(&[
@@ -308,6 +404,67 @@ pub fn press(combo: &Combo) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_element_is_called_by_its_name_and_kind() {
+        for (name, kind, expected) in [
+            ("Kaydet", UIA_ButtonControlTypeId, "\"Kaydet\" düğmesi"),
+            (" Ara\r\n...\t", UIA_EditControlTypeId, "\"Ara ...\" kutusu"),
+            (
+                "a\u{1b}[31mb",
+                UIA_TabItemControlTypeId,
+                "\"a [31mb\" sekmesi",
+            ),
+            (
+                "Koyu tema",
+                UIA_CheckBoxControlTypeId,
+                "\"Koyu tema\" onay kutusu",
+            ),
+            ("Belge", UIA_CONTROLTYPE_ID(50030), "\"Belge\""),
+        ] {
+            assert_eq!(label(name, kind).as_deref(), Some(expected));
+        }
+        for none in ["", "  \n", "\u{0}\u{7}"] {
+            assert_eq!(label(none, UIA_ButtonControlTypeId), None);
+        }
+        let long = label(&"ş".repeat(500), UIA_ListItemControlTypeId).unwrap();
+        assert_eq!(long, format!("\"{}\" öğesi", "ş".repeat(MAX_NAME)));
+    }
+
+    #[test]
+    fn the_cursor_glides_to_its_target_and_slows_down() {
+        let screen = (1920, 1080);
+        let way = path((100, 1000), (1000, 100), screen);
+        assert_eq!(way[GLIDE_MOVES - 1], (1000, 100), "it ends on the target");
+        let steps: Vec<i32> = [(100, 1000)]
+            .iter()
+            .chain(&way)
+            .zip(&way)
+            .map(|(a, b)| b.0 - a.0)
+            .collect();
+        assert!(
+            steps.is_sorted_by(|a, b| a >= b) && steps[8] >= 0,
+            "{steps:?}"
+        );
+        // From another monitor, to a corner and without moving.
+        for (from, to) in [
+            ((-1500, 300), (0, 0)),
+            ((4000, 2000), (1919, 1079)),
+            ((5, 5), (5, 5)),
+        ] {
+            let way = path(from, to, screen);
+            assert!(
+                way.iter()
+                    .all(|(x, y)| (0..1920).contains(x) && (0..1080).contains(y))
+            );
+            assert_eq!(way[GLIDE_MOVES - 1], to);
+        }
+        assert_eq!(
+            path((0, 0), (9, 9), (0, 0))[0],
+            (0, 0),
+            "no screen, no panic"
+        );
+    }
 
     #[test]
     fn consoles_and_terminals_are_known_by_class_or_program() {

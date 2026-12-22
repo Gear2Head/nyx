@@ -1,5 +1,9 @@
 //! Windows settings a voice command may change: the Wi-Fi and Bluetooth radios and the screen's
-//! brightness. Every call here may block, so it runs on a command thread, never the UI thread.
+//! brightness. Every call here may block, so it runs on a command thread, never the UI thread;
+//! only the readings of the battery, the internet, the session's lock and the user's last
+//! input answer at once.
+
+use std::sync::LazyLock;
 
 use windows::{
     Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState},
@@ -8,15 +12,27 @@ use windows::{
             DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
             GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR, SetMonitorBrightness,
         },
-        Foundation::{E_FAIL, ERROR_TIMEOUT, LPARAM, PROPERTYKEY, RECT},
+        Foundation::{E_FAIL, ERROR_TIMEOUT, FARPROC, LPARAM, PROPERTYKEY, RECT, WIN32_ERROR},
         Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
         Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eConsole},
+        Networking::WinSock::{
+            NL_NETWORK_CONNECTIVITY_HINT, NL_NETWORK_CONNECTIVITY_LEVEL_HINT,
+            NetworkConnectivityLevelHintConstrainedInternetAccess,
+            NetworkConnectivityLevelHintInternetAccess, NetworkConnectivityLevelHintLocalAccess,
+            NetworkConnectivityLevelHintNone,
+        },
         System::{
             Com::{
                 CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance,
                 CoInitializeEx, CoSetProxyBlanket, CoTaskMemFree, CoUninitialize, EOAC_NONE,
                 RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, STGM_READ,
                 StructuredStorage::{PropVariantClear, PropVariantToStringAlloc},
+            },
+            LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
+            Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
+            RemoteDesktop::{
+                WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTS_SESSIONSTATE_UNLOCK, WTSFreeMemory,
+                WTSINFOEX_LEVEL1_W, WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
             },
             Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE},
             Variant::{VARENUM, VARIANT, VT_BSTR, VT_I4, VT_UI1, VT_UI4, VariantClear},
@@ -26,16 +42,182 @@ use windows::{
                 WBEM_GENERIC_FLAG_TYPE, WBEM_S_TIMEDOUT, WbemLocator,
             },
         },
+        UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
     },
-    core::{BOOL, BSTR, GUID, PCWSTR, w},
+    core::{BOOL, BSTR, GUID, PCSTR, PCWSTR, PWSTR, s, w},
 };
 
-use crate::command::Wireless;
+use crate::{command::Wireless, island::system::Sampler};
 
 /// The most display outputs looked at for DDC/CI.
 const MAX_MONITORS: usize = 16;
 /// How long one WMI row may take before the screen is given up on.
 const WMI_WAIT_MS: i32 = 5_000;
+
+/// The battery flag of a computer without one.
+const NO_BATTERY: u8 = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Battery {
+    pub percent: u8,
+    pub mains: bool,
+}
+
+fn power() -> Option<SYSTEM_POWER_STATUS> {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: the pointer refers to a live local.
+    unsafe { GetSystemPowerStatus(&mut status) }.ok()?;
+    Some(status)
+}
+
+/// The battery now; `None` without one or while Windows cannot tell.
+pub fn battery() -> Option<Battery> {
+    charge(&power()?)
+}
+
+/// Whether Windows is sure there is no battery, so one it cannot read is not called missing.
+pub fn no_battery() -> bool {
+    power().is_some_and(|p| p.BatteryFlag == NO_BATTERY)
+}
+
+/// 255 is unknown in every field.
+fn charge(status: &SYSTEM_POWER_STATUS) -> Option<Battery> {
+    let mains = match status.ACLineStatus {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    let percent = status.BatteryLifePercent;
+    (status.BatteryFlag & NO_BATTERY == 0 && percent <= 100).then_some(Battery { percent, mains })
+}
+
+/// `GetNetworkConnectivityHint` of netioapi.h: a `DWORD` error code, `WINAPI`, one out pointer.
+type ConnectivityHint = unsafe extern "system" fn(*mut NL_NETWORK_CONNECTIVITY_HINT) -> WIN32_ERROR;
+
+/// Whether Windows says the internet can be reached; it keeps this itself, so nothing is asked
+/// over the network. `None` when it cannot tell, as before Windows 10 2004, which has no such
+/// function: it is looked up at run time, or Nyx would not even start there.
+pub fn online() -> Option<bool> {
+    static HINT: LazyLock<Option<ConnectivityHint>> = LazyLock::new(|| {
+        let found = export(w!("iphlpapi.dll"), s!("GetNetworkConnectivityHint"))?;
+        // SAFETY: the export of this name has the documented signature, which the type repeats.
+        Some(unsafe {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, ConnectivityHint>(found)
+        })
+    });
+    hinted(*HINT)
+}
+
+fn hinted(hint: Option<ConnectivityHint>) -> Option<bool> {
+    let mut answer = NL_NETWORK_CONNECTIVITY_HINT::default();
+    // SAFETY: the pointer refers to a live local of the type the function fills.
+    unsafe { hint?(&mut answer) }.ok().ok()?;
+    reach(answer.ConnectivityLevel)
+}
+
+/// The function `name` of one of Windows' own libraries, if this Windows has it.
+fn export(library: PCWSTR, name: PCSTR) -> FARPROC {
+    // SAFETY: both names are valid strings. The library comes from System32 alone and is never
+    // freed, so the address stays good.
+    unsafe {
+        let library = LoadLibraryExW(library, None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
+        GetProcAddress(library, name)
+    }
+}
+
+/// A network that still wants a sign-in page does not reach the internet yet.
+fn reach(level: NL_NETWORK_CONNECTIVITY_LEVEL_HINT) -> Option<bool> {
+    let without = [
+        NetworkConnectivityLevelHintNone,
+        NetworkConnectivityLevelHintLocalAccess,
+        NetworkConnectivityLevelHintConstrainedInternetAccess,
+    ];
+    if level == NetworkConnectivityLevelHintInternetAccess {
+        Some(true)
+    } else {
+        without.contains(&level).then_some(false)
+    }
+}
+
+/// When the user last used the keyboard or the mouse, in Windows' milliseconds since it started,
+/// which run on through sleep and start over after 49 days.
+pub fn last_input() -> Option<u32> {
+    let mut info = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: the struct is a live local and says its size.
+    unsafe { GetLastInputInfo(&mut info) }
+        .as_bool()
+        .then_some(info.dwTime)
+}
+
+/// Seconds the user was away between the last inputs of two looks; 0 when there was none since,
+/// or one is unknown.
+pub fn away(before: Option<u32>, now: Option<u32>) -> u32 {
+    let (Some(before), Some(now)) = (before, now) else {
+        return 0;
+    };
+    // An input stamped a little earlier than the one before it is no absence of 49 days.
+    (now.wrapping_sub(before) as i32).max(0) as u32 / 1000
+}
+
+/// What Windows keeps about this sign-in session.
+fn session() -> Option<WTSINFOEX_LEVEL1_W> {
+    let (mut buffer, mut size) = (PWSTR::null(), 0);
+    // SAFETY: on success the buffer holds `size` bytes until it is freed below, and level 1 is
+    // the only layout of the union.
+    unsafe {
+        WTSQuerySessionInformationW(
+            None,
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut buffer,
+            &mut size,
+        )
+        .ok()?;
+        let info = buffer.0.cast::<WTSINFOEXW>();
+        let session = (size as usize >= size_of::<WTSINFOEXW>() && (*info).Level == 1)
+            .then(|| (*info).Data.WTSInfoExLevel1);
+        WTSFreeMemory(buffer.0.cast());
+        session
+    }
+}
+
+/// Whether the lock screen is up; `None` when Windows cannot tell.
+pub fn locked() -> Option<bool> {
+    lock(session()?.SessionFlags as u32)
+}
+
+/// Seconds since the user signed in; `None` when Windows cannot tell. Unlocking is no new sign-in,
+/// and unlike the time since Windows started it is right with Fast Startup too.
+pub fn signed_in() -> Option<u32> {
+    let session = session()?;
+    since(session.LogonTime, session.CurrentTime)
+}
+
+/// Seconds between two of Windows' times, which count 100 ns; 0 is a time it does not know.
+fn since(then: i64, now: i64) -> Option<u32> {
+    let gone = now.checked_sub(then).filter(|_| then > 0)?;
+    u32::try_from(gone / 10_000_000).ok().filter(|_| gone >= 0)
+}
+
+/// Windows 7 has the two the other way round; Nyx does not run there.
+fn lock(flags: u32) -> Option<bool> {
+    match flags {
+        WTS_SESSIONSTATE_LOCK => Some(true),
+        WTS_SESSIONSTATE_UNLOCK => Some(false),
+        _ => None,
+    }
+}
+
+/// The processor load in percent. Two readings a moment apart, so never on the UI thread.
+pub fn cpu() -> Option<f32> {
+    let mut sampler = Sampler::new().ok()?;
+    sampler.full();
+    std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+    sampler.full().cpu
+}
 
 /// This thread in the multithreaded apartment while the guard lives.
 struct Mta;
@@ -446,6 +628,111 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_battery_is_told_only_when_windows_knows_it() {
+        let status = |line, flag, percent| SYSTEM_POWER_STATUS {
+            ACLineStatus: line,
+            BatteryFlag: flag,
+            BatteryLifePercent: percent,
+            ..Default::default()
+        };
+        let some = |percent, mains| Some(Battery { percent, mains });
+        for (line, flag, percent, expected) in [
+            (0, 1, 80, some(80, false)),
+            (0, 4, 0, some(0, false)),
+            (1, 8, 100, some(100, true)),
+            (1, 128, 255, None),
+            (0, 1, 255, None),
+            (0, 1, 101, None),
+            (0, 255, 50, None),
+            (255, 1, 50, None),
+        ] {
+            let read = charge(&status(line, flag, percent));
+            assert_eq!(read, expected, "{line} {flag} {percent}");
+        }
+    }
+
+    #[test]
+    fn only_full_access_is_the_internet() {
+        for (level, expected) in [
+            (0, None),
+            (1, Some(false)),
+            (2, Some(false)),
+            (3, Some(true)),
+            (4, Some(false)),
+            (5, None),
+            (99, None),
+        ] {
+            let level = NL_NETWORK_CONNECTIVITY_LEVEL_HINT(level);
+            assert_eq!(reach(level), expected, "{level:?}");
+        }
+    }
+
+    #[test]
+    fn a_windows_without_the_connectivity_hint_cannot_tell() {
+        unsafe extern "system" fn reached(hint: *mut NL_NETWORK_CONNECTIVITY_HINT) -> WIN32_ERROR {
+            // SAFETY: `hinted` passes a live local.
+            unsafe { (*hint).ConnectivityLevel = NetworkConnectivityLevelHintInternetAccess };
+            WIN32_ERROR(0)
+        }
+        unsafe extern "system" fn fails(hint: *mut NL_NETWORK_CONNECTIVITY_HINT) -> WIN32_ERROR {
+            // SAFETY: as above.
+            let _ = unsafe { reached(hint) };
+            ERROR_TIMEOUT
+        }
+        assert_eq!(hinted(None), None);
+        assert_eq!(hinted(Some(fails)), None);
+        assert_eq!(hinted(Some(reached)), Some(true));
+        let library = w!("iphlpapi.dll");
+        assert!(export(library, s!("GetNetworkParams")).is_some());
+        assert!(export(library, s!("NyxNoSuchFunction")).is_none());
+        assert!(export(w!("nyx-no-such-library.dll"), s!("GetNetworkParams")).is_none());
+    }
+
+    #[test]
+    fn an_unreadable_lock_is_neither_open_nor_shut() {
+        for (flags, expected) in [
+            (0, Some(true)),
+            (1, Some(false)),
+            (2, None),
+            (u32::MAX, None),
+        ] {
+            assert_eq!(lock(flags), expected, "{flags}");
+        }
+    }
+
+    #[test]
+    fn a_sign_in_time_that_makes_no_sense_is_unknown() {
+        const SECOND: i64 = 10_000_000;
+        for (then, now, expected) in [
+            (SECOND, 61 * SECOND, Some(60)),
+            (SECOND, SECOND, Some(0)),
+            (0, 61 * SECOND, None),
+            (-1, 61 * SECOND, None),
+            // The clock was set back.
+            (61 * SECOND, 61 * SECOND - 1, None),
+            (1, i64::MAX, None),
+        ] {
+            assert_eq!(since(then, now), expected, "{then} {now}");
+        }
+    }
+
+    #[test]
+    fn the_time_away_lies_between_two_inputs() {
+        for (before, now, expected) in [
+            (Some(1_000), Some(7_201_000), 7_200),
+            (Some(5_000), Some(5_000), 0),
+            // The count starts over after 49 days.
+            (Some(u32::MAX - 999), Some(9_000), 10),
+            // Stamped a little before the last one.
+            (Some(5_000), Some(4_990), 0),
+            (None, Some(7_201_000), 0),
+            (Some(1_000), None, 0),
+        ] {
+            assert_eq!(away(before, now), expected, "{before:?} {now:?}");
+        }
+    }
+
+    #[test]
     fn variants_hold_their_numbers() {
         let byte = variant(VT_UI1, 40);
         let long = variant(VT_I4, 7);
@@ -456,6 +743,19 @@ mod tests {
             assert_eq!(long.Anonymous.Anonymous.Anonymous.lVal, 7);
         }
         assert_eq!((percent(-5), percent(140), percent(55)), (0, 100, 55));
+    }
+
+    #[test]
+    #[ignore = "reads this computer's battery, network, session and last input"]
+    fn this_computer_reports_its_state() {
+        println!("battery {:?}, none {}", battery(), no_battery());
+        let hint = export(w!("iphlpapi.dll"), s!("GetNetworkConnectivityHint"));
+        println!("connectivity hint found: {}", hint.is_some());
+        println!("online {:?}, last input {:?}", online(), last_input());
+        let started = std::time::Instant::now();
+        println!("locked {:?} in {:?}", locked(), started.elapsed());
+        println!("signed in {:?} s ago", signed_in());
+        println!("cpu {:?}", cpu());
     }
 
     /// Reads, never changes: what this computer's radios and screens report.

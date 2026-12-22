@@ -172,7 +172,11 @@ fn run(shared: &Shared, events: &dyn Fn(Event), ready: &mpsc::Sender<Result<u32,
                     if shared.paused.load(Ordering::Acquire) {
                         continue;
                     }
-                    let exclude = shared.exclude.lock().map(|l| l.clone()).unwrap_or_default();
+                    let exclude = shared
+                        .exclude
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
                     if let Some(text) = board::read_text(hwnd, &exclude) {
                         events(Event::Copied(text));
                     }

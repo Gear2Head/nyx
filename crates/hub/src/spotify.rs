@@ -48,6 +48,7 @@ fn background(name: &str, job: impl FnOnce() -> Result<(), String> + Send + 'sta
     });
     if let Err(e) = spawned {
         NOTE.set(e.to_string());
+        crate::shell::voice_changed();
     }
 }
 
@@ -64,12 +65,17 @@ pub fn status() -> String {
     } else {
         "Bağlı değil."
     };
-    let note = NOTE.with_borrow(Clone::clone);
-    if note.is_empty() {
-        state.to_owned()
-    } else {
-        format!("{state} {note}")
+    let mut line = state.to_owned();
+    let unsaved = nyx_spotify::unsaved().map(|e| {
+        format!("Yenilenen bağlantı kaydedilemedi ({e}); Nyx yeniden açılınca yeniden bağlanman gerekebilir.")
+    });
+    for part in [NOTE.with_borrow(Clone::clone), unsaved.unwrap_or_default()] {
+        if !part.is_empty() {
+            line.push(' ');
+            line.push_str(&part);
+        }
     }
+    line
 }
 
 /// Keeps `text` as the Client ID when it is one; an empty field forgets it.
@@ -99,8 +105,12 @@ pub fn set_client_id(text: &str) -> bool {
 /// Keeps `text` as the Client ID, then opens Spotify's sign-in in the browser and waits for it
 /// off the UI thread. One sign-in at a time.
 pub fn connect(text: &str) {
-    if CONNECTING.get() || !set_client_id(text) {
-        if client_id().is_empty() {
+    if CONNECTING.get() {
+        return;
+    }
+    if !set_client_id(text) {
+        // An id that is no id keeps the note that says so.
+        if text.trim().is_empty() {
             NOTE.set("Önce Client ID'yi yapıştır.".into());
             crate::shell::voice_changed();
         }
@@ -211,5 +221,19 @@ fn lists_step<T: Send + 'static>(
             LISTS_NOTE.set(e.to_string());
             crate::shell::voice_changed();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wrong_id_is_told_apart_from_a_missing_one() {
+        connect("abc");
+        assert!(status().contains("32 karakterlik"), "{}", status());
+        connect("  ");
+        assert!(status().contains("yapıştır"), "{}", status());
+        assert!(!CONNECTING.get());
     }
 }

@@ -374,6 +374,20 @@ fn the_buy_phase_is_read_once_and_ends_with_its_banner() {
 }
 
 #[test]
+fn the_end_of_the_buy_phase_is_seen_within_a_second() {
+    let mut r = Run::new();
+    r.scene.banner = Some("BUY PHASE");
+    r.look(Some(100.0));
+    r.scene.banner = None;
+    let ended = (1..=30).find(|_| {
+        r.now += Duration::from_millis(100);
+        let events = r.hud.tick(&mut r.scene, Some(100.0), Some(100.0), r.now);
+        events.contains(&GameEvent::BuyPhase(false))
+    });
+    assert!(ended.is_some_and(|tenths| tenths <= 9), "{ended:?}");
+}
+
+#[test]
 fn a_lost_match_counts_once_and_only_after_a_match() {
     let mut r = Run::new();
     r.scene.defeat = Some(0);

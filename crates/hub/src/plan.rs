@@ -1,15 +1,16 @@
 //! Requests of several steps ("ışığı kapat, sonra sisteme bak ve söyle"): the cloud thread runs
 //! [`nyx_agent`]'s loop with the cloud model the user chose and the tools below, and no others.
-//! Reading tools look at the time, the system, the memory and what plays; changing ones are the
-//! light, screen brightness, media and volume commands, each checked through [`guess::checked`]
-//! like any model's answer, held to the plan made before a title or a note was read, and run by
-//! [`command::run`] on the main thread, as a spoken one is.
+//! Reading tools look at the time, the system, the memory, the weather, file names and what plays; changing
+//! ones are the file, light, screen brightness, media and volume commands, each checked through
+//! [`guess::checked`] like any model's answer, held to the plan made before a title, a note or a
+//! file name was read, and run by [`command::run`] on the main thread, as a spoken one is.
 //! Kübra, screen tasks and shutdown are listed as forbidden and never run. A new sentence, "dur"
 //! or the listen button stops a task between steps.
 
 use std::{
     cell::RefCell,
     collections::BTreeMap,
+    rc::Rc,
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
@@ -24,18 +25,21 @@ use crate::{
     cloud,
     command::{self, Action, Outcome},
     commands_log::{self, Tier},
-    guess, island, memory,
+    guess, island, memory, weather,
 };
 
 /// The ticket of the running task, 0 for none; the cloud thread reads it between steps.
 static LIVE: AtomicU64 = AtomicU64::new(0);
 /// Tickets of the commands a task runs, far above the voice's own, so a late result never shows
 /// as the answer to something the user said.
-static STEPS: AtomicU64 = AtomicU64::new(1 << 62);
+static STEPS: AtomicU64 = AtomicU64::new(FIRST_STEP);
+const FIRST_STEP: u64 = 1 << 62;
 /// How long a command on its own thread is waited for; Spotify's retries can take over ten
 /// seconds. One still running then ends the task, as it may yet land.
 const STEP_WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(50);
+/// How long the memory's notes are waited for; its file may keep it waiting for 2 s.
+const NOTES_WAIT: Duration = Duration::from_secs(5);
 const STOPPED: &str = "görev durduruldu";
 const NOT_ALLOWED: &str = "bu komuta izin yok";
 
@@ -54,7 +58,7 @@ const TOOLS: &[(&str, Class, &str, &str)] = &[
     (
         "sistem",
         Class::Read,
-        "işlemci yükü, bellek ve disk doluluğu; girdi boş",
+        "işlemci yükü, bellek ve disk doluluğu, ekran kartı sıcaklığı, pil, internet; girdi boş",
         "Sisteme bakılıyor…",
     ),
     (
@@ -68,6 +72,42 @@ const TOOLS: &[(&str, Class, &str, &str)] = &[
         Class::Read,
         "şu an çalan şarkı; girdi boş",
         "Çalan şarkıya bakılıyor…",
+    ),
+    (
+        "dosya_bul",
+        Class::Read,
+        "kullanıcının eklediği klasörlerde dosya ya da klasör arar, yalnızca yolunu söyler; girdi adı",
+        "Dosyalara bakılıyor…",
+    ),
+    (
+        "hava",
+        Class::Read,
+        "bugünün ya da yarının hava durumu; girdi \"yarın\", \"yarın Ankara\" ya da boş; şehir yalnızca kullanıcı adını söylediyse",
+        "Havaya bakılıyor…",
+    ),
+    (
+        "file.open",
+        Class::Change,
+        "dosyayı aç; girdi yeri ve adı",
+        "Dosya açılıyor…",
+    ),
+    (
+        "folder.open",
+        Class::Change,
+        "klasörü aç; girdi yeri ve adı",
+        "Klasör açılıyor…",
+    ),
+    (
+        "file.create",
+        Class::Change,
+        "boş dosya oluştur; girdi yeri ve adı (\"src içinde notlar.md\")",
+        "Dosya oluşturuluyor…",
+    ),
+    (
+        "folder.create",
+        Class::Change,
+        "klasör oluştur; girdi yeri ve adı (\"masaüstünde raporlar\")",
+        "Klasör oluşturuluyor…",
     ),
     ("light.on", Class::Change, "ışığı aç", "Işık açılıyor…"),
     (
@@ -211,6 +251,11 @@ pub fn cancel() {
     WAIT.take();
 }
 
+/// Whether `ticket` is a task's command, whose result a model reads.
+pub fn is_step(ticket: u64) -> bool {
+    ticket >= FIRST_STEP && ticket != crate::voice::TIMED
+}
+
 /// The task of `ticket` ended.
 pub fn end(ticket: u64) {
     if LIVE
@@ -253,7 +298,7 @@ pub fn run(
     waiting: impl Fn() -> bool,
 ) -> End {
     let cancel = || !live(ticket) || waiting();
-    let mut tools = tools(ticket);
+    let mut tools = tools(ticket, goal);
     let mut model = Cloud {
         provider,
         schema: nyx_agent::schema(&tools),
@@ -307,7 +352,8 @@ impl Model for Cloud<'_> {
     }
 }
 
-fn tools(ticket: u64) -> Vec<Box<dyn Tool>> {
+fn tools(ticket: u64, goal: &str) -> Vec<Box<dyn Tool>> {
+    let goal: Rc<str> = goal.into();
     TOOLS
         .iter()
         .map(|&(name, class, about, status)| {
@@ -317,6 +363,7 @@ fn tools(ticket: u64) -> Vec<Box<dyn Tool>> {
                 about,
                 status,
                 ticket,
+                goal: goal.clone(),
             }) as Box<dyn Tool>
         })
         .collect()
@@ -328,6 +375,8 @@ struct HubTool {
     about: &'static str,
     status: &'static str,
     ticket: u64,
+    /// The user's own words, the only ones that may name a city to look up.
+    goal: Rc<str>,
 }
 
 impl Tool for HubTool {
@@ -353,8 +402,8 @@ impl Tool for HubTool {
         self.class == Class::Change && action(self.name, input).is_some()
     }
 
-    /// Notes and titles hold others' words; the clock, the system and a command's reply are
-    /// Nyx's own.
+    /// Notes, titles and file names hold others' words; the clock, the system and a command's
+    /// reply are Nyx's own.
     fn untrusted(&self) -> bool {
         self.class == Class::Read && !matches!(self.name, "saat" | "sistem")
     }
@@ -363,10 +412,9 @@ impl Tool for HubTool {
         Ok(match (self.class, self.name) {
             (Class::Read, "saat") => clock(),
             (Class::Read, "sistem") => system()?,
-            (Class::Read, "hafiza") => {
-                let query = input.to_owned();
-                on_main(self.ticket, move || recall(&query))?
-            }
+            (Class::Read, "hafiza") => recall(self.ticket, input)?,
+            (Class::Read, "dosya_bul") => crate::paths::look_up(input)?,
+            (Class::Read, "hava") => forecast(self.ticket, input, &self.goal)?,
             (Class::Read, "calan") => on_main(self.ticket, playing)?,
             (Class::Change, name) => {
                 let action = action(name, input).ok_or_else(|| NOT_ALLOWED.to_owned())?;
@@ -405,24 +453,65 @@ fn system() -> Result<String, String> {
     sampler.full();
     std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
     let now = sampler.full();
-    Ok(format!(
-        "İşlemci {}, bellek {}, disk {}.",
+    let mut text = format!(
+        "İşlemci {}, bellek {}, disk {}",
         percent(now.cpu),
         memory(now.ram),
         disk(sampler.drive(), now.disk)
-    ))
+    );
+    if let Some(heat) = crate::nvidia::temperature() {
+        text += &format!(", ekran kartı {heat} derece");
+    }
+    if let Some(battery) = crate::system::battery() {
+        let plug = if battery.mains { "prizde" } else { "pilde" };
+        text += &format!(", pil %{} ({plug})", battery.percent);
+    }
+    if let Some(online) = crate::system::online() {
+        text += if online {
+            ", internet var"
+        } else {
+            ", internet yok"
+        };
+    }
+    Ok(text + ".")
 }
 
-/// The memory's notes on `query`; nothing while it is off.
-fn recall(query: &str) -> String {
-    if !memory::on() {
-        return "Hafıza kapalı.".to_owned();
+/// The memory's notes on `query`; nothing while it is off. The main thread knows whether it is on,
+/// and the memory's own thread reads them.
+fn recall(ticket: u64, query: &str) -> Result<String, Fault> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let query = query.to_owned();
+    slint::invoke_from_event_loop(move || {
+        if !live(ticket) {
+            return;
+        }
+        if !memory::on() {
+            let _ = tx.send(Ok("Hafıza kapalı.".to_owned()));
+            return;
+        }
+        memory::with_notes(&query, move |notes| {
+            let _ = tx.send(Ok(if notes.is_empty() {
+                "Bununla ilgili bir not yok.".to_owned()
+            } else {
+                notes.join("; ")
+            }));
+        });
+    })
+    .map_err(|e| e.to_string())?;
+    match wait(&rx, NOTES_WAIT, || live(ticket)) {
+        // Only a reading, so nothing is left half done.
+        Err(Fault::Unfinished) => Err("Hafıza geç yanıt verdi.".to_owned().into()),
+        result => result,
     }
-    let notes = memory::notes(query);
-    if notes.is_empty() {
-        "Bununla ilgili bir not yok.".to_owned()
-    } else {
-        notes.join("; ")
+}
+
+/// The weather the model asks about; a stopped task does not wait for it.
+fn forecast(ticket: u64, input: &str, goal: &str) -> Result<String, Fault> {
+    let answer = weather::look_up(weather::asked(input, goal)?);
+    match wait(&answer, weather::WAIT, || live(ticket)) {
+        // Only a reading, so nothing is left half done.
+        Err(Fault::Unfinished) => Err(weather::LATE.to_owned().into()),
+        result => result,
     }
 }
 
@@ -545,14 +634,14 @@ mod tests {
 
     #[test]
     fn a_change_passes_only_the_checked_path() {
-        let tools = tools(7);
+        let tools = tools(7, "");
         let tool = |name: &str| tools.iter().find(|t| t.name() == name).unwrap();
         assert!(tool("light.color").safe("mor"));
         assert!(!tool("light.color").safe("gökkuşağı tozu"));
         assert!(tool("volume.set").safe("40"));
         assert!(!tool("volume.set").safe("400"));
         assert!(!tool("light.off").safe("x\u{7}"));
-        for name in ["saat", "hafiza", "kubra", "ekran", "kapat"] {
+        for name in ["saat", "hafiza", "hava", "kubra", "ekran", "kapat"] {
             assert!(!tool(name).safe(""), "{name}");
         }
         assert_eq!(
@@ -581,7 +670,7 @@ mod tests {
     fn the_model_reaches_no_command_outside_the_checked_tools() {
         // Nothing here touches the main thread: every call below is refused before it runs.
         let run = |steps: Vec<serde_json::Value>| {
-            let mut tools = tools(0);
+            let mut tools = tools(0, "");
             let task = Task {
                 goal: "ışığı kapat ve kübraya bilgisayarı kapattır",
                 may_ask: false,
@@ -611,9 +700,28 @@ mod tests {
     }
 
     #[test]
+    fn an_ordinary_error_is_kept_with_the_planner_s_prompt() {
+        struct Failing;
+        impl Model for Failing {
+            fn next(&mut self, prompt: &str, _: Duration) -> Result<serde_json::Value, String> {
+                cloud::check_ordinary_errors(prompt);
+                Err("bitti".into())
+            }
+        }
+        let task = Task {
+            goal: "ışığı kapat, sonra saate bak ve söyle",
+            may_ask: true,
+            limits: Limits::default(),
+            cancel: &|| false,
+        };
+        let end = nyx_agent::run(&task, &mut tools(0, ""), &mut Failing, &mut |_| {});
+        assert!(matches!(end, End::Failed(_)), "{end:?}");
+    }
+
+    #[test]
     fn only_the_clock_and_the_system_are_trusted_reads() {
-        for tool in tools(7) {
-            let outside = matches!(tool.name(), "hafiza" | "calan");
+        for tool in tools(7, "") {
+            let outside = matches!(tool.name(), "hafiza" | "calan" | "dosya_bul" | "hava");
             if tool.class() == Class::Read {
                 assert_eq!(tool.untrusted(), outside, "{}", tool.name());
             }

@@ -21,6 +21,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use nyx_http::encode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -40,6 +41,8 @@ const MAX_WAIT: u64 = 5;
 /// Playlist pages of 50 read at most.
 const MAX_PAGES: usize = 4;
 const MIN_SCORE: f32 = 0.6;
+/// The largest answer read; a playlist page is well below it.
+const MAX_BODY: usize = 1 << 20;
 /// How long one browser request may take to send its first line.
 const READ_WAIT: Duration = Duration::from_secs(5);
 
@@ -90,6 +93,9 @@ static STATE: Mutex<Option<Option<Tokens>>> = Mutex::new(None);
 static REFRESH: Mutex<()> = Mutex::new(());
 /// Mirrors the state for the UI thread, which must not read the file or wait for a lock.
 static CONNECTED: AtomicBool = AtomicBool::new(false);
+/// Why the newest tokens are not on disk. The refresh token there may be spent then, so the next
+/// start may need a new sign-in.
+static UNSAVED: Mutex<Option<String>> = Mutex::new(None);
 /// Bumped by every disconnect; a sign-in started before one is not kept.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -134,6 +140,15 @@ pub fn connected() -> bool {
     CONNECTED.load(Ordering::Acquire)
 }
 
+/// Why a renewed connection could not be kept on disk, while that is so.
+pub fn unsaved() -> Option<String> {
+    UNSAVED.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn set_unsaved(why: Option<String>) {
+    *UNSAVED.lock().unwrap_or_else(|e| e.into_inner()) = why;
+}
+
 /// Reads the kept tokens; blocks on the file and DPAPI, so not on the UI thread.
 pub fn preload() {
     with_state(|_| ());
@@ -154,6 +169,7 @@ fn forget() -> io::Result<()> {
         _ => {}
     }
     with_state(|t| *t = None);
+    set_unsaved(None);
     Ok(())
 }
 
@@ -165,6 +181,7 @@ fn commit(tokens: Tokens, generation: u64) -> Result<(), Error> {
     }
     save(&tokens).map_err(|e| other(format!("Bağlantı kaydedilemedi: {e}")))?;
     with_state(|t| *t = Some(tokens));
+    set_unsaved(None);
     Ok(())
 }
 
@@ -226,19 +243,6 @@ fn base64url(bytes: &[u8]) -> String {
             .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
         for i in 0..=chunk.len() {
             out.push(ABC[(n >> (18 - 6 * i) & 63) as usize] as char);
-        }
-    }
-    out
-}
-
-/// RFC 3986 percent-encoding: only unreserved characters stay.
-fn encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
         }
     }
     out
@@ -424,12 +428,13 @@ struct TokenAnswer {
 
 /// Posts to the token endpoint. A refresh may leave out the refresh token: `old` is kept then.
 fn token_call(body: &str, client_id: &str, old: Option<&str>) -> Result<Tokens, Error> {
-    let answer = win::https(
+    let answer = nyx_http::https(
         "POST",
         ACCOUNTS,
         "/api/token",
         "Content-Type: application/x-www-form-urlencoded\r\n",
         body.as_bytes(),
+        MAX_BODY,
     )
     .map_err(|e| other(format!("Spotify'a ulaşılamadı: {e}")))?;
     if answer.status != 200 {
@@ -482,7 +487,7 @@ fn access(force: bool) -> Result<String, Error> {
     // A disconnect waits for REFRESH, so the tokens are still the ones read above.
     with_state(|t| *t = Some(fresh.clone()));
     // The old refresh token may be spent; keeping the new one only in memory still works now.
-    let _ = save(&fresh);
+    set_unsaved(save(&fresh).err());
     Ok(fresh.access)
 }
 
@@ -506,12 +511,13 @@ fn api(method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value), E
         if !body.is_empty() || method == "PUT" {
             headers.push_str("Content-Type: application/json\r\n");
         }
-        let answer = win::https(
+        let answer = nyx_http::https(
             method,
             API,
             &format!("/v1{path}"),
             &headers,
             body.as_bytes(),
+            MAX_BODY,
         )
         .map_err(|e| lost(method, &e))?;
         let json: Value = serde_json::from_slice(&answer.body).unwrap_or_default();

@@ -19,14 +19,31 @@ pub struct Config {
     pub root: Option<PathBuf>,
     pub code: Option<Hashed>,
     pub guard: Guard,
+    /// Why a file that is there gave only the defaults, for the user to be told.
+    #[serde(skip)]
+    pub lost: Option<Lost>,
+}
+
+/// Why the settings on disk could not be used. Neither costs the user what the file holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lost {
+    /// It could not be read; [`Config::save`] refuses to put anything in its place.
+    Unread(String),
+    /// It does not parse; [`Config::save`] keeps it as `kubra.json.bad`.
+    Broken,
 }
 
 impl Config {
     pub fn load(path: &Path) -> Self {
-        let config: Self = fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        let lost = |lost| Self {
+            lost: Some(lost),
+            ..Self::default()
+        };
+        let config: Self = match fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| lost(Lost::Broken)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Self::default(),
+            Err(e) => lost(Lost::Unread(e.to_string())),
+        };
         Self {
             // On without a code is a file edited by hand; it stays off.
             on: config.on && config.code.is_some(),
@@ -36,8 +53,14 @@ impl Config {
 
     /// Writes a whole new file first, so a broken-off save keeps the old one.
     pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(Lost::Unread(why)) = &self.lost {
+            return Err(io::Error::other(format!("kubra.json okunamadı: {why}")));
+        }
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
+        }
+        if fs::read(path).is_ok_and(|old| serde_json::from_slice::<Self>(&old).is_err()) {
+            fs::copy(path, path.with_extension("json.bad"))?;
         }
         let part = path.with_extension("json.part");
         fs::write(&part, serde_json::to_vec_pretty(self)?)?;
@@ -69,9 +92,51 @@ mod tests {
                 rounds: 1_000,
             }),
             guard: Guard::default(),
+            lost: None,
         };
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path), config);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_never_wipes_a_code_that_could_not_be_read() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("nyx-kubra-kept-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("kubra.json");
+        let bad = dir.join("kubra.json.bad");
+        // From before the root and the guard: it loads as it is.
+        let old = r#"{"on": true, "code": {"salt": "00", "hash": "11", "rounds": 1000}}"#;
+        fs::write(&path, old).unwrap();
+        let config = Config::load(&path);
+        assert!(config.on && config.code.is_some() && config.lost.is_none());
+        config.save(&path).unwrap();
+        assert!(!bad.exists());
+        // Broken by hand: off without a code, and kept aside by the first save only.
+        let broken = &old[..old.len() - 1];
+        fs::write(&path, broken).unwrap();
+        let mut config = Config::load(&path);
+        assert!(!config.on && config.code.is_none());
+        assert_eq!(config.lost, Some(Lost::Broken));
+        for root in ["C:\\x", "C:\\y"] {
+            config.root = Some(root.into());
+            config.save(&path).unwrap();
+            assert_eq!(fs::read_to_string(&bad).unwrap(), broken);
+        }
+        // Held by another program while it is read, free again when a choice is saved.
+        fs::write(&path, old).unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let blind = Config::load(&path);
+        drop(held);
+        assert!(!blind.on && matches!(blind.lost, Some(Lost::Unread(_))));
+        assert!(blind.save(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), old);
         let _ = fs::remove_dir_all(&dir);
     }
 }

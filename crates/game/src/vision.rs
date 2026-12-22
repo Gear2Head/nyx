@@ -757,6 +757,11 @@ impl VignetteGate {
     const ENTER_AFTER: Duration = Duration::from_millis(300);
     const EXIT_AFTER: Duration = Duration::from_millis(600);
 
+    /// Forgets that it was hurt, while what is normal for this game stays learnt.
+    pub fn pause(&mut self) {
+        (self.active, self.pending) = (false, Duration::ZERO);
+    }
+
     pub fn feed(&mut self, edge: f32, center: f32, dt: Duration) -> Option<bool> {
         let baseline = self.baseline.get_or_insert(edge);
         if self.watched < Self::WARM_UP {
@@ -818,7 +823,8 @@ pub struct SettleDetector {
 impl SettleDetector {
     const STILL_FOR: Duration = Duration::from_millis(300);
 
-    pub fn feed(&mut self, corner: Image, dt: Duration) -> bool {
+    /// While `may_fire` is false, a corner that changed and settled is kept for later.
+    pub fn feed(&mut self, corner: Image, dt: Duration, may_fire: bool) -> bool {
         let moved = self
             .previous
             .as_ref()
@@ -830,7 +836,7 @@ impl SettleDetector {
             return false;
         }
         self.still += dt;
-        let fire = self.armed && self.still >= Self::STILL_FOR;
+        let fire = may_fire && self.armed && self.still >= Self::STILL_FOR;
         if fire {
             self.armed = false;
         }
@@ -1275,13 +1281,23 @@ mod tests {
     }
 
     #[test]
+    fn a_toast_that_settles_while_none_may_be_read_is_read_afterwards() {
+        let dt = Duration::from_millis(100);
+        let flat = |v: u8| image(20, 6, move |_, _| [v; 3]);
+        let mut d = SettleDetector::default();
+        d.feed(flat(10), dt, true);
+        assert!((0..20).all(|_| !d.feed(flat(99), dt, false)));
+        assert_eq!((0..20).filter(|_| d.feed(flat(99), dt, true)).count(), 1);
+    }
+
+    #[test]
     fn settle_fires_once_per_toast_and_never_while_moving() {
         let dt = Duration::from_millis(100);
         let flat = |v: u8| image(20, 6, move |_, _| [v; 3]);
         let mut d = SettleDetector::default();
-        assert!((0..20).all(|_| !d.feed(flat(10), dt)));
-        assert!((0..20).all(|i| !d.feed(flat(i * 13), dt)));
-        assert_eq!((0..20).filter(|_| d.feed(flat(99), dt)).count(), 1);
+        assert!((0..20).all(|_| !d.feed(flat(10), dt, true)));
+        assert!((0..20).all(|i| !d.feed(flat(i * 13), dt, true)));
+        assert_eq!((0..20).filter(|_| d.feed(flat(99), dt, true)).count(), 1);
     }
 
     #[test]

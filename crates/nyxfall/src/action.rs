@@ -7,6 +7,10 @@ use serde::Deserialize;
 
 /// The longest text the model may type in one step.
 pub const MAX_TEXT: usize = 200;
+/// The longest text beside a point shown to the user.
+pub const MAX_LABEL: usize = 60;
+/// The longest answer to a question about the screen.
+pub const MAX_ANSWER: usize = 300;
 /// At most this many wheel notches per scroll.
 pub const MAX_SCROLL: i32 = 10;
 /// The longest reason a `fail` answer keeps.
@@ -19,13 +23,35 @@ const PATCH: u32 = 28;
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Action {
-    Click { x: i64, y: i64 },
-    Type { text: String },
-    Key { combo: String },
-    Scroll { x: i64, y: i64, dy: i64 },
-    Open { app: String },
-    Done,
-    Fail { reason: String },
+    Click {
+        x: i64,
+        y: i64,
+    },
+    Type {
+        text: String,
+    },
+    Key {
+        combo: String,
+    },
+    Scroll {
+        x: i64,
+        y: i64,
+        dy: i64,
+    },
+    Open {
+        app: String,
+    },
+    Point {
+        x: i64,
+        y: i64,
+        text: Option<String>,
+    },
+    Done {
+        answer: Option<String>,
+    },
+    Fail {
+        reason: String,
+    },
 }
 
 /// How a model writes a point: pixels of the image it saw, or thousandths of its sides.
@@ -68,7 +94,14 @@ pub enum Step {
     },
     /// An app by name, resolved by [`crate::apps`] before anything starts.
     Open(String),
-    Done,
+    /// Shows the user a place, with a few words, and ends the run; touches nothing.
+    Point {
+        x: i32,
+        y: i32,
+        text: Option<String>,
+    },
+    /// The goal is reached, with the answer when it was a question.
+    Done(Option<String>),
     Fail(String),
 }
 
@@ -104,9 +137,34 @@ pub fn check(action: Action, frame: &Frame) -> Result<Step, String> {
             Step::Scroll { x, y, notches }
         }
         Action::Open { app } => Step::Open(crate::apps::check(&app)?),
-        Action::Done => Step::Done,
-        Action::Fail { reason } => Step::Fail(reason.chars().take(MAX_REASON).collect()),
+        Action::Point { x, y, text } => {
+            let (x, y) = to_screen(x, y, frame).ok_or("gösterilen nokta ekranın dışında")?;
+            let text = optional(text, MAX_LABEL)?;
+            Step::Point { x, y, text }
+        }
+        Action::Done { answer } => Step::Done(optional(answer, MAX_ANSWER)?),
+        // Cleaned, not refused: a run that failed ends either way.
+        Action::Fail { reason } => Step::Fail(
+            reason
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .take(MAX_REASON)
+                .collect(),
+        ),
     })
+}
+
+/// Text the model may leave out: trimmed, `None` when empty; too long or with control characters
+/// it is refused.
+fn optional(text: Option<String>, max: usize) -> Result<Option<String>, String> {
+    let text = text.as_deref().unwrap_or_default().trim();
+    if text.chars().count() > max {
+        return Err(format!("metin {max} karakterden uzun"));
+    }
+    if text.chars().any(char::is_control) {
+        return Err("metinde denetim karakteri var".into());
+    }
+    Ok((!text.is_empty()).then(|| text.to_owned()))
 }
 
 /// A point of the model's image on the screen, or `None` outside it.
@@ -287,6 +345,12 @@ mod tests {
             r#"{"action":"open","app":""}"#,
             r#"{"action":"open","app":"C:\\Windows\\System32\\cmd.exe"}"#,
             r#"{"action":"open","app":"notepad","args":"x"}"#,
+            r#"{"action":"point","x":1}"#,
+            r#"{"action":"point","x":1288,"y":1}"#,
+            r#"{"action":"point","x":1,"y":1,"text":"a\tb"}"#,
+            r#"{"action":"done","answer":"iki\nsatır"}"#,
+            r#"{"action":"done","answer":3}"#,
+            r#"{"action":"done","reason":"x"}"#,
         ] {
             assert!(parse(bad, &FRAME).is_err(), "{bad}");
         }
@@ -297,11 +361,33 @@ mod tests {
         assert!(parse(&long, &FRAME).is_err());
         let fits = format!(r#"{{"action":"type","text":"{}"}}"#, "ş".repeat(MAX_TEXT));
         assert!(parse(&fits, &FRAME).is_ok());
+        let answer = |n| format!(r#"{{"action":"done","answer":"{}"}}"#, "ş".repeat(n));
+        assert!(parse(&answer(MAX_ANSWER), &FRAME).is_ok());
+        assert!(parse(&answer(MAX_ANSWER + 1), &FRAME).is_err());
+        let point = |n| {
+            let text = "ş".repeat(n);
+            format!(r#"{{"action":"point","x":1,"y":1,"text":"{text}"}}"#)
+        };
+        assert!(parse(&point(MAX_LABEL), &FRAME).is_ok());
+        assert!(parse(&point(MAX_LABEL + 1), &FRAME).is_err());
     }
 
     #[test]
     fn good_answers_become_steps() {
-        assert_eq!(parse(r#" {"action":"done"} "#, &FRAME), Ok(Step::Done));
+        for none in [
+            r#" {"action":"done"} "#,
+            r#"{"action":"done","answer":" "}"#,
+            r#"{"action":"done","answer":null}"#,
+        ] {
+            assert_eq!(parse(none, &FRAME), Ok(Step::Done(None)), "{none}");
+        }
+        assert_eq!(
+            parse(
+                r#"{"action":"done","answer":" Disk dolu yazıyor. "}"#,
+                &FRAME
+            ),
+            Ok(Step::Done(Some("Disk dolu yazıyor.".into())))
+        );
         assert_eq!(
             parse(r#"{"action":"open","app":" Not Defteri "}"#, &FRAME),
             Ok(Step::Open("Not Defteri".into()))
@@ -330,6 +416,16 @@ mod tests {
                 notches: -3
             })
         );
+        for (json, text) in [
+            (r#"{"action":"point","x":0,"y":0}"#, None),
+            (r#"{"action":"point","x":0,"y":0,"text":""}"#, None),
+            (
+                r#"{"action":"point","x":0,"y":0,"text":"Kaydet burada"}"#,
+                Some("Kaydet burada".to_owned()),
+            ),
+        ] {
+            assert_eq!(parse(json, &FRAME), Ok(Step::Point { x: 0, y: 0, text }));
+        }
         let Ok(Step::Fail(reason)) = check(
             Action::Fail {
                 reason: "x".repeat(500),
@@ -339,6 +435,13 @@ mod tests {
             panic!()
         };
         assert_eq!(reason.len(), MAX_REASON);
+        assert_eq!(
+            parse(
+                r#"{"action":"fail","reason":"düğme\nyok\u001b[31m"}"#,
+                &FRAME
+            ),
+            Ok(Step::Fail("düğme yok [31m".into()))
+        );
     }
 
     #[test]

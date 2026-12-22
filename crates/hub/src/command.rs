@@ -54,6 +54,10 @@ pub enum Action {
     Search(Site, String),
     /// One of the user's own Spotify playlists, by a name close to this.
     Playlist(String),
+    /// Opens or makes a file or folder; see [`crate::paths`].
+    Path(crate::paths::Wish),
+    /// A question about the weather; see [`crate::weather`].
+    Weather(nyx_weather::Ask),
     Time,
     Stop,
 }
@@ -84,6 +88,7 @@ pub enum Wireless {
 pub enum Site {
     YouTube,
     Spotify,
+    Google,
 }
 
 /// An app of the intent table's `app.open` allowlist and what Windows opens for it.
@@ -111,6 +116,7 @@ const APPS: &[Target] = &[
     app("telegram", "tg:"),
     app("obs", "obs64.exe"),
     app("settings", "ms-settings:"),
+    app("epic", "com.epicgames.launcher:"),
 ];
 
 const fn app(name: &'static str, open: &'static str) -> Target {
@@ -126,6 +132,8 @@ pub fn app_names() -> impl Iterator<Item = &'static str> {
 /// What a match asks for, or the short reason it cannot be done.
 /// The reason a matched command lacks what it needs.
 pub const UNCLEAR: &str = "Bunu anlayamadım.";
+/// "Çalma listemi çal" does not say which one.
+pub const WHICH_LIST: &str = "Hangi çalma listesini çalayım?";
 
 pub fn action(m: &Match) -> Result<Action, &'static str> {
     let text = || match m.slots.get("query") {
@@ -182,11 +190,21 @@ pub fn action(m: &Match) -> Result<Action, &'static str> {
             Action::Open(*target.ok_or("Bu uygulamayı tanımıyorum.")?)
         }
         "youtube.search" => search(Site::YouTube)?,
+        "google.search" => search(Site::Google)?,
         "spotify.play" => search(Site::Spotify)?,
         "spotify.playlist" => match search(Site::Spotify)? {
+            Action::Search(_, name)
+                if ["calma", "muzik"].contains(&nyx_intent::fold(&name).as_str()) =>
+            {
+                return Err(WHICH_LIST);
+            }
             Action::Search(_, name) => Action::Playlist(name),
             _ => return Err(UNCLEAR),
         },
+        "file.open" | "folder.open" | "file.create" | "folder.create" => {
+            let said = query(text().ok_or(UNCLEAR)?).ok_or(UNCLEAR)?;
+            crate::paths::action(&m.intent, said).ok_or(UNCLEAR)?
+        }
         "assistant.time" => Action::Time,
         "assistant.stop" => Action::Stop,
         _ => return Err(UNCLEAR),
@@ -229,6 +247,7 @@ pub fn search_target(site: Site, query: &str) -> String {
             encode(query)
         ),
         Site::Spotify => format!("spotify:search:{}", encode(query)),
+        Site::Google => format!("https://www.google.com/search?q={}", encode(query)),
     }
 }
 
@@ -287,9 +306,7 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
                 // A timer only ever asks: the confirmation must be said by the user.
                 let said = ticket != crate::voice::TIMED;
                 if !may_cut_mic(mic, said, &mut asked, Instant::now()) {
-                    return Ok("Mikrofon Bluetooth'ta olabilir; kapatırsam seni duyamam. \
-                         Yine de kapatmak için yarım dakika içinde yeniden söyle."
-                        .to_owned());
+                    return Ok(BLUETOOTH_WARNING.to_owned());
                 }
             }
             crate::system::set_radio(kind, on)?;
@@ -386,6 +403,8 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
                 Err(why) => Err(why.to_string()),
             }
         }),
+        Action::Path(wish) => later(ticket, move || crate::paths::run(wish, ticket)),
+        Action::Weather(ask) => later(ticket, move || crate::weather::tell(ask)),
         Action::Time => {
             let now = island::clock::now();
             Outcome::Done(format!("Saat {}.", island::clock::hhmm(now)))
@@ -515,6 +534,10 @@ fn failed(app: &App) -> Result<(), String> {
     }
 }
 
+/// The answer of a Bluetooth off that did not run and asks to be said again.
+pub const BLUETOOTH_WARNING: &str = "Mikrofon Bluetooth'ta olabilir; kapatırsam seni duyamam. \
+     Yine de kapatmak için yarım dakika içinde yeniden söyle.";
+
 /// When a Bluetooth off that would cut the microphone was last warned about.
 static BLUETOOTH_ASKED: Mutex<Option<Instant>> = Mutex::new(None);
 /// How long the warning waits for the same command again.
@@ -569,7 +592,10 @@ fn screen(ticket: u64, to: impl Fn(i32) -> i32 + Send + 'static) -> Outcome {
 }
 
 /// Runs `job` on its own thread, which hands the result to the main thread.
-fn later(ticket: u64, job: impl FnOnce() -> Result<String, String> + Send + 'static) -> Outcome {
+pub(crate) fn later(
+    ticket: u64,
+    job: impl FnOnce() -> Result<String, String> + Send + 'static,
+) -> Outcome {
     /// Gives its place back when the thread ends, or when it never starts.
     struct Place;
     impl Drop for Place {
@@ -950,6 +976,10 @@ mod tests {
         assert_eq!(
             search_target(Site::Spotify, "Sezen Aksu"),
             "spotify:search:Sezen%20Aksu"
+        );
+        assert_eq!(
+            search_target(Site::Google, "a&b #c"),
+            "https://www.google.com/search?q=a%26b%20%23c"
         );
         assert_eq!(encode("aZ09-._~"), "aZ09-._~");
     }

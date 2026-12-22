@@ -45,6 +45,8 @@ pub(crate) struct Link {
     strip: Strip,
     /// Failed attempts since the last success or user request.
     pub tries: usize,
+    /// A scan has looked for the device since then.
+    pub hunted: bool,
     queue: VecDeque<Frame>,
     in_flight: Option<(Frame, Instant)>,
     next_write: Option<Instant>,
@@ -66,6 +68,7 @@ impl Link {
             with_response: false,
             strip: Strip::new(None),
             tries: 0,
+            hunted: false,
             queue: VecDeque::new(),
             in_flight: None,
             next_write: None,
@@ -86,6 +89,7 @@ impl Link {
     pub fn want(&mut self) {
         self.wanted = true;
         self.tries = 0;
+        self.hunted = false;
     }
 
     pub fn dialling(&mut self, attempt: u64) {
@@ -107,6 +111,7 @@ impl Link {
             LinkState::Reconnecting
         };
         self.hunting = true;
+        self.hunted = true;
         self.retry_at = Some(self.retry_at.map_or(until, |t| t.max(until)));
     }
 
@@ -124,6 +129,7 @@ impl Link {
         self.firmware = firmware;
         self.with_response = with_response;
         self.tries = 0;
+        self.hunted = false;
     }
 
     pub fn lost(&mut self, reason: String, now: Instant) {

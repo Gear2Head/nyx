@@ -19,6 +19,8 @@ const READY_TIMEOUT: Duration = Duration::from_secs(180);
 const RAM_LIMIT: usize = 8 << 30;
 /// VRAM the context and the image encoder need on top of the files.
 const VRAM_MARGIN: u64 = 1 << 30;
+/// The server listens on this machine, so a connection takes no time or fails.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_RESPONSE: usize = 1 << 20;
 const MAX_BODY: usize = 4 << 20;
 
@@ -283,7 +285,9 @@ impl Server {
                 return Err(format!("llama-server kapandı: {status}"));
             }
             // The exact reply, so another program that grabbed the port is not trusted.
-            if request(self.port, "/health", None, b"", Duration::from_millis(500))
+            let wait = Duration::from_millis(500);
+            if connect(self.port, wait)
+                .and_then(|stream| request(&stream, "/health", None, b"", wait))
                 .is_ok_and(|body| body.trim() == r#"{"status":"ok"}"#)
             {
                 // Its port was free when picked but not held; a program that took it meanwhile
@@ -333,19 +337,36 @@ impl Endpoint {
         }
     }
 
-    /// The model's reply text to an OpenAI-style chat `body`. The port is checked to still be
-    /// the server's right before the key and the screenshot are sent.
-    pub fn chat(&self, body: &[u8], timeout: Duration) -> Result<String, String> {
+    /// A connection for one [`Endpoint::chat`]. Shutting it down from another thread ends that
+    /// request, and the server then stops working on it instead of keeping its only slot busy.
+    /// Share it, do not clone it: Windows may take a cloned handle for not connected yet.
+    pub fn connect(&self) -> Result<TcpStream, String> {
+        connect(self.port, CONNECT_TIMEOUT)
+    }
+
+    /// The model's reply text to an OpenAI-style chat `body` sent over `stream`. The port is
+    /// checked to still be the server's right before the key and the screenshot are sent.
+    pub fn chat(
+        &self,
+        stream: &TcpStream,
+        body: &[u8],
+        timeout: Duration,
+    ) -> Result<String, String> {
         if body.len() > MAX_BODY {
             return Err("istek çok büyük".into());
         }
         self.owned()?;
-        chat_at(self.port, &self.key, body, timeout)
+        chat_over(stream, &self.key, body, timeout)
     }
 }
 
-fn chat_at(port: u16, key: &str, body: &[u8], timeout: Duration) -> Result<String, String> {
-    let reply = request(port, "/v1/chat/completions", Some(key), body, timeout)?;
+fn chat_over(
+    stream: &TcpStream,
+    key: &str,
+    body: &[u8],
+    timeout: Duration,
+) -> Result<String, String> {
+    let reply = request(stream, "/v1/chat/completions", Some(key), body, timeout)?;
     let value: serde_json::Value =
         serde_json::from_str(&reply).map_err(|e| format!("JSON: {e}"))?;
     value["choices"][0]["message"]["content"]
@@ -415,17 +436,20 @@ fn listens(port: u16, pid: u32) -> bool {
     false
 }
 
+fn connect(port: u16, timeout: Duration) -> Result<TcpStream, String> {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    TcpStream::connect_timeout(&address, timeout).map_err(|e| e.to_string())
+}
+
 /// One HTTP/1.1 request to 127.0.0.1: GET for an empty body, else a JSON POST.
 fn request(
-    port: u16,
+    mut stream: &TcpStream,
     path: &str,
     bearer: Option<&str>,
     body: &[u8],
     timeout: Duration,
 ) -> Result<String, String> {
     let io = |e: std::io::Error| e.to_string();
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let mut stream = TcpStream::connect_timeout(&address, timeout).map_err(io)?;
     stream.set_read_timeout(Some(timeout)).map_err(io)?;
     stream.set_write_timeout(Some(timeout)).map_err(io)?;
     let auth = bearer.map_or_else(String::new, |k| format!("Authorization: Bearer {k}\r\n"));
@@ -516,6 +540,36 @@ mod tests {
         ] {
             assert!(reply(bad).is_err());
         }
+    }
+
+    #[test]
+    fn a_server_sees_at_once_that_its_request_was_shut_down() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stream = std::sync::Arc::new(connect(port, CONNECT_TIMEOUT).unwrap());
+        let shared = stream.clone();
+        let (mut server, _) = listener.accept().unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let asked = Instant::now();
+        let asking = std::thread::spawn(move || {
+            chat_over(&shared, "k", b"{}", Duration::from_secs(60)).unwrap_err()
+        });
+        // The whole request is in before it is ended, as when the server works on the answer.
+        let mut got = Vec::new();
+        while !got.ends_with(b"\r\n\r\n{}") {
+            let mut chunk = [0; 1024];
+            let read = server.read(&mut chunk).unwrap();
+            assert_ne!(read, 0);
+            got.extend_from_slice(&chunk[..read]);
+        }
+        stream.shutdown(std::net::Shutdown::Both).unwrap();
+        assert_eq!(server.read(&mut [0; 16]).unwrap(), 0, "the server is told");
+        // It then drops the connection, which ends the asking thread too.
+        drop(server);
+        asking.join().unwrap();
+        assert!(asked.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

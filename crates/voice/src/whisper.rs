@@ -33,8 +33,11 @@ pub const SERVER_GPU: Artifact = Artifact {
     root: None,
 };
 
-/// Speech longer than this is cut; the server never sees more.
-pub const MAX_AUDIO: usize = 15 * 16_000;
+/// Speech longer than this is cut: whisper hears 30 s at once and its server never sees more.
+pub const MAX_AUDIO: usize = 30 * 16_000;
+/// Without timestamps whisper skipped most of 7 in 18 clips of 26 to 28 s; with them it skipped
+/// none. A shorter command never needs them.
+const LONG_AUDIO: usize = 10 * 16_000;
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a finished command waits for a server that is still loading.
 const FINISH_WAIT: Duration = Duration::from_millis(1500);
@@ -48,7 +51,8 @@ const HALLUCINATIONS: [&str; 4] = [
     "abone olmayı unutmayın",
     "bir sonraki videoda görüşmek",
 ];
-/// A warm GPU server answers in about 150 ms; this only catches a hung one.
+/// A warm GPU server answers a command in about 150 ms and 28 s of speech in under 0.8 s; this
+/// only catches a hung one.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(50);
 /// Turbo q8 needs about 1.3 GB of VRAM; with less free, commands stay on Vosk. Whisper on the CPU
@@ -299,7 +303,16 @@ fn multipart(pcm: &[i16]) -> Vec<u8> {
     )
     .into_bytes();
     body.extend_from_slice(&wav(pcm));
-    for (name, value) in [("response_format", "verbose_json"), ("temperature", "0.0")] {
+    let no_timestamps = if pcm.len() > LONG_AUDIO {
+        "false"
+    } else {
+        "true"
+    };
+    for (name, value) in [
+        ("response_format", "verbose_json"),
+        ("temperature", "0.0"),
+        ("no_timestamps", no_timestamps),
+    ] {
         body.extend_from_slice(
             format!(
                 "\r\n--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}"
@@ -433,17 +446,26 @@ fn parse(body: &str) -> Result<Transcript, VoiceError> {
         .ok_or_else(|| fail("yanıtta metin yok"))?
         .trim()
         .to_owned();
-    let segments = value["segments"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let lower = text.replace('I', "ı").replace('İ', "i").to_lowercase();
-    let silent = segments.iter().any(|segment| {
+    let mut segments: Vec<_> = value["segments"].as_array().into_iter().flatten().collect();
+    let invented = |text: &str| {
+        let lower = text.replace('I', "ı").replace('İ', "i").to_lowercase();
+        HALLUCINATIONS.iter().any(|credit| lower.contains(credit))
+    };
+    let silent = |segment: &serde_json::Value| {
         segment["no_speech_prob"]
             .as_f64()
             .is_some_and(|p| p > NO_SPEECH)
-    });
-    if silent || HALLUCINATIONS.iter().any(|credit| lower.contains(credit)) {
+    };
+    if segments.len() > 1 && segments.iter().all(|s| s["text"].is_string()) {
+        // A credit invented for the silence after long speech must not take the speech with it.
+        segments.retain(|s| !silent(s) && !s["text"].as_str().is_some_and(invented));
+        let kept: Vec<_> = segments
+            .iter()
+            .filter_map(|s| s["text"].as_str())
+            .map(str::trim)
+            .collect();
+        text = kept.join(" ");
+    } else if segments.iter().any(|s| silent(s)) || invented(&text) {
         text.clear();
     }
     let probabilities: Vec<f64> = segments
@@ -688,5 +710,27 @@ mod tests {
         );
         let silent = r#"{"text":"Sesi kıs","segments":[{"avg_logprob":0.0,"no_speech_prob":0.9}]}"#;
         assert_eq!(parse(silent).expect("silence").text, "");
+    }
+
+    #[test]
+    fn a_credit_after_long_speech_takes_only_itself() {
+        let long = r#"{"text":" Sesi kıs.\n Müziği aç.\n Hı.\n Altyazı M.K.","segments":[
+            {"text":" Sesi kıs.","avg_logprob":0.0,"no_speech_prob":0.0},
+            {"text":" Müziği aç.","avg_logprob":0.0,"no_speech_prob":0.0},
+            {"text":" Hı.","avg_logprob":-2.0,"no_speech_prob":0.9},
+            {"text":" Altyazı M.K.","avg_logprob":-2.0,"no_speech_prob":0.0}]}"#;
+        let got = parse(long).expect("transcript");
+        assert_eq!(got.text, "Sesi kıs. Müziği aç.");
+        assert!((got.confidence - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn only_long_speech_asks_for_timestamps() {
+        let asks = |samples: usize| {
+            let body = multipart(&vec![0; samples]);
+            String::from_utf8_lossy(&body[body.len() - 80..]).contains("\r\n\r\nfalse\r\n")
+        };
+        assert!(!asks(LONG_AUDIO));
+        assert!(asks(LONG_AUDIO + 1));
     }
 }

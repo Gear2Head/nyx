@@ -275,17 +275,60 @@ fn no_power_on_when_the_setting_is_off() {
     assert_eq!(lock(&rig.core.shared.base).light.power, Some(false));
 }
 
-#[test]
-fn a_reconnect_does_not_switch_the_light_on_again() {
-    let mut rig = power_on_rig(true);
-    first_ready(&mut rig);
+/// Loses the link and returns the frames of the next ready.
+fn reconnect(rig: &mut Rig) -> Vec<[u8; 9]> {
     rig.lose(LAMP);
     rig.run(1100);
     rig.take();
-    rig.run(200);
     rig.answer(LAMP, Some(NO_RESPONSE));
     rig.run(400);
-    assert_eq!(rig.frames(), bytes(&[Frame::clock(WALL.get())]));
+    rig.frames()
+}
+
+/// A rig that switches on at the start, with a dim red light stored.
+fn stored_look_rig() -> Rig {
+    Rig::with(|s| {
+        s.power_on_start = true;
+        s.light.brightness = Some(10);
+        s.light.look = Some(color(255, 47, 0));
+    })
+}
+
+fn stored_look() -> Vec<[u8; 9]> {
+    bytes(&[
+        Frame::clock(WALL.get()),
+        Frame::power(true),
+        Frame::brightness(10),
+        Frame::color(rgb(255, 47, 0)),
+    ])
+}
+
+#[test]
+fn the_first_ready_sends_the_whole_stored_look() {
+    // A strip that lost its supply comes back dark or in its own default.
+    assert_eq!(first_ready(&mut stored_look_rig()), stored_look());
+}
+
+#[test]
+fn a_reconnect_replays_the_look_the_start_switched_on() {
+    let mut rig = stored_look_rig();
+    first_ready(&mut rig);
+    assert_eq!(reconnect(&mut rig), stored_look());
+
+    let mut rig = power_on_rig(true);
+    first_ready(&mut rig);
+    let expected = [Frame::clock(WALL.get()), Frame::power(true)];
+    assert_eq!(reconnect(&mut rig), bytes(&expected));
+}
+
+#[test]
+fn a_light_turned_off_stays_off_on_a_reconnect() {
+    let mut rig = stored_look_rig();
+    first_ready(&mut rig);
+    rig.apply(LightAction::Power { on: false });
+    rig.run(1000);
+    let frames = reconnect(&mut rig);
+    assert!(!frames.contains(Frame::power(true).bytes()), "{frames:?}");
 }
 
 #[test]
@@ -579,9 +622,48 @@ fn a_light_windows_cannot_find_is_scanned_for_once_then_dialled_with_backoff() {
 }
 
 #[test]
+fn a_light_that_first_failed_otherwise_is_still_scanned_for_when_unreachable() {
+    // At the start of the PC the Bluetooth stack may not be up yet.
+    let random = Some(AddressType::Random);
+    let mut rig = Rig::with(|s| s.devices.push(saved_lamp(LAMP, random)));
+    rig.core.connect_known(rig.now);
+    rig.lose(LAMP);
+    rig.run(1100);
+    rig.take();
+    let attempt = rig.attempt(LAMP);
+    rig.event(BleEvent::Lost {
+        address: LAMP,
+        attempt,
+        error: BleError::Unreachable,
+    });
+    assert_eq!(rig.take(), [Call::Disconnect(LAMP), Call::Scan(true)]);
+}
+
+#[test]
+fn an_adapter_missing_at_the_start_is_tried_again_soon() {
+    let mut rig = Rig::connected();
+    let attempt = rig.attempt(LAMP);
+    rig.event(BleEvent::Lost {
+        address: LAMP,
+        attempt,
+        error: BleError::Radio(Radio::NoAdapter),
+    });
+    rig.run(1100);
+    assert!(matches!(rig.take()[..], [_, Call::Connect(LAMP, ..)]));
+}
+
+#[test]
 fn a_missing_adapter_is_rechecked_slowly_and_at_once_when_the_radio_is_back() {
     for radio in [Radio::NoAdapter, Radio::AccessDenied] {
         let mut rig = Rig::connected();
+        // The quick tries of a missing adapter are over.
+        if radio == Radio::NoAdapter {
+            for _ in 0..5 {
+                rig.lose(LAMP);
+                rig.run(15_100);
+            }
+            rig.take();
+        }
         let attempt = rig.attempt(LAMP);
         rig.event(BleEvent::Radio(radio));
         rig.event(BleEvent::Lost {
@@ -774,7 +856,6 @@ fn an_overlay_covers_the_base_and_restores_it_exactly() {
         rig.run(100);
         // Remembered, not sent.
         rig.apply(look);
-        rig.apply(LightAction::Brightness { percent: 25 });
         rig.run(900);
         let sent = rig.frames();
         assert!(
@@ -785,15 +866,61 @@ fn an_overlay_covers_the_base_and_restores_it_exactly() {
         assert!(largest_step(&colors(&sent)) < 0.2);
         assert_eq!(rig.snapshot().overlay, Some(OverlaySource::Game));
 
-        rig.overlay(OverlaySource::Game, None);
-        rig.run(2500);
+        rig.apply(LightAction::Brightness { percent: 25 });
+        rig.run(900);
         let sent = rig.frames();
         let level = sent.iter().rfind(|f| f[2] == 0x01);
         assert_eq!(level, Some(Frame::brightness(25).bytes()));
+
+        rig.overlay(OverlaySource::Game, None);
+        rig.run(2500);
+        let sent = rig.frames();
         let last: Vec<_> = sent.iter().filter(|f| f[2] != 0x01).copied().collect();
         assert_eq!(last[last.len() - restored.len()..], bytes(&restored));
         assert!(rig.core.next_wake(rig.now).is_none_or(|at| at > rig.now));
     }
+}
+
+#[test]
+fn brightness_changed_below_an_overlay_is_applied_at_once() {
+    for source in [OverlaySource::Game, OverlaySource::Audio] {
+        let mut rig = Rig::connected();
+        rig.apply(color(50, 50, 50));
+        rig.apply(LightAction::Brightness { percent: 60 });
+        rig.run(500);
+        rig.overlay(source, Some(RED));
+        rig.run(500);
+        rig.take();
+        rig.apply(LightAction::Brightness { percent: 25 });
+        // The overlay keeps moving while the level does.
+        for i in 0..20 {
+            rig.overlay(source, Some(rgb(255, i * 4, 0)));
+            rig.run(50);
+        }
+        let sent = rig.frames();
+        let level = sent.iter().rfind(|f| f[2] == 0x01);
+        assert_eq!(level, Some(Frame::brightness(25).bytes()), "{source:?}");
+        assert!(colors(&sent).len() >= 10, "{sent:?}");
+    }
+}
+
+#[test]
+fn a_fade_below_an_overlay_does_not_move_its_brightness() {
+    let mut rig = Rig::connected();
+    rig.apply(color(50, 50, 50));
+    rig.apply(LightAction::Brightness { percent: 80 });
+    rig.run(500);
+    rig.overlay(OverlaySource::Audio, Some(RED));
+    rig.run(500);
+    rig.take();
+    rig.apply(LightAction::Fade {
+        color: rgb(0, 0, 255),
+        brightness: 20,
+        seconds: 10,
+    });
+    rig.run(9000);
+    let sent = rig.frames();
+    assert!(sent.iter().all(|f| f[2] != 0x01), "{sent:?}");
 }
 
 #[test]

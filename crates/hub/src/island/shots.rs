@@ -8,7 +8,7 @@ use std::{
 };
 
 use image::{ImageBuffer, Rgba};
-use nyx_light::ui::{Island, IslandWindow, NyxState};
+use nyx_light::ui::{Island, IslandWindow, NyxState, Theme};
 use nyx_mate::{MateState, Tier, ui::MateWindow};
 use slint::{
     Color, ComponentHandle, Image as SlintImage, LogicalPosition, ModelRc, PhysicalSize,
@@ -31,6 +31,7 @@ use super::{
     },
 };
 
+const FORECAST: &str = "Ankara'da bugün parçalı bulutlu, en yüksek 18, en düşük 7 derece. Öğleden sonra hafif yağmur bekleniyor, yağış ihtimali yüzde 60; şemsiyeni almayı unutma. Akşam rüzgâr güneybatıdan saatte 25 kilometre hızla esecek ve gece sis görülebilir. Yarın hava açık, en yüksek 21 derece olacak, hafta sonu ise sıcaklık düşüyor.";
 const PAD: f32 = 16.0;
 const DARK: [u8; 3] = [0x10, 0x10, 0x14];
 const LIGHT: [u8; 3] = [0xD9, 0xDE, 0xE6];
@@ -147,6 +148,23 @@ impl Rig {
         println!("{} {}x{}", file.display(), width, height);
     }
 
+    /// The voice pill, as tall as its text.
+    fn pill(&self, name: &str) {
+        // Without its animations the shot shows where they end.
+        self.window.global::<Theme>().set_calm(true);
+        self.shape(VOICE, 5);
+        let height = self.window.get_pill_height();
+        assert!(
+            height >= VOICE.height && height + 6.0 <= mate::PILL,
+            "{name}: {height}"
+        );
+        let shape = Shape { height, ..VOICE };
+        self.shape(shape, 5);
+        let (w, h) = outline(shape);
+        self.both(name, w, h);
+        self.window.global::<Theme>().set_calm(false);
+    }
+
     fn both(&self, name: &str, w: f32, h: f32) {
         for scale in [1.0, 2.0] {
             self.save(name, w, h, scale, DARK, "dark");
@@ -211,6 +229,7 @@ fn fill(i: &Island<'_>, media: bool) {
     i.set_gpu("%57".into());
     i.set_gpu_level(1);
     i.set_gpu_share(0.57);
+    i.set_gpu_temp("54°".into());
     i.set_can_seek(media);
     i.set_ram("%62".into());
     i.set_ram_level(1);
@@ -279,6 +298,7 @@ fn island_shots() {
             NyxState::Error,
             "Bağlı ışık yok, komut gönderilmedi. Önce ışığını bağla.",
         ),
+        ("very-long", NyxState::Happy, FORECAST),
     ] {
         let i = rig.island();
         i.set_nyx(state);
@@ -289,9 +309,13 @@ fn island_shots() {
             -1.0
         });
         i.set_line(line.into());
+        i.set_typed(if state == NyxState::Thinking {
+            line.trim_end_matches('…').into()
+        } else {
+            line.into()
+        });
         i.set_tick(40);
-        rig.shape(VOICE, 5);
-        rig.both(&format!("voice-pill-{name}"), vw, vh);
+        rig.pill(&format!("voice-pill-{name}"));
         rig.shape(PANEL, 3);
         rig.both(&format!("voice-panel-{name}"), pw, ph);
     }
@@ -300,6 +324,7 @@ fn island_shots() {
     i.set_nyx(NyxState::Listening);
     i.set_listening(true);
     i.set_line("Dinliyorum…".into());
+    i.set_typed("Dinliyorum…".into());
     i.set_mic_level(0.05);
     rig.shape(VOICE, 5);
     rig.both("voice-pill-listening-quiet", vw, vh);
@@ -596,10 +621,12 @@ fn island_shots() {
     let desk = MateWindow::new().unwrap();
     desk.show().unwrap();
     let (dw, dh) = mate::SIZE;
+    desk.set_calm(true);
+    desk.set_ceiling(mate::PILL);
     let heard = "Işıkları mavi yap";
     let long = "Salondaki ışıkları yavaşça mora çevirip parlaklığı yüzde kırka indir ve müziği biraz aç lütfen hemen şimdi";
     for scale in [1.0f32, 1.25, 1.5] {
-        let moments: [(&str, MateState, &str, &str, f32); 7] = [
+        let moments: [(&str, MateState, &str, &str, f32); 8] = [
             ("listening", MateState::Listening, "", "Dinliyorum…", 0.0),
             ("thinking", MateState::Thinking, heard, "Düşünüyorum…", 0.0),
             (
@@ -616,7 +643,8 @@ fn island_shots() {
                 "Anlamadım: «nabıyon»",
                 0.0,
             ),
-            ("long", MateState::Talking, long, long, 0.0),
+            ("long", MateState::Talking, heard, long, 0.0),
+            ("very-long", MateState::Talking, long, FORECAST, 0.0),
             (
                 "falling",
                 MateState::Surprised,
@@ -638,11 +666,50 @@ fn island_shots() {
             desk.set_sheet(sheet);
             desk.set_overlay(state.overlay().into());
             desk.set_anchors(sprite.manifest().clip(state).anchors().into());
-            desk.set_user_text(mate::cut(said, mate::MAX_SAID).into());
-            desk.set_reply_text(mate::cut(reply, mate::MAX_REPLY).into());
+            let columns = mate::columns(scale);
+            desk.set_user_text(mate::wrap(&mate::cut(said, mate::MAX_SAID), columns).into());
+            let reply = match state {
+                MateState::Thinking => reply.trim_end_matches('…'),
+                _ => reply,
+            };
+            desk.set_reply_text(mate::wrap(&mate::cut(reply, mate::MAX_REPLY), columns).into());
+            desk.set_thinking(state == MateState::Thinking);
             desk.set_drop(-lift);
             rig.save(&format!("desk-mate-{name}"), dw, dh, scale, DARK, "dark");
             rig.save(&format!("desk-mate-{name}"), dw, dh, scale, LIGHT, "light");
         }
     }
+
+    // An answer grows from one line to four and goes, with the animations on.
+    desk.set_calm(false);
+    desk.set_user_text("".into());
+    desk.set_reply_text("Işıklar".into());
+    rig.render(dw, dh, 1.0);
+    std::thread::sleep(Duration::from_millis(200));
+    let mut frames = Vec::new();
+    // An animation starts at the last tick.
+    slint::platform::update_timers_and_animations();
+    for text in ["Işıklar\nmaviye\ndöndü ve\nkısıldı", ""] {
+        desk.set_reply_text(text.into());
+        for _ in 0..5 {
+            slint::platform::update_timers_and_animations();
+            frames.push(rig.render(dw, dh, 1.0));
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+    let top =
+        |(w, _, px): &(u32, u32, Vec<Px>)| px.iter().position(|p| p.a > 0).unwrap() as u32 / w;
+    let tops: Vec<u32> = frames.iter().map(top).collect();
+    assert!(
+        tops[0] > tops[4] && tops[..5].is_sorted_by(|a, b| a >= b),
+        "{tops:?}"
+    );
+    assert!(tops[9] > tops[5] && tops[5..].is_sorted(), "{tops:?}");
+    assert!(
+        tops[1..4]
+            .iter()
+            .any(|t| (tops[4] + 1..tops[0]).contains(t)),
+        "{tops:?}"
+    );
+    println!("bubble tops {tops:?}");
 }

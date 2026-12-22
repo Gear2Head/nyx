@@ -10,11 +10,13 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
 
-use crate::action::{Coords, Frame, MAX_SCROLL, MAX_TEXT, image_size};
+use crate::action::{Coords, Frame, MAX_ANSWER, MAX_LABEL, MAX_SCROLL, MAX_TEXT, image_size};
 use crate::server::Model;
 
 /// Steps of earlier answers the model is reminded of.
 const MAX_HISTORY: usize = 15;
+/// Opens the line of a new wish of the user; such a line is never forgotten with the old steps.
+pub const SAID: &str = "the user now says:";
 const JPEG_QUALITY: u8 = 85;
 
 /// The primary monitor's size in physical pixels (the process is DPI aware).
@@ -166,18 +168,21 @@ pub fn request(
          {{\"action\":\"key\",\"combo\":\"ctrl+s\"}} presses a key: enter, tab, backspace, delete, space, up, down, left, right, home, end, pageup, pagedown, f1-f12, a letter or a digit, with up to two of ctrl, shift, alt.\n\
          {{\"action\":\"scroll\",\"x\":X,\"y\":Y,\"dy\":N}} scrolls at a point; N from -{MAX_SCROLL} to {MAX_SCROLL}, positive up, negative down.\n\
          {{\"action\":\"open\",\"app\":\"Notepad\"}} starts an installed app by its Start menu name. To start an app, always use this; never type its name into a window.\n\
-         {{\"action\":\"done\"}} when the goal is reached.\n\
+         {{\"action\":\"point\",\"x\":X,\"y\":Y,\"text\":\"...\"}} only shows the user a place on the screen, with a few optional words in Turkish (at most {MAX_LABEL} characters), and ends the task. Use it when the user asks where something is or wants to be shown how to do it themselves.\n\
+         {{\"action\":\"done\"}} when the goal is reached. When the goal is a question about what is on the screen, do not act: answer it with {{\"action\":\"done\",\"answer\":\"...\"}}, a short answer in Turkish on one line (at most {MAX_ANSWER} characters).\n\
          {{\"action\":\"fail\",\"reason\":\"...\"}} when it cannot be reached.\n\
+         When a step below is something the user now says, it changes the goal: follow it.\n\
          {points}"
     );
     let start = history.len().saturating_sub(MAX_HISTORY);
     let steps = if history.is_empty() {
         "No steps yet.".to_owned()
     } else {
-        history[start..]
+        history
             .iter()
             .enumerate()
-            .map(|(i, s)| format!("{}. {s}", start + i + 1))
+            .filter(|(i, s)| *i >= start || s.starts_with(SAID))
+            .map(|(i, s)| format!("{}. {s}", i + 1))
             .collect::<Vec<_>>()
             .join("\n")
     };
@@ -191,14 +196,22 @@ pub fn request(
         }
         json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false})
     };
+    // The same with one more property that may be left out.
+    let with = |mut object: serde_json::Value, key: &str, value: serde_json::Value| {
+        object["properties"][key] = value;
+        object
+    };
     let text = json!({"type": "string", "maxLength": MAX_TEXT});
+    let answer = json!({"type": "string", "maxLength": MAX_ANSWER});
+    let label = json!({"type": "string", "maxLength": MAX_LABEL});
     let schema = json!({"anyOf": [
         only("click", json!({"x": point, "y": point})),
         only("type", json!({"text": text})),
         only("key", json!({"combo": {"type": "string", "maxLength": 32}})),
         only("scroll", json!({"x": point, "y": point, "dy": {"type": "integer"}})),
         only("open", json!({"app": {"type": "string", "maxLength": crate::apps::MAX_NAME}})),
-        only("done", json!({})),
+        with(only("point", json!({"x": point, "y": point})), "text", label),
+        with(only("done", json!({})), "answer", answer),
         only("fail", json!({"reason": text})),
     ]});
     json!({
@@ -277,5 +290,40 @@ mod tests {
                 .contains("1288x728")
         );
         assert!(body.contains("data:image/jpeg;base64,/9j/"));
+    }
+
+    #[test]
+    fn a_new_wish_outlasts_the_steps_after_it() {
+        let model = crate::server::model("holo2").unwrap();
+        let (jpeg, frame) = prepare(&RgbImage::new(64, 64), model.coords).unwrap();
+        let mut history = vec!["adım1".to_owned(), format!("{SAID} \"Paint'i aç\"")];
+        history.extend((3..=30).map(|i| format!("adım{i}")));
+        let body = request(&model, "Not Defteri'ni aç", &history, &jpeg, &frame);
+        let body = String::from_utf8(body).unwrap();
+        assert!(body.contains("2. the user now says: "));
+        assert!(body.contains("16. adım16") && body.contains("30. adım30"));
+        assert!(!body.contains("1. adım1\\n") && !body.contains("15. adım15"));
+    }
+
+    #[test]
+    fn the_schema_lets_an_answer_and_a_point_s_text_be_left_out() {
+        let model = crate::server::model("holo2").unwrap();
+        let (jpeg, frame) = prepare(&RgbImage::new(64, 64), model.coords).unwrap();
+        let body = request(&model, "ekranda ne yazıyor", &[], &jpeg, &frame);
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let kinds = &value["response_format"]["json_schema"]["schema"]["anyOf"];
+        let kind = |name: &str| {
+            let kinds = kinds.as_array().unwrap();
+            let found = kinds
+                .iter()
+                .find(|k| k["properties"]["action"]["const"] == name);
+            found.unwrap().clone()
+        };
+        let done = kind("done");
+        assert_eq!(done["properties"]["answer"]["maxLength"], MAX_ANSWER);
+        assert_eq!(done["required"], json!(["action"]));
+        let point = kind("point");
+        assert_eq!(point["properties"]["text"]["maxLength"], MAX_LABEL);
+        assert_eq!(point["required"], json!(["action", "x", "y"]));
     }
 }

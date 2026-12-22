@@ -4,7 +4,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::analyzer::AudioFrame;
 use crate::live::{Live, Setting};
 
-const STEP_COOLDOWN: f64 = 0.24;
+/// Keeps the steps within three flashes a second.
+const STEP_COOLDOWN: f64 = 0.36;
 const MAX_PALETTE: usize = 16;
 
 /// Ready palettes, the first one is the default. Neighbours differ enough to mark a new section.
@@ -163,7 +164,12 @@ impl ReactiveMapper {
         let gain = 0.5 + self.config.sensitivity * 1.5;
         // Silence takes the same way as sound, so the last note fades out.
         let heard = |value: f32| if f.silent { 0.0 } else { value };
-        let boost = |value: f32| (heard(value) * gain).clamp(0.0, 1.0);
+        // A gain above 1 bends the levels up instead of cutting them off, so that loud ones still
+        // differ: 0 stays 0 and 1 stays 1.
+        let boost = |value: f32| {
+            let x = heard(value).clamp(0.0, 1.0);
+            gain * x / (1.0 + (gain - 1.0).max(0.0) * x)
+        };
         let onset = f.onset && !f.silent;
         let (attack, _) = self.times();
         self.tint.step(self.palette_color(), 0.65 / attack, dt);
@@ -436,6 +442,49 @@ mod tests {
             }
         }
         assert!((2..=6).contains(&changes), "{changes}");
+    }
+
+    #[test]
+    fn a_kick_stays_visible_at_full_sensitivity() {
+        let mut m = mapper(Reaction::BassBrightness, &[[255; 3]]);
+        m.config.sensitivity = 1.0;
+        // 130 BPM: the bass is 0.95 for the four blocks of a kick and 0.55 between kicks.
+        let per_beat = (60.0 / 130.0 / DT) as usize;
+        let seen: Vec<f32> = (0..400)
+            .map(|i| {
+                let level = if i % per_beat < 4 { 0.95 } else { 0.55 };
+                perceived(m.map(&bass(level), DT))[0]
+            })
+            .collect();
+        let tail = &seen[200..];
+        let low = tail.iter().copied().fold(1.0, f32::min);
+        let high = tail.iter().copied().fold(0.0, f32::max);
+        assert!(high - low > 0.1, "{low} {high}");
+        // High sensitivity still lifts what is quiet.
+        let mut quiet = mapper(Reaction::BassBrightness, &[[255; 3]]);
+        quiet.config.sensitivity = 1.0;
+        for _ in 0..100 {
+            quiet.map(&bass(0.2), DT);
+        }
+        assert!(quiet.level > 0.3, "{}", quiet.level);
+    }
+
+    #[test]
+    fn beat_colour_steps_never_exceed_three_a_second() {
+        let mut m = mapper(Reaction::BeatStep, &[[255, 0, 0], [0, 255, 0], [0, 0, 255]]);
+        let mut steps = 0;
+        for i in 0..430 {
+            let frame = AudioFrame {
+                onset: true,
+                time: f64::from(i) * f64::from(DT),
+                ..AudioFrame::default()
+            };
+            let before = m.palette_index;
+            m.map(&frame, DT);
+            steps += usize::from(m.palette_index != before);
+        }
+        // Ten seconds.
+        assert!(steps <= 28, "{steps}");
     }
 
     #[test]

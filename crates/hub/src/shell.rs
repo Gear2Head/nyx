@@ -15,7 +15,7 @@ use crate::{
     settings::{self, Skin, Source},
     site, speech, spotify,
     tray::{Checks, Command},
-    voice, win,
+    voice, watch, weather, win,
 };
 
 pub const LIGHT_PAGE: i32 = 1;
@@ -158,7 +158,27 @@ fn bind(window: &AppWindow) {
     hub.on_download_voice(voice::download);
     crate::kubra::bind(&window.global::<Kubra>());
     hub.on_set_memory(voice::set_memory);
-    hub.on_clear_memory(crate::memory::forget_all);
+    hub.on_clear_memory(voice::forget_memory);
+    let weak = window.as_weak();
+    let alerts = move |edit: &dyn Fn(&mut watch::Alerts)| {
+        let result = watch::change(edit);
+        let Some(window) = weak.upgrade() else { return };
+        let hub = window.global::<Hub>();
+        show_alerts(&hub);
+        hub.set_alerts_note(result.err().unwrap_or_default().into());
+    };
+    let change = alerts.clone();
+    hub.on_set_alerts(move |on| change(&|a| a.on = on));
+    let change = alerts.clone();
+    hub.on_set_quiet(move |on| change(&|a| a.quiet = on));
+    hub.on_set_alert_limits(move |from, to, per_day| {
+        // The sliders stay inside these; a bad value only rounds to an edge.
+        alerts(&|a| {
+            a.from = from.clamp(0, 23) as u8;
+            a.to = to.clamp(0, 23) as u8;
+            a.per_day = per_day.clamp(1, i32::from(watch::MAX_PER_DAY)) as u8;
+        });
+    });
     hub.on_set_command_log(voice::set_command_log);
     hub.on_clear_command_log(|| {
         voice::clear_command_log();
@@ -231,6 +251,37 @@ fn bind(window: &AppWindow) {
     // Both report back through voice_changed, which shows the page again.
     hub.on_set_cloud(voice::set_cloud);
     hub.on_sign_in(|index| cloud::sign_in(cloud::Provider::from_index(index)));
+    hub.set_city(weather::city().into());
+    show_folders(&hub, "");
+    let weak = window.as_weak();
+    hub.on_add_folder(move |text| {
+        let note = crate::paths::with_root(crate::paths::roots(), &text).and_then(keep_folders);
+        if let Some(window) = weak.upgrade() {
+            show_folders(
+                &window.global::<Hub>(),
+                note.as_ref().err().map_or("", String::as_str),
+            );
+        }
+        note.is_ok()
+    });
+    let weak = window.as_weak();
+    hub.on_remove_folder(move |path| {
+        let mut folders = crate::paths::roots();
+        folders.retain(|folder| folder.to_string_lossy() != path.as_str());
+        let note = keep_folders(folders).err().unwrap_or_default();
+        if let Some(window) = weak.upgrade() {
+            show_folders(&window.global::<Hub>(), &note);
+        }
+    });
+    let weak = window.as_weak();
+    hub.on_set_city(move |text| {
+        let note = keep_city(&text).err().unwrap_or_default();
+        if let Some(window) = weak.upgrade() {
+            let hub = window.global::<Hub>();
+            hub.set_city(weather::city().into());
+            hub.set_city_note(note.into());
+        }
+    });
     show_sites(&hub, "");
     let weak = window.as_weak();
     hub.on_add_site(move |name, link| {
@@ -463,7 +514,17 @@ fn show_clip(hub: &Hub) {
     hub.set_clip_note(s.note.into());
 }
 
+fn show_alerts(hub: &Hub) {
+    let alerts = watch::alerts();
+    hub.set_alerts(alerts.on);
+    hub.set_quiet(alerts.quiet);
+    hub.set_quiet_from(alerts.from.into());
+    hub.set_quiet_to(alerts.to.into());
+    hub.set_alerts_per_day(alerts.per_day.into());
+}
+
 fn show_voice(hub: &Hub) {
+    show_alerts(hub);
     hub.set_voice(voice::enabled());
     hub.set_voice_hotkey(voice::HOTKEY.into());
     hub.set_voice_status(voice::status().into());
@@ -517,6 +578,35 @@ fn show_sites(hub: &Hub, note: &str) {
         .collect();
     hub.set_sites(ModelRc::new(VecModel::from(rows)));
     hub.set_sites_note(note.into());
+}
+
+fn show_folders(hub: &Hub, note: &str) {
+    let rows: Vec<slint::SharedString> = crate::paths::roots()
+        .iter()
+        .map(|folder| folder.to_string_lossy().as_ref().into())
+        .collect();
+    hub.set_folders(ModelRc::new(VecModel::from(rows)));
+    hub.set_folders_note(note.into());
+}
+
+/// Keeps the folders of file commands for the next start, then uses them, as [`keep_sites`].
+fn keep_folders(folders: Vec<std::path::PathBuf>) -> Result<(), String> {
+    island::write(|prefs| prefs.folders = folders.clone())
+        .map_err(|e| format!("Klasörler kaydedilemedi ({e}), değişiklik yapılmadı."))?;
+    crate::paths::set_roots(folders);
+    Ok(())
+}
+
+/// Keeps the city of the weather for the next start, then uses it, as [`keep_sites`].
+fn keep_city(text: &str) -> Result<(), String> {
+    let city = text.trim().to_owned();
+    if !city.is_empty() && !nyx_weather::valid(&city) {
+        return Err("Şehir adı geçersiz.".into());
+    }
+    island::write(|prefs| prefs.city = city.clone())
+        .map_err(|e| format!("Şehir kaydedilemedi ({e}), değişiklik yapılmadı."))?;
+    weather::set_city(city);
+    Ok(())
 }
 
 /// Keeps `sites` for the next start, then spoken commands use them; one that is not kept

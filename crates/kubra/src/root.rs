@@ -89,23 +89,33 @@ fn on_disk(path: &Path) -> bool {
         && matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
 }
 
-/// The real path of `rel` inside `root`. `rel` may only hold plain names split by `\` or `/`;
-/// the path must exist and, after every link and junction, stay inside the real root.
-pub fn confine(root: &Path, rel: &str) -> Result<PathBuf, String> {
-    let root = real_root(root)?;
+/// The plain names `rel` holds, split by `\` or `/`; refuses `..`, drive, UNC, device and stream
+/// paths, and names Windows reads as another one.
+pub fn names(rel: &str) -> Result<Vec<&str>, String> {
     let rel = rel.trim();
     let bad = |c: char| c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|');
     if rel.chars().count() > MAX_REL || rel.chars().any(bad) || rel.starts_with(['\\', '/']) {
         return Err("Bu yol kabul edilmez.".into());
     }
-    let mut joined = root.clone();
-    for part in rel.split(['\\', '/']).filter(|part| !part.is_empty()) {
-        // Windows drops trailing dots and spaces, so "a." would reach "a"; names are taken as is.
-        if part == "." || part == ".." || part.ends_with(['.', ' ']) || reserved(part) {
-            return Err("Bu yol kabul edilmez.".into());
-        }
-        joined.push(part);
+    let parts: Vec<&str> = rel
+        .split(['\\', '/'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    // Windows drops trailing dots and spaces, so "a." would reach "a"; names are taken as is.
+    let odd =
+        |part: &&str| *part == "." || *part == ".." || part.ends_with(['.', ' ']) || reserved(part);
+    if parts.iter().any(odd) {
+        return Err("Bu yol kabul edilmez.".into());
     }
+    Ok(parts)
+}
+
+/// The real path of `rel` inside `root`. `rel` may only hold plain names, see [`names`]; the
+/// path must exist and, after every link and junction, stay inside the real root.
+pub fn confine(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let root = real_root(root)?;
+    let mut joined = root.clone();
+    joined.extend(names(rel)?);
     let real = fs::canonicalize(&joined).map_err(|_| "Kök klasörde bulunamadı.".to_owned())?;
     if !inside(&root, &real) {
         return Err("Kök klasörün dışına çıkılamaz.".into());
@@ -164,9 +174,16 @@ fn reserved(part: &str) -> bool {
     matches!(
         stem.as_str(),
         "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || (stem.len() == 4
-        && (stem.starts_with("COM") || stem.starts_with("LPT"))
-        && stem.as_bytes()[3].is_ascii_digit())
+    ) || stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        // Windows takes the superscript digits for ports too.
+        .is_some_and(|n| {
+            let mut n = n.chars();
+            n.next()
+                .is_some_and(|c| c.is_ascii_digit() || matches!(c, '¹' | '²' | '³'))
+                && n.next().is_none()
+        })
 }
 
 /// `path` as the user sees it: relative to the root, or the root's own name.
@@ -392,6 +409,7 @@ mod tests {
             "CON",
             "nul.txt",
             "COM1",
+            "lpt².txt",
             "Raporlar.",
             "Raporlar \\rapor.pdf",
             "a\u{0}b",

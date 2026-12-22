@@ -26,11 +26,17 @@ const DARK_VALUE: f32 = 0.02;
 const BLACK: u8 = 12;
 /// The light is full from this mean level on.
 const FULL_AT: f32 = 0.6;
-/// Warm white of about 3000 K, which the desktop rests in while the screen is dark. Pale enough
+/// Warm white of about 3000 K, which the desktop rests in while the screen is dark and grey. Pale enough
 /// that a strip dimmed far raises all its channels instead of showing red alone.
 const WARM: [f32; 3] = [1.0, 0.7, 0.5];
 /// Level of the light below which the desktop gives the warm rest, and from which none of it.
 const DIM: (f32, f32) = (0.15, 0.3);
+/// Share of colour and mean level from which a dark picture rests in its own colour, and from
+/// which fully. Below the first are greys, below the second black with noise.
+const REST_COLOUR: (f32, f32) = (0.2, 0.45);
+const REST_VALUE: (f32, f32) = (0.05, 0.15);
+/// Stronger colours rest paler, so that a strip dimmed far raises all its channels.
+const REST_SATURATION: f32 = 0.7;
 /// The brightest share of a picture, which may be hands, a weapon or a lamp in a dark room.
 const LIT_PART: f32 = 0.25;
 
@@ -254,11 +260,14 @@ impl AmbientPicker {
         } else {
             0.0
         };
+        let coloured = ramp(REST_COLOUR, colour) * ramp(REST_VALUE, value / weights);
         let channel = |n: f32, warm: f32| {
             let k = (n + hue / 60.0).rem_euclid(6.0);
             let off = k.min(4.0 - k).clamp(0.0, 1.0);
             let own = level * (1.0 - saturation * off);
-            (255.0 * (own + rest * (warm * DIM.0 - own))).round() as u8
+            let dim = 1.0 - saturation.min(REST_SATURATION) * off;
+            let at_rest = (warm + coloured * (dim - warm)) * DIM.0;
+            (255.0 * (own + rest * (at_rest - own))).round() as u8
         };
         [
             channel(5.0, WARM[0]),
@@ -430,6 +439,31 @@ mod tests {
                 "{before:?} {now:?}"
             );
             before = now;
+        }
+    }
+
+    #[test]
+    fn a_dark_picture_of_a_clear_colour_rests_in_that_colour() {
+        for (color, want) in [([24, 34, 62], 224.0), ([55, 15, 15], 0.0)] {
+            let light = desk(&scene(|_, _| color));
+            let (hue, _, level) = look(light);
+            assert!(turn(hue, want).abs() < 12.0, "{color:?} {light:?}");
+            assert!((30..=45).contains(&level), "dim: {light:?}");
+            // A strip dimmed far must still show more than one channel.
+            assert!(light.iter().all(|&c| c >= 9), "{light:?}");
+        }
+        // From black to the dark colour, and on to a lit one, the light changes without a jump.
+        for full in [[24, 34, 62], [55, 15, 15]] {
+            let mut before = desk(&scene(|_, _| [0; 3]));
+            for step in 1..=200u32 {
+                let color = full.map(|c: u32| (c * step / 60).min(255) as u8);
+                let now = desk(&scene(|_, _| color));
+                assert!(
+                    (0..3).all(|i| now[i].abs_diff(before[i]) <= 8),
+                    "{color:?} {before:?} {now:?}"
+                );
+                before = now;
+            }
         }
     }
 

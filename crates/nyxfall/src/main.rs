@@ -1,5 +1,6 @@
 //! Nyxfall: a local vision model clicks and types on the screen toward one goal, step by step,
-//! with a calm glow at the screen's edges while it works. Esc or moving the mouse stops it at once.
+//! with a calm glow at the screen's edges while it works. Esc stops it at once; the user's own mouse
+//! or keys pause it until they are left alone.
 //!
 //! ```text
 //! nyxfall.exe "<hedef>" [--model holo2|uitars|qwen]
@@ -19,6 +20,7 @@ mod overlay;
 mod run;
 mod screen;
 mod server;
+mod settle;
 mod token;
 
 use std::process::ExitCode;

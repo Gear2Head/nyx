@@ -18,6 +18,9 @@ export component MateWindow inherits Window {
     in property <MateAnchors> anchors <=> mate.anchors;
     in property <string> user-text <=> mate.user-text;
     in property <string> reply-text <=> mate.reply-text;
+    in property <bool> thinking <=> mate.thinking;
+    in property <bool> calm <=> mate.calm;
+    in property <length> ceiling <=> mate.ceiling;
     callback clicked <=> mate.clicked;
     callback grabbed <=> mate.grabbed;
     callback dragged <=> mate.dragged;

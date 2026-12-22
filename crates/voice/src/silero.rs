@@ -25,7 +25,7 @@ pub const MODEL: Artifact = Artifact {
     root: None,
 };
 
-/// Silence that ends a command; measured 0.3 s gives about 330 ms end-of-speech delay with no false cuts.
+/// Silence that ends speech, and with it a whole command; measured 0.3 s gives about 330 ms end-of-speech delay with no false cuts.
 const MIN_SILENCE: f32 = 0.3;
 
 #[derive(Debug, Clone)]

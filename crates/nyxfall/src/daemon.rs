@@ -430,12 +430,7 @@ fn serve_one(
         overlay.end();
         Ok(end)
     })();
-    let (ok, message) = match end {
-        Ok(End::Done) => (true, "Hedefe ulaşıldı.".to_owned()),
-        Ok(End::Failed(why)) => (false, format!("Başarısız: {why}")),
-        Ok(End::Stopped(why)) => (false, format!("Durduruldu: {why}")),
-        Err(why) => (false, format!("Başarısız: {why}")),
-    };
+    let (ok, message) = end.unwrap_or_else(End::Failed).told();
     send(Line::End { ok, message });
     false
 }
@@ -482,6 +477,10 @@ impl<F: FnMut(Line)> run::Host for Console<'_, F> {
             crate::action::LIMITS.steps
         ));
         (self.send)(Line::Say(format!("{n}. {text}")));
+    }
+
+    fn note(&mut self, text: &str) {
+        (self.send)(Line::Say(text.to_owned()));
     }
 
     fn approve(&mut self, question: &str) -> bool {

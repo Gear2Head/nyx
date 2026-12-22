@@ -17,6 +17,7 @@ mod rest;
 mod shots;
 mod spring;
 pub mod system;
+mod typing;
 pub mod volume;
 
 use std::{
@@ -59,6 +60,7 @@ use spring::{
     Shape, VOICE,
 };
 use system::Sampler;
+use typing::Typing;
 use volume::{Heard, Volume};
 
 /// One mixer row as the island shows it: muted, the app's name and its volume.
@@ -181,6 +183,8 @@ struct Live {
     meter: RefCell<Option<Meter>>,
     level: Cell<f32>,
     reveal: Cell<Option<Reveal>>,
+    /// The voice pill's line as it is written, on the pulse.
+    typing: RefCell<Typing>,
     /// The view the island is on its way to; `Island.view` lags while the old content fades.
     heading: Cell<i32>,
     /// The panel shows the system details.
@@ -365,6 +369,7 @@ fn create() -> Result<(), String> {
         meter: RefCell::new(None),
         level: Cell::new(0.0),
         reveal: Cell::new(None),
+        typing: RefCell::new(Typing::new(String::new(), Instant::now())),
         heading: Cell::new(0),
         tall: Cell::new(false),
         leaning: Cell::new(false),
@@ -607,6 +612,46 @@ fn shape(view: IslandState, tall: bool) -> Shape {
     }
 }
 
+/// The shape `view` takes with what it shows now: the voice pill is as tall as its text.
+fn wanted(live: &Live, view: IslandState) -> Shape {
+    let tall = view == IslandState::Panel && live.tall.get();
+    let mut shape = shape(view, tall);
+    if view == IslandState::Live {
+        shape.height = live.window.get_pill_height();
+    }
+    shape
+}
+
+/// Writes the voice pill's line on, and grows the pill with it. Answers whether more comes.
+fn write_line(live: &Live) -> bool {
+    let typing = live.typing.borrow();
+    let (text, more) = typing.shown(Instant::now());
+    let island = live.window.global::<Island>();
+    if island.get_typed() != text {
+        island.set_typed(text.into());
+    }
+    let pill = index(IslandState::Live);
+    let mut motion = live.motion.get();
+    let target = wanted(live, IslandState::Live);
+    let resting = live.heading.get() == pill && live.fade.get().is_none() && !front::covered();
+    if resting && motion.target() != target {
+        motion.aim(target, target.height > motion.shape().height);
+        if live.calm {
+            motion.snap();
+        }
+        live.motion.set(motion);
+        show_shape(live);
+        live.last_frame.set(Instant::now());
+        live.layered.frames(true);
+    }
+    more
+}
+
+/// How long the voice pill needs to write `line` and have it read.
+pub fn reading(line: &str) -> Duration {
+    typing::reading(line.chars().count().try_into().unwrap_or(u32::MAX))
+}
+
 /// The view's number in `Island.view`.
 fn index(view: IslandState) -> i32 {
     match view {
@@ -799,7 +844,7 @@ fn fold(live: &Live, open: bool) {
     island.set_strip(!open);
     live.layered.take_escape(open);
     let mut motion = live.motion.get();
-    motion.aim(shape(target, live.tall.get()), open);
+    motion.aim(wanted(live, target), open);
     if live.calm {
         live.fade.set(Some(Fade {
             start: Instant::now(),
@@ -842,7 +887,7 @@ fn rest_changed(live: &Live) {
     // Hidden for a full-screen app, nothing is seen: land at once, with no frames and no paint.
     if front::covered() {
         let mut motion = live.motion.get();
-        motion.aim(shape(target, false), false);
+        motion.aim(wanted(live, target), false);
         motion.snap();
         live.motion.set(motion);
         live.reveal.set(None);
@@ -860,8 +905,8 @@ fn rest_changed(live: &Live) {
         show_view(live, index(target));
     }
     let mut motion = live.motion.get();
-    let grows = shape(target, false).width > motion.shape().width;
-    motion.aim(shape(target, false), grows);
+    let wanted = wanted(live, target);
+    motion.aim(wanted, wanted.width > motion.shape().width);
     if live.calm {
         motion.snap();
     }
@@ -907,7 +952,7 @@ fn frame(live: &Live) -> bool {
             if fade.closing {
                 // What rests may have changed while the panel faded.
                 let target = view(live);
-                motion.aim(shape(target, false), false);
+                motion.aim(wanted(live, target), false);
                 motion.snap();
                 live.heading.set(index(target));
                 island.set_view(index(target));
@@ -1023,7 +1068,9 @@ fn schedule(live: &Live) {
     // Reduced motion stops the pulse, except for the mouths that follow Nyx's voice and the bars
     // that follow the microphone.
     let voiced = matches!(island.get_nyx(), NyxState::Speaking | NyxState::Listening);
-    let animate = (!live.calm || voiced)
+    // The voice pill writes its line on the pulse too.
+    let writing = shown == IslandState::Live && write_line(live);
+    let animate = (!live.calm || voiced || writing)
         && (matches!(shown, IslandState::Panel | IslandState::Live)
             || (shown == IslandState::Music && playing));
     if live.pulse_on.replace(animate) != animate {
@@ -1161,6 +1208,10 @@ fn pulse(live: &Live) {
         sprite.speak(voice);
     }
     let shown = view(live);
+    if shown == IslandState::Live && !write_line(live) && live.calm {
+        // Reduced motion needs no more pulses once the line is written.
+        schedule(live);
+    }
     let drowsy = shown == IslandState::Panel && live.last_input.get().elapsed() >= DROWSY;
     if island.get_drowsy() != drowsy {
         island.set_drowsy(drowsy);
@@ -1181,6 +1232,8 @@ fn sample(live: &Live) {
     island.set_gpu(system::percent(now.gpu).into());
     island.set_gpu_level(system::level(now.gpu));
     island.set_gpu_share(now.gpu.unwrap_or(0.0) / 100.0);
+    let heat = crate::nvidia::temperature().map(|c| format!("{c}°"));
+    island.set_gpu_temp(heat.unwrap_or_default().into());
     island.set_ghz(system::ghz(now.ghz).into());
     let ram = system::share(now.ram);
     island.set_ram(system::percent(ram).into());
@@ -1365,6 +1418,16 @@ pub fn voice(state: NyxState, line: &str) {
             -1.0
         });
         island.set_line(line.into());
+        // Gone idle, the pill keeps its words while it fades out.
+        if state != NyxState::Idle {
+            let mut line = mate::cut(line, mate::MAX_REPLY);
+            // The pill's moving dots stand for these.
+            if state == NyxState::Thinking && line.ends_with('…') {
+                line.pop();
+            }
+            live.typing.borrow_mut().set(line, Instant::now());
+            write_line(live);
+        }
         let mut rest = live.rest.get();
         rest.voice(state != NyxState::Idle);
         live.rest.set(rest);

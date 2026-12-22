@@ -1,12 +1,13 @@
 use std::collections::VecDeque;
 use std::mem;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::capture::{self, Signal};
+use crate::endpoint::{Complete, Decoding, Early};
 use crate::gate::{self, FRAME, Gate, HANGOVER_FRAMES, Vad};
 use crate::seda::Seda;
 use crate::silero;
@@ -19,7 +20,9 @@ const SAMPLES_PER_MS: usize = 16;
 const SAMPLES_PER_SEC: f64 = 16_000.0;
 const PREROLL: usize = 15;
 const MAX_UTTERANCE: usize = 8_000 * SAMPLES_PER_MS;
-const WAIT_FOR_COMMAND: Duration = Duration::from_secs(4);
+pub(crate) const WAIT_FOR_COMMAND: Duration = Duration::from_secs(4);
+/// Audio kept from before a listen's speech is noticed, so its first syllable is not lost.
+const LEAD: usize = 1_000 * SAMPLES_PER_MS;
 /// Speech left after the wake word beyond the gate's hangover means the command was said in the same breath.
 const SAME_BREATH: usize = HANGOVER_FRAMES * FRAME + 250 * SAMPLES_PER_MS;
 const MAX_PHRASES: usize = 4096;
@@ -207,16 +210,24 @@ fn failed_again(failures: &mut u32, rebuild_after: u32) -> (bool, bool) {
 /// loads on its first command and unloads when idle.
 struct Transcriber {
     config: CommandAsr,
-    server: Server,
+    /// Shared with the one background decoding of a command. A cancelled command leaves its own
+    /// running, for seconds when the server hangs, so only a command's end waits for it.
+    decoders: Arc<Mutex<Decoders>>,
     vad: Option<silero::Vad>,
     /// Silero failed to load; retried after the next idle unload.
     vad_failed: bool,
     /// A Silero load failure is reported once per run.
     vad_warned: bool,
     last_used: Instant,
+}
+
+/// What turns a command's audio into text.
+struct Decoders {
+    server: Server,
     /// One warning per run of server failures, so a missing server does not flood the log.
     warned: bool,
     seda: SedaState,
+    seda_paths: crate::SedaPaths,
     seda_used: Instant,
 }
 
@@ -232,34 +243,55 @@ enum SedaState {
 impl Transcriber {
     fn new(config: CommandAsr) -> Self {
         Self {
-            server: Server::new(config.whisper.clone(), config.gpu),
+            decoders: Arc::new(Mutex::new(Decoders {
+                server: Server::new(config.whisper.clone(), config.gpu),
+                warned: false,
+                seda: SedaState::Off,
+                seda_paths: config.seda.clone(),
+                seda_used: Instant::now(),
+            })),
             config,
             vad: None,
             vad_failed: false,
             vad_warned: false,
             last_used: Instant::now(),
-            warned: false,
-            seda: SedaState::Off,
-            seda_used: Instant::now(),
         }
     }
 
-    fn warn(&mut self, error: VoiceError, events: &Sender<Event>) {
-        if !self.warned {
-            self.warned = true;
-            let _ = events.send(Event::Error(error));
-        }
+    /// Waits for a decoding still under way.
+    fn decoders(&self) -> MutexGuard<'_, Decoders> {
+        let mut decoders = lock(&self.decoders);
+        decoders.switch_gpu(self.config.gpu);
+        decoders
+    }
+
+    /// `None` while a decoding is under way.
+    fn free_decoders(&self) -> Option<MutexGuard<'_, Decoders>> {
+        let mut decoders = match self.decoders.try_lock() {
+            Ok(decoders) => decoders,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        decoders.switch_gpu(self.config.gpu);
+        Some(decoders)
+    }
+
+    /// Whether a background decoding is alive: its thread holds the only other handle.
+    fn decoding(&self) -> bool {
+        Arc::strong_count(&self.decoders) > 1
+    }
+
+    /// Takes hold at once, or when a decoding under way is done.
+    fn switch_gpu(&mut self, gpu: bool) {
+        self.config.gpu = gpu;
+        drop(self.free_decoders());
     }
 
     /// Starts loading the server and readies the VAD as a command begins.
     fn begin(&mut self, events: &Sender<Event>) {
         self.last_used = Instant::now();
-        if let Err(error) = self.server.warm() {
-            self.warn(error, events);
-        }
-        // Whisper will not hear this command, so seda gets the time the user speaks to load.
-        if !self.server.running() {
-            self.warm_seda(events);
+        if let Some(mut decoders) = self.free_decoders() {
+            decoders.begin(events);
         }
         match &mut self.vad {
             Some(vad) => vad.reset(),
@@ -278,25 +310,101 @@ impl Transcriber {
     }
 
     fn unload_idle(&mut self, events: &Sender<Event>) {
-        let now = Instant::now();
-        // A load no command waited for would otherwise hold its memory until the next command.
-        self.settle_seda(events);
-        self.server.unload_after(self.config.idle_unload);
-        if idle(self.last_used, now, self.config.idle_unload) {
+        if let Some(mut decoders) = self.free_decoders() {
+            decoders.unload_idle(self.config.idle_unload, events);
+        }
+        if idle(self.last_used, Instant::now(), self.config.idle_unload) {
             self.vad = None;
             self.vad_failed = false;
         }
+    }
+
+    /// Starts transcribing `audio`, which holds speech, on a thread of its own; `None` while a
+    /// cancelled command's is still alive, or when no thread starts.
+    fn decode(&mut self, audio: &[i16], events: &Sender<Event>) -> Option<Decoding> {
+        self.last_used = Instant::now();
+        if self.decoding() {
+            return None;
+        }
+        drop(self.free_decoders());
+        let (decoders, audio, events) = (self.decoders.clone(), audio.to_vec(), events.clone());
+        thread::Builder::new()
+            .name("nyx-voice-early".into())
+            .spawn(move || lock(&decoders).transcribe(&audio, &events))
+            .ok()
+    }
+}
+
+impl Drop for Transcriber {
+    /// A stopped engine leaves no decoding inside the model files; each ends within seconds.
+    fn drop(&mut self) {
+        while self.decoding() {
+            thread::sleep(SEDA_POLL);
+        }
+    }
+}
+
+/// A decoder that panicked is asked again: each request starts from its own state.
+fn lock(decoders: &Mutex<Decoders>) -> MutexGuard<'_, Decoders> {
+    decoders.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Decoders {
+    fn warn(&mut self, error: VoiceError, events: &Sender<Event>) {
+        if !self.warned {
+            self.warned = true;
+            let _ = events.send(Event::Error(error));
+        }
+    }
+
+    /// Off frees the VRAM right away for whatever asked for the GPU.
+    fn switch_gpu(&mut self, gpu: bool) {
+        self.server.gpu = gpu;
+        if !gpu {
+            self.server.stop();
+        }
+    }
+
+    fn begin(&mut self, events: &Sender<Event>) {
+        if let Err(error) = self.server.warm() {
+            self.warn(error, events);
+        }
+        // Whisper will not hear this command, so seda gets the time the user speaks to load.
+        if !self.server.running() {
+            self.warm_seda(events);
+        }
+    }
+
+    fn unload_idle(&mut self, after: Duration, events: &Sender<Event>) {
+        // A load no command waited for would otherwise hold its memory until the next command.
+        self.settle_seda(events);
+        self.server.unload_after(after);
         if let SedaState::Ready(_) = self.seda
-            && idle(self.seda_used, now, SEDA_IDLE)
+            && idle(self.seda_used, Instant::now(), SEDA_IDLE)
         {
             self.seda = SedaState::Off;
         }
     }
 
+    /// Whisper's text, else seda's when it was readied for whisper being off.
+    fn transcribe(&mut self, audio: &[i16], events: &Sender<Event>) -> Option<whisper::Transcript> {
+        let whisper = match self.server.transcribe(audio) {
+            Ok(transcript) => {
+                self.warned = false;
+                transcript
+            }
+            Err(error) => {
+                self.warn(error, events);
+                None
+            }
+        };
+        whisper.or_else(|| self.seda(audio, events))
+    }
+
     fn warm_seda(&mut self, events: &Sender<Event>) {
         self.seda_used = Instant::now();
         if let SedaState::Off = self.seda {
-            let paths = self.config.seda.clone();
+            let paths = self.seda_paths.clone();
             match thread::Builder::new()
                 .name("nyx-voice-seda".into())
                 .spawn(move || Seda::load(&paths))
@@ -350,7 +458,7 @@ impl Transcriber {
     }
 }
 
-impl Drop for Transcriber {
+impl Drop for Decoders {
     fn drop(&mut self) {
         // A detached load would still be inside the DLL and model files as the engine shuts down;
         // it ends within seconds.
@@ -369,10 +477,43 @@ fn worth_decoding(audio: &[i16], silero: bool, voiced: bool) -> bool {
     !audio.is_empty() && (voiced || !silero)
 }
 
+/// How long a command waits for speech to begin, and the most samples it hears: all whisper takes,
+/// so a long sentence is not cut. A `short` one, a sentence for Kübra or her code, which the hub
+/// waits 20 s for, keeps 8 s.
+fn window(by: Trigger, short: bool, listen_wait: Duration) -> (Duration, usize) {
+    let wait = match by {
+        Trigger::Listen => listen_wait,
+        Trigger::Wake | Trigger::Hotkey => WAIT_FOR_COMMAND,
+    };
+    let most = if short {
+        MAX_UTTERANCE
+    } else {
+        whisper::MAX_AUDIO
+    };
+    (wait, most)
+}
+
+/// Whether a command's speech is over: Silero heard it end, or the energy gate did, so a command
+/// too quiet or short for Silero finishes on Vosk instead of waiting to be cancelled. The gate
+/// also ends any speech after 8 s, which must not cut a listen Silero still hears.
+/// shortcut: without Silero a listen still ends at the gate's 8 s, until the gate gets its own cap.
+fn speech_over(by: Trigger, voiced: bool, speaking: bool, gate_end: bool) -> bool {
+    (voiced && !speaking) || (gate_end && !(by == Trigger::Listen && speaking))
+}
+
+/// Drops all but the newest [`LEAD`] samples of a listen no speech has begun in, so the wait takes
+/// nothing from the answer.
+fn trim_wait(audio: &mut Vec<i16>, fed: &mut usize) {
+    audio.drain(..audio.len().saturating_sub(LEAD));
+    *fed = (*fed).min(LEAD);
+}
+
 enum Mode {
     Wake,
     Command {
         by: Trigger,
+        /// For Kübra: it keeps 8 s and ends by silence alone, and nothing of it is checked.
+        short: bool,
         since: Instant,
         heard: bool,
         fed: usize,
@@ -381,6 +522,7 @@ enum Mode {
         audio: Vec<i16>,
         /// Silero has heard speech since the command began.
         voiced: bool,
+        early: Early,
     },
 }
 
@@ -400,6 +542,10 @@ struct Engine {
     heard: u64,
     mode: Mode,
     pending_phrases: Option<Vec<String>>,
+    /// How long the last `Input::Listen` waits for speech to begin.
+    listen_wait: Duration,
+    /// Tells a whole command from half a sentence; without it silence alone ends a command.
+    complete: Option<Complete>,
     transcriber: Option<Transcriber>,
     /// Set by `Voice::cancel`; read between inputs and once a transcription returns, so a cancel
     /// is never lost to a full input ring.
@@ -443,7 +589,10 @@ pub fn run(
             Input::Frame(frame) => engine.frame(&frame),
             Input::HotkeyDown => engine.hotkey_down(),
             Input::HotkeyUp => engine.hotkey_up(),
-            Input::Listen => engine.begin(Trigger::Listen),
+            Input::Listen { wait, code } => {
+                engine.listen_wait = wait;
+                engine.begin(Trigger::Listen, code);
+            }
             // Only wakes the loop; the flag above did the work.
             Input::Cancel => {}
             Input::Phrases(phrases) => {
@@ -452,11 +601,7 @@ pub fn run(
             }
             Input::Gpu(gpu) => {
                 if let Some(transcriber) = &mut engine.transcriber {
-                    transcriber.server.gpu = gpu;
-                    // Frees the VRAM right away for whatever asked for the GPU.
-                    if !gpu {
-                        transcriber.server.stop();
-                    }
+                    transcriber.switch_gpu(gpu);
                 }
             }
             Input::Stop => break,
@@ -489,6 +634,8 @@ impl Engine {
             heard: 0,
             mode: Mode::Wake,
             pending_phrases: None,
+            listen_wait: WAIT_FOR_COMMAND,
+            complete: config.complete.clone(),
             transcriber: config.command.clone().map(Transcriber::new),
             cancelled: Arc::default(),
         }
@@ -573,43 +720,57 @@ impl Engine {
             },
             Mode::Command {
                 by,
+                short,
                 since,
                 heard,
                 fed,
                 parts,
                 audio,
                 voiced,
+                early,
             } => {
-                if *fed < MAX_UTTERANCE {
+                let (wait, cap) = window(*by, *short, self.listen_wait);
+                if *fed < cap {
                     *fed += frame.len();
                     if asr.accept(Which::Command, frame, &self.events) {
                         parts.push(asr.command.result());
                     }
                 }
+                if self.transcriber.is_some() && audio.len() < whisper::MAX_AUDIO {
+                    audio.extend_from_slice(frame);
+                }
                 *heard |= vad == Vad::Start;
-                let full = *fed >= MAX_UTTERANCE;
+                let full = *fed >= cap;
+                let gate_end = *heard && vad == Vad::End;
                 let silero = self.transcriber.as_mut().and_then(|t| t.vad.as_mut());
                 // Without Silero the energy gate's own end decides, as before.
                 let (ended, waiting) = match silero {
                     Some(silero) => {
                         let speaking = silero.push(frame);
                         *voiced |= speaking;
-                        // The energy gate's end still counts, so a command too quiet or short for
-                        // Silero finishes on Vosk instead of waiting to be cancelled.
-                        let gate_end = *heard && vad == Vad::End;
-                        ((*voiced && !speaking) || gate_end, !*voiced && !*heard)
+                        let judge = self
+                            .complete
+                            .as_ref()
+                            .filter(|_| *voiced && !*short && *by != Trigger::Hotkey);
+                        let ended = match (judge, &mut self.transcriber) {
+                            (Some(complete), Some(transcriber)) => {
+                                early.over(speaking, complete, || {
+                                    transcriber.decode(audio, &self.events)
+                                })
+                            }
+                            _ => speech_over(*by, *voiced, speaking, gate_end),
+                        };
+                        (ended, !*voiced && !*heard)
                     }
-                    None => (*heard && vad == Vad::End, !*heard),
+                    None => (gate_end, !*heard),
                 };
-                if self.transcriber.is_some() && audio.len() < whisper::MAX_AUDIO {
-                    audio.extend_from_slice(frame);
+                if waiting && *by == Trigger::Listen {
+                    trim_wait(audio, fed);
                 }
                 match by {
                     Trigger::Hotkey if full => self.finish(),
                     Trigger::Wake | Trigger::Listen if ended || full => self.finish(),
-                    Trigger::Wake | Trigger::Listen
-                        if waiting && since.elapsed() > WAIT_FOR_COMMAND =>
-                    {
+                    Trigger::Wake | Trigger::Listen if waiting && since.elapsed() > wait => {
                         self.cancel()
                     }
                     _ => {}
@@ -705,27 +866,33 @@ impl Engine {
             audio.extend_from_slice(&tail[..tail.len().min(whisper::MAX_AUDIO)]);
         }
         let tail_len = tail.len();
+        let short = hit.word == WakeWord::Kubra;
         self.mode = Mode::Command {
             by: Trigger::Wake,
+            short,
             since: now,
             heard,
             fed: tail_len,
             parts,
             audio,
             voiced,
+            early: Early::default(),
         };
         self.emit(Event::State(State::Listening));
-        if !ongoing && same_breath {
+        // The next frame asks whether what was said in the same breath is a whole command.
+        let judged = voiced && !short && self.complete.is_some();
+        if !ongoing && same_breath && !judged {
             self.finish();
         }
     }
 
     fn hotkey_down(&mut self) {
-        self.begin(Trigger::Hotkey);
+        self.begin(Trigger::Hotkey, false);
     }
 
     /// A held hotkey hears until it is let go; a listen button waits for speech to start and end.
-    fn begin(&mut self, by: Trigger) {
+    /// `short` is a listen for Kübra's code.
+    fn begin(&mut self, by: Trigger, short: bool) {
         let asr = match &mut self.asr {
             Ok(asr) => asr,
             Err(error) => {
@@ -745,12 +912,14 @@ impl Engine {
         }
         self.mode = Mode::Command {
             by,
+            short,
             since: Instant::now(),
             heard: by == Trigger::Hotkey,
             fed: 0,
             parts: Vec::new(),
             audio: Vec::new(),
             voiced: false,
+            early: Early::default(),
         };
         self.emit(Event::State(State::Listening));
     }
@@ -772,6 +941,7 @@ impl Engine {
             mut parts,
             audio,
             voiced,
+            early,
             ..
         } = mem::replace(&mut self.mode, Mode::Wake)
         else {
@@ -793,7 +963,11 @@ impl Engine {
                 .join(" "),
             words,
         };
-        let (text, confidence) = match self.transcribe(&audio, voiced) {
+        let transcript = match early.take() {
+            Some(transcript) => transcript,
+            None => self.transcribe(&audio, voiced),
+        };
+        let (text, confidence) = match transcript {
             Some(transcript) => (transcript.text, transcript.confidence),
             None => (whole.text.clone(), whole.confidence()),
         };
@@ -818,17 +992,7 @@ impl Engine {
             return None;
         }
         transcriber.last_used = Instant::now();
-        let whisper = match transcriber.server.transcribe(audio) {
-            Ok(transcript) => {
-                transcriber.warned = false;
-                transcript
-            }
-            Err(error) => {
-                transcriber.warn(error, &self.events);
-                None
-            }
-        };
-        whisper.or_else(|| transcriber.seda(audio, &self.events))
+        transcriber.decoders().transcribe(audio, &self.events)
     }
 
     fn cancel(&mut self) {
@@ -915,6 +1079,35 @@ mod tests {
         slowest
     }
 
+    /// Every call here is made on the engine's thread, which must keep taking audio while a server
+    /// that hangs still holds a cancelled command's decoding.
+    #[test]
+    fn a_hung_decoding_blocks_nothing_and_stays_the_only_one() {
+        let nowhere = std::env::temp_dir().join("nyx-no-models-here");
+        let mut transcriber = Transcriber::new(CommandAsr::under(&nowhere));
+        let (events, _received) = mpsc::channel();
+        let (locked, hangs) = mpsc::channel();
+        let (release, hung) = mpsc::channel::<()>();
+        let decoders = transcriber.decoders.clone();
+        let old = thread::spawn(move || {
+            let _held = lock(&decoders);
+            let _ = locked.send(());
+            let _ = hung.recv();
+        });
+        hangs.recv().expect("decoding");
+        transcriber.begin(&events);
+        transcriber.unload_idle(&events);
+        transcriber.switch_gpu(false);
+        assert!(transcriber.decode(&[0; FRAME], &events).is_none());
+        assert!(transcriber.free_decoders().is_none(), "still hung");
+        release.send(()).expect("hung");
+        old.join().expect("ends");
+        let server_on = transcriber.free_decoders().map(|d| d.server.gpu);
+        assert_eq!(server_on, Some(false), "the switch is not lost");
+        let next = transcriber.decode(&[0; FRAME], &events).expect("decodes");
+        assert_eq!(next.join().expect("ends"), None);
+    }
+
     #[test]
     fn missing_model_is_reported_on_start_and_on_hotkey() {
         let (events, received) = mpsc::channel();
@@ -952,7 +1145,14 @@ mod tests {
             ..Config::new().expect("config")
         };
         let (inputs_tx, inputs) = mpsc::sync_channel(8);
-        for input in [Input::Cancel, Input::Listen, Input::Stop] {
+        for input in [
+            Input::Cancel,
+            Input::Listen {
+                wait: WAIT_FOR_COMMAND,
+                code: false,
+            },
+            Input::Stop,
+        ] {
             inputs_tx.send(input).expect("queued");
         }
         run(config.clone(), inputs, inputs_tx, events, Arc::default());
@@ -967,12 +1167,14 @@ mod tests {
         received.try_iter().for_each(drop);
         engine.mode = Mode::Command {
             by: Trigger::Listen,
+            short: false,
             since: Instant::now(),
             heard: false,
             fed: 0,
             parts: Vec::new(),
             audio: Vec::new(),
             voiced: false,
+            early: Early::default(),
         };
         engine.frame(&[0; FRAME]);
         engine.cancelled.store(true, Ordering::Release);
@@ -983,6 +1185,41 @@ mod tests {
             received.try_iter().collect::<Vec<_>>().as_slice(),
             [Event::State(State::Idle)]
         ));
+    }
+
+    #[test]
+    fn a_listen_waits_as_asked_and_only_kubra_s_words_keep_eight_seconds() {
+        let eight = Duration::from_secs(8);
+        for by in [Trigger::Listen, Trigger::Wake, Trigger::Hotkey] {
+            let wait = if by == Trigger::Listen {
+                eight
+            } else {
+                WAIT_FOR_COMMAND
+            };
+            assert_eq!(window(by, false, eight), (wait, whisper::MAX_AUDIO));
+            assert_eq!(window(by, true, eight), (wait, MAX_UTTERANCE), "her code");
+        }
+    }
+
+    #[test]
+    fn the_gate_s_longest_speech_does_not_cut_a_listen() {
+        assert!(!speech_over(Trigger::Listen, true, true, true));
+        assert!(speech_over(Trigger::Wake, true, true, true));
+        assert!(speech_over(Trigger::Listen, true, false, false), "silence");
+        assert!(speech_over(Trigger::Listen, false, false, true), "quiet");
+        assert!(!speech_over(Trigger::Listen, false, false, false));
+    }
+
+    #[test]
+    fn the_wait_takes_nothing_from_the_answer() {
+        let (mut audio, mut fed) = (vec![0; LEAD], LEAD + FRAME);
+        audio.extend([7; FRAME]);
+        trim_wait(&mut audio, &mut fed);
+        assert_eq!((audio.len(), fed), (LEAD, LEAD));
+        assert!(audio.ends_with(&[7; FRAME]), "the newest stays");
+        let (mut audio, mut fed) = (Vec::new(), FRAME);
+        trim_wait(&mut audio, &mut fed);
+        assert_eq!((audio.len(), fed), (0, FRAME));
     }
 
     #[test]
@@ -1291,11 +1528,11 @@ mod tests {
         engine.hotkey_down();
         let transcriber = engine.transcriber.as_mut().expect("transcriber");
         assert!(
-            matches!(transcriber.seda, SedaState::Loading(_)),
+            matches!(transcriber.decoders().seda, SedaState::Loading(_)),
             "loads as the command begins"
         );
         let started = Instant::now();
-        while !transcriber.settle_seda(&engine.events) {
+        while !transcriber.decoders().settle_seda(&engine.events) {
             assert!(started.elapsed() < Duration::from_secs(30), "seda load");
             thread::sleep(SEDA_POLL);
         }
@@ -1445,12 +1682,14 @@ mod tests {
             .position(|sample| sample.unsigned_abs() > 500)
             .expect("speech");
         let (events, received) = mpsc::channel();
-        let config = Config::new().expect("config");
+        let mut config = Config::new().expect("config");
+        config.complete = Some(Complete::new(|text| plain(text).contains("durdur")));
         let mut engine = Engine::new(&config, events);
         assert!(engine.asr.is_ok());
         // A command said in the wake word's breath gives whisper 1.5 s to load, which a cold
         // start may miss; these tests are about the cut and Silero, so it loads first.
-        let server = &mut engine.transcriber.as_mut().expect("whisper").server;
+        let mut decoders = engine.transcriber.as_ref().expect("whisper").decoders();
+        let server = &mut decoders.server;
         let warm_by = Instant::now() + Duration::from_secs(60);
         let nyx = wav(include_bytes!("../testdata/nyx_alone.wav"));
         while server.transcribe(&nyx).expect("whisper-server").is_none() {
@@ -1460,6 +1699,7 @@ mod tests {
             );
             assert!(Instant::now() < warm_by, "whisper-server did not load");
         }
+        drop(decoders);
         let audio = [
             &[0; 16_000][..],
             // The clip's own trailing silence is left out, so `between` follows the word.
@@ -1673,7 +1913,7 @@ mod tests {
         let mut engine = Engine::new(&config, events);
         assert!(engine.asr.is_ok());
         received.try_iter().for_each(drop);
-        engine.begin(Trigger::Listen);
+        engine.begin(Trigger::Listen, false);
         let pause = vec![0i16; 16_000];
         let mut audio = pause.clone();
         audio.extend(wav(include_bytes!("../testdata/cmd_muzigi_durdur.wav")));
@@ -1688,7 +1928,7 @@ mod tests {
         assert!(matches!(heard.last(), Some(Event::State(State::Idle))));
 
         // Silence alone is dropped after the wait, with no utterance.
-        engine.begin(Trigger::Listen);
+        engine.begin(Trigger::Listen, false);
         received.try_iter().for_each(drop);
         if let Mode::Command { since, .. } = &mut engine.mode {
             *since -= WAIT_FOR_COMMAND + Duration::from_millis(1);
@@ -1701,7 +1941,7 @@ mod tests {
         );
 
         // A cancel that comes while the words are worked out drops them.
-        engine.begin(Trigger::Listen);
+        engine.begin(Trigger::Listen, false);
         received.try_iter().for_each(drop);
         engine.cancelled.store(true, Ordering::Release);
         feed(&mut engine, &audio);

@@ -3,6 +3,7 @@
 //! on the CPU and then Vosk as fallbacks.
 
 mod capture;
+mod endpoint;
 mod engine;
 mod gate;
 mod hotkey;
@@ -27,6 +28,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 
+pub use endpoint::Complete;
 pub use hotkey::{Hotkey, HotkeyError};
 pub use model::{MODEL_URL, ensure_library, ensure_model};
 pub use seda::Paths as SedaPaths;
@@ -125,6 +127,9 @@ pub struct Config {
     pub thresholds: Thresholds,
     /// `None` keeps commands on Vosk and the energy gate.
     pub command: Option<CommandAsr>,
+    /// Ends a command that is whole at a short pause and gives any other a longer one; `None`
+    /// ends every command at the short pause.
+    pub complete: Option<Complete>,
 }
 
 /// Silero VAD ends a command and a `whisper-server` child transcribes it.
@@ -170,6 +175,7 @@ impl Config {
             hotkey: Hotkey::default(),
             thresholds: Thresholds::default(),
             command: Some(CommandAsr::under(&models)),
+            complete: None,
         })
     }
 }
@@ -212,7 +218,11 @@ pub(crate) enum Input {
     Frame([i16; gate::FRAME]),
     HotkeyDown,
     HotkeyUp,
-    Listen,
+    /// How long to wait for speech to begin, and whether it is Kübra's code.
+    Listen {
+        wait: Duration,
+        code: bool,
+    },
     Cancel,
     Phrases(Vec<String>),
     Gpu(bool),
@@ -280,7 +290,23 @@ impl Voice {
     /// Starts a command as the wake word would, for a button; missing models arrive as `Event::Error`.
     /// Never blocks: `false` when the engine is busy transcribing or has stopped.
     pub fn listen(&self) -> bool {
-        self.input.try_send(Input::Listen).is_ok()
+        self.listen_for(engine::WAIT_FOR_COMMAND)
+    }
+
+    /// [`Voice::listen`] that waits `wait` for speech to begin.
+    pub fn listen_for(&self, wait: Duration) -> bool {
+        self.input
+            .try_send(Input::Listen { wait, code: false })
+            .is_ok()
+    }
+
+    /// [`Voice::listen`] for a spoken code: at most 8 s, ended by silence alone, and its words are
+    /// never handed to [`Config::complete`].
+    pub fn listen_code(&self) -> bool {
+        let wait = engine::WAIT_FOR_COMMAND;
+        self.input
+            .try_send(Input::Listen { wait, code: true })
+            .is_ok()
     }
 
     /// Drops the command being heard or transcribed, if any, without an utterance. Never blocks,

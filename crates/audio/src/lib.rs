@@ -328,6 +328,38 @@ fn wait_for_retry(shared: &Shared, delay: Duration) -> windows::core::Result<()>
     }
 }
 
+struct Rested {
+    /// The data event when it fired, `None` when the wait ran out.
+    woken: Option<usize>,
+    /// Since before the pause: the time that silence has to make up for.
+    passed: Duration,
+    /// Of that, the wait for data.
+    waited: Duration,
+}
+
+/// Pauses, then waits for data. `None` when somebody else woke the thread.
+fn rest(
+    wake: &Event,
+    ready: &Event,
+    pause: Duration,
+    patience: Duration,
+) -> windows::core::Result<Option<Rested>> {
+    let began = Instant::now();
+    if wait(&[wake], pause)?.is_some() {
+        return Ok(None);
+    }
+    let waiting_since = Instant::now();
+    let woken = wait(&[wake, ready], patience)?;
+    if woken == Some(0) {
+        return Ok(None);
+    }
+    Ok(Some(Rested {
+        woken,
+        passed: began.elapsed(),
+        waited: waiting_since.elapsed(),
+    }))
+}
+
 /// Runs until a stop or reopen request.
 fn stream(
     shared: &Shared,
@@ -355,24 +387,20 @@ fn stream(
         } else {
             (ACTIVE_PAUSE, STARVED_AFTER)
         };
-        if wait(&[&shared.wake], pause)?.is_some() {
+        let Some(rested) = rest(&shared.wake, &capture.ready, pause, patience)? else {
             continue;
-        }
-        let waiting_since = Instant::now();
-        let woken = wait(&[&shared.wake, &capture.ready], patience)?;
-        if woken == Some(0) {
-            continue;
-        }
-        let waited = waiting_since.elapsed().as_secs_f64();
+        };
+        let woken = rested.woken;
+        // The data that woke brings its own time for the pause.
         if quiet && woken.is_some() {
-            engine.clock += waited;
+            engine.clock += rested.waited.as_secs_f64();
         }
         let received = capture.drain(|samples, rate| {
             engine.process(samples, rate, samples.len() as f64 / f64::from(rate));
         })?;
         if !received && woken.is_none() {
             capture.discard_partial();
-            engine.process(&[], 48_000.0, waited);
+            engine.process(&[], 48_000.0, rested.passed.as_secs_f64());
         }
         if let Some(color) = engine.color {
             output.color(color, Instant::now());
@@ -459,6 +487,22 @@ mod tests {
         );
         let missing = ERROR_NOT_FOUND.to_hresult().into();
         assert_eq!(classify(&missing, Source::System), Status::NoDevice);
+    }
+
+    #[test]
+    fn a_silent_wait_counts_the_pause_before_it() {
+        let (wake, ready) = (Event::new().unwrap(), Event::new().unwrap());
+        let [pause, patience] = [60, 40].map(Duration::from_millis);
+        let rested = rest(&wake, &ready, pause, patience).unwrap().unwrap();
+        // Timers of Windows may fire a few milliseconds early.
+        assert!(
+            rested.passed >= Duration::from_millis(85),
+            "{:?}",
+            rested.passed
+        );
+        assert!(rested.waited < Duration::from_millis(80) && rested.woken.is_none());
+        wake.set();
+        assert!(rest(&wake, &ready, pause, patience).unwrap().is_none());
     }
 
     /// Passes with or without an audio device.
