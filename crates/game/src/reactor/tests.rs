@@ -771,3 +771,45 @@ fn the_buy_phase_calms_the_base_light_and_a_lost_match_fades_slowly() {
     r.event(GameEvent::MatchLost);
     assert_eq!(r.tick(), None);
 }
+
+/// The screen light settled on `from`, then shown `to` for `ms`: what is left of the way, as a
+/// share of it in perceived lightness.
+fn left_of_the_way(from: [u8; 3], to: [u8; 3], ms: u64) -> f32 {
+    let mut config = ReactorConfig::default();
+    config.ambient.enabled = true;
+    let mut r = Run::with(config);
+    r.event(GameEvent::Ambient(from));
+    r.run(5000);
+    r.event(GameEvent::Ambient(to));
+    // The first tick is one frame after the cut.
+    let shown = r.run(ms).unwrap();
+    distance(perceived(shown), perceived(to)) / distance(perceived(from), perceived(to))
+}
+
+#[test]
+fn a_scene_cut_settles_quickly_and_a_drift_stays_calm() {
+    let cut = left_of_the_way([0, 40, 255], [255, 90, 0], 500);
+    assert!(cut < 0.1, "{cut}");
+    let drift = left_of_the_way([200, 120, 60], [200, 132, 60], 500);
+    assert!(drift > 0.2, "{drift}");
+}
+
+#[test]
+fn a_cut_slows_down_evenly_and_then_the_light_sleeps() {
+    let mut config = ReactorConfig::default();
+    config.ambient.enabled = true;
+    let mut r = Run::with(config);
+    r.event(GameEvent::Ambient([20, 20, 20]));
+    r.run(5000);
+    r.event(GameEvent::Ambient([250, 250, 250]));
+    let levels: Vec<f32> = (0..40).map(|_| perceived(r.tick().unwrap())[0]).collect();
+    let steps: Vec<f32> = levels.windows(2).map(|w| w[1] - w[0]).collect();
+    // Rounding to whole levels of the strip moves a step by a little.
+    assert!(steps.windows(2).all(|w| w[1] <= w[0] + 0.01), "{steps:?}");
+    assert_eq!(r.reactor.next_wake(), None);
+    // Noise around a still picture stays as small as it is.
+    for i in 0..40 {
+        r.event(GameEvent::Ambient([250 - i % 2 * 3; 3]));
+        assert!(r.tick().unwrap()[0] >= 247);
+    }
+}

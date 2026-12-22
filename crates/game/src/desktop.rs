@@ -27,7 +27,8 @@ use crate::watcher::{CaptureState, Output};
 const FOLLOW_AFTER: Duration = Duration::from_secs(2);
 /// A picture that stood still this long is asked for changes less often.
 const STILL_AFTER: Duration = Duration::from_secs(2);
-const STILL_EVERY: Duration = Duration::from_millis(500);
+/// Short, because new motion is seen this late. An unchanged picture costs one empty question.
+const STILL_EVERY: Duration = Duration::from_millis(200);
 
 pub(crate) struct Desktop {
     monitor: HMONITOR,
@@ -121,13 +122,16 @@ impl Desktop {
             }
             out.status(|s| s.desktop = Some(state));
         }
-        let still = now - self.changed_at >= STILL_AFTER;
-        self.next_tick = now
-            + if still {
-                STILL_EVERY
-            } else {
-                Duration::from_secs(1) / u32::from(hz)
-            };
+        self.next_tick = now + pause(now - self.changed_at, hz);
+    }
+}
+
+/// How long to wait for the next sample of a picture that last changed `still_for` ago.
+fn pause(still_for: Duration, hz: u8) -> Duration {
+    if still_for >= STILL_AFTER {
+        STILL_EVERY
+    } else {
+        Duration::from_secs(1) / u32::from(hz)
     }
 }
 
@@ -215,6 +219,12 @@ mod tests {
 
     use super::*;
     use crate::GameEvent;
+
+    #[test]
+    fn new_motion_after_a_still_picture_is_seen_soon() {
+        assert!(pause(Duration::from_secs(3), 10) <= Duration::from_millis(200));
+        assert_eq!(pause(Duration::ZERO, 10), Duration::from_millis(100));
+    }
 
     #[test]
     fn the_light_moves_to_another_monitor_only_after_a_while() {
