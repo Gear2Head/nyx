@@ -54,6 +54,8 @@ pub enum Action {
     Search(Site, String),
     /// One of the user's own Spotify playlists, by a name close to this.
     Playlist(String),
+    /// Opens or makes a file or folder; see [`crate::paths`].
+    Path(crate::paths::Wish),
     Time,
     Stop,
 }
@@ -187,6 +189,10 @@ pub fn action(m: &Match) -> Result<Action, &'static str> {
             Action::Search(_, name) => Action::Playlist(name),
             _ => return Err(UNCLEAR),
         },
+        "file.open" | "folder.open" | "file.create" | "folder.create" => {
+            let said = query(text().ok_or(UNCLEAR)?).ok_or(UNCLEAR)?;
+            crate::paths::action(&m.intent, said).ok_or(UNCLEAR)?
+        }
         "assistant.time" => Action::Time,
         "assistant.stop" => Action::Stop,
         _ => return Err(UNCLEAR),
@@ -384,6 +390,7 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
                 Err(why) => Err(why.to_string()),
             }
         }),
+        Action::Path(wish) => later(ticket, move || crate::paths::run(wish, ticket)),
         Action::Time => {
             let now = island::clock::now();
             Outcome::Done(format!("Saat {}.", island::clock::hhmm(now)))

@@ -231,6 +231,27 @@ fn bind(window: &AppWindow) {
     // Both report back through voice_changed, which shows the page again.
     hub.on_set_cloud(voice::set_cloud);
     hub.on_sign_in(|index| cloud::sign_in(cloud::Provider::from_index(index)));
+    show_folders(&hub, "");
+    let weak = window.as_weak();
+    hub.on_add_folder(move |text| {
+        let note = crate::paths::with_root(crate::paths::roots(), &text).and_then(keep_folders);
+        if let Some(window) = weak.upgrade() {
+            show_folders(
+                &window.global::<Hub>(),
+                note.as_ref().err().map_or("", String::as_str),
+            );
+        }
+        note.is_ok()
+    });
+    let weak = window.as_weak();
+    hub.on_remove_folder(move |path| {
+        let mut folders = crate::paths::roots();
+        folders.retain(|folder| folder.to_string_lossy() != path.as_str());
+        let note = keep_folders(folders).err().unwrap_or_default();
+        if let Some(window) = weak.upgrade() {
+            show_folders(&window.global::<Hub>(), &note);
+        }
+    });
     show_sites(&hub, "");
     let weak = window.as_weak();
     hub.on_add_site(move |name, link| {
@@ -517,6 +538,23 @@ fn show_sites(hub: &Hub, note: &str) {
         .collect();
     hub.set_sites(ModelRc::new(VecModel::from(rows)));
     hub.set_sites_note(note.into());
+}
+
+fn show_folders(hub: &Hub, note: &str) {
+    let rows: Vec<slint::SharedString> = crate::paths::roots()
+        .iter()
+        .map(|folder| folder.to_string_lossy().as_ref().into())
+        .collect();
+    hub.set_folders(ModelRc::new(VecModel::from(rows)));
+    hub.set_folders_note(note.into());
+}
+
+/// Keeps the folders of file commands for the next start, then uses them, as [`keep_sites`].
+fn keep_folders(folders: Vec<std::path::PathBuf>) -> Result<(), String> {
+    island::write(|prefs| prefs.folders = folders.clone())
+        .map_err(|e| format!("Klasörler kaydedilemedi ({e}), değişiklik yapılmadı."))?;
+    crate::paths::set_roots(folders);
+    Ok(())
 }
 
 /// Keeps `sites` for the next start, then spoken commands use them; one that is not kept

@@ -1,9 +1,9 @@
 //! Requests of several steps ("ışığı kapat, sonra sisteme bak ve söyle"): the cloud thread runs
 //! [`nyx_agent`]'s loop with the cloud model the user chose and the tools below, and no others.
-//! Reading tools look at the time, the system, the memory and what plays; changing ones are the
-//! light, screen brightness, media and volume commands, each checked through [`guess::checked`]
-//! like any model's answer, held to the plan made before a title or a note was read, and run by
-//! [`command::run`] on the main thread, as a spoken one is.
+//! Reading tools look at the time, the system, the memory, file names and what plays; changing
+//! ones are the file, light, screen brightness, media and volume commands, each checked through
+//! [`guess::checked`] like any model's answer, held to the plan made before a title, a note or a
+//! file name was read, and run by [`command::run`] on the main thread, as a spoken one is.
 //! Kübra, screen tasks and shutdown are listed as forbidden and never run. A new sentence, "dur"
 //! or the listen button stops a task between steps.
 
@@ -31,7 +31,8 @@ use crate::{
 static LIVE: AtomicU64 = AtomicU64::new(0);
 /// Tickets of the commands a task runs, far above the voice's own, so a late result never shows
 /// as the answer to something the user said.
-static STEPS: AtomicU64 = AtomicU64::new(1 << 62);
+static STEPS: AtomicU64 = AtomicU64::new(FIRST_STEP);
+const FIRST_STEP: u64 = 1 << 62;
 /// How long a command on its own thread is waited for; Spotify's retries can take over ten
 /// seconds. One still running then ends the task, as it may yet land.
 const STEP_WAIT: Duration = Duration::from_secs(30);
@@ -68,6 +69,36 @@ const TOOLS: &[(&str, Class, &str, &str)] = &[
         Class::Read,
         "şu an çalan şarkı; girdi boş",
         "Çalan şarkıya bakılıyor…",
+    ),
+    (
+        "dosya_bul",
+        Class::Read,
+        "kullanıcının eklediği klasörlerde dosya ya da klasör arar, yalnızca yolunu söyler; girdi adı",
+        "Dosyalara bakılıyor…",
+    ),
+    (
+        "file.open",
+        Class::Change,
+        "dosyayı aç; girdi yeri ve adı",
+        "Dosya açılıyor…",
+    ),
+    (
+        "folder.open",
+        Class::Change,
+        "klasörü aç; girdi yeri ve adı",
+        "Klasör açılıyor…",
+    ),
+    (
+        "file.create",
+        Class::Change,
+        "boş dosya oluştur; girdi yeri ve adı (\"src içinde notlar.md\")",
+        "Dosya oluşturuluyor…",
+    ),
+    (
+        "folder.create",
+        Class::Change,
+        "klasör oluştur; girdi yeri ve adı (\"masaüstünde raporlar\")",
+        "Klasör oluşturuluyor…",
     ),
     ("light.on", Class::Change, "ışığı aç", "Işık açılıyor…"),
     (
@@ -209,6 +240,11 @@ pub fn cancel() {
     LIVE.store(0, Ordering::SeqCst);
     // The waiting step sees its channel close.
     WAIT.take();
+}
+
+/// Whether `ticket` is a task's command, whose result a model reads.
+pub fn is_step(ticket: u64) -> bool {
+    ticket >= FIRST_STEP && ticket != crate::voice::TIMED
 }
 
 /// The task of `ticket` ended.
@@ -353,8 +389,8 @@ impl Tool for HubTool {
         self.class == Class::Change && action(self.name, input).is_some()
     }
 
-    /// Notes and titles hold others' words; the clock, the system and a command's reply are
-    /// Nyx's own.
+    /// Notes, titles and file names hold others' words; the clock, the system and a command's
+    /// reply are Nyx's own.
     fn untrusted(&self) -> bool {
         self.class == Class::Read && !matches!(self.name, "saat" | "sistem")
     }
@@ -367,6 +403,7 @@ impl Tool for HubTool {
                 let query = input.to_owned();
                 on_main(self.ticket, move || recall(&query))?
             }
+            (Class::Read, "dosya_bul") => crate::paths::look_up(input)?,
             (Class::Read, "calan") => on_main(self.ticket, playing)?,
             (Class::Change, name) => {
                 let action = action(name, input).ok_or_else(|| NOT_ALLOWED.to_owned())?;
@@ -613,7 +650,7 @@ mod tests {
     #[test]
     fn only_the_clock_and_the_system_are_trusted_reads() {
         for tool in tools(7) {
-            let outside = matches!(tool.name(), "hafiza" | "calan");
+            let outside = matches!(tool.name(), "hafiza" | "calan" | "dosya_bul");
             if tool.class() == Class::Read {
                 assert_eq!(tool.untrusted(), outside, "{}", tool.name());
             }

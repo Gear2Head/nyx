@@ -131,6 +131,12 @@ export global Hub {
     // Answers whether the site was added.
     callback add-site(string, string) -> bool;
     callback remove-site(string);
+    // The folders spoken file commands may use, and why the last change was refused.
+    in property <[string]> folders;
+    in property <string> folders-note;
+    // Answers whether the folder was added.
+    callback add-folder(string) -> bool;
+    callback remove-folder(string);
     // Spotify: the user's own app's Client ID, the address to register, and the connection.
     in property <string> spotify-id;
     in property <string> spotify-redirect;
@@ -419,6 +425,33 @@ component AssistantPage inherits Page {
         Rectangle { horizontal-stretch: 1; }
     }
     if Hub.sites-note != "": Body { text: Hub.sites-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    Title { text: "Dosya klasörleri"; }
+    Note { text: "\"src içindeki dashboard css dosyasını aç\" ve \"masaüstünde raporlar klasörü oluştur\" gibi sesli komutlar yalnızca bu klasörlerde çalışır; hiçbir dosya silinmez ya da değiştirilmez. Bulut yardımı açıksa, çok adımlı görevlerde bulunan dosya ve klasör adları da gönderilebilir."; }
+    VerticalLayout {
+        spacing: 4px;
+        accessible-role: list;
+        accessible-label: "Dosya klasörleri";
+        for folder in Hub.folders: HorizontalLayout {
+            spacing: 12px;
+            Body { text: folder; color: Theme.quiet; overflow: elide; horizontal-stretch: 1; }
+            Btn { text: "Kaldır"; label: "\{folder} klasörünü listeden kaldır"; clicked => { Hub.remove-folder(folder); } }
+        }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        folder-path := Field { label: "Klasör yolu"; placeholder: "C:\\Projects"; field-width: 320px; }
+        Btn {
+            text: "Ekle";
+            label: "Klasörü ekle";
+            clicked => {
+                if (Hub.add-folder(folder-path.draft)) {
+                    folder-path.clear();
+                }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.folders-note != "": Body { text: Hub.folders-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     HorizontalLayout {
         padding-top: 12px;
         Toggle { text: "Hafıza"; checked: Hub.memory; toggled(on) => { Hub.set-memory(on); } }

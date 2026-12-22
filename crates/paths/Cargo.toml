@@ -1,0 +1,12 @@
+[package]
+name = "nyx-paths"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ignore = "0.4.35"
+notify = "9.0.1"
+nucleo-matcher = "0.3.1"
+nyx-intent = { version = "0.1.0", path = "../intent" }
+nyx-kubra = { version = "0.1.0", path = "../kubra" }
