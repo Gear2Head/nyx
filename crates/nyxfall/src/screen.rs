@@ -15,6 +15,8 @@ use crate::server::Model;
 
 /// Steps of earlier answers the model is reminded of.
 const MAX_HISTORY: usize = 15;
+/// Opens the line of a new wish of the user; such a line is never forgotten with the old steps.
+pub const SAID: &str = "the user now says:";
 const JPEG_QUALITY: u8 = 85;
 
 /// The primary monitor's size in physical pixels (the process is DPI aware).
@@ -176,10 +178,11 @@ pub fn request(
     let steps = if history.is_empty() {
         "No steps yet.".to_owned()
     } else {
-        history[start..]
+        history
             .iter()
             .enumerate()
-            .map(|(i, s)| format!("{}. {s}", start + i + 1))
+            .filter(|(i, s)| *i >= start || s.starts_with(SAID))
+            .map(|(i, s)| format!("{}. {s}", i + 1))
             .collect::<Vec<_>>()
             .join("\n")
     };
@@ -287,6 +290,19 @@ mod tests {
                 .contains("1288x728")
         );
         assert!(body.contains("data:image/jpeg;base64,/9j/"));
+    }
+
+    #[test]
+    fn a_new_wish_outlasts_the_steps_after_it() {
+        let model = crate::server::model("holo2").unwrap();
+        let (jpeg, frame) = prepare(&RgbImage::new(64, 64), model.coords).unwrap();
+        let mut history = vec!["adım1".to_owned(), format!("{SAID} \"Paint'i aç\"")];
+        history.extend((3..=30).map(|i| format!("adım{i}")));
+        let body = request(&model, "Not Defteri'ni aç", &history, &jpeg, &frame);
+        let body = String::from_utf8(body).unwrap();
+        assert!(body.contains("2. the user now says: "));
+        assert!(body.contains("16. adım16") && body.contains("30. adım30"));
+        assert!(!body.contains("1. adım1\\n") && !body.contains("15. adım15"));
     }
 
     #[test]

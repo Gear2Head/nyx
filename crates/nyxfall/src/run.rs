@@ -339,7 +339,7 @@ fn redirect(host: &mut dyn Host, history: &mut Vec<String>, said: &mut usize) ->
         }
         *said += 1;
         host.note(&format!("Yön değişti: {text}"));
-        history.push(format!("the user now says: {text:?}"));
+        history.push(format!("{} {text:?}", screen::SAID));
     }
     *said > before
 }

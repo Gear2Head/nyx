@@ -1,7 +1,7 @@
 //! The screen agent from Nyx. "Ekranda …", "Ekrandaki …" or "Bilgisayarda …" starts
 //! `nyxfall.exe --nyx` (next to nyx.exe) on demand and hands it the goal, or changes the goal of
-//! the task that runs; it runs as a child in a kill-on-close job, so a
-//! crash or its VRAM stays apart from Nyx. Its steps show in the voice pill with progress and the
+//! the task that runs. It is a child in a kill-on-close job, so a crash or its VRAM stays apart
+//! from Nyx. Its steps show in the voice pill with progress and the
 //! stop hint, its approvals on the island's sheet, where only a held "Onayla" approves and voice
 //! can only cancel. "Dur", İptal or Esc stops a task; the model stays loaded five minutes after
 //! the last one, and "kapan" unloads it at once.
@@ -242,8 +242,9 @@ fn talk(goal: &str) -> bool {
 }
 
 /// Whether the screen agent took `text`: a stop or a cancel for what it does, "kapan" to unload
-/// it, or a new goal, which changes the one of a running task. Anything else goes on to the other commands. A goal the wake word brought
-/// (`wake`) must not read as talk, so chatter that woke Nyx does not start the agent.
+/// it, or a new goal, which changes the one of a running task. Anything else goes on to the other
+/// commands. A goal the wake word brought (`wake`) must not read as talk, so chatter that woke
+/// Nyx does not start the agent.
 pub fn heard(text: &str, wake: bool) -> bool {
     enum Now {
         Idle(bool),
