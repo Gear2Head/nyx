@@ -169,6 +169,14 @@ impl Llm {
         self.running.is_some()
     }
 
+    /// Whether the next request on the GPU loads the model: it does not run, nor rest after a failure.
+    pub fn loads(&self) -> bool {
+        self.running.is_none()
+            && self
+                .paused_until
+                .is_none_or(|until| Instant::now() >= until)
+    }
+
     /// How long ago the server last answered or started.
     pub fn idle(&self) -> Duration {
         self.last_used.elapsed()
@@ -1011,7 +1019,10 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
-        assert!(llm.paused_until.is_none());
+        assert!(llm.paused_until.is_none() && llm.loads());
+        llm.paused_until = Some(Instant::now() + PAUSE_AFTER_FAILURE);
+        assert!(!llm.loads() && !llm.loaded(), "it rests, nothing opens");
+        llm.paused_until = None;
         assert_eq!(ask(&mut llm, false).unwrap(), End::NotReady);
         assert_eq!(llm.chat("{}", false, Duration::ZERO).unwrap(), None);
         let cancelled = AtomicBool::new(true);

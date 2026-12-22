@@ -78,6 +78,7 @@ pub fn ensure_all(artifacts: &[Artifact], dest: &Path, marker: &Path) -> Result<
         .ok_or_else(|| VoiceError::Download(format!("üst klasör yok: {}", dest.display())))?;
     fs::create_dir_all(parent).map_err(|error| VoiceError::Download(error.to_string()))?;
     let name = dest.file_name().unwrap_or_default().to_string_lossy();
+    sweep(parent, &name);
     // Unique per call, so two downloads running at once never share a folder.
     static CALLS: AtomicU32 = AtomicU32::new(0);
     let call = CALLS.fetch_add(1, Ordering::Relaxed);
@@ -89,6 +90,43 @@ pub fn ensure_all(artifacts: &[Artifact], dest: &Path, marker: &Path) -> Result<
     // Leftovers would only waste disk; the outcome is already in `result`.
     let _ = fs::remove_dir_all(&work);
     result
+}
+
+/// Removes the work folders of `name` in `parent` that a Nyx which ended in the middle of its
+/// download left behind. One whose process number is still in use stays, whoever has it now.
+fn sweep(parent: &Path, name: &str) {
+    let start = format!(".nyx-voice-download-{name}-");
+    for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
+        let file = entry.file_name();
+        let owner = file
+            .to_str()
+            .and_then(|file| file.strip_prefix(&start)?.split_once('-'))
+            .and_then(|(pid, call)| call.parse::<u32>().ok().and(pid.parse::<u32>().ok()));
+        // A link is no folder here, so nothing outside is ever emptied.
+        if owner.is_some_and(|pid| !alive(pid)) && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            // What cannot go now waits for the next download.
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Whether a process has the number `pid`; one that cannot be looked at counts as there.
+fn alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    // SAFETY: the handle is used only here and closed once.
+    unsafe {
+        match OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            Ok(process) => {
+                let ended = WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
+                let _ = CloseHandle(process);
+                !ended
+            }
+            Err(error) => error.code() != ERROR_INVALID_PARAMETER.to_hresult(),
+        }
+    }
 }
 
 fn download(
@@ -271,6 +309,42 @@ mod tests {
         assert!(dir.join("final.mdl").is_file());
         assert_eq!(fs::read_dir(&root).expect("listing").count(), 1);
         ensure_model(&dir).expect("already there");
+        fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn only_a_dead_download_s_own_folder_is_swept() {
+        let root = std::env::temp_dir().join(format!("nyx-voice-sweep-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mut child = Command::new(system_tool("cmd.exe"))
+            .args(["/c", "exit"])
+            .spawn()
+            .expect("cmd");
+        child.wait().expect("end");
+        let (dead, us) = (child.id(), std::process::id());
+        let stale = format!(".nyx-voice-download-a.gguf-{dead}-0");
+        let kept = [
+            format!(".nyx-voice-download-a.gguf-{us}-0"),
+            ".nyx-voice-download-a.gguf-4-0".to_owned(),
+            format!(".nyx-voice-download-b.gguf-{dead}-0"),
+            format!(".nyx-voice-download-a.gguf-{dead}-0-1"),
+            format!(".nyx-voice-download-a.gguf-{dead}"),
+            format!(".nyx-voice-download-a.gguf-{dead}-x"),
+            "a.gguf".to_owned(),
+        ];
+        for name in kept.iter().chain([&stale]) {
+            fs::create_dir_all(root.join(name).join("unpacked")).expect("temp dir");
+        }
+        let file = root.join(format!(".nyx-voice-download-a.gguf-{dead}-7"));
+        fs::write(&file, "x").expect("write");
+        sweep(&root, "a.gguf");
+        // The child's number may have gone to another program by now; then its folder stays.
+        assert!(!root.join(&stale).exists() || alive(dead));
+        for name in &kept {
+            assert!(root.join(name).is_dir(), "{name}");
+        }
+        assert!(file.is_file(), "no work folder");
+        sweep(&root.join("missing"), "a.gguf");
         fs::remove_dir_all(&root).expect("cleanup");
     }
 
