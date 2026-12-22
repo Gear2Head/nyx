@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use nyx_intent::{fold, normalize};
 
-use crate::own::{advice, mine, own, people, requests, tensed};
+use crate::own::{advice, confided, delicate, mine, own, people, requests, tensed};
 
 /// Who can answer a sentence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,7 +62,7 @@ pub(crate) fn need(text: &str, talked: bool, trusted: bool) -> Need {
     }
     let ask = asks(&words) || (mark && !words.is_empty());
     // "Bilgisayarım kaç derece" is about the PC, however much it is the user's.
-    let own = own(&without_device(text)) || people(text);
+    let own = own(&without_device(text)) || people(text) || delicate(text);
     if ask && here(&words, &all) && !own {
         return Need::Here;
     }
@@ -601,7 +601,21 @@ fn without_device(text: &str) -> String {
 /// about it. It must stay on this PC, whoever cannot answer it here.
 // shortcut: the same word lists as `need`; a stranger's name alone ("Selin kim") is not caught.
 pub fn life(text: &str) -> bool {
-    own(&without_device(text)) || people(text) || need(text, true, false) == Need::Private
+    own(&without_device(text))
+        || people(text)
+        || delicate(text)
+        || need(text, true, false) == Need::Private
+}
+
+/// Whether the order `text` carries what is somebody's own business: a person's messages, health,
+/// trouble, money or relationships. "My" on a thing is none of it.
+pub fn secret(text: &str) -> bool {
+    confided(text)
+}
+
+/// Whether `text` asks for a plan.
+pub fn plans(text: &str) -> bool {
+    planning(&fold(text).split_whitespace().collect::<Vec<_>>())
 }
 
 /// Whether `text` only tells how something is or was: it asks nothing and ends in a verb of that.
@@ -636,9 +650,15 @@ pub fn deed(text: &str) -> bool {
         "gönder",
         "yedekle",
         "araştır",
+        "oku",
+        "ayır",
     ];
-    let folded = fold(text);
-    if planning(&folded.split_whitespace().collect::<Vec<_>>()) {
+    /// These need a word before them that is no "this" or "last": "mail at", but not "geçen yaz".
+    const SHORT: &[&str] = &["at", "et", "yaz", "ekle", "gönder"];
+    const BEFORE: &[&str] = &[
+        "bu", "şu", "o", "en", "bir", "her", "geçen", "gelecek", "güzel",
+    ];
+    if plans(text) {
         return false;
     }
     let normal = normalize(text);
@@ -651,7 +671,17 @@ pub fn deed(text: &str) -> bool {
         .any(|word| word.chars().count() > 3 && word.ends_with(['ı', 'i', 'u', 'ü']));
     let order = (last.chars().count() > 3 && (last.ends_with("la") || last.ends_with("le")))
         || ORDERS.contains(last);
-    requests(&words) || (object && order)
+    let short = SHORT.contains(last) && before.last().is_some_and(|word| !BEFORE.contains(word));
+    let look = *last == "bak"
+        && before
+            .last()
+            .is_some_and(|word| word.chars().count() > 4 && word.ends_with(['a', 'e']));
+    // "Maillerimi okur musun", but not "bana masal okur musun".
+    let read = object
+        && words
+            .windows(2)
+            .any(|pair| pair[0] == "okur" && pair[1].starts_with("mu"));
+    requests(&words) || (object && order) || short || look || read
 }
 
 /// Whether a joke or a story is asked for, which takes longer than any other answer.
@@ -761,9 +791,14 @@ pub fn meant(text: &str) -> bool {
         || personal(&words)
         || mine(text)
         || crate::small::small(text)
-        || crate::TAGS
-            .iter()
-            .any(|(.., subjects)| touches(text, subjects))
+        || simple(text)
+}
+
+/// Whether `text` touches the light, the sound or the music.
+pub fn simple(text: &str) -> bool {
+    crate::TAGS
+        .iter()
+        .any(|(.., subjects)| touches(text, subjects))
 }
 
 /// Whether the sentence is a question; whisper does not always write the mark.
@@ -1220,6 +1255,72 @@ mod tests {
     }
 
     #[test]
+    fn a_trouble_told_or_asked_of_somebody_stays_and_plain_knowledge_goes() {
+        for text in [
+            "Mert kanser mi?",
+            "Selin kürtaj olmuş, bu yasal mı?",
+            "Mert işten kovulmuş, tazminat alır mı?",
+            "HIV testi pozitif çıktı, ne kadar yaşanır?",
+            "Selin kaç aylık hamile?",
+            "Selin hamile kalabilir mi?",
+            "Mert neden tutuklandı?",
+            "Ali'nin borcu ne kadar?",
+            "Mertin hastalığı nedir?",
+            "Ameliyat ne zaman?",
+            "Komşunun oğlu intihar mı etti?",
+            "Selin eşcinsel mi?",
+            "Zeynep boşanıyor mu?",
+            "Cenaze nerede?",
+        ] {
+            assert!(life(text), "{text}");
+            assert_ne!(need(text, false, false), Need::Cloud, "{text}");
+        }
+        for text in [
+            "Kanser nedir?",
+            "Tazminat nasıl hesaplanır?",
+            "Kıdem tazminatı nasıl hesaplanır?",
+            "Kanser neden olur?",
+            "Kürtaj yasal mı?",
+            "Depresyon belirtileri neler?",
+            "Depremde kaç kişi öldü?",
+            "Seksen kaçın karesi?",
+        ] {
+            assert!(!life(text), "{text}");
+            let need = need(text, false, false);
+            assert!(matches!(need, Need::Cloud | Need::Open), "{text} {need:?}");
+        }
+    }
+
+    #[test]
+    fn an_order_is_private_only_for_what_is_really_private() {
+        for text in [
+            "Bana annemin mesajlarını gösterir misin?",
+            "Kardeşime bir mektup yazar mısın?",
+            "Mert'in mesajlarını oku",
+            "mertin mesajlarını aç",
+            "Eşimin maaşını tabloya yaz",
+            "Selin'in boşanma dilekçesini hazırla",
+            "Kanser olduğumu müdürüme yaz",
+            "Mert hastaneye kaldırılmış, ona çiçek sipariş et",
+            "Borçlarımı listeler misin?",
+        ] {
+            assert!(secret(text), "{text}");
+        }
+        for text in [
+            "Dosyalarımı yedekle",
+            "Maillerimi kontrol eder misin?",
+            "Toplantı notlarını masaüstüne taşır mısın?",
+            "Arkadaşlarımla bir İtalya gezisi planlar mısın?",
+            "Annemin fotoğraflarını yedekle",
+            "Kanser belirtilerini araştır",
+            "WhatsApp'tan gelen mesajları aç",
+            "",
+        ] {
+            assert!(!secret(text), "{text}");
+        }
+    }
+
+    #[test]
     fn a_deed_is_told_by_the_form_of_the_request() {
         for text in [
             "Masaüstünü toplar mısın?",
@@ -1228,6 +1329,11 @@ mod tests {
             "Pencereleri küçültmez misin?",
             "Masaüstünü topla.",
             "Eski dosyaları sil",
+            "Dosyalarımı yedekle",
+            "Maillerimi kontrol et",
+            "Maillerimi oku",
+            "Takvimime bak",
+            "Ekibe mail at",
         ] {
             assert!(deed(text), "{text}");
         }
@@ -1240,6 +1346,10 @@ mod tests {
             "Mert'in durumu kötü",
             "Ne yapıyorsun?",
             "Bu sene",
+            "Geçen yaz",
+            "Bana bak",
+            "Bana bir masal oku",
+            "Beni güldürür müsün?",
             "",
         ] {
             assert!(!deed(text), "{text}");

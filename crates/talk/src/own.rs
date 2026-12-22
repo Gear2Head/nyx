@@ -99,9 +99,93 @@ const DAYS: &[&str] = &[
     "öğretmenler günü",
 ];
 /// What is told of somebody rather than of the world, once it has an owner or took place.
-const TROUBLES: &[&str] = &[
-    "ameliyat", "hastane", "kanser", "cenaze", "boşan", "hamile", "borc", "borç", "maaş", "sınav",
-    "kavga", "düğün", "tedavi", "intihar",
+const TROUBLES: &[&str] = &["maaş", "sınav", "kavga", "düğün"];
+/// Health, death, sexuality, crime, lost work, debt and separation, by how the word begins: all of
+/// it stays at home but a plain question of knowledge.
+const SENSITIVE: &[&str] = &[
+    "ameliyat",
+    "hasta",
+    "kanser",
+    "tümör",
+    "lösemi",
+    "hiv",
+    "hıv",
+    "aids",
+    "aıds",
+    "depresyon",
+    "psikiyatr",
+    "tedavi",
+    "taburcu",
+    "felç",
+    "kürtaj",
+    "hamile",
+    "gebelik",
+    "cenaze",
+    "vefat",
+    "öldü",
+    "ölmüş",
+    "ölüyor",
+    "ölecek",
+    "ölüm",
+    "ölen",
+    "intihar",
+    "cinsel",
+    "eşcinsel",
+    "tecavüz",
+    "taciz",
+    "istismar",
+    "dayak",
+    "dövdü",
+    "dövmüş",
+    "dövüyor",
+    "tutukla",
+    "gözaltı",
+    "hapis",
+    "hapse",
+    "uyuşturucu",
+    "bıçakla",
+    "mahkeme",
+    "dava",
+    "kovul",
+    "kovdu",
+    "kovmuş",
+    "işten",
+    "işsiz",
+    "tazminat",
+    "istifa",
+    "borç",
+    "borc",
+    "icra",
+    "iflas",
+    "haciz",
+    "boşan",
+    "ayrıl",
+    "aldat",
+    "nafaka",
+    "velayet",
+];
+/// The same for short words that others begin with: "seksen".
+const SENSITIVE_WHOLE: &[&str] = &["seks", "gebe", "şiddet", "şiddete"];
+/// What is private once it is a certain person's.
+const LETTERS: &[&str] = &[
+    "mesaj", "sms", "mail", "eposta", "posta", "mektup", "mektub", "banka", "kredi",
+];
+/// Names with a capital that are no person's.
+const APPS: &[&str] = &[
+    "whatsapp",
+    "telegram",
+    "google",
+    "gmail",
+    "outlook",
+    "spotify",
+    "youtube",
+    "instagram",
+    "discord",
+    "chrome",
+    "windows",
+    "excel",
+    "word",
+    "drive",
 ];
 /// What a verb is that a sentence about something past, present or to come ends in.
 const TENSES: &[&str] = &[
@@ -132,6 +216,7 @@ const NOUNS: &[&str] = &[
     "vietnam",
     "vitam",
     "dönem",
+    "kıdem",
     "önem",
     "kalem",
     "işlem",
@@ -333,18 +418,104 @@ pub(crate) fn people(text: &str) -> bool {
         text = text.replace(day, "");
     }
     let words: Vec<&str> = text.split_whitespace().collect();
-    let trouble = |word: &str| TROUBLES.iter().any(|start| word.starts_with(start));
-    let owned = words.windows(2).any(|pair| {
+    let trouble = |word: &str| begins(word, TROUBLES);
+    related(&words)
+        || owned(&words, &trouble)
+        || (words.iter().any(|word| trouble(word)) && words.iter().any(|word| happened(word)))
+}
+
+fn begins(word: &str, starts: &[&str]) -> bool {
+    starts.iter().any(|start| word.starts_with(start))
+}
+
+fn related(words: &[&str]) -> bool {
+    words
+        .iter()
+        .any(|word| PEOPLE_WHOLE.contains(word) || begins(word, PEOPLE))
+}
+
+fn sensitive(word: &str) -> bool {
+    SENSITIVE_WHOLE.contains(&word) || begins(word, SENSITIVE)
+}
+
+/// "Mertin hastalığı": a `thing` right after what owns it.
+fn owned(words: &[&str], thing: &dyn Fn(&str) -> bool) -> bool {
+    words.windows(2).any(|pair| {
         let owner = ["ın", "in", "un", "ün"]
             .iter()
             .any(|end| pair[0].ends_with(end));
-        owner && !trouble(pair[0]) && trouble(pair[1])
-    });
-    let past = |word: &&str| tensed(word) && !["lar", "ler"].iter().any(|end| word.ends_with(end));
-    words.iter().any(|word| {
-        PEOPLE_WHOLE.contains(word) || PEOPLE.iter().any(|start| word.starts_with(start))
-    }) || owned
-        || (words.iter().any(|word| trouble(word)) && words.iter().any(past))
+        owner && !thing(pair[0]) && thing(pair[1])
+    })
+}
+
+/// A verb of something that took place, goes on or will.
+fn happened(word: &str) -> bool {
+    tensed(word)
+        && !["var", "yok", "değil"].contains(&word)
+        // "Tazminatı" only looks it.
+        && !word.starts_with("tazminat")
+        && !["lar", "ler"].iter().any(|end| word.ends_with(end))
+}
+
+/// Whether a name with a capital inside `text`, or one with an ending set off, may be a person's.
+fn named(text: &str) -> bool {
+    let app = |word: &str| begins(word, APPS);
+    words(text).iter().any(|(word, named)| *named && !app(word))
+        || text.split_whitespace().any(|raw| {
+            raw.starts_with(char::is_uppercase)
+                && raw.contains(['\'', '’'])
+                && !app(&normalize(raw))
+        })
+}
+
+/// Whether `text` tells of a sensitive matter or asks it of somebody. A plain question of
+/// knowledge opens with the matter, or asks what it is, and nothing in it took place.
+// shortcut: a question that opens another way ("Sigara kanser yapar mı") stays at home too.
+pub(crate) fn delicate(text: &str) -> bool {
+    const LEADS: &[&str] = &["kıdem", "ihbar", "bir", "en"];
+    let normal = normalize(text);
+    let words: Vec<&str> = normal.split_whitespace().collect();
+    let (Some(first), Some(last)) = (words.first(), words.last()) else {
+        return false;
+    };
+    if !words.iter().any(|word| sensitive(word)) {
+        return false;
+    }
+    let who = related(&words) || own(text) || owned(&words, &sensitive);
+    let counted = normal.contains("kaç kişi");
+    if who || (!counted && words.iter().any(|word| happened(word))) {
+        return true;
+    }
+    // "Hamile mi", "ameliyat ne zaman": of somebody both speakers know.
+    let of_somebody = ["zaman", "kaçta", "nerede", "nerde", "nereye"].contains(last)
+        || words
+            .windows(2)
+            .any(|pair| ["mı", "mi", "mu", "mü"].contains(&pair[1]) && sensitive(pair[0]));
+    let opens = sensitive(first) || (LEADS.contains(first) && words.len() > 2);
+    let what = ["nedir", "nelerdir", "demek"].contains(last);
+    let knowledge = counted || what || (opens && !of_somebody);
+    let asks = text.trim_end().ends_with('?')
+        || words.iter().any(|word| {
+            [
+                "ne", "neden", "nasıl", "kaç", "hangi", "mı", "mi", "mu", "mü",
+            ]
+            .contains(word)
+        })
+        || what;
+    !(asks && knowledge)
+}
+
+/// Whether an order carries what is somebody's own business: the messages or the money of a certain
+/// person, or a sensitive matter that is the user's, a person's or took place. The files, mails and
+/// plans of the user are none, nor is a person who only comes along.
+pub(crate) fn confided(text: &str) -> bool {
+    let normal = normalize(text);
+    let words: Vec<&str> = normal.split_whitespace().collect();
+    let any = |test: &dyn Fn(&str) -> bool| words.iter().any(|word| test(word));
+    let letter = |word: &str| begins(word, LETTERS) || begins(word, TROUBLES);
+    let person = related(&words) || named(text);
+    (any(&letter) && (person || owned(&words, &letter)))
+        || (any(&sensitive) && (person || own(text) || owned(&words, &sensitive) || any(&happened)))
 }
 
 /// Whether a sentence that ends in `word` tells how something is or was.
@@ -360,7 +531,7 @@ pub(crate) fn requests(words: &[&str]) -> bool {
     const HERS: &[&str] = &[
         "söyle", "anlat", "açıkla", "oku", "öner", "sev", "iste", "inan", "bil", "iç", "yer",
         "konuş", "düşün", "tanı", "kız", "küs", "özle", "kork", "uyu", "gül", "hatırla", "dinle",
-        "sus", "ol", "evlen",
+        "sus", "ol", "evlen", "güldür", "neşelen", "sarıl",
     ];
     let deed = |word: &str| !HERS.iter().any(|verb| word.starts_with(verb));
     words.windows(2).any(|pair| {

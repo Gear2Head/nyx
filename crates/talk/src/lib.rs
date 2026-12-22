@@ -25,7 +25,7 @@ use sentence::Sentences;
 
 pub use dialogue::Facts;
 pub use persona::{CHARACTER, TAGS, Tag};
-pub use route::{about_pc, deed, follows, life, meant, states, worldly};
+pub use route::{about_pc, deed, follows, life, meant, plans, secret, simple, states, worldly};
 pub use small::{Ending, Reactions, closes, command_reply, ends};
 
 /// A model file under Nyx's `models` folder and how it is loaded. A context under 3072 tokens is too
