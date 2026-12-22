@@ -4,7 +4,8 @@
 //! fine-tune of the local model. A thread of its own writes it, so the UI never waits on the disk.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    collections::HashMap,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -26,6 +27,8 @@ const MAX_TEXT: usize = 500;
 const MAX_FAULT: usize = 200;
 /// How many of the newest commands the Asistan page shows.
 pub const SHOWN: usize = 200;
+/// How many of the newest corrections are used.
+const MAX_LEARNED: usize = 256;
 /// The newest commands are read from at most this much of the file's end; a line is under 2 KB.
 const TAIL: u64 = 512 * 1024;
 
@@ -76,6 +79,8 @@ enum Job {
         text: String,
         fixed: String,
     },
+    /// Reads the corrections for [`learned`].
+    Learn,
     /// Reads the newest commands in order with the writes, so a clear or a new line is seen.
     Read,
 }
@@ -121,6 +126,8 @@ pub fn age(now: u64, time: u64) -> String {
 
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
+    /// What the user wrote with "Düzelt", by the normalised words it was heard as.
+    static LEARNED: RefCell<HashMap<String, String>> = RefCell::default();
     /// Every sentence handed to [`record`] on this thread, so tests can see what reaches it.
     #[cfg(test)]
     static RECORDED: std::cell::RefCell<Vec<(String, Tier)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -141,8 +148,44 @@ pub fn folder() -> Result<PathBuf, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Turning the log off forgets the corrections too; [`learn`] reads them when it is on.
 pub fn set_on(on: bool) {
     ON.set(on);
+    if !on {
+        LEARNED.take();
+    }
+}
+
+/// Reads the corrections off the UI thread, while the log is on. Tests never read the user's log.
+pub fn learn() {
+    if on() && !cfg!(test) {
+        send(Job::Learn);
+    }
+}
+
+/// The corrections were read, or are gone after a clear.
+fn keep_learned(corrections: HashMap<String, String>) {
+    if on() {
+        LEARNED.set(corrections);
+    }
+}
+
+/// What the user wrote as the right command for exactly these words, whatever their case and
+/// punctuation; `None` for any others, and while the log is off.
+pub fn learned(text: &str) -> Option<String> {
+    LEARNED.with_borrow(|all| all.get(&nyx_intent::normalize(text)).cloned())
+}
+
+/// Turns the log on with these corrections.
+#[cfg(test)]
+pub fn teach(corrections: &[(&str, &str)]) {
+    ON.set(true);
+    LEARNED.set(
+        corrections
+            .iter()
+            .filter_map(|(text, fixed)| correction(text, fixed))
+            .collect(),
+    );
 }
 
 pub fn on() -> bool {
@@ -175,8 +218,9 @@ fn fault_line(on: bool, tier: Tier, why: &str, time: u64) -> Option<String> {
     on.then(|| serde_json::json!({"time": time, "tier": tier.name(), "error": why}).to_string())
 }
 
-/// Deletes the log and its older half.
+/// Deletes the log, its older half and the corrections in them.
 pub fn clear() {
+    LEARNED.take();
     send(Job::Clear);
 }
 
@@ -264,7 +308,14 @@ fn send(job: Job) -> bool {
                 for job in inbox {
                     let result = match job {
                         Job::Line(line) => append(&dir, &line, CAP),
-                        Job::Clear => remove(&dir),
+                        Job::Clear => {
+                            // After it, so corrections being read just before do not come back.
+                            let _ = slint::invoke_from_event_loop(|| keep_learned(HashMap::new()));
+                            remove(&dir)
+                        }
+                        Job::Learn => corrections(&dir).map(|all| {
+                            let _ = slint::invoke_from_event_loop(move || keep_learned(all));
+                        }),
                         Job::Fix { time, text, fixed } => {
                             // Shown on the log page itself, not as a disk failure elsewhere.
                             let note = amend(&dir, time, &text, &fixed)
@@ -272,6 +323,7 @@ fn send(job: Job) -> bool {
                                 .map(|e| format!("Düzeltme kaydedilemedi: {e}"));
                             let _ = slint::invoke_from_event_loop(move || {
                                 crate::shell::command_fixed(note);
+                                learn();
                             });
                             Ok(())
                         }
@@ -370,6 +422,46 @@ fn entry(line: &str) -> Option<Entry> {
             .collect(),
         fixed: value["fixed"].as_str().unwrap_or_default().to_owned(),
     })
+}
+
+/// The normalised words and the command written for them; `None` for what must not be used: Nyx's
+/// own lines, hidden text, a sentence for Kübra or one with a password.
+fn correction(text: &str, fixed: &str) -> Option<(String, String)> {
+    let (heard, meant) = (nyx_intent::normalize(text), nyx_intent::normalize(fixed));
+    let odd = heard.is_empty() || meant.is_empty() || heard == meant || text == SECRET;
+    let private =
+        crate::kubra::named(text) || crate::kubra::named(fixed) || nyx_memory::looks_secret(fixed);
+    (!odd && !private).then(|| (heard, fixed.trim().to_owned()))
+}
+
+/// The newest [`MAX_LEARNED`] corrections of both files; for the same words the newest counts.
+fn corrections(dir: &Path) -> io::Result<HashMap<String, String>> {
+    let mut all = HashMap::new();
+    for name in [FILE, OLD] {
+        let file = match File::open(dir.join(name)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            file => file?,
+        };
+        let mut bytes = Vec::new();
+        // `append` keeps a file under its cap.
+        file.take(2 * CAP).read_to_end(&mut bytes)?;
+        for entry in String::from_utf8_lossy(&bytes)
+            .lines()
+            .rev()
+            .filter_map(entry)
+        {
+            if all.len() >= MAX_LEARNED {
+                return Ok(all);
+            }
+            let hers = [Tier::Question.name(), Tier::GaveUp.name()];
+            if !hers.contains(&entry.tier.as_str())
+                && let Some((heard, meant)) = correction(&entry.text, &entry.fixed)
+            {
+                all.entry(heard).or_insert(meant);
+            }
+        }
+    }
+    Ok(all)
 }
 
 /// Writes `fixed` into the newest entry heard at `time` as `text`, in the current file or the
@@ -577,6 +669,50 @@ mod tests {
             "no temp file is left"
         );
         fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn corrections_are_read_newest_first_bounded_and_never_a_private_one() {
+        let dir = std::env::temp_dir().join(format!("nyx-command-learn-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(corrections(&dir).expect("no file").is_empty());
+        let add = |text: &str, tier, fixed: &str| {
+            let time = 1;
+            let line = line(true, false, text, tier, &[], time).expect("on");
+            append(&dir, &line, CAP).expect("append");
+            if !fixed.is_empty() {
+                amend(&dir, time, text, fixed).expect("fix");
+            }
+        };
+        add("Bulu tut kapat", Tier::None, "ışıkları kapat");
+        add("bulu tut, kapat.", Tier::None, "bluetooth'u kapat");
+        add("Işıkları aç", Tier::Rule, "");
+        add("Sesi aç", Tier::Rule, "sesi aç");
+        add("Hangi renk?", Tier::Question, "mavi");
+        add("Kübra kapat", Tier::None, "müziği durdur");
+        add("Kübo kapat", Tier::None, "Kübra bilgisayarı kapat");
+        add("Şifre", Tier::None, "wifi şifresi kedi1234");
+        let all = corrections(&dir).expect("read");
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert_eq!(all["bulu tut kapat"], "bluetooth'u kapat");
+        for i in 0..MAX_LEARNED + 5 {
+            let line = serde_json::json!({
+                "time": i, "text": format!("söz {i}"), "tier": "none", "actions": [], "fixed": "dur"
+            });
+            append(&dir, &line.to_string(), CAP).expect("append");
+        }
+        let all = corrections(&dir).expect("read");
+        assert_eq!(all.len(), MAX_LEARNED);
+        assert!(!all.contains_key("söz 4") && !all.contains_key("bulu tut kapat"));
+        fs::remove_dir_all(&dir).expect("cleanup");
+        // Off or cleared, nothing learned is left.
+        teach(&[("Bulu tut", "dur")]);
+        assert_eq!(learned("bulu TUT!").as_deref(), Some("dur"));
+        assert_eq!(learned("bulu tut kapat"), None, "only the same words");
+        set_on(false);
+        assert_eq!(learned("bulu tut"), None);
+        keep_learned(HashMap::from([("bulu tut".into(), "dur".into())]));
+        assert_eq!(learned("bulu tut"), None, "read before it was turned off");
     }
 
     #[test]

@@ -192,6 +192,7 @@ pub fn start(prefs: PathBuf) {
     paths::set_roots(folders);
     weather::set_city(city);
     commands_log::set_on(command_log);
+    commands_log::learn();
     memory::set_on(memory);
     with(|s| {
         s.prefs = Some(prefs);
@@ -266,6 +267,7 @@ pub fn command_log() -> bool {
 /// Turns the command log on or off and keeps the choice; what it holds stays until "Kaydı sil".
 pub fn set_command_log(on: bool) {
     commands_log::set_on(on);
+    commands_log::learn();
     let saved = with(|s| s.prefs.clone()).map_or(Ok(()), |path| {
         let mut prefs = HubPrefs::load(&path);
         prefs.command_log = on;
@@ -810,6 +812,9 @@ fn respond(text: &str, by: Trigger) {
             }
         });
     }
+    // What the user wrote for the same words with "Düzelt" is taken as said from here on.
+    let learned = commands_log::learned(text);
+    let text = learned.as_deref().unwrap_or(text);
     // "uyarıları kapat" and the daily briefing, answered without a model.
     if let Some(outcome) = watched(text) {
         return shown(outcome);
@@ -864,6 +869,9 @@ fn respond(text: &str, by: Trigger) {
         return act(action, String::new());
     }
     if let Some((action, reply, meant)) = perhaps(text) {
+        if why.is_empty() {
+            memory::episode(Role::User, text);
+        }
         return ask_whether(text, &meant, action, reply);
     }
     // The rules missed: the local model gets a try, then the cloud if the user turned it on,
@@ -1359,7 +1367,6 @@ fn ask_user(text: &str, question: &str) {
 
 /// Asks whether `meant` is what the user said, and runs `action` only on a yes.
 fn ask_whether(text: &str, meant: &str, action: Action, reply: String) {
-    memory::episode(Role::User, text);
     ask_user(
         text,
         &format!(
@@ -2172,6 +2179,32 @@ mod tests {
         };
         let title = Action::Search(command::Site::Spotify, "skapova".into());
         assert_eq!(action, title);
+        reset();
+    }
+
+    #[test]
+    fn a_correction_runs_the_next_time_with_the_checks_of_any_command() {
+        reset();
+        commands_log::teach(&[
+            ("Sarkat kaç", "saat kaç"),
+            ("Bulu tut kapat", "bilgisayarı kapat"),
+            ("Zurna", "Sarkat kaç"),
+        ]);
+        commands_log::recorded();
+        respond("Sarkat, kaç?", Trigger::Listen);
+        assert_eq!(commands_log::recorded(), [("saat kaç".into(), Tier::Rule)]);
+        // What no rule takes does nothing more for being written in, and a correction is used once.
+        for text in ["Bulu tut kapat.", "Zurna."] {
+            respond(text, Trigger::Wake);
+            assert!(
+                !commands_log::recorded().iter().any(|l| l.1 == Tier::Rule),
+                "{text}"
+            );
+        }
+        commands_log::set_on(false);
+        respond("Sarkat kaç", Trigger::Wake);
+        let ran = commands_log::recorded();
+        assert!(!ran.iter().any(|l| l.1 == Tier::Rule), "gone with the log");
         reset();
     }
 
