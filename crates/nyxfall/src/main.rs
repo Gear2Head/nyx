@@ -19,6 +19,7 @@ mod overlay;
 mod run;
 mod screen;
 mod server;
+mod settle;
 mod token;
 
 use std::process::ExitCode;

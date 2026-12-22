@@ -12,12 +12,15 @@ use crate::guard::{self, Uia};
 use crate::overlay::Overlay;
 use crate::screen;
 use crate::server::Server;
+use crate::settle::{Settling, Signature, Streak};
 
 /// The longest wait for one answer.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
-/// Time for the screen to react before the next screenshot.
-const SETTLE: Duration = Duration::from_millis(700);
 const POLL: Duration = Duration::from_millis(30);
+/// How often the screen is looked at while it settles after an input.
+const SAMPLE: Duration = Duration::from_millis(100);
+/// The longest reason for an invalid answer the model is told.
+const MAX_WHY: usize = 200;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum End {
@@ -37,9 +40,6 @@ impl End {
         }
     }
 }
-
-/// Time for a started app to show its window.
-const APP_SETTLE: Duration = Duration::from_millis(2500);
 
 /// Where a run shows its steps and asks the user.
 pub trait Host {
@@ -65,11 +65,14 @@ pub fn run(
     let mut asked = Duration::ZERO;
     let mut target: Option<guard::Win> = None;
     let mut history: Vec<String> = Vec::new();
+    // Steps taken, an invalid answer included.
+    let mut done = 0;
+    let mut invalid = false;
+    let mut streak = Streak::default();
     // Text typed without asking since the last approval.
     let mut typed: Option<String> = None;
     let stopped = || End::Stopped("kullanıcı durdurdu".into());
     loop {
-        let done = history.len() as u32;
         let active = started.elapsed().saturating_sub(asked);
         if let Some(why) = LIMITS.exceeded(done, active) {
             return End::Stopped(why);
@@ -84,6 +87,7 @@ pub fn run(
             Ok(shot) => shot,
             Err(why) => return End::Failed(why),
         };
+        let seen = Signature::of(&shot);
         let prepared = screen::prepare(&shot, server.model.coords);
         drop(shot);
         let (jpeg, frame) = match prepared {
@@ -98,24 +102,37 @@ pub fn run(
             Some(Err(why)) => return End::Failed(why),
             None => return stopped(),
         };
+        done += 1;
         let step = match crate::action::parse(&reply, &frame) {
             Ok(step) => step,
-            Err(why) => return End::Failed(why),
+            // One more chance; the second invalid answer in a row ends the run.
+            Err(why) if invalid => return End::Failed(why),
+            Err(why) => {
+                invalid = true;
+                history.push(refused(&why));
+                continue;
+            }
         };
+        invalid = false;
         // The end is told by itself; only a step that does something is shown.
         if !matches!(step, Step::Done | Step::Fail(_)) {
-            host.step(done + 1, &describe(&step));
+            host.step(done, &describe(&step));
         }
         match &step {
             Step::Done => return End::Done,
             Step::Fail(why) => return End::Failed(format!("model başaramadı: {why}")),
             Step::Open(name) => {
-                if let Err(end) = open(name, overlay, host, &mut asked) {
-                    return end;
-                }
-                history.push(format!("opened {name:?}"));
-                if !settle(APP_SETTLE, overlay) {
+                let before = match open(name, overlay, host, &mut asked) {
+                    Ok(before) => before,
+                    Err(end) => return end,
+                };
+                let after = settle(Settling::after_open(before.clone()), overlay);
+                if overlay.stopped() {
                     return stopped();
+                }
+                history.push(outcome(model_note(&step, &frame), &before, after.as_ref()));
+                if after.is_some_and(|after| streak.stuck(&step, &before, &after)) {
+                    return stuck();
                 }
                 continue;
             }
@@ -196,32 +213,66 @@ pub fn run(
         if let Step::Type(text) = &step {
             typed = Some(text.chars().take(60).collect());
         }
-        history.push(model_note(&step, &frame));
-        if !settle(SETTLE, overlay) {
+        let after = settle(Settling::after_input(), overlay);
+        if overlay.stopped() {
             return stopped();
         }
-    }
-}
-
-/// Waits `time` for the screen to react; false once the user stopped.
-fn settle(time: Duration, overlay: &Overlay) -> bool {
-    let start = Instant::now();
-    while start.elapsed() < time {
-        if overlay.stopped() {
-            return false;
+        history.push(outcome(model_note(&step, &frame), &seen, after.as_ref()));
+        if after.is_some_and(|after| streak.stuck(&step, &seen, &after)) {
+            return stuck();
         }
-        std::thread::sleep(POLL);
     }
-    true
 }
 
-/// Starts the app the model named, once resolved to an allowed one and approved.
+fn stuck() -> End {
+    End::Failed("aynı adım üç kez sonuçsuz kaldı".into())
+}
+
+/// Watches the screen until `wait` is over and returns its last look; `None` once the user
+/// stopped or the screen cannot be read, which the next turn reports.
+fn settle(mut wait: Settling, overlay: &Overlay) -> Option<Signature> {
+    let start = Instant::now();
+    let mut next = SAMPLE;
+    loop {
+        if overlay.stopped() {
+            return None;
+        }
+        if start.elapsed() < next {
+            std::thread::sleep(POLL);
+            continue;
+        }
+        let now = Signature::of(&screen::capture().ok()?);
+        let at = start.elapsed();
+        if wait.over(at, &now) {
+            return Some(now);
+        }
+        next = at + SAMPLE;
+    }
+}
+
+/// The model's note of a step, with whether the screen shows any effect of it.
+fn outcome(note: String, before: &Signature, after: Option<&Signature>) -> String {
+    if after.is_some_and(|after| before.same(after)) {
+        note + " (the screen did not change)"
+    } else {
+        note
+    }
+}
+
+/// The history line for an answer that is no valid action.
+fn refused(why: &str) -> String {
+    let why: String = why.chars().take(MAX_WHY).collect();
+    format!("invalid answer ({why}); choose a different action")
+}
+
+/// Starts the app the model named, once resolved to an allowed one and approved; returns the
+/// screen right before it.
 fn open(
     name: &str,
     overlay: &Overlay,
     host: &mut dyn Host,
     asked: &mut Duration,
-) -> Result<(), End> {
+) -> Result<Signature, End> {
     let app = crate::apps::resolve(name).map_err(End::Failed)?;
     let asking = Instant::now();
     let yes = host.approve(&app.question());
@@ -232,8 +283,10 @@ fn open(
     if !yes {
         return Err(End::Stopped("onay verilmedi".into()));
     }
+    let before = Signature::of(&screen::capture().map_err(End::Failed)?);
     guard::environment().map_err(End::Stopped)?;
-    crate::apps::launch(&app).map_err(End::Failed)
+    crate::apps::launch(&app).map_err(End::Failed)?;
+    Ok(before)
 }
 
 /// The window an input step lands in now: under the point, or with the keyboard focus.
@@ -305,7 +358,8 @@ fn model_note(step: &Step, frame: &crate::action::Frame) -> String {
             let (mx, my) = back(*x, *y, frame);
             format!("scrolled {notches} at ({mx}, {my})")
         }
-        Step::Open(_) | Step::Done | Step::Fail(_) => String::new(),
+        Step::Open(name) => format!("opened {name:?}"),
+        Step::Done | Step::Fail(_) => String::new(),
     }
 }
 
@@ -333,5 +387,32 @@ fn title(hwnd: HWND) -> String {
         "adsız pencere".into()
     } else {
         title
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_without_effect_says_so_and_an_unknown_one_does_not() {
+        let white = Signature::of(&image::RgbImage::from_pixel(64, 36, image::Rgb([255; 3])));
+        let black = Signature::of(&image::RgbImage::new(64, 36));
+        let note = || "clicked (1, 2)".to_owned();
+        assert_eq!(
+            outcome(note(), &white, Some(&white)),
+            "clicked (1, 2) (the screen did not change)"
+        );
+        assert_eq!(outcome(note(), &white, Some(&black)), note());
+        assert_eq!(outcome(note(), &white, None), note());
+    }
+
+    #[test]
+    fn a_long_reason_for_an_invalid_answer_is_cut() {
+        assert_eq!(
+            refused("nokta ekranın dışında"),
+            "invalid answer (nokta ekranın dışında); choose a different action"
+        );
+        assert!(refused(&"ş".repeat(5000)).chars().count() < MAX_WHY + 60);
     }
 }
