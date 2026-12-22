@@ -2,11 +2,13 @@
 //! Finished reminders are kept only as far as a snooze may still want them.
 
 use std::{
-    path::Path,
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::{
     repeat::Repeat,
@@ -22,6 +24,10 @@ pub const MAX_OPEN: usize = 500;
 const MAX_DONE: i64 = 50;
 /// The most reminders one list gives, whatever is asked.
 const MAX_LIST: usize = 50;
+/// The most rows read at once, whatever a tampered file holds. Far above [`MAX_OPEN`].
+const MAX_ROWS: usize = 2 * MAX_OPEN;
+/// The most broken files kept beside the store.
+const MAX_ASIDE: u32 = 20;
 /// The most reminders [`Agenda::cancel`] offers to choose from.
 const MAX_CHOICES: usize = 3;
 /// A reminder this many seconds late was missed: the computer was off or asleep.
@@ -31,6 +37,8 @@ const CLOCK_RESET: i64 = 2 * 3600;
 /// The furthest moment taken, in seconds from now.
 const MAX_AHEAD: i64 = 3660 * DAY;
 
+/// One kept reminder. `text` is the user's own words, one line of at most [`MAX_TEXT`]
+/// characters; `moment` is when it comes next, in Unix seconds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reminder {
     pub id: i64,
@@ -58,6 +66,7 @@ pub enum Cancelled {
     Nothing,
 }
 
+/// Why nothing was done. Say so; never confirm a reminder after one of these.
 #[derive(Debug)]
 pub enum Error {
     Empty,
@@ -67,7 +76,10 @@ pub enum Error {
     /// The repeat rule names no day or time.
     Rule,
     Full,
+    /// The file could not be read or written: a full disk, no permission, a lock.
     Db(rusqlite::Error),
+    /// A broken store could not be moved aside; it is as it was.
+    Aside(std::io::Error),
 }
 
 impl std::fmt::Display for Error {
@@ -79,6 +91,7 @@ impl std::fmt::Display for Error {
             Error::Rule => f.write_str("invalid repeat rule"),
             Error::Full => f.write_str("too many reminders"),
             Error::Db(e) => write!(f, "database: {e}"),
+            Error::Aside(e) => write!(f, "broken database not moved aside: {e}"),
         }
     }
 }
@@ -95,7 +108,7 @@ impl From<rusqlite::Error> for Error {
 /// AUTOINCREMENT, so that the id of a deleted reminder never names a new one.
 const SCHEMA: &str = "
 PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
+PRAGMA synchronous = FULL;
 PRAGMA secure_delete = ON;
 PRAGMA busy_timeout = 2000;
 CREATE TABLE IF NOT EXISTS reminders(
@@ -117,17 +130,35 @@ pub struct Agenda {
 }
 
 impl Agenda {
-    /// Opens or creates the database at `path`; its folder must exist.
-    pub fn open(path: &Path) -> Result<Self, Error> {
-        Self::init(Connection::open(path)?)
+    /// Opens or creates the database at `path`; its folder must exist. A file that is damaged or
+    /// no database is renamed (never deleted), a new one is started, and where the old one went
+    /// is returned: tell the user that their reminders are in that file and not loaded. Any other
+    /// failure is an error and leaves the file alone. Blocks, so not on the UI thread.
+    pub fn open(path: &Path) -> Result<(Self, Option<PathBuf>), Error> {
+        let broken = match Connection::open(path).and_then(check) {
+            Ok(conn) => return Ok((Self::init(conn)?, None)),
+            Err(e) => e,
+        };
+        if !matches!(
+            broken.sqlite_error_code(),
+            Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)
+        ) {
+            return Err(broken.into());
+        }
+        let aside = set_aside(path).map_err(Error::Aside)?;
+        Ok((Self::init(Connection::open(path)?)?, Some(aside)))
     }
 
+    /// A store that is gone with the process, for tests.
     pub fn open_in_memory() -> Result<Self, Error> {
         Self::init(Connection::open_in_memory()?)
     }
 
-    fn init(conn: Connection) -> Result<Self, Error> {
+    fn init(mut conn: Connection) -> Result<Self, Error> {
         conn.execute_batch(SCHEMA)?;
+        // Every transaction here writes; taking the lock at its start keeps a second handle from
+        // adding the same one between the look and the insert.
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -223,7 +254,7 @@ impl Agenda {
                 reminder.moment = last;
             }
             due.push(Due {
-                missed: now - reminder.moment > GRACE,
+                missed: now.saturating_sub(reminder.moment) > GRACE,
                 reminder,
             });
         }
@@ -259,7 +290,9 @@ impl Agenda {
         let mut found = select(&self.conn(), "done IS NULL AND moment < ?1", to)?;
         for reminder in &mut found {
             if reminder.moment < from
-                && let Some(next) = reminder.repeat.and_then(|r| r.next(from - 1, zone))
+                && let Some(next) = reminder
+                    .repeat
+                    .and_then(|r| r.next(from.saturating_sub(1), zone))
             {
                 reminder.moment = next;
             }
@@ -334,9 +367,12 @@ impl Agenda {
             check_room(&tx)?;
         }
         if repeats {
+            // Asked twice, there is still one copy.
             tx.execute(
                 "INSERT INTO reminders(text, moment, created) \
-                 SELECT text, ?1, ?2 FROM reminders WHERE id = ?3",
+                 SELECT text, ?1, ?2 FROM reminders AS r WHERE id = ?3 AND NOT EXISTS \
+                 (SELECT 1 FROM reminders WHERE done IS NULL AND repeat IS NULL \
+                  AND moment = ?1 AND text = r.text)",
                 params![until, now, id],
             )?;
         } else {
@@ -357,6 +393,39 @@ impl Agenda {
         )?;
         Ok(())
     }
+}
+
+/// Reads the whole file once; a damaged one is an error here and not at some later reminder.
+fn check(conn: Connection) -> rusqlite::Result<Connection> {
+    let answer: String = conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+    if answer == "ok" {
+        Ok(conn)
+    } else {
+        let corrupt = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT);
+        Err(rusqlite::Error::SqliteFailure(corrupt, Some(answer)))
+    }
+}
+
+/// Renames the database and its journals to the first free `.broken-N` name.
+fn set_aside(path: &Path) -> std::io::Result<PathBuf> {
+    let with = |base: &Path, end: &str| {
+        let mut name = OsString::from(base);
+        name.push(end);
+        PathBuf::from(name)
+    };
+    let aside = (1..=MAX_ASIDE)
+        .map(|n| with(path, &format!(".broken-{n}")))
+        .find(|p| !p.exists())
+        .ok_or_else(|| std::io::Error::other("too many broken files kept"))?;
+    fs::rename(path, &aside)?;
+    // A journal left behind would be played into the new database.
+    for end in ["-wal", "-shm", "-journal"] {
+        let journal = with(path, end);
+        if journal.exists() {
+            fs::rename(journal, with(&aside, end))?;
+        }
+    }
+    Ok(aside)
 }
 
 fn check_moment(moment: i64, now: i64) -> Result<(), Error> {
@@ -382,7 +451,11 @@ fn check_room(conn: &Connection) -> Result<(), Error> {
 
 /// The reminders that fit `filter`, soonest first.
 fn select(conn: &Connection, filter: &str, value: i64) -> Result<Vec<Reminder>, Error> {
-    let sql = format!("SELECT {COLUMNS} FROM reminders WHERE {filter} ORDER BY moment, id");
+    // A row someone wrote by hand with another type must not silence all the others.
+    let sql = format!(
+        "SELECT {COLUMNS} FROM reminders WHERE {filter} AND typeof(text) = 'text' \
+         AND typeof(moment) = 'integer' ORDER BY moment, id LIMIT {MAX_ROWS}"
+    );
     let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map([value], reminder)?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -390,15 +463,16 @@ fn select(conn: &Connection, filter: &str, value: i64) -> Result<Vec<Reminder>, 
 
 /// A rule that cannot be read makes a reminder for one time, so it is still heard.
 fn reminder(row: &Row<'_>) -> rusqlite::Result<Reminder> {
-    let rule: Option<String> = row.get(3)?;
+    let rule: Option<String> = row.get(3).unwrap_or_default();
+    let text: String = row.get(1)?;
     Ok(Reminder {
         id: row.get(0)?,
-        text: row.get(1)?,
+        text: text.chars().take(MAX_TEXT).collect(),
         moment: row.get(2)?,
         repeat: rule
             .and_then(|r| serde_json::from_str::<Repeat>(&r).ok())
             .filter(Repeat::valid),
-        created: row.get(4)?,
+        created: row.get(4).unwrap_or_default(),
     })
 }
 
@@ -646,17 +720,18 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("agenda.db");
         let now = at(&z, 0, 15, 0);
-        let a = Agenda::open(&path).unwrap();
+        let open = || Agenda::open(&path).unwrap().0;
+        let a = open();
         a.add("Zeytinburnu gezisi", now + 60, None, now).unwrap();
         a.add("ilaç", now + 120, daily(9), now).unwrap();
         drop(a);
-        let a = Agenda::open(&path).unwrap();
+        let a = open();
         assert_eq!(
             texts(&a.due(now + 60, &z).unwrap()),
             [("Zeytinburnu gezisi", false)]
         );
         drop(a);
-        let a = Agenda::open(&path).unwrap();
+        let a = open();
         assert!(a.due(now + 61, &z).unwrap().is_empty());
         let left = a.upcoming(now, now + 600, 10, &z).unwrap();
         assert_eq!((left.len(), left[0].repeat), (1, daily(9)));
@@ -669,6 +744,93 @@ mod tests {
         a.add("yeni", now + 60, None, now).unwrap();
         drop(a);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An empty folder of this test's own.
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nyx-agenda-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_broken_file_is_kept_aside_and_said() {
+        let z = istanbul();
+        let now = at(&z, 0, 15, 0);
+        let dir = folder("broken");
+        let path = dir.join("agenda.db");
+        for (n, junk) in [(1, "not a database ".repeat(300)), (2, "x".repeat(5000))] {
+            fs::write(&path, &junk).unwrap();
+            let (a, aside) = Agenda::open(&path).unwrap();
+            let aside = aside.expect("set aside");
+            assert!(aside.to_string_lossy().ends_with(&format!(".broken-{n}")));
+            assert_eq!(fs::read_to_string(aside).unwrap(), junk);
+            a.add("yeni", now + 60, None, now).unwrap();
+            drop(a);
+            let (a, aside) = Agenda::open(&path).unwrap();
+            assert_eq!((aside, a.next().unwrap()), (None, Some(now + 60)));
+        }
+        // What is no damaged file is an error and stays.
+        assert!(matches!(Agenda::open(&dir), Err(Error::Db(_))));
+        assert!(dir.is_dir());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_handles_at_once_add_each_reminder_once() {
+        let z = istanbul();
+        let now = at(&z, 0, 15, 0);
+        let dir = folder("two");
+        let path = dir.join("agenda.db");
+        let handles = [
+            Agenda::open(&path).unwrap().0,
+            Agenda::open(&path).unwrap().0,
+        ];
+        std::thread::scope(|scope| {
+            for a in &handles {
+                scope.spawn(move || {
+                    for i in 0..20 {
+                        a.add(&format!("iş {i}"), now + 60 + i, None, now).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(handles[0].due(now + 100, &z).unwrap().len(), 20);
+        assert!(handles[1].due(now + 100, &z).unwrap().is_empty());
+        drop(handles);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_full_disk_is_an_error_and_keeps_what_was_there() {
+        let (a, z) = (agenda(), istanbul());
+        let now = at(&z, 0, 15, 0);
+        a.add("eski", now + 60, None, now).unwrap();
+        // SQLite answers a size limit as it answers a full disk.
+        a.conn().execute_batch("PRAGMA max_page_count = 1").unwrap();
+        let long = "ç".repeat(MAX_TEXT - 4);
+        let failed = (0..100).find_map(|i| a.add(&format!("{long}{i}"), now + 61, None, now).err());
+        assert!(matches!(failed, Some(Error::Db(_))), "{failed:?}");
+        assert_eq!(a.upcoming(now, now + 61, 9, &z).unwrap()[0].text, "eski");
+    }
+
+    #[test]
+    fn a_row_written_by_hand_does_not_silence_the_others() {
+        let (a, z) = (agenda(), istanbul());
+        let now = at(&z, 0, 15, 0);
+        a.add("sağlam", now + 60, None, now).unwrap();
+        a.conn()
+            .execute_batch(
+                "INSERT INTO reminders(text, moment, created) VALUES (x'00', 0, 0), ('a', 'b', 0);
+                 INSERT INTO reminders(text, moment, repeat, created) \
+                 VALUES ('eski', -9223372036854775808, x'01', 'x');",
+            )
+            .unwrap();
+        assert_eq!(
+            texts(&a.due(now + 60, &z).unwrap()),
+            [("eski", true), ("sağlam", false)]
+        );
     }
 
     #[test]
@@ -833,6 +995,7 @@ mod tests {
         let water = a.add("su iç", now, daily(8), now - 60).unwrap();
         assert_eq!(a.due(now, &z).unwrap().len(), 2);
         assert!(a.snooze(tea, now + 600, now).unwrap());
+        assert!(a.snooze(water, now + 600, now).unwrap());
         assert!(a.snooze(water, now + 600, now).unwrap());
         assert!(!a.snooze(999, now + 600, now).unwrap());
         assert!(matches!(a.snooze(tea, now, now), Err(Error::Moment)));

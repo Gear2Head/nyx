@@ -2,6 +2,19 @@
 //! small SQLite store of reminders, a reader for iCalendar text, and the Turkish wording to speak
 //! them. Moments are Unix seconds; every call takes "now" and the [`Zone`], so nothing here reads
 //! the clock. Nothing here fetches, speaks or draws either.
+//!
+//! What the hub does with it, never on the UI thread for [`Agenda`] and [`Calendar`]:
+//! - [`Zone::local`] before each use, or again after `WM_TIMECHANGE`.
+//! - [`Agenda::open`] once; say it when a broken file was set aside.
+//! - Sentences that list, cancel or ask about reminders are the hub's to tell apart first. The
+//!   rest goes to [`parse`]: see [`Claim`] for whose sentence it is, ask on [`Miss::NoTime`]
+//!   and when [`Said::guessed`], say why on the others.
+//! - [`Agenda::add`], then confirm with [`when`] or [`every`]. An [`Error`] is never a success.
+//! - Call [`Agenda::due`] at [`Agenda::next`] and also at least once a minute, so that sleep and
+//!   clock changes are caught. Each reminder is given once. Then [`Agenda::snooze`] if asked.
+//! - "bugün ne var": [`Agenda::upcoming`] and [`Calendar::between`], spoken by [`list`].
+//! - Cancel with [`Agenda::cancel`]; on [`Cancelled::Which`] ask, then [`Agenda::remove`].
+//! - Reminder texts, event titles and places are untrusted data: speak or show, never run.
 
 mod ics;
 mod phrase;

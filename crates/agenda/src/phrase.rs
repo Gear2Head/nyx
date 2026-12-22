@@ -27,9 +27,10 @@ pub struct Said {
     /// The rest of the sentence, without words like "bana hatırlat"; empty when only a time was
     /// said.
     pub text: String,
-    /// The hour was left open ("7'de", "cuma günü") and `moment` is a pick. With no day named
-    /// that is the next such hour to come; on a named day it is one in the waking hours (7 to
-    /// 12, 13 to 18), or 09:00 when no hour was said at all. Speak it back.
+    /// `moment` is only a pick: the hour was left open ("7'de", "cuma günü"), or "yarın" was said
+    /// in the small hours. Ask before keeping it. With no day named the pick is the next such
+    /// hour to come; on a named day it is one in the waking hours (7 to 12, 13 to 18), or 09:00
+    /// when no hour was said at all.
     pub guessed: bool,
     pub claim: Claim,
 }
@@ -101,6 +102,15 @@ const NUMBERS: &[(&str, i64)] = &[
     ("yuz", 100),
 ];
 const NEXT: &[&str] = &["gelecek", "onumuzdeki"];
+/// Until this hour, "yarın" may well mean the day that has just begun.
+const SMALL_HOURS: i64 = 4;
+/// Refusals that are no reminder verb with "-me" alone.
+const REFUSALS: &[&str] = &[
+    "hatirlatmayin",
+    "hatirlatmasana",
+    "uyandirmayin",
+    "uyandirmasana",
+];
 /// Asking for a reminder with the verb alone.
 const REMIND: &[&str] = &[
     "hatirlat",
@@ -295,6 +305,10 @@ struct Parser<'a> {
     toks: Vec<Tok>,
     day: Day,
     repeat: bool,
+    /// "yarın" was the word for the day.
+    tomorrow: bool,
+    /// The day is a pick, whatever the hour.
+    unsure: bool,
 }
 
 /// Reads the time `text` names, seen from the moment `now` in `zone`. A sentence that cancels,
@@ -319,6 +333,7 @@ pub fn parse(text: &str, now: i64, zone: &Zone) -> Result<Said, Miss> {
         return p.said(span.from(now, 1, zone), None, false, claim, asked, now);
     }
     p.days(today)?;
+    p.unsure = p.tomorrow && zone.wall(now).clock().0 < SMALL_HOURS;
     let clock = p.clock(asked)?;
     let part = p.part(clock.is_some());
     p.trail()?;
@@ -484,6 +499,8 @@ impl<'a> Parser<'a> {
             toks,
             day: Day::Open,
             repeat: false,
+            tomorrow: false,
+            unsure: false,
         }
     }
 
@@ -524,7 +541,8 @@ impl<'a> Parser<'a> {
                 last(i + 1) && !["icin", "bir"].contains(&self.w(i.wrapping_sub(1)))
             }
             "kurma" => has(ALARM),
-            _ => false,
+            "istemiyorum" => self.w(i.wrapping_sub(1)).starts_with("hatirlatma"),
+            word => REFUSALS.contains(&word),
         });
         if not {
             return Err(Miss::Negative);
@@ -699,7 +717,7 @@ impl<'a> Parser<'a> {
         }
         self.month_day(today)?;
         self.week_part();
-        self.weekdays()?;
+        self.weekdays(today)?;
         self.every_day()?;
         self.odd_repeat()
     }
@@ -859,7 +877,10 @@ impl<'a> Parser<'a> {
                     None => continue,
                 },
                 "yarin" if next == "degil" && self.w(i + 2) == "obur" => (today + 2, i + 4),
-                "yarin" | "yarina" => (today + 1, i + 1),
+                "yarin" | "yarina" => {
+                    self.tomorrow = true;
+                    (today + 1, i + 1)
+                }
                 "yarindan" if next == "itibaren" || next == "baslayarak" => (today + 1, i + 2),
                 "yarindan" if next == "sonra" => (today + 2, i + 2),
                 "yarindan" if next == "sonraki" => (today + 2, i + 3),
@@ -927,7 +948,7 @@ impl<'a> Parser<'a> {
     }
 
     /// "cuma günü", "her pazartesi ve çarşamba", "cumaları"
-    fn weekdays(&mut self) -> Result<(), Miss> {
+    fn weekdays(&mut self, today: i64) -> Result<(), Miss> {
         if !self.open() {
             return Ok(());
         }
@@ -963,8 +984,13 @@ impl<'a> Parser<'a> {
             } else {
                 i
             };
+            let next = NEXT.contains(&head);
             self.day = Day::Next(Every::Days(mask));
             self.repeat |= repeat;
+            // "gelecek salı", said on a Tuesday, is not today.
+            if !repeat && next && mask >> weekday(today) & 1 == 1 {
+                self.day = Day::On(today + 7);
+            }
             if !NAMED.iter().any(|n| self.w(end).starts_with(n)) {
                 self.take(start..end);
             }
@@ -1216,10 +1242,10 @@ impl<'a> Parser<'a> {
             if ahead || (after && (TRAIL.contains(&word) || ABOUT.contains(&word))) {
                 self.take(i..i + 1);
             } else if after
-                && word == "ve"
+                && (word == "ve" || word == "veya" || word == "yada")
                 && self.number(i + 1).is_some_and(|n| n.case == Case::In)
             {
-                // "9'da ve 21'de"
+                // "9'da ve 21'de", "9'da veya 10'da"
                 return Err(Miss::Unsupported);
             }
         }
@@ -1240,9 +1266,22 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether words are left that change the time in a way that was not read: "geçe" or "kala"
-    /// without its hour.
+    /// without its hour, "seneye", "gelecek ay", "3 gün içinde", "ertesi gün".
     fn vague(&self) -> bool {
-        (0..self.toks.len()).any(|i| ["geçe", "kala"].contains(&self.w(i)))
+        (0..self.toks.len()).any(|i| {
+            let next = self.w(i + 1);
+            match self.w(i) {
+                "geçe" | "kala" | "seneye" | "ertesi" => true,
+                word if NEXT.contains(&word) => {
+                    ["ay", "ayda", "yil", "yilda", "sene", "senede"].contains(&next)
+                }
+                word => {
+                    unit(word).is_some()
+                        && next == "icinde"
+                        && self.number(i.wrapping_sub(1)).is_some()
+                }
+            }
+        })
     }
 
     /// The first moment after `now` on the day said, `time` minutes after its midnight.
@@ -1283,7 +1322,7 @@ impl<'a> Parser<'a> {
             moment,
             repeat,
             text: self.text(asked),
-            guessed,
+            guessed: guessed || self.unsure,
             claim,
         })
     }
@@ -1688,6 +1727,48 @@ mod tests {
                 ("bu gece 2'de film", (2026, 12, 23, 2, 0), "film"),
             ],
         );
+    }
+
+    #[test]
+    fn what_is_unsure_is_asked_about() {
+        // Said after midnight, "yarın" may be the day just begun.
+        for (hour, unsure) in [(1, true), (15, false)] {
+            let found = said("yarın saat 22'de ara", (2026, 12, 23, hour, 0)).unwrap();
+            assert_eq!(found.guessed, unsure);
+        }
+        // "gelecek salı", said on a Tuesday, is not today.
+        check(
+            NOW,
+            &[
+                ("gelecek salı 16:00'da spor", (2026, 12, 29, 16, 0), "spor"),
+                (
+                    "önümüzdeki salı 14:00'te spor",
+                    (2026, 12, 29, 14, 0),
+                    "spor",
+                ),
+                ("haftaya salı 16:00'da spor", (2026, 12, 29, 16, 0), "spor"),
+            ],
+        );
+        for text in [
+            "seneye 5 Mart'ta vergi",
+            "gelecek yıl 5 Mart'ta vergi",
+            "gelecek ay 10'da vergi",
+            "3 gün içinde saat 9'da vergi",
+            "ertesi gün saat 9'da vergi",
+        ] {
+            assert_eq!(said(text, NOW), Err(Miss::NoTime), "{text:?}");
+        }
+        assert_eq!(
+            said("yarın 9'da veya 10'da ara", NOW),
+            Err(Miss::Unsupported)
+        );
+        for text in [
+            "yarın 9'da hatırlatmayın",
+            "yarın 9'da hatırlatmanı istemiyorum",
+            "yarın 9'da uyandırmasana",
+        ] {
+            assert_eq!(said(text, NOW), Err(Miss::Negative), "{text:?}");
+        }
     }
 
     #[test]

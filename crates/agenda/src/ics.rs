@@ -2,7 +2,12 @@
 //! events are capped, nothing in it is run or followed, and what cannot be read is skipped and
 //! counted. Titles and places stay untrusted data for whoever shows or speaks them.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::File,
+    io::{self, Read},
+    path::Path,
+};
 
 use crate::time::{DAY, Wall, Zone, day_number, weekday};
 
@@ -20,6 +25,9 @@ const MAX_REPEATED: i64 = 31;
 const MAX_NAMES: usize = 64;
 /// A title or place is cut to this many characters.
 const MAX_TEXT: usize = 200;
+
+/// The furthest moment a question is taken to mean, either way.
+const FAR: i64 = 100_000_000_000;
 
 /// Places in the list of zones.
 const LOCAL: usize = 0;
@@ -124,6 +132,32 @@ struct Draft {
 }
 
 impl Calendar {
+    /// Reads the file at `path`, never more of it than [`MAX_ICS`]. One that is too big, or is
+    /// not a whole calendar (empty, cut off, something else), is an [`io::ErrorKind::InvalidData`]
+    /// error and not a calendar with no events. Blocks, so not on the UI thread.
+    pub fn read(path: &Path, local: &Zone) -> io::Result<Self> {
+        let bad = |why| io::Error::new(io::ErrorKind::InvalidData, why);
+        let mut bytes = Vec::new();
+        File::open(path)?
+            .take(MAX_ICS as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_ICS {
+            return Err(bad("calendar file too big"));
+        }
+        // shortcut: a letter folded in the middle of its bytes shows as a mark; unfold the bytes
+        // if a calendar in use does that.
+        let text = String::from_utf8_lossy(&bytes);
+        let has = |wanted: &str| text.lines().any(|l| l.trim().eq_ignore_ascii_case(wanted));
+        let begun = text.trim_start_matches('\u{feff}').trim_start();
+        let begins = begun
+            .get(..15)
+            .is_some_and(|s| s.eq_ignore_ascii_case("BEGIN:VCALENDAR"));
+        if !begins || !has("END:VCALENDAR") {
+            return Err(bad("not a whole calendar"));
+        }
+        Self::parse(&text, local).map_err(|TooBig| bad("calendar file too big"))
+    }
+
     /// Reads `text`; times without a zone, and in one nobody knows, are taken in `local`. A big
     /// file takes a while, so not on the UI thread.
     pub fn parse(text: &str, local: &Zone) -> Result<Self, TooBig> {
@@ -199,6 +233,8 @@ impl Calendar {
     /// The events that take place at any time in `from..to`, soonest first, at most 200 of them
     /// and over at most a year.
     pub fn between(&self, from: i64, to: i64) -> Vec<Event> {
+        // Far beyond any year a file can name, and small enough to reckon with.
+        let (from, to) = (from.clamp(-FAR, FAR), to.clamp(-FAR, FAR));
         let to = to.min(from.saturating_add(MAX_RANGE * DAY));
         let mut found: Vec<(i64, i64, usize)> = Vec::new();
         if from >= to {
@@ -1055,6 +1091,36 @@ mod tests {
     }
 
     #[test]
+    fn only_a_whole_calendar_file_is_read() {
+        let zone = istanbul();
+        let dir = std::env::temp_dir().join(format!("nyx-agenda-ics-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("takvim.ics");
+        let read = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            Calendar::read(&path, &zone).map(|c| c.entries.len())
+        };
+        let one = event("DTSTART:20260301T100000Z");
+        let whole = format!("\u{feff}BEGIN:VCALENDAR\r\n{one}END:VCALENDAR\r\n");
+        assert_eq!(read(&whole).unwrap(), 1);
+        assert_eq!(read("BEGIN:VCALENDAR\nEND:VCALENDAR").unwrap(), 0);
+        for bad in [
+            "",
+            "<html></html>",
+            &whole[..whole.len() - 5],
+            &" ".repeat(MAX_ICS + 1),
+        ] {
+            let kind = read(bad).unwrap_err().kind();
+            assert_eq!(kind, io::ErrorKind::InvalidData);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            Calendar::read(&path, &zone).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+
+    #[test]
     fn size_and_number_are_capped() {
         let zone = istanbul();
         assert_eq!(
@@ -1076,6 +1142,7 @@ mod tests {
         // A range too long to go through is cut, whatever it is.
         let c = calendar(&event("DTSTART:20260301T100000Z\nRRULE:FREQ=YEARLY"));
         assert_eq!(c.between(from, i64::MAX).len(), 2);
+        assert!(c.between(i64::MIN, i64::MAX).is_empty());
     }
 
     #[test]
