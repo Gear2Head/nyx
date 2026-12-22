@@ -19,7 +19,9 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount64;
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VIRTUAL_KEY, VK_ESCAPE, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HHOOK,
     HWND_TOPMOST, IDYES, KBDLLHOOKSTRUCT, KillTimer, LLKHF_INJECTED, LLMHF_INJECTED, MB_DEFBUTTON2,
@@ -162,8 +164,12 @@ impl Overlay {
         if last == 0 {
             return true;
         }
+        // A button held still sends nothing, but a glide would drag what it holds.
+        // SAFETY: plain query.
+        let held = |button: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(button.0)) } < 0;
         // A touch that comes just now keeps the pause: only the one seen here is cleared.
         if tick().saturating_sub(last) < RESUME_MS
+            || [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].into_iter().any(held)
             || TOUCHED
                 .compare_exchange(last, 0, Ordering::SeqCst, Ordering::SeqCst)
                 .is_err()
@@ -505,11 +511,14 @@ fn layout(at: (i32, i32), chars: usize, w: i32, h: i32) -> Layout {
 fn draw_mark() {
     let hwnd = HWND(MARK_WINDOW.load(Ordering::SeqCst) as _);
     let mark = MARK.lock().ok().and_then(|m| m.clone());
-    let live = mark.map(|m| (tick().saturating_sub(m.since), m));
-    let live = live.map(|(age, m)| (fade(age, m.stays), age, m));
-    let Some((alpha, age, mark)) =
-        live.filter(|(alpha, ..)| *alpha > 0 && WATCHING.load(Ordering::SeqCst))
-    else {
+    let shown = mark
+        .filter(|_| WATCHING.load(Ordering::SeqCst))
+        .map(|m| {
+            let age = tick().saturating_sub(m.since);
+            (fade(age, m.stays), age, m)
+        })
+        .filter(|(alpha, ..)| *alpha > 0);
+    let Some((alpha, age, mark)) = shown else {
         // SAFETY: this thread's own window and timer; ending no timer only fails.
         unsafe {
             let _ = KillTimer(Some(hwnd), 1);

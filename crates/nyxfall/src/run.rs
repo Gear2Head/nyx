@@ -34,7 +34,7 @@ pub enum End {
     /// Reached, with the answer when the goal was a question.
     Done(Option<String>),
     Failed(String),
-    /// By the user (Esc, the mouse, a refused approval) or a safety rule.
+    /// By the user (Esc, a long pause, a refused approval) or a safety rule.
     Stopped(String),
 }
 
