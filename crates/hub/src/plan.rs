@@ -685,6 +685,29 @@ mod tests {
     }
 
     #[test]
+    fn an_ordinary_error_is_kept_with_the_planner_s_prompt() {
+        /// Fails as the cloud would, with each line as its CLI's error output.
+        struct Failing;
+        impl Model for Failing {
+            fn next(&mut self, prompt: &str, _: Duration) -> Result<serde_json::Value, String> {
+                for line in cloud::ORDINARY {
+                    let why = cloud::failure(line, prompt);
+                    assert!(why.ends_with(line), "{line}");
+                }
+                Err("bitti".into())
+            }
+        }
+        let task = Task {
+            goal: "ışığı kapat, sonra saate bak ve söyle",
+            may_ask: true,
+            limits: Limits::default(),
+            cancel: &|| false,
+        };
+        let end = nyx_agent::run(&task, &mut tools(0, ""), &mut Failing, &mut |_| {});
+        assert!(matches!(end, End::Failed(_)), "{end:?}");
+    }
+
+    #[test]
     fn only_the_clock_and_the_system_are_trusted_reads() {
         for tool in tools(7, "") {
             let outside = matches!(tool.name(), "hafiza" | "calan" | "dosya_bul" | "hava");

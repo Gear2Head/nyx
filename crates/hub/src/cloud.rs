@@ -7,7 +7,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     ffi::OsString,
     hash::{BuildHasher, RandomState},
     io::{Read, Write},
@@ -49,6 +49,20 @@ const TLS_HICCUP: &str = "did not echo the legacy session ID";
 const MAX_WHY: usize = 120;
 /// A run of this many characters shared with the prompt means a reason repeats it.
 const ECHOED: usize = 12;
+/// Words that name a credential, folded, so "x-api-key" is "x api key". Its value may be cut over
+/// the words around, where no single one looks like a key.
+const CREDENTIALS: &[&str] = &[
+    "authorization",
+    "bearer",
+    "api key",
+    "apikey",
+    "token",
+    "secret",
+    "password",
+    "sifre",
+    "parola",
+    "cookie",
+];
 /// agy has no switch that turns its tools off, so every kind of permission it asks is denied:
 /// no command, file, URL, download or MCP call runs. Its server-side web search still can, and
 /// sees no more than the sentence agy already has.
@@ -520,33 +534,62 @@ pub(crate) fn call(
     Ok(answer)
 }
 
-/// Why a CLI failed: the first line of its error output, short, with any key in it left out. A
-/// line that repeats some of `prompt` is not kept, as the reason is shown and logged.
-fn failure(err: &str, prompt: &str) -> String {
+/// Why a CLI failed: the first line of its error output, short. The reason is shown and logged,
+/// so a line that may hold a key or repeats some of `prompt` is not kept at all.
+pub(crate) fn failure(err: &str, prompt: &str) -> String {
     let words = |line: &str| {
         line.split(|c: char| c.is_whitespace() || c.is_control())
             .filter(|w| !w.is_empty())
-            .map(|w| {
-                if nyx_memory::looks_secret(w) {
-                    "…"
-                } else {
-                    w
-                }
-            })
             .collect::<Vec<_>>()
             .join(" ")
     };
     let line = err.lines().map(words).find(|line| !line.is_empty());
-    let line: Vec<char> = line.unwrap_or_default().chars().take(MAX_WHY).collect();
-    let echoes = line
+    let line = line.unwrap_or_default();
+    let folded = nyx_intent::fold(&line);
+    let secret =
+        nyx_memory::looks_secret(&line) || CREDENTIALS.iter().any(|name| folded.contains(name));
+    let shown: Vec<char> = line.chars().take(MAX_WHY).collect();
+    let echoes = shown
         .windows(ECHOED)
         .any(|part| prompt.contains(&String::from_iter(part)));
-    if line.is_empty() || echoes {
+    if line.is_empty() || secret || echoes || repeats(&folded, &nyx_intent::fold(prompt)) {
         "bulut aracı hata verdi".to_owned()
     } else {
-        format!("bulut aracı hata verdi: {}", String::from_iter(line))
+        format!("bulut aracı hata verdi: {}", String::from_iter(shown))
     }
 }
+
+/// Whether `line` is one word of `prompt` or has two words that follow each other there, both
+/// folded: a short private phrase is under [`ECHOED`].
+fn repeats(line: &str, prompt: &str) -> bool {
+    let line: Vec<&str> = line.split_whitespace().collect();
+    let prompt: Vec<&str> = prompt.split_whitespace().collect();
+    if let [word] = line[..] {
+        return prompt.contains(&word);
+    }
+    let pairs: HashSet<&[&str]> = prompt.windows(2).collect();
+    line.windows(2).any(|pair| pairs.contains(pair))
+}
+
+/// What a CLI may print for an ordinary failure; every prompt must leave these readable.
+#[cfg(test)]
+pub(crate) const ORDINARY: &[&str] = &[
+    "Error: model not found",
+    "rate limit exceeded",
+    "API Error: 529 overloaded",
+    "429 Too Many Requests",
+    "error: unknown option '--json-schema'",
+    "Error: request timed out after 20 s",
+    "timeout",
+    "connection refused",
+    "network is unreachable",
+    "Credit balance is too low",
+    "Not signed in.",
+    "failed to parse JSON input",
+    "cannot open file: permission denied",
+    "failed to create directory",
+    "tls: server did not echo the legacy session ID",
+];
 
 /// agy headless in plan mode, sandboxed, with every tool permission denied; the prompt comes
 /// as one stream-json message on stdin.
@@ -1244,19 +1287,46 @@ mod tests {
 
     #[test]
     fn a_failed_cli_says_why_but_never_repeats_the_prompt_or_a_key() {
-        let prompt = "Cümle: \"kedimin adı Pamuk\"";
+        let prompt = prompt("kedim Pamuk, evim Gül Sokağı'nda", true, &[]);
         assert_eq!(
-            failure("\r\n  \nError: token has  expired\nat main.rs", prompt),
-            "bulut aracı hata verdi: Error: token has expired"
+            failure("\r\n  \nError: model  not found\nat main.rs", &prompt),
+            "bulut aracı hata verdi: Error: model not found"
         );
         let bare = "bulut aracı hata verdi";
-        for hidden in ["", " \n", "bad input: \"kedimin adı Pamuk\""] {
-            assert_eq!(failure(hidden, prompt), bare, "{hidden}");
+        for hidden in [
+            "",
+            " \n",
+            "bad input: \"kedim Pamuk, evim Gül\"",
+            // Short parts of it, in any case and between any marks.
+            "kedim Pamuk",
+            "PAMUK!",
+            "bad: evim Gül",
+            "{\"text\":\"EVİM/GÜL\"}",
+            // A key in one word, or cut over several.
+            "bad key sk-ant-abcdefghijkl",
+            "Authorization: Bearer abc123def456ghi",
+            "invalid x-api-key abcDEF123456xyz",
+            "API_KEY=abcDEF rejected",
+            "set-cookie: sid=abc",
+            "ŞİFRE yanlış: kedi",
+        ] {
+            assert_eq!(failure(hidden, &prompt), bare, "{hidden}");
         }
-        let key = failure("bad key sk-ant-abcdefghijkl", prompt);
-        assert_eq!(key, format!("{bare}: bad key …"));
-        let long = failure(&"é ".repeat(500), prompt);
+        let long = failure(&"é ".repeat(500), &prompt);
         assert_eq!(long.chars().count(), bare.chars().count() + 2 + MAX_WHY);
+    }
+
+    #[test]
+    fn an_ordinary_error_is_kept_with_the_real_prompts() {
+        let notes = vec!["kedimin adı Pamuk".to_owned()];
+        for prompt in [
+            prompt("ışığı aç ve müziği kapat", true, &notes),
+            nyx_kubra::model::prompt("bilgisayarı kapat"),
+        ] {
+            for line in ORDINARY {
+                assert!(failure(line, &prompt).ends_with(line), "{line}");
+            }
+        }
     }
 
     #[test]
