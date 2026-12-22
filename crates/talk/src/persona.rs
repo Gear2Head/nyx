@@ -4,6 +4,11 @@ use serde_json::{Value, json};
 
 use crate::dialogue::tidy;
 
+/// Who answers, in a few words for a model elsewhere that is asked in her place.
+pub const CHARACTER: &str = "Nyx: sakin, sıcak, hafif esprili ve dürüst; iyi bir kâhya gibi, ama \
+aynı zamanda mühendis. Yanıtı sesli okunur: günlük Türkçe, en çok üç kısa cümle, liste ve süs yok, \
+kullanıcıya \"sen\" der.";
+
 /// A command the model may hand back: its id, what it does in Turkish, and the words that touch it.
 /// It is offered only when the user's sentence has one of them: the beginning of a word in small
 /// letters, or all of it with a dot at the end.

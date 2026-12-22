@@ -293,6 +293,23 @@ pub(crate) fn own(text: &str) -> bool {
     })
 }
 
+/// Whether the user speaks of themselves alone: "yoruldum", not "gidiyoruz", which whoever talks in
+/// the room says as well.
+pub(crate) fn mine(text: &str) -> bool {
+    let we = |word: &str| {
+        word.starts_with("biz")
+            || word.ends_with(['z', 'k'])
+            || word.ends_with("alım")
+            || word.ends_with("elim")
+            || ["mız", "miz", "muz", "müz"]
+                .iter()
+                .any(|our| word.contains(our))
+    };
+    words(text)
+        .iter()
+        .any(|(word, named)| !named && first_person(word) && !we(word))
+}
+
 /// Whether the user asks what to do, not what is: "ne yapsam", "nasıl kutlayayım", "gitmeli miyim".
 pub(crate) fn advice(text: &str) -> bool {
     let words = words(text);

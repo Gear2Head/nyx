@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use nyx_intent::{fold, normalize};
 
-use crate::own::{advice, own};
+use crate::own::{advice, mine, own};
 
 /// Who can answer a sentence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +58,11 @@ pub(crate) fn need(text: &str, talked: bool, trusted: bool) -> Need {
         return Need::Chat;
     }
     let ask = asks(&words) || (mark && !words.is_empty());
-    // First of all, so that nothing below can send the user's life away.
+    // "Bilgisayarım kaç derece" is about the PC, however much it is the user's.
+    if ask && here(&words, &all) && !own(&without_pc(text)) {
+        return Need::Here;
+    }
+    // Before all that goes to the cloud, so that nothing below can send the user's life away.
     if own(text) || (ask && implied(&words, &all, talked)) {
         return if ask && !advice(text) {
             Need::Private
@@ -66,10 +70,7 @@ pub(crate) fn need(text: &str, talked: bool, trusted: bool) -> Need {
             Need::Chat
         };
     }
-    if ask && here(&words, &all) {
-        return Need::Here;
-    }
-    if ask && calendar(&words, &all) {
+    if ask && (calendar(&words, &all) || (!advice(text) && somebody(&words, &all))) {
         return Need::Private;
     }
     let tell = starts(&words, &["soyle", "oku", "ozetle", "goster"]);
@@ -350,6 +351,141 @@ fn calendar(words: &[&str], all: &str) -> bool {
         )
 }
 
+/// Where somebody is, what they do or said, how they are and how to reach them. No name tells it:
+/// speech has no capitals and a place has one too, so the shape of the question decides, and the
+/// few things that are asked about in the same shape are named.
+// shortcut: "Everest nerede" and "Tarkan kaç yaşında" stay at home too, and "Ayşe kim" does not;
+// better once the names of the user's people are known here.
+fn somebody(words: &[&str], all: &str) -> bool {
+    const THINGS: &[&str] = &[
+        "otobus",
+        "metro",
+        "tren",
+        "vapur",
+        "tramvay",
+        "trafik",
+        "yol",
+        "eczane",
+        "hava",
+        "havalar",
+        "kar",
+        "yagmur",
+        "firtina",
+        "deprem",
+        "dolar",
+        "euro",
+        "altin",
+        "borsa",
+        "bitcoin",
+        "zam",
+        "zamlar",
+        "mac",
+        "derbi",
+        "konser",
+        "secim",
+        "bayram",
+        "film",
+        "dizi",
+        "kitap",
+        "oyun",
+        "fenerbahce",
+        "galatasaray",
+        "besiktas",
+        "trabzonspor",
+    ];
+    const SAYS: &[&str] = &[
+        "yapiyor",
+        "yapti",
+        "yapacak",
+        "yapiyormus",
+        "yapmis",
+        "dedi",
+        "diyor",
+        "demis",
+        "istiyor",
+        "istedi",
+        "istemis",
+        "soyledi",
+        "soylemis",
+        "yazdi",
+        "yazmis",
+    ];
+    const MOVES: &[&str] = &[
+        "gel", "gid", "git", "don", "ara", "ugra", "uyu", "uyan", "kalk", "yas", "calis", "otur",
+    ];
+    const TENSES: &[&str] = &[
+        "iyor", "uyor", "yor", "di", "ti", "du", "tu", "ecek", "acak", "mis", "mus", "ecekti",
+        "acakti", "iyordu", "uyordu", "iyormus", "uyormus",
+    ];
+    const STATES: &[&str] = &[
+        "evli", "bekar", "hasta", "iyi", "musait", "mesgul", "uyanik", "hamile", "ayakta",
+        "yalniz", "disarida", "burada", "orada",
+    ];
+    let small = words.len() <= 3;
+    // "Bu ne yapıyor" points at a thing, "bu akşam" at none.
+    let shown = has(words, &["bunun", "sunun"])
+        || words.windows(2).any(|pair| {
+            ["bu", "su"].contains(&pair[0])
+                && ![
+                    "an", "anda", "aksam", "sabah", "gece", "hafta", "ay", "yil", "sene", "saatte",
+                    "ara", "aralar",
+                ]
+                .contains(&pair[1])
+        });
+    let place = words.windows(2).any(|pair| {
+        let at = ["da", "de", "ta", "te"]
+            .iter()
+            .any(|end| pair[0].ends_with(end));
+        pair[1] == "mi" && at && pair[0].len() > 3
+    });
+    let state = small
+        && !shown
+        && words
+            .windows(2)
+            .any(|pair| ["mi", "mu"].contains(&pair[1]) && STATES.contains(&pair[0]));
+    if place || state || has(words, &["kiminle", "kimle"]) {
+        return true;
+    }
+    if says(all, &["dogum gunu", "telefonu kac", "telefonu ne"]) && !says(all, &["ne kadar"])
+        || has(words, &["numarasi", "adresi"])
+        || words.last() == Some(&"yasinda")
+    {
+        return true;
+    }
+    if shown || has(words, THINGS) {
+        return false;
+    }
+    let moves = |word: &str| {
+        MOVES
+            .iter()
+            .filter_map(|stem| word.strip_prefix(stem))
+            .any(|rest| {
+                // "geliyor", "ar(a)yacak", "uyuyor".
+                TENSES.iter().any(|end| {
+                    rest == *end || rest.strip_suffix(end).is_some_and(|rest| rest.len() <= 1)
+                })
+            })
+    };
+    has(
+        words,
+        &[
+            "nerede",
+            "nerde",
+            "nereye",
+            "neredeydi",
+            "neredeymis",
+            "nerelerde",
+        ],
+    ) || words
+        .windows(2)
+        .any(|pair| pair[0] == "ne" && SAYS.contains(&pair[1]))
+        || (small
+            && words
+                .last()
+                .is_some_and(|word| ["nasil", "nasildi"].contains(word)))
+        || words.iter().any(|word| *word == "ariyor" || moves(word))
+}
+
 /// What the PC itself does right now.
 fn here(words: &[&str], all: &str) -> bool {
     let plays = has(words, &["caliyor", "calan"]);
@@ -357,7 +493,14 @@ fn here(words: &[&str], all: &str) -> bool {
         words,
         &["acik", "kapali", "kacta", "seviyesi", "dolu", "sarjda"],
     ) || says(all, &["yuzde kac", "ne kadar kaldi", "ne durumda"]);
+    let warm = starts(
+        words,
+        &[
+            "derece", "sicak", "isin", "isindi", "yavas", "dolu", "kullan",
+        ],
+    ) || says(all, &["ne kadar", "yuzde kac"]);
     plays
+        || (warm && has_part(words))
         || (state
             && (starts(
                 words,
@@ -374,6 +517,54 @@ fn here(words: &[&str], all: &str) -> bool {
                 words,
                 &["pil", "pilin", "sarj", "sarji", "wifi", "internet"],
             )))
+}
+
+/// Whether the machine or a part of it is named, with whatever ending.
+fn has_part(words: &[&str]) -> bool {
+    words.iter().any(|word| pc(word))
+}
+
+fn pc(word: &str) -> bool {
+    ["bilgisayar", "islemci", "bellek", "bellegi"]
+        .iter()
+        .any(|start| word.starts_with(start))
+        || ["ram", "rami", "ramin", "fan", "fani", "fanlar"].contains(&word)
+}
+
+/// `text` without the words for the PC, whose "my" tells nothing about the user.
+fn without_pc(text: &str) -> String {
+    text.split_whitespace()
+        .filter(|word| !fold(word).split(' ').any(pc))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Whether `text` asks about the user's own life or somebody in it, so it must stay on this PC. A
+/// wish to have something done ("ışığımı açar mısın") asks nothing.
+pub fn private(text: &str) -> bool {
+    !wish(text) && need(text, true, false) == Need::Private
+}
+
+/// Whether `text` asks what this PC does right now.
+pub fn about_pc(text: &str) -> bool {
+    need(text, true, false) == Need::Here
+}
+
+/// Whether `text` seems said to her and not to somebody else in the room: it asks, speaks to her,
+/// tells of the user, or touches a command.
+// shortcut: a question between two people passes; only the voice itself could tell them apart.
+pub fn meant(text: &str) -> bool {
+    let folded = fold(text);
+    let words: Vec<&str> = folded.split_whitespace().collect();
+    words.contains(&"nyx")
+        || asks(&words)
+        || (!words.is_empty() && text.trim_end().ends_with('?'))
+        || personal(&words)
+        || mine(text)
+        || crate::small::small(text)
+        || crate::TAGS
+            .iter()
+            .any(|(.., subjects)| touches(text, subjects))
 }
 
 /// Whether the sentence is a question; whisper does not always write the mark.
@@ -725,6 +916,100 @@ mod tests {
                     assert_eq!(need(text, talked, trusted), Need::Private, "{text}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_question_about_somebody_never_leaves() {
+        for text in [
+            "Mert nerede?",
+            "mert nerede",
+            "Ayşe ne yapıyor?",
+            "ayşe şu an ne yapıyor",
+            "Mert bu akşam nerede?",
+            "Mert nereye gitti?",
+            "Ayşe ne dedi?",
+            "Mert nasıl?",
+            "Ayşe evde mi?",
+            "Mert maçta mı?",
+            "Mert hastanede mi yatıyor?",
+            "Ayşe evli mi?",
+            "Mert ne zaman geliyor?",
+            "Ayşe kaçta gelecek?",
+            "Mert uyuyor mu?",
+            "Mert kimi arıyor?",
+            "Bugün Ayşe arayacak mı?",
+            "Mert kaç yaşında?",
+            "Ayşe'nin doğum günü ne zaman?",
+            "Mert'in numarası kaç?",
+            "Ayşe'nin adresi ne?",
+            "Mert kiminle konuşuyor?",
+            "Mert nerede çalışıyor?",
+            "Everest nerede?",
+        ] {
+            for trusted in [false, true] {
+                assert_eq!(need(text, false, trusted), Need::Private, "{text}");
+            }
+            assert!(private(text), "{text}");
+        }
+        for text in [
+            "Nöbetçi eczane nerede?",
+            "Metro nerede kaldı?",
+            "Fenerbahçe ne yaptı?",
+            "Dolar ne yapıyor?",
+            "Otobüs geliyor mu?",
+            "Bugün trafik nasıl?",
+        ] {
+            assert_eq!(need(text, false, false), Need::Cloud, "{text}");
+        }
+        for text in [
+            "Nasılsın?",
+            "Ne yapıyorsun?",
+            "Işığımı açar mısın?",
+            "Mavi güzel.",
+        ] {
+            assert!(!private(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_pc_is_told_apart_from_its_owner() {
+        for text in [
+            "Bilgisayarım kaç derece?",
+            "İşlemci kaç derece?",
+            "Bilgisayar ısındı mı?",
+            "RAM ne kadar dolu?",
+            "Işık açık mı?",
+        ] {
+            assert!(about_pc(text), "{text}");
+        }
+        for text in ["Telefonum kaç derece?", "Dışarısı kaç derece?", "Nasılsın?"] {
+            assert!(!about_pc(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn talk_between_others_is_not_meant_for_her() {
+        for text in [
+            "Bugün çok yoruldum.",
+            "Bana bir fıkra anlat.",
+            "Sen haklısın.",
+            "Yarın ne giysem?",
+            "Merhaba!",
+            "Çok karanlık burası.",
+            "Projemi bitirdim.",
+        ] {
+            assert!(meant(text), "{text}");
+        }
+        for text in [
+            "",
+            "listesini yazıyoruz.",
+            "rafın üstünde ayrı bir kutuda saklayalım",
+            "ve çiçekler aç.",
+            "Evimizde kalabalık vardı.",
+            "Yemek hazır.",
+        ] {
+            assert!(!meant(text), "{text}");
         }
     }
 

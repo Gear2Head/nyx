@@ -271,66 +271,90 @@ pub enum Ending {
     Quiet,
 }
 
-/// Whether the sentence does nothing but close the conversation. "Teşekkürler" alone does not.
+const ENDINGS: &[(Option<Ending>, &[&str])] = &[
+    (
+        Some(Ending::Bye),
+        &[
+            "bu kadar",
+            "bu kadardi",
+            "bu kadar yeter",
+            "hepsi bu",
+            "gorusuruz",
+            "gorusmek uzere",
+            "sonra konusuruz",
+            "hosca kal",
+            "hoscakal",
+            "kendine iyi bak",
+            "bay bay",
+            "gule gule",
+            "iyi geceler",
+            "iyi uykular",
+            "baska bir sey yok",
+        ],
+    ),
+    (
+        Some(Ending::Quiet),
+        &[
+            "sus",
+            "sussana",
+            "yeter",
+            "sessiz ol",
+            "konusma",
+            "kes sesini",
+            "kapa ceneni",
+        ],
+    ),
+    (
+        None,
+        &[
+            "tesekkurler",
+            "tesekkur ederim",
+            "sag ol",
+            "sagol",
+            "eyvallah",
+            "eline saglik",
+        ],
+    ),
+];
+const AROUND: &[&str] = &[
+    "nyx", "tamam", "tamamdir", "peki", "oldu", "hadi", "artik", "simdilik", "bugunluk", "yarin",
+    "sonra", "aksama", "cok", "canim", "ya", "o", "zaman", "benden", "lutfen",
+];
+
+/// Whether the sentence does nothing but close the conversation. "Teşekkürler" alone does not; see
+/// [`ends`].
 pub fn closes(text: &str) -> Option<Ending> {
-    const ENDINGS: &[(Option<Ending>, &[&str])] = &[
-        (
-            Some(Ending::Bye),
-            &[
-                "bu kadar",
-                "bu kadardi",
-                "bu kadar yeter",
-                "hepsi bu",
-                "gorusuruz",
-                "gorusmek uzere",
-                "sonra konusuruz",
-                "hosca kal",
-                "hoscakal",
-                "kendine iyi bak",
-                "bay bay",
-                "gule gule",
-                "iyi geceler",
-                "iyi uykular",
-                "baska bir sey yok",
-            ],
-        ),
-        (
-            Some(Ending::Quiet),
-            &[
-                "sus",
-                "sussana",
-                "yeter",
-                "sessiz ol",
-                "konusma",
-                "kes sesini",
-                "kapa ceneni",
-            ],
-        ),
-        (
-            None,
-            &[
-                "tesekkurler",
-                "tesekkur ederim",
-                "sag ol",
-                "sagol",
-                "eyvallah",
-                "eline saglik",
-            ],
-        ),
-    ];
-    const WORDS: &[&str] = &[
-        "nyx", "tamam", "tamamdir", "peki", "oldu", "hadi", "artik", "simdilik", "bugunluk",
-        "yarin", "sonra", "aksama", "cok", "canim", "ya", "o", "zaman", "benden", "lutfen",
-    ];
     let folded = short(text)?;
     let words: Vec<&str> = folded.split_whitespace().collect();
-    let found = only(&words, ENDINGS, WORDS)?;
+    let found = only(&words, ENDINGS, AROUND)?;
     let quiet = found.contains(&Some(Ending::Quiet));
     found
         .into_iter()
         .flatten()
         .next()
         .map(|ending| if quiet { Ending::Quiet } else { ending })
+}
+
+/// Whether the sentence ends a talk that is under way: a closing, a word of thanks or a bare
+/// "tamam", which open none.
+pub fn ends(text: &str) -> bool {
+    let Some(folded) = short(text) else {
+        return false;
+    };
+    let words: Vec<&str> = folded.split_whitespace().collect();
+    let agreed = words
+        .iter()
+        .any(|word| ["tamam", "tamamdir", "peki", "oldu"].contains(word));
+    only(&words, ENDINGS, AROUND).is_some()
+        || (agreed && words.iter().all(|word| AROUND.contains(word)))
+}
+
+/// Whether the sentence is small talk and nothing else.
+pub(crate) fn small(text: &str) -> bool {
+    short(text).is_some_and(|folded| {
+        let words: Vec<&str> = folded.split_whitespace().collect();
+        only(&words, PHRASES, FILLERS).is_some()
+    })
 }
 
 /// What is said after a command: a bare "Tamam." becomes one of a few short words, the next one with
@@ -395,6 +419,31 @@ mod tests {
             assert_eq!(kind(text), None, "{text}");
         }
         assert_eq!(kind(&"selam ".repeat(5000)), None);
+    }
+
+    #[test]
+    fn a_talk_ends_with_thanks_a_goodbye_or_a_bare_tamam() {
+        for text in [
+            "Tamam.",
+            "Tamamdır, teşekkürler.",
+            "Teşekkürler Nyx!",
+            "Peki, sağ ol.",
+            "Görüşürüz.",
+            "Bu kadar yeter.",
+            "Sus.",
+        ] {
+            assert!(ends(text), "{text}");
+        }
+        for text in [
+            "",
+            "Yarın",
+            "Tamam, sesi kıs.",
+            "Teşekkürler ama yanlış şarkı",
+            "Tamam mı?",
+            "Olur.",
+        ] {
+            assert!(!ends(text), "{text}");
+        }
     }
 
     #[test]

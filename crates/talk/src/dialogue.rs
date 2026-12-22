@@ -57,6 +57,8 @@ fn shorten(text: &str) -> String {
 struct Turn {
     user: String,
     nyx: String,
+    /// The cloud heard it already, or it is small talk, so it may go there again.
+    shared: bool,
 }
 
 #[derive(Default)]
@@ -76,11 +78,11 @@ impl Dialogue {
         }
     }
 
-    pub(crate) fn add(&mut self, user: &str, nyx: &str, now: Instant) {
+    pub(crate) fn add(&mut self, user: &str, nyx: &str, shared: bool, now: Instant) {
         self.expire(now);
         self.last = Some(now);
         let (user, nyx) = (tidy(user, MAX_SIDE), nyx.chars().take(MAX_SIDE).collect());
-        self.turns.push_back(Turn { user, nyx });
+        self.turns.push_back(Turn { user, nyx, shared });
         if self.turns.len() > MAX_TURNS {
             self.turns.pop_front();
         }
@@ -92,6 +94,18 @@ impl Dialogue {
 
     pub(crate) fn clear(&mut self) {
         self.turns.clear();
+    }
+
+    /// The newest `count` turns that may leave this PC, oldest first and shortened.
+    pub(crate) fn shared(&self, count: usize) -> Vec<(String, String)> {
+        let shared = self.turns.iter().filter(|turn| turn.shared);
+        let mut out: Vec<_> = shared
+            .rev()
+            .take(count)
+            .map(|turn| (shorten(&turn.user), shorten(&turn.nyx)))
+            .collect();
+        out.reverse();
+        out
     }
 
     /// The newest turns that fit in `budget` tokens, oldest first.
@@ -210,7 +224,7 @@ mod tests {
         let mut dialogue = Dialogue::default();
         let long = "uzun bir söz ".repeat(20);
         for n in 0..40 {
-            dialogue.add(&format!("{n} {long}"), &format!("{n} yanıt"), start);
+            dialogue.add(&format!("{n} {long}"), &format!("{n} yanıt"), false, start);
         }
         assert_eq!(dialogue.turns.len(), MAX_TURNS);
         let shown = dialogue.shown(1000);
@@ -227,7 +241,7 @@ mod tests {
         dialogue.expire(start + QUIET);
         assert!(dialogue.is_empty());
         // A clock that seems to run backwards forgets nothing.
-        dialogue.add("a", "b", start + QUIET);
+        dialogue.add("a", "b", false, start + QUIET);
         dialogue.expire(start);
         assert!(!dialogue.is_empty());
     }

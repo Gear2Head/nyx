@@ -24,8 +24,9 @@ use route::Need;
 use sentence::Sentences;
 
 pub use dialogue::Facts;
-pub use persona::{TAGS, Tag};
-pub use small::{Ending, Reactions, closes, command_reply};
+pub use persona::{CHARACTER, TAGS, Tag};
+pub use route::{about_pc, meant, private};
+pub use small::{Ending, Reactions, closes, command_reply, ends};
 
 /// A model file under Nyx's `models` folder and how it is loaded. A context under 3072 tokens is too
 /// small for the prompt with [`Config::history`] at its default.
@@ -124,6 +125,8 @@ const MAX_SENTENCES: usize = 3;
 const MAX_CHARS: usize = 420;
 /// The longest mark a reply can begin with.
 const MAX_MARK: usize = 40;
+/// The most turns [`Talk::shared`] gives.
+const MAX_SHARED: usize = 4;
 
 const UNKNOWN: &str = "Onu bilmiyorum, bana söylenmedi.";
 const NO_DEED: &str = "Sohbet ederken bir şeye dokunmuyorum, yaptım da demeyeyim.";
@@ -144,9 +147,17 @@ impl Talk {
         }
     }
 
-    /// Notes a turn that was answered elsewhere, such as by the cloud, so she can refer to it.
+    /// Notes a turn that was answered elsewhere, so she can refer to it: by the cloud, or by
+    /// [`Reactions`]. Nothing private may come here, as [`Talk::shared`] gives it out again.
     pub fn remember(&mut self, user: &str, reply: &str, now: Instant) {
-        self.dialogue.add(user, &tidy(reply, MAX_CHARS), now);
+        self.dialogue.add(user, &tidy(reply, MAX_CHARS), true, now);
+    }
+
+    /// The last few remembered turns, shortened, to go with a question for the cloud. What the local
+    /// model answered is never among them.
+    pub fn shared(&mut self, now: Instant) -> Vec<(String, String)> {
+        self.dialogue.expire(now);
+        self.dialogue.shared(MAX_SHARED)
     }
 
     /// Notes a command the program ran or failed to run and what came of it, so that later talk can
@@ -155,7 +166,7 @@ impl Talk {
         let result = tidy(result, 100).replace(['(', ')'], "");
         let done = if worked { "yapıldı" } else { "yapılamadı" };
         self.dialogue
-            .add(user, &format!("(program: {done}, {result})"), now);
+            .add(user, &format!("(program: {done}, {result})"), false, now);
     }
 
     pub fn forget(&mut self) {
@@ -298,7 +309,7 @@ impl Talk {
 
     fn note(&mut self, text: &str, said: &[String], now: Instant) {
         if !said.is_empty() {
-            self.dialogue.add(text, &said.join(" "), now);
+            self.dialogue.add(text, &said.join(" "), false, now);
         }
     }
 }
@@ -783,6 +794,29 @@ mod tests {
         assert_eq!(rig.heard, ["Sonra bitti."]);
         rig.turn("Hadi.", "Peki.");
         assert!(rig.body.contains("Deve tellalmış.") && rig.body.contains("Sonra bitti."));
+    }
+
+    #[test]
+    fn only_what_the_cloud_heard_already_goes_there_again() {
+        let mut rig = rig();
+        rig.talk.remember("Einstein kim?", "Bir fizikçi.", rig.now);
+        rig.turn("Kedim dün öldü.", "Çok üzüldüm.");
+        rig.talk
+            .note_command("Işığı aç.", "Işık açıldı", true, rig.now);
+        rig.turn("Telefonum nerede?", "Mutfakta.");
+        rig.talk
+            .remember("Peki ya Newton?", &"uzun ".repeat(90), rig.now);
+        let shared = rig.talk.shared(rig.now);
+        assert_eq!(shared.len(), 2);
+        assert_eq!(shared[0], ("Einstein kim?".into(), "Bir fizikçi.".into()));
+        assert!(shared[1].1.chars().count() < 100);
+        for n in 0..9 {
+            rig.talk.remember(&format!("{n}?"), "Evet.", rig.now);
+        }
+        let shared = rig.talk.shared(rig.now);
+        assert_eq!((shared.len(), shared[3].0.as_str()), (MAX_SHARED, "8?"));
+        let later = rig.now + Duration::from_secs(601);
+        assert!(rig.talk.shared(later).is_empty());
     }
 
     #[test]
