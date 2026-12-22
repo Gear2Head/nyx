@@ -20,7 +20,10 @@ use windows::Win32::{
     Foundation::{LPARAM, LRESULT, WPARAM},
     System::{SystemInformation::GetTickCount64, Threading::GetCurrentProcessId},
     UI::{
-        Input::KeyboardAndMouse::{GetAsyncKeyState, VK_RETURN, VK_SPACE, VK_TAB},
+        Input::KeyboardAndMouse::{
+            GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN,
+            VK_SHIFT, VK_SPACE, VK_TAB,
+        },
         WindowsAndMessaging::{
             CallNextHookEx, DispatchMessageW, GetMessageW, GetWindowThreadProcessId,
             KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, SetTimer,
@@ -55,7 +58,7 @@ impl Hold {
 
     /// A pointer went down on "Onayla"; it counts only for the user's own click.
     pub fn press(&mut self, now: Instant) {
-        self.press_if(take_real_click(), now);
+        self.press_if(take(&CLICK), now);
     }
 
     fn press_if(&mut self, real: bool, now: Instant) {
@@ -74,7 +77,13 @@ impl Hold {
     /// Tab moves between the buttons; Enter or Space on "İptal" cancels (true), held on
     /// "Onayla" holds. Only the user's own key moves the focus or holds; any key cancels.
     pub fn key(&mut self, key: u16, now: Instant) -> bool {
-        self.key_if(key, real_key(key), now)
+        // A tap may be over before the sheet hears of it, so Tab goes by the hook's record.
+        let real = if key == VK_TAB.0 {
+            take(&TAB)
+        } else {
+            real_key(key)
+        };
+        self.key_if(key, real, now)
     }
 
     fn key_if(&mut self, key: u16, real: bool, now: Instant) -> bool {
@@ -133,7 +142,8 @@ fn seen(down: bool, injected: bool) -> u8 {
 
 static ENTER: AtomicU8 = AtomicU8::new(UP);
 static SPACE: AtomicU8 = AtomicU8::new(UP);
-static TAB: AtomicU8 = AtomicU8::new(UP);
+/// When the user's own last Tab press came, like [`CLICK`].
+static TAB: AtomicU64 = AtomicU64::new(0);
 /// When the user's own last left-button press came, in [`GetTickCount64`] milliseconds; 0 for
 /// none, an injected one, or one a sheet already took.
 static CLICK: AtomicU64 = AtomicU64::new(0);
@@ -147,31 +157,48 @@ fn slot(key: u16) -> Option<&'static AtomicU8> {
     match key {
         k if k == VK_RETURN.0 => Some(&ENTER),
         k if k == VK_SPACE.0 => Some(&SPACE),
-        k if k == VK_TAB.0 => Some(&TAB),
         _ => None,
     }
 }
 
 /// Records a key event as the keyboard hook saw it.
 pub fn note_key(key: u16, down: bool, injected: bool) {
-    if let Some(slot) = slot(key) {
+    if key == VK_TAB.0 {
+        if down {
+            note_press(&TAB, !injected);
+        }
+    } else if let Some(slot) = slot(key) {
         slot.store(seen(down, injected), Ordering::SeqCst);
     }
+}
+
+/// Whether a Tab event is recorded: an injected one always, as it ends the user's; the user's own
+/// only as a fresh press of Tab alone. The sheet never gets Alt+Tab or a repeat, so their record
+/// would stand for a message another program posts.
+fn tab_counts(injected: bool, repeat: bool, modified: bool) -> bool {
+    injected || (!repeat && !modified)
 }
 
 fn real_key(key: u16) -> bool {
     slot(key).is_some_and(|slot| slot.load(Ordering::SeqCst) == REAL)
 }
 
-/// Whether the last left-button press was the user's own and just now; each press counts once,
-/// so a hook that Windows dropped cannot leave an old click standing.
-fn take_real_click() -> bool {
+/// Records a press in [`CLICK`] or [`TAB`]: when it came, or 0 unless it was the user's own.
+fn note_press(press: &AtomicU64, real: bool) {
     // SAFETY: a plain query.
-    fresh(CLICK.swap(0, Ordering::SeqCst), unsafe { GetTickCount64() })
+    let at = if real { unsafe { GetTickCount64() } } else { 0 };
+    press.store(at, Ordering::SeqCst);
 }
 
-fn fresh(click: u64, now: u64) -> bool {
-    click != 0 && now.saturating_sub(click) <= CLICK_FRESH_MS
+/// Whether the last press in [`CLICK`] or [`TAB`] was the user's own and just now; each press
+/// counts once, so a hook that Windows dropped cannot leave an old one standing.
+fn take(press: &AtomicU64) -> bool {
+    // SAFETY: a plain query.
+    fresh(press.swap(0, Ordering::SeqCst), unsafe { GetTickCount64() })
+}
+
+fn fresh(press: u64, now: u64) -> bool {
+    press != 0 && now.saturating_sub(press) <= CLICK_FRESH_MS
 }
 
 /// How long the hooks stay after the newest sheet opened: its whole life and a little more.
@@ -194,6 +221,9 @@ fn watch(now: Instant) {
     if cfg!(test) {
         return;
     }
+    // A Tab or a click from before this sheet is not for it.
+    TAB.store(0, Ordering::SeqCst);
+    CLICK.store(0, Ordering::SeqCst);
     let mut watched = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
     let until = now + WATCH;
     watched.0 = Some(watched.0.map_or(until, |was| was.max(until)));
@@ -254,10 +284,11 @@ fn hooks() {
 
 /// Forgets what the hooks saw and marks their thread ended; called with the lock held.
 fn stop(watched: &mut (Option<Instant>, bool)) {
-    for slot in [&ENTER, &SPACE, &TAB, &BUTTON] {
+    for slot in [&ENTER, &SPACE, &BUTTON] {
         slot.store(UP, Ordering::SeqCst);
     }
     CLICK.store(0, Ordering::SeqCst);
+    TAB.store(0, Ordering::SeqCst);
     *watched = (None, false);
 }
 
@@ -277,13 +308,7 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
                 GetWindowThreadProcessId(WindowFromPoint(info.pt), Some(&mut pid));
                 pid == GetCurrentProcessId()
             };
-            // SAFETY: a plain query.
-            let at = if !injected && ours {
-                unsafe { GetTickCount64() }
-            } else {
-                0
-            };
-            CLICK.store(at, Ordering::SeqCst);
+            note_press(&CLICK, !injected && ours);
         }
     }
     // SAFETY: passes the event on unchanged.
@@ -297,7 +322,15 @@ unsafe extern "system" fn key_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
         // SAFETY: for WH_KEYBOARD_LL, lparam points to this struct.
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         if let Ok(key) = u16::try_from(info.vkCode) {
-            note_key(key, down, (info.flags & LLKHF_INJECTED).0 != 0);
+            let injected = (info.flags & LLKHF_INJECTED).0 != 0;
+            // The hook runs before this event counts, so a key already down is an auto-repeat.
+            // SAFETY: a plain query.
+            let is_down = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 };
+            let modified = || [VK_MENU, VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN].map(is_down);
+            if key != VK_TAB.0 || tab_counts(injected, is_down(VK_TAB), modified().contains(&true))
+            {
+                note_key(key, down, injected);
+            }
         }
     }
     // SAFETY: passes the event on unchanged.
@@ -363,6 +396,26 @@ mod tests {
             ),
             "a posted press with the button up holds nothing"
         );
+    }
+
+    #[test]
+    fn a_recorded_press_counts_once_and_only_if_the_users_own() {
+        // Its own record: the statics are shared with tests on other threads.
+        let press = AtomicU64::new(0);
+        note_press(&press, true);
+        assert!(take(&press));
+        assert!(!take(&press), "one press counts once");
+        note_press(&press, true);
+        note_press(&press, false);
+        assert!(!take(&press), "an injected press replaces the user's");
+    }
+
+    #[test]
+    fn only_a_fresh_tab_alone_is_recorded_for_the_sheet() {
+        assert!(tab_counts(false, false, false));
+        assert!(!tab_counts(false, false, true), "Alt+Tab");
+        assert!(!tab_counts(false, true, false), "Tab held since before");
+        assert!(tab_counts(true, true, true), "an injected one wipes");
     }
 
     #[test]

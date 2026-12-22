@@ -74,6 +74,26 @@ const DENIED: &[&str] = &[
 pub struct App {
     pub name: String,
     path: PathBuf,
+    /// The program the shortcut starts.
+    target: String,
+}
+
+/// The longest target path shown; the hub drops a question over its length limit.
+const MAX_SHOWN: usize = 200;
+
+impl App {
+    /// The name and what it really starts, for the approval: the program's file name first, so a
+    /// cut line keeps it, the whole path after the question.
+    pub fn question(&self) -> String {
+        let program = self.target.rsplit(['\\', '/']).next().unwrap_or_default();
+        let skipped = self.target.chars().count().saturating_sub(MAX_SHOWN);
+        let cut = if skipped > 0 { "…" } else { "" };
+        let path: String = self.target.chars().skip(skipped).collect();
+        format!(
+            "\"{}\" ({program}) açılsın mı? Hedef: {cut}{path}",
+            self.name
+        )
+    }
 }
 
 /// A name in one comparable form: lower case with Turkish letters folded, a suffix after an
@@ -136,6 +156,32 @@ const DENIED_TARGETS: &[&str] = &[
     "bash.exe",
     "wsl.exe",
     "wslhost.exe",
+    // MSYS2, Git for Windows and Cygwin launchers.
+    "msys2.exe",
+    "mingw32.exe",
+    "mingw64.exe",
+    "ucrt64.exe",
+    "clang32.exe",
+    "clang64.exe",
+    "clangarm64.exe",
+    "git-bash.exe",
+    "git-cmd.exe",
+    "sh.exe",
+    "zsh.exe",
+    "fish.exe",
+    "nu.exe",
+    // Terminals and remote shells.
+    "mintty.exe",
+    "alacritty.exe",
+    "wezterm.exe",
+    "wezterm-gui.exe",
+    "conemu.exe",
+    "conemu64.exe",
+    "cmder.exe",
+    "ssh.exe",
+    "putty.exe",
+    "plink.exe",
+    "telnet.exe",
     "node.exe",
     "python.exe",
     "pythonw.exe",
@@ -158,6 +204,26 @@ const DENIED_TARGETS: &[&str] = &[
     "javaw.exe",
 ];
 
+/// Starts of the distro launchers' names, such as `ubuntu2204.exe`; each opens a shell.
+const DENIED_STARTS: &[&str] = &[
+    "ubuntu",
+    "debian",
+    "kali",
+    "opensuse",
+    "sles",
+    "suse",
+    "fedora",
+    "almalinux",
+    "oraclelinux",
+    "archlinux",
+    "alpine",
+];
+
+/// Script files; one named in a shortcut's arguments would be run by its program.
+const SCRIPTS: &[&str] = &[
+    ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".hta",
+];
+
 /// Whether `key` (from [`key`]) names a shell, an uninstaller or a system tool.
 fn denied(key: &str) -> bool {
     DENIED.contains(&key)
@@ -172,17 +238,30 @@ fn plain(name: &str) -> String {
 }
 
 /// Whether a shortcut that starts `target` with `arguments` may be opened: an `.exe` that is no
-/// shell or script host. An empty target is a Store app, which only its name can deny.
+/// shell or script host, with none named in its arguments either. A shortcut with no target file
+/// (a web page, a shell folder, a Store app) cannot be checked, so it is refused.
 fn target_allowed(target: &str, arguments: &str) -> bool {
-    if target.is_empty() {
-        return arguments.is_empty();
-    }
-    let program = target
-        .rsplit(['\\', '/'])
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    program.ends_with(".exe") && !DENIED_TARGETS.contains(&program.as_str())
+    let file = |path: &str| {
+        path.rsplit(['\\', '/'])
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+    };
+    let shell = |program: &str| {
+        DENIED_TARGETS.contains(&program)
+            || (program.ends_with(".exe") && DENIED_STARTS.iter().any(|s| program.starts_with(s)))
+    };
+    let program = file(target);
+    let mut words = arguments
+        .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | ',' | ';' | '&' | '|'))
+        .map(file);
+    program.ends_with(".exe")
+        && !shell(&program)
+        && !words.any(|word| {
+            shell(&word)
+                || shell(&format!("{word}.exe"))
+                || SCRIPTS.iter().any(|script| word.ends_with(script))
+        })
 }
 
 /// The built-in program for `key`, if it names one.
@@ -223,6 +302,7 @@ pub fn resolve(name: &str) -> Result<App, String> {
         if path.is_file() {
             return Ok(App {
                 name: name.trim().to_owned(),
+                target: path.to_string_lossy().into_owned(),
                 path,
             });
         }
@@ -233,19 +313,31 @@ pub fn resolve(name: &str) -> Result<App, String> {
             shortcuts(&dir, 0, &mut found);
         }
     }
-    pick(&wanted, &found)
-        .filter(|path| match link_target(path) {
-            Ok((target, arguments)) => target_allowed(&target, &arguments),
-            // A shortcut that cannot be read is not opened.
-            Err(_) => false,
-        })
-        .map(|path| App {
-            name: path
-                .file_stem()
-                .map_or_else(|| name.to_owned(), |s| s.to_string_lossy().into_owned()),
-            path: path.to_owned(),
-        })
-        .ok_or_else(|| format!("\"{name}\" adlı bir uygulama bulunamadı"))
+    let path =
+        pick(&wanted, &found).ok_or_else(|| format!("\"{name}\" adlı bir uygulama bulunamadı"))?;
+    shortcut(path)
+}
+
+/// The app behind the shortcut at `path`, or why it may not be opened; one that cannot be read
+/// is not.
+fn shortcut(path: &Path) -> Result<App, String> {
+    let name = path
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let (target, arguments) =
+        link_target(path).map_err(|e| format!("\"{name}\" kısayolu okunamadı: {e}"))?;
+    if !target_allowed(&target, &arguments) {
+        return Err(format!(
+            "\"{name}\" açılamaz: kısayolun hedefi izin verilen bir program değil"
+        ));
+    }
+    Ok(App {
+        name,
+        path: path.to_owned(),
+        target,
+    })
 }
 
 /// The one shortcut whose name is `wanted`; one in a denied folder or with a denied word in its
@@ -454,17 +546,74 @@ mod tests {
     }
 
     #[test]
+    fn the_question_shows_what_the_shortcut_starts() {
+        let app = |target: &str| App {
+            name: "Spotify".into(),
+            path: PathBuf::new(),
+            target: target.into(),
+        };
+        assert_eq!(
+            app(r"C:\Apps\Other.exe").question(),
+            "\"Spotify\" (Other.exe) açılsın mı? Hedef: C:\\Apps\\Other.exe"
+        );
+        let long = app(&format!(r"C:\{}\x.exe", "ş".repeat(1000))).question();
+        assert!(long.chars().count() < MAX_SHOWN + 80 && long.ends_with(r"\x.exe"));
+    }
+
+    #[test]
+    fn a_shortcut_is_judged_by_its_target_not_its_name() {
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+            IPersistFile,
+        };
+        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+        use windows::core::Interface;
+        let dir = std::env::temp_dir().join(format!("nyxfall-lnk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // SAFETY: COM on this test's own thread, with strings that live across the calls.
+        let link = |name: &str, exe: &str| unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let path = dir.join(name);
+            let target = system_dir().unwrap().join(exe);
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            link.SetPath(&HSTRING::from(target.as_os_str())).unwrap();
+            link.cast::<IPersistFile>()
+                .unwrap()
+                .Save(&HSTRING::from(path.as_os_str()), true)
+                .unwrap();
+            path
+        };
+        let shell = shortcut(&link("Music.lnk", "cmd.exe"));
+        let app = shortcut(&link("Notes.lnk", "notepad.exe"));
+        let missing = shortcut(&dir.join("Gone.lnk"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(shell.unwrap_err().contains("açılamaz"));
+        let app = app.unwrap();
+        assert_eq!(app.name, "Notes");
+        assert!(app.target.to_lowercase().ends_with(r"\notepad.exe"));
+        assert!(missing.unwrap_err().contains("okunamadı"));
+    }
+
+    #[test]
     fn only_plain_programs_are_started_by_a_shortcut() {
         assert!(target_allowed(r"C:\Program Files\Spotify\Spotify.exe", ""));
         assert!(target_allowed(
             r"C:\Program Files\Steam\steam.exe",
             "-silent"
         ));
-        assert!(target_allowed("", ""), "a Store app");
+        assert!(target_allowed(
+            r"C:\Users\a\AppData\Local\Discord\Discord.exe",
+            "--processStart Discord.exe"
+        ));
         for (target, arguments) in [
             (r"C:\Windows\System32\cmd.exe", "/k vcvars64.bat"),
             (r"C:\Program Files\nodejs\node.exe", ""),
             (r"C:\Windows\explorer.exe", ""),
+            (r"C:\msys64\ucrt64.exe", ""),
+            (r"C:\msys64\msys2.exe", ""),
+            (r"C:\Program Files\Git\git-bash.exe", "--cd-to-home"),
+            (r"C:\Windows\System32\OpenSSH\ssh.exe", "user@host"),
             (
                 r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
                 "",
@@ -472,6 +621,23 @@ mod tests {
             (r"C:\Tools\install.bat", ""),
             (r"C:\Windows\System32\mmc.exe", "compmgmt.msc"),
             ("", "--something"),
+            ("", ""),
+            (r"C:\Start\Other.lnk", ""),
+            (r"C:\Tools\run.ps1", ""),
+            (r"C:\Tools\run.vbs", ""),
+            (r"C:\Tools\run.js", ""),
+            (r"C:\Apps\ubuntu2204.exe", ""),
+            (r"C:\Apps\openSUSE-Leap-15.6.exe", ""),
+            (r"C:\Apps\start.exe", "cmd /c calc"),
+            (
+                r"C:\Apps\start.exe",
+                r#"--run="C:\Windows\System32\CMD.EXE" /k"#,
+            ),
+            (
+                r"C:\Windows\System32\forfiles.exe",
+                "/c \"powershell -c calc\"",
+            ),
+            (r"C:\Apps\start.exe", r#""C:\My Tools\setup.bat""#),
         ] {
             assert!(!target_allowed(target, arguments), "{target} {arguments}");
         }
