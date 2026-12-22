@@ -13,7 +13,7 @@ use std::{
         mpsc::RecvTimeoutError,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use nyx_intent::Intents;
@@ -54,6 +54,8 @@ const SPEECH_WAIT: u32 = 100;
 const SPEECH_CAP: u32 = 300;
 /// Quiet ticks after her question before the listen, so the room's echo of it is over.
 const ECHO_GAP: u32 = 3;
+/// The most a timer's result waits for its turn, so a state that never ends cannot hold it.
+const HOLD_MAX: Duration = Duration::from_secs(120);
 /// The most questions Nyx asks for one request.
 const MAX_QUESTIONS: u8 = 2;
 /// The most of a request and its answers the cloud gets, in characters.
@@ -149,6 +151,8 @@ struct Speech {
     unlogged: Vec<(u64, String)>,
     /// Timers' results that wait for Nyx to stop listening and answering.
     held: Vec<(NyxState, String)>,
+    /// When the first of them began to wait.
+    held_since: Option<Instant>,
 }
 
 thread_local! {
@@ -514,6 +518,8 @@ fn halt() {
         s.heard = None;
         s.ignoring = false;
         s.echo = false;
+        // Its events are dropped from here on, so the listen for a code never reports its end.
+        s.code = None;
         s.ticket += 1;
         s.engine = Engine::Off;
         s.note.clear();
@@ -654,6 +660,11 @@ fn heard(generation: u64, event: Event) {
             if with(|s| s.ignoring || (s.echo && by == Trigger::Wake)) {
                 return;
             }
+            // Meant for Kübra but not brought by her wake word: neither run, kept nor sent.
+            if !with(|s| s.kubra) && crate::kubra::named(&text) {
+                end_dialog();
+                return show(NyxState::Error, "Kübra için önce adını söyle, bekle.", true);
+            }
             if by == Trigger::Listen && with(|s| s.dialog.as_ref().is_some_and(|d| d.listening)) {
                 return follow_up(&text);
             }
@@ -693,6 +704,7 @@ fn heard(generation: u64, event: Event) {
                 s.heard = None;
                 s.ignoring = false;
                 s.echo = false;
+                s.code = None;
                 Some(s.voice.take())
             });
             crate::shell::voice_changed();
@@ -1095,6 +1107,12 @@ fn question_over(voice: bool, speaking: bool, quiet: &mut Option<u32>, ticks: u3
     }
 }
 
+/// Kübra waits for words or her code is being heard: Nyx asks nothing then, or the code would be
+/// taken for the answer.
+fn kubra_waits() -> bool {
+    crate::kubra::wants_speech() || with(|s| s.code.is_some())
+}
+
 fn end_dialog() {
     FOLLOW.with(Timer::stop);
     with(|s| s.dialog = None);
@@ -1103,13 +1121,15 @@ fn end_dialog() {
 /// The cloud needs more to go on: asks `question` aloud, then listens for the answer. After the
 /// last allowed question Nyx gives up with one line.
 fn ask_user(text: &str, question: &str) {
+    if kubra_waits() {
+        return end_dialog();
+    }
     let dialog = with(|s| {
         s.dialog = next_dialog(s.dialog.take(), text);
         s.dialog.is_some()
     });
     if !dialog {
-        log_give_up(GIVE_UP);
-        return show(NyxState::Error, GIVE_UP, true);
+        return failed(text, GIVE_UP);
     }
     memory::episode(Role::Nyx, question);
     commands_log::record(question, Tier::Question, &[]);
@@ -1123,6 +1143,9 @@ fn ask_user(text: &str, question: &str) {
 fn wait_for_question(ticks: u32, mut quiet: Option<u32>) {
     if with(|s| s.dialog.is_none()) {
         return;
+    }
+    if kubra_waits() {
+        return end_dialog();
     }
     if !question_over(
         crate::speech::enabled(),
@@ -1174,6 +1197,17 @@ fn no_answer() {
     show(NyxState::Idle, "", false);
 }
 
+/// A bare "devam et" or "sonraki" is a media command on its own, but after a question it most
+/// likely answers it, so only one that names what plays runs without the cloud.
+fn needs_question(text: &str, action: &Action) -> bool {
+    const PLAYED: &[&str] = &["muzi", "sarki", "parca", "video", "medya"];
+    let folded = nyx_intent::fold(text);
+    matches!(action, Action::Media(_))
+        && !folded
+            .split_whitespace()
+            .any(|w| PLAYED.iter().any(|p| w.starts_with(p)))
+}
+
 /// The words heard after a question: a cancel word or nothing ends it; anything else is joined to
 /// the sentence and the cloud asked again.
 fn follow_up(text: &str) {
@@ -1187,7 +1221,9 @@ fn follow_up(text: &str) {
     island::said(text);
     memory::episode(Role::User, text);
     // An answer that is a command by itself needs no cloud.
-    if let (_, Some(Ok((action, reply)))) = rules(text) {
+    if let (_, Some(Ok((action, reply)))) = rules(text)
+        && !needs_question(text, &action)
+    {
         end_dialog();
         ran(text, &action);
         return act(action, reply);
@@ -1280,10 +1316,14 @@ fn timed_result(state: NyxState, line: String) {
 
 /// Says the held results as one, as a second reply would cut the first.
 fn say_held() {
-    if busy() {
+    let late = with(|s| s.held_since.get_or_insert_with(Instant::now).elapsed() >= HOLD_MAX);
+    if busy() && !late {
         return HELD.with(|t| t.start(TimerMode::SingleShot, SPEECH_TICK, say_held));
     }
-    let held = with(|s| std::mem::take(&mut s.held));
+    let held = with(|s| {
+        s.held_since = None;
+        std::mem::take(&mut s.held)
+    });
     let Some(&(mut state, _)) = held.first() else {
         return;
     };
@@ -2386,11 +2426,71 @@ mod tests {
             commands_log::recorded(),
             [
                 ("Hangi renk?".into(), Tier::Question),
+                ("ışığı ayarla".into(), Tier::None),
                 (GIVE_UP.into(), Tier::GaveUp),
                 ("mor gibi".into(), Tier::None),
                 (GIVE_UP.into(), Tier::GaveUp),
             ]
         );
+        reset();
+    }
+
+    #[test]
+    fn only_an_answer_that_is_surely_a_command_runs_by_the_rules() {
+        for free in ["evet", "hayır", "kırmızı olan", "Ahmet", "wifi", "kapat"] {
+            assert!(rules(free).1.is_none(), "{free}");
+        }
+        for (text, bare) in [
+            ("devam et", true),
+            ("sonraki", true),
+            ("müziği durdur", false),
+            ("sonraki şarkı", false),
+            ("saat kaç", false),
+        ] {
+            let (_, Some(Ok((action, _)))) = rules(text) else {
+                panic!("{text}");
+            };
+            assert_eq!(needs_question(text, &action), bare, "{text}");
+        }
+    }
+
+    #[test]
+    fn nothing_for_kubra_reaches_the_log_or_memory_through_a_question() {
+        reset();
+        memory::set_on(true);
+        commands_log::recorded();
+        // Said to her in the listen for Nyx's answer, which hears no wake word.
+        listening_dialog(1);
+        heard(0, utterance("Kübra, rapor dosyasını sil."));
+        assert!(with(|s| s.dialog.is_none()));
+        // A question that comes while her code is awaited is not asked.
+        with(|s| s.code = Some(false));
+        ask_user("ışığı ayarla", "Hangi renk?");
+        assert!(with(|s| s.dialog.is_none()));
+        // One already being spoken gives way: a late code finds no dialog to answer.
+        listening_dialog(1);
+        with(|s| s.dialog.iter_mut().for_each(|d| d.listening = false));
+        wait_for_question(0, None);
+        assert!(with(|s| s.dialog.is_none()));
+        assert_eq!(with(|s| s.code), Some(false));
+        heard(0, utterance("dört yedi iki bir"));
+        assert_eq!(commands_log::recorded(), []);
+        assert!(memory::notes("rapor dosyasını dört yedi hangi renk").is_empty());
+        memory::set_on(false);
+        assert!(!crate::kubra::named("Kübra"), "a name may be the answer");
+        reset();
+    }
+
+    #[test]
+    fn a_state_that_never_ends_does_not_hold_a_timer_s_result() {
+        reset();
+        show(NyxState::Thinking, "Düşünüyorum…", false);
+        finish(TIMED, Ok("Ses %50.".into()));
+        assert_eq!(mood(), Some(NyxState::Thinking));
+        with(|s| s.held_since = Instant::now().checked_sub(HOLD_MAX));
+        say_held();
+        assert_eq!(mood(), Some(NyxState::Happy));
+        assert!(with(|s| s.held.is_empty() && s.held_since.is_none()));
         reset();
     }
 

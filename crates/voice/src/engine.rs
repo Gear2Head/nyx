@@ -371,11 +371,13 @@ fn worth_decoding(audio: &[i16], silero: bool, voiced: bool) -> bool {
     !audio.is_empty() && (voiced || !silero)
 }
 
-/// How long a command waits for speech to begin, and the most samples it hears. A listen gets all
-/// the audio whisper takes, as its wait is not counted.
+/// How long a command waits for speech to begin, and the most samples it hears. Only a listen that
+/// waits longer than a command, for the answer to a question, gets all the audio whisper takes: the
+/// button and Kübra's code, which the hub waits 20 s for, keep a command's length.
 fn window(by: Trigger, listen_wait: Duration) -> (Duration, usize) {
     match by {
-        Trigger::Listen => (listen_wait, whisper::MAX_AUDIO),
+        Trigger::Listen if listen_wait > WAIT_FOR_COMMAND => (listen_wait, whisper::MAX_AUDIO),
+        Trigger::Listen => (listen_wait, MAX_UTTERANCE),
         Trigger::Wake | Trigger::Hotkey => (WAIT_FOR_COMMAND, MAX_UTTERANCE),
     }
 }
@@ -1024,6 +1026,11 @@ mod tests {
     fn a_listen_waits_as_asked_and_hears_past_a_command_s_length() {
         let eight = Duration::from_secs(8);
         assert_eq!(window(Trigger::Listen, eight), (eight, whisper::MAX_AUDIO));
+        assert_eq!(
+            window(Trigger::Listen, WAIT_FOR_COMMAND),
+            (WAIT_FOR_COMMAND, MAX_UTTERANCE),
+            "the button and Kübra's code"
+        );
         for by in [Trigger::Wake, Trigger::Hotkey] {
             assert_eq!(window(by, eight), (WAIT_FOR_COMMAND, MAX_UTTERANCE));
         }
