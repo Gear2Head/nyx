@@ -79,8 +79,6 @@ pub(crate) struct Output {
     pub resting: bool,
     /// Skips the soft start, because the app is closing.
     pub hurry: bool,
-    /// A strip is being measured, which also sets the brightness.
-    measuring: bool,
 }
 
 fn to_level(percent: u8) -> [f32; 1] {
@@ -110,7 +108,6 @@ impl Output {
             next: None,
             resting: true,
             hurry: false,
-            measuring: false,
         }
     }
 
@@ -164,8 +161,8 @@ impl Output {
         matches!(self.strip, Strip::Effect(e) if e == effect)
     }
 
-    /// The commands due at `now`, at most one set per frame. Brightness changes below an overlay
-    /// wait until it ends. `cut_off` switches off without a fade.
+    /// The commands due at `now`, at most one set per frame. `cut_off` switches off without a
+    /// fade.
     pub fn poll(
         &mut self,
         look: Look,
@@ -179,14 +176,8 @@ impl Output {
         {
             self.track(perceived(color.into()), source, now);
         }
-        let measuring = matches!(
-            look,
-            Look::Color(_, Source::Overlay(OverlaySource::Measure))
-        );
-        if !overlay || measuring || self.measuring {
-            self.level_goal = brightness;
-        }
-        self.measuring = measuring;
+        // Also below an overlay: the engine does not move it for a fade that runs there.
+        self.level_goal = brightness;
         let done = self.done(look);
         self.resting = done
             || (self.strip == Strip::Color && matches!(look, Look::Color(_, Source::Animation)));
