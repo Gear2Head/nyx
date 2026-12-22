@@ -57,6 +57,10 @@ pub struct HubPrefs {
     /// The last day with a warning and how many it had.
     #[serde(deserialize_with = "lenient")]
     pub alerted: Option<crate::watch::Count>,
+    /// Why the file could not be read though it is there. These are then only the defaults, and
+    /// [`HubPrefs::save`] refuses to put them in its place.
+    #[serde(skip)]
+    pub unread: Option<String>,
 }
 
 impl Default for HubPrefs {
@@ -76,6 +80,7 @@ impl Default for HubPrefs {
             spotify: String::new(),
             alerts: crate::watch::Alerts::default(),
             alerted: None,
+            unread: None,
         }
     }
 }
@@ -134,16 +139,26 @@ impl HubPrefs {
 
     /// A missing or broken file gives the defaults; the hub's choices are not worth a stop.
     pub fn load(path: &Path) -> Self {
-        fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        match fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            Err(e) => Self {
+                unread: (e.kind() != io::ErrorKind::NotFound).then(|| e.to_string()),
+                ..Self::default()
+            },
+        }
     }
 
-    /// Writes a whole new file first, so a broken-off save keeps the old one.
+    /// Writes a whole new file first, so a broken-off save keeps the old one. A broken file is
+    /// kept as `hub.json.bad` before it is replaced, as the choices in it were never loaded.
     pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(why) = &self.unread {
+            return Err(io::Error::other(format!("hub.json okunamadı: {why}")));
+        }
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
+        }
+        if fs::read(path).is_ok_and(|old| serde_json::from_slice::<Self>(&old).is_err()) {
+            fs::copy(path, path.with_extension("json.bad"))?;
         }
         let part = path.with_extension("json.part");
         fs::write(&part, serde_json::to_vec_pretty(self)?)?;
@@ -363,6 +378,36 @@ mod tests {
         );
         fs::write(&path, "{broken").unwrap();
         assert!(HubPrefs::load(&path).island);
+    }
+
+    #[test]
+    fn a_save_never_wipes_choices_that_could_not_be_read() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TempDir::new("hub-prefs-kept");
+        let path = dir.0.join("hub.json");
+        let bad = dir.0.join("hub.json.bad");
+        // Broken by hand: kept aside once a choice is saved over it, and only then.
+        fs::write(&path, "{\"city\":\"Bursa\",}").unwrap();
+        let mut prefs = HubPrefs::load(&path);
+        assert!(!bad.exists());
+        prefs.voice = false;
+        prefs.save(&path).unwrap();
+        assert_eq!(read(bad.clone()), "{\"city\":\"Bursa\",}");
+        assert_eq!(HubPrefs::load(&path), prefs);
+        // The good file that follows leaves the copy alone.
+        prefs.city = "Bursa".into();
+        prefs.save(&path).unwrap();
+        assert_eq!(read(bad), "{\"city\":\"Bursa\",}");
+        // Held by another program while it is read, free again when the choice is saved.
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let blind = HubPrefs::load(&path);
+        drop(held);
+        assert!(blind.save(&path).is_err());
+        assert_eq!(HubPrefs::load(&path).city, "Bursa");
     }
 
     #[test]
