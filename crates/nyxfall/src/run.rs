@@ -1,6 +1,7 @@
 //! One goal: screenshot, one checked action from the model, the safety checks, the input; again
 //! until done, failed, stopped or out of steps or time.
 
+use std::net::Shutdown;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,17 @@ pub enum End {
     Failed(String),
     /// By the user (Esc, the mouse, a refused approval) or a safety rule.
     Stopped(String),
+}
+
+impl End {
+    /// Whether the goal was reached, and what the user is told.
+    pub fn told(self) -> (bool, String) {
+        match self {
+            Self::Done => (true, "Hedefe ulaşıldı.".into()),
+            Self::Failed(why) => (false, format!("Başarısız: {why}")),
+            Self::Stopped(why) => (false, format!("Durduruldu: {why}")),
+        }
+    }
 }
 
 /// Time for a started app to show its window.
@@ -90,8 +102,10 @@ pub fn run(
             Ok(step) => step,
             Err(why) => return End::Failed(why),
         };
-        let n = done + 1;
-        host.step(n, &describe(&step));
+        // The end is told by itself; only a step that does something is shown.
+        if !matches!(step, Step::Done | Step::Fail(_)) {
+            host.step(done + 1, &describe(&step));
+        }
         match &step {
             Step::Done => return End::Done,
             Step::Fail(why) => return End::Failed(format!("model başaramadı: {why}")),
@@ -230,27 +244,37 @@ fn place(step: &Step) -> Option<guard::Win> {
     }
 }
 
-/// The model's answer, or `None` once the user stopped; the request in flight is left to finish
-/// on its own thread and its answer dropped.
+/// The model's answer, or `None` once the user stopped; the connection is then closed, so the
+/// server drops the request and its only slot is free for the next goal.
 fn ask(
     server: &mut Server,
     body: Vec<u8>,
     wait: Duration,
     overlay: &Overlay,
 ) -> Option<Result<String, String>> {
-    let endpoint = match server.endpoint() {
-        Ok(endpoint) => endpoint,
+    let connected = server.endpoint().and_then(|endpoint| {
+        let stream = endpoint.connect()?;
+        let closer = stream.try_clone().map_err(|e| e.to_string())?;
+        Ok((endpoint, stream, closer))
+    });
+    let (endpoint, stream, closer) = match connected {
+        Ok(connected) => connected,
         Err(why) => return Some(Err(why)),
     };
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(endpoint.chat(&body, wait));
+        let _ = tx.send(endpoint.chat(stream, &body, wait));
     });
     loop {
-        match rx.recv_timeout(POLL) {
+        let reply = rx.recv_timeout(POLL);
+        if overlay.stopped() {
+            // Fails only when the server closed it first. The thread ends as the server lets go.
+            let _ = closer.shutdown(Shutdown::Both);
+            return None;
+        }
+        match reply {
             Ok(reply) => return Some(reply),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Some(Err("yanıt gelmedi".into())),
-            Err(mpsc::RecvTimeoutError::Timeout) if overlay.stopped() => return None,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }

@@ -160,9 +160,10 @@ pub fn bench(names: &[String]) -> Result<Vec<Row>, String> {
             let (jpeg, frame) = screen::prepare(&scenes[*scene], model.coords)?;
             let body = screen::request(&model, goal, &[], &jpeg, &frame);
             let asked = Instant::now();
-            let reply = server
-                .endpoint()
-                .and_then(|endpoint| endpoint.chat(&body, ANSWER_TIMEOUT));
+            let reply = server.endpoint().and_then(|endpoint| {
+                let stream = endpoint.connect()?;
+                endpoint.chat(stream, &body, ANSWER_TIMEOUT)
+            });
             times.push(asked.elapsed());
             let items = if *scene == 0 { SETTINGS } else { SHOP };
             let target = items

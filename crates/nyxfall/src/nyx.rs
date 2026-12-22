@@ -162,17 +162,23 @@ pub fn serve(owner: Option<u32>) -> Result<(), String> {
                 owner,
             };
             run::run(&goal, running, &overlay, &uia, &mut host)
-        });
+        })
+        .unwrap_or_else(|why| not_ready(why, overlay.stopped()));
         overlay.end();
-        let (ok, text) = match end {
-            Ok(End::Done) => (true, "Hedefe ulaşıldı.".to_owned()),
-            Ok(End::Failed(why)) | Err(why) => (false, format!("Başarısız: {why}")),
-            Ok(End::Stopped(why)) => (false, format!("Durduruldu: {why}")),
-        };
+        let (ok, text) = end.told();
         BUSY.store(false, Ordering::SeqCst);
         emit(&Out::End { ok, text: &text });
     }
     Ok(())
+}
+
+/// How a goal ends whose model did not get ready: a stop while it loads is no failure.
+fn not_ready(why: String, stopped: bool) -> End {
+    if stopped {
+        End::Stopped("kullanıcı durdurdu".into())
+    } else {
+        End::Failed(why)
+    }
 }
 
 /// Ends whatever Nyx waits for with `why`, as when this process cannot start.
@@ -263,6 +269,18 @@ mod tests {
             "a".repeat(daemon::MAX_GOAL + 1)
         );
         assert!(parse(&long).is_err());
+    }
+
+    #[test]
+    fn a_stop_while_the_model_loads_is_not_a_failure() {
+        assert_eq!(
+            not_ready("kullanıcı durdurdu".into(), true).told(),
+            (false, "Durduruldu: kullanıcı durdurdu".into())
+        );
+        assert_eq!(
+            not_ready("model yok".into(), false).told(),
+            (false, "Başarısız: model yok".into())
+        );
     }
 
     #[test]
