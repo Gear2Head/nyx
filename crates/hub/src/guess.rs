@@ -216,7 +216,7 @@ struct Job {
 /// What a worker thread finds when it looks for work.
 pub(crate) enum Next<T> {
     Job(T),
-    /// Nothing came within the wait: time to unload.
+    /// Nothing came within the wait, or another model needs the room: time to unload.
     Idle,
     Quit,
 }
@@ -224,14 +224,24 @@ pub(crate) enum Next<T> {
 /// The one job waiting for a worker thread. A newer one replaces it, so a burst of sentences
 /// never queues answers nobody waits for.
 pub(crate) struct Pending<T> {
-    state: Mutex<(Option<T>, bool)>,
+    state: Mutex<State<T>>,
     wake: Condvar,
+}
+
+struct State<T> {
+    job: Option<T>,
+    quit: bool,
+    rest: bool,
 }
 
 impl<T> Default for Pending<T> {
     fn default() -> Self {
         Self {
-            state: Mutex::new((None, false)),
+            state: Mutex::new(State {
+                job: None,
+                quit: false,
+                rest: false,
+            }),
             wake: Condvar::new(),
         }
     }
@@ -239,19 +249,25 @@ impl<T> Default for Pending<T> {
 
 impl<T> Pending<T> {
     pub(crate) fn put(&self, job: T) {
-        self.lock().0 = Some(job);
+        self.lock().job = Some(job);
         self.wake.notify_one();
     }
 
     pub(crate) fn quit(&self) {
-        self.lock().1 = true;
+        self.lock().quit = true;
+        self.wake.notify_one();
+    }
+
+    /// The thread unloads what it holds once it is done with the job under way.
+    fn rest(&self) {
+        self.lock().rest = true;
         self.wake.notify_one();
     }
 
     /// A newer job or the end waits, so the one under way may be dropped.
     pub(crate) fn waiting(&self) -> bool {
         let state = self.lock();
-        state.0.is_some() || state.1
+        state.job.is_some() || state.quit
     }
 
     /// Waits for a job or the end, for ever or at most `wait`.
@@ -259,11 +275,14 @@ impl<T> Pending<T> {
         let deadline = wait.map(|wait| Instant::now() + wait);
         let mut state = self.lock();
         loop {
-            if state.1 {
+            if state.quit {
                 return Next::Quit;
             }
-            if let Some(job) = state.0.take() {
+            if let Some(job) = state.job.take() {
                 return Next::Job(job);
+            }
+            if std::mem::take(&mut state.rest) {
+                return Next::Idle;
             }
             state = match deadline {
                 None => self
@@ -284,7 +303,7 @@ impl<T> Pending<T> {
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, (Option<T>, bool)> {
+    fn lock(&self) -> MutexGuard<'_, State<T>> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -341,8 +360,18 @@ fn put(job: Job) -> bool {
     })
 }
 
+/// Makes the model give up its memory when called, from any thread, for a bigger one that lacks it.
+pub(crate) fn room() -> impl Fn() + Send + 'static {
+    let pending = WORKER.with_borrow(|worker| worker.as_ref().map(|w| w.pending.clone()));
+    move || {
+        if let Some(pending) = &pending {
+            pending.rest();
+        }
+    }
+}
+
 /// How long the end waits for the model's thread.
-const STOP_WAIT: Duration = Duration::from_millis(200);
+pub(crate) const STOP_WAIT: Duration = Duration::from_millis(200);
 
 /// Ends the model's thread and its server at the end. A thread still waiting for an answer is
 /// left after [`STOP_WAIT`]; the job object kills the server with Nyx.
@@ -482,7 +511,7 @@ fn action(answer: &str, aliases: &BTreeMap<String, String>) -> Option<Action> {
 /// Whether `text` says anything of `action`. The small model answers every sentence with
 /// something ("Makyaj çal" came back as play, "Saat 20 kişi durdururdu" as stop), so an answer
 /// no word supports, or one about another device or a timer the rules did not take, is none.
-fn fits(text: &str, action: &Action) -> bool {
+pub(crate) fn fits(text: &str, action: &Action) -> bool {
     let words = nyx_intent::fold(text);
     let words: Vec<&str> = words.split(' ').collect();
     let said = |stems: &[&str]| {
@@ -596,6 +625,27 @@ fn fits(text: &str, action: &Action) -> bool {
         // The model gives neither.
         Action::Weather(_) | Action::Later(..) => false,
     }
+}
+
+/// Whether any answer the model can give would pass [`fits`] for `text`; if none can, asking it only
+/// costs time.
+pub(crate) fn possible(text: &str) -> bool {
+    let title: String = text.chars().take(MAX_SLOT).collect();
+    let color = text
+        .split_whitespace()
+        .find(|word| nyx_intent::color(word).is_some())
+        .unwrap_or("mavi");
+    INTENTS.iter().any(|intent| {
+        let slot = match *intent {
+            "light.color" => color,
+            "light.brightness" | "volume.set" | "screen.brightness" => "50",
+            "app.open" => "notepad",
+            "site.open" => "google",
+            "file.open" | "folder.open" | "file.create" | "folder.create" => "rapor",
+            _ => &title,
+        };
+        checked(intent, slot, &BTreeMap::new()).is_some_and(|action| fits(text, &action))
+    })
 }
 
 /// The command `intent` with `slot` stands for, checked like a rule match; `None` for "none" and
@@ -876,6 +926,30 @@ mod tests {
     }
 
     #[test]
+    fn only_a_sentence_no_answer_fits_skips_the_model() {
+        for text in [
+            "odayı biraz karart",
+            "bana kedi videoları izlet",
+            "ledleri mor yap",
+            "monitörü yüzde elli yap",
+            "raporlar dosyasını aç",
+            "boşver, vazgeçtim",
+            "dev isimli çalma listemi çal",
+        ] {
+            assert!(possible(text), "{text}");
+        }
+        for text in [
+            "",
+            "Bugün çok yoruldum.",
+            "Einstein kim?",
+            "Merhaba, nasılsın?",
+            "Kedim dün öldü.",
+        ] {
+            assert!(!possible(text), "{text}");
+        }
+    }
+
+    #[test]
     fn requests_carry_the_sentence_the_apps_and_the_user_names() {
         let mut aliases = mine();
         aliases.insert("bad\u{7}name".into(), "https://a.com".into());
@@ -935,6 +1009,8 @@ mod tests {
         pending.put(job(2));
         assert!(matches!(pending.next(None), Next::Job(j) if j.ticket == 2));
         assert!(matches!(pending.next(Some(Duration::ZERO)), Next::Idle));
+        pending.rest();
+        assert!(matches!(pending.next(None), Next::Idle), "room is needed");
         pending.put(job(3));
         pending.quit();
         assert!(

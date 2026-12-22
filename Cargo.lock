@@ -3086,6 +3086,7 @@ dependencies = [
  "nyx-memory",
  "nyx-paths",
  "nyx-spotify",
+ "nyx-talk",
  "nyx-tts",
  "nyx-voice",
  "nyx-weather",

@@ -435,7 +435,7 @@ fn action(intent: &str, slot: &str) -> Option<Action> {
 }
 
 /// "Sal, 22 Aralık 2026, saat 14:05."
-fn clock() -> String {
+pub(crate) fn clock() -> String {
     let now = island::clock::now();
     let (_, weekday) = island::clock::week(now.year, now.month, now.day);
     format!(

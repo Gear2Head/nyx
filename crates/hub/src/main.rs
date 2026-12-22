@@ -22,6 +22,7 @@ mod site;
 mod speech;
 mod spotify;
 mod system;
+mod talk;
 mod timer;
 mod tray;
 mod voice;
