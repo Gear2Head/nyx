@@ -12,7 +12,7 @@ use crate::{
     command::{self, Outcome},
     island::{self, clock, system::Sampler},
     nvidia,
-    settings::HubPrefs,
+    settings::{self, HubPrefs},
     speech, timer, voice, weather,
 };
 
@@ -203,6 +203,13 @@ fn tick() {
         && !voice::occupied()
         && !voice::game_playing()
         && !island::covered_now();
+    // No warning about the machine, so neither its switch, the quiet hours nor the cap hold it.
+    let reset = free && settings::take_reset();
+    if reset {
+        let line = "Ayar dosyası bozuktu ve sıfırlandı; eskisi hub.json.bad olarak duruyor.";
+        voice::show(NyxState::Error, line, true);
+    }
+    let free = free && !reset;
     let line = STATE.with_borrow_mut(|state| {
         let state = state.as_mut()?;
         let prefs = HubPrefs::load(&state.prefs).alerts;

@@ -1,6 +1,7 @@
 //! Where the light's settings live, and their one-time copy from Lantern.
 
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
@@ -157,13 +158,29 @@ impl HubPrefs {
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
         }
-        if fs::read(path).is_ok_and(|old| serde_json::from_slice::<Self>(&old).is_err()) {
+        let broken = fs::read(path).is_ok_and(|old| serde_json::from_slice::<Self>(&old).is_err());
+        if broken {
             fs::copy(path, path.with_extension("json.bad"))?;
         }
         let part = path.with_extension("json.part");
         fs::write(&part, serde_json::to_vec_pretty(self)?)?;
-        fs::rename(&part, path)
+        fs::rename(&part, path)?;
+        if broken {
+            RESET.set(true);
+        }
+        Ok(())
     }
+}
+
+thread_local! {
+    /// A broken `hub.json` was replaced and the user does not know yet. Every save is on the main
+    /// thread.
+    static RESET: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether a broken `hub.json` was replaced since the last call; true once for each time.
+pub fn take_reset() -> bool {
+    RESET.take()
 }
 
 /// What the light starts with.
@@ -389,15 +406,17 @@ mod tests {
         // Broken by hand: kept aside once a choice is saved over it, and only then.
         fs::write(&path, "{\"city\":\"Bursa\",}").unwrap();
         let mut prefs = HubPrefs::load(&path);
-        assert!(!bad.exists());
+        assert!(!bad.exists() && !take_reset());
         prefs.voice = false;
         prefs.save(&path).unwrap();
         assert_eq!(read(bad.clone()), "{\"city\":\"Bursa\",}");
         assert_eq!(HubPrefs::load(&path), prefs);
+        assert!(take_reset(), "the user is told");
         // The good file that follows leaves the copy alone.
         prefs.city = "Bursa".into();
         prefs.save(&path).unwrap();
         assert_eq!(read(bad), "{\"city\":\"Bursa\",}");
+        assert!(!take_reset(), "and only once");
         // Held by another program while it is read, free again when the choice is saved.
         let held = fs::OpenOptions::new()
             .read(true)
