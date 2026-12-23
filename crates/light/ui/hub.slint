@@ -18,6 +18,16 @@ export struct SiteRow {
     url: string,
 }
 
+// A server of the user's own tools; `missing` names the variable whose secret is not kept yet.
+export struct ToolRow {
+    name: string,
+    detail: string,
+    on: bool,
+    usable: bool,
+    missing: string,
+    has-keys: bool,
+}
+
 // One logged command: what was heard, then when, who mapped it and what was done.
 export struct LogRow {
     // Unix seconds as text; with `text` it names the entry.
@@ -152,6 +162,13 @@ export global Hub {
     // Answers whether the folder was added.
     callback add-folder(string) -> bool;
     callback remove-folder(string);
+    // The user's own tools, the file that lists them, and why the last change was refused.
+    in property <[ToolRow]> tools;
+    in property <string> tools-file;
+    in property <string> tools-note;
+    callback set-tool(string, bool);
+    callback set-tool-key(string, string, string);
+    callback forget-tool-keys(string);
     // The city whose weather is told, and why the last change was refused.
     in property <string> city;
     in property <string> city-note;
@@ -478,6 +495,37 @@ component AssistantPage inherits Page {
         Rectangle { horizontal-stretch: 1; }
     }
     if Hub.folders-note != "": Body { text: Hub.folders-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    Title { text: "Kendi araçların (MCP)"; }
+    Note { text: "\"takvimimde yarın ne var\" gibi görevlerde bulut yardımının kullanabileceği programlar. Listeyi sen yazarsın: \{Hub.tools-file}. Her çağrı önce adada onayına sunulur; onayladığın aracın yanıtı buluta gider. Bir aracın sormadan okumasına izin vermek için aynı klasördeki mcp-tools.txt dosyasına bak."; }
+    VerticalLayout {
+        spacing: 4px;
+        accessible-role: list;
+        accessible-label: "Kendi araçların";
+        for row in Hub.tools: VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 12px;
+                Body { text: row.name; width: 160px; overflow: elide; vertical-alignment: center; }
+                Body { text: row.detail; color: Theme.quiet; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; }
+                if row.has-keys: Btn { text: "Anahtarı sil"; label: "\{row.name} anahtarlarını sil"; clicked => { Hub.forget-tool-keys(row.name); } }
+                Toggle { label: "\{row.name} aracı"; checked: row.on; enabled: row.usable; toggled(on) => { Hub.set-tool(row.name, on); } }
+            }
+            if row.missing != "": HorizontalLayout {
+                spacing: 12px;
+                key := Field { label: "\{row.name} için \{row.missing}"; placeholder: row.missing; secret: true; field-width: 320px; }
+                Btn {
+                    text: "Sakla";
+                    label: "\{row.missing} anahtarını sakla";
+                    clicked => {
+                        Hub.set-tool-key(row.name, row.missing, key.draft);
+                        key.clear();
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+    }
+    if Hub.tools-note != "": Body { text: Hub.tools-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     Title { text: "Hava durumu"; }
     Note { text: "Buraya yazdığın ya da sorarken söylediğin şehrin adı Open-Meteo'ya gönderilir; veriler de oradan gelir."; }
     HorizontalLayout {

@@ -4,6 +4,7 @@
 //! ones are the file, light, screen brightness, media and volume commands, each checked through
 //! [`guess::checked`] like any model's answer, held to the plan made before a title, a note or a
 //! file name was read, and run by [`command::run`] on the main thread, as a spoken one is.
+//! The user's own tools join them, see [`crate::mcp`].
 //! Kübra, screen tasks and shutdown are listed as forbidden and never run. A new sentence, "dur"
 //! or the listen button stops a task between steps.
 
@@ -41,6 +42,9 @@ const POLL: Duration = Duration::from_millis(50);
 /// How long the memory's notes are waited for; its file may keep it waiting for 2 s.
 const NOTES_WAIT: Duration = Duration::from_secs(5);
 const STOPPED: &str = "görev durduruldu";
+/// The most of one result the model sees when the user's own tools are there: a day's calendar is
+/// longer than what Nyx's own tools tell.
+const OWN_TOOLS_SEEN: usize = 1000;
 const NOT_ALLOWED: &str = "bu komuta izin yok";
 
 /// A step's command result, sent back to the task that waits for it.
@@ -266,7 +270,7 @@ pub fn end(ticket: u64) {
     }
 }
 
-fn live(ticket: u64) -> bool {
+pub(crate) fn live(ticket: u64) -> bool {
     ticket != 0 && LIVE.load(Ordering::SeqCst) == ticket
 }
 
@@ -299,6 +303,14 @@ pub fn run(
 ) -> End {
     let cancel = || !live(ticket) || waiting();
     let mut tools = tools(ticket, goal);
+    let own = crate::mcp::tools(ticket);
+    let mut limits = Limits::default();
+    if !own.is_empty() {
+        limits.observation = OWN_TOOLS_SEEN;
+        // The time the user takes to approve a call counts too.
+        limits.budget += crate::mcp::WAIT;
+        tools.extend(own);
+    }
     let mut model = Cloud {
         provider,
         schema: nyx_agent::schema(&tools),
@@ -307,7 +319,7 @@ pub fn run(
     let task = Task {
         goal,
         may_ask,
-        limits: Limits::default(),
+        limits,
         cancel: &cancel,
     };
     nyx_agent::run(&task, &mut tools, &mut model, &mut |line| {

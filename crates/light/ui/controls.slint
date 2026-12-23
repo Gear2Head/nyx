@@ -283,6 +283,8 @@ export component Field {
     in property <string> placeholder;
     in property <length> field-width: 120px;
     in property <bool> numeric;
+    // Shown and told as dots only.
+    in property <bool> secret;
     in property <bool> enabled: true;
     // Also reports while typing, for fields that a button reads.
     in-out property <string> draft: "";
@@ -295,7 +297,7 @@ export component Field {
     opacity: root.enabled ? 1 : 0.45;
     accessible-role: text-input;
     accessible-label: root.label;
-    accessible-value: input.text;
+    accessible-value: root.secret ? "" : input.text;
     accessible-placeholder-text: root.placeholder;
     accessible-enabled: root.enabled;
 
@@ -336,7 +338,7 @@ export component Field {
             selection-foreground-color: Theme.window;
             single-line: true;
             enabled: root.enabled;
-            input-type: root.numeric ? InputType.number : InputType.text;
+            input-type: root.secret ? InputType.password : root.numeric ? InputType.number : InputType.text;
             edited => { root.draft = self.text; root.edited(self.text); }
             accepted => { root.take(); }
             key-pressed(event) => {

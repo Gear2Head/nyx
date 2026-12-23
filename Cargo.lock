@@ -3083,6 +3083,7 @@ dependencies = [
  "nyx-kubra",
  "nyx-light",
  "nyx-mate",
+ "nyx-mcp",
  "nyx-memory",
  "nyx-paths",
  "nyx-spotify",

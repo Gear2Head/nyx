@@ -259,7 +259,7 @@ impl<T> Pending<T> {
     }
 
     /// The thread unloads what it holds once it is done with the job under way.
-    fn rest(&self) {
+    pub(crate) fn rest(&self) {
         self.lock().rest = true;
         self.wake.notify_one();
     }

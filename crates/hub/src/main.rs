@@ -11,6 +11,7 @@ mod guess;
 mod hold;
 mod island;
 mod kubra;
+mod mcp;
 mod memory;
 mod nvidia;
 mod paths;
@@ -95,6 +96,7 @@ fn run(options: &Options) -> Result<(), String> {
     nyx_clip::start(prefs.with_file_name("clip.json"), shell::clip_changed);
     kubra::start(&prefs);
     watch::start(prefs.clone());
+    mcp::start(&prefs);
     voice::start(prefs);
     if !options.tray {
         shell::open(None);

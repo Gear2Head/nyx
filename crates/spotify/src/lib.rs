@@ -6,7 +6,7 @@
 //! `%LOCALAPPDATA%\GearTech\Nyx\spotify.bin` and never logged. Every call blocks: run it off the
 //! UI thread.
 
-mod win;
+pub mod win;
 
 use std::{
     fmt, fs,

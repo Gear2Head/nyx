@@ -24,7 +24,8 @@ pub const MAX_OBSERVATION: usize = 300;
 /// The steps shown back each round; older ones are dropped, never resent.
 const SHOWN: usize = 4;
 const MAX_THOUGHT: usize = 160;
-const MAX_INPUT: usize = 80;
+/// Room for the arguments of a tool that takes several, as JSON.
+const MAX_INPUT: usize = 200;
 const MAX_QUESTION: usize = 100;
 /// The spoken answer: one or two short sentences.
 const MAX_ANSWER: usize = 200;
