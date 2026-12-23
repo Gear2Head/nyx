@@ -162,10 +162,28 @@ pub fn named(text: &str) -> bool {
     ids().iter().any(|id| names(text, id))
 }
 
+/// Whether `text` says `id`: its parts as words in a row ("google takvimimde" for
+/// "google-takvim"), the last one with any ending, also one that softens it ("kitabımda").
 fn names(text: &str, id: &str) -> bool {
-    nyx_intent::fold(text)
-        .split_whitespace()
-        .any(|word| word == id || (id.len() >= 4 && word.starts_with(id)))
+    let folded = nyx_intent::fold(text);
+    let words: Vec<&str> = folded.split_whitespace().collect();
+    let parts: Vec<&str> = id.split(['-', '_']).filter(|p| !p.is_empty()).collect();
+    let Some((last, first)) = parts.split_last() else {
+        return false;
+    };
+    let ends = |word: &str| {
+        let soft = |hard, soft| {
+            let rest = last.strip_suffix(hard).and_then(|s| word.strip_prefix(s));
+            let rest = rest.and_then(|rest| rest.strip_prefix(soft));
+            rest.is_some_and(|rest| rest.starts_with(['a', 'e', 'i', 'o', 'u']))
+        };
+        word == *last
+            || (last.len() >= 4
+                && (word.starts_with(last) || soft('p', 'b') || soft('t', 'd') || soft('k', 'g')))
+    };
+    words
+        .windows(parts.len())
+        .any(|said| said.starts_with(first) && ends(said[first.len()]))
 }
 
 fn keys_file() -> Option<PathBuf> {
@@ -326,11 +344,11 @@ pub fn allow(ticket: u64) {
 }
 
 /// The tools of the servers that are on and named in `goal`, for the task of `ticket`, started if
-/// they do not run; cloud thread. One that cannot start is left out, and the settings page says
-/// why.
-pub fn tools(ticket: u64, goal: &str) -> Vec<Box<dyn Tool>> {
+/// they do not run, and the names of those that could not be used; cloud thread. The settings
+/// page says why.
+pub fn tools(ticket: u64, goal: &str) -> Found {
     if ALLOWED.load(Ordering::SeqCst) != ticket {
-        return Vec::new();
+        return Found::default();
     }
     let slots = list().0;
     let wanted = on(&slots);
@@ -351,23 +369,10 @@ pub fn tools(ticket: u64, goal: &str) -> Vec<Box<dyn Tool>> {
     );
     SERVERS.with_borrow_mut(|servers| {
         servers.retain(|server| wanted.iter().any(|e| server.fits(e, &keys(&e.id))));
-        let mut tools = Vec::new();
-        let started = Instant::now();
-        for entry in needed(&wanted, goal) {
-            if !plan::live(ticket) || started.elapsed() > STARTS {
-                break;
-            }
-            let note = match add(servers, entry, &round) {
-                Ok(found) => {
-                    let note = format!("Hazır, {} araç.", found.len());
-                    tools.extend(found);
-                    note
-                }
-                Err(why) => format!("Kullanılamıyor: {why}"),
-            };
-            lock(&NOTES).insert(entry.id.clone(), note);
-        }
-        tools.truncate(MAX_TOOLS);
+        let live = || plan::live(ticket);
+        let found = gather(&needed(&wanted, goal), STARTS, live, |entry| {
+            add(servers, entry, &round)
+        });
         if let Some(file) = lock(&FILE).as_ref().filter(|_| !servers.is_empty()) {
             // Only for the user to read, so a failure costs nothing else.
             let _ = replace(
@@ -377,8 +382,52 @@ pub fn tools(ticket: u64, goal: &str) -> Vec<Box<dyn Tool>> {
         }
         // Fails only while the app quits.
         let _ = slint::invoke_from_event_loop(crate::shell::voice_changed);
-        tools
+        found
     })
+}
+
+/// The tools a task got, and the servers it named but could not use.
+#[derive(Default)]
+pub struct Found {
+    pub tools: Vec<Box<dyn Tool>>,
+    pub missed: Vec<String>,
+}
+
+/// Starts each of `entries` until `limit` is spent, and notes how it went.
+fn gather(
+    entries: &[&Entry],
+    limit: Duration,
+    live: impl Fn() -> bool,
+    mut start: impl FnMut(&Entry) -> Result<Vec<Box<dyn Tool>>, String>,
+) -> Found {
+    let mut found = Found::default();
+    let mut spent = Duration::ZERO;
+    for entry in entries {
+        if !live() {
+            break;
+        }
+        let began = Instant::now();
+        let started = if spent > limit {
+            Err("sıra gelmedi, önceki sunucu çok bekletti.".to_owned())
+        } else {
+            start(entry)
+        };
+        spent += began.elapsed();
+        let note = match started {
+            Ok(tools) => {
+                let note = format!("Hazır, {} araç.", tools.len());
+                found.tools.extend(tools);
+                note
+            }
+            Err(why) => {
+                found.missed.push(entry.id.clone());
+                format!("Kullanılamıyor: {why}")
+            }
+        };
+        lock(&NOTES).insert(entry.id.clone(), note);
+    }
+    found.tools.truncate(MAX_TOOLS);
+    found
 }
 
 /// Those of the servers `on` that a task for `goal` starts: a mute one holds up no other task.
@@ -461,36 +510,42 @@ impl<S: Fn(&Ask) -> bool, Q: Fn(&str) -> bool> User<S, Q> {
     }
 
     fn permits(&self, ask: &Ask) -> bool {
-        // One turned off in the settings meanwhile is out from its next call on.
-        let on = || ids().iter().any(|id| id == ask.server);
-        if self.refused.get() || !on() {
+        // The settings as they are now: nothing for a server turned off or a tool denied during
+        // the task, else whether the tool still goes without the sheet.
+        let now = || {
+            let slots = list().0;
+            let entry = on(&slots).into_iter().find(|e| e.id == ask.server)?;
+            let denied = entry.denied.iter().any(|tool| tool == ask.tool);
+            (!denied).then(|| ask.read_only && entry.read_only.contains_key(ask.tool))
+        };
+        let Some(free) = now().filter(|_| !self.refused.get()) else {
             return false;
-        }
-        let yes = if !ask.read_only {
+        };
+        let yes = if !free {
             // The sheet says that the answer goes to the cloud.
             (self.sheet)(ask)
         } else {
             // Only one server is read without the sheet in a task, so one yes is for that one.
             self.shared.get() || (self.question)(ask.server)
         };
-        self.shared.set(self.shared.get() || (yes && ask.read_only));
+        self.shared.set(self.shared.get() || (yes && free));
         self.refused.set(!yes);
-        yes && on()
+        yes && now().is_some_and(|still| still || !free)
     }
 }
 
 /// What the sheet shows of a call, or `None` when it would not show all of it.
 fn sheet_text(ask: &Ask) -> Option<String> {
-    let text = format!(
+    lay_out(&format!(
         "{} · {} (yanıtı buluta gider)\n{}",
         ask.server, ask.tool, ask.arguments
-    );
-    fits(&text).then_some(text)
+    ))
 }
 
-/// Whether the sheet has room for `text`, which breaks between any two letters there, by widths
-/// no smaller than those of the island's font at 12 px.
-fn fits(text: &str) -> bool {
+/// `text` broken into lines that fit the sheet as they are, by widths no smaller than those of the
+/// island's font at 12 px, so the sheet itself breaks none; `None` when they are too many. A line
+/// break in what is sent is written as an escape, so one made here is not taken for it.
+fn lay_out(text: &str) -> Option<String> {
     let width = |c: char| match c {
         'W' | 'M' | 'm' | 'w' | '@' | '%' => 12.0,
         ' '..='~' | 'ç' | 'ğ' | 'ı' | 'ö' | 'ş' | 'ü' | 'Ç' | 'Ğ' | 'İ' | 'Ö' | 'Ş' | 'Ü' => {
@@ -498,19 +553,21 @@ fn fits(text: &str) -> bool {
         }
         _ => 18.0,
     };
-    let mut lines = 0;
-    for line in text.split('\n') {
-        lines += 1;
-        let mut used = 0.0;
-        for wide in line.chars().map(width) {
-            if used + wide > LINE {
-                lines += 1;
+    let mut out = String::with_capacity(text.len() + LINES);
+    let mut used = 0.0;
+    for c in text.chars() {
+        if c == '\n' {
+            used = 0.0;
+        } else {
+            if used + width(c) > LINE {
+                out.push('\n');
                 used = 0.0;
             }
-            used += wide;
+            used += width(c);
         }
+        out.push(c);
     }
-    lines <= LINES
+    (out.split('\n').count() <= LINES).then_some(out)
 }
 
 /// Has the main thread ask the user, and waits for the answer while the task of `ticket` runs.
@@ -626,7 +683,14 @@ pub mod tests {
     pub fn set_up(ids: &[&str]) {
         let list = ids
             .iter()
-            .map(|id| json!({"id": id, "program": r"C:\yok\sunucu.exe", "on": true}))
+            .map(|id| {
+                json!({
+                    "id": id,
+                    "program": r"C:\yok\sunucu.exe",
+                    "read_only": {"ekle": "özet"},
+                    "on": true,
+                })
+            })
             .collect();
         LIST.set(Some(slots(list)));
     }
@@ -644,9 +708,9 @@ pub mod tests {
     fn nothing_is_set_up_by_default_and_a_test_starts_nothing() {
         assert!(ids().is_empty() && !named("takvimimde ne var"));
         allow(5);
-        assert!(tools(5, "takvime bak").is_empty());
+        assert!(tools(5, "takvime bak").tools.is_empty());
         set_up(&["takvim"]);
-        assert!(tools(5, "takvime bak").is_empty());
+        assert!(tools(5, "takvime bak").tools.is_empty());
         assert!(SERVERS.with_borrow(Vec::is_empty) && idle().is_none());
         let entry = json!([{"id": "takvim", "program": r"C:\yok\sunucu.exe", "on": true}]);
         let slots = slots(entry);
@@ -668,6 +732,25 @@ pub mod tests {
         }
         for no in ["evet", "yarın ne var", "evde misin"] {
             assert!(!named(no), "{no}");
+        }
+        for (text, id) in [
+            ("Google takvimimde ne var?", "google-takvim"),
+            ("google-takvim boş mu", "google_takvim"),
+            ("kitabımda ne yazıyor", "kitap"),
+            ("kitaplarımı listele", "kitap"),
+            ("sol kanadıma bak", "sol-kanat"),
+            ("mutfağıma bak", "mutfak"),
+        ] {
+            assert!(names(text, id), "{text} {id}");
+        }
+        for (text, id) in [
+            ("takvimimde ne var", "google-takvim"),
+            ("google'da bir takvim ara", "google-takvim"),
+            ("google", "google-takvim"),
+            ("kitabe nedir", "kitabet"),
+            ("bir şey", "--"),
+        ] {
+            assert!(!names(text, id), "{text} {id}");
         }
         LIST.with_borrow_mut(|list| turn(list.as_mut().unwrap(), "takvim", false));
         assert!(!named("takvimimde yarın ne var"));
@@ -789,10 +872,74 @@ pub mod tests {
         assert_eq!(asked.take(), ["sheet"]);
     }
 
+    /// Changes the first server of the list, as the user may during a task.
+    fn edit(change: impl FnOnce(&mut Entry)) {
+        LIST.with_borrow_mut(|list| match &mut list.as_mut().unwrap()[0] {
+            Slot::Entry(entry) => change(entry),
+            Slot::Broken(_) => unreachable!(),
+        });
+    }
+
+    #[test]
+    fn a_tool_denied_or_unmarked_during_a_task_is_so_from_the_next_call_on() {
+        set_up(&["takvim"]);
+        let sheets = Rc::new(Cell::new(0));
+        let count = sheets.clone();
+        let user = User::new(
+            move |_: &Ask| {
+                count.set(count.get() + 1);
+                true
+            },
+            |_: &str| true,
+        );
+        assert!(user.permits(&ask(true)) && sheets.get() == 0);
+        edit(|entry| entry.read_only.clear());
+        assert!(user.permits(&ask(true)) && sheets.get() == 1);
+        edit(|entry| entry.denied.push("ekle".into()));
+        assert!(!user.permits(&ask(true)) && !user.permits(&ask(false)));
+        assert_eq!(sheets.get(), 1);
+        // The mark is gone while the question is up: that yes was not for the sheet's words.
+        set_up(&["takvim"]);
+        let user = User::new(
+            |_: &Ask| true,
+            |_: &str| {
+                edit(|entry| entry.read_only.clear());
+                true
+            },
+        );
+        assert!(!user.permits(&ask(true)));
+    }
+
+    #[test]
+    fn a_server_a_mute_one_left_no_time_for_is_named() {
+        set_up(&["takvim", "posta"]);
+        let slots = LIST.take().unwrap();
+        let mut asked = Vec::new();
+        let mut start = |limit| {
+            gather(
+                &on(&slots),
+                limit,
+                || true,
+                |entry| {
+                    asked.push(entry.id.clone());
+                    std::thread::sleep(Duration::from_millis(2));
+                    match entry.id.as_str() {
+                        "takvim" => Err("yanıt yok".to_owned()),
+                        _ => Ok(Vec::new()),
+                    }
+                },
+            )
+            .missed
+        };
+        assert_eq!(start(Duration::ZERO), ["takvim", "posta"]);
+        assert_eq!(start(WAIT), ["takvim"]);
+        assert_eq!(asked, ["takvim", "takvim", "posta"]);
+    }
+
     #[test]
     fn a_server_turned_off_during_a_task_is_out_from_the_next_call_on() {
         set_up(&["takvim", "posta"]);
-        let off = || LIST.with_borrow_mut(|l| turn(l.as_mut().unwrap(), "takvim", false));
+        let off = || edit(|entry| entry.on = false);
         let user = User::new(|_: &Ask| true, |_: &str| true);
         assert!(user.permits(&ask(true)) && user.permits(&ask(false)));
         off();
@@ -829,11 +976,16 @@ pub mod tests {
         );
         assert!(shown("ş".repeat(200)).is_some());
         assert!(shown("W".repeat(400)).is_none());
-        let line = |chars: usize| "a".repeat(chars);
+        // The sheet gets lines it need not break, whatever it would keep together.
         let full = (LINE / 9.0) as usize;
-        assert!(fits(&line(full * LINES)) && !fits(&line(full * LINES + 1)));
-        assert!(fits(&"a\n".repeat(LINES - 1)) && !fits(&"a\n".repeat(LINES)));
-        assert!(shown("\n".repeat(20)).is_none());
+        for c in ["a", "?", "}", " ", "(", "/"] {
+            let most = lay_out(&c.repeat(full * LINES)).unwrap();
+            assert!(most.lines().all(|line| line.len() == full) && most.lines().count() == LINES);
+            assert_eq!(most.replace('\n', ""), c.repeat(full * LINES));
+            assert!(lay_out(&c.repeat(full * LINES + 1)).is_none());
+        }
+        assert!(lay_out(&"a\n".repeat(LINES - 1)).is_some());
+        assert!(lay_out(&"a\n".repeat(LINES)).is_none());
     }
 
     #[test]

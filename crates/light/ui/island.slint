@@ -1498,8 +1498,7 @@ component Ask {
         color: Ink.text;
         font-size: 12px;
         font-weight: 500;
-        // Rust counts the lines of a tool's call, which only breaks between any two letters allow.
-        wrap: Island.ask-tall ? char-wrap : word-wrap;
+        wrap: word-wrap;
         overflow: elide;
         accessible-role: text;
         accessible-label: self.text;

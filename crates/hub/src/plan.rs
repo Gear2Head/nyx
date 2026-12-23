@@ -303,10 +303,10 @@ pub fn run(
     let started = Instant::now();
     let own = crate::mcp::tools(ticket, goal);
     let mut limits = Limits::default();
-    if !own.is_empty() {
+    if !own.tools.is_empty() {
         // The time the user takes to approve a call counts too.
         limits.budget += crate::mcp::WAIT;
-        tools.extend(own);
+        tools.extend(own.tools);
     }
     limits.budget = limits.budget.saturating_sub(started.elapsed());
     let mut model = Cloud {
@@ -320,7 +320,7 @@ pub fn run(
         limits,
         cancel: &cancel,
     };
-    nyx_agent::run(&task, &mut tools, &mut model, &mut |line| {
+    let end = nyx_agent::run(&task, &mut tools, &mut model, &mut |line| {
         let line = line.to_owned();
         // Fails only while the app quits.
         let _ = slint::invoke_from_event_loop(move || {
@@ -328,7 +328,21 @@ pub fn run(
                 crate::voice::show(NyxState::Thinking, &line, false);
             }
         });
-    })
+    });
+    without(end, &own.missed)
+}
+
+/// `end` with the user's own tools it had to do without.
+fn without(end: End, missed: &[String]) -> End {
+    if missed.is_empty() {
+        return end;
+    }
+    let add = |said: String| format!("{said} Kullanılamadı: {}.", missed.join(", "));
+    match end {
+        End::Done(answer) => End::Done(add(answer)),
+        End::Failed(why) => End::Failed(add(why)),
+        end => end,
+    }
 }
 
 /// The cloud model, one short prompt a round.
@@ -739,6 +753,18 @@ mod tests {
                 assert_eq!(tool.untrusted(), outside, "{}", tool.name());
             }
         }
+    }
+
+    #[test]
+    fn the_answer_names_the_tools_a_task_did_without() {
+        let missed = ["takvim".to_owned(), "posta".to_owned()];
+        let done = || End::Done("Işığı kapattım.".into());
+        assert_eq!(without(done(), &[]), done());
+        assert_eq!(
+            without(done(), &missed),
+            End::Done("Işığı kapattım. Kullanılamadı: takvim, posta.".into())
+        );
+        assert_eq!(without(End::Cancelled, &missed), End::Cancelled);
     }
 
     #[test]
