@@ -77,8 +77,18 @@ pub(crate) struct Ask {
     /// A file was named as one; else it may be about anything, and only a file really called so
     /// is taken.
     sure: bool,
-    /// How the sentence came, for when it is about no file.
-    by: Trigger,
+    /// Where the sentence goes when it is about no file.
+    back: Back,
+}
+
+/// Where a sentence came from, which may be about no file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Back {
+    Heard(Trigger),
+    /// Said without her name: a file is only looked for, and never read.
+    Window,
+    /// Said to a question of hers, which stays open while a file is looked for.
+    Answer,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -94,8 +104,19 @@ impl Ask {
             file: File::Picked(hit),
             aloud,
             sure: true,
-            by: Trigger::Listen,
+            back: Back::Heard(Trigger::Listen),
         }
+    }
+
+    /// Whether a file is surely meant, whatever is in the chosen folders.
+    pub(crate) fn sure(&self) -> bool {
+        self.sure
+    }
+
+    /// The same wish where it is first to be known whether there is such a file.
+    pub(crate) fn from(mut self, back: Back) -> Self {
+        self.back = back;
+        self
     }
 }
 
@@ -184,7 +205,7 @@ fn parse(text: &str, by: Trigger) -> Option<Ask> {
         file: File::Said(said.join(" ")),
         aloud: way == Way::Aloud,
         sure: named && !mail,
-        by,
+        back: Back::Heard(by),
     })
 }
 
@@ -199,14 +220,15 @@ pub(crate) fn tell(
         file,
         aloud,
         sure,
-        by,
+        back,
     } = ask;
     let hit = match file {
         File::Picked(hit) => hit,
         File::Said(said) => match paths::text_file(&said, sure) {
+            Ok(Found::One(_) | Found::Unsure(_)) if back == Back::Window => return Said::NeedsName,
             Ok(Found::One(hit)) => hit,
             Ok(Found::Unsure(hits)) => return Said::Which(paths::Choice::reading(hits, aloud)),
-            Ok(Found::Nothing) | Err(_) if !sure => return Said::NoFile(by),
+            Ok(Found::Nothing) | Err(_) if !sure => return Said::NoFile(back),
             Ok(Found::Nothing) => return Said::Unread(paths::not_there(&said), None),
             Err(why) => return Said::Unread(why, None),
         },
@@ -301,7 +323,7 @@ mod tests {
                 file: File::Said(said.into()),
                 aloud,
                 sure,
-                by: Trigger::Wake,
+                back: Back::Heard(Trigger::Wake),
             };
             assert_eq!(parse(text, Trigger::Wake), Some(ask), "{text}");
         }

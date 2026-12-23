@@ -1358,6 +1358,10 @@ pub(crate) fn talked(ticket: u64, said: Said) {
     ) {
         with(|s| s.unready = false);
     }
+    // A question of hers stayed open while the file was looked for; there is one, so it is over.
+    if matches!(said, Said::Read(_) | Said::Unread(..) | Said::Which(_)) {
+        end_dialog();
+    }
     match said {
         Said::Loading | Said::Sentence(_) => {}
         Said::Done(answer) => {
@@ -1419,7 +1423,14 @@ pub(crate) fn talked(ticket: u64, said: Said) {
             show(NyxState::Error, &line, true);
         }
         Said::Which(choice) => ask_choice(choice),
-        Said::NoFile(by) => others(&text, by),
+        Said::NoFile(document::Back::Heard(by)) => others(&text, by),
+        Said::NoFile(document::Back::Window) => {
+            if !window_order(&text) {
+                unruled(&text, String::new(), rules(&text).0, false, true);
+            }
+        }
+        Said::NoFile(document::Back::Answer) => answer_cloud(&text),
+        Said::NeedsName => show(NyxState::Error, NEEDS_NAME, true),
         Said::Cancelled => {
             // What cancelled it may be on show already.
             let hers = match mood() {
@@ -1601,12 +1612,22 @@ fn in_window(text: &str) -> bool {
         || memory::parse(text).is_some()
         || crate::screen::goal(text).is_some()
         || crate::screen::question(text)
-        || document::ask(text, Trigger::Listen).is_some()
+        || document::meant(text)
         || agenda::parse(text).is_some_and(|wish| wish.sure())
     {
         show(NyxState::Error, NEEDS_NAME, true);
         return true;
     }
+    // A sure one is answered above; this one needs her name only if there is such a file.
+    if let Some(ask) = document::ask(text, Trigger::Listen) {
+        read(ask.from(document::Back::Window), text);
+        return true;
+    }
+    window_order(text)
+}
+
+/// The rest of [`in_window`], for a sentence that asks nothing only her name may bring.
+fn window_order(text: &str) -> bool {
     let ruled = match nyx_weather::ask(text) {
         Some(ask) => Some(Ok((Action::Weather(ask), String::new()))),
         None => calculated(text, rules(text).1),
@@ -2647,13 +2668,30 @@ fn follow_up(text: &str) {
         };
     }
     // A translation or a question of the screen or a file is no answer to hers: it stays on this PC.
+    let file = document::ask(text, Trigger::Listen);
     if nyx_talk::translation(text).is_some()
         || crate::screen::question(text)
-        || document::ask(text, Trigger::Listen).is_some()
+        || file.as_ref().is_some_and(document::Ask::sure)
     {
         end_dialog();
         return respond(text, Trigger::Listen);
     }
+    // One that may be about a file is her answer unless there is such a file.
+    if let Some(ask) = file {
+        with(|s| {
+            if let Some(dialog) = &mut s.dialog {
+                dialog.listening = false;
+                dialog.opened = false;
+            }
+        });
+        island::said(text);
+        return read(ask.from(document::Back::Answer), text);
+    }
+    answer_cloud(text);
+}
+
+/// The rest of [`follow_up`], for what answers the cloud's question.
+fn answer_cloud(text: &str) {
     // "kedi1234" is a password only beside "Şifre nedir?": not kept, logged or sent.
     let question = with(|s| s.question.clone());
     if nyx_memory::looks_secret(&format!("{question} {text}")) {
@@ -5115,6 +5153,7 @@ pub(crate) mod tests {
             follow_up(text);
             assert_eq!(talk::tests::run_jobs(), 1, "{text}");
             assert_eq!(last_line(), SUMMARY, "{text}");
+            assert!(with(|s| s.dialog.is_none()), "{text}");
             quiet(text);
         }
         // Nothing of it is in what a later question brings to the model or the cloud.
@@ -5145,6 +5184,31 @@ pub(crate) mod tests {
             in_window("toplantı notlarında ne yazıyor"),
             "nor talked about"
         );
+        // Without her name, or to a question, a sentence that may be about a file is taken for one
+        // only when there is such a file.
+        talk::tests::run_jobs();
+        let asked = |text: &str| {
+            model();
+            respond("Merhaba!", Trigger::Wake);
+            talk::tests::run_jobs();
+            bodies.borrow_mut().clear();
+            with(|s| s.question = "Ne yazıyor, peki?".into());
+            goes_on(text);
+            talk::tests::run_jobs()
+        };
+        // The look for the file alone, and no turn of the talk after it.
+        assert_eq!(asked("toplantı notlarında ne yazıyor"), 1);
+        assert_eq!(last_line(), NEEDS_NAME);
+        assert!(cloud::sent().is_empty() && bodies.borrow().is_empty());
+        assert!(asked("peki gazetede ne yazıyor") > 1);
+        assert_ne!(last_line(), NEEDS_NAME);
+        assert!(cloud::sent().len() == 1 || !bodies.borrow().is_empty());
+        model();
+        listening_dialog(1);
+        follow_up("gazetede ne yazıyor");
+        assert!(with(|s| s.dialog.is_some()) && cloud::sent().is_empty());
+        assert_eq!(talk::tests::run_jobs(), 1);
+        assert_eq!(cloud::sent().len(), 1);
         // Without the model only a short file is read.
         for (on, brain, line) in [
             (false, true, document::TALK_OFF),

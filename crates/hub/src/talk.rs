@@ -17,7 +17,7 @@ use std::{
 use nyx_light::app;
 use nyx_talk::{Brain, Config, LIMITS, Language, Outcome, Reactions, Talk};
 use nyx_voice::{
-    Trigger, VoiceError,
+    VoiceError,
     llm::{End, Llm, Paths},
     model::{self, Artifact},
 };
@@ -78,8 +78,10 @@ pub(crate) enum Said {
     Unread(String, Option<String>),
     /// Several files fit.
     Which(paths::Choice),
-    /// The sentence, which came this way, is about no file after all.
-    NoFile(Trigger),
+    /// The sentence, which came from there, is about no file after all.
+    NoFile(document::Back),
+    /// It is about one, which only her name may have told.
+    NeedsName,
     Cancelled,
     /// She cannot talk now, for this reason.
     NotReady(&'static str),
