@@ -584,6 +584,9 @@ pub fn key(key: u16) {
 fn execute(plan: Plan) {
     island::sheet_closed();
     let name = plan.action.name();
+    if let Err(why) = crate::gate::pass(name) {
+        return finished(name, Err(why));
+    }
     let root = with(|s| {
         s.stage = Stage::Running;
         s.config.root.clone()

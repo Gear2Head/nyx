@@ -90,6 +90,12 @@ pub enum VoiceError {
     Whisper(String),
     /// The language model's server failed; the sentence stays not understood.
     Llm(String),
+    /// The language model needs more bytes of VRAM than are free; a smaller one, fewer layers on the
+    /// GPU or a closed game may help.
+    NoVram {
+        free: u64,
+        need: u64,
+    },
 }
 
 impl fmt::Display for VoiceError {
@@ -113,6 +119,12 @@ impl fmt::Display for VoiceError {
                 write!(f, "whisper kullanılamadı, yedek tanıyıcı devrede: {error}")
             }
             Self::Llm(error) => write!(f, "yapay zekâ kullanılamadı: {error}"),
+            Self::NoVram { free, need } => write!(
+                f,
+                "yapay zekâ ekran kartına sığmıyor: {} MB boş, {} MB gerekli",
+                free >> 20,
+                need >> 20
+            ),
         }
     }
 }

@@ -173,8 +173,8 @@ mod tests {
     #[test]
     fn half_a_sentence_nothing_follows_ends_at_the_long_pause_with_its_text() {
         let mut early = Early::default();
-        assert_eq!(silence(&mut early, "Enes Batur'u"), LONG_PAUSE / FRAME);
-        assert_eq!(text(early).as_deref(), Some("Enes Batur'u"));
+        assert_eq!(silence(&mut early, "Cem Adrian'ı"), LONG_PAUSE / FRAME);
+        assert_eq!(text(early).as_deref(), Some("Cem Adrian'ı"));
     }
 
     #[test]

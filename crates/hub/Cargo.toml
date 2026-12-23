@@ -21,6 +21,7 @@ nyx-memory = { version = "0.1.0", path = "../memory" }
 nyx-paths = { version = "0.1.0", path = "../paths" }
 nyx-mate = { version = "0.1.0", path = "../mate" }
 nyx-spotify = { version = "0.1.0", path = "../spotify" }
+nyx-talk = { version = "0.1.0", path = "../talk" }
 nyx-tts = { version = "0.1.0", path = "../tts" }
 nyx-voice = { version = "0.1.0", path = "../voice" }
 nyx-weather = { version = "0.1.0", path = "../weather" }

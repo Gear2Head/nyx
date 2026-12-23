@@ -46,6 +46,8 @@ pub struct HubPrefs {
     /// Whether Nyx remembers what is told and said, in a file on this computer; off unless the
     /// user chooses.
     pub memory: bool,
+    /// Whether Nyx talks about what is no command, with a model on this computer.
+    pub talk: bool,
     /// The folders spoken file commands may look and make things in; none until the user adds one.
     pub folders: Vec<PathBuf>,
     /// The city whose weather is told; empty until given, and nothing is asked about it then.
@@ -76,6 +78,7 @@ impl Default for HubPrefs {
             cloud: crate::cloud::Provider::Off,
             command_log: false,
             memory: false,
+            talk: true,
             folders: Vec::new(),
             city: String::new(),
             spotify: String::new(),
@@ -377,6 +380,7 @@ mod tests {
         let path = HubPrefs::path(&source);
         assert_eq!(path, dir.0.join("light").join("hub.json"));
         assert!(HubPrefs::load(&path).island, "on by default");
+        assert!(serde_json::from_str::<HubPrefs>("{}").unwrap().talk);
         let girl = HubPrefs {
             island: false,
             mascot: Skin::Girl,

@@ -26,9 +26,11 @@ use crate::{
     cloud,
     command::{self, Action, Outcome, Wireless},
     commands_log::{self, Tier},
-    guess, island, memory, paths,
+    gate, guess, island, memory, paths,
     settings::HubPrefs,
-    site, timer, weather,
+    site,
+    talk::{self, Said},
+    timer, weather,
 };
 
 /// How long an answer or a failure stays in the pill at least; a long one stays until it was read.
@@ -50,8 +52,8 @@ const ANSWER_CAP: Duration = Duration::from_secs(60);
 const SPEECH_TICK: Duration = Duration::from_millis(100);
 /// How long her question may take to begin before the listen starts anyway (10 s with the tick).
 const SPEECH_WAIT: u32 = 100;
-/// The most a question still being spoken holds the listen back (30 s).
-const SPEECH_CAP: u32 = 300;
+/// The most what is still being spoken holds the listen back (60 s); a long answer takes 30 s.
+const SPEECH_CAP: u32 = 600;
 /// Quiet ticks after her question before the listen, so the room's echo of it is over.
 const ECHO_GAP: u32 = 3;
 /// The most a timer's result waits for its turn, so a state that never ends cannot hold it.
@@ -64,6 +66,24 @@ const MAX_ANSWER_PART: usize = 100;
 const GIVE_UP: &str = "Tam anlayamadım, sonra tekrar söyle.";
 pub const HOTKEY: &str = "Win+Alt+N";
 const SITE_REPLY: &str = "Site açılıyor.";
+/// The most turns in a row without the wake word that neither name her nor clearly go on with what
+/// she said: a TV or two people talking keep her no longer than that.
+const LOOSE_TURNS: u8 = 2;
+/// The most turns of any kind in a row without it.
+const WINDOW_TURNS: u8 = 12;
+/// The longest order taken without it, in words.
+const ORDER_WORDS: usize = 8;
+/// Asked before an order that carries something private goes to the cloud.
+const MAY_LEAVE: &str = "Bu özel görünüyor. Buluta göndereyim mi?";
+const NEEDS_NAME: &str = "Bunun için önce adımı söyle.";
+/// Said while the model that talks loads.
+const WAKING: &str = "Sohbet modelim açılıyor, birkaç saniye bekle.";
+/// Said while the cloud looks up a question of a talk.
+const LOOKING: &str = "Bir bakayım.";
+const CLOUD_OFF: &str = "Bunu bilmiyorum; bulut yardımı kapalı, o yüzden bakamıyorum.";
+const CLOUD_OUT: &str = "Bunu bilmiyorum; bulut hesabı bağlı değil, o yüzden bakamıyorum.";
+const CLOUD_FAILED: &str = "Buna bakmaya çalıştım ama bir yanıt alamadım.";
+const CLOUD_SECRET: &str = "Şifre gibi şeyleri buluta göndermem.";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 enum Engine {
@@ -87,6 +107,26 @@ struct Dialog {
     opened: bool,
     /// What a yes to "… mi dedin?" runs, and its reply.
     confirm: Option<(Action, String)>,
+    /// She asked nothing: the user may go on talking after her answer.
+    chat: bool,
+}
+
+/// Who takes a sentence no rule knows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Way {
+    /// The local model or the cloud, as a command.
+    #[default]
+    Models,
+    /// The talk model, once the local model found no command in it.
+    Talk,
+}
+
+/// A command a talk brought, until it is known how it went.
+struct Told {
+    ticket: u64,
+    text: String,
+    /// Her words for when it worked.
+    remark: Option<String>,
 }
 
 #[derive(Default)]
@@ -161,6 +201,28 @@ struct Speech {
     wiped: Option<u64>,
     /// The files or folders the open question is about; the answer picks one here, not in the cloud.
     choice: Option<paths::Choice>,
+    /// Talk about what is no command is on in the settings.
+    talk: bool,
+    /// The model that talks is there.
+    brain: bool,
+    /// Who takes the latest sentence when the local model finds no command in it.
+    way: Way,
+    /// What she said so far of the answer under way.
+    saying: String,
+    /// She said why she cannot talk; not said again until she could.
+    unready: bool,
+    told: Option<Told>,
+    /// Counts the commands talk brought, so the words after them vary.
+    told_count: u64,
+    /// She asks whether the order in the dialog may go to the cloud; what to say if that fails.
+    leave: Option<String>,
+    /// The sentence whose question the cloud has out of a talk.
+    looking: Option<u64>,
+    /// The latest sentence came in a talk without the wake word, and whether it clearly goes on
+    /// with it.
+    window: Option<bool>,
+    /// The turns in a row without the wake word, and the unclear ones among the last.
+    turns: (u8, u8),
 }
 
 thread_local! {
@@ -185,6 +247,7 @@ pub fn start(prefs: PathBuf) {
         cloud: provider,
         command_log,
         memory,
+        talk,
         folders,
         city,
         ..
@@ -199,6 +262,8 @@ pub fn start(prefs: PathBuf) {
         s.on = on;
         s.sites = Some(sites);
         s.cloud = provider;
+        s.talk = talk;
+        s.brain = talk::present();
     });
     if provider != cloud::Provider::Off {
         cloud::refresh();
@@ -225,6 +290,7 @@ pub fn stop() {
     for thread in threads {
         let _ = thread.join();
     }
+    talk::stop();
     guess::stop();
     cloud::stop();
 }
@@ -299,16 +365,91 @@ pub fn set_memory(on: bool) {
     crate::shell::voice_changed();
 }
 
+pub fn talk_on() -> bool {
+    with(|s| s.talk)
+}
+
+/// Whether the model that talks is on this computer.
+pub fn talk_model() -> bool {
+    with(|s| s.brain)
+}
+
+/// Turns the talk on or off and keeps the choice; off, what was said is forgotten.
+pub fn set_talk(on: bool) {
+    if !on {
+        end_talk();
+        talk::cancel();
+        talk::forget();
+        talk::rest();
+    }
+    let path = with(|s| {
+        s.talk = on;
+        s.prefs.clone()
+    });
+    let saved = path.map_or(Ok(()), |path| {
+        let mut prefs = HubPrefs::load(&path);
+        prefs.talk = on;
+        prefs.save(&path)
+    });
+    let error = saved.err().map_or_else(String::new, |e| {
+        format!("Seçim kaydedilemedi ({e}), Nyx yeniden açılınca eski haline döner.")
+    });
+    with(|s| s.save_error = error);
+    crate::shell::voice_changed();
+}
+
+/// Ends the listen after her answer and the answer under way.
+fn end_talk() {
+    let listens = with(|s| s.dialog.as_ref().filter(|d| d.chat).map(|d| d.listening));
+    let answers = with(|s| {
+        s.guess.as_ref().is_some_and(|(ticket, ..)| {
+            s.window.is_some() || s.way == Way::Talk || s.looking == Some(*ticket)
+        })
+    });
+    if listens.is_none() && !answers {
+        return;
+    }
+    if listens.is_some() {
+        end_dialog();
+    }
+    if listens == Some(true) {
+        with(|s| {
+            if let Some(voice) = &s.voice {
+                voice.cancel();
+            }
+            // What that listen still brings is dropped with it, until the engine is idle.
+            s.ignoring = true;
+        });
+    }
+    outdate();
+    crate::speech::stop();
+    show(NyxState::Idle, "", false);
+}
+
 /// Deletes everything remembered; what the latest sentence still brings is not kept after it.
 pub fn forget_memory() {
     with(|s| s.wiped = Some(s.ticket));
+    talk::forget();
     memory::forget_all();
+}
+
+/// The memory was emptied since the latest sentence was said.
+fn wiped() -> bool {
+    with(|s| s.wiped == Some(s.ticket))
 }
 
 /// Keeps something said about the latest sentence, unless the memory was emptied since it was said.
 fn keep(role: Role, text: &str) {
-    if with(|s| s.wiped != Some(s.ticket)) {
+    // What may have been said to somebody else in the room is not kept.
+    if !wiped() && with(|s| s.window != Some(false)) {
         memory::episode(role, text);
+    }
+}
+
+/// Logs a sentence of a talk, unless it may have been said to somebody else in the room.
+fn log_talk(text: &str, tier: Tier) {
+    if with(|s| s.window != Some(false)) {
+        commands_log::record(text, tier, &[]);
     }
 }
 
@@ -327,7 +468,8 @@ pub fn clear_command_log() {
 
 /// Opens the command log's folder in Explorer.
 pub fn open_command_log() {
-    let opened = commands_log::folder().and_then(|dir| {
+    let opened = gate::pass("explorer").and_then(|()| {
+        let dir = commands_log::folder()?;
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let explorer = std::env::var_os("SystemRoot")
             .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
@@ -355,7 +497,8 @@ pub fn downloading() -> bool {
 
 /// How much "Modelleri indir" fetches when nothing is there yet, such as "6,1 GB".
 pub fn download_size() -> String {
-    let bytes = nyx_voice::download_size() + nyx_tts::download_size();
+    let talk = if talk_on() { talk::download_size() } else { 0 };
+    let bytes = nyx_voice::download_size() + nyx_tts::download_size() + talk;
     let tenths = (bytes + (1 << 30) / 20) / ((1 << 30) / 10);
     format!("{},{} GB", tenths / 10, tenths % 10)
 }
@@ -487,6 +630,9 @@ fn launch() {
         return engine(Engine::Missing);
     }
     engine(Engine::Starting);
+    if gate::pass("microphone").is_err() {
+        return;
+    }
     // Starting registers the hotkey and waits for its thread, so it stays off the main thread.
     let spawned = thread::Builder::new()
         .name("nyx-voice-relay".into())
@@ -566,6 +712,8 @@ fn halt() {
     });
     GPU_LATER.with(Timer::stop);
     end_dialog();
+    talk::cancel();
+    talk::rest();
     if let Some(voice) = voice {
         retire(voice);
     }
@@ -667,6 +815,7 @@ fn heard(generation: u64, event: Event) {
             match state {
                 _ if ignoring => {}
                 State::Listening => {
+                    talk::cancel();
                     crate::speech::stop();
                     crate::speech::warm();
                     gpu(!island::covered_now());
@@ -778,8 +927,14 @@ fn wake(speaking: bool) {
 /// Runs what was said and shows the answer. A sentence the wake word brought that nothing maps
 /// was most likely talk to someone else, so it is dropped quietly instead of answered.
 fn respond(text: &str, by: Trigger) {
-    // A new sentence ends any question still open.
+    take(text, by, false);
+}
+
+/// [`respond`], also for what was heard after her answer in a talk (`chat`), with no wake word.
+fn take(text: &str, by: Trigger, chat: bool) {
+    // A new sentence ends any question still open, and the answer to the one before.
     end_dialog();
+    talk::cancel();
     let text = text.trim();
     // Only punctuation or noise marks is nothing to repeat back.
     if !text.chars().any(char::is_alphanumeric) {
@@ -791,12 +946,27 @@ fn respond(text: &str, by: Trigger) {
     // A real sentence ends a task of several steps; noise does not.
     crate::plan::cancel();
     island::said(text);
+    if chat {
+        let learned = commands_log::learned(text);
+        let text = learned.as_deref().unwrap_or(text);
+        if in_window(text) {
+            return;
+        }
+        return unruled(text, String::new(), rules(text).0, false, chat);
+    }
+    with(|s| {
+        s.window = None;
+        s.turns = (0, 0);
+    });
     // A screen task's stop, its approval's cancel or a new "ekranda …" goal.
     if crate::screen::heard(text, by == Trigger::Wake) {
         return;
     }
     // "hatırla …", "unut …": the memory's own commands, answered without a model.
     if let Some(command) = memory::parse(text) {
+        if matches!(command, memory::Command::Forget(_)) {
+            talk::forget();
+        }
         let ticket = with(|s| {
             s.ticket += 1;
             s.ticket
@@ -827,6 +997,7 @@ fn respond(text: &str, by: Trigger) {
         return act(action, String::new());
     }
     let (delayed, ruled) = rules(text);
+    let refused = ruled.is_some();
     let why = match ruled {
         Some(Ok((action, reply))) => {
             memory::episode(Role::User, text);
@@ -847,13 +1018,25 @@ fn respond(text: &str, by: Trigger) {
     if !why.is_empty() {
         memory::episode(Role::User, text);
     }
-    // The models cannot keep a delay, so a timed sentence the rules missed ends here.
-    if delayed {
+    unruled(text, why, delayed, refused, chat);
+}
+
+/// Finds who takes `text`, which no rule runs; see [`respond`] for `why`.
+fn unruled(text: &str, why: String, delayed: bool, refused: bool, chat: bool) {
+    let way = if refused {
+        Way::Models
+    } else {
+        way(text, &why, chat)
+    };
+    // The models cannot keep a delay, so a timed order the rules missed ends here.
+    if delayed && (way == Way::Models || talk::order(text)) {
         let why = if why.is_empty() { "" } else { TIMED_MISS };
         return missed(text, why);
     }
     let aliases = sites();
-    if let Some(url) = site::heard(text, &aliases) {
+    // Without the wake word they were asked about already.
+    let named = !delayed && !chat;
+    if let Some(url) = site::heard(text, &aliases).filter(|_| named) {
         if why.is_empty() {
             memory::episode(Role::User, text);
         }
@@ -861,7 +1044,7 @@ fn respond(text: &str, by: Trigger) {
         commands_log::record(text, Tier::Site, std::slice::from_ref(&action));
         return act(action, SITE_REPLY.to_owned());
     }
-    if let Some(wish) = paths::heard(text) {
+    if let Some(wish) = paths::heard(text).filter(|_| named) {
         if why.is_empty() {
             memory::episode(Role::User, text);
         }
@@ -869,11 +1052,22 @@ fn respond(text: &str, by: Trigger) {
         commands_log::record(text, Tier::Rule, std::slice::from_ref(&action));
         return act(action, String::new());
     }
-    if let Some((action, reply, meant)) = perhaps(text) {
+    if let Some((action, reply, meant)) = perhaps(text).filter(|_| named) {
         if why.is_empty() {
-            memory::episode(Role::User, text);
+            keep(Role::User, text);
         }
         return ask_whether(text, &meant, action, reply);
+    }
+    let talks = way == Way::Talk;
+    if talks {
+        if nyx_talk::closes(text) == Some(nyx_talk::Ending::Quiet) {
+            return act(Action::Stop, String::new());
+        }
+        if let Some(line) = talk::react(text) {
+            outdate();
+            answered(text, &why, &line, Tier::Qwen);
+            return listen_on(text, &line);
+        }
     }
     // The rules missed: the local model gets a try, then the cloud if the user turned it on,
     // and `why` is the answer if they miss too. Joined commands and questions go to the cloud
@@ -881,12 +1075,21 @@ fn respond(text: &str, by: Trigger) {
     let ticket = with(|s| {
         s.ticket += 1;
         s.guess = Some((s.ticket, why.clone(), text.to_owned()));
+        s.way = way;
         s.ticket
     });
     let gpu = !island::covered_now() && !game_playing();
-    let local = with(|s| s.llm) && !(cloud_on() && cloud::complex(text));
+    let local = with(|s| s.llm)
+        && !(cloud_on() && cloud::complex(text))
+        && !delayed
+        && (!talks || guess::possible(text));
+    if talks && !local {
+        return talk_about(text, ticket);
+    }
     let asked = if local {
         guess::ask(text, aliases, gpu, ticket)
+    } else if may_leave(text, &why) {
+        return;
     } else {
         ask_cloud(text, aliases, ticket, true)
     };
@@ -894,6 +1097,390 @@ fn respond(text: &str, by: Trigger) {
         show(NyxState::Thinking, "Düşünüyorum…", false);
     } else {
         missed(text, &why);
+    }
+}
+
+/// Who takes `text`, which no rule knows; see [`respond`] for an empty `why`. While the talk is off
+/// or its model is not there, all is as without it.
+fn way(text: &str, why: &str, chat: bool) -> Way {
+    // Without the wake word nothing of it is a task for the cloud.
+    if chat {
+        return Way::Talk;
+    }
+    if !talks() {
+        return Way::Models;
+    }
+    let (cloud, asked) = (cloud_on(), talk::ordered(text));
+    let command = asked && (cloud || talk::bare(text));
+    // The cloud's planner can look at the computer.
+    if command || (cloud && nyx_talk::about_pc(text) && !talk::stays(text)) {
+        return Way::Models;
+    }
+    if nyx_talk::meant(text) || talk::tells(text) || asked || !why.is_empty() {
+        Way::Talk
+    } else {
+        Way::Models
+    }
+}
+
+/// Hands the sentence of `ticket` to the model that talks, with the memory's notes once they are
+/// read. Whatever comes of it comes back through [`talked`].
+fn talk_about(text: &str, ticket: u64) {
+    show(NyxState::Thinking, "Düşünüyorum…", false);
+    with(|s| s.saying.clear());
+    let said = text.to_owned();
+    memory::with_notes(text, move |notes| {
+        // A newer sentence or a cancel meanwhile leaves this one unanswered.
+        if with(|s| s.ticket != ticket) {
+            return;
+        }
+        // Read before a "Hepsini sil", they are not shown after it.
+        let notes = if wiped() { Vec::new() } else { notes };
+        let gpu = !island::covered_now() && !game_playing();
+        if !talk::ask(&said, notes, gpu, ticket) {
+            talked(ticket, Said::Failed("başlatılamadı".into()));
+        }
+    });
+}
+
+/// What the model that talks made of the sentence of `ticket`: her answer sentence by sentence and
+/// then as a whole, a command, a question for the cloud, or why there is none of it.
+pub(crate) fn talked(ticket: u64, said: Said) {
+    if matches!(said, Said::Loading | Said::Sentence(_)) {
+        let waits = |s: &mut Speech| s.guess.as_ref().is_some_and(|(asked, ..)| *asked == ticket);
+        if !with(|s| s.ticket == ticket && waits(s)) {
+            return;
+        }
+        let Said::Sentence(line) = said else {
+            put(NyxState::Thinking, WAKING, false);
+            return crate::speech::add(WAKING);
+        };
+        let so_far = with(|s| {
+            if !s.saying.is_empty() {
+                s.saying.push(' ');
+            }
+            s.saying += &line;
+            s.saying.clone()
+        });
+        put(NyxState::Happy, &so_far, false);
+        return crate::speech::add(&line);
+    }
+    let Some((why, text)) = latest(ticket) else {
+        return;
+    };
+    let so_far = with(|s| std::mem::take(&mut s.saying));
+    if !matches!(
+        said,
+        Said::NotReady(_) | Said::Failed(_) | Said::Cancelled | Said::Cloud(_)
+    ) {
+        with(|s| s.unready = false);
+    }
+    match said {
+        Said::Loading | Said::Sentence(_) => {}
+        Said::Done(answer) => {
+            keep_meant(&text, &why);
+            log_talk(&text, Tier::Qwen);
+            keep(Role::Nyx, &answer);
+            // Its sentences are being spoken already.
+            put(NyxState::Happy, &answer, true);
+            listen_on(&text, &answer);
+        }
+        Said::Command { command, remark } => {
+            let action =
+                guess::checked(&command, "", &sites()).filter(|action| guess::fits(&text, action));
+            let Some(action) = action else {
+                let why = if why.is_empty() {
+                    unmatched(&text)
+                } else {
+                    why
+                };
+                return missed(&text, &why);
+            };
+            if !permitted(&text, &action) {
+                return show(NyxState::Error, NEEDS_NAME, true);
+            }
+            keep_meant(&text, &why);
+            commands_log::record(&text, Tier::Qwen, std::slice::from_ref(&action));
+            with(|s| {
+                s.told = Some(Told {
+                    // The one [`act`] takes next.
+                    ticket: s.ticket + 1,
+                    text,
+                    remark,
+                });
+            });
+            act(action, "Tamam.".to_owned());
+        }
+        Said::Cloud(turns) => look_up(ticket, &text, &why, turns),
+        Said::Cancelled => {
+            // What cancelled it may be on show already.
+            let hers = match mood() {
+                Some(NyxState::Thinking) => true,
+                Some(NyxState::Happy) => !so_far.is_empty(),
+                _ => false,
+            };
+            if hers && !with(|s| matches!(s.heard, Some(State::Listening | State::Processing))) {
+                show(NyxState::Idle, "", false);
+            }
+        }
+        Said::NotReady(line) => cannot_talk(ticket, &text, &why, line),
+        Said::Failed(error) => {
+            noted(format!("Sohbet: {error}"));
+            if so_far.is_empty() {
+                return cannot_talk(ticket, &text, &why, "Sohbet edemedim; nedeni ayarlarda.");
+            }
+            // What she said until then stands.
+            keep_meant(&text, &why);
+            log_talk(&text, Tier::Qwen);
+            keep(Role::Nyx, &so_far);
+            put(NyxState::Happy, &so_far, true);
+        }
+    }
+}
+
+/// The model that talks cannot: a question or a command goes the way it went without it, and `line`
+/// says so once.
+fn cannot_talk(ticket: u64, text: &str, why: &str, line: &str) {
+    let window = with(|s| s.window);
+    if window != Some(false) {
+        with(|s| s.guess = Some((ticket, why.to_owned(), text.to_owned())));
+        if ask_cloud(text, sites(), ticket, window.is_none()) {
+            return;
+        }
+        with(|s| s.guess = None);
+    }
+    let told = with(|s| std::mem::replace(&mut s.unready, true));
+    missed(text, if told { why } else { line });
+}
+
+/// A question of a talk only the cloud can answer: asks the one the user chose, with the `turns` it
+/// may see, or says that nobody can.
+fn look_up(ticket: u64, text: &str, why: &str, turns: cloud::Turns) {
+    // Whoever asked it in the room: neither kept nor logged.
+    if with(|s| s.window == Some(false)) {
+        return show(NyxState::Error, NEEDS_NAME, true);
+    }
+    let line = if talk::stays(text) {
+        nyx_talk::UNKNOWN
+    } else if nyx_memory::looks_secret(text) {
+        CLOUD_SECRET
+    } else if with(|s| s.cloud) == cloud::Provider::Off {
+        CLOUD_OFF
+    } else if !cloud_on() {
+        CLOUD_OUT
+    } else {
+        keep_meant(text, why);
+        with(|s| {
+            s.guess = Some((ticket, CLOUD_FAILED.to_owned(), text.to_owned()));
+            s.looking = Some(ticket);
+        });
+        show(NyxState::Thinking, LOOKING, false);
+        crate::speech::say(LOOKING);
+        if !cloud::ask_in_talk(with(|s| s.cloud), text, sites(), ticket, turns) {
+            helped(ticket, Err("başlatılamadı".into()));
+        }
+        return;
+    };
+    keep_meant(text, why);
+    missed(text, line);
+    listen_on(text, line);
+}
+
+/// Shows and speaks `line`, the answer to `text`, which did not come from the model that talks; that
+/// one gets it too, to refer to.
+fn answered(text: &str, why: &str, line: &str, tier: Tier) {
+    keep_meant(text, why);
+    log_talk(text, tier);
+    keep(Role::Nyx, line);
+    show(NyxState::Happy, line, true);
+    if !wiped() {
+        talk::remember(text, line);
+    }
+}
+
+/// After her `answer` to `text` in a talk the user may go on without the wake word, unless `text`
+/// closed it.
+fn listen_on(text: &str, answer: &str) {
+    let (turns, loose) = with(|s| s.turns);
+    let over = turns >= WINDOW_TURNS || loose >= LOOSE_TURNS;
+    if over || !crate::speech::enabled() || nyx_talk::ends(text) || kubra_waits() {
+        return;
+    }
+    with(|s| {
+        s.question = answer.to_owned();
+        s.choice = None;
+        s.dialog = Some(Dialog {
+            said: String::new(),
+            asked: 0,
+            listening: false,
+            opened: false,
+            confirm: None,
+            chat: true,
+        });
+    });
+    wait_for_question(0, None);
+}
+
+/// What was heard after her answer in a talk, without the wake word: a closing ends it without a
+/// word, and what is not for her is neither answered, kept nor logged.
+fn go_on(text: &str) {
+    end_dialog();
+    let question = with(|s| std::mem::take(&mut s.question));
+    let text = text.trim();
+    if cancels(text) || nyx_talk::ends(text) || !text.chars().any(char::is_alphanumeric) {
+        crate::speech::stop();
+        return show(NyxState::Idle, "", false);
+    }
+    let named = named(text);
+    // A question is no answer to hers.
+    let short = text.split_whitespace().count() <= 3 && !cloud::asks(text);
+    let clear = agrees(text).is_some()
+        || (short && question.trim_end().ends_with('?'))
+        || nyx_talk::follows(text, &question);
+    if named.is_none() && !clear && !nyx_talk::meant(text) && !talk::tells(text) {
+        return show(NyxState::Idle, "", false);
+    }
+    // "kedi1234" is a password only beside "Şifren neydi?": not kept or logged.
+    if nyx_memory::looks_secret(&format!("{question} {text}")) {
+        return show(NyxState::Error, "Şifre gibi şeyleri aklımda tutmam.", true);
+    }
+    // Her name does what the wake word does.
+    if let Some(rest) = named {
+        return respond(rest, Trigger::Wake);
+    }
+    with(|s| {
+        let (turns, loose) = s.turns;
+        s.turns = (turns + 1, if clear { 0 } else { loose + 1 });
+        s.window = Some(clear);
+    });
+    take(text, Trigger::Wake, true);
+}
+
+/// What follows her name at the beginning of `text`: "Nyx, ışığı aç".
+fn named(text: &str) -> Option<&str> {
+    let mut rest = text;
+    for word in ["hey", "nyx"] {
+        let (first, more) = rest.split_once(char::is_whitespace)?;
+        if nyx_intent::fold(first) == word {
+            rest = more.trim_start();
+        } else if word == "nyx" {
+            return None;
+        }
+    }
+    Some(rest)
+}
+
+/// Takes `text`, a sentence of a talk without the wake word, when it is more than talk. Only what
+/// tells something or is an order for the light, the sound or the music runs; all else needs her
+/// name, without a question, as a yes from a TV would answer it.
+fn in_window(text: &str) -> bool {
+    use crate::watch::Said;
+    let tells = match crate::watch::parse(text) {
+        Some(Said::Alerts(_) | Said::Greet(_)) => false,
+        Some(_) => {
+            if let Some(outcome) = watched(text) {
+                shown(outcome);
+            }
+            return true;
+        }
+        None => true,
+    };
+    if !tells || memory::parse(text).is_some() || crate::screen::goal(text).is_some() {
+        show(NyxState::Error, NEEDS_NAME, true);
+        return true;
+    }
+    let ruled = match nyx_weather::ask(text) {
+        Some(ask) => Some(Ok((Action::Weather(ask), String::new()))),
+        None => rules(text).1,
+    };
+    let command = match ruled {
+        Some(Ok(command)) => Some(command),
+        Some(Err(_)) => None,
+        None => site::heard(text, &sites())
+            .map(|url| (Action::Site(url), SITE_REPLY.to_owned()))
+            .or_else(|| paths::heard(text).map(|wish| (Action::Path(wish), String::new()))),
+    };
+    if let Some((action, reply)) = command {
+        if permitted(text, &action) {
+            keep(Role::User, text);
+            ran(text, &action);
+            act(action, reply);
+        } else {
+            show(NyxState::Error, NEEDS_NAME, true);
+        }
+        return true;
+    }
+    // A task only the cloud's planner could do; the small model knows light, sound and music.
+    if talk::ordered(text) && !nyx_talk::simple(text) {
+        show(NyxState::Error, NEEDS_NAME, true);
+        return true;
+    }
+    false
+}
+
+/// Whether the command `action` of `text` may run unasked. All may after the wake word; without it
+/// only one that tells something, or a plain order for the light, the sound or the music.
+fn permitted(text: &str, action: &Action) -> bool {
+    if with(|s| s.window.is_none()) {
+        return true;
+    }
+    let order = talk::ordered(text)
+        && !nyx_talk::states(text)
+        && text.split_whitespace().count() <= ORDER_WORDS;
+    match action {
+        Action::Weather(_) | Action::Time | Action::Stop => true,
+        Action::Power(_)
+        | Action::Color(_)
+        | Action::Brightness(_)
+        | Action::LightStep(_)
+        | Action::Scene(_)
+        | Action::Mode(_)
+        | Action::Media(_)
+        | Action::Volume(_)
+        | Action::SetVolume(_) => order,
+        _ => false,
+    }
+}
+
+/// Notes how the command of `ticket` went if a talk brought it: its sentence, and the result in her
+/// words.
+fn told(ticket: u64, result: &Result<String, String>) -> Option<(String, String)> {
+    let (told, count) = with(|s| {
+        let told = s.told.take_if(|told| told.ticket == ticket)?;
+        s.told_count += 1;
+        Some((told, s.told_count))
+    })?;
+    let (Ok(reply) | Err(reply)) = result;
+    let worked = result.is_ok();
+    talk::note(&told.text, reply, worked);
+    let line = nyx_talk::command_reply(reply, worked, count);
+    let line = match told.remark.filter(|_| worked) {
+        Some(remark) => format!("{line} {remark}"),
+        None => line.to_owned(),
+    };
+    Some((told.text, line))
+}
+
+/// Shows how the command of `ticket` went.
+fn ended(ticket: u64, result: Result<String, String>) {
+    let told = told(ticket, &result);
+    if with(|s| s.ticket) != ticket {
+        return;
+    }
+    let state = if result.is_ok() {
+        NyxState::Happy
+    } else {
+        NyxState::Error
+    };
+    match told {
+        Some((text, line)) => {
+            show(state, &line, true);
+            listen_on(&text, &line);
+        }
+        None => {
+            let (Ok(line) | Err(line)) = result;
+            show(state, &line, true);
+        }
     }
 }
 
@@ -982,7 +1569,7 @@ fn rules(text: &str) -> (bool, Ruled) {
 
 /// The verbs that end an order; Turkish puts them last, so a sentence that ends in one is whole
 /// even when no rule knows what it names ("Skapova çal").
-const ORDERS: &[&str] = &[
+pub(crate) const ORDERS: &[&str] = &[
     "aç",
     "kapat",
     "çal",
@@ -1067,10 +1654,10 @@ fn log_bluetooth(ticket: u64, warned: bool) {
 /// without a word and logs the sentence as dropped, not as a command.
 fn missed(text: &str, why: &str) {
     if why.is_empty() {
-        commands_log::record(text, Tier::Dropped, &[]);
+        log_talk(text, Tier::Dropped);
         return show(NyxState::Idle, "", false);
     }
-    commands_log::record(text, Tier::None, &[]);
+    log_talk(text, Tier::None);
     log_give_up(why);
     show(NyxState::Error, why, true);
 }
@@ -1131,8 +1718,58 @@ fn cloud_on() -> bool {
 }
 
 /// Hands the sentence to the cloud when it is on, with the memory's notes once they are read;
-/// `false` when it is off. A cloud that cannot start answers through [`helped`].
+/// `false` when it is off or the sentence may not leave. A cloud that cannot start answers through
+/// [`helped`].
 fn ask_cloud(text: &str, aliases: BTreeMap<String, String>, ticket: u64, may_ask: bool) -> bool {
+    // Before the model is there, a sentence that tells nothing of anybody goes as it always did.
+    let decides = talks() || talk::ordered(text) || nyx_talk::life(text);
+    let stays = with(|s| s.talk) && decides && talk::stays(text);
+    !stays && send_cloud(text, aliases, ticket, may_ask)
+}
+
+/// Asks whether the order `text`, which carries something private, may go to the cloud; `false`
+/// when there is nothing to ask.
+fn may_leave(text: &str, why: &str) -> bool {
+    let private = talk::ordered(text) && nyx_talk::secret(text);
+    if !private || !cloud_on() || with(|s| !s.talk || s.window.is_some()) {
+        return false;
+    }
+    keep_meant(text, why);
+    outdate();
+    ask_user(text, MAY_LEAVE);
+    let why = if why.is_empty() {
+        unmatched(text)
+    } else {
+        why.to_owned()
+    };
+    with(|s| s.leave = s.dialog.is_some().then_some(why));
+    true
+}
+
+/// The user said yes to [`may_leave`]: that one sentence goes, without the memory's notes, and the
+/// cloud may ask nothing more about it.
+fn leaves(text: &str, why: String) {
+    let ticket = with(|s| {
+        s.ticket += 1;
+        s.way = Way::Models;
+        s.guess = Some((s.ticket, why.clone(), text.to_owned()));
+        s.ticket
+    });
+    let provider = with(|s| s.cloud);
+    if cloud_on() && cloud::ask(provider, text, sites(), ticket, false, Vec::new()) {
+        return show(NyxState::Thinking, "Düşünüyorum…", false);
+    }
+    with(|s| s.guess = None);
+    missed(text, &why);
+}
+
+/// Whether she talks: while that is off, or its model is not there, no sentence is talk.
+fn talks() -> bool {
+    with(|s| s.talk && s.brain)
+}
+
+/// [`ask_cloud`] for a sentence that was found fit to leave.
+fn send_cloud(text: &str, aliases: BTreeMap<String, String>, ticket: u64, may_ask: bool) -> bool {
     if !cloud_on() {
         return false;
     }
@@ -1190,6 +1827,18 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
     if !matches!(result, Ok(Some(cloud::Help::Ask(_) | cloud::Help::Plan))) {
         end_dialog();
     }
+    // Without the wake word nothing is asked and no task begins.
+    let needs_name = match &result {
+        Ok(Some(cloud::Help::Actions(actions))) => {
+            !actions.iter().all(|action| permitted(&text, action))
+        }
+        Ok(Some(cloud::Help::Ask(_) | cloud::Help::Plan)) => with(|s| s.window.is_some()),
+        _ => false,
+    };
+    if needs_name {
+        end_dialog();
+        return show(NyxState::Error, NEEDS_NAME, true);
+    }
     match result {
         // Talk that woke her by mistake gets no question, as with an answer.
         Ok(Some(cloud::Help::Ask(_))) if why.is_empty() && !cloud::asks(&text) => {
@@ -1211,6 +1860,10 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
         }
         // The answer itself is not logged, only that the cloud answered.
         Ok(Some(cloud::Help::Answer(answer))) => {
+            if with(|s| s.looking == Some(ticket)) {
+                answered(&text, &why, &answer, tier);
+                return listen_on(&text, &answer);
+            }
             keep_meant(&text, &why);
             commands_log::record(&text, tier, &[]);
             keep(Role::Nyx, &answer);
@@ -1252,7 +1905,7 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
 /// Only the request and the final line are kept as talk, never the steps.
 pub fn planned(ticket: u64, end: nyx_agent::End) {
     crate::plan::end(ticket);
-    let Some((_, text)) = latest(ticket) else {
+    let Some((why, text)) = latest(ticket) else {
         return;
     };
     let tier = match with(|s| s.cloud) {
@@ -1264,6 +1917,10 @@ pub fn planned(ticket: u64, end: nyx_agent::End) {
         end_dialog();
     }
     match end {
+        nyx_agent::End::Done(answer) if with(|s| s.looking == Some(ticket)) => {
+            answered(&text, &why, &answer, tier);
+            listen_on(&text, &answer);
+        }
         nyx_agent::End::Done(answer) => {
             commands_log::record(&text, tier, &[]);
             keep(Role::Nyx, &answer);
@@ -1287,6 +1944,7 @@ fn next_dialog(before: Option<Dialog>, said: &str) -> Option<Dialog> {
         listening: false,
         opened: false,
         confirm: None,
+        chat: false,
     })
 }
 
@@ -1336,6 +1994,7 @@ fn kubra_waits() -> bool {
 
 fn end_dialog() {
     FOLLOW.with(Timer::stop);
+    with(|s| s.leave = None);
     // A sentence asked about and not agreed to is logged too, so "Düzelt" can mend it.
     if let Some(dialog) = with(|s| s.dialog.take())
         && dialog.confirm.is_some()
@@ -1481,8 +2140,12 @@ fn wait_for_question(ticks: u32, mut quiet: Option<u32>) {
     if listening {
         FOLLOW.with(|t| t.start(TimerMode::SingleShot, ANSWER_CAP, no_answer));
     } else {
+        let chat = with(|s| s.dialog.as_ref().is_some_and(|d| d.chat));
         end_dialog();
-        show(NyxState::Error, "Dinleyemedim.", true);
+        // After an answer nobody waits for a listen.
+        if !chat {
+            show(NyxState::Error, "Dinleyemedim.", true);
+        }
     }
 }
 
@@ -1517,6 +2180,9 @@ fn needs_question(text: &str, action: &Action) -> bool {
 /// The words heard after a question: a cancel word or nothing ends it; anything else is joined to
 /// the sentence and the cloud asked again.
 fn follow_up(text: &str) {
+    if with(|s| s.dialog.as_ref().is_some_and(|d| d.chat)) {
+        return go_on(text);
+    }
     FOLLOW.with(Timer::stop);
     // Only the sentence being confirmed is still logged as it was heard; an answer is its own.
     if !with(|s| s.dialog.as_ref().is_some_and(|d| d.confirm.is_some())) {
@@ -1551,6 +2217,16 @@ fn follow_up(text: &str) {
             None => ask_choice(choice),
         };
     }
+    // "Buluta göndereyim mi?": only a yes sends it, and anything but a no is a new sentence.
+    if let Some(why) = with(|s| s.leave.take()) {
+        let said = with(|s| s.dialog.as_ref().map(|d| d.said.clone()));
+        end_dialog();
+        return match (agrees(text), said) {
+            (Some(true), Some(said)) => leaves(&said, why),
+            (None, _) => respond(text, Trigger::Listen),
+            _ => show(NyxState::Idle, "", false),
+        };
+    }
     // "Işıkları pembe yap mı dedin?": a yes runs it, and anything but a no is a new sentence.
     if with(|s| s.dialog.as_ref().is_some_and(|d| d.confirm.is_some())) {
         let agreed = agrees(text);
@@ -1573,11 +2249,7 @@ fn follow_up(text: &str) {
     let question = with(|s| s.question.clone());
     if nyx_memory::looks_secret(&format!("{question} {text}")) {
         end_dialog();
-        return show(
-            NyxState::Error,
-            "Şifre gibi şeyleri buluta göndermem.",
-            true,
-        );
+        return show(NyxState::Error, CLOUD_SECRET, true);
     }
     island::said(text);
     let Some((said, asked)) = with(|s| s.dialog.as_ref().map(|d| (d.said.clone(), d.asked))) else {
@@ -1614,8 +2286,10 @@ fn follow_up(text: &str) {
         }
         s.ticket
     });
+    // The request went there before the question, so only what the answer adds can keep it here.
+    let home = with(|s| s.talk) && nyx_talk::secret(&said);
     // The last allowed round may not ask again.
-    if ask_cloud(&said, sites(), ticket, asked < MAX_QUESTIONS) {
+    if !home && send_cloud(&said, sites(), ticket, asked < MAX_QUESTIONS) {
         show(NyxState::Thinking, "Düşünüyorum…", false);
     } else {
         end_dialog();
@@ -1710,6 +2384,7 @@ fn say_held() {
 /// Runs a command that was understood and shows how it went.
 fn act(action: Action, reply: String) {
     if action == Action::Stop {
+        talk::cancel();
         crate::speech::stop();
         with(|s| s.ticket += 1);
         return show(NyxState::Idle, "", false);
@@ -1723,7 +2398,11 @@ fn act(action: Action, reply: String) {
     if outcome != Outcome::Running {
         log_bluetooth(ticket, false);
     }
-    shown(outcome);
+    match outcome {
+        Outcome::Done(reply) => ended(ticket, Ok(reply)),
+        Outcome::Failed(why) => ended(ticket, Err(why)),
+        Outcome::Running => shown(outcome),
+    }
 }
 
 /// Shows how a command went, or that it still runs.
@@ -1746,7 +2425,15 @@ pub fn guessed(ticket: u64, result: Result<Option<Action>, String>) {
             with(|s| s.note = error.chars().take(MAX_NOTE).collect());
             crate::shell::voice_changed();
         }
+        // No command in it: she may talk about it.
+        if with(|s| s.way == Way::Talk) {
+            with(|s| s.guess = Some((ticket, why, text.clone())));
+            return talk_about(&text, ticket);
+        }
         // The local model missed: the cloud gets the same sentence under the same ticket.
+        if may_leave(&text, &why) {
+            return;
+        }
         with(|s| s.guess = Some((ticket, why.clone(), text.clone())));
         if ask_cloud(&text, sites(), ticket, true) {
             return;
@@ -1754,6 +2441,9 @@ pub fn guessed(ticket: u64, result: Result<Option<Action>, String>) {
         with(|s| s.guess = None);
     }
     match result {
+        Ok(Some(action)) if !permitted(&text, &action) => {
+            show(NyxState::Error, NEEDS_NAME, true);
+        }
         Ok(Some(action)) => {
             keep_meant(&text, &why);
             commands_log::record(&text, Tier::Qwen, std::slice::from_ref(&action));
@@ -1807,16 +2497,12 @@ pub fn finish(ticket: u64, result: Result<String, String>) {
         };
     }
     log_bluetooth(ticket, result.as_deref() == Ok(command::BLUETOOTH_WARNING));
-    if with(|s| s.ticket) != ticket {
-        return;
-    }
-    if let Some(choice) = paths::choice(ticket) {
+    if with(|s| s.ticket) == ticket
+        && let Some(choice) = paths::choice(ticket)
+    {
         return ask_choice(choice);
     }
-    match result {
-        Ok(reply) => show(NyxState::Happy, &reply, true),
-        Err(why) => show(NyxState::Error, &why, true),
-    }
+    ended(ticket, result);
 }
 
 /// Scene names as the matcher's `alias:id` values; names it would misread are left out.
@@ -1847,12 +2533,19 @@ pub(crate) fn occupied() -> bool {
 /// Shows `state` and `line` on the island; `timed` returns to idle after [`SHOW`],
 /// or once a long line was written out and read.
 pub(crate) fn show(state: NyxState, line: &str, timed: bool) {
-    with(|s| s.mood = (state != NyxState::Idle).then_some(state));
-    island::voice(state, line);
+    put(state, line, timed);
     // Only results are timed; "Dinliyorum…" and "Düşünüyorum…" stay silent.
     if timed && !line.is_empty() {
         crate::speech::say(line);
     }
+}
+
+/// [`show`] without a voice.
+fn put(state: NyxState, line: &str, timed: bool) {
+    #[cfg(test)]
+    tests::SHOWN.with_borrow_mut(|shown| shown.push(line.to_owned()));
+    with(|s| s.mood = (state != NyxState::Idle).then_some(state));
+    island::voice(state, line);
     AFTER.with(|after| {
         if timed {
             after.start(
@@ -1876,6 +2569,7 @@ pub fn mic() {
         Cancel,
     }
     end_dialog();
+    talk::cancel();
     crate::plan::cancel();
     let click = with(|s| {
         let voice = match (&s.voice, &s.engine) {
@@ -1941,6 +2635,9 @@ pub(crate) fn game_playing() -> bool {
 fn gpu(free: bool) {
     let want = free && !game_playing();
     crate::speech::gpu(want);
+    if !want {
+        talk::rest();
+    }
     GPU_LATER.with(Timer::stop);
     let wait = with(|s| {
         let voice = s.voice.as_ref()?;
@@ -1975,9 +2672,12 @@ fn gpu(free: bool) {
     }
 }
 
-/// Fetches libvosk, the Turkish model, whisper, Silero, seda, the language model and the voices on
-/// a thread, then starts the engine.
+/// Fetches libvosk, the Turkish model, whisper, Silero, seda, the language model, the one that talks
+/// while the talk is on, and the voices on a thread, then starts the engine.
 pub fn download() {
+    if gate::pass("download").is_err() {
+        return;
+    }
     let config = match Config::new() {
         Ok(config) => config,
         Err(e) => {
@@ -1997,6 +2697,7 @@ pub fn download() {
         return;
     }
     crate::shell::voice_changed();
+    let talk = talk_on();
     let spawned = thread::Builder::new()
         .name("nyx-voice-download".into())
         .spawn(move || {
@@ -2007,26 +2708,45 @@ pub fn download() {
                 });
             };
             let steps = || {
-                say("Ses motoru indiriliyor (1/5)…");
+                say("Ses motoru indiriliyor (1/6)…");
                 nyx_voice::ensure_library(&config.library)?;
-                say("Türkçe model indiriliyor (2/5)…");
+                say("Türkçe model indiriliyor (2/6)…");
                 nyx_voice::ensure_model(&config.model_dir)?;
                 if let Some(command) = &config.command {
-                    say("Whisper, Silero ve seda indiriliyor (3/5)…");
+                    say("Whisper, Silero ve seda indiriliyor (3/6)…");
                     command.ensure()?;
                 }
-                say("Komutları anlayan yapay zekâ indiriliyor (4/5)…");
-                nyx_voice::llm::Paths::new()?.ensure()?;
-                Ok::<(), VoiceError>(())
+                say("Komutları anlayan yapay zekâ indiriliyor (4/6)…");
+                nyx_voice::llm::Paths::new()?.ensure()
             };
             let result = steps().map_err(|e| e.to_string()).and_then(|()| {
-                say("Sesler indiriliyor (5/5)…");
-                nyx_tts::install()
+                let talk = || {
+                    if !talk {
+                        return Ok(());
+                    }
+                    say("Sohbet modeli indiriliyor (5/6)…");
+                    talk::ensure().map_err(|e| format!("sohbet modeli, {e}"))
+                };
+                both(talk, || {
+                    say("Sesler indiriliyor (6/6)…");
+                    nyx_tts::install()
+                })
             });
             let _ = slint::invoke_from_event_loop(move || downloaded(result));
         });
     if let Err(e) = spawned {
         downloaded(Err(e.to_string()));
+    }
+}
+
+/// Runs both steps, the second also when the first failed, and tells every failure.
+fn both(
+    first: impl FnOnce() -> Result<(), String>,
+    second: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    match (first(), second()) {
+        (Err(one), Err(two)) => Err(format!("{one}; {two}")),
+        (one, two) => one.and(two),
     }
 }
 
@@ -2042,6 +2762,7 @@ fn downloaded(result: Result<(), String>) {
     let start = with(|s| {
         s.download = None;
         s.llm = llm;
+        s.brain = talk::present();
         s.on && s.voice.is_none()
     });
     if start {
@@ -2060,7 +2781,14 @@ fn downloaded(result: Result<(), String>) {
 
 #[cfg(test)]
 mod tests {
+    use nyx_voice::llm::End;
+
     use super::*;
+
+    thread_local! {
+        /// What the island was given.
+        pub(super) static SHOWN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
 
     #[test]
     fn the_settings_say_why_voice_does_not_run() {
@@ -2124,7 +2852,7 @@ mod tests {
             "",
             "…",
             "Spotify'dan.",
-            "Enes Batur'u",
+            "Cem Adrian'ı",
             "YouTube'da",
             "Bilgisayarın bluetooth bağlantısını.",
             "Işıkları",
@@ -2393,8 +3121,8 @@ mod tests {
             confidence: 1.0,
             audio_ms: 900,
         };
-        // Talk that woke her in the command log; no local model or cloud here, so nothing maps it.
-        for text in ["bu niye", "sayısını veriyoruz."] {
+        // Talk that woke her by mistake; no local model or cloud here, so nothing maps it.
+        for text in ["şu niçin", "defterini dolduruyoruz."] {
             heard(9, Event::State(State::Listening));
             heard(9, spoken(text, Trigger::Wake));
             assert_eq!(mood(), None, "{text}");
@@ -2405,13 +3133,13 @@ mod tests {
         assert_eq!(
             commands_log::recorded(),
             [
-                ("bu niye".into(), Tier::Dropped),
-                ("sayısını veriyoruz.".into(), Tier::Dropped),
+                ("şu niçin".into(), Tier::Dropped),
+                ("defterini dolduruyoruz.".into(), Tier::Dropped),
             ]
         );
         for by in [Trigger::Hotkey, Trigger::Listen] {
             heard(9, Event::State(State::Listening));
-            heard(9, spoken("bu niye", by));
+            heard(9, spoken("şu niçin", by));
             assert_eq!(mood(), Some(NyxState::Error), "{by:?}");
             heard(9, Event::State(State::Listening));
             heard(9, spoken("…", by));
@@ -2420,8 +3148,8 @@ mod tests {
         assert_eq!(
             commands_log::recorded(),
             [
-                ("bu niye".into(), Tier::None),
-                ("bu niye".into(), Tier::None)
+                ("şu niçin".into(), Tier::None),
+                ("şu niçin".into(), Tier::None)
             ]
         );
         // A wake word's real command still runs.
@@ -2431,21 +3159,21 @@ mod tests {
         // The local model's miss of a wake word's sentence is quiet; its failure shows the error face.
         let ticket = with(|s| {
             s.ticket += 1;
-            s.guess = Some((s.ticket, String::new(), "bu niye".into()));
+            s.guess = Some((s.ticket, String::new(), "şu niçin".into()));
             s.ticket
         });
         guessed(ticket, Ok(None));
         assert_eq!(mood(), None);
-        with(|s| s.guess = Some((ticket, String::new(), "bu niye".into())));
+        with(|s| s.guess = Some((ticket, String::new(), "şu niçin".into())));
         guessed(ticket, Err("model kapandı".into()));
         assert_eq!(mood(), Some(NyxState::Error));
         // The cloud's talk back to a wake word's chatter is dropped; its answer to a question, or
         // to a sentence the hotkey brought, is shown.
         commands_log::recorded();
         for (why, text, shown) in [
-            ("", "sayısını veriyoruz.", false),
+            ("", "defterini dolduruyoruz.", false),
             ("", "yarın hava nasıl", true),
-            ("Anlamadım: «bu niye»", "bu niye", true),
+            ("Anlamadım: «şu niçin»", "şu niçin", true),
         ] {
             with(|s| s.guess = Some((ticket, why.into(), text.into())));
             helped(ticket, Ok(Some(cloud::Help::Answer("Bilmem.".into()))));
@@ -2454,9 +3182,9 @@ mod tests {
         assert_eq!(
             commands_log::recorded(),
             [
-                ("sayısını veriyoruz.".into(), Tier::Dropped),
+                ("defterini dolduruyoruz.".into(), Tier::Dropped),
                 ("yarın hava nasıl".into(), Tier::None),
-                ("bu niye".into(), Tier::None),
+                ("şu niçin".into(), Tier::None),
             ]
         );
         reset();
@@ -3010,6 +3738,7 @@ mod tests {
                 listening: true,
                 opened: false,
                 confirm: None,
+                chat: false,
             });
         });
     }
@@ -3041,6 +3770,7 @@ mod tests {
                 listening: false,
                 opened: false,
                 confirm: None,
+                chat: false,
             });
         });
         helped(4, Ok(Some(cloud::Help::Ask("Hangi renk?".into()))));
@@ -3422,6 +4152,904 @@ mod tests {
         say_held();
         assert_eq!(mood(), Some(NyxState::Error));
         assert!(with(|s| s.held.is_empty()));
+        reset();
+    }
+
+    /// A talk with a model that always writes `reply`, with no cloud and no other model.
+    fn talking(reply: &'static str) {
+        talking_with(move |_, on_text| {
+            on_text(reply);
+            Ok(End::Done)
+        });
+    }
+
+    fn talking_with(
+        model: impl FnMut(&str, &mut dyn FnMut(&str) -> bool) -> Result<End, VoiceError> + 'static,
+    ) {
+        reset();
+        talk::tests::fake(model);
+        with(|s| {
+            s.talk = true;
+            s.brain = true;
+        });
+        commands_log::recorded();
+        SHOWN.take();
+    }
+
+    /// Signs in to a cloud that only counts what it gets.
+    fn with_cloud() {
+        cloud::fake();
+        cloud::sent_turns();
+        with(|s| s.cloud = cloud::Provider::Claude);
+    }
+
+    /// The user goes on after her answer, without the wake word.
+    fn goes_on(text: &str) {
+        with(|s| {
+            let dialog = s.dialog.as_mut().expect("she listens after her answer");
+            assert!(dialog.chat);
+            dialog.listening = true;
+        });
+        heard(0, utterance(text));
+    }
+
+    fn last_line() -> String {
+        SHOWN.with_borrow(|shown| shown.last().cloned().unwrap_or_default())
+    }
+
+    #[test]
+    fn what_the_rules_and_the_computer_answer_never_reaches_the_talk() {
+        talking("Olmaz.");
+        for text in [
+            "saat kaç",
+            "sistem durumu",
+            "pil kaç",
+            "internet var mı",
+            "ram ne kadar dolu",
+            "hava nasıl",
+            "20 saniye sonra kapıyı kapat",
+            "onu kapat",
+        ] {
+            respond(text, Trigger::Hotkey);
+            assert_eq!(talk::tests::run_jobs(), 0, "{text}");
+        }
+        respond("Vışılır pembe yap.", Trigger::Wake);
+        assert_eq!(talk::tests::run_jobs(), 0, "asked about, as before");
+        assert!(with(|s| s.dialog.as_ref().is_some_and(|d| !d.chat)));
+        reset();
+    }
+
+    #[test]
+    fn without_the_talk_or_its_model_all_is_as_before() {
+        for (on, there) in [(false, true), (true, false)] {
+            talking("Olmaz.");
+            with(|s| (s.talk, s.brain) = (on, there));
+            respond("Bugün çok yoruldum.", Trigger::Wake);
+            assert_eq!(mood(), None, "dropped quietly");
+            respond("Bugün çok yoruldum.", Trigger::Hotkey);
+            assert_eq!(last_line(), "Anlamadım: «Bugün çok yoruldum.»");
+            respond("Merhaba!", Trigger::Wake);
+            assert_eq!(mood(), None);
+            assert_eq!(talk::tests::run_jobs(), 0);
+            assert!(with(|s| s.dialog.is_none()));
+        }
+        reset();
+    }
+
+    #[test]
+    fn an_answer_is_shown_as_it_comes_kept_and_listened_after() {
+        talking("Dinlen biraz. Yarın bakarız.");
+        memory::set_on(true);
+        respond("Bugün çok yoruldum.", Trigger::Wake);
+        assert_eq!(mood(), Some(NyxState::Thinking));
+        assert_eq!(talk::tests::run_jobs(), 1);
+        assert_eq!(
+            SHOWN.take(),
+            [
+                "Düşünüyorum…",
+                "Dinlen biraz.",
+                "Dinlen biraz. Yarın bakarız.",
+                "Dinlen biraz. Yarın bakarız.",
+            ]
+        );
+        assert_eq!(mood(), Some(NyxState::Happy));
+        assert_eq!(
+            commands_log::recorded(),
+            [("Bugün çok yoruldum.".into(), Tier::Qwen)],
+            "her answer is not logged"
+        );
+        assert_eq!(memory::notes("çok yoruldum"), ["Bugün çok yoruldum."]);
+        // Others in the room are neither answered, kept nor logged.
+        goes_on("Yemek hazır.");
+        assert_eq!((mood(), talk::tests::run_jobs()), (None, 0));
+        assert!(commands_log::recorded().is_empty());
+        assert!(memory::notes("yemek hazır").is_empty());
+        assert!(with(|s| s.dialog.is_none()));
+        memory::forget_all();
+        memory::set_on(false);
+        reset();
+    }
+
+    #[test]
+    fn a_closing_word_or_silence_ends_the_talk_quietly() {
+        for text in ["Tamam.", "Teşekkürler.", "Görüşürüz!", "dur", "…"] {
+            talking("Olur.");
+            respond("Bugün çok yoruldum.", Trigger::Wake);
+            talk::tests::run_jobs();
+            commands_log::recorded();
+            goes_on(text);
+            assert_eq!((mood(), last_line()), (None, String::new()), "{text}");
+            assert!(with(|s| s.dialog.is_none()), "{text}");
+            assert!(commands_log::recorded().is_empty(), "{text}");
+        }
+        talking("Olur.");
+        respond("Bugün çok yoruldum.", Trigger::Wake);
+        talk::tests::run_jobs();
+        with(|s| s.dialog.iter_mut().for_each(|d| d.listening = true));
+        heard(0, Event::State(State::Listening));
+        heard(0, Event::State(State::Idle));
+        assert_eq!(mood(), None);
+        assert!(with(|s| s.dialog.is_none()));
+        // No engine to listen with is no failure either: her answer stays up.
+        respond("Bugün çok yoruldum.", Trigger::Wake);
+        talk::tests::run_jobs();
+        wait_for_question(SPEECH_WAIT, None);
+        assert_eq!(mood(), Some(NyxState::Happy));
+        // "Sus" is told to be quiet, not to say goodbye.
+        respond("Sus artık.", Trigger::Wake);
+        assert_eq!((mood(), talk::tests::run_jobs()), (None, 0));
+        reset();
+    }
+
+    #[test]
+    fn a_short_reply_counts_only_after_her_question() {
+        for (answer, text, turns) in [
+            ("Kahve mi çay mı?", "Çay", 1),
+            ("Bence çay.", "Çay", 0),
+            ("Bence çay.", "Evet", 1),
+        ] {
+            talking(answer);
+            respond("Bugün çok yoruldum.", Trigger::Wake);
+            talk::tests::run_jobs();
+            goes_on(text);
+            assert_eq!(talk::tests::run_jobs(), turns, "{answer} {text}");
+        }
+        // A password is one only beside her question.
+        talking("Şifren neydi?");
+        respond("Bugün çok yoruldum.", Trigger::Wake);
+        talk::tests::run_jobs();
+        commands_log::recorded();
+        goes_on("kedi1234");
+        assert_eq!(talk::tests::run_jobs(), 0);
+        assert!(commands_log::recorded().is_empty());
+        reset();
+    }
+
+    #[test]
+    fn small_talk_needs_no_model() {
+        talking("Olmaz.");
+        respond("Merhaba!", Trigger::Wake);
+        assert_eq!(mood(), Some(NyxState::Happy));
+        assert_eq!(talk::tests::run_jobs(), 0);
+        assert!(with(|s| s.dialog.as_ref().is_some_and(|d| d.chat)));
+        respond("Görüşürüz.", Trigger::Wake);
+        assert_eq!(mood(), Some(NyxState::Happy), "a word for the goodbye");
+        assert!(with(|s| s.dialog.is_none()), "and then no more listening");
+        reset();
+    }
+
+    #[test]
+    fn a_question_for_the_cloud_goes_only_to_the_one_chosen() {
+        talking("Olmaz.");
+        respond("Einstein kim?", Trigger::Wake);
+        talk::tests::run_jobs();
+        assert_eq!(last_line(), CLOUD_OFF);
+        with_cloud();
+        with(|s| s.cloud = cloud::Provider::Off);
+        respond("Einstein kim?", Trigger::Wake);
+        talk::tests::run_jobs();
+        assert!(cloud::sent().is_empty(), "signed in, but turned off");
+
+        with_cloud();
+        memory::set_on(true);
+        memory::run(
+            memory::Command::Remember("Einstein posteri salonda".into()),
+            |done| drop(done.unwrap()),
+        );
+        respond("Kedim dün öldü.", Trigger::Wake);
+        talk::tests::run_jobs();
+        respond("Einstein kim?", Trigger::Wake);
+        talk::tests::run_jobs();
+        assert_eq!(last_line(), LOOKING);
+        let ticket = with(|s| s.ticket);
+        assert_eq!(cloud::sent(), [(ticket, vec![])], "no note of the memory");
+        assert_eq!(
+            cloud::sent_turns(),
+            [vec![]],
+            "nor a turn of the user's life"
+        );
+        helped(ticket, Ok(Some(cloud::Help::Answer("Bir fizikçi.".into()))));
+        assert_eq!(
+            (mood(), last_line().as_str()),
+            (Some(NyxState::Happy), "Bir fizikçi.")
+        );
+        goes_on("Peki Newton kim?");
+        talk::tests::run_jobs();
+        let turn = ("Einstein kim?".to_owned(), "Bir fizikçi.".to_owned());
+        assert_eq!(cloud::sent_turns(), [vec![turn]]);
+        // It fails: that is said, and nothing is made up.
+        helped(with(|s| s.ticket), Err("zaman aşımı".into()));
+        assert_eq!(
+            (mood(), last_line().as_str()),
+            (Some(NyxState::Error), CLOUD_FAILED)
+        );
+        memory::forget_all();
+        memory::set_on(false);
+        reset();
+    }
+
+    #[test]
+    fn a_private_question_stays_here_with_the_cloud_on() {
+        for trouble in [false, true] {
+            talking_with(move |_, on_text| {
+                on_text("<cloud>");
+                if trouble {
+                    Ok(End::NotReady)
+                } else {
+                    Ok(End::Done)
+                }
+            });
+            with_cloud();
+            respond("Telefonumu mutfakta bıraktım.", Trigger::Wake);
+            talk::tests::run_jobs();
+            for text in [
+                "Komşum Selim'in doğum günü ne zaman?",
+                "Telefonum nerede?",
+                "Mert nerede?",
+                "Ayşe ne yapıyor?",
+            ] {
+                respond(text, Trigger::Wake);
+                assert_eq!(talk::tests::run_jobs(), 1, "{text}");
+                assert!(cloud::sent().is_empty(), "{text}");
+            }
+        }
+        reset();
+    }
+
+    #[test]
+    fn a_command_of_a_talk_is_checked_and_told_by_its_result() {
+        talking("<light.on> Göz de bir organ sonuçta.");
+        respond("Burası çok karanlık, ışık lazım.", Trigger::Wake);
+        talk::tests::run_jobs();
+        // No light here, so it fails, and her remark for a success is not said.
+        assert_eq!(mood(), Some(NyxState::Error));
+        assert!(!last_line().contains("organ") && !last_line().is_empty());
+        assert_eq!(
+            commands_log::recorded(),
+            [("Burası çok karanlık, ışık lazım.".into(), Tier::Qwen)]
+        );
+        // One that runs on a thread is told once it is done.
+        for (result, line) in [
+            (Ok("Tamam.".to_owned()), "Hallettim. Hadi bakalım."),
+            (Err("Tamam.".to_owned()), "Olmadı."),
+        ] {
+            with(|s| {
+                s.ticket = 40;
+                s.told_count = 1;
+                s.told = Some(Told {
+                    ticket: 40,
+                    text: "Işığı aç.".into(),
+                    remark: Some("Hadi bakalım.".into()),
+                });
+            });
+            finish(40, result);
+            assert_eq!(last_line(), line);
+            assert!(with(|s| s.told.is_none()));
+        }
+        // A tag the sentence does not bear out runs nothing.
+        with(|s| s.guess = Some((40, String::new(), "Bugün çok yoruldum.".into())));
+        for command in ["light.off", "file.delete", "assistant.stop"] {
+            with(|s| s.guess = Some((40, String::new(), "Bugün çok yoruldum.".into())));
+            talked(
+                40,
+                Said::Command {
+                    command: command.into(),
+                    remark: None,
+                },
+            );
+            assert_eq!(last_line(), "Anlamadım: «Bugün çok yoruldum.»", "{command}");
+            assert_eq!(with(|s| s.ticket), 40, "nothing ran");
+        }
+        reset();
+    }
+
+    #[test]
+    fn a_cancel_in_mid_answer_leaves_the_rest_unsaid() {
+        talking_with(|_, on_text| {
+            on_text("Bir varmış. Bir");
+            talk::cancel();
+            on_text(" yokmuş. Deve");
+            Ok(End::Cancelled)
+        });
+        respond("Bana bir masal anlat, canım sıkkın.", Trigger::Wake);
+        talk::tests::run_jobs();
+        assert_eq!(SHOWN.take(), ["Düşünüyorum…", "Bir varmış.", ""]);
+        assert_eq!(mood(), None);
+        assert!(with(|s| s.dialog.is_none() && s.guess.is_none()));
+        // A new sentence, the listen button and "dur" stop it before it begins.
+        let stops: [fn(); 3] = [
+            || respond("saat kaç", Trigger::Hotkey),
+            mic,
+            || act(Action::Stop, String::new()),
+        ];
+        for stop in stops {
+            talking("Olmaz.");
+            respond("Bugün çok yoruldum.", Trigger::Wake);
+            stop();
+            let before = mood();
+            SHOWN.take();
+            talk::tests::run_jobs();
+            assert!(SHOWN.take().is_empty());
+            assert_eq!(mood(), before);
+        }
+        reset();
+    }
+
+    #[test]
+    fn she_says_once_why_she_cannot_talk() {
+        fn no_room(_: &str, _: &mut dyn FnMut(&str) -> bool) -> Result<End, VoiceError> {
+            Err(VoiceError::NoVram { free: 1, need: 2 })
+        }
+        talking_with(no_room);
+        respond("Bugün çok yoruldum.", Trigger::Wake);
+        talk::tests::run_jobs();
+        assert!(
+            last_line().contains("Ekran kartında yer yok"),
+            "{}",
+            last_line()
+        );
+        for _ in 0..2 {
+            respond("Bugün çok yoruldum.", Trigger::Wake);
+            talk::tests::run_jobs();
+            assert_eq!((mood(), last_line()), (None, String::new()), "as before");
+        }
+        respond("Bugün çok yoruldum.", Trigger::Hotkey);
+        talk::tests::run_jobs();
+        assert!(last_line().starts_with("Anlamadım"));
+        // With a cloud a question goes there as it did, what the user tells does not.
+        with_cloud();
+        respond("Bugün çok yoruldum.", Trigger::Wake);
+        talk::tests::run_jobs();
+        assert!(cloud::sent().is_empty());
+        respond("Bu film güzel mi?", Trigger::Wake);
+        talk::tests::run_jobs();
+        assert_eq!(cloud::sent().len(), 1);
+        // Once she could talk again, the next time is told again.
+        talk::tests::fake(|_, on_text| {
+            on_text("Olur.");
+            Ok(End::Done)
+        });
+        respond("Bugün çok yoruldum.", Trigger::Wake);
+        talk::tests::run_jobs();
+        assert!(!with(|s| s.unready));
+        // While the model loads she says so.
+        respond("Bugün çok yoruldum.", Trigger::Wake);
+        talked(with(|s| s.ticket), Said::Loading);
+        assert_eq!(
+            (mood(), last_line().as_str()),
+            (Some(NyxState::Thinking), WAKING)
+        );
+        reset();
+    }
+
+    #[test]
+    fn a_failure_after_some_words_lets_them_stand() {
+        talking_with(|_, on_text| {
+            on_text("Bir varmış. Bir");
+            Err(VoiceError::Llm("koptu".into()))
+        });
+        respond("Bugün çok yoruldum.", Trigger::Wake);
+        talk::tests::run_jobs();
+        assert_eq!(
+            (mood(), last_line().as_str()),
+            (Some(NyxState::Happy), "Bir varmış.")
+        );
+        assert!(status().contains("koptu"));
+        reset();
+    }
+
+    #[test]
+    fn forgetting_and_turning_off_end_the_conversation() {
+        let forgets: [fn(); 3] = [
+            forget_memory,
+            || respond("unut kedimin adını", Trigger::Wake),
+            || {
+                set_talk(false);
+                set_talk(true);
+            },
+        ];
+        for forget in forgets {
+            talking_with(|body, on_text| {
+                on_text(if body.contains("Pamuk") {
+                    "Biliyorum."
+                } else {
+                    "Bilmem."
+                });
+                Ok(End::Done)
+            });
+            respond("Kedimin adı Pamuk.", Trigger::Wake);
+            talk::tests::run_jobs();
+            respond("Bugün çok yoruldum.", Trigger::Wake);
+            talk::tests::run_jobs();
+            assert_eq!(last_line(), "Biliyorum.");
+            forget();
+            respond("Bugün çok yoruldum.", Trigger::Wake);
+            talk::tests::run_jobs();
+            assert_eq!(last_line(), "Bilmem.");
+        }
+        reset();
+    }
+
+    /// Sentences about the user's life or somebody in it, whatever they ask for.
+    const LIFE: &[&str] = &[
+        "Patronum bana bağırdı, ne yapmalıyım?",
+        "Annem kanser olmuş, ne yapsam?",
+        "Bana annemin mesajlarını gösterir misin?",
+        "Mehmet'in babası neden hastanede?",
+        "Selin'in ameliyatı nasıl geçti?",
+        "Komşum Selim'in doğum günü ne zaman?",
+        "Kardeşime bir mektup yazar mısın?",
+        "Mert kanser mi?",
+        "Selin kürtaj olmuş, bu yasal mı?",
+        "Mert işten kovulmuş, tazminat alır mı?",
+        "HIV testi pozitif çıktı, ne kadar yaşanır?",
+    ];
+    const TRIP: &str = "Bana beş günlük bir İtalya gezisi planlar mısın?";
+
+    #[test]
+    fn what_tells_of_the_users_life_never_leaves_whatever_the_model_does() {
+        type Model = fn(&str, &mut dyn FnMut(&str) -> bool) -> Result<End, VoiceError>;
+        let models: [Model; 4] = [
+            |_, _| Ok(End::NotReady),
+            |_, _| Err(VoiceError::NoVram { free: 1, need: 2 }),
+            |_, _| Err(VoiceError::Llm("koptu".into())),
+            |_, on_text| {
+                on_text("<cloud>");
+                Ok(End::Done)
+            },
+        ];
+        for model in models {
+            for by in [Trigger::Wake, Trigger::Hotkey] {
+                talking_with(model);
+                with_cloud();
+                for text in LIFE {
+                    respond(text, by);
+                    talk::tests::run_jobs();
+                    assert!(cloud::sent().is_empty(), "{text}");
+                    assert!(cloud::sent_turns().is_empty(), "{text}");
+                }
+                respond(TRIP, by);
+                talk::tests::run_jobs();
+                assert_eq!(cloud::sent().len(), 1, "a plan of a trip tells nothing");
+            }
+        }
+        // The small model missed, and the cloud is next.
+        for (text, sent) in LIFE.iter().map(|text| (*text, 0)).chain([(TRIP, 1)]) {
+            let ticket = with(|s| {
+                s.ticket += 1;
+                s.way = Way::Models;
+                s.guess = Some((s.ticket, String::new(), text.into()));
+                s.ticket
+            });
+            guessed(ticket, Ok(None));
+            assert_eq!(cloud::sent().len(), sent, "{text}");
+        }
+        reset();
+    }
+
+    #[test]
+    fn without_the_wake_word_only_light_sound_and_music_are_done() {
+        talking("Olur.");
+        memory::set_on(true);
+        for text in [
+            "Hatırla, bahçe kapısı mavi.",
+            "Unut kediyi.",
+            "Zamanlayıcıyı iptal et.",
+            "20 saniye sonra ışıkları kapat.",
+        ] {
+            respond("Bugün çok yoruldum.", Trigger::Wake);
+            talk::tests::run_jobs();
+            memory::notes("bahçe kapısı");
+            commands_log::recorded();
+            goes_on(text);
+            let ran = commands_log::recorded();
+            assert!(!ran.iter().any(|l| l.1 == Tier::Rule), "{text} {ran:?}");
+            assert!(memory::notes("bahçe kapısı").is_empty(), "{text}");
+            end_dialog();
+        }
+        for text in ["Işığı kapat.", "Sesi biraz kısar mısın?", "Müziği durdur."] {
+            with(|s| s.ticket += 1);
+            respond("Bugün çok yoruldum.", Trigger::Wake);
+            talk::tests::run_jobs();
+            commands_log::recorded();
+            goes_on(text);
+            assert_eq!(commands_log::recorded(), [(text.into(), Tier::Rule)]);
+        }
+        memory::forget_all();
+        memory::set_on(false);
+        reset();
+    }
+
+    #[test]
+    fn without_the_wake_word_nothing_that_opens_or_cuts_is_even_asked_about() {
+        talking("Olur.");
+        with(|s| s.window = Some(true));
+        let chrome = Action::Search(command::Site::Google, "kedi".into());
+        let wifi = Action::Radio(Wireless::Wifi, false);
+        for action in [chrome, wifi, Action::CancelTimers, Action::SetScreen(0)] {
+            assert!(!permitted("Şunu kapatır mısın?", &action), "{action:?}");
+        }
+        assert!(permitted("Işığı kapat.", &Action::Power(false)));
+        for text in ["Işıkları kapattı.", "Işıklar mavi"] {
+            assert!(!permitted(text, &Action::Power(false)), "{text}");
+        }
+        assert!(permitted("saat kaç", &Action::Time));
+        gate::ran();
+        for text in [
+            "Wi-Fi'yi kapatır mısın?",
+            "Bluetooth'u kapatır mısın?",
+            "YouTube'u açar mısın?",
+            "Zamanlayıcıyı iptal eder misin?",
+            "Ekran parlaklığını kısar mısın?",
+            "lutheus.fun sitesini açar mısın?",
+            "Ekranda ayarları açar mısın?",
+            "Dosyalarımı yedekler misin?",
+            "Uyarıları kapatır mısın?",
+        ] {
+            respond("Bugün çok yoruldum.", Trigger::Wake);
+            talk::tests::run_jobs();
+            goes_on(text);
+            assert!(with(|s| s.dialog.is_none()), "{text}");
+            assert_eq!(last_line(), NEEDS_NAME, "{text}");
+            respond("Evet.", Trigger::Listen);
+            talk::tests::run_jobs();
+            assert_eq!(gate::ran(), [], "{text}");
+        }
+        // After the wake word a bare yes answers her question, as before.
+        with(|s| s.window = None);
+        ask_whether(
+            "ışıkları kapat",
+            "ışıkları kapat",
+            Action::Power(false),
+            String::new(),
+        );
+        follow_up("Evet.");
+        assert_eq!(gate::ran(), [Action::Power(false)]);
+        // Her name does what the wake word does.
+        respond("Bugün çok yoruldum.", Trigger::Wake);
+        talk::tests::run_jobs();
+        commands_log::recorded();
+        goes_on("Nyx, zamanlayıcıyı iptal et.");
+        assert_eq!(
+            commands_log::recorded(),
+            [("zamanlayıcıyı iptal et.".into(), Tier::Rule)]
+        );
+        for (text, rest) in [
+            ("Hey Nyx, saat kaç", Some("saat kaç")),
+            ("Nyx dur", Some("dur")),
+            ("Hey sen", None),
+            ("Nyx", None),
+            ("saat kaç Nyx", None),
+        ] {
+            assert_eq!(named(text), rest, "{text}");
+        }
+        // A command the cloud found is no exception, nor is a task.
+        with_cloud();
+        for help in [
+            cloud::Help::Actions(vec![Action::CancelTimers]),
+            cloud::Help::Actions(vec![Action::CancelTimers, Action::CancelTimers]),
+            cloud::Help::Plan,
+            cloud::Help::Ask("Hangisi?".into()),
+        ] {
+            respond("Bugün çok yoruldum.", Trigger::Wake);
+            talk::tests::run_jobs();
+            goes_on("Peki Newton kim?");
+            talk::tests::run_jobs();
+            commands_log::recorded();
+            helped(with(|s| s.ticket), Ok(Some(help)));
+            let logged = commands_log::recorded();
+            assert_eq!(logged, []);
+            assert!(with(|s| s.dialog.is_none()));
+            assert_eq!(last_line(), NEEDS_NAME);
+        }
+        reset();
+    }
+
+    #[test]
+    fn what_tells_of_the_users_life_stays_before_the_model_is_there() {
+        talking("Olur.");
+        with_cloud();
+        with(|s| s.brain = false);
+        for (text, sent) in LIFE.iter().map(|text| (*text, 0)).chain([(TRIP, 1)]) {
+            respond(text, Trigger::Hotkey);
+            assert_eq!(cloud::sent().len(), sent, "{text}");
+        }
+        // Switched off, all is as it was before there was a talk.
+        with(|s| s.talk = false);
+        respond(LIFE[0], Trigger::Hotkey);
+        assert_eq!(cloud::sent().len(), 1);
+        reset();
+    }
+
+    /// Orders after the wake word: rules, sites, the memory and what only the planner can do.
+    const COMMANDS: &[&str] = &[
+        "Işıkları aç",
+        "Işığı mavi yap",
+        "Işıkları biraz kıs",
+        "Sesi yüzde otuz yap",
+        "Müziği durdur",
+        "Sonraki şarkıya geç",
+        "Saat kaç?",
+        "Spotify'ı aç",
+        "Hesap makinesini aç",
+        "Wi-Fi'yi kapat",
+        "Bluetooth'u aç",
+        "Ekran parlaklığını kıs",
+        "YouTube'da kedi videoları ara",
+        "Dev çalma listemi çal",
+        "20 saniye sonra ışıkları kapat",
+        "Zamanlayıcıyı iptal et",
+        "Uyarıları kapat",
+        "Yarın Bursa'da yağmur yağacak mı?",
+        "github'ı aç",
+        "example.com sitesini aç",
+        "Hatırla, bahçe kapısı mavi",
+        "Unut bahçe kapısını",
+        "Belgeler klasörünü aç",
+        "Projeler içindeki rapor dosyasını aç",
+        "Dosyalarımı yedekle",
+        "İndirdiğim dosyaları siler misin?",
+        "Maillerimi kontrol eder misin?",
+        "Maillerimi oku",
+        "Fotoğraflarımı tarihe göre ayırır mısın?",
+        "Toplantı notlarını masaüstüne taşır mısın?",
+        "Arkadaşlarımla bir İtalya gezisi planlar mısın?",
+        "Masaüstünü toplar mısın?",
+        "Masaüstümdeki resimleri sıralasana",
+        "Pencereleri yan yana diz ve müziği aç",
+        "Sunumumu PDF yapar mısın?",
+        "Takvimime toplantı ekler misin?",
+        "Ekibe mail at",
+        "En büyük on dosyayı bul",
+        "Notlarımı özetle",
+        "Kanser belirtilerini araştır",
+        "Annemin fotoğraflarını yedekle",
+        "Bana bir çalışma programı hazırla",
+    ];
+    /// The ones that carry what is somebody's own business: these are asked about first.
+    const PRIVATE_COMMANDS: &[&str] = &[
+        "Annemin mesajlarını okur musun?",
+        "Mert'in mesajlarını göster",
+        "Selin'in boşanma dilekçesini hazırlar mısın?",
+        "Eşimin borçlarını listeler misin?",
+    ];
+
+    #[test]
+    fn an_order_after_the_wake_word_goes_the_same_way_with_and_without_the_talk() {
+        type Path = (Vec<Action>, usize, Vec<(String, Tier)>, String);
+        let went = |talk: bool, brain: bool, text: &str, by: Trigger| -> Path {
+            // Building the table anew for each takes most of the time.
+            let intents = with(|s| s.intents.take());
+            talking("Olur.");
+            with_cloud();
+            with(|s| (s.talk, s.brain, s.intents) = (talk, brain, intents));
+            memory::set_on(false);
+            crate::timer::cancel();
+            gate::ran();
+            commands_log::recorded();
+            respond(text, by);
+            assert_eq!(talk::tests::run_jobs(), 0, "{text} was talked about");
+            let path = (
+                gate::ran(),
+                cloud::sent().len(),
+                commands_log::recorded(),
+                last_line(),
+            );
+            crate::timer::cancel();
+            path
+        };
+        for by in [Trigger::Wake, Trigger::Hotkey] {
+            for text in COMMANDS {
+                let off = went(false, true, text, by);
+                assert_eq!(went(true, true, text, by), off, "{text}, ready");
+                assert_eq!(went(true, false, text, by), off, "{text}, missing");
+            }
+            for text in PRIVATE_COMMANDS {
+                assert_eq!(went(false, true, text, by).1, 1, "{text}");
+                for brain in [true, false] {
+                    let (ran, sent, _, line) = went(true, brain, text, by);
+                    assert_eq!((ran, sent), (vec![], 0), "{text}");
+                    assert_eq!(line, MAY_LEAVE, "{text}");
+                }
+            }
+        }
+        reset();
+    }
+
+    #[test]
+    fn a_private_order_leaves_only_after_a_yes() {
+        for (answer, sent) in [("Evet.", 1), ("Hayır.", 0), ("Işığı kapat.", 0), ("dur", 0)] {
+            talking("Olur.");
+            with_cloud();
+            respond(PRIVATE_COMMANDS[0], Trigger::Wake);
+            assert!(cloud::sent().is_empty());
+            follow_up(answer);
+            assert_eq!(cloud::sent().len(), sent, "{answer}");
+            follow_up("Evet.");
+            assert_eq!(cloud::sent().len(), 0, "one yes, one sentence");
+        }
+        // A cloud that is off is no reason to ask.
+        talking("Olur.");
+        respond(PRIVATE_COMMANDS[0], Trigger::Wake);
+        talk::tests::run_jobs();
+        assert_ne!(last_line(), MAY_LEAVE);
+        // Life without an order is not offered to it.
+        with_cloud();
+        for text in ["Annem hastanede.", "Mert kanser mi?", "Annem nerede?"] {
+            respond(text, Trigger::Hotkey);
+            talk::tests::run_jobs();
+            assert_ne!(last_line(), MAY_LEAVE, "{text}");
+            assert!(cloud::sent().is_empty() && cloud::sent_turns().is_empty());
+        }
+        reset();
+    }
+
+    #[test]
+    fn speech_that_is_not_hers_gets_no_answer_and_no_look_up() {
+        talking("Sen nasılsın?");
+        with_cloud();
+        let begin = || {
+            respond("Bugün çok yoruldum.", Trigger::Wake);
+            talk::tests::run_jobs();
+            commands_log::recorded();
+        };
+        // Not even that it holds a password.
+        begin();
+        goes_on("Onların kapısının şifresi kedi1234 olmuştu herhalde.");
+        assert!(!last_line().starts_with("Şifre"), "{}", last_line());
+        // A question is no answer to hers.
+        begin();
+        goes_on("Dolar kaç lira?");
+        talk::tests::run_jobs();
+        assert!(cloud::sent().is_empty() && cloud::sent_turns().is_empty());
+        assert_eq!(last_line(), NEEDS_NAME);
+        assert_eq!(commands_log::recorded(), []);
+        // An order for later that no rule knows is not done at once.
+        begin();
+        let later = "20 saniye sonra ışıkları deniz gibi yap.";
+        assert!(matches!(rules(later), (true, None)));
+        goes_on(later);
+        assert!(with(|s| s.guess.is_none()));
+        assert_eq!(talk::tests::run_jobs(), 0);
+        reset();
+    }
+
+    #[test]
+    fn a_failed_talk_download_leaves_the_voices_their_turn() {
+        let mut ran = false;
+        let voices = || {
+            ran = true;
+            Ok(())
+        };
+        assert_eq!(both(|| Err("a".into()), voices), Err("a".into()));
+        assert!(ran);
+        assert_eq!(
+            both(|| Err("a".into()), || Err("b".into())),
+            Err("a; b".into())
+        );
+        assert_eq!(both(|| Ok(()), || Ok(())), Ok(()));
+    }
+
+    #[test]
+    fn talk_that_never_names_her_closes_the_window() {
+        talking("Bilmem ki.");
+        with_cloud();
+        respond("Bugün çok yoruldum.", Trigger::Wake);
+        talk::tests::run_jobs();
+        let mut turns = 0;
+        while with(|s| s.dialog.is_some()) {
+            goes_on("Sen neden gittin?");
+            talk::tests::run_jobs();
+            turns += 1;
+            assert!(turns < 9, "a TV keeps it going");
+        }
+        assert_eq!(turns, u32::from(LOOSE_TURNS));
+        assert!(
+            commands_log::recorded()
+                .iter()
+                .all(|l| l.0 != "Sen neden gittin?"),
+            "maybe said to another"
+        );
+        // Nor does one that always takes up her words go on for ever.
+        talking("Kahve güzel.");
+        with_cloud();
+        respond("Bugün çok yoruldum.", Trigger::Wake);
+        talk::tests::run_jobs();
+        turns = 0;
+        while with(|s| s.dialog.is_some()) {
+            goes_on("Kahve mi içtin?");
+            talk::tests::run_jobs();
+            turns += 1;
+            assert!(turns <= u32::from(WINDOW_TURNS));
+        }
+        // A question of fact is not looked up for whoever asks it in the room.
+        respond("Bugün çok yoruldum.", Trigger::Wake);
+        talk::tests::run_jobs();
+        cloud::sent();
+        goes_on("Fransız devrimi ne zaman oldu?");
+        talk::tests::run_jobs();
+        assert!(cloud::sent().is_empty());
+        for text in ["Peki Newton kim?", "Nyx, Einstein kim?"] {
+            respond("Bugün çok yoruldum.", Trigger::Wake);
+            talk::tests::run_jobs();
+            goes_on(text);
+            talk::tests::run_jobs();
+            assert_eq!(cloud::sent().len(), 1, "{text}");
+        }
+        reset();
+    }
+
+    #[test]
+    fn turning_the_talk_off_ends_the_listen_and_the_answer() {
+        talking("Olur.");
+        with_cloud();
+        respond("Bugün çok yoruldum.", Trigger::Wake);
+        talk::tests::run_jobs();
+        with(|s| {
+            s.dialog.iter_mut().for_each(|d| d.listening = true);
+            s.heard = Some(State::Listening);
+        });
+        set_talk(false);
+        assert!(with(|s| s.dialog.is_none()));
+        assert_eq!(mood(), None);
+        heard(0, utterance("Bu film güzel mi?"));
+        assert!(cloud::sent().is_empty(), "words of the listen before");
+        heard(0, Event::State(State::Idle));
+        // One under way says nothing more.
+        with(|s| s.talk = true);
+        respond("Bugün çok yoruldum.", Trigger::Wake);
+        set_talk(false);
+        SHOWN.take();
+        talk::tests::run_jobs();
+        assert!(SHOWN.take().is_empty() && mood().is_none());
+        reset();
+    }
+
+    #[test]
+    fn a_deed_asked_for_goes_the_way_it_went_without_the_talk() {
+        for text in [
+            "Masaüstünü toplar mısın?",
+            "İndirilenler klasörünü temizleyebilir misin?",
+            "Masaüstündeki resimleri tarihe göre sıralasana",
+            "Pencereleri küçültmez misin?",
+        ] {
+            talking("Olmaz.");
+            with_cloud();
+            respond(text, Trigger::Wake);
+            assert_eq!(talk::tests::run_jobs(), 0, "{text}");
+            assert_eq!(cloud::sent().len(), 1, "{text}");
+        }
+        for text in [
+            "Bana bir fıkra anlatır mısın?",
+            "Beni sever misin?",
+            "Kahve içer misin?",
+        ] {
+            talking("Olmaz.");
+            with_cloud();
+            respond(text, Trigger::Wake);
+            assert_eq!(talk::tests::run_jobs(), 1, "{text}");
+            assert!(cloud::sent().is_empty(), "{text}");
+        }
         reset();
     }
 }

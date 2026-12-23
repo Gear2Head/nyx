@@ -1,13 +1,53 @@
 //! Spoken replies. Every voice command's answer is said aloud while "Sesli yanıt" is on; a new
 //! command or "dur" cuts it. The speech thread and its voice servers live in `nyx-tts`.
 
-use std::{cell::RefCell, path::PathBuf};
+use std::{
+    cell::RefCell,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use nyx_tts::{PITCH, Paths, Prefs, SPEED, Speaker, VoiceSpec};
+use slint::{Timer, TimerMode};
 
 use crate::settings::HubPrefs;
 
 const SAMPLE: &str = "Merhaba, ben Nyx. Sesim böyle duyuluyor.";
+/// How often the end of what is said is looked for while more waits.
+const TICK: Duration = Duration::from_millis(50);
+/// How long a line handed over may take to be heard before the next one goes anyway.
+const BEGIN: Duration = Duration::from_secs(10);
+
+/// Lines said one after another, as [`Speaker::say`] cuts what it says.
+// shortcut: her echo's tail lies between two lines as a short pause; let the speaker itself take
+// more text once that bothers.
+#[derive(Default)]
+struct Queue {
+    waiting: Vec<String>,
+    /// When a line was handed over that is not heard yet.
+    handed: Option<Instant>,
+}
+
+impl Queue {
+    /// What to say next, all that waits as one, once nothing is being said.
+    fn next(&mut self, speaking: bool, now: Instant) -> Option<String> {
+        if speaking {
+            self.handed = None;
+            return None;
+        }
+        let begins = |at: Instant| now.saturating_duration_since(at) < BEGIN;
+        if self.handed.is_some_and(begins) {
+            return None;
+        }
+        self.handed = (!self.waiting.is_empty()).then_some(now);
+        self.handed?;
+        Some(std::mem::take(&mut self.waiting).join(" "))
+    }
+
+    fn busy(&self) -> bool {
+        self.handed.is_some() || !self.waiting.is_empty()
+    }
+}
 
 #[derive(Default)]
 struct Speech {
@@ -18,10 +58,12 @@ struct Speech {
     voices: Vec<&'static VoiceSpec>,
     /// Why a voice was skipped, or why nothing speaks.
     note: String,
+    queue: Queue,
 }
 
 thread_local! {
     static SPEECH: RefCell<Speech> = RefCell::default();
+    static NEXT: Timer = Timer::default();
 }
 
 fn with<R>(f: impl FnOnce(&mut Speech) -> R) -> R {
@@ -74,13 +116,17 @@ fn moved(why: String) {
 
 /// Stops speaking and ends the speech thread, which stops its servers.
 pub fn end() {
-    let speaker = with(|s| s.speaker.take());
+    let speaker = with(|s| {
+        s.queue = Queue::default();
+        s.speaker.take()
+    });
     drop(speaker);
 }
 
-/// Says `line` unless spoken replies are off.
+/// Says `line` unless spoken replies are off, instead of what is being said.
 pub fn say(line: &str) {
     with(|s| {
+        s.queue = Queue::default();
         if let Some(speaker) = &s.speaker
             && s.prefs.on
         {
@@ -89,8 +135,38 @@ pub fn say(line: &str) {
     });
 }
 
+/// Says `line` after what is being said, unless spoken replies are off.
+pub fn add(line: &str) {
+    let on = with(|s| {
+        let on = s.prefs.on && s.speaker.is_some();
+        if on {
+            s.queue.waiting.push(line.to_owned());
+        }
+        on
+    });
+    if on {
+        go_on();
+    }
+}
+
+/// Says what waits once it is its turn, and looks again until nothing does.
+fn go_on() {
+    let busy = with(|s| {
+        if let Some(speaker) = &s.speaker
+            && let Some(line) = s.queue.next(speaker.speaking(), Instant::now())
+        {
+            speaker.say(&line, &s.prefs);
+        }
+        s.queue.busy()
+    });
+    if busy {
+        NEXT.with(|next| next.start(TimerMode::SingleShot, TICK, go_on));
+    }
+}
+
 pub fn stop() {
     with(|s| {
+        s.queue = Queue::default();
         if let Some(speaker) = &s.speaker {
             speaker.stop();
         }
@@ -117,9 +193,9 @@ pub fn gpu(on: bool) {
     });
 }
 
-/// Nyx is speaking, or just stopped, so the microphone may hear her own voice.
+/// Nyx is speaking, is about to go on, or just stopped, so the microphone may hear her own voice.
 pub fn speaking() -> bool {
-    with(|s| s.speaker.as_ref().is_some_and(Speaker::speaking))
+    with(|s| s.queue.busy() || s.speaker.as_ref().is_some_and(Speaker::speaking))
 }
 
 /// How loud the voice heard now is, 0..1, for a mouth to follow; 0 while Nyx is silent.
@@ -180,6 +256,7 @@ pub fn set_tune(speed: f32, pitch: f32) {
 /// Says a sample in the chosen voice, even while spoken replies are off.
 pub fn preview() {
     with(|s| {
+        s.queue = Queue::default();
         if let Some(speaker) = &s.speaker {
             speaker.say(SAMPLE, &s.prefs);
         }
@@ -205,4 +282,29 @@ fn change(edit: impl FnOnce(&mut Prefs)) {
             s.note = format!("Seçim kaydedilemedi ({e}), Nyx yeniden açılınca eski haline döner.");
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_waits_for_the_one_before_and_is_not_held_for_ever() {
+        let start = Instant::now();
+        let mut queue = Queue::default();
+        assert_eq!(queue.next(false, start), None);
+        assert!(!queue.busy());
+        queue.waiting.push("Bir.".into());
+        assert_eq!(queue.next(false, start).as_deref(), Some("Bir."));
+        // Handed over, but not heard yet: the next one must not cut it.
+        queue.waiting.push("İki.".into());
+        assert_eq!(queue.next(false, start + TICK), None);
+        assert_eq!(queue.next(true, start + TICK), None);
+        queue.waiting.push("Üç.".into());
+        assert_eq!(queue.next(false, start + TICK).as_deref(), Some("İki. Üç."));
+        assert!(queue.busy(), "still to be heard");
+        // A voice that never begins holds nothing back for good.
+        assert_eq!(queue.next(false, start + TICK + BEGIN), None);
+        assert!(!queue.busy());
+    }
 }

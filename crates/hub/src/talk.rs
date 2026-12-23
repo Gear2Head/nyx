@@ -1,0 +1,623 @@
+//! Talk about what is no command: a model on this computer answers on a thread of its own, sentence
+//! by sentence, through [`crate::voice::talked`]. It runs nothing: a command comes back as text for
+//! [`crate::voice`] to check like any model's answer, and what needs the cloud comes back as such.
+
+use std::{
+    cell::RefCell,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use nyx_light::app;
+use nyx_talk::{Brain, Config, LIMITS, Outcome, Reactions, Talk};
+use nyx_voice::{
+    VoiceError,
+    llm::{End, Llm, Paths},
+    model::{self, Artifact},
+};
+
+use crate::{
+    cloud::{self, Turns},
+    guess, island, plan, speech, system,
+};
+
+/// The model that talks.
+const BRAIN: Brain = nyx_talk::GEMMA_4_E4B;
+/// Where "Modelleri indir" gets it.
+const SOURCE: Artifact = Artifact {
+    url: "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/bfc15c382204943c3a8fff0c750b94ae2364d7a3/gemma-4-E4B-it-Q4_K_M.gguf",
+    size: 4_977_171_584,
+    sha256: "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87",
+    archive: false,
+    root: None,
+};
+
+/// How long without a word before the model leaves the GPU. A load takes over ten seconds, so it stays
+/// for as long as a conversation does.
+const IDLE: Duration = Duration::from_secs(10 * 60);
+
+/// How long the smaller model gets to leave the GPU, looked at every [`ROOM_WAIT`].
+const ROOM_TRIES: u32 = 10;
+const ROOM_WAIT: Duration = Duration::from_millis(200);
+
+const COVERED: &str = "Oyun ya da tam ekran açıkken sohbet edemiyorum.";
+const LOADING: &str = "Sohbet için henüz hazır değilim, birazdan yine dene.";
+const NO_ROOM: &str = "Ekran kartında yer yok, şimdilik sohbet edemiyorum.";
+
+/// What comes back of a sentence.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Said {
+    /// The model has to load first, which takes a while.
+    Loading,
+    /// One more sentence of her answer; the end follows.
+    Sentence(String),
+    /// The whole answer, after its sentences.
+    Done(String),
+    /// A command by its name, not checked yet, and what she says once it worked.
+    Command {
+        command: String,
+        remark: Option<String>,
+    },
+    /// Only the cloud can tell; these turns may go along.
+    Cloud(Turns),
+    Cancelled,
+    /// She cannot talk now, for this reason.
+    NotReady(&'static str),
+    Failed(String),
+}
+
+/// What she knows as the sentence comes.
+struct Facts {
+    now: String,
+    playing: String,
+    system: String,
+    notes: Vec<String>,
+}
+
+struct Turn {
+    text: String,
+    facts: Facts,
+    gpu: bool,
+    ticket: u64,
+    cancel: Arc<AtomicBool>,
+    /// Asks the smaller model to leave the GPU.
+    room: Box<dyn Fn() + Send>,
+}
+
+enum Job {
+    Turn(Box<Turn>),
+    Remember(String, String),
+    Note {
+        user: String,
+        result: String,
+        worked: bool,
+    },
+    Forget,
+    /// The GPU is needed elsewhere.
+    Rest,
+}
+
+/// Posts a request to the model and hands on each piece of its reply, as [`Llm::stream`] does.
+type Model<'a> =
+    dyn FnMut(&Turn, &str, &mut dyn FnMut(&str) -> bool) -> Result<End, VoiceError> + 'a;
+
+struct Worker {
+    jobs: Sender<Job>,
+    thread: JoinHandle<()>,
+}
+
+thread_local! {
+    static WORKER: RefCell<Option<Worker>> = const { RefCell::new(None) };
+    /// Stops the latest answer.
+    static CANCEL: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+    static REACTIONS: RefCell<Reactions> = RefCell::new(Reactions::new(
+        u64::from(island::clock::now().millis) << 6 | u64::from(island::clock::now().second),
+    ));
+}
+
+fn models() -> Result<PathBuf, VoiceError> {
+    Ok(nyx_voice::local_app_data()?.join(r"GearTech\Nyx\models"))
+}
+
+/// Whether the model and its server are on this computer.
+pub(crate) fn present() -> bool {
+    models().is_ok_and(|models| {
+        models.join(BRAIN.file).is_file() && Paths::under(&models).server.is_file()
+    })
+}
+
+/// How much [`ensure`] fetches when nothing is there yet, in bytes.
+pub(crate) fn download_size() -> u64 {
+    SOURCE.size
+}
+
+/// Fetches the model unless it is there; a part of "Modelleri indir" and of nothing else.
+pub(crate) fn ensure() -> Result<(), VoiceError> {
+    let file = models()?.join(BRAIN.file);
+    model::ensure(&SOURCE, &file, &file)
+}
+
+/// Has the model answer `text`, with the memory's `notes` in view. What comes of it goes to
+/// [`crate::voice::talked`] with `ticket`, the end always and last; `false` when no thread can
+/// start, and nothing comes.
+pub(crate) fn ask(text: &str, notes: Vec<String>, gpu: bool, ticket: u64) -> bool {
+    cancel();
+    let flag = Arc::new(AtomicBool::new(false));
+    CANCEL.set(Some(flag.clone()));
+    put(Job::Turn(Box::new(Turn {
+        text: text.to_owned(),
+        facts: facts(notes),
+        gpu,
+        ticket,
+        cancel: flag,
+        room: Box::new(guess::room()),
+    })))
+}
+
+/// Stops the answer under way, the model and the voice alike; nothing more of it is said.
+pub(crate) fn cancel() {
+    if let Some(flag) = CANCEL.take() {
+        flag.store(true, Ordering::Release);
+        speech::stop();
+    }
+}
+
+/// Her reply to small talk, which needs no model.
+pub(crate) fn react(text: &str) -> Option<String> {
+    let hour = u8::try_from(island::clock::now().hour).unwrap_or_default();
+    REACTIONS.with_borrow_mut(|reactions| reactions.react(text, hour, ""))
+}
+
+/// Notes an answer that came from elsewhere. The cloud may see it again, so nothing private.
+pub(crate) fn remember(user: &str, reply: &str) {
+    put(Job::Remember(user.to_owned(), reply.to_owned()));
+}
+
+/// Notes a command of hers once it is known how it went.
+pub(crate) fn note(user: &str, result: &str, worked: bool) {
+    put(Job::Note {
+        user: user.to_owned(),
+        result: result.to_owned(),
+        worked,
+    });
+}
+
+/// Forgets the conversation.
+pub(crate) fn forget() {
+    if running() {
+        put(Job::Forget);
+    }
+}
+
+/// Takes the model off the GPU after the answer under way.
+pub(crate) fn rest() {
+    if running() {
+        put(Job::Rest);
+    }
+}
+
+/// Ends the thread and its server at the end, as [`guess::stop`] does.
+pub(crate) fn stop() {
+    cancel();
+    if let Some(worker) = WORKER.take() {
+        drop(worker.jobs);
+        guess::finish(worker.thread, guess::STOP_WAIT);
+    }
+}
+
+fn facts(notes: Vec<String>) -> Facts {
+    let (playing, volume) = island::with_island(|island| {
+        let playing = if island.get_playing() {
+            format!("{}, {}", island.get_artist(), island.get_title())
+        } else {
+            String::new()
+        };
+        (playing, island.get_volume())
+    })
+    .unwrap_or((String::new(), -1));
+    let mut state = Vec::new();
+    if let Some(light) = app::with(nyx_light::glance) {
+        let mode = if light.on { "açık" } else { &light.mode };
+        state.push(format!("ışık {mode}"));
+    }
+    if volume >= 0 {
+        state.push(format!("ses yüzde {volume}"));
+    }
+    if let Some(battery) = system::battery() {
+        state.push(format!("pil yüzde {}", battery.percent));
+    }
+    if let Some(online) = system::online() {
+        let there = if online { "var" } else { "yok" };
+        state.push(format!("internet {there}"));
+    }
+    Facts {
+        now: plan::clock(),
+        playing,
+        system: state.join(", "),
+        notes,
+    }
+}
+
+fn running() -> bool {
+    #[cfg(test)]
+    if tests::faked() {
+        return true;
+    }
+    WORKER.with_borrow(Option::is_some)
+}
+
+fn put(job: Job) -> bool {
+    #[cfg(test)]
+    let Some(job) = tests::keep(job) else {
+        return true;
+    };
+    WORKER.with_borrow_mut(|worker| {
+        if worker.as_ref().is_some_and(|w| w.thread.is_finished()) {
+            *worker = None;
+        }
+        let worker = match worker {
+            Some(worker) => worker,
+            None => match start() {
+                Some(started) => worker.insert(started),
+                None => return false,
+            },
+        };
+        worker.jobs.send(job).is_ok()
+    })
+}
+
+fn start() -> Option<Worker> {
+    crate::gate::pass("talk model").ok()?;
+    let (jobs, inbox) = mpsc::channel();
+    let thread = thread::Builder::new()
+        .name("nyx-talk".into())
+        .spawn(move || work(&inbox))
+        .ok()?;
+    Some(Worker { jobs, thread })
+}
+
+/// The thread's work until the end; the server ends with the model it owns.
+fn work(jobs: &Receiver<Job>) {
+    let mut talk = Talk::new(Config::default());
+    let mut llm = models().map(|models| BRAIN.llm(&models));
+    loop {
+        let wait = llm
+            .as_ref()
+            .ok()
+            .filter(|llm| llm.loaded())
+            .map(|llm| IDLE.saturating_sub(llm.idle()));
+        let next = match wait {
+            None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(wait) => jobs.recv_timeout(wait),
+        };
+        match next {
+            Ok(Job::Rest) | Err(RecvTimeoutError::Timeout) => {
+                llm.as_mut().map(Llm::stop).ok();
+            }
+            Ok(job) => run(&mut talk, job, &mut |turn, body, on_text| match &mut llm {
+                Ok(llm) => stream(llm, turn, body, on_text),
+                Err(error) => Err(VoiceError::Llm(error.to_string())),
+            }),
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+/// [`Llm::stream`] for `turn`; a GPU without room is tried again once the smaller model left it.
+fn stream(
+    llm: &mut Llm,
+    turn: &Turn,
+    body: &str,
+    on_text: &mut dyn FnMut(&str) -> bool,
+) -> Result<End, VoiceError> {
+    if turn.gpu && llm.loads() {
+        hand(turn, Said::Loading);
+    }
+    for tried in 0..ROOM_TRIES {
+        match llm.stream(body, turn.gpu, LIMITS, &turn.cancel, on_text) {
+            Err(VoiceError::NoVram { .. }) => {}
+            end => return end,
+        }
+        if tried == 0 {
+            (turn.room)();
+        }
+        thread::sleep(ROOM_WAIT);
+    }
+    llm.stream(body, turn.gpu, LIMITS, &turn.cancel, on_text)
+}
+
+fn run(talk: &mut Talk, job: Job, model: &mut Model) {
+    let now = Instant::now();
+    match job {
+        Job::Turn(turn) => {
+            let said = if turn.cancel.load(Ordering::Acquire) {
+                Said::Cancelled
+            } else {
+                answer(talk, &turn, now, model)
+            };
+            hand(&turn, said);
+        }
+        Job::Remember(user, reply) => talk.remember(&user, &reply, now),
+        Job::Note {
+            user,
+            result,
+            worked,
+        } => talk.note_command(&user, &result, worked, now),
+        Job::Forget => talk.forget(),
+        // The thread's own matter.
+        Job::Rest => {}
+    }
+}
+
+fn answer(talk: &mut Talk, turn: &Turn, now: Instant, model: &mut Model) -> Said {
+    let facts = nyx_talk::Facts {
+        now: &turn.facts.now,
+        playing: &turn.facts.playing,
+        system: &turn.facts.system,
+        notes: &turn.facts.notes,
+    };
+    let outcome = talk.turn(
+        &turn.text,
+        &facts,
+        now,
+        |body, on_text| model(turn, body, on_text),
+        &mut |sentence| hand(turn, Said::Sentence(sentence.to_owned())),
+    );
+    match outcome {
+        Ok(Outcome::Talk(answer)) => Said::Done(answer),
+        Ok(Outcome::Command { command, remark }) => Said::Command { command, remark },
+        Ok(Outcome::Cloud) => Said::Cloud(talk.shared(now)),
+        Ok(Outcome::Cancelled(_)) => Said::Cancelled,
+        Ok(Outcome::NotReady) if !turn.gpu => Said::NotReady(COVERED),
+        Ok(Outcome::NotReady) => Said::NotReady(LOADING),
+        Err(VoiceError::NoVram { .. }) => Said::NotReady(NO_ROOM),
+        Err(error) => Said::Failed(error.to_string()),
+    }
+}
+
+/// Hands `said` to the main thread. Of an answer cancelled by then only the end arrives, as such.
+fn hand(turn: &Turn, said: Said) {
+    let (ticket, cancel) = (turn.ticket, turn.cancel.clone());
+    deliver(move || {
+        let said = match (cancel.load(Ordering::Acquire), said) {
+            (true, Said::Sentence(_) | Said::Loading) => return,
+            (true, _) => Said::Cancelled,
+            (false, said) => said,
+        };
+        crate::voice::talked(ticket, said);
+    });
+}
+
+#[cfg(not(test))]
+fn deliver(f: impl FnOnce() + Send + 'static) {
+    // Fails only while the app quits.
+    let _ = slint::invoke_from_event_loop(f);
+}
+
+#[cfg(test)]
+fn deliver(f: impl FnOnce() + Send + 'static) {
+    f();
+}
+
+/// Verbs that ask her to say something, not to do it.
+const TELL: &[&str] = &["söyle", "anlat", "oku"];
+/// Verbs a user also says of themselves or to others; they order nothing here.
+const LOOSE: &[&str] = &["ara", "arat", "izle", "dinle"];
+
+/// The words in small letters of each part of `text` between commas, "ve" and the like.
+fn clauses(text: &str) -> Vec<Vec<String>> {
+    let mut all = Vec::new();
+    for part in text.split([',', '.', ';', ':', '!', '?', '…']) {
+        let words = nyx_intent::normalize(part);
+        let words: Vec<&str> = words.split_whitespace().collect();
+        for clause in words.split(|word| ["ve", "sonra", "ardından"].contains(word)) {
+            let clause = clause.strip_suffix(&["lütfen"]).unwrap_or(clause);
+            if !clause.is_empty() {
+                all.push(clause.iter().map(|word| (*word).to_owned()).collect());
+            }
+        }
+    }
+    all
+}
+
+/// Whether `words` end in one of `verbs` as an order: "aç", "açsana", "açın" or "açar mısın".
+fn ends_in(words: &[String], verbs: &[&str]) -> bool {
+    let Some((last, before)) = words.split_last() else {
+        return false;
+    };
+    let told = |verb: &str| {
+        last.strip_prefix(verb)
+            .is_some_and(|rest| ["", "sana", "sene", "ın", "in", "un", "ün"].contains(&rest))
+    };
+    let asked = |verb: &str| {
+        // "git" softens: "gider misin".
+        let stem = if verb == "git" { "gid" } else { verb };
+        ["mısın", "misin", "musun", "müsün"].contains(&last.as_str())
+            && before.last().is_some_and(|word| {
+                word.strip_prefix(stem)
+                    .is_some_and(|rest| ["r", "ar", "er", "ır", "ir", "ur", "ür"].contains(&rest))
+            })
+    };
+    verbs.iter().any(|verb| told(verb) || asked(verb))
+}
+
+fn does(words: &[String]) -> bool {
+    let verbs = crate::voice::ORDERS.iter().copied();
+    let verbs: Vec<&str> = verbs
+        .filter(|verb| !TELL.contains(verb) && !LOOSE.contains(verb))
+        .collect();
+    ends_in(words, &verbs)
+}
+
+/// Whether `text` orders something done, so the ways for commands come first.
+pub(crate) fn order(text: &str) -> bool {
+    clauses(text).iter().any(|words| does(words))
+}
+
+/// Whether `text` asks for something to be done or planned, so it goes where it went before there
+/// was a talk.
+pub(crate) fn ordered(text: &str) -> bool {
+    order(text) || nyx_talk::deed(text) || nyx_talk::plans(text)
+}
+
+/// Whether `text` must stay on this PC: it tells of the user's own life or of somebody in it, or it
+/// asks for nothing at all; an order stays only for what is really private. While the talk is on,
+/// this decides for every way to the cloud.
+pub(crate) fn stays(text: &str) -> bool {
+    if self::ordered(text) {
+        return nyx_talk::secret(text);
+    }
+    let ordered = || {
+        let words = nyx_intent::normalize(text);
+        words
+            .split_whitespace()
+            .any(|word| crate::voice::ORDERS.contains(&word))
+    };
+    nyx_talk::life(text)
+        || nyx_talk::states(text)
+        || !(cloud::asks(text) || nyx_talk::worldly(text) || ordered() || guess::possible(text))
+}
+
+/// Whether `text` asks her to tell something ("bir fıkra anlat").
+pub(crate) fn tells(text: &str) -> bool {
+    clauses(text)
+        .last()
+        .is_some_and(|words| ends_in(words, TELL))
+}
+
+/// Whether an order names nothing but "it" ("onu kapat"), which no talk may guess at.
+pub(crate) fn bare(text: &str) -> bool {
+    const POINTS: &[&str] = &[
+        "onu",
+        "bunu",
+        "şunu",
+        "onları",
+        "bunları",
+        "şunları",
+        "hepsini",
+        "hadi",
+        "lütfen",
+        "nyx",
+        "şimdi",
+        "tekrar",
+        "yine",
+        "de",
+        "da",
+        "bi",
+        "bir",
+    ];
+    let clauses = clauses(text);
+    !clauses.is_empty()
+        && clauses.iter().all(|words| {
+            let named = words
+                .iter()
+                .filter(|word| !POINTS.contains(&word.as_str()))
+                .count();
+            let polite = words.last().is_some_and(|last| last.starts_with('m'));
+            named == 0 || (does(words) && named == 1 + usize::from(polite))
+        })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::collections::VecDeque;
+
+    use super::*;
+
+    type Fake = Box<dyn FnMut(&str, &mut dyn FnMut(&str) -> bool) -> Result<End, VoiceError>>;
+
+    thread_local! {
+        static FAKE: RefCell<Option<Fake>> = const { RefCell::new(None) };
+        /// What waits for the fake model; `None` without one.
+        static JOBS: RefCell<Option<VecDeque<Job>>> = const { RefCell::new(None) };
+        static TALK: RefCell<Option<Talk>> = const { RefCell::new(None) };
+    }
+
+    /// Puts `model` in the real one's place on this thread, with a new conversation. It gets the
+    /// request and hands out its reply once [`run_jobs`] lets it work.
+    pub(crate) fn fake(
+        model: impl FnMut(&str, &mut dyn FnMut(&str) -> bool) -> Result<End, VoiceError> + 'static,
+    ) {
+        CANCEL.set(None);
+        JOBS.set(Some(VecDeque::new()));
+        TALK.set(Some(Talk::new(Config::default())));
+        FAKE.set(Some(Box::new(model)));
+    }
+
+    pub(super) fn faked() -> bool {
+        JOBS.with_borrow(Option::is_some)
+    }
+
+    /// Keeps `job` for [`run_jobs`] while there is a fake model, else gives it back.
+    pub(super) fn keep(job: Job) -> Option<Job> {
+        JOBS.with_borrow_mut(|jobs| match jobs {
+            Some(jobs) => {
+                jobs.push_back(job);
+                None
+            }
+            None => Some(job),
+        })
+    }
+
+    /// Runs what waits for the thread, here; how many sentences were among it.
+    pub(crate) fn run_jobs() -> usize {
+        let mut turns = 0;
+        while let Some(job) = JOBS.with_borrow_mut(|jobs| jobs.as_mut()?.pop_front()) {
+            turns += usize::from(matches!(job, Job::Turn(_)));
+            let mut talk = TALK.take().expect("a fake model");
+            let mut model = FAKE.take().expect("a fake model");
+            run(&mut talk, job, &mut |_, body, on_text| model(body, on_text));
+            TALK.set(Some(talk));
+            FAKE.set(Some(model));
+        }
+        turns
+    }
+
+    #[test]
+    fn an_order_is_told_from_talk() {
+        for text in [
+            "Skapova'yı kapat.",
+            "Işığı aç ve müziği değiştir.",
+            "Şunu açar mısın?",
+            "Lambayı söndürsene",
+            "Şu siteye gider misin?",
+            "Perdeyi kapatır mısın lütfen, gözüm ağrıdı",
+        ] {
+            assert!(order(text), "{text}");
+        }
+        for text in [
+            "",
+            "Bugün çok yoruldum.",
+            "Bana bir fıkra anlat.",
+            "Annemi ara.",
+            "Kapı açıldı.",
+            "Ne yapıyorsun?",
+            "Akşam film izle dediler.",
+        ] {
+            assert!(!order(text), "{text}");
+        }
+        assert!(tells("Bir fıkra anlat.") && tells("Bir hikaye anlatır mısın?"));
+        assert!(!tells("Bana anlattı.") && !tells("Işığı aç."));
+    }
+
+    #[test]
+    fn an_order_that_names_nothing_is_bare() {
+        for text in ["Onu kapat.", "Hadi bunu aç", "Kapat.", "Onu açar mısın?"] {
+            assert!(bare(text), "{text}");
+        }
+        for text in [
+            "",
+            "Işığı kapat.",
+            "Onu merak ediyorum.",
+            "Bunu kapat, ışığı aç.",
+        ] {
+            assert!(!bare(text), "{text}");
+        }
+    }
+}

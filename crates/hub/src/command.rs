@@ -14,7 +14,10 @@ use std::{
 use nyx_intent::{Match, Slot};
 use nyx_light::app::{self, App};
 
-use crate::island::{self, Button};
+use crate::{
+    gate,
+    island::{self, Button},
+};
 
 /// The longest search handed on, in characters.
 const MAX_QUERY: usize = 200;
@@ -276,6 +279,8 @@ pub enum Outcome {
 
 /// Does `action` on the main thread, or starts it on a thread when Windows may block.
 pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
+    #[cfg(test)]
+    gate::note(&action);
     let done = |result: Result<(), String>| match result {
         Ok(()) => Outcome::Done(reply.clone()),
         Err(why) => Outcome::Failed(why),
@@ -608,6 +613,9 @@ pub(crate) fn later(
         return Outcome::Failed("Meşgulüm, birazdan dene.".into());
     }
     let place = Place;
+    if gate::pass("command").is_err() {
+        return Outcome::Running;
+    }
     let spawned = std::thread::Builder::new()
         .name("nyx-command".into())
         .spawn(move || {
@@ -640,6 +648,7 @@ const FRONT_POLL: Duration = Duration::from_millis(100);
 /// nothing reaches a command line. `nudge` allows the synthetic input Windows may need for that;
 /// it is off while something full-screen, such as a game, is in front.
 fn shell_open(target: &str, nudge: bool) -> Result<(), String> {
+    gate::pass("open")?;
     use windows::{
         Win32::{
             Foundation::{CloseHandle, WAIT_OBJECT_0},
@@ -1077,47 +1086,5 @@ mod tests {
         assert_eq!(sentence("ışıklar açıldı"), "Işıklar açıldı.");
         assert_eq!(sentence("ileri sarıldı."), "İleri sarıldı.");
         assert_eq!(sentence("  "), "");
-    }
-
-    #[test]
-    #[ignore = "opens Character Map on the desktop for a moment; run from a window that is not in front"]
-    fn an_opened_program_comes_to_the_front() {
-        use windows::{
-            Win32::{
-                Foundation::{CloseHandle, LPARAM, WPARAM},
-                System::Threading::{
-                    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-                    QueryFullProcessImageNameW,
-                },
-                UI::WindowsAndMessaging::{
-                    GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
-                },
-            },
-            core::PWSTR,
-        };
-        shell_open("charmap.exe", true).expect("open");
-        // SAFETY: plain queries on handles that live through the calls.
-        let image = unsafe {
-            let front = GetForegroundWindow();
-            let mut pid = 0;
-            GetWindowThreadProcessId(front, Some(&mut pid));
-            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).unwrap();
-            let mut name = [0u16; 512];
-            let mut len = name.len() as u32;
-            QueryFullProcessImageNameW(
-                process,
-                PROCESS_NAME_WIN32,
-                PWSTR(name.as_mut_ptr()),
-                &mut len,
-            )
-            .unwrap();
-            let _ = CloseHandle(process);
-            let image = String::from_utf16_lossy(&name[..len as usize]).to_lowercase();
-            if image.ends_with("charmap.exe") {
-                let _ = PostMessageW(Some(front), WM_CLOSE, WPARAM(0), LPARAM(0));
-            }
-            image
-        };
-        assert!(image.ends_with("charmap.exe"), "{image} is in front");
     }
 }

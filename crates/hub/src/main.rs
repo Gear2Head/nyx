@@ -6,6 +6,7 @@
 mod cloud;
 mod command;
 mod commands_log;
+mod gate;
 mod guess;
 mod hold;
 mod island;
@@ -22,6 +23,7 @@ mod site;
 mod speech;
 mod spotify;
 mod system;
+mod talk;
 mod timer;
 mod tray;
 mod voice;

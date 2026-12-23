@@ -151,16 +151,16 @@ fn whisper_transcripts() {
     assert_eq!(intent("Dur dur."), None);
 }
 
-/// Sentences from the command log that went wrong.
+/// Levels, misheard verbs and half sentences that must reach the right device or none.
 #[test]
-fn logged_misses_map_to_the_right_device() {
+fn misheard_sentences_map_to_the_right_device() {
     for (s, want, level) in [
-        ("Ses seviyesini %100 yapın.", "volume.set", 100),
-        ("ses seviyesini yüzde yirmi yap", "volume.set", 20),
-        ("Sesi %30 yap.", "volume.set", 30),
-        ("Ses yüzde 100 olsun.", "volume.set", 100),
-        ("Parlaklı yüzde 20 yap.", "light.brightness", 20),
-        ("Parlaklığı yüzde 20 yap.", "light.brightness", 20),
+        ("Ses seviyesini %70 yapın.", "volume.set", 70),
+        ("ses seviyesini yüzde kırk yap", "volume.set", 40),
+        ("Sesi %45 yap.", "volume.set", 45),
+        ("Ses yüzde 60 olsun.", "volume.set", 60),
+        ("Parlaklı yüzde 35 yap.", "light.brightness", 35),
+        ("Parlaklığı yüzde 35 yap.", "light.brightness", 35),
     ] {
         let m = t().match_text(s).expect(s);
         assert_eq!(m.intent, want, "{s:?}");
@@ -172,27 +172,27 @@ fn logged_misses_map_to_the_right_device() {
     }
     // and after the screen or the light
     for (s, want) in [
-        ("Ekran parlaklığını kız.", "screen.down"),
+        ("Ekranın parlaklığını kız.", "screen.down"),
         ("ışıkları kız", "light.down"),
     ] {
         assert_eq!(intent(s).as_deref(), Some(want), "{s:?}");
     }
     for s in [
         // a timer is split off by the hub before the table sees the command
-        "Işıkları 20 saniye sonra kapatmaya ayarlı.",
-        "dev isimli çalman istemiyorum.",
-        "kızı ara",
+        "Lambaları 15 saniye sonra söndürmeye ayarlı.",
+        "caz isimli çalman gerekmiyor.",
+        "kızı çağır",
         // a step up or down is not a level to set
         "sesi yüzde on artır",
         "sesi yüzde 10 düşür",
         "sesi 20 artır",
         "sesi yüzde 20 çıkar",
         // words said while she listened by mistake
-        "başlığı altında tek bir sayfada toplayalım",
-        "geliştirebileceğimize dair. Gerekirse Rust'a geçelim.",
-        "sayısını veriyoruz.",
-        "bu niye",
-        "ve şükürler aç.",
+        "rafın üstünde ayrı bir kutuda saklayalım",
+        "toplayabileceğimize dair. Gerekirse trenle gidelim.",
+        "defterini dolduruyoruz.",
+        "şu niçin",
+        "ve çiçekler aç.",
     ] {
         assert_eq!(intent(s), None, "{s:?}");
     }
@@ -661,7 +661,7 @@ fn file_commands_carry_what_was_said() {
 fn a_title_is_looked_for_only_when_there_is_one() {
     let tb = t();
     for (said, title) in [
-        ("Makyaj çal.", "makyaj"),
+        ("Kolaj çal.", "kolaj"),
         ("Skapova çal", "skapova"),
         ("Bana biraz Duman çal", "duman"),
         ("Mor ve Ötesi çalar mısın?", "mor ve ötesi"),
@@ -738,15 +738,15 @@ fn a_title_is_looked_for_only_when_there_is_one() {
 fn searches_name_their_site_and_lists_their_name() {
     for (said, intent, query) in [
         (
-            "Google üzerinden Maneskin arat.",
+            "Google üzerinden Radiohead arat.",
             "google.search",
-            "maneskin",
+            "radiohead",
         ),
         ("Google'da hava durumu ara", "google.search", "hava durumu"),
         (
-            "YouTube üzerinden Maneskin arat",
+            "YouTube üzerinden Radiohead arat",
             "youtube.search",
-            "maneskin",
+            "radiohead",
         ),
         ("Dev isimli çalma listemi çal", "spotify.playlist", "dev"),
         (
@@ -795,7 +795,7 @@ fn a_name_written_by_ear_is_put_right() {
         ("Fifi aç.", "wifi.on", ""),
         ("Epic Arch", "app.open", "epic"),
         ("Epic Game Chart.", "app.open", "epic"),
-        ("Epic Games Watch", "app.open", "epic"),
+        ("Epic Games Match", "app.open", "epic"),
         ("Epik geymsi aç", "app.open", "epic"),
         ("Stime aç.", "app.open", "steam"),
         ("Hroma aç.", "app.open", "chrome"),
@@ -805,7 +805,7 @@ fn a_name_written_by_ear_is_put_right() {
         ("Hat sapı aç, aç.", "app.open", "whatsapp"),
         ("Yutupta kedi videosu ara", "youtube.search", "kedi"),
         ("Karlaklığı kız.", "light.down", ""),
-        ("YouTube'da Enes Baturaç", "youtube.search", "enes batur"),
+        ("YouTube'da Cem Adrianaç", "youtube.search", "cem adrian"),
         ("Duman Spotify'da şal", "spotify.play", "duman"),
     ] {
         assert_eq!(
