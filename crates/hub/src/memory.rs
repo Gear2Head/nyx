@@ -182,11 +182,16 @@ pub fn episode(role: Role, text: &str) {
     }
 }
 
+/// Whether the queue takes nothing but [`forget_all`], so no notes come back.
+pub fn busy() -> bool {
+    waiting() >= MAX_JOBS
+}
+
 /// Hands `done`, on the main thread, the notes to send with a cloud request for `text`: few,
 /// short, and nothing while the memory is off.
 pub fn with_notes(text: &str, done: impl FnOnce(Vec<String>) + Send + 'static) {
-    // shortcut: a full queue answers "no notes", as it takes a stuck disk to fill it.
-    if !on() || waiting() >= MAX_JOBS {
+    // A caller that would say there is no note asks `busy` first.
+    if !on() || busy() {
         return done(Vec::new());
     }
     let text = text.to_owned();
@@ -446,6 +451,7 @@ mod tests {
             run(Command::Status, taken);
         }
         assert_eq!(waiting(), MAX_JOBS);
+        assert!(busy());
         assert_eq!(
             say(Command::Remember("yeni bilgi".into())),
             Err(BUSY.into())

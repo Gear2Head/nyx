@@ -533,6 +533,11 @@ fn recall(ticket: u64, query: &str, left: Duration) -> Result<String, Fault> {
             let _ = tx.send(Ok("Hafıza kapalı.".to_owned()));
             return;
         }
+        // An unread memory is not one with no note.
+        if memory::busy() {
+            let _ = tx.send(Err("Hafıza şu an meşgul, bakamadım.".to_owned()));
+            return;
+        }
         memory::with_notes(&query, move |notes| {
             let _ = tx.send(Ok(if notes.is_empty() {
                 "Bununla ilgili bir not yok.".to_owned()
