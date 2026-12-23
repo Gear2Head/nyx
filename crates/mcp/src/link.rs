@@ -20,10 +20,7 @@ use nyx_voice::job::{self, Job};
 use serde_json::{Map, Value, json};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
-use crate::{
-    config::{Entry, Secrets},
-    text::clean,
-};
+use crate::config::{Entry, Secrets};
 
 /// The revision without a handshake, tried first.
 const MODERN: &str = "2026-07-28";
@@ -282,7 +279,7 @@ impl Link {
             Ok(started) => started,
             Err(error) => {
                 let _ = fs::remove_dir_all(&folder);
-                let why = clean(&secrets.hide(&error), MAX_ERROR);
+                let why = secrets.scrub(&error, MAX_ERROR);
                 return Err(broken(format!("program başlatılamadı: {why}")));
             }
         };
@@ -379,7 +376,7 @@ impl Link {
             if let Some(answer) = state.answer.take() {
                 return answer.map_err(|(code, message)| Trouble::Refused {
                     code,
-                    message: clean(&self.secrets.hide(&message), MAX_ERROR),
+                    message: self.secrets.scrub(&message, MAX_ERROR),
                 });
             }
             if state.dead.is_some() {
@@ -552,7 +549,7 @@ impl Tail {
         whole
             .lines()
             .rev()
-            .map(|line| clean(&secrets.hide(line), MAX_ERROR))
+            .map(|line| secrets.scrub(line, MAX_ERROR))
             .find(|line| !line.is_empty())
             .unwrap_or_default()
     }

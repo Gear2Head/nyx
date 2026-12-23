@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use nyx_agent::{Class, Fault};
+use nyx_agent::{Class, End, Fault, MAX_OBSERVATION, Model, Task, Tool};
 use nyx_mcp::{Entry, Limits, Round, Secrets, Server, Use};
 use serde_json::{Value, json};
 
@@ -75,6 +75,7 @@ fn fake() {
                 }
                 "big" => json!({"content": [{"type": "text", "text": "x".repeat(2 << 20)}]}),
                 "odd" => json!({"tamam": true}),
+                "long" => json!({"content": [{"type": "text", "text": "x".repeat(5_000)}]}),
                 "where" | "stays" => {
                     let folder = env::current_dir().unwrap();
                     json!({"content": [{"type": "text", "text": folder}]})
@@ -174,7 +175,7 @@ fn round(yes: bool) -> (Rc<Round>, Asked) {
 
 fn failed(result: Result<String, Fault>) -> String {
     match result {
-        Err(Fault::Failed(why)) => why,
+        Err(Fault::Failed(why) | Fault::Refused(why)) => why,
         other => panic!("{other:?}"),
     }
 }
@@ -262,7 +263,8 @@ fn a_changed_definition_asks_again() {
     tools[0].run("").unwrap();
     assert!(!asked.borrow()[0].2);
     let states: Vec<&Use> = other.listed().iter().map(|l| &l.usable).collect();
-    assert_eq!(states, [&Use::Asks, &Use::ReadOnly]);
+    // The other tool is defined as before, but another command runs it.
+    assert_eq!(states, [&Use::Asks, &Use::Asks]);
 }
 
 #[test]
@@ -277,21 +279,112 @@ fn tools_changed_in_the_middle_of_a_task_are_out_until_the_next() {
     assert_eq!(server.tools(&round).unwrap().len(), 2);
 }
 
+/// A model that takes the steps written for it and keeps its prompts.
+#[derive(Default)]
+struct Script {
+    steps: Vec<Value>,
+    prompts: Vec<String>,
+}
+
+impl Model for Script {
+    fn next(&mut self, prompt: &str, _: Duration) -> Result<Value, String> {
+        self.prompts.push(prompt.to_owned());
+        if self.steps.is_empty() {
+            return Ok(json!({"adim": "bitti", "cevap": "Tamam."}));
+        }
+        Ok(self.steps.remove(0))
+    }
+}
+
+/// One of Nyx's own tools, such as the memory.
+struct Notes;
+
+impl Tool for Notes {
+    fn name(&self) -> &str {
+        "hafiza"
+    }
+    fn class(&self) -> Class {
+        Class::Read
+    }
+    fn about(&self) -> &str {
+        "notlar"
+    }
+    fn status(&self) -> &str {
+        ""
+    }
+    fn run(&mut self, _: &str) -> Result<String, Fault> {
+        Ok("n".repeat(2_000))
+    }
+}
+
+/// Runs a task of these calls, each planned as it is, and gives the prompts.
+fn task(tools: &mut [Box<dyn Tool>], calls: &[(&str, &str)]) -> Vec<String> {
+    let step = |(tool, input): &(&str, &str)| {
+        let plan = json!([{"arac": tool, "girdi": input}]);
+        json!({"adim": "arac", "arac": tool, "girdi": input, "degisir": plan})
+    };
+    let mut model = Script {
+        steps: calls.iter().map(step).collect(),
+        ..Script::default()
+    };
+    let task = Task {
+        goal: "takvime bak",
+        may_ask: false,
+        limits: nyx_agent::Limits::default(),
+        cancel: &|| false,
+    };
+    let end = nyx_agent::run(&task, tools, &mut model, &mut |_| {});
+    assert_eq!(end, End::Done("Tamam.".into()));
+    model.prompts
+}
+
 #[test]
-fn another_server_s_words_cannot_leave_through_a_read_only_tool() {
-    let (round, asked) = round(true);
+fn what_another_tool_read_cannot_leave_through_a_read_only_one() {
     let mut first = server(&marked(entry("plain")));
-    let mut notes = marked(entry("plain"));
+    let mut notes = entry("plain");
     notes.id = "notlar".into();
-    let mut second = server(&notes);
-    let mut calendar = first.tools(&round).unwrap();
-    let mut notes = second.tools(&round).unwrap();
-    calendar[0].run("").unwrap();
-    calendar[0].run("a").unwrap();
-    notes[0].run("a").unwrap();
-    calendar[0].run("b").unwrap();
-    let free: Vec<bool> = asked.borrow().iter().map(|a| a.2).collect();
-    assert_eq!(free, [true, true, false, false]);
+    let mut second = server(&marked(notes));
+    for other in ["hafiza", "notlar.oku"] {
+        let (round, asked) = round(true);
+        let mut tools = first.tools(&round).unwrap();
+        tools.extend(second.tools(&round).unwrap());
+        tools.push(Box::new(Notes));
+        let calls = [("takvim.oku", "a"), ("takvim.oku", "b"), (other, "c")];
+        task(&mut tools, &[&calls[..], &[("takvim.oku", "d")]].concat());
+        let free: Vec<(String, bool)> = asked
+            .take()
+            .into_iter()
+            .filter(|(tool, ..)| tool == "takvim.oku")
+            .map(|(_, arguments, free)| (arguments, free))
+            .collect();
+        let sent = |ad: &str, free| (format!(r#"{{"ad":"{ad}"}}"#), free);
+        assert_eq!(
+            free,
+            [sent("a", true), sent("b", true), sent("d", false)],
+            "{other}"
+        );
+    }
+}
+
+#[test]
+fn a_mended_argument_can_still_be_planned() {
+    let mut server = server(&entry("plain"));
+    let (round, asked) = round(true);
+    let mut tools = server.tools(&round).unwrap();
+    let prompts = task(&mut tools, &[("takvim.ekle", "{}"), ("takvim.ekle", "x")]);
+    assert!(prompts[1].contains("ad eksik") && !prompts[1].contains("yalnızca şu değişiklikler"));
+    assert_eq!(asked.borrow().len(), 1);
+}
+
+#[test]
+fn only_these_tools_show_the_model_more_than_nyx_s_own() {
+    let mut server = server(&entry("long"));
+    let mut tools = server.tools(&round(true).0).unwrap();
+    tools.push(Box::new(Notes));
+    let last = task(&mut tools, &[("takvim.ekle", "x"), ("hafiza", "")]).remove(2);
+    assert_eq!(last.matches("xx").count(), 999 / 2);
+    let own = format!("\"{}…\"", "n".repeat(MAX_OBSERVATION - 1));
+    assert!(last.contains(&own));
 }
 
 #[test]

@@ -1465,7 +1465,7 @@ component Live {
 // Kübra asks before anything runs. "İptal" is the default; "Onayla" counts only while held, and
 // voice can only cancel. In the countdown before a shutdown or restart only "İptal" is left.
 component Ask {
-    // The room of the text: two lines, or eight for a call of the user's own tools.
+    // The room of the text: two lines, or seven for a call of the user's own tools.
     property <length> room: Island.ask-tall ? 126px : 34px;
     width: 420px;
     height: root.room + 78px;
@@ -1498,7 +1498,8 @@ component Ask {
         color: Ink.text;
         font-size: 12px;
         font-weight: 500;
-        wrap: word-wrap;
+        // Rust counts the lines of a tool's call, which only breaks between any two letters allow.
+        wrap: Island.ask-tall ? char-wrap : word-wrap;
         overflow: elide;
         accessible-role: text;
         accessible-label: self.text;

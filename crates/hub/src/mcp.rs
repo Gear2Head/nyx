@@ -1,9 +1,10 @@
 //! The user's own tools in a task of several steps: the MCP servers written in `mcp.json` beside
 //! `hub.json`, none by default. They run on the cloud thread while tasks need them, see
 //! [`nyx_mcp`]. A call the user has not marked read-only for that very definition is approved on
-//! the island's sheet, which shows the server, the tool and what is sent; the answer of a marked
-//! one goes to the cloud model only after a yes to "Buluta göndereyim mi?". Without the wake word,
-//! or for a sentence with a delay, a task gets none of them.
+//! the island's sheet, which shows the server, the tool and what is sent, and so is a marked one
+//! once the task read anything else it could carry off; the answer of a marked one goes to the
+//! cloud model only after a yes to "Buluta göndereyim mi?". A task gets only the servers its
+//! sentence names, and none without the wake word or for a sentence with a delay.
 //!
 //! `[{"id": "takvim", "program": "C:\\araclar\\takvim.exe", "args": [], "env": ["TOKEN"], "on": true}]`
 //! is one server; the value of `TOKEN` is asked for on the settings page, never written here.
@@ -39,9 +40,11 @@ const IDLE: Duration = Duration::from_secs(5 * 60);
 const TICK: Duration = Duration::from_millis(50);
 /// The most a call waits for the user; the sheet and the question end by themselves before.
 pub const WAIT: Duration = Duration::from_secs(90);
+/// How long servers are started for one task; one under way then takes at most as long again.
+const STARTS: Duration = Duration::from_secs(30);
 /// The width of the sheet's text and its lines, as `island.slint` lays them out.
 const LINE: f32 = 380.0;
-const LINES: f32 = 8.0;
+const LINES: usize = 7;
 
 /// The values of the servers' variables, by server and name.
 type Keys = BTreeMap<String, BTreeMap<String, String>>;
@@ -156,12 +159,13 @@ pub fn ids() -> Vec<String> {
 
 /// Whether `text` names a server that is on: "takvimimde yarın ne var" names "takvim".
 pub fn named(text: &str) -> bool {
-    let ids = ids();
-    let folded = nyx_intent::fold(text);
-    folded.split_whitespace().any(|word| {
-        ids.iter()
-            .any(|id| word == id || (id.len() >= 4 && word.starts_with(id.as_str())))
-    })
+    ids().iter().any(|id| names(text, id))
+}
+
+fn names(text: &str, id: &str) -> bool {
+    nyx_intent::fold(text)
+        .split_whitespace()
+        .any(|word| word == id || (id.len() >= 4 && word.starts_with(id)))
 }
 
 fn keys_file() -> Option<PathBuf> {
@@ -244,13 +248,17 @@ pub fn set_on(id: &str, on: bool) -> Result<(), String> {
 }
 
 fn turn(slots: &mut [Slot], id: &str, on: bool) {
-    // Of two with the same name only the first is used.
-    let found = slots.iter_mut().find_map(|slot| match slot {
-        Slot::Entry(entry) if entry.id == id => Some(entry),
-        _ => None,
-    });
-    if let Some(entry) = found {
-        entry.on = on;
+    // Of several with the same name one is used. That one is turned on, but all are turned off.
+    let used = check(slots)
+        .iter()
+        .position(|entry| entry.as_ref().is_ok_and(|e| e.id == id));
+    for (place, slot) in slots.iter_mut().enumerate() {
+        if let Slot::Entry(entry) = slot
+            && entry.id == id
+            && (!on || used == Some(place))
+        {
+            entry.on = on;
+        }
     }
 }
 
@@ -317,9 +325,10 @@ pub fn allow(ticket: u64) {
     ALLOWED.store(ticket, Ordering::SeqCst);
 }
 
-/// The tools of the servers that are on, for the task of `ticket`, started if they do not run;
-/// cloud thread. One that cannot start is left out, and the settings page says why.
-pub fn tools(ticket: u64) -> Vec<Box<dyn Tool>> {
+/// The tools of the servers that are on and named in `goal`, for the task of `ticket`, started if
+/// they do not run; cloud thread. One that cannot start is left out, and the settings page says
+/// why.
+pub fn tools(ticket: u64, goal: &str) -> Vec<Box<dyn Tool>> {
     if ALLOWED.load(Ordering::SeqCst) != ticket {
         return Vec::new();
     }
@@ -343,8 +352,9 @@ pub fn tools(ticket: u64) -> Vec<Box<dyn Tool>> {
     SERVERS.with_borrow_mut(|servers| {
         servers.retain(|server| wanted.iter().any(|e| server.fits(e, &keys(&e.id))));
         let mut tools = Vec::new();
-        for entry in wanted {
-            if !plan::live(ticket) {
+        let started = Instant::now();
+        for entry in needed(&wanted, goal) {
+            if !plan::live(ticket) || started.elapsed() > STARTS {
                 break;
             }
             let note = match add(servers, entry, &round) {
@@ -371,6 +381,12 @@ pub fn tools(ticket: u64) -> Vec<Box<dyn Tool>> {
     })
 }
 
+/// Those of the servers `on` that a task for `goal` starts: a mute one holds up no other task.
+fn needed<'a>(on: &[&'a Entry], goal: &str) -> Vec<&'a Entry> {
+    let named = |entry: &&Entry| names(goal, &entry.id);
+    on.iter().copied().filter(named).collect()
+}
+
 fn add(
     servers: &mut Vec<Server>,
     entry: &Entry,
@@ -390,8 +406,8 @@ fn add(
 /// The definitions as the servers gave them, each under the line that marks it read-only.
 fn listing(servers: &[Server]) -> String {
     let mut text = "Bağlı sunucuların araçları. Bir araç sormadan çalışsın istiyorsan tanımını oku ve \
-satırını mcp.json içindeki sunucunun \"read_only\" alanına ekle: {\"ad\": \"özet\"}. Tanım değişirse \
-Nyx yeniden sorar. Tanımları sunucular yazar; doğru oldukları kesin değildir.\n"
+satırını mcp.json içindeki sunucunun \"read_only\" alanına ekle: {\"ad\": \"özet\"}. Tanım, program ya \
+da argümanlar değişirse Nyx yeniden sorar. Tanımları sunucular yazar; doğru oldukları kesin değildir.\n"
         .to_owned();
     for server in servers {
         for tool in server.listed() {
@@ -445,7 +461,9 @@ impl<S: Fn(&Ask) -> bool, Q: Fn(&str) -> bool> User<S, Q> {
     }
 
     fn permits(&self, ask: &Ask) -> bool {
-        if self.refused.get() {
+        // One turned off in the settings meanwhile is out from its next call on.
+        let on = || ids().iter().any(|id| id == ask.server);
+        if self.refused.get() || !on() {
             return false;
         }
         let yes = if !ask.read_only {
@@ -457,7 +475,7 @@ impl<S: Fn(&Ask) -> bool, Q: Fn(&str) -> bool> User<S, Q> {
         };
         self.shared.set(self.shared.get() || (yes && ask.read_only));
         self.refused.set(!yes);
-        yes
+        yes && on()
     }
 }
 
@@ -470,24 +488,28 @@ fn sheet_text(ask: &Ask) -> Option<String> {
     fits(&text).then_some(text)
 }
 
-/// Whether the sheet has room for `text`, by widths of the island's font at 12 px that are rather
-/// too large.
+/// Whether the sheet has room for `text`, which breaks between any two letters there, by widths
+/// no smaller than those of the island's font at 12 px.
 fn fits(text: &str) -> bool {
     let width = |c: char| match c {
-        'm' | 'w' | '@' | '%' | '—' => 12.0,
-        'a'..='z' | '0'..='9' | ' '..='/' | ':'..='?' | '['..='`' | '{'..='~' => 7.5,
-        '\u{a0}'..='\u{24f}' if c.is_lowercase() => 7.5,
-        'A'..='Z' | '\u{a0}'..='\u{24f}' => 12.0,
+        'W' | 'M' | 'm' | 'w' | '@' | '%' => 12.0,
+        ' '..='~' | 'ç' | 'ğ' | 'ı' | 'ö' | 'ş' | 'ü' | 'Ç' | 'Ğ' | 'İ' | 'Ö' | 'Ş' | 'Ü' => {
+            9.0
+        }
         _ => 18.0,
     };
-    let lines: f32 = text
-        .lines()
-        .map(|line| {
-            (line.chars().map(width).sum::<f32>() / LINE)
-                .ceil()
-                .max(1.0)
-        })
-        .sum();
+    let mut lines = 0;
+    for line in text.split('\n') {
+        lines += 1;
+        let mut used = 0.0;
+        for wide in line.chars().map(width) {
+            if used + wide > LINE {
+                lines += 1;
+                used = 0.0;
+            }
+            used += wide;
+        }
+    }
     lines <= LINES
 }
 
@@ -622,9 +644,9 @@ pub mod tests {
     fn nothing_is_set_up_by_default_and_a_test_starts_nothing() {
         assert!(ids().is_empty() && !named("takvimimde ne var"));
         allow(5);
-        assert!(tools(5).is_empty());
+        assert!(tools(5, "takvime bak").is_empty());
         set_up(&["takvim"]);
-        assert!(tools(5).is_empty());
+        assert!(tools(5, "takvime bak").is_empty());
         assert!(SERVERS.with_borrow(Vec::is_empty) && idle().is_none());
         let entry = json!([{"id": "takvim", "program": r"C:\yok\sunucu.exe", "on": true}]);
         let slots = slots(entry);
@@ -649,6 +671,35 @@ pub mod tests {
         }
         LIST.with_borrow_mut(|list| turn(list.as_mut().unwrap(), "takvim", false));
         assert!(!named("takvimimde yarın ne var"));
+    }
+
+    #[test]
+    fn a_task_starts_only_the_servers_it_names() {
+        set_up(&["takvim", "posta"]);
+        let slots = LIST.take().unwrap();
+        let started = |goal: &str| -> Vec<String> {
+            let needed = needed(&on(&slots), goal);
+            needed.iter().map(|e| e.id.clone()).collect()
+        };
+        assert_eq!(started("takvime bak ve özetle"), ["takvim"]);
+        assert!(started("ışığı kapat, sonra sisteme bak").is_empty());
+    }
+
+    #[test]
+    fn off_turns_off_whichever_entry_of_the_name_is_used() {
+        let mut slots = slots(json!([
+            {"id": "takvim", "program": "node", "on": false},
+            {"id": "takvim", "program": r"C:\a\node.exe", "on": true},
+            {"id": "posta", "program": r"C:\a\node.exe", "on": true},
+        ]));
+        turn(&mut slots, "takvim", false);
+        let ids =
+            |slots: &[Slot]| -> Vec<String> { on(slots).iter().map(|e| e.id.clone()).collect() };
+        assert_eq!(ids(&slots), ["posta"]);
+        turn(&mut slots, "takvim", true);
+        assert_eq!(ids(&slots), ["takvim", "posta"]);
+        // Only the one in use, not one that would come into use once it is mended.
+        assert!(matches!(&slots[0], Slot::Entry(entry) if !entry.on));
     }
 
     #[test]
@@ -705,6 +756,7 @@ pub mod tests {
 
     #[test]
     fn a_marked_tool_asks_once_for_the_cloud_and_any_other_every_time() {
+        set_up(&["takvim"]);
         let asked = Rc::new(RefCell::new(Vec::new()));
         let user = |sheet: bool, question: bool| {
             let (a, b) = (asked.clone(), asked.clone());
@@ -738,6 +790,31 @@ pub mod tests {
     }
 
     #[test]
+    fn a_server_turned_off_during_a_task_is_out_from_the_next_call_on() {
+        set_up(&["takvim", "posta"]);
+        let off = || LIST.with_borrow_mut(|l| turn(l.as_mut().unwrap(), "takvim", false));
+        let user = User::new(|_: &Ask| true, |_: &str| true);
+        assert!(user.permits(&ask(true)) && user.permits(&ask(false)));
+        off();
+        assert!(!user.permits(&ask(true)) && !user.permits(&ask(false)));
+        // The others go on.
+        assert!(user.permits(&Ask {
+            server: "posta",
+            ..ask(false)
+        }));
+        // Also while the sheet is up.
+        set_up(&["takvim"]);
+        let user = User::new(
+            move |_: &Ask| {
+                off();
+                true
+            },
+            |_: &str| true,
+        );
+        assert!(!user.permits(&ask(false)));
+    }
+
+    #[test]
     fn the_sheet_shows_the_whole_call_or_none_of_it() {
         let shown = |arguments: String| {
             sheet_text(&Ask {
@@ -752,6 +829,10 @@ pub mod tests {
         );
         assert!(shown("ş".repeat(200)).is_some());
         assert!(shown("W".repeat(400)).is_none());
+        let line = |chars: usize| "a".repeat(chars);
+        let full = (LINE / 9.0) as usize;
+        assert!(fits(&line(full * LINES)) && !fits(&line(full * LINES + 1)));
+        assert!(fits(&"a\n".repeat(LINES - 1)) && !fits(&"a\n".repeat(LINES)));
         assert!(shown("\n".repeat(20)).is_none());
     }
 

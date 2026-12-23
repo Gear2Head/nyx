@@ -10,6 +10,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::text::{clean, line};
+
 /// The most servers one user can have.
 pub const MAX_SERVERS: usize = 16;
 const MAX_ID: usize = 24;
@@ -60,8 +62,8 @@ pub struct Entry {
     /// Names of the environment variables it needs. Their values are secrets, kept elsewhere
     /// and handed over as [`Secrets`].
     pub env: Vec<String>,
-    /// Tools that run without asking, each with the [`hash`](crate::Listed::hash) of the
-    /// definition the user saw. One without a hash, or with another, still asks.
+    /// Tools that run without asking, each with the [`hash`](crate::Listed::hash) of what the
+    /// user saw. One without a hash, or with another, still asks.
     pub read_only: BTreeMap<String, String>,
     /// Tools that never run, whatever else is said about them.
     pub denied: Vec<String>,
@@ -236,14 +238,28 @@ impl Secrets {
         self.0.iter()
     }
 
-    /// `text` with every secret value taken out.
+    /// `text` as [`clean`] makes it, without secrets: one that only the cleaning puts together is
+    /// taken out too, and none is cut into a piece that is not known again.
+    pub(crate) fn scrub(&self, text: &str, max: usize) -> String {
+        clean(&self.hide(&line(&self.hide(text))), max)
+    }
+
+    /// `text` with every secret value taken out, also as JSON writes it or a cleaning leaves it.
     pub(crate) fn hide(&self, text: &str) -> String {
-        let mut values: Vec<&String> = self.0.values().filter(|v| v.len() >= MIN_SECRET).collect();
+        let mut values: Vec<String> = self
+            .0
+            .values()
+            .flat_map(|v| {
+                let json = Value::from(v.as_str()).to_string();
+                [v.clone(), line(v), json[1..json.len() - 1].to_owned()]
+            })
+            .filter(|v| v.len() >= MIN_SECRET)
+            .collect();
         // The longest first, or one that begins with another would leave its end behind.
         values.sort_by_key(|v| std::cmp::Reverse(v.len()));
         values
             .into_iter()
-            .fold(text.to_owned(), |text, value| text.replace(value, "•••"))
+            .fold(text.to_owned(), |text, value| text.replace(&value, "•••"))
     }
 }
 

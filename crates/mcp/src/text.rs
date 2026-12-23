@@ -1,22 +1,20 @@
 //! Text from a server, made fit for a prompt, a log or the screen.
 
-/// Whether `c` is invisible or turns the text's direction: it could hide words. The planner's
-/// own list, which is private to it.
-fn hidden(c: char) -> bool {
-    matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}'
-        | '\u{feff}' | '\u{e0000}'..='\u{e0fff}')
-}
+use nyx_agent::hidden;
 
-/// `text` on one line without control or hidden characters, at most `max` characters with "…"
-/// marking a cut.
-pub(crate) fn clean(text: &str, max: usize) -> String {
+/// `text` on one line without control or hidden characters.
+pub(crate) fn line(text: &str) -> String {
     let line: String = text
         .chars()
         .filter(|c| !hidden(*c))
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    line.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// [`line`] of `text`, at most `max` characters with "…" marking a cut.
+pub(crate) fn clean(text: &str, max: usize) -> String {
+    let line = line(text);
     if line.chars().count() <= max {
         return line;
     }
@@ -25,13 +23,20 @@ pub(crate) fn clean(text: &str, max: usize) -> String {
     short
 }
 
-/// `json` with every hidden character written as its escape, so what the user approves is what
-/// is sent. The line breaks of the layout stay.
+/// Whether `c` looks like nothing but itself to a reader of Turkish: a hidden character, a blank
+/// or a letter of another script, such as the Cyrillic "а", does not.
+fn plain(c: char) -> bool {
+    matches!(c, ' '..='~' | '\u{a1}'..='\u{ac}' | '\u{ae}'..='\u{17f}'
+        | '–' | '—' | '‘' | '’' | '“' | '”' | '•' | '…' | '€' | '₺'
+        | '\u{2600}'..='\u{27bf}' | '\u{1f300}'..='\u{1faff}')
+}
+
+/// `json` with every character that is not [`plain`] written as its escape, so what the user
+/// approves is what is sent. The line breaks of the layout stay.
 pub(crate) fn visible(json: &str) -> String {
     let mut out = String::with_capacity(json.len());
     for c in json.chars() {
-        let odd = hidden(c) || matches!(c, '\u{2028}' | '\u{2029}');
-        if odd || (c.is_control() && c != '\n') {
+        if !plain(c) && c != '\n' {
             for unit in c.encode_utf16(&mut [0; 2]) {
                 out.push_str(&format!("\\u{unit:04x}"));
             }
@@ -66,5 +71,11 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&shown).unwrap(),
             value
         );
+        // Blanks and letters that pass for others.
+        assert_eq!(
+            visible("b\u{430}nka\u{3164}\u{2800}\u{115f}\u{a0}\u{ff41}x"),
+            r"b\u0430nka\u3164\u2800\u115f\u00a0\uff41x"
+        );
+        assert_eq!(visible("Çığ “öşü” – 5 ₺ 🎵"), "Çığ “öşü” – 5 ₺ 🎵");
     }
 }

@@ -42,9 +42,6 @@ const POLL: Duration = Duration::from_millis(50);
 /// How long the memory's notes are waited for; its file may keep it waiting for 2 s.
 const NOTES_WAIT: Duration = Duration::from_secs(5);
 const STOPPED: &str = "görev durduruldu";
-/// The most of one result the model sees when the user's own tools are there: a day's calendar is
-/// longer than what Nyx's own tools tell.
-const OWN_TOOLS_SEEN: usize = 1000;
 const NOT_ALLOWED: &str = "bu komuta izin yok";
 
 /// A step's command result, sent back to the task that waits for it.
@@ -303,14 +300,15 @@ pub fn run(
 ) -> End {
     let cancel = || !live(ticket) || waiting();
     let mut tools = tools(ticket, goal);
-    let own = crate::mcp::tools(ticket);
+    let started = Instant::now();
+    let own = crate::mcp::tools(ticket, goal);
     let mut limits = Limits::default();
     if !own.is_empty() {
-        limits.observation = OWN_TOOLS_SEEN;
         // The time the user takes to approve a call counts too.
         limits.budget += crate::mcp::WAIT;
         tools.extend(own);
     }
+    limits.budget = limits.budget.saturating_sub(started.elapsed());
     let mut model = Cloud {
         provider,
         schema: nyx_agent::schema(&tools),

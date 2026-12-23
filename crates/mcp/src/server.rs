@@ -2,7 +2,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -24,8 +24,9 @@ pub const MAX_TOOLS: usize = 32;
 const MAX_LISTED: usize = 256;
 const MAX_PAGES: usize = 10;
 const MAX_NAME: usize = 64;
-/// The most of one result kept, in characters; the planner cuts it further.
-const MAX_RESULT: usize = 4_000;
+/// The most of one result the model sees, in characters: a day's calendar is longer than what
+/// Nyx's own tools tell.
+const MAX_RESULT: usize = 1_000;
 /// How long a server that could not start is left alone.
 const RETRY: Duration = Duration::from_secs(60);
 
@@ -43,8 +44,8 @@ pub struct Ask<'a> {
     pub tool: &'a str,
     /// Exactly what is sent, as JSON with hidden characters written out.
     pub arguments: String,
-    /// The user marked this very definition as read-only, and no other server's words were read
-    /// in this task that the arguments could carry off.
+    /// The user marked this very definition as read-only, and nothing private or from elsewhere
+    /// was read in this task that the arguments could carry off.
     pub read_only: bool,
 }
 
@@ -53,8 +54,6 @@ pub struct Round {
     approve: Box<dyn Fn(&Ask) -> bool>,
     cancel: Box<dyn Fn() -> bool>,
     secret: Box<dyn Fn(&str) -> bool>,
-    /// The servers that were called.
-    heard: RefCell<BTreeSet<String>>,
 }
 
 impl Round {
@@ -69,7 +68,6 @@ impl Round {
             approve: Box::new(approve),
             cancel: Box::new(cancel),
             secret: Box::new(secret),
-            heard: RefCell::default(),
         })
     }
 }
@@ -91,7 +89,8 @@ pub enum Use {
 #[derive(Clone, Debug)]
 pub struct Listed {
     pub name: String,
-    /// SHA-256 of the whole definition; any change in it gives another.
+    /// SHA-256 of the whole definition with the server's program and arguments; any change in
+    /// them gives another.
     pub hash: String,
     /// The definition as JSON, for the user to read; the server's words, never for a prompt.
     pub definition: String,
@@ -182,6 +181,7 @@ impl Server {
                     round: round.clone(),
                     secrets: self.secrets.clone(),
                     limit: self.limits.call,
+                    others: false,
                 }) as Box<dyn Tool>)
             })
             .collect();
@@ -256,7 +256,7 @@ fn examine(
         .map(|definition| {
             let name = name(definition);
             let text = definition.to_string();
-            let hash = hash(text.as_bytes());
+            let hash = digest(entry, &text);
             let plain = (1..=MAX_NAME).contains(&name.len())
                 && name
                     .bytes()
@@ -295,6 +295,15 @@ fn examine(
         .collect()
 }
 
+/// What the user marks as read-only: a tool of another program or arguments is another tool.
+fn digest(entry: &Entry, definition: &str) -> String {
+    hash(
+        json!([entry.program, entry.args, definition])
+            .to_string()
+            .as_bytes(),
+    )
+}
+
 fn hash(data: &[u8]) -> String {
     let mut out = [0; 32];
     // SAFETY: both buffers live through the call; the pseudo-handle needs no opening.
@@ -315,11 +324,13 @@ struct McpTool {
     round: Rc<Round>,
     secrets: Secrets,
     limit: Duration,
+    /// Another tool of the task gave text that this one's arguments could carry off.
+    others: bool,
 }
 
 impl McpTool {
     /// Ends the link when the definitions the user and the planner saw may no longer hold.
-    fn fresh(&self) -> Result<(), String> {
+    fn fresh(&self) -> Result<(), Fault> {
         let mut slot = self.link.borrow_mut();
         if slot
             .as_mut()
@@ -327,7 +338,9 @@ impl McpTool {
         {
             slot.take();
         }
-        slot.is_some().then_some(()).ok_or(STALE.to_owned())
+        slot.is_some()
+            .then_some(())
+            .ok_or(Fault::Refused(STALE.to_owned()))
     }
 }
 
@@ -357,24 +370,31 @@ impl Tool for McpTool {
         true
     }
 
+    fn seen(&self) -> usize {
+        MAX_RESULT
+    }
+
+    fn heard(&mut self, tool: &str) {
+        let rest = tool.strip_prefix(&self.server);
+        self.others |= !rest.is_some_and(|rest| rest.starts_with('.'));
+    }
+
     fn run(&mut self, input: &str) -> Result<String, Fault> {
-        let arguments = self.schema.arguments(input)?;
+        let arguments = self.schema.arguments(input).map_err(Fault::Refused)?;
         self.fresh()?;
-        let others = self.round.heard.borrow().iter().any(|s| *s != self.server);
         let ask = Ask {
             server: &self.server,
             tool: &self.tool,
             arguments: visible(&json!(arguments).to_string()),
-            read_only: self.read_only && !others,
+            read_only: self.read_only && !self.others,
         };
         if !(self.round.approve)(&ask) {
-            return Err(REFUSED.to_owned().into());
+            return Err(Fault::Refused(REFUSED.to_owned()));
         }
         // The user may have looked at it for a while.
         self.fresh()?;
-        self.round.heard.borrow_mut().insert(self.server.clone());
         let mut slot = self.link.borrow_mut();
-        let link = slot.as_mut().ok_or(STALE.to_owned())?;
+        let link = slot.as_mut().ok_or(Fault::Refused(STALE.to_owned()))?;
         let params = object(json!({"name": self.tool, "arguments": arguments}));
         let result = link.request("tools/call", params, self.limit, &*self.round.cancel);
         let shown = |text: String| {
@@ -424,7 +444,7 @@ fn answer(result: &Value, secrets: &Secrets) -> Option<Result<String, String>> {
     if text.trim().is_empty() && result["structuredContent"].is_object() {
         text = result["structuredContent"].to_string();
     }
-    let mut text = clean(&secrets.hide(&text), MAX_RESULT);
+    let mut text = secrets.scrub(&text, MAX_RESULT);
     if text.is_empty() {
         text = if other == 0 {
             "Boş yanıt.".to_owned()
@@ -466,12 +486,22 @@ mod tests {
         assert_eq!(usable(&entry, std::slice::from_ref(&first)), [Use::Asks]);
         entry
             .read_only
-            .insert("a".into(), hash(first.to_string().as_bytes()));
+            .insert("a".into(), digest(&Entry::default(), &first.to_string()));
         assert_eq!(
             usable(&entry, std::slice::from_ref(&first)),
             [Use::ReadOnly]
         );
         assert_eq!(usable(&entry, &[define("a", "siler")]), [Use::Asks]);
+        let moved = Entry {
+            args: vec!["baska.js".into()],
+            ..entry.clone()
+        };
+        assert_eq!(usable(&moved, std::slice::from_ref(&first)), [Use::Asks]);
+        let moved = Entry {
+            program: r"C:\baska.exe".into(),
+            ..entry.clone()
+        };
+        assert_eq!(usable(&moved, std::slice::from_ref(&first)), [Use::Asks]);
         entry.read_only.insert("a".into(), String::new());
         assert_eq!(usable(&entry, std::slice::from_ref(&first)), [Use::Asks]);
         entry.denied.push("a".into());
@@ -521,6 +551,13 @@ mod tests {
             read(text("a\u{202e}\n gizli-anahtar")),
             Some(Ok("a •••".into()))
         );
+        // One the cleaning puts together, and one the cut would leave a piece of.
+        assert_eq!(
+            read(text("giz\u{200b}li-anah\u{3164}tar")),
+            Some(Ok("•••".into()))
+        );
+        let cut = format!("{}gizli-anahtar", "x".repeat(MAX_RESULT - 6));
+        assert!(!read(text(&cut)).unwrap().unwrap().contains("giz"));
         let long = read(text(&"ş".repeat(MAX_RESULT * 2))).unwrap().unwrap();
         assert_eq!(long.chars().count(), MAX_RESULT);
         assert_eq!(

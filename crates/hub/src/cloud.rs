@@ -820,7 +820,7 @@ fn prompt(text: &str, may_ask: bool, memory: &[String]) -> String {
         String::new()
     } else {
         format!(
-            "Kullanıcının bağladığı araçlarla ({}) yapılacak ya da onlardan öğrenilecek her şey de \"plan\".\n",
+            "Kullanıcı kendi bağladığı bir aracın adını ({}) anıyorsa istediği her şey de \"plan\".\n",
             tools.join(", ")
         )
     };
