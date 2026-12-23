@@ -270,7 +270,7 @@ pub fn answer(items: &[Item], today: Date) -> Option<String> {
 fn joined(items: &[Item]) -> Option<String> {
     let words = items.iter().map(|item| match item {
         Word(word) => Some(*word),
-        Num(..) => None,
+        _ => None,
     });
     Some(words.collect::<Option<Vec<_>>>()?.join(" "))
 }

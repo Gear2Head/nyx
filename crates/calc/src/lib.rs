@@ -103,7 +103,6 @@ mod tests {
             "10-12",
             "29/10",
             "10:30",
-            "(3+4)*2",
             "12 çarpı kaç 84 eder",
             "kaç artı 5 10 eder",
             "3 artı 4 7 mi eder",

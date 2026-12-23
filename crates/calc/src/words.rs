@@ -61,13 +61,17 @@ pub enum Token {
     /// Digits and at most one dot, as Rust reads them.
     Digits(String, Case),
     Named(Part, Case),
+    /// "3/4" written tight.
+    Ratio(String, String, Case),
     Word(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Item<'a> {
     Num(f64, Case),
-    /// A folded word, or an operator: "+", "-", "*", "/" or "^".
+    /// "üçte iki", "3/4"
+    Fraction(f64, Case),
+    /// A folded word, or an operator or bracket: "+", "-", "*", "/", "^", "(" or ")".
     Word(&'a str),
 }
 
@@ -90,6 +94,8 @@ pub fn read(sentence: &str) -> Option<Said> {
     let mut unsure = false;
     // "$100" is said "100 dolar".
     let mut sign: Option<&str> = None;
+    // A "parantez içinde" that the next comma closes.
+    let mut inside = false;
     let mut i = 0;
     let digit = |i: usize| chars.get(i).is_some_and(char::is_ascii_digit);
     let apostrophe = |i: usize| matches!(chars.get(i), Some('\'' | '’' | '‘'));
@@ -99,7 +105,26 @@ pub fn read(sentence: &str) -> Option<Said> {
             while digit(i) || (matches!(chars.get(i), Some('.' | ',')) && digit(i + 1)) {
                 i += 1;
             }
-            let digits = plain(&chars[start..i].iter().collect::<String>())?;
+            let mut digits = plain(&chars[start..i].iter().collect::<String>())?;
+            // A tight "3/4" is one number; a longer chain is a date or plain division.
+            let mut below = None;
+            let raised = |i: usize| matches!(chars.get(i), Some('^' | '²' | '³'));
+            if chars.get(i) == Some(&'/')
+                && digit(i + 1)
+                && !start
+                    .checked_sub(1)
+                    .is_some_and(|i| chars[i] == '/' || raised(i))
+            {
+                let end = (i + 1..).find(|&i| !digit(i)).unwrap_or(i + 1);
+                let under: String = chars[i + 1..end].iter().collect();
+                if !matches!(chars.get(end), Some('/' | '.' | ',') if digit(end + 1))
+                    && !raised(end)
+                    && under.parse::<f64>().is_ok_and(|under| under != 0.0)
+                {
+                    below = Some(under);
+                    i = end;
+                }
+            }
             // "250'nin", and "250nin" without its apostrophe
             let from = i + usize::from(apostrophe(i));
             let end = letters(&chars, from);
@@ -114,7 +139,12 @@ pub fn read(sentence: &str) -> Option<Said> {
                     Case::None
                 }
             };
-            tokens.push(Token::Digits(digits, case));
+            if let Some(under) = below {
+                let over = std::mem::take(&mut digits);
+                tokens.push(Token::Ratio(over, under, case));
+            } else {
+                tokens.push(Token::Digits(digits, case));
+            }
             tokens.extend(sign.take().map(|s| Token::Word(s.into())));
             continue;
         }
@@ -145,6 +175,21 @@ pub fn read(sentence: &str) -> Option<Said> {
                 i += 1;
             }
             push(&mut tokens, word);
+            if let [.., Token::Word(first), Token::Word(then)] = tokens.as_slice()
+                && first == "parantez"
+            {
+                let bracket = match then.as_str() {
+                    "ac" => "(",
+                    "icinde" => {
+                        inside = true;
+                        "("
+                    }
+                    "kapa" | "kapat" => ")",
+                    _ => continue,
+                };
+                tokens.truncate(tokens.len() - 2);
+                tokens.push(Token::Word(bracket.into()));
+            }
             continue;
         }
         let before = i.checked_sub(1).is_some_and(digit);
@@ -153,6 +198,12 @@ pub fn read(sentence: &str) -> Option<Said> {
             '*' | '×' | '·' => "*",
             '÷' => "/",
             '^' => "^",
+            '(' => "(",
+            ')' => ")",
+            ',' if inside => {
+                inside = false;
+                ")"
+            }
             '%' => "yuzde",
             '√' => "karekok",
             '°' => "derece",
@@ -250,6 +301,21 @@ impl Said {
         let mut items = Vec::new();
         let mut rest = self.tokens.as_slice();
         while let Some(first) = rest.first() {
+            let after_number = matches!(items.last(), Some(Item::Num(_, Case::None)));
+            let fraction = match first {
+                Token::Ratio(over, under, case) => over
+                    .parse::<f64>()
+                    .ok()
+                    .zip(under.parse::<f64>().ok())
+                    .map(|(over, under)| (over / under, *case, 1)),
+                _ if after_number => None,
+                _ => spoken_fraction(rest),
+            };
+            if let Some((value, case, taken)) = fraction {
+                items.push(Item::Fraction(value, case));
+                rest = &rest[taken..];
+                continue;
+            }
             let taken = match (number::number(rest), first) {
                 (Some((value, case, taken)), _) => {
                     items.push(Item::Num(value, case));
@@ -269,4 +335,36 @@ impl Said {
         }
         items
     }
+}
+
+/// "üçte iki" and "3'te 2": the value, its case and the tokens taken. Only a part of the whole,
+/// and not "ikide bir", which is "every now and then".
+fn spoken_fraction(tokens: &[Token]) -> Option<(f64, Case, usize)> {
+    const AT: [&str; 4] = ["de", "da", "te", "ta"];
+    let (under, at) = match tokens {
+        [Token::Word(word), ..] => {
+            let stem = AT.iter().find_map(|end| word.strip_suffix(end))?;
+            match number::part(stem)? {
+                (Part::Small(n), Case::None) => (f64::from(n), 1),
+                (Part::Scale(n), Case::None) => (n, 1),
+                _ => return None,
+            }
+        }
+        [Token::Digits(digits, Case::None), Token::Word(word), ..] if AT.contains(&&**word) => {
+            (digits.parse().ok()?, 2)
+        }
+        _ => return None,
+    };
+    let (over, case, taken) = match (number::number(&tokens[at..]), tokens.get(at)) {
+        (Some(found), _) => found,
+        // "üçte biri", which alone is "somebody"
+        (None, Some(Token::Named(Part::Small(1), case))) => (1.0, *case, 1),
+        _ => return None,
+    };
+    let idiom = under == 2.0 && over == 1.0 && case == Case::None;
+    (under >= 2.0 && over >= 1.0 && over <= under && over.fract() == 0.0 && !idiom).then_some((
+        over / under,
+        case,
+        at + taken,
+    ))
 }

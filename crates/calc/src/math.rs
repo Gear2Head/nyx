@@ -28,6 +28,9 @@ const ASKS: &[&str] = &[
     "kadar", "sonucu", "sonuc", "cevabi", "esittir", "esit",
 ];
 
+/// Brackets inside brackets.
+const MAX_DEPTH: u8 = 5;
+
 /// The answer to arithmetic; `unsure` arithmetic must be asked for.
 pub fn answer(items: &[Item], unsure: bool) -> Option<String> {
     // "250 liranın yüzde 18'i kaç lira": worked out without the lira.
@@ -44,6 +47,10 @@ pub fn answer(items: &[Item], unsure: bool) -> Option<String> {
             Some(result) => format!("{result} {name} eder."),
             None => line,
         });
+    }
+    // A fraction alone asks nothing: "beşte iki" may be about the time.
+    if matches!(items, [Item::Fraction(..)]) {
+        return None;
     }
     let mut asked = items;
     while let [rest @ .., Word(last)] = asked
@@ -145,6 +152,7 @@ fn whole(items: &[Item], rough: &mut bool) -> Result<f64, Fault> {
         worked: false,
         fault: None,
         rough: false,
+        depth: 0,
     };
     let value = reader.sum().ok_or(Fault::Other)?;
     *rough |= reader.rough;
@@ -162,6 +170,8 @@ struct Reader<'a> {
     fault: Option<Fault>,
     /// A step on the way was above [`WHOLE`].
     rough: bool,
+    /// Brackets still open.
+    depth: u8,
 }
 
 impl Reader<'_> {
@@ -215,7 +225,11 @@ impl Reader<'_> {
     /// own, in "eksi 2 üzeri 2" that of the power.
     fn signed(&mut self) -> Option<f64> {
         let minus = self.takes("-");
-        let own = minus && matches!(self.rest, [Num(_, Case::Of), ..]);
+        let own = minus
+            && matches!(
+                self.rest,
+                [Num(_, Case::Of) | Item::Fraction(_, Case::Of), ..]
+            );
         let value = self.power(own)?;
         Some(if minus && !own { -value } else { value })
     }
@@ -234,12 +248,14 @@ impl Reader<'_> {
     fn value(&mut self, minus: bool) -> Option<f64> {
         if self.takes("karekok") || self.root() {
             let minus = self.takes("-");
-            let (value, _) = self.number(minus)?;
+            let (value, _) = self.operand(minus)?;
             return Some(self.worked(value.sqrt(), false));
         }
-        let (mut value, case) = self.number(minus)?;
+        let (mut value, case) = self.operand(minus)?;
         loop {
             let (of, taken) = match self.rest {
+                // "120'nin dörtte üçü"
+                [Item::Fraction(part, _), ..] if case == Case::Of => (value * part, 1),
                 [Word("karesi" | "karesinin"), ..] => (value * value, 1),
                 [Word("kupu" | "kupunun"), ..] => (value * value * value, 1),
                 [Word("yarisi" | "yarisinin"), ..] => (value / 2.0, 1),
@@ -268,12 +284,31 @@ impl Reader<'_> {
         found
     }
 
-    fn number(&mut self, minus: bool) -> Option<(f64, Case)> {
-        let [Num(value, case), rest @ ..] = self.rest else {
-            return None;
+    /// A number, a fraction or what a pair of brackets holds.
+    fn operand(&mut self, minus: bool) -> Option<(f64, Case)> {
+        if self.takes("(") {
+            self.depth += 1;
+            if self.depth > MAX_DEPTH {
+                return None;
+            }
+            let value = self.sum()?;
+            if !self.takes(")") {
+                return None;
+            }
+            self.depth -= 1;
+            return Some((value, Case::None));
+        }
+        let (value, case, fraction) = match self.rest {
+            [Num(value, case), ..] => (*value, *case, false),
+            [Item::Fraction(value, case), ..] => (*value, *case, true),
+            _ => return None,
         };
-        self.rest = rest;
-        Some((if minus { -value } else { *value }, *case))
+        self.rest = &self.rest[1..];
+        let value = if minus { -value } else { value };
+        if fraction {
+            self.worked(value, false);
+        }
+        Some((value, case))
     }
 }
 
@@ -344,6 +379,61 @@ mod tests {
         ] {
             let answer = (!answer.is_empty()).then(|| answer.to_owned());
             assert_eq!(told(sentence), answer, "{sentence}");
+        }
+    }
+
+    #[test]
+    fn brackets_and_fractions() {
+        for (sentence, answer) in [
+            ("(3+4)*2", "14 eder."),
+            ("2 * (3 + 4) kaç", "14 eder."),
+            ("((2+3)*(4-1))^2 kaç", "225 eder."),
+            ("karekök (10+6)", "4 eder."),
+            ("parantez içinde 3 artı 4, çarpı 2", "14 eder."),
+            (
+                "parantez aç 3 artı 4 parantez kapa çarpı 2 kaç eder",
+                "14 eder.",
+            ),
+            (
+                "2 çarpı parantez aç üç artı dört parantez kapat",
+                "14 eder.",
+            ),
+            ("üçte iki kaç eder", "Yaklaşık 0,667 eder."),
+            ("120'nin dörtte üçü", "90 eder."),
+            ("yüz yirminin dörtte üçü kaç", "90 eder."),
+            ("90'ın üçte biri", "30 eder."),
+            ("120'nin 3'te 2'si", "80 eder."),
+            ("200'ün onda üçü", "60 eder."),
+            ("3/4 artı 1/2", "1,25 eder."),
+            ("1/2 bölü 1/4 kaç", "2 eder."),
+            ("120'nin 3/4'ü", "90 eder."),
+        ] {
+            assert_eq!(told(sentence).as_deref(), Some(answer), "{sentence}");
+        }
+        let deep = format!("{}1+1{}", "(".repeat(6), ")".repeat(6));
+        for other in [
+            "(3+4",
+            "3+4)",
+            "()",
+            "(5)",
+            "2(3+4)",
+            deep.as_str(),
+            "parantez içinde 3 artı 4 çarpı 2",
+            "parantez aç 3 artı 4 çarpı 2",
+            "parantez aç",
+            "3/4",
+            "29/10",
+            "üçte iki",
+            "dörtte beş kaç eder",
+            "ikide bir ne oluyor",
+            "saat beşte",
+            "saat beşte iki toplantım var",
+            "beşte iki toplantım var",
+            "beşte ne var",
+            "yirmi dörtte bir kaç",
+            "yüzde üç kaç eder",
+        ] {
+            assert_eq!(told(other), None, "{other}");
         }
     }
 
