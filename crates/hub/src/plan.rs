@@ -363,9 +363,12 @@ impl Model for Cloud<'_> {
 }
 
 fn tools(ticket: u64, goal: &str) -> Vec<Box<dyn Tool>> {
+    // The user's yes to a private order was for that sentence, not for the memory's notes.
+    let private = nyx_talk::secret(goal);
     let goal: Rc<str> = goal.into();
     TOOLS
         .iter()
+        .filter(|(name, ..)| !private || *name != "hafiza")
         .map(|&(name, class, about, status)| {
             Box::new(HubTool {
                 name,
@@ -736,6 +739,14 @@ mod tests {
                 assert_eq!(tool.untrusted(), outside, "{}", tool.name());
             }
         }
+    }
+
+    #[test]
+    fn the_plan_of_a_private_order_reads_no_notes() {
+        let notes = |goal: &str| tools(7, goal).iter().any(|t| t.name() == "hafiza");
+        assert!(notes("Bir İtalya gezisi planlar mısın?"));
+        assert!(!notes("Annemin mesajlarını okur musun?"));
+        assert_eq!(tools(7, "Annemin mesajları").len(), TOOLS.len() - 1);
     }
 
     #[test]

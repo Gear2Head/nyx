@@ -440,6 +440,8 @@ thread_local! {
     static SENT: RefCell<Option<Vec<Handed>>> = const { RefCell::new(None) };
     /// The turns that went with the questions of a talk.
     static TURNS: RefCell<Vec<Turns>> = const { RefCell::new(Vec::new()) };
+    /// Whether the newest sentence or plan handed over may ask back.
+    static MAY_ASK: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Signs a test in to a cloud that only counts what it is handed; see [`sent`].
@@ -461,7 +463,15 @@ pub fn sent_turns() -> Vec<Turns> {
     TURNS.take()
 }
 
+/// Whether the newest sentence or plan handed to the cloud may ask back.
+#[cfg(test)]
+pub fn may_ask() -> bool {
+    MAY_ASK.get()
+}
+
 fn put(job: Job) -> bool {
+    #[cfg(test)]
+    MAY_ASK.set(job.may_ask);
     #[cfg(test)]
     TURNS.with_borrow_mut(|turns| turns.extend(job.talk.clone()));
     #[cfg(test)]
