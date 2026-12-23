@@ -58,6 +58,8 @@ pub(crate) struct Entry {
 pub struct Finder {
     pub(crate) roots: Vec<PathBuf>,
     pub(crate) entries: Vec<Entry>,
+    /// Some entries were past [`MAX_ENTRIES`] and are not in it.
+    partial: bool,
     /// The folders asked for and when each was made, to see one come, go or be replaced.
     chosen: Vec<PathBuf>,
     made: Vec<Option<SystemTime>>,
@@ -95,6 +97,7 @@ impl Finder {
         let mut finder = Self {
             roots: kept,
             entries: Vec::new(),
+            partial: false,
             chosen: roots.to_vec(),
             made,
             stale,
@@ -110,6 +113,11 @@ impl Finder {
         self.roots.iter().any(|r| r == root)
     }
 
+    /// Whether the folders were too big to index whole, so nothing found may only mean unread.
+    pub fn partial(&self) -> bool {
+        self.partial
+    }
+
     /// Walks again if a name changed since the last time, and starts anew if a chosen folder
     /// came, went or was replaced, as its watch does not follow.
     pub fn refresh(&mut self) {
@@ -123,15 +131,16 @@ impl Finder {
     fn walk(&mut self) {
         let share = MAX_ENTRIES / self.roots.len().max(1);
         self.entries.clear();
+        self.partial = false;
         for (n, root) in self.roots.iter().enumerate() {
-            walk(n, root, share, &mut self.entries);
+            self.partial |= walk(n, root, share, &mut self.entries);
         }
     }
 }
 
 /// Adds `root` and at most `limit` entries below it. Links and junctions are not followed, and
-/// hidden, system and git-ignored entries are left out.
-fn walk(n: usize, root: &Path, limit: usize, entries: &mut Vec<Entry>) {
+/// hidden, system and git-ignored entries are left out. `true` when more were there.
+fn walk(n: usize, root: &Path, limit: usize, entries: &mut Vec<Entry>) -> bool {
     let mut folders: HashMap<PathBuf, usize> = HashMap::new();
     let walk = WalkBuilder::new(root)
         .max_depth(Some(MAX_DEPTH))
@@ -139,7 +148,10 @@ fn walk(n: usize, root: &Path, limit: usize, entries: &mut Vec<Entry>) {
         .filter_entry(|entry| entry.depth() == 0 || wanted(entry))
         .build();
     // An unreadable folder is left out; the rest is still worth having.
-    for entry in walk.flatten().take(limit) {
+    for (read, entry) in walk.flatten().enumerate() {
+        if read == limit {
+            return true;
+        }
         let path = entry.path();
         let Ok(rel) = path.strip_prefix(root) else {
             continue;
@@ -170,6 +182,7 @@ fn walk(n: usize, root: &Path, limit: usize, entries: &mut Vec<Entry>) {
             alias,
         });
     }
+    false
 }
 
 /// The Turkish name of a chosen folder called `name`, folded.

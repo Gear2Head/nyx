@@ -15,6 +15,8 @@ use nyx_paths::{Finder, Found, Hit, MAX_ROOTS, New, Opened, Want};
 use crate::command::Action;
 
 const NO_ROOTS: &str = "Dosya komutları için Ayarlar'dan bir klasör ekle.";
+/// Said when nothing was found in folders too big to read whole.
+const PARTLY: &str = "Klasör çok büyük, yalnızca bir kısmını arayabildim; bulamadım.";
 /// What a task hears instead of the question.
 const UNSURE_STEP: &str = "birden çok yer uyuyor; dosya_bul ile bakıp yerini tam yaz";
 
@@ -311,28 +313,36 @@ pub fn run(wish: Wish, ticket: u64) -> Result<String, String> {
         Err(question)
     };
     match wish {
-        Wish::Open(said, want) => match with_finder(|f| {
-            let mine = lock(&MADE);
-            match f.just_made(&said, want, &mine) {
-                Some(found) => found.map(Found::One),
-                None => Ok(f.find(&said, want)),
+        Wish::Open(said, want) => {
+            let (partial, found) = with_finder(|f| {
+                let mine = lock(&MADE);
+                let found = match f.just_made(&said, want, &mine) {
+                    Some(found) => found.map(Found::One),
+                    None => Ok(f.find(&said, want)),
+                };
+                (f.partial(), found)
+            })?;
+            match found.map_err(|why| missing(partial, why))? {
+                Found::Nothing => Err(missing(
+                    partial,
+                    &format!("«{}» eklediğin klasörlerde yok.", nyx_paths::subject(&said)),
+                )),
+                Found::One(hit) => finish(&hit, Then::Open, &label(&hit)),
+                Found::Unsure(hits) => unsure(hits, Then::Open),
             }
-        })?? {
-            Found::Nothing => Err(format!(
-                "«{}» eklediğin klasörlerde yok.",
-                nyx_paths::subject(&said)
-            )),
-            Found::One(hit) => finish(&hit, Then::Open, &label(&hit)),
-            Found::Unsure(hits) => unsure(hits, Then::Open),
-        },
+        }
         Wish::Create { said, folder } => {
-            let New { place, name } = with_finder(|f| f.place(&said, folder))?;
+            let (partial, New { place, name }) =
+                with_finder(|f| (f.partial(), f.place(&said, folder)))?;
             if name.is_empty() {
                 return Err("Adını da söyle: «masaüstünde raporlar klasörü oluştur» gibi.".into());
             }
             let then = Then::Create { name, folder };
             match place {
-                Found::Nothing => Err("Söylediğin yer eklediğin klasörlerde yok.".into()),
+                Found::Nothing => Err(missing(
+                    partial,
+                    "Söylediğin yer eklediğin klasörlerde yok.",
+                )),
                 Found::One(hit) => finish(&hit, then, &label(&hit)),
                 Found::Unsure(hits) => unsure(hits, then),
             }
@@ -356,11 +366,17 @@ pub fn choice(ticket: u64) -> Option<Choice> {
 
 /// The paths that fit `said` best, for the planner; names only, from the chosen folder on.
 pub fn look_up(said: &str) -> Result<String, String> {
-    Ok(match with_finder(|f| f.find(said, Want::Any))? {
-        Found::Nothing => "Böyle bir dosya ya da klasör yok.".to_owned(),
+    let (partial, found) = with_finder(|f| (f.partial(), f.find(said, Want::Any)))?;
+    Ok(match found {
+        Found::Nothing => missing(partial, "Böyle bir dosya ya da klasör yok."),
         Found::One(hit) => hit.label(),
         Found::Unsure(hits) => hits.iter().map(Hit::label).collect::<Vec<_>>().join("; "),
     })
+}
+
+/// `why` nothing was found, unless not all was looked through.
+fn missing(partial: bool, why: &str) -> String {
+    if partial { PARTLY } else { why }.to_owned()
 }
 
 fn with_finder<R>(f: impl FnOnce(&Finder) -> R) -> Result<R, String> {
@@ -455,6 +471,12 @@ pub fn action(intent: &str, said: String) -> Option<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_cut_index_blames_the_folder_s_size() {
+        assert_eq!(missing(false, "yok"), "yok");
+        assert_eq!(missing(true, "yok"), PARTLY);
+    }
 
     /// One test, as the folders are one choice for the whole program.
     #[test]
