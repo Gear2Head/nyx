@@ -3085,6 +3085,7 @@ dependencies = [
  "nyx-kubra",
  "nyx-light",
  "nyx-mate",
+ "nyx-mcp",
  "nyx-memory",
  "nyx-paths",
  "nyx-spotify",
@@ -3180,6 +3181,17 @@ dependencies = [
  "serde_json",
  "slint",
  "slint-build",
+]
+
+[[package]]
+name = "nyx-mcp"
+version = "0.1.0"
+dependencies = [
+ "nyx-agent",
+ "nyx-voice",
+ "serde",
+ "serde_json",
+ "windows 0.101.0",
 ]
 
 [[package]]

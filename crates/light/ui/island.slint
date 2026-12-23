@@ -175,14 +175,15 @@ export global Island {
     callback mute-app(int);
     // 0 to 1 of the track.
     callback seek(float);
-    // The approval sheet of Kübra or the screen agent: who asks, what will run, how far "Onayla" is
-    // held (0 to 1), the seconds before it denies or, in a countdown, before the shutdown, and the
-    // keyboard's button: 0 "İptal".
+    // The approval sheet of Kübra, the screen agent or the user's own tools: who asks, what will
+    // run, how far "Onayla" is held (0 to 1), the seconds before it denies or, in a countdown,
+    // before the shutdown, and the keyboard's button: 0 "İptal".
     in property <string> ask-title: "KÜBRA · ONAY";
     in property <string> ask-text;
     in property <float> ask-held;
     in property <int> ask-left;
     in property <bool> ask-countdown;
+    in property <bool> ask-tall;
     in property <int> ask-focus;
     callback ask-press();
     callback ask-release();
@@ -1464,8 +1465,10 @@ component Live {
 // Kübra asks before anything runs. "İptal" is the default; "Onayla" counts only while held, and
 // voice can only cancel. In the countdown before a shutdown or restart only "İptal" is left.
 component Ask {
+    // The room of the text: two lines, or seven for a call of the user's own tools.
+    property <length> room: Island.ask-tall ? 126px : 34px;
     width: 420px;
-    height: 112px;
+    height: root.room + 78px;
     accessible-role: groupbox;
     accessible-label: Island.ask-title;
     Mono {
@@ -1490,7 +1493,7 @@ component Ask {
         x: 20px;
         y: 32px;
         width: 380px;
-        height: 34px;
+        height: root.room;
         text: Island.ask-text;
         color: Ink.text;
         font-size: 12px;
@@ -1502,7 +1505,7 @@ component Ask {
     }
     Rectangle {
         x: Island.ask-countdown ? 300px : 192px;
-        y: 72px;
+        y: root.room + 38px;
         width: 100px;
         height: 28px;
         border-radius: 8px;
@@ -1527,7 +1530,7 @@ component Ask {
     }
     if !Island.ask-countdown: Rectangle {
         x: 300px;
-        y: 72px;
+        y: root.room + 38px;
         width: 100px;
         height: 28px;
         border-radius: 8px;

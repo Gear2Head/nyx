@@ -4,6 +4,7 @@
 //! ones are the file, light, screen brightness, media and volume commands, each checked through
 //! [`guess::checked`] like any model's answer, held to the plan made before a title, a note or a
 //! file name was read, and run by [`command::run`] on the main thread, as a spoken one is.
+//! The user's own tools join them, see [`crate::mcp`].
 //! Kübra, screen tasks and shutdown are listed as forbidden and never run. A new sentence, "dur"
 //! or the listen button stops a task between steps.
 
@@ -266,7 +267,7 @@ pub fn end(ticket: u64) {
     }
 }
 
-fn live(ticket: u64) -> bool {
+pub(crate) fn live(ticket: u64) -> bool {
     ticket != 0 && LIVE.load(Ordering::SeqCst) == ticket
 }
 
@@ -299,6 +300,15 @@ pub fn run(
 ) -> End {
     let cancel = || !live(ticket) || waiting();
     let mut tools = tools(ticket, goal);
+    let started = Instant::now();
+    let own = crate::mcp::tools(ticket, goal);
+    let mut limits = Limits::default();
+    if !own.tools.is_empty() {
+        // The time the user takes to approve a call counts too.
+        limits.budget += crate::mcp::WAIT;
+        tools.extend(own.tools);
+    }
+    limits.budget = limits.budget.saturating_sub(started.elapsed());
     let mut model = Cloud {
         provider,
         schema: nyx_agent::schema(&tools),
@@ -307,10 +317,10 @@ pub fn run(
     let task = Task {
         goal,
         may_ask,
-        limits: Limits::default(),
+        limits,
         cancel: &cancel,
     };
-    nyx_agent::run(&task, &mut tools, &mut model, &mut |line| {
+    let end = nyx_agent::run(&task, &mut tools, &mut model, &mut |line| {
         let line = line.to_owned();
         // Fails only while the app quits.
         let _ = slint::invoke_from_event_loop(move || {
@@ -318,7 +328,21 @@ pub fn run(
                 crate::voice::show(NyxState::Thinking, &line, false);
             }
         });
-    })
+    });
+    without(end, &own.missed)
+}
+
+/// `end` with the user's own tools it had to do without.
+fn without(end: End, missed: &[String]) -> End {
+    if missed.is_empty() {
+        return end;
+    }
+    let add = |said: String| format!("{said} Kullanılamadı: {}.", missed.join(", "));
+    match end {
+        End::Done(answer) => End::Done(add(answer)),
+        End::Failed(why) => End::Failed(add(why)),
+        end => end,
+    }
 }
 
 /// The cloud model, one short prompt a round.
@@ -736,6 +760,18 @@ mod tests {
                 assert_eq!(tool.untrusted(), outside, "{}", tool.name());
             }
         }
+    }
+
+    #[test]
+    fn the_answer_names_the_tools_a_task_did_without() {
+        let missed = ["takvim".to_owned(), "posta".to_owned()];
+        let done = || End::Done("Işığı kapattım.".into());
+        assert_eq!(without(done(), &[]), done());
+        assert_eq!(
+            without(done(), &missed),
+            End::Done("Işığı kapattım. Kullanılamadı: takvim, posta.".into())
+        );
+        assert_eq!(without(End::Cancelled, &missed), End::Cancelled);
     }
 
     #[test]
