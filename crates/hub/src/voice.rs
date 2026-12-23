@@ -154,6 +154,8 @@ struct Speech {
     playing: bool,
     /// What the engine last said it does.
     heard: Option<State>,
+    /// A sentence is being transcribed and its words have not come yet.
+    transcribing: bool,
     /// What Nyx shows.
     mood: Option<NyxState>,
     /// That is only the line of a screen task, with no answer still being found under it.
@@ -836,6 +838,7 @@ fn heard(generation: u64, event: Event) {
             });
             let ignoring = with(|s| {
                 s.heard = Some(state);
+                s.transcribing = state == State::Processing;
                 if state == State::Idle {
                     s.echo = false;
                     s.kubra = false;
@@ -882,6 +885,7 @@ fn heard(generation: u64, event: Event) {
             }
         }
         Event::Utterance { text, by, .. } => {
+            with(|s| s.transcribing = false);
             // A code or a cancel for Kübra is hers alone: never shown, repeated or kept.
             if crate::kubra::wants_speech() {
                 return crate::kubra::spoken(text);
@@ -2472,7 +2476,8 @@ fn wait_for_question(ticks: u32, mut quiet: Option<u32>) {
         return;
     }
     // The user began to speak before she asked: their sentence is not cut either.
-    let spoken_over = with(|s| s.heard == Some(State::Listening) && !s.ignoring && !s.echo);
+    let spoken_over =
+        with(|s| (s.heard == Some(State::Listening) || s.transcribing) && !s.ignoring && !s.echo);
     if spoken_over || kubra_waits() {
         return end_dialog();
     }
@@ -4162,6 +4167,14 @@ pub(crate) mod tests {
             ask();
             assert!(!waits(), "no listen cuts what is being said");
             heard(0, Event::State(State::Processing));
+            heard(0, by_hotkey("saat kaç"));
+            assert_eq!(mood(), Some(NyxState::Happy));
+            // Or once it is let go and its words are not here yet.
+            reset();
+            heard(0, Event::State(State::Listening));
+            heard(0, Event::State(State::Processing));
+            ask();
+            assert!(!waits(), "no listen follows what is being transcribed");
             heard(0, by_hotkey("saat kaç"));
             assert_eq!(mood(), Some(NyxState::Happy));
         }
