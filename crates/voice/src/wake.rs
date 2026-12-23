@@ -60,10 +60,14 @@ pub fn hears(word: WakeWord, recognition: &Recognition) -> bool {
 /// Whether free decoding of a Nyx hit's span, `from` to `to` seconds, backs it. The small model
 /// has no "Nyx", so it writes her name as an n-word and a "ks" ("neyi eksik") or as words it is
 /// unsure of ("müzik" at 0.27); plain speech the wake grammar forced into "ni x" comes out as
-/// sure words ("müziği durdur" at 0.99).
+/// sure words ("müziği durdur" at 0.99). Unclear talk in the room is unsure all along, so unsure
+/// words back a hit only where an utterance begins.
 pub fn sounds_like_nyx(heard: &[Word], from: f64, to: f64) -> bool {
     // Measured on the fixtures: her name 0.17 to 0.27 when unspelled, forced speech 0.99.
     const UNSURE: f32 = 0.5;
+    // Seconds before her name at which nobody spoke yet; a "hey" is shorter. Measured on made
+    // speech: it keeps "hey Nyx" and drops most hits inside a sentence.
+    const LEAD: f64 = 0.4;
     let over: Vec<&Word> = heard
         .iter()
         .filter(|word| word.end > from && word.start < to && word.word != "[unk]")
@@ -82,8 +86,13 @@ pub fn sounds_like_nyx(heard: &[Word], from: f64, to: f64) -> bool {
     } else {
         inside
     };
+    let speaking = |at: f64| {
+        heard
+            .iter()
+            .any(|word| word.start <= at && word.end > at && word.word != "[unk]")
+    };
     (first.word.starts_with('n') && (joined.contains("ks") || joined.contains('x')))
-        || judged.iter().all(|word| word.confidence < UNSURE)
+        || (judged.iter().all(|word| word.confidence < UNSURE) && !speaking(from - LEAD))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -370,12 +379,12 @@ mod tests {
         // A span straddling two sure words, neither mostly inside it, is sure speech; two unsure ones are not.
         let straddled = |confidence| {
             heard(&[
-                ("bunu", confidence, 0.0, 1.0),
-                ("kapat", confidence, 1.0, 2.0),
+                ("bunu", confidence, 0.4, 1.0),
+                ("kapat", confidence, 1.0, 1.6),
             ])
         };
-        assert!(!sounds_like_nyx(&straddled(0.99), 0.6, 1.4));
-        assert!(sounds_like_nyx(&straddled(0.2), 0.6, 1.4));
+        assert!(!sounds_like_nyx(&straddled(0.99), 0.75, 1.25));
+        assert!(sounds_like_nyx(&straddled(0.2), 0.75, 1.25));
         // Words outside the span, or nothing heard at all, back nothing.
         assert!(!sounds_like_nyx(
             &heard(&[("müzik", 0.27, 0.0, 0.5)]),
@@ -388,6 +397,18 @@ mod tests {
             1.0
         ));
         assert!(!sounds_like_nyx(&[], 0.0, 1.0));
+        // Unsure words inside a sentence are unclear talk; her name spelled out counts there too.
+        let after = |before: (&str, f32, f64, f64), name: &[(&str, f32, f64, f64)]| {
+            sounds_like_nyx(&heard(&[&[before], name].concat()), 1.0, 1.4)
+        };
+        let unsure = [("mis", 0.2, 1.0, 1.4)];
+        let spelled = [("neyi", 0.6, 1.0, 1.2), ("eksik", 0.5, 1.2, 1.5)];
+        assert!(!after(("konuşuruz", 1.0, 0.4, 0.94), &unsure));
+        assert!(!after(("yumruk", 0.2, 0.4, 0.94), &unsure));
+        assert!(after(("konuşuruz", 1.0, 0.4, 0.94), &spelled));
+        // "Hey Nyx", whose "hey" it writes as "bir", and her name after a pause.
+        assert!(after(("bir", 0.44, 0.64, 0.79), &unsure));
+        assert!(after(("canım", 0.94, 0.27, 0.57), &unsure));
     }
 
     #[test]
