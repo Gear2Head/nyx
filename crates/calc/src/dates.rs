@@ -226,6 +226,13 @@ pub(crate) fn numbered(phrase: &str) -> Option<Named> {
         let month = match month {
             // "birinde" is "in one of them".
             [] if before.is_empty() && !stem.bytes().all(|b| b.is_ascii_digit()) => return None,
+            // "5'i" without its month is a clock or a share, not "the 5th".
+            [] if !["na", "ne", "nda", "nde", "ndan", "nden", "ndaki", "ndeki"]
+                .iter()
+                .any(|end| last.ends_with(end)) =>
+            {
+                return None;
+            }
             [] | [Word("ayin")] => return Some(Named(Said::Nth(day))),
             [Word(month)] | [Word(month), Word("ayinin")] => month_of(month)?,
             _ => return None,
@@ -844,6 +851,9 @@ mod tests {
             "ayın 9999999999'unda",
             "birinde",
             "altısında",
+            "5'i",
+            "50'si",
+            "3'ün",
             "29'da",
             "8'de",
             "ayın 29'unda hava",

@@ -214,8 +214,14 @@ fn day(words: &[Word]) -> When {
         _ => None,
     });
     if let Some((i, date)) = dates.next() {
+        // "bayramın 2. günü" is not its first.
+        let counted = said.windows(2).any(|w| {
+            let count = !w[0].is_empty() && (number(w[0]) || listed(NUMBERS, w[0]));
+            count && ["gun", "gunu", "gunde"].contains(&w[1])
+        });
         // Not the days up to it, the day before or after it, a later month's or a second one.
         let alone = next(i) != "kadar"
+            && !counted
             && !has(EVES)
             && !has("ertesi")
             && !(i > 0 && said[i - 1] == "obur")
@@ -397,7 +403,9 @@ fn date(sentence: &str, before: &[&str], words: &[&str]) -> Option<(Option<Named
             Some((Some(day(last).or_else(|| day(year?))?), n))
         })
     };
-    let (date, taken) = numeric(sentence, before, words).or_else(said)?;
+    // "saat 8'inde" is a clock.
+    let clock = before.last().is_some_and(|w| fold(w) == "saat");
+    let (date, taken) = numeric(sentence, before, words).or_else(|| said().filter(|_| !clock))?;
     // "yılbaşından sonra" is another day.
     let last = words[taken - 1].to_lowercase();
     let from = ["dan", "den", "tan", "ten"]
@@ -1468,6 +1476,12 @@ mod tests {
             // February has none.
             ("ayın 30'unda hava nasıl", january + 1, TOO_FAR),
             ("29 Aralık'ın ertesi günü hava nasıl", wednesday, TOO_FAR),
+            // A day counted from a named one is not that one.
+            ("Kurban Bayramı'nın 2. günü hava nasıl", 20_948, TOO_FAR),
+            ("yılbaşı 3. günü hava nasıl", wednesday, TOO_FAR),
+            // A clock or a share is no day of the month.
+            ("saat 5'i 10 geçe hava nasıl", wednesday, "şu an"),
+            ("saat 8'inde hava nasıl", wednesday, "şu an"),
         ] {
             let ask = ask(sentence).expect(sentence);
             assert_eq!(ask.city, None, "{sentence}");
