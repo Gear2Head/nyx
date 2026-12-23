@@ -9,7 +9,8 @@
 pub mod win;
 
 use std::{
-    fmt, fs,
+    fmt,
+    fs::{self, File},
     io::{self, Read, Write},
     net::{TcpListener, TcpStream},
     path::PathBuf,
@@ -117,8 +118,15 @@ fn save(tokens: &Tokens) -> Result<(), String> {
     }
     let plain = serde_json::to_vec(tokens).map_err(|e| e.to_string())?;
     let part = path.with_extension("bin.part");
-    fs::write(&part, win::protect(&plain)?).map_err(|e| e.to_string())?;
-    fs::rename(&part, &path).map_err(|e| e.to_string())
+    let sealed = win::protect(&plain)?;
+    File::create(&part)
+        .and_then(|mut new| {
+            new.write_all(&sealed)?;
+            // Else a power cut could leave an empty file, and the old refresh token may be spent.
+            new.sync_all()
+        })
+        .and_then(|()| fs::rename(&part, &path))
+        .map_err(|e| e.to_string())
 }
 
 fn with_state<R>(f: impl FnOnce(&mut Option<Tokens>) -> R) -> R {

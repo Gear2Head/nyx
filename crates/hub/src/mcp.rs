@@ -109,14 +109,8 @@ fn read(file: &Path) -> Result<Vec<Slot>, String> {
         .map_err(|e| format!("satır {}, sütun {} bozuk", e.line(), e.column()))
 }
 
-/// Writes a whole new file first, so a broken-off save keeps the old one.
 fn replace(file: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(folder) = file.parent() {
-        fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-    }
-    let part = file.with_extension("part");
-    fs::write(&part, bytes).map_err(|e| e.to_string())?;
-    fs::rename(&part, file).map_err(|e| e.to_string())
+    lantern_core::store::write_atomic(file, bytes).map_err(|e| e.to_string())
 }
 
 /// The user's list and why it could not be read, read again once the file changed.

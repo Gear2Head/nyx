@@ -1,6 +1,10 @@
 //! The clipboard choices kept on disk. The history itself never is.
 
-use std::{fs, io, path::Path};
+use std::{
+    fs::{self, File},
+    io::{self, Write},
+    path::Path,
+};
 
 /// Password managers and the Windows password prompt.
 pub const DEFAULT_EXCLUDE: [&str; 5] = [
@@ -100,13 +104,17 @@ impl Prefs {
         }
     }
 
-    /// Writes a whole new file first, so a broken-off save keeps the old one.
+    /// Writes a whole new file first and has it on the disk, so neither a broken-off save nor a
+    /// power cut costs the old one.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
         }
         let part = path.with_extension("json.part");
-        fs::write(&part, serde_json::to_vec_pretty(self)?)?;
+        let mut file = File::create(&part)?;
+        file.write_all(&serde_json::to_vec_pretty(self)?)?;
+        file.sync_all()?;
+        drop(file);
         fs::rename(&part, path)
     }
 }

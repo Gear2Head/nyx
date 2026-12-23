@@ -3,9 +3,12 @@
 use std::{
     cell::Cell,
     collections::BTreeMap,
-    fs, io,
+    fs::{self, File},
+    io,
     path::{Path, PathBuf},
 };
+
+use lantern_core::store::write_atomic;
 
 pub enum Source {
     /// Given with `--settings`; nothing is imported.
@@ -161,21 +164,16 @@ impl HubPrefs {
         }
     }
 
-    /// Writes a whole new file first, so a broken-off save keeps the old one. A broken file is
-    /// kept as `hub.json.bad` before it is replaced, as the choices in it were never loaded.
+    /// A broken file is kept as `hub.json.bad` before it is replaced, as the choices in it were
+    /// never loaded. Waits for the disk, so only for what the user changes or a few times a day.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         if let Some(why) = &self.unread {
             return Err(io::Error::other(format!("hub.json okunamadı: {why}")));
         }
-        if let Some(folder) = path.parent() {
-            fs::create_dir_all(folder)?;
-        }
         if fs::read(path).is_ok_and(|old| serde_json::from_slice::<Self>(&old).is_err()) {
             fs::copy(path, path.with_extension("json.bad"))?;
         }
-        let part = path.with_extension("json.part");
-        fs::write(&part, serde_json::to_vec_pretty(self)?)?;
-        fs::rename(&part, path)
+        write_atomic(path, &serde_json::to_vec_pretty(self)?)
     }
 }
 
@@ -255,8 +253,14 @@ fn import_lantern(nyx: &Path, lantern: &Path) -> Result<Prepared, String> {
     }
     // The settings file comes last, so a copy that breaks off is tried again next time.
     let part = nyx.join("settings.json.import");
-    fs::copy(&old, &part)
-        .and_then(|_| fs::rename(&part, &file))
+    File::open(&old)
+        .and_then(|mut old| {
+            let mut new = File::create(&part)?;
+            io::copy(&mut old, &mut new)?;
+            // Else a power cut could leave an empty file, and the copy is never tried again.
+            new.sync_all()
+        })
+        .and_then(|()| fs::rename(&part, &file))
         .map_err(|e| {
             format!(
                 "Lantern'in ayarları kopyalanamadı: {e}\n\nAyar dosyasını kullanan başka program varsa kapat ve Nyx'i yeniden aç. Lantern'in dosyaları değişmedi."

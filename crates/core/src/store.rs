@@ -392,7 +392,9 @@ fn backup(path: &Path) -> io::Result<()> {
     fs::copy(path, path.with_extension("json.bak")).map(|_| ())
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Writes a whole new file and has it on the disk before it replaces `path`, so neither a broken-off
+/// save nor a power cut costs the old one. The folder is made if it is not there.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if bytes.len() as u64 > MAX_FILE {
         return Err(io::Error::other("settings are too large"));
     }

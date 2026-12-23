@@ -513,8 +513,13 @@ fn amend(dir: &Path, time: u64, text: &str, fixed: &str) -> io::Result<()> {
         });
         if found.is_some() {
             let new = dir.join(format!("{name}.new"));
-            let written =
-                fs::write(&new, lines.join("\n") + "\n").and_then(|()| fs::rename(&new, path));
+            let written = File::create(&new)
+                .and_then(|mut file| {
+                    file.write_all((lines.join("\n") + "\n").as_bytes())?;
+                    // Else a power cut could leave an empty file in place of every entry.
+                    file.sync_all()
+                })
+                .and_then(|()| fs::rename(&new, path));
             if written.is_err() {
                 let _ = fs::remove_file(&new);
             }

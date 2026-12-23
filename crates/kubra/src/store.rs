@@ -2,7 +2,8 @@
 //! the wrong-code guard. A missing or broken file reads as off with no code.
 
 use std::{
-    fs, io,
+    fs::{self, File},
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -51,7 +52,8 @@ impl Config {
         }
     }
 
-    /// Writes a whole new file first, so a broken-off save keeps the old one.
+    /// Writes a whole new file first and has it on the disk, so neither a broken-off save nor a
+    /// power cut costs the old one.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         if let Some(Lost::Unread(why)) = &self.lost {
             return Err(io::Error::other(format!("kubra.json okunamadı: {why}")));
@@ -63,7 +65,10 @@ impl Config {
             fs::copy(path, path.with_extension("json.bad"))?;
         }
         let part = path.with_extension("json.part");
-        fs::write(&part, serde_json::to_vec_pretty(self)?)?;
+        let mut file = File::create(&part)?;
+        file.write_all(&serde_json::to_vec_pretty(self)?)?;
+        file.sync_all()?;
+        drop(file);
         fs::rename(&part, path)
     }
 }
