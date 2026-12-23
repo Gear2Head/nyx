@@ -3,6 +3,7 @@
 
 #![windows_subsystem = "windows"]
 
+mod calc;
 mod cloud;
 mod command;
 mod commands_log;
