@@ -3,6 +3,7 @@
 //! rests on it. It never takes the focus, steps aside for full-screen windows and reads numbers
 //! only while they show.
 
+mod access;
 pub mod clock;
 mod front;
 mod girl;
@@ -232,6 +233,8 @@ thread_local! {
     static VOLUME_NOTED: Cell<bool> = const { Cell::new(false) };
     /// The hub's Medya page shows the mixer, so the apps are read while the island's is closed.
     static HUB_APPS: Cell<bool> = const { Cell::new(false) };
+    /// What Nyx's voice says for the pill's line, see [`aloud`].
+    static ALOUD: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 /// Lets the hub read what the island knows and press its buttons; `None` while it is off.
@@ -673,9 +676,55 @@ fn index(view: IslandState) -> i32 {
     }
 }
 
+/// Makes the screen reader's text from what the island shows now.
+fn tell(live: &Live) {
+    let island = live.window.global::<Island>();
+    let (title, artist) = (island.get_title(), island.get_artist());
+    let (ask_title, ask_text) = (island.get_ask_title(), island.get_ask_text());
+    let line = mate::cut(&island.get_line(), mate::MAX_REPLY);
+    let parts = access::Parts::of(&access::State {
+        // Hidden for a full-screen app, it shows nothing.
+        view: if front::covered() {
+            IslandState::Notch
+        } else {
+            view(live)
+        },
+        busy: island.get_nyx() != NyxState::Idle,
+        line: &line,
+        media: island.get_media(),
+        title: &title,
+        artist: &artist,
+        playing: island.get_playing(),
+        hud_kind: island.get_hud_kind(),
+        hud_level: island.get_hud_level(),
+        hud_muted: island.get_hud_muted(),
+        ask_title: &ask_title,
+        ask_text: &ask_text,
+        countdown: island.get_ask_countdown(),
+        focus: island.get_ask_focus(),
+    });
+    // A copy: raising the notification may let other messages in, and her voice with them.
+    live.layered.tell(&parts, &ALOUD.with_borrow(Clone::clone));
+}
+
+/// Nyx's voice says `line`, after what it says already when `after`: a screen reader is not to
+/// say it over her.
+pub fn aloud(line: &str, after: bool) {
+    ALOUD.with_borrow_mut(|aloud| {
+        if !after {
+            aloud.clear();
+        }
+        aloud.push_str(&access::bare(line));
+    });
+}
+
 /// What the window reports; answers whether frames should keep coming.
 fn on_event(event: Event) -> bool {
     let Some(live) = live() else { return false };
+    if event == Event::Tell {
+        tell(&live);
+        return false;
+    }
     // The sheet takes the keys, and the pointer acts only on its buttons.
     if live.rest.get().view() == IslandState::Sheet {
         match event {
@@ -696,7 +745,7 @@ fn on_event(event: Event) -> bool {
     }
     let input = match event {
         Event::Frame => return frame(&live),
-        Event::Key(_) => return false,
+        Event::Key(_) | Event::Tell => return false,
         Event::Move { x, y } => Input::Move {
             x,
             y,
@@ -822,6 +871,7 @@ fn ready(width: f32, target: f32) -> bool {
 /// Starts the shape towards the panel, or back to what rests.
 fn fold(live: &Live, open: bool) {
     debug_assert_eq!(live.hover.get().state() == IslandState::Panel, open);
+    live.layered.changed();
     live.dwell.stop();
     live.linger.stop();
     live.free.stop();
@@ -882,6 +932,7 @@ fn fold(live: &Live, open: bool) {
 
 /// The closed island changed what it shows: the bar came or went, or a peek.
 fn rest_changed(live: &Live) {
+    live.layered.changed();
     let target = live.rest.get().view();
     let island = live.window.global::<Island>();
     // The panel lands on the new rest when it closes; so does a fade that is running.
@@ -1427,7 +1478,9 @@ pub fn voice(state: NyxState, line: &str) {
         });
         island.set_line(line.into());
         // Gone idle, the pill keeps its words while it fades out.
-        if state != NyxState::Idle {
+        if state == NyxState::Idle {
+            ALOUD.with_borrow_mut(String::clear);
+        } else {
             let mut line = mate::cut(line, mate::MAX_REPLY);
             // The pill's moving dots stand for these.
             if state == NyxState::Thinking && line.ends_with('…') {
@@ -1529,6 +1582,10 @@ pub fn sheet_shows(held: f32, left: u64, focus: i32) {
         if !island.get_ask_countdown() && !crate::hold::guarded() && !text.starts_with(UNGUARDED) {
             // First, so a long question's elided end cannot hide it.
             island.set_ask_text(format!("{UNGUARDED}\n{text}").into());
+            live.layered.changed();
+        }
+        if island.get_ask_focus() != focus {
+            live.layered.changed();
         }
         island.set_ask_held(held);
         island.set_ask_left(left.min(99) as i32);
@@ -1746,6 +1803,19 @@ fn dpi(monitor: HMONITOR) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_she_says_aloud_is_kept_from_the_screen_reader() {
+        let aloud = || ALOUD.with_borrow(Clone::clone);
+        crate::speech::say("Sessiz.");
+        assert_eq!(aloud(), "", "without a voice the screen reader says it");
+        crate::speech::tests::mute(false);
+        crate::speech::say("Saat üç.");
+        crate::speech::add("Hava güzel.");
+        assert_eq!(aloud(), "SaatüçHavagüzel");
+        crate::speech::say("Tamam.");
+        assert_eq!(aloud(), "Tamam");
+    }
 
     #[test]
     fn the_strip_widens_the_notch_but_not_the_panel() {

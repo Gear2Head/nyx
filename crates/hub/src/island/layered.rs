@@ -3,7 +3,7 @@
 //! through. Only the part the shape covers is put on screen.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::{Rc, Weak},
     sync::{
         Arc, Condvar, Mutex,
@@ -35,6 +35,7 @@ use windows::{
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
+            Accessibility::UiaRootObjectId,
             Input::KeyboardAndMouse::{
                 MOD_ALT, MOD_NOREPEAT, MOD_WIN, RegisterHotKey, ReleaseCapture, SetCapture,
                 TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, UnregisterHotKey, VK_ESCAPE,
@@ -54,6 +55,8 @@ use windows::{
     },
     core::w,
 };
+
+use super::access::{Access, Parts};
 
 /// The largest box the island ever shows, in DIP: the 840 × 204 panel with its details, its two
 /// 12 shoulders and 20 of shadow on each side and 26 under it, so the 18 blur ends inside. The bitmap lives as long as the
@@ -81,6 +84,9 @@ const WM_APP_PAINT: u32 = WM_APP + 1;
 const WM_APP_FRAME: u32 = WM_APP + 2;
 /// The press ended without a release: the pointer leaves Slint, outside of its own calls.
 const WM_APP_EXIT: u32 = WM_APP + 3;
+/// What the island shows changed, so its screen reader text is made again.
+const WM_APP_TELL: u32 = WM_APP + 4;
+const WM_GETOBJECT: u32 = 0x003D;
 const WM_CANCELMODE: u32 = 0x001F;
 const WM_CAPTURECHANGED: u32 = 0x0215;
 const HOTKEY_TOGGLE: i32 = 1;
@@ -106,6 +112,8 @@ pub enum Event {
     Key(u16),
     /// Monitors, their order or their scale changed.
     Display,
+    /// What the island shows changed since the screen reader was told.
+    Tell,
 }
 
 /// The bitmap's size in physical pixels, for a scale, never above [`MAX_BOX`] at [`MAX_SCALE`].
@@ -338,6 +346,9 @@ pub struct Layered {
     toggle_key: bool,
     escape_key: Cell<bool>,
     sheet_keys: Cell<bool>,
+    /// What a screen reader gets; the desktop mate's window has none.
+    access: OnceCell<Access>,
+    tell_posted: Cell<bool>,
     pump: Pump,
 }
 
@@ -349,7 +360,32 @@ impl Layered {
         origin: (i32, i32),
         events: fn(Event) -> bool,
     ) -> Result<Rc<Self>, String> {
-        Self::make(scale, origin, MAX_BOX, true, events)
+        let island = Self::make(scale, origin, MAX_BOX, true, events)?;
+        island.readable();
+        Ok(island)
+    }
+
+    fn readable(&self) {
+        self.access.get_or_init(|| Access::new(self.hwnd));
+    }
+
+    /// Asks for one [`Event::Tell`] once the running change is through.
+    pub fn changed(&self) {
+        if self.access.get().is_none() || self.tell_posted.replace(true) {
+            return;
+        }
+        // SAFETY: posting to this thread's own window.
+        let posted = unsafe { PostMessageW(Some(self.hwnd), WM_APP_TELL, WPARAM(0), LPARAM(0)) };
+        if posted.is_err() {
+            self.tell_posted.set(false);
+        }
+    }
+
+    /// Hands the screen reader what the island shows; `aloud` is what Nyx's voice says.
+    pub fn tell(&self, parts: &Parts, aloud: &str) {
+        if let Some(access) = self.access.get() {
+            access.tell(parts, aloud);
+        }
     }
 
     /// The desktop mate's window: `dip` large and without the island's keys.
@@ -411,6 +447,8 @@ impl Layered {
             toggle_key,
             escape_key: Cell::new(false),
             sheet_keys: Cell::new(false),
+            access: OnceCell::new(),
+            tell_posted: Cell::new(false),
             pump,
         });
         // SAFETY: the box lives until `drop` clears this slot before destroying the window.
@@ -683,6 +721,14 @@ impl Layered {
         };
         match message {
             WM_APP_PAINT => self.paint(),
+            WM_APP_TELL => {
+                self.tell_posted.set(false);
+                (self.events)(Event::Tell);
+            }
+            // Only the window's root; the other ids are Windows' own.
+            WM_GETOBJECT if lparam.0 as i32 == UiaRootObjectId => {
+                return Some(self.access.get()?.object(wparam, lparam));
+            }
             WM_APP_FRAME => {
                 self.pump.pending.store(false, Ordering::Release);
                 slint::platform::update_timers_and_animations();
@@ -788,6 +834,8 @@ impl Layered {
 impl Drop for Layered {
     fn drop(&mut self) {
         self.release();
+        // Disconnects while the window still lives.
+        self.access.take();
         // SAFETY: the window belongs to this thread. The slot is cleared first, so the messages
         // sent while it is destroyed never reach the box freed after.
         unsafe {
@@ -926,5 +974,84 @@ mod tests {
         });
         assert_eq!(pixel.a, 255);
         assert_eq!(pixel.r, 104, "10 kept at 127/255, plus 100");
+    }
+
+    #[test]
+    fn a_ui_automation_client_reads_the_window_and_finds_nothing_to_press() {
+        use windows::Win32::{
+            System::Com::{
+                CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+                CoUninitialize,
+            },
+            UI::{
+                Accessibility::{
+                    CUIAutomation, IUIAutomation, UIA_FullDescriptionPropertyId,
+                    UIA_InvokePatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+                },
+                WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW},
+            },
+        };
+
+        // Never shown, off the screen, and without the island's hotkey.
+        let window = Layered::mate(1.0, (-4000, -4000), (8.0, 8.0), |_| false).unwrap();
+        window.readable();
+        let state = crate::island::access::State {
+            view: crate::island::hover::IslandState::Live,
+            busy: true,
+            line: "Dinliyorum…",
+            media: false,
+            title: "",
+            artist: "",
+            playing: false,
+            hud_kind: 0,
+            hud_level: 0,
+            hud_muted: false,
+            ask_title: "",
+            ask_text: "",
+            countdown: false,
+            focus: 0,
+        };
+        window.tell(&Parts::of(&state), "");
+
+        let hwnd = window.hwnd.0 as isize;
+        let client = std::thread::spawn(move || -> windows::core::Result<_> {
+            // SAFETY: COM is started and ended on this thread, around every object made with it.
+            unsafe {
+                CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+                let read = (|| {
+                    let automation: IUIAutomation =
+                        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+                    let element = automation.ElementFromHandle(HWND(hwnd as *mut _))?;
+                    let described =
+                        element.GetCurrentPropertyValue(UIA_FullDescriptionPropertyId)?;
+                    let patterns = [UIA_InvokePatternId, UIA_TogglePatternId, UIA_ValuePatternId]
+                        .map(|id| element.GetCurrentPattern(id).is_ok());
+                    Ok((
+                        String::try_from(&element.CurrentName()?)?,
+                        String::try_from(&element.CurrentHelpText()?)?,
+                        String::try_from(&windows::core::BSTR::try_from(&described)?)?,
+                        patterns,
+                    ))
+                })();
+                CoUninitialize();
+                read
+            }
+        });
+        // The window's thread answers the client's messages meanwhile.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !client.is_finished() {
+            assert!(Instant::now() < deadline, "the client got no answer");
+            let mut message = MSG::default();
+            // SAFETY: `message` is a live local.
+            while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+                unsafe { DispatchMessageW(&message) };
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (name, help, described, patterns) = client.join().unwrap().unwrap();
+        assert_eq!(name, "Nyx");
+        assert_eq!(help, "Dinliyorum…");
+        assert_eq!(described, "Dinliyorum…");
+        assert_eq!(patterns, [false; 3]);
     }
 }

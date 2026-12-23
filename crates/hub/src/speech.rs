@@ -125,14 +125,19 @@ pub fn end() {
 
 /// Says `line` unless spoken replies are off, instead of what is being said.
 pub fn say(line: &str) {
-    with(|s| {
+    let on = with(|s| {
         s.queue = Queue::default();
         if let Some(speaker) = &s.speaker
             && s.prefs.on
         {
             speaker.say(line, &s.prefs);
+            return true;
         }
+        false
     });
+    if on {
+        crate::island::aloud(line, false);
+    }
 }
 
 /// Says `line` after what is being said, unless spoken replies are off.
@@ -145,6 +150,7 @@ pub fn add(line: &str) {
         on
     });
     if on {
+        crate::island::aloud(line, true);
         go_on();
     }
 }
