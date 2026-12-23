@@ -491,9 +491,10 @@ fn goes_on(line: String) {
     }
 }
 
-/// Shows how the task ended, after a result still being told, which it would cut.
+/// Shows how the task ended, after a result still being told or waiting, which would cut it or be
+/// cut by it.
 fn ended(state: NyxState, line: &str) {
-    if voice::telling() {
+    if voice::telling() || voice::holding() {
         voice::timed_result(state, line.to_owned());
     } else {
         voice::show(state, line, true);
@@ -707,6 +708,7 @@ fn ask(id: u32, text: &str) {
             hold: Hold::new(Instant::now()),
         }
     });
+    voice::hold_shown();
     voice::show(NyxState::Idle, "", false);
     ticking();
 }
@@ -1317,6 +1319,52 @@ mod tests {
         voice::show(NyxState::Idle, "", false);
         voice::timed_result(NyxState::Happy, "Sonra.".into());
         assert_eq!(voice::tests::shown(), ["", "Bitti. Sonra."]);
+        voice::show(NyxState::Idle, "", false);
+        reset();
+    }
+
+    #[test]
+    fn a_task_that_ends_on_its_sheet_is_told_with_what_waited_long() {
+        reset();
+        voice::show(NyxState::Idle, "", false);
+        with(|s| {
+            s.stage = Stage::Asking {
+                id: 1,
+                hold: Hold::new(Instant::now()),
+            }
+        });
+        voice::tests::held_long();
+        voice::timed_result(NyxState::Happy, "Süre doldu.".into());
+        voice::tests::shown();
+        on_event(Event::End {
+            ok: false,
+            text: "Olmadı.".into(),
+        });
+        assert_eq!(voice::tests::shown(), ["Süre doldu. Olmadı."]);
+        voice::show(NyxState::Idle, "", false);
+        reset();
+    }
+
+    #[test]
+    fn a_sheet_shows_again_a_result_it_hid_from_a_silent_pill() {
+        reset();
+        voice::show(NyxState::Idle, "", false);
+        with(|s| s.stage = Stage::Running { stopping: None });
+        voice::timed_result(NyxState::Happy, "Süre doldu.".into());
+        with(|s| {
+            s.stage = Stage::Asking {
+                id: 1,
+                hold: Hold::new(Instant::now()),
+            }
+        });
+        // As `ask` does once its sheet shows; no voice says it here.
+        voice::hold_shown();
+        voice::show(NyxState::Idle, "", false);
+        voice::tests::shown();
+        with(|s| s.stage = Stage::Running { stopping: None });
+        // The next result brings the held one along, ahead of it.
+        voice::timed_result(NyxState::Happy, "Sonra.".into());
+        assert_eq!(voice::tests::shown(), ["Süre doldu. Sonra."]);
         voice::show(NyxState::Idle, "", false);
         reset();
     }

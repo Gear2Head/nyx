@@ -208,6 +208,8 @@ struct Speech {
     held: Vec<(NyxState, String)>,
     /// When the first of them began to wait.
     held_since: Option<Instant>,
+    /// The result the pill shows for a while.
+    standing: Option<(NyxState, String)>,
     /// Her last question, to tell a password said as its answer.
     question: String,
     /// The sentence that was the latest at the last "Hepsini sil": nothing more of it is kept.
@@ -2732,6 +2734,23 @@ pub(crate) fn timed_result(state: NyxState, line: String) {
     say_held();
 }
 
+/// Whether a result still waits to be told.
+pub(crate) fn holding() -> bool {
+    with(|s| !s.held.is_empty())
+}
+
+/// An approval sheet is about to hide the pill: a result there that no voice says is held, to be
+/// shown again after the sheet.
+pub(crate) fn hold_shown() {
+    if crate::speech::able() {
+        return;
+    }
+    if let Some(shown) = with(|s| s.standing.take()) {
+        with(|s| s.held.insert(0, shown));
+        say_held();
+    }
+}
+
 /// Says the held results as one, as a second reply would cut the first.
 fn say_held() {
     let late = with(|s| s.held_since.get_or_insert_with(Instant::now).elapsed() >= HOLD_MAX);
@@ -2928,6 +2947,7 @@ fn put(state: NyxState, line: &str, timed: bool) {
     with(|s| {
         s.mood = (state != NyxState::Idle).then_some(state);
         s.task = false;
+        s.standing = (timed && state != NyxState::Idle).then(|| (state, line.to_owned()));
     });
     island::voice(state, line);
     AFTER.with(|after| {

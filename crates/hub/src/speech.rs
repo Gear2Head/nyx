@@ -257,7 +257,6 @@ pub fn heard(line: u64) -> bool {
 }
 
 /// Whether a line handed over can be said at all: replies are on and the speech thread began.
-#[cfg(not(test))]
 pub fn able() -> bool {
     with(|s| s.prefs.on && s.speaker.is_some())
 }

@@ -1169,8 +1169,9 @@ impl Scene {
 /// or a full-screen window does not hold back what the user asked to hear at a certain time.
 fn manner(scene: Scene) -> Option<bool> {
     let heard = scene.speaks && !scene.hushed && (scene.there || !scene.missed);
-    // Shown at once all the same when it can only be read, and again until somebody is there.
-    let shown = scene.acts && scene.seen && !scene.speaks;
+    // Shown at once all the same when it can only be read, and again until somebody is there; not
+    // in the quiet hours, where the task's next line would cover what is only written.
+    let shown = scene.acts && scene.seen && !scene.speaks && !scene.hushed;
     (!scene.locked && !scene.busy && (heard || shown || scene.read())).then_some(!scene.hushed)
 }
 
@@ -2277,6 +2278,15 @@ pub(crate) mod tests {
             (
                 Scene {
                     missed: true,
+                    acts: true,
+                    ..day
+                },
+                None,
+            ),
+            (
+                Scene {
+                    speaks: false,
+                    hushed: true,
                     acts: true,
                     ..day
                 },
