@@ -992,7 +992,7 @@ fn take(text: &str, by: Trigger, chat: bool) {
         return shown(outcome);
     }
     // "yarın 10'da toplantıyı hatırlat", "listeme süt ekle"; a rule goes before what may be one.
-    let wish = agenda::parse(text).filter(|wish| wish.sure() || rules(text).1.is_none());
+    let wish = agenda::parse(text).filter(|wish| wish.sure() || !does(text));
     match wish {
         Some(wish) => plan_ahead(wish, text, by),
         None => known(text, by),
@@ -1019,6 +1019,12 @@ fn plan_ahead(wish: agenda::Wish, text: &str, by: Trigger) {
             agenda::Reply::Pass => known(&text, by),
         }
     });
+}
+
+/// Whether a rule does something with `text`. The one for "iptal et" takes any "… iptal et", so it
+/// comes after what may be a reminder's.
+fn does(text: &str) -> bool {
+    !matches!(rules(text).1, None | Some(Ok((Action::Stop, _))))
 }
 
 /// [`take`] for a sentence that is about no reminder.
@@ -2234,6 +2240,16 @@ fn needs_question(text: &str, action: &Action) -> bool {
             .any(|w| PLAYED.iter().any(|p| w.starts_with(p)))
 }
 
+/// Whether `text` is a command of its own, whatever comes of it.
+fn orders(text: &str) -> bool {
+    rules(text).1.is_some()
+        || nyx_weather::ask(text).is_some()
+        || memory::parse(text).is_some()
+        || crate::screen::goal(text).is_some()
+        || site::heard(text, &sites()).is_some()
+        || paths::heard(text).is_some()
+}
+
 /// The words heard after a question: a cancel word or nothing ends it; anything else is joined to
 /// the sentence and the cloud asked again.
 fn follow_up(text: &str) {
@@ -2246,6 +2262,15 @@ fn follow_up(text: &str) {
         commands_log::answered();
     }
     let text = text.trim();
+    // "Faturayı iptal et" names what to delete, and is no wish to end the question.
+    if with(|s| s.agenda.is_some())
+        && let Some(wish) = agenda::instead(text)
+        && !does(text)
+    {
+        end_dialog();
+        island::said(text);
+        return plan_ahead(wish, text, Trigger::Listen);
+    }
     if cancels(text) || !text.chars().any(char::is_alphanumeric) {
         crate::speech::stop();
         end_dialog();
@@ -2260,14 +2285,25 @@ fn follow_up(text: &str) {
     }
     // Neither is what a reminder still needed; a command instead of it is a new sentence.
     if let Some(question) = with(|s| s.agenda.take()) {
-        let Some(wish) = agenda::answer(&question, text, agrees(text)) else {
-            if rules(text).1.is_some() {
-                return respond(text, Trigger::Listen);
-            }
-            island::said(text);
-            return ask_agenda(question);
-        };
         island::said(text);
+        let order = orders(text);
+        let wish = if question.free() && order {
+            None
+        } else {
+            agenda::answer(&question, text, agrees(text))
+        };
+        let Some(wish) = wish else {
+            if !order {
+                return ask_agenda(question);
+            }
+            // The wake word was for the reminder, so only what needs none is done here.
+            end_dialog();
+            with(|s| s.window = Some(true));
+            if !in_window(text) {
+                show(NyxState::Error, NEEDS_NAME, true);
+            }
+            return;
+        };
         with(|s| {
             if let Some(dialog) = &mut s.dialog {
                 dialog.listening = false;
@@ -5064,6 +5100,59 @@ pub(crate) mod tests {
         assert!(cloud::sent().is_empty() && cloud::sent_turns().is_empty());
         memory::forget_all();
         memory::set_on(false);
+        reset();
+    }
+
+    #[test]
+    fn what_else_is_said_to_a_reminders_question() {
+        talking("Olur.");
+        agenda::tests::set_clock(agenda::tests::at(0, 15, 0));
+        let ask = || {
+            respond("Yarın 14:00'te hatırlat.", Trigger::Wake);
+            assert_eq!(last_line(), "Neyi hatırlatayım?");
+            listening();
+            gate::ran();
+        };
+        // A command is no reminder's text; what needs the wake word still does.
+        ask();
+        follow_up("Işığı kapat.");
+        assert_eq!(gate::ran(), [Action::Power(false)]);
+        for text in ["Wi-Fi'yi kapat.", "hatırla: kapı kodu mavi"] {
+            ask();
+            follow_up(text);
+            assert_eq!(gate::ran(), [], "{text}");
+            assert_eq!(last_line(), NEEDS_NAME, "{text}");
+            assert!(with(|s| s.dialog.is_none() && s.agenda.is_none()));
+        }
+        ask();
+        follow_up("Boşver.");
+        assert_eq!(last_line(), "Tamam, bir şey yapmadım.");
+        respond("Yarın ne var?", Trigger::Wake);
+        assert_eq!(last_line(), "Yarın bir işin yok.");
+        // "İptal" with a name is about that one, alone it ends the question.
+        respond("yarın 16:00'da kargoyu hatırlat", Trigger::Wake);
+        respond("Kargoyu iptal et.", Trigger::Wake);
+        assert_eq!(last_line(), "Sildim: yarın saat 16:00'da kargoyu.");
+        gate::ran();
+        respond("Aboneliği iptal et.", Trigger::Wake);
+        assert_eq!(last_line(), "");
+        respond("yarın 16:00'da faturayı hatırlat", Trigger::Wake);
+        ask();
+        follow_up("Faturayı iptal et.");
+        assert_eq!(last_line(), "Sildim: yarın saat 16:00'da faturayı.");
+        ask();
+        follow_up("İptal et.");
+        assert_eq!(last_line(), "");
+        // "Değil" picks nothing.
+        respond("yarın 16:00'da toplantıyı hatırlat", Trigger::Wake);
+        respond("yarın 17:00'de toplantıyı hatırlat", Trigger::Wake);
+        respond("toplantı hatırlatıcısını iptal et", Trigger::Wake);
+        let question = last_line();
+        listening();
+        follow_up("İkincisi değil.");
+        assert_eq!(last_line(), question);
+        respond("Yarın ne var?", Trigger::Wake);
+        assert!(last_line().starts_with("Yarın 2 işin var"));
         reset();
     }
 

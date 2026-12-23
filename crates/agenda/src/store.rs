@@ -5,13 +5,17 @@ use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicI64, Ordering},
+    },
 };
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::{
-    repeat::Repeat,
+    phrase::{MONTHS, WEEKDAYS, case, is_form},
+    repeat::{Every, Repeat},
     speak,
     time::{DAY, Wall, Zone},
 };
@@ -116,6 +120,7 @@ impl From<rusqlite::Error> for Error {
 }
 
 /// `moment` is when it comes next, `fired` when it last did, `done` when it was over for good.
+/// `again` counts how often the telling of an alert began.
 /// AUTOINCREMENT, so that the id of a deleted reminder never names a new one.
 const SCHEMA: &str = "
 PRAGMA journal_mode = WAL;
@@ -152,8 +157,8 @@ const COLUMNS: &str = "id, text, moment, repeat, created";
 /// One connection behind a mutex; every call is one short transaction.
 pub struct Agenda {
     conn: Mutex<Connection>,
-    /// The last alert of earlier runs; those still not told are given again.
-    earlier: i64,
+    /// The last alert of earlier runs, until those still not told were given again.
+    earlier: AtomicI64,
 }
 
 impl Agenda {
@@ -186,12 +191,12 @@ impl Agenda {
         // Every transaction here writes; taking the lock at its start keeps a second handle from
         // adding the same one between the look and the insert.
         conn.set_transaction_behavior(TransactionBehavior::Immediate);
-        // Given a second time in an earlier run, so never a third.
-        conn.execute("DELETE FROM alerts WHERE again = 1", [])?;
-        let earlier =
+        // Twice the telling began and never ended, as when it is what crashes: never a third time.
+        conn.execute("DELETE FROM alerts WHERE again > 1", [])?;
+        let earlier: i64 =
             conn.query_row("SELECT coalesce(max(id), 0) FROM alerts", [], |r| r.get(0))?;
         Ok(Self {
-            earlier,
+            earlier: earlier.into(),
             conn: Mutex::new(conn),
         })
     }
@@ -242,8 +247,8 @@ impl Agenda {
     }
 
     /// The reminders whose moment has come, soonest first. A call while running never gives one
-    /// twice. Tell the user, then [`Agenda::told`]: what an earlier run was given and never
-    /// confirmed comes once more, as missed, at the first call. A repeat moves on to its next
+    /// twice. [`Agenda::telling`], tell the user, then [`Agenda::told`]: what an earlier run was
+    /// given and never confirmed comes again, as missed, at the first call. A repeat moves on to its next
     /// moment after `now`, however many it missed. One `Agenda` per running program.
     /// A repeat keeps its wall-clock time when the computer changes its zone, so call with the
     /// zone of the moment.
@@ -261,8 +266,7 @@ impl Agenda {
         }
         rearm(&tx, zone)?;
         let mut due = Vec::new();
-        for (alert, reminder) in unheard(&tx, self.earlier)? {
-            tx.execute("UPDATE alerts SET again = 1 WHERE id = ?1", [alert])?;
+        for (alert, reminder) in unheard(&tx, self.earlier.load(Ordering::Relaxed))? {
             due.push(Due {
                 alert,
                 reminder,
@@ -317,7 +321,17 @@ impl Agenda {
             )?;
         }
         tx.commit()?;
+        // Still under the lock, so a second call cannot give them as well.
+        self.earlier.store(0, Ordering::Relaxed);
         Ok(due)
+    }
+
+    /// The telling of [`Due::alert`] begins. One that began twice and was never
+    /// [told](Agenda::told) does not come at a third start; one that only waited always does.
+    pub fn telling(&self, alert: i64) -> Result<(), Error> {
+        self.conn()
+            .execute("UPDATE alerts SET again = again + 1 WHERE id = ?1", [alert])?;
+        Ok(())
     }
 
     /// The user has heard [`Due::alert`]; whether it was still waiting for that.
@@ -334,8 +348,8 @@ impl Agenda {
         Ok(self.conn().query_row(
             "SELECT min(moment) FROM \
              (SELECT moment FROM reminders WHERE done IS NULL UNION ALL \
-              SELECT moment FROM alerts WHERE id <= ?1 AND again = 0)",
-            [self.earlier],
+              SELECT moment FROM alerts WHERE id <= ?1)",
+            [self.earlier.load(Ordering::Relaxed)],
             |row| row.get(0),
         )?)
     }
@@ -367,7 +381,7 @@ impl Agenda {
 
     /// Deletes the reminder the spoken `words` mean ("yarınki toplantıyı iptal et"), if they fit
     /// only one: every word that says something is in its text or its time. Otherwise the ones
-    /// that fit best are returned to ask about.
+    /// that fit best are returned to ask about, and so is a repeat of which only one day was named.
     pub fn cancel(&self, words: &str, now: i64, zone: &Zone) -> Result<Cancelled, Error> {
         let asked = search_words(words);
         let mut conn = self.conn();
@@ -376,7 +390,13 @@ impl Agenda {
             .into_iter()
             .map(|reminder| (own_words(&reminder, now, zone), reminder))
             .collect();
-        let picked = pick(&asked, all);
+        let mut picked = pick(&asked, all);
+        if let Cancelled::One(reminder) = &picked
+            && let Some(repeat) = reminder.repeat
+            && asked.iter().any(|word| one_day(word, repeat.every))
+        {
+            picked = Cancelled::Which(vec![reminder.clone()]);
+        }
         if let Cancelled::One(reminder) = &picked {
             delete(&tx, reminder.id)?;
             tx.commit()?;
@@ -416,15 +436,22 @@ impl Agenda {
         todo_rows(&self.conn())
     }
 
-    /// Ticks off the to-do the spoken `words` mean, by the rules of [`Agenda::cancel`].
-    pub fn tick(&self, words: &str) -> Result<Cancelled<Todo>, Error> {
+    /// Ticks off the to-do the spoken `words` mean, by the rules of [`Agenda::cancel`]. When the
+    /// sentence `listed` no list it may be mere talk, so only words that say the whole to-do tick
+    /// it off, and those that say a part of it or more are asked about.
+    pub fn tick(&self, words: &str, listed: bool) -> Result<Cancelled<Todo>, Error> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let all = todo_rows(&tx)?
             .into_iter()
-            .map(|todo| (folded(&todo.text), todo))
+            .map(|todo| (search_words(&todo.text), todo))
             .collect();
-        let picked = pick(&search_words(words), all);
+        let asked = search_words(words);
+        let picked = if listed {
+            pick(&asked, all)
+        } else {
+            pick_whole(&asked, all)
+        };
         if let Cancelled::One(todo) = &picked {
             tx.execute("DELETE FROM todos WHERE id = ?1", [todo.id])?;
             tx.commit()?;
@@ -538,7 +565,7 @@ fn pick<T: Clone>(asked: &[String], all: Vec<(Vec<String>, T)>) -> Cancelled<T> 
         .map(|(own, item)| {
             let fits: Vec<Fit> = asked.iter().map(|word| fit(word, &own)).collect();
             let hits = fits.iter().filter(|f| **f != Fit::No).count();
-            let sure = hits == asked.len() && fits.contains(&Fit::Sure);
+            let sure = hits > 0 && fits.iter().all(|f| *f == Fit::Sure);
             (hits, sure, item)
         })
         .collect();
@@ -558,11 +585,30 @@ fn pick<T: Clone>(asked: &[String], all: Vec<(Vec<String>, T)>) -> Cancelled<T> 
     Cancelled::Which(choices.take(MAX_CHOICES).collect())
 }
 
-fn folded(text: &str) -> Vec<String> {
-    nyx_intent::fold(text)
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect()
+/// The same when `asked` may be no request at all: the one whose words are just these, or those
+/// that hold all of them, or that they hold.
+fn pick_whole<T: Clone>(asked: &[String], all: Vec<(Vec<String>, T)>) -> Cancelled<T> {
+    let within = |words: &[String], of: &[String]| {
+        !words.is_empty() && words.iter().all(|word| fit(word, of) == Fit::Sure)
+    };
+    let mut found: Vec<(bool, T)> = all
+        .into_iter()
+        .filter_map(|(own, item)| {
+            let (part, whole) = (within(asked, &own), within(&own, asked));
+            (part || whole).then_some((part && whole, item))
+        })
+        .collect();
+    if found.iter().any(|(same, _)| *same) {
+        found.retain(|(same, _)| *same);
+        if let [(_, one)] = found.as_slice() {
+            return Cancelled::One(one.clone());
+        }
+    }
+    if found.is_empty() {
+        return Cancelled::Nothing;
+    }
+    let choices = found.into_iter().map(|(_, item)| item);
+    Cancelled::Which(choices.take(MAX_CHOICES).collect())
 }
 
 /// Deletes a reminder and what waits to be told of it; whether it was there.
@@ -575,7 +621,7 @@ fn delete(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
 fn unheard(conn: &Connection, earlier: i64) -> Result<Vec<(i64, Reminder)>, Error> {
     let sql = format!(
         "SELECT reminder, text, moment, repeat, created, id FROM alerts \
-         WHERE id <= ?1 AND again = 0 AND typeof(text) = 'text' AND typeof(moment) = 'integer' \
+         WHERE id <= ?1 AND typeof(text) = 'text' AND typeof(moment) = 'integer' \
          ORDER BY moment, id LIMIT {MAX_ROWS}"
     );
     let mut stmt = conn.prepare_cached(&sql)?;
@@ -742,79 +788,154 @@ const NOISE: &[&str] = &[
     "için",
 ];
 
-/// The words of `text` that say which reminder is meant, folded.
+/// The days and parts of a day that name when something is, for [`search_words`].
+const DAY_WORDS: &[&str] = &["bugun", "yarin", "sabah", "oglen", "ogle", "aksam", "gece"];
+
+/// The words of `text` that say which one is meant, folded. A day or a part of one is "#" and its
+/// bare name, and a time "@5" or "@14:05", so that neither is taken for a word like it.
 fn search_words(text: &str) -> Vec<String> {
-    nyx_intent::normalize(text)
+    let words: Vec<String> = text
         .split_whitespace()
-        .filter(|word| !NOISE.contains(word))
-        .take(16)
-        .map(nyx_intent::fold)
-        .collect()
+        .map(|word| nyx_intent::normalize(&word.replace(['\'', '’'], "")))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mut found: Vec<String> = Vec::new();
+    for (i, word) in words.iter().enumerate().take(64) {
+        let folded = nyx_intent::fold(word);
+        let before = i.checked_sub(1).map_or("", |i| words[i].as_str());
+        if folded.starts_with(|c: char| c.is_ascii_digit()) {
+            let letters = folded.trim_start_matches(|c: char| c.is_ascii_digit() || c == ' ');
+            let mut numbers = folded
+                .split(|c: char| !c.is_ascii_digit())
+                .filter(|n| !n.is_empty())
+                .map(bare);
+            let first = numbers.next().unwrap_or_default();
+            let at = is_at(letters) || words.get(i + 1).is_some_and(|w| is_at(w));
+            found.push(match numbers.next() {
+                Some(minute) => format!("@{first}:{minute}"),
+                None if at || before == "saat" => format!("@{first}"),
+                None => first.to_owned(),
+            });
+        } else if let Some(day) = day_word(&folded) {
+            // "bu akşamki" is one evening, not every one.
+            if before == "bu" {
+                found.push("#bugun".to_owned());
+            }
+            found.push(format!("#{day}"));
+        } else if !NOISE.contains(&word.as_str())
+            && !(is_at(&folded) && before.ends_with(|c: char| c.is_ascii_digit()))
+        {
+            found.extend(folded.split_whitespace().map(str::to_owned));
+        }
+    }
+    found.truncate(16);
+    found
+}
+
+/// Whether `end` after a number makes it a time: "5'teki".
+fn is_at(end: &str) -> bool {
+    end.len() > 1 && case(end) == case("da")
+}
+
+/// A number without the zeros before it.
+fn bare(number: &str) -> &str {
+    let bare = number.trim_start_matches('0');
+    if bare.is_empty() { "0" } else { bare }
+}
+
+/// The day, or the part of one, that `word` is a form of.
+fn day_word(word: &str) -> Option<&'static str> {
+    let day = WEEKDAYS
+        .iter()
+        .chain(DAY_WORDS)
+        .find(|name| is_form(word, name))?;
+    Some(if *day == "ogle" { "oglen" } else { day })
+}
+
+/// Whether the asked `word` names one day out of `every`.
+fn one_day(word: &str, every: Every) -> bool {
+    match word.strip_prefix('#') {
+        Some("bugun" | "yarin") => true,
+        Some(day) => WEEKDAYS
+            .iter()
+            .position(|name| *name == day)
+            .is_some_and(|at| every != Every::Days(1 << at)),
+        None => !matches!(every, Every::Year(..)) && MONTHS.iter().any(|name| is_form(word, name)),
+    }
 }
 
 /// What a reminder can be named by: its text and how its time is said.
 fn own_words(reminder: &Reminder, now: i64, zone: &Zone) -> Vec<String> {
-    let mut said = format!(
-        "{} {}",
-        reminder.text,
-        speak::when(reminder.moment, now, zone)
-    );
-    if let Some(repeat) = &reminder.repeat {
-        said.push(' ');
-        said.push_str(&speak::every(repeat));
+    let mut own = search_words(&reminder.text);
+    // A day or a time in the text is not when it comes.
+    for word in &mut own {
+        *word = word.trim_start_matches(['#', '@']).to_owned();
     }
-    let (hour, ..) = zone.wall(reminder.moment).clock();
+    let every = reminder.repeat.as_ref().map(speak::every);
+    for said in [Some(speak::when(reminder.moment, now, zone)), every]
+        .into_iter()
+        .flatten()
+    {
+        let (day, _) = said.split_once(" saat ").unwrap_or((&said, ""));
+        own.extend(search_words(day));
+    }
+    let (hour, minute, _) = zone.wall(reminder.moment).clock();
     let part = match hour {
         5..12 => "sabah",
-        12..17 => "öğlen",
-        17..22 => "akşam",
+        12..17 => "oglen",
+        17..22 => "aksam",
         _ => "gece",
     };
-    // "akşam 7'deki" is the one at 19:00.
-    said.push_str(&format!(" {part} {}", hour % 12));
-    folded(&said)
+    own.push(format!("#{part}"));
+    // "akşam 7'deki" is the one at 19:00; its minutes are named only with the hour.
+    for hour in [hour, hour % 12] {
+        own.push(format!("@{hour}"));
+        own.push(format!("@{hour}:{minute}"));
+    }
+    own
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fit {
     No,
-    /// A short word starts the other ("iç", "içmeyi"), which may be chance ("su", "sucuk").
+    /// They only begin alike ("kira" and "kiraz"), which may be chance.
     Maybe,
     Sure,
 }
 
-/// How well the spoken `word` fits one of `own`, whatever their endings. Numbers fit whole.
-/// shortcut: a common start, not a stem, so "kira" fits "kiraz"; use a real stemmer if the
-/// wrong one is ever cancelled.
+/// How well the spoken `word` fits one of `own`, whatever their endings. Days and times fit whole.
+/// shortcut: a common start with known endings, not a stem, so an ending not listed is only asked
+/// about; use a real stemmer if that is too often.
 fn fit(word: &str, own: &[String]) -> Fit {
-    let digits = |w: &str| {
-        let n = w.bytes().take_while(u8::is_ascii_digit).count();
-        w[..n].trim_start_matches('0').to_owned()
-    };
-    if word.starts_with(|c: char| c.is_ascii_digit()) {
-        let number = digits(word);
-        let there = own
-            .iter()
-            .any(|o| o.starts_with(|c: char| c.is_ascii_digit()) && digits(o) == number);
+    if own.iter().any(|own| own == word) {
+        return Fit::Sure;
+    }
+    if word.starts_with('#') {
+        return Fit::No;
+    }
+    if word.starts_with(|c: char| c == '@' || c.is_ascii_digit()) {
+        // "5 alarmı" is most likely the one at five.
+        let there = own.iter().any(|o| o.strip_prefix('@') == Some(word));
         return if there { Fit::Sure } else { Fit::No };
     }
-    // "cumartesi" is not "cuma" with an ending, nor "pazartesi" "pazar".
-    let long_day = |w: &str| w.starts_with("cumartesi") || w.starts_with("pazartesi");
     own.iter()
+        .filter(|own| own.starts_with(|c: char| c.is_alphabetic()))
         .map(|own| {
             let common = word
-                .bytes()
-                .zip(own.bytes())
-                .take_while(|(a, b)| a == b)
-                .count();
+                .chars()
+                .zip(own.chars())
+                .take_while(|(a, b)| a == b || SOFTENED.contains(&(*a, *b)))
+                .map(|(c, _)| c.len_utf8())
+                .sum::<usize>();
             let short = word.len().min(own.len());
-            if long_day(word) != long_day(own) {
-                Fit::No
-            } else if word == own
+            let (a, b) = (&word[common..], &own[common..]);
+            // A short stem and one letter more are too often another word: "al" and "ali".
+            let ended = ENDINGS.contains(&a) && ENDINGS.contains(&b);
+            if ended && (common >= 3 || common == 2 && a.len() + b.len() > 1) {
+                Fit::Sure
+            } else if (common == short && short >= 2)
                 || (common >= 4 && (common + 1 >= short || common * 4 >= short * 3))
             {
-                Fit::Sure
-            } else if common == short && short >= 2 {
                 Fit::Maybe
             } else {
                 Fit::No
@@ -823,6 +944,26 @@ fn fit(word: &str, own: &[String]) -> Fit {
         .max_by_key(|fit| *fit as u8)
         .unwrap_or(Fit::No)
 }
+
+/// What the last letter of a word becomes before a vowel, either way: "ışık" and "ışığı".
+const SOFTENED: &[(char, char)] = &[
+    ('k', 'g'),
+    ('g', 'k'),
+    ('p', 'b'),
+    ('b', 'p'),
+    ('t', 'd'),
+    ('d', 't'),
+];
+
+/// What may follow one word in another form of it, folded: cases, "my" and "its", plurals and the
+/// nouns of a verb.
+const ENDINGS: &[&str] = &[
+    "", "i", "u", "yi", "yu", "a", "e", "ya", "ye", "da", "de", "ta", "te", "dan", "den", "tan",
+    "ten", "in", "un", "nin", "nun", "ki", "daki", "deki", "taki", "teki", "si", "su", "sini",
+    "sunu", "sina", "sine", "ni", "nu", "ini", "unu", "ina", "ine", "una", "une", "m", "im", "um",
+    "mi", "mu", "imi", "umu", "ima", "ime", "uma", "ume", "lar", "ler", "lari", "leri", "larimi",
+    "lerimi", "larini", "lerini", "mak", "mek", "ma", "me", "mayi", "meyi", "maya", "meye",
+];
 
 #[cfg(test)]
 mod tests {
@@ -1091,7 +1232,7 @@ mod tests {
         // Waiting to be told is not due again while it runs.
         assert!(a.due(now + 61, &z).unwrap().is_empty());
         drop(a);
-        // A crash: what was not told comes again, late, and only once.
+        // A crash: what was not told comes again, late, and once while it runs.
         let a = open();
         assert_eq!(a.next().unwrap(), Some(now + 60));
         let again = a.due(now + 62, &z).unwrap();
@@ -1100,8 +1241,21 @@ mod tests {
         assert!(a.due(now + 63, &z).unwrap().is_empty());
         assert!(a.told(again[0].alert).unwrap());
         drop(a);
+        // Held through any number of starts, it is not lost.
+        for late in 64..67 {
+            let a = open();
+            assert_eq!(texts(&a.due(now + late, &z).unwrap()), [("su iç", true)]);
+        }
+        // Only what twice did not survive being told is given up.
+        for _ in 0..2 {
+            let a = open();
+            let again = a.due(now + 70, &z).unwrap();
+            assert_eq!(again.len(), 1);
+            a.telling(again[0].alert).unwrap();
+        }
         let a = open();
-        assert!(a.due(now + 64, &z).unwrap().is_empty());
+        assert_eq!(a.next().unwrap(), Some(at(&z, 1, 15, 0)));
+        assert!(a.due(now + 71, &z).unwrap().is_empty());
         drop(a);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1145,9 +1299,9 @@ mod tests {
         assert_eq!(texts(), ["süt almayı", "fatura öde", "faturayı sakla"]);
         assert_eq!(a.next().unwrap(), None);
         assert!(a.due(now + 3650 * DAY, &z).unwrap().is_empty());
-        assert!(matches!(a.tick("süt almayı").unwrap(), Cancelled::One(t) if t.id == id));
-        assert!(matches!(a.tick("faturayı").unwrap(), Cancelled::Which(t) if t.len() == 2));
-        assert_eq!(a.tick("ekmek").unwrap(), Cancelled::Nothing);
+        assert!(matches!(a.tick("süt almayı", false).unwrap(), Cancelled::One(t) if t.id == id));
+        assert!(matches!(a.tick("faturayı", true).unwrap(), Cancelled::Which(t) if t.len() == 2));
+        assert_eq!(a.tick("ekmek", true).unwrap(), Cancelled::Nothing);
         let left = a.todos().unwrap();
         assert!(a.remove_todo(left[0].id).unwrap());
         assert!(!a.remove_todo(left[0].id).unwrap());
@@ -1339,6 +1493,120 @@ mod tests {
             agenda().cancel("toplantı", now, &z).unwrap(),
             Cancelled::Nothing
         );
+    }
+
+    #[test]
+    fn a_likeness_or_a_part_never_deletes() {
+        let z = istanbul();
+        // Wednesday
+        let now = at(&z, 1, 14, 0);
+        let kept = |text: &str, moment, repeat, said: &str| {
+            let a = agenda();
+            a.add(text, moment, repeat, now).unwrap();
+            let found = a.cancel(said, now, &z).unwrap();
+            assert_eq!(a.upcoming(now, now + 30 * DAY, 9, &z).unwrap().len(), 1);
+            match found {
+                Cancelled::Which(found) => found.len(),
+                Cancelled::Nothing => 0,
+                Cancelled::One(_) => panic!("{said:?} deleted {text:?}"),
+            }
+        };
+        for (text, moment, said, asked) in [
+            ("toplantı", at(&z, 3, 14, 5), "5'teki alarmı iptal et", 0),
+            ("5 ekmek al", at(&z, 3, 9, 0), "5'teki alarmı iptal et", 0),
+            (
+                "toplantı",
+                at(&z, 3, 14, 5),
+                "14:30'daki alarmı iptal et",
+                0,
+            ),
+            (
+                "yarım kalan işi bitir",
+                at(&z, 6, 9, 0),
+                "yarınki alarmı iptal et",
+                0,
+            ),
+            (
+                "kiraz al",
+                at(&z, 3, 9, 0),
+                "kira hatırlatmasını iptal et",
+                1,
+            ),
+            (
+                "kiraz al",
+                at(&z, 2, 9, 0),
+                "yarınki kira alarmını iptal et",
+                1,
+            ),
+            ("su iç", at(&z, 2, 9, 0), "sucuk hatırlatmasını sil", 1),
+            (
+                "pazar alışverişi",
+                at(&z, 2, 9, 0),
+                "pazartesi alarmını sil",
+                0,
+            ),
+        ] {
+            assert_eq!(kept(text, moment, None, said), asked, "{said:?}");
+        }
+        // One day of a repeat is not all of it.
+        for said in [
+            "yarınki ilaç alarmını iptal et",
+            "perşembe günkü ilacı iptal et",
+            "24 aralıktaki ilacı iptal et",
+        ] {
+            assert_eq!(kept("ilaç", at(&z, 2, 9, 0), daily(9), said), 1, "{said:?}");
+        }
+        assert_eq!(
+            kept(
+                "ilaç",
+                at(&z, 1, 20, 0),
+                daily(20),
+                "bu akşamki ilacı iptal et"
+            ),
+            1
+        );
+        let gone = |moment, repeat, said: &str| {
+            let a = agenda();
+            a.add("ilaç", moment, repeat, now).unwrap();
+            let found = a.cancel(said, now, &z).unwrap();
+            assert!(matches!(found, Cancelled::One(_)), "{said:?} {found:?}");
+        };
+        let weekly = Some(Repeat {
+            every: Every::Days(1 << 4),
+            hour: 9,
+            minute: 0,
+        });
+        gone(at(&z, 3, 9, 0), weekly, "cuma günkü ilacı iptal et");
+        gone(at(&z, 2, 9, 0), daily(9), "ilaç hatırlatıcısını iptal et");
+        for said in [
+            "14:05'teki alarmı iptal et",
+            "2.05 teki alarmı sil",
+            "saat 14 alarmını sil",
+        ] {
+            gone(at(&z, 3, 14, 5), None, said);
+        }
+    }
+
+    #[test]
+    fn talk_ticks_off_nothing_unasked() {
+        let a = agenda();
+        for text in ["iyi uyu", "neşeye mektup", "bulaşık", "kek"] {
+            a.add_todo(text, 0).unwrap();
+        }
+        let asked = |said: &str| match a.tick(said, false).unwrap() {
+            Cancelled::Which(found) => found.into_iter().map(|t| t.text).collect::<Vec<_>>(),
+            Cancelled::Nothing => Vec::new(),
+            Cancelled::One(todo) => panic!("{said:?} ticked {todo:?}"),
+        };
+        assert_eq!(asked("iyi"), ["iyi uyu"]);
+        assert_eq!(asked("çikolatalı kek"), ["kek"]);
+        for said in ["ne", "bu işi", "çok iyi"] {
+            assert!(asked(said).is_empty(), "{said:?}");
+        }
+        assert!(matches!(
+            a.tick("bulaşığı", false).unwrap(),
+            Cancelled::One(_)
+        ));
     }
 
     #[test]

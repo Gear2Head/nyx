@@ -534,32 +534,35 @@ saklanır.";
                 return voice::show(NyxState::Happy, &line, true);
             }
             agenda::with_today(move |today| {
-                voice::show(NyxState::Happy, format!("{line} {today}").trim_end(), true);
+                // The user may have asked something meanwhile; it waits for that.
+                let line = format!("{line} {today}").trim_end().to_owned();
+                voice::timed_result(NyxState::Happy, line);
             });
         }
-        Line::Silent => show_silently(&invitation(now.hour, voice::enabled())),
+        Line::Silent => {
+            show_silently(&invitation(now.hour, voice::enabled()));
+        }
         Line::Warning(line) if line == ONLINE_AGAIN => voice::show(NyxState::Happy, &line, true),
         Line::Warning(line) => voice::show(NyxState::Error, &line, true),
     }
 }
 
 /// Writes `line` on the island for a while. [`voice::show`] speaks every line it takes away again,
-/// and one it leaves would keep Nyx occupied for good, so it does not go through there.
-pub(crate) fn show_silently(line: &str) {
+/// and one it leaves would keep Nyx occupied for good, so it does not go through there. Returns
+/// how long it stays.
+pub(crate) fn show_silently(line: &str) -> Duration {
+    let stays = SILENT.max(island::reading(line));
     island::voice(NyxState::Happy, line);
     CLEAR.with(|clear| {
-        clear.start(
-            TimerMode::Repeated,
-            SILENT.max(island::reading(line)),
-            || {
-                // Whatever Nyx does by now has its own line there and ends it itself.
-                if !voice::occupied() {
-                    island::voice(NyxState::Idle, "");
-                    CLEAR.with(Timer::stop);
-                }
-            },
-        );
+        clear.start(TimerMode::Repeated, stays, || {
+            // Whatever Nyx does by now has its own line there and ends it itself.
+            if !voice::occupied() {
+                island::voice(NyxState::Idle, "");
+                CLEAR.with(Timer::stop);
+            }
+        });
     });
+    stays
 }
 
 /// The choices as they are kept.

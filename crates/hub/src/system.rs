@@ -152,6 +152,17 @@ pub fn last_input() -> Option<u32> {
         .then_some(info.dwTime)
 }
 
+/// Whether the drive with this letter is a disk of this computer, not one on the network or one
+/// that can be pulled out. Asks no server, so it never waits for one.
+pub fn fixed(letter: u8) -> bool {
+    const DRIVE_FIXED: u32 = 3;
+    let root = [u16::from(letter), b':'.into(), b'\\'.into(), 0];
+    // SAFETY: the root is a live local that ends in a zero.
+    unsafe {
+        windows::Win32::Storage::FileSystem::GetDriveTypeW(PCWSTR(root.as_ptr())) == DRIVE_FIXED
+    }
+}
+
 /// Seconds the user was away between the last inputs of two looks; 0 when there was none since,
 /// or one is unknown.
 pub fn away(before: Option<u32>, now: Option<u32>) -> u32 {

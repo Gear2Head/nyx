@@ -32,7 +32,19 @@ const OTHER: &[&str] = &[
     "calma", "sarki", "muzik", "parca", "album", "izleme", "okuma", "engel", "bekleme", "spotify",
 ];
 const ADD: &[&str] = &[
-    "ekle", "ekler", "eklesene", "ekleyin", "yaz", "yazar", "yazsana", "koy", "koyar", "koysana",
+    "ekle",
+    "ekler",
+    "eklesene",
+    "ekleyin",
+    "ekleyebilir",
+    "yaz",
+    "yazar",
+    "yazsana",
+    "yazabilir",
+    "koy",
+    "koyar",
+    "koysana",
+    "koyabilir",
     "kaydet",
 ];
 /// Ticking an item of a named list.
@@ -40,8 +52,10 @@ const TICK: &[&str] = &[
     "sil",
     "siler",
     "silsene",
+    "silebilir",
     "cikar",
     "cikarir",
+    "cikarabilir",
     "kaldir",
     "isaretle",
     "isaretler",
@@ -150,6 +164,10 @@ mod tests {
             ("yapılacaklar listeme süt ekle lütfen", add("süt")),
             ("Süt almayı listeme ekler misin?", add("Süt almayı")),
             ("listeme ekle", add("")),
+            (
+                "listeme süt ve ekmek ekleyebilir misin",
+                add("süt ve ekmek"),
+            ),
             ("yapılacaklarım ne", Some(Task::List)),
             ("yapılacaklar listemde neler var", Some(Task::List)),
             ("listemi oku", Some(Task::List)),

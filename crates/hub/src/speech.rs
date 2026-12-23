@@ -203,6 +203,12 @@ pub fn level() -> f32 {
     with(|s| s.speaker.as_ref().map_or(0.0, Speaker::level))
 }
 
+/// Whether a line handed over can be said at all: replies are on and the speech thread began.
+#[cfg(not(test))]
+pub fn able() -> bool {
+    with(|s| s.prefs.on && s.speaker.is_some())
+}
+
 pub fn enabled() -> bool {
     with(|s| s.prefs.on)
 }
