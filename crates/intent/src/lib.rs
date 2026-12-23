@@ -317,7 +317,33 @@ fn played(input: &str) -> Option<Vec<(String, String)>> {
 /// çal", but not "kapıyı çal". `None` for any other sentence.
 pub fn playback(input: &str) -> Option<bool> {
     let words = played(input)?;
-    Some(words.iter().all(|w| playback_word(&w.1) || placed(&w.1)))
+    Some((0..words.len()).all(|i| {
+        let word = &words[i].1;
+        playback_word(word) || placed(word) || in_room(&words, i)
+    }))
+}
+
+/// Whether word `i` says in which room: "mutfakta", "yatak odasında".
+fn in_room(words: &[(String, String)], i: usize) -> bool {
+    const ROOMS: [&str; 12] = [
+        "bahcede",
+        "balkonda",
+        "banyoda",
+        "evde",
+        "garajda",
+        "iceride",
+        "koridorda",
+        "mutfakta",
+        "odada",
+        "odamda",
+        "ofiste",
+        "salonda",
+    ];
+    let word = words[i].1.as_str();
+    ROOMS.contains(&word)
+        || word == "odasinda" && i > 0
+        || ["calisma", "cocuk", "oturma", "yatak"].contains(&word)
+            && words.get(i + 1).is_some_and(|next| next.1 == "odasinda")
 }
 
 fn playback_word(folded: &str) -> bool {
@@ -332,9 +358,8 @@ fn pointed(folded: &str) -> bool {
             .any(|end| folded.ends_with(end))
 }
 
-/// From where: "hoparlörden", "baştan".
-// shortcut: "mutfakta çal" is searched for, as titles end so too ("Elveda", "Yıldızların
-// Altında"); tell them apart once Nyx knows rooms.
+/// From where: "hoparlörden", "baştan". A locative is no sign of it, as titles end so too
+/// ("Elveda", "Yıldızların Altında"); rooms are told apart by [`in_room`].
 fn placed(folded: &str) -> bool {
     folded.len() > 4
         && ["dan", "den", "tan", "ten"]
@@ -756,7 +781,12 @@ impl Intents {
         let ours = title
             .iter()
             .any(|(_, w)| w.starts_with("listem") || HEADS.contains(&text::stem(w).as_str()));
-        if marked || !named || rings || ours || title.len() > MAX_QUERY_WORDS {
+        // A room is where to play, not what: "mutfakta çal". "Salonda Dans" is a title, and so is
+        // "mutfakta" before "şarkısını".
+        let where_only = !kind
+            && (from..words.len()).any(|i| in_room(&words, i))
+            && (from..words.len()).all(|i| in_room(&words, i) || playback_word(&words[i].1));
+        if marked || !named || rings || ours || where_only || title.len() > MAX_QUERY_WORDS {
             return None;
         }
         // "spıt fayda çal" is Spotify misheard, not a title

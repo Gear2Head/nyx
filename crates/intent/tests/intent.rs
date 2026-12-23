@@ -675,6 +675,8 @@ fn a_title_is_looked_for_only_when_there_is_one() {
         ("Tarkan'dan Yolla çal", "tarkan'dan yolla"),
         ("Hadi bana Leyla çal", "leyla"),
         ("Elveda çal", "elveda"),
+        ("Salonda Dans çal", "salonda dans"),
+        ("mutfakta şarkısını çal", "mutfakta"),
         ("Yıldızların Altında çal", "yıldızların altında"),
         (
             "Müslüm Gürses'in Affet'ini çal",
@@ -715,6 +717,11 @@ fn a_title_is_looked_for_only_when_there_is_one() {
         "kısık sesle çal",
         "yüksek sesle çal",
         "hoparlörden çal",
+        "mutfakta çal",
+        "salonda çal",
+        "odada müzik çal",
+        "yatak odasında biraz müzik çalar mısın",
+        "bana bahçede bir şeyler çal",
         "arka planda çal",
         "güzel bir şeyler çal",
         "başka bir şarkı çal",
@@ -897,4 +904,18 @@ fn an_ordinary_sentence_is_never_put_right() {
         .filter_map(|said| Some(format!("{said}: {:?}", t().match_sound(said)?)))
         .collect();
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+fn a_room_asks_only_for_playback() {
+    for said in [
+        "mutfakta çal",
+        "odada müzik çal",
+        "yatak odasında müzik çal",
+    ] {
+        assert_eq!(nyx_intent::playback(said), Some(true), "{said}");
+    }
+    for said in ["Salonda Dans çal", "mutfakta kapıyı çal"] {
+        assert_eq!(nyx_intent::playback(said), Some(false), "{said}");
+    }
 }
