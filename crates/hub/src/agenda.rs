@@ -103,6 +103,18 @@ impl Wish {
             _ => true,
         }
     }
+
+    /// Whether it only looks for what to delete by words that may mean something else.
+    pub fn looks(&self) -> bool {
+        matches!(
+            self,
+            Wish::Cancel { .. }
+                | Wish::Task {
+                    task: Task::Tick(_),
+                    ..
+                }
+        )
+    }
 }
 
 /// A question and what its answer completes.
@@ -400,17 +412,38 @@ fn postponed(words: &[(&str, String)], now: i64, zone: &Zone) -> Option<Said> {
     (said.text.is_empty() && !said.guessed).then_some(said)
 }
 
-/// "Faturayı iptal et", said in answer to a question: which reminder to delete, and no wish to end
-/// the question, as "iptal et" and "bunu iptal et" are.
-pub fn instead(text: &str) -> Option<Wish> {
-    const THIS: &[&str] = &["bunu", "sunu", "onu", "bu", "isi", "islemi"];
-    let Some(Wish::Cancel { words, .. }) = parse(text) else {
+/// "Faturayı iptal et", said in answer to `question`: what goes into it when any words do, else
+/// which reminder to delete. No wish to end the question, as "iptal et" and "bunu iptal et" are.
+pub fn instead(question: &Question, text: &str) -> Option<Wish> {
+    const THIS: &[&str] = &[
+        "bu",
+        "isi",
+        "islemi",
+        "vazgectim",
+        "bosver",
+        "artik",
+        "hemen",
+    ];
+    let Some(Wish::Cancel { words, sure }) = parse(text) else {
         return None;
     };
-    let bare = nyx_intent::fold(&words)
+    let bare = nyx_intent::fold(&meant(&words))
         .split_whitespace()
         .all(|w| THIS.contains(&w));
-    (!bare).then_some(Wish::Cancel { words, sure: true })
+    if bare || refuses(&words) {
+        return None;
+    }
+    match &question.open {
+        Open::What(said) if !sure => Some(Wish::Add(Said {
+            text: text.to_owned(),
+            ..said.clone()
+        })),
+        Open::Item if !sure => Some(Wish::Task {
+            task: Task::Add(text.to_owned()),
+            sure: true,
+        }),
+        _ => Some(Wish::Cancel { words, sure: true }),
+    }
 }
 
 /// Whether `text` only turns a question down.
@@ -1035,6 +1068,8 @@ struct Held {
 
 struct Telling {
     due: Vec<Due>,
+    /// The spoken line that tells them.
+    line: Option<u64>,
     since: Instant,
 }
 
@@ -1071,6 +1106,10 @@ fn hold(due: Vec<Due>) {
             .extract_if(.., |d| again(d))
             .map(|d| d.alert)
             .collect();
+        // The input of the last look counts only while looks follow one another.
+        if held.due.is_empty() && held.telling.is_none() {
+            held.input = None;
+        }
         held.due.extend(due);
         old
     });
@@ -1116,9 +1155,9 @@ fn manner(scene: Scene) -> Option<bool> {
     (!scene.locked && !scene.busy && (heard || scene.read())).then_some(!scene.hushed)
 }
 
-/// Whether what she tells was heard: `None` until that is known.
-fn heard(level: f32, speaking: bool, since: Duration) -> Option<bool> {
-    if level > 0.0 {
+/// Whether what she tells was heard, once its own line `sounded`: `None` until that is known.
+fn heard(sounded: bool, speaking: bool, since: Duration) -> Option<bool> {
+    if sounded {
         return Some(true);
     }
     (since >= if speaking { HEAR_MAX } else { BEGIN }).then_some(false)
@@ -1150,7 +1189,7 @@ fn tell() {
         busy,
         hushed: watch::alerts().hushed(clock::now().hour),
         speaks,
-        seen: shows && !island::covered_now(),
+        seen: shows && !island::covered_now() && !island::asking(),
         there,
         missed,
     };
@@ -1185,16 +1224,17 @@ fn give(aloud: bool, read: bool, now: i64, zone: &Zone) {
         }
     }));
     let line = sentence(&nyx_agenda::alert(&due, now, zone));
-    let wait = if aloud {
+    let (line, wait) = if aloud {
         voice::show(NyxState::Happy, &line, true);
-        None
+        (speech::line(), None)
     } else {
-        Some(Instant::now() + watch::show_silently(&line))
+        (None, Some(Instant::now() + watch::show_silently(&line)))
     };
     HELD.with_borrow_mut(|held| {
         held.wait = wait;
         held.telling = Some(Telling {
             due,
+            line,
             since: Instant::now(),
         });
     });
@@ -1207,10 +1247,12 @@ fn give(aloud: bool, read: bool, now: i64, zone: &Zone) {
 
 /// Looks whether what she tells is heard by now.
 fn hear() {
-    let Some(since) = HELD.with_borrow(|held| held.telling.as_ref().map(|t| t.since)) else {
+    let telling = HELD.with_borrow(|held| held.telling.as_ref().map(|t| (t.line, t.since)));
+    let Some((line, since)) = telling else {
         return;
     };
-    match heard(speech::level(), speech::speaking(), since.elapsed()) {
+    let sounded = line.is_some_and(speech::heard);
+    match heard(sounded, speech::speaking(), since.elapsed()) {
         Some(heard) => {
             settle(heard);
             tell();
@@ -1228,6 +1270,15 @@ fn settle(knows: bool) {
         HELD.with_borrow_mut(|held| held.warned = false);
         return told(due);
     }
+    let alerts: Vec<i64> = due.iter().map(|d| d.alert).collect();
+    queue(Box::new(move |store| {
+        if let Some(agenda) = &store.agenda {
+            for alert in alerts {
+                // Unnoted, it may be given up after another end of the app in the middle of it.
+                let _ = agenda.untold(alert);
+            }
+        }
+    }));
     HELD.with_borrow_mut(|held| {
         held.due.splice(0..0, due);
         held.wait = Some(Instant::now() + RETRY);
@@ -1265,7 +1316,7 @@ pub fn set_calendar(text: &str) {
         Ok(file)
     });
     match kept {
-        Ok(file) => use_calendar(text, file),
+        Ok(file) => use_calendar(text, Ok(file)),
         Err(why) => CALENDAR.with_borrow_mut(|c| c.1 = why),
     }
     crate::shell::voice_changed();
@@ -1292,8 +1343,14 @@ fn calendar_file(text: &str) -> Result<Option<PathBuf>, String> {
     }
 }
 
-fn use_calendar(text: &str, file: Option<PathBuf>) {
+/// Reads `file` from here on; for a refused one, the lists and the settings say what is wrong.
+fn use_calendar(text: &str, file: Result<Option<PathBuf>, String>) {
     CALENDAR.set((text.to_owned(), String::new()));
+    // No path at all fails as an unreadable file does, without a look at the refused one.
+    let (file, refused) = match file {
+        Ok(file) => (file, None),
+        Err(why) => (Some(PathBuf::new()), Some(why)),
+    };
     if file.is_some() {
         USED.set(true);
     }
@@ -1301,6 +1358,7 @@ fn use_calendar(text: &str, file: Option<PathBuf>) {
     queue(Box::new(move |store| {
         store.calendar = file;
         let note = match (&store.calendar, zone()) {
+            _ if let Some(why) = refused => why,
             (Some(path), Some(zone)) => match Calendar::read(path, &zone) {
                 Ok(calendar) if calendar.skipped > 0 => {
                     format!("Takvim okundu; {} etkinlik anlaşılamadı.", calendar.skipped)
@@ -1334,9 +1392,7 @@ fn unread(kind: ErrorKind) -> &'static str {
 /// Starts looking for what is due, with the calendar kept at `prefs`.
 pub fn start(prefs: &Path) {
     let text = HubPrefs::load(prefs).calendar;
-    // One that was edited by hand into something else is not read.
-    let file = calendar_file(&text).unwrap_or_default();
-    use_calendar(&text, file);
+    use_calendar(&text, calendar_file(&text));
 }
 
 fn now() -> i64 {
@@ -1404,6 +1460,8 @@ fn queue(job: Job) {
 #[cfg(not(test))]
 pub fn stop() {
     NEXT.with(Timer::stop);
+    // One cut off by a quit was not told.
+    settle(false);
     if let Some(Some(jobs)) = WORKER.get() {
         let (tx, rx) = mpsc::sync_channel(1);
         let last: Job = Box::new(move |_| {
@@ -1508,6 +1566,7 @@ pub(crate) mod tests {
             held.due.clear();
             held.telling = None;
             held.wait = None;
+            held.input = None;
         });
     }
 
@@ -1831,6 +1890,11 @@ pub(crate) mod tests {
         assert_eq!(held(), 0);
         settle(false);
         assert_eq!(held(), 1, "held for another try");
+        // Nor do any number of unheard tries.
+        for _ in 0..3 {
+            give(true, false, now(), &zone);
+            settle(false);
+        }
         // Not even a second end of the app loses it.
         for _ in 0..3 {
             restart();
@@ -1844,11 +1908,25 @@ pub(crate) mod tests {
         assert_eq!(held(), 0);
         voice::show(NyxState::Idle, "", false);
         let ms = Duration::from_millis;
-        assert_eq!(heard(0.0, true, ms(3000)), None);
-        assert_eq!(heard(0.2, true, ms(3000)), Some(true));
-        assert_eq!(heard(0.0, false, ms(3000)), None, "it may still begin");
-        assert_eq!(heard(0.0, false, BEGIN), Some(false));
-        assert_eq!(heard(0.0, true, HEAR_MAX), Some(false));
+        assert_eq!(heard(false, true, ms(3000)), None);
+        assert_eq!(heard(true, true, ms(3000)), Some(true));
+        assert_eq!(heard(false, false, ms(3000)), None, "it may still begin");
+        assert_eq!(heard(false, false, BEGIN), Some(false));
+        assert_eq!(heard(false, true, HEAR_MAX), Some(false));
+    }
+
+    #[test]
+    fn an_input_from_before_the_reminder_is_nobody_there() {
+        set_clock(at(0, 9, 0));
+        // Only to be read, so somebody must be there.
+        WAYS.set((false, true));
+        said("bugün 14:00'te çayı hatırlat");
+        HELD.with_borrow_mut(|held| held.input = Some(1));
+        set_clock(at(0, 14, 0));
+        look();
+        assert_eq!(held(), 1);
+        assert_ne!(HELD.with_borrow(|held| held.input), Some(1));
+        voice::show(NyxState::Idle, "", false);
     }
 
     #[test]
@@ -1941,12 +2019,34 @@ pub(crate) mod tests {
                 "Tamam, cuma günü saat 15:00'te hatırlatacağım: dişçiyi.".into()
             ))
         );
-        assert_eq!(instead("bunu iptal et"), None);
-        assert_eq!(instead("iptal et"), None);
-        assert_eq!(instead("hatırlatıcıyı iptal et"), None);
-        let words = "faturayı".to_owned();
-        let wish = Some(Wish::Cancel { words, sure: true });
-        assert_eq!(instead("faturayı iptal et"), wish);
+        let time = asked(say("faturayı hatırlat"));
+        for open in [&what, &item, &time] {
+            for text in [
+                "bunu iptal et",
+                "iptal et",
+                "hatırlatıcıyı iptal et",
+                "hayır iptal et",
+                "vazgeçtim iptal et",
+                "boş ver iptal et",
+            ] {
+                assert_eq!(instead(open, text), None, "{text}");
+            }
+        }
+        // Said for what to remind of, it is that; it deletes only where nothing of it is asked.
+        let text = "Netflix'i iptal et";
+        assert!(matches!(instead(&what, text), Some(Wish::Add(said)) if said.text == text));
+        assert!(matches!(
+            instead(&item, text),
+            Some(Wish::Task {
+                task: Task::Add(_),
+                ..
+            })
+        ));
+        for (open, text) in [(&time, text), (&what, "Netflix'i hatırlatıcısını iptal et")] {
+            let words = "Netflix'i".to_owned();
+            let wish = Some(Wish::Cancel { words, sure: true });
+            assert_eq!(instead(open, text), wish);
+        }
     }
 
     #[test]
@@ -2080,6 +2180,13 @@ pub(crate) mod tests {
         );
         set_calendar("");
         assert_eq!(calendar(), (String::new(), String::new()));
+        // One written into the settings file by hand is not read, and that is said.
+        let network = r"\\sunucu\pay\takvim.ics";
+        use_calendar(network, calendar_file(network));
+        assert_eq!(calendar().0, network);
+        assert!(calendar().1.contains("kendi diskindeki"));
+        assert!(said("bugün ne var").contains("Takvim dosyasını okuyamadım"));
+        use_calendar("", Ok(None));
     }
 
     #[test]

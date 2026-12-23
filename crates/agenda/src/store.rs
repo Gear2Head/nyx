@@ -334,6 +334,15 @@ impl Agenda {
         Ok(())
     }
 
+    /// The telling of [`Due::alert`] ended unheard, so it does not count: it is only held on.
+    pub fn untold(&self, alert: i64) -> Result<(), Error> {
+        self.conn().execute(
+            "UPDATE alerts SET again = max(again - 1, 0) WHERE id = ?1",
+            [alert],
+        )?;
+        Ok(())
+    }
+
     /// The user has heard [`Due::alert`]; whether it was still waiting for that.
     pub fn told(&self, alert: i64) -> Result<bool, Error> {
         Ok(self
@@ -393,7 +402,7 @@ impl Agenda {
         let mut picked = pick(&asked, all);
         if let Cancelled::One(reminder) = &picked
             && let Some(repeat) = reminder.repeat
-            && asked.iter().any(|word| one_day(word, repeat.every))
+            && (one_time(words) || asked.iter().any(|word| one_day(word, repeat.every)))
         {
             picked = Cancelled::Which(vec![reminder.clone()]);
         }
@@ -850,6 +859,33 @@ fn day_word(word: &str) -> Option<&'static str> {
         .chain(DAY_WORDS)
         .find(|name| is_form(word, name))?;
     Some(if *day == "ogle" { "oglen" } else { day })
+}
+
+/// Whether `words` speak of one time of a repeat: "bu ayki kirayı", "haftaya sporu".
+fn one_time(words: &str) -> bool {
+    const SPANS: &[&str] = &["ay", "hafta", "yil", "sene", "sefer"];
+    const THIS: &[&str] = &[
+        "bu",
+        "gelecek",
+        "onumuzdeki",
+        "gecen",
+        "sonraki",
+        "siradaki",
+        "oburki",
+    ];
+    let folded = nyx_intent::fold(words);
+    let words: Vec<&str> = folded.split_whitespace().collect();
+    let names = |word: &str, ends: &[&str]| {
+        SPANS.iter().any(|span| {
+            word.strip_prefix(span)
+                .is_some_and(|end| ends.contains(&end))
+        })
+    };
+    words.iter().any(|w| names(w, &["ki", "lik", "ya", "ye"]))
+        || words.windows(2).any(|two| {
+            let ends = &["", "in", "nin", "ki", "lik", "da", "de", "a", "ya", "ye"];
+            THIS.contains(&two[0]) && names(two[1], ends)
+        })
 }
 
 /// Whether the asked `word` names one day out of `every`.
@@ -1565,6 +1601,26 @@ mod tests {
             ),
             1
         );
+        let (monthly, weekly) = (Every::Month(24), Every::Days(1 << 3));
+        for (every, said) in [
+            (monthly, "bu ayki kirayı iptal et"),
+            (monthly, "bu ayın kirasını iptal et"),
+            (monthly, "gelecek ayki kirayı iptal et"),
+            (weekly, "bu haftaki kirayı iptal et"),
+            (weekly, "haftaya kirayı iptal et"),
+            (Every::DAY, "bu seferlik kirayı iptal et"),
+        ] {
+            let repeat = Repeat {
+                every,
+                hour: 9,
+                minute: 0,
+            };
+            assert_eq!(
+                kept("kira", at(&z, 2, 9, 0), Some(repeat), said),
+                1,
+                "{said:?}"
+            );
+        }
         let gone = |moment, repeat, said: &str| {
             let a = agenda();
             a.add("ilaç", moment, repeat, now).unwrap();

@@ -203,6 +203,23 @@ pub fn level() -> f32 {
     with(|s| s.speaker.as_ref().map_or(0.0, Speaker::level))
 }
 
+/// The line handed over last, for [`heard`]; `None` when nothing speaks.
+pub fn line() -> Option<u64> {
+    with(|s| {
+        let speaker = s.speaker.as_ref().filter(|_| s.prefs.on)?;
+        Some(speaker.line())
+    })
+}
+
+/// Whether `line` itself was heard by now, and not another one.
+pub fn heard(line: u64) -> bool {
+    with(|s| {
+        s.speaker
+            .as_ref()
+            .is_some_and(|speaker| speaker.heard(line))
+    })
+}
+
 /// Whether a line handed over can be said at all: replies are on and the speech thread began.
 #[cfg(not(test))]
 pub fn able() -> bool {

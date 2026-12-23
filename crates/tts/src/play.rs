@@ -1,6 +1,5 @@
 //! Mono 16-bit speech to the default speaker through shared-mode WASAPI, which converts the rate.
 
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -67,12 +66,13 @@ impl Output {
         }
     }
 
-    /// Writes `samples` as room frees up; `Ok(false)` with the sound cut once `stopped` says so or
+    /// Writes `samples` as room frees up and tells `heard` how loud each piece is and whether the
+    /// sound runs by then; `Ok(false)` with the sound cut once `stopped` says so or
     /// the device takes nothing for [`STALL`]. That is no error, as an error blames the voice.
     pub fn write(
         &mut self,
         samples: &[i16],
-        level: &AtomicU32,
+        heard: &dyn Fn(f32, bool),
         stopped: &dyn Fn() -> bool,
     ) -> windows::core::Result<bool> {
         let lead = (self.rate as u128 * LEAD.as_millis() / 1000) as u32;
@@ -101,15 +101,17 @@ impl Output {
                 std::ptr::copy_nonoverlapping(now.as_ptr(), data.cast::<i16>(), now.len());
                 self.render.ReleaseBuffer(count, 0)?;
             }
-            level.store(loudness(now).to_bits(), Ordering::Relaxed);
+            heard(loudness(now), self.started);
             rest = later;
             moved = Instant::now();
         }
         Ok(true)
     }
 
-    /// Waits until everything written was heard; `Ok(false)` if `stopped` cut it.
+    /// Waits until everything written was heard; `Ok(false)` if `stopped` cut it, the device took
+    /// nothing or nothing was left to hear.
     pub fn drain(&mut self, stopped: &dyn Fn() -> bool) -> windows::core::Result<bool> {
+        let waits = unsafe { self.client.GetCurrentPadding()? } > 0;
         self.begin()?;
         let deadline = Instant::now() + STALL;
         while unsafe { self.client.GetCurrentPadding()? } > 0 && Instant::now() < deadline {
@@ -119,7 +121,7 @@ impl Output {
             }
             thread::sleep(TICK);
         }
-        Ok(true)
+        Ok(waits && unsafe { self.client.GetCurrentPadding()? } == 0)
     }
 
     fn begin(&mut self) -> windows::core::Result<()> {

@@ -1567,6 +1567,11 @@ pub fn covered_now() -> bool {
     }
 }
 
+/// Whether an approval sheet is up, over anything else the island has to show.
+pub fn asking() -> bool {
+    live().is_some_and(|live| live.rest.get().view() == IslandState::Sheet)
+}
+
 /// A media key for what plays: `None` toggles, `Some(true)` plays and `Some(false)` pauses only
 /// when needed. Fails while nothing plays or the island, which reads the media, is off.
 pub fn media(button: Button, play: Option<bool>) -> Result<(), String> {

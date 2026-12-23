@@ -304,6 +304,8 @@ struct Shared {
     generation: AtomicU64,
     /// [`Speaker::level`] as `f32` bits.
     level: AtomicU32,
+    /// The last reply that was heard, by its generation; 0 before the first.
+    heard: AtomicU64,
     speaking: AtomicBool,
     /// When the last reply went quiet, in ms after `epoch`; 0 before the first.
     quiet_at: AtomicU64,
@@ -320,6 +322,14 @@ impl Shared {
         {
             // Already closed is fine; the request ends either way.
             let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+
+    /// A piece of the reply `generation` is `level` loud; `running` once the device plays.
+    fn sounds(&self, generation: u64, level: f32, running: bool) {
+        self.level.store(level.to_bits(), Ordering::Relaxed);
+        if running && level > 0.0 {
+            self.heard.store(generation, Ordering::Relaxed);
         }
     }
 }
@@ -388,6 +398,16 @@ impl Speaker {
     /// The loudness of what is heard now, 0..1, for a mouth to follow.
     pub fn level(&self) -> f32 {
         f32::from_bits(self.shared.level.load(Ordering::Relaxed))
+    }
+
+    /// The reply handed over last, or the stop after it, for [`Speaker::heard`].
+    pub fn line(&self) -> u64 {
+        self.shared.generation.load(Ordering::Acquire)
+    }
+
+    /// Whether `line` itself was heard last, and not what it cut or what cut it.
+    pub fn heard(&self, line: u64) -> bool {
+        line > 0 && self.shared.heard.load(Ordering::Relaxed) == line
     }
 
     /// Speaking now, or quiet for less than [`ECHO_TAIL`], so the microphone may still hear it.
@@ -646,10 +666,11 @@ impl Worker {
                 }
             }
         }
-        if let Some(output) = &mut output
-            && let Err(e) = output.drain(&stopped)
-        {
-            self.tell(format!("Hoparlör: {e}"));
+        match output.as_mut().map(|output| output.drain(&stopped)) {
+            // A short one only begins to sound here.
+            Some(Ok(true)) => self.shared.heard.store(generation, Ordering::Relaxed),
+            Some(Err(e)) => self.tell(format!("Hoparlör: {e}")),
+            _ => {}
         }
         drop(output);
         self.shared.level.store(0, Ordering::Relaxed);
@@ -672,6 +693,8 @@ impl Worker {
     ) -> Result<(), String> {
         let shared = self.shared.clone();
         let stopped = &move || shared.generation.load(Ordering::Acquire) != generation;
+        let shared = self.shared.clone();
+        let heard = &move |level: f32, running: bool| shared.sounds(generation, level, running);
         let (speed, pitch) = (prefs.speed(), prefs.pitch());
         let Route::Server(key) = route else {
             let (samples, rate) = sapi::synthesize(sentence, speed, pitch, stopped)?;
@@ -679,7 +702,7 @@ impl Worker {
                 return Err("durduruldu".into());
             }
             let out = open(output, rate, stopped)?;
-            out.write(&samples, &self.shared.level, stopped)
+            out.write(&samples, heard, stopped)
                 .map_err(|e| e.to_string())?;
             return Ok(());
         };
@@ -694,15 +717,14 @@ impl Worker {
         let tempo = speed / pitch;
         let mut stretch = ((tempo - 1.0).abs() > 0.02).then(|| Stretch::new(rate, tempo));
         let out = open(output, declared, stopped)?;
-        let level = &self.shared.level;
         let socket = &self.shared.socket;
         let mut failed = None;
         let mut sink = |pcm: &[i16]| {
             let written = match &mut stretch {
-                None => out.write(pcm, level, stopped),
+                None => out.write(pcm, heard, stopped),
                 Some(stretch) => {
                     let floats: Vec<f32> = pcm.iter().map(|&s| f32::from(s) / 32768.0).collect();
-                    out.write(&to_i16(&stretch.push(&floats)), level, stopped)
+                    out.write(&to_i16(&stretch.push(&floats)), heard, stopped)
                 }
             };
             match written {
@@ -723,7 +745,7 @@ impl Worker {
             return Err("durduruldu".into());
         }
         if let Some(stretch) = &mut stretch {
-            out.write(&to_i16(&stretch.finish()), level, stopped)
+            out.write(&to_i16(&stretch.finish()), heard, stopped)
                 .map_err(|e| e.to_string())?;
         }
         if let Some(sidecar) = self.servers.iter_mut().find(|s| s.key == key) {
@@ -941,6 +963,29 @@ mod tests {
         };
         assert_eq!(wild.speed(), 1.5);
         assert_eq!(wild.pitch(), 0.8);
+    }
+
+    #[test]
+    fn only_the_sound_of_a_line_itself_is_that_line_heard() {
+        let speaker = Speaker {
+            jobs: None,
+            shared: Arc::default(),
+            thread: None,
+        };
+        assert!(!speaker.heard(speaker.line()), "nothing was said");
+        let prefs = Prefs::default();
+        speaker.say("Hatırlatma.", &prefs);
+        let first = speaker.line();
+        speaker.shared.sounds(first, 0.4, false);
+        speaker.shared.sounds(first, 0.0, true);
+        assert!(!speaker.heard(first), "written or silent is not heard");
+        speaker.say("Işığı kapattım.", &prefs);
+        let second = speaker.line();
+        speaker.shared.sounds(second, 0.4, true);
+        assert!(!speaker.heard(first), "cut before it sounded");
+        assert!(speaker.heard(second));
+        speaker.stop();
+        assert!(speaker.heard(second) && !speaker.heard(speaker.line()));
     }
 
     #[test]

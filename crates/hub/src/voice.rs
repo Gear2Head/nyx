@@ -2292,9 +2292,9 @@ fn follow_up(text: &str) {
         commands_log::answered();
     }
     let text = text.trim();
-    // "Faturayı iptal et" names what to delete, and is no wish to end the question.
-    if with(|s| s.agenda.is_some())
-        && let Some(wish) = agenda::instead(text)
+    // "Faturayı iptal et" names what is meant, and is no wish to end the question.
+    if let Some(question) = with(|s| s.agenda.clone())
+        && let Some(wish) = agenda::instead(&question, text)
         && !does(text)
     {
         end_dialog();
@@ -2320,7 +2320,7 @@ fn follow_up(text: &str) {
         let wish = if question.free() && order {
             None
         } else {
-            agenda::answer(&question, text, agrees(text))
+            agenda::answer(&question, text, agrees(text)).filter(|wish| !(order && wish.looks()))
         };
         let Some(wish) = wish else {
             if !order {
@@ -5253,8 +5253,7 @@ pub(crate) mod tests {
             ),
             (
                 "yarın 14:00'te 12 çarpı 7'yi sormayı hatırlat",
-                // The "7'yi" might have been a time.
-                "Yarın saat 14:00'te mi hatırlatayım?",
+                "Tamam, yarın saat 14:00'te hatırlatacağım: 12 çarpı 7'yi sormayı.",
             ),
         ] {
             respond(text, Trigger::Wake);
@@ -5303,8 +5302,17 @@ pub(crate) mod tests {
         respond("Aboneliği iptal et.", Trigger::Wake);
         assert_eq!(last_line(), "");
         respond("yarın 16:00'da faturayı hatırlat", Trigger::Wake);
+        // As the text of a reminder it deletes none.
         ask();
         follow_up("Faturayı iptal et.");
+        assert_eq!(
+            last_line(),
+            "Tamam, yarın saat 14:00'te hatırlatacağım: Faturayı iptal et."
+        );
+        respond("Yarın ne var?", Trigger::Wake);
+        assert!(last_line().starts_with("Yarın 2 işin var"));
+        respond("14:00'teki hatırlatıcıyı iptal et.", Trigger::Wake);
+        respond("Fatura hatırlatıcısını iptal et.", Trigger::Wake);
         assert_eq!(last_line(), "Sildim: yarın saat 16:00'da faturayı.");
         ask();
         follow_up("İptal et.");
@@ -5317,6 +5325,17 @@ pub(crate) mod tests {
         listening();
         follow_up("İkincisi değil.");
         assert_eq!(last_line(), question);
+        // Nor does a command, which is done instead.
+        listening();
+        gate::ran();
+        follow_up("Işığı kapat.");
+        assert_eq!(gate::ran(), [Action::Power(false)]);
+        assert!(with(|s| s.agenda.is_none()));
+        respond("toplantı hatırlatıcısını iptal et", Trigger::Wake);
+        listening();
+        follow_up("Akşam 5'teki.");
+        assert_eq!(last_line(), "Sildim: yarın saat 17:00'de toplantıyı.");
+        respond("yarın 17:00'de toplantıyı hatırlat", Trigger::Wake);
         respond("Yarın ne var?", Trigger::Wake);
         assert!(last_line().starts_with("Yarın 2 işin var"));
         reset();
