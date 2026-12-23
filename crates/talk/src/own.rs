@@ -168,8 +168,10 @@ const SENSITIVE: &[&str] = &[
 const SENSITIVE_WHOLE: &[&str] = &["seks", "gebe", "şiddet", "şiddete"];
 /// What is private once it is a certain person's.
 const LETTERS: &[&str] = &[
-    "mesaj", "sms", "mail", "eposta", "posta", "mektup", "mektub", "banka", "kredi",
+    "mesaj", "sms", "mail", "eposta", "posta", "mektup", "mektub",
 ];
+/// The same, and private too once it is the user's own.
+const MONEY: &[&str] = &["maaş", "banka", "kredi"];
 /// Names with a capital that are no person's.
 const APPS: &[&str] = &[
     "whatsapp",
@@ -506,15 +508,17 @@ pub(crate) fn delicate(text: &str) -> bool {
 }
 
 /// Whether an order carries what is somebody's own business: the messages or the money of a certain
-/// person, or a sensitive matter that is the user's, a person's or took place. The files, mails and
-/// plans of the user are none, nor is a person who only comes along.
+/// person, the user's own money, or a sensitive matter that is the user's, a person's or took place.
+/// The files, mails and plans of the user are none, nor is a person who only comes along.
 pub(crate) fn confided(text: &str) -> bool {
     let normal = normalize(text);
     let words: Vec<&str> = normal.split_whitespace().collect();
     let any = |test: &dyn Fn(&str) -> bool| words.iter().any(|word| test(word));
-    let letter = |word: &str| begins(word, LETTERS) || begins(word, TROUBLES);
+    let money = |word: &str| begins(word, MONEY);
+    let letter = |word: &str| begins(word, LETTERS) || begins(word, TROUBLES) || money(word);
     let person = related(&words) || named(text);
     (any(&letter) && (person || owned(&words, &letter)))
+        || (any(&money) && own(text))
         || (any(&sensitive) && (person || own(text) || owned(&words, &sensitive) || any(&happened)))
 }
 
