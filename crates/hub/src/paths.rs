@@ -130,15 +130,69 @@ pub fn mended(text: &str) -> Option<String> {
 
 /// Endings an order's verb may take; "oluşturduğum" and "oluşturdun" tell of the past.
 const IMPERATIVE: &[&str] = &[
-    "", "in", "un", "iniz", "unuz", "yin", "sana", "sene", "sanize", "senize", "r", "ar", "er",
-    "ir", "ur", "armisin", "ermisin", "irmisin", "urmusun", "abilir", "ebilir", "yabilir",
-    "yebilir", "alim", "elim", "yalim", "yelim", "ayim", "eyim", "mani", "meni", "manizi",
-    "menizi", "man", "men", "mak", "mek", "iver", "uver", "yiver",
+    "",
+    "in",
+    "un",
+    "iniz",
+    "unuz",
+    "yin",
+    "sana",
+    "sene",
+    "saniza",
+    "senize",
+    "r",
+    "ar",
+    "er",
+    "ir",
+    "ur",
+    "armisin",
+    "ermisin",
+    "irmisin",
+    "urmusun",
+    "abilir",
+    "ebilir",
+    "yabilir",
+    "yebilir",
+    "alim",
+    "elim",
+    "yalim",
+    "yelim",
+    "ayim",
+    "eyim",
+    "mani",
+    "meni",
+    "manizi",
+    "menizi",
+    "man",
+    "men",
+    "mak",
+    "mek",
+    "iver",
+    "uver",
+    "yiver",
+    "iverir",
+    "uverir",
+    "yiverir",
+    "arsin",
+    "ersin",
+    "irsin",
+    "ursun",
+    "abilirsin",
+    "ebilirsin",
+    "yabilirsin",
+    "yebilirsin",
+    "maniz",
+    "meniz",
+    "sak",
+    "sek",
+    "ip",
+    "up",
+    "yip",
 ];
 const OPENS: &[&str] = &[
     "ac", "goster", "getir", "git", "gid", "gir", "gec", "gor", "bak",
 ];
-const CREATES: &[&str] = &["olustur", "yarat", "yap", "ekle", "hazirla", "kur"];
+const CREATES: &[&str] = &["olustur", "yarat", "yap", "ekle", "hazirla", "kur", "koy"];
 
 /// Whether the user's own sentence orders what `action` does to a file or folder: a model's
 /// answer alone never makes or opens one. Any other action passes.
@@ -156,12 +210,30 @@ pub fn ordered(text: &str, action: &Action) -> bool {
             })
         })
     };
+    // "açmanı istemiyorum" ends the verb like an order.
+    if words
+        .iter()
+        .any(|w| w.starts_with("istemiy") || w.starts_with("istemed"))
+    {
+        return false;
+    }
     match wish {
         Wish::Open(..) => orders(OPENS),
         // "aç" makes something only as in "adında klasör aç".
         Wish::Create { .. } => {
+            // "dosyasını aç", "yeni klasörü aç" and "bir aç" open what is there.
+            let existing = words.windows(2).any(|pair| {
+                pair[1]
+                    .strip_prefix("ac")
+                    .is_some_and(|end| IMPERATIVE.contains(&end))
+                    && (["bir", "daha"].contains(&pair[0])
+                        || ["yi", "ni", "nu", "ru"]
+                            .iter()
+                            .any(|e| pair[0].ends_with(e)))
+            });
             orders(CREATES)
-                || (orders(&["ac"])
+                || (!existing
+                    && orders(&["ac"])
                     && words.iter().any(|w| {
                         ["adinda", "adli", "isimli", "isminde", "diye", "yeni", "bir"].contains(w)
                     }))
@@ -580,6 +652,41 @@ mod tests {
         }
         let chosen = with_root(Vec::new(), &dir.to_string_lossy()).unwrap();
         set_roots(chosen);
+    }
+
+    #[test]
+    fn only_an_order_opens_or_makes() {
+        let open = action("file.open", "notlar".into()).unwrap();
+        let create = action("file.create", "notlar".into()).unwrap();
+        for said in [
+            "notlar dosyasını açarsın",
+            "notlar dosyasını açabilirsin",
+            "notlar dosyasını açsanıza",
+            "notlar dosyasını açıverir misin",
+            "notlar dosyasını açmanız lazım",
+        ] {
+            assert!(ordered(said, &open), "{said}");
+        }
+        for said in [
+            "notlar klasörü oluşturup aç",
+            "notlar diye bir dosya koy",
+            "yeni bir klasör açar mısın",
+        ] {
+            assert!(ordered(said, &create), "{said}");
+        }
+        for said in [
+            "notlar dosyasını açma",
+            "notlar dosyasını açmanı istemiyorum",
+        ] {
+            assert!(!ordered(said, &open), "{said}");
+        }
+        for said in [
+            "yeni oluşturduğun dosyayı aç",
+            "notlar dosyasını bir aç",
+            "yeni klasörü aç",
+        ] {
+            assert!(!ordered(said, &create), "{said}");
+        }
     }
 
     #[test]

@@ -14,7 +14,8 @@ use crate::{
 const FRESH: Duration = Duration::from_secs(24 * 60 * 60);
 /// Words around "oluşturduğum" that name neither the entry nor its place.
 const AROUND: &[&str] = &[
-    "az", "once", "demin", "son", "en", "yeni", "daha", "biraz", "simdi", "bana", "nyx", "bir",
+    "az", "once", "evvel", "demin", "son", "en", "yeni", "daha", "biraz", "simdi", "bugun",
+    "sabah", "aksam", "benim", "icin", "bana", "nyx", "bir",
 ];
 const NONE: &str = "Az önce oluşturulmuş uygun bir şey bulamadım.";
 const OLD: &str = "Son bir günde oluşturulmuş uygun bir şey yok.";
@@ -156,6 +157,10 @@ mod tests {
         let ok = |rel: &str| Some(Ok(hit(rel)));
         assert_eq!(ask("oluşturduğun kız", &[]), ok("daha.md"));
         assert_eq!(ask("az önce oluşturdun", &[]), ok("daha.md"));
+        assert_eq!(
+            ask("bugün sabah benim için oluşturduğun", &[]),
+            ok("daha.md")
+        );
         let row7 = "project closor'unda oluşturulmuş az önce oluşturduğum txt";
         assert_eq!(ask(row7, &[]), ok("yeni.txt"));
         assert_eq!(

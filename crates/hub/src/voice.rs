@@ -3701,6 +3701,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_cloud_answer_makes_no_file_the_sentence_does_not_order() {
+        reset();
+        with(|s| {
+            s.ticket = 1;
+            s.guess = Some((1, "olmadı".into(), "Dosya klaser neyse.".into()));
+        });
+        let create = paths::action("file.create", "dosya klaser".into()).unwrap();
+        helped(1, Ok(Some(cloud::Help::Actions(vec![create]))));
+        assert_eq!(mood(), Some(NyxState::Error), "given up, not run");
+        reset();
+    }
+
+    #[test]
     fn a_wake_word_s_sentence_is_kept_only_once_it_was_meant_for_nyx() {
         reset();
         memory::set_on(true);

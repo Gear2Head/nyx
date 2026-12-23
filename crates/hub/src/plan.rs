@@ -736,6 +736,18 @@ mod tests {
     }
 
     #[test]
+    fn a_task_makes_no_file_its_goal_does_not_order() {
+        // Refused before it would reach the main thread, so no event loop is needed.
+        let mut tools = tools(0, "notlar dosyası nerede");
+        let tool = tools
+            .iter_mut()
+            .find(|t| t.name() == "file.create")
+            .unwrap();
+        let answer = format!("{:?}", tool.run("notlar"));
+        assert!(answer.contains(NOT_ALLOWED), "{answer}");
+    }
+
+    #[test]
     fn an_ordinary_error_is_kept_with_the_planner_s_prompt() {
         struct Failing;
         impl Model for Failing {
