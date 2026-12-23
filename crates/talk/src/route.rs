@@ -1308,6 +1308,7 @@ mod tests {
             "Kredi kartımın ekstresini tabloya yaz",
             "Bana bir bütçe planı yap maaşım 30 bin",
             "Bütçe planı yap bankadan kredi çektim",
+            "Bankadan kredi çekmek istiyorum, bir plan yap",
         ] {
             assert!(secret(text), "{text}");
         }
@@ -1320,6 +1321,10 @@ mod tests {
             "Kanser belirtilerini araştır",
             "WhatsApp'tan gelen mesajları aç",
             "Bana kredi faizlerini araştır",
+            "En yakın bankayı gösterebilir miyim",
+            "Kredi faizlerini araştırmanı istiyorum.",
+            "Benim için kredi faizlerini araştır",
+            "Maaşallah, dosyalarımı yedekle",
             "Kredi nedir",
             "Asgari maaş ne kadar",
             "Bankalar kaçta açılıyor",
