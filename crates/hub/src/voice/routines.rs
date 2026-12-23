@@ -322,7 +322,7 @@ pub(super) fn run(text: &str) -> bool {
     true
 }
 
-/// A new sentence or the listen button ends what still waits, as it does a task.
+/// A new sentence, or the listen for one, ends what still waits, as a sentence does a task.
 pub(super) fn stop() {
     RUNS.with_borrow_mut(|runs| runs.iter_mut().for_each(|run| run.stopped = true));
 }
@@ -591,6 +591,35 @@ pub(super) mod tests {
             assert!(gate::ran().is_empty());
             assert!(shown().join("|").contains("1 komut yapılmadı"));
         }
+        fresh(&[]);
+    }
+
+    #[test]
+    fn the_hotkey_ends_the_rest_as_soon_as_it_is_pressed() {
+        for question in [false, true] {
+            fresh(&[("çıkıyorum", "sesi yüzde 20 yap, ışığı kapat")]);
+            respond("çıkıyorum", Trigger::Wake);
+            let ticket = with(|s| s.ticket);
+            if question {
+                ask_user("ışığı ayarla", "Hangi ışık?");
+            }
+            heard(0, Event::State(State::Listening));
+            gate::ran();
+            shown();
+            finish(ticket, Ok("Ses %20.".into()));
+            assert!(gate::ran().is_empty(), "question {question}");
+            assert!(shown().is_empty(), "nothing is said into the microphone");
+            let told = with(|s| s.held.iter().any(|(_, l)| l.contains("1 komut yapılmadı")));
+            assert!(told, "but once the listen is over");
+        }
+        // Her own echo is no press.
+        fresh(&[("çıkıyorum", "sesi yüzde 20 yap, ışığı kapat")]);
+        respond("çıkıyorum", Trigger::Wake);
+        wake(true);
+        heard(0, Event::State(State::Listening));
+        gate::ran();
+        finish(with(|s| s.ticket), Ok("Ses %20.".into()));
+        assert_eq!(gate::ran(), [Action::Power(false)]);
         fresh(&[]);
     }
 

@@ -866,6 +866,8 @@ fn heard(generation: u64, event: Event) {
                     if with(|s| s.dialog.as_ref().is_some_and(|d| !d.listening)) {
                         end_dialog();
                     }
+                    // The rest of a routine would run, and be told, while the user speaks.
+                    routines::stop();
                     talk::cancel();
                     crate::speech::stop();
                     crate::speech::warm();
