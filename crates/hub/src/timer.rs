@@ -27,7 +27,9 @@ pub const MAX_WAITING: usize = 8;
 const MAX_DELAY: u64 = 24 * 60 * 60;
 /// The longest sentence kept in the file, in characters.
 const MAX_SAID: usize = 500;
-/// Far above [`MAX_WAITING`] sentences of [`MAX_SAID`]; a larger file is not Nyx's.
+/// The most commands in the file: those that wait and the missed ones not told yet.
+const MAX_KEPT: usize = 2 * MAX_WAITING;
+/// Above [`MAX_KEPT`] sentences of [`MAX_SAID`], however escaped; a larger file is not Nyx's.
 const MAX_FILE: u64 = 64 * 1024;
 /// A command whose moment came at most this many seconds before the start still runs.
 const LATE: u64 = 10 * 60;
@@ -59,6 +61,9 @@ struct Waiting {
 
 thread_local! {
     static WAITING: RefCell<Vec<Waiting>> = const { RefCell::new(Vec::new()) };
+    /// Missed while Nyx was closed and not told yet, soonest first. They stay in the file until
+    /// [`tell`], so a quit before does not keep them from the user.
+    static MISSED: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
     static LAST_ID: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -281,7 +286,7 @@ fn fire(id: u64, run: impl FnOnce(&str)) {
     };
     if kept && rewrite().is_err() {
         let line = format!(
-            "«{}» komutunu yapmadım: kaydını silemedim, iki kez çalışabilirdi.",
+            "«{}» komutunu yapmadım, çünkü kaydını silemedim. Nyx yeniden açılınca çalışabilir.",
             entry.said
         );
         return timed_result(NyxState::Error, line);
@@ -295,8 +300,9 @@ pub fn waiting() -> usize {
 }
 
 /// Cancels every waiting command and answers how many there were, and whether none can come back
-/// from the file. Main thread only.
+/// from the file. Missed ones not told yet go too, uncounted and untold. Main thread only.
 pub fn cancel() -> (usize, bool) {
+    MISSED.take();
     let waiting = WAITING.take().len();
     (waiting, rewrite().is_ok())
 }
@@ -324,13 +330,16 @@ pub fn restore(now: u64) {
     let mut fit: Vec<Entry> = found
         .into_iter()
         .filter(|entry| entry.due <= latest && keepable(&entry.said))
-        .take(MAX_WAITING)
+        .take(MAX_KEPT)
         .collect();
-    broken |= fit.len() < count;
     fit.sort_by_key(|entry| entry.due);
-    let (due, missed): (Vec<_>, Vec<_>) = fit
+    let (mut due, missed): (Vec<_>, Vec<_>) = fit
         .into_iter()
         .partition(|entry| now.saturating_sub(entry.due) <= LATE);
+    due.truncate(MAX_WAITING);
+    broken |= due.len() + missed.len() < count;
+    let untold = !missed.is_empty();
+    MISSED.set(missed);
     for (i, entry) in (0..).zip(due) {
         let left = Duration::from_secs(entry.due.saturating_sub(now));
         add(left.max(READY + APART * i), entry, true);
@@ -350,6 +359,18 @@ pub fn restore(now: u64) {
         // One that fails is told by it.
         let _ = rewrite();
     }
+    if untold || !lines.is_empty() {
+        slint::Timer::single_shot(READY, move || tell(lines));
+    }
+}
+
+/// Tells what [`restore`] found: `lines` and the missed commands, which leave the file now.
+fn tell(mut lines: Vec<String>) {
+    let missed = MISSED.take();
+    if !missed.is_empty() {
+        // What stays in the file is only told once more at the next start.
+        let _ = rewrite();
+    }
     match missed.as_slice() {
         [] => {}
         [one] => lines.push(format!(
@@ -362,19 +383,8 @@ pub fn restore(now: u64) {
         )),
     }
     if !lines.is_empty() {
-        let missed = !missed.is_empty();
-        slint::Timer::single_shot(READY, move || tell(missed, lines.join(" ")));
+        timed_result(NyxState::Error, lines.join(" "));
     }
-}
-
-/// Tells what [`restore`] found. The `missed` ones leave the file only now, so a quit before does
-/// not keep them from the user.
-fn tell(missed: bool, line: String) {
-    if missed {
-        // What stays in the file is only told once more at the next start.
-        let _ = rewrite();
-    }
-    timed_result(NyxState::Error, line);
 }
 
 /// The commands in the file at `path`, none when there is no file; `InvalidData` when it is no such
@@ -392,13 +402,16 @@ fn read(path: &Path) -> io::Result<Vec<Entry>> {
     serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
-/// Puts what waits into the file; without any there is none. Waits for the disk, but only for what
-/// the user says or a timer that ends.
+/// Puts what waits and what is not told yet into the file; without any there is none. Waits for the
+/// disk, but only for what the user says or a timer that ends.
 fn save() -> io::Result<()> {
-    let entries: Vec<Entry> = WAITING.with_borrow(|all| {
+    let mut entries: Vec<Entry> = WAITING.with_borrow(|all| {
         let kept = all.iter().filter(|one| one.kept);
         kept.map(|one| one.entry.clone()).collect()
     });
+    // The newest missed ones, if quits before [`tell`] ever pile up more than a start takes.
+    let room = MAX_KEPT - entries.len();
+    MISSED.with_borrow(|all| entries.extend(all.iter().rev().take(room).cloned()));
     if entries.is_empty() {
         return erase();
     }
@@ -566,7 +579,7 @@ mod tests {
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
             FILE.set(Some(dir.join("timers.json")));
-            WAITING.take();
+            forget();
             voice::tests::shown();
             crate::gate::ran();
             Self(dir)
@@ -582,7 +595,7 @@ mod tests {
 
         /// What a start at `now` takes up, and what it leaves aside.
         fn restart(&self, now: u64) -> (Vec<Entry>, bool) {
-            WAITING.take();
+            forget();
             restore(now);
             (entries(), self.0.join("timers.json.bad").exists())
         }
@@ -590,10 +603,16 @@ mod tests {
 
     impl Drop for Kept {
         fn drop(&mut self) {
-            WAITING.take();
+            forget();
             FILE.set(None);
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// What a quit does to what is in memory.
+    fn forget() {
+        WAITING.take();
+        MISSED.take();
     }
 
     fn entry(due: u64, said: &str) -> Entry {
@@ -665,13 +684,59 @@ mod tests {
             WAITING.with_borrow(|all| all.iter().map(|one| one._timer.interval()).collect());
         assert_eq!(waits, [READY, READY + APART, MINUTE], "in their order");
         assert_eq!(on_disk().len(), 4, "a quit before it is told loses nothing");
-        tell(true, "kaçtı".into());
+        tell(Vec::new());
         assert_eq!(on_disk(), due);
-        assert_eq!(voice::tests::shown(), ["kaçtı"]);
+        let line = "«sesi kıs» komutunu yapamadım, zamanı geldiğinde Nyx kapalıydı.";
+        assert_eq!(voice::tests::shown(), [line]);
         // Even moments no clock has.
         kept.write(&[(0, "ışığı aç"), (u64::MAX, "ışığı kapat")]);
         assert_eq!(kept.restart(NOW), (Vec::new(), true));
         assert_eq!(kept.restart(u64::MAX), (Vec::new(), true));
+    }
+
+    #[test]
+    fn a_missed_command_stays_in_the_file_until_it_is_told() {
+        let kept = Kept::new("untold");
+        let old = entry(NOW - LATE - 1, "sesi kıs");
+        // Broken, so the file is written anew at once.
+        kept.write(&[(old.due, &old.said), (NOW + 60, " ")]);
+        assert_eq!(kept.restart(NOW), (Vec::new(), true));
+        assert_eq!(on_disk(), std::slice::from_ref(&old));
+        start(MINUTE, "ışığı kapat".into()).unwrap();
+        assert!(on_disk().contains(&old), "nor does a new command cost it");
+        fire(first(), |_| {});
+        assert_eq!(on_disk(), std::slice::from_ref(&old), "nor one that runs");
+        assert_eq!(waiting(), 0);
+        tell(Vec::new());
+        assert!(!file().unwrap().exists());
+        assert!(voice::tests::shown()[0].contains("«sesi kıs» komutunu yapamadım"));
+        // A cancel takes it as well, and then it is not told.
+        kept.write(&[(old.due, &old.said)]);
+        kept.restart(NOW);
+        assert_eq!(cancel(), (0, true));
+        assert!(!file().unwrap().exists());
+        tell(Vec::new());
+        assert_eq!(voice::tests::shown(), [""; 0]);
+    }
+
+    #[test]
+    fn missed_and_waiting_commands_together_never_make_a_broken_file() {
+        let kept = Kept::new("full");
+        let long = "ş".repeat(MAX_SAID);
+        let mut now = now();
+        // Every start misses what the one before had set and is quit before it tells.
+        for _ in 0..4 {
+            let (_, bad) = kept.restart(now);
+            assert!(!bad);
+            assert_eq!(waiting(), 0);
+            for _ in 0..MAX_WAITING {
+                let answer = start(MINUTE, long.clone()).unwrap();
+                assert!(!answer.contains(UNKEPT));
+            }
+            assert!(on_disk().len() <= MAX_KEPT);
+            now += 24 * 60 * 60;
+        }
+        assert_eq!(on_disk().len(), MAX_KEPT);
     }
 
     #[test]
@@ -774,7 +839,11 @@ mod tests {
         assert!(voice::tests::shown()[0].contains("kaydedemedim"));
         // Nor can the old one go.
         fs::create_dir(&path).unwrap();
+        // The line before is over, else this one waits for it.
+        voice::show(NyxState::Idle, "", false);
         fire(first(), |_| panic!("it could run again after a restart"));
+        let line = voice::tests::shown().join("|");
+        assert!(line.contains("Nyx yeniden açılınca çalışabilir"), "{line}");
         assert_eq!(cancel(), (0, false));
         // Unreadable is not broken: it stays where it is.
         restore(NOW);
