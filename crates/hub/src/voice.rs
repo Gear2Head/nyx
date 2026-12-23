@@ -854,6 +854,11 @@ fn heard(generation: u64, event: Event) {
             match state {
                 _ if ignoring => {}
                 State::Listening => {
+                    // The hotkey while she asks or answers: as after the wake word, what follows
+                    // is a new sentence, which the listen to come would cut.
+                    if with(|s| s.dialog.as_ref().is_some_and(|d| !d.listening)) {
+                        end_dialog();
+                    }
                     talk::cancel();
                     crate::speech::stop();
                     crate::speech::warm();
@@ -2466,7 +2471,9 @@ fn wait_for_question(ticks: u32, mut quiet: Option<u32>) {
     if with(|s| s.dialog.is_none()) {
         return;
     }
-    if kubra_waits() {
+    // The user began to speak before she asked: their sentence is not cut either.
+    let spoken_over = with(|s| s.heard == Some(State::Listening) && !s.ignoring && !s.echo);
+    if spoken_over || kubra_waits() {
         return end_dialog();
     }
     if !question_over(
@@ -4121,6 +4128,50 @@ pub(crate) mod tests {
         assert_eq!(mood(), Some(NyxState::Listening));
         heard(1, said("saat kaç"));
         assert_eq!(mood(), Some(NyxState::Happy));
+        reset();
+    }
+
+    #[test]
+    fn the_hotkey_over_her_question_or_answer_ends_the_listen_to_come() {
+        let waits = || with(|s| s.dialog.is_some()) || FOLLOW.with(Timer::running);
+        let by_hotkey = |text: &str| Event::Utterance {
+            text: text.into(),
+            by: Trigger::Hotkey,
+            confidence: 1.0,
+            audio_ms: 900,
+        };
+        let asks: [fn(); 3] = [
+            || ask_user("ışığı ayarla", "Hangi ışık?"),
+            || ask_choice(paths::Choice::sample()),
+            || listen_on("canım sıkkın", "Neden?"),
+        ];
+        for ask in asks {
+            reset();
+            ask();
+            assert!(waits(), "she still speaks");
+            heard(0, Event::State(State::Listening));
+            assert!(!waits(), "no listen cuts what is said");
+            assert_eq!(mood(), Some(NyxState::Listening));
+            assert_eq!(last_line(), "Dinliyorum…");
+            heard(0, Event::State(State::Processing));
+            heard(0, by_hotkey("saat kaç"));
+            assert_eq!(mood(), Some(NyxState::Happy), "a new sentence");
+            // The question comes while the key is held already.
+            reset();
+            heard(0, Event::State(State::Listening));
+            ask();
+            assert!(!waits(), "no listen cuts what is being said");
+            heard(0, Event::State(State::Processing));
+            heard(0, by_hotkey("saat kaç"));
+            assert_eq!(mood(), Some(NyxState::Happy));
+        }
+        // Her own echo is dropped, and the listen for the answer still comes.
+        reset();
+        ask_user("ışığı ayarla", "Hangi ışık?");
+        wake(true);
+        heard(0, Event::State(State::Listening));
+        wait_for_question(1, None);
+        assert!(waits(), "her echo ends nothing");
         reset();
     }
 
