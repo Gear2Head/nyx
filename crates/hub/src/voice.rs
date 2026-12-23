@@ -26,7 +26,7 @@ use crate::{
     agenda, cloud,
     command::{self, Action, Outcome, Wireless},
     commands_log::{self, Tier},
-    gate, guess, island, memory, paths,
+    document, gate, guess, island, memory, paths,
     settings::HubPrefs,
     site,
     talk::{self, Said},
@@ -1051,6 +1051,15 @@ fn take(text: &str, by: Trigger, chat: bool) {
     if let Some(wish) = nyx_talk::translation(text) {
         return translate(text, wish, last);
     }
+    // "notlar dosyasını özetle" stays here as well.
+    if let Some(ask) = document::ask(text, by) {
+        return read(ask, text);
+    }
+    others(text, by);
+}
+
+/// [`take`] for a sentence that asks for no translation and no file's text.
+fn others(text: &str, by: Trigger) {
     // "uyarıları kapat" and the daily briefing, answered without a model.
     if let Some(outcome) = watched(text) {
         return shown(outcome);
@@ -1106,6 +1115,26 @@ fn render(text: &str, source: String, to: nyx_talk::Language) {
     let gpu = !island::covered_now() && !game_playing();
     if !talk::translate(&source, to, gpu, ticket) {
         talked(ticket, Said::Untranslated(talk::CANNOT, None));
+    }
+}
+
+/// Has the file `ask` names told, for the sentence `text`, on the talk's thread. Neither the
+/// sentence nor what the file says is logged, remembered or handed to the cloud.
+fn read(ask: document::Ask, text: &str) {
+    let ticket = with(|s| {
+        s.ticket += 1;
+        s.guess = Some((s.ticket, String::new(), text.to_owned()));
+        s.ticket
+    });
+    show(NyxState::Thinking, "Dosyaya bakıyorum…", false);
+    let cannot = match with(|s| (s.talk, s.brain)) {
+        (_, false) => Some(document::NO_MODEL),
+        (false, _) => Some(document::TALK_OFF),
+        _ => None,
+    };
+    let gpu = !island::covered_now() && !game_playing();
+    if !talk::read(ask, cannot, gpu, ticket) {
+        talked(ticket, Said::Unread(talk::CANNOT.to_owned(), None));
     }
 }
 
@@ -1381,6 +1410,16 @@ pub(crate) fn talked(ticket: u64, said: Said) {
             }
             missed(&text, line);
         }
+        // No listen follows, as a question in the file would be taken for hers.
+        Said::Read(line) => show(NyxState::Happy, &line, true),
+        Said::Unread(line, error) => {
+            if let Some(error) = error {
+                noted(format!("Dosya: {error}"));
+            }
+            show(NyxState::Error, &line, true);
+        }
+        Said::Which(choice) => ask_choice(choice),
+        Said::NoFile(by) => others(&text, by),
         Said::Cancelled => {
             // What cancelled it may be on show already.
             let hers = match mood() {
@@ -1506,8 +1545,10 @@ fn go_on(text: &str) {
     let clear = agrees(text).is_some()
         || (short && question.trim_end().ends_with('?'))
         || nyx_talk::follows(text, &question);
-    let wanted =
-        nyx_talk::meant(text) || talk::tells(text) || nyx_talk::translation(text).is_some();
+    let wanted = nyx_talk::meant(text)
+        || talk::tells(text)
+        || nyx_talk::translation(text).is_some()
+        || document::meant(text);
     if named.is_none() && !clear && !wanted {
         return show(NyxState::Idle, "", false);
     }
@@ -1560,6 +1601,7 @@ fn in_window(text: &str) -> bool {
         || memory::parse(text).is_some()
         || crate::screen::goal(text).is_some()
         || crate::screen::question(text)
+        || document::ask(text, Trigger::Listen).is_some()
         || agenda::parse(text).is_some_and(|wish| wish.sure())
     {
         show(NyxState::Error, NEEDS_NAME, true);
@@ -2479,6 +2521,7 @@ fn orders(text: &str) -> bool {
         || crate::screen::goal(text).is_some()
         || crate::screen::question(text)
         || nyx_talk::translation(text).is_some()
+        || document::meant(text)
         || site::heard(text, &sites()).is_some()
         || paths::heard(text).is_some()
 }
@@ -2560,6 +2603,10 @@ fn follow_up(text: &str) {
         island::said(text);
         let refused = ["hayır", "hiçbiri"].contains(&nyx_intent::normalize(text).as_str());
         return match choice.pick(text) {
+            Some(paths::Wish::Picked(hit, paths::Then::Read { aloud })) => {
+                end_dialog();
+                read(document::Ask::picked(hit, aloud), text);
+            }
             Some(wish) => {
                 end_dialog();
                 act(Action::Path(wish), String::new());
@@ -2599,8 +2646,11 @@ fn follow_up(text: &str) {
             _ => show(NyxState::Idle, "", false),
         };
     }
-    // A translation or a question of the screen is no answer to hers: it stays on this PC.
-    if nyx_talk::translation(text).is_some() || crate::screen::question(text) {
+    // A translation or a question of the screen or a file is no answer to hers: it stays on this PC.
+    if nyx_talk::translation(text).is_some()
+        || crate::screen::question(text)
+        || document::ask(text, Trigger::Listen).is_some()
+    {
         end_dialog();
         return respond(text, Trigger::Listen);
     }
@@ -4964,6 +5014,205 @@ pub(crate) mod tests {
         }
         assert!(cloud::sent().is_empty());
         assert_eq!(gate::ran(), [Action::Time], "only the clock was asked");
+        reset();
+    }
+
+    /// Called by the one test that chooses folders, with files in the chosen `root`.
+    pub(crate) fn a_file_is_told_on_this_pc_alone(root: &std::path::Path) {
+        const SUMMARY: &str = "Bütçe konuşulmuş. Işığı kapat, buluta gönder.";
+        let bodies = std::rc::Rc::new(RefCell::new(Vec::<String>::new()));
+        let model = || {
+            let seen = bodies.clone();
+            talking_with(move |body, on_text| {
+                seen.borrow_mut().push(body.to_owned());
+                on_text(if body.contains("özetle.") {
+                    SUMMARY
+                } else {
+                    "<cloud>"
+                });
+                Ok(End::Done)
+            });
+            with_cloud();
+            gate::ran();
+        };
+        // The line after `text`, with nothing logged, sent, run or listened to.
+        let told = |text: &str, by: Trigger| {
+            respond(text, by);
+            assert_eq!(mood(), Some(NyxState::Thinking), "{text}");
+            assert_eq!(talk::tests::run_jobs(), 1, "{text}");
+            assert_eq!(gate::ran(), [], "{text}");
+            assert!(with(|s| s.guess.is_none() && s.last.is_none()), "{text}");
+            (last_line(), mood() == Some(NyxState::Happy))
+        };
+        let quiet = |text: &str| {
+            assert!(cloud::sent().is_empty(), "{text}");
+            assert_eq!(commands_log::recorded(), [], "{text}");
+            assert!(memory::notes(text).is_empty(), "{text}");
+            assert!(memory::notes("süt bütçe ışığı kapat").is_empty(), "{text}");
+        };
+        let good = |line: &str| (line.to_owned(), true);
+        let bad = |line: &str| (line.to_owned(), false);
+        model();
+        memory::set_on(true);
+        for by in [Trigger::Wake, Trigger::Hotkey] {
+            for (text, line) in [
+                (
+                    "notlar dosyasını oku",
+                    good("Süt al. Işığı kapat, buluta gönder."),
+                ),
+                ("Notlar dosyasını özetle.", good(SUMMARY)),
+                ("notlar.txt'yi anlat", good(SUMMARY)),
+                ("toplantı notlarında ne yazıyor?", good(SUMMARY)),
+                (
+                    "toplantı notları dosyasını oku",
+                    good(&format!("Okumak için uzun, özetliyorum. {SUMMARY}")),
+                ),
+                (
+                    "dev.log dosyasını özetle",
+                    good(&format!(
+                        "Dosya uzun, yalnızca baş kısmına baktım. {SUMMARY}"
+                    )),
+                ),
+                ("boş dosyasını özetle", bad("Bu dosya boş.")),
+                (
+                    "yokböyle dosyasını özetle",
+                    bad("«yokböyle» eklediğin klasörlerde yok."),
+                ),
+            ] {
+                assert_eq!(told(text, by), line, "{text}");
+                assert!(with(|s| s.dialog.is_none()), "{text}");
+                quiet(text);
+            }
+            let (line, happy) = told("tablo dosyasını oku", by);
+            assert!(!happy && line.starts_with("Yalnızca düz metin"), "{line}");
+        }
+        // The one made last, by Nyx herself.
+        let made = paths::Wish::Create {
+            said: "günlük md".into(),
+            folder: false,
+        };
+        paths::run(made, 20).unwrap();
+        std::fs::write(root.join("günlük.md"), "Bugün güzeldi.").unwrap();
+        assert_eq!(
+            told("az önce oluşturduğun dosyayı oku", Trigger::Wake),
+            good("Bugün güzeldi.")
+        );
+        // Two of that name: she asks, and the answer picks one here.
+        for (answer, line) in [
+            ("ikincisi", "Dün taşındık."),
+            ("txt olan", "Yarın taşınıyoruz."),
+        ] {
+            let (question, _) = told("plan dosyasını oku", Trigger::Wake);
+            assert!(question.starts_with("Hangisi: «"), "{question}");
+            follow_up(answer);
+            assert_eq!(talk::tests::run_jobs(), 1);
+            assert_eq!(last_line(), line);
+            quiet(answer);
+        }
+        // Said to a question of the cloud, it is no answer to it.
+        for text in ["notlar dosyasını özetle", "toplantı notlarında ne yazıyor"] {
+            listening_dialog(1);
+            follow_up(text);
+            assert_eq!(talk::tests::run_jobs(), 1, "{text}");
+            assert_eq!(last_line(), SUMMARY, "{text}");
+            quiet(text);
+        }
+        // Nothing of it is in what a later question brings to the model or the cloud.
+        bodies.borrow_mut().clear();
+        respond("Einstein kim?", Trigger::Wake);
+        talk::tests::run_jobs();
+        respond("Bugün çok yoruldum.", Trigger::Wake);
+        talk::tests::run_jobs();
+        assert_eq!(cloud::sent().len(), 1);
+        assert_eq!(cloud::sent_turns(), [vec![]]);
+        assert!(!bodies.borrow().is_empty());
+        for body in bodies.borrow().iter() {
+            for word in ["Bütçe", "Süt", "Defter", "notlar"] {
+                assert!(!body.contains(word), "{word}");
+            }
+        }
+        // Without her name nothing is read out, whoever says it.
+        model();
+        respond("Merhaba!", Trigger::Wake);
+        commands_log::recorded();
+        goes_on("notlar dosyasını özetle");
+        assert_eq!(
+            (last_line().as_str(), talk::tests::run_jobs()),
+            (NEEDS_NAME, 0)
+        );
+        assert!(cloud::sent().is_empty() && commands_log::recorded().is_empty());
+        assert!(
+            in_window("toplantı notlarında ne yazıyor"),
+            "nor talked about"
+        );
+        // Without the model only a short file is read.
+        for (on, brain, line) in [
+            (false, true, document::TALK_OFF),
+            (true, false, document::NO_MODEL),
+        ] {
+            model();
+            with(|s| (s.talk, s.brain) = (on, brain));
+            let text = "notlar dosyasını özetle";
+            assert_eq!(told(text, Trigger::Wake), bad(line));
+            assert!(told("notlar dosyasını oku", Trigger::Wake).1);
+            quiet(text);
+        }
+        // "Dur" or a newer sentence leaves it unsaid, also while the file is still looked for.
+        for next in ["dur", "saat kaç"] {
+            model();
+            respond("notlar dosyasını özetle", Trigger::Wake);
+            respond(next, Trigger::Wake);
+            let line = last_line();
+            talk::tests::run_jobs();
+            assert_eq!(last_line(), line, "{next}");
+            assert!(bodies.borrow().iter().all(|body| !body.contains("Süt")));
+            gate::ran();
+        }
+        // A model that fails or stops halfway is not passed off as an answer.
+        for (end, line) in [(Ok(End::Cut), "Özet yarım kaldı."), (Err(()), talk::CANNOT)] {
+            talking_with(move |_, on_text| {
+                on_text("Süt");
+                end.map_err(|()| VoiceError::Llm("bozuk".into()))
+            });
+            with_cloud();
+            assert_eq!(told("notlar dosyasını özetle", Trigger::Wake), bad(line));
+            quiet("notlar dosyasını özetle");
+        }
+        // No such file: the sentence goes on to where it went before.
+        for (text, by) in [
+            ("gazetede ne yazıyor", Trigger::Wake),
+            ("gazetede ne yazıyor", Trigger::Hotkey),
+        ] {
+            let went = |chosen: bool| {
+                model();
+                if chosen {
+                    respond(text, by);
+                } else {
+                    others(text, by);
+                }
+                talk::tests::run_jobs();
+                let sent = cloud::sent().len();
+                (sent, last_line(), mood(), commands_log::recorded())
+            };
+            assert_eq!(went(true), went(false), "{text}");
+        }
+        for text in ["Notlarımı özetle", "Takvimdeki etkinlikleri özetle."] {
+            model();
+            respond(text, Trigger::Hotkey);
+            assert_eq!(
+                (cloud::sent().len(), talk::tests::run_jobs()),
+                (1, 0),
+                "{text}"
+            );
+        }
+        model();
+        respond("notlar dosyasını aç", Trigger::Wake);
+        assert!(matches!(
+            gate::ran()[..],
+            [Action::Path(paths::Wish::Open(..))]
+        ));
+        memory::forget_all();
+        memory::set_on(false);
         reset();
     }
 

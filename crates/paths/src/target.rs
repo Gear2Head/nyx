@@ -102,9 +102,15 @@ pub fn create(parent: &Hit, name: &str, folder: bool) -> Result<PathBuf, String>
     plain(&at)
 }
 
-/// Keeps the real folder `dir` inside `root` where it is until the answer is dropped: neither it
-/// nor a folder above it can be renamed, removed or swapped for a link between check and use.
+/// [`held`] for the folder something is made in.
 fn hold(root: &Path, dir: &Path) -> Result<fs::File, String> {
+    held(root, dir, "Oluşturamadım")
+}
+
+/// Keeps the real entry `path` inside `root` where it is until the answer is dropped: neither it
+/// nor a folder above it can be renamed, removed or swapped for a link between check and use.
+/// `failed` begins what is said when it cannot be opened.
+pub(crate) fn held(root: &Path, path: &Path, failed: &str) -> Result<fs::File, String> {
     const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
     const BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
@@ -112,9 +118,9 @@ fn hold(root: &Path, dir: &Path) -> Result<fs::File, String> {
         .read(true)
         .share_mode(SHARE_READ_WRITE)
         .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
-        .open(dir)
-        .map_err(|e| format!("Oluşturamadım: {e}"))?;
-    recheck(root, dir)?;
+        .open(path)
+        .map_err(|e| format!("{failed}: {e}"))?;
+    recheck(root, path)?;
     Ok(held)
 }
 
@@ -123,7 +129,7 @@ pub(crate) fn known(word: &str) -> bool {
     OPENABLE.iter().chain(CREATABLE).any(|e| *e == word)
 }
 
-fn listed(path: &Path, list: &[&str]) -> bool {
+pub(crate) fn listed(path: &Path, list: &[&str]) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| list.iter().any(|l| e.eq_ignore_ascii_case(l)))

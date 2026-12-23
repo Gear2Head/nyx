@@ -17,14 +17,14 @@ use std::{
 use nyx_light::app;
 use nyx_talk::{Brain, Config, LIMITS, Language, Outcome, Reactions, Talk};
 use nyx_voice::{
-    VoiceError,
+    Trigger, VoiceError,
     llm::{End, Llm, Paths},
     model::{self, Artifact},
 };
 
 use crate::{
     cloud::{self, Turns},
-    guess, island, plan, speech, system,
+    document, guess, island, paths, plan, speech, system,
 };
 
 /// The model that talks.
@@ -72,10 +72,25 @@ pub(crate) enum Said {
     Translated(String),
     /// Why there is no translation, and the model's error if it failed. The cloud gets none of it.
     Untranslated(&'static str, Option<String>),
+    /// What a file says; as with a translation, the cloud gets none of it.
+    Read(String),
+    /// Why a file is not told, and the model's error if it failed.
+    Unread(String, Option<String>),
+    /// Several files fit.
+    Which(paths::Choice),
+    /// The sentence, which came this way, is about no file after all.
+    NoFile(Trigger),
     Cancelled,
     /// She cannot talk now, for this reason.
     NotReady(&'static str),
     Failed(String),
+}
+
+/// Why the model gave no whole answer outside the conversation.
+pub(crate) enum Trouble {
+    Cancelled,
+    /// What to say, and the model's error if it failed.
+    Failed(&'static str, Option<String>),
 }
 
 /// What she knows as the sentence comes.
@@ -100,6 +115,8 @@ enum Job {
     Turn(Box<Turn>),
     /// The turn's text into that language, outside the conversation.
     Translate(Box<Turn>, Language),
+    /// A file is to be told, outside the conversation; without the model for this reason.
+    Read(Box<Turn>, document::Ask, Option<&'static str>),
     Remember(String, String),
     Note {
         user: String,
@@ -170,6 +187,21 @@ pub(crate) fn ask(text: &str, notes: Vec<String>, gpu: bool, ticket: u64) -> boo
 
 /// [`ask`] for a translation of `text`, which the conversation neither sees nor keeps.
 pub(crate) fn translate(text: &str, to: Language, gpu: bool, ticket: u64) -> bool {
+    put(Job::Translate(alone(text, gpu, ticket), to))
+}
+
+/// [`translate`] for what a file says; why the model `cannot` tell it is said once it is needed.
+pub(crate) fn read(
+    ask: document::Ask,
+    cannot: Option<&'static str>,
+    gpu: bool,
+    ticket: u64,
+) -> bool {
+    put(Job::Read(alone("", gpu, ticket), ask, cannot))
+}
+
+/// A turn outside the conversation; the one before it is stopped.
+fn alone(text: &str, gpu: bool, ticket: u64) -> Box<Turn> {
     cancel();
     let flag = Arc::new(AtomicBool::new(false));
     CANCEL.set(Some(flag.clone()));
@@ -179,15 +211,14 @@ pub(crate) fn translate(text: &str, to: Language, gpu: bool, ticket: u64) -> boo
         system: String::new(),
         notes: Vec::new(),
     };
-    let turn = Turn {
+    Box::new(Turn {
         text: text.to_owned(),
         facts,
         gpu,
         ticket,
         cancel: flag,
         room: Box::new(guess::room()),
-    };
-    put(Job::Translate(Box::new(turn), to))
+    })
 }
 
 /// Stops the answer under way, the model and the voice alike; nothing more of it is said.
@@ -381,6 +412,16 @@ fn run(talk: &mut Talk, job: Job, model: &mut Model) {
             };
             hand(&turn, said);
         }
+        Job::Read(turn, ask, cannot) => {
+            let said = if turn.cancel.load(Ordering::Acquire) {
+                Said::Cancelled
+            } else {
+                document::tell(ask, cannot, &mut |body, half| {
+                    whole(&turn, body, half, model)
+                })
+            };
+            hand(&turn, said);
+        }
         Job::Remember(user, reply) => talk.remember(&user, &reply, now),
         Job::Note {
             user,
@@ -395,21 +436,35 @@ fn run(talk: &mut Talk, job: Job, model: &mut Model) {
 
 fn translated(turn: &Turn, to: Language, model: &mut Model) -> Said {
     let body = nyx_talk::translate_body(&turn.text, to);
+    match whole(turn, &body, HALF, model) {
+        Ok(line) => Said::Translated(line),
+        Err(Trouble::Cancelled) => Said::Cancelled,
+        Err(Trouble::Failed(line, error)) => Said::Untranslated(line, error),
+    }
+}
+
+/// The model's whole answer to `body`; `half` is said when it was cut.
+fn whole(
+    turn: &Turn,
+    body: &str,
+    half: &'static str,
+    model: &mut Model,
+) -> Result<String, Trouble> {
     let mut out = String::new();
-    let end = model(turn, &body, &mut |piece| {
+    let end = model(turn, body, &mut |piece| {
         out.push_str(piece);
         true
     });
     let out = out.trim();
     match end {
-        Ok(End::Done) if !out.is_empty() => Said::Translated(out.to_owned()),
-        Ok(End::Cancelled) => Said::Cancelled,
-        Ok(End::NotReady) if !turn.gpu => Said::Untranslated(COVERED, None),
-        Ok(End::NotReady) => Said::Untranslated(LOADING, None),
-        // Cut in the middle, or nothing: not passed off as the translation.
-        Ok(_) => Said::Untranslated(HALF, None),
-        Err(VoiceError::NoVram { .. }) => Said::Untranslated(NO_ROOM, None),
-        Err(error) => Said::Untranslated(CANNOT, Some(error.to_string())),
+        Ok(End::Done) if !out.is_empty() => Ok(out.to_owned()),
+        Ok(End::Cancelled) => Err(Trouble::Cancelled),
+        Ok(End::NotReady) if !turn.gpu => Err(Trouble::Failed(COVERED, None)),
+        Ok(End::NotReady) => Err(Trouble::Failed(LOADING, None)),
+        // Cut in the middle, or nothing: not passed off as the whole.
+        Ok(_) => Err(Trouble::Failed(half, None)),
+        Err(VoiceError::NoVram { .. }) => Err(Trouble::Failed(NO_ROOM, None)),
+        Err(error) => Err(Trouble::Failed(CANNOT, Some(error.to_string()))),
     }
 }
 
@@ -627,7 +682,10 @@ pub(crate) mod tests {
     pub(crate) fn run_jobs() -> usize {
         let mut turns = 0;
         while let Some(job) = JOBS.with_borrow_mut(|jobs| jobs.as_mut()?.pop_front()) {
-            turns += usize::from(matches!(job, Job::Turn(_) | Job::Translate(..)));
+            turns += usize::from(matches!(
+                job,
+                Job::Turn(_) | Job::Translate(..) | Job::Read(..)
+            ));
             let mut talk = TALK.take().expect("a fake model");
             let mut model = FAKE.take().expect("a fake model");
             run(&mut talk, job, &mut |_, body, on_text| model(body, on_text));

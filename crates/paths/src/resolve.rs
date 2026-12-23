@@ -11,7 +11,7 @@ use crate::{
     Hit,
     heard::klasor,
     index::{Entry, Finder, words},
-    target,
+    target, text,
 };
 
 /// The most candidates named in a question.
@@ -35,6 +35,8 @@ const FULL: u8 = 5;
 pub enum Want {
     Any,
     File,
+    /// A file [`crate::read`] takes.
+    Text,
     Folder,
 }
 
@@ -160,6 +162,27 @@ impl Finder {
     /// The entry `said` names, such as "src içindeki dashboard css".
     pub fn find(&self, said: &str, want: Want) -> Found {
         self.ranked(said, want).1
+    }
+
+    /// The file `said` names, for reading it: a text file, or another one that fits better, which
+    /// [`crate::read`] refuses with the reason. One that only fits loosely is asked about. Unless
+    /// it is `sure` that a file is meant, only a text file really called so is found.
+    pub fn find_text(&self, said: &str, sure: bool) -> Found {
+        let (tier, found) = self.ranked(said, Want::Text);
+        if !sure {
+            return if tier >= STEM_LOOSE {
+                found
+            } else {
+                Found::Nothing
+            };
+        }
+        let (best, other) = self.ranked(said, Want::File);
+        match (best, if best > tier { other } else { found }) {
+            (FUZZY, _) if tier == 0 => Found::Nothing,
+            (FUZZY, Found::One(hit)) => Found::Unsure(vec![hit]),
+            (_, Found::Unsure(mut hits)) if best > tier => Found::One(hits.swap_remove(0)),
+            (_, found) => found,
+        }
     }
 
     /// [`Finder::find`] and how well its answer fits, 0 for none.
@@ -318,6 +341,7 @@ impl Finder {
             .filter(|e| match want {
                 Want::Any => true,
                 Want::File => !e.folder,
+                Want::Text => !e.folder && text::readable(e.rel.as_ref()),
                 Want::Folder => e.folder,
             })
             .filter(|e| {

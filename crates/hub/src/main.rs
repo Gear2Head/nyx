@@ -8,6 +8,7 @@ mod calc;
 mod cloud;
 mod command;
 mod commands_log;
+mod document;
 mod gate;
 mod guess;
 mod hold;

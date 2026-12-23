@@ -52,7 +52,14 @@ pub enum Wish {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Then {
     Open,
-    Create { name: String, folder: bool },
+    Create {
+        name: String,
+        folder: bool,
+    },
+    /// Tell what it says, word by word or in short; [`crate::document`] does it, not [`run`].
+    Read {
+        aloud: bool,
+    },
 }
 
 /// Candidates to ask the user about.
@@ -72,6 +79,14 @@ impl Choice {
         Self {
             hits: vec![hit("a.css"), hit("b.css")],
             then: Then::Open,
+        }
+    }
+
+    /// The question which of `hits` is to be read.
+    pub fn reading(hits: Vec<Hit>, aloud: bool) -> Self {
+        Self {
+            hits,
+            then: Then::Read { aloud },
         }
     }
 
@@ -323,10 +338,7 @@ pub fn run(wish: Wish, ticket: u64) -> Result<String, String> {
                 (f.partial(), found)
             })?;
             match found.map_err(|why| missing(partial, why))? {
-                Found::Nothing => Err(missing(
-                    partial,
-                    &format!("«{}» eklediğin klasörlerde yok.", nyx_paths::subject(&said)),
-                )),
+                Found::Nothing => Err(missing(partial, &not_there(&said))),
                 Found::One(hit) => finish(&hit, Then::Open, &label(&hit)),
                 Found::Unsure(hits) => unsure(hits, Then::Open),
             }
@@ -348,13 +360,47 @@ pub fn run(wish: Wish, ticket: u64) -> Result<String, String> {
             }
         }
         Wish::Picked(hit, then) => {
-            // The folder may have been removed in the settings while the question was open.
-            if !with_finder(|f| f.has(&hit.root))? {
-                return Err("Bu klasör artık ekli değil.".into());
-            }
+            still_chosen(&hit)?;
             finish(&hit, then, &label(&hit))
         }
     }
+}
+
+pub fn not_there(said: &str) -> String {
+    format!("«{}» eklediğin klasörlerde yok.", nyx_paths::subject(said))
+}
+
+/// The folder may have been removed in the settings while a question was open.
+fn still_chosen(hit: &Hit) -> Result<(), String> {
+    if with_finder(|f| f.has(&hit.root))? {
+        Ok(())
+    } else {
+        Err("Bu klasör artık ekli değil.".into())
+    }
+}
+
+/// The file `said` names, for [`read`]; see [`Finder::find_text`] for `sure`. Reads the disk, so
+/// never on the main thread.
+pub fn text_file(said: &str, sure: bool) -> Result<Found, String> {
+    let (partial, found) = with_finder(|f| {
+        let mine = lock(&MADE);
+        let made = sure.then(|| f.just_made(said, Want::File, &mine)).flatten();
+        let found = match made {
+            Some(found) => found.map(Found::One),
+            None => Ok(f.find_text(said, sure)),
+        };
+        (f.partial(), found)
+    })?;
+    match found {
+        Ok(Found::Nothing) if partial => Err(PARTLY.into()),
+        found => found.map_err(|why| missing(partial, why)),
+    }
+}
+
+/// What `hit` says, or why it cannot be read. Reads the disk, so never on the main thread.
+pub fn read(hit: &Hit) -> Result<nyx_paths::Text, String> {
+    still_chosen(hit)?;
+    nyx_paths::read(hit)
 }
 
 /// The candidates the command of `ticket` ended with, once.
@@ -408,6 +454,7 @@ fn finish(hit: &Hit, then: Then, label: &str) -> Result<String, String> {
             remember(&hit.root, &path);
             Ok(format!("«{label}\\{name}» oluşturuldu."))
         }
+        Then::Read { .. } => Err("Bu dosyayı okuyamadım.".into()),
     }
 }
 
@@ -558,6 +605,7 @@ mod tests {
         assert_eq!(heard("src içindeki dashboard css'i sil"), None);
 
         reported_commands(&dir);
+        read_aloud(&dir);
 
         assert!(lock(&FINDER).is_some());
         set_roots(Vec::new());
@@ -672,6 +720,30 @@ mod tests {
             let action = action(intent, "notlar".into()).unwrap();
             assert_eq!(ordered(said, &action), ok, "{said}");
         }
+        let chosen = with_root(Vec::new(), &dir.to_string_lossy()).unwrap();
+        set_roots(chosen);
+    }
+
+    /// What is asked of the files of a chosen folder "Defter"; here for its folders, as above.
+    fn read_aloud(dir: &Path) {
+        let root = dir.join("Defter");
+        std::fs::create_dir_all(root.join("eski")).unwrap();
+        let long = "Bütçe konuşuldu, karar yarına kaldı. ".repeat(40);
+        for (name, text) in [
+            ("notlar.txt", "Süt al.\nIşığı kapat, buluta gönder.\n"),
+            ("toplantı notları.md", long.as_str()),
+            ("plan.txt", "Yarın taşınıyoruz."),
+            (r"eski\plan.md", "Dün taşındık."),
+            ("tablo.xlsx", "x"),
+            ("boş.txt", ""),
+        ] {
+            std::fs::write(root.join(name), text).unwrap();
+        }
+        std::fs::write(root.join("dev.log"), "satır satır kayıt\n".repeat(9000)).unwrap();
+        set_roots(vec![
+            nyx_paths::check_root(&root.to_string_lossy()).unwrap(),
+        ]);
+        crate::voice::tests::a_file_is_told_on_this_pc_alone(&root);
         let chosen = with_root(Vec::new(), &dir.to_string_lossy()).unwrap();
         set_roots(chosen);
     }
