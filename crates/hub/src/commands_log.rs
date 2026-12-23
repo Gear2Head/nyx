@@ -158,9 +158,9 @@ pub fn set_on(on: bool) {
     }
 }
 
-/// Reads the corrections off the UI thread, while the log is on. Tests never read the user's log.
+/// Reads the corrections off the UI thread, while the log is on.
 pub fn learn() {
-    if on() && !cfg!(test) {
+    if on() {
         send(Job::Learn);
     }
 }
@@ -311,8 +311,11 @@ fn line(
     )
 }
 
-/// Whether `job` was queued.
+/// Whether `job` was queued. A test build drops it, so no test reads or changes the user's log.
 fn send(job: Job) -> bool {
+    if cfg!(test) {
+        return true;
+    }
     let writer = WRITER.get_or_init(|| {
         let dir = folder().ok()?;
         let (jobs, inbox) = mpsc::channel();
@@ -737,6 +740,19 @@ mod tests {
             Err("Düzeltme çok uzun.")
         );
         assert_eq!(fix(1, "x", "a\nb"), Err("Düzeltme tek satır olmalı."));
+    }
+
+    #[test]
+    fn no_test_reaches_the_users_log() {
+        teach(&[("bulu tut", "dur")]);
+        record("ışığı aç", Tier::Rule, &[]);
+        fault(Tier::Agy, "zaman aşımı");
+        assert_eq!(fix(1, "ışığı aç", "lambayı aç"), Ok(()));
+        learn();
+        load();
+        clear();
+        // Whatever the other tests of this run did as well.
+        assert!(WRITER.get().is_none(), "the writer never starts");
     }
 
     #[test]
