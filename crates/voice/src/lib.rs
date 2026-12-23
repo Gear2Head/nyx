@@ -6,6 +6,7 @@ mod capture;
 mod endpoint;
 mod engine;
 mod gate;
+pub mod hers;
 mod hotkey;
 pub mod job;
 pub mod llm;
@@ -60,7 +61,11 @@ pub enum Event {
         word: WakeWord,
         confidence: f32,
         at: Instant,
+        /// Said over Nyx's own voice, which it cuts.
+        over: bool,
     },
+    /// "Dur" said alone over Nyx's own voice.
+    Hush,
     Utterance {
         text: String,
         by: Trigger,

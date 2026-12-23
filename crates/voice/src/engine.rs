@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 use crate::capture::{self, Signal};
 use crate::endpoint::{Complete, Decoding, Early};
 use crate::gate::{self, FRAME, Gate, HANGOVER_FRAMES, Vad};
+use crate::hers::{HERS, Hers, STOP, calls_over_her, said_alone};
 use crate::seda::Seda;
 use crate::silero;
-use crate::vosk::{Model, Recognition, Recognizer};
+use crate::vosk::{Model, Recognition, Recognizer, Word};
 use crate::wake::{Detector, Hit, WakeWord, hears, sounds_like_nyx};
 use crate::whisper::{self, Server};
 use crate::{CommandAsr, Config, Event, Input, State, Trigger, VoiceError};
@@ -35,6 +36,15 @@ const CONFIRM_TAIL_MS: usize = 250;
 /// Free decoding gets at most this much audio before the wake word's end, so a long segment does
 /// not hold up the engine.
 const CONFIRM_HEAD: usize = 2_000 * SAMPLES_PER_MS;
+/// Audio kept while she speaks: what free decoding needs of a word found late.
+const OVER_KEPT: usize = 4_000 * SAMPLES_PER_MS;
+/// How often, in frames, the words said over her voice are looked at.
+const OVER_LOOK: u32 = 5;
+/// At how many looks in a row "Nyx" and "dur" must be there to count.
+const NYX_LOOKS: u32 = 4;
+const STOP_LOOKS: u32 = 2;
+/// The least certainty of "dur"; the user's were 0.86 to 1 over a simulated echo.
+const STOP_SURE: f32 = 0.7;
 /// 1 s of failing 20 ms frames in a row.
 const REBUILD_AFTER: u32 = 50;
 /// seda holds about 150 MB; unloaded this long after its last command so idle RAM stays flat.
@@ -48,6 +58,7 @@ enum Which {
     Wake,
     Command,
     Verify,
+    Over,
 }
 
 struct Asr {
@@ -58,8 +69,11 @@ struct Asr {
     command_grammar: Option<String>,
     /// Free decoding that must back a wake word's hit before it counts; see [`Engine::wake`].
     verify: Recognizer,
+    /// Hears "Nyx" and "dur" over her own voice; see [`Engine::over`].
+    over: Recognizer,
+    over_grammar: String,
     /// Decoder failures in a row, per `Which`.
-    failures: [u32; 3],
+    failures: [u32; 4],
     /// A failed recycle of `verify` was reported; the next is not until one succeeds.
     verify_recycle_warned: bool,
     detector: Detector,
@@ -89,13 +103,23 @@ impl Asr {
             .chain(["[unk]"])
             .collect();
         let grammar = serde_json::to_string(&grammar).map_err(|_| VoiceError::Grammar)?;
+        // Kübra's name is left out: she is never called over Nyx's voice.
+        let over: Vec<&str> = spellings
+            .iter()
+            .filter(|(_, word)| *word == WakeWord::Nyx)
+            .map(|(spelling, _)| spelling.as_str())
+            .chain([STOP, "[unk]"])
+            .collect();
+        let over = serde_json::to_string(&over).map_err(|_| VoiceError::Grammar)?;
         Ok(Self {
             wake: Recognizer::new(&model, Some(&grammar))?,
             wake_grammar: grammar,
             command: Recognizer::new(&model, None)?,
             command_grammar: None,
             verify: Recognizer::new(&model, None)?,
-            failures: [0; 3],
+            over: Recognizer::new(&model, Some(&over))?,
+            over_grammar: over,
+            failures: [0; 4],
             verify_recycle_warned: false,
             model,
             detector: Detector::new(config.thresholds, spellings),
@@ -126,6 +150,7 @@ impl Asr {
             Which::Wake => &mut self.wake,
             Which::Command => &mut self.command,
             Which::Verify => &mut self.verify,
+            Which::Over => &mut self.over,
         }
     }
 
@@ -134,6 +159,7 @@ impl Asr {
             Which::Wake => Some(self.wake_grammar.as_str()),
             Which::Command => self.command_grammar.as_deref(),
             Which::Verify => None,
+            Which::Over => Some(self.over_grammar.as_str()),
         };
         let fresh = Recognizer::new(&self.model, grammar)?;
         *self.recognizer(which) = fresh;
@@ -146,6 +172,7 @@ impl Asr {
             Which::Wake => (&mut self.wake, Some(self.wake_grammar.as_str())),
             Which::Command => (&mut self.command, self.command_grammar.as_deref()),
             Which::Verify => (&mut self.verify, None),
+            Which::Over => (&mut self.over, Some(self.over_grammar.as_str())),
         };
         let failures = &mut self.failures[which as usize];
         decode(
@@ -158,6 +185,86 @@ impl Asr {
             events,
         )
         .unwrap_or(false)
+    }
+
+    /// Like the wake recognizer, a fresh one keeps word times small and exact; a failed rebuild
+    /// keeps the old one, tries again on the next hit and is reported once.
+    fn recycle_verify(&mut self, events: &Sender<Event>) {
+        if self.verify.fed() >= RECYCLE_WAKE {
+            match self.rebuild(Which::Verify) {
+                Ok(()) => self.verify_recycle_warned = false,
+                // A recognizer that cannot be built reads as a dead engine to the hub; the old one
+                // still decodes, so this is a decoder failure.
+                Err(_) if !mem::replace(&mut self.verify_recycle_warned, true) => {
+                    let _ = events.send(Event::Error(VoiceError::Decode));
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    /// Whether the words so far over her voice hold "Nyx", and "dur".
+    fn called(&mut self) -> (bool, bool) {
+        let words = format!(" {} ", self.over.partial());
+        let has = |word: &str| words.contains(&format!(" {word} "));
+        let nyx = self
+            .detector
+            .spellings
+            .iter()
+            .any(|(spelling, word)| *word == WakeWord::Nyx && has(spelling));
+        (nyx, has(STOP))
+    }
+}
+
+/// Free decoding by `verify` of `clip` around a word that ended `end` seconds into its clock; the
+/// words come back on that clock. `None` when the decoder failed. Fed once per hit, so it is
+/// rebuilt at its first failure.
+fn free(
+    model: &Model,
+    verify: &mut Recognizer,
+    failures: &mut u32,
+    clip: Clip,
+    end: f64,
+    events: &Sender<Event>,
+) -> Option<Recognition> {
+    let end = ((end * 1000.0) as usize + CONFIRM_TAIL_MS) * SAMPLES_PER_MS;
+    let end = end.saturating_sub(clip.base).min(clip.audio.len());
+    let audio = &clip.audio[end.saturating_sub(CONFIRM_HEAD)..end];
+    // Free decoding keeps its own clock; this moves its words onto the clip's.
+    let shift = ((clip.base + end - audio.len()) as f64 - verify.fed() as f64) / SAMPLES_PER_SEC;
+    let decoded = decode(model, (verify, None), failures, 1, true, audio, events);
+    let mut heard = verify.finish();
+    for word in &mut heard.words {
+        word.start += shift;
+        word.end += shift;
+    }
+    decoded.map(|_| heard)
+}
+
+/// Audio a recognizer was fed, up to now, and where on its clock, in samples, it begins.
+#[derive(Clone, Copy)]
+struct Clip<'a> {
+    audio: &'a [i16],
+    base: usize,
+}
+
+impl Clip<'_> {
+    /// How many samples ago `seconds` on the recognizer's clock was.
+    fn samples_since(&self, seconds: f64) -> u64 {
+        let at = (seconds * SAMPLES_PER_SEC) as usize;
+        (self.base + self.audio.len()).saturating_sub(at) as u64
+    }
+
+    /// When `seconds` on the recognizer's clock was heard.
+    fn at(&self, seconds: f64) -> Instant {
+        let now = Instant::now();
+        let ago = Duration::from_millis(self.samples_since(seconds) / SAMPLES_PER_MS as u64);
+        now.checked_sub(ago).unwrap_or(now)
+    }
+
+    /// What she said while `from` to `to` seconds on the recognizer's clock was heard.
+    fn words_of(&self, hers: &Hers, from: f64, to: f64) -> Vec<String> {
+        hers.words(self.at(from), self.at(to))
     }
 }
 
@@ -508,6 +615,30 @@ fn trim_wait(audio: &mut Vec<i16>, fed: &mut usize) {
     *fed = (*fed).min(LEAD);
 }
 
+/// What was heard since she began to speak.
+#[derive(Default)]
+struct Over {
+    /// The newest of it, some more than [`OVER_KEPT`].
+    audio: Vec<i16>,
+    frames: u32,
+    /// At how many looks in a row "Nyx" and "dur" were there.
+    seen: (u32, u32),
+}
+
+impl Over {
+    /// Takes one look's words and tells whether one of them has been there long enough to be said
+    /// to its end, "Nyx" with [`CONFIRM_TAIL_MS`] after it.
+    fn stays(&mut self, (nyx, stop): (bool, bool)) -> bool {
+        let count = |there, seen| if there { seen + 1 } else { 0 };
+        self.seen = (count(nyx, self.seen.0), count(stop, self.seen.1));
+        let stays = self.seen.0 >= NYX_LOOKS || self.seen.1 >= STOP_LOOKS;
+        if stays {
+            self.seen = (0, 0);
+        }
+        stays
+    }
+}
+
 enum Mode {
     Wake,
     Command {
@@ -540,6 +671,14 @@ struct Engine {
     recycled: u32,
     /// Samples received since start; the audio clock for wake debouncing.
     heard: u64,
+    /// What Nyx says aloud.
+    hers: &'static Hers,
+    /// The sample up to which the microphone may have heard her.
+    her_until: u64,
+    /// While she speaks and no command is heard.
+    over: Option<Over>,
+    /// When the wake word of the command now heard was said, if that was over her voice.
+    called_over: Option<Instant>,
     mode: Mode,
     pending_phrases: Option<Vec<String>>,
     /// How long the last `Input::Listen` waits for speech to begin.
@@ -632,6 +771,10 @@ impl Engine {
             recycle_at: RECYCLE_WAKE,
             recycled: 0,
             heard: 0,
+            hers: &HERS,
+            her_until: 0,
+            over: None,
+            called_over: None,
             mode: Mode::Wake,
             pending_phrases: None,
             listen_wait: WAIT_FOR_COMMAND,
@@ -664,6 +807,15 @@ impl Engine {
         } else {
             0.0
         });
+        let audible = self.hers.audible();
+        if audible {
+            self.her_until = self.heard;
+        }
+        if !audible || hearing {
+            self.over = None;
+        } else if self.over(frame) {
+            return;
+        }
         let Ok(asr) = &mut self.asr else { return };
         match &mut self.mode {
             Mode::Wake => match vad {
@@ -779,30 +931,101 @@ impl Engine {
         }
     }
 
+    /// Hears one frame while she speaks. Her own voice holds the energy gate open, so words said
+    /// over it are looked for as they come instead of at the gate's end: "Nyx" begins a command,
+    /// which is `true`, and "dur" said alone is told to the hub.
+    fn over(&mut self, frame: &[i16; FRAME]) -> bool {
+        let Ok(asr) = &mut self.asr else { return false };
+        let mut over = self.over.take().unwrap_or_else(|| {
+            // A fresh recognizer for every reply keeps its clock small and exact; the old one
+            // still works when it cannot be built.
+            if asr.rebuild(Which::Over).is_err() {
+                asr.over.finish();
+            }
+            Over::default()
+        });
+        if over.audio.len() >= 2 * OVER_KEPT {
+            over.audio.drain(..OVER_KEPT);
+        }
+        over.audio.extend_from_slice(frame);
+        over.frames += 1;
+        let words = if asr.accept(Which::Over, frame, &self.events) {
+            asr.over.result().words
+        } else if over.frames.is_multiple_of(OVER_LOOK) {
+            if over.stays(asr.called()) {
+                asr.over.finish().words
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        let clip = Clip {
+            audio: &over.audio,
+            base: asr.over.fed().saturating_sub(over.audio.len()),
+        };
+        if let Some(hit) = self.confirmed(&words, clip) {
+            self.command(hit, clip, self.gate.active());
+            return true;
+        }
+        if self.hushed(&words, clip) {
+            self.emit(Event::Hush);
+        }
+        self.over = Some(over);
+        false
+    }
+
+    /// Whether one of `words` is a "dur" the user said alone over her voice.
+    fn hushed(&mut self, words: &[Word], clip: Clip) -> bool {
+        let Ok(asr) = &mut self.asr else { return false };
+        asr.recycle_verify(&self.events);
+        words.iter().any(|word| {
+            let slot = &mut asr.failures[Which::Verify as usize];
+            word.confidence >= STOP_SURE
+                && word.word == STOP
+                && free(
+                    &asr.model,
+                    &mut asr.verify,
+                    slot,
+                    clip,
+                    word.end,
+                    &self.events,
+                )
+                .is_some_and(|heard| {
+                    said_alone(
+                        word,
+                        &heard.words,
+                        &clip.words_of(self.hers, word.start, word.end),
+                    )
+                })
+        })
+    }
+
     /// `ongoing` means the speech segment is still running after `recognition`.
     fn wake(&mut self, recognition: Recognition, ongoing: bool) {
-        let Ok(asr) = &mut self.asr else { return };
-        let now = Instant::now();
+        let segment = mem::take(&mut self.segment);
+        let clip = Clip {
+            audio: &segment,
+            base: self.segment_base,
+        };
+        match self.confirmed(&recognition.words, clip) {
+            Some(hit) => self.command(hit, clip, ongoing),
+            None => self.segment = segment,
+        }
+    }
+
+    /// The wake word among `words` that free decoding of `clip`, their audio, backs.
+    fn confirmed(&mut self, words: &[Word], clip: Clip) -> Option<Hit> {
+        let asr = self.asr.as_mut().ok()?;
         let audio_time = Duration::from_millis(self.heard / SAMPLES_PER_MS as u64);
         // The wake grammar forces any speech into its few words: a noisy "Nyx" or a command came
         // out as "kübra" at 0.83 to 0.98, above her threshold. Free decoding of the same audio
         // rarely hears her name then, so her privileged mode also needs it there. Plain talk
         // ("müziği durdur") came out as "ni x" at 0.81 to 0.84 the same way, so Nyx needs free
         // decoding to back her hit too.
-        // Like the wake recognizer, a fresh one keeps word times small and exact; a failed
-        // rebuild keeps the old one, tries again on the next hit and is reported once.
-        if asr.verify.fed() >= RECYCLE_WAKE {
-            match asr.rebuild(Which::Verify) {
-                Ok(()) => asr.verify_recycle_warned = false,
-                // A recognizer that cannot be built reads as a dead engine to the hub; the old one
-                // still decodes, so this is a decoder failure.
-                Err(_) if !mem::replace(&mut asr.verify_recycle_warned, true) => {
-                    let _ = self.events.send(Event::Error(VoiceError::Decode));
-                }
-                Err(_) => {}
-            }
-        }
-        let (segment, base, events) = (&self.segment, self.segment_base, &self.events);
+        asr.recycle_verify(&self.events);
+        let (events, heard) = (&self.events, self.heard);
+        let (hers, her_until) = (self.hers, self.her_until);
         let Asr {
             model,
             verify,
@@ -811,42 +1034,47 @@ impl Engine {
             ..
         } = asr;
         let confirm = |hit: &Hit| {
-            let end = ((hit.end * 1000.0) as usize + CONFIRM_TAIL_MS) * SAMPLES_PER_MS;
-            let end = end.saturating_sub(base).min(segment.len());
-            let audio = &segment[end.saturating_sub(CONFIRM_HEAD)..end];
-            // Free decoding keeps its own clock; this moves the hit onto it.
-            let shift = (verify.fed() as f64 - (base + end - audio.len()) as f64) / SAMPLES_PER_SEC;
+            let over = heard.saturating_sub(clip.samples_since(hit.start)) < her_until;
+            // Over Nyx's voice Kübra's name is taken for an echo, as before.
+            if over && hit.word == WakeWord::Kubra {
+                return false;
+            }
             let slot = &mut failures[Which::Verify as usize];
-            // Fed once per hit, so it is rebuilt at its first failure: while it fails, Nyx's
-            // grammar hits stand unchecked.
-            let failed = decode(model, (verify, None), slot, 1, true, audio, events).is_none();
-            let heard = verify.finish();
-            match hit.word {
+            let free = free(model, verify, slot, clip, hit.end, events);
+            match (hit.word, free) {
+                (WakeWord::Kubra, Some(free)) => hears(WakeWord::Kubra, &free),
                 // A failure only means her name was not heard.
-                WakeWord::Kubra => hears(WakeWord::Kubra, &heard),
-                // A failing decoder must not leave Nyx deaf: her grammar hit stands then, as before.
-                WakeWord::Nyx => {
-                    failed || sounds_like_nyx(&heard.words, hit.start + shift, hit.end + shift)
+                (WakeWord::Kubra, None) => false,
+                (WakeWord::Nyx, Some(free)) if over => {
+                    let hers = clip.words_of(hers, hit.start, hit.end);
+                    calls_over_her(&free.words, hit.start, hit.end, &hers)
                 }
+                (WakeWord::Nyx, Some(free)) => sounds_like_nyx(&free.words, hit.start, hit.end),
+                // A failing decoder must not leave Nyx deaf: her grammar hit stands then, as
+                // before, unless it may be her own voice.
+                (WakeWord::Nyx, None) => !over,
             }
         };
-        let Some(hit) = detector.pick(&recognition.words, audio_time, confirm) else {
-            return;
-        };
+        detector.pick(words, audio_time, confirm)
+    }
+
+    /// Begins the command after `hit`, a wake word found in `clip`.
+    fn command(&mut self, hit: Hit, clip: Clip, ongoing: bool) {
+        let now = Instant::now();
+        let over = self.heard.saturating_sub(clip.samples_since(hit.start)) < self.her_until;
         self.emit(Event::Wake {
             word: hit.word,
             confidence: hit.confidence,
             at: now,
+            over,
         });
+        self.called_over = over.then(|| clip.at(hit.start));
         let Ok(asr) = &mut self.asr else { return };
-        if ongoing {
-            asr.wake.finish();
-        }
+        // The gate's speech, or a word found over her voice, is still being decoded.
+        asr.wake.finish();
         let end = ((hit.end * 1000.0) as usize).saturating_sub(CUT_GUARD_MS) * SAMPLES_PER_MS;
-        let cut = end
-            .saturating_sub(self.segment_base)
-            .min(self.segment.len());
-        let tail = &self.segment[cut..];
+        let cut = end.saturating_sub(clip.base).min(clip.audio.len());
+        let tail = &clip.audio[cut..];
         let mut parts = Vec::new();
         if asr.accept(Which::Command, tail, &self.events) {
             parts.push(asr.command.result());
@@ -907,6 +1135,7 @@ impl Engine {
             asr.wake.finish();
         }
         self.segment.clear();
+        self.called_over = None;
         if let Some(transcriber) = &mut self.transcriber {
             transcriber.begin(&self.events);
         }
@@ -948,6 +1177,7 @@ impl Engine {
             return;
         };
         self.emit(Event::State(State::Processing));
+        let called_over = self.called_over.take();
         let Ok(asr) = &mut self.asr else { return };
         parts.push(asr.command.finish());
         let words: Vec<_> = parts
@@ -963,6 +1193,13 @@ impl Engine {
                 .join(" "),
             words,
         };
+        // Before whisper takes its time.
+        let ended = whole.words.iter().rfind(|word| word.word != "[unk]");
+        let clock = Clip {
+            audio: &[],
+            base: asr.command.fed(),
+        };
+        let ended = ended.map(|word| clock.at(word.end));
         let transcript = match early.take() {
             Some(transcript) => transcript,
             None => self.transcribe(&audio, voiced),
@@ -974,6 +1211,13 @@ impl Engine {
         // Cancelled while whisper was busy: the words are dropped.
         if self.cancelled.swap(false, Ordering::AcqRel) {
             return self.idle();
+        }
+        // Said over her voice, the wake word is followed by the rest of what she was saying until
+        // she is cut; that is not the command, which is still to come.
+        if let Some(called) = called_over
+            && self.hers.rest(&text, called, ended)
+        {
+            return self.begin(Trigger::Wake, false);
         }
         self.emit(Event::Utterance {
             text,
@@ -996,6 +1240,7 @@ impl Engine {
     }
 
     fn cancel(&mut self) {
+        self.called_over = None;
         if let Ok(asr) = &mut self.asr {
             asr.command.finish();
         }
@@ -1660,6 +1905,145 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_word_over_her_voice_counts_once_it_stayed() {
+        let looks = |looks: &[(bool, bool)]| {
+            let mut over = Over::default();
+            looks
+                .iter()
+                .map(|&look| over.stays(look))
+                .collect::<Vec<_>>()
+        };
+        let (nyx, stop, none) = ((true, false), (false, true), (false, false));
+        assert_eq!(looks(&[nyx; 5]), [false, false, false, true, false]);
+        assert_eq!(looks(&[stop, stop]), [false, true]);
+        assert_eq!(looks(&[nyx, nyx, nyx, none, nyx, stop]), [false; 6]);
+    }
+
+    /// Her command said in the name's breath repeats her own words, in real time as the moment she
+    /// is cut decides.
+    #[test]
+    #[ignore = "needs libvosk.dll and the Turkish model under %LOCALAPPDATA%\\GearTech\\Nyx\\models"]
+    fn a_command_of_her_own_words_is_kept_once_she_is_cut() {
+        let (events, received) = mpsc::channel();
+        let config = Config {
+            command: None,
+            ..Config::new().expect("config")
+        };
+        let mut engine = Engine::new(&config, events);
+        assert!(engine.asr.is_ok());
+        engine.hers = Hers::already_saying("Işıkları açıyorum, ışıkları aç.");
+        let nyx = wav(include_bytes!("../testdata/nyx_isiklari_ac.wav"));
+        let audio = [&[0; 16_000][..], &nyx, &[0; 32_000]].concat();
+        let (begun, mut said) = (Instant::now(), None);
+        for (i, frame) in audio.as_chunks::<FRAME>().0.iter().enumerate() {
+            let due = begun + Duration::from_millis(20 * i as u64);
+            thread::sleep(due.saturating_duration_since(Instant::now()));
+            engine.frame(frame);
+            for event in received.try_iter() {
+                match event {
+                    Event::Wake { over, .. } => {
+                        assert!(over);
+                        engine.hers.silent();
+                    }
+                    Event::Utterance { text, .. } => said = Some(text),
+                    _ => {}
+                }
+            }
+        }
+        println!("{said:?}");
+        assert!(said.is_some_and(|text| text.contains("ışık")));
+    }
+
+    /// What an engine without whisper hears as she says `line`, which is `her` at an echo of
+    /// `loud`, with `user` said over her from 1.5 s on.
+    fn over_her(line: &str, her: &[i16], loud: f64, user: &[i16]) -> Vec<Event> {
+        const AT: usize = 1_500 * SAMPLES_PER_MS;
+        let level = |audio: &[i16]| {
+            let loud = audio
+                .iter()
+                .map(|&s| f64::from(s))
+                .filter(|s| s.abs() > 200.0);
+            let (sum, n) = loud.fold((0.0, 0.0), |(sum, n), s| (sum + s * s, n + 1.0));
+            f64::sqrt(sum / n)
+        };
+        let gain = loud / level(her);
+        let mut audio: Vec<i16> = her
+            .iter()
+            .cycle()
+            .take(AT + user.len() + 32_000)
+            .map(|&s| (f64::from(s) * gain) as i16)
+            .collect();
+        for (sample, word) in audio[AT..].iter_mut().zip(user) {
+            *sample = sample.saturating_add(*word);
+        }
+        let (events, received) = mpsc::channel();
+        let config = Config {
+            command: None,
+            ..Config::new().expect("config")
+        };
+        let mut engine = Engine::new(&config, events);
+        assert!(engine.asr.is_ok());
+        engine.hers = Hers::already_saying(line);
+        feed(&mut engine, &audio);
+        received
+            .try_iter()
+            .filter(|event| !matches!(event, Event::State(_)))
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "needs libvosk.dll and the Turkish model under %LOCALAPPDATA%\\GearTech\\Nyx\\models"]
+    fn her_own_voice_does_not_cut_her() {
+        let lines: [(&str, &[u8]); 4] = [
+            // The wake grammar hears both "ni x" and "dur" in it.
+            (
+                "Müziği durdur.",
+                include_bytes!("../testdata/cmd_muzigi_durdur.wav"),
+            ),
+            (
+                "Ekran modunu aç.",
+                include_bytes!("../testdata/cmd_ekran_modunu_ac.wav"),
+            ),
+            ("Niks.", include_bytes!("../testdata/nyx_alone.wav")),
+            ("Dur.", include_bytes!("../testdata/dur_alone.wav")),
+        ];
+        for (line, her) in lines {
+            for loud in [3_000.0, 800.0, 200.0] {
+                let heard = over_her(line, &wav(her), loud, &[]);
+                assert!(heard.is_empty(), "{line} at {loud}: {heard:?}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs libvosk.dll and the Turkish model under %LOCALAPPDATA%\\GearTech\\Nyx\\models"]
+    fn the_user_s_word_over_her_voice_cuts_her() {
+        let her = wav(include_bytes!("../testdata/cmd_ekran_modunu_ac.wav"));
+        let over = |loud, user: &[u8]| over_her("Ekran modunu aç.", &her, loud, &wav(user));
+        // About 25 dB under the user, as from headphones or quiet speakers.
+        for loud in [100.0, 200.0] {
+            let heard = over(loud, include_bytes!("../testdata/dur_alone.wav"));
+            assert!(matches!(heard[..], [Event::Hush, ..]), "{loud}: {heard:?}");
+            let heard = over(loud, include_bytes!("../testdata/nyx_alone.wav"));
+            // Her own sentence, still heard after the name, is no command.
+            assert!(
+                matches!(
+                    heard[..],
+                    [Event::Wake {
+                        word: WakeWord::Nyx,
+                        ..
+                    }]
+                ),
+                "{loud}: {heard:?}"
+            );
+            let heard = over(loud, include_bytes!("../testdata/cmd_muzigi_durdur.wav"));
+            assert!(heard.is_empty(), "a word of a sentence: {heard:?}");
+            let heard = over(loud, include_bytes!("../testdata/kubra_alone.wav"));
+            assert!(heard.is_empty(), "never over her voice: {heard:?}");
+        }
+    }
+
     /// Faint steady noise that holds the energy gate open while Vosk and Silero hear silence.
     fn hum(ms: usize) -> Vec<i16> {
         let mut seed = 1u32;
@@ -1982,7 +2366,7 @@ mod tests {
                     Event::Wake { .. } => wakes += 1,
                     Event::Utterance { text, .. } => texts.push(text),
                     Event::Error(error) => panic!("round {round}: {error}"),
-                    Event::State(_) => {}
+                    Event::State(_) | Event::Hush => {}
                 }
             }
         }

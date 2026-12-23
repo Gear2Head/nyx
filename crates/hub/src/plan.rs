@@ -624,6 +624,13 @@ fn wait(
     }
 }
 
+/// A task that waits for its command `step`, for tests elsewhere in the hub; [`finished`] takes
+/// the result while it does.
+#[cfg(test)]
+pub fn wait_for_test(step: u64) {
+    WAIT.set(Some((step, std::sync::mpsc::sync_channel(1).0)));
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;

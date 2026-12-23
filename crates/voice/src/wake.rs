@@ -63,6 +63,12 @@ pub fn hears(word: WakeWord, recognition: &Recognition) -> bool {
 /// sure words ("müziği durdur" at 0.99). Unclear talk in the room is unsure all along, so unsure
 /// words back a hit only where an utterance begins.
 pub fn sounds_like_nyx(heard: &[Word], from: f64, to: f64) -> bool {
+    backs_nyx(heard, from, to, false)
+}
+
+/// [`sounds_like_nyx`]; `over_her` own voice, which is the talk before the hit, unsure words back
+/// one anywhere.
+pub(crate) fn backs_nyx(heard: &[Word], from: f64, to: f64, over_her: bool) -> bool {
     // Measured on the fixtures: her name 0.17 to 0.27 when unspelled, forced speech 0.99.
     const UNSURE: f32 = 0.5;
     // Seconds before her name at which nobody spoke yet; a "hey" is shorter. Measured on made
@@ -94,7 +100,8 @@ pub fn sounds_like_nyx(heard: &[Word], from: f64, to: f64) -> bool {
             .any(|word| word.start <= at && word.end > at && word.word != "[unk]" && !name(word))
     };
     (first.word.starts_with('n') && (joined.contains("ks") || joined.contains('x')))
-        || (judged.iter().all(|word| word.confidence < UNSURE) && !speaking(from - LEAD))
+        || (judged.iter().all(|word| word.confidence < UNSURE)
+            && (over_her || !speaking(from - LEAD)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
