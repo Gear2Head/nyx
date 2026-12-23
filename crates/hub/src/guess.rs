@@ -625,8 +625,8 @@ pub(crate) fn fits(text: &str, action: &Action) -> bool {
                 && (word(&["dur", "durun", "sus", "susun", "tamam"])
                     || said(&["vazgec", "iptal", "yeter", "bosver", "sessiz", "kapan"]))
         }
-        // The model gives neither.
-        Action::Weather(_) | Action::Later(..) => false,
+        // The model gives none of these.
+        Action::Weather(_) | Action::Calc(_) | Action::Later(..) => false,
     }
 }
 

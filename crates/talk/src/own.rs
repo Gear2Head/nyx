@@ -168,8 +168,10 @@ const SENSITIVE: &[&str] = &[
 const SENSITIVE_WHOLE: &[&str] = &["seks", "gebe", "şiddet", "şiddete"];
 /// What is private once it is a certain person's.
 const LETTERS: &[&str] = &[
-    "mesaj", "sms", "mail", "eposta", "posta", "mektup", "mektub", "banka", "kredi",
+    "mesaj", "sms", "mail", "eposta", "posta", "mektup", "mektub",
 ];
+/// The same, and private too once it is the user's own.
+const MONEY: &[&str] = &["maaş", "banka", "kredi"];
 /// Names with a capital that are no person's.
 const APPS: &[&str] = &[
     "whatsapp",
@@ -425,7 +427,8 @@ pub(crate) fn people(text: &str) -> bool {
 }
 
 fn begins(word: &str, starts: &[&str]) -> bool {
-    starts.iter().any(|start| word.starts_with(start))
+    // "Maaşallah" is no "maaş".
+    !word.starts_with("maaşallah") && starts.iter().any(|start| word.starts_with(start))
 }
 
 fn related(words: &[&str]) -> bool {
@@ -443,7 +446,9 @@ fn owned(words: &[&str], thing: &dyn Fn(&str) -> bool) -> bool {
     words.windows(2).any(|pair| {
         let owner = ["ın", "in", "un", "ün"]
             .iter()
-            .any(|end| pair[0].ends_with(end));
+            .any(|end| pair[0].ends_with(end))
+            // They only end like an owner.
+            && !["yakın", "için", "bugün"].contains(&pair[0]);
         owner && !thing(pair[0]) && thing(pair[1])
     })
 }
@@ -505,16 +510,44 @@ pub(crate) fn delicate(text: &str) -> bool {
     !(asks && knowledge)
 }
 
+/// [`own`] without the "I" that only asks politely: "araştırmanı istiyorum", "gösterebilir miyim",
+/// "benim için". "Çekmek istiyorum" does tell of the user.
+fn own_matter(text: &str) -> bool {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let plain = |at: usize| {
+        words
+            .get(at)
+            .map(|word| normalize(word))
+            .unwrap_or_default()
+    };
+    let polite = |at: usize| {
+        let before = at.checked_sub(1).map(plain).unwrap_or_default();
+        match plain(at).as_str() {
+            "istiyorum" | "isterim" => !before.ends_with("mek") && !before.ends_with("mak"),
+            "miyim" => before.ends_with("bilir"),
+            "benim" => plain(at + 1) == "için",
+            _ => false,
+        }
+    };
+    let kept: Vec<&str> = (0..words.len())
+        .filter(|&at| !polite(at))
+        .map(|at| words[at])
+        .collect();
+    own(&kept.join(" "))
+}
+
 /// Whether an order carries what is somebody's own business: the messages or the money of a certain
-/// person, or a sensitive matter that is the user's, a person's or took place. The files, mails and
-/// plans of the user are none, nor is a person who only comes along.
+/// person, the user's own money, or a sensitive matter that is the user's, a person's or took place.
+/// The files, mails and plans of the user are none, nor is a person who only comes along.
 pub(crate) fn confided(text: &str) -> bool {
     let normal = normalize(text);
     let words: Vec<&str> = normal.split_whitespace().collect();
     let any = |test: &dyn Fn(&str) -> bool| words.iter().any(|word| test(word));
-    let letter = |word: &str| begins(word, LETTERS) || begins(word, TROUBLES);
+    let money = |word: &str| begins(word, MONEY);
+    let letter = |word: &str| begins(word, LETTERS) || begins(word, TROUBLES) || money(word);
     let person = related(&words) || named(text);
     (any(&letter) && (person || owned(&words, &letter)))
+        || (any(&money) && own_matter(text))
         || (any(&sensitive) && (person || own(text) || owned(&words, &sensitive) || any(&happened)))
 }
 
