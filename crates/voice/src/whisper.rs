@@ -1,6 +1,7 @@
 //! Command transcription through a warm `whisper-server` child process on 127.0.0.1.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
+use std::mem;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -42,6 +43,9 @@ const READY_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a finished command waits for a server that is still loading.
 const FINISH_WAIT: Duration = Duration::from_millis(1500);
 const PAUSE_AFTER_FAILURE: Duration = Duration::from_secs(60);
+/// The rest after one answer that came too late: only long enough that the sentence it was for is
+/// not waited for twice. A second in a row means a hung server.
+const PAUSE_AFTER_TIMEOUT: Duration = Duration::from_secs(3);
 /// Above this, whisper itself judges a segment to be silence.
 const NO_SPEECH: f64 = 0.6;
 /// Subtitle credits whisper learnt from Turkish video and invents for noise.
@@ -52,8 +56,14 @@ const HALLUCINATIONS: [&str; 4] = [
     "bir sonraki videoda görüşmek",
 ];
 /// A warm GPU server answers a command in about 150 ms and 28 s of speech in under 0.8 s; this
-/// only catches a hung one.
+/// only catches a hung one. Speech over [`SHORT_AUDIO`] gets a quarter of its extra length more.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// The most any speech gets. The hub closes a dialog 60 s after its listen began: 8 s for speech
+/// to begin, 30 s of it and this leave room for a server still loading and for seda.
+const MAX_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// All a sentence for Kübra or her code may hold; the hub waits 20 s for the code, listen and all,
+/// so it gets no more than [`REQUEST_TIMEOUT`].
+const SHORT_AUDIO: usize = 8 * 16_000;
 const POLL: Duration = Duration::from_millis(50);
 /// Turbo q8 needs about 1.3 GB of VRAM; with less free, commands stay on Vosk. Whisper on the CPU
 /// takes over 8 s per command (measured), so there is no CPU build.
@@ -112,6 +122,10 @@ pub struct Server {
     last_used: Instant,
     /// After a failure whisper rests, so a broken server does not cost every command a timeout.
     paused_until: Option<Instant>,
+    /// The last request timed out, and none was answered since.
+    late: bool,
+    /// How long the answer to so many samples is waited for; tests wait less.
+    limit: fn(usize) -> Duration,
     /// Whether the run's own process listens on its port; tests stand in their fake server's.
     owns_port: fn(&Running) -> bool,
 }
@@ -124,6 +138,8 @@ impl Server {
             running: None,
             last_used: Instant::now(),
             paused_until: None,
+            late: false,
+            limit: request_timeout,
             owns_port: |run| crate::llm::listens(run.port, run.child.id()),
         }
     }
@@ -169,18 +185,25 @@ impl Server {
         }
     }
 
-    /// `None` while the server is meant to be off. Any failure stops it, so the next command starts a fresh one.
+    /// `None` while the server is meant to be off. Any failure stops it, so the next command starts
+    /// a fresh one: soon after one timeout, only after a long rest for anything else.
     pub fn transcribe(&mut self, pcm: &[i16]) -> Result<Option<Transcript>, VoiceError> {
         let result = self.try_transcribe(pcm);
         self.last_used = Instant::now();
-        if result.is_err() {
+        result.map_err(|failure| {
             self.stop();
-            self.paused_until = Some(Instant::now() + PAUSE_AFTER_FAILURE);
-        }
-        result
+            let first = matches!(failure, Failure::Timeout) && !mem::replace(&mut self.late, true);
+            let rest = if first {
+                PAUSE_AFTER_TIMEOUT
+            } else {
+                PAUSE_AFTER_FAILURE
+            };
+            self.paused_until = Some(Instant::now() + rest);
+            failure.into()
+        })
     }
 
-    fn try_transcribe(&mut self, pcm: &[i16]) -> Result<Option<Transcript>, VoiceError> {
+    fn try_transcribe(&mut self, pcm: &[i16]) -> Result<Option<Transcript>, Failure> {
         self.warm()?;
         let Some(run) = self.running.as_mut() else {
             return Ok(None);
@@ -193,11 +216,13 @@ impl Server {
             // whisper-server takes no key, and its port was free when picked but not held: a
             // program that took it meanwhile would hear every command.
             if !(self.owns_port)(run) {
-                return Err(fail("port başka bir programda"));
+                return Err(fail("port başka bir programda").into());
             }
         }
         let pcm = &pcm[..pcm.len().min(MAX_AUDIO)];
-        let body = post(run.port, "/inference", &multipart(pcm), REQUEST_TIMEOUT)?;
+        let limit = (self.limit)(pcm.len());
+        let body = post(run.port, "/inference", &multipart(pcm), limit)?;
+        self.late = false;
         let transcript = parse(&body)?;
         Ok((!transcript.text.is_empty()).then_some(transcript))
     }
@@ -211,6 +236,43 @@ impl Drop for Server {
 
 fn fail(message: impl Into<String>) -> VoiceError {
     VoiceError::Whisper(message.into())
+}
+
+/// Why a request got no answer. A timeout may be one slow answer; the rest means a broken server.
+#[derive(Debug)]
+pub(crate) enum Failure {
+    Timeout,
+    Broken(VoiceError),
+}
+
+impl From<VoiceError> for Failure {
+    fn from(error: VoiceError) -> Self {
+        Self::Broken(error)
+    }
+}
+
+impl From<io::Error> for Failure {
+    fn from(error: io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => Self::Timeout,
+            _ => Self::Broken(fail(error.to_string())),
+        }
+    }
+}
+
+impl From<Failure> for VoiceError {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::Timeout => fail("yanıt zamanında gelmedi"),
+            Failure::Broken(error) => error,
+        }
+    }
+}
+
+/// How long the answer to `samples` of speech is waited for.
+fn request_timeout(samples: usize) -> Duration {
+    let extra = samples.saturating_sub(SHORT_AUDIO) as f64 / 16_000.0 / 4.0;
+    (REQUEST_TIMEOUT + Duration::from_secs_f64(extra)).min(MAX_REQUEST_TIMEOUT)
 }
 
 fn spawn(exe: &Path, model: &Path) -> Result<Running, VoiceError> {
@@ -343,13 +405,13 @@ pub fn wav(pcm: &[i16]) -> Vec<u8> {
 }
 
 /// One HTTP/1.1 request to 127.0.0.1 with a multipart body; an empty body is sent as GET.
-fn post(port: u16, path: &str, body: &[u8], timeout: Duration) -> Result<String, VoiceError> {
+fn post(port: u16, path: &str, body: &[u8], timeout: Duration) -> Result<String, Failure> {
     let multipart = format!("multipart/form-data; boundary={BOUNDARY}");
     post_as(port, path, &multipart, None, body, timeout)
 }
 
 /// One HTTP/1.1 request to 127.0.0.1 with a body of `content_type` and, given a key, a bearer
-/// token; an empty body is sent as GET.
+/// token; an empty body is sent as GET. It is over within `timeout`, whatever the server does.
 pub(crate) fn post_as(
     port: u16,
     path: &str,
@@ -357,12 +419,15 @@ pub(crate) fn post_as(
     bearer: Option<&str>,
     body: &[u8],
     timeout: Duration,
-) -> Result<String, VoiceError> {
-    let io = |error: std::io::Error| fail(error.to_string());
+) -> Result<String, Failure> {
+    let deadline = Instant::now() + timeout;
+    // A socket timeout is per call; each gets only what is left.
+    let left = || match deadline.saturating_duration_since(Instant::now()) {
+        Duration::ZERO => Err(Failure::Timeout),
+        left => Ok(Some(left)),
+    };
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let mut stream = TcpStream::connect_timeout(&address, timeout).map_err(io)?;
-    stream.set_read_timeout(Some(timeout)).map_err(io)?;
-    stream.set_write_timeout(Some(timeout)).map_err(io)?;
+    let mut stream = TcpStream::connect_timeout(&address, timeout)?;
     let auth = bearer.map_or_else(String::new, |key| {
         format!("Authorization: Bearer {key}\r\n")
     });
@@ -374,26 +439,24 @@ pub(crate) fn post_as(
             body.len()
         )
     };
-    stream.write_all(head.as_bytes()).map_err(io)?;
-    stream.write_all(body).map_err(io)?;
-    // The socket timeout is per read; this deadline bounds the whole reply.
-    let deadline = Instant::now() + timeout;
+    for part in [head.as_bytes(), body] {
+        stream.set_write_timeout(left()?)?;
+        stream.write_all(part)?;
+    }
     let mut response = Vec::new();
     let mut chunk = [0; 16 * 1024];
     loop {
-        let read = stream.read(&mut chunk).map_err(io)?;
+        stream.set_read_timeout(left()?)?;
+        let read = stream.read(&mut chunk)?;
         if read == 0 {
             break;
         }
         response.extend_from_slice(&chunk[..read]);
         if response.len() as u64 > MAX_RESPONSE {
-            return Err(fail("yanıt çok büyük"));
-        }
-        if Instant::now() > deadline {
-            return Err(fail("yanıt zamanında bitmedi"));
+            return Err(fail("yanıt çok büyük").into());
         }
     }
-    reply(&response)
+    Ok(reply(&response)?)
 }
 
 /// The body of a whole `200` reply. Header names are matched without case and values trimmed;
@@ -488,11 +551,13 @@ mod tests {
     use std::io::BufRead;
     use std::io::BufReader;
 
-    /// Answers one request per entry with that status line and body, then closes.
+    /// Answers one request per entry with that status line and body, then closes; [`HANG`] is
+    /// never answered.
     fn fake(responses: Vec<(&'static str, &'static str)>) -> u16 {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
         let port = listener.local_addr().expect("addr").port();
         thread::spawn(move || {
+            let mut hung = Vec::new();
             for (status, body) in responses {
                 let Ok((stream, _)) = listener.accept() else {
                     return;
@@ -511,11 +576,19 @@ mod tests {
                 let mut request = vec![0; length];
                 let _ = reader.read_exact(&mut request);
                 let mut stream = reader.into_inner();
+                if (status, body) == HANG {
+                    hung.push(stream);
+                    continue;
+                }
                 let _ = write!(
                     stream,
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
+            }
+            // A connection closed now would be an answer.
+            while !hung.is_empty() {
+                thread::park();
             }
         });
         port
@@ -532,6 +605,18 @@ mod tests {
             .expect("cmd")
     }
 
+    fn running(port: u16, child: Child) -> Running {
+        let job = Job::new(RAM_LIMIT).expect("job");
+        job.assign(&child).expect("assign");
+        Running {
+            child,
+            _job: job,
+            port,
+            started: Instant::now(),
+            ready: false,
+        }
+    }
+
     fn adopted(port: u16, child: Child) -> Server {
         let missing = PathBuf::from(r"C:\nowhere\whisper-server.exe");
         let mut server = Server::new(
@@ -541,21 +626,14 @@ mod tests {
             },
             true,
         );
-        let job = Job::new(RAM_LIMIT).expect("job");
-        job.assign(&child).expect("assign");
-        server.running = Some(Running {
-            child,
-            _job: job,
-            port,
-            started: Instant::now(),
-            ready: false,
-        });
+        server.running = Some(running(port, child));
         // The fake server is this test's own listener.
         server.owns_port = |run| crate::llm::listens(run.port, std::process::id());
         server
     }
 
     const OK: (&str, &str) = ("200 OK", r#"{"status":"ok"}"#);
+    const HANG: (&str, &str) = ("", "");
 
     #[test]
     fn replies_are_read_by_their_headers() {
@@ -671,6 +749,97 @@ mod tests {
             server.paused_until.is_some(),
             "and whisper rests before it tries again"
         );
+    }
+
+    #[test]
+    fn longer_speech_is_waited_for_longer_up_to_a_bound() {
+        let limit = |seconds: usize| request_timeout(seconds * 16_000);
+        assert_eq!(limit(0), REQUEST_TIMEOUT);
+        assert_eq!(limit(8), REQUEST_TIMEOUT, "Kübra's code");
+        assert_eq!(limit(18), Duration::from_millis(7500));
+        assert_eq!(request_timeout(MAX_AUDIO), MAX_REQUEST_TIMEOUT);
+        assert_eq!(request_timeout(usize::MAX / 2), MAX_REQUEST_TIMEOUT);
+    }
+
+    #[test]
+    fn one_timeout_rests_briefly_and_the_next_in_a_row_for_a_minute() {
+        let hung = |answers: &[(&'static str, &'static str)]| {
+            let port = fake([&[OK], answers, &[HANG]].concat());
+            running(port, cmd("ping -n 30 127.0.0.1"))
+        };
+        let rest = |server: &Server| {
+            let until = server.paused_until.expect("a rest");
+            until.saturating_duration_since(Instant::now())
+        };
+        let timed_out = |server: &mut Server| {
+            let started = Instant::now();
+            assert!(
+                matches!(server.transcribe(&[0; 1600]), Err(VoiceError::Whisper(message)) if message.contains("zamanında"))
+            );
+            assert!(started.elapsed() < Duration::from_secs(3), "bounded");
+            assert!(server.running.is_none(), "the hung run is gone");
+        };
+        // While it rests a sentence costs no wait, the timed-out one asked again included.
+        let resting = |server: &mut Server| {
+            let started = Instant::now();
+            assert_eq!(server.transcribe(&[0; 1600]).expect("no error"), None);
+            assert!(started.elapsed() < Duration::from_millis(500));
+        };
+        let mut server = adopted(1, cmd("ping -n 30 127.0.0.1"));
+        server.limit = |_| Duration::from_millis(300);
+
+        server.running = Some(hung(&[]));
+        timed_out(&mut server);
+        assert!(rest(&server) <= PAUSE_AFTER_TIMEOUT);
+        resting(&mut server);
+
+        // Resting is no answer, so the next timeout is the second in a row, and so is each after.
+        for _ in 0..2 {
+            server.running = Some(hung(&[]));
+            timed_out(&mut server);
+            assert!(rest(&server) > PAUSE_AFTER_FAILURE / 2);
+            resting(&mut server);
+        }
+
+        // An answer in between makes the next timeout a first one again.
+        server.running = Some(hung(&[("200 OK", r#"{"text":" Sesi kıs."}"#)]));
+        assert!(server.transcribe(&[0; 1600]).expect("answer").is_some());
+        timed_out(&mut server);
+        assert!(rest(&server) <= PAUSE_AFTER_TIMEOUT);
+    }
+
+    #[test]
+    fn a_refused_connection_rests_whisper_for_a_minute() {
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .and_then(|listener| listener.local_addr())
+            .expect("port")
+            .port();
+        let mut server = adopted(port, cmd("ping -n 30 127.0.0.1"));
+        server.running.as_mut().expect("run").ready = true;
+        assert!(server.transcribe(&[0; 1600]).is_err());
+        assert!(server.running.is_none());
+        let until = server.paused_until.expect("a rest");
+        assert!(until > Instant::now() + PAUSE_AFTER_FAILURE / 2);
+    }
+
+    #[test]
+    fn a_reply_that_trickles_ends_at_the_limit() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let limit = Duration::from_secs(1);
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            thread::sleep(limit * 4 / 5);
+            let _ = stream.write_all(b"H");
+            thread::sleep(limit * 3);
+        });
+        let started = Instant::now();
+        assert!(matches!(
+            post(port, "/health", &[], limit),
+            Err(Failure::Timeout)
+        ));
+        // A read begun just before the limit had the whole of it again.
+        assert!(started.elapsed() < limit * 3 / 2);
     }
 
     #[test]
