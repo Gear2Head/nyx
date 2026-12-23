@@ -444,7 +444,9 @@ impl Tool for HubTool {
             (Class::Read, "hava") => forecast(self.ticket, input, &self.goal)?,
             (Class::Read, "calan") => on_main(self.ticket, playing)?,
             (Class::Change, name) => {
-                let action = action(name, input).ok_or_else(|| NOT_ALLOWED.to_owned())?;
+                let action = action(name, input)
+                    .filter(|action| crate::paths::ordered(&self.goal, action))
+                    .ok_or_else(|| NOT_ALLOWED.to_owned())?;
                 execute(self.ticket, action)?
             }
             _ => return Err(NOT_ALLOWED.to_owned().into()),

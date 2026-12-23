@@ -1613,10 +1613,10 @@ fn perhaps(text: &str) -> Option<(Action, String, String)> {
 }
 
 /// A rule's command and its reply, or why it is refused; `None` when no rule matches.
-type Ruled = Option<Result<(Action, String), &'static str>>;
+pub(crate) type Ruled = Option<Result<(Action, String), &'static str>>;
 
 /// What the rules make of `text`, and whether it names a delay.
-fn rules(text: &str) -> (bool, Ruled) {
+pub(crate) fn rules(text: &str) -> (bool, Ruled) {
     // "ışıkları 20 saniye sonra kapat": the table sees the command without its delay.
     let (delay, said) =
         timer::split(text).map_or((None, text.to_owned()), |(s, rest)| (Some(s), rest));
@@ -1651,6 +1651,9 @@ fn rules(text: &str) -> (bool, Ruled) {
     if noted {
         crate::shell::voice_changed();
     }
+    let found = found.filter(|found| {
+        command::action(found).map_or(true, |action| paths::ordered(&said, &action))
+    });
     let ruled = found.map(|found| {
         let reply = found
             .reply
@@ -1996,6 +1999,12 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
         Ok(Some(cloud::Help::Ask(question))) => {
             keep_meant(&text, &why);
             ask_user(&text, &question);
+        }
+        // A file is opened or made only when the user's own words order it.
+        Ok(Some(cloud::Help::Actions(actions)))
+            if !actions.iter().all(|a| paths::ordered(&text, a)) =>
+        {
+            missed(&text, &why);
         }
         Ok(Some(cloud::Help::Actions(actions))) => {
             keep_meant(&text, &why);

@@ -26,6 +26,10 @@ static FINDER: Mutex<Option<(Vec<PathBuf>, Finder)>> = Mutex::new(None);
 /// The question the last command ended with, until [`choice`] takes it.
 static ASKED: Mutex<Option<(u64, Choice)>> = Mutex::new(None);
 
+/// What Nyx made in this run, the last one last.
+static MADE: Mutex<Vec<Hit>> = Mutex::new(Vec::new());
+const MAX_MADE: usize = 16;
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -119,13 +123,77 @@ pub fn with_root(mut roots: Vec<PathBuf>, text: &str) -> Result<Vec<PathBuf>, St
     Ok(roots)
 }
 
+/// `text` with a misheard "klasör" mended, for reading it as a file command.
+pub fn mended(text: &str) -> Option<String> {
+    nyx_paths::repair(text, &roots())
+}
+
+/// Endings an order's verb may take; "oluşturduğum" and "oluşturdun" tell of the past.
+const IMPERATIVE: &[&str] = &[
+    "", "in", "un", "iniz", "unuz", "yin", "sana", "sene", "sanize", "senize", "r", "ar", "er",
+    "ir", "ur", "armisin", "ermisin", "irmisin", "urmusun", "abilir", "ebilir", "yabilir",
+    "yebilir", "alim", "elim", "yalim", "yelim", "ayim", "eyim", "mani", "meni", "manizi",
+    "menizi", "man", "men", "mak", "mek", "iver", "uver", "yiver",
+];
+const OPENS: &[&str] = &[
+    "ac", "goster", "getir", "git", "gid", "gir", "gec", "gor", "bak",
+];
+const CREATES: &[&str] = &["olustur", "yarat", "yap", "ekle", "hazirla", "kur"];
+
+/// Whether the user's own sentence orders what `action` does to a file or folder: a model's
+/// answer alone never makes or opens one. Any other action passes.
+pub fn ordered(text: &str, action: &Action) -> bool {
+    let Action::Path(wish) = action else {
+        return true;
+    };
+    let folded = nyx_intent::fold(text);
+    let words: Vec<&str> = folded.split(' ').collect();
+    let orders = |verbs: &[&str]| {
+        words.iter().any(|w| {
+            verbs.iter().any(|v| {
+                w.strip_prefix(v)
+                    .is_some_and(|end| IMPERATIVE.contains(&end))
+            })
+        })
+    };
+    match wish {
+        Wish::Open(..) => orders(OPENS),
+        // "aç" makes something only as in "adında klasör aç".
+        Wish::Create { .. } => {
+            orders(CREATES)
+                || (orders(&["ac"])
+                    && words.iter().any(|w| {
+                        ["adinda", "adli", "isimli", "isminde", "diye", "yeni", "bir"].contains(w)
+                    }))
+        }
+        Wish::Picked(..) => true,
+    }
+}
+
+/// What the table makes of a mended sentence, when that is a file command.
+fn table(text: &str) -> Option<Wish> {
+    thread_local! {
+        static TABLE: nyx_intent::Intents = nyx_intent::Intents::builtin();
+    }
+    let found = TABLE.with(|t| t.match_text(text))?;
+    match crate::command::action(&found) {
+        Ok(Action::Path(wish)) => Some(wish),
+        _ => None,
+    }
+}
+
 /// The command a transcript the table missed stands for, when it opens something "inside"
-/// something: "src içindeki dashboard css'i aç".
+/// something ("src içindeki dashboard css'i aç"), something just made, or says "klasör" wrong.
 pub fn heard(text: &str) -> Option<Wish> {
     if roots().is_empty() {
         return None;
     }
-    let folded = nyx_intent::fold(text);
+    let mended = mended(text);
+    if let Some(wish) = mended.as_deref().and_then(table) {
+        let action = Action::Path(wish.clone());
+        return ordered(text, &action).then_some(wish);
+    }
+    let folded = nyx_intent::fold(mended.as_deref().unwrap_or(text));
     let words: Vec<&str> = folded.split(' ').collect();
     let (last, said) = words.split_last()?;
     let inside = said.iter().any(|w| {
@@ -135,14 +203,23 @@ pub fn heard(text: &str) -> Option<Wish> {
         || folded.ends_with(" acar misin");
     let kind = said.iter().rev().take(2).find_map(|w| match *w {
         w if w.starts_with("dosya") => Some(Want::File),
-        w if w.starts_with("klasorun") && !w.starts_with("klasorunde") => Some(Want::Folder),
+        w if w.starts_with("klasor")
+            && !w.starts_with("klasorunde")
+            && !w.starts_with("klasorunda") =>
+        {
+            Some(Want::Folder)
+        }
         _ => None,
     });
+    let made = said
+        .iter()
+        .any(|w| w.starts_with("olusturdu") || w.starts_with("olusturul"));
+    let meant = inside || (kind.is_some() && (mended.is_some() || made));
     let said = folded
         .trim_end_matches(" misin")
         .rsplit_once(' ')
         .map(|(said, _)| said.to_owned())?;
-    (inside && opens).then(|| Wish::Open(said, kind.unwrap_or(Want::Any)))
+    (meant && opens).then(|| Wish::Open(said, kind.unwrap_or(Want::Any)))
 }
 
 /// Does `wish` and answers with what Nyx says. A name that fits several entries is an error
@@ -162,8 +239,17 @@ pub fn run(wish: Wish, ticket: u64) -> Result<String, String> {
         Err(question)
     };
     match wish {
-        Wish::Open(said, want) => match with_finder(|f| f.find(&said, want))? {
-            Found::Nothing => Err(format!("«{said}» eklediğin klasörlerde yok.")),
+        Wish::Open(said, want) => match with_finder(|f| {
+            let mine = lock(&MADE);
+            match f.just_made(&said, want, &mine) {
+                Some(found) => found.map(Found::One),
+                None => Ok(f.find(&said, want)),
+            }
+        })?? {
+            Found::Nothing => Err(format!(
+                "«{}» eklediğin klasörlerde yok.",
+                nyx_paths::subject(&said)
+            )),
             Found::One(hit) => finish(&hit, Then::Open, &label(&hit)),
             Found::Unsure(hits) => unsure(hits, Then::Open),
         },
@@ -230,9 +316,25 @@ fn finish(hit: &Hit, then: Then, label: &str) -> Result<String, String> {
             }
         },
         Then::Create { name, folder } => {
-            nyx_paths::create(hit, &name, folder).map(|_| format!("«{label}\\{name}» oluşturuldu."))
+            let path = nyx_paths::create(hit, &name, folder)?;
+            remember(&hit.root, &path);
+            Ok(format!("«{label}\\{name}» oluşturuldu."))
         }
     }
+}
+
+fn remember(root: &Path, path: &Path) {
+    let Some(rel) = path.strip_prefix(root).ok().and_then(Path::to_str) else {
+        return;
+    };
+    let mut made = lock(&MADE);
+    if made.len() >= MAX_MADE {
+        made.remove(0);
+    }
+    made.push(Hit {
+        root: root.to_owned(),
+        rel: rel.to_owned(),
+    });
 }
 
 /// Hands a checked path to Explorer, which opens a file in its own app. Explorer's exit code
@@ -361,6 +463,8 @@ mod tests {
         assert_eq!(heard("odadaki ışığı aç"), None);
         assert_eq!(heard("src içindeki dashboard css'i sil"), None);
 
+        reported_commands(&dir);
+
         assert!(lock(&FINDER).is_some());
         set_roots(Vec::new());
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -370,6 +474,112 @@ mod tests {
         }
         assert!(run(picked, 9).is_err(), "the folder was removed meanwhile");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the rules make of `text` before any model is asked, as in the app.
+    fn by_rule(text: &str) -> Option<Action> {
+        match crate::voice::rules(text).1 {
+            Some(Ok((action, _))) => Some(action),
+            _ => heard(text).map(Action::Path),
+        }
+    }
+
+    /// The sentences of the command log that were read wrong, on a chosen folder "Projects".
+    fn reported_commands(dir: &Path) {
+        let root = dir.join("Projects");
+        std::fs::create_dir_all(root.join("cluster")).unwrap();
+        std::fs::write(root.join("not.txt"), "x").unwrap();
+        set_roots(vec![
+            nyx_paths::check_root(&root.to_string_lossy()).unwrap(),
+        ]);
+        let done = |action: Option<Action>| match action {
+            Some(Action::Path(wish)) => run(wish, 20),
+            other => panic!("{other:?}"),
+        };
+        let model = |text: &str, intent: &str, slot: &str| {
+            crate::guess::checked(intent, slot, &Default::default())
+                .filter(|action| crate::guess::fits(text, action))
+        };
+        let opens = |name: &str| Ok(format!("«{name}» açılıyor."));
+
+        let row1 = "NYX senden istediğim dosya açabilir misin? Projects Classroom Projects \
+                    Classroom açmanı istiyorum.";
+        assert_eq!(
+            done(model(row1, "file.open", "Projects Classroom")),
+            opens("Projects")
+        );
+        for said in [
+            "Projects klasörünü aç",
+            "Projects Classroom aç",
+            "Projects klaserini aç",
+        ] {
+            assert_eq!(done(by_rule(said)), opens("Projects"), "{said}");
+        }
+        assert_eq!(
+            done(by_rule("sistem klasörünü aç.")),
+            Err("«sistem» eklediğin klasörlerde yok.".into())
+        );
+        assert_eq!(
+            done(by_rule("cluster klasörünü aç")),
+            opens(r"Projects\cluster")
+        );
+
+        let row3 = "Dosya klaser neyse.";
+        let row6 = "Az önce Projects Cluster'ın oluşturduğum dosya";
+        for (said, slot) in [(row3, "dosya klaser"), (row6, "Projects Cluster dosya")] {
+            assert_eq!(by_rule(said), None, "{said}");
+            assert_eq!(model(said, "file.create", slot), None, "{said}");
+            let create = action("file.create", slot.into()).unwrap();
+            assert!(
+                !ordered(said, &create),
+                "the cloud's and the planner's answer: {said}"
+            );
+        }
+
+        // The newest on disk, then what Nyx made herself.
+        let row4 = "Oluşturduğun kız dosya aç.";
+        let row5 = "Az önce oluşturdun dosyayı aç.";
+        let row7 = "Project Closor'unda oluşturulmuş az önce oluşturduğum TXT dosyasını aç.";
+        assert_eq!(done(by_rule(row7)), opens(r"Projects\not.txt"));
+        let made = Wish::Create {
+            said: "rapor md".into(),
+            folder: false,
+        };
+        assert!(run(made, 20).is_ok());
+        for said in [row4, row5] {
+            assert_eq!(done(by_rule(said)), opens(r"Projects\rapor.md"), "{said}");
+        }
+        assert_eq!(
+            done(by_rule(row7)),
+            opens(r"Projects\not.txt"),
+            "a txt was asked"
+        );
+        assert_eq!(
+            done(by_rule("az önce oluşturduğun klasörü aç")),
+            opens(r"Projects\cluster")
+        );
+
+        for said in ["oluşturduğun planı anlat", "Google Classroom'u aç"] {
+            assert!(!matches!(by_rule(said), Some(Action::Path(_))), "{said}");
+            assert_eq!(model(said, "folder.open", "Google"), None, "{said}");
+        }
+        for (said, intent, ok) in [
+            (
+                "masaüstünde raporlar adında klasör aç",
+                "folder.create",
+                true,
+            ),
+            ("notlar diye bir dosya yap", "file.create", true),
+            ("src içine notlar md ekler misin", "file.create", true),
+            ("oluşturulan dosyayı aç", "file.create", false),
+            ("notlar dosyasını aç", "file.create", false),
+            ("notlar dosyası nerede", "file.open", false),
+        ] {
+            let action = action(intent, "notlar".into()).unwrap();
+            assert_eq!(ordered(said, &action), ok, "{said}");
+        }
+        let chosen = with_root(Vec::new(), &dir.to_string_lossy()).unwrap();
+        set_roots(chosen);
     }
 
     #[test]

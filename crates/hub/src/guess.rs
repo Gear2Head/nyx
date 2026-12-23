@@ -617,7 +617,11 @@ pub(crate) fn fits(text: &str, action: &Action) -> bool {
         }
         Action::Search(Site::Spotify, title) => named(title) && plays,
         Action::Playlist(name) => named(name) && said(&["list", "playlist"]),
-        Action::Path(_) => said(&["dosya", "klasor", "icinde"]),
+        Action::Path(_) => {
+            let mended = crate::paths::mended(text).map(|m| nyx_intent::fold(&m));
+            (said(&["dosya", "klasor", "icinde"]) || mended.is_some_and(|m| m.contains("klasor")))
+                && crate::paths::ordered(text, action)
+        }
         Action::CancelTimers => said(&["zaman", "sayac", "sure", "alarm", "geri", "timer"]),
         Action::Time => said(&["saat"]),
         Action::Stop => {
