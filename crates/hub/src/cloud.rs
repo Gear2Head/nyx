@@ -609,18 +609,24 @@ pub(crate) fn call(
     settle(&output, &prompt)
 }
 
-/// The schema's answer of a finished run. Without one, why: an error exit, or a clean one that
-/// still says what went wrong; `None` when it says nothing.
+/// The schema's answer of a finished run. Without one, why: an error exit, a run that says it
+/// failed, or one that printed no result and complained; `None` when the CLI just has no answer,
+/// whatever it warned about.
 fn settle(output: &Output, prompt: &str) -> Result<Option<serde_json::Value>, String> {
     if let Some(answer) = structured(&output.out) {
         return Ok(Some(answer));
     }
-    if !output.ok || !output.err.trim().is_empty() {
+    if !output.ok {
         return Err(failure(&output.err, prompt));
     }
-    match told(&output.out) {
-        Some(why) => Err(failure(&why, prompt)),
-        None => Ok(None),
+    match closing(&output.out) {
+        Some(outer) if errored(&outer) => {
+            let why = outer["result"].as_str().or_else(|| outer["error"].as_str());
+            Err(failure(why.unwrap_or(&output.err), prompt))
+        }
+        Some(_) => Ok(None),
+        None if output.err.trim().is_empty() => Ok(None),
+        None => Err(failure(&output.err, prompt)),
     }
 }
 
@@ -1024,15 +1030,6 @@ fn errored(outer: &serde_json::Value) -> bool {
     outer["is_error"] == true || outer["status"] == "ERROR"
 }
 
-/// What a failed run's JSON says went wrong.
-fn told(output: &str) -> Option<String> {
-    let outer = closing(output).filter(errored)?;
-    let why = outer["result"]
-        .as_str()
-        .or_else(|| outer["error"].as_str())?;
-    Some(why.to_owned())
-}
-
 /// The schema's answer in a CLI's JSON output, unless the run failed.
 fn structured(output: &str) -> Option<serde_json::Value> {
     let mut outer = closing(output).filter(|outer| !errored(outer))?;
@@ -1310,6 +1307,21 @@ mod tests {
             assert_eq!(settled(&failed(secret), ""), generic, "{secret}");
         }
         assert_eq!(settled("", ""), Ok(None));
+        // A warning beside an honest "no answer" is no failure.
+        let none = json!({"is_error": false, "result": "?"}).to_string();
+        assert_eq!(settled(&none, "Warning: update available"), Ok(None));
+        // A run that says it failed did, whatever it warned about or left unsaid.
+        assert_eq!(
+            settled(
+                &failed("Credit balance is too low"),
+                "Warning: update available"
+            ),
+            why("Credit balance is too low")
+        );
+        assert_eq!(
+            settled(&json!({"status": "ERROR"}).to_string(), ""),
+            Err("bulut aracı hata verdi".to_owned())
+        );
     }
 
     #[test]
