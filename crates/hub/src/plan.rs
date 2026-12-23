@@ -83,7 +83,7 @@ const TOOLS: &[(&str, Class, &str, &str)] = &[
     (
         "hava",
         Class::Read,
-        "bugünün ya da yarının hava durumu; girdi \"yarın\", \"yarın Ankara\" ya da boş; şehir yalnızca kullanıcı adını söylediyse",
+        "7 güne kadar hava durumu; girdi \"yarın\", \"cuma Ankara\" ya da boş; şehir yalnızca kullanıcı adını söylediyse",
         "Havaya bakılıyor…",
     ),
     (

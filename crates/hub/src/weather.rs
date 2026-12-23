@@ -129,7 +129,8 @@ fn answer(
             place
         }
     };
-    Ok(nyx_weather::say(&place, ask.day, &forecast(&place)?))
+    nyx_weather::say(&place, ask.day, &forecast(&place)?)
+        .ok_or_else(|| "O günün tahmini yanıtta yok.".into())
 }
 
 /// What a task's model asks with `input`, such as "yarın Ankara". What it read before may steer
@@ -137,7 +138,7 @@ fn answer(
 pub fn asked(input: &str, goal: &str) -> Result<Ask, String> {
     // Behind another word, so the capital of a city's name counts.
     let ask = nyx_weather::ask(&format!("bugün {input} hava durumu"))
-        .ok_or("girdi «yarın Ankara», «yarın» ya da boş olmalı")?;
+        .ok_or("girdi «cuma Ankara», «yarın» ya da boş olmalı")?;
     let home = fold(&self::city());
     let named =
         |city: &str| !home.is_empty() && fold(city) == home || nyx_weather::names(goal, city);
@@ -184,6 +185,8 @@ mod tests {
             },
             today: day,
             tomorrow: day,
+            later: [Some(day); 6],
+            date: 20_810,
             stale: false,
         })
     }
@@ -206,7 +209,7 @@ mod tests {
         let tell = |text, home| answer(ask(text), home, &places, find, sunny);
         assert_eq!(tell("hava nasıl", ""), Err(NO_CITY.into()));
         assert_eq!(
-            tell("cumartesi hava nasıl", "Bursa"),
+            tell("haftaya hava nasıl", "Bursa"),
             Err(nyx_weather::TOO_FAR.into())
         );
         assert_eq!(searched.get(), 0, "nothing is sent for these");

@@ -13,7 +13,7 @@ fn main() -> Result<(), String> {
     let forecast = nyx_weather::forecast(place)?;
     println!("{forecast:?}");
     for day in [ask.day, nyx_weather::When::Tomorrow] {
-        println!("{}", nyx_weather::say(place, day, &forecast));
+        println!("{:?}", nyx_weather::say(place, day, &forecast));
     }
     Ok(())
 }

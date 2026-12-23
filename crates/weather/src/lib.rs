@@ -18,11 +18,11 @@ pub use tr::{Ask, TOO_FAR, When, ask, locative, names, say};
 
 const GEOCODING: &str = "https://geocoding-api.open-meteo.com/v1/search";
 const FORECAST: &str = "https://api.open-meteo.com/v1/forecast";
-/// The third day gives the last hour of tomorrow, and tomorrow itself once midnight passes.
+/// Today and the seven days after it, and one more for once midnight passes.
 const FIELDS: &str = "current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m\
                       &hourly=precipitation_probability\
                       &daily=weather_code,temperature_2m_max,temperature_2m_min,wind_speed_10m_max\
-                      &timezone=auto&timeformat=unixtime&forecast_days=3";
+                      &timezone=auto&timeformat=unixtime&forecast_days=9";
 /// The largest answer read; a real one is a few kilobytes, a big city's postcodes some more.
 const MAX_BODY: usize = 256 << 10;
 const CANDIDATES: usize = 5;
@@ -83,6 +83,10 @@ pub struct Forecast {
     pub now: Now,
     pub today: Day,
     pub tomorrow: Day,
+    /// The days after tomorrow up to a week ahead; `None` for one the answer lacks.
+    pub later: [Option<Day>; tr::MAX_AHEAD - 1],
+    /// The place's own today, in days since 1970.
+    pub date: i64,
     /// No new answer came; this one is up to three hours old.
     pub stale: bool,
 }
@@ -387,6 +391,8 @@ impl Sample {
             now: self.now,
             today,
             tomorrow: day(date + 1)?,
+            later: std::array::from_fn(|i| day(date + 2 + i as i64)),
+            date,
             stale: false,
         })
     }
@@ -531,9 +537,13 @@ mod tests {
                         part: "gün boyu"
                     }),
                 },
+                later: [forecast.later[0], None, None, None, None, None],
+                // 22 December 2026.
+                date: 20_809,
                 stale: false,
             }
         );
+        assert_eq!(forecast.later[0].map(|d| d.max), Some(12));
     }
 
     #[test]

@@ -5,13 +5,21 @@ use nyx_intent::{fold, normalize};
 use crate::{Day, Forecast, Place};
 
 /// Said instead of a forecast when [`When::Other`] is asked.
-pub const TOO_FAR: &str = "Şimdilik yalnızca bugünün ve yarının havasını söyleyebilirim.";
+pub const TOO_FAR: &str =
+    "Bunu söyleyemem; bugünden en fazla 7 gün sonrasını, gün adıyla sorabilirsin.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum When {
     /// Also when no day is named.
     Today,
     Tomorrow,
+    /// So many days from today, 2 to [`MAX_AHEAD`].
+    In(u8),
+    /// The next day of this name, Monday as 0; today's name is today.
+    Weekday(u8),
+    Weekend,
+    /// The seven days from today.
+    Week,
     /// A day outside the forecast: [`TOO_FAR`] is the answer, with no need to fetch.
     Other,
 }
@@ -25,6 +33,18 @@ pub struct Ask {
 
 const MAX_SENTENCE: usize = 200;
 const MAX_CITY_WORDS: usize = 4;
+/// The furthest day answered, counted from today.
+pub(crate) const MAX_AHEAD: usize = 7;
+/// Monday first, as said, folded and "towards" it.
+const WEEKDAYS: [(&str, &str, &str); 7] = [
+    ("pazartesi", "pazartesi", "pazartesiye"),
+    ("salı", "sali", "saliya"),
+    ("çarşamba", "carsamba", "carsambaya"),
+    ("perşembe", "persembe", "persembeye"),
+    ("cuma", "cuma", "cumaya"),
+    ("cumartesi", "cumartesi", "cumartesiye"),
+    ("pazar", "pazar", "pazara"),
+];
 
 // Folded words; one list each, parted by spaces.
 
@@ -44,8 +64,14 @@ const TOMORROW: &str = "yarin yarinki";
 const OTHER_DAYS: &str = "\
     yarindan obur ertesi dun dunku hafta haftaya haftanin haftalik haftasonu gunluk \
     pazartesi sali carsamba persembe cuma cumaya cumartesi pazar pazara ocak subat mart \
-    nisan mayis haziran temmuz agustos eylul ekim kasim aralik";
-const NUMBERS: &str = "iki uc dort bes alti yedi on";
+    nisan mayis haziran temmuz agustos eylul ekim kasim aralik pazartesiye saliya carsambaya \
+    persembeye cumartesiye";
+/// Past days, further weeks and dates.
+const OUT_OF_REACH: &str = "\
+    dun dunku ertesi haftaya gunluk ocak subat mart nisan mayis haziran temmuz agustos eylul \
+    ekim kasim aralik";
+/// From one on; "bir" alone counts nothing.
+const NUMBERS: &str = "iki uc dort bes alti yedi sekiz dokuz on";
 const FILLERS: &str = "\
     hey nyx peki acaba lutfen bana bize bir bi soyle soyler goster bak bakar su an anda anki \
     bu ne var olacak olur gun gunu gunun sonu sonra ogle oglen ogleden saat icin cok guzel \
@@ -59,8 +85,9 @@ const NOT_CITIES: &str = "\
     dag plaj yol sokak nere ora ara temiz islemci motor lastik icer yukari asagi yakin aslin \
     etraf taraf bolge ilce mahalle sahil yazlik genel gelecek youtube spotify netflix twitch \
     radyo televizyon tv kanal liste";
-/// The provinces, then well-known towns whose names are no ordinary words ("bodrum" is also a
-/// basement, so it is not here). Known in any case and with or without an apostrophe.
+/// The provinces, then well-known towns and districts whose names are no ordinary words, so "kaş"
+/// and "çeşme" count only when written as names. "bodrum" is also a basement, but a question
+/// about the weather means the town. Known in any case and with or without an apostrophe.
 const PLACES: &str = "\
     Adana Adıyaman Afyonkarahisar Ağrı Aksaray Amasya Ankara Antalya Ardahan Artvin Aydın \
     Balıkesir Bartın Batman Bayburt Bilecik Bingöl Bitlis Bolu Burdur Bursa Çanakkale Çankırı \
@@ -70,7 +97,10 @@ const PLACES: &str = "\
     Mardin Mersin Muğla Muş Nevşehir Niğde Ordu Osmaniye Rize Sakarya Samsun Siirt Sinop Sivas \
     Şanlıurfa Şırnak Tekirdağ Tokat Trabzon Tunceli Uşak Van Yalova Yozgat Zonguldak \
     Adapazarı Alanya Antakya Ayvalık Beşiktaş Çorlu Datça Didim Fethiye Gebze İskenderun İzmit \
-    Kadıköy Kuşadası Manavgat Marmaris Tarsus Üsküdar";
+    Kadıköy Kuşadası Manavgat Marmaris Tarsus Üsküdar Amasra Anamur Ataşehir Bakırköy Bandırma \
+    Belek Beylikdüzü Beyoğlu Bodrum Bornova Bozcaada Büyükçekmece Dalaman Edremit Esenyurt \
+    Finike Foça Göcek İnegöl Karşıyaka Köyceğiz Maltepe Mudanya Ölüdeniz Pamukkale Pendik \
+    Safranbolu Sapanca Sarıyer Silifke Silivri Turgutreis Urla Ümraniye Ürgüp Yalıkavak";
 /// What people call some of them, folded, and the name to ask for.
 const SHORT_NAMES: [(&str, &str); 4] = [
     ("afyon", "Afyonkarahisar"),
@@ -138,19 +168,73 @@ pub fn ask(sentence: &str) -> Option<Ask> {
     if !topic || !(has(QUESTIONS) || has(REPORTS) || sentence.trim_end().ends_with('?')) {
         return None;
     }
-    // "3 gün sonra"
-    let counted = words.windows(2).any(|pair| {
-        matches!(pair, [Word::Known(n), Word::Known(gun)]
-            if gun == "gun" && (number(n) || listed(NUMBERS, n)))
-    });
-    let day = if counted || has(OTHER_DAYS) {
-        When::Other
-    } else if has(TOMORROW) {
-        When::Tomorrow
-    } else {
-        When::Today
-    };
+    let day = day(&words);
     Some(Ask { day, city })
+}
+
+/// The day or days the sentence asks about.
+fn day(words: &[Word]) -> When {
+    let said: Vec<&str> = words
+        .iter()
+        .map(|w| match w {
+            Word::Known(w) => w.as_str(),
+            _ => "",
+        })
+        .collect();
+    let has = |list: &str| said.iter().any(|w| !w.is_empty() && listed(list, w));
+    let next = |i: usize| said.get(i + 1).copied().unwrap_or_default();
+    if has(OUT_OF_REACH) || has("obur") && has("hafta") {
+        return When::Other;
+    }
+    // "3 gün sonra"
+    for (i, n) in said.iter().enumerate() {
+        let count = match NUMBERS.split(' ').position(|w| w == *n) {
+            Some(at) => at + 2,
+            None if *n == "bir" && next(i + 1) == "sonra" => 1,
+            None if number(n) && !n.is_empty() => n.parse().unwrap_or(usize::MAX),
+            None => continue,
+        };
+        if next(i) != "gun" {
+            continue;
+        }
+        return match count {
+            1 if next(i + 1) == "sonra" => When::Tomorrow,
+            2..=MAX_AHEAD if next(i + 1) == "sonra" => When::In(count as u8),
+            _ => When::Other,
+        };
+    }
+    if has(TOMORROW) {
+        return When::Tomorrow;
+    }
+    if has("obur") || has("yarindan") && has("sonra") {
+        return When::In(2);
+    }
+    let mut days = Vec::new();
+    for (i, word) in said.iter().enumerate() {
+        let found = WEEKDAYS
+            .iter()
+            .position(|(_, name, to)| word == name || word == to);
+        if let Some(found) = found {
+            // "cumaya kadar" is all the days up to it.
+            if next(i) == "kadar" {
+                return When::Week;
+            }
+            if !days.contains(&found) {
+                days.push(found);
+            }
+        }
+    }
+    days.sort_unstable();
+    let weekend = has("haftasonu") || said.windows(2).any(|w| w == ["hafta", "sonu"]);
+    match days[..] {
+        [day] => When::Weekday(day as u8),
+        [5, 6] => When::Weekend,
+        [] if weekend => When::Weekend,
+        [] if has("hafta haftanin haftalik") => When::Week,
+        [] if has("yarindan") => When::Other,
+        [] => When::Today,
+        _ => When::Week,
+    }
 }
 
 /// Whether `sentence` names `city`: the whole name, alone or with a case suffix. One that is
@@ -334,6 +418,13 @@ fn city(words: &[Word], weather: bool) -> Option<Option<String>> {
         rest = after;
         let found = match word {
             Word::Known(_) => continue,
+            // "bodrum katında" is the basement.
+            Word::Place(place)
+                if place == "Bodrum"
+                    && matches!(after, [Word::Name(next), ..] if fold(next.text).starts_with("kat")) =>
+            {
+                continue;
+            }
             Word::Place(place) => place.clone(),
             Word::Name(name) => {
                 let ordinary = !name.marked && !name.capital && name.base.is_some();
@@ -461,61 +552,149 @@ const FELT: i32 = 3;
 /// Wind worth a word, in km/h.
 const STRONG: i32 = 40;
 
-/// The spoken answer for `day` at `place`.
-pub fn say(place: &Place, day: When, forecast: &Forecast) -> String {
+/// The spoken answer for `day` at `place`; `None` when the forecast lacks that day.
+pub fn say(place: &Place, day: When, forecast: &Forecast) -> Option<String> {
     let at = locative(&place.name);
-    let now = forecast.now;
-    let (d, code, head) = match day {
-        When::Other => return TOO_FAR.into(),
-        When::Today => {
-            let mut head = if forecast.stale {
-                format!("{at} {}", degrees(now.temp))
-            } else {
-                format!("{at} şu an {}", degrees(now.temp))
-            };
-            if (now.feels - now.temp).abs() >= FELT {
-                head += &format!(", hissedilen {}", signed(now.feels));
-            }
-            if let Some(sky) = sky(now.code) {
-                head += &format!(", {sky}");
-            }
-            (&forecast.today, now.code, format!("{head}. Bugün en çok"))
-        }
-        When::Tomorrow => {
-            let tomorrow = &forecast.tomorrow;
-            let head = match sky(tomorrow.code) {
-                Some(sky) => format!("{at} yarın hava {sky}. En çok"),
-                None => format!("{at} yarın en çok"),
-            };
-            (tomorrow, tomorrow.code, head)
-        }
+    // 1970 began on a Thursday; Monday is 0.
+    let today = (forecast.date + 3).rem_euclid(7) as usize;
+    let line = match day {
+        When::Other => return Some(TOO_FAR.into()),
+        When::Today => one(&at, 0, today, forecast)?,
+        When::Tomorrow => one(&at, 1, today, forecast)?,
+        When::In(n) => one(&at, n.into(), today, forecast)?,
+        When::Weekday(d) => one(&at, (usize::from(d) + 7 - today) % 7, today, forecast)?,
+        When::Weekend => weekend(&at, today, forecast)?,
+        When::Week => week(&at, today, forecast),
     };
-    let mut line = format!("{head} {}, en az {}", signed(d.max), signed(d.min));
-    if let Some(rain) = expected(d, falls(code).is_some()) {
-        line += &format!("; {rain}");
-    }
-    line.push('.');
-    if d.wind >= STRONG {
-        line += &format!(" Rüzgar saatte {} kilometreyi bulabilir.", d.wind);
-    }
-    let chance = d.rain.map_or(0, |r| r.chance);
-    let wet = day == When::Today && falls(now.code) == Some("yağmur");
-    let cold = day == When::Tomorrow || now.temp <= 3;
-    if cold
-        && ([code, d.code]
-            .iter()
-            .any(|c| matches!(c, 56 | 57 | 66 | 67))
-            || d.min <= 0 && chance >= LIKELY)
-    {
-        line += " Yollar buzlu olabilir, dikkat et.";
-    } else if wet || falls(d.code) == Some("yağmur") && chance >= LIKELY {
-        line += " Şemsiyeni al.";
-    }
-    if forecast.stale {
+    Some(if forecast.stale {
         format!("Güncel veriye ulaşamadım. Son bilgiye göre {line}")
     } else {
         line
+    })
+}
+
+fn day_at(forecast: &Forecast, ahead: usize) -> Option<Day> {
+    match ahead {
+        0 => Some(forecast.today),
+        1 => Some(forecast.tomorrow),
+        _ => *forecast.later.get(ahead - 2)?,
     }
+}
+
+/// The day `ahead` days from `today`, a day of the week.
+fn one(at: &str, ahead: usize, today: usize, forecast: &Forecast) -> Option<String> {
+    let now = forecast.now;
+    let day = day_at(forecast, ahead)?;
+    let (code, head) = if ahead == 0 {
+        let mut head = if forecast.stale {
+            format!("{at} {}", degrees(now.temp))
+        } else {
+            format!("{at} şu an {}", degrees(now.temp))
+        };
+        if (now.feels - now.temp).abs() >= FELT {
+            head += &format!(", hissedilen {}", signed(now.feels));
+        }
+        if let Some(sky) = sky(now.code) {
+            head += &format!(", {sky}");
+        }
+        (now.code, format!("{head}. Bugün en çok"))
+    } else {
+        let name = if ahead == 1 {
+            "yarın".to_owned()
+        } else {
+            format!("{} günü", WEEKDAYS[(today + ahead) % 7].0)
+        };
+        let head = match sky(day.code) {
+            Some(sky) => format!("{at} {name} hava {sky}. En çok"),
+            None => format!("{at} {name} en çok"),
+        };
+        (day.code, head)
+    };
+    let mut line = format!("{head} {}, en az {}", signed(day.max), signed(day.min));
+    if let Some(rain) = expected(&day, falls(code).is_some()) {
+        line += &format!("; {rain}");
+    }
+    line.push('.');
+    if day.wind >= STRONG {
+        line += &format!(" Rüzgar saatte {} kilometreyi bulabilir.", day.wind);
+    }
+    let chance = day.rain.map_or(0, |r| r.chance);
+    let wet = ahead == 0 && falls(now.code) == Some("yağmur");
+    let cold = ahead > 0 || now.temp <= 3;
+    if cold
+        && ([code, day.code]
+            .iter()
+            .any(|c| matches!(c, 56 | 57 | 66 | 67))
+            || day.min <= 0 && chance >= LIKELY)
+    {
+        line += " Yollar buzlu olabilir, dikkat et.";
+    } else if wet || falls(day.code) == Some("yağmur") && chance >= LIKELY {
+        line += " Şemsiyeni al.";
+    }
+    Some(line)
+}
+
+/// Saturday and Sunday, or what is left of them.
+fn weekend(at: &str, today: usize, forecast: &Forecast) -> Option<String> {
+    let ahead = if today == 6 {
+        0..=0
+    } else {
+        5 - today..=6 - today
+    };
+    let mut parts = Vec::new();
+    for ahead in ahead {
+        let day = day_at(forecast, ahead)?;
+        let name = WEEKDAYS[(today + ahead) % 7].0;
+        let mut part = match sky(day.code) {
+            Some(sky) => format!("{name} {sky}, "),
+            None => format!("{name} "),
+        };
+        part += &format!("en çok {}, en az {}", signed(day.max), signed(day.min));
+        if let Some(rain) = day.rain.filter(|r| r.chance >= LIKELY) {
+            let what = falls(day.code).unwrap_or("yağış");
+            part += &format!(", {what} olasılığı yüzde {}", rain.chance);
+        }
+        parts.push(part);
+    }
+    Some(format!("{at} {}.", parts.join("; ")))
+}
+
+/// Seven days in one sentence: the range, and which of them are wet.
+fn week(at: &str, today: usize, forecast: &Forecast) -> String {
+    let days: Vec<(usize, Day)> = (0..MAX_AHEAD)
+        .filter_map(|ahead| Some((ahead, day_at(forecast, ahead)?)))
+        .collect();
+    // Today and tomorrow are always there.
+    let max = days
+        .iter()
+        .map(|d| d.1.max)
+        .max()
+        .unwrap_or(forecast.today.max);
+    let min = days
+        .iter()
+        .map(|d| d.1.min)
+        .min()
+        .unwrap_or(forecast.today.min);
+    let wet: Vec<&str> = days
+        .iter()
+        .filter(|(_, d)| falls(d.code).is_some() || d.rain.is_some_and(|r| r.chance >= LIKELY))
+        .map(|(ahead, _)| WEEKDAYS[(today + ahead) % 7].0)
+        .collect();
+    let rain = match wet.split_last() {
+        None => "yağış beklenmiyor".to_owned(),
+        Some((one, [])) => format!("yağış beklenen gün {one}"),
+        Some((last, most)) => format!("yağış beklenen günler {} ve {last}", most.join(", ")),
+    };
+    let missing = if days.len() < MAX_AHEAD {
+        "Bazı günlerin tahmini yok. "
+    } else {
+        ""
+    };
+    format!(
+        "{missing}{at} önümüzdeki 7 günde en çok {}, en az {}; {rain}.",
+        signed(max),
+        signed(min)
+    )
 }
 
 /// `wet`: the line already says that it rains, so "none expected" would deny it.
@@ -589,7 +768,7 @@ mod tests {
 
     #[test]
     fn weather_questions_give_their_day_and_city() {
-        use When::{Other, Today, Tomorrow};
+        use When::{In, Other, Today, Tomorrow, Week, Weekday, Weekend};
         for (sentence, day, city) in [
             ("yarın hava nasıl", Tomorrow, ""),
             ("bugün yağmur yağacak mı", Today, ""),
@@ -621,11 +800,26 @@ mod tests {
             ("yarın sabah 8'de kar yağacak mı", Tomorrow, ""),
             ("şemsiye alayım mı", Today, ""),
             ("yarın sıcak mı", Tomorrow, ""),
-            ("cumartesi hava nasıl", Other, ""),
-            ("öbür gün Ankara'da hava nasıl", Other, "Ankara"),
-            ("3 gün sonra hava nasıl olacak", Other, ""),
-            ("üç gün sonra hava nasıl olacak", Other, ""),
-            ("bu hafta sonu yağmur yağacak mı", Other, ""),
+            ("cumartesi hava nasıl", Weekday(5), ""),
+            ("cuma hava nasıl", Weekday(4), ""),
+            ("cumaya yağmur var mı", Weekday(4), ""),
+            ("Pazartesi günü Bursa'da hava nasıl", Weekday(0), "Bursa"),
+            ("cumartesi pazar hava nasıl", Weekend, ""),
+            ("cumaya kadar yağmur var mı", Week, ""),
+            ("öbür gün Ankara'da hava nasıl", In(2), "Ankara"),
+            ("yarından sonra hava nasıl", In(2), ""),
+            ("3 gün sonra hava nasıl olacak", In(3), ""),
+            ("üç gün sonra hava nasıl olacak", In(3), ""),
+            ("bir gün sonra hava nasıl", Tomorrow, ""),
+            ("7 gün sonra hava nasıl", In(7), ""),
+            ("8 gün sonra hava nasıl", Other, ""),
+            ("on gün sonra hava nasıl", Other, ""),
+            ("bu hafta sonu yağmur yağacak mı", Weekend, ""),
+            ("haftasonu hava nasıl", Weekend, ""),
+            ("bu hafta hava nasıl", Week, ""),
+            ("haftalık hava durumu", Week, ""),
+            ("haftaya cuma hava nasıl", Other, ""),
+            ("yarın cuma, hava nasıl", Tomorrow, ""),
             ("dün hava kaç derece", Other, ""),
             ("15 Ocak'ta kar yağacak mı", Other, ""),
         ] {
@@ -664,6 +858,9 @@ mod tests {
             "yakında hava nasıl olacak",
             "bugün nasıl",
             "bugün nasılsın",
+            "cuma günü ne var",
+            "pazara gidelim mi",
+            "bu hafta nasılsın",
             "dışarıda mı",
             "bugün kâr var mı",
             "bugün su sıcak mı",
@@ -719,7 +916,6 @@ mod tests {
             "şu sırada",
             "yurtta",
             "arkada",
-            "bodrumda",
             "günün sonunda",
             "sabah saatlerinde",
         ] {
@@ -769,10 +965,23 @@ mod tests {
             ("bugün Gökçeada için hava nasıl", "Gökçeada"),
             ("bugün New York hava durumu", "New York"),
             ("urfada hava nasıl", "Şanlıurfa"),
+            ("bodrumda hava nasıl", "Bodrum"),
+            ("Kaş'ta hava nasıl", "Kaş"),
+            ("bugün Çeşme'de hava nasıl", "Çeşme"),
+            ("sarıyerde hava nasıl", "Sarıyer"),
         ] {
             let city = Some(city.to_owned());
             assert_eq!(asked(sentence), Some((When::Today, city)), "{sentence}");
         }
+        // Without capital or apostrophe these are a fountain and an eyebrow.
+        for ordinary in ["çeşmede su sıcak mı", "kaşta kar var mı"] {
+            assert_eq!(asked(ordinary).and_then(|a| a.1), None, "{ordinary}");
+        }
+        assert_eq!(asked("bodrumu topla"), None);
+        assert_eq!(
+            asked("bodrum katında hava nasıl"),
+            Some((When::Today, None))
+        );
         assert_eq!(asked("bugün Moda hava nasıl"), None);
         assert_eq!(asked("bugün Gökçeada hava nasıl"), None);
     }
@@ -894,6 +1103,9 @@ mod tests {
             }),
         };
         Forecast {
+            // Wednesday, 23 December 2026.
+            date: 20_810,
+            later: [Some(day); 6],
             now: Now {
                 temp: 6,
                 feels: 5,
@@ -909,7 +1121,62 @@ mod tests {
     fn says(change: impl FnOnce(&mut Forecast), day: When) -> String {
         let mut forecast = forecast();
         change(&mut forecast);
-        say(&place("Ankara"), day, &forecast)
+        say(&place("Ankara"), day, &forecast).unwrap()
+    }
+
+    #[test]
+    fn later_days_are_named_and_a_week_is_one_sentence() {
+        assert_eq!(
+            says(|_| (), When::Weekday(4)),
+            "Ankara'da cuma günü hava hafif yağmurlu. En çok 9, en az 1; akşam yağmur \
+             olasılığı yüzde 60. Şemsiyeni al."
+        );
+        assert_eq!(says(|_| (), When::In(2)), says(|_| (), When::Weekday(4)));
+        // Today is a Wednesday.
+        assert_eq!(says(|_| (), When::Weekday(2)), says(|_| (), When::Today));
+        assert_eq!(says(|_| (), When::Weekday(3)), says(|_| (), When::Tomorrow));
+        let tuesday = says(|_| (), When::Weekday(1));
+        assert!(tuesday.contains("salı günü"), "{tuesday}");
+        assert_eq!(
+            says(|_| (), When::Weekend),
+            "Ankara'da cumartesi hafif yağmurlu, en çok 9, en az 1, yağmur olasılığı yüzde 60; \
+             pazar hafif yağmurlu, en çok 9, en az 1, yağmur olasılığı yüzde 60."
+        );
+        let sunday = says(|f| f.date += 4, When::Weekend);
+        assert!(sunday.starts_with("Ankara'da pazar "), "{sunday}");
+        assert!(!sunday.contains("cumartesi"), "{sunday}");
+        let dry = |f: &mut Forecast| {
+            let day = Day {
+                min: -2,
+                max: 12,
+                wind: 5,
+                code: 0,
+                rain: None,
+            };
+            (f.today, f.tomorrow, f.later) = (day, day, [Some(day); 6]);
+        };
+        assert_eq!(
+            says(dry, When::Week),
+            "Ankara'da önümüzdeki 7 günde en çok 12, en az eksi 2; yağış beklenmiyor."
+        );
+        let gap = says(
+            |f| {
+                dry(f);
+                f.later[0] = None;
+                f.later[1] = Some(forecast().today);
+            },
+            When::Week,
+        );
+        assert_eq!(
+            gap,
+            "Bazı günlerin tahmini yok. Ankara'da önümüzdeki 7 günde en çok 12, en az eksi 2; \
+             yağış beklenen gün cumartesi."
+        );
+        let mut missing = forecast();
+        missing.later = [None; 6];
+        let place = place("Ankara");
+        assert_eq!(say(&place, When::In(3), &missing), None);
+        assert_eq!(say(&place, When::Weekend, &missing), None);
     }
 
     #[test]
