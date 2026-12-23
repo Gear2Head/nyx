@@ -1346,6 +1346,27 @@ mod tests {
     }
 
     #[test]
+    fn a_result_that_comes_under_a_sheet_waits_for_it_when_no_voice_says_it() {
+        reset();
+        voice::show(NyxState::Idle, "", false);
+        with(|s| {
+            s.stage = Stage::Asking {
+                id: 1,
+                hold: Hold::new(Instant::now()),
+            }
+        });
+        voice::tests::shown();
+        // As the end of a routine or of a command that ran on a thread.
+        voice::show(NyxState::Happy, "Ses %40.", true);
+        assert_eq!(voice::tests::shown(), [""; 0]);
+        with(|s| s.stage = Stage::Running { stopping: None });
+        voice::timed_result(NyxState::Happy, "Sonra.".into());
+        assert_eq!(voice::tests::shown(), ["Ses %40. Sonra."]);
+        voice::show(NyxState::Idle, "", false);
+        reset();
+    }
+
+    #[test]
     fn a_sheet_shows_again_a_result_it_hid_from_a_silent_pill() {
         reset();
         voice::show(NyxState::Idle, "", false);

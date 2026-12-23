@@ -3051,6 +3051,10 @@ pub(crate) fn task_line(line: &str, ordered: bool) {
 /// Shows `state` and `line` on the island; `timed` returns to idle after [`SHOW`],
 /// or once a long line was written out and read.
 pub(crate) fn show(state: NyxState, line: &str, timed: bool) {
+    // An approval sheet hides the pill: what no voice says there waits for the sheet to go.
+    if timed && !line.is_empty() && !crate::speech::able() && approving() {
+        return timed_result(state, line.to_owned());
+    }
     put(state, line, timed);
     // Only results are timed; "Dinliyorum…" and "Düşünüyorum…" stay silent.
     if timed && !line.is_empty() {
@@ -5292,6 +5296,36 @@ pub(crate) mod tests {
         assert!(with(|s| s.dialog.is_some()) && cloud::sent().is_empty());
         assert_eq!(talk::tests::run_jobs(), 1);
         assert_eq!(cloud::sent().len(), 1);
+        // The hotkey or a newer sentence while a file is looked for: the late "no such file"
+        // neither answers the cloud's question, whose dialog is gone, nor goes to the talk.
+        let gazette = "gazetede ne yazıyor";
+        for window in [false, true] {
+            for hotkey in [false, true] {
+                model();
+                bodies.borrow_mut().clear();
+                if window {
+                    respond("Merhaba!", Trigger::Wake);
+                    talk::tests::run_jobs();
+                    bodies.borrow_mut().clear();
+                    with(|s| s.question = "Ne yazıyor, peki?".into());
+                    goes_on("peki gazetede ne yazıyor");
+                } else {
+                    listening_dialog(1);
+                    follow_up(gazette);
+                }
+                if hotkey {
+                    heard(0, Event::State(State::Listening));
+                } else {
+                    respond("saat kaç", Trigger::Wake);
+                }
+                let line = last_line();
+                talk::tests::run_jobs();
+                assert_eq!(last_line(), line, "window {window}, hotkey {hotkey}");
+                assert!(with(|s| s.dialog.is_none()));
+                assert!(cloud::sent().is_empty() && bodies.borrow().is_empty());
+                gate::ran();
+            }
+        }
         // Without the model only a short file is read.
         for (on, brain, line) in [
             (false, true, document::TALK_OFF),
