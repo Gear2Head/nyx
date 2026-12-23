@@ -1,7 +1,9 @@
 //! Days between dates, the weekday of a date and the date some days away.
 
+use nyx_intent::fold;
+
 use crate::words::{
-    Case,
+    self, Case,
     Item::{self, Num, Word},
 };
 
@@ -166,6 +168,8 @@ enum Said {
         month: u32,
         year: Option<i32>,
     },
+    /// "ayın 29'u": the day of this number in a month that has one.
+    Nth(u32),
     /// One of [`FEASTS`], or whichever is the closest.
     Feast(Option<usize>),
 }
@@ -175,6 +179,11 @@ enum Said {
 pub struct Named(Said);
 
 impl Named {
+    /// "29.12.2026", also when no calendar has such a day.
+    pub fn on(day: u32, month: u32, year: Option<i32>) -> Self {
+        Self(Said::Day { day, month, year })
+    }
+
     /// How many days after `today`, in days since 1970, it comes next; negative when its year has
     /// it gone by. `None` when there is no such day or its date is not known.
     pub fn ahead(self, today: i64) -> Option<i64> {
@@ -190,6 +199,39 @@ pub(crate) fn named(items: &[Item]) -> Option<Named> {
         (said, []) => Some(Named(said)),
         _ => None,
     }
+}
+
+/// The day of a month said by its number: "29'unda", "ayın yirmi dokuzunda", "aralığın 29'u".
+pub(crate) fn numbered(phrase: &str) -> Option<Named> {
+    const ENDS: [&str; 13] = [
+        "", "na", "ne", "nda", "nde", "ndan", "nden", "ndaki", "ndeki", "nin", "nun", "ni", "nu",
+    ];
+    let (before, last) = phrase.rsplit_once(' ').unwrap_or(("", phrase));
+    let last: String = last.chars().filter(|c| c.is_alphanumeric()).collect();
+    let last = fold(&last);
+    let stems = ENDS.iter().filter_map(|end| last.strip_suffix(end));
+    let mut stems = stems.flat_map(|stem| ["si", "i", "u"].map(|its| stem.strip_suffix(its)));
+    stems.find_map(|stem| {
+        let stem = stem.filter(|stem| !stem.is_empty())?;
+        let said = words::read(&format!("{before} {stem}"))?;
+        if said.tokens.len() != phrase.split_whitespace().count() {
+            return None;
+        }
+        let items = said.items();
+        let (Num(day, Case::None), month) = items.split_last()? else {
+            return None;
+        };
+        // None in a calendar is refused later, never passed over.
+        let day = whole(*day).unwrap_or(0);
+        let month = match month {
+            // "birinde" is "in one of them".
+            [] if before.is_empty() && !stem.bytes().all(|b| b.is_ascii_digit()) => return None,
+            [] | [Word("ayin")] => return Some(Named(Said::Nth(day))),
+            [Word(month)] | [Word(month), Word("ayinin")] => month_of(month)?,
+            _ => return None,
+        };
+        Some(Named::on(day, month, None))
+    })
 }
 
 /// The feasts `which` stands for, each day with its name.
@@ -208,6 +250,15 @@ impl Said {
     fn near(self, from: Date, back: bool) -> Option<Date> {
         let (day, month, year) = match self {
             Self::Today => return Some(from),
+            // A month without this day is followed by one that has it.
+            Self::Nth(day) => {
+                return (0..=2).find_map(|n| {
+                    let month = from.year * 12 + from.month as i32 - 1 + if back { -n } else { n };
+                    let (year, month) = (month.div_euclid(12), month.rem_euclid(12) as u32 + 1);
+                    Date::new(year, month, day)
+                        .filter(|date| if back { *date <= from } else { *date >= from })
+                });
+            }
             Self::Feast(which) => {
                 let days = feasts(which).map(|(date, _)| date);
                 return if back {
@@ -258,6 +309,7 @@ impl Said {
     fn told(self) -> String {
         match self {
             Self::Today => "Bugün".into(),
+            Self::Nth(day) => format!("Ayın {day}. günü"),
             Self::Feast(which) => which.map_or("Bayram", |at| FEASTS[at].0).into(),
             Self::Day { day, month, year } => {
                 let year = year.map(|y| format!(" {y}")).unwrap_or_default();
@@ -280,13 +332,18 @@ fn whole(value: f64) -> Option<u32> {
     (value.fract() == 0.0 && (0.0..=MAX_DAYS).contains(&value)).then_some(value as u32)
 }
 
+/// The number of the month whose name `word` is, in any case.
+fn month_of(word: &str) -> Option<u32> {
+    let stem = |stems: &str| stems.split(' ').any(|stem| is(word, stem));
+    Some(MONTHS.iter().position(|(_, stems)| stem(stems))? as u32 + 1)
+}
+
 /// The date `items` begin with, and the rest.
 fn date<'a, 'b>(items: &'a [Item<'b>]) -> Option<(Said, &'a [Item<'b>])> {
     match items {
         [Num(day, Case::None), Word(month), rest @ ..] => {
             let day = whole(*day).filter(|day| (1..=31).contains(day))?;
-            let stem = |stems: &str| stems.split(' ').any(|stem| is(month, stem));
-            let month = MONTHS.iter().position(|(_, stems)| stem(stems))? as u32 + 1;
+            let month = month_of(month)?;
             let year = match rest {
                 [Num(year, _), ..] if (1900.0..=2200.0).contains(year) => {
                     Some(whole(*year)? as i32)
@@ -759,6 +816,15 @@ mod tests {
             ("Yılbaşı'nda", 9),
             ("yeni yılda", 9),
             ("Kurban Bayramı'nda", 144),
+            ("29'unda", 6),
+            ("29'una", 6),
+            ("ayın 29'u", 6),
+            ("ayın 23'ü", 0),
+            ("ayın 22'sinde", 30),
+            ("ayın dördünde", 12),
+            ("yirmi altısında", 3),
+            ("ocağın 6'sı", 14),
+            ("Aralık ayının yirmi dokuzunda", 6),
         ] {
             assert_eq!(ahead(phrase), Some(days), "{phrase}");
         }
@@ -771,9 +837,24 @@ mod tests {
             "bana 29 aralıkta",
             "29 aralıkta hava",
             "31 nisan",
+            "31'i nisanın",
+            "nisanın 31'i",
+            "ayın 32'si",
+            "ayın 0'ı",
+            "ayın 9999999999'unda",
+            "birinde",
+            "altısında",
+            "29'da",
+            "8'de",
+            "ayın 29'unda hava",
         ] {
             assert_eq!(ahead(phrase), None, "{phrase}");
         }
+        // In January, February has no 30th.
+        let last = Date::new(2027, 1, 31).unwrap();
+        let next = Said::Nth(30).near(last, false);
+        assert_eq!(next, Date::new(2027, 3, 30));
+        assert_eq!(Said::Nth(31).near(last, true), Some(last));
         assert_eq!(crate::day(&format!("29 aralık{}", " ".repeat(200))), None);
     }
 }

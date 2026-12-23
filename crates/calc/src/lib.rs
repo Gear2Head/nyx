@@ -45,10 +45,12 @@ pub fn day(phrase: &str) -> Option<Named> {
     }
     let said = words::read(phrase)?;
     // A word that was passed over is none of the day's.
-    if said.tokens.len() != phrase.split_whitespace().count() {
-        return None;
-    }
-    dates::named(&said.items())
+    let whole = said.tokens.len() == phrase.split_whitespace().count();
+    let named = || dates::named(&said.items());
+    whole
+        .then(named)
+        .flatten()
+        .or_else(|| dates::numbered(phrase))
 }
 
 #[cfg(test)]
