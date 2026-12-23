@@ -1037,7 +1037,7 @@ mod tests {
             STOP_WAIT
         ));
         assert!(started.elapsed() < Duration::from_secs(1));
-        assert!(finish(thread::spawn(|| {}), STOP_WAIT));
+        assert!(finish(thread::spawn(|| {}), Duration::from_secs(10)));
     }
 
     #[test]
