@@ -4,9 +4,19 @@
 //! codes never go through `voice::respond`, which is the only caller of [`episode`]. The file
 //! lives in `%LOCALAPPDATA%\GearTech\Nyx\memory.db`; no audio is kept. One worker thread owns
 //! it and takes the jobs in the order the main thread queued them, so a delete wins over every
-//! write queued before it.
+//! write queued before it. The queue is bounded without ever making the main thread wait: talk
+//! is dropped first, then other commands are refused aloud; only a delete of everything always
+//! gets in.
 
-use std::{cell::Cell, sync::mpsc, time::Duration};
+use std::{
+    cell::Cell,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
 
 use nyx_memory::{Error, Kind, Memory, Role, Target};
 
@@ -21,6 +31,11 @@ const MAX_REPLY: usize = 220;
 #[cfg(not(test))]
 const QUIT_WAIT: Duration = Duration::from_secs(3);
 const OFF: &str = "Hafıza kapalı, Ayarlar'dan açabilirsin.";
+/// With this many jobs waiting, talk is no longer kept.
+const MAX_TALK: usize = 64;
+/// With this many, nothing else but [`forget_all`] is taken.
+const MAX_JOBS: usize = 256;
+const BUSY: &str = "Hafıza şu an meşgul, bunu yapmadım; birazdan yine söyle.";
 
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
@@ -102,6 +117,10 @@ pub fn run(command: Command, done: impl FnOnce(Result<String, String>) + Send + 
     if command == Command::Forget(None) {
         return done(Err("Neyi unutayım? Konuyu söyle.".into()));
     }
+    // Only the main thread queues, so the room seen here is still there.
+    if waiting() >= MAX_JOBS {
+        return done(Err(BUSY.into()));
+    }
     queue(Box::new(move |store| {
         let reply = answer(store, command);
         deliver(move || done(reply));
@@ -153,7 +172,7 @@ fn short(text: &str) -> String {
 /// Keeps one thing said as an episode while the memory is on. Only the main thread's `respond`,
 /// `follow_up` and the cloud's answers call it, never anything for Kübra.
 pub fn episode(role: Role, text: &str) {
-    if on() {
+    if on() && waiting() < MAX_TALK {
         let session = SESSION.with(Clone::clone);
         let text = text.to_owned();
         queue(Box::new(move |store| {
@@ -166,7 +185,8 @@ pub fn episode(role: Role, text: &str) {
 /// Hands `done`, on the main thread, the notes to send with a cloud request for `text`: few,
 /// short, and nothing while the memory is off.
 pub fn with_notes(text: &str, done: impl FnOnce(Vec<String>) + Send + 'static) {
-    if !on() {
+    // shortcut: a full queue answers "no notes", as it takes a stuck disk to fill it.
+    if !on() || waiting() >= MAX_JOBS {
         return done(Vec::new());
     }
     let text = text.to_owned();
@@ -194,23 +214,40 @@ pub fn forget_all() {
 
 type Job = Box<dyn FnOnce(&mut Option<Memory>) + Send>;
 
+/// The queue to the thread that owns the memory, and how many jobs wait in it.
+struct Jobs {
+    sender: mpsc::Sender<Job>,
+    waiting: Arc<AtomicUsize>,
+}
+
+impl Jobs {
+    /// Never waits; the job comes back if the thread is gone.
+    fn send(&self, job: Job) -> Result<(), mpsc::SendError<Job>> {
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        self.sender.send(job)
+    }
+}
+
 /// The thread that owns the memory; `None` when it could not start.
-fn worker() -> Option<mpsc::Sender<Job>> {
-    let (jobs, inbox) = mpsc::channel::<Job>();
+fn worker() -> Option<Jobs> {
+    let (sender, inbox) = mpsc::channel::<Job>();
+    let waiting = Arc::new(AtomicUsize::new(0));
+    let left = waiting.clone();
     std::thread::Builder::new()
         .name("nyx-memory".into())
         .spawn(move || {
             let mut store = None;
             for job in inbox {
+                left.fetch_sub(1, Ordering::SeqCst);
                 job(&mut store);
             }
         })
         .ok()?;
-    Some(jobs)
+    Some(Jobs { sender, waiting })
 }
 
 /// Waits until the jobs queued so far ran, at most `wait`; `false` when they did not.
-fn flush(jobs: &mpsc::Sender<Job>, wait: Duration) -> bool {
+fn flush(jobs: &Jobs, wait: Duration) -> bool {
     let (tx, rx) = mpsc::sync_channel(1);
     let last: Job = Box::new(move |_| {
         // Nobody listens any more after the wait ran out.
@@ -231,9 +268,19 @@ pub fn stop() {
 pub fn stop() {}
 
 #[cfg(not(test))]
-static WORKER: std::sync::OnceLock<Option<mpsc::Sender<Job>>> = std::sync::OnceLock::new();
+static WORKER: std::sync::OnceLock<Option<Jobs>> = std::sync::OnceLock::new();
 
-/// The queue has no limit: a sentence adds a few jobs and each ends within SQLite's 2 s wait.
+#[cfg(not(test))]
+fn waiting() -> usize {
+    let jobs = WORKER.get().and_then(Option::as_ref);
+    jobs.map_or(0, |jobs| jobs.waiting.load(Ordering::SeqCst))
+}
+
+#[cfg(test)]
+fn waiting() -> usize {
+    PAUSED.with_borrow(|held| held.as_ref().map_or(0, Vec::len))
+}
+
 #[cfg(not(test))]
 fn queue(job: Job) {
     // Without the worker the job still runs, here, rather than being lost.
@@ -361,6 +408,7 @@ mod tests {
         let (total, there) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(total, 1);
         assert_ne!(there, here);
+        assert_eq!(jobs.waiting.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -382,6 +430,35 @@ mod tests {
         }))
         .unwrap();
         assert!(!flush(&jobs, Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn a_full_queue_drops_talk_first_refuses_aloud_and_always_takes_a_delete_of_all() {
+        set_on(true);
+        say(Command::Remember("kedim Pamuk".into())).unwrap();
+        pause();
+        for _ in 0..MAX_TALK + 10 {
+            episode(Role::User, "balkonda hava nasıl");
+        }
+        assert_eq!(waiting(), MAX_TALK);
+        let taken = |_| {};
+        for _ in MAX_TALK..MAX_JOBS {
+            run(Command::Status, taken);
+        }
+        assert_eq!(waiting(), MAX_JOBS);
+        assert_eq!(
+            say(Command::Remember("yeni bilgi".into())),
+            Err(BUSY.into())
+        );
+        assert_eq!(say(Command::Forget(Some("kedim".into()))), Err(BUSY.into()));
+        let (tx, rx) = mpsc::sync_channel(1);
+        with_notes("kedim", move |notes| tx.send(notes).unwrap());
+        assert!(rx.try_recv().unwrap().is_empty(), "answered, not held");
+        forget_all();
+        assert_eq!(waiting(), MAX_JOBS + 1);
+        resume();
+        assert!(notes("kedim").is_empty() && notes("balkonda").is_empty());
+        set_on(false);
     }
 
     #[test]
