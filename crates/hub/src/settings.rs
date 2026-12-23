@@ -53,6 +53,9 @@ pub struct HubPrefs {
     pub talk: bool,
     /// The folders spoken file commands may look and make things in; none until the user adds one.
     pub folders: Vec<PathBuf>,
+    /// The user's own phrases and the commands each stands for; none until the user adds one.
+    #[serde(deserialize_with = "crate::voice::routines::lenient")]
+    pub routines: Vec<crate::voice::routines::Routine>,
     /// The city whose weather is told; empty until given, and nothing is asked about it then.
     pub city: String,
     /// The calendar file (.ics) the user chose; empty until then. Only ever read.
@@ -85,6 +88,7 @@ impl Default for HubPrefs {
             memory: false,
             talk: true,
             folders: Vec::new(),
+            routines: Vec::new(),
             city: String::new(),
             calendar: String::new(),
             spotify: String::new(),

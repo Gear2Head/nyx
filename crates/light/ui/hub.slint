@@ -18,6 +18,12 @@ export struct SiteRow {
     url: string,
 }
 
+// A phrase of the user's own and the commands it stands for.
+export struct RoutineRow {
+    phrase: string,
+    commands: string,
+}
+
 // A server of the user's own tools; `missing` names the variable whose secret is not kept yet.
 export struct ToolRow {
     name: string,
@@ -162,6 +168,12 @@ export global Hub {
     // Answers whether the folder was added.
     callback add-folder(string) -> bool;
     callback remove-folder(string);
+    // The user's own phrases and what they run, and why the last change was refused.
+    in property <[RoutineRow]> routines;
+    in property <string> routines-note;
+    // Answers whether the routine was added.
+    callback add-routine(string, string) -> bool;
+    callback remove-routine(string);
     // The user's own tools, the file that lists them, and why the last change was refused.
     in property <[ToolRow]> tools;
     in property <string> tools-file;
@@ -499,6 +511,37 @@ component AssistantPage inherits Page {
         Rectangle { horizontal-stretch: 1; }
     }
     if Hub.folders-note != "": Body { text: Hub.folders-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    Title { text: "Rutinler"; }
+    Note { text: "Kendi sözün, yazdığın komutları sırayla yapar. Yalnızca söz aynen söylenince çalışır. Komutları virgülle ya da \"ve\" ile ayır; en çok 6 komut."; }
+    if Hub.routines.length == 0: Note { text: "Henüz rutin yok. Örneğin \"çıkıyorum\" deyince \"ışığı kapat, müziği durdur\"."; }
+    VerticalLayout {
+        spacing: 4px;
+        accessible-role: list;
+        accessible-label: "Rutinler";
+        for row in Hub.routines: HorizontalLayout {
+            spacing: 12px;
+            Body { text: row.phrase; width: 160px; wrap: word-wrap; vertical-alignment: center; }
+            Body { text: row.commands; color: Theme.quiet; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; }
+            Btn { text: "Kaldır"; label: "\{row.phrase} rutinini kaldır"; clicked => { Hub.remove-routine(row.phrase); } }
+        }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        routine-phrase := Field { label: "Rutinin sözü"; placeholder: "çıkıyorum"; field-width: 160px; }
+        routine-commands := Field { label: "Rutinin komutları"; placeholder: "ışığı kapat, müziği durdur"; field-width: 320px; }
+        Btn {
+            text: "Ekle";
+            label: "Rutini ekle";
+            clicked => {
+                if (Hub.add-routine(routine-phrase.draft, routine-commands.draft)) {
+                    routine-phrase.clear();
+                    routine-commands.clear();
+                }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.routines-note != "": Body { text: Hub.routines-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     Title { text: "Kendi araçların (MCP)"; }
     Note { text: "\"takvimimde yarın ne var\" gibi görevlerde bulut yardımının kullanabileceği programlar. Listeyi sen yazarsın: \{Hub.tools-file}. Her çağrı önce adada onayına sunulur; onayladığın aracın yanıtı buluta gider. Bir aracın sormadan okumasına izin vermek için aynı klasördeki mcp-tools.txt dosyasına bak."; }
     VerticalLayout {

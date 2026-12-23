@@ -403,7 +403,7 @@ fn every_page_is_drawn() {
 fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
     use slint::{ModelRc, SharedString, VecModel};
 
-    use crate::ui::LogRow;
+    use crate::ui::{LogRow, RoutineRow};
 
     let h = hub.global::<Hub>();
     let fill = |full: bool| {
@@ -461,6 +461,31 @@ fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
             Vec::new()
         };
         h.set_log_rows(ModelRc::new(VecModel::from(rows)));
+        let routines: Vec<RoutineRow> = if full {
+            [
+                ("çıkıyorum", "ışığı kapat, müziği durdur"),
+                (
+                    "ben artık yatıyorum iyi geceler",
+                    "ışığı kırmızı yap, ışığı yüzde 10 yap, sesi yüzde 20 yap, yağmur sesi çal ve yarım saat sonra ışığı kapat, yarım saat sonra müziği durdur",
+                ),
+            ]
+            .map(|(phrase, commands)| RoutineRow {
+                phrase: phrase.into(),
+                commands: commands.into(),
+            })
+            .to_vec()
+        } else {
+            Vec::new()
+        };
+        h.set_routines(ModelRc::new(VecModel::from(routines)));
+        h.set_routines_note(
+            if full {
+                "«çıkıyorum» için bir rutin zaten var."
+            } else {
+                ""
+            }
+            .into(),
+        );
         h.set_spotify_connected(full);
         h.set_spotify_status(if full { "Bağlı." } else { "Bağlı değil." }.into());
         let lists: Vec<SharedString> = if full {

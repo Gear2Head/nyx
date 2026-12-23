@@ -33,6 +33,8 @@ use crate::{
     timer, weather,
 };
 
+pub(crate) mod routines;
+
 /// How long an answer or a failure stays in the pill at least; a long one stays until it was read.
 const SHOW: Duration = Duration::from_secs(3);
 /// How often a relay with no events looks whether the app ends.
@@ -277,8 +279,10 @@ pub fn start(prefs: PathBuf) {
         talk,
         folders,
         city,
+        routines,
         ..
     } = HubPrefs::load(&prefs);
+    routines::set(routines);
     paths::set_roots(folders);
     weather::set_city(city);
     commands_log::set_on(command_log);
@@ -1015,8 +1019,11 @@ fn take(text: &str, by: Trigger, chat: bool) {
     island::said(text);
     let last = with(|s| s.last.take());
     if chat {
-        let learned = commands_log::learned(text);
+        let learned = routines::learned(text);
         let text = learned.as_deref().unwrap_or(text);
+        if routines::run(text) {
+            return;
+        }
         if let Some(wish) = nyx_talk::translation(text) {
             return translate(text, wish, last);
         }
@@ -1054,8 +1061,11 @@ fn take(text: &str, by: Trigger, chat: bool) {
         });
     }
     // What the user wrote for the same words with "Düzelt" is taken as said from here on.
-    let learned = commands_log::learned(text);
+    let learned = routines::learned(text);
     let text = learned.as_deref().unwrap_or(text);
+    if routines::run(text) {
+        return;
+    }
     // "… ingilizceye çevir" stays on this PC; before the rules, as what is translated may read as one.
     if let Some(wish) = nyx_talk::translation(text) {
         return translate(text, wish, last);
@@ -1555,7 +1565,9 @@ fn go_on(text: &str) {
     end_dialog();
     let question = with(|s| std::mem::take(&mut s.question));
     let text = text.trim();
-    if cancels(text) || nyx_talk::ends(text) || !text.chars().any(char::is_alphanumeric) {
+    let routine = routines::has(text);
+    let ends = cancels(text) || nyx_talk::ends(text) || !text.chars().any(char::is_alphanumeric);
+    if ends && !routine {
         crate::speech::stop();
         return show(NyxState::Idle, "", false);
     }
@@ -1569,7 +1581,7 @@ fn go_on(text: &str) {
         || talk::tells(text)
         || nyx_talk::translation(text).is_some()
         || document::meant(text);
-    if named.is_none() && !clear && !wanted {
+    if named.is_none() && !clear && !wanted && !routine {
         return show(NyxState::Idle, "", false);
     }
     // "kedi1234" is a password only beside "Şifren neydi?": not kept or logged.
@@ -2977,6 +2989,9 @@ fn unmatched(text: &str) -> String {
 pub fn finish(ticket: u64, result: Result<String, String>) {
     // A step of a running task waits for its own result.
     let Some(result) = crate::plan::finished(ticket, result) else {
+        return;
+    };
+    let Some(result) = routines::finished(ticket, result) else {
         return;
     };
     // A timer's command has nobody waiting to answer, so its question is only shown.

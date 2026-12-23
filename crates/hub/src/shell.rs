@@ -6,7 +6,7 @@ use std::{cell::RefCell, collections::BTreeMap, time::Duration};
 use lantern_core::engine::LinkState;
 use nyx_light::{
     app::{self, App},
-    ui::{AppWindow, Hub, Kubra, LogRow, SiteRow, ToolRow, VoiceRow},
+    ui::{AppWindow, Hub, Kubra, LogRow, RoutineRow, SiteRow, ToolRow, VoiceRow},
 };
 use slint::{CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, Timer, VecModel};
 
@@ -272,6 +272,29 @@ fn bind(window: &AppWindow) {
         let note = keep_folders(folders).err().unwrap_or_default();
         if let Some(window) = weak.upgrade() {
             show_folders(&window.global::<Hub>(), &note);
+        }
+    });
+    show_routines(&hub, "");
+    let weak = window.as_weak();
+    hub.on_add_routine(move |phrase, commands| {
+        let mut routines = voice::routines::all();
+        let note = voice::routines::add(&mut routines, &phrase, &commands)
+            .and_then(|()| keep_routines(routines));
+        if let Some(window) = weak.upgrade() {
+            show_routines(
+                &window.global::<Hub>(),
+                note.as_ref().err().map_or("", String::as_str),
+            );
+        }
+        note.is_ok()
+    });
+    let weak = window.as_weak();
+    hub.on_remove_routine(move |phrase| {
+        let mut routines = voice::routines::all();
+        routines.retain(|routine| routine.phrase != phrase.as_str());
+        let note = keep_routines(routines).err().unwrap_or_default();
+        if let Some(window) = weak.upgrade() {
+            show_routines(&window.global::<Hub>(), &note);
         }
     });
     let weak = window.as_weak();
@@ -638,6 +661,26 @@ fn keep_folders(folders: Vec<std::path::PathBuf>) -> Result<(), String> {
     island::write(|prefs| prefs.folders = folders.clone())
         .map_err(|e| format!("Klasörler kaydedilemedi ({e}), değişiklik yapılmadı."))?;
     crate::paths::set_roots(folders);
+    Ok(())
+}
+
+fn show_routines(hub: &Hub, note: &str) {
+    let rows: Vec<RoutineRow> = voice::routines::all()
+        .into_iter()
+        .map(|routine| RoutineRow {
+            phrase: routine.phrase.into(),
+            commands: routine.commands.into(),
+        })
+        .collect();
+    hub.set_routines(ModelRc::new(VecModel::from(rows)));
+    hub.set_routines_note(note.into());
+}
+
+/// Keeps the routines for the next start, then uses them, as [`keep_sites`].
+fn keep_routines(routines: Vec<voice::routines::Routine>) -> Result<(), String> {
+    island::write(|prefs| prefs.routines = routines.clone())
+        .map_err(|e| format!("Rutinler kaydedilemedi ({e}), değişiklik yapılmadı."))?;
+    voice::routines::set(routines);
     Ok(())
 }
 
