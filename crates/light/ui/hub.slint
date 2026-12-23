@@ -156,6 +156,10 @@ export global Hub {
     in property <string> city;
     in property <string> city-note;
     callback set-city(string);
+    // The calendar file read for "bugün ne var", and what came of reading it.
+    in property <string> calendar;
+    in property <string> calendar-note;
+    callback set-calendar(string);
     // Spotify: the user's own app's Client ID, the address to register, and the connection.
     in property <string> spotify-id;
     in property <string> spotify-redirect;
@@ -487,6 +491,15 @@ component AssistantPage inherits Page {
         Rectangle { horizontal-stretch: 1; }
     }
     if Hub.city-note != "": Body { text: Hub.city-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    Title { text: "Takvim"; }
+    Note { text: "Bu .ics dosyasındaki etkinlikler \"bugün ne var\" deyince ve brifingde söylenir; dosya yalnızca bu bilgisayarda okunur. Hatırlatıcılar ve yapılacaklar da burada kalır."; }
+    HorizontalLayout {
+        spacing: 12px;
+        Body { text: "Dosya"; vertical-alignment: center; }
+        Field { label: "Takvim dosyasının yolu"; placeholder: "C:\\Takvim\\takvim.ics"; value: Hub.calendar; field-width: 320px; accepted(text) => { Hub.set-calendar(text); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.calendar-note != "": Body { text: Hub.calendar-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     HorizontalLayout {
         padding-top: 12px;
         Toggle { text: "Hafıza"; checked: Hub.memory; toggled(on) => { Hub.set-memory(on); } }

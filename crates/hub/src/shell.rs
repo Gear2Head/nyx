@@ -283,6 +283,8 @@ fn bind(window: &AppWindow) {
             hub.set_city_note(note.into());
         }
     });
+    // Reports back through voice_changed.
+    hub.on_set_calendar(|text| crate::agenda::set_calendar(&text));
     show_sites(&hub, "");
     let weak = window.as_weak();
     hub.on_add_site(move |name, link| {
@@ -526,6 +528,9 @@ fn show_alerts(hub: &Hub) {
 
 fn show_voice(hub: &Hub) {
     show_alerts(hub);
+    let (calendar, calendar_note) = crate::agenda::calendar();
+    hub.set_calendar(calendar.into());
+    hub.set_calendar_note(calendar_note.into());
     hub.set_voice(voice::enabled());
     hub.set_voice_hotkey(voice::HOTKEY.into());
     hub.set_voice_status(voice::status().into());

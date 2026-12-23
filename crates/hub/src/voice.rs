@@ -23,7 +23,7 @@ use nyx_voice::{Complete, Config, Event, State, Trigger, Voice, VoiceError, Wake
 use slint::{Timer, TimerMode};
 
 use crate::{
-    cloud,
+    agenda, cloud,
     command::{self, Action, Outcome, Wireless},
     commands_log::{self, Tier},
     gate, guess, island, memory, paths,
@@ -201,6 +201,8 @@ struct Speech {
     wiped: Option<u64>,
     /// The files or folders the open question is about; the answer picks one here, not in the cloud.
     choice: Option<paths::Choice>,
+    /// The open question is about a reminder or the to-do list; answered here as well.
+    agenda: Option<agenda::Question>,
     /// Talk about what is no command is on in the settings.
     talk: bool,
     /// The model that talks is there.
@@ -989,6 +991,38 @@ fn take(text: &str, by: Trigger, chat: bool) {
     if let Some(outcome) = watched(text) {
         return shown(outcome);
     }
+    // "yarın 10'da toplantıyı hatırlat", "listeme süt ekle"; a rule goes before what may be one.
+    let wish = agenda::parse(text).filter(|wish| wish.sure() || rules(text).1.is_none());
+    match wish {
+        Some(wish) => plan_ahead(wish, text, by),
+        None => known(text, by),
+    }
+}
+
+/// Has the reminders or the to-do list take `wish`, which `text` said. Neither the sentence nor
+/// what comes of it is logged, remembered or handed to a model.
+fn plan_ahead(wish: agenda::Wish, text: &str, by: Trigger) {
+    outdate();
+    let ticket = with(|s| s.ticket);
+    let text = text.to_owned();
+    agenda::run(wish, move |reply| {
+        // A newer sentence is on the island by now.
+        if with(|s| s.ticket) != ticket {
+            return;
+        }
+        match reply {
+            agenda::Reply::Said(result) => {
+                end_dialog();
+                ended(ticket, result);
+            }
+            agenda::Reply::Ask(question) => ask_agenda(question),
+            agenda::Reply::Pass => known(&text, by),
+        }
+    });
+}
+
+/// [`take`] for a sentence that is about no reminder.
+fn known(text: &str, by: Trigger) {
     // "yarın yağmur yağacak mı": looked up, never guessed by a model.
     if let Some(ask) = nyx_weather::ask(text) {
         memory::episode(Role::User, text);
@@ -1018,7 +1052,7 @@ fn take(text: &str, by: Trigger, chat: bool) {
     if !why.is_empty() {
         memory::episode(Role::User, text);
     }
-    unruled(text, why, delayed, refused, chat);
+    unruled(text, why, delayed, refused, false);
 }
 
 /// Finds who takes `text`, which no rule runs; see [`respond`] for `why`.
@@ -1385,7 +1419,11 @@ fn in_window(text: &str) -> bool {
         }
         None => true,
     };
-    if !tells || memory::parse(text).is_some() || crate::screen::goal(text).is_some() {
+    if !tells
+        || memory::parse(text).is_some()
+        || crate::screen::goal(text).is_some()
+        || agenda::parse(text).is_some_and(|wish| wish.sure())
+    {
         show(NyxState::Error, NEEDS_NAME, true);
         return true;
     }
@@ -1623,6 +1661,7 @@ fn whole(text: &str) -> bool {
         || ["evet", "hayır"].contains(&nyx_intent::normalize(text).as_str())
         || nyx_weather::ask(text).is_some()
         || crate::watch::parse(text).is_some()
+        || agenda::whole(text)
 }
 
 /// A Bluetooth off, which may only warn; only the rules map it, never a model.
@@ -1994,7 +2033,10 @@ fn kubra_waits() -> bool {
 
 fn end_dialog() {
     FOLLOW.with(Timer::stop);
-    with(|s| s.leave = None);
+    with(|s| {
+        s.leave = None;
+        s.agenda = None;
+    });
     // A sentence asked about and not agreed to is logged too, so "Düzelt" can mend it.
     if let Some(dialog) = with(|s| s.dialog.take())
         && dialog.confirm.is_some()
@@ -2045,7 +2087,7 @@ fn ask_whether(text: &str, meant: &str, action: Action, reply: String) {
 }
 
 /// "mı", "mi", "mu" or "mü" after `text`, by its last vowel.
-fn ask_word(text: &str) -> &'static str {
+pub(crate) fn ask_word(text: &str) -> &'static str {
     match text.chars().rev().find(|c| "aeıioöuü".contains(*c)) {
         Some('a' | 'ı') => "mı",
         Some('o' | 'u') => "mu",
@@ -2086,21 +2128,36 @@ fn agrees(text: &str) -> Option<bool> {
 /// Asks which file or folder was meant. The question names paths, so neither the memory nor the
 /// cloud gets it or its answer.
 fn ask_choice(choice: paths::Choice) {
+    let question = choice.question();
+    ask_here(&question, |s| s.choice = Some(choice));
+}
+
+/// Asks what a reminder or the to-do list still needs; as with [`ask_choice`], it stays here.
+fn ask_agenda(question: agenda::Question) {
+    let text = question.text.clone();
+    ask_here(&text, |s| s.agenda = Some(question));
+}
+
+/// Asks `question`, whose answer goes to what `keep` puts down.
+fn ask_here(question: &str, keep: impl FnOnce(&mut Speech)) {
     if kubra_waits() {
         return end_dialog();
     }
-    let question = choice.question();
     let dialog = with(|s| {
         s.dialog = next_dialog(s.dialog.take(), "");
-        s.choice = Some(choice);
+        s.choice = None;
+        s.agenda = None;
+        if s.dialog.is_some() {
+            keep(s);
+        }
         s.dialog.is_some()
     });
     if !dialog {
         log_give_up(GIVE_UP);
         return show(NyxState::Error, GIVE_UP, true);
     }
-    show(NyxState::Listening, &question, false);
-    crate::speech::say(&question);
+    show(NyxState::Listening, question, false);
+    crate::speech::say(question);
     wait_for_question(0, None);
 }
 
@@ -2200,6 +2257,24 @@ fn follow_up(text: &str) {
         with(|s| s.choice = None);
         island::said(text);
         return shown(outcome);
+    }
+    // Neither is what a reminder still needed; a command instead of it is a new sentence.
+    if let Some(question) = with(|s| s.agenda.take()) {
+        let Some(wish) = agenda::answer(&question, text, agrees(text)) else {
+            if rules(text).1.is_some() {
+                return respond(text, Trigger::Listen);
+            }
+            island::said(text);
+            return ask_agenda(question);
+        };
+        island::said(text);
+        with(|s| {
+            if let Some(dialog) = &mut s.dialog {
+                dialog.listening = false;
+                dialog.opened = false;
+            }
+        });
+        return plan_ahead(wish, text, Trigger::Listen);
     }
     // A file's name is picked here: nothing of it is kept, logged or sent.
     if let Some(choice) = with(|s| s.choice.take()) {
@@ -2356,7 +2431,7 @@ fn busy() -> bool {
 
 /// Shows a timer's result, after the listen under way and its answer, so her voice is not taken
 /// for the user's and the answer is not cut.
-fn timed_result(state: NyxState, line: String) {
+pub(crate) fn timed_result(state: NyxState, line: String) {
     with(|s| s.held.push((state, line)));
     say_held();
 }
@@ -2780,7 +2855,7 @@ fn downloaded(result: Result<(), String>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use nyx_voice::llm::End;
 
     use super::*;
@@ -2788,6 +2863,11 @@ mod tests {
     thread_local! {
         /// What the island was given.
         pub(super) static SHOWN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// What the island was given on this thread since the last call.
+    pub(crate) fn shown() -> Vec<String> {
+        SHOWN.take()
     }
 
     #[test]
@@ -4931,6 +5011,134 @@ mod tests {
         goes_on(later);
         assert!(with(|s| s.guess.is_none()));
         assert_eq!(talk::tests::run_jobs(), 0);
+        reset();
+    }
+
+    #[test]
+    fn a_reminder_is_asked_about_and_stays_on_this_computer() {
+        talking("Olur.");
+        with_cloud();
+        memory::set_on(true);
+        agenda::tests::set_clock(agenda::tests::at(0, 15, 0));
+        respond("Annemi aramayı hatırlat.", Trigger::Wake);
+        assert_eq!(last_line(), "Ne zaman hatırlatayım?");
+        listening();
+        follow_up("Yarın 7'de.");
+        assert_eq!(last_line(), "Yarın saat 07:00'de mi hatırlatayım?");
+        listening();
+        follow_up("Akşam.");
+        assert_eq!(
+            last_line(),
+            "Tamam, yarın saat 19:00'da hatırlatacağım: Annemi aramayı."
+        );
+        assert!(with(|s| s.dialog.is_none() && s.agenda.is_none()));
+        respond("Yarın ne var?", Trigger::Wake);
+        assert_eq!(last_line(), "Yarın 1 işin var: 19:00'da Annemi aramayı.");
+        respond("listeme annemin ilacını ekle", Trigger::Wake);
+        assert_eq!(last_line(), "Listene ekledim: annemin ilacını.");
+        // A command in the place of an answer is one; what answers nothing is asked about again,
+        // and then given up.
+        respond("Annemi aramayı hatırlat.", Trigger::Wake);
+        listening();
+        gate::ran();
+        follow_up("Işığı kapat.");
+        assert_eq!(gate::ran(), [Action::Power(false)]);
+        assert!(with(|s| s.dialog.is_none() && s.agenda.is_none()));
+        commands_log::recorded();
+        respond("Annemi aramayı hatırlat.", Trigger::Wake);
+        for _ in 0..2 {
+            listening();
+            follow_up("Annem bilir.");
+        }
+        assert_eq!(last_line(), GIVE_UP);
+        assert_eq!(
+            commands_log::recorded(),
+            [(GIVE_UP.to_owned(), Tier::GaveUp)]
+        );
+        respond("Annemi aramayı hatırlat.", Trigger::Wake);
+        listening();
+        follow_up("Vazgeçtim.");
+        assert!(with(|s| s.dialog.is_none() && s.agenda.is_none()));
+        assert!(memory::notes("annemi aramayı ilacını").is_empty());
+        assert_eq!(talk::tests::run_jobs(), 0);
+        assert!(cloud::sent().is_empty() && cloud::sent_turns().is_empty());
+        memory::forget_all();
+        memory::set_on(false);
+        reset();
+    }
+
+    fn listening() {
+        with(|s| s.dialog.as_mut().expect("a question").listening = true);
+    }
+
+    #[test]
+    fn timers_the_memory_the_weather_and_the_modes_keep_their_sentences() {
+        reset();
+        memory::set_on(true);
+        agenda::tests::set_clock(agenda::tests::at(0, 9, 0));
+        respond(
+            "yarın sabah 10'da müzik dersine gitmeyi hatırlat",
+            Trigger::Wake,
+        );
+        gate::ran();
+        respond("10 dakika sonra ışıkları kapat", Trigger::Wake);
+        respond("zamanlayıcıyı iptal et", Trigger::Wake);
+        respond("müzik modunu iptal et", Trigger::Wake);
+        respond("yarın hava nasıl", Trigger::Wake);
+        let ran = gate::ran();
+        assert!(
+            matches!(
+                ran.as_slice(),
+                [
+                    Action::Later(_, _),
+                    Action::CancelTimers,
+                    Action::Mode(command::Mode::Off),
+                    Action::Weather(_)
+                ]
+            ),
+            "{ran:?}"
+        );
+        respond("hatırla: yarın 10'da toplantı var", Trigger::Wake);
+        assert_eq!(last_line(), "Tamam, hatırlayacağım.");
+        respond("10 dakika sonra ışıkları kapatmayı hatırlat", Trigger::Wake);
+        assert_eq!(
+            last_line(),
+            "Tamam, bugün saat 09:10'da hatırlatacağım: ışıkları kapatmayı."
+        );
+        assert_eq!(gate::ran(), []);
+        respond("Bugün ne var?", Trigger::Wake);
+        assert!(
+            last_line().starts_with("Bugün 1 işin var"),
+            "{}",
+            last_line()
+        );
+        memory::forget_all();
+        memory::set_on(false);
+        reset();
+    }
+
+    #[test]
+    fn without_the_wake_word_no_reminder_is_set_or_told() {
+        talking("Olur.");
+        agenda::tests::set_clock(agenda::tests::at(0, 9, 0));
+        for text in [
+            "Yarın sabah 10'da toplantıyı hatırlat.",
+            "Listeme süt ekle.",
+            "Hatırlatıcılarım neler?",
+            "Bugün ne var?",
+            "Toplantı hatırlatıcısını iptal et.",
+        ] {
+            with(|s| s.window = Some(true));
+            assert!(in_window(text), "{text}");
+            assert_eq!(last_line(), NEEDS_NAME, "{text}");
+        }
+        // Talk that only sounds like the list goes on.
+        respond("Bugün çok yoruldum.", Trigger::Wake);
+        talk::tests::run_jobs();
+        goes_on("Bugün bütün işlerimi hallettim.");
+        assert_ne!(last_line(), NEEDS_NAME);
+        respond("Hatırlatıcılarım neler?", Trigger::Wake);
+        assert_eq!(last_line(), "Önümüzdeki günlerde bir işin yok.");
         reset();
     }
 

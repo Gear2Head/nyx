@@ -3,6 +3,7 @@
 
 #![windows_subsystem = "windows"]
 
+mod agenda;
 mod cloud;
 mod command;
 mod commands_log;
@@ -95,6 +96,7 @@ fn run(options: &Options) -> Result<(), String> {
     nyx_clip::start(prefs.with_file_name("clip.json"), shell::clip_changed);
     kubra::start(&prefs);
     watch::start(prefs.clone());
+    agenda::start(&prefs);
     voice::start(prefs);
     if !options.tray {
         shell::open(None);
@@ -107,6 +109,7 @@ fn run(options: &Options) -> Result<(), String> {
     screen::end();
     voice::stop();
     memory::stop();
+    agenda::stop();
     speech::end();
     nyx_clip::stop();
     island::stop();

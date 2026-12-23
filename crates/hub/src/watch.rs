@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use slint::{Timer, TimerMode};
 
 use crate::{
+    agenda,
     command::{self, Outcome},
     island::{self, clock, system::Sampler},
     nvidia,
@@ -74,7 +75,7 @@ impl Default for Alerts {
 }
 
 impl Alerts {
-    fn hushed(&self, hour: u32) -> bool {
+    pub(crate) fn hushed(&self, hour: u32) -> bool {
         let (from, to) = (u32::from(self.from), u32::from(self.to));
         self.quiet
             && if from <= to {
@@ -528,7 +529,13 @@ saklanır.";
         // Without the weather: nothing goes to the network unasked.
         Line::Welcome(reading) => {
             let line = briefing(now, timer::waiting(), reading);
-            voice::show(NyxState::Happy, &line, true);
+            // Reminders are private, so only once the lock screen is surely gone.
+            if !agenda::used() || system::locked() != Some(false) {
+                return voice::show(NyxState::Happy, &line, true);
+            }
+            agenda::with_today(move |today| {
+                voice::show(NyxState::Happy, format!("{line} {today}").trim_end(), true);
+            });
         }
         Line::Silent => show_silently(&invitation(now.hour, voice::enabled())),
         Line::Warning(line) if line == ONLINE_AGAIN => voice::show(NyxState::Happy, &line, true),
@@ -538,16 +545,20 @@ saklanır.";
 
 /// Writes `line` on the island for a while. [`voice::show`] speaks every line it takes away again,
 /// and one it leaves would keep Nyx occupied for good, so it does not go through there.
-fn show_silently(line: &str) {
+pub(crate) fn show_silently(line: &str) {
     island::voice(NyxState::Happy, line);
     CLEAR.with(|clear| {
-        clear.start(TimerMode::Repeated, SILENT, || {
-            // Whatever Nyx does by now has its own line there and ends it itself.
-            if !voice::occupied() {
-                island::voice(NyxState::Idle, "");
-                CLEAR.with(Timer::stop);
-            }
-        });
+        clear.start(
+            TimerMode::Repeated,
+            SILENT.max(island::reading(line)),
+            || {
+                // Whatever Nyx does by now has its own line there and ends it itself.
+                if !voice::occupied() {
+                    island::voice(NyxState::Idle, "");
+                    CLEAR.with(Timer::stop);
+                }
+            },
+        );
     });
 }
 
@@ -703,16 +714,27 @@ pub fn heard(text: &str, ticket: u64) -> Option<Outcome> {
         }
         Said::Briefing => {
             let line = briefing(clock::now(), timer::waiting(), read_now());
-            if weather::city().is_empty() {
+            let city = !weather::city().is_empty();
+            let agenda = agenda::used();
+            if !city && !agenda {
                 return Some(Outcome::Done(line));
             }
             let bare = line.clone();
             let started = command::later(ticket, move || {
-                Ok(format!("{line} {}", weather::for_briefing()))
+                let mut parts = vec![line];
+                if agenda {
+                    parts.push(agenda::for_briefing());
+                }
+                if city {
+                    parts.push(weather::for_briefing());
+                }
+                parts.retain(|part| !part.is_empty());
+                Ok(parts.join(" "))
             });
-            // No thread for the weather; the rest is known all the same.
+            // No thread to wait on; the rest is known all the same.
             match started {
-                Outcome::Failed(_) => Outcome::Done(format!("{bare} {}", weather::LATE)),
+                Outcome::Failed(_) if city => Outcome::Done(format!("{bare} {}", weather::LATE)),
+                Outcome::Failed(_) => Outcome::Done(format!("{bare} {}", agenda::UNREAD)),
                 outcome => outcome,
             }
         }

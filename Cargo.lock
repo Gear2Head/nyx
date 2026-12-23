@@ -3077,6 +3077,7 @@ dependencies = [
  "lantern-core",
  "lantern-game",
  "nvml-wrapper",
+ "nyx-agenda",
  "nyx-agent",
  "nyx-clip",
  "nyx-intent",
