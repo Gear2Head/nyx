@@ -25,3 +25,6 @@ png = "0.18.1"
 [features]
 # Replaces Bluetooth with a light that exists only in memory, for measuring.
 fake-light = []
+
+[lints]
+workspace = true

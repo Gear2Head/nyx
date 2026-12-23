@@ -2,6 +2,10 @@
 members = ["crates/*"]
 resolver = "3"
 
+[workspace.lints.clippy]
+# A false alarm of the GNU toolchain, where initializers that are const already are reported.
+missing_const_for_thread_local = "allow"
+
 [profile.release]
 opt-level = "s"
 lto = "fat"
