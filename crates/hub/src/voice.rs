@@ -2085,6 +2085,21 @@ fn agrees(text: &str) -> Option<bool> {
     (only && (said(YES) || said(NO))).then(|| !said(NO))
 }
 
+/// [`agrees`] for "Buluta göndereyim mi?", which "gönder" and "gönderme" answer too.
+fn sends(text: &str) -> Option<bool> {
+    let folded = nyx_intent::fold(text);
+    let words: Vec<&str> = folded
+        .split(' ')
+        .map(|word| match word {
+            "gonder" => "evet",
+            "gonderme" => "hayir",
+            "gitsin" => "lutfen",
+            word => word,
+        })
+        .collect();
+    agrees(&words.join(" "))
+}
+
 /// Asks which file or folder was meant. The question names paths, so neither the memory nor the
 /// cloud gets it or its answer.
 fn ask_choice(choice: paths::Choice) {
@@ -2223,7 +2238,7 @@ fn follow_up(text: &str) {
     if let Some(why) = with(|s| s.leave.take()) {
         let said = with(|s| s.dialog.as_ref().map(|d| d.said.clone()));
         end_dialog();
-        return match (agrees(text), said) {
+        return match (sends(text), said) {
             (Some(true), Some(said)) => leaves(&said, why),
             (None, _) => respond(text, Trigger::Listen),
             _ => show(NyxState::Idle, "", false),
@@ -4880,7 +4895,19 @@ mod tests {
 
     #[test]
     fn a_private_order_leaves_only_after_a_yes() {
-        for (answer, sent) in [("Evet.", 1), ("Hayır.", 0), ("Işığı kapat.", 0), ("dur", 0)] {
+        for (answer, sent) in [
+            ("Evet.", 1),
+            ("Gönder.", 1),
+            ("Evet, gönder.", 1),
+            ("Gönder gitsin.", 1),
+            ("Hayır.", 0),
+            ("Gönderme.", 0),
+            ("Hayır, gönderme.", 0),
+            ("Annem gönder dedi mi?", 0),
+            ("Gitsin.", 0),
+            ("Işığı kapat.", 0),
+            ("dur", 0),
+        ] {
             talking("Olur.");
             with_cloud();
             respond(PRIVATE_COMMANDS[0], Trigger::Wake);
@@ -4890,6 +4917,10 @@ mod tests {
             follow_up("Evet.");
             assert_eq!(cloud::sent().len(), 0, "one yes, one sentence");
         }
+        // A no ends it, and "gönder" is a yes to no other question.
+        assert_eq!(sends("Hayır, gönderme."), Some(false));
+        assert_eq!(sends("Gönderme."), Some(false));
+        assert_eq!((sends("Gitsin."), agrees("Gönder.")), (None, None));
         // Neither the order nor the plan the cloud makes of it may ask back; another's plan may.
         let trip = "Arkadaşlarımla bir İtalya gezisi planlar mısın?";
         for (order, asks) in [(PRIVATE_COMMANDS[0], false), (trip, true)] {
