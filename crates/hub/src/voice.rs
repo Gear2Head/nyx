@@ -155,7 +155,7 @@ struct Speech {
     /// A listen for Kübra's code was asked (`false`) and has begun (`true`). Until it ends, words
     /// it brings that Kübra no longer waits for are dropped unseen: a late code never leaks.
     code: Option<bool>,
-    /// A wake word came while Nyx spoke: that command is her own echo, so its states and wake
+    /// Kübra's name came while Nyx spoke: that command is Nyx's own echo, so its states and wake
     /// words are dropped until the engine is idle. Words of the hotkey or the button still run.
     echo: bool,
     /// Counts commands, so the late answer of an older one is dropped.
@@ -783,9 +783,18 @@ fn heard(generation: u64, event: Event) {
             );
         }
         Event::Wake { word, .. } => {
-            let speaking = crate::speech::speaking();
-            with(|s| s.kubra = word == WakeWord::Kubra && !speaking);
-            wake(speaking);
+            // Only Kübra's name may still be Nyx's own echo; the engine has told "Nyx" from it.
+            let kubra = word == WakeWord::Kubra;
+            let echo = kubra && crate::speech::speaking();
+            with(|s| s.kubra = kubra && !echo);
+            wake(echo);
+        }
+        // "Dur" over her voice does what it does after the wake word, but is no answer to Kübra.
+        Event::Hush => {
+            crate::speech::stop();
+            if !crate::kubra::wants_speech() {
+                respond("dur", Trigger::Wake);
+            }
         }
         Event::State(state) => {
             let unanswered = with(|s| {
@@ -910,10 +919,15 @@ fn heard(generation: u64, event: Event) {
     }
 }
 
-/// A wake word heard while Nyx speaks is most likely her own voice: its command is dropped. The
-/// hotkey and the mascot's button do not wake this way, so they still cut her off and listen.
-fn wake(speaking: bool) {
-    if !speaking {
+/// A wake word that is an `echo` of Nyx's own voice has its command dropped. The hotkey and the
+/// mascot's button do not wake this way, so they still cut her off and listen.
+fn wake(echo: bool) {
+    if !echo {
+        // Called while she asks: what follows is a new sentence, which the listen for the answer
+        // would cut.
+        if FOLLOW.with(Timer::running) {
+            end_dialog();
+        }
         return island::jump();
     }
     with(|s| {
@@ -3537,6 +3551,75 @@ mod tests {
         heard(1, said("saat kaç"));
         assert_eq!(mood(), Some(NyxState::Happy));
         reset();
+    }
+
+    #[test]
+    fn nyx_or_dur_over_her_question_ends_it() {
+        let asks = || {
+            reset();
+            with(|s| {
+                s.on = true;
+                s.generation = 1;
+                s.dialog = next_dialog(None, "ışığı ayarla");
+            });
+            show(NyxState::Listening, "Hangi ışık?", false);
+            FOLLOW.with(|t| t.start(TimerMode::SingleShot, SPEECH_TICK, || {}));
+        };
+        let over = || with(|s| s.dialog.is_none()) && !FOLLOW.with(Timer::running);
+        asks();
+        heard(1, Event::Hush);
+        assert!(over(), "no listen follows");
+        assert_eq!(mood(), None);
+        asks();
+        heard(
+            1,
+            Event::Wake {
+                word: WakeWord::Nyx,
+                confidence: 1.0,
+                at: Instant::now(),
+            },
+        );
+        assert!(over(), "no listen cuts the command");
+        assert!(!with(|s| s.echo));
+        heard(1, Event::State(State::Listening));
+        assert_eq!(mood(), Some(NyxState::Listening));
+        heard(1, said("saat kaç"));
+        assert_eq!(mood(), Some(NyxState::Happy));
+        reset();
+    }
+
+    #[test]
+    fn nyx_or_dur_over_her_answer_leaves_the_rest_of_it_unsaid() {
+        for called in [false, true] {
+            talking_with(move |_, on_text| {
+                on_text("Bir varmış. Bir");
+                let generation = with(|s| s.generation);
+                if called {
+                    heard(
+                        generation,
+                        Event::Wake {
+                            word: WakeWord::Nyx,
+                            confidence: 1.0,
+                            at: Instant::now(),
+                        },
+                    );
+                    heard(generation, Event::State(State::Listening));
+                } else {
+                    heard(generation, Event::Hush);
+                }
+                on_text(" yokmuş. Deve");
+                Ok(End::Cancelled)
+            });
+            respond("Bana bir masal anlat, canım sıkkın.", Trigger::Wake);
+            SHOWN.take();
+            talk::tests::run_jobs();
+            let shown = SHOWN.take();
+            assert_eq!(shown[0], "Bir varmış.");
+            assert!(!shown.iter().any(|line| line.contains("yokmuş")));
+            assert_eq!(mood(), called.then_some(NyxState::Listening));
+            assert!(with(|s| s.dialog.is_none()), "nothing listens on");
+            reset();
+        }
     }
 
     #[test]

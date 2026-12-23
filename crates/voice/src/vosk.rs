@@ -19,6 +19,7 @@ struct Api {
     recognizer_new: unsafe extern "C" fn(Ptr, c_float) -> Ptr,
     recognizer_new_grm: unsafe extern "C" fn(Ptr, c_float, *const c_char) -> Ptr,
     set_words: unsafe extern "C" fn(Ptr, c_int),
+    partial_result: unsafe extern "C" fn(Ptr) -> *const c_char,
     accept: unsafe extern "C" fn(Ptr, *const c_short, c_int) -> c_int,
     result: unsafe extern "C" fn(Ptr) -> *const c_char,
     final_result: unsafe extern "C" fn(Ptr) -> *const c_char,
@@ -57,6 +58,7 @@ impl Api {
                 recognizer_new: symbol!(b"vosk_recognizer_new\0"),
                 recognizer_new_grm: symbol!(b"vosk_recognizer_new_grm\0"),
                 set_words: symbol!(b"vosk_recognizer_set_words\0"),
+                partial_result: symbol!(b"vosk_recognizer_partial_result\0"),
                 accept: symbol!(b"vosk_recognizer_accept_waveform_s\0"),
                 result: symbol!(b"vosk_recognizer_result\0"),
                 final_result: symbol!(b"vosk_recognizer_final_result\0"),
@@ -200,6 +202,19 @@ impl Recognizer {
         let recognition = self.read(self.api.final_result);
         unsafe { (self.api.reset)(self.ptr) };
         recognition
+    }
+
+    /// The words so far of speech still going on, without times or certainty; they may change.
+    pub fn partial(&mut self) -> String {
+        let json = unsafe { (self.api.partial_result)(self.ptr) };
+        if json.is_null() {
+            return String::new();
+        }
+        let json = unsafe { CStr::from_ptr(json) }.to_string_lossy();
+        serde_json::from_str::<serde_json::Value>(&json)
+            .ok()
+            .and_then(|value| value["partial"].as_str().map(str::to_owned))
+            .unwrap_or_default()
     }
 
     fn read(&mut self, get: unsafe extern "C" fn(Ptr) -> *const c_char) -> Recognition {

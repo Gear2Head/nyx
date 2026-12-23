@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
+use nyx_voice::hers::HERS;
 use play::Output;
 pub use server::Paths;
 use server::{Key, Model, Sidecar};
@@ -623,6 +624,8 @@ impl Worker {
         let mut output: Option<Output> = None;
         let mut at = 0;
         'reply: for sentence in &sentences {
+            // The engine tells the user's words over her voice from these.
+            HERS.saying(sentence);
             loop {
                 let Some(&(voice, route)) = order.get(at) else {
                     self.tell("Hiçbir ses çalışmadı.".into());
@@ -658,6 +661,7 @@ impl Worker {
             .epoch
             .map_or(1, |e| e.elapsed().as_millis().max(1) as u64);
         self.shared.quiet_at.store(since, Ordering::Relaxed);
+        HERS.silent();
         self.shared.speaking.store(false, Ordering::Relaxed);
     }
 
