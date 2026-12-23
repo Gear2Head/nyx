@@ -179,19 +179,40 @@ fn small(tokens: &[Token]) -> Option<(f64, Case, usize)> {
 /// From here on a result is only said to be too big.
 pub const TOO_BIG: f64 = 1e18;
 
+/// Above this not every whole number has a place of its own.
+pub const WHOLE: f64 = 9_007_199_254_740_992.0;
+
+/// Too close to zero for the decimals of [`written`].
+pub fn tiny(value: f64) -> bool {
+    value != 0.0 && value.abs() < 5e-13
+}
+
+/// The sum or difference `value` of `a` and `b` without the noise of their last digits:
+/// "100,1 eksi 100" is 0,1 and "0,1 artı 0,2 eksi 0,3" is nothing.
+pub fn settled(value: f64, a: f64, b: f64) -> f64 {
+    if value.fract() == 0.0 || !value.is_finite() {
+        return value;
+    }
+    let digits = a.abs().max(b.abs()).log10().floor() as i32;
+    let unit = 10f64.powi(digits - 14).max(f64::MIN_POSITIVE);
+    (value / unit).round() * unit
+}
+
 /// `value`, which is below [`TOO_BIG`], as it is said, and whether it had to be rounded. At most
 /// `places` decimals, but always a few digits of a small one.
 pub fn written(value: f64, places: usize) -> (String, bool) {
     let size = value.abs();
-    let (scaled, name) = match size {
-        1e15.. => (size / 1e15, " katrilyon"),
-        1e12.. => (size / 1e12, " trilyon"),
-        _ => (size, ""),
+    let (scale, name) = match size {
+        1e15.. => (1e15, " katrilyon"),
+        1e12.. => (1e12, " trilyon"),
+        _ => (1.0, ""),
     };
+    let scaled = size / scale;
     let close = |places: usize| {
         let ten = 10f64.powi(places as i32);
         let rounded = (scaled * ten).round() / ten;
-        (rounded, (rounded - scaled).abs() <= scaled * 1e-9)
+        let off = (rounded * scale - size).abs();
+        (rounded, size < WHOLE && off <= (size * 1e-14).min(0.5))
     };
     let places = if scaled > 0.0 && scaled < 1.0 {
         // Three digits after the zeros.
@@ -223,11 +244,13 @@ pub fn written(value: f64, places: usize) -> (String, bool) {
     (out + name, !exact)
 }
 
-/// [`written`] with "yaklaşık" before a rounded one.
-pub fn about(value: f64, places: usize) -> String {
-    match written(value, places) {
-        (text, true) => format!("yaklaşık {text}"),
-        (text, false) => text,
+/// [`written`] with "yaklaşık" before a rounded one, or one that is `rough` already.
+pub fn about(value: f64, places: usize, rough: bool) -> String {
+    let (text, rounded) = written(value, places);
+    if rounded || rough {
+        format!("yaklaşık {text}")
+    } else {
+        text
     }
 }
 
@@ -318,9 +341,13 @@ mod tests {
             (1e12, "1 trilyon"),
             (2.5e15, "2,5 katrilyon"),
             (1_234_567_890_123.0, "yaklaşık 1,23 trilyon"),
+            (1.23e15, "1,23 katrilyon"),
+            (1e12 + 1.0, "yaklaşık 1 trilyon"),
+            (1e15 + 1.0, "yaklaşık 1 katrilyon"),
+            (1_234_567.891, "yaklaşık 1.234.567,89"),
         ] {
-            assert_eq!(about(value, 2), text, "{value}");
+            assert_eq!(about(value, 2, false), text, "{value}");
         }
-        assert_eq!(about(21.111, 1), "yaklaşık 21,1");
+        assert_eq!(about(21.111, 1, false), "yaklaşık 21,1");
     }
 }

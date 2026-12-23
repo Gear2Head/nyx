@@ -3,7 +3,10 @@
 //! a sentence leaves the computer.
 
 use std::{
-    sync::{Mutex, PoisonError, mpsc},
+    sync::{
+        Mutex, PoisonError,
+        mpsc::{self, Receiver},
+    },
     time::{Duration, Instant},
 };
 
@@ -58,8 +61,20 @@ fn tell(asked: &Exchange) -> Result<String, String> {
             // Nobody listens any more after the wait ran out.
             let _ = tx.send(rates(&RATES, Instant::now(), today(), fetch));
         });
-    let rates = rx.recv_timeout(WAIT).unwrap_or_else(|_| Err(LATE.into()))?;
-    rates.answer(asked, today())
+    waited(&rx, &RATES, WAIT)?.answer(asked, today())
+}
+
+/// What comes through `rx` in time, or else the older rates that are held.
+fn waited(
+    rx: &Receiver<Result<Rates, String>>,
+    held: &Held,
+    wait: Duration,
+) -> Result<Rates, String> {
+    rx.recv_timeout(wait).unwrap_or_else(|_| {
+        let held = held.lock().unwrap_or_else(PoisonError::into_inner);
+        let old = held.as_ref().map(|(_, rates)| rates.clone());
+        old.ok_or_else(|| LATE.into())
+    })
 }
 
 /// The rates held when they are today's or were just looked up, else new ones. When those do not
@@ -144,6 +159,16 @@ mod tests {
         assert_eq!(ask(1059, day(23), down), (false, Ok(day(22))));
         assert_eq!(ask(1060, day(23), down), (true, Ok(day(22))));
         assert_eq!(ask(1061, day(23), Ok(b"junk")), (true, Ok(day(22))));
+    }
+
+    #[test]
+    fn a_wait_that_runs_out_falls_back_to_the_rates_held() {
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let held = Mutex::new(None);
+        assert_eq!(waited(&rx, &held, Duration::ZERO), Err(LATE.into()));
+        let old = Rates::read(LIST).unwrap();
+        *held.lock().unwrap() = Some((Instant::now(), old.clone()));
+        assert_eq!(waited(&rx, &held, Duration::ZERO), Ok(old));
     }
 
     #[test]

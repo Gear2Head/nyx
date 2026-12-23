@@ -1,7 +1,8 @@
 //! Arithmetic with the usual order of operations, percentages, powers and roots.
 
 use crate::{
-    number::{TOO_BIG, about, sentence},
+    money,
+    number::{TOO_BIG, WHOLE, about, sentence, settled, tiny},
     words::{
         Case,
         Item::{self, Num, Word},
@@ -9,6 +10,7 @@ use crate::{
 };
 
 pub const HUGE: &str = "Sonuç söyleyemeyeceğim kadar büyük.";
+pub const TINY: &str = "Sonuç sıfıra çok yakın.";
 
 /// Why there is no result.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,6 +30,21 @@ const ASKS: &[&str] = &[
 
 /// The answer to arithmetic; `unsure` arithmetic must be asked for.
 pub fn answer(items: &[Item], unsure: bool) -> Option<String> {
+    // "250 liranın yüzde 18'i kaç lira": worked out without the lira.
+    if let [Num(whole, Case::None), Word(of), rest @ ..] = items
+        && let [Word("yuzde"), Num(..), ..] = rest
+        && of.ends_with('n')
+    {
+        let name = money::name(of)?;
+        let same = |item: &&Item| matches!(item, Word(word) if money::name(word) == Some(name));
+        let mut plain = vec![Num(*whole, Case::Of)];
+        plain.extend(rest.iter().filter(|item| !same(item)));
+        let line = answer(&plain, unsure)?;
+        return Some(match line.strip_suffix(" eder.") {
+            Some(result) => format!("{result} {name} eder."),
+            None => line,
+        });
+    }
     let mut asked = items;
     while let [rest @ .., Word(last)] = asked
         && ASKS.contains(last)
@@ -37,6 +54,10 @@ pub fn answer(items: &[Item], unsure: bool) -> Option<String> {
     if unsure && asked.len() == items.len() {
         return None;
     }
+    // A number too long to be held to its last digit.
+    let mut rough = items
+        .iter()
+        .any(|i| matches!(i, Num(v, _) if v.abs() > WHOLE));
     let percent = |part: f64, whole: f64| finite(part / whole * 100.0, whole == 0.0);
     let (result, percent) = match *asked {
         // "30, 120'nin yüzde kaçı"
@@ -52,11 +73,15 @@ pub fn answer(items: &[Item], unsure: bool) -> Option<String> {
             Word("kaci" | "kacidir"),
             Num(part, _),
         ] => (percent(part, whole), true),
-        _ => (pair(asked).unwrap_or_else(|| whole(asked)), false),
+        _ => (
+            pair(asked).unwrap_or_else(|| whole(asked, &mut rough)),
+            false,
+        ),
     };
     Some(match result {
+        Ok(value) if tiny(value) => TINY.into(),
         Ok(value) => {
-            let value = about(value, 2);
+            let value = about(value, 2, rough);
             sentence(&match value.strip_prefix("yaklaşık ") {
                 _ if !percent => format!("{value} eder."),
                 Some(value) => format!("yaklaşık yüzde {value} eder."),
@@ -105,7 +130,8 @@ fn pair(items: &[Item]) -> Option<Result<f64, Fault>> {
     } else if is("ekle", &["", "rsek", "sek", "yince", "r"]) && a_case != Case::Of {
         a + b
     } else if is("cikar", &["", "irsak", "sak", "inca", "ir"]) || is("fark", &["i"]) {
-        if b_case == Case::From { b - a } else { a - b }
+        let less = if b_case == Case::From { b - a } else { a - b };
+        settled(less, a, b)
     } else {
         return None;
     };
@@ -113,13 +139,15 @@ fn pair(items: &[Item]) -> Option<Result<f64, Fault>> {
 }
 
 /// All of `items` as one expression that works out something.
-fn whole(items: &[Item]) -> Result<f64, Fault> {
+fn whole(items: &[Item], rough: &mut bool) -> Result<f64, Fault> {
     let mut reader = Reader {
         rest: items,
         worked: false,
         fault: None,
+        rough: false,
     };
     let value = reader.sum().ok_or(Fault::Other)?;
+    *rough |= reader.rough;
     match reader.fault {
         _ if !reader.rest.is_empty() || !reader.worked => Err(Fault::Other),
         Some(fault) => Err(fault),
@@ -132,6 +160,8 @@ struct Reader<'a> {
     rest: &'a [Item<'a>],
     worked: bool,
     fault: Option<Fault>,
+    /// A step on the way was above [`WHOLE`].
+    rough: bool,
 }
 
 impl Reader<'_> {
@@ -145,6 +175,7 @@ impl Reader<'_> {
 
     fn worked(&mut self, value: f64, by_zero: bool) -> f64 {
         self.worked = true;
+        self.rough |= value.abs() > WHOLE;
         if let Err(fault) = finite(value, by_zero) {
             self.fault.get_or_insert(fault);
         }
@@ -154,14 +185,14 @@ impl Reader<'_> {
     fn sum(&mut self) -> Option<f64> {
         let mut value = self.product()?;
         loop {
-            let next = if self.takes("+") {
-                value + self.product()?
+            let more = if self.takes("+") {
+                self.product()?
             } else if self.takes("-") {
-                value - self.product()?
+                -self.product()?
             } else {
                 return Some(value);
             };
-            value = self.worked(next, false);
+            value = self.worked(settled(value + more, value, more), false);
         }
     }
 
@@ -214,6 +245,12 @@ impl Reader<'_> {
                 [Word("yarisi" | "yarisinin"), ..] => (value / 2.0, 1),
                 [Word("karekoku" | "karekokunun" | "karekok"), ..] => (value.sqrt(), 1),
                 [Word("kare"), Word("koku" | "kokunun" | "kok"), ..] => (value.sqrt(), 2),
+                [Word("yuzde"), Num(part, _), Word("fazlasi"), ..] if case == Case::Of => {
+                    (value + value * part / 100.0, 3)
+                }
+                [Word("yuzde"), Num(part, _), Word("eksigi"), ..] if case == Case::Of => {
+                    (value - value * part / 100.0, 3)
+                }
                 [Word("yuzde"), Num(part, _), ..] if case == Case::Of => (value * part / 100.0, 2),
                 _ => return Some(value),
             };
@@ -259,6 +296,16 @@ mod tests {
             ("iki yüz ellinin yüzde on sekizi ne kadar", "45 eder."),
             ("250'nin yüzde 18'i artı 5", "50 eder."),
             ("144'ün karekökü", "12 eder."),
+            ("250'nin yüzde 20 fazlası", "300 eder."),
+            ("250'nin yüzde 20 eksiği kaç", "200 eder."),
+            ("250 liranın yüzde 18'i", "45 lira eder."),
+            ("250 liranın yüzde 18'i kaç lira eder", "45 lira eder."),
+            ("99,9 doların yüzde 10'u", "9,99 dolar eder."),
+            ("100,1 eksi 100", "0,1 eder."),
+            ("0,1 artı 0,2 eksi 0,3", "0 eder."),
+            ("1 milyon çarpı 1 milyon artı 1", "Yaklaşık 1 trilyon eder."),
+            ("9999999999999999 eksi 1", "Yaklaşık 10 katrilyon eder."),
+            ("1 bölü 3000000000000000", "Sonuç sıfıra çok yakın."),
             ("yüz kırk dördün kare kökü kaç", "12 eder."),
             ("karekök 2", "Yaklaşık 1,41 eder."),
             ("9'un karesi", "81 eder."),
@@ -319,6 +366,9 @@ mod tests {
         }
         for other in [
             "5 bölü 0 elma",
+            "250 elmanın yüzde 18'i",
+            "250 liranın yüzde 18'i kaç dolar",
+            "250 lira yüzde 18",
             "10 üzeri 500 metre",
             "3 artı artı 4",
             "3 - - - 4",

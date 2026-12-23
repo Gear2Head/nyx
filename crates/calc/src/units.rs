@@ -1,7 +1,7 @@
 //! Lengths, weights, volumes, temperatures, areas, speeds, times and data in other units.
 
 use crate::{
-    number::{TOO_BIG, about},
+    number::{TOO_BIG, about, settled, tiny},
     words::{
         Case,
         Item::{self, Num, Word},
@@ -241,16 +241,23 @@ pub fn answer(items: &[Item]) -> Option<String> {
     if base < 0.0 {
         return Some("Mutlak sıfırın altında sıcaklık olmaz.".into());
     }
-    let value = base / to.size - to.shift;
+    let value = settled(base / to.size - to.shift, base / to.size, to.shift);
     if value.abs() >= TOO_BIG || parts.iter().any(|(v, _)| v.abs() >= TOO_BIG) {
         return Some(crate::math::HUGE.into());
     }
+    if tiny(value) {
+        return Some(crate::math::TINY.into());
+    }
+    // No month has just as many days as another, and not every year.
+    let months = |unit: &Unit| unit.kind == Time && unit.size >= YEAR / 12.0;
+    let rough = parts.iter().any(|(_, unit)| months(unit) != months(to));
     let from: Vec<String> = (parts.iter())
-        .map(|(value, unit)| told(&about(*value, 2), unit))
+        .map(|(value, unit)| told(&about(*value, 2, false), unit))
         .collect();
-    let result = mixed(base, to).unwrap_or_else(|| {
+    let split = if rough { None } else { mixed(base, to) };
+    let result = split.unwrap_or_else(|| {
         let places = if to.kind == Temperature { 1 } else { 2 };
-        told(&about(value, places), to)
+        told(&about(value, places, rough), to)
     });
     let line = format!("{}, {result} eder.", from.join(" "));
     Some(crate::number::sentence(&line))
@@ -293,7 +300,14 @@ fn mixed(seconds: f64, to: &Unit) -> Option<String> {
     let rest = small - whole * ratio;
     // Only when it comes out even; "yaklaşık" does for the others.
     (whole >= 1.0 && rest >= 1.0 && (rest - rest.round()).abs() < 1e-6 && rest.round() < ratio)
-        .then(|| format!("{} {} {} {name}", about(whole, 0), to.name, rest.round()))
+        .then(|| {
+            format!(
+                "{} {} {} {name}",
+                about(whole, 0, false),
+                to.name,
+                rest.round()
+            )
+        })
 }
 
 #[cfg(test)]
@@ -374,7 +388,13 @@ mod tests {
             ),
             ("bir buçuk saat kaç dakika", "1,5 saat, 90 dakika eder."),
             ("3 gün kaç saat", "3 gün, 72 saat eder."),
-            ("1 yıl kaç gün", "1 yıl, 365 gün eder."),
+            ("1 ay kaç gün", "1 ay, yaklaşık 30,42 gün eder."),
+            ("60 gün kaç ay", "60 gün, yaklaşık 1,97 ay eder."),
+            ("2 yıl kaç ay", "2 yıl, 24 ay eder."),
+            ("18 ay kaç yıl", "18 ay, 1,5 yıl eder."),
+            ("32 fahrenhayt kaç derece", "32 fahrenhayt, 0 derece eder."),
+            ("1 bit kaç terabayt", "Sonuç sıfıra çok yakın."),
+            ("1 yıl kaç gün", "1 yıl, yaklaşık 365 gün eder."),
             (
                 "2 gigabayt kaç megabayt",
                 "2 gigabayt, 2.048 megabayt eder.",

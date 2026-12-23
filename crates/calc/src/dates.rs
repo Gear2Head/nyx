@@ -128,7 +128,7 @@ enum Said {
 }
 
 impl Said {
-    /// Its first day from `from` on, or, `back`, its last before `from`. 29 February may be eight
+    /// Its first day from `from` on, or, `back`, its last until `from`. 29 February may be eight
     /// years off.
     fn near(self, from: Date, back: bool) -> Option<Date> {
         let (day, month, year) = match self {
@@ -140,8 +140,16 @@ impl Said {
         }
         (0..=8).find_map(|n| {
             let year = if back { from.year - n } else { from.year + n };
-            Date::new(year, month, day).filter(|d| if back { *d < from } else { *d >= from })
+            Date::new(year, month, day).filter(|d| if back { *d <= from } else { *d >= from })
         })
+    }
+
+    /// The one closest to `today`, before or after it.
+    fn nearest(self, today: Date) -> Option<Date> {
+        let both = [self.near(today, false), self.near(today, true)];
+        both.into_iter()
+            .flatten()
+            .min_by_key(|date| (date.days() - today.days()).abs())
     }
 
     fn told(self) -> String {
@@ -222,6 +230,8 @@ const HOW_LONG: &[&str] = &[
     "ne kadar sure var",
     "ne kadar sure kaldi",
 ];
+/// Only of a day gone by.
+const HOW_LONG_AGO: &[&str] = &["kac gun gecti", "kac gun gecmis", "kac gun oldu"];
 const WHICH_DAY: &[&str] = &[
     "hangi gun",
     "hangi gune denk geliyor",
@@ -234,7 +244,6 @@ const WHICH_DAY: &[&str] = &[
 const WHICH_DAY_WAS: &[&str] = &["hangi gundu", "gunlerden neydi", "hangi gune denk geldi"];
 const WHICH_DATE: &[&str] = &[
     "ne",
-    "ne olur",
     "hangi gun",
     "hangi gun olur",
     "gunlerden ne",
@@ -321,15 +330,22 @@ fn between(items: &[Item], today: Date) -> Option<String> {
         _ if !joined_by => &question,
         _ => return None,
     };
-    if !HOW_LONG.contains(&question) {
+    let until_today = matches!(second, Said::Today);
+    if !HOW_LONG.contains(&question) && !(until_today && HOW_LONG_AGO.contains(&question)) {
         return None;
     }
-    let Some(from) = first.near(today, false) else {
+    // "20 Aralık ile bugün" goes either way, "1 Ocak'tan bugüne" only back.
+    let from = match first {
+        first if until_today && joined_by => first.nearest(today),
+        first => first.near(today, until_today),
+    };
+    let Some(from) = from else {
         return Some(missing(first));
     };
-    let to = match second {
-        Said::Today => Some(today),
-        second => second.near(from, false),
+    let to = match (first, second) {
+        (_, Said::Today) => Some(today),
+        (Said::Today, second) if joined_by => second.nearest(today),
+        (_, second) => second.near(from, false),
     };
     let Some(to) = to else {
         return Some(missing(second));
@@ -458,6 +474,30 @@ mod tests {
         ] {
             let answer = (!answer.is_empty()).then(|| answer.to_owned());
             assert_eq!(told(sentence), answer, "{sentence}");
+        }
+        for (sentence, answer) in [
+            (
+                "20 Aralık ile bugün arası kaç gün",
+                "20 Aralık ile 23 Aralık arası 3 gün.",
+            ),
+            (
+                "bugün ile 20 Aralık arasında kaç gün var",
+                "23 Aralık ile 20 Aralık arası 3 gün.",
+            ),
+            (
+                "bugünden 20 Aralık'a kaç gün var",
+                "23 Aralık ile 20 Aralık 2027 arası 362 gün.",
+            ),
+            (
+                "1 Ocak'tan bugüne kaç gün geçti",
+                "1 Ocak ile 23 Aralık arası 356 gün.",
+            ),
+            ("23 Aralık hangi gündü", "23 Aralık Çarşamba günü."),
+        ] {
+            assert_eq!(told(sentence).as_deref(), Some(answer), "{sentence}");
+        }
+        for musing in ["10 yıl sonra ne olur", "bugünden 1 Ocak'a kaç gün geçti"] {
+            assert_eq!(told(musing), None, "{musing}");
         }
         let end = Date::new(2027, 1, 31).unwrap();
         assert_eq!(end.after_months(1), Date::new(2027, 2, 28));

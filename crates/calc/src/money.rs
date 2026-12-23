@@ -72,6 +72,14 @@ fn find<'a, 'b>(items: &'a [Item<'b>], bent: bool) -> Option<(&'static Currency,
     }
 }
 
+/// What the currency `word` names is called, alone or as in "liranın".
+pub fn name(word: &str) -> Option<&'static str> {
+    ["", "nin", "in", "nun", "un"].iter().find_map(|case| {
+        let (found, _) = find(&[Word(word.strip_suffix(case)?)], false)?;
+        Some(found.name)
+    })
+}
+
 /// Said about today's rate and changing nothing.
 const FILLERS: [&str; 5] = ["bugun", "su", "an", "anda", "guncel"];
 const ENDS: [&str; 8] = [
@@ -119,7 +127,8 @@ pub struct Rates {
 }
 
 impl Rates {
-    /// Reads the Central Bank's `today.xml`; `None` when anything in it is not as it should be.
+    /// Reads the Central Bank's `today.xml`; `None` when anything in it is not as it should be. A
+    /// currency without a rate that day is left out.
     pub fn read(xml: &[u8]) -> Option<Self> {
         let xml = std::str::from_utf8(xml).ok()?;
         let (_, list) = xml.split_once("<Tarih_Date ")?;
@@ -146,7 +155,14 @@ impl Rates {
                 return None;
             }
             let unit = whole(element(entry, "Unit")?, 4).filter(|unit| *unit > 0)?;
-            let rate = decimal(element(entry, "ForexSelling")?)? / f64::from(unit);
+            if entry.contains("<ForexSelling/>") {
+                continue;
+            }
+            let rate = element(entry, "ForexSelling")?.trim();
+            if rate.is_empty() {
+                continue;
+            }
+            let rate = decimal(rate)? / f64::from(unit);
             lira.push((known.code, rate));
         }
         (!lira.is_empty()).then_some(Self { date, lira })
@@ -176,7 +192,7 @@ impl Rates {
         // Everyone knows that a sum of money is rounded to the kuruş.
         let sum = |value: f64| {
             let cents = (value * 100.0).round() / 100.0;
-            about(if value >= 1.0 { cents } else { value }, 2).replace("yaklaşık ", "")
+            about(if value >= 1.0 { cents } else { value }, 2, false).replace("yaklaşık ", "")
         };
         let (amount, result) = (sum(asked.amount), sum(result));
         let (from, to) = (asked.from.name, asked.to.name);
@@ -307,7 +323,6 @@ mod tests {
             ("22.12.2026", "32.12.2026"),
             ("22.12.2026", "12/22/2026"),
             ("<Unit>1</Unit>", "<Unit>0</Unit>"),
-            ("51.4670", ""),
             ("51.4670", "0"),
             ("51.4670", "-51.4670"),
             ("51.4670", "51,4670"),
@@ -320,6 +335,16 @@ mod tests {
         }
         for body in [&b""[..], b"<html></html>", &LIST[..4000], b"\xff\xfe"] {
             assert_eq!(Rates::read(body), None);
+        }
+        for (from, to) in [
+            ("<ForexSelling>51.4670</ForexSelling>", "<ForexSelling/>"),
+            ("51.4670", ""),
+            ("51.4670", " \n"),
+        ] {
+            let rates = changed(from, to).unwrap();
+            assert_eq!(rates.lira.len(), CURRENCIES.len() - 1);
+            assert!(line("dolar kaç lira", &rates, TODAY).is_err());
+            assert!(line("euro kaç lira", &rates, TODAY).is_ok());
         }
         let rates = changed("CurrencyCode=\"EUR\"", "CurrencyCode=\"XXX\"").unwrap();
         assert_eq!(
