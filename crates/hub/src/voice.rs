@@ -1876,9 +1876,11 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
         }
         Ok(Some(cloud::Help::Plan)) => {
             keep_meant(&text, &why);
+            // The answer to a question about a private order would not leave, see [`follow_up`].
+            let home = with(|s| s.talk) && nyx_talk::secret(&text);
             let may_ask = with(|s| {
                 s.guess = Some((ticket, why.clone(), text.clone()));
-                s.dialog.as_ref().is_none_or(|d| d.asked < MAX_QUESTIONS)
+                !home && s.dialog.as_ref().is_none_or(|d| d.asked < MAX_QUESTIONS)
             });
             crate::plan::begin(ticket);
             if cloud::plan(with(|s| s.cloud), &text, ticket, may_ask) {
@@ -4887,6 +4889,19 @@ mod tests {
             assert_eq!(cloud::sent().len(), sent, "{answer}");
             follow_up("Evet.");
             assert_eq!(cloud::sent().len(), 0, "one yes, one sentence");
+        }
+        // Neither the order nor the plan the cloud makes of it may ask back; another's plan may.
+        let trip = "Arkadaşlarımla bir İtalya gezisi planlar mısın?";
+        for (order, asks) in [(PRIVATE_COMMANDS[0], false), (trip, true)] {
+            talking("Olur.");
+            with_cloud();
+            respond(order, Trigger::Wake);
+            if !asks {
+                follow_up("Evet.");
+            }
+            assert_eq!((cloud::sent().len(), cloud::may_ask()), (1, asks));
+            helped(with(|s| s.ticket), Ok(Some(cloud::Help::Plan)));
+            assert_eq!((cloud::sent().len(), cloud::may_ask()), (1, asks));
         }
         // A cloud that is off is no reason to ask.
         talking("Olur.");
