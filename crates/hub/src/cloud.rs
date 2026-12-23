@@ -606,11 +606,22 @@ pub(crate) fn call(
     let mut command = Command::new(exe);
     command.args(args).current_dir(&dir.0);
     let output = run(&mut command, Some(&stdin), limit, cancel)?;
-    let answer = structured(&output.out);
-    if answer.is_none() && !output.ok {
-        return Err(failure(&output.err, &prompt));
+    settle(&output, &prompt)
+}
+
+/// The schema's answer of a finished run. Without one, why: an error exit, or a clean one that
+/// still says what went wrong; `None` when it says nothing.
+fn settle(output: &Output, prompt: &str) -> Result<Option<serde_json::Value>, String> {
+    if let Some(answer) = structured(&output.out) {
+        return Ok(Some(answer));
     }
-    Ok(answer)
+    if !output.ok || !output.err.trim().is_empty() {
+        return Err(failure(&output.err, prompt));
+    }
+    match told(&output.out) {
+        Some(why) => Err(failure(&why, prompt)),
+        None => Ok(None),
+    }
 }
 
 /// Why a CLI failed: the plain words of the first line of its error output, short. The reason is
@@ -996,8 +1007,8 @@ fn plain(text: &str, max: usize) -> Option<String> {
     ok.then_some(text)
 }
 
-/// The schema's answer in a CLI's JSON output, unless the run failed.
-fn structured(output: &str) -> Option<serde_json::Value> {
+/// The last object of a CLI's JSON output, the one that holds how the run ended.
+fn closing(output: &str) -> Option<serde_json::Value> {
     if output.len() as u64 > MAX_OUTPUT {
         return None;
     }
@@ -1006,9 +1017,25 @@ fn structured(output: &str) -> Option<serde_json::Value> {
     if outer["event"] == "result" {
         outer = outer["result"].take();
     }
-    if outer["is_error"] == true || outer["status"] == "ERROR" {
-        return None;
-    }
+    Some(outer)
+}
+
+fn errored(outer: &serde_json::Value) -> bool {
+    outer["is_error"] == true || outer["status"] == "ERROR"
+}
+
+/// What a failed run's JSON says went wrong.
+fn told(output: &str) -> Option<String> {
+    let outer = closing(output).filter(errored)?;
+    let why = outer["result"]
+        .as_str()
+        .or_else(|| outer["error"].as_str())?;
+    Some(why.to_owned())
+}
+
+/// The schema's answer in a CLI's JSON output, unless the run failed.
+fn structured(output: &str) -> Option<serde_json::Value> {
+    let mut outer = closing(output).filter(|outer| !errored(outer))?;
     outer
         .get_mut("structured_output")
         .map(serde_json::Value::take)
@@ -1251,6 +1278,38 @@ mod tests {
                 assert_eq!(help(&reply, &mine, true), None, "{durum} {intent}");
             }
         }
+    }
+
+    #[test]
+    fn a_clean_exit_with_nothing_usable_keeps_its_reason() {
+        let prompt = "Cümle: \"annemin ilaç saati dokuz\"";
+        let settled = |out: &str, err: &str| {
+            let output = Output {
+                ok: true,
+                out: out.to_owned(),
+                err: err.to_owned(),
+            };
+            settle(&output, prompt)
+        };
+        let why = |reason: &str| Err(format!("bulut aracı hata verdi: {reason}"));
+        for out in ["", "not json"] {
+            assert_eq!(
+                settled(out, "rate limit exceeded"),
+                why("rate limit exceeded")
+            );
+        }
+        let failed = |result: &str| json!({"is_error": true, "result": result}).to_string();
+        assert_eq!(
+            settled(&failed("Credit balance is too low"), ""),
+            why("Credit balance is too low")
+        );
+        // Neither the sentence nor a key comes along.
+        for secret in ["annemin ilaç saati", "api key sk-abc123def456"] {
+            let generic = Err("bulut aracı hata verdi".to_owned());
+            assert_eq!(settled("", secret), generic, "{secret}");
+            assert_eq!(settled(&failed(secret), ""), generic, "{secret}");
+        }
+        assert_eq!(settled("", ""), Ok(None));
     }
 
     #[test]
