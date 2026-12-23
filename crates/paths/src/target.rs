@@ -118,6 +118,11 @@ fn hold(root: &Path, dir: &Path) -> Result<fs::File, String> {
     Ok(held)
 }
 
+/// Whether `word` is a file extension that may be opened or made.
+pub(crate) fn known(word: &str) -> bool {
+    OPENABLE.iter().chain(CREATABLE).any(|e| *e == word)
+}
+
 fn listed(path: &Path, list: &[&str]) -> bool {
     path.extension()
         .and_then(|e| e.to_str())

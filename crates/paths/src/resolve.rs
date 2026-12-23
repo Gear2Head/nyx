@@ -9,6 +9,7 @@ use nucleo_matcher::{
 
 use crate::{
     Hit,
+    heard::klasor,
     index::{Entry, Finder, words},
     target,
 };
@@ -24,7 +25,7 @@ const CLOSE: u32 = 90;
 /// How well a name fits: dropped letters, the name without its extension with other endings or
 /// as said, and the same for the whole name.
 const FUZZY: u8 = 1;
-const STEM_LOOSE: u8 = 2;
+pub(crate) const STEM_LOOSE: u8 = 2;
 const FULL_LOOSE: u8 = 3;
 const STEM: u8 = 4;
 const FULL: u8 = 5;
@@ -53,7 +54,7 @@ pub struct New {
 }
 
 /// "içindeki", "altına", "klasöründe": the words before it name a folder.
-fn inside(word: &str) -> bool {
+pub(crate) fn inside(word: &str) -> bool {
     [
         "icind",
         "icine",
@@ -67,7 +68,7 @@ fn inside(word: &str) -> bool {
 }
 
 /// Words that only say what kind of thing is meant.
-fn filler(word: &str) -> bool {
+pub(crate) fn filler(word: &str) -> bool {
     word.starts_with("dosya") || word.starts_with("klasor") || word == "nokta"
 }
 
@@ -78,8 +79,24 @@ const ENDINGS: &[&str] = &[
     "dan", "ten", "tan", "im", "um", "imi", "umu", "imde", "umde", "imdeki", "umdeki",
 ];
 
+/// What `said` asks for without the words that only say its kind, for telling it was not found.
+pub fn subject(said: &str) -> String {
+    let kept: Vec<&str> = said
+        .split_whitespace()
+        .filter(|w| {
+            let w = nyx_intent::fold(w);
+            !filler(&w) && klasor(&w).is_none()
+        })
+        .collect();
+    if kept.is_empty() {
+        said.to_owned()
+    } else {
+        kept.join(" ")
+    }
+}
+
 /// Whether `said` is `name` with at most a case ending.
-fn close(said: &str, name: &str) -> bool {
+pub(crate) fn close(said: &str, name: &str) -> bool {
     said == name
         || said
             .strip_prefix(name)
@@ -142,8 +159,32 @@ impl Fuzzy {
 impl Finder {
     /// The entry `said` names, such as "src içindeki dashboard css".
     pub fn find(&self, said: &str, want: Want) -> Found {
+        self.ranked(said, want).1
+    }
+
+    /// [`Finder::find`] and how well its answer fits, 0 for none.
+    pub(crate) fn ranked(&self, said: &str, want: Want) -> (u8, Found) {
         let mut said = words(said);
         said.truncate(MAX_WORDS);
+        let plain = self.split(&said, want);
+        let mended: Vec<String> = said
+            .iter()
+            .map(|w| klasor(w).map_or_else(|| w.clone(), |(fixed, _)| fixed))
+            .collect();
+        // "Projects klasörünü" is the folder, though a file was asked for.
+        let folder = want == Want::File
+            && mended
+                .last()
+                .is_some_and(|w| w.starts_with("klasor") && !inside(w));
+        // A name that is really there wins over mending what was heard.
+        if plain.0 >= STEM_LOOSE || (mended == said && !folder) {
+            return plain;
+        }
+        let other = self.split(&mended, if folder { Want::Folder } else { want });
+        if other.0 > 0 { other } else { plain }
+    }
+
+    fn split(&self, said: &[String], want: Want) -> (u8, Found) {
         // "masaüstündeki rapor" says "inside" with an ending alone.
         let split = said.iter().rposition(|w| inside(w)).or_else(|| {
             said.iter().rposition(|w| {
@@ -155,7 +196,7 @@ impl Finder {
         });
         let (above, name) = match split {
             Some(at) if at + 1 < said.len() => said.split_at(at + 1),
-            _ => (&[][..], said.as_slice()),
+            _ => (&[][..], said),
         };
         let keep = |part: &[String]| -> Vec<String> {
             part.iter()
@@ -175,14 +216,18 @@ impl Finder {
                 best = found;
             }
         }
-        best.1
+        best
     }
 
     /// Where the new entry `said` describes goes: "masaüstünde raporlar", "src içinde notlar md".
     /// Without a place it is the only chosen folder, or a question which one.
     pub fn place(&self, said: &str, folder: bool) -> New {
         let said: Vec<&str> = said.split_whitespace().take(MAX_WORDS).collect();
-        let folded: Vec<String> = said.iter().map(|w| nyx_intent::fold(w)).collect();
+        let folded: Vec<String> = said
+            .iter()
+            .map(|w| nyx_intent::fold(w))
+            .map(|w| klasor(&w).map_or(w, |(fixed, _)| fixed))
+            .collect();
         let marked = folded.iter().rposition(|w| inside(w));
         let (above, name) = match marked {
             Some(at) => (&said[..at], &said[at + 1..]),
@@ -216,8 +261,16 @@ impl Finder {
         }
     }
 
+    /// Whether `word` is a chosen folder's name as it is.
+    pub(crate) fn is_root(&self, word: &str) -> bool {
+        self.entries
+            .iter()
+            .filter(|e| e.parent.is_none())
+            .any(|e| e.words.join(" ") == word || e.alias.as_deref() == Some(word))
+    }
+
     /// Whether `word` is a chosen folder's name with a case ending.
-    fn names_root(&self, word: &str) -> bool {
+    pub(crate) fn names_root(&self, word: &str) -> bool {
         self.entries.iter().filter(|e| e.parent.is_none()).any(|e| {
             let name = e.words.join(" ");
             let ends = |name: &str| word != name && close(word, name);
@@ -238,7 +291,7 @@ impl Finder {
             })
     }
 
-    fn hit(&self, entry: &Entry) -> Hit {
+    pub(crate) fn hit(&self, entry: &Entry) -> Hit {
         Hit {
             root: self.roots[entry.root].clone(),
             rel: entry.rel.clone(),

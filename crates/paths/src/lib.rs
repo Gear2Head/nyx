@@ -4,14 +4,17 @@
 //! is answered with all of them, never with a guess. Every path that leaves this crate went
 //! through [`nyx_kubra::root`]: it is real, on a local drive and inside a chosen folder.
 
+mod heard;
 mod index;
+mod recent;
 mod resolve;
 mod target;
 
 use std::path::{Path, PathBuf};
 
+pub use heard::repair;
 pub use index::Finder;
-pub use resolve::{Found, New, Want, pick};
+pub use resolve::{Found, New, Want, pick, subject};
 pub use target::{Opened, create, open};
 
 /// The most folders the user may choose.
