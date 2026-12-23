@@ -541,9 +541,15 @@ fn only_match(conn: &Connection, query: &str) -> Result<Option<(i64, String)>, E
     // one also meets "renk" for "rengi"; what only starts alike there is never named.
     let sure = |text: &str| {
         let text = lower(text);
-        wanted
-            .iter()
-            .all(|asked| words(&text).any(|word| same_word(asked, word)))
+        wanted.iter().all(|asked| {
+            words(&text).any(|word| {
+                // "kalem" is not "kale": a short word that only adds "m" or "n" was never
+                // matched by its first letters, so it is not here either.
+                let other = asked.chars().count() <= STEM
+                    && matches!(asked.strip_prefix(word), Some("m" | "n"));
+                !other && same_word(asked, word)
+            })
+        })
     };
     let mut clear = search(ROOT)?;
     clear.retain(|(_, text)| sure(text));
@@ -978,16 +984,17 @@ mod tests {
         for fact in ["karda yürümeyi severim", "rende mutfakta", "ağabeyim Ali"] {
             m.remember(Kind::Fact, fact).unwrap();
         }
-        for asked in ["kartı", "rengi", "ağacı"] {
+        m.remember(Kind::Fact, "kale yakında").unwrap();
+        for asked in ["kartı", "rengi", "ağacı", "kalem"] {
             assert_eq!(m.forget(Target::Query(asked)).unwrap(), None, "{asked}");
         }
-        assert_eq!(m.recent_facts(5).unwrap().1, 3);
+        assert_eq!(m.recent_facts(5).unwrap().1, 4);
         // Two that fit are asked about.
         m.remember(Kind::Fact, "renk mavi").unwrap();
         m.remember(Kind::Fact, "renk yeşil").unwrap();
         let unclear = m.forget(Target::Query("rengi"));
         assert!(matches!(unclear, Err(Error::Unclear(found)) if found.len() == 2));
-        assert_eq!(m.recent_facts(9).unwrap().1, 5);
+        assert_eq!(m.recent_facts(9).unwrap().1, 6);
     }
 
     #[test]
