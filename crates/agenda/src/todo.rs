@@ -6,8 +6,8 @@ use crate::phrase::{MAX_SAID, wants_reminder};
 /// What a sentence asks of the to-do list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Task {
-    /// [`crate::Agenda::add_todo`]; ask what to add when empty.
-    Add(String),
+    /// [`crate::Agenda::add_todo`] for each of [`items`]; ask what to add when empty.
+    Add(Vec<String>),
     /// [`crate::Agenda::todos`], spoken by [`crate::todos`].
     List,
     /// [`crate::Agenda::tick`] with these words. With no list named ("süt almayı yaptım"),
@@ -68,6 +68,89 @@ const ASK: &[&str] = &[
 ];
 const POLITE: &[&str] = &["lutfen", "misin", "musun", "misiniz", "bana", "sunu"];
 
+/// The most items one sentence adds.
+pub const MAX_AT_ONCE: usize = 10;
+
+/// Things to buy, folded. Only a run of these is surely several items: a comma or a "ve" alone may
+/// be part of one task ("annemi ara ve randevu al", "Ali ve Ayşe'yi ara").
+/// shortcut: a thing missing here keeps the sentence as one item; add it when that is noticed.
+const GOODS: &str = "süt|ekmek|yumurta|peynir|beyaz peynir|kaşar|yoğurt|ayran|kefir|tereyağı|margarin|\
+    zeytin|zeytinyağı|zeytin yağı|ayçiçek yağı|sıvı yağ|bal|reçel|tahin|pekmez|helva|çikolata|\
+    bisküvi|kraker|cips|gofret|dondurma|kek|simit|poğaça|yufka|makarna|makarna sosu|pirinç|bulgur|\
+    mercimek|nohut|fasulye|un|şeker|tuz|karabiber|pul biber|kimyon|nane|kekik|maya|sirke|salça|\
+    domates salçası|ketçap|mayonez|sos|çay|kahve|su|maden suyu|soda|kola|gazoz|meyve suyu|domates|\
+    salatalık|biber|patlıcan|patates|soğan|sarımsak|havuç|kabak|ıspanak|marul|maydanoz|dereotu|roka|\
+    limon|elma|armut|muz|portakal|mandalina|çilek|karpuz|kavun|üzüm|şeftali|kiraz|avokado|mantar|\
+    lahana|karnabahar|brokoli|pırasa|et|kıyma|tavuk|balık|sucuk|salam|sosis|pastırma|deterjan|\
+    çamaşır suyu|yumuşatıcı|sabun|şampuan|diş macunu|diş fırçası|peçete|kağıt havlu|tuvalet kağıdı|\
+    ıslak mendil|mendil|sünger|çöp poşeti|poşet|folyo|bebek bezi|kedi maması|köpek maması|kedi kumu|\
+    pil|ampul";
+/// Words that go before a thing: how much of it, or which.
+const AMOUNT: &[&str] = &[
+    "bir", "iki", "uc", "dort", "bes", "alti", "yedi", "sekiz", "dokuz", "on", "yarim", "ceyrek",
+    "kilo", "kg", "gram", "litre", "lt", "paket", "kutu", "sise", "tane", "adet", "demet", "koli",
+    "taze", "yagsiz",
+];
+
+/// The separate things in `said`: several only when all of it reads as a run of things to buy,
+/// else `said` as one item. Empty and repeated ones are left out.
+pub fn items(said: &str) -> Vec<String> {
+    let edge = |c: char| ",.;:!?…-".contains(c) || c.is_whitespace();
+    let said = said.trim_matches(edge);
+    if said.is_empty() {
+        return Vec::new();
+    }
+    split(said).unwrap_or_else(|| vec![said.to_owned()])
+}
+
+fn split(said: &str) -> Option<Vec<String>> {
+    static KNOWN: std::sync::LazyLock<std::collections::HashSet<String>> =
+        std::sync::LazyLock::new(|| GOODS.split('|').map(nyx_intent::fold).collect());
+    // `None` is where one thing ends for sure: a comma or "ve".
+    let mut words: Vec<Option<(&str, String)>> = Vec::new();
+    for part in said.split([',', ';']) {
+        for raw in part.split_whitespace() {
+            let word = nyx_intent::fold(raw);
+            words.push((word != "ve").then_some((raw, word)));
+        }
+        words.push(None);
+    }
+    let word = |i: usize| words.get(i).and_then(Option::as_ref);
+    let (mut found, mut seen) = (Vec::new(), Vec::new());
+    let mut i = 0;
+    while i < words.len() {
+        let Some((_, first)) = word(i) else {
+            i += 1;
+            continue;
+        };
+        // "süt ve bir de ekmek"
+        if first == "bir" && word(i + 1).is_some_and(|w| w.1 == "de") {
+            i += 2;
+            continue;
+        }
+        let mut at = i;
+        while word(at).is_some_and(|(_, w)| {
+            AMOUNT.contains(&w.as_str()) || w.bytes().all(|b| b.is_ascii_digit())
+        }) {
+            at += 1;
+        }
+        let end = (1..=2).rev().map(|n| at + n).find(|&end| {
+            let name: Option<Vec<&str>> =
+                (at..end).map(|i| word(i).map(|w| w.1.as_str())).collect();
+            name.is_some_and(|name| KNOWN.contains(&name.join(" ")))
+        })?;
+        let said: Vec<&str> = (i..end).filter_map(|i| word(i).map(|w| w.0)).collect();
+        let said = said.join(" ");
+        let folded = nyx_intent::fold(&said);
+        if !seen.contains(&folded) {
+            seen.push(folded);
+            found.push(said.trim_end_matches(['.', '!', '?', '…']).to_owned());
+        }
+        i = end;
+    }
+    (!found.is_empty()).then_some(found)
+}
+
 /// What `text` asks of the list, if it is about it. Ask this before [`crate::parse`] and
 /// [`crate::Agenda::cancel`]. A sentence that wants a reminder is never about the list.
 pub fn task(text: &str) -> Option<Task> {
@@ -94,7 +177,11 @@ pub fn task(text: &str) -> Option<Task> {
     for (i, (raw, word)) in words.iter().enumerate() {
         let before = i.checked_sub(1).map_or("", |i| words[i].1.as_str());
         let next = words.get(i + 1).map_or("", |w| w.1.as_str());
+        // There is one list, so "alışveriş listesi" is it.
+        let shop = |w: &str| w == "alisveris" || w == "market";
         let named = LIST.contains(&word.as_str())
+            || (shop(word) && (LIST.contains(&next) || next.starts_with("liste")))
+            || (word.starts_with("liste") && shop(before))
             || all(word)
             || (word.starts_with("liste") && (before == "yapilacak" || all(before)))
             || (word == "yapilacak" && next.starts_with("liste"));
@@ -141,7 +228,7 @@ pub fn task(text: &str) -> Option<Task> {
         return None;
     }
     if let Some(words) = verb(ADD) {
-        return Some(Task::Add(rest(words)));
+        return Some(Task::Add(items(&rest(words))));
     }
     if let Some(words) = verb(TICK) {
         return Some(Task::Tick(rest(words)));
@@ -156,17 +243,48 @@ mod tests {
 
     #[test]
     fn sentences_about_the_list() {
-        let add = |t: &str| Some(Task::Add(t.to_owned()));
+        let add = |t: &str| Some(Task::Add(vec![t.to_owned()]));
+        let many = |t: &[&str]| Some(Task::Add(t.iter().map(|t| (*t).to_owned()).collect()));
         let tick = |t: &str| Some(Task::Tick(t.to_owned()));
         for (text, want) in [
             ("Yapılacaklara süt almayı ekle", add("süt almayı")),
             ("listeme fatura öde yaz", add("fatura öde")),
             ("yapılacaklar listeme süt ekle lütfen", add("süt")),
             ("Süt almayı listeme ekler misin?", add("Süt almayı")),
-            ("listeme ekle", add("")),
+            ("listeme ekle", many(&[])),
             (
                 "listeme süt ve ekmek ekleyebilir misin",
-                add("süt ve ekmek"),
+                many(&["süt", "ekmek"]),
+            ),
+            ("alışveriş listeme süt ekle", add("süt")),
+            ("alışveriş listesine süt ekle", add("süt")),
+            ("listeme alışveriş ekle", add("alışveriş")),
+            ("alışveriş listemde ne var", Some(Task::List)),
+            (
+                "listeme süt, ekmek ve yumurta ekle",
+                many(&["süt", "ekmek", "yumurta"]),
+            ),
+            (
+                "Listeme süt ekmek ve yumurta ekle.",
+                many(&["süt", "ekmek", "yumurta"]),
+            ),
+            (
+                "listeme iki ekmek, 2 litre süt ve bir de diş macunu ekle",
+                many(&["iki ekmek", "2 litre süt", "diş macunu"]),
+            ),
+            ("listeme süt, süt ve ekmek, ekle", many(&["süt", "ekmek"])),
+            (
+                "listeme annemi ara ve randevu al ekle",
+                add("annemi ara ve randevu al"),
+            ),
+            ("listeye Ali ve Ayşe'yi ara ekle", add("Ali ve Ayşe'yi ara")),
+            (
+                "listeme süt ve ekmek almayı ekle",
+                add("süt ve ekmek almayı"),
+            ),
+            (
+                "listeme ekmek makinesi ve süt tozu ekle",
+                add("ekmek makinesi ve süt tozu"),
             ),
             ("yapılacaklarım ne", Some(Task::List)),
             ("yapılacaklar listemde neler var", Some(Task::List)),

@@ -12,8 +12,8 @@ use std::{
 };
 
 use nyx_agenda::{
-    Agenda, Calendar, Cancelled, Due, Error, Item, MAX_ITEMS, Miss, Reminder, Said, Task, Todo,
-    Wall, Zone,
+    Agenda, Calendar, Cancelled, Due, Error, Item, MAX_AT_ONCE, MAX_ITEMS, Miss, Reminder, Said,
+    Task, Todo, Wall, Zone,
 };
 use nyx_light::ui::NyxState;
 use slint::{Timer, TimerMode};
@@ -439,7 +439,7 @@ pub fn instead(question: &Question, text: &str) -> Option<Wish> {
             ..said.clone()
         })),
         Open::Item if !sure => Some(Wish::Task {
-            task: Task::Add(text.to_owned()),
+            task: Task::Add(nyx_agenda::items(text)),
             sure: true,
         }),
         _ => Some(Wish::Cancel { words, sure: true }),
@@ -537,7 +537,7 @@ fn answered(
             ..said.clone()
         })),
         Open::Item => Some(Wish::Task {
-            task: Task::Add(text.to_owned()),
+            task: Task::Add(nyx_agenda::items(text)),
             sure: true,
         }),
         Open::Which(words, found) => match chosen(text, agreed, found) {
@@ -827,12 +827,26 @@ impl Store {
             }
             (Wish::RemoveTodo(_), _) => Err("O iş listende artık yok.".into()),
             (Wish::Task { task, sure }, agenda) => match (task, agenda) {
-                (Task::Add(text), _) if text.is_empty() => {
+                (Task::Add(items), _) if items.is_empty() => {
                     Ok(Reply::Ask(question("Listene ne ekleyeyim?", Open::Item)))
                 }
-                (Task::Add(text), Some(agenda)) => {
-                    agenda.add_todo(&text, now).map_err(why)?;
-                    says(format!("listene ekledim: {text}"))
+                (Task::Add(items), Some(agenda)) => {
+                    let (mut kept, mut left, mut failed) = (Vec::new(), Vec::new(), None);
+                    for (i, item) in items.iter().enumerate() {
+                        let added = (i < MAX_AT_ONCE).then(|| agenda.add_todo(item, now));
+                        match added {
+                            Some(Ok(_)) => kept.push(item.as_str()),
+                            Some(Err(error)) => {
+                                failed = failed.or(Some(error));
+                                left.push(item.as_str());
+                            }
+                            None => left.push(item.as_str()),
+                        }
+                    }
+                    match failed {
+                        Some(error) if kept.is_empty() => Err(why(error)),
+                        _ => says(nyx_agenda::added(&kept, &left)),
+                    }
                 }
                 (Task::Tick(words), Some(agenda)) => {
                     match agenda.tick(&words, sure).map_err(why)? {
@@ -1743,6 +1757,16 @@ pub(crate) mod tests {
         assert_eq!(said("listemde ne var"), "Yapılacaklar listen boş.");
         assert_eq!(say("süt almayı yaptım"), Reply::Pass);
         assert_eq!(said("listeme süt ekle"), "Listene ekledim: süt.");
+        assert_eq!(
+            said("alışveriş listeme süt, ekmek ve yumurta ekle"),
+            "Listene ekledim: süt, ekmek ve yumurta."
+        );
+        assert_eq!(
+            said("listemde ne var"),
+            "Yapılacaklar listende 3 iş var: süt, ekmek ve yumurta."
+        );
+        said("ekmeği listemden sil");
+        said("yumurtayı listemden sil");
         let open = asked(say("listeme ekle"));
         assert_eq!(
             back(&open, "faturayı öde", None),

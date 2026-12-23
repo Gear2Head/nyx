@@ -176,6 +176,22 @@ pub fn todos(texts: &[&str]) -> String {
     )
 }
 
+/// "listene ekledim: süt ve ekmek", then what did not go on it.
+pub fn added(kept: &[&str], left: &[&str]) -> String {
+    let named = |texts: &[&str]| {
+        let mut lines: Vec<String> = texts.iter().take(MAX_ITEMS).map(|t| short(t)).collect();
+        if texts.len() > MAX_ITEMS {
+            lines.push(format!("{} iş daha", texts.len() - MAX_ITEMS));
+        }
+        joined(&lines.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let mut said = format!("listene ekledim: {}", named(kept));
+    if !left.is_empty() {
+        said += &format!(". Şunları ekleyemedim: {}", named(left));
+    }
+    said
+}
+
 /// "hatırlatmamı istemiştin: toplantıyı", or all that came at once; a missed one says when it was.
 /// Only [`MAX_ITEMS`] are named, so give no more.
 pub fn alert(due: &[Due], now: i64, zone: &Zone) -> String {
