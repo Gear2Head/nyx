@@ -1807,7 +1807,7 @@ fn own_tools(text: &str) -> bool {
 
 /// The user's answer to [`may_share`]: a yes or a no lets the task go on, anything else ends it.
 fn shared(text: &str, answer: &SyncSender<bool>) {
-    let agreed = agrees(text);
+    let agreed = sends(text);
     end_dialog();
     if let Some(yes) = agreed {
         // Fails only when the task no longer waits.
@@ -5121,7 +5121,9 @@ mod tests {
     fn the_answer_of_a_tool_reaches_the_cloud_only_after_a_yes() {
         for (said, answer) in [
             ("Evet.", Ok(true)),
+            ("Gönder.", Ok(true)),
             ("Hayır.", Ok(false)),
+            ("Gönderme.", Ok(false)),
             ("dur", Err(TryRecvError::Disconnected)),
             ("Işığı kapat.", Err(TryRecvError::Disconnected)),
         ] {
