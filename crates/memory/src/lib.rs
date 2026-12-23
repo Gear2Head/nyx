@@ -439,10 +439,9 @@ fn inflects(tail: &str) -> bool {
 }
 
 /// Whether `asked` and `word` are one word but for its ending: "kedimin" and "kedim", not
-/// "karanlık" and "karanfil", nor "kapı" and "kapıcı". A word under four letters must be the
-/// same.
-/// shortcut: where neither word starts the other ("kalem", "kalender") only the letters are
-/// compared, so that "karanlığı" still finds "karanlıktan".
+/// "karanlık" and "karanfil", nor "kapı" and "kapıcı". Past a stem of four letters or more both
+/// may only go on with endings; the stem's last one may soften, as in "karanlığı". A word under
+/// four letters must be the same.
 fn same_word(asked: &str, word: &str) -> bool {
     let (a, w) = (asked.chars().count(), word.chars().count());
     let common = asked
@@ -450,14 +449,26 @@ fn same_word(asked: &str, word: &str) -> bool {
         .zip(word.chars())
         .take_while(|(a, w)| a == w)
         .count();
-    let tail = if common == a {
-        word.strip_prefix(asked)
-    } else if common == w {
-        asked.strip_prefix(word)
-    } else {
-        None
+    let ends = |at| {
+        [asked, word]
+            .iter()
+            .all(|text| inflects(&text.chars().skip(at).collect::<String>()))
     };
-    asked == word || (common > 3 && common + 2 >= a.min(w) && tail.is_none_or(inflects))
+    let softened = matches!(
+        (asked.chars().nth(common), word.chars().nth(common)),
+        (Some('p'), Some('b'))
+            | (Some('b'), Some('p'))
+            | (Some('ç'), Some('c'))
+            | (Some('c'), Some('ç'))
+            | (Some('t'), Some('d'))
+            | (Some('d'), Some('t'))
+            | (Some('k'), Some('ğ' | 'g'))
+            | (Some('ğ' | 'g'), Some('k'))
+    );
+    asked == word
+        || (common > 3
+            && common + 2 >= a.min(w)
+            && ((4..=common).any(ends) || (softened && ends(common + 1))))
 }
 
 /// The fact [`Target::Query`] may delete. Unlike a search, no word is left out but filler and a
@@ -907,7 +918,26 @@ mod tests {
         ] {
             assert!(same_word(asked, word), "{asked} {word}");
         }
-        for (asked, word) in [("kapı", "kapıcı"), ("kapıcı", "kapı"), ("masa", "masal")] {
+        // Nor may both merely start alike.
+        m.remember(Kind::Fact, "yazlıkçı Veli").unwrap();
+        let unsure = m.forget(Target::Query("yazlığı"));
+        assert!(!matches!(unsure, Ok(Some(_))), "{unsure:?}");
+        for (asked, word) in [
+            ("karanlığı", "karanlıktan"),
+            ("arabanız", "arabanın"),
+            ("kahvemi", "kahveyi"),
+            ("kitabı", "kitapta"),
+        ] {
+            assert!(same_word(asked, word), "{asked} {word}");
+        }
+        for (asked, word) in [
+            ("kapı", "kapıcı"),
+            ("kapıcı", "kapı"),
+            ("masa", "masal"),
+            ("kapıyı", "kapıcı"),
+            ("kitaplığı", "kitapçı"),
+            ("yazlığı", "yazlıkçı"),
+        ] {
             assert!(!same_word(asked, word), "{asked} {word}");
         }
     }
