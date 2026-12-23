@@ -420,8 +420,29 @@ fn pair(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, String)> {
     Ok((row.get(0)?, row.get(1)?))
 }
 
+/// Whether `tail` is only endings of a noun's own: plural, owner, case, "-ki" and "-dir". One
+/// that makes another word, as in "kapıcı" or "masal", is none.
+fn inflects(tail: &str) -> bool {
+    const ENDINGS: &[&str] = &[
+        "lar", "ler", "m", "n", "ı", "i", "u", "ü", "a", "e", "ım", "im", "um", "üm", "ın", "in",
+        "un", "ün", "sı", "si", "su", "sü", "yı", "yi", "yu", "yü", "ya", "ye", "nı", "ni", "nu",
+        "nü", "na", "ne", "nın", "nin", "nun", "nün", "da", "de", "ta", "te", "dan", "den", "tan",
+        "ten", "nda", "nde", "ndan", "nden", "la", "le", "yla", "yle", "mız", "miz", "muz", "müz",
+        "nız", "niz", "nuz", "nüz", "ki", "dır", "dir", "dur", "dür", "tır", "tir", "tur", "tür",
+    ];
+    // The length bounds the ways one tail can be split.
+    tail.is_empty()
+        || tail.chars().count() <= 12
+            && ENDINGS
+                .iter()
+                .any(|end| tail.strip_prefix(end).is_some_and(inflects))
+}
+
 /// Whether `asked` and `word` are one word but for its ending: "kedimin" and "kedim", not
-/// "karanlık" and "karanfil". A word under four letters must be the same.
+/// "karanlık" and "karanfil", nor "kapı" and "kapıcı". A word under four letters must be the
+/// same.
+/// shortcut: where neither word starts the other ("kalem", "kalender") only the letters are
+/// compared, so that "karanlığı" still finds "karanlıktan".
 fn same_word(asked: &str, word: &str) -> bool {
     let (a, w) = (asked.chars().count(), word.chars().count());
     let common = asked
@@ -429,7 +450,14 @@ fn same_word(asked: &str, word: &str) -> bool {
         .zip(word.chars())
         .take_while(|(a, w)| a == w)
         .count();
-    asked == word || (common > 3 && common + 2 >= a.min(w))
+    let tail = if common == a {
+        word.strip_prefix(asked)
+    } else if common == w {
+        asked.strip_prefix(word)
+    } else {
+        None
+    };
+    asked == word || (common > 3 && common + 2 >= a.min(w) && tail.is_none_or(inflects))
 }
 
 /// The fact [`Target::Query`] may delete. Unlike a search, no word is left out but filler and a
@@ -861,6 +889,27 @@ mod tests {
             Some("karanlıktan korkarım")
         );
         assert_eq!(m.recent_facts(5).unwrap().1, 4);
+    }
+
+    #[test]
+    fn a_word_does_not_delete_the_lone_fact_about_a_longer_one() {
+        let m = memory();
+        m.remember(Kind::Fact, "kapıcı Ali").unwrap();
+        let unsure = m.forget(Target::Query("kapı"));
+        assert!(!matches!(unsure, Ok(Some(_))), "{unsure:?}");
+        assert_eq!(m.recent_facts(5).unwrap().1, 1);
+        // An ending still leaves it the same word.
+        for (asked, word) in [
+            ("kapı", "kapılarında"),
+            ("kedimin", "kedim"),
+            ("adresimdeki", "adresim"),
+            ("karanlığı", "karanlıktan"),
+        ] {
+            assert!(same_word(asked, word), "{asked} {word}");
+        }
+        for (asked, word) in [("kapı", "kapıcı"), ("kapıcı", "kapı"), ("masa", "masal")] {
+            assert!(!same_word(asked, word), "{asked} {word}");
+        }
     }
 
     #[test]
