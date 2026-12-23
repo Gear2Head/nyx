@@ -656,7 +656,7 @@ pub(super) mod tests {
             line.contains("sonra yapacağım") && line.contains("Saat "),
             "{line}"
         );
-        assert_eq!(crate::timer::cancel(), 1);
+        assert_eq!(crate::timer::cancel().0, 1);
         fresh(&[]);
     }
 

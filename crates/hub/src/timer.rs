@@ -1,20 +1,65 @@
 //! Commands said with a delay, such as "ışıkları 20 saniye sonra kapat": the delay is split off
-//! before the table matches the rest, and the command then runs once on a main-thread timer.
-//! shortcut: waiting commands live in memory only and are lost when Nyx quits; store them if
-//! users ask for timers that outlive a restart.
+//! before the table matches the rest, and the command then runs once on a main-thread timer. What
+//! waits is also in `%LOCALAPPDATA%\GearTech\Nyx\timers.json`, so it outlives Nyx: only as the
+//! sentence and its moment, which the rules read again when it runs, so the file can bring nothing
+//! that could not be said.
 
-use std::{cell::RefCell, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    fs::{self, File},
+    io::{self, Read},
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use crate::command::Action;
+use nyx_light::ui::NyxState;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    command::Action,
+    commands_log::now,
+    voice::{self, timed_result},
+};
 
 /// The most commands that wait at once.
 pub const MAX_WAITING: usize = 8;
 /// The longest delay, in seconds: a day.
 const MAX_DELAY: u64 = 24 * 60 * 60;
+/// The longest sentence kept in the file, in characters.
+const MAX_SAID: usize = 500;
+/// Far above [`MAX_WAITING`] sentences of [`MAX_SAID`]; a larger file is not Nyx's.
+const MAX_FILE: u64 = 64 * 1024;
+/// A command whose moment came at most this many seconds before the start still runs.
+const LATE: u64 = 10 * 60;
+/// Nothing kept runs or is told sooner after the start: the strip, the player and her voice each
+/// come up on their own, and Windows itself may still be signing in.
+const READY: Duration = Duration::from_secs(15);
+/// Between those that would all run at the start: a few on threads at once are too many, and the
+/// last one said to be done must end last.
+const APART: Duration = Duration::from_secs(2);
+const UNKEPT: &str = "Ama kayıtlı değil, Nyx kapanırsa unuturum.";
+
+/// A waiting command in the file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Entry {
+    /// Its moment, in Unix seconds.
+    due: u64,
+    /// The sentence without its delay.
+    said: String,
+}
+
+struct Waiting {
+    id: u64,
+    entry: Entry,
+    /// Whether it may be in the file; see [`keepable`].
+    kept: bool,
+    /// Dropping it cancels the command.
+    _timer: slint::Timer,
+}
 
 thread_local! {
-    /// The waiting commands' timers; dropping one cancels it.
-    static TIMERS: RefCell<Vec<slint::Timer>> = const { RefCell::new(Vec::new()) };
+    static WAITING: RefCell<Vec<Waiting>> = const { RefCell::new(Vec::new()) };
+    static LAST_ID: Cell<u64> = const { Cell::new(0) };
 }
 
 /// The delay "N saniye/dakika/saat sonra" names in `text`, in seconds, and the sentence without
@@ -157,6 +202,8 @@ fn amount(parts: &[Part]) -> Option<u64> {
     }
 }
 
+pub const CANNOT_WAIT: &str = "Bunu sonraya kuramam.";
+
 pub fn can_wait(action: &Action) -> bool {
     !matches!(
         action,
@@ -167,7 +214,7 @@ pub fn can_wait(action: &Action) -> bool {
 /// `action`, to run after `seconds`; refused when it cannot wait or the delay is out of bounds.
 pub fn delayed(seconds: u64, action: Action) -> Result<Action, &'static str> {
     if !can_wait(&action) {
-        return Err("Bunu sonraya kuramam.");
+        return Err(CANNOT_WAIT);
     }
     if !(1..=MAX_DELAY).contains(&seconds) {
         return Err("Süre 1 saniye ile 24 saat arasında olmalı.");
@@ -181,35 +228,218 @@ pub fn delayed(seconds: u64, action: Action) -> Result<Action, &'static str> {
 /// Runs the command `said`, a sentence without its delay, once after `after` on the main thread and
 /// answers when. Main thread only.
 pub fn start(after: Duration, said: String) -> Result<String, String> {
-    TIMERS.with_borrow_mut(|timers| {
-        timers.retain(slint::Timer::running);
-        if timers.len() >= MAX_WAITING {
-            return Err(format!(
-                "En fazla {MAX_WAITING} zamanlayıcı kurabilirim; birini iptal et."
-            ));
-        }
-        let timer = slint::Timer::default();
-        timer.start(slint::TimerMode::SingleShot, after, move || {
-            crate::voice::run_timed(&said);
-        });
-        timers.push(timer);
-        Ok(format!("Tamam, {} sonra yapacağım.", spoken(after)))
+    if waiting() >= MAX_WAITING {
+        return Err(format!(
+            "En fazla {MAX_WAITING} zamanlayıcı kurabilirim; birini iptal et."
+        ));
+    }
+    let kept = keepable(&said);
+    let due = now().saturating_add(after.as_secs());
+    add(after, Entry { due, said }, kept);
+    let answer = format!("Tamam, {} sonra yapacağım.", spoken(after));
+    let saved = kept && save().map_err(|e| noted(&e)).is_ok();
+    Ok(if saved {
+        answer
+    } else {
+        format!("{answer} {UNKEPT}")
     })
+}
+
+/// Whether `said` may be written to the disk: not what holds a password or is meant for Kübra.
+fn keepable(said: &str) -> bool {
+    said.chars().any(char::is_alphanumeric)
+        && said.chars().count() <= MAX_SAID
+        && !nyx_memory::looks_secret(said)
+        && !crate::kubra::named(said)
+}
+
+fn add(after: Duration, entry: Entry, kept: bool) {
+    let id = LAST_ID.get() + 1;
+    LAST_ID.set(id);
+    let timer = slint::Timer::default();
+    timer.start(slint::TimerMode::SingleShot, after, move || {
+        fire(id, voice::run_timed);
+    });
+    WAITING.with_borrow_mut(|all| {
+        all.push(Waiting {
+            id,
+            entry,
+            kept,
+            _timer: timer,
+        });
+    });
+}
+
+/// Hands the sentence of `id` to `run` once it is out of the file, so no crash can bring it twice.
+fn fire(id: u64, run: impl FnOnce(&str)) {
+    let one = WAITING.with_borrow_mut(|all| {
+        let at = all.iter().position(|one| one.id == id)?;
+        Some(all.remove(at))
+    });
+    let Some(Waiting { entry, kept, .. }) = one else {
+        return;
+    };
+    if kept && rewrite().is_err() {
+        let line = format!(
+            "«{}» komutunu yapmadım: kaydını silemedim, iki kez çalışabilirdi.",
+            entry.said
+        );
+        return timed_result(NyxState::Error, line);
+    }
+    run(&entry.said);
 }
 
 /// How many commands wait. Main thread only.
 pub fn waiting() -> usize {
-    TIMERS.with_borrow(|timers| timers.iter().filter(|t| t.running()).count())
+    WAITING.with_borrow(Vec::len)
 }
 
-/// Cancels every waiting command and answers how many there were. Main thread only.
-pub fn cancel() -> usize {
-    TIMERS.with_borrow_mut(|timers| {
-        let waiting = timers.iter().filter(|t| t.running()).count();
-        timers.clear();
-        waiting
-    })
+/// Cancels every waiting command and answers how many there were, and whether none can come back
+/// from the file. Main thread only.
+pub fn cancel() -> (usize, bool) {
+    let waiting = WAITING.take().len();
+    (waiting, rewrite().is_ok())
 }
+
+/// Takes up what waited when Nyx closed, at `now` in Unix seconds, and tells what was missed or
+/// could not be read. Main thread only.
+pub fn restore(now: u64) {
+    let Ok(path) = file() else {
+        // Nothing can be kept either, which every new one says.
+        return;
+    };
+    let mut lines = Vec::new();
+    let (found, mut broken) = match read(&path) {
+        Ok(found) => (found, false),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => (Vec::new(), true),
+        Err(e) => {
+            noted(&e);
+            lines.push("Zamanlı komutların kaydını okuyamadım, bekleyen varsa yapamam.".to_owned());
+            (Vec::new(), false)
+        }
+    };
+    let count = found.len();
+    // A moment further ahead than any delay comes of a clock set back or a hand in the file.
+    let latest = now.saturating_add(MAX_DELAY);
+    let mut fit: Vec<Entry> = found
+        .into_iter()
+        .filter(|entry| entry.due <= latest && keepable(&entry.said))
+        .take(MAX_WAITING)
+        .collect();
+    broken |= fit.len() < count;
+    fit.sort_by_key(|entry| entry.due);
+    let (due, missed): (Vec<_>, Vec<_>) = fit
+        .into_iter()
+        .partition(|entry| now.saturating_sub(entry.due) <= LATE);
+    for (i, entry) in (0..).zip(due) {
+        let left = Duration::from_secs(entry.due.saturating_sub(now));
+        add(left.max(READY + APART * i), entry, true);
+    }
+    if broken {
+        let mut bad = path.clone().into_os_string();
+        bad.push(".bad");
+        lines.push(match fs::rename(&path, bad) {
+            Ok(()) => "Zamanlı komutların kaydı bozuktu. timers.json.bad adıyla sakladım, \
+                       okunamayanlar yüklenmedi."
+                .to_owned(),
+            Err(e) => {
+                noted(&e);
+                "Zamanlı komutların kaydı bozuk, okunamayanlar yüklenmedi.".to_owned()
+            }
+        });
+        // One that fails is told by it.
+        let _ = rewrite();
+    }
+    match missed.as_slice() {
+        [] => {}
+        [one] => lines.push(format!(
+            "«{}» komutunu yapamadım, zamanı geldiğinde Nyx kapalıydı.",
+            one.said
+        )),
+        all => lines.push(format!(
+            "{} zamanlı komutu yapamadım, zamanları geldiğinde Nyx kapalıydı.",
+            all.len()
+        )),
+    }
+    if !lines.is_empty() {
+        let missed = !missed.is_empty();
+        slint::Timer::single_shot(READY, move || tell(missed, lines.join(" ")));
+    }
+}
+
+/// Tells what [`restore`] found. The `missed` ones leave the file only now, so a quit before does
+/// not keep them from the user.
+fn tell(missed: bool, line: String) {
+    if missed {
+        // What stays in the file is only told once more at the next start.
+        let _ = rewrite();
+    }
+    timed_result(NyxState::Error, line);
+}
+
+/// The commands in the file at `path`, none when there is no file; `InvalidData` when it is no such
+/// file.
+fn read(path: &Path) -> io::Result<Vec<Entry>> {
+    let file = match File::open(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        file => file?,
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+/// Puts what waits into the file; without any there is none. Waits for the disk, but only for what
+/// the user says or a timer that ends.
+fn save() -> io::Result<()> {
+    let entries: Vec<Entry> = WAITING.with_borrow(|all| {
+        let kept = all.iter().filter(|one| one.kept);
+        kept.map(|one| one.entry.clone()).collect()
+    });
+    if entries.is_empty() {
+        return erase();
+    }
+    lantern_core::store::write_atomic(&file()?, &serde_json::to_vec_pretty(&entries)?)
+}
+
+fn erase() -> io::Result<()> {
+    // Without a folder nothing was ever kept.
+    let Ok(path) = file() else { return Ok(()) };
+    match fs::remove_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        done => done,
+    }
+}
+
+/// [`save`] after a command left. If it fails the old file goes, as it would bring that command
+/// back, and the user hears that the others are no longer kept; an error when even that fails.
+fn rewrite() -> io::Result<()> {
+    let Err(why) = save() else { return Ok(()) };
+    noted(&why);
+    erase()?;
+    if WAITING.with_borrow(|all| all.iter().any(|one| one.kept)) {
+        let line = "Bekleyen zamanlı komutları kaydedemedim, Nyx kapanırsa unuturum.";
+        timed_result(NyxState::Error, line.to_owned());
+    }
+    Ok(())
+}
+
+/// Shows the cause of a failure on the settings page.
+fn noted(why: &io::Error) {
+    voice::noted(format!("Zamanlayıcılar: {why}"));
+}
+
+#[cfg(not(test))]
+fn file() -> io::Result<PathBuf> {
+    let base = nyx_voice::local_app_data().map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(base.join(r"GearTech\Nyx\timers.json"))
+}
+
+#[cfg(test)]
+use tests::file;
 
 /// "1 saat 30 dakika", "20 saniye".
 fn spoken(after: Duration) -> String {
@@ -316,16 +546,239 @@ mod tests {
         assert!(delayed(5, later).is_err());
     }
 
+    thread_local! {
+        /// The file of the running test; without one nothing can be kept, and no test ever meets
+        /// the user's own.
+        static FILE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn file() -> io::Result<PathBuf> {
+        FILE.with_borrow(Clone::clone)
+            .ok_or_else(|| io::Error::other("no file in this test"))
+    }
+
+    /// A folder of the test's own with its `timers.json`, gone at the end.
+    struct Kept(PathBuf);
+
+    impl Kept {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("nyx-timer-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            FILE.set(Some(dir.join("timers.json")));
+            WAITING.take();
+            voice::tests::shown();
+            crate::gate::ran();
+            Self(dir)
+        }
+
+        fn write(&self, entries: &[(u64, &str)]) {
+            let entries: Vec<Entry> = entries
+                .iter()
+                .map(|(due, said)| entry(*due, said))
+                .collect();
+            fs::write(file().unwrap(), serde_json::to_vec(&entries).unwrap()).unwrap();
+        }
+
+        /// What a start at `now` takes up, and what it leaves aside.
+        fn restart(&self, now: u64) -> (Vec<Entry>, bool) {
+            WAITING.take();
+            restore(now);
+            (entries(), self.0.join("timers.json.bad").exists())
+        }
+    }
+
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            WAITING.take();
+            FILE.set(None);
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn entry(due: u64, said: &str) -> Entry {
+        let said = said.to_owned();
+        Entry { due, said }
+    }
+
+    fn entries() -> Vec<Entry> {
+        WAITING.with_borrow(|all| all.iter().map(|one| one.entry.clone()).collect())
+    }
+
+    fn on_disk() -> Vec<Entry> {
+        read(&file().unwrap()).unwrap()
+    }
+
+    fn first() -> u64 {
+        WAITING.with_borrow(|all| all[0].id)
+    }
+
+    const MINUTE: Duration = Duration::from_secs(60);
+    const NOW: u64 = 1_800_000_000;
+
     #[test]
     fn waiting_commands_are_bounded_and_cancelled() {
-        assert_eq!(cancel(), 0);
+        assert_eq!(cancel(), (0, true));
         for _ in 0..MAX_WAITING {
-            assert!(start(Duration::from_secs(60), "ışığı kapat".into()).is_ok());
+            let answer = start(MINUTE, "ışığı kapat".into()).unwrap();
+            assert!(answer.ends_with(UNKEPT), "there is no file: {answer}");
         }
-        assert!(start(Duration::from_secs(60), "ışığı kapat".into()).is_err());
-        assert_eq!(cancel(), MAX_WAITING);
-        assert!(start(Duration::from_secs(60), "ışığı kapat".into()).is_ok());
-        assert_eq!(cancel(), 1);
+        assert!(start(MINUTE, "ışığı kapat".into()).is_err());
+        assert_eq!(cancel(), (MAX_WAITING, true));
+        assert!(start(MINUTE, "ışığı kapat".into()).is_ok());
+        assert_eq!(cancel(), (1, true));
+    }
+
+    #[test]
+    fn a_command_outlives_a_restart_and_a_cancel_clears_it() {
+        let kept = Kept::new("round");
+        let before = now();
+        let answer = start(MINUTE, "ışığı kapat".into());
+        assert_eq!(answer, Ok("Tamam, 1 dakika sonra yapacağım.".into()));
+        start(MINUTE * 2, "sesi kıs".into()).unwrap();
+        let waited = entries();
+        assert!((before + 60..=now() + 60).contains(&waited[0].due));
+        assert_eq!(on_disk(), waited);
+        assert_eq!(kept.restart(before), (waited, false));
+        assert_eq!(cancel(), (2, true));
+        assert!(!file().unwrap().exists());
+        assert_eq!(kept.restart(before), (Vec::new(), false));
+    }
+
+    #[test]
+    fn a_start_takes_up_what_is_due_and_tells_what_is_long_past() {
+        let kept = Kept::new("late");
+        kept.write(&[
+            (NOW + 60, "ışığı aç"),
+            (NOW - 1, "sesi aç"),
+            (NOW - LATE, "ışığı kapat"),
+            (NOW - LATE - 1, "sesi kıs"),
+        ]);
+        let (taken, bad) = kept.restart(NOW);
+        let due = vec![
+            entry(NOW - LATE, "ışığı kapat"),
+            entry(NOW - 1, "sesi aç"),
+            entry(NOW + 60, "ışığı aç"),
+        ];
+        assert_eq!((&taken, bad), (&due, false));
+        let waits: Vec<Duration> =
+            WAITING.with_borrow(|all| all.iter().map(|one| one._timer.interval()).collect());
+        assert_eq!(waits, [READY, READY + APART, MINUTE], "in their order");
+        assert_eq!(on_disk().len(), 4, "a quit before it is told loses nothing");
+        tell(true, "kaçtı".into());
+        assert_eq!(on_disk(), due);
+        assert_eq!(voice::tests::shown(), ["kaçtı"]);
+        // Even moments no clock has.
+        kept.write(&[(0, "ışığı aç"), (u64::MAX, "ışığı kapat")]);
+        assert_eq!(kept.restart(NOW), (Vec::new(), true));
+        assert_eq!(kept.restart(u64::MAX), (Vec::new(), true));
+    }
+
+    #[test]
+    fn a_command_is_out_of_the_file_before_it_runs_and_runs_once() {
+        let _kept = Kept::new("once");
+        start(MINUTE, "ışığı kapat".into()).unwrap();
+        start(MINUTE, "sesi kıs".into()).unwrap();
+        let id = first();
+        let mut ran = 0;
+        for _ in 0..2 {
+            fire(id, |said| {
+                assert_eq!(said, "ışığı kapat");
+                let left: Vec<String> = on_disk().into_iter().map(|e| e.said).collect();
+                assert_eq!(left, ["sesi kıs"]);
+                ran += 1;
+            });
+        }
+        assert_eq!(ran, 1);
+        fire(first(), voice::run_timed);
+        assert_eq!(crate::gate::ran(), [Action::Volume(-10)]);
+        assert!(!file().unwrap().exists());
+    }
+
+    #[test]
+    fn a_kept_sentence_does_only_what_the_rules_let_wait() {
+        let _kept = Kept::new("rules");
+        for said in [
+            "gece yarısı sahnesini aç",
+            "calc.exe",
+            "dur",
+            "saat kaç",
+            "zamanlayıcıyı iptal et",
+        ] {
+            voice::run_timed(said);
+            assert_eq!(crate::gate::ran(), [], "{said}");
+        }
+        assert!(voice::tests::shown()[0].contains("anlayamıyorum: «gece yarısı"));
+    }
+
+    #[test]
+    fn a_broken_file_is_set_aside_and_what_can_be_read_is_kept() {
+        let long = "a".repeat(MAX_SAID + 1);
+        let many = vec![(NOW + 60, "ışığı aç"); MAX_WAITING + 1];
+        let good = (NOW + 60, "ışığı aç");
+        for (name, entries, taken) in [
+            ("many", many.as_slice(), MAX_WAITING),
+            ("long", &[good, (NOW + 60, long.as_str())], 1),
+            ("empty", &[good, (NOW + 60, " ")], 1),
+            ("far", &[good, (NOW + MAX_DELAY + 1, "ışığı aç")], 1),
+            (
+                "secret",
+                &[good, (NOW + 60, "youtube'da şifrem kedi1234 ara")],
+                1,
+            ),
+        ] {
+            let kept = Kept::new(name);
+            kept.write(entries);
+            let (found, bad) = kept.restart(NOW);
+            assert_eq!((found.len(), bad), (taken, true), "{name}");
+            assert_eq!(on_disk(), found, "{name}");
+        }
+        let huge = format!("[{}]", " ".repeat(MAX_FILE as usize));
+        for text in [
+            "",
+            "{broken",
+            "{}",
+            r#"[{"due":-1,"said":"ışığı aç"}]"#,
+            &huge,
+        ] {
+            let kept = Kept::new("broken");
+            fs::write(file().unwrap(), text).unwrap();
+            assert_eq!(kept.restart(NOW), (Vec::new(), true));
+            assert!(!file().unwrap().exists());
+            assert_eq!(kept.restart(NOW).0, [], "and it is told once");
+        }
+    }
+
+    #[test]
+    fn what_must_stay_private_is_never_written() {
+        let _kept = Kept::new("private");
+        for said in ["youtube'da şifrem kedi1234 ara", "Kübra ışığı kapat"] {
+            assert!(start(MINUTE, said.into()).unwrap().ends_with(UNKEPT));
+        }
+        assert_eq!(waiting(), 2, "it still runs in this session");
+        assert!(!file().unwrap().exists());
+    }
+
+    #[test]
+    fn a_disk_that_fails_is_told_and_never_runs_a_command_twice() {
+        let _kept = Kept::new("disk");
+        let path = file().unwrap();
+        start(MINUTE, "ışığı kapat".into()).unwrap();
+        // Nothing new can be written, but the old file can go.
+        let temp = path.with_file_name("timers.json.tmp");
+        fs::create_dir(&temp).unwrap();
+        assert!(start(MINUTE, "sesi kıs".into()).unwrap().ends_with(UNKEPT));
+        let mut ran = false;
+        fire(first(), |_| ran = true);
+        assert!(ran && !path.exists());
+        assert!(voice::tests::shown()[0].contains("kaydedemedim"));
+        // Nor can the old one go.
+        fs::create_dir(&path).unwrap();
+        fire(first(), |_| panic!("it could run again after a restart"));
+        assert_eq!(cancel(), (0, false));
+        // Unreadable is not broken: it stays where it is.
+        restore(NOW);
+        assert!(path.exists() && waiting() == 0);
     }
 
     #[test]

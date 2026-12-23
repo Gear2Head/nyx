@@ -334,10 +334,20 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
             Ok(reply) => Outcome::Done(reply),
             Err(why) => Outcome::Failed(why),
         },
-        Action::CancelTimers => Outcome::Done(match crate::timer::cancel() {
-            0 => "Bekleyen zamanlayıcı yok.".to_owned(),
-            n => format!("{n} zamanlayıcı iptal edildi."),
-        }),
+        Action::CancelTimers => {
+            let (count, gone) = crate::timer::cancel();
+            let line = match count {
+                0 => "Bekleyen zamanlayıcı yok.".to_owned(),
+                n => format!("{n} zamanlayıcı iptal edildi."),
+            };
+            if gone {
+                Outcome::Done(line)
+            } else {
+                Outcome::Failed(format!(
+                    "{line} Ama kaydı silemedim, Nyx yeniden açılınca geri gelebilir."
+                ))
+            }
+        }
         Action::Scene(id) => done(light(|app| {
             let scene = app.light.settings().scenes.into_iter().find(|s| s.id == id);
             let scene = scene.ok_or("Bu sahneyi bulamadım.")?;

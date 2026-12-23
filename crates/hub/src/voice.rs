@@ -2745,6 +2745,10 @@ fn answer_cloud(text: &str) {
         && !needs_question(text, &action)
     {
         end_dialog();
+        // Its words alone may not show the password among them, and they would go into a file.
+        if secret && matches!(action, Action::Later(..)) {
+            return show(NyxState::Error, timer::CANNOT_WAIT, true);
+        }
         // The log hides a password only when it sees the words that make it one.
         ran(if secret { &said } else { text }, &action);
         return act(action, reply);
@@ -4075,6 +4079,21 @@ pub(crate) mod tests {
         assert!(nyx_memory::looks_secret(&logged[0].0), "{logged:?}");
         assert!(memory::notes("saat kaç").is_empty());
         memory::set_on(false);
+        reset();
+    }
+
+    #[test]
+    fn a_delayed_answer_beside_a_password_does_not_wait_in_a_file() {
+        for (said, waits) in [("kedi1234 wifi şifresi", 0), ("ışığı ayarla", 1)] {
+            reset();
+            listening_dialog(1);
+            with(|s| {
+                s.question = "Ne yapayım?".into();
+                s.dialog.iter_mut().for_each(|d| d.said = said.into());
+            });
+            heard(0, utterance("10 dakika sonra sesi kıs"));
+            assert_eq!(timer::cancel().0, waits, "{said}");
+        }
         reset();
     }
 

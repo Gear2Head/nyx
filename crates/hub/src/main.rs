@@ -102,6 +102,7 @@ fn run(options: &Options) -> Result<(), String> {
     agenda::start(&prefs);
     mcp::start(&prefs);
     voice::start(prefs);
+    timer::restore(commands_log::now());
     if !options.tray {
         shell::open(None);
     }
