@@ -608,7 +608,7 @@ pub fn life(text: &str) -> bool {
 }
 
 /// Whether the order `text` carries what is somebody's own business: a person's messages, health,
-/// trouble, money or relationships. "My" on a thing is none of it.
+/// trouble, money or relationships, or the user's own money. "My" on another thing is none of it.
 pub fn secret(text: &str) -> bool {
     confided(text)
 }
@@ -1303,6 +1303,12 @@ mod tests {
             "Kanser olduğumu müdürüme yaz",
             "Mert hastaneye kaldırılmış, ona çiçek sipariş et",
             "Borçlarımı listeler misin?",
+            "Maaşıma göre bir bütçe planı yap",
+            "Banka hesabımı özetle",
+            "Kredi kartımın ekstresini tabloya yaz",
+            "Bana bir bütçe planı yap maaşım 30 bin",
+            "Bütçe planı yap bankadan kredi çektim",
+            "Bankadan kredi çekmek istiyorum, bir plan yap",
         ] {
             assert!(secret(text), "{text}");
         }
@@ -1314,6 +1320,14 @@ mod tests {
             "Annemin fotoğraflarını yedekle",
             "Kanser belirtilerini araştır",
             "WhatsApp'tan gelen mesajları aç",
+            "Bana kredi faizlerini araştır",
+            "En yakın bankayı gösterebilir miyim",
+            "Kredi faizlerini araştırmanı istiyorum.",
+            "Benim için kredi faizlerini araştır",
+            "Maaşallah, dosyalarımı yedekle",
+            "Kredi nedir",
+            "Asgari maaş ne kadar",
+            "Bankalar kaçta açılıyor",
             "",
         ] {
             assert!(!secret(text), "{text}");
