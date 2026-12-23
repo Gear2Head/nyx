@@ -13,6 +13,7 @@ mod guess;
 mod hold;
 mod island;
 mod kubra;
+mod mcp;
 mod memory;
 mod nvidia;
 mod paths;
@@ -98,6 +99,7 @@ fn run(options: &Options) -> Result<(), String> {
     kubra::start(&prefs);
     watch::start(prefs.clone());
     agenda::start(&prefs);
+    mcp::start(&prefs);
     voice::start(prefs);
     if !options.tray {
         shell::open(None);

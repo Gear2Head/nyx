@@ -1,7 +1,7 @@
 //! Cloud help for sentences Nyx cannot map on its own: several commands at once, a question, or
 //! what the local model gives up on. It runs the agy or Claude CLI the user signed in to,
-//! headless and without tools, and only when the user turned it on. Only the sentence and the
-//! allowed command list leave the machine, and with the memory on up to a few short notes it recalled
+//! headless and without tools, and only when the user turned it on. Only the sentence, the
+//! allowed command list and the names of the user's own tools leave the machine, and with the memory on up to a few short notes it recalled
 //! for that sentence, or for a question of a talk the last few turns the cloud took part in; the
 //! answer is untrusted JSON, and every command in it
 //! is checked through [`guess::checked`] like a rule match. Nothing is logged.
@@ -509,13 +509,30 @@ pub fn stop() {
     }
 }
 
+/// Ends the user's own tools once the job under way is done.
+pub fn rest() {
+    WORKER.with_borrow(|worker| {
+        if let Some(worker) = worker {
+            worker.pending.rest();
+        }
+    });
+}
+
 fn start() -> Option<Worker> {
     let pending = Arc::new(Pending::<Job>::default());
     let jobs = pending.clone();
     let thread = thread::Builder::new()
         .name("nyx-cloud".into())
         .spawn(move || {
-            while let Next::Job(job) = jobs.next(None) {
+            loop {
+                let job = match jobs.next(crate::mcp::idle()) {
+                    Next::Job(job) => job,
+                    Next::Idle => {
+                        crate::mcp::rest();
+                        continue;
+                    }
+                    Next::Quit => break,
+                };
                 let ticket = job.ticket;
                 if job.plan {
                     let end =
@@ -808,6 +825,15 @@ fn prompt(text: &str, may_ask: bool, memory: &[String]) -> String {
             json!(memory)
         )
     };
+    let tools = crate::mcp::ids();
+    let tools = if tools.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Kullanıcı kendi bağladığı bir aracın adını ({}) anıyorsa istediği her şey de \"plan\".\n",
+            tools.join(", ")
+        )
+    };
     let apps = guess::LLM_APPS.join(", ");
     let ask = if may_ask { "evet" } else { "hayır" };
     format!(
@@ -824,7 +850,7 @@ bırak. Yapamıyorsan hepsi boş kalsın.
 Bir adım öncekinin sonucuna bağlıysa ya da önce bir şeye bakıp (saat, sistem durumu, hafıza, \
 hava, çalan şarkı) sonra ona göre davranmak ya da söylemek gerekiyorsa durum \"plan\": öteki üçü boş; \
 adımları başka bir planlayıcı yapar. Birbirinden bağımsız komutlar \"arac\" kalır.
-Eylemler (intent ve slot):
+{tools}Eylemler (intent ve slot):
 - light.on, light.off; light.color: slot renk adı; light.brightness: slot 0-100 sayı
 - light.up, light.down: ışığı biraz parlat, kıs
 - screen.brightness: slot 0-100 ekran parlaklığı; screen.up, screen.down: ekranı parlat, karart

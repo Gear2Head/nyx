@@ -6,12 +6,12 @@ use std::{cell::RefCell, collections::BTreeMap, time::Duration};
 use lantern_core::engine::LinkState;
 use nyx_light::{
     app::{self, App},
-    ui::{AppWindow, Hub, Kubra, LogRow, SiteRow, VoiceRow},
+    ui::{AppWindow, Hub, Kubra, LogRow, SiteRow, ToolRow, VoiceRow},
 };
-use slint::{CloseRequestResponse, Color, ComponentHandle, ModelRc, Timer, VecModel};
+use slint::{CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, Timer, VecModel};
 
 use crate::{
-    cloud, commands_log, island,
+    cloud, commands_log, island, mcp,
     settings::{self, Skin, Source},
     site, speech, spotify,
     tray::{Checks, Command},
@@ -309,6 +309,9 @@ fn bind(window: &AppWindow) {
             show_sites(&window.global::<Hub>(), &note);
         }
     });
+    hub.on_set_tool(|name, on| tools_changed(mcp::set_on(&name, on)));
+    hub.on_set_tool_key(|name, key, value| tools_changed(mcp::set_key(&name, &key, &value)));
+    hub.on_forget_tool_keys(|name| tools_changed(mcp::forget_keys(&name)));
     // These too report back through voice_changed.
     hub.on_set_spotify_id(|text| {
         spotify::set_client_id(&text);
@@ -574,6 +577,39 @@ fn show_voice(hub: &Hub) {
     hub.set_playlist_note(note.into());
     hub.set_recognizer(voice::recognizer().into());
     hub.set_local_model(voice::local_model());
+    show_tools(hub);
+}
+
+/// Shows the user's own tools after a change of them, and why it was refused.
+fn tools_changed(result: Result<(), String>) {
+    if let Some(window) = window() {
+        let hub = window.global::<Hub>();
+        show_tools(&hub);
+        if let Err(why) = result {
+            hub.set_tools_note(why.into());
+        }
+    }
+}
+
+fn show_tools(hub: &Hub) {
+    let (rows, error) = mcp::rows();
+    let rows: Vec<ToolRow> = rows
+        .into_iter()
+        .map(|row| ToolRow {
+            name: row.name.into(),
+            detail: row.detail.into(),
+            on: row.on,
+            usable: row.usable,
+            missing: row.missing.into(),
+            has_keys: row.has_keys,
+        })
+        .collect();
+    // New rows would take a key half typed with them.
+    if !hub.get_tools().iter().eq(rows.iter().cloned()) {
+        hub.set_tools(ModelRc::new(VecModel::from(rows)));
+    }
+    hub.set_tools_file(mcp::file().into());
+    hub.set_tools_note(error.into());
 }
 
 fn show_sites(hub: &Hub, note: &str) {
@@ -641,6 +677,7 @@ fn show_page(window: &AppWindow) {
             // The page was made anew, and an open correction with it is gone.
             hub.set_log_edit("".into());
             commands_log::load();
+            show_tools(&hub);
         }
         MEDIA_PAGE => show_media(&hub),
         _ => {}

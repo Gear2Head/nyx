@@ -1,6 +1,6 @@
 //! The island's approval sheet as one asker sees it: "İptal" is the default button, "Onayla"
 //! counts only once held by the pointer or a key, and the sheet denies on its own after a
-//! minute. Kübra and the screen agent both ask through it.
+//! minute. Kübra, the screen agent and the user's own tools ask through it.
 //!
 //! While a sheet may show, low-level hooks tell the user's own input from input another program
 //! injects (SendInput), and only the user's own click or key moves or holds "Onayla". Without the

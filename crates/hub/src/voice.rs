@@ -10,7 +10,7 @@ use std::{
     sync::{
         Arc, LazyLock,
         atomic::{AtomicBool, Ordering},
-        mpsc::RecvTimeoutError,
+        mpsc::{RecvTimeoutError, SyncSender},
     },
     thread,
     time::{Duration, Instant},
@@ -218,6 +218,9 @@ struct Speech {
     told_count: u64,
     /// She asks whether the order in the dialog may go to the cloud; what to say if that fails.
     leave: Option<String>,
+    /// A task waits to hear whether the cloud may read what one of the user's own tools answers;
+    /// dropped, it is a no.
+    share: Option<SyncSender<bool>>,
     /// The sentence whose question the cloud has out of a talk.
     looking: Option<u64>,
     /// The latest sentence came in a talk without the wake word, and whether it clearly goes on
@@ -993,6 +996,9 @@ fn take(text: &str, by: Trigger, chat: bool) {
     }
     // "yarın 10'da toplantıyı hatırlat", "listeme süt ekle"; a rule goes before what may be one.
     let wish = agenda::parse(text).filter(|wish| wish.sure() || !does(text));
+    // "Takvimimde yarın ne var?" asks the user's own tool of that name; no reminder is said in it.
+    let tool = || cloud_on() && crate::mcp::named(text);
+    let wish = wish.filter(|wish| !(matches!(wish, agenda::Wish::List(_)) && tool()));
     match wish {
         Some(wish) => plan_ahead(wish, text, by),
         None => known(text, by),
@@ -1099,7 +1105,9 @@ fn unruled(text: &str, why: String, delayed: bool, refused: bool, chat: bool) {
         }
         return ask_whether(text, &meant, action, reply);
     }
-    let talks = way == Way::Talk;
+    // Only the cloud's planner reaches the user's own tools.
+    let tool = !refused && named && cloud_on() && crate::mcp::named(text);
+    let talks = way == Way::Talk && !tool;
     if talks {
         if nyx_talk::closes(text) == Some(nyx_talk::Ending::Quiet) {
             return act(Action::Stop, String::new());
@@ -1116,13 +1124,14 @@ fn unruled(text: &str, why: String, delayed: bool, refused: bool, chat: bool) {
     let ticket = with(|s| {
         s.ticket += 1;
         s.guess = Some((s.ticket, why.clone(), text.to_owned()));
-        s.way = way;
+        s.way = if tool { Way::Models } else { way };
         s.ticket
     });
     let gpu = !island::covered_now() && !game_playing();
     let local = with(|s| s.llm)
         && !(cloud_on() && cloud::complex(text))
         && !delayed
+        && !tool
         && (!talks || guess::possible(text));
     if talks && !local {
         return talk_about(text, ticket);
@@ -1785,10 +1794,12 @@ fn ask_cloud(text: &str, aliases: BTreeMap<String, String>, ticket: u64, may_ask
     !stays && send_cloud(text, aliases, ticket, may_ask)
 }
 
-/// Asks whether the order `text`, which carries something private, may go to the cloud; `false`
-/// when there is nothing to ask.
+/// Asks whether the order `text`, which carries something private, may go to the cloud, or a
+/// sentence of the user's own life that names one of their tools; `false` when there is nothing to
+/// ask.
 fn may_leave(text: &str, why: &str) -> bool {
-    let private = talk::ordered(text) && nyx_talk::secret(text);
+    let private = talk::ordered(text) && nyx_talk::secret(text)
+        || crate::mcp::named(text) && talk::stays(text);
     if !private || !cloud_on() || with(|s| !s.talk || s.window.is_some()) {
         return false;
     }
@@ -1819,6 +1830,44 @@ fn leaves(text: &str, why: String) {
     }
     with(|s| s.guess = None);
     missed(text, &why);
+}
+
+/// Asks whether the cloud may read what the tools of `server` answer in the running task; only a
+/// yes is sent to `answer`.
+pub(crate) fn may_share(server: &str, answer: SyncSender<bool>) {
+    let text = with(|s| {
+        let may_ask = s.dialog.as_ref().is_none_or(|d| d.asked < MAX_QUESTIONS);
+        let (.., text) = s.guess.as_ref().filter(|_| may_ask)?;
+        Some(text.clone())
+    });
+    let Some(text) = text else { return };
+    ask_user(
+        &text,
+        &format!("{server} yanıtı özel olabilir. Buluta göndereyim mi?"),
+    );
+    with(|s| s.share = s.dialog.is_some().then_some(answer));
+}
+
+/// The user's own tools are for what is said to her by name and meant for now.
+fn own_tools(text: &str) -> bool {
+    with(|s| s.window.is_none()) && timer::split(text).is_none()
+}
+
+/// The user's answer to [`may_share`]: a yes or a no lets the task go on, anything else ends it.
+fn shared(text: &str, answer: &SyncSender<bool>) {
+    let agreed = sends(text);
+    end_dialog();
+    if let Some(yes) = agreed {
+        // Fails only when the task no longer waits.
+        let _ = answer.try_send(yes);
+        return show(NyxState::Thinking, "Düşünüyorum…", false);
+    }
+    crate::plan::cancel();
+    if cancels(text) || !text.chars().any(char::is_alphanumeric) {
+        crate::speech::stop();
+        return show(NyxState::Idle, "", false);
+    }
+    respond(text, Trigger::Listen);
 }
 
 /// Whether she talks: while that is off, or its model is not there, no sentence is talk.
@@ -1941,6 +1990,9 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
                 !home && s.dialog.as_ref().is_none_or(|d| d.asked < MAX_QUESTIONS)
             });
             crate::plan::begin(ticket);
+            if own_tools(&text) {
+                crate::mcp::allow(ticket);
+            }
             if cloud::plan(with(|s| s.cloud), &text, ticket, may_ask) {
                 show(NyxState::Thinking, "Planlıyorum…", false);
             } else {
@@ -2057,6 +2109,7 @@ fn end_dialog() {
     with(|s| {
         s.leave = None;
         s.agenda = None;
+        s.share = None;
     });
     // A sentence asked about and not agreed to is logged too, so "Düzelt" can mend it.
     if let Some(dialog) = with(|s| s.dialog.take())
@@ -2292,6 +2345,9 @@ fn follow_up(text: &str) {
         commands_log::answered();
     }
     let text = text.trim();
+    if let Some(answer) = with(|s| s.share.take()) {
+        return shared(text, &answer);
+    }
     // "Faturayı iptal et" names what is meant, and is no wish to end the question.
     if let Some(question) = with(|s| s.agenda.clone())
         && let Some(wish) = agenda::instead(&question, text)
@@ -2922,6 +2978,8 @@ fn downloaded(result: Result<(), String>) {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::mpsc::{self, TryRecvError};
+
     use nyx_voice::llm::End;
 
     use super::*;
@@ -5141,6 +5199,86 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_sentence_that_names_a_tool_of_the_user_goes_to_the_planner() {
+        let sent = |text: &str, by| {
+            talking("Olur.");
+            with_cloud();
+            respond(text, by);
+            talk::tests::run_jobs();
+            (cloud::sent().len(), last_line() == MAY_LEAVE)
+        };
+        let (open, private) = (
+            "Takvimdeki etkinlikleri özetle.",
+            "Takvimimde yarın ne var?",
+        );
+        assert_eq!(sent(private, Trigger::Hotkey), (0, false));
+        crate::mcp::tests::set_up(&["takvim"]);
+        assert_eq!(sent(open, Trigger::Hotkey), (1, false));
+        assert_eq!(sent(private, Trigger::Hotkey), (0, true));
+        follow_up("Evet.");
+        assert_eq!(cloud::sent().len(), 1);
+        // Without the wake word it is talk like any other.
+        talking("Olur.");
+        with_cloud();
+        respond("Bugün çok yoruldum.", Trigger::Wake);
+        talk::tests::run_jobs();
+        for text in [open, private] {
+            if with(|s| s.dialog.as_ref().is_some_and(|d| d.chat)) {
+                goes_on(text);
+                talk::tests::run_jobs();
+            }
+            assert!(cloud::sent().is_empty(), "{text}");
+            assert_ne!(last_line(), MAY_LEAVE, "{text}");
+        }
+        crate::mcp::tests::LIST.set(None);
+        reset();
+    }
+
+    #[test]
+    fn the_answer_of_a_tool_reaches_the_cloud_only_after_a_yes() {
+        for (said, answer) in [
+            ("Evet.", Ok(true)),
+            ("Gönder.", Ok(true)),
+            ("Hayır.", Ok(false)),
+            ("Gönderme.", Ok(false)),
+            ("dur", Err(TryRecvError::Disconnected)),
+            ("Işığı kapat.", Err(TryRecvError::Disconnected)),
+        ] {
+            talking("Olur.");
+            with_cloud();
+            with(|s| s.guess = Some((s.ticket, "?".into(), "takvimde ne var".into())));
+            let (tx, rx) = mpsc::sync_channel(1);
+            may_share("takvim", tx);
+            assert!(last_line().starts_with("takvim yanıtı özel olabilir"));
+            assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+            follow_up(said);
+            assert_eq!(rx.try_recv(), answer, "{said}");
+            assert!(with(|s| s.dialog.is_none() && s.share.is_none()));
+        }
+        // Nothing said is a no, and so is a task that ended meanwhile.
+        let (tx, rx) = mpsc::sync_channel(1);
+        with(|s| s.guess = Some((s.ticket, "?".into(), "takvimde ne var".into())));
+        may_share("takvim", tx);
+        end_dialog();
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Disconnected));
+        let (tx, rx) = mpsc::sync_channel(1);
+        with(|s| s.guess = None);
+        may_share("takvim", tx);
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Disconnected));
+        reset();
+    }
+
+    #[test]
+    fn a_task_gets_the_user_s_tools_only_by_name_and_for_now() {
+        reset();
+        assert!(own_tools("takvimde yarın ne var"));
+        assert!(!own_tools("10 dakika sonra takvime toplantı ekle"));
+        with(|s| s.window = Some(true));
+        assert!(!own_tools("takvimde yarın ne var"));
+        reset();
+    }
+
+    #[test]
     fn speech_that_is_not_hers_gets_no_answer_and_no_look_up() {
         talking("Sen nasılsın?");
         with_cloud();
@@ -5265,6 +5403,35 @@ pub(crate) mod tests {
         listening();
         follow_up("12 çarpı 7 kaç eder?");
         assert_eq!(last_line(), "84 eder.");
+        reset();
+    }
+
+    #[test]
+    fn a_reminder_reaches_no_tool_and_no_planner() {
+        talking("Olur.");
+        with_cloud();
+        crate::mcp::tests::set_up(&["takvim", "liste"]);
+        agenda::tests::set_clock(agenda::tests::at(0, 15, 0));
+        for text in [
+            "Yarın 14:00'te takvimdeki toplantıyı hatırlat.",
+            "Yarın takvimi hatırlat.",
+            "Listeme takvim almayı ekle.",
+            "Listemde ne var?",
+            "Hatırlatıcılarım neler?",
+            "Takvim hatırlatıcısını iptal et.",
+        ] {
+            respond(text, Trigger::Wake);
+            assert_ne!(last_line(), MAY_LEAVE, "{text}");
+        }
+        for answer in ["Takvimdeki toplantıyı.", "Takvimi iptal et."] {
+            respond("Yarın 16:00'da hatırlat.", Trigger::Wake);
+            listening();
+            follow_up(answer);
+            assert!(last_line().starts_with("Tamam, yarın"), "{}", last_line());
+        }
+        talk::tests::run_jobs();
+        assert!(cloud::sent().is_empty() && cloud::sent_turns().is_empty());
+        crate::mcp::tests::LIST.set(None);
         reset();
     }
 

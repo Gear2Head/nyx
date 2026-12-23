@@ -96,6 +96,12 @@ pub const SHEET: Shape = Shape {
     radius: 24.0,
 };
 
+/// The sheet with room for all that one of the user's own tools is sent.
+pub const SHEET_TALL: Shape = Shape {
+    height: 204.0,
+    ..SHEET
+};
+
 /// The panel with the system details open under it.
 pub const PANEL_TALL: Shape = Shape {
     height: 204.0,

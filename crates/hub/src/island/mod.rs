@@ -57,7 +57,7 @@ use mixer::App;
 use rest::Rest;
 use spring::{
     COMPACT, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, SHEET,
-    Shape, VOICE,
+    SHEET_TALL, Shape, VOICE,
 };
 use system::Sampler;
 use typing::Typing;
@@ -476,10 +476,12 @@ fn bind(window: &IslandWindow) {
     island.on_ask_press(|| match ASKER.get() {
         Asker::Kubra => crate::kubra::press(),
         Asker::Screen => crate::screen::press(),
+        Asker::Tools => crate::mcp::press(),
     });
     island.on_ask_release(|| match ASKER.get() {
         Asker::Kubra => crate::kubra::release(),
         Asker::Screen => crate::screen::release(),
+        Asker::Tools => crate::mcp::release(),
     });
     island.on_ask_cancel(|| ask_cancel("İptal"));
 }
@@ -597,7 +599,7 @@ fn view(live: &Live) -> IslandState {
     }
 }
 
-/// The view's shape; `tall` is the panel with its system details.
+/// The view's shape; `tall` is the panel with its system details, or the sheet with a whole call.
 fn shape(view: IslandState, tall: bool) -> Shape {
     match view {
         IslandState::Music => MUSIC,
@@ -605,6 +607,7 @@ fn shape(view: IslandState, tall: bool) -> Shape {
         IslandState::Peek => PEEK,
         IslandState::Live => VOICE,
         IslandState::Hud => HUD,
+        IslandState::Sheet if tall => SHEET_TALL,
         IslandState::Sheet => SHEET,
         IslandState::Panel if tall => PANEL_TALL,
         IslandState::Panel => PANEL,
@@ -614,7 +617,11 @@ fn shape(view: IslandState, tall: bool) -> Shape {
 
 /// The shape `view` takes with what it shows now: the voice pill is as tall as its text.
 fn wanted(live: &Live, view: IslandState) -> Shape {
-    let tall = view == IslandState::Panel && live.tall.get();
+    let tall = match view {
+        IslandState::Panel => live.tall.get(),
+        IslandState::Sheet => ASKER.get() == Asker::Tools,
+        _ => false,
+    };
     let mut shape = shape(view, tall);
     if view == IslandState::Live {
         shape.height = live.window.get_pill_height();
@@ -677,6 +684,7 @@ fn on_event(event: Event) -> bool {
             Event::Key(key) => match ASKER.get() {
                 Asker::Kubra => crate::kubra::key(key),
                 Asker::Screen => crate::screen::key(key),
+                Asker::Tools => crate::mcp::key(key),
             },
             Event::Display => {
                 ask_cancel("ekran değişti");
@@ -1440,6 +1448,8 @@ pub fn voice(state: NyxState, line: &str) {
 pub enum Asker {
     Kubra,
     Screen,
+    /// One of the user's own tools.
+    Tools,
 }
 
 thread_local! {
@@ -1450,6 +1460,7 @@ fn ask_cancel(why: &str) {
     match ASKER.get() {
         Asker::Kubra => crate::kubra::cancel(why),
         Asker::Screen => crate::screen::cancel(why),
+        Asker::Tools => crate::mcp::cancel(),
     }
 }
 
@@ -1463,6 +1474,11 @@ pub fn sheet(text: &str, countdown: bool) -> bool {
 /// Shows the screen agent's approval sheet with `text`; `false` as for [`sheet`].
 pub fn screen_sheet(text: &str) -> bool {
     ask(text, false, Asker::Screen)
+}
+
+/// Shows the approval sheet for a call of one of the user's own tools; `false` as for [`sheet`].
+pub fn tool_sheet(text: &str) -> bool {
+    ask(text, false, Asker::Tools)
 }
 
 fn ask(text: &str, countdown: bool, asker: Asker) -> bool {
@@ -1485,9 +1501,11 @@ fn ask(text: &str, countdown: bool, asker: Asker) -> bool {
         match asker {
             Asker::Kubra => "KÜBRA · ONAY",
             Asker::Screen => "EKRAN · ONAY",
+            Asker::Tools => "ARAÇ · ONAY",
         }
         .into(),
     );
+    island.set_ask_tall(asker == Asker::Tools);
     island.set_ask_countdown(countdown);
     island.set_ask_held(0.0);
     island.set_ask_focus(0);

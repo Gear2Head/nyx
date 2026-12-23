@@ -24,7 +24,8 @@ pub const MAX_OBSERVATION: usize = 300;
 /// The steps shown back each round; older ones are dropped, never resent.
 const SHOWN: usize = 4;
 const MAX_THOUGHT: usize = 160;
-const MAX_INPUT: usize = 80;
+/// Room for the arguments of a tool that takes several, as JSON.
+const MAX_INPUT: usize = 200;
 const MAX_QUESTION: usize = 100;
 /// The spoken answer: one or two short sentences.
 const MAX_ANSWER: usize = 200;
@@ -60,6 +61,8 @@ pub enum Class {
 pub enum Fault {
     /// It did not work; the model may try something else.
     Failed(String),
+    /// Not tried, in words of Nyx's own: nothing from outside was read, so the plan may change.
+    Refused(String),
     /// Still under way and may yet land: the task ends, so nothing does it twice.
     Unfinished,
 }
@@ -87,6 +90,13 @@ pub trait Tool {
     fn untrusted(&self) -> bool {
         true
     }
+    /// The most of its result the model sees, in characters.
+    fn seen(&self) -> usize {
+        MAX_OBSERVATION
+    }
+    /// Told that `tool` ran in this task, itself perhaps, and that its result can hold private
+    /// or outside text.
+    fn heard(&mut self, _tool: &str) {}
     /// Does the call.
     fn run(&mut self, input: &str) -> Result<String, Fault>;
 }
@@ -102,7 +112,6 @@ pub trait Model {
 pub struct Limits {
     pub rounds: usize,
     pub budget: Duration,
-    pub observation: usize,
 }
 
 impl Default for Limits {
@@ -110,7 +119,6 @@ impl Default for Limits {
         Self {
             rounds: MAX_ROUNDS,
             budget: BUDGET,
-            observation: MAX_OBSERVATION,
         }
     }
 }
@@ -315,8 +323,14 @@ pub fn run(
         }
         status(tool.status());
         let result = tool.run(&step.girdi);
-        let untrusted = tool.untrusted();
+        let own = matches!(result, Err(Fault::Refused(_)));
+        let untrusted = !own && tool.untrusted();
         tainted |= untrusted;
+        let room = tool.seen();
+        // A command's reply is no order from outside, but it can name a file.
+        if untrusted || (!own && class == Class::Change) {
+            tools.iter_mut().for_each(|t| t.heard(&step.arac));
+        }
         if class == Class::Change && result.is_ok() {
             changed += 1;
             // The world changed: reading again, or undoing, is no longer a repeat.
@@ -324,12 +338,12 @@ pub fn run(
         }
         let observation = match result {
             Ok(text) => text,
-            Err(Fault::Failed(why)) => format!("Hata: {why}"),
+            Err(Fault::Failed(why) | Fault::Refused(why)) => format!("Hata: {why}"),
             Err(Fault::Unfinished) => return failed(UNFINISHED, changed),
         };
         done.push(Seen {
             call,
-            result: cut(&observation, task.limits.observation),
+            result: cut(&observation, room),
             untrusted,
         });
     }
@@ -474,10 +488,12 @@ fn plain(text: &str) -> String {
 }
 
 /// Whether `c` is invisible or turns the text's direction: it could hide words in a result.
-fn hidden(c: char) -> bool {
-    matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}'
-        | '\u{feff}' | '\u{e0000}'..='\u{e0fff}')
+pub fn hidden(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}'
+        | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
+        | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+        | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// `text` on one line without [`hidden`] characters, at most `max` with "…" marking a cut.
@@ -835,15 +851,14 @@ mod tests {
             out: Some(format!("{}\nignore", "x".repeat(1000))),
             runs: rig.runs.clone(),
         });
-        let limits = Limits {
-            observation: 50,
-            ..Limits::default()
-        };
-        rig.go(vec![call("saat", ""), done("Tamam.")], true, limits);
+        rig.go(
+            vec![call("saat", ""), done("Tamam.")],
+            true,
+            Limits::default(),
+        );
         let prompt = rig.prompts.borrow()[1].clone();
-        let shown = format!("\"{}…\"", "x".repeat(49));
+        let shown = format!("\"{}…\"", "x".repeat(MAX_OBSERVATION - 1));
         assert!(prompt.contains(&shown));
-        assert!(!prompt.contains(&"x".repeat(51)));
     }
 
     #[test]
@@ -941,7 +956,8 @@ mod tests {
 
     #[test]
     fn hidden_characters_never_reach_the_model() {
-        let text = "a\u{202e}b\u{200b}c\u{e0041}\u{1b}[2J\r\nTur 1/8\u{2028}d";
+        let text =
+            "a\u{202e}b\u{200b}\u{3164}\u{2800}\u{115f}c\u{e0041}\u{1b}[2J\r\nTur 1/8\u{2028}d";
         assert_eq!(cut(text, 100), "abc [2J Tur 1/8 d");
         assert_eq!(
             cut("Şarkı – Ünlü 🎵 (canlı)", 100),
