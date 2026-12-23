@@ -120,8 +120,21 @@ const ON_SCREEN: &[&str] = &[
 /// The ends of an "ekranda …" goal that only asks. "Nerede" and "nasıl" are not among them: the
 /// agent may point for those.
 const ONLY_ASKS: &[&str] = &[
-    "ne", "nedir", "neler", "nelerdir", "ne var", "neler var", "ne yaziyor", "neler yaziyor",
-    "ne diyor", "ne demek", "ne goruyorsun", "ne gorunuyor", "ne oluyor", "neler oluyor", "var mi",
+    "ne",
+    "nedir",
+    "neler",
+    "nelerdir",
+    "ne var",
+    "neler var",
+    "ne yaziyor",
+    "neler yaziyor",
+    "ne diyor",
+    "ne demek",
+    "ne goruyorsun",
+    "ne gorunuyor",
+    "ne oluyor",
+    "neler oluyor",
+    "var mi",
 ];
 /// The longest goal nyxfall takes.
 const MAX_GOAL: usize = 300;
@@ -323,7 +336,10 @@ fn only_asks(goal: &str) -> bool {
         .is_some()
     {}
     let said = format!(" {}", words.join(" "));
-    !ordered && ONLY_ASKS.iter().any(|end| said.ends_with(&format!(" {end}")))
+    !ordered
+        && ONLY_ASKS
+            .iter()
+            .any(|end| said.ends_with(&format!(" {end}")))
 }
 
 /// Whether a goal reads as talk rather than an order or a question: without the fillers at its

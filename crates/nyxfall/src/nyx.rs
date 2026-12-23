@@ -121,7 +121,10 @@ pub fn serve(owner: Option<u32>) -> Result<(), String> {
                     if !BUSY.load(Ordering::SeqCst) {
                         overlay::arm();
                     }
-                    if goals.try_send((goal.trim().to_owned(), model, look)).is_err() {
+                    if goals
+                        .try_send((goal.trim().to_owned(), model, look))
+                        .is_err()
+                    {
                         emit(&Out::Note {
                             text: "Bir hedef zaten çalışıyor; yenisi alınmadı.",
                         });

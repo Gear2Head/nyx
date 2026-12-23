@@ -78,6 +78,13 @@ const MAY_LEAVE: &str = "Bu özel görünüyor. Buluta göndereyim mi?";
 const NEEDS_NAME: &str = "Bunun için önce adımı söyle.";
 /// Said while the model that talks loads.
 const WAKING: &str = "Sohbet modelim açılıyor, birkaç saniye bekle.";
+const NO_MODEL: &str = "Yapay zekâ yok; serbest cümleler için Modelleri indir.";
+const NO_LANGUAGE: &str = "O dile çeviremiyorum; İngilizce, Almanca, Fransızca, İspanyolca, \
+İtalyanca ve Türkçe var.";
+const WHAT_TO_TRANSLATE: &str = "Neyi çevireyim?";
+const TOO_LONG: &str = "Bu çeviri için çok uzun.";
+/// How long what was said stays what "bunu çevir" means.
+const LAST_FRESH: Duration = Duration::from_secs(2 * 60);
 /// Said while the cloud looks up a question of a talk.
 const LOOKING: &str = "Bir bakayım.";
 /// Cut sentences remembered for a command or task of theirs that still runs.
@@ -207,6 +214,11 @@ struct Speech {
     choice: Option<paths::Choice>,
     /// The open question is about a reminder or the to-do list; answered here as well.
     agenda: Option<agenda::Question>,
+    /// The open question asks what to translate into this language.
+    translating: Option<nyx_talk::Language>,
+    /// What "bunu çevir" points at: the latest answer to a question, or what was just translated.
+    /// Any other sentence drops it.
+    last: Option<(String, Instant)>,
     /// Talk about what is no command is on in the settings.
     talk: bool,
     /// The model that talks is there.
@@ -988,9 +1000,13 @@ fn take(text: &str, by: Trigger, chat: bool) {
     // A real sentence ends a task of several steps; noise does not.
     crate::plan::cancel();
     island::said(text);
+    let last = with(|s| s.last.take());
     if chat {
         let learned = commands_log::learned(text);
         let text = learned.as_deref().unwrap_or(text);
+        if let Some(wish) = nyx_talk::translation(text) {
+            return translate(text, wish, last);
+        }
         if in_window(text) {
             return;
         }
@@ -1027,6 +1043,10 @@ fn take(text: &str, by: Trigger, chat: bool) {
     // What the user wrote for the same words with "Düzelt" is taken as said from here on.
     let learned = commands_log::learned(text);
     let text = learned.as_deref().unwrap_or(text);
+    // "… ingilizceye çevir" stays on this PC; before the rules, as what is translated may read as one.
+    if let Some(wish) = nyx_talk::translation(text) {
+        return translate(text, wish, last);
+    }
     // "uyarıları kapat" and the daily briefing, answered without a model.
     if let Some(outcome) = watched(text) {
         return shown(outcome);
@@ -1039,6 +1059,49 @@ fn take(text: &str, by: Trigger, chat: bool) {
     match wish {
         Some(wish) => plan_ahead(wish, text, by),
         None => known(text, by),
+    }
+}
+
+/// Has the local model translate what `text` asks for, or says why not. The cloud gets none of it,
+/// and the translation is neither logged nor remembered.
+fn translate(text: &str, wish: nyx_talk::Translation, last: Option<(String, Instant)>) {
+    outdate();
+    keep(Role::User, text);
+    let Some(to) = wish.to else {
+        return missed(text, NO_LANGUAGE);
+    };
+    let (on, brain) = with(|s| (s.talk, s.brain));
+    if !brain {
+        return missed(text, NO_MODEL);
+    }
+    if !on {
+        return missed(text, talk::CANNOT);
+    }
+    let before = last.filter(|(_, at)| at.elapsed() < LAST_FRESH);
+    match wish.text.or_else(|| before.map(|(said, _)| said)) {
+        Some(source) => render(text, source, to),
+        None => {
+            log_talk(text, Tier::Qwen);
+            ask_here(WHAT_TO_TRANSLATE, |s| s.translating = Some(to));
+        }
+    }
+}
+
+/// Puts `source` into `to` for the sentence `text`.
+fn render(text: &str, source: String, to: nyx_talk::Language) {
+    if source.chars().count() > nyx_talk::MAX_SOURCE {
+        return missed(text, TOO_LONG);
+    }
+    let ticket = with(|s| {
+        s.ticket += 1;
+        s.guess = Some((s.ticket, String::new(), text.to_owned()));
+        s.last = Some((source.clone(), Instant::now()));
+        s.ticket
+    });
+    show(NyxState::Thinking, "Çeviriyorum…", false);
+    let gpu = !island::covered_now() && !game_playing();
+    if !talk::translate(&source, to, gpu, ticket) {
+        talked(ticket, Said::Untranslated(talk::CANNOT, None));
     }
 }
 
@@ -1268,6 +1331,9 @@ pub(crate) fn talked(ticket: u64, said: Said) {
             keep_meant(&text, &why);
             log_talk(&text, Tier::Qwen);
             keep(Role::Nyx, &answer);
+            if cloud::asks(&text) || talk::tells(&text) {
+                with(|s| s.last = Some((answer.clone(), Instant::now())));
+            }
             // Its sentences are being spoken already.
             put(NyxState::Happy, &answer, true);
             listen_on(&text, &answer);
@@ -1299,6 +1365,18 @@ pub(crate) fn talked(ticket: u64, said: Said) {
             act(action, "Tamam.".to_owned());
         }
         Said::Cloud(turns) => look_up(ticket, &text, &why, turns),
+        // Shown and spoken, never kept: the sentence may have been private.
+        Said::Translated(line) => {
+            log_talk(&text, Tier::Qwen);
+            show(NyxState::Happy, &line, true);
+            listen_on(&text, &line);
+        }
+        Said::Untranslated(line, error) => {
+            if let Some(error) = error {
+                noted(format!("Çeviri: {error}"));
+            }
+            missed(&text, line);
+        }
         Said::Cancelled => {
             // What cancelled it may be on show already.
             let hers = match mood() {
@@ -1314,7 +1392,7 @@ pub(crate) fn talked(ticket: u64, said: Said) {
         Said::Failed(error) => {
             noted(format!("Sohbet: {error}"));
             if so_far.is_empty() {
-                return cannot_talk(ticket, &text, &why, "Sohbet edemedim; nedeni ayarlarda.");
+                return cannot_talk(ticket, &text, &why, talk::CANNOT);
             }
             // What she said until then stands.
             keep_meant(&text, &why);
@@ -1424,7 +1502,9 @@ fn go_on(text: &str) {
     let clear = agrees(text).is_some()
         || (short && question.trim_end().ends_with('?'))
         || nyx_talk::follows(text, &question);
-    if named.is_none() && !clear && !nyx_talk::meant(text) && !talk::tells(text) {
+    let wanted =
+        nyx_talk::meant(text) || talk::tells(text) || nyx_talk::translation(text).is_some();
+    if named.is_none() && !clear && !wanted {
         return show(NyxState::Idle, "", false);
     }
     // "kedi1234" is a password only beside "Şifren neydi?": not kept or logged.
@@ -2019,6 +2099,7 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
         }
         // The answer itself is not logged, only that the cloud answered.
         Ok(Some(cloud::Help::Answer(answer))) => {
+            with(|s| s.last = Some((answer.clone(), Instant::now())));
             if with(|s| s.looking == Some(ticket)) {
                 answered(&text, &why, &answer, tier);
                 return listen_on(&text, &answer);
@@ -2170,6 +2251,7 @@ fn end_dialog() {
     with(|s| {
         s.leave = None;
         s.agenda = None;
+        s.translating = None;
         s.share = None;
     });
     // A sentence asked about and not agreed to is logged too, so "Düzelt" can mend it.
@@ -2297,6 +2379,7 @@ fn ask_here(question: &str, keep: impl FnOnce(&mut Speech)) {
         s.dialog = next_dialog(s.dialog.take(), "");
         s.choice = None;
         s.agenda = None;
+        s.translating = None;
         if s.dialog.is_some() {
             keep(s);
         }
@@ -2391,6 +2474,7 @@ fn orders(text: &str) -> bool {
         || memory::parse(text).is_some()
         || crate::screen::goal(text).is_some()
         || crate::screen::question(text)
+        || nyx_talk::translation(text).is_some()
         || site::heard(text, &sites()).is_some()
         || paths::heard(text).is_some()
 }
@@ -2423,6 +2507,13 @@ fn follow_up(text: &str) {
         crate::speech::stop();
         end_dialog();
         return show(NyxState::Idle, "", false);
+    }
+    // Whatever it says is the text, never a command.
+    if let Some(to) = with(|s| s.translating.take()) {
+        end_dialog();
+        island::said(text);
+        keep(Role::User, text);
+        return render(text, text.to_owned(), to);
     }
     // "uyarıları kapat" is no answer to anything she asks.
     if let Some(outcome) = watched(text) {
@@ -4748,6 +4839,173 @@ pub(crate) mod tests {
         cloud::fake();
         cloud::sent_turns();
         with(|s| s.cloud = cloud::Provider::Claude);
+    }
+
+    #[test]
+    fn a_translation_is_the_local_models_alone() {
+        talking("Good morning.");
+        with_cloud();
+        gate::ran();
+        respond("günaydın ingilizce ne demek", Trigger::Wake);
+        assert_eq!(talk::tests::run_jobs(), 1);
+        assert_eq!(last_line(), "Good morning.");
+        assert!(cloud::sent().is_empty());
+        assert_eq!(
+            commands_log::recorded(),
+            [("günaydın ingilizce ne demek".to_owned(), Tier::Qwen)]
+        );
+        // "Bunu" is what was just translated, also without the wake word.
+        goes_on("bunu almancaya çevir");
+        assert_eq!(talk::tests::run_jobs(), 1);
+        // "Bunu" is also the answer she just gave.
+        respond("bana bir fıkra anlat", Trigger::Wake);
+        talk::tests::run_jobs();
+        respond("bunu ingilizceye çevir", Trigger::Wake);
+        assert_eq!(talk::tests::run_jobs(), 1);
+        // With nothing before it she asks, and the answer is the text, not a command.
+        respond("saat kaç", Trigger::Wake);
+        respond("bunu ingilizceye çevir", Trigger::Wake);
+        assert_eq!(talk::tests::run_jobs(), 0);
+        assert_eq!(last_line(), WHAT_TO_TRANSLATE);
+        follow_up("ışığı kapat");
+        assert_eq!(talk::tests::run_jobs(), 1);
+        assert_eq!(last_line(), "Good morning.");
+        respond("bunu rusçaya çevir", Trigger::Wake);
+        assert_eq!(last_line(), NO_LANGUAGE);
+        for (on, brain, line) in [(false, true, talk::CANNOT), (true, false, NO_MODEL)] {
+            with(|s| (s.talk, s.brain) = (on, brain));
+            respond("günaydın ingilizce ne demek", Trigger::Wake);
+            assert_eq!(talk::tests::run_jobs(), 0);
+            assert_eq!(last_line(), line);
+        }
+        assert!(cloud::sent().is_empty());
+        assert_eq!(gate::ran(), [Action::Time], "only the clock was asked");
+        reset();
+    }
+
+    #[test]
+    fn what_is_not_a_translation_is_not_sent_to_be_one() {
+        talking("Olmaz.");
+        for text in ["ışığı maviye çevir", "100 doları liraya çevir", "saat kaç"] {
+            respond(text, Trigger::Wake);
+            assert_eq!(talk::tests::run_jobs(), 0, "{text}");
+            assert_ne!(last_line(), "Çeviriyorum…", "{text}");
+        }
+        reset();
+    }
+
+    #[test]
+    fn a_screen_question_leaves_the_running_task_alone() {
+        talking("Olmaz.");
+        with_cloud();
+        crate::screen::run_for_test(true);
+        for text in ["bu hata ne", "ekranda ne yazıyor"] {
+            respond(text, Trigger::Wake);
+            // A redirect would have found no child and said so.
+            assert_eq!(last_line(), "Ekranda zaten bir iş sürüyor.", "{text}");
+        }
+        assert_eq!(talk::tests::run_jobs(), 0);
+        assert!(cloud::sent().is_empty());
+        assert!(commands_log::recorded().is_empty());
+        crate::screen::run_for_test(false);
+        reset();
+    }
+
+    #[test]
+    fn screen_questions_are_told_apart_in_the_order_of_a_sentence() {
+        let said = |text: &str| {
+            talking("Olmaz.");
+            crate::screen::run_for_test(true);
+            respond(text, Trigger::Wake);
+            let busy = SHOWN
+                .take()
+                .iter()
+                .any(|l| l == "Ekranda zaten bir iş sürüyor.");
+            crate::screen::run_for_test(false);
+            busy
+        };
+        for text in [
+            "bu hata ne",
+            "bu hata ne demek",
+            "bu hatayı açıkla",
+            "şu hata neden çıktı",
+            "bu uyarı ne diyor",
+            "bu pencere ne",
+            "ekranımda ne var",
+            "ekranı oku",
+            "şu an ekranda ne yazıyor",
+            "Nyx, bana bu hatayı açıklar mısın",
+            "acaba bu uyarı ne ya",
+            "ekrandaki hata ne",
+        ] {
+            assert!(said(text), "{text}");
+        }
+        for text in [
+            "bu ne demek",
+            "bu ne",
+            "hata bende",
+            "bu hatayı bir daha yapma",
+            "hata yaptım",
+            "bu şarkı ne",
+            "ne hatası",
+            "ışıkta hata ne",
+            "hata ne",
+            "bu yazı ne",
+            "ekranı kilitle",
+            "saat kaç",
+        ] {
+            assert!(!said(text), "{text}");
+        }
+        reset();
+    }
+
+    #[test]
+    fn translations_are_told_apart_in_the_order_of_a_sentence() {
+        let translated = |text: &str| {
+            let asked = std::rc::Rc::new(std::cell::Cell::new(false));
+            let seen = asked.clone();
+            talking_with(move |body, on_text| {
+                seen.set(seen.get() || body.contains("You are a translator"));
+                on_text("Tamam.");
+                Ok(End::Done)
+            });
+            respond(text, Trigger::Wake);
+            talk::tests::run_jobs();
+            asked.get()
+        };
+        for text in [
+            "günaydın ingilizce ne demek",
+            "şunu ingilizceye çevir: yarın gelemem",
+            "yarın gelememi almancaya çevir",
+            "teşekkürler fransızcada nasıl denir",
+            "iyi geceler ispanyolcası ne",
+            "ingilizce iyi geceler nasıl denir",
+            "apple'ın türkçesi ne",
+            "köpek italyancada ne demek",
+            "yarın toplantım var ingilizceye çevir",
+            "ışığı kapat cümlesini ingilizceye çevir",
+            "saat kaç ingilizcede nasıl denir",
+            "hava nasıl almanca nasıl denir",
+        ] {
+            assert!(translated(text), "{text}");
+        }
+        for text in [
+            "ışığı maviye çevir",
+            "sesi çevir",
+            "sayfayı çevir",
+            "100 doları liraya çevir",
+            "sayfayı ingilizceye çevir",
+            "bu ne demek",
+            "ingilizce ne demek",
+            "bu şarkı ingilizce mi",
+            "türkçe müzik çal",
+            "ingilizcem nasıl",
+            "dün bunu ingilizceye çevirdim",
+            "ingilizce konuşalım",
+        ] {
+            assert!(!translated(text), "{text}");
+        }
+        reset();
     }
 
     /// The user goes on after her answer, without the wake word.

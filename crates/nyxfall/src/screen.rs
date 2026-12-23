@@ -336,7 +336,10 @@ mod tests {
         assert_eq!(schema["required"], json!(["action", "answer"]));
         assert_eq!(schema["additionalProperties"], false);
         assert!(schema.get("anyOf").is_none());
-        assert_eq!(value["messages"][1]["content"][0]["text"], "Question: bu hata ne");
+        assert_eq!(
+            value["messages"][1]["content"][0]["text"],
+            "Question: bu hata ne"
+        );
     }
 
     #[test]

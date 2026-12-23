@@ -11,6 +11,7 @@ mod persona;
 mod route;
 mod sentence;
 mod small;
+mod translate;
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -27,6 +28,7 @@ pub use dialogue::Facts;
 pub use persona::{CHARACTER, TAGS, Tag};
 pub use route::{about_pc, deed, follows, life, meant, plans, secret, simple, states, worldly};
 pub use small::{Ending, Reactions, closes, command_reply, ends};
+pub use translate::{Language, MAX_SOURCE, Translation, translate_body, translation};
 
 /// A model file under Nyx's `models` folder and how it is loaded. A context under 3072 tokens is too
 /// small for the prompt with [`Config::history`] at its default.
