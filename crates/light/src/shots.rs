@@ -399,7 +399,7 @@ fn every_page_is_drawn() {
     App::stop().unwrap();
 }
 
-/// The Hub, Asistan and Medya pages, empty and then filled as Rust fills them.
+/// The Hub, Asistan, Medya and Ayarlar pages, empty and then filled as Rust fills them.
 fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
     use slint::{ModelRc, SharedString, VecModel};
 
@@ -469,11 +469,17 @@ fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
             Vec::new()
         };
         h.set_playlists(ModelRc::new(VecModel::from(lists)));
+        // The same hour twice, so the note about it is drawn.
+        h.set_alerts(full);
+        h.set_quiet(full);
+        h.set_quiet_from(8);
+        h.set_quiet_to(8);
+        h.set_alerts_per_day(4);
     };
     camera.size(1080, 1400);
     for (state, full) in [("bos", false), ("dolu", true)] {
         fill(full);
-        for (page, name) in [(0, "hub"), (2, "asistan"), (3, "medya")] {
+        for (page, name) in [(0, "hub"), (2, "asistan"), (3, "medya"), (6, "ayarlar")] {
             h.set_page(page);
             camera.save(&format!("{name}-{state}-{theme}"));
         }

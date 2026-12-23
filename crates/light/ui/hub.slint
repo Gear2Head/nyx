@@ -906,6 +906,7 @@ export component AppWindow inherits Window {
                     moved(v) => { Hub.quiet-to = round(v); }
                     released => { Hub.set-alert-limits(Hub.quiet-from, Hub.quiet-to, Hub.alerts-per-day); }
                 }
+                if Hub.alerts && Hub.quiet && Hub.quiet-from == Hub.quiet-to: Note { text: "Başlangıç ve bitiş aynı: sessiz saat yok."; }
                 if Hub.alerts: Slider {
                     label: "Günde en çok";
                     value: Hub.alerts-per-day;
