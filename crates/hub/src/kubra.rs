@@ -847,6 +847,18 @@ pub fn enable_for_test(on: bool) {
     });
 }
 
+/// Kübra about to do `action`, for tests elsewhere in the hub.
+#[cfg(test)]
+pub fn count_down_for_test(action: Action) {
+    let plan = nyx_kubra::plan(action, None).unwrap();
+    with(|s| {
+        s.stage = Stage::Countdown {
+            plan,
+            start: Instant::now(),
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

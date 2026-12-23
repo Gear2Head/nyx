@@ -782,18 +782,23 @@ fn heard(generation: u64, event: Event) {
                 true,
             );
         }
-        Event::Wake { word, .. } => {
+        Event::Wake { word, over, .. } => {
+            if over {
+                cut_off();
+            }
             // Only Kübra's name may still be Nyx's own echo; the engine has told "Nyx" from it.
             let kubra = word == WakeWord::Kubra;
             let echo = kubra && crate::speech::speaking();
             with(|s| s.kubra = kubra && !echo);
             wake(echo);
         }
-        // "Dur" over her voice does what it does after the wake word, but is no answer to Kübra.
+        // "Dur" over her voice does what it does after the wake word, but is no code for Kübra.
         Event::Hush => {
-            crate::speech::stop();
+            cut_off();
             if !crate::kubra::wants_speech() {
                 respond("dur", Trigger::Wake);
+            } else if crate::kubra::listening_line().is_none() {
+                crate::kubra::spoken("dur".to_owned());
             }
         }
         Event::State(state) => {
@@ -917,6 +922,15 @@ fn heard(generation: u64, event: Event) {
             }
         }
     }
+}
+
+/// The user cut her off: neither the rest of what she says nor what she was still finding out is
+/// said into what comes next.
+fn cut_off() {
+    talk::cancel();
+    crate::plan::cancel();
+    crate::speech::stop();
+    outdate();
 }
 
 /// A wake word that is an `echo` of Nyx's own voice has its command dropped. The hotkey and the
@@ -3130,6 +3144,7 @@ mod tests {
                 word: WakeWord::Kubra,
                 confidence: 1.0,
                 at: std::time::Instant::now(),
+                over: false,
             },
         );
         assert_eq!(mood(), Some(NyxState::Error));
@@ -3248,6 +3263,7 @@ mod tests {
                 word: WakeWord::Kubra,
                 confidence: 1.0,
                 at: std::time::Instant::now(),
+                over: false,
             },
         );
         heard(4, Event::State(State::Listening));
@@ -3319,6 +3335,7 @@ mod tests {
                 word: WakeWord::Kubra,
                 confidence: 1.0,
                 at: std::time::Instant::now(),
+                over: false,
             },
         );
         heard(6, Event::State(State::Listening));
@@ -3361,6 +3378,7 @@ mod tests {
                 word: WakeWord::Kubra,
                 confidence: 1.0,
                 at: std::time::Instant::now(),
+                over: false,
             },
         );
         heard(6, Event::State(State::Listening));
@@ -3607,6 +3625,7 @@ mod tests {
                 word: WakeWord::Nyx,
                 confidence: 1.0,
                 at: Instant::now(),
+                over: true,
             },
         );
         assert!(over(), "no listen cuts the command");
@@ -3631,6 +3650,7 @@ mod tests {
                             word: WakeWord::Nyx,
                             confidence: 1.0,
                             at: Instant::now(),
+                            over: true,
                         },
                     );
                     heard(generation, Event::State(State::Listening));
@@ -3650,6 +3670,62 @@ mod tests {
             assert!(with(|s| s.dialog.is_none()), "nothing listens on");
             reset();
         }
+    }
+
+    #[test]
+    fn what_she_looks_up_is_not_said_after_she_is_cut() {
+        for called in [false, true] {
+            talking("Olmaz.");
+            with_cloud();
+            respond("Einstein kim?", Trigger::Wake);
+            talk::tests::run_jobs();
+            assert_eq!(last_line(), LOOKING);
+            let (ticket, generation) = with(|s| (s.ticket, s.generation));
+            // "Dur" is the screen task's then, which knows nothing of the answer.
+            crate::screen::run_for_test(!called);
+            if called {
+                heard(
+                    generation,
+                    Event::Wake {
+                        word: WakeWord::Nyx,
+                        confidence: 1.0,
+                        at: Instant::now(),
+                        over: true,
+                    },
+                );
+                heard(generation, Event::State(State::Listening));
+            } else {
+                heard(generation, Event::Hush);
+            }
+            SHOWN.take();
+            helped(ticket, Ok(Some(cloud::Help::Answer("Bir fizikçi.".into()))));
+            finish(ticket, Ok("Bir fizikçi.".into()));
+            assert_eq!(SHOWN.take(), [""; 0], "called: {called}");
+            crate::screen::run_for_test(false);
+            reset();
+        }
+    }
+
+    #[test]
+    fn dur_over_her_voice_stops_a_screen_task_or_kubra() {
+        reset();
+        with(|s| {
+            s.on = true;
+            s.generation = 1;
+        });
+        crate::screen::run_for_test(true);
+        SHOWN.take();
+        heard(1, Event::Hush);
+        // Without a child to tell, the task ends at once.
+        assert_eq!(SHOWN.take(), ["Ekran ajanına ulaşılamadı."]);
+        crate::screen::run_for_test(false);
+
+        crate::kubra::count_down_for_test(nyx_kubra::Action::Lock);
+        heard(1, Event::Hush);
+        assert!(!crate::kubra::wants_speech(), "nothing counts down");
+        assert_eq!(SHOWN.take(), ["İptal edildi."]);
+        crate::kubra::enable_for_test(false);
+        reset();
     }
 
     #[test]

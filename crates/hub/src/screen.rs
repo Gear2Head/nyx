@@ -742,6 +742,17 @@ pub fn key(key: u16) {
     }
 }
 
+/// Lets a task run, or none, for tests elsewhere in the hub.
+#[cfg(test)]
+pub fn run_for_test(on: bool) {
+    with(|s| {
+        *s = State::default();
+        if on {
+            s.stage = Stage::Running { stopping: None };
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

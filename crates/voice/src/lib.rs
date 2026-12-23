@@ -61,6 +61,8 @@ pub enum Event {
         word: WakeWord,
         confidence: f32,
         at: Instant,
+        /// Said over Nyx's own voice, which it cuts.
+        over: bool,
     },
     /// "Dur" said alone over Nyx's own voice.
     Hush,

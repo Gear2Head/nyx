@@ -6,11 +6,13 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::vosk::Word;
-use crate::wake::sounds_like_nyx;
+use crate::wake::backs_nyx;
 
 /// How long after her voice ended the microphone may still hear it: the room's echo, and the pause
 /// before the next sentence of an answer, so a word said across it is not lost.
 const TAIL: Duration = Duration::from_millis(500);
+/// How long after her voice was cut the room still echoes it.
+const ECHO: Duration = Duration::from_millis(200);
 /// More sentences than are said within the gate's longest speech.
 const KEPT: usize = 16;
 
@@ -67,6 +69,12 @@ impl Hers {
     pub(crate) fn words(&self, from: Instant, to: Instant) -> Vec<String> {
         self.said().words(from, to)
     }
+
+    /// Whether what was `heard` after the name `called` over her voice may be only the rest of what
+    /// she was saying; its last word ended `at`, when that is known.
+    pub(crate) fn rest(&self, heard: &str, called: Instant, at: Option<Instant>) -> bool {
+        self.said().rest(heard, called, at)
+    }
 }
 
 impl Said {
@@ -109,6 +117,14 @@ impl Said {
             .flat_map(|(_, line)| fold(line))
             .collect()
     }
+
+    /// Words alone do not tell "ışıkları kapat" from her "ışıkları kapattım", but once she is cut
+    /// only the user goes on.
+    fn rest(&self, heard: &str, called: Instant, at: Option<Instant>) -> bool {
+        let quiet = self.quiet_at.filter(|_| !self.speaking);
+        let after = at.zip(quiet).is_some_and(|(at, quiet)| at > quiet + ECHO);
+        !after && may_be_hers(heard, &self.words(called, at.unwrap_or(called)))
+    }
 }
 
 /// The words of `text` in plain lower-case letters, Turkish ones as their nearest, with a suffix
@@ -138,8 +154,8 @@ pub(crate) fn fold(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether what was `heard` may be nothing but words of hers, given folded: each is one of them,
-/// or begins as one does, as an echo loses or changes endings.
+/// Whether what was `heard` may be nothing but words of hers, given folded, in her order: each is
+/// one of them, or begins as one does, as an echo loses words and loses or changes endings.
 pub(crate) fn may_be_hers(heard: &str, hers: &[String]) -> bool {
     /// Letters two forms of one word share at least.
     const STEM: usize = 4;
@@ -147,9 +163,10 @@ pub(crate) fn may_be_hers(heard: &str, hers: &[String]) -> bool {
         let shared = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count();
         a == b || shared >= STEM
     };
+    let mut hers = hers.iter();
     fold(heard)
         .iter()
-        .all(|word| hers.iter().any(|her| alike(word, her)))
+        .all(|word| hers.any(|her| alike(word, her)))
 }
 
 /// The word that silences her when said alone over her voice.
@@ -196,7 +213,7 @@ fn mostly_inside(word: &Word, from: f64, to: f64) -> bool {
 /// Whether a "Nyx" the wake grammar heard `from` to `to` over her own voice was the user's. None of
 /// `hers`, her words then, may be like it. Free decoding wrote "minik" for the name, unsure to sure,
 /// and never for her echo. It is unsure of a garbled echo too ("atmosferdeki gaz" came out as "iki"
-/// at 0.38), so besides [`sounds_like_nyx`] any other word there must begin or end like the name.
+/// at 0.38), so besides [`backs_nyx`] any other word there must begin or end like the name.
 pub(crate) fn calls_over_her(heard: &[Word], from: f64, to: f64, hers: &[String]) -> bool {
     let there = |test: fn(&str) -> bool| {
         heard
@@ -209,7 +226,7 @@ pub(crate) fn calls_over_her(heard: &[Word], from: f64, to: f64, hers: &[String]
     !hers
         .iter()
         .any(|word| LIKE_NYX.iter().any(|like| word.contains(like)))
-        && (there(|word| word == "minik") || there(named) && sounds_like_nyx(heard, from, to))
+        && (there(|word| word == "minik") || there(named) && backs_nyx(heard, from, to, true))
 }
 
 #[cfg(test)]
@@ -235,6 +252,8 @@ mod tests {
         let hers = folded("Işıkları kapattım, başka bir şey ister misin?");
         assert!(may_be_hers("ışıkları kapattı", &hers));
         assert!(may_be_hers("", &hers), "nothing was said");
+        assert!(may_be_hers("ışıkları bir şey", &hers), "words are lost");
+        assert!(!may_be_hers("kapat ışıkları", &hers), "not her order");
         assert!(!may_be_hers("ışıkları aç", &hers));
         assert!(!may_be_hers("bira", &hers), "three letters are chance");
         assert!(!may_be_hers("dur", &[]));
@@ -275,6 +294,25 @@ mod tests {
             said.begin("Söz.", ms(5000 + i));
         }
         assert_eq!(said.lines.len(), KEPT);
+    }
+
+    #[test]
+    fn a_command_that_goes_on_after_she_is_cut_is_the_user_s() {
+        let start = Instant::now();
+        let ms = |ms| start + Duration::from_millis(ms);
+        let mut said = Said::new();
+        said.begin("Işıkları kapattım.", ms(0));
+        let rest = |said: &Said, heard, at: u64| said.rest(heard, ms(900), Some(ms(at)));
+        assert!(rest(&said, "ışıkları kapat", 5000), "she still speaks");
+        said.end(ms(1800));
+        assert!(rest(&said, "kapattı", 1700), "her last word before the cut");
+        assert!(rest(&said, "kapattı", 2000), "and its echo");
+        assert!(
+            !rest(&said, "ışıkları kapat", 2300),
+            "her words, said later"
+        );
+        assert!(!rest(&said, "ışığı kapat", 1700), "not her words");
+        assert!(said.rest("kapattı", ms(900), None), "no word was timed");
     }
 
     fn timed(words: &[(&str, f32, f64, f64)]) -> Vec<Word> {
@@ -361,6 +399,9 @@ mod tests {
                 assert!(!calls(&[heard], hers), "{heard:?} over {hers}");
             }
         }
+        // Her own sentence before the name is no talk that makes it unlikely.
+        let hers = ("yağmur", 0.98, 0.3, 0.95);
+        assert!(calls(&[hers, ("müzik", 0.23, 1.0, 1.4)], weather));
         // Her echo it is unsure of, or sure of, or too short to hold a word.
         assert!(!calls(&[("iki", 0.38, 1.05, 1.3)], weather));
         assert!(!calls(&[("müzik", 0.98, 1.0, 1.4)], weather));

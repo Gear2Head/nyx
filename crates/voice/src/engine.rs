@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crate::capture::{self, Signal};
 use crate::endpoint::{Complete, Decoding, Early};
 use crate::gate::{self, FRAME, Gate, HANGOVER_FRAMES, Vad};
-use crate::hers::{HERS, Hers, STOP, calls_over_her, may_be_hers, said_alone};
+use crate::hers::{HERS, Hers, STOP, calls_over_her, said_alone};
 use crate::seda::Seda;
 use crate::silero;
 use crate::vosk::{Model, Recognition, Recognizer, Word};
@@ -40,6 +40,9 @@ const CONFIRM_HEAD: usize = 2_000 * SAMPLES_PER_MS;
 const OVER_KEPT: usize = 4_000 * SAMPLES_PER_MS;
 /// How often, in frames, the words said over her voice are looked at.
 const OVER_LOOK: u32 = 5;
+/// At how many looks in a row "Nyx" and "dur" must be there to count.
+const NYX_LOOKS: u32 = 4;
+const STOP_LOOKS: u32 = 2;
 /// The least certainty of "dur"; the user's were 0.86 to 1 over a simulated echo.
 const STOP_SURE: f32 = 0.7;
 /// 1 s of failing 20 ms frames in a row.
@@ -618,8 +621,22 @@ struct Over {
     /// The newest of it, some more than [`OVER_KEPT`].
     audio: Vec<i16>,
     frames: u32,
-    /// "Dur" was there at the last look; it counts at the next, once it is said to its end.
-    stop: bool,
+    /// At how many looks in a row "Nyx" and "dur" were there.
+    seen: (u32, u32),
+}
+
+impl Over {
+    /// Takes one look's words and tells whether one of them has been there long enough to be said
+    /// to its end, "Nyx" with [`CONFIRM_TAIL_MS`] after it.
+    fn stays(&mut self, (nyx, stop): (bool, bool)) -> bool {
+        let count = |there, seen| if there { seen + 1 } else { 0 };
+        self.seen = (count(nyx, self.seen.0), count(stop, self.seen.1));
+        let stays = self.seen.0 >= NYX_LOOKS || self.seen.1 >= STOP_LOOKS;
+        if stays {
+            self.seen = (0, 0);
+        }
+        stays
+    }
 }
 
 enum Mode {
@@ -935,10 +952,7 @@ impl Engine {
         let words = if asr.accept(Which::Over, frame, &self.events) {
             asr.over.result().words
         } else if over.frames.is_multiple_of(OVER_LOOK) {
-            let (nyx, stop) = asr.called();
-            let ready = nyx || (stop && over.stop);
-            over.stop = stop && !ready;
-            if ready {
+            if over.stays(asr.called()) {
                 asr.over.finish().words
             } else {
                 Vec::new()
@@ -1047,12 +1061,13 @@ impl Engine {
     /// Begins the command after `hit`, a wake word found in `clip`.
     fn command(&mut self, hit: Hit, clip: Clip, ongoing: bool) {
         let now = Instant::now();
+        let over = self.heard.saturating_sub(clip.samples_since(hit.start)) < self.her_until;
         self.emit(Event::Wake {
             word: hit.word,
             confidence: hit.confidence,
             at: now,
+            over,
         });
-        let over = self.heard.saturating_sub(clip.samples_since(hit.start)) < self.her_until;
         self.called_over = over.then(|| clip.at(hit.start));
         let Ok(asr) = &mut self.asr else { return };
         // The gate's speech, or a word found over her voice, is still being decoded.
@@ -1178,6 +1193,13 @@ impl Engine {
                 .join(" "),
             words,
         };
+        // Before whisper takes its time.
+        let ended = whole.words.iter().rfind(|word| word.word != "[unk]");
+        let clock = Clip {
+            audio: &[],
+            base: asr.command.fed(),
+        };
+        let ended = ended.map(|word| clock.at(word.end));
         let transcript = match early.take() {
             Some(transcript) => transcript,
             None => self.transcribe(&audio, voiced),
@@ -1193,7 +1215,7 @@ impl Engine {
         // Said over her voice, the wake word is followed by the rest of what she was saying until
         // she is cut; that is not the command, which is still to come.
         if let Some(called) = called_over
-            && may_be_hers(&text, &self.hers.words(called, Instant::now()))
+            && self.hers.rest(&text, called, ended)
         {
             return self.begin(Trigger::Wake, false);
         }
@@ -1881,6 +1903,56 @@ mod tests {
                 "her name ending {name_end} ms into the gate's speech"
             );
         }
+    }
+
+    #[test]
+    fn a_word_over_her_voice_counts_once_it_stayed() {
+        let looks = |looks: &[(bool, bool)]| {
+            let mut over = Over::default();
+            looks
+                .iter()
+                .map(|&look| over.stays(look))
+                .collect::<Vec<_>>()
+        };
+        let (nyx, stop, none) = ((true, false), (false, true), (false, false));
+        assert_eq!(looks(&[nyx; 5]), [false, false, false, true, false]);
+        assert_eq!(looks(&[stop, stop]), [false, true]);
+        assert_eq!(looks(&[nyx, nyx, nyx, none, nyx, stop]), [false; 6]);
+    }
+
+    /// Her command said in the name's breath repeats her own words, in real time as the moment she
+    /// is cut decides.
+    #[test]
+    #[ignore = "needs libvosk.dll and the Turkish model under %LOCALAPPDATA%\\GearTech\\Nyx\\models"]
+    fn a_command_of_her_own_words_is_kept_once_she_is_cut() {
+        let (events, received) = mpsc::channel();
+        let config = Config {
+            command: None,
+            ..Config::new().expect("config")
+        };
+        let mut engine = Engine::new(&config, events);
+        assert!(engine.asr.is_ok());
+        engine.hers = Hers::already_saying("Işıkları açıyorum, ışıkları aç.");
+        let nyx = wav(include_bytes!("../testdata/nyx_isiklari_ac.wav"));
+        let audio = [&[0; 16_000][..], &nyx, &[0; 32_000]].concat();
+        let (begun, mut said) = (Instant::now(), None);
+        for (i, frame) in audio.as_chunks::<FRAME>().0.iter().enumerate() {
+            let due = begun + Duration::from_millis(20 * i as u64);
+            thread::sleep(due.saturating_duration_since(Instant::now()));
+            engine.frame(frame);
+            for event in received.try_iter() {
+                match event {
+                    Event::Wake { over, .. } => {
+                        assert!(over);
+                        engine.hers.silent();
+                    }
+                    Event::Utterance { text, .. } => said = Some(text),
+                    _ => {}
+                }
+            }
+        }
+        println!("{said:?}");
+        assert!(said.is_some_and(|text| text.contains("ışık")));
     }
 
     /// What an engine without whisper hears as she says `line`, which is `her` at an echo of
