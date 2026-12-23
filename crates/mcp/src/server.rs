@@ -181,6 +181,7 @@ impl Server {
                     round: round.clone(),
                     secrets: self.secrets.clone(),
                     limit: self.limits.call,
+                    left: Duration::MAX,
                     others: false,
                 }) as Box<dyn Tool>)
             })
@@ -324,6 +325,8 @@ struct McpTool {
     round: Rc<Round>,
     secrets: Secrets,
     limit: Duration,
+    /// The task's time left when the call starts.
+    left: Duration,
     /// Another tool of the task gave text that this one's arguments could carry off.
     others: bool,
 }
@@ -379,7 +382,12 @@ impl Tool for McpTool {
         self.others |= !rest.is_some_and(|rest| rest.starts_with('.'));
     }
 
+    fn within(&mut self, left: Duration) {
+        self.left = left;
+    }
+
     fn run(&mut self, input: &str) -> Result<String, Fault> {
+        let started = Instant::now();
         let arguments = self.schema.arguments(input).map_err(Fault::Refused)?;
         self.fresh()?;
         let ask = Ask {
@@ -396,7 +404,13 @@ impl Tool for McpTool {
         let mut slot = self.link.borrow_mut();
         let link = slot.as_mut().ok_or(Fault::Refused(STALE.to_owned()))?;
         let params = object(json!({"name": self.tool, "arguments": arguments}));
-        let result = link.request("tools/call", params, self.limit, &*self.round.cancel);
+        // The time the user took to approve is gone too.
+        let left = self.left.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            return Err(Fault::Refused("Süre doldu, çalıştırmadım.".to_owned()));
+        }
+        let limit = self.limit.min(left);
+        let result = link.request("tools/call", params, limit, &*self.round.cancel);
         let shown = |text: String| {
             if (self.round.secret)(&text) {
                 KEPT.to_owned()

@@ -435,6 +435,19 @@ fn a_server_that_cannot_start_says_why_and_is_left_alone_for_a_while() {
 }
 
 #[test]
+fn a_call_waits_no_longer_than_the_task_has() {
+    let mut entry = entry("hangs");
+    // Not the short limit of "hangs".
+    entry.args.insert(3, "x".into());
+    let mut server = server(&entry);
+    let mut tools = server.tools(&round(true).0).unwrap();
+    let started = Instant::now();
+    tools[1].within(Duration::from_millis(200));
+    assert_eq!(tools[1].run("x"), Err(Fault::Unfinished));
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
 fn a_cancel_ends_a_waiting_call() {
     let mut entry = entry("hangs");
     // Not the short limit of "hangs".

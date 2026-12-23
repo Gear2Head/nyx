@@ -391,6 +391,7 @@ fn tools(ticket: u64, goal: &str) -> Vec<Box<dyn Tool>> {
                 status,
                 ticket,
                 goal: goal.clone(),
+                left: Duration::MAX,
             }) as Box<dyn Tool>
         })
         .collect()
@@ -404,6 +405,8 @@ struct HubTool {
     ticket: u64,
     /// The user's own words, the only ones that may name a city to look up.
     goal: Rc<str>,
+    /// The task's time left when the call starts.
+    left: Duration,
 }
 
 impl Tool for HubTool {
@@ -443,19 +446,23 @@ impl Tool for HubTool {
         self.class == Class::Read && !matches!(self.name, "saat" | "sistem")
     }
 
+    fn within(&mut self, left: Duration) {
+        self.left = left;
+    }
+
     fn run(&mut self, input: &str) -> Result<String, Fault> {
         Ok(match (self.class, self.name) {
             (Class::Read, "saat") => clock(),
             (Class::Read, "sistem") => system()?,
-            (Class::Read, "hafiza") => recall(self.ticket, input)?,
+            (Class::Read, "hafiza") => recall(self.ticket, input, self.left)?,
             (Class::Read, "dosya_bul") => crate::paths::look_up(input)?,
-            (Class::Read, "hava") => forecast(self.ticket, input, &self.goal)?,
-            (Class::Read, "calan") => on_main(self.ticket, playing)?,
+            (Class::Read, "hava") => forecast(self.ticket, input, &self.goal, self.left)?,
+            (Class::Read, "calan") => on_main(self.ticket, self.left, playing)?,
             (Class::Change, name) => {
                 let action = action(name, input)
                     .filter(|action| crate::paths::ordered(&self.goal, action))
                     .ok_or_else(|| NOT_ALLOWED.to_owned())?;
-                execute(self.ticket, action)?
+                execute(self.ticket, action, self.left)?
             }
             _ => return Err(NOT_ALLOWED.to_owned().into()),
         })
@@ -515,7 +522,7 @@ fn system() -> Result<String, String> {
 
 /// The memory's notes on `query`; nothing while it is off. The main thread knows whether it is on,
 /// and the memory's own thread reads them.
-fn recall(ticket: u64, query: &str) -> Result<String, Fault> {
+fn recall(ticket: u64, query: &str, left: Duration) -> Result<String, Fault> {
     let (tx, rx) = mpsc::sync_channel(1);
     let query = query.to_owned();
     slint::invoke_from_event_loop(move || {
@@ -535,7 +542,7 @@ fn recall(ticket: u64, query: &str) -> Result<String, Fault> {
         });
     })
     .map_err(|e| e.to_string())?;
-    match wait(&rx, NOTES_WAIT, || live(ticket)) {
+    match wait(&rx, NOTES_WAIT, left, || live(ticket)) {
         // Only a reading, so nothing is left half done.
         Err(Fault::Unfinished) => Err("Hafıza geç yanıt verdi.".to_owned().into()),
         result => result,
@@ -543,9 +550,9 @@ fn recall(ticket: u64, query: &str) -> Result<String, Fault> {
 }
 
 /// The weather the model asks about; a stopped task does not wait for it.
-fn forecast(ticket: u64, input: &str, goal: &str) -> Result<String, Fault> {
+fn forecast(ticket: u64, input: &str, goal: &str, left: Duration) -> Result<String, Fault> {
     let answer = weather::look_up(weather::asked(input, goal)?);
-    match wait(&answer, weather::WAIT, || live(ticket)) {
+    match wait(&answer, weather::WAIT, left, || live(ticket)) {
         // Only a reading, so nothing is left half done.
         Err(Fault::Unfinished) => Err(weather::LATE.to_owned().into()),
         result => result,
@@ -578,6 +585,7 @@ fn playing() -> String {
 /// Runs `f` on the main thread while the task of `ticket` runs, and waits for it.
 fn on_main<T: Send + 'static>(
     ticket: u64,
+    left: Duration,
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, String> {
     let (tx, rx) = mpsc::sync_channel(1);
@@ -588,12 +596,12 @@ fn on_main<T: Send + 'static>(
     })
     .map_err(|e| e.to_string())?;
     // A stopped task drops the sender unused; so does the app at its end.
-    rx.recv().map_err(|_| STOPPED.to_owned())
+    rx.recv_timeout(left).map_err(|_| STOPPED.to_owned())
 }
 
 /// Runs a checked command on the main thread as a spoken one runs, and waits for its result,
 /// also when it goes on on a thread of its own.
-fn execute(ticket: u64, action: Action) -> Result<String, Fault> {
+fn execute(ticket: u64, action: Action, left: Duration) -> Result<String, Fault> {
     let step = STEPS.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = mpsc::sync_channel(1);
     slint::invoke_from_event_loop(move || {
@@ -611,15 +619,18 @@ fn execute(ticket: u64, action: Action) -> Result<String, Fault> {
         }
     })
     .map_err(|e| e.to_string())?;
-    wait(&rx, STEP_WAIT, || live(ticket))
+    wait(&rx, STEP_WAIT, left, || live(ticket))
 }
 
-/// The result a command sends to `rx` while `live`, or [`Fault::Unfinished`] after `limit`.
+/// The result a command sends to `rx` while `live`, or [`Fault::Unfinished`] after `limit` or
+/// the `left` of the task's time, whichever ends first.
 fn wait(
     rx: &Receiver<Result<String, String>>,
     limit: Duration,
+    left: Duration,
     live: impl Fn() -> bool,
 ) -> Result<String, Fault> {
+    let limit = limit.min(left);
     let started = Instant::now();
     loop {
         match rx.recv_timeout(POLL) {
@@ -833,22 +844,34 @@ mod tests {
 
     #[test]
     fn a_slow_command_is_unfinished_not_failed() {
+        const TIME: Duration = nyx_agent::BUDGET;
         let (tx, rx) = mpsc::sync_channel(1);
-        assert_eq!(wait(&rx, Duration::ZERO, || true), Err(Fault::Unfinished));
+        // The task's last moment ends a command's own longer wait.
         assert_eq!(
-            wait(&rx, STEP_WAIT, || false),
+            wait(&rx, STEP_WAIT, Duration::ZERO, || true),
+            Err(Fault::Unfinished)
+        );
+        assert_eq!(
+            wait(&rx, Duration::ZERO, TIME, || true),
+            Err(Fault::Unfinished)
+        );
+        assert_eq!(
+            wait(&rx, STEP_WAIT, TIME, || false),
             Err(Fault::Failed(STOPPED.into()))
         );
         tx.send(Ok("Ses %40.".into())).unwrap();
-        assert_eq!(wait(&rx, Duration::ZERO, || true), Ok("Ses %40.".into()));
+        assert_eq!(
+            wait(&rx, Duration::ZERO, TIME, || true),
+            Ok("Ses %40.".into())
+        );
         tx.send(Err("olmadı".into())).unwrap();
         assert_eq!(
-            wait(&rx, STEP_WAIT, || true),
+            wait(&rx, STEP_WAIT, TIME, || true),
             Err(Fault::Failed("olmadı".into()))
         );
         drop(tx);
         assert_eq!(
-            wait(&rx, STEP_WAIT, || true),
+            wait(&rx, STEP_WAIT, TIME, || true),
             Err(Fault::Failed(STOPPED.into()))
         );
     }

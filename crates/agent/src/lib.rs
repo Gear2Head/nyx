@@ -103,6 +103,8 @@ pub trait Tool {
     /// Told that `tool` ran in this task, itself perhaps, and that its result can hold private
     /// or outside text.
     fn heard(&mut self, _tool: &str) {}
+    /// Told how long the task still has, just before [`Tool::run`]; no wait in it may be longer.
+    fn within(&mut self, _left: Duration) {}
     /// Does the call.
     fn run(&mut self, input: &str) -> Result<String, Fault>;
 }
@@ -334,10 +336,16 @@ pub fn run(
             done.push(Seen::own(call, &format!("Hata: {why}")));
             continue;
         }
+        // The model may have answered at the last moment.
+        let left = task.limits.budget.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            return failed(OUT_OF_TIME, changed);
+        }
         if let Some(place) = place {
             planned.remove(place);
         }
         status(tool.status());
+        tool.within(left);
         let result = tool.run(&step.girdi);
         let own = matches!(result, Err(Fault::Refused(_)));
         let untrusted = !own && tool.untrusted();
@@ -581,6 +589,9 @@ mod tests {
         fn takes_input(&self) -> bool {
             self.name != "light.off"
         }
+        fn within(&mut self, left: Duration) {
+            assert!(!left.is_zero() && left <= BUDGET, "{left:?}");
+        }
         fn untrusted(&self) -> bool {
             self.untrusted
         }
@@ -748,6 +759,56 @@ mod tests {
             End::Failed(OUT_OF_TIME.into())
         );
         assert!(rig.prompts.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_tool_is_told_the_time_left_and_none_starts_after_it() {
+        struct Slow(Duration);
+        impl Model for Slow {
+            fn next(&mut self, _: &str, _: Duration) -> Result<Value, String> {
+                std::thread::sleep(self.0);
+                Ok(call("light.off", ""))
+            }
+        }
+        struct Told(Rc<RefCell<Vec<Duration>>>);
+        impl Tool for Told {
+            fn name(&self) -> &str {
+                "light.off"
+            }
+            fn class(&self) -> Class {
+                Class::Read
+            }
+            fn about(&self) -> &str {
+                ""
+            }
+            fn status(&self) -> &str {
+                ""
+            }
+            fn within(&mut self, left: Duration) {
+                self.0.borrow_mut().push(left);
+            }
+            fn run(&mut self, _: &str) -> Result<String, Fault> {
+                Err(Fault::Unfinished)
+            }
+        }
+        let told = Rc::new(RefCell::new(Vec::new()));
+        let go = |pause, budget| {
+            let mut tools: Vec<Box<dyn Tool>> = vec![Box::new(Told(told.clone()))];
+            let task = Task {
+                goal: "",
+                may_ask: false,
+                limits: Limits { rounds: 2, budget },
+                cancel: &|| false,
+            };
+            run(&task, &mut tools, &mut Slow(pause), &mut |_| {})
+        };
+        let budget = Duration::from_secs(5);
+        let pause = Duration::from_millis(20);
+        assert_eq!(go(pause, budget), End::Failed(UNFINISHED.into()));
+        assert!(told.borrow()[0] <= budget - pause, "{told:?}");
+        // The model used up the time: nothing is started.
+        assert_eq!(go(pause, pause / 2), End::Failed(OUT_OF_TIME.into()));
+        assert_eq!(told.borrow().len(), 1);
     }
 
     #[test]
