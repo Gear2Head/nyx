@@ -23,8 +23,11 @@ const MAX_RANGE: i64 = 366;
 const MAX_REPEATED: i64 = 31;
 /// The longest `DURATION` taken, in days.
 const MAX_LENGTH: i64 = 3660;
-/// The most different zone names looked up.
+/// The most different zone names looked up, and the longest one, in bytes.
 const MAX_NAMES: usize = 64;
+const MAX_NAME: usize = 100;
+/// The most repetitions counted one by one in all of a calendar; see [`Rule::steady`].
+const MAX_COUNTED: i64 = 100_000;
 /// A title or place is cut to this many characters.
 const MAX_TEXT: usize = 200;
 
@@ -171,6 +174,7 @@ impl Calendar {
         let mut reader = Reader {
             zones: vec![local.clone(), Zone::UTC],
             names: HashMap::new(),
+            counted: 0,
         };
         let (mut entries, mut skipped) = (Vec::new(), 0);
         // A changed repetition is an event of its own, and the series must leave it out.
@@ -334,8 +338,7 @@ impl Entry {
             let per_period = match rule.freq {
                 Freq::Daily => Some(1),
                 Freq::Weekly => Some(i64::from(rule.days.count_ones())),
-                // Not every month or year has the day, so these are gone through.
-                Freq::Monthly | Freq::Yearly => None,
+                Freq::Monthly | Freq::Yearly => rule.steady(self.start).then_some(1),
             };
             if let Some(per_period) = per_period {
                 left -= begun.count() as i64 + (skip - 1) * per_period;
@@ -360,6 +363,12 @@ impl Entry {
 }
 
 impl Rule {
+    /// Whether every month or year has the day of `start`; if not, they are gone through one by
+    /// one to count.
+    fn steady(&self, start: Wall) -> bool {
+        start.date().2 <= 28
+    }
+
     /// The number of the day, week, month or year `day` is in.
     fn period(&self, day: i64) -> i64 {
         let (year, month, _) = Wall::on(day, 0).date();
@@ -452,10 +461,25 @@ fn unfold(text: &str) -> impl Iterator<Item = String> {
     })
 }
 
+/// The date or time `value` in the zone its line names.
+fn in_zone(value: &str, zone: Option<Option<usize>>) -> Option<Stamp> {
+    let mut stamp = stamp(value)?;
+    if stamp.zone == LOCAL
+        && !stamp.date
+        && let Some(zone) = zone
+    {
+        stamp.zone = zone.unwrap_or(LOCAL);
+        stamp.unknown = zone.is_none();
+    }
+    Some(stamp)
+}
+
 struct Reader {
     zones: Vec<Zone>,
     /// The zone names met, with their place in `zones`; `None` for one nobody knows.
     names: HashMap<String, Option<usize>>,
+    /// The repetitions that have to be counted one by one so far.
+    counted: i64,
 }
 
 impl Reader {
@@ -478,8 +502,10 @@ impl Reader {
                 draft.broken |= draft.replaces.is_none();
             }
             "EXDATE" => {
+                // Once for the line, as there may be very many of either.
+                let zone = self.line_zone(line);
                 for value in line.value.split(',') {
-                    let stamp = self.stamp(line, value);
+                    let stamp = in_zone(value, zone);
                     draft.broken |= stamp.is_none();
                     draft.except.extend(stamp);
                 }
@@ -499,20 +525,18 @@ impl Reader {
     }
 
     fn stamp(&mut self, line: &Line<'_>, value: &str) -> Option<Stamp> {
-        let mut stamp = stamp(value)?;
-        if stamp.zone == LOCAL
-            && !stamp.date
-            && let Some(name) = line.param("TZID")
-        {
-            match self.zone(name) {
-                Some(zone) => stamp.zone = zone,
-                None => stamp.unknown = true,
-            }
-        }
-        Some(stamp)
+        in_zone(value, self.line_zone(line))
+    }
+
+    /// The zone a line names; `Some(None)` for one nobody knows.
+    fn line_zone(&mut self, line: &Line<'_>) -> Option<Option<usize>> {
+        line.param("TZID").map(|name| self.zone(name))
     }
 
     fn zone(&mut self, name: &str) -> Option<usize> {
+        if name.len() > MAX_NAME {
+            return None;
+        }
         if let Some(known) = self.names.get(name) {
             return *known;
         }
@@ -533,7 +557,7 @@ impl Reader {
     }
 
     /// The event a draft describes; `None` when it is broken or repeats in a way not known.
-    fn entry(&self, draft: Draft) -> Option<Entry> {
+    fn entry(&mut self, draft: Draft) -> Option<Entry> {
         if draft.broken {
             return None;
         }
@@ -569,7 +593,18 @@ impl Reader {
                 if days > MAX_REPEATED {
                     return None;
                 }
-                Some(self.rule(rule, start)?)
+                let rule = self.rule(rule, start)?;
+                if matches!(rule.freq, Freq::Monthly | Freq::Yearly)
+                    && !rule.steady(start.wall)
+                    && let Some(count) = rule.count
+                {
+                    self.counted += count;
+                    if self.counted > MAX_COUNTED {
+                        self.counted -= count;
+                        return None;
+                    }
+                }
+                Some(rule)
             }
         };
         let mut entry = Entry {
@@ -795,6 +830,43 @@ mod tests {
         let c = calendar(&event(&format!("SUMMARY:x\n{start}\nRRULE:{rule}")));
         assert_eq!((c.skipped, c.entries.len()), (0, 1), "{rule}");
         starts(&c, days)
+    }
+
+    #[test]
+    fn a_hostile_file_costs_no_time() {
+        let began = std::time::Instant::now();
+        let dates = vec!["20270101T000000"; 4000].join(",");
+        for params in [
+            format!("TZID={}", "a".repeat(1_000_000)),
+            format!("X={}", ";".repeat(1_000_000)),
+        ] {
+            let c = calendar(&event(&format!(
+                "DTSTART:20270101T100000\nEXDATE;{params}:{dates}"
+            )));
+            assert_eq!((c.skipped, c.entries.len()), (0, 1));
+        }
+        for (start, kept) in [("16010101", MAX_EVENTS), ("16010131", 0)] {
+            let one = event(&format!(
+                "DTSTART:{start}T100000\nRRULE:FREQ=MONTHLY;COUNT=4000000000"
+            ));
+            let c = calendar(&one.repeat(MAX_EVENTS));
+            assert_eq!(c.entries.len(), kept, "{start}");
+            assert_eq!(c.skipped, MAX_EVENTS - kept, "{start}");
+            assert_eq!(starts(&c, 366).len(), if kept > 0 { MAX_FOUND } else { 0 });
+        }
+        // Minutes before; the bound is only wide enough for a busy computer.
+        assert!(began.elapsed().as_secs() < 15, "{:?}", began.elapsed());
+    }
+
+    #[test]
+    fn a_count_is_the_same_reckoned_or_gone_through() {
+        // The last of 24 is in December 2026 for both; the 31st is not in every month.
+        let steady = rule("DTSTART:20250115T100000", "FREQ=MONTHLY;COUNT=24", 720);
+        assert_eq!(steady.len(), 12);
+        assert_eq!(steady[11], "2026-12-15 10:00");
+        let odd = rule("DTSTART:20250131T100000", "FREQ=MONTHLY;COUNT=14", 720);
+        assert_eq!(odd.len(), 7);
+        assert_eq!(odd[6], "2026-12-31 10:00");
     }
 
     #[test]
