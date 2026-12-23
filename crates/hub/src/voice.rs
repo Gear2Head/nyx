@@ -1475,6 +1475,7 @@ fn in_window(text: &str) -> bool {
     if !tells
         || memory::parse(text).is_some()
         || crate::screen::goal(text).is_some()
+        || crate::screen::question(text)
         || agenda::parse(text).is_some_and(|wish| wish.sure())
     {
         show(NyxState::Error, NEEDS_NAME, true);
@@ -2389,6 +2390,7 @@ fn orders(text: &str) -> bool {
         || nyx_weather::ask(text).is_some()
         || memory::parse(text).is_some()
         || crate::screen::goal(text).is_some()
+        || crate::screen::question(text)
         || site::heard(text, &sites()).is_some()
         || paths::heard(text).is_some()
 }

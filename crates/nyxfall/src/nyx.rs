@@ -5,6 +5,7 @@
 //!
 //! ```text
 //! in:  {"cmd":"goal","goal":"Not Defteri'ni aç"}   {"cmd":"say","text":"hayır, Paint'i aç"}
+//!      {"cmd":"goal","goal":"bu hata ne","look":true}   (answered only; nothing is touched)
 //!      {"cmd":"answer","id":1,"yes":true}   {"cmd":"stop"}
 //! out: {"event":"step","n":1,"of":15,"text":"aç: Notepad"}   {"event":"note","text":"…"}
 //!      {"event":"ask","id":1,"text":"…"}   {"event":"end","ok":true,"text":"Hedefe ulaşıldı."}
@@ -41,6 +42,9 @@ pub enum In {
         goal: String,
         #[serde(default)]
         model: Option<String>,
+        /// A question about the screen: answered, with no action on the computer.
+        #[serde(default)]
+        look: bool,
     },
     /// The user changes the running goal.
     Say {
@@ -99,7 +103,7 @@ pub fn serve(owner: Option<u32>) -> Result<(), String> {
     let uia = Uia::new()?;
     let overlay = Overlay::start()?;
     let models = server::models_dir()?;
-    let (goals, goal_rx) = mpsc::sync_channel::<(String, Option<String>)>(1);
+    let (goals, goal_rx) = mpsc::sync_channel::<(String, Option<String>, bool)>(1);
     let (answers, answer_rx) = mpsc::sync_channel::<(u32, bool)>(4);
     let (says, said_rx) = mpsc::sync_channel::<String>(run::MAX_SAID);
     std::thread::spawn(move || {
@@ -112,12 +116,12 @@ pub fn serve(owner: Option<u32>) -> Result<(), String> {
             }
             match parse(&line) {
                 // Nyx sends one goal at a time; a second one meanwhile is dropped.
-                Ok(In::Goal { goal, model }) => {
+                Ok(In::Goal { goal, model, look }) => {
                     // Cleared here, not as the run begins, so a stop right after it counts.
                     if !BUSY.load(Ordering::SeqCst) {
                         overlay::arm();
                     }
-                    if goals.try_send((goal.trim().to_owned(), model)).is_err() {
+                    if goals.try_send((goal.trim().to_owned(), model, look)).is_err() {
                         emit(&Out::Note {
                             text: "Bir hedef zaten çalışıyor; yenisi alınmadı.",
                         });
@@ -152,7 +156,7 @@ pub fn serve(owner: Option<u32>) -> Result<(), String> {
     let mut server: Option<Loaded> = None;
     // Question ids stay unique for the whole process, so no answer fits a later goal.
     let mut asked = 0;
-    for (goal, model) in goal_rx {
+    for (goal, model, look) in goal_rx {
         // Said too late for the goal before; what comes while the model loads is for this one.
         while said_rx.try_recv().is_ok() {}
         BUSY.store(true, Ordering::SeqCst);
@@ -186,7 +190,11 @@ pub fn serve(owner: Option<u32>) -> Result<(), String> {
                 asked: &mut asked,
                 owner,
             };
-            run::run(&goal, running, &overlay, &uia, &mut host)
+            if look {
+                run::look(&goal, running, &overlay)
+            } else {
+                run::run(&goal, running, &overlay, &uia, &mut host)
+            }
         })
         .unwrap_or_else(|why| not_ready(why, overlay.stopped()));
         overlay.end();
@@ -277,7 +285,16 @@ mod tests {
             parse(r#"{"cmd":"goal","goal":"Not Defteri'ni aç"}"#),
             Ok(In::Goal {
                 goal: "Not Defteri'ni aç".into(),
-                model: None
+                model: None,
+                look: false
+            })
+        );
+        assert_eq!(
+            parse(r#"{"cmd":"goal","goal":"bu hata ne","look":true}"#),
+            Ok(In::Goal {
+                goal: "bu hata ne".into(),
+                model: None,
+                look: true
             })
         );
         assert_eq!(
@@ -298,6 +315,7 @@ mod tests {
             r#"{"cmd":"goal","goal":"a\u001bb"}"#,
             r#"{"cmd":"goal","goal":"x","model":"gpt"}"#,
             r#"{"cmd":"goal","goal":"x","run":"calc"}"#,
+            r#"{"cmd":"goal","goal":"x","look":"yes"}"#,
             r#"{"cmd":"answer","id":-1,"yes":true}"#,
             r#"{"cmd":"answer","id":1}"#,
             r#"{"cmd":"exec"}"#,

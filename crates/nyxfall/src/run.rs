@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HWND;
 
-use crate::action::{LIMITS, Step};
+use crate::action::{Frame, LIMITS, Step};
 use crate::guard::{self, Uia};
 use crate::overlay::{self, Overlay};
 use crate::screen;
@@ -214,7 +214,7 @@ pub fn run(
         let body = screen::request(&server.model, goal, &course.history, &jpeg, &frame);
         drop(jpeg);
         let wait = ANSWER_TIMEOUT.min(LIMITS.time.saturating_sub(active));
-        let reply = match ask(server, body, wait, overlay) {
+        let reply = match ask(server, body, wait, &|| overlay.halted()) {
             Some(Ok(reply)) => reply,
             Some(Err(why)) => return End::Failed(why),
             None if overlay.stopped() => return stopped(),
@@ -389,6 +389,40 @@ pub fn run(
     }
 }
 
+/// Answers a question about the screen: one look, at most two answers, and no path to any input.
+/// Only `done` with its text is taken, whatever the model or the screen says. The user's touch does
+/// not pause it, as nothing is done to the screen; Esc and "dur" stop it.
+pub fn look(goal: &str, server: &mut Server, overlay: &Overlay) -> End {
+    if let Err(why) = guard::environment() {
+        return End::Stopped(why);
+    }
+    let prepared = screen::capture().and_then(|shot| screen::prepare(&shot, server.model.coords));
+    let (jpeg, frame) = match prepared {
+        Ok(p) => p,
+        Err(why) => return End::Failed(why),
+    };
+    for again in [false, true] {
+        let body = screen::look_request(goal, &jpeg, again);
+        let reply = match ask(server, body, ANSWER_TIMEOUT, &|| overlay.stopped()) {
+            Some(Ok(reply)) => reply,
+            Some(Err(why)) => return End::Failed(why),
+            None => return stopped(),
+        };
+        if let Some(answer) = answer_of(&reply, &frame) {
+            return End::Done(Some(answer));
+        }
+    }
+    End::Failed("model soruyu yanıtlayamadı".into())
+}
+
+/// The text of a `done` answer; `None` for anything else, an action above all.
+fn answer_of(reply: &str, frame: &Frame) -> Option<String> {
+    match crate::action::parse(reply, frame) {
+        Ok(Step::Done(answer)) => answer,
+        _ => None,
+    }
+}
+
 fn stuck() -> End {
     End::Failed("aynı adım üç kez sonuçsuz kaldı".into())
 }
@@ -514,7 +548,7 @@ fn ask(
     server: &mut Server,
     body: Vec<u8>,
     wait: Duration,
-    overlay: &Overlay,
+    halted: &dyn Fn() -> bool,
 ) -> Option<Result<String, String>> {
     let connected = server
         .endpoint()
@@ -530,7 +564,7 @@ fn ask(
     });
     loop {
         let reply = rx.recv_timeout(POLL);
-        if overlay.halted() {
+        if halted() {
             // Fails only when the server closed it first. The thread ends as the server lets go.
             let _ = stream.shutdown(Shutdown::Both);
             return None;
@@ -618,6 +652,32 @@ fn title(hwnd: HWND) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_look_refuses_every_action() {
+        let frame = Frame {
+            image: (100, 100),
+            screen: (100, 100),
+            coords: crate::action::Coords::Pixels,
+        };
+        for reply in [
+            r#"{"action":"click","x":1,"y":1}"#,
+            r#"{"action":"type","text":"calc"}"#,
+            r#"{"action":"open","app":"Notepad"}"#,
+            r#"{"action":"scroll","x":1,"y":1,"dy":-3}"#,
+            r#"{"action":"key","combo":"enter"}"#,
+            r#"{"action":"point","x":1,"y":1}"#,
+            r#"{"action":"fail","reason":"x"}"#,
+            r#"{"action":"done"}"#,
+            "click here",
+        ] {
+            assert_eq!(answer_of(reply, &frame), None, "{reply}");
+        }
+        assert_eq!(
+            answer_of(r#"{"action":"done","answer":"Disk dolu."}"#, &frame),
+            Some("Disk dolu.".into())
+        );
+    }
 
     #[test]
     fn the_end_tells_the_answer_when_there_is_one() {

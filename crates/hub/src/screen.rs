@@ -1,6 +1,7 @@
 //! The screen agent from Nyx. "Ekranda …", "Ekrandaki …" or "Bilgisayarda …" starts
 //! `nyxfall.exe --nyx` (next to nyx.exe) on demand and hands it the goal, or changes the goal of
-//! the task that runs. It is a child in a kill-on-close job, so a crash or its VRAM stays apart
+//! the task that runs. A question that can only be about the screen ("bu hata ne") needs no such
+//! word and is look-only: nyxfall answers it and touches nothing. It is a child in a kill-on-close job, so a crash or its VRAM stays apart
 //! from Nyx. Its steps show in the voice pill with progress and the
 //! stop hint, its approvals on the island's sheet, where only a held "Onayla" approves and voice
 //! can only cancel. "Dur", İptal or Esc stops a task; the model stays loaded five minutes after
@@ -73,6 +74,54 @@ const TALK_WORDS: &[&str] = &["var", "yok", "degil", "iste", "ki"];
 /// Endings of a last word that tell of something going on or done ("oynuyorum", "sildi").
 const TALK_ENDINGS: &[&str] = &[
     "yor", "yorum", "yoruz", "yorsun", "yorlar", "yordu", "mis", "mus", "di", "du", "ti", "tu",
+];
+/// Words that change nothing about a question of the screen.
+const ASK_FILLERS: &[&str] = &[
+    "nyx", "hey", "bana", "acaba", "ya", "peki", "lutfen", "simdi",
+];
+/// What may be asked about a thing that is pointed at ("bu hata …").
+const ABOUT_IT: &[&str] = &[
+    "ne",
+    "nedir",
+    "ne demek",
+    "ne diyor",
+    "ne anlama geliyor",
+    "neden cikti",
+    "niye cikti",
+    "neden cikiyor",
+    "niye cikiyor",
+    "neden acildi",
+    "niye acildi",
+];
+/// What may be asked to be done with it, in words only ("bu hatayı …").
+const TELL_IT: &[&str] = &[
+    "acikla",
+    "aciklar misin",
+    "aciklasana",
+    "aciklayabilir misin",
+    "anlat",
+    "anlatir misin",
+    "oku",
+    "okur musun",
+    "okusana",
+    "okuyabilir misin",
+];
+/// What may be asked after "ekranda" or "ekranımda".
+const ON_SCREEN: &[&str] = &[
+    "ne var",
+    "neler var",
+    "ne yaziyor",
+    "neler yaziyor",
+    "ne goruyorsun",
+    "ne gorunuyor",
+    "ne oluyor",
+    "neler oluyor",
+];
+/// The ends of an "ekranda …" goal that only asks. "Nerede" and "nasıl" are not among them: the
+/// agent may point for those.
+const ONLY_ASKS: &[&str] = &[
+    "ne", "nedir", "neler", "nelerdir", "ne var", "neler var", "ne yaziyor", "neler yaziyor",
+    "ne diyor", "ne demek", "ne goruyorsun", "ne gorunuyor", "ne oluyor", "neler oluyor", "var mi",
 ];
 /// The longest goal nyxfall takes.
 const MAX_GOAL: usize = 300;
@@ -151,6 +200,8 @@ struct State {
     stage: Stage,
     /// Messages of an earlier child are ignored.
     generation: u64,
+    /// The running task only answers a question, so nothing can change its goal.
+    looking: bool,
     /// When the running task last sent a line, for the watchdog.
     last: Option<Instant>,
     /// What the running task last said, and since when the pill shows nothing in its place.
@@ -219,6 +270,62 @@ fn asks(words: &[String]) -> bool {
             .any(|two| EXCLAIMING.iter().any(|e| e == two))
 }
 
+/// Whether `text` is one of the few questions that can only be about the screen, with no trigger
+/// word: "bu hata ne", "ekranımda ne var", "ekranı oku".
+pub fn question(text: &str) -> bool {
+    let mut words = words(text);
+    words.retain(|w| !ASK_FILLERS.contains(&w.as_str()));
+    let said = format!(" {} ", words.join(" "))
+        .replace(" su anda ", " ")
+        .replace(" su an ", " ");
+    let Some((first, rest)) = said.trim().split_once(' ') else {
+        return false;
+    };
+    match first {
+        "ekrani" | "ekranimi" => TELL_IT.contains(&rest),
+        "ekranimda" => ON_SCREEN.contains(&rest),
+        "ekranda" => ON_SCREEN.contains(&rest),
+        "bu" | "su" => pointed(rest, &["hata", "uyari", "pencere"]),
+        "ekrandaki" => pointed(rest, &["hata", "uyari", "pencere", "yazi"]),
+        _ => false,
+    }
+}
+
+/// Whether `rest` names one of `things`, maybe as its message or window, and asks about it.
+fn pointed(rest: &str, things: &[&str]) -> bool {
+    let (noun, asked) = rest.split_once(' ').unwrap_or((rest, ""));
+    things.iter().any(|thing| {
+        let Some(ending) = noun.strip_prefix(thing) else {
+            return false;
+        };
+        let (second, after) = asked.split_once(' ').unwrap_or((asked, ""));
+        match (ending, second) {
+            ("", "mesaji" | "penceresi") => ABOUT_IT.contains(&after),
+            ("", "mesajini" | "penceresini") => TELL_IT.contains(&after),
+            ("", _) => ABOUT_IT.contains(&asked),
+            ("yi", _) => TELL_IT.contains(&asked),
+            _ => false,
+        }
+    })
+}
+
+/// Whether the goal of an "ekranda …" sentence clearly only asks, so it may be look-only: it ends
+/// as a question of what is there does and orders nothing on the way ("aç da ne var").
+fn only_asks(goal: &str) -> bool {
+    let ordered = nyx_intent::normalize(goal).split_whitespace().any(|w| {
+        (crate::voice::ORDERS.contains(&w) && w != "oku")
+            || ["tıkla", "bas"].contains(&w)
+            || ["ıp", "ip", "up", "üp"].iter().any(|end| w.ends_with(end))
+    });
+    let mut words = words(goal);
+    while words
+        .pop_if(|w| TAIL_FILLERS.contains(&w.as_str()) || ASK_FILLERS.contains(&w.as_str()))
+        .is_some()
+    {}
+    let said = format!(" {}", words.join(" "));
+    !ordered && ONLY_ASKS.iter().any(|end| said.ends_with(&format!(" {end}")))
+}
+
 /// Whether a goal reads as talk rather than an order or a question: without the fillers at its
 /// end it asks nothing, and its last word is one of [`TALK_WORDS`] or has one of
 /// [`TALK_ENDINGS`]. Anything else is taken as an order, so a real goal is rather started than
@@ -236,7 +343,7 @@ fn talk(goal: &str) -> bool {
 }
 
 /// Whether the screen agent took `text`: a stop or a cancel for what it does, "kapan" to unload
-/// it, or a new goal, which changes the one of a running task. Anything else goes on to the other
+/// it, a question about the screen, or a new goal, which changes the one of a running task. Anything else goes on to the other
 /// commands. A goal the wake word brought (`wake`) must not read as talk, so chatter that woke
 /// Nyx does not start the agent.
 pub fn heard(text: &str, wake: bool) -> bool {
@@ -276,18 +383,32 @@ pub fn heard(text: &str, wake: bool) -> bool {
         }
         _ => {}
     }
+    if question(text) {
+        start(text.trim(), true);
+        return true;
+    }
     let Some(goal) = goal(text).filter(|goal| !wake || !talk(goal)) else {
         return false;
     };
-    start(goal);
+    start(goal, only_asks(goal));
     true
 }
 
-fn start(goal: &str) {
+/// The line that hands nyxfall a goal; `look` forbids it every action.
+fn goal_line(goal: &str, look: bool) -> String {
+    let mut line = serde_json::json!({"cmd": "goal", "goal": goal});
+    if look {
+        line["look"] = true.into();
+    }
+    line.to_string()
+}
+
+fn start(goal: &str, look: bool) {
     if goal.chars().count() > MAX_GOAL || goal.chars().any(char::is_control) {
         return voice::show(NyxState::Error, "Bu hedef çok uzun.", true);
     }
-    if with(|s| matches!(s.stage, Stage::Running { stopping: None })) {
+    // A question never replaces a running goal, and a running question takes no new one.
+    if !look && with(|s| matches!(s.stage, Stage::Running { stopping: None }) && !s.looking) {
         return redirect(goal);
     }
     // One that is stopping takes nothing new.
@@ -297,7 +418,8 @@ fn start(goal: &str) {
     if island::covered_now() {
         return voice::show(NyxState::Error, "Tam ekranda ekran ajanı çalışmaz.", true);
     }
-    if !island::enabled() {
+    // A question asks for no approval, so it needs no sheet.
+    if !look && !island::enabled() {
         return voice::show(NyxState::Error, "Onay için dinamik adayı aç.", true);
     }
     UNLOAD.with(Timer::stop);
@@ -309,17 +431,21 @@ fn start(goal: &str) {
     }
     // The island leaves the screenshots before nyxfall can take its first one.
     island::task(Some(0.0));
-    let line = serde_json::json!({"cmd": "goal", "goal": goal}).to_string();
-    if !send(&line) {
+    if !send(&goal_line(goal, look)) {
         unload();
         return voice::show(NyxState::Error, "Ekran ajanı başlamadı.", true);
     }
     with(|s| {
         s.stage = Stage::Running { stopping: None };
+        s.looking = look;
         s.last = Some(Instant::now());
     });
     ticking();
-    tell("Ekran ajanı hazırlanıyor…".into());
+    tell(if look {
+        "Ekrana bakıyorum…".into()
+    } else {
+        "Ekran ajanı hazırlanıyor…".into()
+    });
 }
 
 /// Hands the running task what the user wants instead. Only its own "Yön değişti" says that it was
@@ -787,6 +913,78 @@ mod tests {
         ] {
             assert_eq!(goal(no), None, "{no}");
         }
+    }
+
+    #[test]
+    fn a_question_that_can_only_be_about_the_screen_needs_no_trigger() {
+        for text in [
+            "bu hata ne",
+            "Bu hata ne demek?",
+            "bu hatayı açıkla",
+            "şu hata neden çıktı",
+            "bu uyarı ne diyor",
+            "bu pencere ne",
+            "ekranımda ne var",
+            "ekranı oku",
+            "şu an ekranda ne yazıyor",
+            "Nyx, bu hata ne ya?",
+            "acaba bu hata mesajı ne diyor",
+            "bana şu uyarıyı açıklar mısın",
+            "ekrandaki yazıyı oku",
+            "ekranımı okur musun",
+        ] {
+            assert!(question(text), "{text}");
+        }
+        for text in [
+            "bu ne demek",
+            "bu ne",
+            "hata bende",
+            "bu hatayı bir daha yapma",
+            "hata yaptım",
+            "bu şarkı ne",
+            "ne hatası",
+            "ışıkta hata ne",
+            "hata ne",
+            "bu hata benim",
+            "bu yazı ne",
+            "bu pencereyi kapat",
+            "ekranı kilitle",
+            "ekranı kapat",
+            "ekranda Not Defteri'ni aç",
+            "bu hata ne zaman düzelecek",
+            "",
+        ] {
+            assert!(!question(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn only_a_goal_that_clearly_asks_is_look_only() {
+        for goal in [
+            "ne yazıyor",
+            "hata ne diyor",
+            "neler oluyor",
+            "hata var mı",
+            "ne var lütfen",
+            "bu düğme ne",
+        ] {
+            assert!(only_asks(goal), "{goal}");
+        }
+        for goal in [
+            "Not Defteri'ni aç",
+            "chrome'u aç ne var",
+            "indirilenlere tıklayıp ne var",
+            "kaydet düğmesi nerede",
+            "chrome'u açar mısın",
+            "bunu kaydet",
+        ] {
+            assert!(!only_asks(goal), "{goal}");
+        }
+        assert_eq!(goal_line("x", false), r#"{"cmd":"goal","goal":"x"}"#);
+        assert_eq!(
+            goal_line("x", true),
+            r#"{"cmd":"goal","goal":"x","look":true}"#
+        );
     }
 
     #[test]
