@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+nyx-calc = { version = "0.1.0", path = "../calc" }
 nyx-http = { version = "0.1.0", path = "../http" }
 nyx-intent = { version = "0.1.0", path = "../intent" }
 serde = { version = "1.0.230", features = ["derive"] }

@@ -3271,6 +3271,7 @@ dependencies = [
 name = "nyx-weather"
 version = "0.1.0"
 dependencies = [
+ "nyx-calc",
  "nyx-http",
  "nyx-intent",
  "serde",
