@@ -168,16 +168,28 @@ impl HubPrefs {
         }
     }
 
-    /// A broken file is kept as `hub.json.bad` before it is replaced, as the choices in it were
-    /// never loaded. Waits for the disk, so only for what the user changes or a few times a day.
+    /// A file that is broken, or has routines that were left out, is kept as `hub.json.bad` before
+    /// it is replaced, as what the user wrote in it was never loaded. Waits for the disk, so only
+    /// for what the user changes or a few times a day.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         if let Some(why) = &self.unread {
             return Err(io::Error::other(format!("hub.json okunamadı: {why}")));
         }
-        if fs::read(path).is_ok_and(|old| serde_json::from_slice::<Self>(&old).is_err()) {
+        if fs::read(path).is_ok_and(|old| Self::loses(&old)) {
             fs::copy(path, path.with_extension("json.bad"))?;
         }
         write_atomic(path, &serde_json::to_vec_pretty(self)?)
+    }
+
+    /// Whether loading `file` leaves out something written in it.
+    fn loses(file: &[u8]) -> bool {
+        let Ok(read) = serde_json::from_slice::<Self>(file) else {
+            return true;
+        };
+        serde_json::from_slice::<serde_json::Value>(file).is_ok_and(|raw| {
+            raw.get("routines")
+                .is_some_and(|all| all.as_array().map(Vec::len) != Some(read.routines.len()))
+        })
     }
 }
 
@@ -416,6 +428,37 @@ mod tests {
         );
         fs::write(&path, "{broken").unwrap();
         assert!(HubPrefs::load(&path).island);
+    }
+
+    #[test]
+    fn a_routine_that_was_left_out_is_kept_aside_by_a_save() {
+        let dir = TempDir::new("hub-prefs-routines");
+        let path = dir.0.join("hub.json");
+        let bad = dir.0.join("hub.json.bad");
+        fs::create_dir_all(&dir.0).unwrap();
+        for (file, kept) in [
+            (
+                r#"{"routines":[{"phrase":"eve geldim","commands":"saat kaç"}]}"#,
+                false,
+            ),
+            (r#"{"city":"Bursa"}"#, false),
+            (
+                r#"{"routines":[{"phrase":"eve geldim","comands":"saat kaç"}]}"#,
+                true,
+            ),
+            (
+                r#"{"routines":{"phrase":"eve geldim","commands":"saat kaç"}}"#,
+                true,
+            ),
+        ] {
+            let _ = fs::remove_file(&bad);
+            fs::write(&path, file).unwrap();
+            HubPrefs::load(&path).save(&path).unwrap();
+            assert_eq!(bad.exists(), kept, "{file}");
+            if kept {
+                assert_eq!(read(bad.clone()), file);
+            }
+        }
     }
 
     #[test]
