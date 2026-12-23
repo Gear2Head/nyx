@@ -1037,6 +1037,7 @@ fn known(text: &str, by: Trigger) {
         return act(action, String::new());
     }
     let (delayed, ruled) = rules(text);
+    let ruled = calculated(text, ruled);
     let refused = ruled.is_some();
     let why = match ruled {
         Some(Ok((action, reply))) => {
@@ -1435,7 +1436,7 @@ fn in_window(text: &str) -> bool {
     }
     let ruled = match nyx_weather::ask(text) {
         Some(ask) => Some(Ok((Action::Weather(ask), String::new()))),
-        None => rules(text).1,
+        None => calculated(text, rules(text).1),
     };
     let command = match ruled {
         Some(Ok(command)) => Some(command),
@@ -1472,7 +1473,7 @@ fn permitted(text: &str, action: &Action) -> bool {
         && !nyx_talk::states(text)
         && text.split_whitespace().count() <= ORDER_WORDS;
     match action {
-        Action::Weather(_) | Action::Time | Action::Stop => true,
+        Action::Weather(_) | Action::Calc(_) | Action::Time | Action::Stop => true,
         Action::Power(_)
         | Action::Color(_)
         | Action::Brightness(_)
@@ -1609,6 +1610,18 @@ fn rules(text: &str) -> (bool, Ruled) {
             .map(|action| (action, reply))
     });
     (delay.is_some(), ruled)
+}
+
+/// What the rules made of `text`, or else the calculation it asks for: worked out here, never
+/// guessed by a model. "90 dakika kaç saat" sounds like the time to the table.
+fn calculated(text: &str, ruled: Ruled) -> Ruled {
+    if !matches!(ruled, None | Some(Ok((Action::Time, _)))) {
+        return ruled;
+    }
+    match crate::calc::ask(text) {
+        Some(ask) => Some(Ok((Action::Calc(ask), String::new()))),
+        None => ruled,
+    }
 }
 
 /// The verbs that end an order; Turkish puts them last, so a sentence that ends in one is whole
@@ -1921,9 +1934,11 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
         }
         Ok(Some(cloud::Help::Plan)) => {
             keep_meant(&text, &why);
+            // The answer to a question about a private order would not leave, see [`follow_up`].
+            let home = with(|s| s.talk) && nyx_talk::secret(&text);
             let may_ask = with(|s| {
                 s.guess = Some((ticket, why.clone(), text.clone()));
-                s.dialog.as_ref().is_none_or(|d| d.asked < MAX_QUESTIONS)
+                !home && s.dialog.as_ref().is_none_or(|d| d.asked < MAX_QUESTIONS)
             });
             crate::plan::begin(ticket);
             if cloud::plan(with(|s| s.cloud), &text, ticket, may_ask) {
@@ -2131,6 +2146,21 @@ fn agrees(text: &str) -> Option<bool> {
     (only && (said(YES) || said(NO))).then(|| !said(NO))
 }
 
+/// [`agrees`] for "Buluta göndereyim mi?", which "gönder" and "gönderme" answer too.
+fn sends(text: &str) -> Option<bool> {
+    let folded = nyx_intent::fold(text);
+    let words: Vec<&str> = folded
+        .split(' ')
+        .map(|word| match word {
+            "gonder" => "evet",
+            "gonderme" => "hayir",
+            "gitsin" => "lutfen",
+            word => word,
+        })
+        .collect();
+    agrees(&words.join(" "))
+}
+
 /// Asks which file or folder was meant. The question names paths, so neither the memory nor the
 /// cloud gets it or its answer.
 fn ask_choice(choice: paths::Choice) {
@@ -2242,7 +2272,7 @@ fn needs_question(text: &str, action: &Action) -> bool {
 
 /// Whether `text` is a command of its own, whatever comes of it.
 fn orders(text: &str) -> bool {
-    rules(text).1.is_some()
+    calculated(text, rules(text).1).is_some()
         || nyx_weather::ask(text).is_some()
         || memory::parse(text).is_some()
         || crate::screen::goal(text).is_some()
@@ -2332,7 +2362,7 @@ fn follow_up(text: &str) {
     if let Some(why) = with(|s| s.leave.take()) {
         let said = with(|s| s.dialog.as_ref().map(|d| d.said.clone()));
         end_dialog();
-        return match (agrees(text), said) {
+        return match (sends(text), said) {
             (Some(true), Some(said)) => leaves(&said, why),
             (None, _) => respond(text, Trigger::Listen),
             _ => show(NyxState::Idle, "", false),
@@ -3966,6 +3996,67 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_calculation_is_answered_here_and_a_command_stays_one() {
+        talking("Olur.");
+        with_cloud();
+        for text in [
+            "12 çarpı 7 kaç eder?",
+            "yirmi beş çarpı on dört kaç eder",
+            "250'nin yüzde 18'i",
+            "144'ün karekökü",
+            "5 mil kaç kilometre",
+            "70 fahrenhayt kaç derece",
+            "90 dakika kaç saat",
+            "3 gün kaç saat",
+            "5 saat kaç dakika",
+            "2 gigabayt kaç megabayt",
+            "yılbaşına kaç gün var",
+            "29 Ekim hangi gün",
+            "45 gün sonra ne",
+            "3 Mart ile 10 Mayıs arası kaç gün",
+            "100 dolar kaç lira",
+            "Dolar kaç lira?",
+        ] {
+            for by in [Trigger::Wake, Trigger::Hotkey] {
+                gate::ran();
+                respond(text, by);
+                let ran = gate::ran();
+                assert!(matches!(ran[..], [Action::Calc(_)]), "{text} {ran:?}");
+            }
+        }
+        respond("12 çarpı 7 kaç eder?", Trigger::Wake);
+        assert_eq!(
+            (last_line(), mood()),
+            ("84 eder.".into(), Some(NyxState::Happy))
+        );
+        for text in [
+            "sesi yüzde 50 yap",
+            "ışığı 20 yap",
+            "saat kaç",
+            "10 dakika sonra kapat",
+            "bugün hava kaç derece",
+            "ekranda 5 artı 3 yaz",
+            "doların tarihi nedir",
+            "yarın saat 10'da hatırlat",
+        ] {
+            gate::ran();
+            respond(text, Trigger::Hotkey);
+            let ran = gate::ran();
+            assert!(!matches!(ran[..], [Action::Calc(_)]), "{text}");
+        }
+        crate::timer::cancel();
+        // After her answer in a talk no wake word is needed: it changes nothing.
+        with(|s| s.ticket += 1);
+        respond("Bugün çok yoruldum.", Trigger::Wake);
+        talk::tests::run_jobs();
+        goes_on("12 çarpı 7 kaç eder?");
+        assert_eq!(last_line(), "84 eder.");
+        assert_eq!(talk::tests::run_jobs(), 0);
+        assert!(cloud::sent().is_empty() && cloud::sent_turns().is_empty());
+        reset();
+    }
+
+    #[test]
     fn an_answer_about_files_is_not_taken_for_a_password() {
         reset();
         with(|s| s.question = "Şifre nedir?".into());
@@ -4994,7 +5085,19 @@ pub(crate) mod tests {
 
     #[test]
     fn a_private_order_leaves_only_after_a_yes() {
-        for (answer, sent) in [("Evet.", 1), ("Hayır.", 0), ("Işığı kapat.", 0), ("dur", 0)] {
+        for (answer, sent) in [
+            ("Evet.", 1),
+            ("Gönder.", 1),
+            ("Evet, gönder.", 1),
+            ("Gönder gitsin.", 1),
+            ("Hayır.", 0),
+            ("Gönderme.", 0),
+            ("Hayır, gönderme.", 0),
+            ("Annem gönder dedi mi?", 0),
+            ("Gitsin.", 0),
+            ("Işığı kapat.", 0),
+            ("dur", 0),
+        ] {
             talking("Olur.");
             with_cloud();
             respond(PRIVATE_COMMANDS[0], Trigger::Wake);
@@ -5003,6 +5106,23 @@ pub(crate) mod tests {
             assert_eq!(cloud::sent().len(), sent, "{answer}");
             follow_up("Evet.");
             assert_eq!(cloud::sent().len(), 0, "one yes, one sentence");
+        }
+        // A no ends it, and "gönder" is a yes to no other question.
+        assert_eq!(sends("Hayır, gönderme."), Some(false));
+        assert_eq!(sends("Gönderme."), Some(false));
+        assert_eq!((sends("Gitsin."), agrees("Gönder.")), (None, None));
+        // Neither the order nor the plan the cloud makes of it may ask back; another's plan may.
+        let trip = "Arkadaşlarımla bir İtalya gezisi planlar mısın?";
+        for (order, asks) in [(PRIVATE_COMMANDS[0], false), (trip, true)] {
+            talking("Olur.");
+            with_cloud();
+            respond(order, Trigger::Wake);
+            if !asks {
+                follow_up("Evet.");
+            }
+            assert_eq!((cloud::sent().len(), cloud::may_ask()), (1, asks));
+            helped(with(|s| s.ticket), Ok(Some(cloud::Help::Plan)));
+            assert_eq!((cloud::sent().len(), cloud::may_ask()), (1, asks));
         }
         // A cloud that is off is no reason to ask.
         talking("Olur.");
@@ -5035,7 +5155,7 @@ pub(crate) mod tests {
         assert!(!last_line().starts_with("Şifre"), "{}", last_line());
         // A question is no answer to hers.
         begin();
-        goes_on("Dolar kaç lira?");
+        goes_on("Benzin kaç lira?");
         talk::tests::run_jobs();
         assert!(cloud::sent().is_empty() && cloud::sent_turns().is_empty());
         assert_eq!(last_line(), NEEDS_NAME);
@@ -5100,6 +5220,52 @@ pub(crate) mod tests {
         assert!(cloud::sent().is_empty() && cloud::sent_turns().is_empty());
         memory::forget_all();
         memory::set_on(false);
+        reset();
+    }
+
+    #[test]
+    fn calculations_and_reminders_keep_their_sentences() {
+        talking("Olur.");
+        agenda::tests::set_clock(agenda::tests::at(0, 15, 0));
+        for text in [
+            "45 gün sonra ne",
+            "45 gün sonra hangi gün",
+            "yılbaşına kaç gün var",
+            "3 gün kaç saat",
+            "29 Ekim hangi gün",
+        ] {
+            assert_eq!(agenda::parse(text), None, "{text}");
+            gate::ran();
+            respond(text, Trigger::Wake);
+            let ran = gate::ran();
+            assert!(matches!(ran[..], [Action::Calc(_)]), "{text} {ran:?}");
+        }
+        for (text, line) in [
+            (
+                "yarın saat 10'da hatırlat",
+                "Yarın saat 10:00'da mı hatırlatayım?",
+            ),
+            ("bugün ne var", "Bugün bir işin yok."),
+            ("bu hafta kaç etkinlik var", "Bu hafta bir işin yok."),
+            (
+                "45 gün sonra saat 15'te vizeyi hatırlat",
+                "Tamam, 5 Şubat 2027 saat 15:00'te hatırlatacağım: vizeyi.",
+            ),
+            (
+                "yarın 14:00'te 12 çarpı 7'yi sormayı hatırlat",
+                // The "7'yi" might have been a time.
+                "Yarın saat 14:00'te mi hatırlatayım?",
+            ),
+        ] {
+            respond(text, Trigger::Wake);
+            assert_eq!(last_line(), line, "{text}");
+            assert_eq!(gate::ran(), [], "{text}");
+        }
+        // Nor is a calculation what to remind of.
+        respond("Yarın 14:00'te hatırlat.", Trigger::Wake);
+        listening();
+        follow_up("12 çarpı 7 kaç eder?");
+        assert_eq!(last_line(), "84 eder.");
         reset();
     }
 

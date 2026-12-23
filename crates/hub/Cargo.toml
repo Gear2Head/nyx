@@ -12,9 +12,11 @@ i-slint-core = { version = "=1.19.1", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 lantern-core = { version = "0.1.0", path = "../core" }
 lantern-game = { version = "0.1.0", path = "../game" }
+nyx-calc = { version = "0.1.0", path = "../calc" }
 nyx-clip = { version = "0.1.0", path = "../clip" }
 nyx-agenda = { version = "0.1.0", path = "../agenda" }
 nyx-agent = { version = "0.1.0", path = "../agent" }
+nyx-http = { version = "0.1.0", path = "../http" }
 nyx-intent = { version = "0.1.0", path = "../intent" }
 nyx-kubra = { version = "0.1.0", path = "../kubra" }
 nyx-light = { version = "0.1.0", path = "../light" }

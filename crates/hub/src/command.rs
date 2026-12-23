@@ -61,6 +61,8 @@ pub enum Action {
     Path(crate::paths::Wish),
     /// A question about the weather; see [`crate::weather`].
     Weather(nyx_weather::Ask),
+    /// A calculation; see [`crate::calc`].
+    Calc(nyx_calc::Ask),
     Time,
     Stop,
 }
@@ -410,6 +412,7 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
         }),
         Action::Path(wish) => later(ticket, move || crate::paths::run(wish, ticket)),
         Action::Weather(ask) => later(ticket, move || crate::weather::tell(ask)),
+        Action::Calc(ask) => crate::calc::run(ask, ticket),
         Action::Time => {
             let now = island::clock::now();
             Outcome::Done(format!("Saat {}.", island::clock::hhmm(now)))

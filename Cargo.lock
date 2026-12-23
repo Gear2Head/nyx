@@ -3079,7 +3079,9 @@ dependencies = [
  "nvml-wrapper",
  "nyx-agenda",
  "nyx-agent",
+ "nyx-calc",
  "nyx-clip",
+ "nyx-http",
  "nyx-intent",
  "nyx-kubra",
  "nyx-light",
@@ -3116,6 +3118,13 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "nyx-calc"
+version = "0.1.0"
+dependencies = [
+ "nyx-intent",
 ]
 
 [[package]]

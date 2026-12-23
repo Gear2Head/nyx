@@ -4,6 +4,7 @@
 #![windows_subsystem = "windows"]
 
 mod agenda;
+mod calc;
 mod cloud;
 mod command;
 mod commands_log;
