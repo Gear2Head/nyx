@@ -392,6 +392,13 @@ fn backup(path: &Path) -> io::Result<()> {
     fs::copy(path, path.with_extension("json.bak")).map(|_| ())
 }
 
+/// Beside `path` with its whole name, so `mcp.json` and `mcp.bin` never share one.
+fn temp_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".tmp");
+    name.into()
+}
+
 /// Writes a whole new file and has it on the disk before it replaces `path`, so neither a broken-off
 /// save nor a power cut costs the old one. The folder is made if it is not there.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -401,7 +408,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         fs::create_dir_all(dir)?;
     }
-    let temp = path.with_extension("json.tmp");
+    let temp = temp_path(path);
     let mut file = File::create(&temp)?;
     file.write_all(bytes)?;
     file.sync_all()?;
@@ -436,6 +443,13 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn files_that_differ_only_in_extension_have_their_own_temp_file() {
+        let temp = |name: &str| temp_path(Path::new(name));
+        assert_eq!(temp("settings.json"), Path::new("settings.json.tmp"));
+        assert_ne!(temp("mcp.json"), temp("mcp.bin"));
     }
 
     #[test]
