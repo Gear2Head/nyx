@@ -1548,9 +1548,12 @@ impl<'a> Parser<'a> {
         let belongs = next.len() > 4
             && !["bun", "sun", "gun"].iter().any(|w| next.starts_with(w))
             && OF_NAME.iter().any(|end| next.ends_with(end));
-        let clock = self
-            .clock_at
-            .is_some_and(|clock| clock < day && !self.ends(day + 1));
+        let after = self.clock_at.is_some_and(|clock| clock < day);
+        // "17'de yarın için bavul hazırlamayı" may well be today.
+        if after && next == "icin" {
+            return true;
+        }
+        let clock = after && !self.ends(day + 1);
         !self.repeat && bare && !next.is_empty() && (belongs || clock)
     }
 
@@ -1858,6 +1861,12 @@ mod tests {
             ("17'de 3'e bölmeyi hatırlat", today, 17, "3'e bölmeyi"),
             ("17'de yarın hatırlat", tomorrow, 17, ""),
             (
+                "Yarın için saat 17'de bavulu hatırlat",
+                tomorrow,
+                17,
+                "bavulu",
+            ),
+            (
                 "17'de yarın annemi aramayı hatırlat",
                 tomorrow,
                 17,
@@ -1965,6 +1974,8 @@ mod tests {
             "17:00'de 25.12 faturasını hatırlat",
             "17:00'de cuma toplantısını hatırlat",
             "17:00'de pazar alışverişini hatırlat",
+            "17'de yarın için bavul hazırlamayı hatırlat",
+            "17'de cuma günü için bavul hazırlamayı hatırlat",
             "17:00'de cuma namazını hatırlat",
             "bu hafta sonu 15'te hatırlat",
             "17:00'de Ocak faturasını hatırlat",
