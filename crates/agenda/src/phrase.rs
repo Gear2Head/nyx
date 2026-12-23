@@ -182,10 +182,20 @@ const ABOUT: &[&str] = &["gibi", "civari", "civarinda", "sularinda", "olunca"];
 const TRAIL: &[&str] = &["icin", "kadar", "gunu", "itibaren", "baslayarak"];
 /// After days that a repeat leaves out: "pazar hariç her gün".
 const EXCEPT: &[&str] = &["haric", "haricinde", "disinda"];
-/// Words that say when, or not when; see [`Parser::left_over`].
-const TIMED: &[&str] = &[
-    "geçe",
-    "kala",
+/// Words that change the time wherever they stand; see [`Parser::left_over`].
+const CHANGES: &[&str] = &["geçe", "kala", "degil", "haric", "haricinde", "disinda"];
+/// Words for a day besides the weekdays and the months.
+const DAYS: &[&str] = &[
+    "bugun",
+    "yarin",
+    "hafta",
+    "haftasonu",
+    "haftaici",
+    "sabah",
+    "ogle",
+    "oglen",
+    "aksam",
+    "gece",
     "dun",
     "dunku",
     "ertesi",
@@ -193,31 +203,30 @@ const TIMED: &[&str] = &[
     "oburgun",
     "birazdan",
     "seneye",
-    "gecen",
-    "gelecek",
-    "onumuzdeki",
-    "once",
-    "onceki",
-    "onceden",
-    "sonra",
-    "sonraki",
-    "sonrasi",
-    "saat",
-    "saatte",
     "ay",
     "ayin",
     "ayda",
+];
+const ORDER: &[&str] = &[
+    "once", "onceki", "onceden", "oncesi", "sonra", "sonraki", "sonrasi",
+];
+/// Other words that say when.
+const TIMED: &[&str] = &[
+    "gecen",
+    "gelecek",
+    "onumuzdeki",
+    "saat",
+    "saatte",
     "itibaren",
     "boyunca",
     "arasi",
     "arasinda",
-    "degil",
-    "haric",
-    "haricinde",
-    "disinda",
     "yerine",
-    "haftasonu",
-    "haftaici",
+];
+/// The endings of what belongs to the name before it: "25 Aralık partisini", "cuma raporunu".
+const OF_NAME: &[&str] = &[
+    "si", "su", "sini", "sunu", "sine", "suna", "ini", "unu", "ine", "una", "inin", "unun", "inde",
+    "unda", "inden", "undan", "iyle", "uyla",
 ];
 /// Words that make a day or a part of it before them a name: "cuma namazı", "akşam yemeği".
 const NAMED: &[&str] = &["namaz", "yeme", "ezan", "haber", "kahvalt"];
@@ -361,6 +370,14 @@ struct Parser<'a> {
     tomorrow: bool,
     /// The day is a pick, whatever the hour.
     unsure: bool,
+    /// A day, a repeat or "in 3 days" was said.
+    dated: bool,
+    /// The last word of the day and the clock, once both were looked for and the clock was said.
+    end: Option<usize>,
+    /// The first word of the clock.
+    clock_at: Option<usize>,
+    /// Words from here on are not looked at.
+    limit: usize,
 }
 
 /// Reads the time `text` names, seen from the moment `now` in `zone`. A sentence that cancels,
@@ -384,9 +401,16 @@ pub fn parse(text: &str, now: i64, zone: &Zone) -> Result<Said, Miss> {
         };
         return p.said(span.from(now, 1, zone), None, false, claim, asked, now);
     }
-    p.days(today)?;
+    p.days(today, delay.is_some())?;
     p.unsure |= p.tomorrow && zone.wall(now).clock().0 < SMALL_HOURS;
+    // "cuma namazını" gives a day and stays in the text, so nothing is taken.
+    let day = p
+        .last_taken()
+        .filter(|_| p.repeat || !p.open() || delay.is_some());
+    p.dated = day.is_some();
     let clock = p.clock(asked)?;
+    p.unsure |= day.is_some_and(|day| p.in_name(day));
+    p.end = p.last_taken().filter(|_| clock.is_some());
     let part = p.part(clock.is_some());
     p.trail()?;
     let claim = if asked { Claim::Asked } else { Claim::Named };
@@ -564,6 +588,10 @@ impl<'a> Parser<'a> {
             repeat: false,
             tomorrow: false,
             unsure: false,
+            dated: false,
+            end: None,
+            clock_at: None,
+            limit: usize::MAX,
         }
     }
 
@@ -571,7 +599,7 @@ impl<'a> Parser<'a> {
     fn w(&self, i: usize) -> &str {
         self.toks
             .get(i)
-            .filter(|t| !t.taken)
+            .filter(|t| !t.taken && i < self.limit)
             .map_or("", |t| t.word.as_str())
     }
 
@@ -767,15 +795,45 @@ impl<'a> Parser<'a> {
             if slot.replace(total).is_some() {
                 return Err(Miss::Unsupported);
             }
+            // "bayramdan bir hafta sonra" is not reckoned from now.
+            let from = self.w(start.wrapping_sub(1));
+            self.unsure |= ["dan", "den", "tan", "ten"]
+                .iter()
+                .any(|end| from.ends_with(end))
+                && !["andan", "simdiden", "bugunden", "yeniden", "birden"].contains(&from);
             self.take(start..i + 1);
         }
         Ok((delay, before))
     }
 
-    /// Takes the day, or the days a repeat comes on.
-    fn days(&mut self, today: i64) -> Result<(), Miss> {
+    /// Takes the day, or the days a repeat comes on. One said before the clock, or a delay in days
+    /// that was `spanned`, is the day; what follows is most likely about something else.
+    fn days(&mut self, today: i64, spanned: bool) -> Result<(), Miss> {
+        self.limit = self.clock_from().unwrap_or(usize::MAX);
+        let first = self.days_said(today);
+        let whole = self.limit == usize::MAX;
+        self.limit = usize::MAX;
+        let said = self.repeat || !self.open();
+        if whole || (first.is_err() && first != Err(Miss::NoTime)) || (said && first.is_err()) {
+            return first;
+        }
+        if !said && !spanned {
+            return self.days_said(today);
+        }
+        // "yarından itibaren 17'de her gün" and "cuma 17'de her hafta" still say a repeat, but
+        // "yarın 17'de her gün içtiğim ilacı" may not.
+        if !self.repeat && self.every_day().is_ok() && self.repeat {
+            let end = self.last_taken().unwrap_or_default();
+            let from = ["itibaren", "baslayarak"];
+            let bound = self.toks.iter().any(|t| from.contains(&t.word.as_str()));
+            self.unsure |= !bound && !self.ends(end + 1);
+        }
+        Ok(())
+    }
+
+    fn days_said(&mut self, today: i64) -> Result<(), Miss> {
         self.year_day()?;
-        self.written_day()?;
+        self.written_day(true)?;
         if self.open() {
             self.near_day(today);
         }
@@ -783,7 +841,39 @@ impl<'a> Parser<'a> {
         self.week_part();
         self.weekdays(today)?;
         self.every_day()?;
+        // "24.7" may be anything, so it is a day only when no other is said.
+        if !self.repeat {
+            self.written_day(false)?;
+        }
         self.odd_repeat()
+    }
+
+    /// Where the time on the clock surely starts: "17'de", "14:30", "saat 5".
+    fn clock_from(&self) -> Option<usize> {
+        (0..self.toks.len()).find_map(|i| {
+            if self.w(i) == "saat" && self.number(i + 1).is_some() {
+                return Some(i);
+            }
+            let num = self.number(i).filter(|n| n.value <= 24)?;
+            // The end of "25.12'de" is no clock.
+            let first = |n: &Num| n.value <= 24;
+            if self.joined(i) && !self.number(i - 1).is_some_and(|n| first(&n)) {
+                return None;
+            }
+            let minutes = self.joined(i + 1)
+                && self.number(i + 1).is_some_and(|m| m.digits == 2)
+                && self.raw[self.toks[i].at].contains(':');
+            (num.case == Case::In || minutes).then_some(i)
+        })
+    }
+
+    fn last_taken(&self) -> Option<usize> {
+        self.toks.iter().rposition(|t| t.taken)
+    }
+
+    /// Whether nothing but asking words follows from `i` on.
+    fn ends(&self, i: usize) -> bool {
+        (i..self.toks.len()).all(|i| self.closing(i) || SET.contains(&self.w(i)))
     }
 
     fn open(&self) -> bool {
@@ -845,8 +935,9 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// "25.12.2026'da", "25/12", and "5.12" when the sentence has a time besides.
-    fn written_day(&mut self) -> Result<(), Miss> {
+    /// With the year `full`, "25.12.2026'da"; else "25/12", "25.12'de", and "5.12" when the
+    /// sentence has a time besides. "18.2" is a version or an amount.
+    fn written_day(&mut self, full: bool) -> Result<(), Miss> {
         if !self.open() {
             return Ok(());
         }
@@ -870,14 +961,20 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let year = self.number(i + 2).filter(|_| self.joined(i + 2));
+            let valid = (1..=12).contains(&month.value)
+                && (1..=month_len(2024, month.value)).contains(&day.value);
+            let long = year.as_ref().is_some_and(|y| y.digits == 4);
+            if full != year.is_some() || !(valid || long) {
+                continue;
+            }
             let mut end = i + 1 + month.len;
             if let Some(year) = year {
-                let full = match year.digits {
+                let year_said = match year.digits {
                     4 => year.value,
                     2 => 2000 + year.value,
                     _ => continue,
                 };
-                let certain = day_number(full, month.value, day.value);
+                let certain = day_number(year_said, month.value, day.value);
                 self.day = Day::On(certain.ok_or(Miss::Impossible)?);
                 end = i + 2 + year.len;
             } else {
@@ -887,14 +984,12 @@ impl<'a> Parser<'a> {
                             n.case == Case::In || self.w(j.wrapping_sub(1)) == "saat"
                         })
                 });
-                let fits = (1..=12).contains(&month.value)
-                    && (1..=month_len(2024, month.value)).contains(&day.value);
-                if !fits || !(timed || day.value > 24) {
+                if !(timed || day.value > 24) || !(month.digits == 2 || month.case == Case::In) {
                     continue;
                 }
                 self.day = Day::Next(Every::Year(month.value as u8, day.value as u8));
                 // "1/2" may be a half, and "5.12" twelve past five.
-                self.unsure |= mark == Some('/') || day.value <= 12;
+                self.unsure |= mark == Some('/') || day.value <= 12 || month.digits == 1;
             }
             if let Some((_, len, _)) = self.weekday_at(end) {
                 end += len;
@@ -1053,6 +1148,8 @@ impl<'a> Parser<'a> {
             self.day = Day::Next(Every::Days(if except { !mask & 0x7F } else { mask }));
             // Without a "her" it is not said that it comes again.
             self.unsure |= except && !self.toks.iter().any(|t| t.word.starts_with("her"));
+            // One of its two days is only a pick.
+            self.unsure |= mask == 0x60 && !repeat && !except;
             self.repeat |= repeat || except;
             self.take(i - usize::from(headed)..i + len + usize::from(except));
             return;
@@ -1214,6 +1311,7 @@ impl<'a> Parser<'a> {
     fn clock(&mut self, asked: bool) -> Result<Option<Clock>, Miss> {
         for i in 0..self.toks.len() {
             if let Some((clock, range)) = self.past_or_to(i) {
+                self.clock_at = Some(i);
                 self.take(range);
                 return Ok(Some(clock));
             }
@@ -1223,6 +1321,7 @@ impl<'a> Parser<'a> {
             let at = i + usize::from(saat);
             // "saat yarımda" is half past twelve.
             if self.w(at) == "yarimda" {
+                self.clock_at = Some(i);
                 self.take(i..at + 1);
                 return Ok(Some(Clock {
                     hour: 12,
@@ -1262,7 +1361,7 @@ impl<'a> Parser<'a> {
                 }
             }
             // "3 saat 10 dakika çalış" names no time.
-            if unit(self.w(end)).is_some() {
+            if last == Case::Bare && unit(self.w(end)).is_some() {
                 continue;
             }
             let near = self.taken(i.wrapping_sub(1));
@@ -1296,6 +1395,7 @@ impl<'a> Parser<'a> {
             // "15.10'da" may be a day in October.
             self.unsure |= dot && !saat && (1..=12).contains(&minutes);
             self.take(i..end);
+            self.clock_at = Some(i);
             return Ok(Some(Clock {
                 hour: num.value,
                 minutes,
@@ -1349,6 +1449,10 @@ impl<'a> Parser<'a> {
             .filter_map(|i| {
                 self.part_at(i)
                     .map(|(part, len, many)| (i, part, len, many))
+            })
+            // "yarın 17:00'de akşam yemeğini": the evening is no part of the time.
+            .filter(|(i, _, len, _)| {
+                !(self.dated && self.end.is_some_and(|end| *i > end)) || self.ends(i + len)
             })
             .collect();
         let near = |i: usize, len: usize| self.taken(i.wrapping_sub(1)) || self.taken(i + len);
@@ -1407,6 +1511,9 @@ impl<'a> Parser<'a> {
     /// without its hour, "seneye", "gelecek ay", "3 gün içinde", "ertesi gün".
     fn vague(&self) -> bool {
         (0..self.toks.len()).any(|i| {
+            if self.in_text(i) && !["geçe", "kala"].contains(&self.w(i)) {
+                return false;
+            }
             let next = self.w(i + 1);
             match self.w(i) {
                 "geçe" | "kala" | "seneye" | "ertesi" => true,
@@ -1422,23 +1529,59 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// Whether the word at `i` comes after both the day and the clock and more follows it, so that
+    /// it is about what to remind of: "yarın 17:00'de pazar alışverişini hatırlat".
+    fn in_text(&self, i: usize) -> bool {
+        let next = i + 1 + usize::from(self.w(i + 1).starts_with("gun"));
+        self.dated && self.end.is_some_and(|end| i > end) && !self.ends(next)
+    }
+
+    /// Whether the day that ends at `day` may only be the name of something: "25 Aralık
+    /// partisini", or, once the clock was said, "17:00'de 25 Aralık parti hazırlığını".
+    fn in_name(&self, day: usize) -> bool {
+        const PARTS: &[&str] = &["haftasonu", "haftaici", "sonu", "basi", "ici"];
+        let (last, next) = (&self.toks[day], self.w(day + 1));
+        let bare = [&WEEKDAYS[..], &MONTHS, PARTS]
+            .iter()
+            .any(|names| names.contains(&last.word.as_str()))
+            || last.word.bytes().all(|b| b.is_ascii_digit());
+        let belongs = next.len() > 4
+            && !["bun", "sun", "gun"].iter().any(|w| next.starts_with(w))
+            && OF_NAME.iter().any(|end| next.ends_with(end));
+        let clock = self
+            .clock_at
+            .is_some_and(|clock| clock < day && !self.ends(day + 1));
+        !self.repeat && bare && !next.is_empty() && (belongs || clock)
+    }
+
     /// Whether a word about a day, a time or a "not" is left that nothing was made of, so that
-    /// another moment may be meant than the one found.
+    /// another moment may be meant than the one found. After the day and the clock most such
+    /// words belong to the text; after the clock alone, those that name no day.
     fn left_over(&self) -> bool {
         (0..self.toks.len()).any(|i| {
             let word = self.w(i);
-            let day = [
-                "bugun", "yarin", "hafta", "sabah", "ogle", "oglen", "aksam", "gece",
-            ];
-            if TIMED.contains(&word)
-                || [&WEEKDAYS[..], &MONTHS, &day]
-                    .iter()
-                    .any(|names| names.iter().any(|name| is_form(word, name)))
-            {
+            let after = self.end.is_some_and(|end| i > end) && !self.ends(i + 1);
+            let day = [&WEEKDAYS[..], &MONTHS, DAYS]
+                .iter()
+                .any(|names| names.iter().any(|name| is_form(word, name)));
+            if CHANGES.contains(&word) {
                 return true;
             }
             if word == "her" {
-                return unit(self.w(i + 1)).is_some();
+                let next = self.w(i + 1);
+                return unit(next).is_some()
+                    || self.part_at(i + 1).is_some()
+                    || self.weekday_at(i + 1).is_some();
+            }
+            if day {
+                return !self.in_text(i);
+            }
+            if ORDER.contains(&word) {
+                // "17:00'den sonra"
+                return !after || self.end.is_some_and(|end| i == end + 1);
+            }
+            if TIMED.contains(&word) {
+                return !after;
             }
             let Some(num) = self.number(i) else {
                 return false;
@@ -1446,14 +1589,17 @@ impl<'a> Parser<'a> {
             let digits = num.digits > 0;
             // "1 saat", but not "bir gün", nor "ona" and "onu".
             let clear = digits || (2..=24).contains(&num.value) && num.value != 10;
-            let cased = matches!(num.case, Case::In | Case::From | Case::To)
-                || digits && num.case != Case::Bare;
+            let cased =
+                matches!(num.case, Case::From | Case::To) || digits && num.case != Case::Bare;
             // "12.01", "14:30", but not "1,5".
             let split = digits
                 && self.joined(i + 1)
                 && self.w(i + 1).starts_with(|c: char| c.is_ascii_digit())
                 && !self.raw[self.toks[i].at].contains(',');
-            split || clear && (cased || unit(self.w(i + num.len)).is_some())
+            // Another time on the clock is never only text, but "18.2'de" is.
+            let clock = clear && num.case == Case::In && !self.joined(i)
+                || split && self.raw[self.toks[i].at].contains(':');
+            clock || !after && (split || clear && (cased || unit(self.w(i + num.len)).is_some()))
         })
     }
 
@@ -1575,31 +1721,258 @@ mod tests {
         }
     }
 
+    /// What becomes of a sentence said on Wednesday, 23 December 2026, at 14:00.
     #[test]
-    fn a_word_about_time_that_is_left_over_is_asked_about() {
-        // Wednesday
+    fn what_is_set_asked_and_refused() {
         let now = (2026, 12, 23, 14, 0);
+        let zone = istanbul();
+        // Set without a question: the day, the hour and what is to be done.
+        let (today, tomorrow, friday) = ((12, 23), (12, 24), (12, 25));
+        for (text, day, hour, rest) in [
+            (
+                "yarın 17:00'de akşam yemeğini hatırlat",
+                tomorrow,
+                17,
+                "akşam yemeğini",
+            ),
+            (
+                "yarın 17:00'de pazar alışverişini hatırlat",
+                tomorrow,
+                17,
+                "pazar alışverişini",
+            ),
+            (
+                "yarın 17:00'de cuma namazını hatırlat",
+                tomorrow,
+                17,
+                "cuma namazını",
+            ),
+            (
+                "yarın 17:00'de Salı'yı aramayı hatırlat",
+                tomorrow,
+                17,
+                "Salı'yı aramayı",
+            ),
+            (
+                "yarın 17:00'de Ocak faturasını hatırlat",
+                tomorrow,
+                17,
+                "Ocak faturasını",
+            ),
+            (
+                "yarın 17:00'de gelecek planlarını hatırlat",
+                tomorrow,
+                17,
+                "gelecek planlarını",
+            ),
+            (
+                "yarın 17:00'de gelecek ay planını hatırlat",
+                tomorrow,
+                17,
+                "gelecek ay planını",
+            ),
+            (
+                "yarın 17:00'de 3'e bölmeyi hatırlat",
+                tomorrow,
+                17,
+                "3'e bölmeyi",
+            ),
+            (
+                "yarın 17:00'de yemekten sonra ilaç hatırlat",
+                tomorrow,
+                17,
+                "yemekten sonra ilaç",
+            ),
+            (
+                "yarın 17:00'de toplantıdan önce aramayı hatırlat",
+                tomorrow,
+                17,
+                "toplantıdan önce aramayı",
+            ),
+            (
+                "yarın sabah 9'da sabah sporunu hatırlat",
+                tomorrow,
+                9,
+                "sabah sporunu",
+            ),
+            (
+                "yarın 17:00'de sabah sporunu hatırlat",
+                tomorrow,
+                17,
+                "sabah sporunu",
+            ),
+            (
+                "yarın 17:00'de 25 Aralık partisini hatırlat",
+                tomorrow,
+                17,
+                "25 Aralık partisini",
+            ),
+            (
+                "yarın 17:00'de 1 saat koşmayı hatırlat",
+                tomorrow,
+                17,
+                "1 saat koşmayı",
+            ),
+            (
+                "yarın saat 17'de 1.5 litre süt almayı hatırlat",
+                tomorrow,
+                17,
+                "1.5 litre süt almayı",
+            ),
+            (
+                "yarın 17:00'de 1,5 litre su almayı hatırlat",
+                tomorrow,
+                17,
+                "1,5 litre su almayı",
+            ),
+            (
+                "yarın 17:00'de Salih'i aramayı hatırlat",
+                tomorrow,
+                17,
+                "Salih'i aramayı",
+            ),
+            (
+                "yarın 17:00'de annemin doğum gününü hatırlat",
+                tomorrow,
+                17,
+                "annemin doğum gününü",
+            ),
+            (
+                "yarın 17:00'de onu 3 kişilik masaya almayı hatırlat",
+                tomorrow,
+                17,
+                "onu 3 kişilik masaya almayı",
+            ),
+            (
+                "saat 17'de iOS 18.2 güncellemesini hatırlat",
+                today,
+                17,
+                "iOS 18.2 güncellemesini",
+            ),
+            (
+                "17'de 15.6 inç laptopu almayı hatırlat",
+                today,
+                17,
+                "15.6 inç laptopu almayı",
+            ),
+            ("17'de 3'e bölmeyi hatırlat", today, 17, "3'e bölmeyi"),
+            ("17'de yarın hatırlat", tomorrow, 17, ""),
+            (
+                "17'de yarın annemi aramayı hatırlat",
+                tomorrow,
+                17,
+                "annemi aramayı",
+            ),
+            ("17:00'de cuma günü hatırlat", friday, 17, ""),
+            (
+                "17:00'de 25 Aralık'ta partiyi hatırlat",
+                friday,
+                17,
+                "partiyi",
+            ),
+            ("25 Aralık 17:00'de partiyi hatırlat", friday, 17, "partiyi"),
+            (
+                "25 Aralık 17:00'de partisini hatırlat",
+                friday,
+                17,
+                "partisini",
+            ),
+            (
+                "25 Aralık günü 17:00'de partiyi hatırlat",
+                friday,
+                17,
+                "partiyi",
+            ),
+            (
+                "25.12'de saat 17'de partiyi hatırlat",
+                friday,
+                17,
+                "partiyi",
+            ),
+            (
+                "25.12.2026 cuma 17'de partiyi hatırlat",
+                friday,
+                17,
+                "partiyi",
+            ),
+            (
+                "cuma annemi 17:00'de aramayı hatırlat",
+                friday,
+                17,
+                "annemi aramayı",
+            ),
+        ] {
+            let found = said(text, now).unwrap_or_else(|e| panic!("{text:?} {e:?}"));
+            let w = zone.wall(found.moment);
+            let ((_, month, date), (h, m, _)) = (w.date(), w.clock());
+            assert_eq!(((month, date), h, m), (day, hour, 0), "{text:?}");
+            assert_eq!(
+                (found.text.as_str(), found.guessed),
+                (rest, false),
+                "{text:?}"
+            );
+            assert_eq!(found.repeat, None, "{text:?}");
+        }
+        for (text, mask) in [
+            ("her gün 17'de 24.7 siparişini hatırlat", 0x7F),
+            ("her cuma 17'de pazar alışverişini hatırlat", 1 << 4),
+            ("her cuma toplantısını 17'de hatırlat", 1 << 4),
+            ("cuma 17'de her hafta hatırlat", 1 << 4),
+            ("yarından itibaren 17'de her gün ilacı hatırlat", 0x7F),
+        ] {
+            let found = said(text, now).unwrap_or_else(|e| panic!("{text:?} {e:?}"));
+            let every = found.repeat.map(|r| (r.every, r.hour));
+            assert_eq!(every, Some((Every::Days(mask), 17)), "{text:?}");
+            assert!(!found.guessed, "{text:?}");
+        }
+        // Asked about: a word may mean another moment.
         for text in [
             "yarın 10'daki toplantıdan 1 saat sonra hatırlat",
             "yarın 1 saat sonra hatırlat",
             "her gün 1 saat sonra hatırlat",
             "cuma günü yemekten 10 dakika sonra hatırlat",
+            "yemekten 10 dakika sonra hatırlat",
             "akşam 8'de 10 dakika sonra çıkacağımı hatırlat",
             "yarın 3 gün sonra 15'te hatırlat",
+            "bayramdan bir hafta sonra 17'de hatırlat",
             "bugün değil yarın saat 17'de hatırlat",
             "pazartesi değil salı 17'de hatırlat",
             "yarın saat 15'te değil 16'da hatırlat",
+            "yarın 17:00'de değil hatırlat",
             "cumadan sonra 17:00'de hatırlat",
             "15 ocaktan önce saat 17'de hatırlat",
             "15 ocaktan sonra saat 17'de hatırlat",
+            "yarın toplantıdan önce 17'de aramayı hatırlat",
+            "yarın 17:00'den sonra hatırlat",
+            "yarın 17:00'den önce aramayı hatırlat",
             "yarın saat 15'te olan toplantıyı 14'te hatırlat",
             "cuma raporunu yarın 17:00'de hatırlat",
+            "yarın 17:00'de cuma hatırlat",
+            "yarın 17:00'de cuma günü hatırlat",
             "15'te, 21'de hatırlat",
             "25-12 saat 22'de hatırlat",
             "1/2 saat 17'de hatırlat",
+            "5.12 saat 17'de hatırlat",
+            "5.1 saat 17'de hatırlat",
             "15.10'da hatırlat",
             "pazar hariç saat 18'de hatırlat",
             "her gün cuma 18'de hatırlat",
+            "yarın 17'de her gün içtiğim ilacı hatırlat",
+            // The day may only be the name of what it is about.
+            "17:00'de 25 Aralık partisini hatırlat",
+            "17:00'de 25 Aralık parti hazırlığını hatırlat",
+            "17:00'de 25 Aralık 2026 toplantısını hatırlat",
+            "17:00'de 25.12 faturasını hatırlat",
+            "17:00'de cuma toplantısını hatırlat",
+            "17:00'de pazar alışverişini hatırlat",
+            "17:00'de cuma namazını hatırlat",
+            "bu hafta sonu 15'te hatırlat",
+            "17:00'de Ocak faturasını hatırlat",
+            "17'de haftasonu planını hatırlat",
+            "17'de hafta sonu planını hatırlat",
+            "17'de ay sonu raporunu hatırlat",
+            "25 Aralık partisini 17:00'de hatırlat",
+            "cuma toplantısını 17:00'de hatırlat",
         ] {
             let found = said(text, now);
             assert!(
@@ -1607,28 +1980,17 @@ mod tests {
                 "{text:?} {found:?}"
             );
         }
-        assert_eq!(
-            said("ayın son cuması 15'te hatırlat", now),
-            Err(Miss::Unsupported)
-        );
-        assert_eq!(
-            said("31.02.2027 saat 15'te hatırlat", now),
-            Err(Miss::Impossible)
-        );
-        // What says nothing about the time needs no question.
-        for text in [
-            "yarın 17:00'de Salih'i aramayı hatırlat",
-            "yarın 17:00'de annemin doğum gününü hatırlat",
-            "yarın 17:00'de onu 3 kişilik masaya almayı hatırlat",
-            "yarın 17:00'de 1,5 litre su almayı hatırlat",
-            "yarım saat sonra çayı kapatmayı hatırlat",
+        for (text, miss) in [
+            ("ayın son cuması 15'te hatırlat", Miss::Unsupported),
+            ("31.02.2027 saat 15'te hatırlat", Miss::Impossible),
+            ("bugün 13:00'te hatırlat", Miss::Past),
+            ("yarın 17:00'de hatırlatma", Miss::Negative),
         ] {
-            let found = said(text, now);
-            assert!(
-                found.as_ref().is_ok_and(|s| !s.guessed),
-                "{text:?} {found:?}"
-            );
+            assert_eq!(said(text, now), Err(miss), "{text:?}");
         }
+        // A delay is its own whole time, and what else is said is the text.
+        let tea = said("yarım saat sonra çayı kapatmayı hatırlat", now).unwrap();
+        assert!(!tea.guessed);
     }
 
     #[test]
