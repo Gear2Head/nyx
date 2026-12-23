@@ -86,10 +86,12 @@ pub fn sounds_like_nyx(heard: &[Word], from: f64, to: f64) -> bool {
     } else {
         inside
     };
+    // A word over most of the hit is her name itself, however early the decoder began it.
+    let name = |word: &Word| word.end.min(to) - word.start.max(from) > (to - from) / 2.0;
     let speaking = |at: f64| {
         heard
             .iter()
-            .any(|word| word.start <= at && word.end > at && word.word != "[unk]")
+            .any(|word| word.start <= at && word.end > at && word.word != "[unk]" && !name(word))
     };
     (first.word.starts_with('n') && (joined.contains("ks") || joined.contains('x')))
         || (judged.iter().all(|word| word.confidence < UNSURE) && !speaking(from - LEAD))
@@ -406,6 +408,9 @@ mod tests {
         assert!(!after(("konuşuruz", 1.0, 0.4, 0.94), &unsure));
         assert!(!after(("yumruk", 0.2, 0.4, 0.94), &unsure));
         assert!(after(("konuşuruz", 1.0, 0.4, 0.94), &spelled));
+        // One word over the hit is her name, though it began early.
+        let early = heard(&[("müzik", 0.27, 0.5, 1.4)]);
+        assert!(sounds_like_nyx(&early, 1.0, 1.4));
         // "Hey Nyx", whose "hey" it writes as "bir", and her name after a pause.
         assert!(after(("bir", 0.44, 0.64, 0.79), &unsure));
         assert!(after(("canım", 0.94, 0.27, 0.57), &unsure));
