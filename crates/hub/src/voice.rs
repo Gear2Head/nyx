@@ -3799,6 +3799,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_reminder_cut_off_is_told_only_when_it_was_heard() {
+        for sounded in [true, false] {
+            for hush in [true, false] {
+                reset();
+                with(|s| {
+                    s.on = true;
+                    s.generation = 1;
+                });
+                agenda::tests::tell_aloud();
+                if sounded {
+                    crate::speech::tests::mute(true);
+                }
+                let wake = Event::Wake {
+                    word: WakeWord::Nyx,
+                    confidence: 1.0,
+                    at: Instant::now(),
+                    over: true,
+                };
+                heard(1, if hush { Event::Hush } else { wake });
+                let left = usize::from(!sounded);
+                assert_eq!(agenda::tests::left(), left, "{sounded} {hush}");
+                agenda::tests::forget();
+            }
+        }
+        reset();
+    }
+
+    #[test]
     fn nyx_or_dur_over_her_question_ends_it() {
         let asks = || {
             reset();

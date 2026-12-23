@@ -308,8 +308,18 @@ fn change(edit: impl FnOnce(&mut Prefs)) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Replies go to a speaker without a voice; with `sound` the last one begins to be heard.
+    pub(crate) fn mute(sound: bool) {
+        with(|s| {
+            let speaker = s.speaker.get_or_insert_with(Speaker::mute);
+            if sound {
+                speaker.sound();
+            }
+        });
+    }
 
     #[test]
     fn a_line_waits_for_the_one_before_and_is_not_held_for_ever() {

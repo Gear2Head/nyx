@@ -1155,10 +1155,11 @@ fn manner(scene: Scene) -> Option<bool> {
     (!scene.locked && !scene.busy && (heard || scene.read())).then_some(!scene.hushed)
 }
 
-/// Whether what she tells was heard, once its own line `sounded`: `None` until that is known.
-fn heard(sounded: bool, speaking: bool, since: Duration) -> Option<bool> {
-    if sounded {
-        return Some(true);
+/// Whether what she tells was heard, once its own line `sounded` or was `cut`, by the user or by
+/// another line: `None` until that is known.
+fn heard(sounded: bool, cut: bool, speaking: bool, since: Duration) -> Option<bool> {
+    if sounded || cut {
+        return Some(sounded);
     }
     (since >= if speaking { HEAR_MAX } else { BEGIN }).then_some(false)
 }
@@ -1252,7 +1253,8 @@ fn hear() {
         return;
     };
     let sounded = line.is_some_and(speech::heard);
-    match heard(sounded, speech::speaking(), since.elapsed()) {
+    let cut = speech::line() != line;
+    match heard(sounded, cut, speech::speaking(), since.elapsed()) {
         Some(heard) => {
             settle(heard);
             tell();
@@ -1908,11 +1910,52 @@ pub(crate) mod tests {
         assert_eq!(held(), 0);
         voice::show(NyxState::Idle, "", false);
         let ms = Duration::from_millis;
-        assert_eq!(heard(false, true, ms(3000)), None);
-        assert_eq!(heard(true, true, ms(3000)), Some(true));
-        assert_eq!(heard(false, false, ms(3000)), None, "it may still begin");
-        assert_eq!(heard(false, false, BEGIN), Some(false));
-        assert_eq!(heard(false, true, HEAR_MAX), Some(false));
+        assert_eq!(heard(false, false, true, ms(3000)), None);
+        assert_eq!(heard(true, false, true, ms(3000)), Some(true));
+        assert_eq!(
+            heard(false, false, false, ms(3000)),
+            None,
+            "it may still begin"
+        );
+        assert_eq!(heard(false, false, false, BEGIN), Some(false));
+        assert_eq!(heard(false, false, true, HEAR_MAX), Some(false));
+    }
+
+    /// Has the reminder of 14:00 told by a voice that can be heard, to nobody at the island.
+    pub(crate) fn tell_aloud() {
+        speech::tests::mute(false);
+        set_clock(at(0, 9, 0));
+        said("bugün 14:00'te toplantıyı hatırlat");
+        set_clock(at(0, 14, 0));
+        voice::show(NyxState::Listening, "Dinliyorum…", false);
+        look();
+        voice::show(NyxState::Idle, "", false);
+        give(true, false, now(), &zone().unwrap());
+    }
+
+    /// Ends a round of a test: the store goes with its file.
+    pub(crate) fn forget() {
+        restart();
+        STORE.take();
+    }
+
+    /// How many reminders wait to be told once it is known whether the last one was heard.
+    pub(crate) fn left() -> usize {
+        hear();
+        assert!(HELD.with_borrow(|held| held.telling.is_none()));
+        held()
+    }
+
+    #[test]
+    fn a_reply_in_place_of_the_reminder_is_not_the_reminder_heard() {
+        tell_aloud();
+        voice::show(NyxState::Happy, "Işığı kapattım.", true);
+        speech::tests::mute(true);
+        assert_eq!(left(), 1);
+        restart();
+        look();
+        assert_eq!(held(), 1);
+        voice::show(NyxState::Idle, "", false);
     }
 
     #[test]

@@ -370,6 +370,20 @@ impl Speaker {
         })
     }
 
+    /// One without a voice, for tests.
+    pub fn mute() -> Self {
+        Self {
+            jobs: None,
+            shared: Arc::default(),
+            thread: None,
+        }
+    }
+
+    /// The line handed over last begins to sound, for tests of a [`Speaker::mute`].
+    pub fn sound(&self) {
+        self.shared.sounds(self.line(), 0.5, true);
+    }
+
     /// Speaks `text`, cutting whatever is being said.
     pub fn say(&self, text: &str, prefs: &Prefs) {
         self.shared.interrupt();
@@ -971,11 +985,7 @@ mod tests {
 
     #[test]
     fn only_the_sound_of_a_line_itself_is_that_line_heard() {
-        let speaker = Speaker {
-            jobs: None,
-            shared: Arc::default(),
-            thread: None,
-        };
+        let speaker = Speaker::mute();
         assert!(!speaker.heard(speaker.line()), "nothing was said");
         let prefs = Prefs::default();
         speaker.say("Hatırlatma.", &prefs);
