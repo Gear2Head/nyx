@@ -1014,8 +1014,9 @@ fn take(text: &str, by: Trigger, chat: bool) {
             _ => show(NyxState::Error, "Seni duyamadım.", true),
         };
     }
-    // A real sentence ends a task of several steps; noise does not.
+    // A real sentence ends a task of several steps and a routine; noise does not.
     crate::plan::cancel();
+    routines::stop();
     island::said(text);
     let last = with(|s| s.last.take());
     if chat {
@@ -3090,6 +3091,7 @@ pub fn mic() {
     end_dialog();
     talk::cancel();
     crate::plan::cancel();
+    routines::stop();
     let click = with(|s| {
         let voice = match (&s.voice, &s.engine) {
             (Some(voice), Engine::Running) => voice,

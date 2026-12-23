@@ -27,6 +27,8 @@ struct Run {
     left: VecDeque<(Action, String)>,
     lines: Vec<String>,
     failed: bool,
+    /// Ended by something that takes no new ticket, as a screen order.
+    stopped: bool,
 }
 
 thread_local! {
@@ -115,8 +117,8 @@ fn fits(phrase: &str, commands: &str) -> Result<(), String> {
         format!("Söz en çok {MAX_PHRASE} harf olabilir.")
     } else if commands.chars().count() > MAX_COMMANDS {
         format!("Komutlar en çok {MAX_COMMANDS} harf olabilir.")
-    } else if phrase.chars().chain(commands.chars()).any(char::is_control) {
-        "Söz ve komutlar tek satır olmalı.".to_owned()
+    } else if phrase.chars().chain(commands.chars()).any(breaks) {
+        "Söz ve komutlar tek satır, düz yazı olmalı.".to_owned()
     } else if phrase.split_whitespace().count() == 1 && letters(phrase) < MIN_WORD {
         format!("Tek sözcük en az {MIN_WORD} harf olmalı, yoksa yanlışlıkla çalışır.")
     } else if pieces > MAX_ACTIONS {
@@ -124,6 +126,12 @@ fn fits(phrase: &str, commands: &str) -> Result<(), String> {
     } else {
         return Ok(());
     })
+}
+
+/// Whether `c` breaks a line or turns the direction of the text after it.
+fn breaks(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// The same words, whatever their case and punctuation, as [`commands_log::learned`] has it.
@@ -305,8 +313,14 @@ pub(super) fn run(text: &str) -> bool {
         left: steps.into_iter().map(|(_, a, reply)| (a, reply)).collect(),
         failed: !lines.is_empty(),
         lines,
+        stopped: false,
     });
     true
+}
+
+/// A new sentence or the listen button ends what still waits, as it does a task.
+pub(super) fn stop() {
+    RUNS.with_borrow_mut(|runs| runs.iter_mut().for_each(|run| run.stopped = true));
 }
 
 /// Does what is left of `run` until a command works on a thread, whose end [`finished`] takes, or
@@ -340,7 +354,7 @@ pub(super) fn finished(
         return Some(result);
     };
     run.add(result);
-    if with(|s| s.ticket) == ticket || run.left.is_empty() {
+    if run.left.is_empty() || (!run.stopped && with(|s| s.ticket) == ticket) {
         go_on_with(run);
     } else {
         let rest = format!("Rutin yarıda kaldı, {} komut yapılmadı.", run.left.len());
@@ -547,6 +561,37 @@ mod tests {
         assert!(shown().join("|").contains("2 komut yapılmadı"));
         assert!(RUNS.take().is_empty());
         fresh(&[]);
+    }
+
+    #[test]
+    fn a_screen_order_or_the_button_ends_the_rest_too() {
+        for interrupt in [|| respond("Ekranda not defterini aç", Trigger::Listen), mic] {
+            fresh(&[("çıkıyorum", "sesi yüzde 20 yap, ışığı kapat")]);
+            respond("çıkıyorum", Trigger::Wake);
+            let ticket = with(|s| s.ticket);
+            // Neither of them takes a new ticket.
+            with(|s| s.mood = None);
+            interrupt();
+            assert_eq!(with(|s| s.ticket), ticket);
+            gate::ran();
+            // What waits for a free pill is told at once here.
+            with(|s| s.mood = None);
+            shown();
+            finish(ticket, Ok("Ses %20.".into()));
+            assert!(gate::ran().is_empty());
+            assert!(shown().join("|").contains("1 komut yapılmadı"));
+        }
+        fresh(&[]);
+    }
+
+    #[test]
+    fn marks_that_turn_or_break_the_text_are_refused() {
+        fresh(&[]);
+        for mark in ['\u{202e}', '\u{2066}', '\u{200f}', '\u{2028}', '\t', '\0'] {
+            let why = refusal(&format!("eve{mark}geldim"), "ışığı kapat");
+            assert!(why.contains("tek satır"), "{mark:?}: {why}");
+            refusal("eve geldim", &format!("ışığı{mark}kapat"));
+        }
     }
 
     #[test]
