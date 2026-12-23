@@ -423,6 +423,14 @@ impl Tool for HubTool {
         self.status
     }
 
+    /// A command that passes the check with no value is one that takes none.
+    fn takes_input(&self) -> bool {
+        match self.class {
+            Class::Change => action(self.name, "").is_none(),
+            _ => matches!(self.name, "hafiza" | "dosya_bul" | "hava"),
+        }
+    }
+
     /// A command passes the same checks as a model's answer for a spoken sentence, and a spoken
     /// one runs without approval.
     fn safe(&self, input: &str) -> bool {
@@ -666,6 +674,33 @@ mod tests {
             assert_eq!(action(intent, "terminal"), None, "{intent}");
             assert_eq!(action(intent, ""), None, "{intent}");
         }
+    }
+
+    #[test]
+    fn junk_passes_as_a_value_only_where_one_is_taken() {
+        let takes: Vec<String> = tools(7, "")
+            .iter()
+            .filter(|t| t.class() != Class::Forbidden && t.takes_input())
+            .map(|t| t.name().to_owned())
+            .collect();
+        assert_eq!(
+            takes,
+            [
+                "hafiza",
+                "dosya_bul",
+                "hava",
+                "file.open",
+                "folder.open",
+                "file.create",
+                "folder.create",
+                "light.color",
+                "light.brightness",
+                "screen.brightness",
+                "volume.set",
+            ]
+        );
+        // The single command of a sentence still takes an answer with a stray value.
+        assert!(guess::checked("media.next", "x", &BTreeMap::new()).is_some());
     }
 
     #[test]

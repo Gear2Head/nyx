@@ -40,6 +40,7 @@ const STUCK: &str = "Aynı adımda takıldım, görevi bıraktım.";
 const FORBIDDEN: &str = "Yasak: bunu ben yapamam, kullanıcı kendisi söylemeli.";
 const NEEDS_APPROVAL: &str = "Yapılmadı: bu adım onaysız çalışmaz.";
 const REPEATED: &str = "Bu çağrı zaten yapıldı; başka bir adım seç ya da bitir.";
+const NO_INPUT: &str = "Yapılmadı: bu araç değer almaz, \"girdi\" boş olmalı.";
 const UNPLANNED: &str = "Yapılmadı: dışarıdan metin okunmadan önce planlanmamıştı.";
 const UNFINISHED: &str =
     "Son komut hâlâ sürüyor olabilir, sonucunu bilmiyorum; görevi burada bıraktım.";
@@ -80,6 +81,11 @@ pub trait Tool {
     fn about(&self) -> &str;
     /// What the user sees while it runs, such as "Işık kapatılıyor…".
     fn status(&self) -> &str;
+    /// Whether `girdi` means anything to it; a call that gives one to a tool that takes none
+    /// is refused, so junk never passes a repeated call off as a new one.
+    fn takes_input(&self) -> bool {
+        true
+    }
     /// Whether a [`Class::Change`] call with `input` may run without the user's approval; no
     /// tool is safe unless it says so.
     fn safe(&self, _input: &str) -> bool {
@@ -289,6 +295,15 @@ pub fn run(
                         .iter()
                         .any(|t| t.class() == Class::Change && t.name() == change.arac)
             });
+            // A planned value means nothing to a tool that takes none.
+            for change in &mut planned {
+                if tools
+                    .iter()
+                    .any(|t| t.name() == change.arac && !t.takes_input())
+                {
+                    change.girdi.clear();
+                }
+            }
             planned.truncate(task.limits.rounds);
         }
         let Some(tool) = tools.iter_mut().find(|t| t.name() == step.arac) else {
@@ -310,6 +325,7 @@ pub fn run(
         });
         let refused = match class {
             Class::Forbidden => Some(FORBIDDEN),
+            _ if !tool.takes_input() && !step.girdi.is_empty() => Some(NO_INPUT),
             Class::Change if !tool.safe(&step.girdi) => Some(NEEDS_APPROVAL),
             Class::Change if tainted && place.is_none() => Some(UNPLANNED),
             Class::Read | Class::Change => None,
@@ -562,6 +578,9 @@ mod tests {
         fn safe(&self, _input: &str) -> bool {
             self.safe
         }
+        fn takes_input(&self) -> bool {
+            self.name != "light.off"
+        }
         fn untrusted(&self) -> bool {
             self.untrusted
         }
@@ -729,6 +748,35 @@ mod tests {
             End::Failed(OUT_OF_TIME.into())
         );
         assert!(rig.prompts.borrow().is_empty());
+    }
+
+    #[test]
+    fn junk_on_a_tool_without_a_value_does_not_make_a_new_call() {
+        let mut rig = Rig::new();
+        let end = rig.go(
+            vec![
+                call("light.off", "x"),
+                call("light.off", ""),
+                done("Kapattım."),
+            ],
+            false,
+            Limits::default(),
+        );
+        assert_eq!(end, End::Done("Kapattım.".into()));
+        assert_eq!(rig.runs(), ["light.off:"]);
+        assert!(rig.prompts.borrow()[1].contains("bu araç değer almaz"));
+
+        // A planned value for it is dropped, so the bare call is still the planned one.
+        let mut rig = Rig::new().outside("şarkı");
+        let mut first = call("calan", "");
+        first["degisir"] = json!([{"arac": "light.off", "girdi": "x"}]);
+        let end = rig.go(
+            vec![first, call("light.off", ""), done("Tamam.")],
+            false,
+            Limits::default(),
+        );
+        assert_eq!(end, End::Done("Tamam.".into()));
+        assert_eq!(rig.runs(), ["calan:", "light.off:"]);
     }
 
     #[test]
