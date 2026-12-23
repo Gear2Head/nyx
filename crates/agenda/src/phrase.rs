@@ -137,7 +137,9 @@ const ALARM: &[&str] = &[
     "alarmi",
     "alarmimi",
     "hatirlatma",
+    "hatirlatmasi",
     "hatirlatici",
+    "hatirlaticisi",
     "uyandirma",
 ];
 const SET: &[&str] = &[
@@ -409,8 +411,9 @@ pub fn parse(text: &str, now: i64, zone: &Zone) -> Result<Said, Miss> {
     p.said(moment, None, guessed, claim, asked, now)
 }
 
-/// Whether `text` asks for a reminder, or says not to.
-pub(crate) fn wants_reminder(text: &str) -> bool {
+/// Whether `text` asks for a reminder, or says not to: a [`Miss`] of any other sentence says
+/// nothing about it.
+pub fn wants_reminder(text: &str) -> bool {
     Parser::new(text).asked() != Ok(false)
 }
 
@@ -2232,6 +2235,16 @@ mod tests {
                 "toplantı",
             ),
             ("yarın sabah 7'ye alarm kur", Claim::Asked, "alarm"),
+            (
+                "yarın 10'a toplantı hatırlatıcısı kur",
+                Claim::Asked,
+                "toplantı",
+            ),
+            (
+                "yarın 10'a fatura hatırlatması ekle",
+                Claim::Asked,
+                "fatura",
+            ),
             ("alarmı yarın 7'ye kur", Claim::Asked, "alarm"),
             ("yarın 7'de beni uyandır", Claim::Asked, "uyanma vakti"),
             ("10 dakika sonra haber ver", Claim::Asked, ""),

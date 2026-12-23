@@ -2,6 +2,7 @@
 
 use crate::{
     repeat::{Every, Repeat},
+    store::Due,
     time::{Wall, Zone, weekday},
 };
 
@@ -18,8 +19,8 @@ const WEEKDAYS: [&str; 7] = [
     "cumartesi",
     "pazar",
 ];
-/// The most items one list names.
-const MAX_ITEMS: usize = 5;
+/// The most items one list names, and the most reminders to tell at once.
+pub const MAX_ITEMS: usize = 5;
 /// A named item is cut to this many characters.
 const ITEM_CHARS: usize = 80;
 
@@ -175,6 +176,31 @@ pub fn todos(texts: &[&str]) -> String {
     )
 }
 
+/// "hatırlatmamı istemiştin: toplantıyı", or all that came at once; a missed one says when it was.
+/// Only [`MAX_ITEMS`] are named, so give no more.
+pub fn alert(due: &[Due], now: i64, zone: &Zone) -> String {
+    let lines: Vec<String> = due
+        .iter()
+        .take(MAX_ITEMS)
+        .map(|d| {
+            let text = short(&d.reminder.text);
+            if d.missed {
+                format!("{} {text}", when(d.reminder.moment, now, zone))
+            } else {
+                text
+            }
+        })
+        .collect();
+    let head = match (due.len(), due.iter().all(|d| d.missed)) {
+        (1, true) => "bir hatırlatmayı kaçırdın".to_owned(),
+        (n, true) => format!("{n} hatırlatmayı kaçırdın"),
+        (1, false) => "hatırlatmamı istemiştin".to_owned(),
+        (n, false) => format!("{n} hatırlatman var"),
+    };
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    format!("{head}: {}", joined(&lines))
+}
+
 /// "a, b ve c"
 fn joined(parts: &[&str]) -> String {
     match parts {
@@ -288,6 +314,38 @@ mod tests {
             };
             assert_eq!(every(&repeat), said);
         }
+    }
+
+    #[test]
+    fn what_is_due_is_told_together() {
+        let zone = istanbul();
+        let now = zone.utc(wall(2026, 12, 22, 10, 0));
+        let due = |text: &str, moment, missed| Due {
+            alert: 1,
+            reminder: crate::Reminder {
+                id: 1,
+                text: text.to_owned(),
+                moment,
+                repeat: None,
+                created: 0,
+            },
+            missed,
+        };
+        let meeting = due("toplantıyı", now, false);
+        let bill = due("faturayı", zone.utc(wall(2026, 12, 21, 19, 0)), true);
+        let say = |due: &[Due]| alert(due, now, &zone);
+        assert_eq!(
+            say(std::slice::from_ref(&meeting)),
+            "hatırlatmamı istemiştin: toplantıyı"
+        );
+        assert_eq!(
+            say(std::slice::from_ref(&bill)),
+            "bir hatırlatmayı kaçırdın: dün saat 19:00'da faturayı"
+        );
+        assert_eq!(
+            say(&[bill, meeting]),
+            "2 hatırlatman var: dün saat 19:00'da faturayı ve toplantıyı"
+        );
     }
 
     #[test]
