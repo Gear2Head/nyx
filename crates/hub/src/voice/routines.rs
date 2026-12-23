@@ -624,6 +624,59 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_timer_s_result_waits_for_a_routine_and_neither_is_lost() {
+        fresh(&[("çıkıyorum", "sesi yüzde 20 yap, saat kaç")]);
+        respond("çıkıyorum", Trigger::Wake);
+        let ticket = with(|s| s.ticket);
+        shown();
+        act_timed(Action::Time, String::new());
+        assert!(shown().is_empty() && holding());
+        finish(ticket, Ok("Ses %20.".into()));
+        let ran = [Action::SetVolume(20), Action::Time, Action::Time];
+        assert_eq!(gate::ran(), ran, "the routine went on");
+        assert!(shown().join("|").starts_with("Ses %20. Saat "));
+        assert!(holding(), "the routine's end is read first");
+        show(NyxState::Idle, "", false);
+        shown();
+        say_held();
+        assert_eq!(shown().len(), 1);
+        assert!(!holding(), "told once");
+        fresh(&[]);
+    }
+
+    #[test]
+    fn a_delayed_command_of_a_routine_is_set_and_the_others_run() {
+        fresh(&[("iyi geceler", "10 dakika sonra ışığı kapat, saat kaç")]);
+        respond("iyi geceler", Trigger::Wake);
+        let ran = gate::ran();
+        let later = Action::Later(Duration::from_secs(600), Box::new(Action::Power(false)));
+        assert_eq!(ran, [later, Action::Time]);
+        let line = shown().join("|");
+        assert!(
+            line.contains("sonra yapacağım") && line.contains("Saat "),
+            "{line}"
+        );
+        assert_eq!(crate::timer::cancel(), 1);
+        fresh(&[]);
+    }
+
+    #[test]
+    fn a_routine_runs_beside_a_screen_task() {
+        fresh(&[("çıkıyorum", "sesi yüzde 20 yap, saat kaç")]);
+        crate::screen::run_for_test(true);
+        task_line("3/15 · kaydır", false);
+        respond("çıkıyorum", Trigger::Wake);
+        task_line("4/15 · kaydır", false);
+        assert!(busy(), "the routine's command is still waited for");
+        finish(with(|s| s.ticket), Ok("Ses %20.".into()));
+        assert_eq!(gate::ran(), [Action::SetVolume(20), Action::Time]);
+        assert!(shown().join("|").contains("Ses %20. Saat "));
+        assert!(crate::screen::acts(), "the task goes on");
+        crate::screen::run_for_test(false);
+        fresh(&[]);
+    }
+
+    #[test]
     fn marks_that_turn_or_break_the_text_are_refused() {
         fresh(&[]);
         for mark in ['\u{202e}', '\u{2066}', '\u{200f}', '\u{2028}', '\t', '\0'] {
