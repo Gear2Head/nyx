@@ -2595,6 +2595,11 @@ fn follow_up(text: &str) {
             _ => show(NyxState::Idle, "", false),
         };
     }
+    // A translation or a question of the screen is no answer to hers: it stays on this PC.
+    if nyx_talk::translation(text).is_some() || crate::screen::question(text) {
+        end_dialog();
+        return respond(text, Trigger::Listen);
+    }
     // "kedi1234" is a password only beside "Şifre nedir?": not kept, logged or sent.
     let question = with(|s| s.question.clone());
     if nyx_memory::looks_secret(&format!("{question} {text}")) {
@@ -4880,6 +4885,24 @@ pub(crate) mod tests {
         }
         assert!(cloud::sent().is_empty());
         assert_eq!(gate::ran(), [Action::Time], "only the clock was asked");
+        reset();
+    }
+
+    #[test]
+    fn what_stays_on_this_pc_is_no_answer_to_the_clouds_question() {
+        talking("Good morning.");
+        with_cloud();
+        listening_dialog(1);
+        follow_up("günaydın ingilizce ne demek");
+        assert_eq!(talk::tests::run_jobs(), 1);
+        assert_eq!(last_line(), "Good morning.");
+        crate::screen::run_for_test(true);
+        listening_dialog(1);
+        follow_up("bu hata ne");
+        assert_eq!(last_line(), "Ekranda zaten bir iş sürüyor.");
+        assert!(with(|s| s.dialog.is_none()));
+        assert!(cloud::sent().is_empty());
+        crate::screen::run_for_test(false);
         reset();
     }
 
