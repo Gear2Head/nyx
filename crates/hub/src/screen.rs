@@ -457,11 +457,12 @@ fn start(goal: &str, look: bool) {
         s.last = Some(Instant::now());
     });
     ticking();
-    tell(if look {
-        "Ekrana bakıyorum…".into()
+    let line = if look {
+        "Ekrana bakıyorum…"
     } else {
-        "Ekran ajanı hazırlanıyor…".into()
-    });
+        "Ekran ajanı hazırlanıyor…"
+    };
+    tell(line.into(), true);
 }
 
 /// Hands the running task what the user wants instead. Only its own "Yön değişti" says that it was
@@ -471,13 +472,32 @@ fn redirect(goal: &str) {
     if !send(&line) {
         return gone("Ekran ajanına ulaşılamadı.");
     }
-    tell(format!("İletiliyor: {goal}"));
+    tell(format!("İletiliyor: {goal}"), true);
 }
 
-/// Shows what the running task does, and keeps it for [`line_back`].
-fn tell(line: String) {
-    voice::show(NyxState::Thinking, &line, false);
+/// Shows what the running task does, and keeps it for [`line_back`]; `ordered` as for
+/// [`voice::task_line`].
+fn tell(line: String, ordered: bool) {
+    voice::task_line(&line, ordered);
     with(|s| s.line = line);
+}
+
+/// [`tell`] for what the task goes on with by itself: a result in the pill is read or heard first.
+fn goes_on(line: String) {
+    if voice::telling() {
+        with(|s| s.line = line);
+    } else {
+        tell(line, false);
+    }
+}
+
+/// Shows how the task ended, after a result still being told, which it would cut.
+fn ended(state: NyxState, line: &str) {
+    if voice::telling() {
+        voice::timed_result(state, line.to_owned());
+    } else {
+        voice::show(state, line, true);
+    }
 }
 
 /// Puts the task's line back once the answer to another command left the pill empty.
@@ -490,7 +510,7 @@ fn line_back(now: Instant) {
         (now.duration_since(since) >= EMPTY).then(|| s.line.clone())
     });
     if let Some(line) = line {
-        voice::show(NyxState::Thinking, &line, false);
+        voice::task_line(&line, false);
     }
 }
 
@@ -640,19 +660,19 @@ fn on_event(event: Event) {
             };
             island::task(Some(n as f32 / of as f32));
             if !with(|s| matches!(s.stage, Stage::Asking { .. })) {
-                tell(line);
+                goes_on(line);
             }
         }
         Event::Note { text } => {
             if running() {
-                tell(text);
+                goes_on(text);
             }
         }
         Event::Ask { id, text } => ask(id, &text),
         Event::End { ok, text } => {
             finish();
             let state = if ok { NyxState::Happy } else { NyxState::Error };
-            voice::show(state, &text, true);
+            ended(state, &text);
             UNLOAD.with(|timer| timer.start(TimerMode::SingleShot, IDLE, unload));
         }
     }
@@ -702,7 +722,7 @@ fn answer(id: u32, yes: bool, said: &str) {
     });
     if was_asking {
         island::sheet_closed();
-        voice::show(NyxState::Thinking, said, false);
+        voice::task_line(said, true);
     }
     let line = serde_json::json!({"cmd": "answer", "id": id, "yes": yes}).to_string();
     if !send(&line) {
@@ -748,15 +768,21 @@ pub fn stop() {
     if !send(r#"{"cmd":"stop"}"#) {
         return gone("Ekran ajanına ulaşılamadı.");
     }
-    voice::show(NyxState::Thinking, "Durduruluyor…", false);
+    voice::task_line("Durduruluyor…", true);
     ticking();
 }
 
-fn asked() -> Option<u32> {
+/// The question on the sheet, if one waits for its answer.
+pub fn asked() -> Option<u32> {
     with(|s| match s.stage {
         Stage::Asking { id, .. } => Some(id),
         _ => None,
     })
+}
+
+/// Whether a task runs that may click and type, which Windows takes for the user's own input.
+pub fn acts() -> bool {
+    running() && !with(|s| s.looking)
 }
 
 /// The task's island state goes; the child stays for the next goal.
@@ -773,7 +799,7 @@ fn gone(why: &str) {
     let was_running = running();
     unload();
     if was_running {
-        voice::show(NyxState::Error, why, true);
+        ended(NyxState::Error, why);
     }
 }
 
@@ -842,7 +868,7 @@ fn tick() {
         Next::Answer(id, yes, said) => answer(id, yes, said),
         Next::Kill => {
             unload();
-            voice::show(NyxState::Happy, "Ekran ajanı durduruldu.", true);
+            ended(NyxState::Happy, "Ekran ajanı durduruldu.");
         }
         Next::Hung => gone("Ekran ajanı yanıt vermedi; durduruldu."),
         Next::Line => line_back(now),
@@ -1207,6 +1233,91 @@ mod tests {
         voice::show(NyxState::Idle, "", false);
         line_back(now + EMPTY * 2);
         assert!(!voice::occupied());
+        reset();
+    }
+
+    #[test]
+    fn a_timer_s_result_is_told_while_a_task_runs() {
+        reset();
+        voice::show(NyxState::Idle, "", false);
+        with(|s| s.stage = Stage::Running { stopping: None });
+        step(3);
+        voice::tests::shown();
+        voice::timed_result(NyxState::Happy, "Süre doldu.".into());
+        assert_eq!(voice::tests::shown(), ["Süre doldu."]);
+        // The next step leaves it to be read, and the pill comes back after it.
+        step(4);
+        assert_eq!(voice::tests::shown(), [""; 0]);
+        voice::show(NyxState::Idle, "", false);
+        let now = Instant::now();
+        line_back(now);
+        line_back(now + EMPTY);
+        assert_eq!(voice::tests::shown(), ["", "4/15 · kaydır"]);
+        assert!(with(|s| matches!(
+            s.stage,
+            Stage::Running { stopping: None }
+        )));
+        voice::show(NyxState::Idle, "", false);
+        reset();
+    }
+
+    /// A step of the running task.
+    fn step(n: u32) {
+        on_event(Event::Step {
+            n,
+            of: 15,
+            text: "kaydır".into(),
+        });
+    }
+
+    #[test]
+    fn a_timer_s_result_waits_for_an_answer_or_an_approval_during_a_task() {
+        reset();
+        voice::show(NyxState::Idle, "", false);
+        with(|s| s.stage = Stage::Running { stopping: None });
+        // A question to a model, whose "Düşünüyorum…" the next step covers.
+        voice::show(NyxState::Thinking, "Düşünüyorum…", false);
+        step(3);
+        voice::tests::shown();
+        voice::timed_result(NyxState::Happy, "Bir.".into());
+        voice::show(NyxState::Listening, "Dinliyorum…", false);
+        voice::timed_result(NyxState::Happy, "İki.".into());
+        voice::show(NyxState::Idle, "", false);
+        with(|s| {
+            s.stage = Stage::Asking {
+                id: 1,
+                hold: Hold::new(Instant::now()),
+            }
+        });
+        voice::tests::held_long();
+        voice::timed_result(NyxState::Happy, "Üç.".into());
+        assert_eq!(voice::tests::shown(), ["Dinliyorum…", ""]);
+        assert_eq!(asked(), Some(1), "the question stays");
+        with(|s| s.stage = Stage::Running { stopping: None });
+        voice::timed_result(NyxState::Happy, "Dört.".into());
+        assert_eq!(voice::tests::shown(), ["Bir. İki. Üç. Dört."]);
+        voice::show(NyxState::Idle, "", false);
+        reset();
+    }
+
+    #[test]
+    fn a_task_s_end_does_not_cut_a_timer_s_result() {
+        reset();
+        voice::show(NyxState::Idle, "", false);
+        with(|s| s.stage = Stage::Running { stopping: None });
+        step(3);
+        voice::timed_result(NyxState::Happy, "Süre doldu.".into());
+        voice::tests::shown();
+        on_event(Event::End {
+            ok: true,
+            text: "Bitti.".into(),
+        });
+        assert!(!running());
+        assert_eq!(voice::tests::shown(), [""; 0]);
+        voice::show(NyxState::Idle, "", false);
+        voice::timed_result(NyxState::Happy, "Sonra.".into());
+        assert_eq!(voice::tests::shown(), ["", "Bitti. Sonra."]);
+        voice::show(NyxState::Idle, "", false);
         reset();
     }
 

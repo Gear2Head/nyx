@@ -21,6 +21,7 @@ use slint::{Timer, TimerMode};
 use crate::{
     command::sentence,
     island::{self, clock},
+    screen,
     settings::HubPrefs,
     speech, system, timer, voice,
     watch::{self, Alerts},
@@ -1151,6 +1152,8 @@ struct Scene {
     seen: bool,
     /// The user touched the computer since the last look.
     there: bool,
+    /// A screen task clicks and types, so nobody can tell whether the user does.
+    acts: bool,
     /// One of them was missed, so a moment more does no harm.
     missed: bool,
 }
@@ -1166,7 +1169,9 @@ impl Scene {
 /// or a full-screen window does not hold back what the user asked to hear at a certain time.
 fn manner(scene: Scene) -> Option<bool> {
     let heard = scene.speaks && !scene.hushed && (scene.there || !scene.missed);
-    (!scene.locked && !scene.busy && (heard || scene.read())).then_some(!scene.hushed)
+    // Shown at once all the same when it can only be read, and again until somebody is there.
+    let shown = scene.acts && scene.seen && !scene.speaks;
+    (!scene.locked && !scene.busy && (heard || shown || scene.read())).then_some(!scene.hushed)
 }
 
 /// Whether what she tells was heard, once its own line `sounded` or was `cut`, by the user or by
@@ -1185,13 +1190,22 @@ fn tell() {
     }
     let now = now();
     let input = system::last_input();
-    let occupied = voice::occupied();
+    let acts = screen::acts();
+    let hushed = watch::alerts().hushed(clock::now().hour);
+    // What is only written in the quiet hours leaves the pill to a screen task.
+    let occupied = if hushed {
+        voice::occupied()
+    } else {
+        voice::busy()
+    };
     let (there, busy, missed) = HELD.with_borrow_mut(|held| {
-        let there = held.input.is_some() && input != held.input;
-        held.input = input;
+        let there = !acts && held.input.is_some() && input != held.input;
+        // Nor is the task's last click the user's once it is over.
+        held.input = input.filter(|_| !acts);
         held.busy = occupied.then(|| held.busy.unwrap_or_else(Instant::now));
         let waits = held.wait.is_some_and(|until| Instant::now() < until);
-        let busy = waits || held.busy.is_some_and(|at| at.elapsed() < BUSY_MAX);
+        let busy =
+            waits || voice::approving() || held.busy.is_some_and(|at| at.elapsed() < BUSY_MAX);
         // The computer may have slept, or she was busy, since the store gave them.
         for one in &mut held.due {
             one.missed |= now - one.reminder.moment > LATE;
@@ -1202,10 +1216,11 @@ fn tell() {
     let scene = Scene {
         locked: system::locked() == Some(true),
         busy,
-        hushed: watch::alerts().hushed(clock::now().hour),
+        hushed,
         speaks,
         seen: shows && !island::covered_now() && !island::asking(),
         there,
+        acts,
         missed,
     };
     if !speaks && !shows && !HELD.with_borrow_mut(|held| std::mem::replace(&mut held.warned, true))
@@ -1997,6 +2012,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_reminder_waits_for_an_answer_but_not_for_a_screen_task() {
+        let busy = || HELD.with_borrow(|held| held.busy.is_some());
+        set_clock(at(0, 9, 0));
+        said("bugün 14:00'te çayı hatırlat");
+        set_clock(at(0, 14, 0));
+        screen::run_for_test(true);
+        // The task goes on over a question to a model.
+        voice::show(NyxState::Thinking, "Düşünüyorum…", false);
+        voice::task_line("3/15 · kaydır", false);
+        look();
+        assert!(busy());
+        assert_eq!(held(), 1, "the answer comes first");
+        voice::show(NyxState::Idle, "", false);
+        voice::task_line("4/15 · kaydır", false);
+        HELD.with_borrow_mut(|held| held.input = Some(1));
+        tell();
+        // In the quiet hours it is only written, so there it waits for the pill.
+        let hushed = watch::alerts().hushed(clock::now().hour);
+        assert_eq!(busy(), hushed);
+        assert_eq!(
+            HELD.with_borrow(|held| held.input),
+            None,
+            "the task's clicks are not the user's"
+        );
+        screen::run_for_test(false);
+        voice::show(NyxState::Idle, "", false);
+    }
+
+    #[test]
     fn what_came_due_while_the_computer_slept_waits_for_somebody() {
         set_clock(at(0, 8, 0));
         said("bugün 09:00'da ilacı hatırlat");
@@ -2125,6 +2169,7 @@ pub(crate) mod tests {
             speaks: true,
             seen: true,
             there: false,
+            acts: false,
             missed: false,
         };
         assert_eq!(manner(day), Some(true));
@@ -2210,6 +2255,32 @@ pub(crate) mod tests {
                     ..day
                 },
                 Some(true),
+            ),
+            // The clicks of a screen task tell nothing of the user.
+            (
+                Scene {
+                    speaks: false,
+                    acts: true,
+                    ..day
+                },
+                Some(true),
+            ),
+            (
+                Scene {
+                    speaks: false,
+                    seen: false,
+                    acts: true,
+                    ..day
+                },
+                None,
+            ),
+            (
+                Scene {
+                    missed: true,
+                    acts: true,
+                    ..day
+                },
+                None,
             ),
         ] {
             assert_eq!(manner(scene), how);

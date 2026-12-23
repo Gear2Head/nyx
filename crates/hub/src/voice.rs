@@ -156,6 +156,8 @@ struct Speech {
     heard: Option<State>,
     /// What Nyx shows.
     mood: Option<NyxState>,
+    /// That is only the line of a screen task, with no answer still being found under it.
+    task: bool,
     /// The command now heard was cancelled, or began with "Kübra" while she is off: its events
     /// are dropped until the engine is idle again.
     ignoring: bool,
@@ -2699,14 +2701,28 @@ pub(crate) fn act_timed(action: Action, reply: String) {
 }
 
 /// Whether the microphone is open to the user, or about to be, or the answer to what it heard is
-/// still being found or said.
-fn busy() -> bool {
+/// still being found or said, or an approval waits. The line of a screen task is none of these: a
+/// timer's result or a reminder goes over it.
+pub(crate) fn busy() -> bool {
     with(|s| {
-        s.voice.is_some()
-            && (matches!(s.heard, Some(State::Listening | State::Processing)) || s.code.is_some())
+        matches!(s.heard, Some(State::Listening | State::Processing))
+            || s.code.is_some()
             || s.dialog.is_some()
-            || s.mood.is_some()
+            || s.mood.is_some() && !s.task
     }) || crate::speech::speaking()
+        || crate::kubra::wants_speech()
+        || approving()
+}
+
+/// Whether an approval waits for the user. It ends by itself within a minute, so nothing has to be
+/// said over it.
+pub(crate) fn approving() -> bool {
+    island::asking() || crate::screen::asked().is_some()
+}
+
+/// Whether a result stands in the pill or is still being said.
+pub(crate) fn telling() -> bool {
+    matches!(mood(), Some(NyxState::Happy | NyxState::Error)) || crate::speech::speaking()
 }
 
 /// Shows a timer's result, after the listen under way and its answer, so her voice is not taken
@@ -2719,7 +2735,7 @@ pub(crate) fn timed_result(state: NyxState, line: String) {
 /// Says the held results as one, as a second reply would cut the first.
 fn say_held() {
     let late = with(|s| s.held_since.get_or_insert_with(Instant::now).elapsed() >= HOLD_MAX);
-    if busy() && !late {
+    if busy() && (!late || approving()) {
         return HELD.with(|t| t.start(TimerMode::SingleShot, SPEECH_TICK, say_held));
     }
     let held = with(|s| {
@@ -2875,14 +2891,24 @@ fn mood() -> Option<NyxState> {
     with(|s| s.mood)
 }
 
-/// Listening, thinking, answering or asking: no moment to speak up on her own.
+/// [`busy`], or a screen task's line is in the pill: no moment for what can wait for its end.
 pub(crate) fn occupied() -> bool {
-    with(|s| {
-        s.mood.is_some()
-            || s.dialog.is_some()
-            || matches!(s.heard, Some(State::Listening | State::Processing))
-    }) || crate::speech::speaking()
-        || crate::kubra::wants_speech()
+    with(|s| s.task) || busy()
+}
+
+/// Shows `line` of the running screen task. An answer still being found under it keeps Nyx
+/// [`busy`]; with `ordered` the user's own words or button led to the line, so the "Düşünüyorum…"
+/// before it was about them.
+pub(crate) fn task_line(line: &str, ordered: bool) {
+    let task = with(|s| {
+        let asked = s
+            .guess
+            .as_ref()
+            .is_some_and(|(asked, ..)| *asked == s.ticket);
+        !asked && (ordered || s.task || s.mood != Some(NyxState::Thinking))
+    });
+    put(NyxState::Thinking, line, false);
+    with(|s| s.task = task);
 }
 
 /// Shows `state` and `line` on the island; `timed` returns to idle after [`SHOW`],
@@ -2899,7 +2925,10 @@ pub(crate) fn show(state: NyxState, line: &str, timed: bool) {
 fn put(state: NyxState, line: &str, timed: bool) {
     #[cfg(test)]
     tests::SHOWN.with_borrow_mut(|shown| shown.push(line.to_owned()));
-    with(|s| s.mood = (state != NyxState::Idle).then_some(state));
+    with(|s| {
+        s.mood = (state != NyxState::Idle).then_some(state);
+        s.task = false;
+    });
     island::voice(state, line);
     AFTER.with(|after| {
         if timed {
@@ -3150,6 +3179,11 @@ pub(crate) mod tests {
     /// What the island was given on this thread since the last call.
     pub(crate) fn shown() -> Vec<String> {
         SHOWN.take()
+    }
+
+    /// As if what is held had waited its longest.
+    pub(crate) fn held_long() {
+        with(|s| s.held_since = Instant::now().checked_sub(HOLD_MAX));
     }
 
     #[test]
@@ -4772,6 +4806,31 @@ pub(crate) mod tests {
         say_held();
         assert_eq!(mood(), Some(NyxState::Happy));
         assert!(with(|s| s.held.is_empty() && s.held_since.is_none()));
+        reset();
+    }
+
+    #[test]
+    fn only_a_task_s_own_line_lets_a_timer_s_result_over_it() {
+        reset();
+        // "Düşünüyorum…" was about the sentence that led to the line.
+        show(NyxState::Thinking, "Düşünüyorum…", false);
+        task_line("İletiliyor: kaydır", true);
+        assert!(!busy() && occupied());
+        // A model still looks for the answer to the latest sentence.
+        with(|s| s.guess = Some((s.ticket, String::new(), "x".into())));
+        task_line("3/15 · kaydır", true);
+        assert!(busy());
+        reset();
+        task_line("3/15 · kaydır", false);
+        for heard in [State::Listening, State::Processing] {
+            with(|s| s.heard = Some(heard));
+            assert!(busy());
+        }
+        with(|s| s.heard = None);
+        with(|s| s.code = Some(false));
+        assert!(busy(), "Kübra's code");
+        with(|s| s.code = None);
+        assert!(!busy());
         reset();
     }
 
