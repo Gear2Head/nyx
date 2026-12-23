@@ -157,16 +157,16 @@ fn amount(parts: &[Part]) -> Option<u64> {
     }
 }
 
-/// `action`, to run after `seconds` when a delay was said; refused when it cannot wait or the
-/// delay is out of bounds.
-pub fn delayed(seconds: Option<u64>, action: Action) -> Result<Action, &'static str> {
-    let Some(seconds) = seconds else {
-        return Ok(action);
-    };
-    if matches!(
+pub fn can_wait(action: &Action) -> bool {
+    !matches!(
         action,
         Action::Stop | Action::Time | Action::Later(..) | Action::CancelTimers
-    ) {
+    )
+}
+
+/// `action`, to run after `seconds`; refused when it cannot wait or the delay is out of bounds.
+pub fn delayed(seconds: u64, action: Action) -> Result<Action, &'static str> {
+    if !can_wait(&action) {
         return Err("Bunu sonraya kuramam.");
     }
     if !(1..=MAX_DELAY).contains(&seconds) {
@@ -178,9 +178,9 @@ pub fn delayed(seconds: Option<u64>, action: Action) -> Result<Action, &'static 
     ))
 }
 
-/// Runs `action` once after `after` on the main thread and answers when; `reply` is its answer
-/// then. Main thread only.
-pub fn start(after: Duration, action: Action, reply: String) -> Result<String, String> {
+/// Runs the command `said`, a sentence without its delay, once after `after` on the main thread and
+/// answers when. Main thread only.
+pub fn start(after: Duration, said: String) -> Result<String, String> {
     TIMERS.with_borrow_mut(|timers| {
         timers.retain(slint::Timer::running);
         if timers.len() >= MAX_WAITING {
@@ -189,11 +189,8 @@ pub fn start(after: Duration, action: Action, reply: String) -> Result<String, S
             ));
         }
         let timer = slint::Timer::default();
-        let mut job = Some((action, reply));
         timer.start(slint::TimerMode::SingleShot, after, move || {
-            if let Some((action, reply)) = job.take() {
-                crate::voice::act_timed(action, reply);
-            }
+            crate::voice::run_timed(&said);
         });
         timers.push(timer);
         Ok(format!("Tamam, {} sonra yapacağım.", spoken(after)))
@@ -300,35 +297,34 @@ mod tests {
     #[test]
     fn only_bounded_delays_of_commands_that_can_wait_are_kept() {
         let off = Action::Power(false);
-        assert_eq!(delayed(None, off.clone()), Ok(off.clone()));
         assert_eq!(
-            delayed(Some(20), off.clone()),
+            delayed(20, off.clone()),
             Ok(Action::Later(
                 Duration::from_secs(20),
                 Box::new(off.clone())
             ))
         );
-        assert!(delayed(Some(0), off.clone()).is_err());
-        assert!(delayed(Some(MAX_DELAY + 1), off.clone()).is_err());
-        assert!(delayed(Some(MAX_DELAY), off.clone()).is_ok());
+        assert!(delayed(0, off.clone()).is_err());
+        assert!(delayed(MAX_DELAY + 1, off.clone()).is_err());
+        assert!(delayed(MAX_DELAY, off.clone()).is_ok());
         let huge = split("999999 saat sonra ışıkları kapat").unwrap().0;
-        assert!(delayed(Some(huge), off.clone()).is_err());
+        assert!(delayed(huge, off.clone()).is_err());
         for action in [Action::Stop, Action::Time, Action::CancelTimers] {
-            assert!(delayed(Some(5), action).is_err());
+            assert!(delayed(5, action).is_err());
         }
-        let later = delayed(Some(5), off).unwrap();
-        assert!(delayed(Some(5), later).is_err());
+        let later = delayed(5, off).unwrap();
+        assert!(delayed(5, later).is_err());
     }
 
     #[test]
     fn waiting_commands_are_bounded_and_cancelled() {
         assert_eq!(cancel(), 0);
         for _ in 0..MAX_WAITING {
-            assert!(start(Duration::from_secs(60), Action::Power(false), "x".into()).is_ok());
+            assert!(start(Duration::from_secs(60), "ışığı kapat".into()).is_ok());
         }
-        assert!(start(Duration::from_secs(60), Action::Power(false), "x".into()).is_err());
+        assert!(start(Duration::from_secs(60), "ışığı kapat".into()).is_err());
         assert_eq!(cancel(), MAX_WAITING);
-        assert!(start(Duration::from_secs(60), Action::Power(false), "x".into()).is_ok());
+        assert!(start(Duration::from_secs(60), "ışığı kapat".into()).is_ok());
         assert_eq!(cancel(), 1);
     }
 

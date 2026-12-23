@@ -39,7 +39,8 @@ pub enum Action {
     SetScreen(u8),
     /// Wi-Fi or Bluetooth on or off.
     Radio(Wireless, bool),
-    /// An action run once after a while; see [`crate::timer`].
+    /// An action run once after a while; see [`crate::timer`]. Its reply is the sentence without
+    /// the delay, as [`crate::voice::rules`] gives it.
     Later(Duration, Box<Action>),
     /// Drops every waiting [`Action::Later`].
     CancelTimers,
@@ -329,7 +330,7 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
             }
             .to_owned())
         }),
-        Action::Later(after, action) => match crate::timer::start(after, *action, reply) {
+        Action::Later(after, _) => match crate::timer::start(after, reply) {
             Ok(reply) => Outcome::Done(reply),
             Err(why) => Outcome::Failed(why),
         },

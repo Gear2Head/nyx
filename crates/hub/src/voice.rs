@@ -1787,11 +1787,20 @@ fn perhaps(text: &str) -> Option<(Action, String, String)> {
 /// A rule's command and its reply, or why it is refused; `None` when no rule matches.
 pub(crate) type Ruled = Option<Result<(Action, String), &'static str>>;
 
-/// What the rules make of `text`, and whether it names a delay.
+/// What the rules make of `text`, and whether it names a delay. The reply of an [`Action::Later`]
+/// is its sentence without the delay, which [`run_timed`] reads again when it runs.
 pub(crate) fn rules(text: &str) -> (bool, Ruled) {
     // "ışıkları 20 saniye sonra kapat": the table sees the command without its delay.
-    let (delay, said) =
-        timer::split(text).map_or((None, text.to_owned()), |(s, rest)| (Some(s), rest));
+    let Some((delay, said)) = timer::split(text) else {
+        return (false, undelayed(text));
+    };
+    let ruled = undelayed(&said)
+        .map(|ruled| ruled.and_then(|(action, _)| Ok((timer::delayed(delay, action)?, said))));
+    (true, ruled)
+}
+
+/// What the rules make of `said`, in which no delay is looked for.
+fn undelayed(said: &str) -> Ruled {
     let scenes = scenes();
     let found = with(|s| {
         let intents = s.intents.get_or_insert_with(Intents::builtin);
@@ -1804,19 +1813,19 @@ pub(crate) fn rules(text: &str) -> (bool, Ruled) {
         }
         // A name written by ear ("bülü tutaç") counts only when it is surely the one meant.
         let by_ear = || {
-            let (found, repair) = intents.match_sound(&said)?;
+            let (found, repair) = intents.match_sound(said)?;
             repair.sure.then_some(found)
         };
         // "Skapova çal" names no other thing Nyx plays.
         let song = || {
             Some(Match {
                 intent: "spotify.play".to_owned(),
-                slots: [("query".to_owned(), Slot::Text(intents.song(&said)?))].into(),
+                slots: [("query".to_owned(), Slot::Text(intents.song(said)?))].into(),
                 score: 0.0,
                 reply: None,
             })
         };
-        let found = intents.match_text(&said).or_else(by_ear).or_else(song);
+        let found = intents.match_text(said).or_else(by_ear).or_else(song);
         (found, s.note != before)
     });
     let (found, noted) = found;
@@ -1824,18 +1833,15 @@ pub(crate) fn rules(text: &str) -> (bool, Ruled) {
         crate::shell::voice_changed();
     }
     let found = found.filter(|found| {
-        command::action(found).map_or(true, |action| paths::ordered(&said, &action))
+        command::action(found).map_or(true, |action| paths::ordered(said, &action))
     });
-    let ruled = found.map(|found| {
+    found.map(|found| {
         let reply = found
             .reply
             .as_deref()
             .map_or_else(|| "Tamam.".to_owned(), command::sentence);
-        command::action(&found)
-            .and_then(|action| timer::delayed(delay, action))
-            .map(|action| (action, reply))
-    });
-    (delay.is_some(), ruled)
+        command::action(&found).map(|action| (action, reply))
+    })
 }
 
 /// What the rules made of `text`, or else the calculation it asks for: worked out here, never
@@ -2807,6 +2813,18 @@ fn act_all(actions: Vec<Action>) {
 /// what the user asked meanwhile alone.
 pub(crate) const TIMED: u64 = u64::MAX;
 const TIMED_MISS: &str = "Zamanlı komutu anlayamadım.";
+
+/// Runs the command `said`, whose delay is over. It may come from the file of an earlier run, so the
+/// rules read it as they did when it was said: what they no longer know is told, never guessed.
+pub(crate) fn run_timed(said: &str) {
+    match undelayed(said) {
+        Some(Ok((action, reply))) if timer::can_wait(&action) => act_timed(action, reply),
+        _ => timed_result(
+            NyxState::Error,
+            format!("Zamanlı komutu artık anlayamıyorum: «{said}»."),
+        ),
+    }
+}
 
 /// Runs a command a timer let go and shows how it went; a result still running shows when done.
 pub(crate) fn act_timed(action: Action, reply: String) {
@@ -4057,6 +4075,21 @@ pub(crate) mod tests {
         assert!(nyx_memory::looks_secret(&logged[0].0), "{logged:?}");
         assert!(memory::notes("saat kaç").is_empty());
         memory::set_on(false);
+        reset();
+    }
+
+    #[test]
+    fn a_delayed_command_carries_its_sentence_to_be_read_again() {
+        reset();
+        let (delayed, ruled) = rules("10 dakika sonra sesi kıs");
+        let Some(Ok((Action::Later(after, action), said))) = ruled else {
+            panic!("{ruled:?}");
+        };
+        assert_eq!((delayed, after.as_secs()), (true, 600));
+        assert_eq!(said, "sesi kıs");
+        gate::ran();
+        run_timed(&said);
+        assert_eq!(gate::ran(), [*action]);
         reset();
     }
 
