@@ -10,11 +10,12 @@ use windows::{
         System::Variant::VARIANT,
         UI::Accessibility::{
             IRawElementProviderSimple, IRawElementProviderSimple_Impl, NotificationKind_Other,
-            NotificationProcessing_MostRecent, ProviderOptions, ProviderOptions_ServerSideProvider,
-            UIA_ControlTypePropertyId, UIA_FullDescriptionPropertyId, UIA_HelpTextPropertyId,
-            UIA_NamePropertyId, UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PaneControlTypeId,
-            UiaClientsAreListening, UiaDisconnectProvider, UiaHostProviderFromHwnd,
-            UiaRaiseNotificationEvent, UiaReturnRawElementProvider,
+            NotificationProcessing_All, NotificationProcessing_MostRecent, ProviderOptions,
+            ProviderOptions_ServerSideProvider, UIA_ControlTypePropertyId,
+            UIA_FullDescriptionPropertyId, UIA_HelpTextPropertyId, UIA_NamePropertyId,
+            UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_PaneControlTypeId, UiaClientsAreListening,
+            UiaDisconnectProvider, UiaHostProviderFromHwnd, UiaRaiseNotificationEvent,
+            UiaReturnRawElementProvider,
         },
     },
     core::{BSTR, Error, IUnknown, Result, implement},
@@ -136,6 +137,21 @@ pub struct Told {
     track: Option<String>,
     /// The level of a HUD that still shows: it is said when the pill goes, not at every step.
     hud: Option<String>,
+    /// The last news only goes on from the one before, so it must not cut it off.
+    more: bool,
+}
+
+/// What `line` adds after `before`, when it is that line grown by whole words.
+fn added<'a>(line: &'a str, before: &str) -> Option<&'a str> {
+    let before = bare(before);
+    if before.is_empty() || !bare(line).starts_with(&before) {
+        return None;
+    }
+    let mut letters = line.char_indices().filter(|(_, c)| c.is_alphanumeric());
+    let (at, last) = letters.nth(before.chars().count() - 1)?;
+    let rest = &line[at + last.len_utf8()..];
+    (!rest.starts_with(char::is_alphanumeric))
+        .then(|| rest.trim_start_matches(|c: char| !c.is_alphanumeric()))
 }
 
 /// Letters and digits only, so how the sentences were cut and joined does not matter.
@@ -147,6 +163,7 @@ impl Told {
     /// What is new in `now`, to be said; `aloud` is what Nyx's own voice says, [`bare`].
     pub fn news(&mut self, now: &Parts, aloud: &str) -> Option<String> {
         let mut news = Vec::new();
+        let mut more = false;
         if let Some((ask, button)) = &now.sheet
             && now.sheet != self.sheet
         {
@@ -161,7 +178,14 @@ impl Told {
             && now.pill != self.pill
             && !aloud.contains(&bare(line))
         {
-            news.push(line.clone());
+            match self.pill.as_deref().and_then(|before| added(line, before)) {
+                Some("") => {}
+                Some(rest) => {
+                    more = news.is_empty();
+                    news.push(rest.to_owned());
+                }
+                None => news.push(line.clone()),
+            }
         }
         self.pill.clone_from(&now.pill);
         if now.hud.is_some() {
@@ -180,6 +204,7 @@ impl Told {
         } else if now.no_track {
             self.track = None;
         }
+        self.more = more && news.len() == 1;
         (!news.is_empty()).then(|| news.join("\n"))
     }
 }
@@ -250,10 +275,24 @@ impl Access {
         unsafe { UiaReturnRawElementProvider(self.hwnd, wparam, lparam, &self.provider) }
     }
 
+    /// The pill's line counts as not told yet.
+    pub fn forget_line(&self) {
+        self.told.borrow_mut().pill = None;
+    }
+
     /// Takes what the island shows now, and has a listening screen reader say what is new.
     pub fn tell(&self, now: &Parts, aloud: &str) {
         *self.text.lock().unwrap_or_else(|e| e.into_inner()) = now.text();
-        let Some(news) = self.told.borrow_mut().news(now, aloud) else {
+        let mut told = self.told.borrow_mut();
+        let news = told.news(now, aloud);
+        let processing = if told.more {
+            NotificationProcessing_All
+        } else {
+            NotificationProcessing_MostRecent
+        };
+        // Raising may let other messages in, and another telling with them.
+        drop(told);
+        let Some(news) = news else {
             return;
         };
         // SAFETY: no arguments.
@@ -264,7 +303,7 @@ impl Access {
                 UiaRaiseNotificationEvent(
                     &self.provider,
                     NotificationKind_Other,
-                    NotificationProcessing_MostRecent,
+                    processing,
                     &BSTR::from(news),
                     &BSTR::from("nyx.island"),
                 )
@@ -416,6 +455,21 @@ mod tests {
             told.news(&line, "").is_some(),
             "said again when it comes again"
         );
+    }
+
+    #[test]
+    fn a_streamed_answer_is_said_only_where_it_grew() {
+        let mut told = Told::default();
+        let mut news = |line| {
+            let news = told.news(&Parts::of(&pill(line)), "");
+            (news, told.more)
+        };
+        let said = |text: &str, more| (Some(text.to_owned()), more);
+        assert_eq!(news("Saat üç."), said("Saat üç.", false));
+        assert_eq!(news("Saat üç. Hava güzel."), said("Hava güzel.", true));
+        assert_eq!(news("Saat üç.\nHava güzel!"), (None, false));
+        assert_eq!(news("Saat 1"), said("Saat 1", false));
+        assert_eq!(news("Saat 10"), said("Saat 10", false), "no half words");
     }
 
     #[test]

@@ -17,6 +17,8 @@ const SAMPLE: &str = "Merhaba, ben Nyx. Sesim böyle duyuluyor.";
 const TICK: Duration = Duration::from_millis(50);
 /// How long a line handed over may take to be heard before the next one goes anyway.
 const BEGIN: Duration = Duration::from_secs(10);
+/// How long a line is watched for never being heard; its pill is long gone by then.
+const WATCH: Duration = Duration::from_secs(60);
 
 /// Lines said one after another, as [`Speaker::say`] cuts what it says.
 // shortcut: her echo's tail lies between two lines as a short pause; let the speaker itself take
@@ -64,6 +66,7 @@ struct Speech {
 thread_local! {
     static SPEECH: RefCell<Speech> = RefCell::default();
     static NEXT: Timer = Timer::default();
+    static WATCHED: Timer = Timer::default();
 }
 
 fn with<R>(f: impl FnOnce(&mut Speech) -> R) -> R {
@@ -137,6 +140,28 @@ pub fn say(line: &str) {
     });
     if on {
         crate::island::aloud(line, false);
+        watch_line();
+    }
+}
+
+fn watch_line() {
+    if let Some(line) = line() {
+        watch(line, Instant::now());
+    }
+}
+
+/// Hands `line` back to the screen reader when it ends without a sound.
+fn watch(line: u64, since: Instant) {
+    let failed = with(|s| {
+        let speaker = s.speaker.as_ref()?;
+        (speaker.line() == line && !speaker.heard(line)).then(|| speaker.failed(line))
+    });
+    match failed {
+        Some(true) => crate::island::unheard(),
+        Some(false) if since.elapsed() < WATCH => WATCHED.with(|timer| {
+            timer.start(TimerMode::SingleShot, TICK, move || watch(line, since));
+        }),
+        _ => {}
     }
 }
 
@@ -157,14 +182,19 @@ pub fn add(line: &str) {
 
 /// Says what waits once it is its turn, and looks again until nothing does.
 fn go_on() {
-    let busy = with(|s| {
+    let (handed, busy) = with(|s| {
+        let mut handed = false;
         if let Some(speaker) = &s.speaker
             && let Some(line) = s.queue.next(speaker.speaking(), Instant::now())
         {
             speaker.say(&line, &s.prefs);
+            handed = true;
         }
-        s.queue.busy()
+        (handed, s.queue.busy())
     });
+    if handed {
+        watch_line();
+    }
     if busy {
         NEXT.with(|next| next.start(TimerMode::SingleShot, TICK, go_on));
     }
@@ -316,6 +346,16 @@ fn change(edit: impl FnOnce(&mut Prefs)) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// The line handed over last ends without a sound, and is looked at at once.
+    pub(crate) fn fail() {
+        with(|s| {
+            if let Some(speaker) = &s.speaker {
+                speaker.fail();
+            }
+        });
+        watch_line();
+    }
 
     /// Replies go to a speaker without a voice; with `sound` the last one begins to be heard.
     pub(crate) fn mute(sound: bool) {

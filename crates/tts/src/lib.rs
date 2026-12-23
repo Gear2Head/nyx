@@ -307,6 +307,8 @@ struct Shared {
     level: AtomicU32,
     /// The last reply that was heard, by its generation; 0 before the first.
     heard: AtomicU64,
+    /// The last reply that ran to its end without being heard, by its generation.
+    failed: AtomicU64,
     speaking: AtomicBool,
     /// When the last reply went quiet, in ms after `epoch`; 0 before the first.
     quiet_at: AtomicU64,
@@ -323,6 +325,15 @@ impl Shared {
         {
             // Already closed is fine; the request ends either way.
             let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+
+    /// The reply `generation` is over; neither heard nor cut, it could not be played.
+    fn ended(&self, generation: u64) {
+        if self.generation.load(Ordering::Acquire) == generation
+            && self.heard.load(Ordering::Relaxed) != generation
+        {
+            self.failed.store(generation, Ordering::Relaxed);
         }
     }
 
@@ -423,6 +434,16 @@ impl Speaker {
     /// Whether `line` itself was heard last, and not what it cut or what cut it.
     pub fn heard(&self, line: u64) -> bool {
         line > 0 && self.shared.heard.load(Ordering::Relaxed) == line
+    }
+
+    /// Whether `line` is over and none of it was heard, though nothing cut it.
+    pub fn failed(&self, line: u64) -> bool {
+        line > 0 && self.shared.failed.load(Ordering::Relaxed) == line
+    }
+
+    /// The line handed over last ends without a sound, for tests of a [`Speaker::mute`].
+    pub fn fail(&self) {
+        self.shared.ended(self.line());
     }
 
     /// Speaking now, or quiet for less than [`ECHO_TAIL`], so the microphone may still hear it.
@@ -690,6 +711,7 @@ impl Worker {
             _ => {}
         }
         drop(output);
+        self.shared.ended(generation);
         self.shared.level.store(0, Ordering::Relaxed);
         let since = self
             .shared
@@ -1000,6 +1022,24 @@ mod tests {
         assert!(speaker.heard(second));
         speaker.stop();
         assert!(speaker.heard(second) && !speaker.heard(speaker.line()));
+    }
+
+    #[test]
+    fn a_line_that_ends_without_a_sound_has_failed() {
+        let speaker = Speaker::mute();
+        let prefs = Prefs::default();
+        speaker.say("Bir.", &prefs);
+        let first = speaker.line();
+        assert!(!speaker.failed(first), "still to come");
+        speaker.say("İki.", &prefs);
+        speaker.shared.ended(first);
+        assert!(!speaker.failed(first), "cut, not failed");
+        speaker.sound();
+        speaker.fail();
+        assert!(!speaker.failed(speaker.line()), "it was heard");
+        speaker.say("Üç.", &prefs);
+        speaker.fail();
+        assert!(speaker.failed(speaker.line()));
     }
 
     #[test]

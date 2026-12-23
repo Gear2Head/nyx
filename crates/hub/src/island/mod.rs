@@ -718,6 +718,12 @@ pub fn aloud(line: &str, after: bool) {
     });
 }
 
+/// What was handed to her voice never sounded, so the screen reader is to say it after all.
+pub fn unheard() {
+    ALOUD.with_borrow_mut(String::clear);
+    with_live(|live| live.layered.retell());
+}
+
 /// What the window reports; answers whether frames should keep coming.
 fn on_event(event: Event) -> bool {
     let Some(live) = live() else { return false };
@@ -1815,6 +1821,8 @@ mod tests {
         assert_eq!(aloud(), "SaatüçHavagüzel");
         crate::speech::say("Tamam.");
         assert_eq!(aloud(), "Tamam");
+        crate::speech::tests::fail();
+        assert_eq!(aloud(), "", "nothing sounded, so the screen reader says it");
     }
 
     #[test]

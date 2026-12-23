@@ -381,6 +381,14 @@ impl Layered {
         }
     }
 
+    /// Has the pill's line told again: her voice did not say it after all.
+    pub fn retell(&self) {
+        if let Some(access) = self.access.get() {
+            access.forget_line();
+            self.changed();
+        }
+    }
+
     /// Hands the screen reader what the island shows; `aloud` is what Nyx's voice says.
     pub fn tell(&self, parts: &Parts, aloud: &str) {
         if let Some(access) = self.access.get() {
