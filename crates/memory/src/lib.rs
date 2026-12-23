@@ -27,6 +27,9 @@ const ITEM_CHARS: usize = 120;
 /// Words of a search kept, and how many characters of each (a rough stem for Turkish endings).
 const QUERY_WORDS: usize = 8;
 const STEM: usize = 5;
+/// The first letters looked for in a fact to delete: they stay when "renk" becomes "rengi" or
+/// "günümü" is said of "günü".
+const ROOT: usize = 3;
 /// A longer subject to forget matches nothing, and this many facts are named when it is unclear.
 const MAX_QUERY_TERMS: usize = 32;
 const UNCLEAR_SHOWN: usize = 3;
@@ -440,8 +443,9 @@ fn inflects(tail: &str) -> bool {
 
 /// Whether `asked` and `word` are one word but for its ending: "kedimin" and "kedim", not
 /// "karanlık" and "karanfil", nor "kapı" and "kapıcı". Past a stem of four letters or more both
-/// may only go on with endings; the stem's last one may soften, as in "karanlığı". A word under
-/// four letters must be the same.
+/// may only go on with endings; the stem's last one may soften, as in "karanlığı". A stem of four
+/// letters counts when it is one of the two words and softens: "renk", "rengi". A word under four
+/// letters must be the same.
 fn same_word(asked: &str, word: &str) -> bool {
     let (a, w) = (asked.chars().count(), word.chars().count());
     let common = asked
@@ -465,7 +469,18 @@ fn same_word(asked: &str, word: &str) -> bool {
             | (Some('k'), Some('ğ' | 'g'))
             | (Some('ğ' | 'g'), Some('k'))
     );
+    // Only before "ı", "i", "u" or "ü", and not "t" to "d": "kart" is not "karda".
+    let short = || {
+        let (hard, soft) = if a < w { (asked, word) } else { (word, asked) };
+        common == 3
+            && a.min(w) == 4
+            && softened
+            && matches!(hard.chars().nth(3), Some('p' | 'ç' | 'k'))
+            && matches!(soft.chars().nth(4), Some('ı' | 'i' | 'u' | 'ü'))
+            && ends(4)
+    };
     asked == word
+        || short()
         || (common > 3
             && common + 2 >= a.min(w)
             && ((4..=common).any(ends) || (softened && ends(common + 1))))
@@ -493,17 +508,7 @@ fn only_match(conn: &Connection, query: &str) -> Result<Option<(i64, String)>, E
         .copied()
         .filter(|w| !FILLER.contains(w))
         .collect();
-    let terms: Vec<String> = wanted
-        .iter()
-        .map(|w| {
-            if w.chars().count() < 3 {
-                format!("\"{w}\"")
-            } else {
-                format!("\"{}\"*", w.chars().take(STEM).collect::<String>())
-            }
-        })
-        .collect();
-    if terms.is_empty() || terms.len() > MAX_QUERY_TERMS {
+    if wanted.is_empty() || wanted.len() > MAX_QUERY_TERMS {
         return Ok(None);
     }
     let mut stmt = conn.prepare_cached(
@@ -511,31 +516,45 @@ fn only_match(conn: &Connection, query: &str) -> Result<Option<(i64, String)>, E
          WHERE facts_fts MATCH ?1 AND f.superseded_by IS NULL ORDER BY facts_fts.rank",
     )?;
     // Rows are bounded by MAX_FACTS; all are read so an exact one is never missed.
-    let mut found = stmt
-        .query_map([terms.join(" ")], pair)?
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut search = |letters: usize| {
+        let terms: Vec<String> = wanted
+            .iter()
+            .map(|w| {
+                if w.chars().count() < 3 {
+                    format!("\"{w}\"")
+                } else {
+                    format!("\"{}\"*", w.chars().take(letters).collect::<String>())
+                }
+            })
+            .collect();
+        stmt.query_map([terms.join(" ")], pair)?
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let mut found = search(STEM)?;
     let exact = found
         .iter()
         .position(|(_, text)| words(&lower(text)).eq(asked.iter().copied()));
     if let Some(exact) = exact {
         return Ok(Some(found.swap_remove(exact)));
     }
-    // The search only compares first letters, so what it found is checked word by word.
+    // The search only compares first letters, so what it found is checked word by word. A wider
+    // one also meets "renk" for "rengi"; what only starts alike there is never named.
     let sure = |text: &str| {
         let text = lower(text);
         wanted
             .iter()
             .all(|asked| words(&text).any(|word| same_word(asked, word)))
     };
-    let mut clear = (0..found.len()).filter(|&i| sure(&found[i].1));
-    match (clear.next(), clear.next()) {
-        (Some(only), None) => Ok(Some(found.swap_remove(only))),
-        _ if found.is_empty() => Ok(None),
-        _ => {
-            let some = found.into_iter().take(UNCLEAR_SHOWN).map(|(_, text)| text);
-            Err(Error::Unclear(some.collect()))
-        }
-    }
+    let mut clear = search(ROOT)?;
+    clear.retain(|(_, text)| sure(text));
+    let unsure = match clear.len() {
+        1 => return Ok(clear.pop()),
+        0 if found.is_empty() => return Ok(None),
+        0 => found,
+        _ => clear,
+    };
+    let some = unsure.into_iter().take(UNCLEAR_SHOWN).map(|(_, text)| text);
+    Err(Error::Unclear(some.collect()))
 }
 
 /// Rows of `(id, kind or 'episode', text)`.
@@ -940,6 +959,35 @@ mod tests {
         ] {
             assert!(!same_word(asked, word), "{asked} {word}");
         }
+    }
+
+    #[test]
+    fn a_softened_or_longer_word_finds_the_plain_one() {
+        let m = memory();
+        for (fact, asked) in [
+            ("masada bir kitap var", "kitabı"),
+            ("sevdiğim renk mavi", "rengi"),
+            ("bahçede bir ağaç var", "ağacı"),
+            ("doğum günü 3 mayıs", "doğum günümü"),
+            ("köpek Karabaş", "köpeği"),
+        ] {
+            m.remember(Kind::Fact, fact).unwrap();
+            let gone = m.forget(Target::Query(asked)).unwrap();
+            assert_eq!(gone.as_deref(), Some(fact), "{asked}");
+        }
+        for fact in ["karda yürümeyi severim", "rende mutfakta", "ağabeyim Ali"] {
+            m.remember(Kind::Fact, fact).unwrap();
+        }
+        for asked in ["kartı", "rengi", "ağacı"] {
+            assert_eq!(m.forget(Target::Query(asked)).unwrap(), None, "{asked}");
+        }
+        assert_eq!(m.recent_facts(5).unwrap().1, 3);
+        // Two that fit are asked about.
+        m.remember(Kind::Fact, "renk mavi").unwrap();
+        m.remember(Kind::Fact, "renk yeşil").unwrap();
+        let unclear = m.forget(Target::Query("rengi"));
+        assert!(matches!(unclear, Err(Error::Unclear(found)) if found.len() == 2));
+        assert_eq!(m.recent_facts(9).unwrap().1, 5);
     }
 
     #[test]
