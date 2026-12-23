@@ -744,6 +744,7 @@ mod tests {
             nyx_paths::check_root(&root.to_string_lossy()).unwrap(),
         ]);
         crate::voice::tests::a_file_is_told_on_this_pc_alone(&root);
+        crate::voice::tests::a_routine_goes_before_a_question_about_a_file();
         let chosen = with_root(Vec::new(), &dir.to_string_lossy()).unwrap();
         set_roots(chosen);
     }

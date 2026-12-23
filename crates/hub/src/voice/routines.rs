@@ -190,6 +190,10 @@ fn step(piece: &str) -> Result<(Action, String), String> {
     if crate::screen::goal(piece).is_some() || crate::screen::question(piece) {
         return no("ekran görevleri rutinde çalışmaz.");
     }
+    // Before the rules, as in [`take`].
+    if document::ask(piece, Trigger::Listen).is_some() {
+        return no(NO_FILES);
+    }
     if memory::parse(piece).is_some()
         || nyx_talk::translation(piece).is_some()
         || crate::watch::parse(piece).is_some()
@@ -377,11 +381,11 @@ impl Run {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{super::tests::shown, *};
     use crate::command::{Media, Site};
 
-    fn fresh(routines: &[(&str, &str)]) {
+    pub(crate) fn fresh(routines: &[(&str, &str)]) {
         with(|s| *s = Speech::default());
         RUNS.take();
         set(routines
@@ -472,6 +476,12 @@ mod tests {
                 "dosya ve klasör",
             ),
             ("eve geldim", "indirilenler klasörünü aç", "dosya ve klasör"),
+            (
+                "eve geldim",
+                "ışığı kapat, notlar dosyasını özetle",
+                "dosya ve klasör",
+            ),
+            ("notlar dosyasını özetle", good, "zaten bir komut"),
             ("eve geldim", "çalma listemi çal", "listesinin adını"),
             ("eve geldim", "ışığı kapat, dur", "durdurma sözü"),
             (

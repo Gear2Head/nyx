@@ -5361,6 +5361,90 @@ pub(crate) mod tests {
         reset();
     }
 
+    /// As above, with a file "toplantı notları" and none about a newspaper.
+    pub(crate) fn a_routine_goes_before_a_question_about_a_file() {
+        const FILE: &str = "toplantı notlarında ne yazıyor";
+        const NONE: &str = "gazetede ne yazıyor";
+        let write = |routines: &[(&str, &str)]| {
+            routines::tests::fresh(routines);
+            talking("Özet.");
+        };
+        let quieter = [Action::Volume(-10)];
+        // What is asked of a file is no command of a routine, but such a phrase may be one.
+        write(&[]);
+        for text in ["notlar dosyasını özetle", FILE] {
+            let why = routines::add(&mut Vec::new(), "eve geldim", text).unwrap_err();
+            assert!(why.contains("dosya ve klasör"), "{why}");
+        }
+        assert_eq!(routines::add(&mut Vec::new(), FILE, "sesi kıs"), Ok(()));
+        for text in [FILE, NONE] {
+            write(&[(text, "sesi kıs")]);
+            respond(text, Trigger::Wake);
+            assert_eq!(gate::ran(), quieter, "{text}");
+            assert_eq!(talk::tests::run_jobs(), 0, "{text}: no file is looked for");
+            // Also in a talk without her name.
+            respond("Merhaba!", Trigger::Wake);
+            talk::tests::run_jobs();
+            goes_on(text);
+            assert_eq!(gate::ran(), quieter, "{text}");
+            assert_eq!(talk::tests::run_jobs(), 0, "{text}");
+            // To a question of hers it stays the answer.
+            with_cloud();
+            listening_dialog(1);
+            follow_up(text);
+            talk::tests::run_jobs();
+            assert_eq!(gate::ran(), [], "{text}");
+            assert_eq!(cloud::sent().len(), usize::from(text == NONE), "{text}");
+        }
+        // Asked of a file, the rest of a routine is over, and she says so.
+        for text in ["notlar dosyasını özetle", FILE, NONE] {
+            write(&[("çıkıyorum", "sesi kıs, ışığı kapat")]);
+            respond("çıkıyorum", Trigger::Wake);
+            let ticket = with(|s| s.ticket);
+            respond(text, Trigger::Wake);
+            talk::tests::run_jobs();
+            gate::ran();
+            // What waits for a free pill and the end of her listen is told at once here.
+            end_dialog();
+            with(|s| s.mood = None);
+            SHOWN.take();
+            finish(ticket, Ok("Ses %40.".into()));
+            assert_eq!(gate::ran(), [], "{text}");
+            assert!(last_line().contains("1 komut yapılmadı"), "{text}");
+        }
+        // A routine leaves what a file says unsaid.
+        write(&[("çıkıyorum", "sesi kıs")]);
+        respond("notlar dosyasını özetle", Trigger::Wake);
+        respond("çıkıyorum", Trigger::Wake);
+        let line = last_line();
+        talk::tests::run_jobs();
+        assert_eq!((last_line(), gate::ran()), (line, quieter.to_vec()));
+        // A correction is taken once, also when there turns out to be no such file, and a routine
+        // it leads to runs once.
+        write(&[]);
+        commands_log::teach(&[("gaste", NONE), (NONE, "ışığı kapat"), ("gazoz", FILE)]);
+        respond("Gaste", Trigger::Hotkey);
+        assert_eq!(talk::tests::run_jobs(), 2, "the look for it, then the talk");
+        assert_eq!(gate::ran(), [], "not corrected again");
+        assert_eq!(last_line(), "Özet.");
+        assert_eq!(
+            commands_log::recorded(),
+            [("Gaste".into(), Tier::Qwen)],
+            "once, as heard"
+        );
+        respond("Gazoz", Trigger::Hotkey);
+        talk::tests::run_jobs();
+        assert_eq!((last_line().as_str(), gate::ran()), ("Özet.", Vec::new()));
+        write(&[(NONE, "sesi kıs")]);
+        commands_log::teach(&[("gaste", NONE)]);
+        respond("Gaste", Trigger::Hotkey);
+        talk::tests::run_jobs();
+        assert_eq!(gate::ran(), quieter);
+        commands_log::set_on(false);
+        write(&[]);
+        reset();
+    }
+
     #[test]
     fn what_stays_on_this_pc_is_no_answer_to_the_clouds_question() {
         talking("Good morning.");
