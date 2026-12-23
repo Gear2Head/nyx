@@ -53,7 +53,48 @@ const HOLIDAYS: &[(&str, u32, u32)] = &[
     ("ogretmenler gunu", 24, 11),
     ("noel", 25, 12),
 ];
-const CASES: &str = "a e na ne ya ye da de ta te nda nde dan den tan ten ndan nden in un nin nun";
+/// A religious holiday: its name, the folded words before "bayramı" and its first days.
+type Feast = (&'static str, &'static str, &'static [(i32, u32, u32)]);
+/// They follow the moon, so only days that are announced are here, never reckoned ones. From the
+/// site of the Diyanet, vakithesaplama.diyanet.gov.tr; add the later years from there.
+const FEASTS: [Feast; 2] = [
+    (
+        "Ramazan Bayramı",
+        "ramazan seker",
+        &[
+            (2026, 3, 20),
+            (2027, 3, 9),
+            (2028, 2, 26),
+            (2029, 2, 14),
+            (2030, 2, 4),
+            (2031, 1, 24),
+            (2032, 1, 14),
+            (2033, 1, 2),
+            (2033, 12, 23),
+            (2034, 12, 12),
+            (2035, 12, 1),
+        ],
+    ),
+    (
+        "Kurban Bayramı",
+        "kurban",
+        &[
+            (2026, 5, 27),
+            (2027, 5, 16),
+            (2028, 5, 5),
+            (2029, 4, 24),
+            (2030, 4, 13),
+            (2031, 4, 2),
+            (2032, 3, 22),
+            (2033, 3, 11),
+            (2034, 3, 1),
+            (2035, 2, 18),
+        ],
+    ),
+];
+const CASES: &str = "\
+    a e na ne ya ye da de ta te nda nde dan den tan ten ndan nden in un nin nun daki deki taki teki \
+    ndaki ndeki";
 /// The furthest day told: some 270 years.
 const MAX_DAYS: f64 = 100_000.0;
 
@@ -117,7 +158,7 @@ impl Date {
 }
 
 /// A date as said; without a year it is the next one, or the last one.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Said {
     Today,
     Day {
@@ -125,14 +166,56 @@ enum Said {
         month: u32,
         year: Option<i32>,
     },
+    /// One of [`FEASTS`], or whichever is the closest.
+    Feast(Option<usize>),
+}
+
+/// A day of the calendar as said: "29 Aralık", "yılbaşı", "Kurban Bayramı".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Named(Said);
+
+impl Named {
+    /// How many days after `today`, in days since 1970, it comes next; negative when its year has
+    /// it gone by. `None` when there is no such day or its date is not known.
+    pub fn ahead(self, today: i64) -> Option<i64> {
+        let date = self.0.near(Date::from_days(today), false)?;
+        Some(date.days() - today)
+    }
+}
+
+/// The one day that `items` are, whole. "bayram" alone does not say which.
+pub(crate) fn named(items: &[Item]) -> Option<Named> {
+    match date(items)? {
+        (Said::Today | Said::Feast(None), _) => None,
+        (said, []) => Some(Named(said)),
+        _ => None,
+    }
+}
+
+/// The feasts `which` stands for, each day with its name.
+fn feasts(which: Option<usize>) -> impl Iterator<Item = (Date, &'static str)> {
+    let meant = move |at: &usize| which.is_none_or(|which| which == *at);
+    let feasts = (0..FEASTS.len()).filter(meant).map(|at| FEASTS[at]);
+    feasts.flat_map(|(name, _, days)| {
+        let date = |&(year, month, day)| Date { year, month, day };
+        days.iter().map(move |day| (date(day), name))
+    })
 }
 
 impl Said {
     /// Its first day from `from` on, or, `back`, its last until `from`. 29 February may be eight
-    /// years off.
+    /// years off. `None` also for a feast beyond the known ones.
     fn near(self, from: Date, back: bool) -> Option<Date> {
         let (day, month, year) = match self {
             Self::Today => return Some(from),
+            Self::Feast(which) => {
+                let days = feasts(which).map(|(date, _)| date);
+                return if back {
+                    days.filter(|date| *date <= from).max()
+                } else {
+                    days.filter(|date| *date >= from).min()
+                };
+            }
             Self::Day { day, month, year } => (day, month, year),
         };
         if year.is_some() {
@@ -147,14 +230,35 @@ impl Said {
     /// The one closest to `today`, before or after it.
     fn nearest(self, today: Date) -> Option<Date> {
         let both = [self.near(today, false), self.near(today, true)];
+        // The unknown one may be the closer.
+        if matches!(self, Self::Feast(_)) && both.contains(&None) {
+            return None;
+        }
         both.into_iter()
             .flatten()
             .min_by_key(|date| (date.days() - today.days()).abs())
     }
 
+    /// The name of the feast on `date`, when one is meant.
+    fn feast(self, date: Date) -> Option<&'static str> {
+        let Self::Feast(which) = self else {
+            return None;
+        };
+        feasts(which).find(|(day, _)| *day == date).map(|f| f.1)
+    }
+
+    /// `date`, which this is, with the name of a feast.
+    fn told_on(self, date: Date, today: Date) -> String {
+        match self.feast(date) {
+            Some(name) => format!("{} {name}", date.told(today)),
+            None => date.told(today),
+        }
+    }
+
     fn told(self) -> String {
         match self {
             Self::Today => "Bugün".into(),
+            Self::Feast(which) => which.map_or("Bayram", |at| FEASTS[at].0).into(),
             Self::Day { day, month, year } => {
                 let year = year.map(|y| format!(" {y}")).unwrap_or_default();
                 format!("{day} {}{year}", MONTHS[(month - 1) as usize].0)
@@ -208,7 +312,17 @@ fn date<'a, 'b>(items: &'a [Item<'b>]) -> Option<(Said, &'a [Item<'b>])> {
                 let year = None;
                 Some((Said::Day { day, month, year }, rest))
             };
-            HOLIDAYS.iter().find_map(found)
+            let feast = || match rest {
+                _ if is(word, "bayram") => Some((Said::Feast(None), rest)),
+                [Word(second), rest @ ..] if is(second, "bayrami") => {
+                    let at = FEASTS
+                        .iter()
+                        .position(|(_, names, _)| listed(names, word))?;
+                    Some((Said::Feast(Some(at)), rest))
+                }
+                _ => None,
+            };
+            HOLIDAYS.iter().find_map(found).or_else(feast)
         }
         _ => None,
     }
@@ -230,6 +344,8 @@ const HOW_LONG: &[&str] = &[
     "ne kadar sure var",
     "ne kadar sure kaldi",
 ];
+/// Those that ask how long a feast lasts, unless it is said "bayrama".
+const LASTS: &[&str] = &["kac gun", "kac gun eder", "kac gundur"];
 /// Only of a day gone by.
 const HOW_LONG_AGO: &[&str] = &["kac gun gecti", "kac gun gecmis", "kac gun oldu"];
 const WHICH_DAY: &[&str] = &[
@@ -313,7 +429,12 @@ fn away(items: &[Item], today: Date) -> Option<String> {
 }
 
 fn missing(said: Said) -> String {
-    format!("{} diye bir gün yok.", said.told())
+    let told = said.told();
+    match said {
+        Said::Feast(None) => "Sorduğun bayramın tarihini bilmiyorum.".into(),
+        Said::Feast(_) => format!("Sorduğun {told}'nın tarihini bilmiyorum."),
+        _ => format!("{told} diye bir gün yok."),
+    }
 }
 
 /// "3 Mart ile 10 Mayıs arası kaç gün", "bugünden 1 Mayıs'a kaç gün var"
@@ -351,7 +472,7 @@ fn between(items: &[Item], today: Date) -> Option<String> {
         return Some(missing(second));
     };
     let days = (to.days() - from.days()).abs();
-    let (from, to) = (from.told(today), to.told(today));
+    let (from, to) = (first.told_on(from, today), second.told_on(to, today));
     Some(format!("{from} ile {to} arası {days} gün."))
 }
 
@@ -373,9 +494,23 @@ fn one(items: &[Item], today: Date) -> Option<String> {
     if !(was || long || WHICH_DAY.contains(&question)) || matches!(said, Said::Today) {
         return None;
     }
+    if matches!(said, Said::Feast(_)) && LASTS.contains(&question) {
+        let last = items[..items.len() - rest.len()].last();
+        if !matches!(last, Some(Word("bayrama" | "bayramina"))) {
+            return None;
+        }
+    }
     let Some(date) = said.near(today, was) else {
         return Some(missing(said));
     };
+    if let Some(name) = said.feast(date) {
+        let line = day_line(date, today);
+        return Some(match date.days() - today.days() {
+            _ if !long => format!("{name} {line}"),
+            0 => format!("Bugün {name}'nın ilk günü."),
+            days => format!("{name}'na {days} gün var: {line}"),
+        });
+    }
     if !long {
         return Some(day_line(date, today));
     }
@@ -496,11 +631,149 @@ mod tests {
         ] {
             assert_eq!(told(sentence).as_deref(), Some(answer), "{sentence}");
         }
+        for musing in [
+            "bayram kaç gün",
+            "Kurban Bayramı kaç gün",
+            "ramazana kaç gün var",
+        ] {
+            assert_eq!(told(musing), None, "{musing}");
+        }
         for musing in ["10 yıl sonra ne olur", "bugünden 1 Ocak'a kaç gün geçti"] {
             assert_eq!(told(musing), None, "{musing}");
         }
         let end = Date::new(2027, 1, 31).unwrap();
         assert_eq!(end.after_months(1), Date::new(2027, 2, 28));
         assert_eq!(end.after_months(-2), Date::new(2026, 11, 30));
+    }
+
+    #[test]
+    fn the_religious_holidays_are_told_as_far_as_they_are_known() {
+        let on = |year, month, day| Date::new(year, month, day).unwrap();
+        let ramazan = "Ramazan Bayramı'na 76 gün var: 9 Mart 2027 Salı günü.";
+        let kurban = "Kurban Bayramı'na 144 gün var: 16 Mayıs 2027 Pazar günü.";
+        for (sentence, today, line) in [
+            ("kurban bayramına kaç gün var", TODAY, kurban),
+            ("Kurban Bayramı'na kaç gün kaldı?", TODAY, kurban),
+            ("kurban bayramina kac gun var", TODAY, kurban),
+            ("kaç gün kaldı kurban bayramına", TODAY, kurban),
+            ("kurban bayramına kaç gün", TODAY, kurban),
+            ("ramazan bayramına ne kadar kaldı", TODAY, ramazan),
+            ("şeker bayramına kaç gün var", TODAY, ramazan),
+            ("bayrama kaç gün var", TODAY, ramazan),
+            ("bayrama kaç gün", TODAY, ramazan),
+            (
+                "bayrama kaç gün var",
+                on(2027, 3, 10),
+                "Kurban Bayramı'na 67 gün var: 16 Mayıs Pazar günü.",
+            ),
+            (
+                "bayrama kaç gün var",
+                on(2027, 3, 9),
+                "Bugün Ramazan Bayramı'nın ilk günü.",
+            ),
+            (
+                "ramazan bayramı ne zaman",
+                TODAY,
+                "Ramazan Bayramı 9 Mart 2027 Salı günü.",
+            ),
+            (
+                "ramazan bayramı hangi gün",
+                TODAY,
+                "Ramazan Bayramı 9 Mart 2027 Salı günü.",
+            ),
+            (
+                "bayram ne zaman",
+                TODAY,
+                "Ramazan Bayramı 9 Mart 2027 Salı günü.",
+            ),
+            (
+                "kurban bayramı hangi gündü",
+                TODAY,
+                "Kurban Bayramı 27 Mayıs Çarşamba günü.",
+            ),
+            // Twice in one year.
+            (
+                "ramazan bayramı ne zaman",
+                on(2033, 1, 3),
+                "Ramazan Bayramı 23 Aralık Cuma günü.",
+            ),
+            (
+                "bugünden kurban bayramına kaç gün var",
+                TODAY,
+                "23 Aralık ile 16 Mayıs 2027 Kurban Bayramı arası 144 gün.",
+            ),
+            (
+                "ramazan bayramı ile kurban bayramı arası kaç gün",
+                TODAY,
+                "9 Mart 2027 Ramazan Bayramı ile 16 Mayıs 2027 Kurban Bayramı arası 68 gün.",
+            ),
+            (
+                "ramazan bayramı ne zaman",
+                on(2035, 12, 1),
+                "Ramazan Bayramı 1 Aralık Cumartesi günü.",
+            ),
+            (
+                "ramazan bayramı ne zaman",
+                on(2035, 12, 2),
+                "Sorduğun Ramazan Bayramı'nın tarihini bilmiyorum.",
+            ),
+            (
+                "kurban bayramına kaç gün var",
+                on(2035, 2, 19),
+                "Sorduğun Kurban Bayramı'nın tarihini bilmiyorum.",
+            ),
+            (
+                "bugün ile kurban bayramı arası kaç gün",
+                on(2035, 12, 10),
+                "Sorduğun Kurban Bayramı'nın tarihini bilmiyorum.",
+            ),
+            (
+                "bayrama kaç gün var",
+                on(2036, 1, 1),
+                "Sorduğun bayramın tarihini bilmiyorum.",
+            ),
+            (
+                "kurban bayramı hangi gündü",
+                on(2026, 1, 1),
+                "Sorduğun Kurban Bayramı'nın tarihini bilmiyorum.",
+            ),
+        ] {
+            let said = crate::ask(sentence, today);
+            assert_eq!(said, Some(crate::Ask::Answer(line.into())), "{sentence}");
+        }
+        for (_, _, days) in FEASTS {
+            assert!(days.is_sorted());
+            for &(year, month, day) in days {
+                assert!(Date::new(year, month, day).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn a_phrase_is_a_day_only_when_all_of_it_is() {
+        let ahead = |phrase: &str| crate::day(phrase)?.ahead(TODAY.days());
+        for (phrase, days) in [
+            ("29 aralıkta", 6),
+            ("yirmi dokuz aralık", 6),
+            ("29 Aralık 2025", -359),
+            ("Yılbaşı'nda", 9),
+            ("yeni yılda", 9),
+            ("Kurban Bayramı'nda", 144),
+        ] {
+            assert_eq!(ahead(phrase), Some(days), "{phrase}");
+        }
+        for phrase in [
+            "",
+            "bugün",
+            "bayramda",
+            "aralıkta",
+            "29",
+            "bana 29 aralıkta",
+            "29 aralıkta hava",
+            "31 nisan",
+        ] {
+            assert_eq!(ahead(phrase), None, "{phrase}");
+        }
+        assert_eq!(crate::day(&format!("29 aralık{}", " ".repeat(200))), None);
     }
 }

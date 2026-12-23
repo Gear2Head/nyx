@@ -11,7 +11,7 @@ mod number;
 mod units;
 mod words;
 
-pub use dates::Date;
+pub use dates::{Date, Named};
 pub use money::{Currency, Exchange, Rates};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +36,19 @@ pub fn ask(sentence: &str, today: Date) -> Option<Ask> {
         .or_else(|| dates::answer(&items, today))
         .map(Ask::Answer)
         .or_else(|| money::exchange(&items).map(Ask::Money))
+}
+
+/// The day of the calendar that `phrase` names and nothing else, for others who ask about a day.
+pub fn day(phrase: &str) -> Option<Named> {
+    if phrase.len() > MAX_SENTENCE {
+        return None;
+    }
+    let said = words::read(phrase)?;
+    // A word that was passed over is none of the day's.
+    if said.tokens.len() != phrase.split_whitespace().count() {
+        return None;
+    }
+    dates::named(&said.items())
 }
 
 #[cfg(test)]
@@ -97,7 +110,6 @@ mod tests {
             "29 Ekim",
             "29 Ekim'de ne oldu",
             "yılbaşında ne yapalım",
-            "kurban bayramına kaç gün var",
             "tatile kaç gün var",
             "0532-123-4567",
             "10-12",

@@ -6033,6 +6033,10 @@ pub(crate) mod tests {
             "yılbaşına kaç gün var",
             "3 gün kaç saat",
             "29 Ekim hangi gün",
+            "kurban bayramına kaç gün var",
+            "ramazan bayramı ne zaman",
+            "Ramazan Bayramı hangi gün?",
+            "bayrama kaç gün var",
         ] {
             assert_eq!(agenda::parse(text), None, "{text}");
             gate::ran();

@@ -76,7 +76,7 @@ pub enum Item<'a> {
 }
 
 pub struct Said {
-    tokens: Vec<Token>,
+    pub tokens: Vec<Token>,
     /// A dash or a slash between two digits, which may as well be a date, a score or a phone
     /// number: arithmetic only when it is asked for.
     pub unsure: bool,
