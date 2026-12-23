@@ -62,7 +62,7 @@ const QUESTIONS: &str = "nasil kac nedir kadar durumda mi mu misin miyim sicakli
 const TODAY: &str = "bugun bugunku simdi aksam aksama gece sabah";
 const TOMORROW: &str = "yarin yarinki";
 const OTHER_DAYS: &str = "\
-    yarindan obur ertesi dun dunku hafta haftaya haftanin haftalik haftasonu gunluk \
+    yarindan obur ertesi dun dunku hafta haftaya haftanin haftalik haftasonu haftasonunda gunluk \
     pazartesi sali carsamba persembe cuma cumaya cumartesi pazar pazara ocak subat mart \
     nisan mayis haziran temmuz agustos eylul ekim kasim aralik pazartesiye saliya carsambaya \
     persembeye cumartesiye";
@@ -74,7 +74,7 @@ const OUT_OF_REACH: &str = "\
 const NUMBERS: &str = "iki uc dort bes alti yedi sekiz dokuz on";
 const FILLERS: &str = "\
     hey nyx peki acaba lutfen bana bize bir bi soyle soyler goster bak bakar su an anda anki \
-    bu ne var olacak olur gun gunu gunun sonu sonra ogle oglen ogleden saat icin cok guzel \
+    bu ne var olacak olur gun gunu gunun sonu sonunda sonra ogle oglen ogleden saat icin cok guzel \
     kotu acik kapali gunesli bulutlu ruzgarli ruzgar karli sisli dolu lazim gerek gerekir \
     gerekli alayim alsam almali burada buralarda burda merhaba selam gunaydin iyi aksamlar \
     geceler gunler tamam";
@@ -183,7 +183,8 @@ fn day(words: &[Word]) -> When {
         .collect();
     let has = |list: &str| said.iter().any(|w| !w.is_empty() && listed(list, w));
     let next = |i: usize| said.get(i + 1).copied().unwrap_or_default();
-    if has(OUT_OF_REACH) || has("obur") && has("hafta") {
+    let weeks_on = said.windows(2).any(|w| w == ["hafta", "sonra"]);
+    if has(OUT_OF_REACH) || has("obur") && has("hafta") || weeks_on {
         return When::Other;
     }
     // "3 gün sonra"
@@ -225,7 +226,10 @@ fn day(words: &[Word]) -> When {
         }
     }
     days.sort_unstable();
-    let weekend = has("haftasonu") || said.windows(2).any(|w| w == ["hafta", "sonu"]);
+    let weekend = has("haftasonu haftasonunda")
+        || said
+            .windows(2)
+            .any(|w| ["hafta", "haftanin"].contains(&w[0]) && ["sonu", "sonunda"].contains(&w[1]));
     match days[..] {
         [day] => When::Weekday(day as u8),
         [5, 6] => When::Weekend,
@@ -389,6 +393,8 @@ fn word(raw: &str, capital: bool) -> Word<'_> {
         (base.chars().count() >= 2 && suffix(base) == *s).then(|| base.to_owned())
     });
     match base {
+        // "pazarda" is at the market, not on Sunday.
+        Some(base) if base == "pazar" => Word::Known(folded),
         Some(base) if known(&fold(&base)) => Word::Known(fold(&base)),
         base => Word::Name(Name {
             text: raw,
@@ -820,6 +826,12 @@ mod tests {
             ("haftalık hava durumu", Week, ""),
             ("haftaya cuma hava nasıl", Other, ""),
             ("yarın cuma, hava nasıl", Tomorrow, ""),
+            ("2 hafta sonra hava nasıl", Other, ""),
+            ("bir hafta sonra yağmur var mı", Other, ""),
+            ("hafta sonunda yağmur var mı", Weekend, ""),
+            ("haftasonunda hava nasıl", Weekend, ""),
+            ("haftanın sonu hava nasıl", Weekend, ""),
+            ("pazarda hava nasıl", Today, ""),
             ("dün hava kaç derece", Other, ""),
             ("15 Ocak'ta kar yağacak mı", Other, ""),
         ] {
