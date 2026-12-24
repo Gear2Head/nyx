@@ -396,7 +396,7 @@ pub fn start(prefs: PathBuf) {
     }
     app::on_refresh(|| {
         game_changed();
-        crate::saves::game(game_playing());
+        crate::saves::look();
         crate::shell::light_changed();
     });
     if on {

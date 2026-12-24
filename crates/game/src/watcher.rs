@@ -21,6 +21,7 @@ use crate::games;
 use crate::hud::{Eyes, Hud};
 use crate::minecraft::{self, LogTail};
 use crate::ocr::{Digits, Ocr};
+use crate::process::Process;
 use crate::screen::Screen;
 use crate::valorant;
 use crate::vision::{self, HealthTracker, NumberReading, SettleDetector, VignetteGate};
@@ -63,6 +64,7 @@ pub struct GameInfo {
     /// Lower-case executable file name.
     pub exe: String,
     pub name: String,
+    pub process: Process,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1168,6 +1170,7 @@ mod tests {
         let info = GameInfo {
             exe: "game.exe".into(),
             name: "Game".into(),
+            process: Process::default(),
         };
         let mut session = Session::new(window, info.clone());
         let start = Instant::now();
@@ -1200,6 +1203,7 @@ mod tests {
         let info = GameInfo {
             exe: "game.exe".into(),
             name: "Game".into(),
+            process: Process::default(),
         };
         let popup = crate::foreground::tests::Popup::new(
             -10_000,
@@ -1254,6 +1258,7 @@ mod tests {
         let info = GameInfo {
             exe: "game.exe".into(),
             name: "Game".into(),
+            process: Process::default(),
         };
         worker.out.emit(GameEvent::GameStarted(info.clone()));
         let window = foreground::tests::window("game.exe", "", false);

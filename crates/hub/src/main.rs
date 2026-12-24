@@ -106,8 +106,9 @@ fn run(options: &Options) -> Result<(), String> {
     watch::start(prefs.clone());
     agenda::start(&prefs);
     mcp::start(&prefs);
+    voice::start(prefs.clone());
+    // Last, as it may have something to tell.
     saves::start(&prefs);
-    voice::start(prefs);
     timer::restore(commands_log::now());
     check::run();
     if !options.tray {

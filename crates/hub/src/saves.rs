@@ -19,8 +19,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use lantern_game::Process;
 use nyx_kubra::root::{inside, plain};
-use nyx_light::ui::{Hub, NyxState};
+use nyx_light::{
+    app,
+    ui::{Hub, NyxState},
+};
 use slint::{Timer, TimerMode};
 use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
 
@@ -39,6 +43,10 @@ const RAM_LIMIT: usize = 2 << 30;
 const MAX_ANSWER: usize = 32 << 20;
 /// How long after a game its last save may still be written.
 const AFTER_GAME: Duration = Duration::from_secs(10);
+/// The most games whose end is waited for at a time, each on a thread that sleeps meanwhile.
+const MAX_GAMES: usize = 8;
+/// Lies in the settings folder while a backup runs, so one that Nyx did not see end is told.
+const MARK: &str = "saves.unfinished";
 /// The most folders of winget looked through.
 const MAX_PACKAGES: usize = 2_000;
 
@@ -55,12 +63,22 @@ kontrol et.";
 const REPORTED: &str = "Ludusavi hata bildirdi, yedek eksik olabilir. Ludusavi'yi açıp kontrol et.";
 const LONG: &str = "Ludusavi'nin yanıtı çok uzun, yedeğin tamamlandığından emin değilim.";
 const SLOW: &str = "Yedekleme 15 dakikada bitmedi, durdurdum; yedek eksik olabilir.";
+const UNFINISHED: &str = "Son oyun kaydı yedeklemesi Nyx kapanınca yarıda kaldı, yedek eksik \
+olabilir; «oyun kayıtlarımı yedekle» diyerek yenile.";
+const OTHER: &str = "Bir oyun kapandı; açık olan öbürü de kapanınca kayıtları yedekleyeceğim.";
+const UNKNOWN_END: &str = "Bu oyunun ne zaman kapandığını göremiyorum; kapanınca kayıtlarını yedeklemeyeceğim, \
+istersen «oyun kayıtlarımı yedekle» de.";
 
 thread_local! {
     /// Ends the backup under way.
     static RUN: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
     static LATER: Timer = Timer::default();
-    static PLAYING: Cell<bool> = const { Cell::new(false) };
+    /// The games that still run, each with a thread that waits for its end.
+    static GAMES: RefCell<Vec<Process>> = const { RefCell::new(Vec::new()) };
+    /// The game told last, which the light goes on telling after it ended.
+    static LAST: Cell<Option<Process>> = const { Cell::new(None) };
+    /// The path of [`MARK`].
+    static MARKED: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     /// Whether the end of a game starts a backup.
     static AUTO: Cell<bool> = const { Cell::new(false) };
     /// Where the user says the program is; empty to look for it.
@@ -204,14 +222,20 @@ fn open(chosen: &str) -> Result<(), String> {
         .map_err(|e| format!("Ludusavi açılamadı: {e}"))
 }
 
-/// The choices read at the start.
-pub fn start(prefs: &Path) {
-    let prefs = HubPrefs::load(prefs);
+/// The choices read at the start. Tells of a backup that the end of the last run cut off.
+pub fn start(file: &Path) {
+    let prefs = HubPrefs::load(file);
     AUTO.set(prefs.saves_after_game);
     CHOSEN.set(prefs.ludusavi);
+    let mark = file.with_file_name(MARK);
+    // Told again at the next start only if the mark cannot be removed.
+    if fs::remove_file(&mark).is_ok() {
+        done(Err(UNFINISHED.into()), false);
+    }
+    MARKED.set(Some(mark));
 }
 
-/// Ends a backup under way, as its program must not outlive Nyx unseen.
+/// Ends a backup under way, as its program must not outlive Nyx unseen; [`start`] tells of it.
 pub fn stop() {
     LATER.with(Timer::stop);
     if let Some(stop) = RUN.take() {
@@ -219,24 +243,69 @@ pub fn stop() {
     }
 }
 
-/// Whether a game plays, told whenever it may have changed. Once one ended, its saves are backed
-/// up if the user wants that.
-pub fn game(playing: bool) {
-    let ended = PLAYING.replace(playing) && !playing;
-    if playing {
-        LATER.with(Timer::stop);
-    } else if ended && AUTO.get() {
-        LATER.with(|later| {
-            later.start(TimerMode::SingleShot, AFTER_GAME, || {
-                // One under way has the saves as well, or tells why not.
-                if AUTO.get() && !running() {
-                    let started = begin(true);
-                    if let Err(why) = started {
-                        done(Err(why), true);
-                    }
-                }
-            });
+/// Learns which game plays, whenever that may have changed. The light calls a game over once it is
+/// covered or the light is gone, so only the end of its process counts here.
+pub fn look() {
+    let game = app::with(|app| app.with_game(|g| g.live().game));
+    if let Some(info) = game.flatten().flatten() {
+        seen(info.process);
+    }
+}
+
+/// Waits for the end of `game`, once for each run of it, whether the switch is on by now or not.
+fn seen(game: Process) {
+    if LAST.get() == Some(game) || GAMES.with_borrow(|games| games.contains(&game)) {
+        return LAST.set(Some(game));
+    }
+    if GAMES.with_borrow(Vec::len) >= MAX_GAMES {
+        return;
+    }
+    let waiting = thread::Builder::new()
+        .name("nyx-game-end".into())
+        .stack_size(64 << 10)
+        .spawn(move || {
+            let end = game.wait().map_err(|e| e.to_string());
+            // Fails only while the app quits.
+            let _ = slint::invoke_from_event_loop(move || ended(game, end));
         });
+    // Without the thread it is tried again at the next change.
+    if waiting.is_ok() {
+        LAST.set(Some(game));
+        GAMES.with_borrow_mut(|games| games.push(game));
+    }
+}
+
+/// The process of `game` ended, or nobody can know when it does.
+fn ended(game: Process, end: Result<(), String>) {
+    GAMES.with_borrow_mut(|games| games.retain(|g| *g != game));
+    if !AUTO.get() {
+        return;
+    }
+    match end {
+        Ok(()) => later(),
+        Err(why) => done(Err(format!("{UNKNOWN_END} ({why})")), true),
+    }
+}
+
+fn later() {
+    LATER.with(|later| later.start(TimerMode::SingleShot, AFTER_GAME, due));
+}
+
+/// Backs up what the games that ended left, once nothing writes saves any more.
+fn due() {
+    if !AUTO.get() {
+        return;
+    }
+    // The end of the other game, which may be writing behind another window, brings this back.
+    if GAMES.with_borrow(|games| !games.is_empty()) {
+        return noted(OTHER);
+    }
+    // One under way may have passed this game's saves already.
+    if running() {
+        return later();
+    }
+    if let Err(why) = begin(true) {
+        done(Err(why), true);
     }
 }
 
@@ -252,13 +321,17 @@ fn begin(quiet: bool) -> Result<(), String> {
     gate::pass("saves")?;
     let stop = Arc::new(AtomicBool::new(false));
     let (flag, chosen) = (stop.clone(), CHOSEN.with_borrow(Clone::clone));
+    let mark = MARKED.with_borrow(Clone::clone);
     thread::Builder::new()
         .name("nyx-saves".into())
         .spawn(move || {
             let result = find(&chosen).and_then(|exe| {
                 let mut command = program(&exe);
                 command.args(BACKUP);
-                let (code, answer) = run(command, LIMIT, MAX_ANSWER, &flag)?;
+                let result = marked(mark.as_deref(), &flag, || {
+                    run(command, LIMIT, MAX_ANSWER, &flag)
+                });
+                let (code, answer) = result?;
                 verdict(code, &answer)
             });
             // Fails only while the app quits.
@@ -271,6 +344,18 @@ fn begin(quiet: bool) -> Result<(), String> {
         .map_err(|e| format!("Yedeklemeyi başlatamadım: {e}"))?;
     RUN.set(Some(stop));
     Ok(())
+}
+
+/// Does `work` with `mark` on the disk, which stays when Nyx ends meanwhile or `stop` says so.
+fn marked<T>(mark: Option<&Path>, stop: &AtomicBool, work: impl FnOnce() -> T) -> T {
+    let Some(mark) = mark else { return work() };
+    // A disk that takes no mark is no reason against a backup; only the note is lost then.
+    let _ = fs::write(mark, "");
+    let result = work();
+    if !stop.load(Ordering::Acquire) {
+        let _ = fs::remove_file(mark);
+    }
+    result
 }
 
 /// Tells how a backup went. One nobody asked for is told aloud only when it failed.
@@ -426,12 +511,19 @@ fn verdict(code: Option<i32>, answer: &[u8]) -> Result<String, String> {
             "{saved}; ama {failed} yedeklenemedi. Ludusavi'yi açıp hangileri olduğuna bak."
         ));
     }
+    let all = errors.len();
     errors.retain(|name| !["cloudConflict", "cloudSyncFailed"].contains(&name.as_str()));
+    let cloud = errors.len() < all;
     if code != Some(0) || !errors.is_empty() {
         return Err(REPORTED.into());
     }
     if overall.processed_games == 0 {
         return Err("Ludusavi yedeklenecek oyun kaydı bulamadı.".into());
+    }
+    if cloud {
+        return Err(format!(
+            "{saved}; ama buluta eşitlenemedi. Ludusavi'yi açıp bulut ayarına bak."
+        ));
     }
     Ok(format!("{saved}."))
 }
@@ -476,7 +568,8 @@ fn candidates(path: Vec<PathBuf>, var: impl Fn(&str) -> Option<PathBuf>) -> Vec<
     }
     let scoop = [
         var("SCOOP").or_else(|| var("USERPROFILE").map(|p| p.join("scoop"))),
-        var("SCOOP_GLOBAL").or_else(|| var("ProgramData").map(|p| p.join("scoop"))),
+        // Its usual place in ProgramData is a folder that anyone on this PC could have made.
+        var("SCOOP_GLOBAL"),
     ];
     for scoop in scoop.into_iter().flatten() {
         folders.push(scoop.join(r"apps\ludusavi\current"));
@@ -689,6 +782,15 @@ mod tests {
             let answer = answer(OVERALL, errors, GOOD);
             assert_eq!(verdict(Some(0), answer.as_bytes()), Err(REPORTED.into()));
         }
+        for cloud in ["cloudConflict", "cloudSyncFailed"] {
+            let answer = answer(OVERALL, &format!(r#""errors": {{"{cloud}": {{}}}},"#), GOOD);
+            let why = verdict(Some(0), answer.as_bytes()).unwrap_err();
+            assert!(
+                why.starts_with("2 oyunun kaydı yedeklendi") && why.contains("buluta eşitlenemedi"),
+                "{why}"
+            );
+            assert_eq!(verdict(Some(1), answer.as_bytes()), Err(REPORTED.into()));
+        }
         let none = answer(OVERALL, r#""errors": {"someGamesFailed": false},"#, GOOD);
         assert!(verdict(Some(0), none.as_bytes()).is_ok());
     }
@@ -767,6 +869,11 @@ mod tests {
         );
         assert!(usable(&real, roots, real.parent()).is_err(), "started here");
         assert!(usable(&docs.join(EXE), &[], None).is_ok());
+        // Anyone on this PC could have made that folder.
+        let var = |name: &str| (name == "ProgramData").then(|| local.clone());
+        assert!(candidates(Vec::new(), var).is_empty());
+        let var = |name: &str| (name == "SCOOP_GLOBAL").then(|| local.clone());
+        assert_eq!(candidates(Vec::new(), var).len(), 2);
         for bad in [
             PathBuf::from(EXE),
             PathBuf::from(r"\\server\pay\ludusavi.exe"),
@@ -781,23 +888,64 @@ mod tests {
     }
 
     #[test]
-    fn only_the_end_of_a_game_with_the_switch_on_starts_one_unasked() {
+    fn only_the_real_end_of_a_game_starts_a_backup_and_always_does() {
         let waits = || LATER.with(Timer::running);
-        game(true);
-        game(false);
-        assert!(!waits(), "off by default");
+        let games = || GAMES.with_borrow(Vec::len);
+        gate::held();
+        // This test program never ends while it is a game here.
+        let game = Process::of(std::process::id()).unwrap();
         AUTO.set(true);
-        game(false);
-        assert!(!waits(), "no game ended");
-        game(true);
-        assert!(!waits());
-        game(false);
-        assert!(waits());
-        game(true);
-        assert!(!waits(), "another game began");
-        game(false);
+        // Alt+Tab, a locked screen or a lost light tell of the same game again, or of nothing.
+        for _ in 0..3 {
+            seen(game);
+            look();
+            assert!(!waits() && games() == 1);
+        }
+        // Another one ends first: what still runs may be writing.
+        let other = Process::default();
+        seen(other);
+        assert_eq!(games(), 2);
+        seen(game);
+        assert_eq!(games(), 2, "back to the first");
+        ended(other, Ok(()));
+        assert!(waits() && games() == 1);
+        LATER.with(Timer::stop);
+        due();
+        assert!(gate::held().is_empty() && !waits() && NOTE.take() == OTHER);
+        ended(game, Ok(()));
+        assert!(waits() && games() == 0);
+        // The light goes on telling of it, which is no new game.
+        seen(game);
+        assert_eq!(games(), 0);
+        // A backup under way may have missed its last save.
+        LATER.with(Timer::stop);
+        RUN.set(Some(Arc::default()));
+        due();
+        assert!(waits() && gate::held().is_empty());
+        RUN.take();
+        LATER.with(Timer::stop);
+        due();
+        assert_eq!(gate::held(), ["saves"]);
+        // Nobody can know its end: told, and no backup.
+        ended(game, Err("x".into()));
+        assert!(!waits() && NOTE.take().starts_with(UNKNOWN_END));
+        AUTO.set(false);
+        ended(game, Ok(()));
+        assert!(!waits(), "switched off");
+        AUTO.set(true);
+        ended(game, Ok(()));
         assert!(set_auto(false).is_ok() && !waits());
-        // One at a time, and a test starts none.
+        for _ in 0..2 * MAX_GAMES {
+            GAMES.with_borrow_mut(|games| games.resize(MAX_GAMES, other));
+            LAST.set(None);
+            seen(game);
+            assert_eq!(games(), MAX_GAMES);
+        }
+        GAMES.take();
+    }
+
+    #[test]
+    fn one_backup_runs_at_a_time_and_nothing_restores() {
         gate::held();
         assert!(begin(false).is_err() && gate::held() == ["saves"]);
         RUN.set(Some(Arc::default()));
@@ -806,8 +954,26 @@ mod tests {
         let flag = RUN.with_borrow(|run| run.clone().unwrap());
         stop();
         assert!(flag.load(Ordering::Acquire) && !running());
-        // Nothing restores.
         assert_eq!(heard("kayıtları geri yükle"), Some(Ok(RESTORE.into())));
         assert!(gate::held().is_empty());
+    }
+
+    #[test]
+    fn a_backup_cut_off_by_the_end_of_nyx_is_told_once() {
+        let dir = env::temp_dir().join(format!("nyx-saves-mark-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (file, mark) = (dir.join("hub.json"), dir.join(MARK));
+        let told = || {
+            start(&file);
+            NOTE.take() == UNFINISHED
+        };
+        assert!(!told());
+        let there = || mark.exists();
+        assert!(marked(Some(&mark), &AtomicBool::new(false), there));
+        assert!(!there() && !told(), "came to its end");
+        assert!(marked(Some(&mark), &AtomicBool::new(true), there));
+        assert!(there() && told() && !told(), "once");
+        MARKED.take();
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

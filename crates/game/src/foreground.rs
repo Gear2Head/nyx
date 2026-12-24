@@ -17,6 +17,7 @@ use windows::core::{PWSTR, w};
 
 use crate::config::Profile;
 use crate::games;
+use crate::process::{self, Process};
 use crate::vision::Region;
 use crate::watcher::GameInfo;
 
@@ -94,6 +95,7 @@ pub struct Window {
     pub monitor: HMONITOR,
     /// Executable file name.
     pub exe: String,
+    pub process: Process,
     pub title: String,
     pub covers_monitor: bool,
 }
@@ -165,7 +167,7 @@ pub(crate) fn describe(hwnd: HWND) -> Option<Window> {
             FindWindowExW(Some(hwnd), None, w!("Windows.UI.Core.CoreWindow"), None).unwrap_or(hwnd);
         let mut pid = 0;
         GetWindowThreadProcessId(owner, Some(&mut pid));
-        let exe = exe_name(pid)?;
+        let (exe, process) = program(pid)?;
 
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let mut rect = RECT::default();
@@ -177,6 +179,7 @@ pub(crate) fn describe(hwnd: HWND) -> Option<Window> {
             hwnd,
             monitor,
             exe,
+            process,
             title,
             covers_monitor,
         })
@@ -201,11 +204,12 @@ fn covers(window: &RECT, monitor: &RECT) -> bool {
         && window.bottom >= monitor.bottom
 }
 
-fn exe_name(pid: u32) -> Option<String> {
+/// The executable file name of the process `pid`, and which run of it this is.
+fn program(pid: u32) -> Option<(String, Process)> {
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     // SAFETY: the handle is closed on every path, and `len` is the size of `buf`.
-    unsafe {
+    let started = unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let result = QueryFullProcessImageNameW(
             process,
@@ -213,11 +217,14 @@ fn exe_name(pid: u32) -> Option<String> {
             PWSTR(buf.as_mut_ptr()),
             &mut len,
         );
+        let started = process::started(process);
         let _ = CloseHandle(process);
         result.ok()?;
-    }
+        started.ok()?
+    };
     let path = String::from_utf16_lossy(&buf[..len as usize]);
-    path.rsplit('\\').next().map(str::to_owned)
+    let exe = path.rsplit('\\').next()?.to_owned();
+    Some((exe, Process::new(pid, started)))
 }
 
 /// The window's drawing area in physical screen pixels.
@@ -293,6 +300,7 @@ pub fn classify(window: &Window, profiles: &[Profile], excluded: &[String]) -> O
     let info = |name: &str| GameInfo {
         exe: window.exe.to_lowercase(),
         name: name.to_owned(),
+        process: window.process,
     };
     // A profile names only the executable, which says nothing about a shared one.
     if let Some(p) = find_profile(profiles, &window.exe).filter(|_| !games::is_shared(&exe)) {
@@ -335,6 +343,7 @@ pub(crate) mod tests {
             hwnd: HWND::default(),
             monitor: HMONITOR::default(),
             exe: exe.into(),
+            process: Process::default(),
             title: title.into(),
             covers_monitor,
         }
