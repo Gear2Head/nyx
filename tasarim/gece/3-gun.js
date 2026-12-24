@@ -424,7 +424,7 @@ panes.light = () => {
   const hue = h('input', { class: 'hue', type: 'range', min: 0, max: 359, 'aria-label': 'Renk alanı' });
   hue.addEventListener('input', () => setLook({ style: -1, color: N.hsv(hue.value / 360, 1, 1) })); bind(hue, () => { if (lamp.look.style < 0 && document.activeElement !== hue) hue.value = Math.round(N.toHsv(lamp.look.color)[0] * 360); }, 'lamp');
   const white = N.slider({ label: 'Beyaz tonu', min: 1800, max: 6500, step: 100, value: lamp.look.kelvin || 4000, suffix: ' K', change: v => setLook({ style: -1, color: N.kelvin(v), kelvin: v }) });
-  const scenes = h('section', {}, h('div', { class: 'set', role: 'group', 'aria-label': 'Sahneler' }, N.SCENES.map(s => h('button', { type: 'button', 'aria-label': `${s.name} sahnesini uygula`, onclick: () => N.applyScene(s) }, s.name))));
+  const scenes = h('section', {}, h('div', { class: 'set tight', role: 'group', 'aria-label': 'Sahneler' }, N.SCENES.map(s => h('button', { type: 'button', 'aria-label': `${s.name} sahnesini uygula`, onclick: () => N.applyScene(s) }, s.name))));
   return [h('div', { class: 'two' },
     h('div', {}, radios('Renk', N.COLORS.map(c => c.name), () => lamp.look.style < 0 ? N.COLORS.findIndex(c => c.hex === N.hex(lamp.look.color)) : -1, i => setLook({ style: -1, color: N.rgb(N.COLORS[i].hex) }), 'paint', (b, i) => { b.style.background = N.COLORS[i].hex; b.title = N.COLORS[i].name; }), hue, white, h('h3', {}, 'Sahneler'), scenes),
     h('div', {}, h('h3', {}, 'Animasyonlar'), radios('Animasyon türü', N.EFFECTS.slice(0, 12).map(e => e[0]), () => lamp.look.style, i => setLook({ style: i }))))];
