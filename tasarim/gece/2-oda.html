@@ -110,11 +110,11 @@
   #v-music { width: 96px; height: 30px; display: flex; align-items: center; justify-content: space-between; padding: 0 9px; } .bars { display: flex; gap: 3px; align-items: center; height: 16px; } .bars i { width: 3px; height: 16px; border-radius: 1px; background: var(--ink, var(--text)); transform: scaleY(.2); }
   #v-track { width: 320px; height: 56px; display: flex; align-items: center; gap: 12px; padding: 0 12px 0 8px; } #v-track b { font-weight: 600; display: block; }
   #v-hud { width: 240px; height: 40px; display: flex; align-items: center; gap: 12px; padding: 0 14px; } #v-hud svg { width: 18px; height: 18px; } #v-hud .rail { flex: 1; height: 3px; background: var(--line); border-radius: 2px; overflow: hidden; } #v-hud .rail i { display: block; height: 100%; background: var(--text); transform-origin: 0 0; }
-  #v-voice { width: 320px; padding: 10px 16px 10px 76px; min-height: 40px; } #v-voice p { font-weight: 500; }
+  #v-voice { width: 320px; padding: 10px 16px 10px 88px; min-height: 40px; } #v-voice p { font-weight: 500; }
   #v-ask { width: 420px; max-width: calc(100vw - 24px); height: 148px; padding: 16px 20px; } #v-ask h2 { font-size: 14px; } #v-ask p { font-size: 16px; line-height: 24px; font-weight: 500; margin-top: 2px; } #v-ask .two { position: absolute; right: 20px; left: 20px; bottom: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   #v-ask .two button { height: 40px; border: 1px solid var(--edge); border-radius: 6px; position: relative; overflow: hidden; font-weight: 500; user-select: none; -webkit-user-select: none; } #v-ask .two button:hover { background: var(--hover); } #v-ask .two button:focus { outline: 2px solid var(--text); outline-offset: 2px; }
   #v-ask .fill { position: absolute; inset: 0; background: var(--text); color: var(--window); clip-path: inset(0 100% 0 0); display: grid; place-items: center; }
-  #sitter { position: absolute; left: 20px; top: -14px; width: 40px; height: 40px; --back: transparent; }
+  #sitter { position: absolute; left: 24px; top: 0; width: 40px; height: 40px; --back: transparent; }
 
   #back { position: absolute; left: 16px; top: 16px; z-index: 4; background: var(--window); opacity: 0; visibility: hidden; transition: opacity var(--mid), visibility var(--mid); } #back.here { opacity: 1; visibility: visible; }
   footer { position: absolute; left: 14px; bottom: 8px; padding: 0 2px 0 10px; background: var(--wall); border-radius: 6px; display: flex; gap: 12px; align-items: center; font-size: 13px; z-index: 4; }

@@ -508,4 +508,4 @@ document.addEventListener('visibilitychange', () => run(alive));
 $('footer').append(N.themeBtn());
 layout(); plugFrame(0); leds.sync(); if (lamp.linked) leds.lit.jump(1); run(lampFrame); aimBoard(); if (N.isle.view === 'music') { drop.jump(CORD.music); swing.jump(0); } run(swingFrame); run(alive);
 document.fonts.ready.then(() => { layout(); aimBoard(); });
-if (location.hash.length > 1 && VIEWS[location.hash.slice(1)]) { go(location.hash.slice(1), false); layout(); }
+if (location.hash.length > 1 && VIEWS[location.hash.slice(1)]?.r) { go(location.hash.slice(1), false); layout(); }
