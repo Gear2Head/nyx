@@ -648,7 +648,10 @@ impl Intents {
             told.asked |= ends;
             let key = &keys[n];
             // "Ses açık mı", but "açalım mı" and "olsun mu" want something.
-            if ends && !remark && !key.is_empty() && !self.roots.contains(key) {
+            // "Atlayalım" keeps the "y" that joins its ending.
+            let order = |k: &str| self.roots.contains(k);
+            let wanted = order(key) || key.strip_suffix('y').is_some_and(|k| order(&text::stem(k)));
+            if ends && !remark && !key.is_empty() && !wanted {
                 told.verb = Some(n);
             }
             let folded = text::fold_str(word);
@@ -820,10 +823,11 @@ impl Intents {
         let folded: Vec<String> = words.iter().map(|w| text::fold_str(&w.1)).collect();
         // An order for tomorrow is none for now, but "yarın erken kalkacağım, ışıkları kapat" is.
         let tomorrow = folded.iter().rposition(|w| w == "yarin").filter(|&at| {
-            !folded[at..].iter().any(|w| {
+            let told = folded[at..].iter().position(|w| {
                 text::tells(w)
                     .is_some_and(|v| !self.roots.contains(&text::stem(&text::collapse(v))))
-            })
+            });
+            told.is_none_or(|told| text::when(&folded[at + told + 1..]))
         });
         let toks: Vec<Tok> = words
             .into_iter()
@@ -946,12 +950,26 @@ impl Intents {
         let ours = title
             .iter()
             .any(|(_, w)| w.starts_with("listem") || HEADS.contains(&text::stem(w).as_str()));
+        // "Yarın müziği çal" is for tomorrow, and names no title.
+        let tomorrow = title.iter().any(|(_, w)| w == "yarin")
+            && title.iter().any(|(_, w)| playback_word(w))
+            && title.iter().all(|(_, w)| {
+                playback_word(w)
+                    || ["yarin", "sabah", "ogle", "aksam", "gece"].contains(&w.as_str())
+            });
         // A room is where to play, not what: "mutfakta çal". "Salonda Dans" is a title, and so is
         // "mutfakta" before "şarkısını".
         let where_only = !kind
             && (from..words.len()).any(|i| in_room(&words, i))
             && (from..words.len()).all(|i| in_room(&words, i) || playback_word(&words[i].1));
-        if marked || !named || rings || ours || where_only || title.len() > MAX_QUERY_WORDS {
+        if marked
+            || !named
+            || rings
+            || ours
+            || tomorrow
+            || where_only
+            || title.len() > MAX_QUERY_WORDS
+        {
             return None;
         }
         // "spıt fayda çal" is Spotify misheard, not a title

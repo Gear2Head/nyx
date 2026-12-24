@@ -1089,6 +1089,9 @@ fn what_took_place_or_is_asked_is_no_order() {
         ("saat kaç oldu", "assistant.time"),
         ("ışıkları kapatalım mı", "light.off"),
         ("interneti kapatır mısın", "wifi.off"),
+        ("şarkıyı atlayalım mı", "media.next"),
+        ("sonraki şarkıya atlayalım mı", "media.next"),
+        ("oynatmaya başlayalım mı", "media.play"),
         ("ışıklar mavi olsun mu", "light.color"),
         ("bir sonraki şarkı", "media.next"),
         ("bir sonraki şarkı gelsin", "media.next"),
@@ -1158,13 +1161,27 @@ fn an_order_for_tomorrow_does_not_run_now() {
         "parlaklığı yarın düşür",
         "sesi yarın yap",
         "yarın ışıklarım açılsın",
+        "yarın müziği çal",
+        "yarın uyanacağım zaman oda ışıklarını mavi yap",
+        "yarın uyanacağım zaman sesi yüzde elli yap",
+        "yarın kalkacağım saatte ışıkları mavi yap",
+        "yarın sabah misafirim var saat yedide oda ışıklarını yüzde elli yap",
     ] {
         safe(&tb, s);
     }
+    for s in [
+        "yarın müziği çal",
+        "yarın sabah müziği çal",
+        "yarın müzik çal",
+    ] {
+        assert_eq!(tb.song(s), None, "{s:?}");
+    }
+    assert_eq!(tb.song("Yarın Yok çal").as_deref(), Some("yarın yok"));
     for (s, want) in [
         ("yarın erken kalkacağım oda ışıklarını kapat", "light.off"),
         ("yarın sınavım var bir sonraki şarkıya geç", "media.next"),
         ("yarın görüşürüz müziği durdur", "media.pause"),
+        ("yarın sınavım var saat kaç", "assistant.time"),
     ] {
         assert_eq!(intent(s).as_deref(), Some(want), "{s:?}");
     }

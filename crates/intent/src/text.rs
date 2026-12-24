@@ -359,6 +359,17 @@ pub fn refuses(folded: &str) -> bool {
     ["istemiyorum", "istemiyoruz", "istemem"].contains(&folded)
 }
 
+/// Whether the folded words after such a verb make it a time: "(kalkacağım) zaman …", "(misafirim
+/// var) saat yedide …". "Saat kaç" is a question of its own.
+pub fn when(after: &[String]) -> bool {
+    let joins = ["zaman", "vakit", "saatte", "gun", "sirada"];
+    after.first().is_some_and(|w| joins.contains(&w.as_str()))
+        || after.iter().enumerate().any(|(at, w)| {
+            let next = after.get(at + 1);
+            w == "saat" && next.is_some_and(|w| !["kac", "ne"].contains(&w.as_str()))
+        })
+}
+
 /// The verb of a folded word that tells what is or will be: "kalkacagim" is "kalk". "var" and "yok"
 /// are such verbs themselves.
 pub fn tells(folded: &str) -> Option<&str> {
