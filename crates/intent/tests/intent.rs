@@ -1176,12 +1176,25 @@ fn an_order_for_tomorrow_does_not_run_now() {
     ] {
         assert_eq!(tb.song(s), None, "{s:?}");
     }
+    assert!(tb.song("yeni yarın şarkısını çal").is_some());
     assert_eq!(tb.song("Yarın Yok çal").as_deref(), Some("yarın yok"));
     for (s, want) in [
         ("yarın erken kalkacağım oda ışıklarını kapat", "light.off"),
         ("yarın sınavım var bir sonraki şarkıya geç", "media.next"),
         ("yarın görüşürüz müziği durdur", "media.pause"),
         ("yarın görüşürüz saat kaç", "assistant.time"),
+        (
+            "yarın işim var saat geç oldu oda ışıklarını kapat",
+            "light.off",
+        ),
+        (
+            "yarın işim var saat geç oldu bilgisayarın sesini kıs",
+            "volume.down",
+        ),
+        (
+            "yarın erken kalkacağım saat çok geç oda ışıklarını kapat",
+            "light.off",
+        ),
     ] {
         assert_eq!(intent(s).as_deref(), Some(want), "{s:?}");
     }

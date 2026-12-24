@@ -951,7 +951,8 @@ impl Intents {
             .iter()
             .any(|(_, w)| w.starts_with("listem") || HEADS.contains(&text::stem(w).as_str()));
         // "Yarın müziği çal" is for tomorrow, and names no title.
-        let tomorrow = title.iter().any(|(_, w)| w == "yarin")
+        let tomorrow = !kind
+            && title.iter().any(|(_, w)| w == "yarin")
             && title.iter().any(|(_, w)| playback_word(w))
             && title.iter().all(|(_, w)| {
                 playback_word(w)

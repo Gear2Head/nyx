@@ -360,13 +360,14 @@ pub fn refuses(folded: &str) -> bool {
 }
 
 /// Whether the folded words after such a verb make it a time: "(kalkacağım) zaman …", "(misafirim
-/// var) saat yedide …". "Saat kaç" is a question of its own.
+/// var) saat yedide …". "Saat kaç" is a question of its own and "saat geç oldu" a remark.
 pub fn when(after: &[String]) -> bool {
+    let asks = ["kac", "ne", "gec", "cok", "epey", "su", "erken"];
     let joins = ["zaman", "vakit", "saatte", "gun", "sirada"];
     after.first().is_some_and(|w| joins.contains(&w.as_str()))
         || after.iter().enumerate().any(|(at, w)| {
             let next = after.get(at + 1);
-            w == "saat" && next.is_some_and(|w| !["kac", "ne"].contains(&w.as_str()))
+            w == "saat" && next.is_some_and(|w| !asks.contains(&w.as_str()))
         })
 }
 
