@@ -286,31 +286,35 @@ pub(crate) fn find_running(
 /// Whether the window is a game by name and not only because it covers the monitor.
 pub(crate) fn is_listed(window: &Window, profiles: &[Profile]) -> bool {
     games::find(&window.exe, &window.title).is_some()
-        || find_profile(profiles, &window.exe)
-            .is_some_and(|_| !games::is_shared(&window.exe.to_lowercase()))
+        || own_profile(profiles, &window.exe).is_some()
+}
+
+pub(crate) fn excludes(excluded: &[String], exe: &str) -> bool {
+    let exe = exe.to_lowercase();
+    excluded.iter().any(|e| e.to_lowercase() == exe)
 }
 
 /// An exclusion wins, then a user profile, then the table of known games, then any unlisted window that covers
 /// its monitor.
 pub fn classify(window: &Window, profiles: &[Profile], excluded: &[String]) -> Option<GameInfo> {
-    let exe = window.exe.to_lowercase();
-    if excluded.iter().any(|e| e.to_lowercase() == exe) {
+    if excludes(excluded, &window.exe) {
         return None;
     }
+    let known = games::find(&window.exe, &window.title);
     let info = |name: &str| GameInfo {
         exe: window.exe.to_lowercase(),
         name: name.to_owned(),
         process: window.process,
+        known: known.is_some(),
     };
-    // A profile names only the executable, which says nothing about a shared one.
-    if let Some(p) = find_profile(profiles, &window.exe).filter(|_| !games::is_shared(&exe)) {
+    if let Some(p) = own_profile(profiles, &window.exe) {
         return Some(info(if p.name.is_empty() {
             &window.exe
         } else {
             &p.name
         }));
     }
-    if let Some(game) = games::find(&window.exe, &window.title) {
+    if let Some(game) = known {
         return Some(info(game.name));
     }
     let listed = NOT_GAMES.contains(&window.exe.to_lowercase().as_str());
@@ -321,6 +325,12 @@ pub fn classify(window: &Window, profiles: &[Profile], excluded: &[String]) -> O
             &window.title
         })
     })
+}
+
+/// The profile that makes `exe` a game. It names only the executable, which says nothing about a
+/// shared one.
+pub(crate) fn own_profile<'a>(profiles: &'a [Profile], exe: &str) -> Option<&'a Profile> {
+    find_profile(profiles, exe).filter(|_| !games::is_shared(&exe.to_lowercase()))
 }
 
 pub(crate) fn find_profile<'a>(profiles: &'a [Profile], exe: &str) -> Option<&'a Profile> {
@@ -337,6 +347,7 @@ pub(crate) mod tests {
     };
 
     use super::*;
+    use crate::GameConfig;
 
     pub(crate) fn window(exe: &str, title: &str, covers_monitor: bool) -> Window {
         Window {
@@ -381,8 +392,25 @@ pub(crate) mod tests {
         }];
         assert_eq!(name(&window("javaw.exe", "IDE", false), &java), None);
         assert!(name(&window("javaw.exe", "Minecraft 1.21", false), &java).is_some());
-        let excluded = ["CS2.exe".to_string()];
-        assert_eq!(classify(&window("cs2.exe", "", true), &[], &excluded), None);
+        let mut config = GameConfig {
+            excluded: vec!["CS2.exe".into()],
+            ..GameConfig::default()
+        };
+        let cs2 = window("cs2.exe", "", true);
+        assert_eq!(classify(&cs2, &[], &config.excluded), None);
+        assert!(config.excludes("cs2.exe") && !config.excludes("indie.exe"));
+        // By name, or only as it fills the screen.
+        assert!(config.lists(&classify(&cs2, &[], &[]).unwrap()));
+        let indie = classify(&window("Indie.exe", "", true), &[], &[]).unwrap();
+        let java = classify(&window("javaw.exe", "IDE", true), &[], &[]).unwrap();
+        assert!(!config.lists(&indie));
+        config.profiles = ["Indie.exe", "javaw.exe"]
+            .map(|exe| Profile {
+                exe: exe.into(),
+                ..Profile::default()
+            })
+            .into();
+        assert!(config.lists(&indie) && !config.lists(&java));
     }
 
     /// A real window far outside every monitor, so nothing shows up on the desktop.

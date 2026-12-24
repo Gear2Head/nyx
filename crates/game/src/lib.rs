@@ -24,7 +24,7 @@ mod watcher;
 pub use config::{BarDirection, Cs2Config, GameConfig, HealthRegion, Profile, RegionKind};
 pub use games::{KNOWN_GAMES, KnownGame};
 pub use ocr::read_number;
-pub use process::Process;
+pub use process::{End, Process};
 pub use reactor::{Reaction, ReactionConfig, Reactor, ReactorConfig};
 pub use vision::{BarCalibration, BarProblem, Image, NumberReading, Region, calibrate_bar};
 pub use watcher::{CaptureState, GameInfo, GameStatus, GameWatcher, GrabError, HealthSource};

@@ -65,6 +65,8 @@ pub struct GameInfo {
     pub exe: String,
     pub name: String,
     pub process: Process,
+    /// In the table of known games, not only full screen or marked by the user.
+    pub known: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1171,6 +1173,7 @@ mod tests {
             exe: "game.exe".into(),
             name: "Game".into(),
             process: Process::default(),
+            known: false,
         };
         let mut session = Session::new(window, info.clone());
         let start = Instant::now();
@@ -1204,6 +1207,7 @@ mod tests {
             exe: "game.exe".into(),
             name: "Game".into(),
             process: Process::default(),
+            known: false,
         };
         let popup = crate::foreground::tests::Popup::new(
             -10_000,
@@ -1259,6 +1263,7 @@ mod tests {
             exe: "game.exe".into(),
             name: "Game".into(),
             process: Process::default(),
+            known: false,
         };
         worker.out.emit(GameEvent::GameStarted(info.clone()));
         let window = foreground::tests::window("game.exe", "", false);

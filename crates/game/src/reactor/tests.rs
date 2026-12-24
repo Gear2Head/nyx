@@ -517,6 +517,7 @@ fn bomb_pulse_accelerates_but_stays_capped() {
         exe: "cs2.exe".into(),
         name: "CS2".into(),
         process: Default::default(),
+        known: false,
     }));
     r.event(GameEvent::BombPlanted);
     r.run(39_000);
@@ -629,6 +630,7 @@ fn started(exe: &str) -> GameEvent {
         exe: exe.into(),
         name: String::new(),
         process: Default::default(),
+        known: false,
     })
 }
 

@@ -1,13 +1,14 @@
 //! The process of a game, to learn when it really ended: its window may be covered, away or
 //! unwatched long before.
 
-use std::io;
+use std::{ffi::c_void, io};
 
 use windows::Win32::{
-    Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, WAIT_OBJECT_0},
+    Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, INVALID_HANDLE_VALUE},
     System::Threading::{
         GetProcessTimes, INFINITE, OpenProcess, PROCESS_ACCESS_RIGHTS,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, RegisterWaitForSingleObject,
+        UnregisterWaitEx, WT_EXECUTEONLYONCE,
     },
 };
 
@@ -52,26 +53,66 @@ impl Process {
         Ok(Self::new(pid, started(handle.0)?))
     }
 
-    /// Returns once the process has ended, also when that was long ago. An error says that it
-    /// cannot be known.
-    pub fn wait(self) -> io::Result<()> {
-        let gone = |e: &windows::core::Error| e.code() == ERROR_INVALID_PARAMETER.to_hresult();
+    /// Calls `call` on a thread of Windows once the process has ended, also when that was long
+    /// ago, unless the answer is dropped before. An error says that it cannot be known.
+    pub fn on_end(self, call: impl Fn() + Send + Sync + 'static) -> io::Result<End> {
         let rights = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
-        let handle = match open(self.pid, rights) {
-            Ok(handle) => handle,
-            Err(e) if gone(&e) => return Ok(()),
+        let process = match open(self.pid, rights) {
+            Ok(process) => process,
+            Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => {
+                call();
+                return Ok(End::default());
+            }
             Err(e) => return Err(e.into()),
         };
-        if started(handle.0)? != self.started {
-            return Ok(());
+        if started(process.0)? != self.started {
+            call();
+            return Ok(End::default());
         }
-        // SAFETY: the handle is open until the end of this function.
-        if unsafe { WaitForSingleObject(handle.0, INFINITE) } == WAIT_OBJECT_0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
+        let call: Box<Call> = Box::new(Box::new(call));
+        let mut wait = HANDLE::default();
+        // SAFETY: the process handle and `call` live in the answer, whose drop ends the wait first.
+        unsafe {
+            RegisterWaitForSingleObject(
+                &mut wait,
+                process.0,
+                Some(over),
+                Some((&raw const *call).cast()),
+                INFINITE,
+                WT_EXECUTEONLYONCE,
+            )?;
         }
+        Ok(End(Some(Wait {
+            wait,
+            _process: process,
+            _call: call,
+        })))
     }
+}
+
+type Call = Box<dyn Fn() + Send + Sync>;
+
+/// A wait of [`Process::on_end`], which ends when this is dropped. Never drop it in its own call.
+#[derive(Default)]
+pub struct End(#[allow(dead_code, reason = "held for its drop")] Option<Wait>);
+
+struct Wait {
+    wait: HANDLE,
+    _process: Open,
+    _call: Box<Call>,
+}
+
+impl Drop for Wait {
+    fn drop(&mut self) {
+        // SAFETY: registered for this value alone; returns once no call of it runs any more.
+        let _ = unsafe { UnregisterWaitEx(self.wait, Some(INVALID_HANDLE_VALUE)) };
+    }
+}
+
+unsafe extern "system" fn over(call: *mut c_void, _: u8) {
+    // SAFETY: the context given with this function, which outlives the wait.
+    let call = unsafe { &*call.cast::<Call>() };
+    call();
 }
 
 #[cfg(test)]
@@ -79,7 +120,6 @@ mod tests {
     use std::{
         process::{Command, Stdio},
         sync::mpsc,
-        thread,
         time::Duration,
     };
 
@@ -96,19 +136,25 @@ mod tests {
             .unwrap();
         let process = Process::of(child.id()).unwrap();
         let (tx, ended) = mpsc::channel();
-        let waiter = thread::spawn(move || tx.send(process.wait().is_ok()));
+        let wait = |process: Process, name: &'static str| {
+            let tx = tx.clone();
+            process.on_end(move || tx.send(name).unwrap()).unwrap()
+        };
+        let _end = wait(process, "ended");
+        drop(wait(process, "dropped"));
         assert!(ended.recv_timeout(Duration::from_millis(300)).is_err());
         // Another run under the same number is over at once.
-        assert!(
-            Process::new(process.pid, process.started + 1)
-                .wait()
-                .is_ok()
-        );
+        let _other = wait(Process::new(process.pid, process.started + 1), "other");
+        assert_eq!(ended.try_recv(), Ok("other"));
         drop(child.stdin.take());
-        assert_eq!(ended.recv_timeout(Duration::from_secs(30)), Ok(true));
-        waiter.join().unwrap().unwrap();
+        assert_eq!(ended.recv_timeout(Duration::from_secs(30)), Ok("ended"));
         child.wait().unwrap();
         drop(child);
-        assert!(process.wait().is_ok(), "long over");
+        let _late = wait(process, "late");
+        assert_eq!(ended.recv_timeout(Duration::from_secs(30)), Ok("late"));
+        assert!(
+            ended.try_recv().is_err(),
+            "each once, and none that was dropped"
+        );
     }
 }

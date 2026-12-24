@@ -2,7 +2,9 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::foreground::{excludes, own_profile};
 use crate::vision::Region;
+use crate::watcher::GameInfo;
 
 /// Upper bound for `profiles`, so a damaged settings file cannot grow the watcher.
 pub const MAX_PROFILES: usize = 256;
@@ -48,6 +50,18 @@ impl Default for GameConfig {
             profiles: Vec::new(),
             excluded: Vec::new(),
         }
+    }
+}
+
+impl GameConfig {
+    /// Whether the user said that `exe` is not a game.
+    pub fn excludes(&self, exe: &str) -> bool {
+        excludes(&self.excluded, exe)
+    }
+
+    /// Whether `game` is one by name and not only because it filled the screen.
+    pub fn lists(&self, game: &GameInfo) -> bool {
+        game.known || own_profile(&self.profiles, &game.exe).is_some()
     }
 }
 
