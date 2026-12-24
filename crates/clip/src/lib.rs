@@ -30,6 +30,7 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow},
 };
 
+pub use board::in_front;
 pub use history::{MAX_ENTRIES, MAX_TEXT};
 pub use prefs::DEFAULT_EXCLUDE;
 
@@ -268,7 +269,8 @@ fn heard(generation: u64, event: Event) {
 
 // --- History popup -----------------------------------------------------------------------
 
-fn hwnd(window: &slint::Window) -> Option<HWND> {
+/// The window's Win32 handle, once Windows made it.
+pub fn hwnd(window: &slint::Window) -> Option<HWND> {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     window
         .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
@@ -278,7 +280,8 @@ fn hwnd(window: &slint::Window) -> Option<HWND> {
         .flatten()
 }
 
-fn to_front(window: &slint::Window) {
+/// Gives the window the keyboard, if Windows lets it.
+pub fn to_front(window: &slint::Window) {
     if let Some(hwnd) = hwnd(window) {
         // SAFETY: a stale handle only makes the call fail.
         let _ = unsafe { SetForegroundWindow(hwnd) };
@@ -286,7 +289,7 @@ fn to_front(window: &slint::Window) {
 }
 
 /// Windows 11 rounds the popup like its own menus; older Windows keeps square corners.
-fn round(window: &slint::Window) {
+pub fn round(window: &slint::Window) {
     use windows::Win32::Graphics::Dwm::{
         DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
     };
@@ -345,7 +348,7 @@ fn bind_popup(popup: &ui::ClipPopup) {
 }
 
 /// Runs `f` after the current event, so a window is never dropped inside its own callback.
-fn later(f: fn()) {
+pub fn later(f: fn()) {
     Timer::single_shot(Duration::ZERO, f);
 }
 

@@ -5,8 +5,9 @@ import { Room } from "room.slint";
 import { LightView } from "app.slint";
 import { Island, IslandWindow, NyxState, MateOverlay, MateAnchors } from "island.slint";
 import { Kubra, KubraPage } from "kubra.slint";
+import { BarWindow, BarMark } from "bar.slint";
 
-export { Theme, Drag, Shell, Light, Music, Game, Plan, Device, Room, Island, IslandWindow, NyxState, MateOverlay, MateAnchors, Kubra }
+export { Theme, Drag, Shell, Light, Music, Game, Plan, Device, Room, Island, IslandWindow, NyxState, MateOverlay, MateAnchors, Kubra, BarWindow, BarMark }
 
 export struct VoiceRow {
     name: string,
@@ -336,6 +337,7 @@ component HubPage inherits Page {
             name: "Sesli komut";
             value: Hub.voice ? "Açık. \"Nyx\" de ya da \{Hub.voice-hotkey} basılı tut." : "Kapalı.";
         }
+        Fact { name: "Yazarak"; value: "Win+Alt+Boşluk ile Nyx'e her komutu yaz; ekrandaki işi de oradan başlat."; }
         if Hub.voice: Fact { name: "Durum"; value: Hub.voice-status; }
         Fact { name: "Bulut yardımı"; value: Hub.cloud == 1 ? "agy" : Hub.cloud == 2 ? "Claude" : "Kapalı"; }
         Fact { name: "Spotify"; value: Hub.spotify-connected ? "Bağlı" : "Bağlı değil"; }
