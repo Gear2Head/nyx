@@ -26,8 +26,8 @@ thread_local! {
     static ON: Cell<bool> = const { Cell::new(true) };
     /// The user was told what leaves the PC.
     static WARNED: Cell<bool> = const { Cell::new(false) };
-    /// Cancels the search under way.
-    static STOP: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+    /// Cancels the search under way, which is for the sentence of this ticket.
+    static STOP: RefCell<Option<(u64, Arc<AtomicBool>)>> = const { RefCell::new(None) };
     /// What to search Spotify for when the user wants the song just named.
     static FOUND: RefCell<Option<(String, Instant)>> = const { RefCell::new(None) };
     /// [`TOLD`] is being told.
@@ -237,7 +237,7 @@ fn listen(ticket: u64) {
     crate::speech::stop();
     show(NyxState::Thinking, LISTENING, false);
     let stop = Arc::new(AtomicBool::new(false));
-    STOP.set(Some(stop.clone()));
+    STOP.set(Some((ticket, stop.clone())));
     if gate::pass("song").is_err() {
         return;
     }
@@ -276,7 +276,7 @@ fn search(
 pub(super) fn cancel() -> bool {
     FIRST.with(Timer::stop);
     let waits = NOTICE.replace(false);
-    let Some(stop) = STOP.take() else {
+    let Some((_, stop)) = STOP.take() else {
         return waits;
     };
     stop.store(true, Ordering::Release);
@@ -286,7 +286,15 @@ pub(super) fn cancel() -> bool {
 /// What came of the search for the sentence of `ticket`; a newer sentence or a cancel has it
 /// dropped.
 fn done(ticket: u64, result: Result<Song, Error>) {
-    if with(|s| s.ticket) != ticket || STOP.take().is_none() {
+    // Its own flag goes first, or what waits for the end of the search would wait for ever.
+    let own = STOP.with_borrow_mut(|stop| stop.take_if(|(of, _)| *of == ticket));
+    if own.is_none() {
+        return;
+    }
+    if with(|s| s.ticket) != ticket {
+        if with(|s| s.pill == LISTENING) {
+            show(NyxState::Idle, "", false);
+        }
         return;
     }
     match result {
@@ -528,6 +536,50 @@ mod tests {
         fresh();
     }
 
+    #[test]
+    fn a_search_that_was_overtaken_holds_nothing_back() {
+        fresh();
+        respond("bu şarkı ne", Trigger::Wake);
+        let first = ticket();
+        outdate();
+        done(first, Ok(song()));
+        assert!(!searching() && !busy());
+        assert_eq!(last(), "");
+        // An older one leaves the search after it alone.
+        respond("bu şarkı ne", Trigger::Wake);
+        done(first, Ok(song()));
+        assert!(searching());
+        assert_eq!(last(), LISTENING);
+        fresh();
+    }
+
+    #[test]
+    fn an_error_of_the_microphone_or_kubra_ends_the_search_and_is_told() {
+        let kubra = Event::Wake {
+            word: WakeWord::Kubra,
+            confidence: 1.0,
+            at: Instant::now(),
+            over: false,
+        };
+        for (event, line) in [
+            (kubra, "Kübra kapalı; Ayarlar > Sistem'den aç."),
+            (
+                Event::Error(VoiceError::Audio(windows::core::Error::empty())),
+                "Mikrofon açılamadı.",
+            ),
+            (Event::Error(VoiceError::Grammar), "Ses motoru çalışmıyor."),
+        ] {
+            fresh();
+            crate::kubra::enable_for_test(false);
+            respond("bu şarkı ne", Trigger::Wake);
+            shown();
+            heard(0, event);
+            assert_eq!(shown(), [line]);
+            assert!(!searching());
+        }
+        fresh();
+    }
+
     fn told_now() {
         tell("Skapova", "Duman", true);
     }
@@ -566,7 +618,7 @@ mod tests {
             fresh();
             respond("bu şarkı ne", Trigger::Wake);
             let asked = ticket();
-            let stop = STOP.with_borrow(Clone::clone).unwrap();
+            let (_, stop) = STOP.with_borrow(Clone::clone).unwrap();
             cancel();
             assert!(stop.load(Ordering::Acquire), "{how}");
             shown();

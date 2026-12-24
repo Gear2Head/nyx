@@ -154,7 +154,8 @@ fn clear(tail: &str) -> bool {
         _ => return false,
     };
     rest.chars().all(|c| vowel(c) || soft(c))
-        || (text::is_cased(&format!("x'{rest}")) && !(opens && PLACE.contains(&rest)))
+        || (text::is_cased(&format!("x'{rest}"))
+            && !(opens && PLACE.iter().any(|place| rest.ends_with(place))))
 }
 
 /// `input` with one misheard name put right, likeliest first. `names` are the user's scenes;

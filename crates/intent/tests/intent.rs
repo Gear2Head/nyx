@@ -849,7 +849,14 @@ fn a_name_written_by_ear_is_put_right() {
         assert!(nyx_intent::glued(said), "{said}");
     }
     // The verb is broken as well, so it may have been another name or another wish.
-    for said in ["YouTube'daç.", "YouTube'dç", "YouTube'daaç", "YouTube'taç"] {
+    for said in [
+        "YouTube'daç.",
+        "YouTube'dç",
+        "YouTube'daaç",
+        "YouTube'taç",
+        "YouTube'umdaaç",
+        "Spotify'larındanaç",
+    ] {
         assert_eq!(t().match_text(said), None, "{said}");
         let found = t().match_sound(said);
         assert!(found.is_none_or(|(_, repair)| !repair.sure), "{said}");

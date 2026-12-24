@@ -874,6 +874,8 @@ fn heard(generation: u64, event: Event) {
                     voice.cancel();
                 }
             });
+            // Else this would wait for its end.
+            song::cancel();
             show(
                 NyxState::Error,
                 "Kübra kapalı; Ayarlar > Sistem'den aç.",
@@ -1024,9 +1026,12 @@ fn heard(generation: u64, event: Event) {
             if let Some(Some(voice)) = fatal_voice {
                 retire(voice);
             }
+            // Both are told at once, not after a song was found.
             if fatal {
+                song::cancel();
                 show(NyxState::Error, "Ses motoru çalışmıyor.", true);
             } else if matches!(error, VoiceError::Audio(_)) {
+                song::cancel();
                 show(NyxState::Error, "Mikrofon açılamadı.", true);
             }
         }
