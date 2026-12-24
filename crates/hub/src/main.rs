@@ -10,6 +10,7 @@ mod check;
 mod cloud;
 mod command;
 mod commands_log;
+mod dictation;
 mod document;
 mod extract;
 mod gate;

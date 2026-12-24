@@ -97,6 +97,10 @@ const MAX_CUT: usize = 8;
 const CLOUD_OFF: &str = "Bunu bilmiyorum; bulut yardımı kapalı, o yüzden bakamıyorum.";
 const CLOUD_OUT: &str = "Bunu bilmiyorum; bulut hesabı bağlı değil, o yüzden bakamıyorum.";
 const CLOUD_FAILED: &str = "Buna bakmaya çalıştım ama bir yanıt alamadım.";
+/// How long a dictation waits for more to be said before it stops listening.
+const DICTATION_WAIT: Duration = Duration::from_secs(8);
+const DICTATING: &str = "Dinliyorum, söylediğini yazıya döküyorum.";
+const BUSY_ENGINE: &str = "Ses motoru meşgul, birazdan dene.";
 /// The longest sentence that may be typed; the screen agent takes no longer goal either.
 pub(crate) const MAX_TYPED: usize = 300;
 const TYPED_LONG: &str = "Çok uzun; en çok 300 karakter yaz.";
@@ -154,6 +158,14 @@ enum Way {
     Models,
     /// The talk model, once the local model found no command in it.
     Talk,
+}
+
+/// How far the listen of a dictation is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Dictating {
+    /// Asked for; the engine has not begun it yet.
+    Asked,
+    Open,
 }
 
 /// A command a talk brought, until it is known how it went.
@@ -249,6 +261,10 @@ struct Speech {
     /// A listen for Kübra's code was asked (`false`) and has begun (`true`). Until it ends, words
     /// it brings that Kübra no longer waits for are dropped unseen: a late code never leaks.
     code: Option<bool>,
+    /// What is heard goes into the bar's field and is no command.
+    dictating: Option<Dictating>,
+    /// A dictation ended before the listen it had asked for began: that one is cancelled as it does.
+    unwanted: bool,
     /// Kübra's name came while Nyx spoke: that command is Nyx's own echo, so its states and wake
     /// words are dropped until the engine is idle. Words of the hotkey or the button still run.
     echo: bool,
@@ -850,6 +866,8 @@ fn halt() {
         s.echo = false;
         // Its events are dropped from here on, so the listen for a code never reports its end.
         s.code = None;
+        s.dictating = None;
+        s.unwanted = false;
         s.ticket += 1;
         s.engine = Engine::Off;
         s.note.clear();
@@ -977,7 +995,13 @@ fn heard(generation: u64, event: Event) {
             // Only Kübra's name may still be Nyx's own echo; the engine has told "Nyx" from it.
             let kubra = word == WakeWord::Kubra;
             let echo = kubra && crate::speech::speaking();
-            with(|s| s.kubra = kubra && !echo);
+            with(|s| {
+                s.kubra = kubra && !echo;
+                // Her sentence is hers, not the dictation's.
+                if s.kubra {
+                    s.dictating = None;
+                }
+            });
             wake(echo);
         }
         // "Dur" over her voice does what it does after the wake word, but is no code for Kübra.
@@ -1002,10 +1026,24 @@ fn heard(generation: u64, event: Event) {
                     if s.code == Some(true) {
                         s.code = None;
                     }
+                    // The same for a dictation's; nothing more was said into it.
+                    if s.dictating == Some(Dictating::Open) {
+                        s.dictating = None;
+                    }
                     std::mem::take(&mut s.ignoring)
                 } else {
                     if state == State::Listening && s.code == Some(false) {
                         s.code = Some(true);
+                    }
+                    if state == State::Listening {
+                        if std::mem::take(&mut s.unwanted) {
+                            s.ignoring = true;
+                            if let Some(voice) = &s.voice {
+                                voice.cancel();
+                            }
+                        } else if s.dictating.is_some() {
+                            s.dictating = Some(Dictating::Open);
+                        }
                     }
                     let ignoring = s.ignoring || s.echo;
                     s.typed &= ignoring;
@@ -1032,8 +1070,15 @@ fn heard(generation: u64, event: Event) {
                     gpu(!island::covered_now());
                     let line = crate::kubra::listening_line()
                         .or_else(|| with(|s| s.kubra).then_some("Kübra dinliyor…"))
+                        .or_else(|| dictating().then_some(DICTATING))
                         .unwrap_or("Dinliyorum…");
                     show(NyxState::Listening, line, false);
+                }
+                State::Processing if dictating() => {
+                    // Asked for now, the listen begins right behind what is being transcribed, so
+                    // the next words are not lost; refused, it is asked for again after them.
+                    ask_dictation();
+                    show(NyxState::Thinking, "Yazıya döküyorum…", false);
                 }
                 State::Processing => show(NyxState::Thinking, "Düşünüyorum…", false),
                 // A command cancelled before it was said.
@@ -1065,6 +1110,9 @@ fn heard(generation: u64, event: Event) {
             }
             if with(|s| s.ignoring || (s.echo && by == Trigger::Wake)) {
                 return;
+            }
+            if dictating() && !with(|s| s.kubra) {
+                return dictated(&text);
             }
             // Meant for Kübra but not brought by her wake word: neither run, kept nor sent.
             if !with(|s| s.kubra) && crate::kubra::named(&text) {
@@ -1120,6 +1168,8 @@ fn heard(generation: u64, event: Event) {
                 s.ignoring = false;
                 s.echo = false;
                 s.code = None;
+                s.dictating = None;
+                s.unwanted = false;
                 Some(s.voice.take())
             });
             crate::shell::voice_changed();
@@ -1134,6 +1184,7 @@ fn heard(generation: u64, event: Event) {
                 show(NyxState::Error, "Ses motoru çalışmıyor.", true);
             } else if matches!(error, VoiceError::Audio(_)) {
                 song::cancel();
+                end_dictation();
                 show(NyxState::Error, "Mikrofon açılamadı.", true);
             }
         }
@@ -1152,6 +1203,9 @@ fn hush(by: Trigger) {
 
 /// [`hush`] for a button, which also ends a listen under way.
 pub(crate) fn quiet() {
+    if leave_dictation() {
+        return;
+    }
     if !kubra_waits() {
         drop_listen();
     }
@@ -1160,6 +1214,7 @@ pub(crate) fn quiet() {
 
 /// Cancels the listen under way or about to begin; the words it still brings are dropped.
 fn drop_listen() {
+    end_dictation();
     with(|s| {
         let asked = !s.typed && s.dialog.as_ref().is_some_and(|d| d.listening);
         if (asked || matches!(s.heard, Some(State::Listening | State::Processing)))
@@ -1171,21 +1226,113 @@ fn drop_listen() {
     });
 }
 
+/// Whether what is heard goes into the bar's field.
+pub(crate) fn dictating() -> bool {
+    with(|s| s.dictating.is_some())
+}
+
+/// Hears what the user dictates for the bar, sentence after sentence, until it is ended or nothing
+/// more is said. Only the bar begins one, for the user's own key, click or words.
+pub(crate) fn dictate() -> Result<(), &'static str> {
+    if kubra_waits() {
+        return Err(TYPED_WAITS);
+    }
+    if let Some(why) = deaf() {
+        return Err(why);
+    }
+    if dictating() {
+        return Ok(());
+    }
+    drop_listen();
+    end_dialog();
+    talk::cancel();
+    crate::plan::cancel();
+    routines::stop();
+    song::cancel();
+    crate::speech::stop();
+    outdate();
+    if ask_dictation() {
+        Ok(())
+    } else {
+        Err(BUSY_ENGINE)
+    }
+}
+
+/// Asks the engine for the next listen of a dictation; `false` when it takes nothing now.
+fn ask_dictation() -> bool {
+    with(|s| {
+        let asked = std::mem::take(&mut s.unwanted)
+            || s.voice
+                .as_ref()
+                .is_some_and(|voice| voice.listen_for(DICTATION_WAIT));
+        #[cfg(test)]
+        let asked = asked || tests::HEARS.get();
+        if asked {
+            s.dictating = Some(Dictating::Asked);
+        }
+        asked
+    })
+}
+
+/// What was heard in a dictation. It goes to the bar alone: neither shown on the island, logged,
+/// remembered nor sent anywhere, and nothing but "dur" is taken as a command.
+fn dictated(text: &str) {
+    if crate::dictation::ends(text) || !crate::bar::dictated(text) {
+        leave_dictation();
+    } else if with(|s| s.dictating == Some(Dictating::Open)) && !ask_dictation() {
+        end_dictation();
+        show(NyxState::Error, BUSY_ENGINE, true);
+    }
+}
+
+/// Stops hearing for a dictation, if one is heard; what it still brings is dropped.
+fn end_dictation() -> bool {
+    with(|s| {
+        let Some(stage) = s.dictating.take() else {
+            return false;
+        };
+        s.unwanted = stage == Dictating::Asked;
+        if matches!(s.heard, Some(State::Listening | State::Processing)) {
+            s.ignoring = true;
+            if let Some(voice) = &s.voice {
+                voice.cancel();
+            }
+        }
+        true
+    })
+}
+
+/// [`end_dictation`], and Nyx is idle again.
+pub(crate) fn leave_dictation() -> bool {
+    let ended = end_dictation();
+    if ended {
+        show(NyxState::Idle, "", false);
+    }
+    ended
+}
+
+/// Why `text` is Kübra's, whom only the voice reaches; `None` when it is not.
+pub(crate) fn hers(text: &str) -> Option<&'static str> {
+    if kubra_waits() {
+        Some(TYPED_WAITS)
+    } else {
+        nyx_intent::fold(text)
+            .split_whitespace()
+            .any(|word| word.starts_with("kubra"))
+            .then_some(TYPED_KUBRA)
+    }
+}
+
 /// `text` as it may be typed, or why not. What is Kübra's is only ever said: she is told by her
 /// wake word, and her code must not stand on the screen.
 pub(crate) fn typable(text: &str) -> Result<&str, &'static str> {
     let text = text.trim();
-    if kubra_waits() {
-        Err(TYPED_WAITS)
+    if let Some(why) = hers(text) {
+        Err(why)
     } else if text.chars().count() > MAX_TYPED {
         Err(TYPED_LONG)
     } else if text.chars().any(char::is_control) {
         Err(TYPED_CONTROL)
-    } else if nyx_intent::fold(text)
-        .split_whitespace()
-        .any(|word| word.starts_with("kubra"))
-    {
-        Err(TYPED_KUBRA)
     } else {
         Ok(text)
     }
@@ -1224,6 +1371,10 @@ pub(crate) fn typed(text: &str, screen: bool) -> Result<(), &'static str> {
 
 impl Speech {
     fn deaf(&self) -> Option<&'static str> {
+        #[cfg(test)]
+        if tests::HEARS.get() {
+            return None;
+        }
         (self.voice.is_none() || self.engine != Engine::Running).then_some(match self.engine {
             _ if !self.on => "Sesli komut kapalı.",
             Engine::Missing => "Ses modeli yok; Ayarlar'dan indir.",
@@ -1317,6 +1468,13 @@ fn take(text: &str, by: Trigger, chat: bool) {
             Trigger::Wake => show(NyxState::Idle, "", false),
             _ => show(NyxState::Error, "Seni duyamadım.", true),
         };
+    }
+    // The user's own words, before any routine, rule or model sees them.
+    if crate::dictation::wanted(text) {
+        if let Err(why) = crate::bar::dictation() {
+            show(NyxState::Error, why, true);
+        }
+        return;
     }
     // A real sentence ends a task of several steps and a routine; noise does not.
     crate::plan::cancel();
@@ -3384,6 +3542,7 @@ pub(crate) fn busy() -> bool {
     with(|s| {
         matches!(s.heard, Some(State::Listening | State::Processing))
             || s.code.is_some()
+            || s.dictating.is_some()
             || s.dialog.is_some()
             || s.mood.is_some() && !s.task
     }) || crate::speech::speaking()
@@ -3433,7 +3592,8 @@ pub(crate) fn hold_shown() {
 /// Says the held results as one, as a second reply would cut the first.
 fn say_held() {
     let late = with(|s| s.held_since.get_or_insert_with(Instant::now).elapsed() >= HOLD_MAX);
-    if busy() && (!late || approving()) {
+    // Into a dictation nothing is said however long it takes, or it would be written down.
+    if busy() && (!late || approving() || dictating()) {
         return HELD.with(|t| t.start(TimerMode::SingleShot, SPEECH_TICK, say_held));
     }
     let held = with(|s| {
@@ -3656,6 +3816,9 @@ fn put(state: NyxState, line: &str, timed: bool) {
 
 /// The mascot's listen button: listens, or cancels what it hears or does.
 pub fn mic() {
+    if leave_dictation() {
+        return;
+    }
     enum Click {
         Unavailable(&'static str),
         Listen,
@@ -3688,7 +3851,7 @@ pub fn mic() {
             s.code = None;
             Click::Listen
         } else {
-            Click::Unavailable("Ses motoru meşgul, birazdan dene.")
+            Click::Unavailable(BUSY_ENGINE)
         }
     });
     match click {
@@ -3873,7 +4036,10 @@ fn downloaded(result: Result<(), String>) {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::sync::mpsc::{self, TryRecvError};
+    use std::{
+        cell::Cell,
+        sync::mpsc::{self, TryRecvError},
+    };
 
     use nyx_voice::llm::End;
 
@@ -3882,6 +4048,8 @@ pub(crate) mod tests {
     thread_local! {
         /// What the island was given.
         pub(super) static SHOWN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        /// There is an engine that takes every listen of a dictation.
+        pub(crate) static HEARS: Cell<bool> = const { Cell::new(false) };
     }
 
     /// What the island was given on this thread since the last call.
@@ -4460,6 +4628,80 @@ pub(crate) mod tests {
         heard(5, Event::State(State::Listening));
         heard(5, said("saat kaç"));
         assert_eq!(mood(), Some(NyxState::Happy), "the next command runs");
+        reset();
+    }
+
+    fn dictation_begins(generation: u64) {
+        reset();
+        HEARS.set(true);
+        with(|s| {
+            s.on = true;
+            s.generation = generation;
+        });
+        assert_eq!(dictate(), Ok(()));
+    }
+
+    #[test]
+    fn a_dictation_listens_on_until_nothing_more_is_said() {
+        dictation_begins(6);
+        // The Idle of the sentence that asked for it comes first.
+        heard(6, Event::State(State::Idle));
+        assert!(dictating());
+        for _ in 0..2 {
+            heard(6, Event::State(State::Listening));
+            assert_eq!(with(|s| s.dictating), Some(Dictating::Open));
+            assert!(busy(), "nothing is said into it");
+            heard(6, Event::State(State::Processing));
+            assert_eq!(with(|s| s.dictating), Some(Dictating::Asked), "no gap");
+            heard(6, Event::State(State::Idle));
+            assert!(dictating());
+        }
+        heard(6, Event::State(State::Listening));
+        heard(6, Event::State(State::Idle));
+        assert!(!dictating());
+        assert_eq!(mood(), None);
+        HEARS.set(false);
+        reset();
+    }
+
+    #[test]
+    fn a_dictation_runs_no_command_and_dur_ends_it() {
+        for text in ["ışıkları kapat", "hatırla kodum 1234", "Dur."] {
+            dictation_begins(7);
+            crate::gate::ran();
+            commands_log::recorded();
+            shown();
+            heard(7, Event::State(State::Listening));
+            heard(7, Event::State(State::Processing));
+            // No bar is open here, so any sentence ends it; none may run.
+            heard(7, said(text));
+            assert!(!dictating(), "{text}");
+            assert!(crate::gate::ran().is_empty());
+            assert!(commands_log::recorded().is_empty());
+            assert!(!shown().concat().contains(text));
+            // The listen it had asked for is dropped with whatever it brings.
+            heard(7, Event::State(State::Idle));
+            heard(7, Event::State(State::Listening));
+            assert!(with(|s| s.ignoring && !s.unwanted));
+            heard(7, said("ışıkları kapat"));
+            assert!(crate::gate::ran().is_empty());
+            heard(7, Event::State(State::Idle));
+            assert!(!with(|s| s.ignoring), "the next command is heard");
+        }
+        HEARS.set(false);
+        reset();
+    }
+
+    #[test]
+    fn the_stop_and_the_microphone_button_end_a_dictation() {
+        for button in [quiet, mic] {
+            dictation_begins(8);
+            heard(8, Event::State(State::Listening));
+            button();
+            assert!(!dictating());
+            assert_eq!(mood(), None);
+        }
+        HEARS.set(false);
         reset();
     }
 

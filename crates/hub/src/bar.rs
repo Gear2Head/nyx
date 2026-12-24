@@ -8,6 +8,9 @@
 //! While a screen task of its own runs it stays away: a window of the backend that lets clicks
 //! through turns into a layered one that this renderer does not paint, and the island's pill shows
 //! the steps already. The hotkey still brings it, with the step and "Durdur".
+//!
+//! In a dictation the field holds what [`crate::dictation`] is to write into the remembered window,
+//! and Enter alone has it written: nothing in it is a command, and nothing of it is kept.
 
 use std::{
     cell::RefCell,
@@ -33,7 +36,7 @@ use windows::Win32::{
     },
 };
 
-use crate::{island, screen, voice};
+use crate::{dictation, island, screen, voice};
 
 pub const HOTKEY: &str = "Win+Alt+Boşluk";
 /// The bar's width and its gap to the work area's end, in DIP.
@@ -53,6 +56,11 @@ const TRIES: u32 = 25;
 /// user touched nothing since; letting go of Enter does not count.
 const STILL_HERE: Duration = Duration::from_secs(20);
 const KEY_UP_MS: u32 = 400;
+const NO_WINDOW: &str = "Yazacak bir pencere yok; önce yazacağın yere tıkla.";
+const OTHER_WINDOW: &str =
+    "Arada başka bir pencereye geçtin; oraya yazılsın istiyorsan yeniden Enter'a bas.";
+const SCREEN_BUSY: &str = "Ekranda bir iş sürüyor; bitince yeniden dene.";
+const APPROVE_FIRST: &str = "Önce ekrandaki onayı yanıtla.";
 const NOT_IN_FRONT: &str = "Önceki pencere öne gelmedi. Ona tıkla, sonra yeniden dene.";
 
 /// The last sentences, only in memory.
@@ -95,6 +103,22 @@ impl Recent {
     }
 }
 
+/// The window a dictation is for; with the process, as Windows gives a handle out again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    window: isize,
+    pid: u32,
+}
+
+impl Place {
+    fn of(window: isize) -> Self {
+        Self {
+            window,
+            pid: desk::owner(window),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Bar {
     window: Option<BarWindow>,
@@ -119,6 +143,8 @@ struct Bar {
     activating: bool,
     /// When Enter was pressed, and Windows' tick count then.
     sent: Option<(Instant, u32)>,
+    /// The field holds a dictation for this window.
+    dictation: Option<Place>,
     /// The typed sentence at hand.
     sentence: String,
     /// What the island was told last: a state that is not idle, and what the bar makes of it.
@@ -275,18 +301,30 @@ fn bind(window: &BarWindow) {
     window.on_submit(|text, screen| submit(&text, screen));
     window.on_stop(stop);
     window.on_mic(mic);
+    window.on_dictate(|on| {
+        if !on {
+            drop_dictation();
+        } else if let Err(why) = dictate() {
+            refused(why);
+        }
+    });
     window.on_dismiss(|| nyx_clip::later(leave));
     window.on_recall(|by| {
         let Some(window) = self::window() else { return };
+        // A sentence for Nyx has no place in a text for elsewhere, nor the other way round.
+        if with(|b| b.dictation.is_some()) {
+            return;
+        }
         if let Some(text) = with(|b| b.recent.step(by, &window.get_typed())) {
             window.invoke_write(text.into());
         }
     });
     window.on_cut(|text| {
-        text.chars()
-            .take(voice::MAX_TYPED)
-            .collect::<String>()
-            .into()
+        let most = match with(|b| b.dictation) {
+            Some(_) => dictation::MAX_TEXT,
+            None => voice::MAX_TYPED,
+        };
+        text.chars().take(most).collect::<String>().into()
     });
     window.on_resized(|| nyx_clip::later(place));
     window.window().on_close_requested(|| {
@@ -349,7 +387,8 @@ fn leave() {
 /// Frees the window, at the end or when it is done with.
 pub fn close() {
     LEAVE.with(Timer::stop);
-    let window = with(|b| {
+    let (window, dictated) = with(|b| {
+        let dictated = b.dictation.take().is_some();
         b.pending = false;
         b.activating = false;
         b.waits = false;
@@ -362,8 +401,12 @@ pub fn close() {
         if !b.nyx {
             clear(b);
         }
-        b.window.take()
+        (b.window.take(), dictated)
     });
+    if dictated {
+        desk::stop_writing();
+        voice::leave_dictation();
+    }
     if let Some(window) = window {
         with(|b| b.lacks.clear());
         // Nothing is left to hide if this fails, because the window is dropped next.
@@ -380,6 +423,9 @@ fn clear(b: &mut Bar) {
 // --- What is typed ------------------------------------------------------------------------
 
 fn submit(text: &str, screen: bool) {
+    if with(|b| b.dictation.is_some()) {
+        return write_out(text);
+    }
     // One at a time: the one on its way would be lost, or the same one run twice.
     if !text.chars().any(char::is_alphanumeric) || with(|b| b.pending) {
         return;
@@ -388,8 +434,16 @@ fn submit(text: &str, screen: bool) {
         Ok(text) => text.to_owned(),
         Err(why) => return refused(why),
     };
-    // SAFETY: plain query.
-    let now = (Instant::now(), unsafe { GetTickCount() });
+    if dictation::wanted(&text) {
+        if let Some(window) = window() {
+            window.invoke_write("".into());
+        }
+        if let Err(why) = dictate() {
+            refused(why);
+        }
+        return;
+    }
+    let now = moment();
     // An answer means nothing on its own, and a password is not kept.
     let kept = !voice::asks() && !nyx_memory::looks_secret(&text);
     let turn = with(|b| {
@@ -415,6 +469,12 @@ fn submit(text: &str, screen: bool) {
     give_back();
     step_aside();
     hand_over(turn, text, screen, TRIES);
+}
+
+/// Now, and Windows' tick count.
+fn moment() -> (Instant, u32) {
+    // SAFETY: plain query.
+    (Instant::now(), unsafe { GetTickCount() })
 }
 
 /// Why a sentence did not go out; it stays in the field, unless it may be Kübra's code.
@@ -485,6 +545,15 @@ fn mic() {
     if with(|b| b.pending) {
         return;
     }
+    // The bar keeps the keyboard then, as what is heard is corrected in it.
+    if with(|b| b.dictation.is_some()) {
+        if !voice::leave_dictation()
+            && let Err(why) = voice::dictate()
+        {
+            refused(why);
+        }
+        return;
+    }
     // No microphone, no reason to lose the question: it can still be answered here.
     if voice::asks()
         && let Some(why) = voice::deaf()
@@ -511,6 +580,185 @@ fn stop() {
         screen::stop();
     } else {
         voice::quiet();
+    }
+}
+
+// --- Dictation -----------------------------------------------------------------------------
+
+/// "Yazıya dök", said: opens the bar over the window in front and listens for it.
+pub fn dictation() -> Result<(), &'static str> {
+    if voice::approving() {
+        return Err(APPROVE_FIRST);
+    }
+    if screen::running() {
+        return Err(SCREEN_BUSY);
+    }
+    open(desk::front());
+    let Some(window) = window() else {
+        return Err("Komut çubuğu açılamadı.");
+    };
+    if with(|b| b.dictation.is_none()) {
+        window.invoke_write("".into());
+    }
+    dictate()
+}
+
+/// Turns the field over to a dictation for the remembered window, and listens.
+fn dictate() -> Result<(), &'static str> {
+    if with(|b| b.pending) {
+        return Ok(());
+    }
+    if screen::running() {
+        return Err(SCREEN_BUSY);
+    }
+    let front = with(|b| b.front);
+    if !desk::exists(front) || front == desk::shell() {
+        return Err(NO_WINDOW);
+    }
+    with(|b| {
+        clear(b);
+        b.sentence.clear();
+        b.waits = false;
+        b.recent.back = 0;
+        b.recent.draft.clear();
+        b.dictation = Some(Place::of(front));
+    });
+    LEAVE.with(Timer::stop);
+    if let Some(window) = window() {
+        window.set_screen(false);
+    }
+    let hears = voice::dictate();
+    if hears.is_err() {
+        with(|b| b.dictation = None);
+    }
+    push();
+    hears
+}
+
+/// Ends a dictation with nothing written, and forgets what it held.
+fn drop_dictation() {
+    if with(|b| b.dictation.take()).is_none() {
+        return;
+    }
+    desk::stop_writing();
+    with(|b| {
+        b.pending = false;
+        clear(b);
+    });
+    if let Some(window) = window() {
+        window.invoke_write("".into());
+    }
+    voice::leave_dictation();
+    push();
+}
+
+/// What was heard for the dictation goes after what the field holds. Whether more is welcome.
+pub fn dictated(text: &str) -> bool {
+    let Some(window) = window().filter(|_| with(|b| b.dictation.is_some() && !b.pending)) else {
+        return false;
+    };
+    if let Some(why) = voice::hers(text) {
+        refused(why);
+        return false;
+    }
+    // Noise.
+    if !text.chars().any(char::is_alphanumeric) {
+        return true;
+    }
+    let old = window.get_typed();
+    let (all, fits) = dictation::joined(&old, text);
+    let at = window.get_cursor();
+    if usize::try_from(at).is_ok_and(|at| at < old.len()) {
+        // The user is correcting something further ahead.
+        window.invoke_put(all.into(), at);
+    } else {
+        window.invoke_write(all.into());
+    }
+    if !fits {
+        refused("Yer kalmadı; bir seferde en çok 1000 karakter yazarım.");
+    }
+    fits
+}
+
+/// Enter in a dictation: the remembered window comes forward and gets the text.
+fn write_out(text: &str) {
+    let text = dictation::plain(text);
+    let Some(place) = with(|b| b.dictation.filter(|_| !b.pending)) else {
+        return;
+    };
+    if text.is_empty() {
+        return;
+    }
+    if let Some(why) = voice::hers(&text) {
+        return refused(why);
+    }
+    let turn = with(|b| {
+        b.turn += 1;
+        b.pending = true;
+        b.sent = Some(moment());
+        b.turn
+    });
+    voice::leave_dictation();
+    let now = Place::of(with(|b| b.front));
+    if now != place {
+        with(|b| {
+            b.pending = false;
+            b.dictation = Some(now);
+        });
+        return refused(OTHER_WINDOW);
+    }
+    if let Some(window) = window() {
+        window.invoke_write(text.as_str().into());
+    }
+    with(clear);
+    push();
+    desk::raise(place.window);
+    step_aside();
+    write_there(turn, place, text, TRIES);
+}
+
+/// Has the text written once its window is in front.
+fn write_there(turn: u64, place: Place, text: String, tries: u32) {
+    // Closed or dropped meanwhile.
+    if with(|b| !b.pending || b.turn != turn) {
+        return;
+    }
+    if desk::front() != place.window {
+        if tries > 0 {
+            return Timer::single_shot(POLL, move || write_there(turn, place, text, tries - 1));
+        }
+        return written(dictation::Written::failed(NOT_IN_FRONT));
+    }
+    if let Err(why) = desk::write(place.window, place.pid, &text) {
+        written(dictation::Written::failed(&why));
+    }
+}
+
+/// How the writing went; what was not written is back in the field.
+pub fn written(how: dictation::Written) {
+    let Some(window) = window().filter(|_| with(|b| b.dictation.is_some() && b.pending)) else {
+        return;
+    };
+    with(|b| b.pending = false);
+    let Some(why) = how.why else {
+        window.invoke_write("".into());
+        with(|b| {
+            b.dictation = None;
+            b.mark = BarMark::Done;
+            "Yazıldı.".clone_into(&mut b.line);
+        });
+        reveal();
+        return linger(LINGER);
+    };
+    if how.chars == 0 {
+        refused(&why);
+    } else {
+        let left: String = window.get_typed().chars().skip(how.chars).collect();
+        window.invoke_write(left.into());
+        refused(&format!("{why} Yazılmayan kısmı burada."));
+    }
+    if undisturbed() {
+        activate();
     }
 }
 
@@ -618,7 +866,8 @@ fn linger(time: Duration) {
         t.start(TimerMode::SingleShot, time, || {
             let read =
                 with(|b| !b.focused && !b.hovered && !b.nyx && !b.aside && b.mark == BarMark::Done);
-            if read {
+            // A result of something else must not take a dictation along.
+            if read && with(|b| b.dictation.is_none()) {
                 close();
             } else if with(|b| b.mark == BarMark::Done) {
                 linger(Duration::from_secs(1));
@@ -695,6 +944,7 @@ fn push() {
     window.set_share(share);
     window.set_lacks(lacks.into());
     window.set_busy(busy());
+    window.set_dictating(with(|b| b.dictation.is_some()));
 }
 
 /// Keeps the bar out of the screen agent's pictures while a task runs, as the island does.
@@ -841,6 +1091,16 @@ mod desk {
 
     use super::*;
 
+    pub use crate::dictation::{stop as stop_writing, write};
+
+    /// The process of `window`, 0 for one that is gone.
+    pub fn owner(window: isize) -> u32 {
+        let mut pid = 0;
+        // SAFETY: a stale handle only leaves the 0.
+        unsafe { GetWindowThreadProcessId(HWND(window as *mut _), Some(&mut pid)) };
+        pid
+    }
+
     pub fn bar() -> Option<isize> {
         hwnd().map(|bar| bar.0 as isize)
     }
@@ -945,7 +1205,21 @@ mod tests {
             pub static BEHIND: Cell<isize> = const { Cell::new(0) };
             pub static REFUSE: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
             pub static GONE: Cell<isize> = const { Cell::new(0) };
+            /// What was handed on to be written, and into which window.
+            pub static WRITTEN: RefCell<Vec<(isize, String)>> = const { RefCell::new(Vec::new()) };
         }
+
+        pub fn owner(window: isize) -> u32 {
+            window as u32 + 100
+        }
+
+        pub fn write(window: isize, pid: u32, text: &str) -> Result<(), String> {
+            assert_eq!(pid, owner(window));
+            WRITTEN.with_borrow_mut(|w| w.push((window, text.to_owned())));
+            Ok(())
+        }
+
+        pub fn stop_writing() {}
 
         pub fn bar() -> Option<isize> {
             window().map(|_| BAR)
@@ -1383,6 +1657,175 @@ mod tests {
         voice::show(NyxState::Idle, "", false);
     }
 
+    /// The bar over `APP` with a dictation that listens.
+    fn dictating() -> (Rc<MinimalSoftwareWindow>, BarWindow) {
+        let (screen, window) = opened();
+        desk::WRITTEN.take();
+        voice::tests::HEARS.set(true);
+        with(|b| b.front = APP);
+        window.invoke_dictate(true);
+        assert!(window.get_dictating() && voice::dictating());
+        (screen, window)
+    }
+
+    fn wrote(chars: usize, why: Option<&str>) {
+        written(dictation::Written {
+            chars,
+            why: why.map(str::to_owned),
+        });
+    }
+
+    #[test]
+    fn a_dictation_is_written_only_by_enter_and_kept_nowhere() {
+        let (screen, window) = dictating();
+        commands_log::recorded();
+        voice::tests::shown();
+        assert!(dictated("Işıkları kapat."));
+        assert!(dictated("..."), "noise is left out");
+        assert!(dictated("Saat kaç?"));
+        assert_eq!(window.get_typed(), "Işıkları kapat. Saat kaç?");
+        // Corrected in the middle, the cursor stays there when more is heard.
+        window.invoke_put("Işıkları kapat. Saat kaç?".into(), 3);
+        assert!(dictated("Tamam."));
+        assert_eq!(window.get_typed(), "Işıkları kapat. Saat kaç? Tamam.");
+        assert_eq!(window.get_cursor(), 3);
+        press(&screen, Key::UpArrow);
+        assert_eq!(window.get_typed(), "Işıkları kapat. Saat kaç? Tamam.");
+        assert!(desk::WRITTEN.with_borrow(Vec::is_empty));
+        press(&screen, Key::Return);
+        press(&screen, Key::Return);
+        let text = "Işıkları kapat. Saat kaç? Tamam.";
+        assert_eq!(desk::WRITTEN.take(), [(APP, text.to_owned())], "once");
+        assert!(!voice::dictating(), "it hears nothing more");
+        assert!(!dictated("geç kalan"));
+        wrote(text.chars().count(), None);
+        assert_eq!(window.get_line(), "Yazıldı.");
+        assert_eq!(window.get_typed(), "");
+        assert!(!window.get_dictating());
+        assert!(with(
+            |b| b.recent.list.is_empty() && b.recent.draft.is_empty()
+        ));
+        assert!(commands_log::recorded().is_empty());
+        let shown = voice::tests::shown().concat();
+        assert!(!shown.contains("Saat"), "{shown}");
+        close();
+    }
+
+    #[test]
+    fn escape_and_closing_write_nothing_and_forget_the_text() {
+        let (screen, window) = dictating();
+        assert!(dictated("Gizli bir şey."));
+        press(&screen, Key::Escape);
+        assert!(!window.get_dictating() && !voice::dictating());
+        assert_eq!(window.get_typed(), "");
+        assert!(self::window().is_some(), "the bar itself stays");
+        window.invoke_dictate(true);
+        assert!(dictated("Gizli."));
+        close();
+        assert!(!voice::dictating());
+        assert!(desk::WRITTEN.with_borrow(Vec::is_empty));
+    }
+
+    #[test]
+    fn ctrl_d_and_the_typed_words_begin_a_dictation() {
+        let (screen, window) = opened();
+        voice::tests::HEARS.set(true);
+        with(|b| b.front = APP);
+        let ctrl = SharedString::from(Key::Control);
+        let key = |text: SharedString| {
+            screen.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
+            text
+        };
+        key(ctrl.clone());
+        for on in [true, false] {
+            let text = key("d".into());
+            screen.dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+            assert_eq!(window.get_dictating(), on);
+        }
+        screen.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: ctrl });
+        window.invoke_submit("Yazıya dök.".into(), false);
+        assert!(window.get_dictating() && voice::dictating());
+        assert_eq!(window.get_typed(), "");
+        assert!(with(|b| b.recent.list.is_empty()));
+        close();
+    }
+
+    #[test]
+    fn the_said_words_open_the_bar_over_the_window_in_front() {
+        let (_, _window) = opened();
+        close();
+        voice::tests::HEARS.set(true);
+        commands_log::recorded();
+        desk::FRONT.set(APP);
+        assert_eq!(voice::typed("Dikte et.", false), Ok(()));
+        let window = self::window().unwrap();
+        assert!(window.get_dictating() && voice::dictating());
+        assert_eq!(with(|b| b.dictation), Some(Place::of(APP)));
+        assert!(commands_log::recorded().is_empty());
+        close();
+        // Neither while the screen agent is at work, which types by itself.
+        screen::run_for_test(true);
+        assert_eq!(dictation(), Err(SCREEN_BUSY));
+        screen::run_for_test(false);
+        assert!(self::window().is_none());
+    }
+
+    #[test]
+    fn a_window_that_changed_is_asked_about_and_what_was_not_written_stays() {
+        let (_, window) = dictating();
+        assert!(dictated("bir iki üç"));
+        with(|b| b.front = OTHER);
+        window.invoke_submit(window.get_typed(), false);
+        assert_eq!(window.get_line(), OTHER_WINDOW);
+        assert_eq!(window.get_typed(), "bir iki üç");
+        assert!(desk::WRITTEN.with_borrow(Vec::is_empty));
+        // A second Enter agrees.
+        window.invoke_submit(window.get_typed(), false);
+        assert_eq!(desk::WRITTEN.take(), [(OTHER, "bir iki üç".to_owned())]);
+        wrote(4, Some("İmleç başka bir yere geçti."));
+        assert_eq!(window.get_typed(), "iki üç");
+        assert_eq!(window.get_mark(), BarMark::Failed);
+        assert_eq!(
+            window.get_line(),
+            "İmleç başka bir yere geçti. Yazılmayan kısmı burada."
+        );
+        assert!(!with(|b| b.aside));
+        // It never comes forward.
+        desk::FRONT.set(desk::BAR);
+        desk::REFUSE.set(vec![OTHER]);
+        window.invoke_submit(window.get_typed(), false);
+        let turn = with(|b| b.turn);
+        let place = Place::of(OTHER);
+        write_there(turn, place, "iki üç".into(), 0);
+        assert_eq!(window.get_line(), NOT_IN_FRONT);
+        assert!(desk::WRITTEN.with_borrow(Vec::is_empty));
+        close();
+    }
+
+    #[test]
+    fn a_dictation_needs_a_window_a_microphone_and_leaves_kubra_out() {
+        let (_, window) = opened();
+        window.invoke_dictate(true);
+        assert_eq!(window.get_line(), NO_WINDOW);
+        with(|b| b.front = APP);
+        window.invoke_dictate(true);
+        assert!(!window.get_dictating());
+        assert!(!window.get_line().is_empty(), "why nothing is heard");
+        voice::tests::HEARS.set(true);
+        window.invoke_dictate(true);
+        assert!(dictated("Akşam gelirim."));
+        assert!(!dictated("Kübra bilgisayarı kapat"));
+        assert_eq!(window.get_mark(), BarMark::Failed);
+        assert_eq!(window.get_typed(), "Akşam gelirim.");
+        window.invoke_submit("Kübra nasılsın".into(), false);
+        assert!(desk::WRITTEN.with_borrow(Vec::is_empty));
+        // A text without room for more ends the listening.
+        window.invoke_write("a".repeat(dictation::MAX_TEXT - 1).into());
+        assert!(!dictated("uzun"));
+        assert_eq!(window.get_typed().len(), dictation::MAX_TEXT);
+        close();
+    }
+
     /// Draws every state and writes PNGs when `BAR_SHOTS=<folder>` is set.
     #[test]
     fn bar_shots() {
@@ -1394,7 +1837,57 @@ mod tests {
         let long = "Ankara'da bugün parçalı bulutlu, en yüksek 18, en düşük 7 derece. Öğleden sonra hafif yağmur bekleniyor, yağış ihtimali yüzde 60; şemsiyeni almayı unutma. Akşam rüzgâr güneybatıdan saatte 25 kilometre hızla esecek ve gece sis görülebilir. Yarın hava açık, en yüksek 21 derece olacak, hafta sonu ise sıcaklık düşüyor. ".repeat(3);
         // Name, mark, line, said, field, screen, share, focused.
         type Shot<'a> = (&'a str, BarMark, &'a str, &'a str, &'a str, bool, f32, bool);
-        let shots: [Shot; 14] = [
+        let shots: [Shot; 19] = [
+            (
+                "dictation-listening",
+                BarMark::Listening,
+                "Dinliyorum, söylediğini yazıya döküyorum.",
+                "",
+                "",
+                false,
+                -1.0,
+                true,
+            ),
+            (
+                "dictation-text",
+                BarMark::Listening,
+                "Dinliyorum, söylediğini yazıya döküyorum.",
+                "",
+                "Yarın öğleden sonra geliyorum. Akşam yemeğe çıkalım mı?",
+                false,
+                -1.0,
+                true,
+            ),
+            (
+                "dictation-ready",
+                BarMark::Idle,
+                "",
+                "",
+                "Yarın öğleden sonra geliyorum.",
+                false,
+                -1.0,
+                true,
+            ),
+            (
+                "dictation-empty",
+                BarMark::Idle,
+                "",
+                "",
+                "",
+                false,
+                -1.0,
+                true,
+            ),
+            (
+                "dictation-refused",
+                BarMark::Failed,
+                "Burası parola alanı olabilir, oraya yazmam.",
+                "",
+                "Yarın öğleden sonra geliyorum.",
+                false,
+                -1.0,
+                true,
+            ),
             ("empty", BarMark::Idle, "", "", "", false, -1.0, true),
             ("lacks", BarMark::Idle, "", "", "", false, -1.0, true),
             (
@@ -1518,6 +2011,7 @@ mod tests {
                 let lacks = "Eksik var: Dinleme, Konuşma tanıma. Sistem sayfasına bak.";
                 window.set_lacks(if name == "lacks" { lacks } else { "" }.into());
                 window.set_screen(on);
+                window.set_dictating(name.starts_with("dictation"));
                 window.set_share(share);
                 window.set_focused(focused);
                 window.set_busy(matches!(

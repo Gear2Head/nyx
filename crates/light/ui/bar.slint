@@ -139,7 +139,11 @@ export component BarWindow inherits Window {
     in property <bool> busy;
     // The sentence is a goal for the screen agent.
     in-out property <bool> screen;
+    // The field holds a text that Enter writes where the cursor was; Rust sets it.
+    in property <bool> dictating;
     out property <string> typed: field.text;
+    // The cursor in it, in bytes.
+    out property <int> cursor: field.cursor-position-byte-offset;
     // The height the bar needs; Rust sets it together with the place, as it grows upwards.
     out property <length> wanted: row.height + (root.line != "" ? answer.height : 44px);
     // What Nyx still lacks to work, instead of the examples.
@@ -147,6 +151,8 @@ export component BarWindow inherits Window {
     callback submit(string, bool);
     callback stop();
     callback mic();
+    // Begins a dictation, or ends it with nothing written.
+    callback dictate(bool);
     callback dismiss();
     // An older sentence (-1) or a newer one (1).
     callback recall(int);
@@ -156,7 +162,8 @@ export component BarWindow inherits Window {
 
     // One thing to do next, where the line itself does not say it. A sentence that was refused
     // before it ran was never told as said, and its line says why already.
-    out property <string> advice: root.mark == BarMark.failed && field.text != "" && root.said != "" ? (root.screen ? "Düzeltip Enter'a bas." : "Düzeltip Enter'a bas ya da Ctrl+Enter ile ekranda yaptır.")
+    out property <string> advice: root.dictating ? (root.mark == BarMark.failed ? "Enter yeniden dener  ·  Esc siler" : "Enter imlece yazar  ·  \"dur\" dinlemeyi bitirir  ·  Esc siler")
+        : root.mark == BarMark.failed && field.text != "" && root.said != "" ? (root.screen ? "Düzeltip Enter'a bas." : "Düzeltip Enter'a bas ya da Ctrl+Enter ile ekranda yaptır.")
         : root.mark == BarMark.asking && !root.focused ? "Yanıtlamak için Win+Alt+Boşluk'a bas." : "";
     private property <[string]> examples: ["Spotify'ı aç", "Ekranımda ne var?", "Yarın hava nasıl?", "Bu şarkı ne?"];
 
@@ -169,8 +176,13 @@ export component BarWindow inherits Window {
         field.text = sentence;
         field.set-selection-offsets(9999, 9999);
     }
+    // The same with the cursor left where it is.
+    public function put(sentence: string, at: int) {
+        field.text = sentence;
+        field.set-selection-offsets(at, at);
+    }
     function escape() {
-        if (root.busy) { root.stop(); } else { root.dismiss(); }
+        if (root.dictating) { root.dictate(false); } else if (root.busy) { root.stop(); } else { root.dismiss(); }
     }
     changed wanted => { root.resized(); }
     changed line => { scroll.content-y = 0px; }
@@ -198,13 +210,19 @@ export component BarWindow inherits Window {
                 root.escape();
                 return accept;
             }
+            // Alt Gr is Ctrl+Alt and writes a letter.
+            if (event.modifiers.control && !event.modifiers.alt && (event.text == "d" || event.text == "D")) {
+                root.dictate(!root.dictating);
+                field.focus();
+                return accept;
+            }
             reject
         }
 
         if root.line == "": tips := Rectangle {
             y: root.height - row.height - 44px;
             height: 44px;
-            if field.text == "" && !root.screen && root.lacks == "": HorizontalLayout {
+            if field.text == "" && !root.screen && !root.dictating && root.lacks == "": HorizontalLayout {
                 x: 14px;
                 y: 8px;
                 height: 28px;
@@ -218,7 +236,7 @@ export component BarWindow inherits Window {
                     clicked => { root.submit(example, false); }
                 }
             }
-            if field.text != "" || root.screen || root.lacks != "": Note {
+            if field.text != "" || root.screen || root.dictating || root.lacks != "": Note {
                 x: 16px;
                 y: 6px;
                 width: parent.width - 32px;
@@ -226,9 +244,11 @@ export component BarWindow inherits Window {
                 vertical-alignment: center;
                 wrap: no-wrap;
                 overflow: elide;
-                text: root.screen ? "Öndeki pencerede adım adım yapar, önemli adımda sana sorar."
+                text: root.dictating ? (field.text == "" ? "Mikrofona basıp konuş; Enter söylediğini imlecin olduğu yere yazar."
+                        : "Enter imlece yazar  ·  Mikrofon devam ettirir  ·  Esc siler")
+                    : root.screen ? "Öndeki pencerede adım adım yapar, önemli adımda sana sorar."
                     : field.text == "" ? root.lacks
-                    : "Enter çalıştırır  ·  Ctrl+Enter ekranda yaptırır  ·  Esc kapatır";
+                    : "Enter çalıştırır  ·  Ctrl+Enter ekranda yaptırır  ·  Ctrl+D imlece yazdırır  ·  Esc kapatır";
                 accessible-role: text;
                 accessible-label: self.text;
             }
@@ -334,7 +354,7 @@ export component BarWindow inherits Window {
                 height: 40px;
                 clip: true;
                 accessible-role: text-input;
-                accessible-label: root.screen ? "Ekranda yapılacak iş" : "Nyx'e komut";
+                accessible-label: root.dictating ? "İmlece yazılacak metin" : root.screen ? "Ekranda yapılacak iş" : "Nyx'e komut";
                 accessible-value: field.text;
                 accessible-placeholder-text: hint.text;
                 hint := Text {
@@ -342,7 +362,7 @@ export component BarWindow inherits Window {
                     width: parent.width - 3px;
                     height: 100%;
                     vertical-alignment: center;
-                    text: root.mark == BarMark.asking ? "Yanıtını yaz" : root.screen ? "Ekranda ne yapayım?" : "Ne yapayım?";
+                    text: root.dictating ? "Söylediğin buraya gelir" : root.mark == BarMark.asking ? "Yanıtını yaz" : root.screen ? "Ekranda ne yapayım?" : "Ne yapayım?";
                     color: Theme.quiet;
                     font-size: 16px;
                     overflow: elide;
@@ -361,6 +381,8 @@ export component BarWindow inherits Window {
                     selection-foreground-color: Theme.window;
                     // Keeps the cursor in sight in a sentence longer than the field.
                     cursor-position-changed(at) => {
+                        // A shorter text than the one before leaves no gap behind it.
+                        self.x = min(0px, max(self.x, parent.width - self.width));
                         if (at.x + self.x < 0) {
                             self.x = -at.x;
                         } else if (at.x + self.x > parent.width - 2px) {
@@ -368,7 +390,7 @@ export component BarWindow inherits Window {
                         }
                     }
                     edited => {
-                        if (self.text.character-count > 300) { self.text = root.cut(self.text); }
+                        if (self.text.character-count > (root.dictating ? 1000 : 300)) { self.text = root.cut(self.text); }
                         if (self.text == "") { self.x = 0; }
                     }
                     key-pressed(event) => {
@@ -395,7 +417,17 @@ export component BarWindow inherits Window {
                 width: self.preferred-width;
                 height: 32px;
                 spacing: 6px;
-                Chip {
+                if !root.screen: Chip {
+                    outlined: true;
+                    accessible-role: switch;
+                    accessible-checkable: true;
+                    accessible-checked: root.dictating;
+                    on: root.dictating;
+                    text: "İmlece yaz";
+                    label: "İmlece yaz";
+                    clicked => { root.dictate(!root.dictating); field.focus(); }
+                }
+                if !root.dictating: Chip {
                     outlined: true;
                     accessible-role: switch;
                     accessible-checkable: true;
