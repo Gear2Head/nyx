@@ -3,7 +3,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     error::Error,
     path::Path,
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
 };
 
 mod guess;
@@ -314,6 +314,8 @@ pub struct Intents {
     written: Vec<(String, u32)>,
     /// The sounds of the plain ones, made on first use.
     forms: OnceLock<Vec<guess::Form>>,
+    /// The sounds of the sentences in the history a guess was made from.
+    recalled: Mutex<HashMap<String, Vec<char>>>,
 }
 
 /// The words before "çal" as (raw, folded), or `None` for another verb.
@@ -434,6 +436,7 @@ impl Intents {
             phrases: 0,
             written: Vec::new(),
             forms: OnceLock::new(),
+            recalled: Mutex::default(),
         }
     }
 

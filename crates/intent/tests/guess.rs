@@ -217,3 +217,40 @@ fn a_second_hearing_backs_a_guess_but_is_never_sure_alone() {
     );
     assert_eq!(t.guesses_with("ışıkları", "ışıkları kapatma", &[]), []);
 }
+
+#[test]
+fn a_heard_verb_keeps_the_opposite_out() {
+    let t = t();
+    for (heard, never) in [
+        ("sesi biaz artır", "volume.down"),
+        ("seviyesini azalt", "volume.up"),
+        ("an parlaklığını artır", "screen.down"),
+        ("müzikmodunu kapat", "mode.music"),
+        ("müzikmodunu başlat", "mode.off"),
+        ("müzii başlat", "media.pause"),
+        ("aki şarkıyı kapat", "media.play"),
+    ] {
+        let found = t.guesses(heard, &[]);
+        assert!(found.iter().all(|g| g.found.intent != never), "{heard}");
+    }
+    // Nor another thing's command, one about what was said before, or a name nobody said.
+    let found = t.guesses("sesi yüzde 10 düşür", &[]);
+    assert!(found.iter().all(|g| !g.found.intent.starts_with("light.")));
+    for heard in [
+        "onu kapat",
+        "uygulamasını açar mısın",
+        "yedekleme programını çalıştır",
+    ] {
+        assert_eq!(t.guesses(heard, &[]), [], "{heard}");
+    }
+    // Also when only the second hearing points at it.
+    let found = t.guesses_with("ışıkları kapat hmm", "ışıkları aç", &[]);
+    assert!(found.iter().all(|g| g.found.intent != "light.on"));
+    for no in [
+        "ışıkları kapamayın",
+        "sakın açmayın ışıkları",
+        "ışığı yakma",
+    ] {
+        assert!(t.guesses(no, &[]).is_empty(), "{no}");
+    }
+}

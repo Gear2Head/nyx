@@ -12,3 +12,7 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# "Did you mean" compares a sentence with every command on the UI thread; "s" doubles its time.
+[profile.release.package.nyx-intent]
+opt-level = 3

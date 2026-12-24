@@ -983,9 +983,12 @@ fn heard(generation: u64, event: Event) {
             });
             // A code or a cancel for Kübra is hers alone: never shown, repeated or kept.
             if crate::kubra::wants_speech() {
+                // Vosk's hearing of her code goes as the text does.
+                nyx_kubra::code::wipe(also);
                 return crate::kubra::spoken(text);
             }
             if by == Trigger::Listen && with(|s| s.code.is_some()) {
+                nyx_kubra::code::wipe(also);
                 return nyx_kubra::code::wipe(text);
             }
             if with(|s| s.ignoring || (s.echo && by == Trigger::Wake)) {
@@ -2035,7 +2038,8 @@ fn perhaps(text: &str) -> Option<(Action, String, String)> {
 /// The commands `text` may have been, heard wrongly or in part, and whether each is near enough
 /// to ask before a model is tried.
 fn guesses(text: &str) -> Vec<(Offer, bool)> {
-    if nyx_memory::looks_secret(text) {
+    // "Işıkları kapattım" tells something; it is no order heard in part.
+    if nyx_memory::looks_secret(text) || nyx_talk::states(text) {
         return Vec::new();
     }
     let history = commands_log::history();
@@ -2755,8 +2759,13 @@ fn named_guess(text: &str) -> Option<Offer> {
     with(|s| {
         let dialog = s.dialog.as_ref()?;
         let skip = usize::from(no && !dialog.either);
+        // "yap" and "olsun" end a yes too, so they name only the one asked about.
+        let among = match word {
+            "yap" | "olsun" => usize::from(!no),
+            _ => usize::MAX,
+        };
         let mut named =
-            dialog.offers.iter().skip(skip).filter(|offer| {
+            dialog.offers.iter().skip(skip).take(among).filter(|offer| {
                 nyx_intent::fold(&offer.meant).split(' ').next_back() == Some(word)
             });
         match (named.next(), named.next()) {
@@ -3961,6 +3970,10 @@ pub(crate) mod tests {
         commands_log::recorded();
         follow_up("Hayır, kapat.");
         assert_eq!(commands_log::recorded(), ran("Işıkları"));
+        // "yap" ends a yes as well: it names no guess that was not asked about.
+        respond(part, Trigger::Listen);
+        assert!(named_guess("Evet, yap.").is_none() && named_guess("Yap.").is_none());
+        end_dialog();
         // A bare yes to two picks neither.
         respond("Işıkları", Trigger::Listen);
         commands_log::recorded();
@@ -3982,6 +3995,26 @@ pub(crate) mod tests {
         commands_log::recorded();
         follow_up("Hayır, kaç.");
         assert!(commands_log::recorded().iter().all(|r| r.1 != Tier::Rule));
+        // Nothing said against it runs one.
+        for answer in [
+            "Hayır",
+            "Kapatma",
+            "Yok kapatma",
+            "Hayır, kapatma.",
+            "Açmayın",
+            "İptal",
+            "Vazgeç",
+            "Sakın",
+        ] {
+            reset();
+            respond(part, Trigger::Listen);
+            commands_log::recorded();
+            follow_up(answer);
+            assert!(
+                commands_log::recorded().iter().all(|r| r.1 != Tier::Rule),
+                "{answer}"
+            );
+        }
         reset();
     }
 
@@ -3997,6 +4030,7 @@ pub(crate) mod tests {
         with(|s| s.window = None);
         assert!(!offered("Işıkları", GIVE_UP));
         assert!(!offered("Işıkları", ""));
+        assert!(guesses("Işıkları kapattım.").is_empty());
         assert!(offered("Işıkları", &unmatched("Işıkları")));
         assert!(with(|s| s.dialog.is_some()));
         reset();

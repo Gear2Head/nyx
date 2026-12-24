@@ -2,8 +2,6 @@
 //! up to three words is compared, sound by sound, with the names Nyx knows; the caller keeps a
 //! repair only when a rule then takes the whole sentence.
 
-use std::collections::HashMap;
-
 use crate::text;
 
 /// Foreign names as the rules write them, all apps and radios, and how they sound to a Turkish speller.
@@ -111,11 +109,14 @@ fn extra(c: char) -> f32 {
     if vowel(c) || soft(c) { 0.5 } else { 1.0 }
 }
 
-/// How far `name` is from every beginning of `heard`: `costs[n]` for its first `n` sounds.
-fn costs(name: &[char], heard: &[char]) -> Vec<f32> {
+/// How far `name` is from every beginning of `heard`: `costs[n]` for its first `n` sounds. With
+/// `anywhere` it is from the nearest stretch that ends there.
+fn costs(name: &[char], heard: &[char], anywhere: bool) -> Vec<f32> {
     let mut row = vec![0.0; heard.len() + 1];
-    for (j, c) in heard.iter().enumerate() {
-        row[j + 1] = row[j] + extra(*c);
+    if !anywhere {
+        for (j, c) in heard.iter().enumerate() {
+            row[j + 1] = row[j] + extra(*c);
+        }
     }
     for a in name {
         let mut diagonal = row[0];
@@ -136,7 +137,8 @@ fn costs(name: &[char], heard: &[char]) -> Vec<f32> {
 pub(crate) struct Heard {
     sounds: Vec<char>,
     extras: Vec<f32>,
-    swaps: HashMap<char, (f32, Vec<f32>)>,
+    /// A list and no map: there are about thirty sounds, and hashing each one cost more than this.
+    swaps: Vec<(char, f32, Vec<f32>)>,
     row: Vec<f32>,
 }
 
@@ -145,13 +147,23 @@ impl Heard {
         Self {
             extras: sounds.iter().map(|c| extra(*c)).collect(),
             sounds,
-            swaps: HashMap::new(),
+            swaps: Vec::new(),
             row: Vec::new(),
         }
     }
 
     pub(crate) fn len(&self) -> usize {
         self.sounds.len()
+    }
+
+    /// Whether some stretch of the sentence is within `far` a sound of `name`. Where the sentence
+    /// begins, the name may have lost its first sound as well ("ece" for "gece").
+    pub(crate) fn holds(&self, name: &[char], far: f32) -> bool {
+        let near = |cost: &f32| *cost <= far * name.len() as f32;
+        costs(name, &self.sounds, true).iter().any(near)
+            || name
+                .get(1..)
+                .is_some_and(|rest| costs(rest, &self.sounds, false).iter().any(near))
     }
 
     /// How far the sentence is from `said` as a whole, when its beginning or end may be missing:
@@ -165,15 +177,21 @@ impl Heard {
         }
         let mut best = row[self.sounds.len()] + cut;
         for (i, &a) in said.iter().enumerate() {
-            let (lost, swaps) = self
-                .swaps
-                .entry(a)
-                .or_insert_with(|| (extra(a), self.sounds.iter().map(|b| swap(a, *b)).collect()));
+            let at = self.swaps.iter().position(|s| s.0 == a).unwrap_or_else(|| {
+                let costs = self.sounds.iter().map(|b| swap(a, *b)).collect();
+                self.swaps.push((a, extra(a), costs));
+                self.swaps.len() - 1
+            });
+            let (_, lost, swaps) = &self.swaps[at];
             let mut diagonal = row[0];
             row[0] = (row[0] + *lost).min(cut);
-            for (j, (swapped, added)) in swaps.iter().zip(&self.extras).enumerate() {
-                let above = row[j + 1];
-                row[j + 1] = (diagonal + swapped).min(above + *lost).min(row[j] + added);
+            // No index and no `f32::min`: their checks doubled the time of this loop.
+            let less = |a: f32, b: f32| if a < b { a } else { b };
+            let mut left = row[0];
+            for ((cell, swapped), added) in row[1..].iter_mut().zip(swaps).zip(&self.extras) {
+                let above = *cell;
+                left = less(less(diagonal + swapped, above + *lost), left + added);
+                *cell = left;
                 diagonal = above;
             }
             let tail = if i + 1 == said.len() { 0.0 } else { cut };
@@ -266,7 +284,7 @@ pub fn repairs(input: &str, names: &[String], known: impl Fn(&str) -> bool) -> V
                 } else {
                     (SURE, MAYBE)
                 };
-                for (used, cost) in costs(form, &heard).into_iter().enumerate() {
+                for (used, cost) in costs(form, &heard, false).into_iter().enumerate() {
                     let Some((case, opens)) = ending(&heard[used..]) else {
                         continue;
                     };
@@ -291,7 +309,7 @@ pub fn repairs(input: &str, names: &[String], known: impl Fn(&str) -> bool) -> V
             let nouns = LIGHT.iter().map(|name| (*name, (SURE, MAYBE)));
             for (name, limit) in nouns.chain(lights) {
                 let form = sounds(name);
-                let cost = costs(&form, &whole[0])[whole[0].len()] / form.len() as f32;
+                let cost = costs(&form, &whole[0], false)[whole[0].len()] / form.len() as f32;
                 keep(cost, limit, ["", name, &after.join(" ")]);
             }
         }

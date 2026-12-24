@@ -2,10 +2,10 @@
 //! sentence is compared, sound by sound, with every sentence Nyx knows; the caller asks before
 //! it runs one.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::PoisonError};
 
 use crate::{
-    Intents, MAX_INPUT, Match, REPAIRABLE, slots,
+    Intents, MAX_INPUT, Match, REPAIRABLE, Slot, slots,
     sound::{Heard, sounds},
     text,
 };
@@ -27,17 +27,74 @@ const ALSO_GUESSED: &[&str] = &[
     "volume.set",
     "volume.up",
 ];
-/// A sentence with one of these asks or wonders; it is no order heard in part.
+/// A sentence with one of these asks, wonders or points at something said before; it is no order
+/// heard in part.
 const ASKING: &[&str] = &[
-    "mi", "mu", "ne", "neden", "niye", "nicin", "nasil", "kim", "nerede", "nereye", "hangi",
+    "mi", "mu", "ne", "neden", "niye", "nicin", "nasil", "kim", "nerede", "nereye", "hangi", "onu",
+    "bunu", "sunu",
 ];
-/// A heard word that says off or on, and what a guess then must not do: the opposite.
+/// A heard word, and what a guess then must not do: the opposite, or the same to another thing. A
+/// word of four letters or more also counts with an ending ("kapatır").
 const OPPOSITES: &[(&[&str], &[&str])] = &[
     (
-        &["kapa", "kapat", "sondur"],
-        &["app.open", "bluetooth.on", "light.on", "wifi.on"],
+        &["kapa", "sondur"],
+        &[
+            "app.open",
+            "bluetooth.on",
+            "light.on",
+            "media.play",
+            "mode.game",
+            "mode.music",
+            "mode.screen",
+            "spotify.play",
+            "spotify.playlist",
+            "wifi.on",
+        ],
     ),
-    (&["ac", "yak"], &["light.off", "mode.off"]),
+    (
+        &["ac", "acin", "acsana", "yak", "yaksana"],
+        &[
+            "light.down",
+            "light.off",
+            "media.pause",
+            "mode.off",
+            "screen.down",
+            "volume.down",
+        ],
+    ),
+    (
+        &["artir", "arttir", "yukselt", "cogalt"],
+        &["light.down", "screen.down", "volume.down"],
+    ),
+    (
+        &["azalt", "kis", "kissana", "dusur", "indir", "alcalt"],
+        &["light.up", "screen.up", "volume.up"],
+    ),
+    (
+        &["durdur", "duraklat", "beklet", "bitir"],
+        &["media.play", "mode.game", "mode.music", "mode.screen"],
+    ),
+    (&["baslat"], &["media.pause", "mode.off"]),
+    (&["sonraki", "siradaki"], &["media.prev"]),
+    (&["onceki"], &["media.next"]),
+    (
+        &["ses", "sesi"],
+        &[
+            "light.brightness",
+            "light.color",
+            "light.down",
+            "light.off",
+            "light.on",
+            "light.up",
+            "screen.brightness",
+            "screen.down",
+            "screen.up",
+        ],
+    ),
+    (
+        &["isik", "isig", "lamba", "parlak"],
+        &["volume.down", "volume.set", "volume.up"],
+    ),
 ];
 /// A longer sentence is talk, not a short order heard wrongly.
 const MAX_WORDS: usize = 12;
@@ -48,6 +105,8 @@ const MAX_TRIED: usize = 40;
 /// How far a candidate may be, a heard sound: to be asked before a model is tried, and at all.
 const STRONG: f32 = 0.13;
 const WEAK: f32 = 0.2;
+/// How far an app's or a scene's name may be from where it was heard, a sound of the name.
+const NAMED: f32 = 0.2;
 /// What a lost beginning or end costs.
 const CUT: f32 = 0.4;
 /// The part of a candidate that must have been heard, and the fewest sounds.
@@ -131,6 +190,24 @@ fn guessable(intent: &str) -> bool {
     REPAIRABLE.contains(&intent) || ALSO_GUESSED.contains(&intent)
 }
 
+/// What the verbs heard in `input` rule out.
+fn against(input: &str) -> Vec<&'static str> {
+    let words: Vec<String> = text::words(input, false)
+        .iter()
+        .map(|w| text::fold(w))
+        .collect();
+    let heard = |verb: &str| {
+        words
+            .iter()
+            .any(|w| w == verb || verb.len() >= 4 && w.starts_with(verb))
+    };
+    OPPOSITES
+        .iter()
+        .filter(|(verbs, _)| verbs.iter().any(|verb| heard(verb)))
+        .flat_map(|(_, against)| against.iter().copied())
+        .collect()
+}
+
 fn color_name(color: [u8; 3]) -> Option<&'static str> {
     slots::COLORS.iter().find(|c| c.1 == color).map(|c| c.0)
 }
@@ -151,7 +228,7 @@ impl Intents {
         let (words, against) = (said.words, said.against);
         let mut heard = Heard::new(said.sounds);
         let h = heard.len();
-        let mut weigh = |candidate: &[char], sentence: &dyn Fn() -> String| {
+        let mut weigh = |heard: &mut Heard, candidate: &[char], sentence: &dyn Fn() -> String| {
             let c = candidate.len();
             // Too little of it was heard, or too much was said beside it.
             if (h as f32) < HEARD * c as f32 || h.saturating_sub(c) as f32 * 0.5 > WEAK * h as f32 {
@@ -195,23 +272,37 @@ impl Intents {
                         .unwrap_or_default();
                     values.sort_unstable();
                     values.dedup();
-                    values.into_iter().map(|v| (v, form(v))).collect()
+                    // A name nobody said is not made up: "uygulamasını aç" is not the calculator.
+                    values
+                        .into_iter()
+                        .map(|v| (v, form(v)))
+                        .filter(|v| heard.holds(&v.1, NAMED))
+                        .collect()
                 });
                 ("{query}", values)
             } else {
-                weigh(&known.before, &|| phrase.clone());
+                weigh(&mut heard, &known.before, &|| phrase.clone());
                 continue;
             };
             for (value, sounds) in values {
                 known.fill(sounds, &mut filled);
-                weigh(&filled, &|| phrase.replace(slot, value));
+                weigh(&mut heard, &filled, &|| phrase.replace(slot, value));
             }
         }
+        // Making the sounds of the whole history anew cost as much as the table. Only those of
+        // this history are kept, so a forgotten sentence goes with the next guess.
+        let mut recalled = self.recalled.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut kept = HashMap::with_capacity(history.len());
         for (sentence, _) in history {
-            if sentence.len() <= MAX_INPUT {
-                weigh(&form(sentence), &|| sentence.clone());
+            if sentence.len() > MAX_INPUT {
+                continue;
             }
+            let sounds = recalled.remove(sentence).unwrap_or_else(|| form(sentence));
+            weigh(&mut heard, &sounds, &|| sentence.clone());
+            kept.insert(sentence.clone(), sounds);
         }
+        *recalled = kept;
+        drop(recalled);
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut out: Vec<Guess> = Vec::new();
         for (_, far, sentence) in near.into_iter().take(MAX_TRIED) {
@@ -249,7 +340,10 @@ impl Intents {
         if also.is_empty() || self.said_for_guess(input).is_none() {
             return out;
         }
-        let other = self.guesses(also, history);
+        let mut other = self.guesses(also, history);
+        // The verb of the first hearing holds for the second one too.
+        let against = against(input);
+        other.retain(|g| !against.contains(&g.found.intent.as_str()));
         let same = |a: &Guess, b: &Guess| {
             a.found.intent == b.found.intent && a.found.slots == b.found.slots
         };
@@ -272,6 +366,12 @@ impl Intents {
         text::words(input, false).iter().any(|word| {
             let folded = text::collapse(&text::fold_str(word));
             self.is_negative(&folded)
+                // "kapama", "açmayın": verbs the table's roots do not cover.
+                || OPPOSITES.iter().flat_map(|o| o.0).any(|verb| {
+                    folded.strip_prefix(verb).is_some_and(|rest| {
+                        ["ma", "me", "mi", "my"].iter().any(|m| rest.starts_with(m))
+                    })
+                })
                 || ["m", "ma", "me"].iter().any(|end| {
                     folded.strip_suffix(end).is_some_and(|verb| {
                         verb.len() > 1
@@ -324,7 +424,7 @@ impl Intents {
                 .join(" ")
         });
         let color = match found.get("color") {
-            Some(crate::Slot::Color(c)) => Some(*c),
+            Some(Slot::Color(c)) => Some(*c),
             _ => None,
         };
         let sounds = form(input);
@@ -332,17 +432,29 @@ impl Intents {
         if sounds.len() < MIN_HEARD || matches!(&keys[..], [one] if self.roots.contains(one)) {
             return None;
         }
-        let against = OPPOSITES
-            .iter()
-            .filter(|(verbs, _)| raw.iter().any(|w| verbs.contains(&text::fold(w).as_str())))
-            .flat_map(|(_, against)| against.iter().copied())
-            .collect();
         Some(Said {
-            against,
+            against: against(input),
             sounds,
             words: keys.len(),
             color,
             level,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_table_phrase_is_ruled_out_by_its_own_verb() {
+        let intents = Intents::builtin();
+        for (phrase, entry) in &intents.written {
+            let intent = intents.entries[*entry as usize].intent.as_str();
+            assert!(
+                !guessable(intent) || !against(phrase).contains(&intent),
+                "{phrase} [{intent}]"
+            );
+        }
     }
 }
