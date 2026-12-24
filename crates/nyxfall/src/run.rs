@@ -13,7 +13,7 @@ use crate::instant::{self, Command};
 use crate::overlay::{self, Overlay};
 use crate::screen;
 use crate::server::Server;
-use crate::settle::{Settling, Signature, Streak};
+use crate::settle::{SAME_POINT, Settling, Signature, Streak};
 
 /// The longest wait for one answer.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -255,7 +255,11 @@ pub fn run(
             continue;
         }
         let (step, item) = match crate::action::parse_listed(&reply, &frame, lines.len()) {
-            Ok(Answer::Step(step)) => (step, None),
+            Ok(Answer::Step(step)) => {
+                let centres = items[..lines.len()].iter().map(Item::centre);
+                let meant = point(&step).and_then(|at| listed_at(centres, at));
+                (step, meant.map(|i| &items[i]))
+            }
             Ok(Answer::Pick(i)) => {
                 let (x, y) = items[i].centre();
                 (Step::Click { x, y }, Some(&items[i]))
@@ -621,6 +625,17 @@ fn controls(uia: &Uia, owner: Option<u32>) -> Vec<Item> {
     guard::foreground_root()
         .filter(|window| guard::allowed(*window, owner).is_ok())
         .map_or_else(Vec::new, |window| uia.list(window))
+}
+
+/// The listed control whose middle a click at `at` was given: Holo2 mostly copies the place from
+/// the list instead of picking the number, and such a click is read again before it too.
+fn listed_at(centres: impl Iterator<Item = (i32, i32)>, at: (i32, i32)) -> Option<usize> {
+    centres
+        .map(|(x, y)| (x - at.0).abs().max((y - at.1).abs()))
+        .enumerate()
+        .filter(|(_, far)| *far <= SAME_POINT)
+        .min_by_key(|(_, far)| *far)
+        .map(|(i, _)| i)
 }
 
 /// Points a click at where its listed control is now; false, with a note for the model, when a
@@ -1071,6 +1086,16 @@ mod tests {
             told(Some(&white)),
             "Yapıldı, ama ekranda bir şey değişmedi."
         );
+    }
+
+    #[test]
+    fn a_click_on_the_middle_of_a_listed_control_is_meant_for_it() {
+        let at = |x, y| listed_at([(100, 100), (108, 100), (500, 40)].into_iter(), (x, y));
+        assert_eq!(at(101, 98), Some(0));
+        assert_eq!(at(105, 100), Some(1), "the nearer one");
+        assert_eq!(at(506, 46), Some(2));
+        assert_eq!(at(507, 40), None);
+        assert_eq!(listed_at(std::iter::empty(), (0, 0)), None);
     }
 
     #[test]
