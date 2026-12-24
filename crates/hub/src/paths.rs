@@ -14,7 +14,8 @@ use nyx_paths::{Finder, Found, Hit, MAX_ROOTS, New, Opened, Want};
 
 use crate::{command::Action, extract};
 
-const NO_ROOTS: &str = "Dosya komutları için Ayarlar'dan bir klasör ekle.";
+pub(crate) const NO_ROOTS: &str = "Dosya komutları için Ayarlar'dan bir klasör ekle.";
+const NOT_CHOSEN: &str = "Bu klasör artık ekli değil.";
 /// Said when nothing was found in folders too big to read whole.
 const PARTLY: &str = "Klasör çok büyük, yalnızca bir kısmını arayabildim; bulamadım.";
 /// What a task hears instead of the question.
@@ -375,7 +376,7 @@ fn still_chosen(hit: &Hit) -> Result<(), String> {
     if with_finder(|f| f.has(&hit.root))? {
         Ok(())
     } else {
-        Err("Bu klasör artık ekli değil.".into())
+        Err(NOT_CHOSEN.into())
     }
 }
 
@@ -402,6 +403,22 @@ pub fn text_file(said: &str, sure: bool) -> Result<Found, String> {
 pub fn read(hit: &Hit, cancel: &AtomicBool) -> Result<nyx_paths::Text, String> {
     still_chosen(hit)?;
     nyx_paths::read(hit, |kind, bytes| extract::text(kind, bytes, cancel))
+}
+
+/// Opens the folder `hit` lies in, if its chosen folder still is one. Reads the disk, so never on
+/// the main thread.
+pub fn show_folder(hit: &Hit) -> Result<(), String> {
+    if !roots()
+        .iter()
+        .any(|root| nyx_kubra::root::inside(root, &hit.root))
+    {
+        return Err(NOT_CHOSEN.into());
+    }
+    let folder = match nyx_paths::open(hit)? {
+        Opened::Entry(path) => path.parent().map(Path::to_owned),
+        Opened::Folder(path) => Some(path),
+    };
+    explore(&folder.ok_or("Bu yol kabul edilmez.")?)
 }
 
 /// The candidates the command of `ticket` ended with, once.

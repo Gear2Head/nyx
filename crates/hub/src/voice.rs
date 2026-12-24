@@ -1383,6 +1383,9 @@ fn take(text: &str, by: Trigger, chat: bool) {
     if song::asked(text) {
         return song::name(text);
     }
+    if errand(text) {
+        return;
+    }
     // "… ingilizceye çevir" stays on this PC; before the rules, as what is translated may read as one.
     if let Some(wish) = nyx_talk::translation(text) {
         return translate(text, wish, last);
@@ -1392,6 +1395,26 @@ fn take(text: &str, by: Trigger, chat: bool) {
         return read(ask, text);
     }
     others(text, by);
+}
+
+/// Whether `text` asks for something only the user's own words start, never a routine, a timer or
+/// a model.
+fn errands(text: &str) -> bool {
+    crate::twins::asked(text)
+}
+
+/// Does what [`errands`] knows. Neither the sentence nor what comes of it is logged, remembered or
+/// handed to a model.
+fn errand(text: &str) -> bool {
+    let Some(answer) = crate::twins::heard(text) else {
+        return false;
+    };
+    outdate();
+    match answer {
+        Ok(line) => show(NyxState::Happy, &line, true),
+        Err(why) => show(NyxState::Error, &why, true),
+    }
+    true
 }
 
 /// [`take`] for a sentence that asks for no translation and no file's text.
@@ -1910,7 +1933,8 @@ fn go_on(text: &str) {
         || talk::tells(text)
         || nyx_talk::translation(text).is_some()
         || document::meant(text)
-        || song::asked(text);
+        || song::asked(text)
+        || errands(text);
     if named.is_none() && !clear && !wanted && !routine {
         return show(NyxState::Idle, "", false);
     }
@@ -1965,6 +1989,7 @@ fn in_window(text: &str) -> bool {
         || crate::screen::question(text)
         || document::meant(text)
         || song::asked(text)
+        || errands(text)
         || agenda::parse(text).is_some_and(|wish| wish.sure())
     {
         show(NyxState::Error, NEEDS_NAME, true);
@@ -2275,6 +2300,7 @@ fn whole(text: &str) -> bool {
         || crate::watch::parse(text).is_some()
         || crate::check::parse(text).is_some()
         || song::asked(text)
+        || errands(text)
         || agenda::whole(text)
 }
 
@@ -3073,6 +3099,7 @@ fn orders(text: &str) -> bool {
         || nyx_talk::translation(text).is_some()
         || document::meant(text)
         || song::asked(text)
+        || errands(text)
         || site::heard(text, &sites()).is_some()
         || paths::heard(text).is_some()
 }
@@ -3213,6 +3240,7 @@ fn follow_up(text: &str) {
     if nyx_talk::translation(text).is_some()
         || crate::screen::question(text)
         || song::asked(text)
+        || errands(text)
         || file.as_ref().is_some_and(document::Ask::sure)
     {
         end_dialog();
@@ -6388,6 +6416,39 @@ pub(crate) mod tests {
         assert!(commands_log::recorded().is_empty());
         crate::screen::run_for_test(false);
         reset();
+    }
+
+    const ERRANDS: &[&str] = &["kopya dosyaları bul", "aynı dosyaları bul"];
+
+    #[test]
+    fn only_the_users_own_sentence_starts_an_errand() {
+        reset();
+        gate::held();
+        for text in ERRANDS {
+            // Neither the rules, which timers, routines and models go by, nor a routine know it.
+            assert!(rules(text).1.is_none(), "{text}");
+            let add = |phrase, commands| routines::add(&mut Vec::new(), phrase, commands);
+            assert!(add("temizlik vakti", text).is_err(), "{text}");
+            assert!(add(text, "ışığı aç").is_err(), "{text}");
+            run_timed(text);
+            assert!(gate::held().is_empty(), "{text}");
+            // A TV may say it while she listens on after an answer.
+            with(|s| s.window = Some(true));
+            assert!(in_window(text), "{text}");
+            assert_eq!(last_line(), NEEDS_NAME, "{text}");
+            assert!(gate::held().is_empty(), "{text}");
+            reset();
+            assert!(whole(text), "{text}");
+            commands_log::recorded();
+            assert!(typed(text, false).is_ok());
+            assert!(!last_line().is_empty(), "{text}");
+            assert!(commands_log::recorded().is_empty(), "{text}");
+            assert!(with(|s| s.guess.is_none() && s.last.is_none()), "{text}");
+            gate::held();
+            reset();
+        }
+        assert!(cloud::sent().is_empty());
+        assert_eq!(talk::tests::run_jobs(), 0);
     }
 
     #[test]

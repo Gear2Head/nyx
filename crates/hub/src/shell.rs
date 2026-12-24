@@ -282,6 +282,7 @@ fn bind(window: &AppWindow) {
             show_folders(&window.global::<Hub>(), &note);
         }
     });
+    crate::twins::bind(&hub);
     show_routines(&hub, "");
     let weak = window.as_weak();
     hub.on_add_routine(move |phrase, commands| {
@@ -554,6 +555,13 @@ fn show_check(window: &AppWindow) {
     }
 }
 
+/// The search for copies began, ended or was forgotten; the Asistan page shows it.
+pub fn twins_changed() {
+    if let Some(window) = window() {
+        crate::twins::fill(&window.global::<Hub>());
+    }
+}
+
 /// The clipboard's state changed; the Pano page shows it if the window is open.
 pub fn clip_changed() {
     if let Some(window) = window() {
@@ -700,6 +708,7 @@ fn keep_folders(folders: Vec<std::path::PathBuf>) -> Result<(), String> {
     island::write(|prefs| prefs.folders = folders.clone())
         .map_err(|e| format!("Klasörler kaydedilemedi ({e}), değişiklik yapılmadı."))?;
     crate::paths::set_roots(folders);
+    crate::twins::forget();
     Ok(())
 }
 

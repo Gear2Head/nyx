@@ -33,6 +33,7 @@ mod system;
 mod talk;
 mod timer;
 mod tray;
+mod twins;
 mod voice;
 mod watch;
 mod weather;
@@ -118,6 +119,7 @@ fn run(options: &Options) -> Result<(), String> {
     screen::end();
     bar::close();
     voice::stop();
+    twins::forget();
     memory::stop();
     agenda::stop();
     speech::end();

@@ -26,6 +26,12 @@ export struct RoutineRow {
     commands: string,
 }
 
+// A file that others hold the same as; `head` tells of its group on the first one.
+export struct TwinRow {
+    head: string,
+    path: string,
+}
+
 // A server of the user's own tools; `missing` names the variable whose secret is not kept yet.
 export struct ToolRow {
     name: string,
@@ -170,6 +176,14 @@ export global Hub {
     // The folders spoken file commands may use, and why the last change was refused.
     in property <[string]> folders;
     in property <string> folders-note;
+    // The files that hold the same as others, group by group, and what the search came to.
+    in property <[TwinRow]> twins;
+    in property <string> twins-note;
+    in property <bool> twins-busy;
+    // Starts the search, or ends the one under way.
+    callback find-twins();
+    // The row whose folder is opened.
+    callback show-twin(int);
     // Answers whether the folder was added.
     callback add-folder(string) -> bool;
     callback remove-folder(string);
@@ -523,6 +537,32 @@ component AssistantPage inherits Page {
         Rectangle { horizontal-stretch: 1; }
     }
     if Hub.folders-note != "": Body { text: Hub.folders-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    HorizontalLayout {
+        padding-top: 12px;
+        spacing: 12px;
+        Body { text: "Kopya dosyalar"; vertical-alignment: center; }
+        Rectangle { horizontal-stretch: 1; }
+        Btn {
+            text: Hub.twins-busy ? "Aramayı durdur" : "Kopyaları bul";
+            label: Hub.twins-busy ? "Kopya aramasını durdur" : "Bu klasörlerde kopya dosyaları bul";
+            clicked => { Hub.find-twins(); }
+        }
+    }
+    Note { text: "\"kopya dosyaları bul\" ya da \"indirilenlerde kopya var mı\" diyerek de aranır. İçeriği birebir aynı dosyalar yalnızca listelenir; Nyx hiçbirini silmez ya da taşımaz. 1 MB'tan küçük ve yalnızca bulutta duran dosyalara bakılmaz; oyun açılınca arama durur."; }
+    if Hub.twins-note != "": Body { text: Hub.twins-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    if Hub.twins.length > 0: VerticalLayout {
+        spacing: 4px;
+        accessible-role: list;
+        accessible-label: "Kopya dosyalar";
+        for row[index] in Hub.twins: VerticalLayout {
+            if row.head != "": Body { text: row.head; accessible-role: text; accessible-label: self.text; }
+            HorizontalLayout {
+                spacing: 12px;
+                Body { text: row.path; color: Theme.quiet; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; accessible-role: text; accessible-label: self.text; }
+                Btn { text: "Klasörde göster"; label: "\{row.path} dosyasını klasöründe göster"; clicked => { Hub.show-twin(index); } }
+            }
+        }
+    }
     Title { text: "Rutinler"; }
     Note { text: "Kendi sözün, yazdığın komutları sırayla yapar. Yalnızca söz aynen söylenince çalışır. Komutları virgülle ya da \"ve\" ile ayır; en çok 6 komut."; }
     if Hub.routines.length == 0: Note { text: "Henüz rutin yok. Örneğin \"çıkıyorum\" deyince \"ışığı kapat, müziği durdur\"."; }

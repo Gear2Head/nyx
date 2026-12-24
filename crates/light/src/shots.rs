@@ -403,7 +403,7 @@ fn every_page_is_drawn() {
 fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
     use slint::{ModelRc, SharedString, VecModel};
 
-    use crate::ui::{LogRow, RoutineRow};
+    use crate::ui::{LogRow, RoutineRow, TwinRow};
 
     let h = hub.global::<Hub>();
     let fill = |full: bool| {
@@ -487,6 +487,41 @@ fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
             }
             .into(),
         );
+        let folders: Vec<SharedString> = if full {
+            vec![r"C:\Users\ben\Downloads".into(), r"C:\Projects".into()]
+        } else {
+            Vec::new()
+        };
+        h.set_folders(ModelRc::new(VecModel::from(folders)));
+        let twins: Vec<TwinRow> = if full {
+            [
+                (
+                    "2 kopya, her biri 1,4 GB",
+                    r"Downloads\Tatil 2025\Kapadokya balon videosu, uzun ve kesilmemiş hali (yedek kopyanın kopyası).mp4",
+                ),
+                ("", r"Projects\video\balon.mp4"),
+                ("3 kopya, her biri 12 MB", r"Downloads\fatura.pdf"),
+                ("", r"Downloads\fatura (1).pdf"),
+                ("", r"Downloads\fatura (2).pdf"),
+            ]
+            .map(|(head, path)| TwinRow {
+                head: head.into(),
+                path: path.into(),
+            })
+            .to_vec()
+        } else {
+            Vec::new()
+        };
+        h.set_twins(ModelRc::new(VecModel::from(twins)));
+        h.set_twins_busy(!full);
+        h.set_twins_note(
+            if full {
+                "2 grup kopya buldum, birer tane kalsa 1,4 GB yer açılır; en çok yeri 2 kopyayla «balon.mp4» kaplıyor. 1 MB'tan küçüklere bakmadım."
+            } else {
+                "Kopya dosyaları arıyorum, bitince söylerim."
+            }
+            .into(),
+        );
         h.set_spotify_connected(full);
         h.set_spotify_status(if full { "Bağlı." } else { "Bağlı değil." }.into());
         let lists: Vec<SharedString> = if full {
@@ -509,6 +544,11 @@ fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
             h.set_page(page);
             camera.save(&format!("{name}-{state}-{theme}"));
         }
+        // The folders and what was found in them lie further down.
+        h.set_page(2);
+        camera.size(1080, 3200);
+        camera.save(&format!("asistan-uzun-{state}-{theme}"));
+        camera.size(1080, 1400);
     }
 }
 
