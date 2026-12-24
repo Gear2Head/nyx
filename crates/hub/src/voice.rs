@@ -207,6 +207,8 @@ struct Speech {
     intents: Option<Intents>,
     /// The user's names for whisper, shared with the engine; see [`hint_names`].
     hint: NameHint,
+    /// The line shown last.
+    pill: String,
     /// Whether [`hint_names`] fills the hint. Nothing turns it on yet: with the names, whisper put
     /// "Wi-Fi'yi aç" as "Işı, aç", which turned the light on.
     hinting: bool,
@@ -978,6 +980,7 @@ fn heard(generation: u64, event: Event) {
             }
             if with(|s| std::mem::take(&mut s.kubra)) {
                 island::said(&text);
+                song::forget();
                 crate::kubra::request(&text);
             } else {
                 respond(&text, by);
@@ -1097,6 +1100,7 @@ pub(crate) fn typed(text: &str, screen: bool) -> Result<(), &'static str> {
         crate::plan::cancel();
         routines::stop();
         song::cancel();
+        song::forget();
         with(|s| s.window = None);
         island::said(text);
         crate::screen::typed(text);
@@ -1263,7 +1267,8 @@ fn take(text: &str, by: Trigger, chat: bool) {
     // Before the rules, which know "çal" as going on with what is paused.
     if let Some((action, reply)) = song {
         memory::episode(Role::User, text);
-        ran(text, &action);
+        // Without the action, which holds the title and artist from the internet.
+        commands_log::record(text, Tier::Rule, &[]);
         return act(action, reply);
     }
     if song::asked(text) {
@@ -3082,6 +3087,7 @@ pub(crate) fn busy() -> bool {
             || s.dialog.is_some()
             || s.mood.is_some() && !s.task
     }) || crate::speech::speaking()
+        || song::searching()
         || crate::kubra::wants_speech()
         || approving()
 }
@@ -3092,9 +3098,12 @@ pub(crate) fn approving() -> bool {
     island::asking() || crate::screen::asked().is_some()
 }
 
-/// Whether a result stands in the pill or is still being said.
+/// Whether a result stands in the pill or is still being said, or a song is searched for, whose
+/// notice is to be read and whose recording nothing may be said into.
 pub(crate) fn telling() -> bool {
-    matches!(mood(), Some(NyxState::Happy | NyxState::Error)) || crate::speech::speaking()
+    matches!(mood(), Some(NyxState::Happy | NyxState::Error))
+        || crate::speech::speaking()
+        || song::searching()
 }
 
 /// Shows a timer's result, after the listen under way and its answer, so her voice is not taken
@@ -3306,8 +3315,10 @@ pub(crate) fn task_line(line: &str, ordered: bool) {
 /// Shows `state` and `line` on the island; `timed` returns to idle after [`SHOW`],
 /// or once a long line was written out and read.
 pub(crate) fn show(state: NyxState, line: &str, timed: bool) {
-    // An approval sheet hides the pill: what no voice says there waits for the sheet to go.
-    if timed && !line.is_empty() && !crate::speech::able() && approving() {
+    // An approval sheet hides the pill: what no voice says there waits for the sheet to go. The
+    // recording of a song would hear any line.
+    let hidden = !crate::speech::able() && approving();
+    if timed && !line.is_empty() && (hidden || song::searching()) {
         return timed_result(state, line.to_owned());
     }
     put(state, line, timed);
@@ -3324,6 +3335,7 @@ fn put(state: NyxState, line: &str, timed: bool) {
     with(|s| {
         s.mood = (state != NyxState::Idle).then_some(state);
         s.task = false;
+        line.clone_into(&mut s.pill);
         s.standing = (timed && state != NyxState::Idle).then(|| (state, line.to_owned()));
     });
     island::voice(state, line);
@@ -3609,7 +3621,7 @@ pub(crate) mod tests {
         with(|s| *s = Speech::default());
     }
 
-    fn said(text: &str) -> Event {
+    pub(super) fn said(text: &str) -> Event {
         Event::Utterance {
             text: text.into(),
             by: nyx_voice::Trigger::Wake,

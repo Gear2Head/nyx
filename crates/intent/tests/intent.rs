@@ -835,6 +835,19 @@ fn a_name_written_by_ear_is_put_right() {
             "{said}"
         );
     }
+    // An ending is not broken because it is no plain case.
+    for said in [
+        "Spotify'daki",
+        "Discord'um",
+        "Discord'umdan",
+        "Steam'imiz",
+        "Chrome'dakini",
+    ] {
+        assert!(!nyx_intent::glued(said), "{said}");
+    }
+    for said in ["Spotify'açi", "YouTube'daç", "Google'ıç", "Steam'dat"] {
+        assert!(nyx_intent::glued(said), "{said}");
+    }
     // The verb is broken as well, so it may have been another name or another wish.
     for said in ["YouTube'daç.", "YouTube'dç", "YouTube'daaç", "YouTube'taç"] {
         assert_eq!(t().match_text(said), None, "{said}");

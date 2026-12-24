@@ -12,6 +12,8 @@ use super::*;
 const LISTENING: &str = "Şarkıyı dinliyorum…";
 const TOLD: &str = "Şarkıyı tanımak için sesin kısa bir izi Shazam'ın sunucularına gider, ses \
 gitmez. İstemezsen Asistan sayfasından kapat.";
+const UNTOLD: &str = "Şarkıyı aramadım: önce ekranda görmen gereken bir not var. Nyx adasını ya da \
+sesli yanıtı açıp yeniden sor.";
 const OFF: &str = "Şarkı tanıma kapalı; Asistan sayfasından açabilirsin.";
 /// How long "onu çal" means the song just named.
 const FRESH: Duration = Duration::from_secs(60);
@@ -28,6 +30,8 @@ thread_local! {
     static STOP: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
     /// What to search Spotify for when the user wants the song just named.
     static FOUND: RefCell<Option<(String, Instant)>> = const { RefCell::new(None) };
+    /// [`TOLD`] is being told.
+    static NOTICE: Cell<bool> = const { Cell::new(false) };
     /// Waits for [`TOLD`] to be heard or read.
     static FIRST: Timer = Timer::default();
 }
@@ -40,6 +44,16 @@ pub(super) fn start(on: bool, warned: bool) {
 
 pub fn on() -> bool {
     ON.get()
+}
+
+/// Whether a search or the notice before it is under way.
+pub(crate) fn searching() -> bool {
+    STOP.with_borrow(Option::is_some) || NOTICE.get()
+}
+
+/// The user went on to something else than the song just named.
+pub(super) fn forget() {
+    FOUND.take();
 }
 
 /// Turns the recognition on or off and keeps the choice.
@@ -129,30 +143,15 @@ pub(super) fn wanted(text: &str) -> Option<(Action, String)> {
 
 /// Whether `text` only says to open or play what was just named.
 fn plays(text: &str) -> bool {
-    const VERBS: &[&str] = &[
-        "ac", "acar", "acsana", "cal", "calar", "calsana", "oynat", "dinlet",
-    ];
-    const FILLER: &[&str] = &[
-        "spotifyda",
-        "spotifydan",
-        "onu",
-        "bunu",
-        "sunu",
-        "sarkiyi",
-        "bu",
-        "o",
-        "lutfen",
-        "hadi",
-        "simdi",
-        "bana",
-        "misin",
-    ];
+    const PLAY: &[&str] = &["cal", "calar", "calsana", "oynat", "dinlet"];
+    /// Anything can be opened, so these need an [`IT`].
+    const OPEN: &[&str] = &["ac", "acar", "acsana"];
+    const IT: &[&str] = &["spotifyda", "spotifydan", "onu", "bunu", "sunu", "sarkiyi"];
+    const FILLER: &[&str] = &["bu", "o", "lutfen", "hadi", "simdi", "bana", "misin"];
     let words = words(text);
-    let verbs = words.iter().filter(|w| VERBS.contains(&w.as_str())).count();
-    verbs == 1
-        && words
-            .iter()
-            .all(|w| VERBS.contains(&w.as_str()) || FILLER.contains(&w.as_str()))
+    let count = |list: &[&str]| words.iter().filter(|w| list.contains(&w.as_str())).count();
+    let (play, open, it) = (count(PLAY), count(OPEN), count(IT));
+    play + open == 1 && (open == 0 || it > 0) && play + open + it + count(FILLER) == words.len()
 }
 
 /// Answers `text`, which [`asked`] which song plays.
@@ -167,37 +166,66 @@ pub(super) fn name(text: &str) {
     if !on() {
         return show(NyxState::Error, OFF, true);
     }
-    if WARNED.replace(true) {
+    if WARNED.get() {
         return listen(ticket);
     }
-    if let Err(e) = island::write(|prefs| prefs.song_told = true) {
-        // It is only told once more after the next start.
-        noted(format!("Şarkı tanıma notu kaydedilemedi: {e}"));
-    }
     show(NyxState::Thinking, TOLD, false);
-    if crate::speech::able() {
-        crate::speech::say(TOLD);
-        wait(ticket, 0, None);
-    } else {
-        FIRST.with(|t| {
-            t.start(TimerMode::SingleShot, island::reading(TOLD), move || {
-                listen(ticket);
+    crate::speech::say(TOLD);
+    NOTICE.set(true);
+    wait(ticket, crate::speech::line(), 0, None, 0);
+}
+
+/// Listens once [`TOLD`] was heard, which would else be recorded with the song, or stood where it
+/// can be read for `seen` ticks, long enough. Until then nothing counts as told and nothing leaves
+/// the PC.
+fn wait(ticket: u64, line: Option<u64>, ticks: u32, mut quiet: Option<u32>, seen: u32) {
+    if with(|s| s.ticket) != ticket {
+        NOTICE.set(false);
+        return;
+    }
+    let (able, speaking) = (crate::speech::able(), crate::speech::speaking());
+    let over = question_over(able, speaking, &mut quiet, ticks);
+    let heard = able && !speaking && line.is_some_and(crate::speech::heard);
+    let seen = if visible() { seen + 1 } else { 0 };
+    match told(over, heard, seen) {
+        None => FIRST.with(|t| {
+            t.start(TimerMode::SingleShot, SPEECH_TICK, move || {
+                wait(ticket, line, ticks + 1, quiet, seen);
             });
-        });
+        }),
+        Some(true) => {
+            NOTICE.set(false);
+            WARNED.set(true);
+            if let Err(e) = island::write(|prefs| prefs.song_told = true) {
+                // It is only told once more after the next start.
+                noted(format!("Şarkı tanıma notu kaydedilemedi: {e}"));
+            }
+            listen(ticket);
+        }
+        Some(false) => {
+            NOTICE.set(false);
+            show(NyxState::Error, UNTOLD, true);
+        }
     }
 }
 
-/// Listens once [`TOLD`] was said, which would else be heard with the song.
-fn wait(ticket: u64, ticks: u32, mut quiet: Option<u32>) {
-    let speaking = crate::speech::speaking();
-    if question_over(crate::speech::able(), speaking, &mut quiet, ticks) {
-        return listen(ticket);
+/// Whether [`TOLD`] reached the user by now, `None` while it still may: its voice is `over` and was
+/// `heard`, or it can be read since `seen` ticks.
+fn told(over: bool, heard: bool, seen: u32) -> Option<bool> {
+    match (over, heard, seen) {
+        (false, ..) => None,
+        (true, true, _) => Some(true),
+        (true, false, 0) => Some(false),
+        _ => (SPEECH_TICK * seen >= island::reading(TOLD)).then_some(true),
     }
-    FIRST.with(|t| {
-        t.start(TimerMode::SingleShot, SPEECH_TICK, move || {
-            wait(ticket, ticks + 1, quiet);
-        });
-    });
+}
+
+/// Whether [`TOLD`] stands where the user can read it.
+fn visible() -> bool {
+    with(|s| s.pill == TOLD)
+        && !approving()
+        && !island::covered_now()
+        && (island::enabled() || crate::bar::shows())
 }
 
 /// Has the sound of the PC recognised on a thread. Nothing is said meanwhile, as she would hear
@@ -246,11 +274,8 @@ fn search(
 
 /// Ends the search under way, or the wait before it, without a word; whether there was one.
 pub(super) fn cancel() -> bool {
-    let waits = FIRST.with(|t| {
-        let waits = t.running();
-        t.stop();
-        waits
-    });
+    FIRST.with(Timer::stop);
+    let waits = NOTICE.replace(false);
     let Some(stop) = STOP.take() else {
         return waits;
     };
@@ -311,6 +336,7 @@ mod tests {
         cancel();
         FOUND.take();
         commands_log::recorded();
+        commands_log::written();
         gate::ran();
         gate::held();
         shown();
@@ -439,10 +465,23 @@ mod tests {
             );
         }
         // The app itself, another song and a sentence in between.
-        for text in ["Spotify'ı aç", "Spotify'da Anason çal", "ışıkları aç"] {
+        type Say = fn(&str);
+        let others: [(&str, Say); 7] = [
+            ("Spotify'ı aç", |t| respond(t, Trigger::Wake)),
+            ("Spotify'da Anason çal", |t| respond(t, Trigger::Wake)),
+            ("ışıkları aç", |t| respond(t, Trigger::Wake)),
+            ("aç", |t| respond(t, Trigger::Wake)),
+            ("o aç", |t| respond(t, Trigger::Wake)),
+            ("not defterini aç", |t| typed(t, true).unwrap()),
+            ("rapor dosyasını sil", |t| {
+                with(|s| s.kubra = true);
+                heard(0, super::super::tests::said(t));
+            }),
+        ];
+        for (text, say) in others {
             fresh();
             told_now();
-            respond(text, Trigger::Wake);
+            say(text);
             respond("çal", Trigger::Wake);
             assert!(!gate::ran().contains(&action("Skapova Duman")), "{text}");
         }
@@ -453,6 +492,39 @@ mod tests {
                 .map(|at| ("Skapova".into(), at)),
         );
         assert_eq!(wanted("çal"), None, "too long ago");
+        fresh();
+    }
+
+    #[test]
+    fn the_command_log_gets_no_title_or_artist() {
+        fresh();
+        commands_log::teach(&[]);
+        told_now();
+        respond("onu çal", Trigger::Wake);
+        assert_eq!(gate::ran().len(), 1);
+        let written = commands_log::written().join("\n");
+        assert!(written.contains("onu çal"), "{written}");
+        assert!(written.contains(r#""actions":[]"#), "{written}");
+        assert!(!written.contains("Skapova") && !written.contains("Duman"));
+        commands_log::set_on(false);
+        fresh();
+    }
+
+    #[test]
+    fn what_ends_during_a_search_is_told_after_it() {
+        fresh();
+        respond("bu şarkı ne", Trigger::Wake);
+        shown();
+        // As Kübra and a screen task tell their end.
+        show(NyxState::Happy, "Kübra bitirdi.", true);
+        assert!(telling(), "a screen task holds its end and its lines too");
+        timed_result(NyxState::Happy, "Süre doldu.".into());
+        assert!(shown().is_empty());
+        done(ticket(), Ok(song()));
+        assert_eq!(shown(), ["Şarkı: Skapova, Duman."]);
+        show(NyxState::Idle, "", false);
+        say_held();
+        assert_eq!(last(), "Kübra bitirdi. Süre doldu.");
         fresh();
     }
 
@@ -547,13 +619,31 @@ mod tests {
     fn what_leaves_the_pc_is_told_once_before_the_first_search() {
         fresh();
         start(true, false);
+        // Neither a voice nor a place to read it.
         respond("bu şarkı ne", Trigger::Wake);
-        assert_eq!(last(), TOLD);
+        assert_eq!(shown(), [TOLD, UNTOLD]);
+        assert!(!searching() && !WARNED.get());
+        // Being said, then stopped: it was not told.
+        crate::speech::tests::mute(true);
+        for _ in 0..2 {
+            respond("bu şarkı ne", Trigger::Wake);
+            assert_eq!(last(), TOLD);
+            assert!(searching());
+            assert!(cancel(), "it can be stopped");
+            assert!(!WARNED.get());
+        }
         assert!(gate::held().is_empty(), "nothing listens yet");
-        assert!(cancel(), "and it can be stopped");
-        respond("bu şarkı ne", Trigger::Wake);
-        assert_eq!(last(), LISTENING);
         fresh();
+    }
+
+    #[test]
+    fn the_notice_counts_only_once_heard_or_long_enough_to_read() {
+        let long = (island::reading(TOLD).as_millis() / SPEECH_TICK.as_millis()) as u32 + 1;
+        assert_eq!(told(false, true, long), None, "still being said");
+        assert_eq!(told(true, true, 0), Some(true));
+        assert_eq!(told(true, false, 1), None);
+        assert_eq!(told(true, false, long), Some(true));
+        assert_eq!(told(true, false, 0), Some(false));
     }
 
     #[test]

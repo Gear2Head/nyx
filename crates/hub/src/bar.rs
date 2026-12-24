@@ -701,6 +701,15 @@ fn reveal() {
     place();
 }
 
+/// Whether the bar is open; one that stepped aside comes back, for a line that must be read there.
+pub fn shows() -> bool {
+    let open = window().is_some();
+    if open && with(|b| b.aside) {
+        reveal();
+    }
+    open
+}
+
 /// Moves the bar off the screen, unless it would take the keyboard along.
 fn step_aside() {
     if desk::bar() == Some(desk::front()) && !give_back() {

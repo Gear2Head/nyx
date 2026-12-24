@@ -133,6 +133,15 @@ thread_local! {
     /// Every sentence handed to [`record`] on this thread, so tests can see what reaches it.
     #[cfg(test)]
     static RECORDED: std::cell::RefCell<Vec<(String, Tier)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The lines for the file, as [`RECORDED`].
+    #[cfg(test)]
+    static WRITTEN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The lines [`record`] wrote on this thread, taken; none while the log is off.
+#[cfg(test)]
+pub fn written() -> Vec<String> {
+    WRITTEN.take()
 }
 
 /// The sentences handed to [`record`] on this thread, taken.
@@ -213,7 +222,10 @@ pub fn record(text: &str, tier: Tier, actions: &[Action]) {
     let text = taken.as_deref().unwrap_or(text);
     #[cfg(test)]
     RECORDED.with_borrow_mut(|seen| seen.push((text.to_owned(), tier)));
-    if let Some(line) = line(on(), false, text, tier, actions, now())
+    let line = line(on(), false, text, tier, actions, now());
+    #[cfg(test)]
+    WRITTEN.with_borrow_mut(|lines| lines.extend(line.clone()));
+    if let Some(line) = line
         && send(Job::Line(line))
     {
         crate::shell::command_logged();

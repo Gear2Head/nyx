@@ -124,11 +124,38 @@ const NEG_WORDS: &[&str] = &[
     "sakin", "degil", "asla", "hayir", "etme", "etmeyin", "etmesene",
 ];
 
-/// Whether `word`, a raw one of [`split`], ends as a name does: bare or with a case ending after its
+/// Endings a name takes besides [`CASE`]: whose it is, what it is like, a question and "is".
+const MORE: &[&str] = &[
+    "m", "im", "ım", "um", "üm", "n", "miz", "mız", "muz", "müz", "imiz", "ımız", "umuz", "ümüz",
+    "niz", "nız", "nuz", "nüz", "iniz", "ınız", "unuz", "ünüz", "li", "lı", "lu", "lü", "siz",
+    "sız", "suz", "süz", "lik", "lık", "luk", "lük", "ca", "ce", "mi", "mı", "mu", "mü", "dir",
+    "dır", "dur", "dür", "tir", "tır", "tur", "tür", "ydi", "ydı", "ydu", "ydü",
+];
+/// The longest run of endings looked at, in bytes: "'larımızdakilerden".
+const MAX_TAIL: usize = 24;
+
+/// Whether `word`, a raw one of [`split`], ends as a name does: bare or with endings after its
 /// apostrophe, unlike "youtube'daç".
 pub fn is_cased(word: &str) -> bool {
     word.split_once('\'')
-        .is_none_or(|(name, tail)| name.is_empty() || CASE.contains(&tail))
+        .is_none_or(|(name, tail)| name.is_empty() || tail.len() <= MAX_TAIL && endings(tail))
+}
+
+/// Whether `tail` is nothing but endings, one after another: "daki", "umdan".
+fn endings(tail: &str) -> bool {
+    // Every place an ending may stop, so a long tail is walked once.
+    let mut stops = vec![false; tail.len() + 1];
+    stops[0] = true;
+    for at in 0..tail.len() {
+        if stops[at] {
+            for end in CASE.iter().chain(MORE) {
+                if tail[at..].starts_with(end) {
+                    stops[at + end.len()] = true;
+                }
+            }
+        }
+    }
+    stops[tail.len()]
 }
 
 /// Words as (raw, command form). Raw keeps apostrophes (for query text); the command form drops
