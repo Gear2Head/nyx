@@ -189,7 +189,7 @@ pub fn environment() -> Result<(), String> {
 
 /// Whether the desktop receiving input is the user's normal one. Opening it fails on the UAC
 /// prompt's secure desktop, which counts as no.
-fn input_desktop_is_default() -> bool {
+pub fn input_desktop_is_default() -> bool {
     // SAFETY: the handle is closed once; the buffer's length is passed with it.
     unsafe {
         let Ok(desktop) = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS)
@@ -217,6 +217,17 @@ fn input_desktop_is_default() -> bool {
 pub struct Win {
     pub hwnd: HWND,
     pid: u32,
+}
+
+impl Win {
+    pub fn pid(self) -> u32 {
+        self.pid
+    }
+}
+
+/// The live top-level window `hwnd`, if it is still one of process `pid`.
+pub fn live(hwnd: HWND, pid: u32) -> Option<Win> {
+    win(hwnd).filter(|w| w.pid == pid)
 }
 
 fn win(hwnd: HWND) -> Option<Win> {
@@ -337,6 +348,15 @@ fn terminal(class: &str, image: &str) -> bool {
     ];
     let program = program(image);
     CLASSES.iter().any(|c| c.eq_ignore_ascii_case(class)) || PROGRAMS.contains(&program.as_str())
+}
+
+/// Whether a control of this class is a terminal: xterm.js in editors and web pages ("xterm",
+/// "integrated-terminal"), or the one of Windows Terminal and Visual Studio.
+fn terminal_control(class: &str) -> bool {
+    let class = class.to_ascii_lowercase();
+    ["xterm", "terminal", "termcontrol"]
+        .iter()
+        .any(|name| class.contains(name))
 }
 
 /// Gives `w` the keyboard focus again, as after the approval dialog took it.
@@ -570,12 +590,35 @@ impl Lister {
         a.label == b.label
             && a.editable == b.editable
             && match (&a.element, &b.element) {
-                // SAFETY: COM call on live objects.
-                (Some(a), Some(b)) => unsafe { self.automation.CompareElements(a, b) }
-                    .is_ok_and(|same| same.as_bool()),
+                (Some(a), Some(b)) => self.one(a, b),
                 (None, None) => true,
                 _ => false,
             }
+    }
+
+    fn one(&self, a: &IUIAutomationElement, b: &IUIAutomationElement) -> bool {
+        // SAFETY: COM call on live objects.
+        unsafe { self.automation.CompareElements(a, b) }.is_ok_and(|same| same.as_bool())
+    }
+
+    /// Whether `element` or one it is in is drawn as a terminal, as those inside editors are.
+    fn in_terminal(&self, element: &IUIAutomationElement) -> windows::core::Result<bool> {
+        let mut element = element.clone();
+        for _ in 0..MAX_PARENTS {
+            // SAFETY: COM calls on live objects.
+            unsafe {
+                if terminal_control(&String::from_utf16_lossy(&element.CurrentClassName()?)) {
+                    return Ok(true);
+                }
+                element = match self.walker.GetParentElement(&element) {
+                    Ok(parent) => parent,
+                    // No error but no element either: that was the desktop.
+                    Err(e) if e.code().is_ok() => break,
+                    Err(e) => return Err(e),
+                };
+            }
+        }
+        Ok(false)
     }
 
     /// The middle of `item` now; `None` when it is gone, is called otherwise or something else
@@ -715,6 +758,17 @@ impl Uia {
         self.lister
             .focus()
             .unwrap_or_else(|_| Target::unreadable(NO_FOCUS))
+    }
+
+    /// Whether the keyboard focus `now` is still in the control it was in `before`. Its name does
+    /// not count, as some programs change it with what is typed. One that cannot be read is another.
+    pub fn stays(&self, before: &Target, now: &Target) -> bool {
+        matches!((&before.element, &now.element), (Some(a), Some(b)) if self.lister.one(a, b))
+    }
+
+    /// Whether `target` is in a terminal inside another program; `None` when that cannot be told.
+    pub fn in_terminal(&self, target: &Target) -> Option<bool> {
+        self.lister.in_terminal(target.element.as_ref()?).ok()
     }
 
     /// Whether a step still acts on what it was decided on or approved for.
@@ -988,6 +1042,21 @@ pub fn press(combo: &Combo) -> Result<(), String> {
 mod tests {
     use super::*;
     use windows::Win32::UI::WindowsAndMessaging::{GW_CHILD, GW_HWNDNEXT, GetWindow};
+
+    #[test]
+    fn a_terminal_inside_an_editor_is_known_by_its_class() {
+        for class in ["xterm-helper-textarea", "terminal xterm", "TermControl"] {
+            assert!(terminal_control(class), "{class}");
+        }
+        for class in [
+            "",
+            "inputarea monaco-mouse-cursor-text",
+            "Edit",
+            "RichEditD2DPT",
+        ] {
+            assert!(!terminal_control(class), "{class}");
+        }
+    }
 
     #[test]
     fn an_element_is_called_by_its_name_and_kind() {
