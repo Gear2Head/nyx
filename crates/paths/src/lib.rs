@@ -13,7 +13,7 @@ mod text;
 
 use std::path::{Path, PathBuf};
 
-pub use heard::repair;
+pub use heard::{repair, spoken_kind};
 pub use index::Finder;
 pub use resolve::{Found, New, Want, pick, subject};
 pub use target::{Opened, create, open};

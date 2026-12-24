@@ -5258,6 +5258,8 @@ pub(crate) mod tests {
                     ),
                 ),
                 ("sözleşme.pdf dosyasını özetle", good(SUMMARY)),
+                ("sözleşme pdfini özetle", good(SUMMARY)),
+                ("sözleşme pdf i özetle", good(SUMMARY)),
                 (
                     "bozuk dosyasını özetle",
                     bad("Bu dosya bozuk ya da gerçek bir pdf dosyası değil, okuyamadım."),

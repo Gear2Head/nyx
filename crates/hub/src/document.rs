@@ -180,7 +180,11 @@ fn parse(text: &str, by: Trigger) -> Option<Ask> {
             || (ORDERS.contains(&nyx_intent::normalize(word).as_str())
                 && (word.ends_with(',') || matches!(next, Some("ve" | "sonra" | "ardindan"))))
     });
-    let keys: Vec<&str> = words.iter().flat_map(|(_, key)| key.split(' ')).collect();
+    let said: Vec<&str> = words.iter().map(|(word, _)| *word).collect();
+    let said = said.join(" ");
+    let said = nyx_paths::spoken_kind(&said).unwrap_or(said);
+    let words: Vec<String> = said.split(' ').map(nyx_intent::fold).collect();
+    let keys: Vec<&str> = words.iter().flat_map(|key| key.split(' ')).collect();
     let last = *keys.last()?;
     let file = |word: &str| word.starts_with("dosya") && !word.starts_with("dosyala");
     let elsewhere = keys
@@ -188,7 +192,7 @@ fn parse(text: &str, by: Trigger) -> Option<Ask> {
         .any(|key| POINTERS.contains(key) || key.starts_with("ekran"));
     if joined
         || elsewhere
-        || words.iter().all(|(_, key)| {
+        || words.iter().all(|key| {
             KINDS.contains(&key.as_str())
                 || key
                     .split(' ')
@@ -207,9 +211,8 @@ fn parse(text: &str, by: Trigger) -> Option<Ask> {
             .iter()
             .any(|m| key.starts_with(m))
     });
-    let said: Vec<&str> = words.iter().map(|(word, _)| *word).collect();
     Some(Ask {
-        file: File::Said(said.join(" ")),
+        file: File::Said(said),
         aloud: way == Way::Aloud,
         sure: named && !mail,
         back: Back::Heard(by),
@@ -292,6 +295,23 @@ mod tests {
                 "rapor.docx dosyasını oku",
                 "rapor.docx dosyasını",
                 true,
+                true,
+            ),
+            ("rapor pdfini özetle", "rapor pdf", false, true),
+            ("rapor pdf ini özetle", "rapor pdf", false, true),
+            ("rapor pdfi oku", "rapor pdf", true, true),
+            ("rapor pdf i oku", "rapor pdf", true, true),
+            ("Özet pdfinde ne yazıyor?", "Özet pdf", false, true),
+            (
+                "rapor word belgesini özetle",
+                "rapor word dosyası",
+                false,
+                true,
+            ),
+            (
+                "rapor word belgesinde ne yazıyor",
+                "rapor word dosyası",
+                false,
                 true,
             ),
             (
@@ -396,6 +416,16 @@ mod tests {
             "en son pdf'i özetle",
             "word dosyasını oku",
             "word belgemi özetle",
+            "bu pdfi özetle",
+            "bu pdf i özetle",
+            "pdfini oku",
+            "pdf ini oku",
+            "en son pdfi özetle",
+            "word belgesini oku",
+            "word belgesinde ne yazıyor",
+            "nüfus belgesini anlat",
+            "nüfus belgesini oku",
+            "Rapor pdfini. Oku",
             "bugün takvimde ne var",
             "gazetede ne var",
             "bu ne diyor",

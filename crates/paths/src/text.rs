@@ -15,7 +15,7 @@ use crate::{
 /// Files that are written for people; what holds settings or keys is not among them.
 const READABLE: &[&str] = &["txt", "md", "csv", "log", "pdf", "docx", "doc"];
 /// Those of them whose text has to be taken out of them first.
-const DOCUMENTS: &[&str] = &["pdf", "docx", "doc"];
+pub(crate) const DOCUMENTS: &[&str] = &["pdf", "docx", "doc"];
 /// The most of a file's text that is read.
 pub const MAX_BYTES: usize = 64 << 10;
 /// The largest document; of one, no part can be read alone.
