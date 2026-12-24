@@ -146,19 +146,26 @@ struct There {
     online: Option<bool>,
 }
 
+fn key(on: bool, taken: bool) -> Hotkey {
+    match (on, taken) {
+        (false, _) => Hotkey::Off,
+        (true, true) => Hotkey::Taken,
+        (true, false) => Hotkey::Ours,
+    }
+}
+
+fn clip_key(clip: &nyx_clip::Status, name: &str) -> Hotkey {
+    if clip.on && !clip.listening {
+        Hotkey::Dead
+    } else {
+        key(clip.on, clip.taken.contains(&name))
+    }
+}
+
 fn here() -> Here {
     let ears = voice::ears();
     let ready = ears.ear == Ear::Ready;
     let clip = nyx_clip::status();
-    let key = |on: bool, taken: bool| match (on, taken) {
-        (false, _) => Hotkey::Off,
-        (true, true) => Hotkey::Taken,
-        (true, false) => Hotkey::Ours,
-    };
-    let clip_key = |name| match (clip.on, clip.listening) {
-        (true, false) => Hotkey::Dead,
-        (on, _) => key(on, clip.taken.contains(&name)),
-    };
     Here {
         ears,
         heard: nyx_voice::mic_heard(),
@@ -172,8 +179,11 @@ fn here() -> Here {
         talk: voice::talk_on(),
         keys: [
             (voice::HOTKEY, key(ready, ears.faults.hotkey)),
-            (nyx_clip::HISTORY_HOTKEY, clip_key(nyx_clip::HISTORY_HOTKEY)),
-            (nyx_clip::OCR_HOTKEY, clip_key(nyx_clip::OCR_HOTKEY)),
+            (
+                nyx_clip::HISTORY_HOTKEY,
+                clip_key(&clip, nyx_clip::HISTORY_HOTKEY),
+            ),
+            (nyx_clip::OCR_HOTKEY, clip_key(&clip, nyx_clip::OCR_HOTKEY)),
             (
                 "Win+Alt+I",
                 island::toggle_key().map_or(Hotkey::Off, |ours| key(true, !ours)),
@@ -1037,6 +1047,18 @@ mod tests {
         there.agent_needs = None;
         there.files = Some(Files::default());
         assert_eq!(state(&here, &there, "Ekran kartı").0, State::Off);
+    }
+
+    #[test]
+    fn a_clipboard_that_is_on_but_did_not_start_is_no_choice_of_the_user() {
+        let mut clip = nyx_clip::Status::default();
+        assert_eq!(clip_key(&clip, "Win+Alt+V"), Hotkey::Off);
+        clip.on = true;
+        assert_eq!(clip_key(&clip, "Win+Alt+V"), Hotkey::Dead);
+        clip.listening = true;
+        clip.taken = vec!["Win+Alt+V"];
+        assert_eq!(clip_key(&clip, "Win+Alt+V"), Hotkey::Taken);
+        assert_eq!(clip_key(&clip, "Win+Alt+O"), Hotkey::Ours);
     }
 
     #[test]
