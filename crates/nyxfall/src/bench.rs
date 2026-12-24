@@ -1,5 +1,5 @@
 //! `nyxfall.exe --bench`: the same request the agent sends, on two test screens drawn in memory
-//! with known button positions. Measures click accuracy, answer time, load time and VRAM per
+//! with known button positions, once without and once with the list of their controls. Measures click accuracy, answer time, load time and VRAM per
 //! model, and prints a table. Nothing is clicked and no image is saved.
 
 use std::time::{Duration, Instant};
@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::core::w;
 
-use crate::action::Step;
+use crate::action::{Answer, Frame, Step};
 use crate::screen;
 use crate::server::{self, MODELS, Server};
 
@@ -93,6 +93,28 @@ const SHOP: &[Item] = &[
     item("Gizlilik", 860, 1020, 200, 36, Kind::Link),
 ];
 
+/// The controls of a screen as the agent lists them, and which item each line is.
+fn controls(items: &'static [Item], frame: &Frame) -> (Vec<String>, Vec<&'static Item>) {
+    let role = |kind| match kind {
+        Kind::Button => Some("button"),
+        Kind::Field => Some("field"),
+        Kind::Check => Some("checkbox"),
+        Kind::Link => Some("link"),
+        Kind::Tab => Some("tab"),
+        Kind::Menu => Some("menuitem"),
+        Kind::Label => None,
+    };
+    let listed = items.iter().filter_map(|i| Some((role(i.kind)?, i)));
+    (1..)
+        .zip(listed)
+        .map(|(n, (role, item))| {
+            let (l, t, r, b) = item.rect;
+            let at = ((l + r) / 2, (t + b) / 2);
+            (screen::line(n, role, item.label.trim(), at, frame), item)
+        })
+        .unzip()
+}
+
 /// (screen, goal, label of the element a right answer clicks)
 const TASKS: [(usize, &str, &str); 10] = [
     (0, "Ayarlar düğmesine tıkla", "Ayarlar"),
@@ -117,6 +139,8 @@ const TASKS: [(usize, &str, &str); 10] = [
 
 pub struct Row {
     pub model: &'static str,
+    /// The controls were listed.
+    pub listed: bool,
     pub hits: usize,
     pub mean: Duration,
     pub max: Duration,
@@ -153,52 +177,70 @@ pub fn bench(names: &[String]) -> Result<Vec<Row>, String> {
         };
         server.wait_ready(&|| false)?;
         let load = started.elapsed();
-        let mut times = Vec::new();
-        let mut hits = 0;
-        // The first answer also warms the image encoder; it is measured like the rest.
-        for (n, (scene, goal, label)) in TASKS.iter().enumerate() {
-            let (jpeg, frame) = screen::prepare(&scenes[*scene], model.coords)?;
-            let body = screen::request(&model, goal, &[], &[], &jpeg, &frame);
-            let asked = Instant::now();
-            let reply = server.endpoint().and_then(|endpoint| {
-                let stream = endpoint.connect()?;
-                endpoint.chat(&stream, &body, ANSWER_TIMEOUT)
-            });
-            times.push(asked.elapsed());
-            let items = if *scene == 0 { SETTINGS } else { SHOP };
-            let target = items
-                .iter()
-                .find(|i| i.label == *label)
-                .ok_or("görev hedefi yok")?;
-            let (l, t, r, b) = target.rect;
-            let verdict = match reply.map(|r| crate::action::parse(&r, &frame)) {
-                Ok(Ok(Step::Click { x, y })) => {
-                    let hit = (l..r).contains(&x) && (t..b).contains(&y);
-                    hits += usize::from(hit);
-                    format!("{} ({x}, {y})", if hit { "OK" } else { "ıska" })
+        let mut runs = Vec::new();
+        for listed in [false, true] {
+            let mut times = Vec::new();
+            let mut hits = 0;
+            // The first answer also warms the image encoder; it is measured like the rest.
+            for (n, (scene, goal, label)) in TASKS.iter().enumerate() {
+                let (jpeg, frame) = screen::prepare(&scenes[*scene], model.coords)?;
+                let items = if *scene == 0 { SETTINGS } else { SHOP };
+                let (mut lines, known) = controls(items, &frame);
+                if !listed {
+                    lines.clear();
                 }
-                Ok(Ok(other)) => format!("tıklama değil: {other:?}"),
-                Ok(Err(why)) | Err(why) => format!("hata: {why}"),
-            };
-            println!(
-                "{} #{:>2} {:<40} {verdict} {} ms",
-                model.name,
-                n + 1,
-                goal,
-                times[n].as_millis()
-            );
+                screen::fit(goal, &[], &mut lines);
+                let body = screen::request(&model, goal, &[], &lines, &jpeg, &frame);
+                let asked = Instant::now();
+                let reply = server.endpoint().and_then(|endpoint| {
+                    let stream = endpoint.connect()?;
+                    endpoint.chat(&stream, &body, ANSWER_TIMEOUT)
+                });
+                times.push(asked.elapsed());
+                let target = items
+                    .iter()
+                    .find(|i| i.label == *label)
+                    .ok_or("görev hedefi yok")?;
+                let (l, t, r, b) = target.rect;
+                let answer =
+                    reply.and_then(|r| crate::action::parse_listed(&r, &frame, lines.len()));
+                let (hit, what) = match answer {
+                    Ok(Answer::Step(Step::Click { x, y })) => (
+                        (l..r).contains(&x) && (t..b).contains(&y),
+                        format!("({x}, {y})"),
+                    ),
+                    Ok(Answer::Pick(i)) => (
+                        std::ptr::eq(known[i], target),
+                        format!("#{} {}", i + 1, known[i].label.trim()),
+                    ),
+                    Ok(Answer::Step(other)) => (false, format!("tıklama değil: {other:?}")),
+                    Err(why) => (false, format!("hata: {why}")),
+                };
+                hits += usize::from(hit);
+                println!(
+                    "{}{} #{:>2} {:<40} {} {what} {} ms",
+                    model.name,
+                    if listed { " + liste" } else { "" },
+                    n + 1,
+                    goal,
+                    if hit { "OK" } else { "ıska" },
+                    times[n].as_millis()
+                );
+            }
+            runs.push((listed, hits, times));
         }
         let after = used_vram_mb();
         drop(server);
-        rows.push(Row {
+        rows.extend(runs.into_iter().map(|(listed, hits, times)| Row {
             model: model.name,
+            listed,
             hits,
             mean: times.iter().sum::<Duration>() / times.len().max(1) as u32,
             max: times.iter().max().copied().unwrap_or_default(),
             load,
             vram_mb: before.zip(after).map(|(b, a)| a.saturating_sub(b)),
             partial,
-        });
+        }));
         // VRAM goes back once the process is gone.
         std::thread::sleep(Duration::from_secs(2));
     }
@@ -222,13 +264,14 @@ fn used_vram_mb() -> Option<u64> {
 
 pub fn table(rows: &[Row]) -> String {
     let mut out = format!(
-        "| model | doğru (/{}) | ort. yanıt ms | en uzun ms | yükleme s | VRAM MB | GPU |\n|---|---|---|---|---|---|---|\n",
+        "| model | liste | doğru (/{}) | ort. yanıt ms | en uzun ms | yükleme s | VRAM MB | GPU |\n|---|---|---|---|---|---|---|---|\n",
         TASKS.len()
     );
     for r in rows {
         out += &format!(
-            "| {} | {} | {} | {} | {:.1} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {:.1} | {} | {} |\n",
             r.model,
+            if r.listed { "var" } else { "yok" },
             r.hits,
             r.mean.as_millis(),
             r.max.as_millis(),
@@ -381,6 +424,23 @@ mod tests {
                 1,
                 "{label}"
             );
+        }
+    }
+
+    #[test]
+    fn the_list_of_a_screen_holds_its_targets_and_no_plain_text() {
+        let frame = Frame {
+            image: (1288, 728),
+            screen: (W as u32, H as u32),
+            coords: crate::action::Coords::Thousandths,
+        };
+        for (scene, _, label) in TASKS {
+            let (lines, known) = controls([SETTINGS, SHOP][scene], &frame);
+            assert_eq!(lines.len(), known.len());
+            let i = known.iter().position(|i| i.label == label).unwrap();
+            let start = format!("#{} ", i + 1);
+            assert!(lines[i].starts_with(&start) && lines[i].contains(label.trim()));
+            assert!(!known.iter().any(|i| matches!(i.kind, Kind::Label)));
         }
     }
 
