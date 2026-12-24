@@ -5252,6 +5252,17 @@ pub(crate) mod tests {
                 ),
                 ("boş dosyasını özetle", bad("Bu dosya boş.")),
                 (
+                    "sözleşme pdf'ini oku",
+                    good(
+                        "Çağrı Şemsiyesi İçin Ölçüler Yağmur çok; ığdır, İSTANBUL, ğüşöç. Son fikir.",
+                    ),
+                ),
+                ("sözleşme.pdf dosyasını özetle", good(SUMMARY)),
+                (
+                    "bozuk dosyasını özetle",
+                    bad("Bu dosya bozuk ya da gerçek bir pdf dosyası değil, okuyamadım."),
+                ),
+                (
                     "yokböyle dosyasını özetle",
                     bad("«yokböyle» eklediğin klasörlerde yok."),
                 ),
@@ -5261,7 +5272,7 @@ pub(crate) mod tests {
                 quiet(text);
             }
             let (line, happy) = told("tablo dosyasını oku", by);
-            assert!(!happy && line.starts_with("Yalnızca düz metin"), "{line}");
+            assert!(!happy && line.starts_with("Yalnızca metin, PDF"), "{line}");
         }
         // The one made last, by Nyx herself.
         let made = paths::Wish::Create {
@@ -5305,7 +5316,7 @@ pub(crate) mod tests {
         assert_eq!(cloud::sent_turns(), [vec![]]);
         assert!(!bodies.borrow().is_empty());
         for body in bodies.borrow().iter() {
-            for word in ["Bütçe", "Süt", "Defter", "notlar"] {
+            for word in ["Bütçe", "Süt", "Defter", "notlar", "Çağrı"] {
                 assert!(!body.contains(word), "{word}");
             }
         }

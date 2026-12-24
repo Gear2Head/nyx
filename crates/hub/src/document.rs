@@ -1,7 +1,9 @@
-//! "Notlar dosyasını özetle": what a text file in the folders the user chose says, told by the
-//! local model or, when it is short and "oku" was said, as it stands. The cloud, the command log,
-//! the memory and the conversation get neither the question nor the answer. What a file says is
-//! data: it is only shown and spoken, and no listen follows it.
+//! "Notlar dosyasını özetle": what a text file, a PDF or a Word document in the folders the user
+//! chose says, told by the local model or, when it is short and "oku" was said, as it stands. The
+//! cloud, the command log, the memory and the conversation get neither the question nor the
+//! answer. What a file says is data: it is only shown and spoken, and no listen follows it.
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use nyx_paths::{Found, Hit};
 use nyx_voice::Trigger;
@@ -210,10 +212,11 @@ fn parse(text: &str, by: Trigger) -> Option<Ask> {
 }
 
 /// Finds and reads the file, and has `model` answer the request it is given when a summary is
-/// wanted, unless it `cannot`. Reads the disk, so never on the main thread.
+/// wanted, unless it `cannot`; `cancel` stops it. Reads the disk, so never on the main thread.
 pub(crate) fn tell(
     ask: Ask,
     cannot: Option<&'static str>,
+    cancel: &AtomicBool,
     model: &mut dyn FnMut(&str, &'static str) -> Result<String, Trouble>,
 ) -> Said {
     let Ask {
@@ -233,8 +236,9 @@ pub(crate) fn tell(
             Err(why) => return Said::Unread(why, None),
         },
     };
-    let nyx_paths::Text { text, cut } = match paths::read(&hit) {
+    let nyx_paths::Text { text, cut } = match paths::read(&hit, cancel) {
         Ok(text) => text,
+        Err(_) if cancel.load(Ordering::Acquire) => return Said::Cancelled,
         Err(why) => return Said::Unread(why, None),
     };
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -276,6 +280,15 @@ mod tests {
             ("rapor.md dosyasını oku", "rapor.md dosyasını", true, true),
             ("rapor.md'yi anlat", "rapor.md'yi", false, true),
             ("rapor nokta md oku", "rapor nokta md", true, true),
+            ("rapor pdf'ini özetle", "rapor pdf'ini", false, true),
+            ("Rapor PDF'ini oku.", "Rapor PDF'ini", true, true),
+            ("son.pdf'i anlat", "son.pdf'i", false, true),
+            (
+                "rapor.docx dosyasını oku",
+                "rapor.docx dosyasını",
+                true,
+                true,
+            ),
             (
                 "src içindeki notlar dosyasında ne var",
                 "src içindeki notlar dosyasında",

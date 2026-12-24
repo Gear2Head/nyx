@@ -418,7 +418,7 @@ fn run(talk: &mut Talk, job: Job, model: &mut Model) {
             let said = if turn.cancel.load(Ordering::Acquire) {
                 Said::Cancelled
             } else {
-                document::tell(ask, cannot, &mut |body, half| {
+                document::tell(ask, cannot, &turn.cancel, &mut |body, half| {
                     whole(&turn, body, half, model)
                 })
             };

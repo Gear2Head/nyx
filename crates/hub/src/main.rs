@@ -9,6 +9,7 @@ mod cloud;
 mod command;
 mod commands_log;
 mod document;
+mod extract;
 mod gate;
 mod guess;
 mod hold;
@@ -124,6 +125,8 @@ fn run(options: &Options) -> Result<(), String> {
 }
 
 fn main() {
+    // A child that only reads one document is no second Nyx.
+    extract::child(std::env::args_os().skip(1));
     if !win::claim_single_instance() {
         tray::show_running_instance();
         return;

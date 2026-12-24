@@ -7,12 +7,12 @@ use std::{
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Mutex, MutexGuard, PoisonError, atomic::AtomicBool},
 };
 
 use nyx_paths::{Finder, Found, Hit, MAX_ROOTS, New, Opened, Want};
 
-use crate::command::Action;
+use crate::{command::Action, extract};
 
 const NO_ROOTS: &str = "Dosya komutları için Ayarlar'dan bir klasör ekle.";
 /// Said when nothing was found in folders too big to read whole.
@@ -397,10 +397,11 @@ pub fn text_file(said: &str, sure: bool) -> Result<Found, String> {
     }
 }
 
-/// What `hit` says, or why it cannot be read. Reads the disk, so never on the main thread.
-pub fn read(hit: &Hit) -> Result<nyx_paths::Text, String> {
+/// What `hit` says, or why it cannot be read; `cancel` gives a document up. Reads the disk, so
+/// never on the main thread.
+pub fn read(hit: &Hit, cancel: &AtomicBool) -> Result<nyx_paths::Text, String> {
     still_chosen(hit)?;
-    nyx_paths::read(hit)
+    nyx_paths::read(hit, |kind, bytes| extract::text(kind, bytes, cancel))
 }
 
 /// The candidates the command of `ticket` ended with, once.
@@ -736,9 +737,12 @@ mod tests {
             (r"eski\plan.md", "Dün taşındık."),
             ("tablo.xlsx", "x"),
             ("boş.txt", ""),
+            ("sözleşme.txt", "Eski sözleşme."),
+            ("bozuk.pdf", "x"),
         ] {
             std::fs::write(root.join(name), text).unwrap();
         }
+        std::fs::write(root.join("sözleşme.pdf"), extract::tests::PDF).unwrap();
         std::fs::write(root.join("dev.log"), "satır satır kayıt\n".repeat(9000)).unwrap();
         set_roots(vec![
             nyx_paths::check_root(&root.to_string_lossy()).unwrap(),

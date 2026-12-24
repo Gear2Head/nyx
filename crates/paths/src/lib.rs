@@ -17,7 +17,7 @@ pub use heard::repair;
 pub use index::Finder;
 pub use resolve::{Found, New, Want, pick, subject};
 pub use target::{Opened, create, open};
-pub use text::{Text, read, reads};
+pub use text::{MAX_BYTES, Text, read, reads};
 
 /// The most folders the user may choose.
 pub const MAX_ROOTS: usize = 8;
