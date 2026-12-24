@@ -14,7 +14,7 @@ function measure() {
   NX = Math.round(small ? W * 0.5 : W * 0.36);
   const g = paper.getContext('2d');
   numF = small ? 36 : Math.round(clamp(H * 0.066, 36, 68)); numH = Math.round(numF * 1.12);
-  num = small ? 330 : Math.round(H * 0.365); band = num + numH; bandH = small ? 72 : Math.round(H * 0.135); below = band + bandH;
+  num = small ? 330 : Math.round(H * 0.365); band = num + numH; bandH = small ? 72 : Math.round(H * (H > 900 ? 0.17 : 0.135)); below = band + bandH;
   stage = small ? below + PLAY + 3 * LANE : H;
   g.font = `400 100px Geist`; g.letterSpacing = '-5.5px';
   const em = g.measureText('00:00').width / 100;
@@ -22,7 +22,7 @@ function measure() {
   g.font = `400 ${numF}px Geist`; g.letterSpacing = `${-0.045 * numF}px`;
   wide = { h: g.measureText('00').width, m: g.measureText('00:00').width };
   for (const [k, v] of Object.entries({ nx: NX, num, numh: numH, band, bandh: bandH, below, big, stage })) root.style.setProperty(`--${k}`, `${v}px`);
-  main.classList.toggle('short', H < 640);
+  main.classList.toggle('tall', !small && H > 900);
   marks.forEach(m => { m.w = 0; }); dirty = true;
 }
 
@@ -112,7 +112,7 @@ function mark(key, side, make) {
   m.seen = true; return m;
 }
 const setText = (el, text) => { if (el.textContent !== text) { el.textContent = text; return true; } };
-function face(m, time, words, label) { const a = setText(m.t, time), b = setText(m.word, words); if (a && time.length !== m.len || b) m.w = 0; m.len = time.length; m.face.setAttribute('aria-label', label ?? `${time} ${words}`); }
+function face(m, time, words, label) { const a = setText(m.t, time) && !(m.more = ''), b = setText(m.word, words); if (a && time.length !== m.len || b) m.w = 0; m.len = time.length; m.face.setAttribute('aria-label', label ?? `${time} ${words}`); }
 const nextAt = (hhmm, d = 0) => { const [a, b] = hhmm.split(':'); let t = sec(N.today(+a, +b, d)); while (t < T() - 60) t += DAY; return t; };
 const hour2 = v => `${String(v).padStart(2, '0')}:00`;
 const left = s => s >= HOUR ? `${Math.floor(s / HOUR)} sa ${Math.floor(s % HOUR / 60)} dk` : s >= 60 ? N.clock(s) : `${Math.max(0, Math.ceil(s))} sn`;
@@ -126,7 +126,7 @@ function refresh() {
       m.edit = () => [N.toggle({ label: `${p.time} kaydı`, value: p.on, change: v => N.setPlan(p, { on: v }) }), N.choice({ label: 'Yapılacak', options: ['Aç', 'Kapat', 'Sahne'], index: p.act, change: i => N.setPlan(p, { act: i, scene: p.scene ?? N.SCENES[1].name }) }), btn('Sil', () => { open(null); N.dropPlan(p); axis.focus({ preventScroll: true }); }, 'plain', `${p.time} kaydını sil`)];
     });
     m.at = m.hand ?? nextAt(p.time); m.repeat = true; m.el.classList.toggle('off', !p.on);
-    m.t.replaceChildren(p.time, h('em', {}, `  ${N.daysText(p.days).toLocaleLowerCase('tr')}`)); setText(m.word, N.planText(p)) && (m.w = 0);
+    m.more = ''; m.t.replaceChildren(p.time, h('em', {}, `  ${N.daysText(p.days).toLocaleLowerCase('tr')}`)); setText(m.word, N.planText(p)) && (m.w = 0);
     m.face.setAttribute('aria-label', `${p.time}, ${N.planText(p)}, ${N.daysText(p.days)}, ${p.on ? 'açık' : 'kapalı'}. Ok tuşlarıyla kaydır.`);
   }
   for (const [key, name] of [['quietFrom', 'Sessizlik başı'], ['quietTo', 'Sessizlik sonu']]) if (A.quiet) {
@@ -134,7 +134,7 @@ function refresh() {
     m.at = m.hand ?? nextAt(hour2(A[key])); m.repeat = true; face(m, hour2(A[key]), name, `${hour2(A[key])}, ${name}. Ok tuşlarıyla kaydır.`);
   }
   for (const r of N.REMIND) { const m = mark(`r${+r.at}${r.text}`, 1); m.at = sec(r.at); face(m, hm(r.at), r.text, `${hm(r.at)}, hatırlatma: ${r.text}`); }
-  for (const e of N.EVENTS) { const m = mark(`e${+e.from}`, 1); m.at = sec(e.from); m.end = sec(e.to); face(m, `${hm(e.from)} ${hm(e.to)}`, e.text, `${hm(e.from)} ile ${hm(e.to)} arası, takvim: ${e.text}`); }
+  for (const e of N.EVENTS) { const m = mark(`e${+e.from}`, 1); m.at = sec(e.from); m.end = sec(e.to); face(m, small ? hm(e.from) : `${hm(e.from)}\u2013${hm(e.to)}`, e.text, `${hm(e.from)} ile ${hm(e.to)} arası, takvim: ${e.text}`); }
   for (const t of N.TIMERS) { const m = mark(`t${t.id}`, 1, m => { m.edit = () => [btn('Zamanlayıcıyı iptal et', () => { open(null); N.TIMERS.splice(N.TIMERS.indexOf(t), 1); N.emit('timer'); axis.focus({ preventScroll: true }); }, 'plain')]; }); m.at = sec(t.at); m.count = true; const what = t.does.replace(/^./, c => c.toLocaleUpperCase('tr')); face(m, left(m.at - T()), what); }
   for (const d of N.DIARY) { const m = mark(`d${+d.at}${d.said}`, -1, m => { m.face.tabIndex = -1; }); m.at = sec(d.at); face(m, hm(d.at), d.said, `${hm(d.at)}, ${d.heard}: ${d.said}`); m.face.title = d.heard ? `"${d.heard}"` : ''; }
   for (const [k, m] of marks) if (!m.seen) { if (m.held) continue; m.el.remove(); marks.delete(k); if (opened === m) opened = null; }
@@ -168,6 +168,8 @@ function arrange(side, lanes) {
   for (let near = 13; ; near = near * 2) {
     const heads = [];
     for (const m of list) { const head = heads.at(-1); if (head && m !== opened && head !== opened && !m.held && !head.held && Math.abs(head.x - m.x) < near) { head.heap.push(m); m.lane = -1; } else { m.heap = [m]; heads.push(m); } }
+    // A heap ahead is named after what comes first.
+    if (side > 0) heads.forEach((m, i) => { if (m.heap.length < 2) return; const first = m.heap.at(-1); first.heap = m.heap; if (first !== m) m.heap = null; m.lane = -1; heads[i] = first; });
     let top = 0;
     heads.forEach((m, i) => {
       m.lane = 0;
@@ -203,7 +205,7 @@ function paint() {
   g.textBaseline = 'alphabetic';
   LEVELS.forEach((step, li) => {
     const gap = step * p, tick = smooth(7, 16, gap); if (tick <= 0) return;
-    const need = (step >= HOUR ? wide.h : wide.m) + 18, word = step < 1 ? 0 : smooth(need, need * 1.3, gap), coarser = LEVELS[li - 1];
+    const need = (step >= HOUR ? wide.h : wide.m) + 18, word = step < 1 ? 0 : smooth(need, need * 1.12, gap), coarser = LEVELS[li - 1];
     for (let i = Math.floor((t0 - tz - 200 / p) / step); ; i++) {
       const local = i * step, x = X(local + tz); if (x > W) break;
       if (coarser && Math.abs(local / coarser - Math.round(local / coarser)) < 1e-6) continue;
@@ -213,13 +215,16 @@ function paint() {
       if (word > 0) {
         const text = step >= HOUR ? two(hh) : step >= 60 ? `${two(hh)}:${two(mm)}` : `:${two(ss)}`;
         g.globalAlpha = word; g.fillStyle = ahead_ ? ink.text : ink.quiet; g.font = `400 ${numF}px Geist`; g.letterSpacing = `${-0.045 * numF}px`;
+        // The numeral the now line would cut steps aside; the great clock says it anyway.
+        const w = step >= HOUR ? wide.h : wide.m; g.globalAlpha *= clamp(Math.max(NX - 4 - (x + 6 + w), x - NX) / 8, 0, 1);
         g.fillText(text, x + 6, band - numF * 0.16);
+        if (step === DAY && word) {
+          const day = new Date((local + tz) * 1000), room = LEVELS.filter(v => v >= HOUR && v * p > wide.h + 18).at(-1) * p - wide.h - 14; g.font = '500 13px Geist'; g.letterSpacing = '0px';
+          const name = ['long', 'short'].map(weekday => day.toLocaleDateString('tr', { weekday })).find(n => g.measureText(n).width < room); if (name) g.fillText(name, x + 8 + wide.h, band - numF * 0.16);
+        }
       }
     }
   });
-  // Midnight says which day begins.
-  g.letterSpacing = '0px'; g.font = '500 13px Geist';
-  for (let d = -3; d < 5; d++) { const m = N.today(0, 0, d), x = X(sec(m)); if (x > -80 && x < W) { g.globalAlpha = 1; g.fillStyle = ink.text; const word = m.toLocaleDateString('tr', { weekday: 'long' }); const y = below + 18; if (x > NX) continue; g.globalAlpha = 0; g.fillText(word, x, y); } }
   g.globalAlpha = 1;
 
   // The band. A cell is a power of two of seconds, between 6 and 12 px wide: closer in, each one splits.
@@ -256,7 +261,7 @@ function paint() {
     if (w <= tallS) { if (img.complete) { const cut = w / tallS * 88; g.drawImage(img, (88 - cut) / 2, 0, cut, 88, x, top, w, tallS); } }
     else {
       g.fillStyle = ink.hover; g.fillRect(x, top, w, tallS); const ix = clamp(x, 0, Math.max(0, x + w - tallS)); if (img.complete) g.drawImage(img, ix, top, tallS, tallS);
-      const room = Math.min(x + w, small ? W : NX) - ix - tallS - 12; if (room > 60) { g.fillStyle = ink.text; g.globalAlpha = smooth(60, 110, room); g.font = '400 13px Geist'; let name = song.title; while (name && g.measureText(name).width > room) name = name.slice(0, -1); g.fillText(name === song.title ? name : name.trimEnd() + '…', ix + tallS + 8, top + tallS / 2 + 4.5); }
+      const room = Math.min(x + w, small ? W : NX) - ix - tallS - 12; if (room > 60) { g.fillStyle = ink.text; g.globalAlpha = smooth(60, 110, room); g.font = '400 13px Geist'; g.letterSpacing = '0px'; let name = song.title; while (name && g.measureText(name).width > room) name = name.slice(0, -1); g.fillText(name === song.title ? name : name.trimEnd() + '…', ix + tallS + 8, top + tallS / 2 + 4.5); }
     }
     g.restore();
   };
@@ -268,14 +273,14 @@ function paint() {
   // Stems and the spans of the calendar.
   g.lineWidth = 1;
   for (const m of marks.values()) {
-    const a = clamp(m.a.value, 0, 1); if (a < 0.01) continue;
+    const a = m.show; if (!(a > 0.01)) continue;
     const x = Math.round(m.px ?? m.x);
     if (m.side > 0) {
       g.globalAlpha = a; g.fillStyle = ink.edge; g.fillRect(x, m.top, 1, num - m.top); g.globalAlpha = a * 0.6; g.fillRect(x, num, 1, numH);
-      if (m.end) { g.globalAlpha = a; g.fillStyle = ink.text; const from = Math.max(X(m.at), NX); g.fillRect(from, band - 3, Math.max(0, X(m.end) - from), 3); }
     } else { g.globalAlpha = a; g.fillStyle = ink.edge; g.fillRect(x - 1, band + 4, 1, m.top - band + 34); }
   }
-  g.globalAlpha = 1;
+  g.globalAlpha = 1; g.fillStyle = ink.text;
+  if (!N.approval) for (const m of marks.values()) if (m.end && (m.end > nowT || m.show > 0.01)) { const from = Math.max(X(m.at), 0); g.fillRect(from, band - 3, Math.max(0, X(m.end) - from), 3); }
   // Now. Past the hour numerals it leaves them a little room.
   g.fillStyle = ink.window; g.fillRect(NX - 4, num, 9, numH);
   g.fillStyle = ink.text; g.fillRect(NX, small ? num - 8 : 56, 2, (small ? stage : H - 48) - (small ? num - 8 : 56));
@@ -297,14 +302,14 @@ function layout(dt) {
     m.a.to(vis ? 1 : 0);
     for (const s of [m.y, m.dx, m.a]) moving = s.step(dt) || moving;
     // Past the line a mark hands over to the other side.
-    const edge = m.side > 0 ? (m.end || m.held ? 1 : smooth(NX - 6, NX + 6, m.x)) : 1 - smooth(NX - 1, NX + 8, m.x);
-    const a = clamp(m.a.value, 0, 1) * edge, x = m.side > 0 ? (m.end ? Math.max(m.x, NX + 2) : m.x) : m.x + m.dx.value;
+    const edge = m.side > 0 ? (m.end || m.held ? 1 : smooth(NX - 6, NX + 6, m.x)) : (1 - smooth(NX - 1, NX + 8, m.x)) * smooth(-8, 6, m.x - m.w);
+    const a = clamp(m.a.value, 0, 1) * edge, x = m.side > 0 ? (m.end ? Math.max(m.x, NX + 2) : m === opened ? Math.max(NX + 2, Math.min(m.x, W - m.w - 12)) : m.x) : m.x + m.dx.value;
     m.px = m.side > 0 ? x : m.x; m.top = m.side > 0 ? m.y.value : below + m.y.value;
     m.el.style.transform = `translate(${(m.side > 0 ? x + 1 : x - m.w - 1).toFixed(1)}px, ${m.y.value.toFixed(1)}px)`;
     m.el.style.opacity = a; m.el.style.visibility = a > 0.02 ? 'visible' : 'hidden';
-    if (m.side > 0 && m.a.value * edge < 1) m.a.shown = a;
+    m.show = a;
     const more = m.heap?.length > 1 && m.side > 0 ? m.heap : null; m.group = more;
-    const extra = m.heap && m.heap.length > 1 ? `, ${m.heap.length - 1} kayıt daha` : ''; if ((m.more ?? '') !== extra) { m.more = extra; m.t.querySelector('u')?.remove(); if (extra) m.t.append(h('u', { style: 'text-decoration:none;font-family:Geist' }, extra)); m.w = 0; }
+    const extra = m.heap && m.heap.length > 1 ? small ? ` +${m.heap.length - 1}` : `, ${m.heap.length - 1} kayıt daha` : ''; if ((m.more ?? '') !== extra) { m.more = extra; m.t.querySelector('u')?.remove(); if (extra) m.t.append(h('u', { style: 'text-decoration:none;font-family:Geist' }, extra)); m.w = 0; }
   }
   return moving;
 }
@@ -358,14 +363,15 @@ function words() {
     const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : small ? 0 : e.deltaY; if (!d || N.approval) return; e.preventDefault(); glide = 0; moveBy(d / px());
   }, { passive: false });
   addEventListener('keydown', e => {
+    if (e.key === 'Escape') { if (opened) { const f = opened.face; open(null); f.focus(); } else if (one) { const b = $(`#${one} .open`); unfold(null); b.focus(); } else home(); return; }
     if (e.target.matches('input, textarea') || e.target.closest('.pick, [role=radiogroup]') || e.altKey || e.metaKey) return;
     if (e.key === '+' || e.key === '=') { e.preventDefault(); zoom(0.7); } else if (e.key === '-') { e.preventDefault(); zoom(-0.7); }
     else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !N.approval) { e.preventDefault(); const d = e.key === 'ArrowLeft' ? -1 : 1; if (calm()) moveBy(d * 60 / px()); else glide = clamp(glide + d * 260 / px(), -2600 / px(), 2600 / px()); }
-    else if (e.key === 'Home') { e.preventDefault(); home(); } else if (e.key === 'Escape') { if (opened) { const f = opened.face; open(null); f.focus(); } else if (one) unfold(null); else home(); }
+    else if (e.key === 'Home') { e.preventDefault(); home(); }
   });
 }
 back.addEventListener('click', () => { home(); axis.focus({ preventScroll: true }); });
-function addAt(t) { const time = hm(new Date(t * 1000)); N.addPlan({ time, act: 1 }); const p = N.PLANS.find(x => x.time === time && x.id > 1e6); refresh(); const m = marks.get(`p${p.id}`); m.w = 0; open(m); m.face.focus({ preventScroll: true }); say(`${time} için zaman eklendi`); }
+function addAt(t) { $('#ghost').classList.remove('on'); const time = hm(new Date(t * 1000)); N.addPlan({ time, act: 1 }); const p = N.PLANS.find(x => x.time === time && x.id > 1e6); refresh(); const m = marks.get(`p${p.id}`); m.w = 0; open(m); m.face.focus({ preventScroll: true }); say(`${time} için zaman eklendi`); }
 
 /* Trouble is happening now, so it stands at now; once solved it leaves for the past */
 const trouble = $('#trouble');
@@ -407,7 +413,7 @@ function unfold(id) {
 }
 const radios = (label, names, now_, pick, cls, dress) => { const items = names.map((n, i) => { const b = h('button', { type: 'button', role: 'radio', 'aria-label': n }, cls ? '' : n); dress?.(b, i); return b; }), el = h('div', { class: cls ?? 'set', role: 'radiogroup', 'aria-label': label }, items); N.rove(items, pick, 0); return bind(el, () => { const at = now_(); items.forEach((b, i) => { b.setAttribute('aria-checked', String(i === at)); b.tabIndex = i === Math.max(0, at) ? 0 : -1; }); }, 'lamp'); };
 const level = v => { setLamp({ bright: v }); };
-const ledbar = N.ledBar({ height: 24 }); ledbar.classList.add('grow'); ledbar.input.addEventListener('input', () => N.hud('bright'));
+const ledbar = N.ledBar({ height: innerHeight > 900 && innerWidth > 720 ? 40 : 24 }); ledbar.classList.add('grow'); ledbar.input.addEventListener('input', () => N.hud('bright'));
 const connect = bind(btn('Işığı bağla', N.link, 'primary'), el => { el.hidden = lamp.linked; el.textContent = lamp.linking ? 'Bağlanıyor…' : 'Işığı bağla'; }, 'lamp');
 const power = bind(N.toggle({ label: 'Işık', value: true, change: v => setLamp({ power: v }) }), el => { el.set(lamp.linked && lamp.power); el.hidden = !lamp.linked; }, 'lamp');
 const cap = s => s[0].toLocaleUpperCase('tr') + s.slice(1);
@@ -418,14 +424,14 @@ panes.light = () => {
   const hue = h('input', { class: 'hue', type: 'range', min: 0, max: 359, 'aria-label': 'Renk alanı' });
   hue.addEventListener('input', () => setLook({ style: -1, color: N.hsv(hue.value / 360, 1, 1) })); bind(hue, () => { if (lamp.look.style < 0 && document.activeElement !== hue) hue.value = Math.round(N.toHsv(lamp.look.color)[0] * 360); }, 'lamp');
   const white = N.slider({ label: 'Beyaz tonu', min: 1800, max: 6500, step: 100, value: lamp.look.kelvin || 4000, suffix: ' K', change: v => setLook({ style: -1, color: N.kelvin(v), kelvin: v }) });
+  const scenes = h('section', {}, h('div', { class: 'set', role: 'group', 'aria-label': 'Sahneler' }, N.SCENES.map(s => h('button', { type: 'button', 'aria-label': `${s.name} sahnesini uygula`, onclick: () => N.applyScene(s) }, s.name))));
   return [h('div', { class: 'two' },
-    h('div', {}, h('section', {}, radios('Renk', N.COLORS.map(c => c.name), () => lamp.look.style < 0 ? N.COLORS.findIndex(c => c.hex === N.hex(lamp.look.color)) : -1, i => setLook({ style: -1, color: N.rgb(N.COLORS[i].hex) }), 'paint', (b, i) => { b.style.background = N.COLORS[i].hex; b.title = N.COLORS[i].name; }), hue, white)),
-    h('div', {}, h('section', {}, h('h3', {}, 'Animasyonlar'), radios('Animasyon türü', N.EFFECTS.slice(0, 12).map(e => e[0]), () => lamp.look.style, i => setLook({ style: i }))),
-      h('section', {}, h('h3', {}, 'Sahneler'), h('div', { class: 'set' }, N.SCENES.map(s => h('button', { type: 'button', onclick: () => N.applyScene(s) }, s.name))))))];
+    h('div', {}, radios('Renk', N.COLORS.map(c => c.name), () => lamp.look.style < 0 ? N.COLORS.findIndex(c => c.hex === N.hex(lamp.look.color)) : -1, i => setLook({ style: -1, color: N.rgb(N.COLORS[i].hex) }), 'paint', (b, i) => { b.style.background = N.COLORS[i].hex; b.title = N.COLORS[i].name; }), hue, white, h('h3', {}, 'Sahneler'), scenes),
+    h('div', {}, h('h3', {}, 'Animasyonlar'), radios('Animasyon türü', N.EFFECTS.slice(0, 12).map(e => e[0]), () => lamp.look.style, i => setLook({ style: i }))))];
 };
 const vol = (v = media.volume) => { setMedia({ volume: v, muted: false }); N.hud('volume'); };
 hands.append(h('section', { class: 'hand', id: 'song', 'aria-label': 'Şimdi çalıyor' }, h('div', { class: 'row' }, N.cover(44),
-  h('div', { class: 'what', style: 'width:var(--songw,124px)' }, bind(h('h2', { class: 'elide' }), el => { el.textContent = el.title = media.song.title; }, 'media'), bind(h('p', { class: 'quiet elide' }), el => { el.textContent = media.song.artist; }, 'media')),
+  h('div', { class: 'what', style: 'width:var(--songw,160px)' }, bind(h('h2', { class: 'elide' }), el => { el.textContent = el.title = media.song.title; }, 'media'), bind(h('p', { class: 'quiet elide' }), el => { el.textContent = media.song.artist; }, 'media')),
   N.transport(), N.seek(), more('song', 'Sesler', 'Ses düzeyleri'))));
 panes.song = () => {
   const mute = (get, flip, name) => bind(btn('', flip, 'plain'), el => { el.textContent = get() ? 'Sesi aç' : 'Sessiz'; el.ariaLabel = `${name} ${get() ? 'sesini aç' : 'sesini kapat'}`; }, 'media');
@@ -436,15 +442,15 @@ const sign = N.crescent(48), ask_ = h('input', { class: 'field', type: 'text', p
 ask_.addEventListener('keydown', e => { if (e.key === 'Enter' && ask_.value.trim()) { N.send(ask_.value.trim()); ask_.value = ''; } });
 const tries = h('div', { class: 'tries' }, ['Kübra, geçici dosyaları temizle', '20 saniye sonra müziği durdur', 'bugün ne var'].map(t => h('button', { type: 'button', onclick: () => N.send(t) }, t)));
 const answer = h('p', { class: 'answer elide', role: 'status' });
-hands.append(h('section', { class: 'hand', id: 'nyx', 'aria-label': 'Nyx', style: '--rowh:56px' }, h('div', { class: 'row' }, sign, ask_, bind(btn('Dinle', N.talkOrStop), el => { const idle = nyx.mood === 'idle'; el.textContent = idle ? 'Dinle' : 'Dur'; el.ariaLabel = idle ? 'Nyx, dinle' : 'Dur'; }, 'nyx'), more('nyx', 'Asistan', 'Asistan ayarları')), tries, answer));
+hands.append(h('section', { class: 'hand', id: 'nyx', 'aria-label': 'Nyx' }, h('div', { class: 'row' }, sign, ask_, bind(btn('Dinle', N.talkOrStop), el => { const idle = nyx.mood === 'idle'; el.textContent = idle ? 'Dinle' : 'Dur'; el.ariaLabel = idle ? 'Nyx, dinle' : 'Dur'; }, 'nyx'), more('nyx', 'Asistan', 'Asistan ayarları')), tries, answer));
 bind(answer, () => {
   const text = nyx.mood === 'listening' ? nyx.heard || 'Dinliyorum…' : nyx.mood === 'thinking' ? 'Düşünüyorum…' : nyx.said; answer.textContent = text; answer.hidden = !text; tries.hidden = !!text;
 }, 'nyx');
 
 /* Asistan and the self-check, both reached from Nyx */
 panes.nyx = () => {
-  const box = h('div');
-  const draw = () => box.replaceChildren(...(side ? checks() : topic ? detail(N.TOPICS.find(t => t.id === topic)) : topics()));
+  const box = h('div'), bar = h('div', { style: 'margin-bottom:8px' });
+  const draw = () => { if (bar.isConnected) bar.hidden = !!topic && !side; box.replaceChildren(...(side ? checks() : topic ? detail(N.TOPICS.find(t => t.id === topic)) : topics())); };
   const pick = N.choice({ label: 'Bölüm', options: ['Asistan', 'Sistem'], index: side, change: i => { side = i; topic = ''; draw(); } });
   const topics = () => [h('div', { class: 'topics' }, N.TOPICS.map(t => h('div', { class: 'topic' }, h('button', { class: 'name', type: 'button', onclick: () => { topic = t.id; draw(); $('.detail .btn', box).focus(); } }, h('span', {}, t.name), !t.flag && h('span', { class: 'quiet elide' }, t.value())), t.flag && N.toggle({ label: t.name, value: A[t.flag], change: v => setA({ [t.flag]: v }) }))))];
   const checks = () => { const list = N.CHECKS.slice().sort((a, b) => [2, 1, 0, 3][a.state] - [2, 1, 0, 3][b.state]); return [h('ul', { class: 'list2', 'aria-label': 'Kontrol sonuçları' }, list.map(c => h('li', { class: 'check' }, h('span', { class: 'sign', 'data-s': c.state }, glyph(c.state)), h('b', {}, c.name), h('span', { class: 'quiet' }, c.line), c.action && Object.assign(btn(c.action, () => solve(c.id), '', `${c.name}: ${c.action}`), { disabled: !!c.busy }))))]; };
@@ -465,7 +471,7 @@ panes.nyx = () => {
     kids.push(h('p', { class: 'note' }, t.note)); return [h('div', { class: 'detail' }, kids)];
   };
   const f = () => { if (box.isConnected && side) draw(); }; on('check', f);
-  draw(); return [h('div', { style: 'margin-bottom:8px' }, pick), box];
+  bar.append(pick); draw(); bar.hidden = !!topic && !side; return [bar, box];
 };
 
 /* The foot: how much of the day the window holds */
@@ -488,15 +494,15 @@ on('ask', () => {
 
 /* The island: the same axis, cut out small. Now is its middle; what passes through it depends on what goes on. */
 const isle = $('#isle'), cut = h('div', { class: 'cut' }), film = h('canvas', { 'aria-hidden': true }), poke = h('button', { class: 'poke', type: 'button', 'aria-label': 'Adayı aç', 'aria-expanded': 'false', onclick: () => { spread = !spread; poke.setAttribute('aria-expanded', String(spread)); poke.ariaLabel = spread ? 'Adayı kapat' : 'Adayı aç'; isleAim(); } });
-const face2 = N.crescent(24), title2 = h('span', { class: 'elide' }), spoken = h('p'), ask2 = h('p'), sec2 = h('span', { class: 'mono', style: 'color:var(--quiet)' }), no2 = btn('İptal', () => N.deny()), yes2 = btn('Onayla', () => {}), hud2 = h('span');
+const face2 = N.crescent(24), title2 = h('span', { class: 'elide' }), spoken = h('p'), ask2 = h('p'), no2 = btn('İptal', () => N.deny()), yes2 = btn('Onayla', () => {}), hud2 = h('span');
 N.holder(yes, held); N.holder(yes2, held);
 const V = {
   music: h('div', { class: 'v' }), notch: h('div', { class: 'v' }),
   track: h('div', { class: 'v', style: 'width:300px' }, title2), hud: h('div', { class: 'v', style: 'width:260px' }, hud2),
   open: h('div', { class: 'v', style: 'width:300px' }, h('div', { style: 'left:64px;top:52px;display:flex;gap:4px;align-items:center' }, N.transport(), iconBtn('mic', 'Dinle', () => { spread = false; N.talk(); }))),
-  voice: h('div', { class: 'v', style: 'width:300px' }, spoken), ask: h('div', { class: 'v', style: 'width:372px' }, sec2, ask2, h('div', { style: 'left:0;right:0;top:68px;display:flex;justify-content:center;gap:8px' }, no2, yes2)),
+  voice: h('div', { class: 'v', style: 'width:300px' }, spoken), ask: h('div', { class: 'v', style: 'width:356px' }, ask2, no2, yes2),
 };
-face2.classList.add('face'); title2.style.cssText = 'left:12px;right:12px;top:30px;font-weight:500'; hud2.style.cssText = 'left:0;right:0;top:28px;font-weight:500'; spoken.style.cssText = 'left:16px;right:16px;top:34px;font-weight:500'; ask2.style.cssText = 'left:12px;right:12px;top:38px;font-weight:500'; sec2.style.cssText = 'left:44px;top:8px';
+face2.classList.add('face'); title2.style.cssText = 'left:12px;right:12px;top:30px;font-weight:500'; hud2.style.cssText = 'left:0;right:0;top:28px;font-weight:500'; spoken.style.cssText = 'left:16px;right:16px;top:34px;font-weight:500'; ask2.style.cssText = `left:12px;right:12px;top:${innerWidth <= 720 ? 5 : 10}px;font-weight:500`; no2.style.cssText = 'left:12px;top:40px;width:88px'; yes2.style.cssText = 'right:12px;top:40px;width:88px;touch-action:none';
 cut.append(film, poke, ...Object.values(V), face2); isle.append(cut);
 bind(title2, () => { title2.textContent = media.song.title; }, 'media');
 let spread = false, view = 'music', level2 = 0;
@@ -504,9 +510,9 @@ const size = [new Spring(140, 420, 32), new Spring(18, 420, 32)], needle = new S
 function isleAim() {
   view = spread && ['music', 'notch', 'track', 'hud'].includes(N.isle.view) ? 'open' : N.isle.view;
   const say_ = nyx.mood === 'listening' ? nyx.heard || 'Dinliyorum…' : nyx.mood === 'thinking' ? (nyx.about === 'ask' ? 'Kübra çalışıyor…' : 'Düşünüyorum…') : nyx.said; if (view === 'voice' && say_) spoken.textContent = say_;
-  if (N.approval) { ask2.textContent = N.approval.text; sec2.textContent = `${N.approval.left} sn`; }
+  if (N.approval) { ask2.textContent = N.approval.text; }
   const rows = view === 'voice' ? clamp(Math.round(spoken.scrollHeight / 18), 1, 3) : 1;
-  const [w, hh] = { notch: [72, 10], music: [140, 18], track: [300, 58], open: [300, 92], hud: [260, 56], voice: [300, 44 + rows * 18], ask: [small ? 358 : 372, 112] }[view];
+  const [w, hh] = { notch: [72, 10], music: [140, 18], track: [300, 58], open: [300, 92], hud: [260, 56], voice: [300, 44 + rows * 18], ask: [356, small ? 44 : 84] }[view];
   size[0].to(w, w * hh > size[0].value * size[1].value ? 420 : 620, w * hh > size[0].value * size[1].value ? 32 : 50); size[1].to(hh, size[0].k, size[0].c);
   for (const [n, el] of Object.entries(V)) { el.classList.toggle('here', n === view); el.inert = n !== view; }
   poke.style.width = `${w}px`; poke.style.height = `${view === 'open' ? 48 : hh}px`; poke.style.marginLeft = `${-w / 2}px`; poke.style.visibility = ['voice', 'ask'].includes(view) ? 'hidden' : ''; dirty = true;
@@ -521,7 +527,7 @@ function isleFrame(dt) {
   isleRest += dt; if (!moving && !busy && isleRest < (calm() ? 0.5 : 0.1)) return; isleRest = 0;
   const w = size[0].value, hh = size[1].value, r = Math.min(12, hh * 0.45);
   cut.style.clipPath = `inset(0 ${(420 - w) / 2}px ${160 - hh}px ${(420 - w) / 2}px round 0 0 ${r}px ${r}px)`; face2.style.visibility = view === 'voice' ? 'visible' : 'hidden';
-  const g = N.fit(film, 420, 160), C = 210, line = view === 'voice' ? 16 : view === 'notch' ? 5 : view === 'music' ? 9 : 17, ink2 = '#EDEDED', soft = '#7A7A82';
+  const g = N.fit(film, 420, 160), C = 210, line = view === 'voice' ? 16 : view === 'notch' ? 5 : view === 'music' ? 9 : view === 'ask' ? (small ? 33 : 56) : 17, ink2 = '#EDEDED', soft = '#7A7A82';
   if (view === 'music' || view === 'track' || view === 'open') {
     // The song slides under now: gone to the left in the sleeve's colour, still to come to the right.
     const s = media.song, k = view === 'music' ? 0.9 : 1.1, a = C - media.pos * k, b = C + (s.total - media.pos) * k, tall = view === 'music' ? 6 : 10;
@@ -534,8 +540,8 @@ function isleFrame(dt) {
     g.fillStyle = ink2; for (let i = 0; i < 58; i++) { const v = heard[59 - i]; if (v === undefined) break; const x = C - 18 - i * 4 - (beat / 0.05) * 4; g.globalAlpha = 1 - i / 34 > 0 ? 1 - i / 34 : 0; g.fillRect(x, line - 1 - v * 9, 2, 2 + v * 18); } g.globalAlpha = 1;
     g.fillStyle = soft; g.fillRect(C + 18, line - 0.5, 120, 1);
   } else if (view === 'ask' && N.approval) {
-    const leftS = clamp((N.approval.until - +now()) / 60000, 0, 1); g.fillStyle = hold > 0 ? '#FFFFFF3D' : ink2; g.fillRect(C, line - 5, 166 * leftS, 10); if (hold > 0) { g.fillStyle = ink2; g.fillRect(C, line - 5, 166 * (1 - hold), 10); }
-    g.fillStyle = soft; for (let i = 0; i <= 6; i++) g.fillRect(C + i * 27.6, line + 8, 1, 3);
+    const leftS = clamp((N.approval.until - +now()) / 60000, 0, 1); g.fillStyle = hold > 0 ? '#FFFFFF3D' : ink2; g.fillRect(C, line - 5, 66 * leftS, 10); if (hold > 0) { g.fillStyle = ink2; g.fillRect(C, line - 5, 66 * (1 - hold), 10); }
+    g.font = '400 13px "Geist Mono"'; g.textAlign = 'right'; g.fillStyle = '#A1A1A1'; g.fillText(`${N.approval.left} sn`, C - 14, line + 4.5); g.textAlign = 'left';
   } else { g.fillStyle = soft; g.fillRect(C - 24, line, 48, 1); }
   if (view !== 'voice') { g.fillStyle = '#FFF'; g.fillRect(C - 1, view === 'notch' ? 0 : line - (view === 'music' ? 7 : 11), 2, view === 'notch' ? 8 : view === 'music' ? 14 : 22); }
 }

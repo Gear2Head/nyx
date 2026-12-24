@@ -52,6 +52,7 @@
   #hands { position: absolute; left: var(--nx); right: 0; top: var(--below); bottom: var(--foot); padding: 10px 32px 0 24px; }
   .hand { position: relative; }
   .hand > .row { display: flex; align-items: center; gap: 16px; min-height: 64px; }
+  .hand > .row { position: relative; }
   .hand > .row::before { content: ""; position: absolute; left: -24px; width: 16px; height: 2px; background: var(--text); top: calc(var(--rowh, 64px) / 2 - 1px); }
   .hand .grow { flex: 1; min-width: 0; }
   .hand h2 { line-height: 20px; }
@@ -62,13 +63,14 @@
   #song .cover { border-radius: 6px; }
   #song .seek { flex: 1; min-width: 120px; }
   #nyx .field { flex: 1; height: 40px; font-size: 16px; border-radius: 8px; }
-  #nyx .row { min-height: 56px; }
+  #nyx .row { min-height: 56px; --rowh: 56px; }
   .tries { display: flex; flex-wrap: wrap; gap: 0 20px; padding-left: 64px; height: 28px; overflow: hidden; }
   .tries button { height: 28px; color: var(--quiet); font-size: 13px; transition: color var(--fast); }
   .tries button:hover { color: var(--text); }
   .answer { padding-left: 64px; line-height: 28px; height: 28px; }
   #hands.one .hand:not(.on) { display: none; }
-  .pane { overflow: auto; scrollbar-gutter: stable; max-height: calc(100dvh - var(--below) - var(--foot) - 82px); margin-right: -20px; padding: 6px 8px 12px 2px; }
+  .one .tries { display: none; }
+  .pane { overflow: auto; scrollbar-gutter: stable; max-height: calc(100dvh - var(--below) - var(--foot) - 74px); margin-right: -20px; padding: 6px 8px 12px 2px; }
   .pane .slider { --label: 104px; }
   .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 40px; align-items: start; }
   .set { display: flex; flex-wrap: wrap; gap: 2px; margin: 0 -8px; }
@@ -76,7 +78,7 @@
   .set button:hover { background: var(--hover); }
   .set [aria-checked="true"] { background: var(--text); color: var(--window); }
   .paint { display: flex; flex-wrap: wrap; gap: 6px; }
-  .paint button { width: 30px; height: 30px; border-radius: 6px; border: 1px solid var(--edge); }
+  .paint button { width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--edge); }
   .paint [aria-checked="true"] { outline: 2px solid var(--text); outline-offset: 2px; }
   .hue { height: 32px; }
   .hue::-webkit-slider-runnable-track { height: 16px !important; border-radius: 4px !important; background: linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00) !important; }
@@ -118,17 +120,22 @@
   #isle .v > * { position: absolute; }
   #isle .poke { position: absolute; left: 50%; top: 0; border-radius: 0 0 10px 10px; }
   #isle .btn { height: 32px; width: 108px; border-color: var(--edge); font-weight: 500; user-select: none; -webkit-user-select: none; background: var(--isle); }
-  #isle .face { left: 50%; top: 4px; margin-left: -12px; }
+  #isle .face { position: absolute; left: 50%; top: 4px; margin-left: -12px; }
 
   @media (max-width: 1100px) and (min-width: 721px) {
     #hands { padding-right: 24px; } .what { width: 144px; } .hand > .row { min-height: 52px; --rowh: 52px; gap: 12px; } #nyx .row { min-height: 48px; }
     .set button { padding: 0 7px; } .two { gap: 8px 24px; } #ask p { font-size: 24px; line-height: 28px; }
     .topics { gap: 0 20px; } footer { padding-inline: 16px 24px; }
   }
-  .short #song { --rowh: 52px; }
+  /* A tall window has room for larger hands */
+  .tall .hand > .row { min-height: 104px; --rowh: 104px; gap: 24px; } .tall #hands { padding-top: 16px; }
+  .tall .hand h2, .tall #nyx .field { font-size: 20px; line-height: 28px; letter-spacing: -.02em; } .tall .what { width: 260px; } .tall #song { --songw: 300px; }
+  .tall #song .cover { width: 72px; height: 72px; } .tall #nyx .field { height: 56px; } .tall .tries, .tall .answer { padding-left: 72px; }
+  .tall #nyx .row { --rowh: 88px; min-height: 88px; } .tall .hand .btn { height: 40px; padding: 0 16px; } .tall .pane { max-height: calc(100dvh - var(--below) - var(--foot) - 128px); }
+  .tall .mark-at .w { font-size: 15px; } .tall #ask p { font-size: 40px; line-height: 46px; }
   @media (max-width: 720px) {
     html, body { height: auto; } body { overflow: auto; }
-    main { height: auto; min-height: 100dvh; padding-top: var(--stage); overflow: visible; }
+    main { height: auto; min-height: 100dvh; padding-top: var(--stage); overflow: clip; }
     #time { left: 16px; right: 16px; width: auto; top: 48px; bottom: auto; align-items: flex-start; }
     #past { height: calc(var(--stage) - var(--below)); bottom: auto; }
     #hands { position: static; padding: 12px 16px; } .hand > .row { flex-wrap: wrap; padding: 10px 0; gap: 8px 12px; } .hand > .row::before { display: none; }
@@ -138,7 +145,7 @@
     .check { grid-template-columns: 20px minmax(0, 1fr) auto; } .check span:nth-child(3) { grid-column: 2 / -1; grid-row: 2; }
     #ask { left: 16px; right: 16px; background: var(--window); padding-top: 8px; } #ask p { font-size: 24px; line-height: 30px; }
     footer { position: static; height: auto; flex-wrap: wrap; padding: 16px; border-top: 1px solid var(--line); }
-    #inside { font-size: 24px; }
+    #inside { font-size: 24px; } #isle .v .btn { display: none; } #past .mark-at > .face { max-width: 150px; }
   }
 </style>
 </head>
