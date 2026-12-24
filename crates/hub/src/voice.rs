@@ -94,6 +94,12 @@ const MAX_CUT: usize = 8;
 const CLOUD_OFF: &str = "Bunu bilmiyorum; bulut yardımı kapalı, o yüzden bakamıyorum.";
 const CLOUD_OUT: &str = "Bunu bilmiyorum; bulut hesabı bağlı değil, o yüzden bakamıyorum.";
 const CLOUD_FAILED: &str = "Buna bakmaya çalıştım ama bir yanıt alamadım.";
+/// The longest sentence that may be typed; the screen agent takes no longer goal either.
+pub(crate) const MAX_TYPED: usize = 300;
+const TYPED_LONG: &str = "Çok uzun; en çok 300 karakter yaz.";
+const TYPED_CONTROL: &str = "Bu yazıda kullanılamayan karakterler var.";
+const TYPED_KUBRA: &str = "Kübra yalnız sesle çalışır; adını söyle, sonra isteğini.";
+const TYPED_WAITS: &str = "Kübra yanıt bekliyor; ona yalnız sesle yanıt ver.";
 const CLOUD_SECRET: &str = "Şifre gibi şeyleri buluta göndermem.";
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -252,6 +258,8 @@ struct Speech {
     window: Option<bool>,
     /// The turns in a row without the wake word, and the unclear ones among the last.
     turns: (u8, u8),
+    /// The latest sentence was typed: its question waits for the keyboard and opens no microphone.
+    typed: bool,
 }
 
 thread_local! {
@@ -825,12 +833,7 @@ fn heard(generation: u64, event: Event) {
         }
         // "Dur" over her voice does what it does after the wake word, but is no code for Kübra.
         Event::Hush => {
-            cut_off();
-            if !crate::kubra::wants_speech() {
-                respond("dur", Trigger::Wake);
-            } else if crate::kubra::listening_line().is_none() {
-                crate::kubra::spoken("dur".to_owned());
-            }
+            hush(Trigger::Wake);
         }
         Event::State(state) => {
             let unanswered = with(|s| {
@@ -855,7 +858,9 @@ fn heard(generation: u64, event: Event) {
                     if state == State::Listening && s.code == Some(false) {
                         s.code = Some(true);
                     }
-                    s.ignoring || s.echo
+                    let ignoring = s.ignoring || s.echo;
+                    s.typed &= ignoring;
+                    ignoring
                 }
             });
             match state {
@@ -962,6 +967,109 @@ fn heard(generation: u64, event: Event) {
             }
         }
     }
+}
+
+/// "Dur": cuts her off and does what the word does, but is no code for Kübra.
+fn hush(by: Trigger) {
+    cut_off();
+    if !crate::kubra::wants_speech() {
+        respond("dur", by);
+    } else if crate::kubra::listening_line().is_none() {
+        crate::kubra::spoken("dur".to_owned());
+    }
+}
+
+/// [`hush`] for a button, which also ends a listen under way.
+pub(crate) fn quiet() {
+    if !kubra_waits() {
+        drop_listen();
+    }
+    hush(Trigger::Hotkey);
+}
+
+/// Cancels the listen under way or about to begin; the words it still brings are dropped.
+fn drop_listen() {
+    with(|s| {
+        let asked = !s.typed && s.dialog.as_ref().is_some_and(|d| d.listening);
+        if (asked || matches!(s.heard, Some(State::Listening | State::Processing)))
+            && let Some(voice) = &s.voice
+        {
+            voice.cancel();
+            s.ignoring = true;
+        }
+    });
+}
+
+/// `text` as it may be typed, or why not. What is Kübra's is only ever said: she is told by her
+/// wake word, and her code must not stand on the screen.
+pub(crate) fn typable(text: &str) -> Result<&str, &'static str> {
+    let text = text.trim();
+    if kubra_waits() {
+        Err(TYPED_WAITS)
+    } else if text.chars().count() > MAX_TYPED {
+        Err(TYPED_LONG)
+    } else if text.chars().any(char::is_control) {
+        Err(TYPED_CONTROL)
+    } else if nyx_intent::fold(text)
+        .split_whitespace()
+        .any(|word| word.starts_with("kubra"))
+    {
+        Err(TYPED_KUBRA)
+    } else {
+        Ok(text)
+    }
+}
+
+/// Runs a typed sentence as if it was said, or as the answer to an open question; with `screen` it
+/// is a goal for the screen agent. Refused, it answers why, and nothing of it is shown or kept.
+pub(crate) fn typed(text: &str, screen: bool) -> Result<(), &'static str> {
+    let text = typable(text)?;
+    if !text.chars().any(char::is_alphanumeric) {
+        return Ok(());
+    }
+    drop_listen();
+    crate::speech::stop();
+    with(|s| s.typed = true);
+    if screen {
+        end_dialog();
+        talk::cancel();
+        crate::plan::cancel();
+        routines::stop();
+        with(|s| s.window = None);
+        island::said(text);
+        crate::screen::typed(text);
+    } else if asks() {
+        follow_up(text);
+    } else {
+        respond(text, Trigger::Hotkey);
+    }
+    Ok(())
+}
+
+/// Whether a question of hers is open.
+pub(crate) fn asks() -> bool {
+    with(|s| s.dialog.as_ref().is_some_and(|d| !d.chat))
+}
+
+/// Whether the microphone hears a command now.
+pub(crate) fn hears() -> bool {
+    with(|s| s.heard == Some(State::Listening))
+}
+
+/// The bar's microphone: hears the answer to an open question, else does what [`mic`] does.
+pub(crate) fn mic_or_answer() {
+    if !asks() || hears() {
+        return mic();
+    }
+    crate::speech::stop();
+    with(|s| {
+        s.typed = false;
+        if let Some(dialog) = &mut s.dialog {
+            dialog.listening = false;
+            dialog.opened = false;
+        }
+    });
+    wait_for_question(0, Some(0));
 }
 
 /// The user cut her off: neither the rest of what she says nor what she was still finding out is
@@ -1544,7 +1652,8 @@ fn answered(text: &str, why: &str, line: &str, tier: Tier) {
 fn listen_on(text: &str, answer: &str) {
     let (turns, loose) = with(|s| s.turns);
     let over = turns >= WINDOW_TURNS || loose >= LOOSE_TURNS;
-    if over || !crate::speech::enabled() || nyx_talk::ends(text) || kubra_waits() {
+    let typed = with(|s| s.typed);
+    if over || typed || !crate::speech::enabled() || nyx_talk::ends(text) || kubra_waits() {
         return;
     }
     with(|s| {
@@ -2514,6 +2623,16 @@ fn wait_for_question(ticks: u32, mut quiet: Option<u32>) {
             });
         });
     }
+    // The answer to a typed sentence is typed too; it only has to come in time.
+    let typed = with(|s| {
+        if let Some(dialog) = s.dialog.as_mut().filter(|_| s.typed) {
+            dialog.listening = true;
+        }
+        s.typed
+    });
+    if typed {
+        return FOLLOW.with(|t| t.start(TimerMode::SingleShot, ANSWER_CAP, no_answer));
+    }
     let listening = with(|s| match &s.voice {
         Some(voice) if s.engine == Engine::Running && voice.listen_for(FOLLOW_UP) => {
             s.ignoring = false;
@@ -2636,8 +2755,11 @@ fn follow_up(text: &str) {
             if !order {
                 return ask_agenda(question);
             }
-            // The wake word was for the reminder, so only what needs none is done here.
             end_dialog();
+            if with(|s| s.typed) {
+                return respond(text, Trigger::Hotkey);
+            }
+            // The wake word was for the reminder, so only what needs none is done here.
             with(|s| s.window = Some(true));
             if !in_window(text) {
                 show(NyxState::Error, NEEDS_NAME, true);
@@ -3121,6 +3243,7 @@ pub fn mic() {
     crate::plan::cancel();
     routines::stop();
     let click = with(|s| {
+        s.typed = false;
         let voice = match (&s.voice, &s.engine) {
             (Some(voice), Engine::Running) => voice,
             _ => {
@@ -5573,6 +5696,80 @@ pub(crate) mod tests {
             assert_ne!(last_line(), "Çeviriyorum…", "{text}");
         }
         reset();
+    }
+
+    #[test]
+    fn a_typed_answer_goes_to_the_open_question_and_no_microphone_opens() {
+        reset();
+        ask_choice(paths::Choice::sample());
+        assert!(asks());
+        assert_eq!(typed("bilmem ki", false), Ok(()));
+        wait_for_question(SPEECH_WAIT, None);
+        assert_eq!(
+            with(|s| s.dialog.as_ref().map(|d| (d.asked, d.listening))),
+            Some((2, true)),
+            "asked again, with no voice engine to listen"
+        );
+        assert_eq!(mood(), Some(NyxState::Listening), "the question stands");
+        assert!(FOLLOW.with(Timer::running), "it ends by itself in time");
+        no_answer();
+        assert!(with(|s| s.dialog.is_none()));
+        assert_eq!(mood(), None);
+        // One cut off while she still asked it is answered as well.
+        ask_choice(paths::Choice::sample());
+        assert_eq!(typed("hayır", false), Ok(()));
+        assert!(with(|s| s.dialog.is_none() && s.choice.is_none()));
+        reset();
+    }
+
+    #[test]
+    fn typed_words_take_the_place_of_those_being_heard() {
+        reset();
+        with(|s| s.typed = true);
+        heard(0, Event::State(State::Listening));
+        assert!(!with(|s| s.typed), "a spoken question is answered aloud");
+        with(|s| s.ignoring = true);
+        assert_eq!(typed("saat kaç", false), Ok(()));
+        assert_eq!(mood(), Some(NyxState::Happy));
+        SHOWN.take();
+        heard(0, utterance("ışıkları kapat"));
+        heard(0, Event::State(State::Idle));
+        assert!(SHOWN.take().is_empty(), "the words cut off are dropped");
+        show(NyxState::Idle, "", false);
+        reset();
+    }
+
+    #[test]
+    fn what_may_not_be_typed_is_refused_unseen() {
+        reset();
+        commands_log::recorded();
+        SHOWN.take();
+        for text in [
+            "Kübra bilgisayarı kapat",
+            "hey Kübra'yı aç",
+            "saat\nkaç",
+            "a\u{7}",
+            &"a".repeat(MAX_TYPED + 1),
+        ] {
+            assert!(typed(text, false).is_err(), "{text}");
+            assert!(typed(text, true).is_err(), "{text}");
+        }
+        assert_eq!(typable(&"ş".repeat(MAX_TYPED)).map(str::len), Ok(600));
+        // A code is on its way.
+        with(|s| s.code = Some(false));
+        assert_eq!(typed("4721", false), Err(TYPED_WAITS));
+        with(|s| s.code = None);
+        assert_eq!(typed("  ", false), Ok(()), "nothing is nothing");
+        assert!(SHOWN.take().is_empty());
+        assert!(commands_log::recorded().is_empty());
+        reset();
+    }
+
+    #[test]
+    fn the_bar_s_examples_are_commands() {
+        assert!(matches!(rules("Spotify'ı aç").1, Some(Ok(_))));
+        assert!(crate::screen::question("Ekranımda ne var?"));
+        assert!(nyx_weather::ask("Yarın hava nasıl?").is_some());
     }
 
     #[test]
