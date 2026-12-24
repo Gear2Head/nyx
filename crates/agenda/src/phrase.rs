@@ -1156,7 +1156,10 @@ impl<'a> Parser<'a> {
                 "yarindan" if next == "itibaren" || next == "baslayarak" => (today + 1, i + 2),
                 "yarindan" if next == "sonra" => (today + 2, i + 2),
                 "yarindan" if next == "sonraki" => (today + 2, i + 3),
-                "obur" | "obursu" if next.starts_with("gun") => (today + 2, i + 2),
+                // Not "öbürsü günkü sınavı".
+                "obur" | "obursu" if next.starts_with("gun") && !next.starts_with("gunku") => {
+                    (today + 2, i + 2)
+                }
                 "oburgun" => (today + 2, i + 1),
                 "haftaya" => (today + 7, i + 1),
                 word if NEXT.contains(&word) && next == "hafta" => (today + 7, i + 2),
@@ -1420,9 +1423,9 @@ impl<'a> Parser<'a> {
                 {
                     let joined = self.joined(end) && m.digits == 2;
                     // "saat dokuz otuz", "10 30'da", "16 05'te", but not "17 05 numaralı"
-                    let ended = matches!(m.case, Case::In | Case::To) || self.closing(end + m.len);
+                    let name = self.w(end + m.len).starts_with("numara");
                     let apart = !self.joined(end)
-                        && (m.value >= 10 || m.digits == 2 && ended)
+                        && (m.value >= 10 || m.digits == 2 && !name)
                         && (saat || part || m.case == Case::In)
                         && (m.case != Case::Bare || unit(self.w(end + m.len)).is_none());
                     if joined || apart {
@@ -1576,9 +1579,9 @@ impl<'a> Parser<'a> {
             let after = self.taken(i.wrapping_sub(1));
             let word = self.w(i);
             // "cumaya kadar her gün", "cumadan itibaren her gün": a repeat has no such bounds.
-            // "10'dan 12'ye kadar" is the text.
-            let hour = self.number(i.wrapping_sub(1)).is_some();
-            let until = word == "kadar" && (after || self.ends(i + 1) && !hour);
+            // "10'dan 12'ye kadar" and "gelene kadar" are the text.
+            let day = word == "kadar" && self.until_day(i);
+            let until = word == "kadar" && after || day && self.ends(i + 1);
             let bound = word == "itibaren" || word == "boyunca" || until;
             if self.repeat && bound {
                 return Err(Miss::Unsupported);
@@ -1589,20 +1592,13 @@ impl<'a> Parser<'a> {
                 self.take(i..i + 1);
                 continue;
             }
-            // "her gün 16'da cumaya kadar ilaç"
-            let daily = matches!(self.day, Day::Open);
-            let bounded = self.repeat
-                && daily
-                && self.w(i + 1) == "kadar"
-                && after
-                && self.clock_at.is_some_and(|clock| clock < i)
-                && (self.weekday_at(i).is_some() || self.month_at(i).is_some());
             let and = match word {
                 "ve" | "veya" | "yada" => 1,
                 "ya" if self.w(i + 1) == "da" => 2,
                 _ => 0,
             };
-            self.unsure |= bounded;
+            // "her gün 16'da cumaya kadar ilaç"
+            self.unsure |= self.repeat && day;
             if and == 0 {
                 continue;
             }
@@ -1611,18 +1607,33 @@ impl<'a> Parser<'a> {
                 return Err(Miss::Unsupported);
             }
             // "her gün 9 ve 21'de", but not "salon 3 ve 16'da"
-            let first = |at: usize| {
+            let hour = |at: &usize| {
                 let hour = |n: Num| n.case == Case::Bare && n.value <= 24 && at + n.len == i;
-                self.number(at).is_some_and(hour) && (at == 0 || self.taken(at - 1))
+                self.number(*at).is_some_and(hour)
             };
-            if self.clock_at == Some(i + and) && (0..i).any(first) {
-                if self.repeat {
+            if self.clock_at == Some(i + and)
+                && let Some(at) = (0..i).find(hour)
+            {
+                let first = at == 0 || self.taken(at - 1);
+                if first && self.repeat {
                     return Err(Miss::Unsupported);
                 }
-                self.unsure = true;
+                // "ilacı 9 ve 21'de", "9, 15 ve 21'de"
+                self.unsure |=
+                    first || self.w(at - 1).ends_with(['i', 'u']) || self.number(at - 1).is_some();
             }
         }
         Ok(())
+    }
+
+    /// Whether the "kadar" at `i` follows a day that is said after the clock: "cumaya kadar",
+    /// "1 Mart'a kadar", "ay sonuna kadar".
+    fn until_day(&self, i: usize) -> bool {
+        let named = |at: usize| self.weekday_at(at).is_some() || self.month_at(at).is_some();
+        self.clock_at.is_some_and(|clock| {
+            (i.saturating_sub(2).max(clock + 1)..i).any(named)
+                || i > clock + 1 && ["sonuna", "basina"].contains(&self.w(i - 1))
+        })
     }
 
     /// Whether the time is one gone by: "dün", "geçen cuma saat 9'da". With another time in the
@@ -1729,7 +1740,9 @@ impl<'a> Parser<'a> {
                     || self.weekday_at(i + 1).is_some();
             }
             if day {
-                return !self.in_text(i);
+                // "öbürsü günkü sınavı" tells which one.
+                let told = word.starts_with("obur") && self.w(i + 1).starts_with("gunku");
+                return !told && !self.in_text(i);
             }
             // "yarın toplantı var bu akşam 8'de"
             if word == "bu" {
@@ -2702,6 +2715,10 @@ mod tests {
             ("yarın 16 05'te yıl dönümünü hatırlat", tomorrow(16, 5)),
             ("her akşam 10'dan 12'ye kadar hatırlat", today(22, 0)),
             ("bu 25 Aralık'ta 16'da ara", (2026, 12, 25, 16, 0)),
+            ("16'da öbürsü günkü sınavı hatırlat", today(16, 0)),
+            ("öbürsü günkü sınavı yarın 16'da hatırlat", tomorrow(16, 0)),
+            ("her gün 16'da gelene kadar hatırlat", today(16, 0)),
+            ("yarın saat 16 05 toplantı hatırlat", tomorrow(16, 5)),
         ] {
             let zone = istanbul();
             let found = said(text, NOW).unwrap_or_else(|e| panic!("{text:?} {e:?}"));
@@ -2735,6 +2752,14 @@ mod tests {
             ("sene başında 16'da ara", 16),
             ("16'da yılbaşında hatırlat", 16),
             ("her gün 16'da cumaya kadar ilaç hatırlat", 16),
+            ("her gün 16'da 1 Mart'a kadar ilaç hatırlat", 16),
+            ("her gün 16'da 5 Ocak 2027'ye kadar ilaç hatırlat", 16),
+            ("her gün 16'da cuma gününe kadar ilaç hatırlat", 16),
+            ("her gün 16'da ay sonuna kadar ilaç hatırlat", 16),
+            ("her pazartesi 16'da hazirana kadar ilaç hatırlat", 16),
+            ("her gün ilacı 9 ve 21'de hatırlat", 21),
+            ("yarın annemi 15 ve 17'de ara", 17),
+            ("her gün 9, 15 ve 21'de ilaç", 21),
         ] {
             let found = said(text, NOW).unwrap_or_else(|e| panic!("{text:?} {e:?}"));
             let (h, m, _) = istanbul().wall(found.moment).clock();
