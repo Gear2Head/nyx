@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HWND;
 
-use crate::action::{Frame, LIMITS, Step};
-use crate::guard::{self, Uia};
+use crate::action::{Answer, Frame, LIMITS, Step, to_model};
+use crate::guard::{self, Item, Uia};
 use crate::overlay::{self, Overlay};
 use crate::screen;
 use crate::server::Server;
@@ -128,6 +128,8 @@ impl Course {
 
 /// What holds right before an input.
 struct Now {
+    /// The listed control to click is not under the point any more.
+    moved: bool,
     /// The environment, no password field and still the same, live window.
     checked: Result<(), String>,
     redirected: bool,
@@ -145,13 +147,13 @@ enum Go {
     End(End),
 }
 
-/// The last word on a decided step. A failed check ends the run only when the user did nothing
-/// that explains it.
+/// The last word on a decided step. A failed check ends the run only when neither the user nor a
+/// control that went away explains it.
 fn decide(now: Now) -> Go {
     if now.stopped {
         return Go::End(stopped());
     }
-    if now.paused || now.redirected || now.button {
+    if now.paused || now.redirected || now.button || now.moved {
         return Go::Retry;
     }
     now.checked
@@ -211,7 +213,15 @@ pub fn run(
             Ok(p) => p,
             Err(why) => return End::Failed(why),
         };
-        let body = screen::request(&server.model, goal, &course.history, &jpeg, &frame);
+        let mut items = controls(uia, host.owner());
+        // One that was just out of reach is not offered at once again, or the model repeats itself.
+        items.retain(|i| course.history.last() != Some(&lost(i.role, &i.name)));
+        let mut lines: Vec<String> = (1..)
+            .zip(&items)
+            .map(|(n, item)| screen::line(n, item.role, &item.name, item.centre(), &frame))
+            .collect();
+        screen::fit(goal, &course.history, &mut lines);
+        let body = screen::request(&server.model, goal, &course.history, &lines, &jpeg, &frame);
         drop(jpeg);
         let wait = ANSWER_TIMEOUT.min(LIMITS.time.saturating_sub(active));
         let reply = match ask(server, body, wait, &|| overlay.halted()) {
@@ -225,8 +235,12 @@ pub fn run(
         if course.redirect(host) {
             continue;
         }
-        let step = match crate::action::parse(&reply, &frame) {
-            Ok(step) => step,
+        let (step, item) = match crate::action::parse_listed(&reply, &frame, lines.len()) {
+            Ok(Answer::Step(step)) => (step, None),
+            Ok(Answer::Pick(i)) => {
+                let (x, y) = items[i].centre();
+                (Step::Click { x, y }, Some(&items[i]))
+            }
             // One more chance; the second invalid answer in a row ends the run.
             Err(why) if invalid => return End::Failed(why),
             Err(why) => {
@@ -256,6 +270,7 @@ pub fn run(
         }
         let decided = Decided {
             step,
+            item,
             seen,
             screen: frame.screen,
         };
@@ -264,7 +279,11 @@ pub fn run(
             Ok(None) => continue,
             Err(end) => return end,
         };
-        let note = outcome(model_note(&decided.step, &frame), &before, after.as_ref());
+        let note = outcome(
+            model_note(&decided.step, item, &frame),
+            &before,
+            after.as_ref(),
+        );
         course.history.push(note);
         if after.is_some_and(|after| streak.stuck(&decided.step, &before, &after)) {
             return stuck();
@@ -273,8 +292,10 @@ pub fn run(
 }
 
 /// A step to do, with the screen it was decided on.
-struct Decided {
+struct Decided<'a> {
     step: Step,
+    /// The listed control a click is meant for.
+    item: Option<&'a Item>,
     seen: Signature,
     /// The size of that screen.
     screen: (u32, u32),
@@ -289,7 +310,7 @@ struct Effect {
 
 /// The one way to the screen: finds the window of a decided step, asks the user where it must,
 /// checks everything once more, sends the input and waits for its effect. `None` when the step was
-/// dropped, as the user took over or changed the goal, and nothing was sent.
+/// dropped, as the user took over or changed the goal or its control is gone, and nothing was sent.
 fn act(
     decided: &Decided,
     overlay: &Overlay,
@@ -297,14 +318,18 @@ fn act(
     host: &mut dyn Host,
     course: &mut Course,
 ) -> Result<Option<Effect>, End> {
-    let step = &decided.step;
-    if let Step::Open(name) = step {
+    let mut step = decided.step.clone();
+    if let Step::Open(name) = &step {
         return match open(name, overlay, host, course)? {
             Some(before) => effect(before, Settling::after_open, overlay).map(Some),
             None => Ok(None),
         };
     }
-    let window = place(step)
+    // Its place now, as the model took seconds to answer.
+    if !aim(&mut step, decided.item, uia, course) {
+        return Ok(None);
+    }
+    let window = place(&step)
         .ok_or_else(|| "eylemin gideceği pencere yok".to_owned())
         // Never a console (typed text there is a command) nor the starter's own windows.
         .and_then(|window| guard::allowed(window, host.owner()).map(|()| window));
@@ -320,7 +345,7 @@ fn act(
     let free = matches!(step, Step::Click { .. } | Step::Type(_)) && course.target == Some(window);
     if !free {
         // Short, so the island's two lines hold it.
-        let question = match step {
+        let question = match &step {
             Step::Click { .. } => format!(
                 "\"{}\" penceresine tıklayıp yazsın mı? Bu pencere için bir daha sorulmaz.",
                 title(window.hwnd)
@@ -356,14 +381,18 @@ fn act(
     if !free && matches!(step, Step::Type(_) | Step::Key(_)) && !overlay.halted() {
         guard::bring_to_front(window);
     }
+    // Again, as the user took time to answer.
+    if !free && !aim(&mut step, decided.item, uia, course) {
+        return Ok(None);
+    }
     let checked = || {
         guard::environment()?;
-        match step {
+        match &step {
             Step::Click { x, y } | Step::Scroll { x, y, .. } => uia.no_password_at(*x, *y),
             _ => uia.no_password_focused(),
         }?;
         // Still the same, live window that was approved or decided.
-        if place(step) == Some(window) && guard::is_live(window) {
+        if place(&step) == Some(window) && guard::is_live(window) {
             Ok(())
         } else {
             Err("eylemin penceresi değişti".to_owned())
@@ -373,6 +402,9 @@ fn act(
     // first, so what the user does during them still counts.
     let mut last = || {
         decide(Now {
+            moved: decided
+                .item
+                .is_some_and(|item| point(&step) != uia.again(item)),
             checked: checked(),
             redirected: course.redirect(host),
             button: overlay::held(),
@@ -382,7 +414,7 @@ fn act(
     };
     let size = decided.screen;
     let mut go = last();
-    if let Step::Click { x, y } | Step::Scroll { x, y, .. } = step
+    if let Step::Click { x, y } | Step::Scroll { x, y, .. } = &step
         && go == Go::Send
     {
         overlay.ring(*x, *y);
@@ -395,10 +427,14 @@ fn act(
     }
     match go {
         Go::Send => {}
-        Go::Retry => return Ok(None),
+        Go::Retry => {
+            // Only for its note, when the control is what went away.
+            aim(&mut step, decided.item, uia, course);
+            return Ok(None);
+        }
         Go::End(end) => return Err(end),
     }
-    let sent = match step {
+    let sent = match &step {
         Step::Click { x, y } => guard::click(*x, *y, size),
         Step::Type(text) => guard::type_text(text),
         Step::Key(combo) => guard::press(combo),
@@ -408,8 +444,46 @@ fn act(
     if let Err(why) = sent {
         return Err(End::Failed(why));
     }
-    course.sent(step, window);
+    course.sent(&step, window);
     effect(decided.seen.clone(), Settling::after_input, overlay).map(Some)
+}
+
+/// The controls of the window in front; none of one that is never touched.
+fn controls(uia: &Uia, owner: Option<u32>) -> Vec<Item> {
+    guard::foreground_root()
+        .filter(|window| guard::allowed(*window, owner).is_ok())
+        .map_or_else(Vec::new, |window| uia.list(window))
+}
+
+/// Points a click at where its listed control is now; false, with a note for the model, when a
+/// click would not reach that control any more.
+fn aim(step: &mut Step, item: Option<&Item>, uia: &Uia, course: &mut Course) -> bool {
+    let Some(item) = item else {
+        return true;
+    };
+    match uia.again(item) {
+        Some((x, y)) => {
+            *step = Step::Click { x, y };
+            true
+        }
+        None => {
+            course.history.push(lost(item.role, &item.name));
+            false
+        }
+    }
+}
+
+/// The model's note of a listed control that was not clicked.
+fn lost(role: &str, name: &str) -> String {
+    format!("{role} {name:?} is gone, changed or covered and was not clicked; look again")
+}
+
+/// Where a step's click goes.
+fn point(step: &Step) -> Option<(i32, i32)> {
+    match step {
+        Step::Click { x, y } => Some((*x, *y)),
+        _ => None,
+    }
 }
 
 /// Waits for what a sent step does to the screen, which was `before`.
@@ -554,6 +628,7 @@ fn open(
     }
     let before = Signature::of(&screen::capture().map_err(End::Failed)?);
     match decide(Now {
+        moved: false,
         checked: guard::environment(),
         redirected: course.redirect(host),
         // Nothing is clicked, so a held button changes nothing.
@@ -639,33 +714,26 @@ fn describe(step: &Step) -> String {
     }
 }
 
-/// The step as the model wrote it, in its own coordinates, for its history.
-fn model_note(step: &Step, frame: &crate::action::Frame) -> String {
+/// The step as the model wrote it, in its own coordinates, for its history; a listed control by
+/// name, as its number is another one the next time.
+fn model_note(step: &Step, item: Option<&Item>, frame: &Frame) -> String {
+    if let Some(item) = item {
+        return format!("clicked {} {:?}", item.role, item.name);
+    }
     match step {
         Step::Click { x, y } => {
-            let (mx, my) = back(*x, *y, frame);
+            let (mx, my) = to_model(*x, *y, frame);
             format!("clicked ({mx}, {my})")
         }
         Step::Type(text) => format!("typed {text:?}"),
         Step::Key(combo) => format!("pressed {}", combo.name),
         Step::Scroll { x, y, notches } => {
-            let (mx, my) = back(*x, *y, frame);
+            let (mx, my) = to_model(*x, *y, frame);
             format!("scrolled {notches} at ({mx}, {my})")
         }
         Step::Open(name) => format!("opened {name:?}"),
         Step::Point { .. } | Step::Done(_) | Step::Fail(_) => String::new(),
     }
-}
-
-fn back(x: i32, y: i32, frame: &crate::action::Frame) -> (i64, i64) {
-    let (w, h) = match frame.coords {
-        crate::action::Coords::Pixels => (frame.image.0, frame.image.1),
-        crate::action::Coords::Thousandths => (1000, 1000),
-    };
-    (
-        i64::from(x) * i64::from(w) / i64::from(frame.screen.0.max(1)),
-        i64::from(y) * i64::from(h) / i64::from(frame.screen.1.max(1)),
-    )
 }
 
 fn title(hwnd: HWND) -> String {
@@ -697,6 +765,7 @@ mod tests {
         };
         for reply in [
             r#"{"action":"click","x":1,"y":1}"#,
+            r#"{"action":"pick","n":1}"#,
             r#"{"action":"type","text":"calc"}"#,
             r#"{"action":"open","app":"Notepad"}"#,
             r#"{"action":"scroll","x":1,"y":1,"dy":-3}"#,
@@ -815,22 +884,42 @@ mod tests {
     fn a_step_is_sent_only_when_nothing_speaks_against_it() {
         let retry = || Go::Retry;
         let changed = || Go::End(End::Stopped("değişti".into()));
-        // (stopped, paused, redirected, button, checks passed, what happens)
-        for (stopped, paused, redirected, button, passed, expected) in [
-            (false, false, false, false, true, Go::Send),
-            (false, false, false, false, false, changed()),
-            (false, true, false, false, true, retry()),
-            (false, false, true, false, true, retry()),
-            (false, false, false, true, true, retry()),
-            // The user's own doing explains a failed check; the next turn checks again.
-            (false, true, false, false, false, retry()),
-            (false, false, true, false, false, retry()),
-            (false, false, false, true, false, retry()),
+        // (stopped, paused, redirected, button, moved, checks passed, what happens)
+        for (stopped, paused, redirected, button, moved, passed, expected) in [
+            (false, false, false, false, false, true, Go::Send),
+            (false, false, false, false, false, false, changed()),
+            (false, true, false, false, false, true, retry()),
+            (false, false, true, false, false, true, retry()),
+            (false, false, false, true, false, true, retry()),
+            (false, false, false, false, true, true, retry()),
+            // The user's own doing explains a failed check, and so does a popup over the control;
+            // the next turn checks again.
+            (false, true, false, false, false, false, retry()),
+            (false, false, true, false, false, false, retry()),
+            (false, false, false, true, false, false, retry()),
+            (false, false, false, false, true, false, retry()),
             // A stop wins over all.
-            (true, false, false, false, true, Go::End(super::stopped())),
-            (true, true, true, true, false, Go::End(super::stopped())),
+            (
+                true,
+                false,
+                false,
+                false,
+                false,
+                true,
+                Go::End(super::stopped()),
+            ),
+            (
+                true,
+                true,
+                true,
+                true,
+                true,
+                false,
+                Go::End(super::stopped()),
+            ),
         ] {
             let now = Now {
+                moved,
                 checked: if passed {
                     Ok(())
                 } else {
@@ -841,7 +930,7 @@ mod tests {
                 paused,
                 stopped,
             };
-            let case = (stopped, paused, redirected, button, passed);
+            let case = (stopped, paused, redirected, button, moved, passed);
             assert_eq!(decide(now), expected, "{case:?}");
         }
     }

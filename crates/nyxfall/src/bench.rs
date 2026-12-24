@@ -158,7 +158,7 @@ pub fn bench(names: &[String]) -> Result<Vec<Row>, String> {
         // The first answer also warms the image encoder; it is measured like the rest.
         for (n, (scene, goal, label)) in TASKS.iter().enumerate() {
             let (jpeg, frame) = screen::prepare(&scenes[*scene], model.coords)?;
-            let body = screen::request(&model, goal, &[], &jpeg, &frame);
+            let body = screen::request(&model, goal, &[], &[], &jpeg, &frame);
             let asked = Instant::now();
             let reply = server.endpoint().and_then(|endpoint| {
                 let stream = endpoint.connect()?;

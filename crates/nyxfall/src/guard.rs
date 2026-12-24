@@ -2,17 +2,23 @@
 
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HANDLE, HWND, POINT};
+use windows::Win32::Foundation::{HANDLE, HWND, POINT, RECT};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, GetUserObjectInformationW,
     OpenInputDesktop, UOI_NAME,
 };
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, UIA_ButtonControlTypeId,
-    UIA_CONTROLTYPE_ID, UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId,
-    UIA_EditControlTypeId, UIA_HyperlinkControlTypeId, UIA_ListItemControlTypeId,
-    UIA_MenuItemControlTypeId, UIA_TabItemControlTypeId,
+    CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
+    IUIAutomationCondition, IUIAutomationElement, IUIAutomationTreeWalker, TreeScope_Descendants,
+    UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID,
+    UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId,
+    UIA_DataItemControlTypeId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId,
+    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
+    UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId,
+    UIA_RadioButtonControlTypeId, UIA_SplitButtonControlTypeId, UIA_TabItemControlTypeId,
+    UIA_TreeItemControlTypeId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
@@ -31,6 +37,27 @@ const ES_PASSWORD: i32 = 0x20;
 const WHEEL_DELTA: i32 = 120;
 /// The longest part of an element's name that is shown.
 const MAX_NAME: usize = 40;
+/// The most controls listed.
+pub const MAX_ITEMS: usize = 50;
+/// How long another program may take to tell its controls, in ms: a hung one gives none.
+const LIST_MS: u32 = 1500;
+/// How far up from the element at a point the control is looked for that it is a part of.
+const MAX_PARENTS: usize = 10;
+/// The kinds of control that are listed, all to be clicked or edited, and the model's word for each.
+const ROLES: [(UIA_CONTROLTYPE_ID, &str); 12] = [
+    (UIA_ButtonControlTypeId, "button"),
+    (UIA_SplitButtonControlTypeId, "button"),
+    (UIA_CheckBoxControlTypeId, "checkbox"),
+    (UIA_RadioButtonControlTypeId, "radio"),
+    (UIA_ComboBoxControlTypeId, "combobox"),
+    (UIA_EditControlTypeId, "field"),
+    (UIA_HyperlinkControlTypeId, "link"),
+    (UIA_MenuItemControlTypeId, "menuitem"),
+    (UIA_TabItemControlTypeId, "tab"),
+    (UIA_ListItemControlTypeId, "listitem"),
+    (UIA_TreeItemControlTypeId, "treeitem"),
+    (UIA_DataItemControlTypeId, "row"),
+];
 /// The longest the cursor takes to its target, in this many moves.
 pub const GLIDE: Duration = Duration::from_millis(160);
 const GLIDE_MOVES: usize = 9;
@@ -174,22 +201,218 @@ pub fn bring_to_front(w: Win) {
     let _ = unsafe { SetForegroundWindow(w.hwnd) };
 }
 
-/// UI Automation, for the password checks and the names of what is clicked. Needs COM on the
-/// calling thread.
-pub struct Uia(IUIAutomation);
+/// UI Automation, for the password checks, the names of what is clicked and the list of controls.
+/// Needs COM on the calling thread.
+pub struct Uia {
+    automation: IUIAutomation,
+    /// Its own instance, as only the list is given up on so early.
+    lister: Lister,
+}
+
+struct Lister {
+    automation: IUIAutomation2,
+    /// Which controls are listed.
+    wanted: IUIAutomationCondition,
+    /// What is asked about each, all in one call to the program. The value of a field is not.
+    asked: IUIAutomationCacheRequest,
+    walker: IUIAutomationTreeWalker,
+}
+
+/// A control of a window as it was read.
+pub struct Item {
+    element: IUIAutomationElement,
+    /// On one line and cut short. It comes from another app: only to be shown and compared.
+    pub name: String,
+    pub role: &'static str,
+    /// Its part on the primary monitor.
+    rect: RECT,
+}
+
+impl Item {
+    pub fn centre(&self) -> (i32, i32) {
+        let RECT {
+            left,
+            top,
+            right,
+            bottom,
+        } = self.rect;
+        (left + (right - left) / 2, top + (bottom - top) / 2)
+    }
+}
+
+impl Lister {
+    fn new() -> windows::core::Result<Self> {
+        // SAFETY: plain COM calls on objects made here.
+        unsafe {
+            let automation: IUIAutomation2 =
+                CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+            automation.SetConnectionTimeout(LIST_MS)?;
+            automation.SetTransactionTimeout(LIST_MS)?;
+            let is =
+                |property, value: VARIANT| automation.CreatePropertyCondition(property, &value);
+            let mut wanted = automation.CreateFalseCondition()?;
+            for (kind, _) in ROLES {
+                let kind = is(UIA_ControlTypePropertyId, VARIANT::from(kind.0))?;
+                wanted = automation.CreateOrCondition(&wanted, &kind)?;
+            }
+            for (property, value) in [
+                (UIA_IsOffscreenPropertyId, false),
+                (UIA_IsEnabledPropertyId, true),
+                (UIA_IsPasswordPropertyId, false),
+            ] {
+                wanted =
+                    automation.CreateAndCondition(&is(property, VARIANT::from(value))?, &wanted)?;
+            }
+            let asked = automation.CreateCacheRequest()?;
+            for property in [
+                UIA_ControlTypePropertyId,
+                UIA_NamePropertyId,
+                UIA_BoundingRectanglePropertyId,
+                UIA_IsEnabledPropertyId,
+                UIA_IsOffscreenPropertyId,
+                UIA_IsPasswordPropertyId,
+            ] {
+                asked.AddProperty(property)?;
+            }
+            Ok(Self {
+                walker: automation.ControlViewWalker()?,
+                automation,
+                wanted,
+                asked,
+            })
+        }
+    }
+
+    /// The first `max` controls of `window` whose name passes `keep`.
+    fn find(
+        &self,
+        window: Win,
+        max: usize,
+        keep: &dyn Fn(&str) -> bool,
+    ) -> windows::core::Result<Vec<Item>> {
+        let screen = crate::screen::primary_size();
+        let mut items: Vec<Item> = Vec::new();
+        // SAFETY: COM calls on live objects; the index stays below the array's length.
+        unsafe {
+            let found = self
+                .automation
+                .ElementFromHandle(window.hwnd)?
+                .FindAllBuildCache(TreeScope_Descendants, &self.wanted, &self.asked)?;
+            for i in 0..found.Length()? {
+                if items.len() == max {
+                    break;
+                }
+                let Ok(Some(item)) = item(found.GetElement(i)?, screen) else {
+                    continue;
+                };
+                // Some apps tell a control twice, once inside itself.
+                let twice = |old: &Item| old.name == item.name && old.rect == item.rect;
+                if keep(&item.name) && !items.iter().any(twice) {
+                    items.push(item);
+                }
+            }
+        }
+        Ok(items)
+    }
+
+    /// The middle of `item` now; `None` when it is gone, is called otherwise or something else
+    /// would take the click.
+    fn again(&self, item: &Item) -> windows::core::Result<Option<(i32, i32)>> {
+        // SAFETY: COM calls on live objects.
+        unsafe {
+            let now = item.element.BuildUpdatedCache(&self.asked)?;
+            let Some(now) = self::item(now, crate::screen::primary_size())? else {
+                return Ok(None);
+            };
+            if now.name != item.name || now.role != item.role {
+                return Ok(None);
+            }
+            let (x, y) = now.centre();
+            let mut hit = self.automation.ElementFromPoint(POINT { x, y })?;
+            for _ in 0..MAX_PARENTS {
+                if self
+                    .automation
+                    .CompareElements(&hit, &now.element)?
+                    .as_bool()
+                {
+                    return Ok(Some((x, y)));
+                }
+                hit = self.walker.GetParentElement(&hit)?;
+            }
+            Ok(None)
+        }
+    }
+}
+
+/// The control in `element`'s cache; `None` for one that is not to be listed.
+fn item(element: IUIAutomationElement, screen: (u32, u32)) -> windows::core::Result<Option<Item>> {
+    // SAFETY: reads of cached properties, all of them asked for.
+    unsafe {
+        // A condition is only as good as the program that answers it.
+        if element.CachedIsPassword()?.as_bool()
+            || element.CachedIsOffscreen()?.as_bool()
+            || !element.CachedIsEnabled()?.as_bool()
+        {
+            return Ok(None);
+        }
+        let kind = element.CachedControlType()?;
+        let role = ROLES
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map(|(_, role)| *role);
+        let name = clean(&String::from_utf16_lossy(&element.CachedName()?));
+        let rect = on_screen(element.CachedBoundingRectangle()?, screen);
+        Ok(match (role, name, rect) {
+            (Some(role), Some(name), Some(rect)) => Some(Item {
+                element,
+                name,
+                role,
+                rect,
+            }),
+            _ => None,
+        })
+    }
+}
+
+/// The part of `rect` on the primary monitor of size `screen`, if there is any.
+fn on_screen(rect: RECT, screen: (u32, u32)) -> Option<RECT> {
+    let cut = RECT {
+        left: rect.left.max(0),
+        top: rect.top.max(0),
+        right: rect.right.min(screen.0 as i32),
+        bottom: rect.bottom.min(screen.1 as i32),
+    };
+    (cut.left < cut.right && cut.top < cut.bottom).then_some(cut)
+}
 
 impl Uia {
     pub fn new() -> Result<Self, String> {
-        // SAFETY: plain COM creation; the caller initialised COM on this thread.
-        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
-            .map(Self)
-            .map_err(|e| format!("UI Automation: {e}"))
+        let failed = |e: windows::core::Error| format!("UI Automation: {e}");
+        Ok(Self {
+            // SAFETY: plain COM creation; the caller initialised COM on this thread.
+            automation: unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
+                .map_err(failed)?,
+            lister: Lister::new().map_err(failed)?,
+        })
+    }
+
+    /// The controls of `window` that can be clicked or edited, at most [`MAX_ITEMS`]; none when
+    /// its program does not answer in time, as the screenshot still shows them.
+    pub fn list(&self, window: Win) -> Vec<Item> {
+        self.lister
+            .find(window, MAX_ITEMS, &|_| true)
+            .unwrap_or_default()
+    }
+
+    /// Reads `item` again: its middle now, or `None` when a click there would not reach it.
+    pub fn again(&self, item: &Item) -> Option<(i32, i32)> {
+        self.lister.again(item).ok().flatten()
     }
 
     /// Refuses a password field at a point. A field that cannot be checked counts as one.
     pub fn no_password_at(&self, x: i32, y: i32) -> Result<(), String> {
         // SAFETY: COM call with a plain point.
-        let element = unsafe { self.0.ElementFromPoint(POINT { x, y }) };
+        let element = unsafe { self.automation.ElementFromPoint(POINT { x, y }) };
         not_password(element)
     }
 
@@ -198,7 +421,7 @@ impl Uia {
     pub fn label_at(&self, x: i32, y: i32) -> Option<String> {
         // SAFETY: COM calls with a plain point and property reads.
         unsafe {
-            let element = self.0.ElementFromPoint(POINT { x, y }).ok()?;
+            let element = self.automation.ElementFromPoint(POINT { x, y }).ok()?;
             if element.CurrentIsPassword().ok()?.as_bool() {
                 return None;
             }
@@ -229,25 +452,29 @@ impl Uia {
             }
         }
         // SAFETY: COM call.
-        not_password(unsafe { self.0.GetFocusedElement() })
+        not_password(unsafe { self.automation.GetFocusedElement() })
     }
 }
 
-/// An element's name on one line and cut short, in quotes, with the Turkish noun for what it is.
-#[allow(
-    non_upper_case_globals,
-    reason = "the names Windows gives its constants"
-)]
-fn label(name: &str, kind: UIA_CONTROLTYPE_ID) -> Option<String> {
+/// An element's name on one line and cut short; `None` when nothing of it is left.
+fn clean(name: &str) -> Option<String> {
     let line = name
         .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
     let short: String = line.chars().take(MAX_NAME).collect();
-    if short.is_empty() {
-        return None;
-    }
+    let short = short.trim_end();
+    (!short.is_empty()).then(|| short.to_owned())
+}
+
+/// An element's name, as [`clean`] leaves it, in quotes with the Turkish noun for what it is.
+#[allow(
+    non_upper_case_globals,
+    reason = "the names Windows gives its constants"
+)]
+fn label(name: &str, kind: UIA_CONTROLTYPE_ID) -> Option<String> {
+    let name = clean(name)?;
     let noun = match kind {
         UIA_ButtonControlTypeId => " düğmesi",
         UIA_EditControlTypeId => " kutusu",
@@ -259,7 +486,7 @@ fn label(name: &str, kind: UIA_CONTROLTYPE_ID) -> Option<String> {
         UIA_ComboBoxControlTypeId => " listesi",
         _ => "",
     };
-    Some(format!("\"{}\"{noun}", short.trim_end()))
+    Some(format!("\"{name}\"{noun}"))
 }
 
 fn not_password(element: windows::core::Result<IUIAutomationElement>) -> Result<(), String> {
@@ -429,6 +656,159 @@ mod tests {
         }
         let long = label(&"ş".repeat(500), UIA_ListItemControlTypeId).unwrap();
         assert_eq!(long, format!("\"{}\" öğesi", "ş".repeat(MAX_NAME)));
+    }
+
+    #[test]
+    fn only_the_part_on_the_primary_monitor_counts() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let on = |r| on_screen(r, (1920, 1080));
+        assert_eq!(on(rect(10, 20, 30, 40)), Some(rect(10, 20, 30, 40)));
+        assert_eq!(on(rect(-50, 1000, 50, 2000)), Some(rect(0, 1000, 50, 1080)));
+        for gone in [
+            rect(1920, 0, 2000, 50),
+            rect(-90, 0, 0, 50),
+            rect(5, 5, 5, 9),
+            rect(9, 9, 5, 5),
+        ] {
+            assert_eq!(on(gone), None, "{gone:?}");
+        }
+    }
+
+    /// A small window of `controls` (class, name, style) that takes no focus. With `pumped` its
+    /// thread answers messages until the sender is dropped, else it hangs until then.
+    fn test_window(
+        controls: &'static [(&str, &str, u32)],
+        pumped: bool,
+    ) -> (Win, std::sync::mpsc::Sender<()>) {
+        use std::sync::mpsc::{TryRecvError, channel};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, DispatchMessageW, HMENU, MSG, PM_REMOVE, PeekMessageW,
+            WINDOW_STYLE, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+        };
+        use windows::core::{HSTRING, w};
+        let (made, window) = channel();
+        let (keep, gone) = channel::<()>();
+        std::thread::spawn(move || {
+            // SAFETY: windows of this thread from system classes, destroyed at its end.
+            unsafe {
+                let parent = CreateWindowExW(
+                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                    w!("Static"),
+                    w!("nyxfall test"),
+                    WS_POPUP | WS_VISIBLE,
+                    60,
+                    60,
+                    240,
+                    40 * controls.len() as i32,
+                    None,
+                    None::<HMENU>,
+                    None,
+                    None,
+                )
+                .unwrap();
+                for (row, (class, name, style)) in (0..).zip(controls) {
+                    CreateWindowExW(
+                        Default::default(),
+                        &HSTRING::from(*class),
+                        &HSTRING::from(*name),
+                        WS_CHILD | WS_VISIBLE | WINDOW_STYLE(*style),
+                        10,
+                        5 + 40 * row,
+                        200,
+                        30,
+                        Some(parent),
+                        None::<HMENU>,
+                        None,
+                        None,
+                    )
+                    .unwrap();
+                }
+                made.send(parent.0 as isize).unwrap();
+                while gone.try_recv() != Err(TryRecvError::Disconnected) {
+                    let mut msg = MSG::default();
+                    while pumped && PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&msg);
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let _ = DestroyWindow(parent);
+            }
+        });
+        let hwnd = HWND(window.recv().unwrap() as _);
+        (win(hwnd).unwrap(), keep)
+    }
+
+    fn uia() -> Uia {
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        // SAFETY: COM on this test's own thread.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        // Two made at the same moment fail; the program makes only one.
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        Uia::new().unwrap()
+    }
+
+    #[test]
+    fn the_list_holds_what_can_be_clicked_and_no_password_nor_value() {
+        const WS_DISABLED: u32 = 0x0800_0000;
+        let (window, keep) = test_window(
+            &[
+                ("Button", "Kaydet", 0),
+                ("Button", "Kapalı", WS_DISABLED),
+                ("Edit", "gizli değer", ES_PASSWORD as u32),
+                ("Edit", "yazılmış değer", 0),
+                ("Static", "Yalnız yazı", 0),
+                ("Button", "Koyu tema", 3),
+            ],
+            true,
+        );
+        let uia = uia();
+        let items = uia.list(window);
+        let told: Vec<_> = items.iter().map(|i| (i.role, i.name.as_str())).collect();
+        assert!(told.contains(&("button", "Kaydet")), "{told:?}");
+        assert!(told.contains(&("checkbox", "Koyu tema")), "{told:?}");
+        for hidden in ["Kapalı", "gizli değer", "yazılmış değer"] {
+            assert!(!told.iter().any(|(_, name)| *name == hidden), "{told:?}");
+        }
+        assert!(!told.contains(&("", "Yalnız yazı")));
+        let (x, y) = items[0].centre();
+        // Unless something on this desktop happens to cover the test's window.
+        if root_at(x, y) == Some(window) {
+            assert_eq!(uia.again(&items[0]), Some((x, y)));
+            let renamed = Item {
+                name: "Sil".into(),
+                element: items[0].element.clone(),
+                ..items[0]
+            };
+            assert_eq!(uia.again(&renamed), None);
+        } else {
+            assert_eq!(uia.again(&items[0]), None, "it is covered");
+        }
+        drop(keep);
+        // Once the window is gone, so is the control.
+        let start = Instant::now();
+        while is_live(window) && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(uia.again(&items[0]), None);
+    }
+
+    #[test]
+    fn a_window_that_hangs_gives_no_list_and_is_not_waited_for() {
+        let (window, _keep) = test_window(&[("Button", "Kaydet", 0)], false);
+        let uia = uia();
+        let start = Instant::now();
+        assert!(uia.list(window).is_empty());
+        assert!(
+            start.elapsed() < Duration::from_secs(6),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]

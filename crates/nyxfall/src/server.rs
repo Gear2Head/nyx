@@ -21,6 +21,9 @@ const RAM_LIMIT: usize = 8 << 30;
 const VRAM_MARGIN: u64 = 1 << 30;
 /// The server listens on this machine, so a connection takes no time or fails.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+/// Tokens for the prompt, the picture and the answer. The room in VRAM_MARGIN is for this many: at
+/// about 150 KB of cache a token, twice as many would take all of it.
+pub const CONTEXT: usize = 4096;
 const MAX_RESPONSE: usize = 1 << 20;
 const MAX_BODY: usize = 4 << 20;
 
@@ -241,7 +244,7 @@ impl Server {
             .args(["--host", "127.0.0.1", "--port", &port.to_string()])
             .args([
                 "--ctx-size",
-                "4096",
+                &CONTEXT.to_string(),
                 "--parallel",
                 "1",
                 "--n-gpu-layers",
