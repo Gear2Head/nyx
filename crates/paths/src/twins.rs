@@ -80,7 +80,7 @@ pub struct Twins {
 }
 
 impl Twins {
-    /// The room all but one of them take.
+    /// The room all but one of them take, by their size; compressed or sparse ones take less.
     pub fn spare(&self) -> u64 {
         self.size * (self.count as u64 - 1)
     }
@@ -93,6 +93,9 @@ pub struct Report {
     /// How many groups there were, and the room of all of them.
     pub found: usize,
     pub spare: u64,
+    /// Chosen folders that could not be looked at: gone, on a drive that is not there, or with a
+    /// link in their place.
+    pub missing: Vec<PathBuf>,
     /// Files and folders that were locked, could not be read or changed meanwhile.
     pub left_out: usize,
     /// A limit was met before all was looked at.
@@ -185,9 +188,15 @@ impl Search<'_> {
     fn walk(&mut self, roots: &[PathBuf]) -> HashMap<u64, Vec<Hit>> {
         let mut sizes: HashMap<u64, Vec<Hit>> = HashMap::new();
         let mut seen = 0;
+        self.report.missing = roots
+            .iter()
+            .filter(|root| crate::unmoved(root).is_err())
+            .cloned()
+            .collect();
         for root in outermost(roots) {
+            // It may go at this very moment.
             let Ok(real) = real_root(&root) else {
-                self.report.left_out += 1;
+                self.report.missing.push(root);
                 continue;
             };
             // Git-ignored files take room as well, so only names and attributes decide.
@@ -462,6 +471,14 @@ mod tests {
             (report.left_out, report.partial, report.stopped),
             (0, false, false)
         );
+        assert!(report.missing.is_empty());
+        // One that is gone and one that a link took the place of are told.
+        let (gone, swapped) = (temp.0.join("yok"), temp.root("takas", &[]));
+        fs::remove_dir(&swapped).unwrap();
+        junction(&swapped, &outside);
+        let lost = [gone.clone(), root.clone(), swapped.clone()];
+        let part = run(&lost, &Limits::default());
+        assert_eq!((part.found, part.missing), (2, vec![gone, swapped]));
         // Two chosen folders are compared with each other.
         let both = run(&[root, outside], &Limits::default());
         assert!(both.groups.iter().any(|g| g.count == 4), "{both:?}");

@@ -183,13 +183,14 @@ fn begin(roots: Vec<PathBuf>) -> Result<String, String> {
     thread::Builder::new()
         .name("nyx-twins".into())
         .spawn(move || {
+            let asked = roots.len();
             let limits = Limits {
                 groups: GROUPS,
                 ..Limits::default()
             };
             let report = nyx_paths::twins(&roots, &limits, &flag);
             // Fails only while the app quits.
-            let _ = slint::invoke_from_event_loop(move || done(id, report));
+            let _ = slint::invoke_from_event_loop(move || done(id, asked, report));
         })
         .map_err(|e| format!("Aramayı başlatamadım: {e}"))?;
     SEARCH.set(Some((id, stop)));
@@ -220,8 +221,8 @@ fn show(line: String, groups: Vec<Twins>) {
     shell::twins_changed();
 }
 
-/// The search `id` came to its end; one that was ended before says nothing.
-fn done(id: u64, report: Report) {
+/// The search `id` in `asked` folders came to its end; one that was ended before says nothing.
+fn done(id: u64, asked: usize, report: Report) {
     if SEARCH
         .with_borrow_mut(|s| s.take_if(|s| s.0 == id))
         .is_none()
@@ -229,9 +230,14 @@ fn done(id: u64, report: Report) {
         return;
     }
     GAME.with(Timer::stop);
-    let line = told(&report);
+    let (state, line) = if report.missing.len() < asked {
+        (NyxState::Happy, told(&report))
+    } else {
+        let line = format!("Kopya aramadım: {}.", unreached(&report.missing));
+        (NyxState::Error, line)
+    };
     show(line.clone(), report.groups);
-    voice::timed_result(NyxState::Happy, line);
+    voice::timed_result(state, line);
 }
 
 /// The chosen folders changed, or Nyx ends: what was found may lie in one no longer chosen.
@@ -241,9 +247,24 @@ pub fn forget() {
     }
 }
 
+/// Which folders could not be looked at.
+fn unreached(missing: &[PathBuf]) -> String {
+    let names: Vec<String> = missing
+        .iter()
+        .map(|root| {
+            let name = root.file_name().unwrap_or(root.as_os_str());
+            format!("«{}»", name.to_string_lossy())
+        })
+        .collect();
+    format!("{} klasörüne ulaşamadım", names.join(", "))
+}
+
 /// What was found, in two sentences.
 fn told(report: &Report) -> String {
     let mut notes = vec!["1 MB'tan küçüklere bakmadım".to_owned()];
+    if !report.missing.is_empty() {
+        notes.push(unreached(&report.missing));
+    }
     if report.left_out > 0 {
         notes.push(format!(
             "{} öğe okunamadığı ya da o sırada değiştiği için dışarıda kaldı",
@@ -261,8 +282,8 @@ fn told(report: &Report) -> String {
         hit.rel.rsplit('\\').next().unwrap_or(hit.rel.as_str())
     });
     format!(
-        "{} grup kopya buldum, birer tane kalsa {} yer açılır; en çok yeri {} kopyayla «{name}» \
-         kaplıyor. {notes}.",
+        "{} grup kopya buldum, birer tane kalsa en çok {} yer açılır; en büyük payı {} kopyayla «{name}» \
+         alıyor. {notes}.",
         report.found,
         human(report.spare),
         largest.count,
@@ -437,14 +458,15 @@ mod tests {
             groups: vec![twins(700 << 20, 3, &[r"filmler\a.mkv", "b.mkv"])],
             found: 4,
             spare: 3 << 30,
+            missing: vec![r"E:\Yedek".into()],
             left_out: 2,
             partial: true,
             stopped: false,
         };
         assert_eq!(
             told(&report),
-            "4 grup kopya buldum, birer tane kalsa 3,0 GB yer açılır; en çok yeri 3 kopyayla \
-             «a.mkv» kaplıyor. 1 MB'tan küçüklere bakmadım, 2 öğe okunamadığı ya da o sırada \
+            "4 grup kopya buldum, birer tane kalsa en çok 3,0 GB yer açılır; en büyük payı 3 kopyayla \
+             «a.mkv» alıyor. 1 MB'tan küçüklere bakmadım, «Yedek» klasörüne ulaşamadım, 2 öğe okunamadığı ya da o sırada \
              değiştiği için dışarıda kaldı, sınıra geldiğim için hepsine bakamadım."
         );
         let rows = rows(&report.groups);
@@ -471,20 +493,28 @@ mod tests {
         let search = |id| SEARCH.set(Some((id, Arc::default())));
         voice::tests::shown();
         search(7);
-        done(6, Report::default());
+        done(6, 1, Report::default());
         assert!(searching(), "another one's end");
         let stop = SEARCH.with_borrow(|s| s.as_ref().unwrap().1.clone());
         assert!(end(GAME_CAME) && stop.load(Ordering::Relaxed));
         assert!(!end(STOPPED), "nothing left to end");
-        done(7, Report::default());
+        done(7, 1, Report::default());
         assert_eq!(FOUND.with_borrow(|f| f.line.clone()), GAME_CAME);
         assert!(voice::tests::shown().is_empty());
         search(8);
         forget();
         assert!(!searching() && FOUND.take().line.is_empty());
         search(9);
-        done(9, Report::default());
+        done(9, 1, Report::default());
         assert!(FOUND.take().line.starts_with("Kopya dosya bulamadım"));
+        search(10);
+        let none = Report {
+            missing: vec![r"E:\Yedek".into()],
+            ..Report::default()
+        };
+        done(10, 1, none);
+        let line = FOUND.take().line;
+        assert_eq!(line, "Kopya aramadım: «Yedek» klasörüne ulaşamadım.");
         // A test starts none.
         let _ = begin(vec![PathBuf::from(r"C:\yok")]);
         assert!(!searching());

@@ -516,7 +516,7 @@ fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
         h.set_twins_busy(!full);
         h.set_twins_note(
             if full {
-                "2 grup kopya buldum, birer tane kalsa 1,4 GB yer açılır; en çok yeri 2 kopyayla «balon.mp4» kaplıyor. 1 MB'tan küçüklere bakmadım."
+                "2 grup kopya buldum, birer tane kalsa en çok 1,4 GB yer açılır; en büyük payı 2 kopyayla «balon.mp4» alıyor. 1 MB'tan küçüklere bakmadım."
             } else {
                 "Kopya dosyaları arıyorum, bitince söylerim."
             }
