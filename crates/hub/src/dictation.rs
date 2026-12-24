@@ -24,7 +24,7 @@ const LIMIT: Duration = Duration::from_secs(20);
 /// The longest answer read from it, and the longest reason in it.
 const MAX_LINE: u64 = 4096;
 const MAX_WHY: usize = 200;
-const UNKNOWN: &str = "Yazma yarıda kalmış olabilir; önce pencereye bak.";
+const UNKNOWN: &str = "Yazma yarıda kaldı, bir kısmı yazılmış olabilir; önce pencereye bak.";
 
 /// How many characters were written, and why not all of them.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -71,9 +71,11 @@ pub fn ends(text: &str) -> bool {
     nyx_intent::fold(text) == "dur"
 }
 
-/// `text` on one line: a line break could send or run it where it is written.
+/// `text` on one line, as a line break could send or run it where it is written, and without the
+/// signs that turn text around. The joiner inside an emoji stays.
 pub fn plain(text: &str) -> String {
     text.chars()
+        .filter(|c| !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
         .map(|c| match c {
             '\u{2028}' | '\u{2029}' => ' ',
             c if c.is_control() => ' ',
@@ -226,6 +228,8 @@ mod tests {
     #[test]
     fn a_text_is_one_line_of_bounded_length() {
         assert_eq!(plain(" a\r\nb\tc\u{1b}d\u{2028}e\n"), "a  b c d e");
+        assert_eq!(plain("a\u{202e}b\u{2066}c\u{2069}\u{200f}d"), "abcd");
+        assert_eq!(plain("👨\u{200d}👩"), "👨\u{200d}👩", "one picture");
         assert_eq!(joined("", "Merhaba."), ("Merhaba.".into(), true));
         assert_eq!(joined("Bir.", " İki.\n"), ("Bir. İki.".into(), true));
         assert_eq!(joined("Bir. ", "İki."), ("Bir. İki.".into(), true));

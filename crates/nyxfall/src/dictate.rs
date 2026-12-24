@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN,
+    VK_SHIFT,
 };
 
 use crate::guard::{self, Target, Uia, Win};
@@ -36,10 +37,11 @@ const HELD_LOOKS: u32 = 400;
 const ADMIN: u32 = 0x3000;
 
 const STOPPED: &str = "Yazma durduruldu.";
-const HELD: &str = "Ctrl, Alt, Shift ya da Windows tuşu basılı kaldı; bırakıp yeniden dene.";
+const HELD: &str = "Enter, Ctrl, Alt, Shift ya da Windows tuşu basılı kaldı; bırakıp yeniden dene.";
 const CHANGED: &str = "Öndeki pencere değişti.";
 const MOVED: &str = "İmleç başka bir yere geçti.";
 const AS_ADMIN: &str = "Yönetici olarak çalışan bir programa yazamam.";
+const CUT_OFF: &str = "Windows yazmayı kesti, bir kısmı yazılmış olabilir.";
 const LOCKED: &str = "Kilit ya da izin ekranı açıkken yazamam.";
 const PASSWORD: &str = "Burası parola alanı olabilir, oraya yazmam.";
 const TERMINAL: &str = "Komut satırına yazmam.";
@@ -116,16 +118,18 @@ fn parse(line: &str) -> Result<In, String> {
     Ok(input)
 }
 
-/// Whether `c` may do more than put a character there.
+/// Whether `c` may do more than put a character there: break the line, or turn the text around it.
 fn breaks(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+    c.is_control()
+        || matches!(c, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Where the text goes; tests have their own.
 trait Place {
     /// Whether the text may go there right now.
     fn check(&mut self) -> Result<(), String>;
-    /// A modifier key is down, which would turn letters into shortcuts.
+    /// A modifier key is down, which would turn letters into shortcuts, or Enter, whose repeats
+    /// would send what is written.
     fn held(&self) -> bool;
     fn stopped(&self) -> bool;
     fn send(&mut self, text: &str) -> Result<(), String>;
@@ -148,7 +152,7 @@ fn write(text: &str, place: &mut impl Place) -> Out {
     Out { written, why: None }
 }
 
-/// Sends a few characters once no modifier is held and everything still is as it must be.
+/// Sends a few characters once no key is held that would change them and everything still is as it must be.
 fn put(chunk: &str, place: &mut impl Place) -> Result<(), String> {
     for _ in 0..HELD_LOOKS {
         if place.stopped() {
@@ -180,6 +184,7 @@ impl Place for Screen {
         if !guard::input_desktop_is_default() {
             return Err(LOCKED.into());
         }
+        // Another tab of the same window counts as the same place.
         if guard::foreground_root() != Some(self.window) {
             return Err(CHANGED.into());
         }
@@ -216,7 +221,7 @@ impl Place for Screen {
     }
 
     fn held(&self) -> bool {
-        [VK_LWIN, VK_RWIN, VK_MENU, VK_SHIFT, VK_CONTROL]
+        [VK_LWIN, VK_RWIN, VK_MENU, VK_SHIFT, VK_CONTROL, VK_RETURN]
             .into_iter()
             .any(down)
     }
@@ -226,7 +231,7 @@ impl Place for Screen {
     }
 
     fn send(&mut self, text: &str) -> Result<(), String> {
-        guard::type_text(text).map_err(|_| "Windows yazmaya izin vermedi.".into())
+        guard::type_text(text).map_err(|_| CUT_OFF.into())
     }
 
     fn pause(&mut self) {
@@ -348,7 +353,16 @@ mod tests {
             |text: &str| serde_json::json!({"window": 5, "pid": 7, "text": text}).to_string();
         assert_eq!(parse(&line(TEXT)).unwrap().text, TEXT);
         assert!(parse(&line(&"ş".repeat(MAX_TEXT))).is_ok());
-        for bad in ["", "a\nb", "a\rb", "a\tb", "a\u{1b}b", "a\u{2028}b"] {
+        for bad in [
+            "",
+            "a\nb",
+            "a\rb",
+            "a\tb",
+            "a\u{1b}b",
+            "a\u{2028}b",
+            "a\u{202e}b",
+            "a\u{2066}b",
+        ] {
             assert!(parse(&line(bad)).is_err(), "{bad:?}");
         }
         assert!(parse(&line(&"a".repeat(MAX_TEXT + 1))).is_err());

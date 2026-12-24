@@ -212,8 +212,7 @@ export component BarWindow inherits Window {
             }
             // Alt Gr is Ctrl+Alt and writes a letter.
             if (event.modifiers.control && !event.modifiers.alt && (event.text == "d" || event.text == "D")) {
-                root.dictate(!root.dictating);
-                field.focus();
+                if (!event.repeat) { root.dictate(!root.dictating); field.focus(); }
                 return accept;
             }
             reject
@@ -395,7 +394,8 @@ export component BarWindow inherits Window {
                     }
                     key-pressed(event) => {
                         if (event.text == Key.Return) {
-                            root.submit(self.text, root.screen || event.modifiers.control);
+                            // A held key is one Enter.
+                            if (!event.repeat) { root.submit(self.text, root.screen || event.modifiers.control); }
                             return accept;
                         }
                         if (event.text == Key.PageUp || event.text == Key.PageDown) {
