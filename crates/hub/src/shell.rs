@@ -283,6 +283,7 @@ fn bind(window: &AppWindow) {
         }
     });
     crate::twins::bind(&hub);
+    crate::saves::bind(&hub);
     show_routines(&hub, "");
     let weak = window.as_weak();
     hub.on_add_routine(move |phrase, commands| {
@@ -559,6 +560,13 @@ fn show_check(window: &AppWindow) {
 pub fn twins_changed() {
     if let Some(window) = window() {
         crate::twins::fill(&window.global::<Hub>());
+    }
+}
+
+/// A backup of saves ended or its settings changed; the Ayarlar page shows it.
+pub fn saves_changed() {
+    if let Some(window) = window() {
+        crate::saves::fill(&window.global::<Hub>());
     }
 }
 

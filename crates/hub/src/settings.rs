@@ -66,6 +66,10 @@ pub struct HubPrefs {
     pub calendar: String,
     /// The Client ID of the user's own Spotify app; empty until given. Not a secret.
     pub spotify: String,
+    /// Whether the end of a game has its saves backed up by Ludusavi; off unless the user chooses.
+    pub saves_after_game: bool,
+    /// The full path of ludusavi.exe; empty to look for it.
+    pub ludusavi: String,
     /// Warnings Nyx gives on her own, their quiet hours and daily cap.
     #[serde(deserialize_with = "lenient_alerts")]
     pub alerts: crate::watch::Alerts,
@@ -98,6 +102,8 @@ impl Default for HubPrefs {
             city: String::new(),
             calendar: String::new(),
             spotify: String::new(),
+            saves_after_game: false,
+            ludusavi: String::new(),
             alerts: crate::watch::Alerts::default(),
             alerted: None,
             unread: None,
@@ -409,7 +415,8 @@ mod tests {
         let path = HubPrefs::path(&source);
         assert_eq!(path, dir.0.join("light").join("hub.json"));
         assert!(HubPrefs::load(&path).island, "on by default");
-        assert!(serde_json::from_str::<HubPrefs>("{}").unwrap().talk);
+        let old: HubPrefs = serde_json::from_str("{}").unwrap();
+        assert!(old.talk && !old.saves_after_game && old.ludusavi.is_empty());
         let girl = HubPrefs {
             island: false,
             mascot: Skin::Girl,

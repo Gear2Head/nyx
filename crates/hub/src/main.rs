@@ -23,6 +23,7 @@ mod nvidia;
 mod paths;
 mod plan;
 mod platform;
+mod saves;
 mod screen;
 mod settings;
 mod shell;
@@ -105,6 +106,7 @@ fn run(options: &Options) -> Result<(), String> {
     watch::start(prefs.clone());
     agenda::start(&prefs);
     mcp::start(&prefs);
+    saves::start(&prefs);
     voice::start(prefs);
     timer::restore(commands_log::now());
     check::run();
@@ -120,6 +122,7 @@ fn run(options: &Options) -> Result<(), String> {
     bar::close();
     voice::stop();
     twins::forget();
+    saves::stop();
     memory::stop();
     agenda::stop();
     speech::end();

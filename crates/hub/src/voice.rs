@@ -396,6 +396,7 @@ pub fn start(prefs: PathBuf) {
     }
     app::on_refresh(|| {
         game_changed();
+        crate::saves::game(game_playing());
         crate::shell::light_changed();
     });
     if on {
@@ -1400,13 +1401,13 @@ fn take(text: &str, by: Trigger, chat: bool) {
 /// Whether `text` asks for something only the user's own words start, never a routine, a timer or
 /// a model.
 fn errands(text: &str) -> bool {
-    crate::twins::asked(text)
+    crate::twins::asked(text) || crate::saves::asked(text)
 }
 
 /// Does what [`errands`] knows. Neither the sentence nor what comes of it is logged, remembered or
 /// handed to a model.
 fn errand(text: &str) -> bool {
-    let Some(answer) = crate::twins::heard(text) else {
+    let Some(answer) = crate::twins::heard(text).or_else(|| crate::saves::heard(text)) else {
         return false;
     };
     outdate();
@@ -6418,7 +6419,12 @@ pub(crate) mod tests {
         reset();
     }
 
-    const ERRANDS: &[&str] = &["kopya dosyaları bul", "aynı dosyaları bul"];
+    const ERRANDS: &[&str] = &[
+        "kopya dosyaları bul",
+        "aynı dosyaları bul",
+        "oyun kayıtlarımı yedekle",
+        "kayıtları geri yükle",
+    ];
 
     #[test]
     fn only_the_users_own_sentence_starts_an_errand() {

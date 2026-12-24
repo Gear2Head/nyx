@@ -536,6 +536,23 @@ fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
         h.set_quiet_from(8);
         h.set_quiet_to(8);
         h.set_alerts_per_day(4);
+        h.set_saves_after_game(full);
+        h.set_ludusavi(
+            if full {
+                r"C:\Programlar\Ludusavi\ludusavi.exe"
+            } else {
+                ""
+            }
+            .into(),
+        );
+        h.set_saves_note(
+            if full {
+                "12 oyunun kaydı yedeklendi, toplam 1,2 GB."
+            } else {
+                "Ludusavi'yi bulamadım: kurmak için «Ludusavi'nin sayfasını aç» de, kuruluysa yolunu Ayarlar'a yaz."
+            }
+            .into(),
+        );
     };
     camera.size(1080, 1400);
     for (state, full) in [("bos", false), ("dolu", true)] {
