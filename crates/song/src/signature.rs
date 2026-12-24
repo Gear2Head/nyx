@@ -304,6 +304,24 @@ mod tests {
     }
 
     #[test]
+    fn what_16_khz_cannot_hold_does_not_fold_back() {
+        // Unfiltered, 12 kHz would come back as 4 kHz, inside the highest band.
+        for (hz, low, high) in [(12_000.0, 0.0, 0.001), (4_000.0, 0.45, 0.55)] {
+            let tone: Vec<f32> = (0..48_000)
+                .map(|i| {
+                    (0.5 * (std::f64::consts::TAU * hz * f64::from(i) / 48_000.0).sin()) as f32
+                })
+                .collect();
+            let out = resample(&tone, 48_000.0);
+            // The tone starts and ends at once, which is a click of every pitch.
+            let loudest = out[100..out.len() - 100]
+                .iter()
+                .fold(0.0f32, |max, s| max.max(s.abs()));
+            assert!((low..high).contains(&loudest), "{hz}: {loudest}");
+        }
+    }
+
+    #[test]
     fn bytes_give_the_same_peaks_back() {
         let peak = |time, level, pitch| Peak { time, level, pitch };
         let bands = [

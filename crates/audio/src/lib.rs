@@ -9,6 +9,7 @@ mod reactive;
 mod tempo;
 
 use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -91,22 +92,43 @@ impl Shared {
 /// Hands what the PC plays to `sink` as mono blocks with their sample rate, until it breaks.
 /// `sink` also gets empty blocks, at least every [`QUIET_PAUSE`], because nothing arrives while
 /// nothing plays; it must not block. Blocks the thread itself, which must not be a UI thread.
-/// A lost device ends it with [`Status::Starting`].
+/// It follows the default output, so the rate can change on the way.
 pub fn listen(mut sink: impl FnMut(&[f32], f32) -> ControlFlow<()>) -> Result<(), Status> {
     let mut run = || {
         let _com = Com::init()?;
-        let devices = Devices::new(Box::new(|_| {}))?;
-        let mut capture = Capture::open(&devices, Source::System)?;
+        let moved = Arc::new(AtomicBool::new(false));
+        let notice = Arc::clone(&moved);
+        let devices = Devices::new(Box::new(move |source| {
+            if source == Source::System {
+                notice.store(true, Relaxed);
+            }
+        }))?;
         let mut flow = sink(&[], 0.0);
         while flow.is_continue() {
-            wait(&[&capture.ready], QUIET_PAUSE)?;
-            capture.drain(|samples, rate| {
-                if flow.is_continue() {
-                    flow = sink(samples, rate);
+            moved.store(false, Relaxed);
+            let heard = Capture::open(&devices, Source::System).and_then(|mut capture| {
+                while flow.is_continue() && !moved.load(Relaxed) {
+                    wait(&[&capture.ready], QUIET_PAUSE)?;
+                    capture.drain(|samples, rate| {
+                        if flow.is_continue() {
+                            flow = sink(samples, rate);
+                        }
+                    })?;
+                    if flow.is_continue() {
+                        flow = sink(&[], 0.0);
+                    }
                 }
-            })?;
-            if flow.is_continue() {
-                flow = sink(&[], 0.0);
+                Ok(())
+            });
+            if let Err(error) = heard {
+                // An unplugged device usually leaves another one as the default.
+                if classify(&error, Source::System) != Status::Starting {
+                    return Err(error);
+                }
+                std::thread::sleep(QUIET_PAUSE);
+                if flow.is_continue() {
+                    flow = sink(&[], 0.0);
+                }
             }
         }
         Ok(())

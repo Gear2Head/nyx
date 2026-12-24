@@ -246,7 +246,6 @@ impl AudioAnalyzer {
     }
 }
 
-/// In-place radix-2 transform.
 /// In place, over a power of two. Twiddle `k` is the cosine and the sine of `-2πk / N`.
 pub fn fft<const N: usize, const HALF: usize>(
     re: &mut [f32; N],
