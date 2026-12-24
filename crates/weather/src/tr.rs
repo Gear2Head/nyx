@@ -240,8 +240,12 @@ fn day(words: &[Word]) -> When {
     {
         return When::NextWeek(day as u8);
     }
+    // "öbür cuma" is the one after the next, never within the forecast.
+    let after_next = said.windows(2).any(|w| {
+        w[0] == "obur" && (weekday(w[1]).is_some() || listed("haftasonu haftasonunda", w[1]))
+    });
     let weeks_on = said.windows(2).any(|w| w == ["hafta", "sonra"]);
-    if has(OUT_OF_REACH) || has("obur") && has("hafta") || weeks_on {
+    if has(OUT_OF_REACH) || has("obur") && has("hafta") || after_next || weeks_on {
         return When::Other;
     }
     // "3 gün sonra"
@@ -502,6 +506,16 @@ fn words(sentence: &str) -> Vec<Word<'_>> {
 fn word(raw: &str, capital: bool) -> Word<'_> {
     if let Some((text, suffix)) = raw.rsplit_once(APOSTROPHES) {
         let folded = fold(text);
+        // "Yarın'dan sonra" is the day after it, "Cuma'dan sonra" one not told.
+        if listed("dan den tan ten ndan nden", &fold(suffix)) {
+            let joined = format!("{folded}{}", fold(suffix));
+            if known(&joined) {
+                return Word::Known(joined);
+            }
+            if folded == "bugun" || listed(OTHER_DAYS, &folded) {
+                return Word::Date(None);
+            }
+        }
         if known(&folded) {
             return Word::Known(folded);
         }
@@ -666,6 +680,15 @@ fn suffix(low: &str) -> &'static str {
         "önü",
         "kapısı",
         "dağı",
+        "düzü",
+        "şehri",
+        "ereğlisi",
+        "akdağmadeni",
+        "pazaryeri",
+        "sultanhanı",
+        "osmaneli",
+        "oğuzeli",
+        "yavuzeli",
     ];
     let back = low
         .chars()
@@ -976,6 +999,16 @@ mod tests {
             ("haftaya cuma hava nasıl", NextWeek(4), ""),
             ("yarın cuma, hava nasıl", Tomorrow, ""),
             ("2 hafta sonra hava nasıl", Other, ""),
+            ("öbür cuma hava nasıl", Other, ""),
+            ("öbür salı günü hava nasıl", Other, ""),
+            ("öbür haftasonu hava nasıl", Other, ""),
+            ("öbür gün cuma, hava nasıl", In(2), ""),
+            ("Cuma'dan sonra hava nasıl", Other, ""),
+            ("Pazartesi'nden sonra yağmur var mı", Other, ""),
+            ("Bugün'den sonra hava nasıl", Other, ""),
+            ("Yarın'dan sonra hava nasıl", In(2), ""),
+            ("Akşam'dan sonra yağmur var mı", Today, ""),
+            ("Cuma'ya kadar yağmur var mı", Week, ""),
             ("bir hafta sonra yağmur var mı", Other, ""),
             ("hafta sonunda yağmur var mı", Weekend, ""),
             ("haftasonunda hava nasıl", Weekend, ""),
@@ -1232,6 +1265,17 @@ mod tests {
             "Zeytinburnu'nda",
             "Eminönü'nde",
             "Develi'de",
+            "Beylikdüzü'nde",
+            "Beşikdüzü'nde",
+            "Suşehri'nde",
+            "Marmaraereğlisi'nde",
+            "Akdağmadeni'nde",
+            "Pazaryeri'nde",
+            "Sultanhanı'nda",
+            "Osmaneli'nde",
+            "Oğuzeli'nde",
+            "Yavuzeli'nde",
+            "Karadeniz Ereğli'de",
             "Ağrı'da",
             "New York'ta",
             "Londra'da",
