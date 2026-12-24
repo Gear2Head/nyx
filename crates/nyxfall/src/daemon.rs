@@ -39,7 +39,7 @@ use windows::core::{HSTRING, PWSTR};
 
 use crate::guard::Uia;
 use crate::overlay::Overlay;
-use crate::run::{self, End};
+use crate::run::{self, Course, End};
 use crate::server::{self, Loaded};
 use crate::token;
 
@@ -426,7 +426,7 @@ fn serve_one(
             goal,
             send: &mut send,
         };
-        let end = run::run(goal, running, overlay, uia, &mut host);
+        let end = run::run(goal, running, overlay, uia, &mut host, Course::default());
         overlay.end();
         Ok(end)
     })();

@@ -15,6 +15,7 @@ mod apps;
 mod bench;
 mod daemon;
 mod guard;
+mod instant;
 mod nyx;
 mod overlay;
 mod run;

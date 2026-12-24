@@ -27,8 +27,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GUITHREADINFO, GWL_STYLE, GetAncestor, GetClassNameW, GetCursorPos,
-    GetForegroundWindow, GetGUIThreadInfo, GetWindowLongW, GetWindowThreadProcessId, IsWindow,
-    SetForegroundWindow, WindowFromPoint,
+    GetForegroundWindow, GetGUIThreadInfo, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+    IsWindow, SetForegroundWindow, WindowFromPoint,
 };
 
 use crate::action::{Combo, absolute};
@@ -211,6 +211,52 @@ pub fn is_live(w: Win) -> bool {
     win(w.hwnd) == Some(w)
 }
 
+/// The middle of what `w` shows on the primary monitor, unless another window is there.
+pub fn middle(w: Win) -> Option<(i32, i32)> {
+    let mut rect = RECT::default();
+    // SAFETY: a live local; a stale handle only fails.
+    unsafe { GetWindowRect(w.hwnd, &mut rect) }.ok()?;
+    let (x, y) = centre(on_screen(rect, crate::screen::primary_size())?);
+    (root_at(x, y) == Some(w)).then_some((x, y))
+}
+
+/// Whether `w` is a browser's or an Explorer folder's window, where the keys for tabs, back,
+/// forward and refresh mean that.
+pub fn browses(w: Win) -> bool {
+    crate::daemon::image_of(w.pid).is_some_and(|image| browser(&class_of(w), &image))
+}
+
+fn browser(class: &str, image: &str) -> bool {
+    const BROWSERS: [&str; 7] = [
+        "chrome.exe",
+        "msedge.exe",
+        "firefox.exe",
+        "brave.exe",
+        "opera.exe",
+        "vivaldi.exe",
+        "arc.exe",
+    ];
+    let program = program(image);
+    // The desktop and the taskbar are Explorer's too.
+    BROWSERS.contains(&program.as_str()) || (program == "explorer.exe" && class == "CabinetWClass")
+}
+
+fn class_of(w: Win) -> String {
+    let mut class = [0u16; 64];
+    // SAFETY: the buffer's length goes with it; a stale handle gives 0.
+    let len = unsafe { GetClassNameW(w.hwnd, &mut class) }.max(0) as usize;
+    String::from_utf16_lossy(&class[..len])
+}
+
+/// The file name of a program's path, in lower case.
+fn program(image: &str) -> String {
+    image
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
 /// Refuses a window nyxfall must never send input to: a console or terminal, where typed text
 /// becomes a command (its own launching console among them), and the windows of `owner`, the
 /// program that started it.
@@ -218,12 +264,8 @@ pub fn allowed(w: Win, owner: Option<u32>) -> Result<(), String> {
     if owner == Some(w.pid) || w.pid == std::process::id() {
         return Err("Nyx'in kendi penceresine dokunulmaz".into());
     }
-    let mut class = [0u16; 64];
-    // SAFETY: the buffer's length goes with it; a stale handle gives 0.
-    let len = unsafe { GetClassNameW(w.hwnd, &mut class) }.max(0) as usize;
-    let class = String::from_utf16_lossy(&class[..len]);
     let image = crate::daemon::image_of(w.pid).ok_or("pencerenin programı denetlenemedi")?;
-    if terminal(&class, &image) {
+    if terminal(&class_of(w), &image) {
         return Err("komut penceresine yazılmaz ya da tıklanmaz".into());
     }
     Ok(())
@@ -255,11 +297,7 @@ fn terminal(class: &str, image: &str) -> bool {
         "wezterm-gui.exe",
         "putty.exe",
     ];
-    let program = image
-        .rsplit(['\\', '/'])
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+    let program = program(image);
     CLASSES.iter().any(|c| c.eq_ignore_ascii_case(class)) || PROGRAMS.contains(&program.as_str())
 }
 
@@ -301,13 +339,7 @@ pub struct Item {
 
 impl Item {
     pub fn centre(&self) -> (i32, i32) {
-        let RECT {
-            left,
-            top,
-            right,
-            bottom,
-        } = self.rect;
-        (left + (right - left) / 2, top + (bottom - top) / 2)
+        centre(self.rect)
     }
 }
 
@@ -483,6 +515,13 @@ fn item(element: IUIAutomationElement, screen: (u32, u32)) -> windows::core::Res
     }
 }
 
+fn centre(rect: RECT) -> (i32, i32) {
+    (
+        rect.left + (rect.right - rect.left) / 2,
+        rect.top + (rect.bottom - rect.top) / 2,
+    )
+}
+
 /// The part of `rect` on the primary monitor of size `screen`, if there is any.
 fn on_screen(rect: RECT, screen: (u32, u32)) -> Option<RECT> {
     let cut = RECT {
@@ -511,6 +550,20 @@ impl Uia {
         self.lister
             .find(window, MAX_ITEMS, &|_| true)
             .unwrap_or_default()
+    }
+
+    /// The one control of `window` called `wanted`, among all of them; `None` when there is none,
+    /// more than one or no answer in time.
+    pub fn only(&self, window: Win, wanted: &str) -> Option<Item> {
+        // One name is enough to tell "two" from "one", so the search ends with the second.
+        let mut found = self
+            .lister
+            .find(window, 2, &|name| {
+                name.chars().count() < MAX_NAME && crate::apps::plain(name) == wanted
+            })
+            .ok()?;
+        let one = found.pop()?;
+        found.is_empty().then_some(one)
     }
 
     /// Reads `item` again: its middle now, or `None` when a click there would not reach it.
@@ -961,6 +1014,8 @@ mod tests {
                 ("Static", "Yalnız yazı", 0),
                 ("Button", "Koyu tema", 3),
                 ("Button", "Sil", 0),
+                ("Button", "Ara", 0),
+                ("Button", "ARA", 0),
             ],
             true,
         );
@@ -969,6 +1024,9 @@ mod tests {
         let told: Vec<_> = items.iter().map(|i| (i.role, i.name.as_str())).collect();
         assert!(told.contains(&("button", "Kaydet")), "{told:?}");
         assert!(told.contains(&("checkbox", "Koyu tema")), "{told:?}");
+        assert!(uia.only(window, "kaydet").is_some());
+        assert!(uia.only(window, "ara").is_none(), "two of them");
+        assert!(uia.only(window, "kay").is_none(), "no part of a name");
         for hidden in ["Kapalı", "gizli değer", "yazılmış değer"] {
             assert!(!told.iter().any(|(_, name)| *name == hidden), "{told:?}");
         }
@@ -1049,6 +1107,18 @@ mod tests {
             (0, 0),
             "no screen, no panic"
         );
+    }
+
+    #[test]
+    fn browsers_and_folders_are_known() {
+        let explorer = r"C:\Windows\explorer.exe";
+        let chrome = r"C:\Program Files\Google\Chrome\Application\Chrome.exe";
+        assert!(browser("Chrome_WidgetWin_1", chrome));
+        assert!(browser("CabinetWClass", explorer));
+        for shell in ["Progman", "Shell_TrayWnd"] {
+            assert!(!browser(shell, explorer), "{shell}");
+        }
+        assert!(!browser("Notepad", r"C:\Windows\notepad.exe"));
     }
 
     #[test]

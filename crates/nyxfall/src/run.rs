@@ -9,6 +9,7 @@ use windows::Win32::Foundation::HWND;
 
 use crate::action::{Answer, Frame, LIMITS, Step, to_model};
 use crate::guard::{self, Item, Uia};
+use crate::instant::{self, Command};
 use crate::overlay::{self, Overlay};
 use crate::screen;
 use crate::server::Server;
@@ -30,6 +31,8 @@ pub const MAX_SAID: usize = 3;
 pub const SAID_ENOUGH: &str = "Yön bir işte en çok 3 kez değişir.";
 /// The longest part of one typed text a question shows; of several, twice as much of the last.
 const MAX_TYPED: usize = 60;
+/// How often a command without the model starts over after the user took over.
+const TRIES: u32 = 3;
 /// The longest reason for an invalid answer the model is told.
 const MAX_WHY: usize = 200;
 
@@ -75,7 +78,7 @@ pub trait Host {
 /// approved for clicks and typing, the text typed since the last approval that showed it, with its
 /// window, and how long the user took to answer.
 #[derive(Default)]
-struct Course {
+pub struct Course {
     history: Vec<String>,
     said: usize,
     target: Option<guard::Win>,
@@ -173,16 +176,20 @@ fn decide(now: Now) -> Go {
 }
 
 /// Runs `goal` while the overlay watches for the user's stop; the caller shows and hides it.
+/// `course` is new, or what [`instant`] left.
 pub fn run(
     goal: &str,
     server: &mut Server,
     overlay: &Overlay,
     uia: &Uia,
     host: &mut dyn Host,
+    mut course: Course,
 ) -> End {
     let started = Instant::now();
     let mut paused = Duration::ZERO;
-    let mut course = Course::default();
+    course.asked = Duration::ZERO;
+    // The model may have loaded for minutes since the user approved a window.
+    course.target = None;
     // Steps taken, an invalid answer included.
     let mut done = 0;
     let mut invalid = false;
@@ -300,6 +307,110 @@ pub fn run(
         if after.is_some_and(|after| streak.stuck(&decided.step, &before, &after)) {
             return stuck();
         }
+    }
+}
+
+/// Does `goal` without the model when it is one fixed command and its place is certain; the same
+/// checks and questions hold as for the model's steps. `None` leaves the goal to the model, with
+/// what happened meanwhile in `course`.
+pub fn instant(
+    goal: &str,
+    overlay: &Overlay,
+    uia: &Uia,
+    host: &mut dyn Host,
+    course: &mut Course,
+) -> Option<End> {
+    let command = instant::parse(goal)?;
+    if !overlay.watched() {
+        return overlay.stopped().then(stopped);
+    }
+    let mut left = PAUSE_LIMIT;
+    for _ in 0..TRIES {
+        if overlay.paused() {
+            let since = Instant::now();
+            if let Some(end) = pause(overlay, host, left) {
+                return Some(end);
+            }
+            left = left.saturating_sub(since.elapsed());
+            course.took_over();
+        }
+        course.redirect(host);
+        // The user wants something else by now.
+        if course.said > 0 {
+            return None;
+        }
+        if overlay.stopped() {
+            return Some(stopped());
+        }
+        match guard::environment() {
+            Ok(()) => {}
+            Err(_) if overlay.paused() => continue,
+            Err(why) => return Some(End::Stopped(why)),
+        }
+        let (step, item) = placed(&command, uia, host.owner())?;
+        let seen = match screen::capture() {
+            Ok(shot) => Signature::of(&shot),
+            Err(why) => return Some(End::Failed(why)),
+        };
+        let label = point(&step).and_then(|(x, y)| uia.label_at(x, y));
+        host.step(1, &shown(&step, label.as_deref()));
+        let decided = Decided {
+            step,
+            item: item.as_ref(),
+            seen,
+            screen: screen::primary_size(),
+        };
+        match act(&decided, overlay, uia, host, course) {
+            Ok(Some(effect)) => return Some(End::Done(Some(did(&effect).into()))),
+            Ok(None) => {}
+            Err(end) => return Some(end),
+        }
+    }
+    None
+}
+
+/// The step of a command and the control it is for; `None` when its place is not certain.
+fn placed(command: &Command, uia: &Uia, owner: Option<u32>) -> Option<(Step, Option<Item>)> {
+    // Started from the Start menu, whatever is in front.
+    if let Command::Open(name) = command {
+        return crate::apps::resolve(name)
+            .is_ok()
+            .then(|| (Step::Open(name.clone()), None));
+    }
+    let front = guard::foreground_root()?;
+    match command {
+        Command::Scroll(notches) => {
+            let (x, y) = guard::middle(front)?;
+            let notches = *notches;
+            Some((Step::Scroll { x, y, notches }, None))
+        }
+        Command::Key(name) => {
+            let combo = crate::action::combo_of(name).ok()?;
+            guard::browses(front).then_some((Step::Key(combo), None))
+        }
+        Command::Click { name, button } => {
+            guard::allowed(front, owner).ok()?;
+            let item = uia.only(front, name)?;
+            if *button && item.role != "button" {
+                return None;
+            }
+            let (x, y) = item.centre();
+            Some((Step::Click { x, y }, Some(item)))
+        }
+        Command::Open(_) => None,
+    }
+}
+
+/// How a command without the model ended, as nobody looked whether it did what was meant.
+fn did(effect: &Effect) -> &'static str {
+    if effect
+        .after
+        .as_ref()
+        .is_some_and(|after| effect.before.same(after))
+    {
+        "Yapıldı, ama ekranda bir şey değişmedi."
+    } else {
+        "Yapıldı."
     }
 }
 
@@ -942,6 +1053,24 @@ mod tests {
             course.sent(&Step::Type("ş".repeat(200)), a, false);
         }
         assert_eq!(course.typed_in(a).unwrap().chars().count(), 2 * MAX_TYPED);
+    }
+
+    #[test]
+    fn a_command_without_effect_is_told_so() {
+        let white = Signature::of(&image::RgbImage::from_pixel(64, 36, image::Rgb([255; 3])));
+        let black = Signature::of(&image::RgbImage::new(64, 36));
+        let told = |after: Option<&Signature>| {
+            did(&Effect {
+                before: white.clone(),
+                after: after.cloned(),
+            })
+        };
+        assert_eq!(told(Some(&black)), "Yapıldı.");
+        assert_eq!(told(None), "Yapıldı.");
+        assert_eq!(
+            told(Some(&white)),
+            "Yapıldı, ama ekranda bir şey değişmedi."
+        );
     }
 
     #[test]

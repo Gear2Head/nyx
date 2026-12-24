@@ -141,6 +141,18 @@ impl Overlay {
         STOP.load(Ordering::SeqCst)
     }
 
+    /// Waits until the user's stop is listened for, for a step that comes right after
+    /// [`Overlay::begin`]; false when it is not.
+    pub fn watched(&self) -> bool {
+        for _ in 0..50 {
+            if WATCHING.load(Ordering::SeqCst) {
+                return !self.stopped();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+
     /// Whether the user has the screen. It stays so until [`Overlay::resume`], so no touch between
     /// two looks is missed.
     pub fn paused(&self) -> bool {
