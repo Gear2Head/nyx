@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::whisper::BOUNDARY;
 
-/// Whisper reads only the last 224 tokens of a prompt.
-const MAX_CHARS: usize = 400;
+/// Whisper reads only the last 224 tokens of a prompt, which would lose the first names. Its tokens
+/// hold 1.6 letters of a Turkish list and 1.25 of the worst one tried.
+const MAX_CHARS: usize = 270;
 const MAX_NAMES: usize = 32;
 const MAX_NAME: usize = 32;
 /// Names looked at per kind, so a huge library costs nothing.
@@ -114,25 +115,46 @@ fn clean(name: &str) -> Option<String> {
     if name.len() > MAX_NAME * 8 {
         return None;
     }
-    let kept: String = name
+    let kept: String = compose(name)
         .chars()
-        // Accents that follow their letter.
+        // Any other accent that follows its letter.
         .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
         .map(|c| match c {
             '’' => '\'',
-            c if c.is_alphanumeric() || "'&+-.".contains(c) => c,
+            c if c.is_alphanumeric() || "'&+-.#".contains(c) => c,
             // A comma or a line end would end the name for whisper, and a line end the form field.
             _ => ' ',
         })
         .collect();
     let name = kept.split_whitespace().collect::<Vec<_>>().join(" ");
-    let name = name.trim_matches(|c: char| !c.is_alphanumeric() && c != '+');
+    let name = name.trim_matches(|c: char| !c.is_alphanumeric() && !"+#".contains(c));
     let latin = name
         .chars()
         .all(|c| !c.is_alphabetic() || c < '\u{250}' || ('\u{1e00}'..'\u{1f00}').contains(&c));
     let fits = name.chars().count() <= MAX_NAME;
     let sayable = latin && fits && name.contains(char::is_alphanumeric);
     (sayable && !name.contains(BOUNDARY)).then(|| name.to_owned())
+}
+
+/// The Turkish letters written as a letter and a mark, as macOS and some sites do, in one.
+fn compose(name: &str) -> String {
+    const PAIRS: [(&str, &str); 12] = [
+        ("c\u{327}", "ç"),
+        ("C\u{327}", "Ç"),
+        ("s\u{327}", "ş"),
+        ("S\u{327}", "Ş"),
+        ("g\u{306}", "ğ"),
+        ("G\u{306}", "Ğ"),
+        ("o\u{308}", "ö"),
+        ("O\u{308}", "Ö"),
+        ("u\u{308}", "ü"),
+        ("U\u{308}", "Ü"),
+        ("i\u{307}", "i"),
+        ("I\u{307}", "İ"),
+    ];
+    PAIRS
+        .iter()
+        .fold(name.to_owned(), |name, (pair, one)| name.replace(pair, one))
 }
 
 fn fold(text: &str) -> String {
@@ -142,6 +164,10 @@ fn fold(text: &str) -> String {
 fn inflect(name: &str, kind: Kind) -> String {
     if kind == Kind::Folder {
         return format!("{name} klasörünü");
+    }
+    // How "C#" or "Disney+" ends is anyone's guess, and a wrong ending is worse than none.
+    if !name.ends_with(char::is_alphanumeric) {
+        return name.to_owned();
     }
     let sound = sound(name, kind);
     let last = sound.chars().rev().find_map(vowel).unwrap_or('e');
@@ -184,7 +210,13 @@ fn vowel(c: char) -> Option<char> {
 /// shortcut: apps and sites are read as English by four rules and everything else as Turkish, so
 /// a few get the wrong vowel (Adobe'u); add exceptions if whisper misses a name for it.
 fn sound(name: &str, kind: Kind) -> String {
-    let low = fold(name);
+    let english = matches!(kind, Kind::App | Kind::Site);
+    // The capital I of "GIMP" has no dotless ı in it.
+    let low = if english && name.is_ascii() {
+        name.to_lowercase()
+    } else {
+        fold(name)
+    };
     let word = low
         .split(|c: char| !c.is_alphanumeric())
         .rfind(|word| !word.is_empty())
@@ -204,7 +236,7 @@ fn sound(name: &str, kind: Kind) -> String {
         // Spotify, but Unity.
         return format!("{stem}{}", if stem.ends_with('f') { "ay" } else { "i" });
     }
-    if matches!(kind, Kind::App | Kind::Site) {
+    if english {
         let silent = word.strip_suffix('e').filter(|stem| {
             stem.contains(|c| vowel(c).is_some()) && !stem.ends_with(|c| vowel(c).is_some())
         });
@@ -270,6 +302,13 @@ pub(crate) fn echoed(hint: &str, text: &str) -> bool {
         })
 }
 
+/// [`echoed`] for one segment of more: only with the command, as names alone may be the start of
+/// the user's own long sentence, whose rest would then run without them.
+pub(crate) fn echoed_to_its_end(hint: &str, text: &str) -> bool {
+    let said = words(text).collect::<Vec<_>>();
+    echoed(hint, text) && said.ends_with(&words(COMMAND).collect::<Vec<_>>())
+}
+
 /// The words without the apostrophes, which whisper writes or leaves out as it likes.
 fn words(text: &str) -> impl Iterator<Item = String> {
     let folded = fold(text).replace(['\'', '’'], "");
@@ -317,7 +356,10 @@ mod tests {
             ("OBS'u", Kind::App),
             ("VLC'yi", Kind::App),
             ("DBX'i", Kind::App),
-            ("Notepad++'ı", Kind::App),
+            ("GIMP'i", Kind::App),
+            ("Işık'ı", Kind::App),
+            ("IŞIN KARACA'yı", Kind::Artist),
+            ("ISSIZ'ı", Kind::Artist),
             ("Windows 11'i", Kind::App),
             ("Baldur's Gate 3'ü", Kind::App),
             ("Left 4'ü", Kind::App),
@@ -347,6 +389,24 @@ mod tests {
         ] {
             let name = said.rsplit_once('\'').expect("an ending").0;
             assert_eq!(inflect(name, kind), said);
+        }
+        for bare in ["C#", "Disney+", "Notepad++"] {
+            assert_eq!(clean(bare).as_deref(), Some(bare));
+            assert_eq!(inflect(bare, Kind::App), bare);
+            assert_eq!(inflect(bare, Kind::Site), bare);
+        }
+        assert_eq!(inflect("C#", Kind::Folder), "C# klasörünü");
+    }
+
+    #[test]
+    fn letters_written_as_two_stay_turkish() {
+        for (apart, whole) in [
+            ("Mu\u{308}slu\u{308}m Gu\u{308}rses", "Müslüm Gürses"),
+            ("C\u{327}ag\u{306}an S\u{327}engu\u{308}l", "Çağan Şengül"),
+            ("I\u{307}s\u{327}c\u{327}i O\u{308}zo\u{308}n", "İşçi Özön"),
+            ("U\u{308} G\u{306} i\u{307}", "Ü Ğ i"),
+        ] {
+            assert_eq!(clean(apart).as_deref(), Some(whole));
         }
     }
 
@@ -451,5 +511,11 @@ mod tests {
         assert!(!echoed(one, "Işıkları kıs."));
         assert!(!echoed(one, "Discord'u"));
         assert!(!echoed("", "Işıkları kıs."));
+        assert!(echoed_to_its_end(&hint, &hint));
+        assert!(!echoed_to_its_end(
+            &hint,
+            "Discord'u, Steam'i, Epic Games'i"
+        ));
+        assert!(!echoed_to_its_end(&hint, "Işıkları kıs."));
     }
 }

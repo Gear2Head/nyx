@@ -520,9 +520,9 @@ fn parse(body: &str, hint: &str) -> Result<Transcript, VoiceError> {
         .trim()
         .to_owned();
     let mut segments: Vec<_> = value["segments"].as_array().into_iter().flatten().collect();
-    let invented = |text: &str| {
+    let credit = |text: &str| {
         let lower = text.replace('I', "ı").replace('İ', "i").to_lowercase();
-        HALLUCINATIONS.iter().any(|credit| lower.contains(credit)) || names::echoed(hint, text)
+        HALLUCINATIONS.iter().any(|credit| lower.contains(credit))
     };
     let silent = |segment: &serde_json::Value| {
         segment["no_speech_prob"]
@@ -530,7 +530,8 @@ fn parse(body: &str, hint: &str) -> Result<Transcript, VoiceError> {
             .is_some_and(|p| p > NO_SPEECH)
     };
     if segments.len() > 1 && segments.iter().all(|s| s["text"].is_string()) {
-        // A credit invented for the silence after long speech must not take the speech with it.
+        // What is invented for the silence after long speech must not take the speech with it.
+        let invented = |text: &str| credit(text) || names::echoed_to_its_end(hint, text);
         segments.retain(|s| !silent(s) && !s["text"].as_str().is_some_and(invented));
         let kept: Vec<_> = segments
             .iter()
@@ -538,11 +539,10 @@ fn parse(body: &str, hint: &str) -> Result<Transcript, VoiceError> {
             .map(str::trim)
             .collect();
         text = kept.join(" ");
-        // An echo cut into segments of a name or two each.
-        if names::echoed(hint, &text) {
-            text.clear();
-        }
-    } else if segments.iter().any(|s| silent(s)) || invented(&text) {
+    } else if segments.iter().any(|s| silent(s)) || credit(&text) {
+        text.clear();
+    }
+    if names::echoed(hint, &text) {
         text.clear();
     }
     let probabilities: Vec<f64> = segments
@@ -951,6 +951,9 @@ mod tests {
         let cut = r#"{"text":"","segments":[
             {"text":" Discord'u,"},{"text":" Steam'i,"},{"text":" Epic Games'i."}]}"#;
         assert_eq!(text(cut), "");
+        let listed = r#"{"text":"","segments":[
+            {"text":" Discord'u, Steam'i, Epic Games'i"},{"text":" kapat."}]}"#;
+        assert_eq!(text(listed), "Discord'u, Steam'i, Epic Games'i kapat.");
     }
 
     #[test]
