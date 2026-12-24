@@ -30,7 +30,6 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow},
 };
 
-pub use board::in_front;
 pub use history::{MAX_ENTRIES, MAX_TEXT};
 pub use prefs::DEFAULT_EXCLUDE;
 
@@ -280,8 +279,7 @@ pub fn hwnd(window: &slint::Window) -> Option<HWND> {
         .flatten()
 }
 
-/// Gives the window the keyboard, if Windows lets it.
-pub fn to_front(window: &slint::Window) {
+fn to_front(window: &slint::Window) {
     if let Some(hwnd) = hwnd(window) {
         // SAFETY: a stale handle only makes the call fail.
         let _ = unsafe { SetForegroundWindow(hwnd) };

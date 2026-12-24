@@ -22,22 +22,14 @@ use slint::{
 };
 use windows::Win32::{
     Foundation::{HWND, RECT},
-    Graphics::{
-        Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
-        Gdi::{
-            GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
-        },
+    Graphics::Gdi::{
+        GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
     },
     System::SystemInformation::GetTickCount,
     UI::{
         HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
         Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
-        WindowsAndMessaging::{
-            GW_HWNDNEXT, GWL_EXSTYLE, GetForegroundWindow, GetTopWindow, GetWindow, GetWindowLongW,
-            GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
-            SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
-            WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-        },
+        WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos},
     },
 };
 
@@ -112,6 +104,9 @@ struct Bar {
     aside: bool,
     /// An approval sent it aside; it comes back when the sheet closes.
     sheet: bool,
+    /// The number of the last sentence, and whether that one still waits for `front`.
+    turn: u64,
+    pending: bool,
     /// Its own sentence is under way and nothing came of it yet.
     waits: bool,
     /// That sentence started a screen task.
@@ -175,22 +170,21 @@ pub fn toggle() {
     if shown && focused {
         return leave();
     }
-    // SAFETY: plain query.
-    open(unsafe { GetForegroundWindow() });
+    open(desk::front());
 }
 
 /// The tray's "Nyx'e yaz": its menu is in front by now, so the window behind it is meant.
 pub fn from_tray() {
-    open(behind());
+    open(desk::behind());
 }
 
-fn open(front: HWND) {
+fn open(front: isize) {
     // The sheet has the keys, and Kübra's code is never typed.
     if voice::approving() || voice::typable("").is_err() {
         return;
     }
-    if hwnd() != Some(front) {
-        with(|b| b.front = front.0 as isize);
+    if desk::bar() != Some(front) {
+        with(|b| b.front = front);
     }
     if window().is_some() {
         reveal();
@@ -201,6 +195,8 @@ fn open(front: HWND) {
         b.waits = false;
         b.task = false;
         b.aside = false;
+        // Windows gives a new window the keyboard.
+        b.activating = true;
         if !b.nyx {
             clear(b);
         }
@@ -244,8 +240,16 @@ fn settle(tries: u32) {
 
 fn activate() {
     let Some(window) = window() else { return };
-    with(|b| b.activating = true);
-    nyx_clip::to_front(window.window());
+    let bar = desk::bar();
+    // Already in front, no focus event comes that would take the mark back.
+    if bar != Some(desk::front()) {
+        with(|b| b.activating = true);
+        if let Some(bar) = bar {
+            desk::raise(bar);
+        }
+        let there = bar == Some(desk::front());
+        with(|b| b.activating &= there);
+    }
     window.invoke_start();
 }
 
@@ -290,11 +294,11 @@ fn bind(window: &BarWindow) {
 fn focus(on: bool) {
     let clicked = with(|b| {
         b.focused = on;
-        on && !std::mem::take(&mut b.activating)
+        !std::mem::take(&mut b.activating) && on
     });
     if clicked {
-        let front = behind();
-        with(|b| b.front = front.0 as isize);
+        let front = desk::behind();
+        with(|b| b.front = front);
     }
     if let Some(window) = window() {
         window.set_focused(on);
@@ -320,10 +324,10 @@ fn leave() {
     if with(|b| b.task && b.waits) && screen::running() {
         step_aside();
     } else {
+        if focused {
+            give_back();
+        }
         close();
-    }
-    if focused {
-        give_back();
     }
 }
 
@@ -331,6 +335,8 @@ fn leave() {
 pub fn close() {
     LEAVE.with(Timer::stop);
     let window = with(|b| {
+        b.pending = false;
+        b.activating = false;
         b.waits = false;
         b.task = false;
         b.sheet = false;
@@ -358,7 +364,8 @@ fn clear(b: &mut Bar) {
 // --- What is typed ------------------------------------------------------------------------
 
 fn submit(text: &str, screen: bool) {
-    if !text.chars().any(char::is_alphanumeric) {
+    // One at a time: the one on its way would be lost, or the same one run twice.
+    if !text.chars().any(char::is_alphanumeric) || with(|b| b.pending) {
         return;
     }
     let text = match voice::typable(text) {
@@ -369,7 +376,11 @@ fn submit(text: &str, screen: bool) {
     let now = (Instant::now(), unsafe { GetTickCount() });
     // An answer means nothing on its own, and a password is not kept.
     let kept = !voice::asks() && !nyx_memory::looks_secret(&text);
-    with(|b| {
+    let turn = with(|b| {
+        // What the last one came to says nothing about this one.
+        clear(b);
+        b.turn += 1;
+        b.pending = true;
         if kept {
             b.recent.add(&text);
         }
@@ -377,14 +388,16 @@ fn submit(text: &str, screen: bool) {
         b.sentence.clone_from(&text);
         b.sent = Some(now);
         b.waits = true;
+        b.turn
     });
     if let Some(window) = window() {
         window.invoke_write(text.as_str().into());
     }
+    push();
     LEAVE.with(Timer::stop);
-    step_aside();
     give_back();
-    hand_over(text, screen, TRIES);
+    step_aside();
+    hand_over(turn, text, screen, TRIES);
 }
 
 /// Why a sentence did not go out; it stays in the field, unless it may be Kübra's code.
@@ -404,16 +417,17 @@ fn refused(why: &str) {
 }
 
 /// Sends the sentence out once the remembered window is in front again.
-fn hand_over(text: String, screen: bool, tries: u32) {
-    let front = with(|b| b.front);
-    let there = front == 0 || !exists(front) || nyx_clip::in_front(front);
-    if !there && tries > 0 {
-        return Timer::single_shot(POLL, move || hand_over(text, screen, tries - 1));
-    }
-    // Closed meanwhile, or a newer sentence came.
-    if with(|b| !b.waits || b.sentence != text) {
+fn hand_over(turn: u64, text: String, screen: bool, tries: u32) {
+    // Closed meanwhile.
+    if with(|b| !b.pending || b.turn != turn) {
         return;
     }
+    let (front, now) = (with(|b| b.front), desk::front());
+    let there = desk::bar() != Some(now) && (now == front || !desk::exists(front));
+    if !there && tries > 0 {
+        return Timer::single_shot(POLL, move || hand_over(turn, text, screen, tries - 1));
+    }
+    with(|b| b.pending = false);
     let looks = screen || screen::question(&text) || screen::goal(&text).is_some();
     if !there && looks {
         refused(NOT_IN_FRONT);
@@ -422,6 +436,10 @@ fn hand_over(text: String, screen: bool, tries: u32) {
     let ran = screen::running();
     if let Err(why) = voice::typed(&text, screen) {
         return refused(why);
+    }
+    // The next one is for the screen only if it is asked for again.
+    if let Some(window) = window() {
+        window.set_screen(false);
     }
     let task = screen::running() && (looks || !ran);
     with(|b| b.task = task);
@@ -432,6 +450,20 @@ fn hand_over(text: String, screen: bool, tries: u32) {
 
 /// The microphone: the window behind gets the keyboard back first, as what is said may be for it.
 fn mic() {
+    if with(|b| b.pending) {
+        return;
+    }
+    // No microphone, no reason to lose the question: it can still be answered here.
+    if voice::asks()
+        && let Some(why) = voice::deaf()
+    {
+        with(|b| {
+            if !b.line.ends_with(why) {
+                b.line = format!("{}\n{why}", b.line);
+            }
+        });
+        return push();
+    }
     with(|b| {
         b.sentence.clear();
         b.sent = None;
@@ -454,8 +486,13 @@ fn stop() {
 /// As [`island::voice`]; an answer stays after the island's went.
 pub fn voice(state: NyxState, line: &str) {
     let mark = match state {
+        // To a typed sentence she asks idle, as no microphone is open.
+        NyxState::Idle | NyxState::Listening
+            if !line.is_empty() && voice::asks() && !voice::hears() =>
+        {
+            BarMark::Asking
+        }
         NyxState::Idle | NyxState::Sleeping => BarMark::Idle,
-        NyxState::Listening if voice::asks() && !voice::hears() => BarMark::Asking,
         NyxState::Listening => BarMark::Listening,
         NyxState::Thinking => BarMark::Working,
         NyxState::Speaking | NyxState::Happy => BarMark::Done,
@@ -474,7 +511,7 @@ pub fn voice(state: NyxState, line: &str) {
             clear(b);
         }
         // Nothing came of what was under way: stopped, or no answer.
-        !told
+        !told && !b.pending
     });
     let Some(window) = window() else { return };
     if ended {
@@ -498,7 +535,7 @@ pub fn voice(state: NyxState, line: &str) {
     }
     let told = matches!(mark, BarMark::Done | BarMark::Failed | BarMark::Asking);
     let running = with(|b| b.task) && screen::running();
-    let comes = told && !running && with(|b| !b.sheet && b.waits);
+    let comes = told && !running && with(|b| !b.sheet && !b.pending && b.waits);
     if comes {
         with(|b| {
             b.waits = false;
@@ -522,14 +559,17 @@ pub fn voice(state: NyxState, line: &str) {
 fn dropped_now() {
     let Some(window) = window() else { return };
     let gone = with(|b| {
-        let gone = !b.nyx && b.mark == BarMark::Idle;
+        let gone = !b.nyx && !b.pending && b.mark == BarMark::Idle;
         b.waits &= !gone;
         gone
     });
     if !gone {
         return;
     }
-    if with(|b| b.focused) || !window.get_typed().is_empty() {
+    // A sentence that did run ("iptal et") is not words left there.
+    let typed = window.get_typed();
+    let left = !typed.is_empty() && with(|b| b.sentence != typed.as_str());
+    if with(|b| b.focused && !b.aside) || left {
         reveal();
     } else {
         close();
@@ -569,11 +609,7 @@ pub fn task(progress: Option<f32>) {
     unseen();
     push();
     if begins {
-        let focused = with(|b| b.focused);
         step_aside();
-        if focused {
-            give_back();
-        }
     }
 }
 
@@ -582,14 +618,8 @@ pub fn asked() {
     if window().is_none() || with(|b| b.aside) {
         return;
     }
-    let focused = with(|b| {
-        b.sheet = true;
-        b.focused
-    });
     step_aside();
-    if focused {
-        give_back();
-    }
+    with(|b| b.sheet = b.aside);
 }
 
 /// The sheet is gone. What it was about goes on; during a screen task only its end shows.
@@ -649,7 +679,11 @@ fn reveal() {
     place();
 }
 
+/// Moves the bar off the screen, unless it would take the keyboard along.
 fn step_aside() {
+    if desk::bar() == Some(desk::front()) && !give_back() {
+        return;
+    }
     with(|b| {
         b.aside = true;
         b.hovered = false;
@@ -661,18 +695,19 @@ fn step_aside() {
     }
 }
 
-/// Puts the remembered window in front again.
-fn give_back() {
-    let front = with(|b| b.front);
-    if exists(front) {
-        // SAFETY: a stale handle only makes the call fail.
-        let _ = unsafe { SetForegroundWindow(HWND(front as *mut _)) };
+/// Puts the remembered window in front again, or the desktop when that one is gone or refuses.
+/// Whether the bar is without the keyboard then.
+fn give_back() -> bool {
+    let bar = desk::bar();
+    for window in [with(|b| b.front), desk::shell()] {
+        if desk::exists(window) {
+            desk::raise(window);
+            if bar != Some(desk::front()) {
+                return true;
+            }
+        }
     }
-}
-
-fn exists(window: isize) -> bool {
-    // SAFETY: plain query on whatever the handle is by now.
-    window != 0 && unsafe { IsWindow(Some(HWND(window as *mut _))) }.as_bool()
+    bar != Some(desk::front())
 }
 
 /// Whether the user is still where Enter left them, waiting for what comes of it.
@@ -718,7 +753,7 @@ fn spot(work: RECT, scale: f32, height: f32) -> (i32, i32, i32, i32) {
 /// The work area and the scale of the monitor the remembered window is on.
 fn area() -> Option<(RECT, f32)> {
     let front = with(|b| b.front);
-    let monitor: HMONITOR = if exists(front) {
+    let monitor: HMONITOR = if desk::exists(front) {
         // SAFETY: plain query; the nearest monitor is always there.
         unsafe { MonitorFromWindow(HWND(front as *mut _), MONITOR_DEFAULTTONEAREST) }
     } else {
@@ -740,49 +775,93 @@ fn area() -> Option<(RECT, f32)> {
     Some((info.rcWork, dpi as f32 / 96.0))
 }
 
-/// The topmost ordinary window of another program: what the user had in front before Nyx.
-fn behind() -> HWND {
-    /// More windows than anybody has; the order may change while it is walked.
-    const MOST: usize = 2000;
-    // SAFETY: plain queries; a window that is gone by then only yields false.
-    unsafe {
-        let mut next = GetTopWindow(None);
-        for _ in 0..MOST {
-            let Ok(hwnd) = next else { break };
-            if ordinary(hwnd) {
-                return hwnd;
-            }
-            next = GetWindow(hwnd, GW_HWNDNEXT);
-        }
-    }
-    HWND::default()
-}
+/// The windows of the desktop. Tests have their own, as they must not touch the user's.
+#[cfg(not(all(test, feature = "fake-light")))]
+mod desk {
+    use windows::Win32::{
+        Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+        UI::WindowsAndMessaging::{
+            GW_HWNDNEXT, GWL_EXSTYLE, GetForegroundWindow, GetShellWindow, GetTopWindow, GetWindow,
+            GetWindowLongW, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindow,
+            IsWindowVisible, SetForegroundWindow, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        },
+    };
 
-unsafe fn ordinary(hwnd: HWND) -> bool {
-    // SAFETY: as in `behind`; the pointers refer to live locals.
-    unsafe {
-        let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-        let mut pid = 0;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        let mut cloaked = 0u32;
-        let _ = DwmGetWindowAttribute(
-            hwnd,
-            DWMWA_CLOAKED,
-            (&raw mut cloaked).cast(),
-            size_of::<u32>() as u32,
-        );
-        IsWindowVisible(hwnd).as_bool()
-            && !IsIconic(hwnd).as_bool()
-            && style & (WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) == 0
-            && pid != std::process::id()
-            && cloaked == 0
-            && GetWindowTextLengthW(hwnd) > 0
+    use super::*;
+
+    pub fn bar() -> Option<isize> {
+        hwnd().map(|bar| bar.0 as isize)
+    }
+
+    pub fn front() -> isize {
+        // SAFETY: plain query.
+        unsafe { GetForegroundWindow() }.0 as isize
+    }
+
+    /// Windows may refuse; [`front`] tells.
+    pub fn raise(window: isize) {
+        // SAFETY: a stale handle only makes the call fail.
+        let _ = unsafe { SetForegroundWindow(HWND(window as *mut _)) };
+    }
+
+    /// The desktop itself.
+    pub fn shell() -> isize {
+        // SAFETY: plain query.
+        unsafe { GetShellWindow() }.0 as isize
+    }
+
+    pub fn exists(window: isize) -> bool {
+        // SAFETY: plain query on whatever the handle is by now.
+        window != 0 && unsafe { IsWindow(Some(HWND(window as *mut _))) }.as_bool()
+    }
+
+    /// The topmost ordinary window of another program: what the user had in front before Nyx.
+    pub fn behind() -> isize {
+        /// More windows than anybody has; the order may change while it is walked.
+        const MOST: usize = 2000;
+        // SAFETY: plain queries; a window that is gone by then only yields false.
+        unsafe {
+            let mut next = GetTopWindow(None);
+            for _ in 0..MOST {
+                let Ok(hwnd) = next else { break };
+                if ordinary(hwnd) {
+                    return hwnd.0 as isize;
+                }
+                next = GetWindow(hwnd, GW_HWNDNEXT);
+            }
+        }
+        0
+    }
+
+    unsafe fn ordinary(hwnd: HWND) -> bool {
+        // SAFETY: as in `behind`; the pointers refer to live locals.
+        unsafe {
+            let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED,
+                (&raw mut cloaked).cast(),
+                size_of::<u32>() as u32,
+            );
+            IsWindowVisible(hwnd).as_bool()
+                && !IsIconic(hwnd).as_bool()
+                && style & (WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) == 0
+                && pid != std::process::id()
+                && cloaked == 0
+                && GetWindowTextLengthW(hwnd) > 0
+        }
     }
 }
 
 #[cfg(all(test, feature = "fake-light"))]
+use tests::desk;
+
+#[cfg(all(test, feature = "fake-light"))]
 mod tests {
-    use std::{path::PathBuf, rc::Rc};
+    use std::{cell::Cell, path::PathBuf, rc::Rc};
 
     use slint::{
         PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
@@ -803,12 +882,55 @@ mod tests {
         }
     }
 
+    /// A desktop of numbers: the bar is 1, the shell 2, and those in `REFUSE` come not forward.
+    pub mod desk {
+        use super::*;
+
+        pub const BAR: isize = 1;
+        pub const SHELL: isize = 2;
+        thread_local! {
+            pub static FRONT: Cell<isize> = const { Cell::new(0) };
+            pub static BEHIND: Cell<isize> = const { Cell::new(0) };
+            pub static REFUSE: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+            pub static GONE: Cell<isize> = const { Cell::new(0) };
+        }
+
+        pub fn bar() -> Option<isize> {
+            window().map(|_| BAR)
+        }
+
+        pub fn front() -> isize {
+            FRONT.get()
+        }
+
+        pub fn raise(window: isize) {
+            if !REFUSE.with_borrow(|r| r.contains(&window)) {
+                FRONT.set(window);
+            }
+        }
+
+        pub fn shell() -> isize {
+            SHELL
+        }
+
+        pub fn exists(window: isize) -> bool {
+            window != 0 && window != GONE.get()
+        }
+
+        pub fn behind() -> isize {
+            BEHIND.get()
+        }
+    }
+
+    const APP: isize = 5;
+    const OTHER: isize = 6;
+
     /// The bar on a window without a screen, opened over no window.
     fn opened() -> (Rc<MinimalSoftwareWindow>, BarWindow) {
         let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Offscreen(screen.clone()))).unwrap();
         voice::show(NyxState::Idle, "", false);
-        open(HWND::default());
+        open(0);
         settle(0);
         screen.set_size(PhysicalSize::new(560, 260));
         let window = window().unwrap();
@@ -899,6 +1021,121 @@ mod tests {
     }
 
     #[test]
+    fn a_click_into_the_bar_after_a_refused_focus_remembers_the_window_clicked_from() {
+        let (_, _window) = opened();
+        // The hotkey over another window, but Windows gives the bar no focus.
+        focus(false);
+        desk::FRONT.set(APP);
+        desk::REFUSE.set(vec![desk::BAR]);
+        toggle();
+        assert_eq!(with(|b| b.front), APP);
+        desk::REFUSE.take();
+        desk::BEHIND.set(OTHER);
+        desk::FRONT.set(desk::BAR);
+        focus(true);
+        assert_eq!(with(|b| b.front), OTHER);
+        // In front already, so no focus event follows; the click after the next blur counts.
+        activate();
+        focus(false);
+        desk::BEHIND.set(APP);
+        focus(true);
+        assert_eq!(with(|b| b.front), APP);
+        close();
+    }
+
+    #[test]
+    fn a_sentence_that_ends_in_silence_takes_the_last_answer_and_the_bar_along() {
+        let (_, window) = opened();
+        window.invoke_submit("saat kaç".into(), false);
+        assert_eq!(window.get_mark(), BarMark::Done);
+        focus(false);
+        window.invoke_submit("iptal et".into(), false);
+        assert_eq!(window.get_mark(), BarMark::Idle);
+        assert_eq!((window.get_line(), window.get_said()), Default::default());
+        later();
+        assert!(self::window().is_none(), "not left off the screen");
+        assert!(!with(|b| b.aside || b.waits || b.pending));
+    }
+
+    #[test]
+    fn the_bar_never_hides_with_the_keyboard() {
+        let (_, window) = opened();
+        // Nothing behind, then a window that closed: the desktop gets it.
+        for front in [0, APP] {
+            desk::GONE.set(APP);
+            with(|b| b.front = front);
+            desk::FRONT.set(desk::BAR);
+            step_aside();
+            assert!(with(|b| b.aside));
+            assert_eq!(desk::FRONT.get(), desk::SHELL);
+            reveal();
+        }
+        // Nobody takes it: the bar stays, and only a sentence about the screen is held back.
+        desk::GONE.set(0);
+        desk::REFUSE.set(vec![APP, desk::SHELL]);
+        desk::FRONT.set(desk::BAR);
+        step_aside();
+        assert!(!with(|b| b.aside));
+        asked();
+        assert!(!with(|b| b.aside || b.sheet));
+        with(|b| b.pending = true);
+        let turn = with(|b| b.turn);
+        hand_over(turn, "ekranda ne var".into(), false, 0);
+        assert_eq!(window.get_line(), NOT_IN_FRONT);
+        with(|b| b.pending = true);
+        hand_over(turn, "saat kaç".into(), false, 0);
+        assert_eq!(window.get_mark(), BarMark::Done);
+        voice::show(NyxState::Idle, "", false);
+        close();
+    }
+
+    #[test]
+    fn a_sentence_runs_once_and_none_is_lost_while_the_window_comes_forward() {
+        let (_, window) = opened();
+        commands_log::recorded();
+        with(|b| b.front = APP);
+        desk::REFUSE.set(vec![APP]);
+        window.set_screen(true);
+        window.invoke_submit("saat kaç".into(), false);
+        window.invoke_submit("saat kaç".into(), false);
+        window.invoke_submit("sesi kıs".into(), false);
+        // An older answer's end must not take the new sentence away.
+        voice::show(NyxState::Idle, "", false);
+        later();
+        assert!(with(|b| b.pending && b.sentence == "saat kaç"));
+        assert!(window.get_screen(), "not accepted yet");
+        voice::tests::shown();
+        desk::REFUSE.take();
+        desk::FRONT.set(APP);
+        for _ in 0..3 {
+            std::thread::sleep(POLL);
+            later();
+        }
+        assert_eq!(window.get_mark(), BarMark::Done);
+        assert_eq!(voice::tests::shown().len(), 1, "run once");
+        assert!(!window.get_screen(), "off again once it was accepted");
+        voice::show(NyxState::Idle, "", false);
+        close();
+    }
+
+    #[test]
+    fn a_question_outlives_a_microphone_that_is_off() {
+        let (_, window) = opened();
+        voice::tests::question("Hangisi?");
+        assert_eq!(window.get_mark(), BarMark::Asking);
+        window.invoke_mic();
+        window.invoke_mic();
+        assert!(voice::asks(), "still open");
+        assert_eq!(window.get_mark(), BarMark::Asking);
+        let line = window.get_line();
+        assert_eq!(line.lines().count(), 2, "{line}");
+        assert!(line.starts_with("Hangisi?"));
+        window.invoke_submit("iptal".into(), false);
+        assert!(!voice::asks());
+        close();
+    }
+
+    #[test]
     fn a_failure_keeps_the_sentence_and_kubra_s_is_neither_run_nor_kept() {
         let (_, window) = opened();
         commands_log::recorded();
@@ -931,7 +1168,7 @@ mod tests {
         task(Some(0.2));
         voice::task_line("3/15 · tıkla", true);
         assert!(with(|b| b.aside), "the agent has the screen");
-        open(HWND::default());
+        open(0);
         assert!(!with(|b| b.aside), "the hotkey brings it");
         assert_eq!(window.get_line(), "3/15 · tıkla");
         assert!(window.get_busy());
@@ -978,10 +1215,36 @@ mod tests {
     fn the_keys_of_the_field_do_what_they_say() {
         let (screen, window) = opened();
         with(|b| b.recent.add("sesi kıs"));
-        press(&screen, Key::Tab);
-        assert!(window.get_screen());
+        // Tab goes round all controls and comes back to the field.
         press(&screen, Key::Tab);
         assert!(!window.get_screen());
+        press(&screen, Key::UpArrow);
+        assert_eq!(window.get_typed(), "", "the field has not the keys");
+        window.invoke_start();
+        window.set_line("satır\n".repeat(40).into());
+        press(&screen, Key::PageUp);
+        assert_eq!(window.get_scrolled(), 0.0);
+        press(&screen, Key::PageDown);
+        let page = window.get_scrolled();
+        assert!(page > 0.0);
+        for _ in 0..20 {
+            press(&screen, Key::PageDown);
+        }
+        let end = window.get_scrolled();
+        assert!(end > page);
+        press(&screen, Key::PageDown);
+        assert_eq!(window.get_scrolled(), end);
+        window.set_line("".into());
+        // Ctrl+Enter is for the screen: without the island nothing there could be approved.
+        window.invoke_write("Not Defteri'ni aç".into());
+        let ctrl = SharedString::from(Key::Control);
+        screen.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: ctrl.clone() });
+        press(&screen, Key::Return);
+        screen.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: ctrl });
+        assert_eq!(window.get_line(), "Onay için dinamik adayı aç.");
+        with(|b| b.recent.add("sesi kıs"));
+        window.invoke_start();
+        window.invoke_write("".into());
         press(&screen, Key::UpArrow);
         assert_eq!(window.get_typed(), "sesi kıs");
         press(&screen, Key::DownArrow);

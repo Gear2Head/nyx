@@ -99,6 +99,7 @@ pub(crate) const MAX_TYPED: usize = 300;
 const TYPED_LONG: &str = "Çok uzun; en çok 300 karakter yaz.";
 const TYPED_CONTROL: &str = "Bu yazıda kullanılamayan karakterler var.";
 const TYPED_KUBRA: &str = "Kübra yalnız sesle çalışır; adını söyle, sonra isteğini.";
+const NO_ENGINE: &str = "Ses motoru çalışmıyor.";
 const TYPED_WAITS: &str = "Kübra yanıt bekliyor; ona yalnız sesle yanıt ver.";
 const CLOUD_SECRET: &str = "Şifre gibi şeyleri buluta göndermem.";
 
@@ -1046,6 +1047,17 @@ pub(crate) fn typed(text: &str, screen: bool) -> Result<(), &'static str> {
     Ok(())
 }
 
+impl Speech {
+    fn deaf(&self) -> Option<&'static str> {
+        (self.voice.is_none() || self.engine != Engine::Running).then_some(match self.engine {
+            _ if !self.on => "Sesli komut kapalı.",
+            Engine::Missing => "Ses modeli yok; Ayarlar'dan indir.",
+            Engine::Starting => "Ses motoru açılıyor…",
+            _ => NO_ENGINE,
+        })
+    }
+}
+
 /// Whether a question of hers is open.
 pub(crate) fn asks() -> bool {
     with(|s| s.dialog.as_ref().is_some_and(|d| !d.chat))
@@ -1053,10 +1065,16 @@ pub(crate) fn asks() -> bool {
 
 /// Whether the microphone hears a command now.
 pub(crate) fn hears() -> bool {
-    with(|s| s.heard == Some(State::Listening))
+    with(|s| s.heard == Some(State::Listening) && !s.ignoring)
+}
+
+/// Why nothing can be heard now, `None` when the microphone works.
+pub(crate) fn deaf() -> Option<&'static str> {
+    with(|s| s.deaf())
 }
 
 /// The bar's microphone: hears the answer to an open question, else does what [`mic`] does.
+/// With a question open the caller sees to [`deaf`] first, as no microphone would end it.
 pub(crate) fn mic_or_answer() {
     if !asks() || hears() {
         return mic();
@@ -2486,7 +2504,7 @@ fn ask_user(text: &str, question: &str) {
     with(|s| s.question = question.to_owned());
     commands_log::record(question, Tier::Question, &[]);
     // Not timed: the pill stays up until the listen replaces it.
-    show(NyxState::Listening, question, false);
+    show_question(question);
     crate::speech::say(question);
     wait_for_question(0, None);
 }
@@ -2595,9 +2613,20 @@ fn ask_here(question: &str, keep: impl FnOnce(&mut Speech)) {
         log_give_up(GIVE_UP);
         return show(NyxState::Error, GIVE_UP, true);
     }
-    show(NyxState::Listening, question, false);
+    show_question(question);
     crate::speech::say(question);
     wait_for_question(0, None);
+}
+
+/// Shows a question until it is answered. One to a typed sentence opens no microphone, so nothing
+/// may look as if it listened; the bar has the field for the answer.
+fn show_question(question: &str) {
+    let state = if with(|s| s.typed) {
+        NyxState::Idle
+    } else {
+        NyxState::Listening
+    };
+    show(state, question, false);
 }
 
 /// Starts the listen once the question was spoken; ends the dialog quietly when it cannot.
@@ -3244,16 +3273,11 @@ pub fn mic() {
     routines::stop();
     let click = with(|s| {
         s.typed = false;
-        let voice = match (&s.voice, &s.engine) {
-            (Some(voice), Engine::Running) => voice,
-            _ => {
-                return Click::Unavailable(match s.engine {
-                    _ if !s.on => "Sesli komut kapalı.",
-                    Engine::Missing => "Ses modeli yok; Ayarlar'dan indir.",
-                    Engine::Starting => "Ses motoru açılıyor…",
-                    _ => "Ses motoru çalışmıyor.",
-                });
-            }
+        if let Some(why) = s.deaf() {
+            return Click::Unavailable(why);
+        }
+        let Some(voice) = &s.voice else {
+            return Click::Unavailable(NO_ENGINE);
         };
         let busy = matches!(s.heard, Some(State::Listening | State::Processing));
         if busy || matches!(s.mood, Some(NyxState::Thinking)) {
@@ -5698,6 +5722,14 @@ pub(crate) mod tests {
         reset();
     }
 
+    /// Opens a question of hers to a typed sentence.
+    #[cfg(feature = "fake-light")]
+    pub(crate) fn question(text: &str) {
+        reset();
+        with(|s| s.typed = true);
+        ask_here(text, |_| {});
+    }
+
     #[test]
     fn a_typed_answer_goes_to_the_open_question_and_no_microphone_opens() {
         reset();
@@ -5710,7 +5742,8 @@ pub(crate) mod tests {
             Some((2, true)),
             "asked again, with no voice engine to listen"
         );
-        assert_eq!(mood(), Some(NyxState::Listening), "the question stands");
+        assert_eq!(mood(), None, "nothing listens");
+        assert_eq!(last_line(), paths::Choice::sample().question());
         assert!(FOLLOW.with(Timer::running), "it ends by itself in time");
         no_answer();
         assert!(with(|s| s.dialog.is_none()));
