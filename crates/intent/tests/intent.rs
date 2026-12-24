@@ -435,6 +435,8 @@ fn every_table_phrase_matches_its_own_intent() {
         for p in &r.phrases {
             let q = match r.intent.as_str() {
                 "scene.apply" => "gece",
+                // "göster" shows Lychnos alone.
+                "app.open" if p.contains("göster") => "lychnos",
                 "app.open" => "chrome",
                 _ => "lofi",
             };
@@ -958,4 +960,76 @@ fn a_room_asks_only_for_playback() {
     for said in ["Salonda Dans çal", "mutfakta kapıyı çal"] {
         assert_eq!(nyx_intent::playback(said), Some(false), "{said}");
     }
+}
+
+#[test]
+fn lychnos_opens_by_the_ways_it_is_said() {
+    let t = t();
+    let opened = |text: &str| {
+        let found = t.match_text(text);
+        found.is_some_and(|m| {
+            m.intent == "app.open" && m.slots["query"] == Slot::Text("lychnos".into())
+        })
+    };
+    for name in [
+        "lychnos", "lihnos", "lüknos", "luknos", "liknos", "lyknos", "lichnos", "lihnoz", "lüknoz",
+        "likhnos", "Lihnos'u", "lüknosu",
+    ] {
+        for verb in ["aç", "göster"] {
+            let text = format!("{name} {verb}");
+            assert!(opened(&text), "{text}");
+        }
+    }
+    for text in [
+        "lychnos açar mısın",
+        "lüknos uygulamasını aç",
+        "lihnos'u gösterir misin",
+    ] {
+        assert!(opened(text), "{text}");
+    }
+    // A slip of the ear is put right like other app names.
+    let (found, _) = t.match_sound("lihnus aç").unwrap();
+    assert_eq!(found.slots["query"], Slot::Text("lychnos".into()));
+}
+
+#[test]
+fn ordinary_words_do_not_open_lychnos() {
+    let t = t();
+    let lychnos = Slot::Text("lychnos".into());
+    for word in [
+        "limonu",
+        "lokumu",
+        "likörü",
+        "lüksü",
+        "linki",
+        "listeyi",
+        "lastiği",
+        "lisansı",
+        "kinoyu",
+        "piknik",
+        "tekniği",
+        "klinik",
+        "ligi",
+        "lokmayı",
+        "likiti",
+        "ışıkları",
+        "müziği",
+        "görev yöneticisini",
+        "görev yöneticisi",
+    ] {
+        for verb in ["aç", "göster", "başlat"] {
+            let text = format!("{word} {verb}");
+            let found = t
+                .match_text(&text)
+                .or_else(|| t.match_sound(&text).map(|(m, _)| m));
+            assert!(
+                found.is_none_or(|m| m.slots.get("query") != Some(&lychnos)),
+                "{text}"
+            );
+        }
+    }
+    assert_eq!(intent("lihnos'u açma"), None);
+    assert_eq!(intent("lihnos gösterme"), None);
+    // Only Lychnos is opened by "göster".
+    assert_eq!(intent("spotify göster"), None);
 }

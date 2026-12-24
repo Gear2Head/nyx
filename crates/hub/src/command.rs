@@ -123,6 +123,8 @@ const APPS: &[Target] = &[
     app("obs", "obs64.exe"),
     app("settings", "ms-settings:"),
     app("epic", "com.epicgames.launcher:"),
+    // Found on PATH or under App Paths, as obs64.exe is.
+    app("lychnos", "lychnos.exe"),
 ];
 
 const fn app(name: &'static str, open: &'static str) -> Target {

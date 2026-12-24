@@ -20,6 +20,7 @@ const NAMES: &[(&str, &[&str])] = &[
     ("chrome", &["krom", "chrome"]),
     ("whatsapp", &["vatsap", "votsap", "whatsapp"]),
     ("telegram", &["telegram"]),
+    ("lychnos", &["lihnos", "lüknos", "liknos"]),
     ("firefox", &["fayrfoks", "firefox"]),
     ("visual studio code", &["vijual studyo kod"]),
 ];
