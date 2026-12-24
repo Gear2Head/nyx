@@ -1618,9 +1618,12 @@ impl<'a> Parser<'a> {
                 if first && self.repeat {
                     return Err(Miss::Unsupported);
                 }
-                // "ilacı 9 ve 21'de", "9, 15 ve 21'de"
-                self.unsure |=
-                    first || self.w(at - 1).ends_with(['i', 'u']) || self.number(at - 1).is_some();
+                // "ilacı 9 ve 21'de", "9, 15 ve 21'de"; and a dose lost from "her gün ilaç 9 ve
+                // 21'de" is worse than a question about "salon 3".
+                self.unsure |= first
+                    || self.repeat
+                    || self.w(at - 1).ends_with(['i', 'u'])
+                    || self.number(at - 1).is_some();
             }
         }
         Ok(())
@@ -2698,7 +2701,6 @@ mod tests {
             ("yarın akşam için 3'te et al", tomorrow(15, 0)),
             ("salon 3 ve 16'da toplantı", today(16, 0)),
             ("Beşiktaş 3 ve 16'da maç", today(16, 0)),
-            ("her gün salon 3 ve 16'da toplantı", today(16, 0)),
             ("her ayın 5'inde akşam 00:30'da ara", (2027, 1, 5, 0, 30)),
             ("her 25 Aralık akşam 00:30'da ara", (2026, 12, 25, 0, 30)),
             ("evlilik yıl dönümünü yarın 16'da hatırlat", tomorrow(16, 0)),
@@ -2758,6 +2760,7 @@ mod tests {
             ("her gün 16'da ay sonuna kadar ilaç hatırlat", 16),
             ("her pazartesi 16'da hazirana kadar ilaç hatırlat", 16),
             ("her gün ilacı 9 ve 21'de hatırlat", 21),
+            ("her gün ilaç 9 ve 21'de ara", 21),
             ("yarın annemi 15 ve 17'de ara", 17),
             ("her gün 9, 15 ve 21'de ilaç", 21),
         ] {
