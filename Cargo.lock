@@ -3225,6 +3225,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nyx-song"
+version = "0.1.0"
+dependencies = [
+ "lantern-audio",
+ "nyx-http",
+ "serde",
+ "serde_json",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "nyx-spotify"
 version = "0.1.0"
 dependencies = [
