@@ -272,7 +272,7 @@ fn find(text: &str) -> Option<String> {
     (!stops(text)).then_some(commands)
 }
 
-pub(super) fn has(text: &str) -> bool {
+pub(crate) fn has(text: &str) -> bool {
     find(text).is_some()
 }
 

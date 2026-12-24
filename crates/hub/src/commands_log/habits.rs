@@ -1,7 +1,8 @@
 //! Finds commands the user often says together ("ışığı kapat", then "müziği durdur") in the
 //! command log, to suggest one routine for them. It only counts what the opt-in log on this
-//! computer holds: no model, nothing sent, nothing kept while the log is off. A declined suggestion
-//! is a line of the same log, so clearing the log forgets it with the commands it came from.
+//! computer holds: no model, nothing sent, nothing kept or suggested while the log is off. A declined
+//! suggestion is a line of the same log, so it is forgotten when the log is cleared or its older
+//! half, with the commands it came from, is dropped.
 
 use std::collections::HashSet;
 
@@ -25,6 +26,8 @@ const MAX_SAID: usize = 2000;
 const LOOK_BACK: usize = 12;
 /// How many wordings of a command are tried for one that a routine takes.
 const MAX_WORDINGS: usize = 3;
+/// The most pairs tried, so the UI thread never works on it for long.
+const MAX_PAIRS: usize = 100;
 /// The most declined suggestions remembered, the newest ones.
 const MAX_DECLINED: usize = 256;
 
@@ -123,8 +126,12 @@ fn declined(line: &str) -> Option<Vec<String>> {
 }
 
 /// The user does not want `suggestion`: neither it nor one with more or fewer of the same commands
-/// comes again, until the log is cleared.
-pub fn decline(suggestion: &Suggestion) {
+/// comes again, from `past` or from the log as long as it holds this.
+pub fn decline(past: &mut Past, suggestion: &Suggestion) {
+    past.declined.push(suggestion.does.clone());
+    if past.declined.len() > MAX_DECLINED {
+        past.declined.remove(0);
+    }
     let line = declined_line(on(), suggestion, now());
     #[cfg(test)]
     WRITTEN.with_borrow_mut(|lines| lines.extend(line.clone()));
@@ -139,10 +146,10 @@ fn declined_line(on: bool, suggestion: &Suggestion, time: u64) -> Option<String>
 }
 
 /// The one routine most worth offering, or `None`. Every command in it is one [`routines::add`]
-/// takes; one that is part of a routine already or was declined is passed over. For the UI thread,
-/// as the rules are.
+/// takes; one that is part of a routine already or was declined is passed over. `None` as well while
+/// the log is off. For the UI thread, as the rules are.
 pub fn suggest(past: &Past) -> Option<Suggestion> {
-    if routines::all().len() >= MAX_ROUTINES {
+    if !on() || routines::all().len() >= MAX_ROUTINES {
         return None;
     }
     let mut habits = Habits::of(&past.said);
@@ -196,55 +203,64 @@ struct Habits<'a> {
     kinds: Vec<&'a str>,
     /// The kind of each command in `said`.
     kind: Vec<usize>,
+    /// Where in `said` each kind is.
+    places: Vec<Vec<usize>>,
+    /// How often two kinds, the lower first, were near each other; only from [`MIN_TIMES`] on.
+    near: HashMap<[usize; 2], u32>,
     /// The words and the action of each kind asked about so far; `None` for one no routine takes.
     commands: HashMap<usize, Option<(String, Action)>>,
 }
 
 impl<'a> Habits<'a> {
     fn of(said: &'a [Said]) -> Self {
-        let mut kinds = Vec::new();
+        let (mut kinds, mut kind) = (Vec::new(), Vec::new());
+        let mut places: Vec<Vec<usize>> = Vec::new();
         let mut seen = HashMap::new();
-        let kind = said
-            .iter()
-            .map(|said| {
-                *seen.entry(said.does.as_str()).or_insert_with(|| {
-                    kinds.push(said.does.as_str());
-                    kinds.len() - 1
-                })
-            })
-            .collect();
+        for (at, said) in said.iter().enumerate() {
+            let this = *seen.entry(said.does.as_str()).or_insert_with(|| {
+                kinds.push(said.does.as_str());
+                places.push(Vec::new());
+                kinds.len() - 1
+            });
+            kind.push(this);
+            places[this].push(at);
+        }
+        let mut near: HashMap<[usize; 2], u32> = HashMap::new();
+        for at in 0..said.len() {
+            for before in at.saturating_sub(LOOK_BACK)..at {
+                let [a, b] = [kind[before], kind[at]];
+                if a != b && said[at].time - said[before].time <= TOGETHER {
+                    *near.entry([a.min(b), a.max(b)]).or_default() += 1;
+                }
+            }
+        }
+        near.retain(|_, count| *count >= MIN_TIMES);
         Self {
             said,
             kinds,
             kind,
+            places,
+            near,
             commands: HashMap::new(),
         }
     }
 
     /// The pairs often said together and how often, the most frequent first, then the newest.
     fn pairs(&self) -> Vec<(Vec<usize>, u32)> {
-        let mut near: HashMap<[usize; 2], u32> = HashMap::new();
-        for (at, said) in self.said.iter().enumerate() {
-            for before in at.saturating_sub(LOOK_BACK)..at {
-                let [a, b] = [self.kind[before], self.kind[at]];
-                if a != b && said.time - self.said[before].time <= TOGETHER {
-                    *near.entry([a.min(b), a.max(b)]).or_default() += 1;
-                }
-            }
-        }
-        let mut pairs: Vec<(Vec<usize>, u32, usize)> = near
-            .into_iter()
-            .filter(|(_, count)| *count >= MIN_TIMES)
-            .filter_map(|(pair, _)| {
-                let (times, _) = self.together(&pair);
+        let mut pairs: Vec<(Vec<usize>, u32, usize)> = self
+            .near
+            .keys()
+            .filter_map(|pair| {
+                let (times, _) = self.together(pair);
                 let alone = pair.map(|kind| self.together(&[kind]).0);
                 // Two that are said all day long also meet by chance.
                 let often = times >= MIN_TIMES && times * 2 >= alone[0].min(alone[1]);
-                let last = self.kind.iter().rposition(|kind| pair.contains(kind))?;
-                often.then(|| (pair.to_vec(), times, last))
+                let last = pair.iter().filter_map(|kind| self.places[*kind].last());
+                often.then(|| (pair.to_vec(), times, last.max().copied().unwrap_or(0)))
             })
             .collect();
         pairs.sort_by(|a, b| (b.1, b.2, &a.0).cmp(&(a.1, a.2, &b.0)));
+        pairs.truncate(MAX_PAIRS);
         pairs.into_iter().map(|(set, n, _)| (set, n)).collect()
     }
 
@@ -254,8 +270,11 @@ impl<'a> Habits<'a> {
         let mut order = Vec::new();
         let mut times = 0;
         let mut counted: Option<u64> = None;
-        for (at, kind) in self.kind.iter().enumerate() {
-            let Some(place) = set.iter().position(|k| k == kind) else {
+        let all = set.iter().flat_map(|kind| &self.places[*kind]);
+        let mut all: Vec<usize> = all.copied().collect();
+        all.sort_unstable();
+        for at in all {
+            let Some(place) = set.iter().position(|k| *k == self.kind[at]) else {
                 continue;
             };
             last[place] = Some(at);
@@ -295,7 +314,9 @@ impl<'a> Habits<'a> {
         while set.len() < MAX_ACTIONS {
             let mut best: Option<(u32, Vec<usize>)> = None;
             for kind in 0..self.kinds.len() {
-                if set.contains(&kind) {
+                let close = |k: &usize| self.near.contains_key(&[kind.min(*k), kind.max(*k)]);
+                // Never so for one in `set`, as nothing is near itself.
+                if !set.iter().all(close) {
                     continue;
                 }
                 let mut more = set.clone();
@@ -369,7 +390,9 @@ impl<'a> Habits<'a> {
 /// may have been the answer to a question, or have been understood by a model.
 fn command(said: &Said) -> Option<(String, Action)> {
     let text = said.text.trim().trim_end_matches(['.', '!', '?', '…']);
-    if routines::fits("rutin", text).is_err() || routines::pieces(text) != [text] {
+    // A routine cannot run another one.
+    let another = routines::has(text);
+    if another || routines::fits("rutin", text).is_err() || routines::pieces(text) != [text] {
         return None;
     }
     let (action, _) = routines::step(text).ok()?;
@@ -424,6 +447,7 @@ mod tests {
     impl Log {
         fn new(name: &str) -> Self {
             fresh(&[]);
+            set_on(true);
             let dir =
                 std::env::temp_dir().join(format!("nyx-habits-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&dir);
@@ -519,6 +543,22 @@ mod tests {
         log.daily(5, &all);
         let (commands, times) = log.found().expect("one");
         assert_eq!((commands.len(), times), (MAX_ACTIONS, 5));
+        // Nor more letters than it holds.
+        let log = Log::new("long");
+        let long: Vec<String> = (1..=6)
+            .map(|n| format!("google'da {} {n} ara", "uzun ".repeat(6).trim()))
+            .collect();
+        let long: Vec<&str> = long.iter().map(String::as_str).collect();
+        log.daily(5, &long);
+        assert_eq!(log.found(), None, "one search undoes another");
+        let apps = ["chrome'u aç", "spotify'ı aç", "discord'u aç", "steam'i aç"];
+        let long = apps.map(|app| format!("{} {app}", "lütfen ".repeat(7).trim()));
+        let long: Vec<&str> = long.iter().map(String::as_str).collect();
+        log.daily(5, &long);
+        let (commands, _) = log.found().expect("some of them");
+        let joined = commands.join(", ");
+        assert_eq!(commands.len(), 3, "{joined}");
+        assert_eq!(routines::add(&mut Vec::new(), "çıkıyorum", &joined), Ok(()));
     }
 
     #[test]
@@ -532,6 +572,13 @@ mod tests {
             }
             assert_eq!(log.found(), times, "{gap}");
         }
+        // In one second, the order is that of the log.
+        let log = Log::new("second");
+        for day in (1..=5).rev() {
+            log.say(day * DAY, "saat kaç");
+            log.say(day * DAY, "ışığı kapat");
+        }
+        assert_eq!(log.found(), some(&["saat kaç", "ışığı kapat"], 5));
         // Tried out ten times in an hour.
         let log = Log::new("over");
         for at in (1..=10).rev() {
@@ -621,6 +668,20 @@ mod tests {
             }
             assert_eq!(log.found(), None, "{text} {tier:?}");
         }
+        // The log never writes such a line itself.
+        let log = Log::new("secret");
+        for day in (1..=6).rev() {
+            log.say(day * DAY, "ışığı kapat");
+            let text = "google'da şifrem kedi1234 ara";
+            let (action, _) = routines::step(text).expect("a search");
+            let time = NOW - day * DAY + 5;
+            let action = format!("{action:?}");
+            log.write(
+                &serde_json::json!({"time": time, "text": text, "tier": "rule", "actions": [action]})
+                    .to_string(),
+            );
+        }
+        assert_eq!(log.found(), None);
         // One correction tells that these words are misheard, also the times before and after.
         let log = Log::new("corrected");
         log.daily(6, &["ışığı kapat", "saat kaç"]);
@@ -630,6 +691,9 @@ mod tests {
         assert_eq!(log.found(), None);
         amend(&log.0, at, "saat kaç", "").expect("taken back");
         assert!(log.found().is_some());
+        log.say(5000, "Saat kaç?");
+        amend(&log.0, NOW - 5000, "Saat kaç?", "saati aç").expect("fix");
+        assert_eq!(log.found(), None, "the same words");
     }
 
     #[test]
@@ -658,6 +722,13 @@ mod tests {
         assert_eq!(log.found(), None);
         fresh(&[("çıkıyorum", "ışığı kapat")]);
         assert!(log.found().is_some(), "only a part of it");
+        // What starts another routine is no command of one.
+        fresh(&[("saat kaç", "ışığı kapat")]);
+        let clock = Log::new("phrase");
+        clock.daily(6, &["ışığı kapat", "saat kaç"]);
+        assert!(clock.found().is_some());
+        fresh(&[("saat kaç", "ışığı kapat")]);
+        assert_eq!(clock.found(), None);
         let many: Vec<String> = (0..MAX_ROUTINES).map(|n| format!("rutin {n}")).collect();
         let many: Vec<(&str, &str)> = many.iter().map(|p| (p.as_str(), "saat kaç")).collect();
         fresh(&many);
@@ -670,14 +741,17 @@ mod tests {
         let log = Log::new("declined");
         log.daily(6, &["ışığı kapat", "müziği durdur"]);
         let no = log.suggest().expect("one");
-        set_on(false);
-        decline(&no);
-        assert!(written().is_empty(), "the log is off");
-        set_on(true);
-        decline(&no);
-        set_on(false);
+        written();
+        let mut past = read(&log.0, NOW).expect("read");
+        decline(&mut past, &no);
+        assert_eq!(suggest(&past), None, "what was read knows it too");
         let line = written().pop().expect("on");
         assert!(!line.contains("ışığı"), "{line}");
+        set_on(false);
+        assert_eq!(log.suggest(), None, "the log is off");
+        decline(&mut past, &no);
+        assert!(written().is_empty(), "the log is off");
+        set_on(true);
         log.write(&line);
         assert_eq!(log.found(), None);
         // Nor with one more command, but others still do.
@@ -698,6 +772,30 @@ mod tests {
         remove(&log.0).expect("clear");
         log.daily(6, &["ışığı kapat", "müziği durdur"]);
         assert!(log.found().is_some());
+    }
+
+    #[test]
+    fn a_full_log_whose_habits_are_routines_already_is_gone_through_quickly() {
+        let log = Log::new("busy");
+        let levels: Vec<String> = (1..=90).map(|n| format!("ışığı yüzde {n} yap")).collect();
+        let sounds: Vec<String> = (1..=90).map(|n| format!("sesi yüzde {n} yap")).collect();
+        let mut lines = Vec::new();
+        for day in (1..=10).rev() {
+            for (n, texts) in levels.iter().zip(&sounds).enumerate() {
+                // Each pair ten minutes after the one before.
+                let ago = day * DAY - n as u64 * 600;
+                lines.push((ago, texts.0, Action::Brightness(n as u8 + 1)));
+                lines.push((ago - 5, texts.1, Action::SetVolume(n as u8 + 1)));
+            }
+        }
+        for (ago, text, action) in &lines {
+            log.say_as(*ago, text, Tier::Rule, std::slice::from_ref(action));
+        }
+        let past = read(&log.0, NOW).expect("read");
+        let habits = Habits::of(&past.said);
+        assert_eq!(habits.near.len(), 90);
+        assert_eq!(habits.pairs().len(), 90);
+        assert!(suggest(&past).is_some());
     }
 
     #[test]
