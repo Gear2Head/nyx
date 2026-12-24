@@ -70,6 +70,8 @@ pub enum Event {
     Hush,
     Utterance {
         text: String,
+        /// What Vosk heard when `text` is another model's and they differ; else empty.
+        also: String,
         by: Trigger,
         confidence: f32,
         audio_ms: u32,

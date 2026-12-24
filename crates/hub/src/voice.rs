@@ -128,8 +128,22 @@ struct Dialog {
     opened: bool,
     /// What a yes to "… mi dedin?" runs, and its reply.
     confirm: Option<(Action, String)>,
+    /// For a guess: what is asked about and what a "hayır" moves on to.
+    offers: Vec<Offer>,
+    /// The question names the first two offers, so a bare yes picks neither.
+    either: bool,
     /// She asked nothing: the user may go on talking after her answer.
     chat: bool,
+}
+
+/// A command that may have been meant, waiting for a yes.
+#[derive(Clone, Debug, PartialEq)]
+struct Offer {
+    meant: String,
+    action: Action,
+    reply: String,
+    /// How near it is to what was heard; see [`nyx_intent::Guess`].
+    score: f32,
 }
 
 /// Who takes a sentence no rule knows.
@@ -271,6 +285,8 @@ struct Speech {
     turns: (u8, u8),
     /// The latest sentence was typed: its question waits for the keyboard and opens no microphone.
     typed: bool,
+    /// The latest sentence and what Vosk made of the same audio; only guesses use it.
+    also: (String, String),
 }
 
 thread_local! {
@@ -960,8 +976,11 @@ fn heard(generation: u64, event: Event) {
                 show(NyxState::Idle, "", false);
             }
         }
-        Event::Utterance { text, by, .. } => {
-            with(|s| s.transcribing = false);
+        Event::Utterance { text, also, by, .. } => {
+            with(|s| {
+                s.transcribing = false;
+                s.also = Default::default();
+            });
             // A code or a cancel for Kübra is hers alone: never shown, repeated or kept.
             if crate::kubra::wants_speech() {
                 return crate::kubra::spoken(text);
@@ -978,6 +997,7 @@ fn heard(generation: u64, event: Event) {
                 return show(NyxState::Error, "Kübra için önce adını söyle, bekle.", true);
             }
             if by == Trigger::Listen && with(|s| s.dialog.as_ref().is_some_and(|d| d.listening)) {
+                with(|s| s.also = (text.trim().to_owned(), also));
                 return follow_up(&text);
             }
             if with(|s| std::mem::take(&mut s.kubra)) {
@@ -985,6 +1005,7 @@ fn heard(generation: u64, event: Event) {
                 song::forget();
                 crate::kubra::request(&text);
             } else {
+                with(|s| s.also = (text.trim().to_owned(), also));
                 respond(&text, by);
             }
         }
@@ -1098,7 +1119,10 @@ pub(crate) fn typed(text: &str, screen: bool) -> Result<(), &'static str> {
     }
     drop_listen();
     crate::speech::stop();
-    with(|s| s.typed = true);
+    with(|s| {
+        s.typed = true;
+        s.also = Default::default();
+    });
     if screen {
         end_dialog();
         talk::cancel();
@@ -1470,6 +1494,15 @@ fn unruled(text: &str, why: String, delayed: bool, refused: bool, chat: bool) {
         }
         return ask_whether(text, &meant, action, reply);
     }
+    if named && !refused {
+        let found = guesses(text);
+        if found.first().is_some_and(|(_, strong)| *strong) {
+            if why.is_empty() {
+                keep(Role::User, text);
+            }
+            return ask_guess(text, found.into_iter().map(|(offer, _)| offer).collect());
+        }
+    }
     // Only the cloud's planner reaches the user's own tools.
     let tool = !refused && named && cloud_on() && crate::mcp::named(text);
     let talks = way == Way::Talk && !tool;
@@ -1767,6 +1800,8 @@ fn listen_on(text: &str, answer: &str) {
             listening: false,
             opened: false,
             confirm: None,
+            offers: Vec::new(),
+            either: false,
             chat: true,
         });
     });
@@ -1997,6 +2032,37 @@ fn perhaps(text: &str) -> Option<(Action, String, String)> {
     ))
 }
 
+/// The commands `text` may have been, heard wrongly or in part, and whether each is near enough
+/// to ask before a model is tried.
+fn guesses(text: &str) -> Vec<(Offer, bool)> {
+    if nyx_memory::looks_secret(text) {
+        return Vec::new();
+    }
+    let history = commands_log::history();
+    let found = with(|s| {
+        let also = match &s.also {
+            (said, also) if said == text => also.clone(),
+            _ => String::new(),
+        };
+        let intents = s.intents.get_or_insert_with(Intents::builtin);
+        intents.guesses_with(text, &also, &history)
+    });
+    found
+        .into_iter()
+        .filter_map(|guess| {
+            let action = command::action(&guess.found).ok()?;
+            let reply = guess.found.reply.as_deref().map(command::sentence);
+            let offer = Offer {
+                meant: guess.text,
+                action,
+                reply: reply.unwrap_or_else(|| "Tamam.".to_owned()),
+                score: guess.found.score,
+            };
+            Some((offer, guess.strong))
+        })
+        .collect()
+}
+
 /// A rule's command and its reply, or why it is refused; `None` when no rule matches.
 pub(crate) type Ruled = Option<Result<(Action, String), &'static str>>;
 
@@ -2157,6 +2223,9 @@ fn log_bluetooth(ticket: u64, warned: bool) {
 /// Nothing mapped `text`: shows and speaks `why`, or, when it is empty, drops back to idle
 /// without a word and logs the sentence as dropped, not as a command.
 fn missed(text: &str, why: &str) {
+    if offered(text, why) {
+        return;
+    }
     if why.is_empty() {
         log_talk(text, Tier::Dropped);
         return show(NyxState::Idle, "", false);
@@ -2164,6 +2233,24 @@ fn missed(text: &str, why: &str) {
     log_talk(text, Tier::None);
     log_give_up(why);
     show(NyxState::Error, why, true);
+}
+
+/// Asks what `text` may have been instead of saying "Anlamadım": only for that line, and never
+/// for a sentence without the wake word or its talk.
+fn offered(text: &str, why: &str) -> bool {
+    if why != unmatched(text)
+        || timer::split(text).is_some()
+        || kubra_waits()
+        || with(|s| s.window.is_some() || s.dialog.is_some())
+    {
+        return false;
+    }
+    let offers: Vec<Offer> = guesses(text).into_iter().map(|(offer, _)| offer).collect();
+    if offers.is_empty() {
+        return false;
+    }
+    ask_guess(text, offers);
+    true
 }
 
 /// Nyx's give-up line is logged beside the sentence she gave up on.
@@ -2176,6 +2263,9 @@ fn log_give_up(why: &str) {
 /// The local model or the cloud failed on `text`: `why` is shown and spoken, or, for a sentence
 /// the wake word brought, the island only shows the error face, as it may have been chatter.
 fn failed(text: &str, why: &str) {
+    if offered(text, why) {
+        return;
+    }
     commands_log::record(text, Tier::None, &[]);
     log_give_up(why);
     show(NyxState::Error, why, true);
@@ -2511,6 +2601,8 @@ fn next_dialog(before: Option<Dialog>, said: &str) -> Option<Dialog> {
         listening: false,
         opened: false,
         confirm: None,
+        offers: Vec::new(),
+        either: false,
         chat: false,
     })
 }
@@ -2601,19 +2693,98 @@ fn ask_user(text: &str, question: &str) {
 /// Asks whether `meant` is what the user said, and runs `action` only on a yes.
 fn ask_whether(text: &str, meant: &str, action: Action, reply: String) {
     outdate();
-    ask_user(
-        text,
-        &format!(
-            "\"{}\" {} dedin?",
-            command::sentence(meant).trim_end_matches('.'),
-            ask_word(meant)
-        ),
-    );
+    ask_user(text, &whether(meant));
     with(|s| {
         if let Some(dialog) = &mut s.dialog {
             dialog.confirm = Some((action, reply));
         }
     });
+}
+
+/// "Işıkları aç" mı dedin?
+fn whether(meant: &str) -> String {
+    format!(
+        "\"{}\" {} dedin?",
+        command::sentence(meant).trim_end_matches('.'),
+        ask_word(meant)
+    )
+}
+
+/// Asks about the first of `offers` and keeps the others for a "hayır". Two as near that differ
+/// only in their last word are named in one question: "Işıkları aç mı, kapat mı?"
+fn ask_guess(text: &str, offers: Vec<Offer>) {
+    let Some(first) = offers.first() else { return };
+    let other = offers.get(1).and_then(|second| {
+        let (head, _) = first.meant.rsplit_once(' ')?;
+        let (same, last) = second.meant.rsplit_once(' ')?;
+        (head == same && (first.score - second.score).abs() < 0.02).then_some(last)
+    });
+    let question = match other {
+        Some(last) => format!(
+            "{} {}, {last} {}?",
+            command::sentence(&first.meant).trim_end_matches('.'),
+            ask_word(&first.meant),
+            ask_word(last)
+        ),
+        None => whether(&first.meant),
+    };
+    let either = other.is_some();
+    let confirm = (first.action.clone(), first.reply.clone());
+    outdate();
+    ask_user(text, &question);
+    with(|s| {
+        if let Some(dialog) = &mut s.dialog {
+            dialog.confirm = Some(confirm);
+            dialog.offers = offers;
+            dialog.either = either;
+        }
+    });
+}
+
+/// The guess an answer names by its last word ("kapat", "hayır, kapat"), if just one does. A no
+/// rules out the one asked about.
+fn named_guess(text: &str) -> Option<Offer> {
+    let folded = nyx_intent::fold(text);
+    let no = folded.split(' ').any(|w| w == "hayir" || w == "yok");
+    let mut said = folded
+        .split(' ')
+        .filter(|w| !["evet", "hayir", "yok", "lutfen"].contains(w));
+    let (Some(word), None) = (said.next(), said.next()) else {
+        return None;
+    };
+    with(|s| {
+        let dialog = s.dialog.as_ref()?;
+        let skip = usize::from(no && !dialog.either);
+        let mut named =
+            dialog.offers.iter().skip(skip).filter(|offer| {
+                nyx_intent::fold(&offer.meant).split(' ').next_back() == Some(word)
+            });
+        match (named.next(), named.next()) {
+            (Some(offer), None) => Some(offer.clone()),
+            _ => None,
+        }
+    })
+}
+
+/// After a "hayır" asks about the next guess, and after a bare yes to a question that named two
+/// asks it again; `false` when there is nothing more to ask.
+fn asks_again(agreed: bool) -> bool {
+    let next = with(|s| {
+        let dialog = s.dialog.as_ref().filter(|d| d.asked < MAX_QUESTIONS)?;
+        let skip = match (agreed, dialog.either) {
+            (true, true) => 0,
+            (true, false) => return None,
+            (false, either) => 1 + usize::from(either),
+        };
+        let rest = dialog.offers.get(skip..).filter(|rest| !rest.is_empty())?;
+        Some((dialog.said.clone(), rest.to_vec()))
+    });
+    let Some((said, rest)) = next else {
+        return false;
+    };
+    FOLLOW.with(Timer::stop);
+    ask_guess(&said, rest);
+    true
 }
 
 /// "mı", "mi", "mu" or "mü" after `text`, by its last vowel.
@@ -2926,14 +3097,21 @@ fn follow_up(text: &str) {
     // "Işıkları pembe yap mı dedin?": a yes runs it, and anything but a no is a new sentence.
     if with(|s| s.dialog.as_ref().is_some_and(|d| d.confirm.is_some())) {
         let agreed = agrees(text);
-        if agreed == Some(true)
+        let named = named_guess(text).map(|offer| (offer.action, offer.reply));
+        let either = with(|s| s.dialog.as_ref().is_some_and(|d| d.either));
+        if (named.is_some() || agreed == Some(true) && !either)
             && let Some(dialog) = with(|s| s.dialog.take())
-            && let Some((action, reply)) = dialog.confirm
+            && let Some((action, reply)) = named.or(dialog.confirm)
         {
             FOLLOW.with(Timer::stop);
             island::said(text);
             ran(&dialog.said, &action);
             return act(action, reply);
+        }
+        if let Some(agreed) = agreed
+            && asks_again(agreed)
+        {
+            return;
         }
         end_dialog();
         return match agreed {
@@ -3629,6 +3807,7 @@ pub(crate) mod tests {
     pub(super) fn said(text: &str) -> Event {
         Event::Utterance {
             text: text.into(),
+            also: String::new(),
             by: nyx_voice::Trigger::Wake,
             confidence: 1.0,
             audio_ms: 900,
@@ -3750,6 +3929,76 @@ pub(crate) mod tests {
         ] {
             assert_eq!(ask_word(text), word, "{text}");
         }
+        reset();
+    }
+
+    #[test]
+    fn what_was_heard_in_part_is_offered_one_guess_at_a_time() {
+        reset();
+        let asked = || with(|s| s.question.clone());
+        let waits = || with(|s| s.dialog.as_ref().is_some_and(|d| d.confirm.is_some()));
+        let ran = |text: &str| [(text.to_owned(), Tier::Rule)];
+        let part = "Işıkları ka";
+        respond(part, Trigger::Listen);
+        assert!(waits(), "asked, not run");
+        let first = asked();
+        commands_log::recorded();
+        follow_up("Hayır.");
+        assert!(waits() && asked() != first, "{}", asked());
+        assert_eq!(
+            commands_log::recorded(),
+            [(asked(), Tier::Question)],
+            "nothing of a no is logged until the last one"
+        );
+        // The cap on questions is reached, so this no ends it.
+        follow_up("Hayır.");
+        assert!(with(|s| s.dialog.is_none()));
+        assert_eq!(commands_log::recorded(), [(part.to_owned(), Tier::None)]);
+
+        // A verb names one of the guesses.
+        respond("Işıkları", Trigger::Listen);
+        assert_eq!(asked(), "Işıkları aç mı, kapat mı?");
+        commands_log::recorded();
+        follow_up("Hayır, kapat.");
+        assert_eq!(commands_log::recorded(), ran("Işıkları"));
+        // A bare yes to two picks neither.
+        respond("Işıkları", Trigger::Listen);
+        commands_log::recorded();
+        follow_up("Evet.");
+        assert!(waits());
+        assert!(
+            commands_log::recorded()
+                .iter()
+                .all(|r| r.1 == Tier::Question)
+        );
+        follow_up("Evet.");
+        assert_eq!(
+            commands_log::recorded(),
+            [("Işıkları".to_owned(), Tier::None)]
+        );
+        // "hayır" never runs the one asked about, even with its verb.
+        respond("Saat ka", Trigger::Listen);
+        assert_eq!(asked(), "\"Saat kaç\" mı dedin?");
+        commands_log::recorded();
+        follow_up("Hayır, kaç.");
+        assert!(commands_log::recorded().iter().all(|r| r.1 != Tier::Rule));
+        reset();
+    }
+
+    #[test]
+    fn a_guess_needs_the_wake_word_and_a_second_hearing_only_helps() {
+        reset();
+        let lost = "Zırva zurna";
+        with(|s| s.also = (lost.into(), "ışıkları ka".into()));
+        assert!(guesses(lost).iter().all(|(_, strong)| !strong));
+        assert!(guesses("başka cümle").is_empty());
+        with(|s| s.window = Some(true));
+        assert!(!offered("Işıkları", &unmatched("Işıkları")));
+        with(|s| s.window = None);
+        assert!(!offered("Işıkları", GIVE_UP));
+        assert!(!offered("Işıkları", ""));
+        assert!(offered("Işıkları", &unmatched("Işıkları")));
+        assert!(with(|s| s.dialog.is_some()));
         reset();
     }
 
@@ -3926,6 +4175,7 @@ pub(crate) mod tests {
         commands_log::recorded();
         let spoken = |text: &str, by| Event::Utterance {
             text: text.into(),
+            also: String::new(),
             by,
             confidence: 1.0,
             audio_ms: 900,
@@ -4054,6 +4304,7 @@ pub(crate) mod tests {
             5,
             Event::Utterance {
                 text: "dört yedi iki bir".into(),
+                also: String::new(),
                 by: Trigger::Listen,
                 confidence: 1.0,
                 audio_ms: 900,
@@ -4190,6 +4441,7 @@ pub(crate) mod tests {
             6,
             Event::Utterance {
                 text: "dört yedi iki bir".into(),
+                also: String::new(),
                 by: Trigger::Listen,
                 confidence: 1.0,
                 audio_ms: 900,
@@ -4232,6 +4484,7 @@ pub(crate) mod tests {
             6,
             Event::Utterance {
                 text: "dört yedi iki bir".into(),
+                also: String::new(),
                 by: Trigger::Listen,
                 confidence: 1.0,
                 audio_ms: 900,
@@ -4471,6 +4724,7 @@ pub(crate) mod tests {
             1,
             Event::Utterance {
                 text: "saat kaç".into(),
+                also: String::new(),
                 by: Trigger::Hotkey,
                 confidence: 1.0,
                 audio_ms: 900,
@@ -4555,6 +4809,7 @@ pub(crate) mod tests {
         let waits = || with(|s| s.dialog.is_some()) || FOLLOW.with(Timer::running);
         let by_hotkey = |text: &str| Event::Utterance {
             text: text.into(),
+            also: String::new(),
             by: Trigger::Hotkey,
             confidence: 1.0,
             audio_ms: 900,
@@ -4960,6 +5215,8 @@ pub(crate) mod tests {
                 listening: true,
                 opened: false,
                 confirm: None,
+                offers: Vec::new(),
+                either: false,
                 chat: false,
             });
         });
@@ -4968,6 +5225,7 @@ pub(crate) mod tests {
     fn utterance(text: &str) -> Event {
         Event::Utterance {
             text: text.into(),
+            also: String::new(),
             by: Trigger::Listen,
             confidence: 1.0,
             audio_ms: 900,
@@ -4992,6 +5250,8 @@ pub(crate) mod tests {
                 listening: false,
                 opened: false,
                 confirm: None,
+                offers: Vec::new(),
+                either: false,
                 chat: false,
             });
         });

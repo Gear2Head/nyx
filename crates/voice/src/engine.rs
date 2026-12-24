@@ -1204,9 +1204,12 @@ impl Engine {
             Some(transcript) => transcript,
             None => self.transcribe(&audio, voiced),
         };
-        let (text, confidence) = match transcript {
-            Some(transcript) => (transcript.text, transcript.confidence),
-            None => (whole.text.clone(), whole.confidence()),
+        let (text, also, confidence) = match transcript {
+            Some(transcript) => {
+                let also = second_hearing(&whole.text, &transcript.text);
+                (transcript.text, also, transcript.confidence)
+            }
+            None => (whole.text.clone(), String::new(), whole.confidence()),
         };
         // Cancelled while whisper was busy: the words are dropped.
         if self.cancelled.swap(false, Ordering::AcqRel) {
@@ -1221,6 +1224,7 @@ impl Engine {
         }
         self.emit(Event::Utterance {
             text,
+            also,
             by,
             confidence,
             audio_ms: u32::try_from(fed / SAMPLES_PER_MS).unwrap_or(u32::MAX),
@@ -1269,8 +1273,40 @@ impl Engine {
     }
 }
 
+/// What Vosk heard of the words another model wrote as `text`, for the hub to guess from; empty
+/// when it adds nothing.
+fn second_hearing(vosk: &str, text: &str) -> String {
+    let plain = |s: &str| {
+        s.replace('I', "ı")
+            .replace('İ', "i")
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let heard: Vec<&str> = vosk.split_whitespace().filter(|w| *w != "[unk]").collect();
+    let heard = heard.join(" ");
+    if text.is_empty() || plain(&heard) == plain(text) {
+        String::new()
+    } else {
+        heard
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_second_hearing_that_differs_is_passed_on() {
+        assert_eq!(super::second_hearing("ışıkları aç", "Işıkları aç."), "");
+        assert_eq!(
+            super::second_hearing("[unk] ışık aç [unk]", "Zırva"),
+            "ışık aç"
+        );
+        assert_eq!(super::second_hearing("[unk]", "Zırva"), "");
+        assert_eq!(super::second_hearing("ışık aç", ""), "");
+    }
+
     use std::sync::mpsc;
 
     use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};

@@ -29,6 +29,8 @@ const MAX_FAULT: usize = 200;
 pub const SHOWN: usize = 200;
 /// How many of the newest corrections are used.
 const MAX_LEARNED: usize = 256;
+/// How many different sentences that ran are kept to guess from.
+const MAX_HISTORY: usize = 200;
 /// The newest commands are read from at most this much of the file's end; a line is under 2 KB.
 const TAIL: u64 = 512 * 1024;
 
@@ -79,7 +81,7 @@ enum Job {
         text: String,
         fixed: String,
     },
-    /// Reads the corrections for [`learned`].
+    /// Reads the corrections for [`learned`] and the sentences for [`history`].
     Learn,
     /// Reads the newest commands in order with the writes, so a clear or a new line is seen.
     Read,
@@ -128,6 +130,8 @@ thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     /// What the user wrote with "Düzelt", by the normalised words it was heard as.
     static LEARNED: RefCell<HashMap<String, String>> = RefCell::default();
+    /// The sentences that ran a command and how often, the newest first.
+    static HISTORY: RefCell<Vec<(String, u32)>> = RefCell::default();
     /// The correction the latest sentence was taken as, and what was heard.
     static TAKEN: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
     /// Every sentence handed to [`record`] on this thread, so tests can see what reaches it.
@@ -159,11 +163,12 @@ pub fn folder() -> Result<PathBuf, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Turning the log off forgets the corrections too; [`learn`] reads them when it is on.
+/// Turning the log off forgets the corrections and the history; [`learn`] reads them when it is on.
 pub fn set_on(on: bool) {
     ON.set(on);
     if !on {
         LEARNED.take();
+        HISTORY.take();
     }
 }
 
@@ -179,6 +184,43 @@ fn keep_learned(corrections: HashMap<String, String>) {
     if on() {
         LEARNED.set(corrections);
     }
+}
+
+/// [`keep_learned`] for the sentences that ran.
+fn keep_history(past: Vec<(String, u32)>) {
+    if on() {
+        HISTORY.set(past);
+    }
+}
+
+/// The sentences that ran a command and how often, the newest first; none while the log is off.
+pub fn history() -> Vec<(String, u32)> {
+    HISTORY.with_borrow(Clone::clone)
+}
+
+/// Whether a sentence may be kept to guess from: not hidden, hers or one with a password.
+fn recallable(text: &str) -> bool {
+    !nyx_intent::normalize(text).is_empty()
+        && text != SECRET
+        && !crate::kubra::named(text)
+        && !nyx_memory::looks_secret(text)
+}
+
+/// Counts `text`, which ran just now, among [`history`].
+fn remember(text: &str) {
+    let text: String = text.trim().chars().take(MAX_TEXT).collect();
+    if !on() || !recallable(&text) {
+        return;
+    }
+    let key = nyx_intent::normalize(&text);
+    HISTORY.with_borrow_mut(|all| {
+        let at = all
+            .iter()
+            .position(|(t, _)| nyx_intent::normalize(t) == key);
+        let runs = at.map_or(0, |at| all.remove(at).1);
+        all.insert(0, (text, runs.saturating_add(1)));
+        all.truncate(MAX_HISTORY);
+    });
 }
 
 /// What the user wrote as the right command for exactly these words, whatever their case and
@@ -222,6 +264,10 @@ pub fn record(text: &str, tier: Tier, actions: &[Action]) {
     let text = taken.as_deref().unwrap_or(text);
     #[cfg(test)]
     RECORDED.with_borrow_mut(|seen| seen.push((text.to_owned(), tier)));
+    // A talk's answer or a translation is logged with no action and ran nothing.
+    if ran_a_command(tier.name()) && !actions.is_empty() {
+        remember(text);
+    }
     let line = line(on(), false, text, tier, actions, now());
     #[cfg(test)]
     WRITTEN.with_borrow_mut(|lines| lines.extend(line.clone()));
@@ -248,6 +294,7 @@ fn fault_line(on: bool, tier: Tier, why: &str, time: u64) -> Option<String> {
 /// Deletes the log, its older half and the corrections in them.
 pub fn clear() {
     LEARNED.take();
+    HISTORY.take();
     send(Job::Clear);
 }
 
@@ -340,11 +387,19 @@ fn send(job: Job) -> bool {
                         Job::Line(line) => append(&dir, &line, CAP),
                         Job::Clear => {
                             // After it, so corrections being read just before do not come back.
-                            let _ = slint::invoke_from_event_loop(|| keep_learned(HashMap::new()));
+                            let _ = slint::invoke_from_event_loop(|| {
+                                keep_learned(HashMap::new());
+                                keep_history(Vec::new());
+                            });
                             remove(&dir)
                         }
-                        Job::Learn => corrections(&dir).map(|all| {
-                            let _ = slint::invoke_from_event_loop(move || keep_learned(all));
+                        Job::Learn => corrections(&dir).and_then(|all| {
+                            let past = sentences(&dir)?;
+                            let _ = slint::invoke_from_event_loop(move || {
+                                keep_learned(all);
+                                keep_history(past);
+                            });
+                            Ok(())
                         }),
                         Job::Fix { time, text, fixed } => {
                             // Shown on the log page itself, not as a disk failure elsewhere.
@@ -494,6 +549,50 @@ fn corrections(dir: &Path) -> io::Result<HashMap<String, String>> {
     Ok(all)
 }
 
+/// Whether a line of this tier is the user's sentence that a command came of.
+fn ran_a_command(tier: &str) -> bool {
+    [Tier::Rule, Tier::Site, Tier::Qwen, Tier::Agy, Tier::Claude]
+        .iter()
+        .any(|t| t.name() == tier)
+}
+
+/// The newest [`MAX_HISTORY`] sentences of both files that ran a command, the newest first, each
+/// with how often it did.
+fn sentences(dir: &Path) -> io::Result<Vec<(String, u32)>> {
+    let mut all: Vec<(String, u32)> = Vec::new();
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for name in [FILE, OLD] {
+        let file = match File::open(dir.join(name)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            file => file?,
+        };
+        let mut bytes = Vec::new();
+        file.take(2 * CAP).read_to_end(&mut bytes)?;
+        for entry in String::from_utf8_lossy(&bytes)
+            .lines()
+            .rev()
+            .filter_map(entry)
+        {
+            if !ran_a_command(&entry.tier)
+                || entry.actions.is_empty()
+                || entry.text.chars().count() > MAX_TEXT
+                || !recallable(&entry.text)
+            {
+                continue;
+            }
+            match at.get(&nyx_intent::normalize(&entry.text)) {
+                Some(&i) => all[i].1 = all[i].1.saturating_add(1),
+                None if all.len() < MAX_HISTORY => {
+                    at.insert(nyx_intent::normalize(&entry.text), all.len());
+                    all.push((entry.text, 1));
+                }
+                None => {}
+            }
+        }
+    }
+    Ok(all)
+}
+
 /// Writes `fixed` into the newest entry heard at `time` as `text`, in the current file or the
 /// older half; an empty `fixed` removes the correction.
 fn amend(dir: &Path, time: u64, text: &str, fixed: &str) -> io::Result<()> {
@@ -554,6 +653,45 @@ fn remove(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_ran_is_kept_to_guess_from() {
+        let dir = std::env::temp_dir().join(format!("nyx-command-past-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let ran = [Action::Power(true)];
+        for (text, tier, actions) in [
+            ("ışıkları aç", Tier::Rule, &ran[..]),
+            ("Işıkları aç.", Tier::Qwen, &ran),
+            ("nasılsın", Tier::Qwen, &[]),
+            ("ışığı kapa", Tier::None, &ran),
+            ("ışık yap", Tier::Question, &ran),
+            ("kübra ışığı aç", Tier::Rule, &ran),
+            ("kedi1234 wifi şifresi", Tier::Agy, &ran),
+        ] {
+            let line = line(true, false, text, tier, actions, 1).expect("on");
+            append(&dir, &line, CAP).expect("written");
+        }
+        assert_eq!(
+            sentences(&dir).expect("read"),
+            [("Işıkları aç.".to_owned(), 2)]
+        );
+        fs::remove_dir_all(&dir).expect("removed");
+
+        ON.set(true);
+        record("saat kaç", Tier::Rule, &ran);
+        record("ışıkları aç", Tier::Rule, &ran);
+        record("Saat kaç?", Tier::Rule, &ran);
+        record("zırva", Tier::None, &[]);
+        record("kübra ışığı aç", Tier::Rule, &ran);
+        let past = history();
+        assert_eq!(
+            past,
+            [("Saat kaç?".to_owned(), 2), ("ışıkları aç".to_owned(), 1)]
+        );
+        set_on(false);
+        assert!(history().is_empty());
+        recorded();
+    }
 
     #[test]
     fn a_credential_is_not_written() {
