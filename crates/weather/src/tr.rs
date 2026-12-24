@@ -487,7 +487,8 @@ fn words(sentence: &str) -> Vec<Word<'_>> {
             }
         }
         let capital = !called && !begins(sentence, raw) && raw.starts_with(char::is_uppercase);
-        let word = word(raw, capital);
+        let reckoned = raws.get(at).is_some_and(|next| fold(next) == "sonra");
+        let word = word(raw, capital, reckoned);
         // What follows her name begins the sentence.
         called = matches!(&word, Word::Known(w) if listed("hey nyx", w));
         titled |= capital && !called && matches!(word, Word::Known(_));
@@ -503,11 +504,12 @@ fn words(sentence: &str) -> Vec<Word<'_>> {
     words
 }
 
-fn word(raw: &str, capital: bool) -> Word<'_> {
+/// `reckoned`: "sonra" follows, so a day "from" which it is said is not the one asked about.
+fn word(raw: &str, capital: bool, reckoned: bool) -> Word<'_> {
     if let Some((text, suffix)) = raw.rsplit_once(APOSTROPHES) {
         let folded = fold(text);
         // "Yarın'dan sonra" is the day after it, "Cuma'dan sonra" one not told.
-        if listed("dan den tan ten ndan nden", &fold(suffix)) {
+        if reckoned && listed("dan den tan ten ndan nden", &fold(suffix)) {
             let joined = format!("{folded}{}", fold(suffix));
             if known(&joined) {
                 return Word::Known(joined);
@@ -1009,6 +1011,16 @@ mod tests {
             ("Yarın'dan sonra hava nasıl", In(2), ""),
             ("Akşam'dan sonra yağmur var mı", Today, ""),
             ("Cuma'ya kadar yağmur var mı", Week, ""),
+            ("Cuma'dan Pazar'a kadar hava nasıl", Week, ""),
+            ("Cuma'dan pazara kadar yağmur var mı", Week, ""),
+            ("Pazartesi'den Cuma'ya kadar hava nasıl", Week, ""),
+            ("Pazartesi'den Cuma'ya hava nasıl", Week, ""),
+            ("Bugün'den Cuma'ya kadar yağmur var mı", Week, ""),
+            ("yarın hava Bugün'den sıcak mı", Tomorrow, ""),
+            ("yarın Bugün'den soğuk mu", Tomorrow, ""),
+            ("Cumartesi hava Cuma'dan sıcak mı", Week, ""),
+            ("bugün hava Yarın'dan sıcak mı", Tomorrow, ""),
+            ("Yarın'dan hava nasıl", Tomorrow, ""),
             ("bir hafta sonra yağmur var mı", Other, ""),
             ("hafta sonunda yağmur var mı", Weekend, ""),
             ("haftasonunda hava nasıl", Weekend, ""),
