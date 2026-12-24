@@ -2,11 +2,11 @@
 //! sentence is compared, sound by sound, with every sentence Nyx knows; the caller asks before
 //! it runs one.
 
-use std::{collections::HashMap, sync::PoisonError};
+use std::{collections::HashMap, iter, sync::PoisonError};
 
 use crate::{
     Intents, MAX_INPUT, Match, REPAIRABLE, Slot, slots,
-    sound::{Heard, sounds},
+    sound::{Heard, NAMES, sounds},
     text,
 };
 
@@ -224,11 +224,14 @@ impl Intents {
             .iter()
             .map(|(sentence, runs)| (text::normalize(sentence), *runs))
             .collect();
-        let mut near: Vec<(f32, f32, String)> = Vec::new();
+        let mut near: Vec<(f32, f32, String, Option<&str>)> = Vec::new();
         let (words, against) = (said.words, said.against);
         let mut heard = Heard::new(said.sounds);
         let h = heard.len();
-        let mut weigh = |heard: &mut Heard, candidate: &[char], sentence: &dyn Fn() -> String| {
+        let mut weigh = |heard: &mut Heard,
+                         candidate: &[char],
+                         sentence: &dyn Fn() -> String,
+                         of| {
             let c = candidate.len();
             // Too little of it was heard, or too much was said beside it.
             if (h as f32) < HEARD * c as f32 || h.saturating_sub(c) as f32 * 0.5 > WEAK * h as f32 {
@@ -239,7 +242,7 @@ impl Intents {
                 let sentence = sentence();
                 let ran = runs.get(&text::normalize(&sentence)).copied();
                 let rank = far - RUN * ran.unwrap_or(0).min(MAX_RUNS) as f32;
-                near.push((rank, far, sentence));
+                near.push((rank, far, sentence, of));
             }
         };
         let forms = self
@@ -273,20 +276,29 @@ impl Intents {
                     values.sort_unstable();
                     values.dedup();
                     // A name nobody said is not made up: "uygulamasını aç" is not the calculator.
+                    // An app is also heard as its name is said ("lihnos").
                     values
                         .into_iter()
-                        .map(|v| (v, form(v)))
+                        .flat_map(|v| {
+                            let said = NAMES.iter().find(|n| n.0 == v).map_or(&[][..], |n| n.1);
+                            iter::once(v)
+                                .chain(said.iter().copied())
+                                .map(move |heard_as| (v, form(heard_as)))
+                        })
                         .filter(|v| heard.holds(&v.1, NAMED))
                         .collect()
                 });
                 ("{query}", values)
             } else {
-                weigh(&mut heard, &known.before, &|| phrase.clone());
+                weigh(&mut heard, &known.before, &|| phrase.clone(), None);
                 continue;
             };
             for (value, sounds) in values {
                 known.fill(sounds, &mut filled);
-                weigh(&mut heard, &filled, &|| phrase.replace(slot, value));
+                // A name put into a phrase is no order of another kind: "lütfen youtube aç" is read
+                // as a search for "lütfen".
+                let of = (slot == "{query}").then_some(e.intent.as_str());
+                weigh(&mut heard, &filled, &|| phrase.replace(slot, value), of);
             }
         }
         // Making the sounds of the whole history anew cost as much as the table. Only those of
@@ -298,20 +310,24 @@ impl Intents {
                 continue;
             }
             let sounds = recalled.remove(sentence).unwrap_or_else(|| form(sentence));
-            weigh(&mut heard, &sounds, &|| sentence.clone());
+            weigh(&mut heard, &sounds, &|| sentence.clone(), None);
             kept.insert(sentence.clone(), sounds);
         }
         *recalled = kept;
         drop(recalled);
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut out: Vec<Guess> = Vec::new();
-        for (_, far, sentence) in near.into_iter().take(MAX_TRIED) {
+        for (_, far, sentence, of) in near.into_iter().take(MAX_TRIED) {
             let Some(mut found) = self.match_text(&sentence) else {
                 continue;
             };
             let same = |g: &Guess| g.found.intent == found.intent && g.found.slots == found.slots;
             let intent = found.intent.as_str();
-            if !guessable(intent) || against.contains(&intent) || out.iter().any(same) {
+            if !guessable(intent)
+                || of.is_some_and(|of| of != intent)
+                || against.contains(&intent)
+                || out.iter().any(same)
+            {
                 continue;
             }
             found.score = 1.0 - far;

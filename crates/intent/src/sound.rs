@@ -5,7 +5,7 @@
 use crate::text;
 
 /// Foreign names as the rules write them, all apps and radios, and how they sound to a Turkish speller.
-const NAMES: &[(&str, &[&str])] = &[
+pub(crate) const NAMES: &[(&str, &[&str])] = &[
     ("bluetooth", &["blutut", "bluetooth"]),
     ("wifi", &["vifi"]),
     ("spotify", &["spotifay", "spotify"]),

@@ -254,3 +254,32 @@ fn a_heard_verb_keeps_the_opposite_out() {
         assert!(t.guesses(no, &[]).is_empty(), "{no}");
     }
 }
+
+#[test]
+fn an_app_is_guessed_by_the_way_its_name_is_said() {
+    let t = t();
+    for heard in ["lihnos a", "liknos gös", "lychnos a"] {
+        let found = t.guesses(heard, &[]);
+        assert_eq!(
+            found.first().map(name).as_deref(),
+            Some("app.open:lychnos"),
+            "{heard}"
+        );
+    }
+    for talk in [
+        "lokmayı göster",
+        "limonu göster",
+        "bana yolu göster",
+        "yakınlarda bir lokanta aç",
+        "dün lihnos güzeldi",
+    ] {
+        assert_eq!(t.guesses(talk, &[]), [], "{talk}");
+    }
+}
+
+#[test]
+fn a_name_put_into_a_phrase_is_no_search() {
+    let t = t();
+    let found = t.guesses("YouTube'daç", &[]);
+    assert!(found.iter().all(|g| g.found.intent == "app.open"), "{found:?}");
+}

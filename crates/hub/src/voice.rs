@@ -4367,6 +4367,7 @@ pub(crate) mod tests {
         let listen = || heard(7, Event::State(State::Listening));
         let code = || Event::Utterance {
             text: "dört yedi iki bir".into(),
+            also: String::new(),
             by: Trigger::Listen,
             confidence: 1.0,
             audio_ms: 900,
