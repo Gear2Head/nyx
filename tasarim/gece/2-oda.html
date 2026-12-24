@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Oda, Nyx tasarım örneği</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  /* The room is drawn from the same neutrals, a few steps apart, so that things stand in front of each other. */
+  :root { --wall: #0A0A0A; --floor: #050505; --wood: #181818; --front: #1F1F1F; --deep: #0D0D0D; --trim: #454545; --fine: #2A2A2A; --metal: #262626; --glass: #000; --far: #101010; --lit: #5A5A5A; }
+  :root[data-theme="light"] { --wall: #FAFAFA; --floor: #EFEFEF; --wood: #FFF; --front: #F7F7F7; --deep: #E9E9E9; --trim: #A8A8A8; --fine: #D6D6D6; --metal: #E2E2E2; --glass: #FFF; --far: #EDEDED; --lit: #FFF; }
+  html, body { height: 100%; overflow: hidden; background: var(--wall); }
+  main { position: fixed; inset: 0; overflow: hidden; touch-action: manipulation; }
+  main > svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #light { position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none; }
+  svg.room * { vector-effect: non-scaling-stroke; }
+  svg.room { stroke-linejoin: round; stroke-linecap: round; }
+  .w { fill: var(--wood); stroke: var(--trim); } .f { fill: var(--front); stroke: var(--trim); } .d { fill: var(--deep); stroke: var(--trim); }
+  .m { fill: var(--metal); stroke: var(--trim); } .g { fill: var(--glass); stroke: var(--trim); } .l { fill: none; stroke: var(--fine); } .t { fill: none; stroke: var(--trim); }
+  .b0 { fill: var(--wood); stroke: var(--trim); } .b1 { fill: var(--front); stroke: var(--trim); } .b2 { fill: var(--deep); stroke: var(--trim); } .b3 { fill: var(--metal); stroke: var(--trim); } .b4 { fill: var(--trim); stroke: var(--trim); }
+  [data-go] { cursor: pointer; }
+  [data-go] .o { transition: stroke var(--fast); }
+  [data-go]:hover .o, [data-go].on .o { stroke: var(--text); }
+  .hit { fill: transparent; stroke: none; }
+
+  /* Names beside the things, with a line to them */
+  #names button { position: absolute; left: 0; top: 0; text-align: left; border-radius: 4px; padding: 2px 0; font-size: 13px; line-height: 16px; display: grid; white-space: nowrap; }
+  #names button::after { content: ""; position: absolute; inset: -8px -10px; }
+  #names b { font-weight: 600; } #names span { max-width: 168px; }
+  #names button:hover b { text-decoration: underline; text-underline-offset: 3px; }
+  #leads path { fill: none; stroke: var(--edge); }
+  #leads path.on { stroke: var(--text); stroke-width: 1.5; }
+
+  /* What stands on a thing: laid out at its full size and scaled with the camera */
+  .on-thing { position: absolute; left: 0; top: 0; transform-origin: 0 0; overflow: hidden; }
+  .on-thing.away { pointer-events: none; }
+  .fly .on-thing { will-change: transform; }
+  .row { display: flex; align-items: center; gap: 12px; } .grow { flex: 1; min-width: 0; }
+  .big { font-size: 24px; line-height: 32px; font-weight: 600; letter-spacing: -.02em; }
+  .act { font-size: 13px; }
+
+  #screen { background: var(--window); display: grid; grid-template-rows: auto auto minmax(0, 1fr); padding: 28px 32px 20px; gap: 20px; }
+  #screen .bad-ones { display: grid; gap: 0; } 
+  #screen .bad-ones li { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 0 16px; align-items: center; padding: 16px 0; border-top: 1px solid var(--line); }
+  #screen .bad-ones li:last-child { border-bottom: 1px solid var(--line); }
+  #screen .bad-ones .sign, #screen .bad-ones .sign svg { width: 28px; height: 28px; } #screen .bad-ones .sign { grid-row: span 2; }
+  #screen .bad-ones b { font-size: 20px; line-height: 28px; letter-spacing: -.02em; font-weight: 600; } #screen .bad-ones p { grid-column: 2; } #screen .bad-ones .btn { grid-row: 1 / 3; grid-column: 3; }
+  #screen .rest { columns: 2; column-gap: 40px; overflow: auto; align-self: start; max-height: 100%; }
+  #screen .rest li { display: grid; grid-template-columns: 20px 116px minmax(0, 1fr); gap: 12px; align-items: center; height: 36px; break-inside: avoid; }
+  #screen .rest b { font-weight: 500; }
+
+  #lap { background: var(--window); display: grid; grid-template-columns: 236px minmax(0, 1fr); }
+  #lap .index { overflow: auto; padding: 16px 8px 12px; border-right: 1px solid var(--line); position: relative; }
+  #lap .index button { display: block; width: 100%; text-align: left; padding: 0 12px; height: 34px; border-radius: 6px; color: var(--quiet); }
+  #lap .index button:hover { color: var(--text); background: var(--hover); } #lap .index [aria-current] { background: var(--text); color: var(--window); } #lap .index [aria-current]:hover { background: var(--text); color: var(--window); }
+  #lap .detail { overflow: auto; padding: 28px 36px; display: grid; align-content: start; gap: 16px; justify-items: start; }
+  #lap .detail > * { max-width: 100%; } #lap .detail .wide { width: 100%; } #lap .back { display: none; margin-left: -8px; }
+  #lap li.row { min-height: 44px; border-bottom: 1px solid var(--line); }
+  .slider { --label: 64px; width: 100%; max-width: 420px; }
+
+  #vol { display: grid; align-content: center; gap: 0; padding: 0 28px; }
+  #vol .row { justify-content: space-between; } #vol .mono { font-size: 24px; letter-spacing: -.02em; }
+  .app { display: grid; align-content: end; padding: 0 16px 14px; gap: 0; }
+  .app .row { justify-content: space-between; gap: 4px; } .app b { font-weight: 600; }
+  #apps3 { display: grid; }
+
+  #song { display: grid; align-content: center; gap: 8px; } #song .transport { margin: 8px 0 4px -6px; } #song .icon { width: 40px; height: 40px; } #song .icon svg { width: 24px; height: 24px; }
+  #song .big { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+
+  #plan, #talk, #lamp { overflow: visible; }
+  #plan { display: grid; align-content: center; gap: 0; }
+  #plan li { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto auto; gap: 12px; align-items: center; min-height: 44px; border-top: 1px solid var(--line); }
+  #plan .at { font: 500 20px/28px "Geist Mono", monospace; letter-spacing: -.03em; } #plan .off { color: var(--quiet); }
+  #plan .add { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 0; flex-wrap: wrap; }
+
+  #talk { display: grid; align-content: end; gap: 12px; }
+  #talk .said { font-size: 28px; line-height: 36px; font-weight: 600; letter-spacing: -.025em; min-height: 36px; text-wrap: balance; } #talk .heard { min-height: 20px; }
+  #talk .field { flex: 1; min-width: 120px; }
+  .tries { display: flex; flex-wrap: wrap; gap: 0 20px; } .tries button { min-height: 28px; text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 4px; } .tries button:hover { text-decoration-color: currentColor; }
+
+  #lamp { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 0 28px; align-content: end; }
+  #lamp .up { grid-row: 1 / 9; position: relative; width: 64px; touch-action: none; cursor: ns-resize; border-radius: 6px; }
+  #lamp .up i { position: absolute; left: 0; width: 24px; bottom: 0; top: 0; border-left: 1px solid var(--edge); }
+  #lamp .up i::before, #lamp .up i::after { content: ""; position: absolute; left: 0; width: 8px; border-top: 1px solid var(--edge); } #lamp .up i::before { top: 0; } #lamp .up i::after { bottom: 0; }
+  #lamp .up u { position: absolute; left: 0; bottom: 0; width: 100%; text-decoration: none; border-top: 2px solid var(--text); padding: 2px 0 0 10px; font: 500 14px/18px "Geist Mono", monospace; }
+  #lamp .head { min-height: 32px; margin-bottom: 8px; }
+  #lamp .effects { display: grid; grid-template-columns: repeat(6, auto); justify-content: space-between; margin: 0 -10px; position: relative; }
+  #lamp .effects button { height: 34px; padding: 0 10px; border-radius: 6px; text-align: left; white-space: nowrap; font-weight: 500; }
+  #lamp .effects button:hover { background: var(--hover); } #lamp .effects [aria-checked="true"], #lamp .effects [aria-checked="true"]:hover { background: var(--text); color: var(--window); }
+  #lamp .scenes { display: flex; flex-wrap: wrap; gap: 0 4px; align-items: center; margin: 4px -10px 0; } #lamp .scenes button { height: 34px; padding: 0 10px; border-radius: 6px; } #lamp .scenes button:hover { background: var(--hover); } #lamp .scenes b { padding: 0 10px; font-weight: 600; }
+  #hue { overflow: visible; } #hue input { position: absolute; inset: 0; height: 100%; }
+  #hue input::-webkit-slider-runnable-track { height: 100%; background: none; } #hue input::-webkit-slider-thumb { height: 100%; margin: 0; width: 10px; background: var(--text); border: 2px solid var(--window); border-radius: 5px; }
+  #hue input::-moz-range-track { background: none; } #hue input::-moz-range-progress { background: none; }
+  #hue .ramp { position: absolute; left: 0; right: 0; bottom: 0; height: 9px; border-radius: 3px; background: linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); }
+
+  #kub { display: grid; align-content: center; gap: 12px; padding: 0 56px 8px 28px; justify-items: start; } #kub .row { flex-wrap: wrap; gap: 8px; } #kub .last { min-height: 20px; }
+
+  .sheet { background: var(--pane); border: 1px solid var(--line); border-radius: 12px; }
+
+  /* The board that hangs from the ceiling: the island of this room */
+  #hang { position: absolute; left: 50%; top: 0; width: 0; height: 0; z-index: 5; transform-origin: 0 0; }
+  #rail { position: absolute; left: 50%; top: 0; width: 132px; height: 5px; margin-left: -66px; background: var(--metal); border: 1px solid var(--trim); border-top: 0; border-radius: 0 0 3px 3px; z-index: 6; }
+  #cords { position: absolute; left: -300px; top: 0; width: 600px; height: 400px; pointer-events: none; overflow: visible; } #cords path { stroke: var(--edge); fill: none; }
+  #board { position: absolute; left: 0; top: 0; }
+  #board .plate { position: absolute; left: 0; top: 0; width: 100%; height: 100%; background: var(--pane); border: 1px solid var(--trim); border-radius: 6px; overflow: hidden; }
+  .v { position: absolute; left: 50%; top: 0; transform: translateX(-50%); visibility: hidden; opacity: 0; font-size: 13px; line-height: 18px; }
+  .v.here { visibility: visible; }
+  #v-music { width: 96px; height: 30px; display: flex; align-items: center; justify-content: space-between; padding: 0 9px; } .bars { display: flex; gap: 3px; align-items: center; height: 16px; } .bars i { width: 3px; height: 16px; border-radius: 1px; background: var(--ink, var(--text)); transform: scaleY(.2); }
+  #v-track { width: 320px; height: 56px; display: flex; align-items: center; gap: 12px; padding: 0 12px 0 8px; } #v-track b { font-weight: 600; display: block; }
+  #v-hud { width: 240px; height: 40px; display: flex; align-items: center; gap: 12px; padding: 0 14px; } #v-hud svg { width: 18px; height: 18px; } #v-hud .rail { flex: 1; height: 3px; background: var(--line); border-radius: 2px; overflow: hidden; } #v-hud .rail i { display: block; height: 100%; background: var(--text); transform-origin: 0 0; }
+  #v-voice { width: 320px; padding: 10px 16px 10px 76px; min-height: 40px; } #v-voice p { font-weight: 500; }
+  #v-ask { width: 420px; max-width: calc(100vw - 24px); height: 148px; padding: 16px 20px; } #v-ask h2 { font-size: 14px; } #v-ask p { font-size: 16px; line-height: 24px; font-weight: 500; margin-top: 2px; } #v-ask .two { position: absolute; right: 20px; left: 20px; bottom: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  #v-ask .two button { height: 40px; border: 1px solid var(--edge); border-radius: 6px; position: relative; overflow: hidden; font-weight: 500; user-select: none; -webkit-user-select: none; } #v-ask .two button:hover { background: var(--hover); } #v-ask .two button:focus { outline: 2px solid var(--text); outline-offset: 2px; }
+  #v-ask .fill { position: absolute; inset: 0; background: var(--text); color: var(--window); clip-path: inset(0 100% 0 0); display: grid; place-items: center; }
+  #sitter { position: absolute; left: 20px; top: -14px; width: 40px; height: 40px; --back: transparent; }
+
+  #back { position: absolute; left: 16px; top: 16px; z-index: 4; background: var(--window); opacity: 0; visibility: hidden; transition: opacity var(--mid), visibility var(--mid); } #back.here { opacity: 1; visibility: visible; }
+  footer { position: absolute; left: 14px; bottom: 8px; padding: 0 2px 0 10px; background: var(--wall); border-radius: 6px; display: flex; gap: 12px; align-items: center; font-size: 13px; z-index: 4; }
+
+  @media (max-width: 720px) {
+    footer { left: 6px; } #back { left: auto; right: 12px; top: auto; bottom: 8px; }
+    #leads { display: none; }
+    #names { position: absolute; left: 16px; right: 16px; top: 92px; display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+    #names button { position: static; min-width: 0; padding: 8px 0; border-top: 1px solid var(--line); border-radius: 0; font-size: 14px; line-height: 20px; transform: none !important; } #names button::after { content: none; } #names span { max-width: 100%; }
+    #lap { grid-template-columns: minmax(0, 1fr); } #lap .index { border: 0; } #lap .index button { height: 40px; } #lap.deep .index { display: none; } #lap:not(.deep) .detail { display: none; } #lap .back { display: block; } #lap .detail { padding: 12px 20px; }
+    #screen { padding: 20px 16px; gap: 12px; } #screen .rest { columns: 1; } #screen .rest li { grid-template-columns: 20px 116px minmax(0, 1fr); } #screen .bad-ones li { grid-template-columns: 24px minmax(0, 1fr); } #screen .bad-ones .btn { grid-column: 2; grid-row: auto; justify-self: start; margin-top: 8px; }
+    #lamp { grid-template-columns: 56px minmax(0, 1fr); gap: 0 12px; } #lamp .up { width: 56px; } #lamp .effects { grid-template-columns: repeat(2, 1fr); } #lamp .effects button { height: 38px; }
+    #kub { padding: 0 44px 8px 16px; }
+    .sheet { padding: 16px !important; } #apps3 .slider { --label: 76px; } #plan li { grid-template-columns: 68px minmax(0, 1fr) auto auto; gap: 8px; } #plan li .btn { padding: 0 4px; } #talk .said { font-size: 22px; line-height: 28px; }
+    #v-voice { width: 300px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1 class="sr">Nyx, oda</h1>
+  <svg class="room" id="behind" aria-hidden="true"><g class="cam"></g></svg>
+  <canvas id="light" aria-hidden="true"></canvas>
+  <svg class="room" id="front" aria-hidden="true"><g class="cam"></g></svg>
+  <svg id="leads" aria-hidden="true" style="pointer-events:none"></svg>
+  <nav id="names" aria-label="Odadakiler"></nav>
+  <div id="things"></div>
+  <button class="btn" id="back" type="button">Odaya dön</button>
+  <div id="rail"></div>
+  <section id="hang" aria-label="Ada"><svg id="cords"><path/></svg><div id="board"><div class="plate"></div></div></section>
+  <footer><a href="index.html">Örnekler</a></footer>
+  <div class="sr" aria-live="polite" id="live"></div>
+</main>
+<script src="ortak.js"></script>
+<script src="2-oda.js"></script>
+</body>
+</html>
