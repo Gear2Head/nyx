@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ada, Nyx tasarım örneği</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  /* island.slint's Ink: the island is dark on every desktop */
+  :root { --surface: #0E0E11; --ink: #EDEDED; --soft: #9A9AA2; --press: #FFFFFF1A; --track: #FFFFFF24; --desk: #1A1A1A; }
+  :root[data-theme="light"] { --desk: #EAEAEA; }
+  html, body { height: 100%; }
+  body { overflow: hidden; background: var(--desk); }
+  .stage { position: relative; height: 100dvh; overflow: hidden; }
+  #lamp { position: absolute; left: 0; bottom: 0; width: 100%; height: 6px; }
+
+  #island { position: absolute; top: 0; left: 50%; width: 920px; margin-left: -460px; height: 0; z-index: 2; color: var(--ink); --text: var(--ink); --quiet: var(--soft); --back: var(--surface); --hover: #FFFFFF14; --line: #FFFFFF24; --edge: #FFFFFF66; --window: var(--surface); --amber: #EAB308; --red: #F87171; color-scheme: dark; font-size: 12px; line-height: 16px; }
+  #shape { position: absolute; inset: 0 auto auto 0; width: 920px; height: 560px; pointer-events: none; }
+  #shape path { fill: var(--surface); stroke: #FFFFFF1F; }
+  #notch { position: absolute; left: 50%; top: 0; width: 240px; height: 14px; margin-left: -120px; border-radius: 0 0 8px 8px; }
+  #body { position: absolute; inset: 0 auto auto 0; width: 920px; height: 560px; pointer-events: none; }
+  #body.solid { pointer-events: auto; }
+  #notch:has(~ #body.solid) { outline: none; } /* its ring would stick out behind an open shape */
+  .view { position: absolute; top: 0; left: 50%; opacity: 0; visibility: hidden; }
+  #body.solid .view.here { pointer-events: auto; } /* at rest the notch button under it takes the click */
+  .view h2, .view .name { font-weight: 600; }
+  .soft { color: var(--soft); }
+  .m { font-family: "Geist Mono", monospace; }
+  .abs { position: absolute; }
+  #cover, #nyx { position: absolute; left: 0; top: 0; transform-origin: 0 0; pointer-events: none; will-change: transform; }
+  #cover { width: 88px; height: 88px; background: var(--accent); overflow: hidden; }
+  #cover img { width: 88px; height: 88px; display: block; }
+  #nyx { width: 76px; height: 76px; }
+  #nyx .nyx { color: var(--ink); }
+  .girl { position: absolute; left: 50%; top: 50%; width: 128px; height: 128px; margin: -64px; image-rendering: pixelated; background: url(assets/nyx_mate_128.png); }
+  .levels { display: flex; align-items: center; }
+  .levels i { width: 3px; height: 14px; margin-left: 3px; border-radius: 2px; background: var(--accent); transform: scaleY(.2); }
+  .icon { width: 28px; height: 28px; } .icon svg { width: 16px; height: 16px; }
+  input[type="range"] { height: 16px; } input[type="range"]::-webkit-slider-thumb { width: 6px; height: 12px; margin-top: -5px; border-radius: 2px; }
+  input[type="range"]::-webkit-slider-runnable-track { background: linear-gradient(90deg, var(--ink-line, var(--ink)) var(--v, 0%), var(--track) var(--v, 0%)); }
+
+  #music { width: 100px; height: 8px; } #music .levels { position: absolute; right: 10px; top: 0; height: 8px; }
+  #music .levels i { width: 2px; height: 6px; margin-left: 2px; background: var(--ink); }
+  #peek { width: 340px; height: 34px; padding: 9px 48px 0 40px; display: flex; gap: 8px; }
+  #peek .levels { position: absolute; right: 14px; top: 10px; }
+  #peek .name { flex: 0 1 auto; } #peek .soft { flex: 1 1 44px; min-width: 44px; }
+  #bar { width: 400px; height: 42px; }
+  #bar .words { position: absolute; left: 48px; top: 6px; width: 164px; display: flex; gap: 6px; } #bar .words .name { flex: 0 1 auto; } #bar .words .soft { flex: 1 1 36px; min-width: 36px; }
+  .seek { grid-template-columns: 34px minmax(0, 1fr) 34px; column-gap: 4px; } .seek .mono { font-size: 11px; line-height: 16px; color: var(--soft); }
+  .seek input { --ink-line: var(--accent); }
+  #bar .seek { position: absolute; left: 48px; top: 22px; width: 164px; }
+  #bar .transport { position: absolute; left: 218px; top: 7px; gap: 0; }
+  .clock { font-size: 17px; line-height: 20px; font-weight: 600; letter-spacing: -.02em; }
+  #bar .clock { position: absolute; right: 16px; top: 11px; }
+
+  #voice { width: 280px; }
+  #voice p { position: absolute; left: 52px; top: 9px; width: 216px; font-weight: 500; overflow-wrap: anywhere; max-height: 80px; overflow: hidden; }
+  #voice.short p { width: 186px; }
+  #voice .levels, #voice .dots { position: absolute; right: 12px; top: 10px; }
+  .dots { display: flex; gap: 3px; height: 14px; align-items: center; } .dots i { width: 3px; height: 3px; border-radius: 2px; background: var(--ink); }
+  #voice .task { position: absolute; left: 52px; right: 12px; top: 6px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; }
+  #voice .task .rail { grid-column: 1 / -1; height: 2px; margin-top: 2px; border-radius: 1px; background: var(--track); overflow: hidden; }
+  .rail i { display: block; height: 100%; background: var(--accent); transform-origin: 0 0; transform: scaleX(0); transition: transform 300ms var(--out); }
+  .rail.plain i { background: var(--ink); }
+
+  #hud { width: 220px; height: 34px; } #hud svg { position: absolute; left: 14px; top: 9px; width: 16px; height: 16px; }
+  #hud .rail { position: absolute; left: 40px; top: 16px; width: 136px; height: 3px; border-radius: 2px; background: var(--track); overflow: hidden; } #hud .rail i { transition: none; }
+  #hud .m { position: absolute; right: 14px; top: 9px; font-weight: 500; }
+
+  #ask { width: 420px; height: 112px; }
+  #ask h2 { position: absolute; left: 20px; top: 12px; color: var(--amber); }
+  #ask .m { position: absolute; right: 20px; top: 12px; color: var(--soft); }
+  #ask p { position: absolute; left: 20px; right: 20px; top: 34px; font-weight: 500; }
+  #ask .two { position: absolute; right: 20px; bottom: 14px; display: flex; gap: 8px; }
+  #ask button { position: relative; width: 100px; height: 28px; border-radius: 8px; background: var(--press); font-weight: 600; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+  #ask button:focus { outline: 2px solid var(--ink); outline-offset: 2px; }
+  #ask .fill { position: absolute; inset: 0; background: #EAB30873; transform-origin: 0 0; transform: scaleX(0); }
+  #ask b { position: relative; font-weight: 600; }
+
+  #panel { width: 840px; height: 204px; }
+  .zone { position: absolute; }
+  .z-music { left: 0; top: 0; width: 320px; height: 136px; }
+  .z-music .title { left: 128px; top: 20px; width: 192px; } .z-music .title h2 { font-size: 15px; line-height: 20px; }
+  .z-music .transport { position: absolute; left: 121px; top: 60px; gap: 0; }
+  .z-music .vol { left: 216px; top: 60px; width: 104px; display: grid; grid-template-columns: 28px 1fr; align-items: center; }
+  .z-music .seek { position: absolute; left: 128px; top: 97px; width: 192px; }
+  .z-nyx { left: 340px; top: 0; width: 160px; height: 136px; }
+  .z-nyx button { position: absolute; left: 24px; top: 6px; width: 112px; height: 96px; border-radius: 12px; }
+  .z-nyx p { position: absolute; left: 0; right: 0; bottom: 14px; text-align: center; font-weight: 500; color: var(--soft); }
+  .z-day { left: 552px; top: 0; width: 264px; height: 136px; }
+  .z-day .clock { position: absolute; left: 0; top: 18px; font-size: 32px; line-height: 32px; } .z-day .date { left: 0; top: 54px; }
+  .rings { position: absolute; right: -4px; top: 14px; display: flex; gap: 8px; padding: 4px; border-radius: 10px; }
+  .rings:hover { background: var(--hover); }
+  .rings span { display: grid; justify-items: center; gap: 4px; width: 32px; } .rings small { font-size: 11px; line-height: 14px; color: var(--soft); }
+  .rings svg { width: 32px; height: 32px; } .rings text { font: 500 10px "Geist Mono", monospace; fill: currentColor; text-anchor: middle; }
+  .rings circle { fill: none; stroke-width: 3; } .rings .t { stroke: var(--track); } .rings .v { stroke: currentColor; stroke-linecap: round; transform: rotate(-90deg); transform-origin: 16px 16px; }
+  .week { position: absolute; left: -3px; top: 82px; display: grid; grid-template-columns: repeat(7, 22px); text-align: center; font-size: 11px; line-height: 14px; }
+  .week b { font-weight: 400; height: 18px; line-height: 18px; width: 18px; justify-self: center; border-radius: 9px; } .week .today { background: var(--accent); color: var(--surface); font-weight: 600; }
+  .z-day .tools { right: -6px; top: 88px; display: flex; }
+  .icon[aria-pressed="true"] { background: var(--press); }
+  .band { position: absolute; left: 24px; right: 24px; top: 144px; height: 48px; }
+  .band > div { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 24px; }
+  .fact { display: grid; align-content: start; gap: 4px; min-width: 0; } .fact div { display: flex; justify-content: space-between; gap: 8px; } .fact .rail { height: 3px; border-radius: 2px; background: var(--track); display: block; overflow: hidden; }
+  .app { display: grid; grid-template-columns: 28px minmax(0, 1fr); column-gap: 4px; align-items: center; align-content: start; min-width: 0; } .app .icon { grid-row: span 2; }
+  .app div { display: flex; justify-content: space-between; }
+
+  .desk { position: absolute; left: 0; right: 0; bottom: 0; padding: 24px 32px 34px; display: grid; gap: 20px; }
+  .plays { display: flex; flex-wrap: wrap; gap: 8px; }
+  .plays .btn { padding: 0 12px 0 10px; display: flex; align-items: center; gap: 8px; background: var(--window); border-color: var(--line); height: 36px; }
+  .plays .btn:hover { background: var(--hover); } .plays .btn:active { background: var(--line); }
+  .plays .btn[aria-current] { background: var(--text); color: var(--window); border-color: var(--text); }
+  .plays kbd { font: 400 12px "Geist Mono", monospace; opacity: .7; }
+  .set { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; } .set .end { margin-left: auto; display: flex; align-items: center; gap: 12px; }
+  .set .pick { background: var(--window); }
+
+  @media (max-width: 880px) {
+    .desk { padding: 16px 16px 26px; } .set .end { margin-left: 0; }
+    #panel { width: 352px; height: 480px; }
+    .z-nyx { left: 96px; top: 124px; } .z-day { left: 24px; top: 254px; width: 304px; } .z-music { width: 336px; }
+    .band { top: 386px; height: 96px; } .band > div { grid-template-columns: 1fr 1fr; }
+    #ask { width: 358px; } #bar { width: 356px; } #bar .clock { display: none; } #bar .transport { left: auto; right: 14px; } #bar .words, #bar .seek { width: 196px; }
+  }
+</style>
+</head>
+<body>
+<main class="stage">
+  <h1 class="sr">Dinamik ada</h1>
+  <canvas id="lamp" role="img" aria-label="Işık şeridi"></canvas>
+  <section id="island" aria-label="Ada">
+    <button id="notch" type="button" aria-label="Adayı aç" aria-expanded="false"></button>
+    <svg id="shape" viewBox="0 0 920 560" aria-hidden="true"><path/></svg>
+    <div id="body"></div>
+  </section>
+  <div class="desk">
+    <p class="quiet">Üstteki adanın üzerine gel ya da bir senaryo oynat.</p>
+    <div class="plays" role="group" aria-label="Senaryolar"></div>
+    <div class="set"></div>
+  </div>
+  <div class="sr" aria-live="polite" id="live"></div>
+</main>
+<script src="ortak.js"></script>
+<script src="ada.js"></script>
+</body>
+</html>
