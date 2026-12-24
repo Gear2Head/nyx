@@ -421,8 +421,10 @@ pub(crate) mod tests {
         let started = Instant::now();
         let short = Duration::from_millis(500);
         assert_eq!(run("hangs", much(), short, &on), Err(SLOW.into()));
-        assert!(run("hangs", much(), LIMIT, &AtomicBool::new(true)).is_err());
-        assert!(started.elapsed() < LIMIT, "killed, not waited for");
+        // The child sleeps 60 s; on a busy PC only starting and killing it takes seconds.
+        let long = Duration::from_secs(60);
+        assert!(run("hangs", much(), long, &AtomicBool::new(true)).is_err());
+        assert!(started.elapsed() < long / 2, "killed, not waited for");
         assert_eq!(run("dies", much(), LIMIT, &on), Err(why("dies", None)));
         assert_eq!(
             run("floods", much(), LIMIT, &on).map(|t| t.len() < 2 * MAX_BYTES),

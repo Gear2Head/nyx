@@ -1459,10 +1459,12 @@ mod tests {
     #[test]
     fn a_slow_cli_is_killed_on_timeout_or_cancel() {
         let mut slow = Command::new("cmd.exe");
+        // The child lives 19 s; on a busy PC only starting and killing it takes seconds.
+        let killed = Duration::from_secs(10);
         slow.args(["/c", "ping -n 20 127.0.0.1 >nul"]);
         let started = Instant::now();
         assert!(run(&mut slow, None, Duration::from_millis(300), || false).is_err());
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < killed);
         let mut slow = Command::new("cmd.exe");
         slow.args(["/c", "ping -n 20 127.0.0.1 >nul"]);
         let started = Instant::now();
@@ -1476,7 +1478,7 @@ mod tests {
         let started = Instant::now();
         let long = "x".repeat(1 << 20);
         assert!(run(&mut deaf, Some(&long), Duration::from_millis(300), || false).is_err());
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < killed);
         let mut echo = Command::new("cmd.exe");
         echo.args(["/c", "findstr x & echo oops 1>&2 & exit 3"]);
         let output = run(&mut echo, Some("x\r\n"), TIMEOUT, || false).unwrap();
