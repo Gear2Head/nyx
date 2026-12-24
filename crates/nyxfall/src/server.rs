@@ -24,6 +24,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// Tokens for the prompt, the picture and the answer. The room in VRAM_MARGIN is for this many: at
 /// about 150 KB of cache a token, twice as many would take all of it.
 pub const CONTEXT: usize = 4096;
+/// The error of a request that takes more than [`CONTEXT`].
+pub const TOO_LONG: &str = "istek modelin bağlamına sığmıyor";
 const MAX_RESPONSE: usize = 1 << 20;
 const MAX_BODY: usize = 4 << 20;
 
@@ -499,6 +501,10 @@ fn reply(response: &[u8]) -> Result<String, String> {
         .next()
         .and_then(|line| line.split_whitespace().nth(1))
         .unwrap_or_default();
+    // As llama-server names it in the error's body.
+    if status == "400" && String::from_utf8_lossy(body).contains("exceed_context_size_error") {
+        return Err(TOO_LONG.into());
+    }
     if status != "200" {
         return Err(format!("HTTP {status}"));
     }
@@ -543,6 +549,12 @@ mod tests {
         ] {
             assert!(reply(bad).is_err());
         }
+        let refused = |kind| {
+            let body = format!(r#"{{"error":{{"code":400,"type":"{kind}"}}}}"#);
+            reply(format!("HTTP/1.1 400 Bad Request\r\n\r\n{body}").as_bytes()).unwrap_err()
+        };
+        assert_eq!(refused("exceed_context_size_error"), TOO_LONG);
+        assert_eq!(refused("invalid_request_error"), "HTTP 400");
     }
 
     #[test]

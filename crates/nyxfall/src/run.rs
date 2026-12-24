@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 
 use crate::action::{Answer, Frame, LIMITS, Step, to_model};
-use crate::guard::{self, Item, Uia};
+use crate::guard::{self, Item, Target, Uia};
 use crate::instant::{self, Command};
 use crate::overlay::{self, Overlay};
 use crate::screen;
-use crate::server::Server;
+use crate::server::{Server, TOO_LONG};
 use crate::settle::{SAME_POINT, Settling, Signature, Streak};
 
 /// The longest wait for one answer.
@@ -31,6 +31,8 @@ pub const MAX_SAID: usize = 3;
 pub const SAID_ENOUGH: &str = "Yön bir işte en çok 3 kez değişir.";
 /// The longest part of one typed text a question shows; of several, twice as much of the last.
 const MAX_TYPED: usize = 60;
+/// How often the focus is looked at after a question, [`POLL`] apart.
+const FOCUS_TRIES: u32 = 10;
 /// How often a command without the model starts over after the user took over.
 const TRIES: u32 = 3;
 /// The longest reason for an invalid answer the model is told.
@@ -143,7 +145,8 @@ impl Course {
 
 /// What holds right before an input.
 struct Now {
-    /// The control under the click is not the one any more that was decided on or approved.
+    /// The control under the click or with the focus is not the one any more that was decided on or
+    /// approved.
     moved: bool,
     /// The environment, no password field and still the same, live window.
     checked: Result<(), String>,
@@ -240,10 +243,14 @@ pub fn run(
             .map(|(n, item)| screen::line(n, item.role, &item.name, item.centre(), &frame))
             .collect();
         screen::fit(goal, &course.history, &mut lines);
-        let body = screen::request(&server.model, goal, &course.history, &lines, &jpeg, &frame);
-        drop(jpeg);
         let wait = ANSWER_TIMEOUT.min(LIMITS.time.saturating_sub(active));
-        let reply = match ask(server, body, wait, &|| overlay.halted()) {
+        let model = server.model;
+        let reply = fitting(&course.history, &mut lines, |history, lines| {
+            let body = screen::request(&model, goal, history, lines, &jpeg, &frame);
+            ask(server, body, wait, &|| overlay.halted())
+        });
+        drop(jpeg);
+        let reply = match reply {
             Some(Ok(reply)) => reply,
             Some(Err(why)) => return End::Failed(why),
             None if overlay.stopped() => return stopped(),
@@ -311,6 +318,23 @@ pub fn run(
         if after.is_some_and(|after| streak.stuck(&decided.step, &before, &after)) {
             return stuck();
         }
+    }
+}
+
+/// Asks with the history and the controls, and once more with few steps and no controls when the
+/// server says that it is too much: [`screen::fit`] can only estimate. `lines` is then empty, as
+/// nothing can be picked.
+fn fitting(
+    history: &[String],
+    lines: &mut Vec<String>,
+    mut ask: impl FnMut(&[String], &[String]) -> Option<Result<String, String>>,
+) -> Option<Result<String, String>> {
+    match ask(history, lines) {
+        Some(Err(why)) if why == TOO_LONG => {
+            lines.clear();
+            ask(&screen::shorter(history), lines)
+        }
+        reply => reply,
     }
 }
 
@@ -468,20 +492,26 @@ fn act(
         Ok(window) => window,
         Err(why) => return Err(End::Stopped(why)),
     };
-    let risk = risk(&step, decided.item, uia);
-    let consent = consent(&step, course.target == Some(window), risk.is_some());
+    let target = target(&step, decided.item, uia);
+    let careful = target.as_ref().is_some_and(|target| !target.editable);
+    let consent = consent(&step, course.target == Some(window), careful);
     let free = consent == Consent::Free;
     if !free {
         let question = question(
             &consent,
             &step,
             &title(window.hwnd),
-            risk.as_deref(),
+            target.as_ref().and_then(|target| target.label.as_deref()),
             course.typed_in(window),
         );
+        // Which of two alike is meant.
+        if let Some((x, y)) = point(&step) {
+            overlay.ask_about(x, y);
+        }
         let asking = Instant::now();
         let yes = host.approve(&question);
         course.asked += asking.elapsed();
+        overlay.unmark();
         if overlay.stopped() {
             return Err(stopped());
         }
@@ -497,6 +527,14 @@ fn act(
     // The dialog took the keyboard focus; keys go back to the window they were meant for.
     if !free && matches!(step, Step::Type(_) | Step::Key(_)) && !overlay.halted() {
         guard::bring_to_front(window);
+        // The window puts the focus back by itself, but not at once.
+        for _ in 0..FOCUS_TRIES {
+            let now = self::target(&step, None, uia);
+            if overlay.halted() || uia.same(target.as_ref(), now.as_ref()) {
+                break;
+            }
+            std::thread::sleep(POLL);
+        }
     }
     // Again, as the user took time to answer.
     if !free && !aim(&mut step, decided.item, uia, course) {
@@ -522,7 +560,10 @@ fn act(
         let moved = decided
             .item
             .is_some_and(|item| point(&step) != uia.again(item))
-            || (checked.is_ok() && self::risk(&step, decided.item, uia) != risk);
+            || (checked.is_ok() && {
+                let now = self::target(&step, decided.item, uia);
+                !uia.same(target.as_ref(), now.as_ref())
+            });
         decide(Now {
             moved,
             checked,
@@ -582,10 +623,12 @@ enum Consent {
 }
 
 /// The rules of what is asked; never the model's choice. `approved` is whether the window was
-/// approved, `risky` whether [`risk`] found something, which only ever adds a question.
-fn consent(step: &Step, approved: bool, risky: bool) -> Consent {
+/// approved, `careful` whether [`target`] is a control to ask for or no field to type into, as a
+/// space there presses the button that has the focus. It only ever adds a question.
+fn consent(step: &Step, approved: bool, careful: bool) -> Consent {
     match step {
-        Step::Click { .. } if risky => Consent::Control,
+        Step::Click { .. } if careful => Consent::Control,
+        Step::Type(_) if careful => Consent::Step,
         Step::Click { .. } | Step::Type(_) | Step::Scroll { .. } if approved => Consent::Free,
         Step::Key(combo) if approved && combo.moves() => Consent::Free,
         Step::Click { .. } => Consent::Window,
@@ -599,25 +642,34 @@ fn question(
     consent: &Consent,
     step: &Step,
     window: &str,
-    risk: Option<&str>,
+    target: Option<&str>,
     typed: Option<&str>,
 ) -> String {
     let typed = typed.map_or_else(String::new, |t| format!(" (yazılan: \"{t}\")"));
-    match (consent, risk) {
+    match (consent, target) {
         (Consent::Window, _) => format!(
             "\"{window}\" penceresine tıklayıp yazsın mı? Bu pencere için bir daha sorulmaz."
         ),
         (Consent::Control, Some(control)) => {
             format!("\"{window}\" penceresinde {control} tıklansın mı?{typed}")
         }
-        _ => format!("\"{window}\": {}{typed} yapılsın mı?", describe(step)),
+        _ => {
+            let focus = target.map_or_else(String::new, |t| format!(" (odak: {t})"));
+            format!(
+                "\"{window}\": {}{focus}{typed} yapılsın mı?",
+                describe(step)
+            )
+        }
     }
 }
 
-/// The control `step` would press, when its name is reason to ask.
-fn risk(step: &Step, item: Option<&Item>, uia: &Uia) -> Option<String> {
-    let (x, y) = point(step)?;
-    uia.risk(x, y, item)
+/// The control a click would press, when there is reason to ask, or the one that typing goes to.
+fn target(step: &Step, item: Option<&Item>, uia: &Uia) -> Option<Target> {
+    match step {
+        Step::Click { x, y } => uia.risk(*x, *y, item),
+        Step::Type(_) => Some(uia.focus()),
+        _ => None,
+    }
 }
 
 /// The controls of the window in front; none of one that is never touched.
@@ -788,9 +840,8 @@ fn refused(why: &str) -> String {
 }
 
 /// Starts the app the model named, once resolved to an allowed one and, unless it is one of the few
-/// built-in ones, approved; returns the
-/// screen right before it, or `None` when the user took over or changed the goal and nothing was
-/// started.
+/// built-in ones, approved; returns the screen right before it, or `None` when the user took over
+/// or changed the goal and nothing was started.
 fn open(
     name: &str,
     overlay: &Overlay,
@@ -1099,6 +1150,31 @@ mod tests {
     }
 
     #[test]
+    fn a_request_that_is_too_long_is_cut_and_sent_once_more() {
+        let history: Vec<String> = (1..=9).map(|i| format!("adım{i}")).collect();
+        let run = |replies: Vec<Result<String, String>>| {
+            let mut lines = vec!["#1 button \"Kaydet\" 1 1".to_owned()];
+            let mut sent = Vec::new();
+            let mut replies = replies.into_iter();
+            let reply = fitting(&history, &mut lines, |history, lines| {
+                sent.push((history.len(), lines.len()));
+                replies.next()
+            });
+            (reply, sent, lines.len())
+        };
+        let full = || Err(TOO_LONG.to_owned());
+        let ok = || Ok("{}".to_owned());
+        assert_eq!(run(vec![ok()]), (Some(ok()), vec![(9, 1)], 1));
+        assert_eq!(
+            run(vec![full(), ok()]),
+            (Some(ok()), vec![(9, 1), (3, 0)], 0)
+        );
+        assert_eq!(run(vec![full(), full()]).0, Some(full()), "only once more");
+        let other = || Err("HTTP 500".to_owned());
+        assert_eq!(run(vec![other()]), (Some(other()), vec![(9, 1)], 1));
+    }
+
+    #[test]
     fn what_is_asked_follows_fixed_rules() {
         let key = |name| Step::Key(crate::action::combo_of(name).unwrap());
         let click = || Step::Click { x: 1, y: 2 };
@@ -1127,6 +1203,9 @@ mod tests {
         }
         for approved in [true, false] {
             assert_eq!(consent(&click(), approved, true), Consent::Control);
+            // Tab went to "Sil"; a typed space would press it.
+            let space = Step::Type(" ".into());
+            assert_eq!(consent(&space, approved, true), Consent::Step);
         }
     }
 
@@ -1141,6 +1220,14 @@ mod tests {
         assert_eq!(
             ask(Consent::Window, &click, None),
             "\"Posta\" penceresine tıklayıp yazsın mı? Bu pencere için bir daha sorulmaz."
+        );
+        assert_eq!(
+            ask(
+                Consent::Step,
+                &Step::Type(" ".into()),
+                Some("\"Sil\" düğmesi")
+            ),
+            "\"Posta\": yaz \" \" (odak: \"Sil\" düğmesi) (yazılan: \"a\") yapılsın mı?"
         );
         let enter = Step::Key(crate::action::combo_of("enter").unwrap());
         assert_eq!(

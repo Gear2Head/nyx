@@ -57,6 +57,8 @@ const LABEL: i32 = 36;
 /// A mark fades out over this long; one that points something out is gone after the second.
 const FADE_MS: u64 = 400;
 const POINT_MS: u64 = 4000;
+/// Longer than any question waits for its answer.
+const ASK_MS: u64 = 90_000;
 const FADE_TICK_MS: u64 = 40;
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -129,6 +131,15 @@ impl Overlay {
     /// Rings the point of a click or a scroll while the cursor goes there; then it fades.
     pub fn ring(&self, x: i32, y: i32) {
         mark(x, y, "", crate::guard::GLIDE.as_millis() as u64);
+    }
+
+    /// Rings what a question is about until [`Overlay::unmark`].
+    pub fn ask_about(&self, x: i32, y: i32) {
+        mark(x, y, "", ASK_MS);
+    }
+
+    pub fn unmark(&self) {
+        set_mark(None);
     }
 
     /// Points something out to the user, with `text` unless it is empty.

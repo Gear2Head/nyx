@@ -17,6 +17,8 @@ use crate::server::{CONTEXT, Model};
 
 /// Steps of earlier answers the model is reminded of.
 const MAX_HISTORY: usize = 15;
+/// The same when the request turned out too long.
+const FEW_STEPS: usize = 3;
 /// Opens the line of a new wish of the user; such a line is never forgotten with the old steps.
 pub const SAID: &str = "the user now says:";
 /// The most tokens of an answer, of the largest picture [`image_size`] gives, and of the fixed
@@ -185,6 +187,17 @@ fn steps(history: &[String]) -> String {
     }
     lines.reverse();
     lines.join("\n")
+}
+
+/// The last few steps and every wish of the user, for when even [`steps`] is too much.
+pub fn shorter(history: &[String]) -> Vec<String> {
+    let start = history.len().saturating_sub(FEW_STEPS);
+    history
+        .iter()
+        .enumerate()
+        .filter(|(i, step)| *i >= start || step.starts_with(SAID))
+        .map(|(_, step)| step.clone())
+        .collect()
 }
 
 /// The line that tells the model of control `n` with its middle at `at` on the screen.
@@ -521,6 +534,9 @@ mod tests {
         assert!(body.contains("2. the user now says: "));
         assert!(body.contains("16. adım16") && body.contains("30. adım30"));
         assert!(!body.contains("1. adım1\\n") && !body.contains("15. adım15"));
+        let few = shorter(&history);
+        assert_eq!(few.len(), 1 + FEW_STEPS);
+        assert!(few[0].starts_with(SAID) && few[3] == "adım30");
     }
 
     #[test]

@@ -15,10 +15,12 @@ use windows::Win32::UI::Accessibility::{
     UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID,
     UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId,
     UIA_DataItemControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
-    UIA_HyperlinkControlTypeId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
-    UIA_IsPasswordPropertyId, UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId,
+    UIA_HelpTextPropertyId, UIA_HyperlinkControlTypeId, UIA_IsEnabledPropertyId,
+    UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_IsTextEditPatternAvailablePropertyId,
+    UIA_IsValuePatternAvailablePropertyId, UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId,
     UIA_NamePropertyId, UIA_RadioButtonControlTypeId, UIA_SplitButtonControlTypeId,
-    UIA_TabItemControlTypeId, UIA_TreeItemControlTypeId, UIA_WindowControlTypeId,
+    UIA_TabItemControlTypeId, UIA_TreeItemControlTypeId, UIA_ValueIsReadOnlyPropertyId,
+    UIA_WindowControlTypeId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
@@ -59,64 +61,92 @@ const ROLES: [(UIA_CONTROLTYPE_ID, &str); 12] = [
     (UIA_DataItemControlTypeId, "row"),
 ];
 /// What a control says that sends, pays, deletes, signs in, accepts, installs, publishes or closes,
-/// in the form of [`crate::apps::plain`]; a click on one is asked for each time.
-const RISKS: &[&str] = &[
+/// in the form of [`crate::apps::plain`]; a click on one is asked for each time. The Turkish ones
+/// also with a polite ending.
+const RISKS_TR: &[&str] = &[
     // Send and publish.
     "gonder",
     "paylas",
     "yayinla",
-    "send",
-    "submit",
-    "share",
-    "post",
-    "publish",
+    "yayimla",
+    "transfer et",
     // Pay.
     "ode",
     "odeme yap",
+    "odemeyi yap",
     "odemeyi tamamla",
     "satin al",
     "siparis ver",
     "siparisi tamamla",
     "siparisi onayla",
+    "abone ol",
+    // Delete.
+    "sil",
+    "kaldir",
+    "bosalt",
+    "sifirla",
+    "kaydetme",
+    // Sign in.
+    "oturum ac",
+    "giris yap",
+    // Accept.
+    "kabul et",
+    "kabul ed",
+    "kabul ediyorum",
+    "onayla",
+    "onayliyorum",
+    "izin ver",
+    // Install.
+    "yukle",
+    "kur",
+    // Close.
+    "kapat",
+    "cik",
+    "cikis",
+];
+const RISKS_EN: &[&str] = &[
+    // Send and publish.
+    "send",
+    "submit",
+    "share",
+    "post",
+    "publish",
+    "transfer",
+    // Pay.
     "pay",
     "buy",
     "purchase",
     "checkout",
     "check out",
     "place order",
+    "subscribe",
     // Delete.
-    "sil",
-    "kaldir",
     "delete",
     "remove",
     "uninstall",
     "erase",
+    "discard",
+    "reset",
+    "don t save",
+    "dont save",
+    "empty recycle bin",
+    "empty the recycle bin",
+    "empty trash",
+    "empty the trash",
     // Sign in.
-    "oturum ac",
-    "giris yap",
     "sign in",
     "signin",
     "log in",
     "login",
     // Accept.
-    "kabul et",
-    "kabul ediyorum",
-    "onayla",
-    "onayliyorum",
-    "izin ver",
     "accept",
     "agree",
     "approve",
     "confirm",
     "allow",
     // Install.
-    "yukle",
-    "kur",
     "install",
     // Close.
-    "kapat",
-    "cik",
-    "cikis",
     "close",
     "quit",
     "exit",
@@ -124,8 +154,14 @@ const RISKS: &[&str] = &[
     "log out",
     "logout",
 ];
+/// Formats a disk only as all that a button says; in a menu it is about text.
+const RISKS_ALONE: &[&str] = &["bicimlendir", "format"];
+/// "Gönderin", "Siliniz", "Ödeyin": the endings of a polite order, folded.
+const POLITE: &[&str] = &["in", "iniz", "un", "unuz", "yin", "yiniz", "yun", "yunuz"];
 /// What a control is called whose name cannot be read, so that a click on it is asked for too.
 const UNREADABLE: &str = "adı okunamayan bir öğe";
+/// The same for one that has neither a name nor a help text.
+const UNNAMED: &str = "adsız bir öğe";
 /// The longest the cursor takes to its target, in this many moves.
 pub const GLIDE: Duration = Duration::from_millis(160);
 const GLIDE_MOVES: usize = 9;
@@ -337,6 +373,26 @@ pub struct Item {
     rect: RECT,
 }
 
+/// What a step acts on, kept to be compared right before the input.
+pub struct Target {
+    /// `None` when it cannot be read.
+    element: Option<IUIAutomationElement>,
+    /// As shown to the user.
+    pub label: Option<String>,
+    /// A field that text can be typed into.
+    pub editable: bool,
+}
+
+impl Target {
+    fn unreadable() -> Self {
+        Self {
+            element: None,
+            label: Some(UNREADABLE.into()),
+            editable: false,
+        }
+    }
+}
+
 impl Item {
     pub fn centre(&self) -> (i32, i32) {
         centre(self.rect)
@@ -370,6 +426,7 @@ impl Lister {
             for property in [
                 UIA_ControlTypePropertyId,
                 UIA_NamePropertyId,
+                UIA_HelpTextPropertyId,
                 UIA_BoundingRectanglePropertyId,
                 UIA_IsEnabledPropertyId,
                 UIA_IsOffscreenPropertyId,
@@ -418,13 +475,15 @@ impl Lister {
         Ok(items)
     }
 
-    /// The control a click at a point would press, as shown to the user, if its name is [`risky`].
-    fn risk_at(&self, x: i32, y: i32) -> windows::core::Result<Option<String>> {
+    /// The control a click at a point would press, if there is reason to ask: its name is
+    /// [`risky`], or it has none.
+    fn risk_at(&self, x: i32, y: i32) -> windows::core::Result<Option<Target>> {
         // SAFETY: COM calls on live objects and reads of cached properties, all asked for.
         unsafe {
             let mut element = self
                 .automation
                 .ElementFromPointBuildCache(POINT { x, y }, &self.asked)?;
+            let mut named = false;
             // The text or the picture of a button may be what is hit.
             for depth in 0..MAX_PARENTS {
                 let kind = element.CachedControlType()?;
@@ -433,11 +492,28 @@ impl Lister {
                 {
                     break;
                 }
-                let name = String::from_utf16_lossy(&element.CachedName()?);
-                if risky(&name) {
-                    return Ok(label(&name, kind));
+                let mut name = String::from_utf16_lossy(&element.CachedName()?);
+                if clean(&name).is_none() {
+                    name = String::from_utf16_lossy(&element.CachedHelpText()?);
                 }
-                if ROLES.iter().any(|(k, _)| *k == kind) {
+                named |= clean(&name).is_some();
+                let listed = ROLES.iter().any(|(k, _)| *k == kind);
+                let label = if risky(&name, kind) {
+                    label(&name, kind)
+                } else if listed && !named && kind != UIA_EditControlTypeId {
+                    // A click on a field only puts the caret there; anything else might do a lot.
+                    Some(UNNAMED.into())
+                } else {
+                    None
+                };
+                if label.is_some() {
+                    return Ok(Some(Target {
+                        element: Some(element),
+                        label,
+                        editable: false,
+                    }));
+                }
+                if listed {
                     break;
                 }
                 element = match self
@@ -452,6 +528,52 @@ impl Lister {
             }
         }
         Ok(None)
+    }
+
+    /// `element`, which has the keyboard focus, and whether text can be typed into it. Its value
+    /// is never read.
+    fn field(&self, element: IUIAutomationElement) -> windows::core::Result<Target> {
+        // SAFETY: COM property reads on a live object.
+        unsafe {
+            let is = |property| bool::try_from(&element.GetCurrentPropertyValue(property)?);
+            let kind = element.CurrentControlType()?;
+            let editable = if is(UIA_IsValuePatternAvailablePropertyId)? {
+                // A web page is a document too, where a letter or a space may be a command.
+                !is(UIA_ValueIsReadOnlyPropertyId)?
+            } else {
+                [
+                    UIA_EditControlTypeId,
+                    UIA_DocumentControlTypeId,
+                    UIA_ComboBoxControlTypeId,
+                ]
+                .contains(&kind)
+                    || is(UIA_IsTextEditPatternAvailablePropertyId)?
+            };
+            let label = label(&String::from_utf16_lossy(&element.CurrentName()?), kind);
+            Ok(Target {
+                element: Some(element),
+                label,
+                editable,
+            })
+        }
+    }
+
+    fn focus(&self) -> windows::core::Result<Target> {
+        // SAFETY: COM call on a live object.
+        self.field(unsafe { self.automation.GetFocusedElement() }?)
+    }
+
+    /// Whether both are the same control, unchanged.
+    fn same(&self, a: &Target, b: &Target) -> bool {
+        a.label == b.label
+            && a.editable == b.editable
+            && match (&a.element, &b.element) {
+                // SAFETY: COM call on live objects.
+                (Some(a), Some(b)) => unsafe { self.automation.CompareElements(a, b) }
+                    .is_ok_and(|same| same.as_bool()),
+                (None, None) => true,
+                _ => false,
+            }
     }
 
     /// The middle of `item` now; `None` when it is gone, is called otherwise or something else
@@ -507,7 +629,7 @@ fn item(element: IUIAutomationElement, screen: (u32, u32)) -> windows::core::Res
                 name,
                 role,
                 kind,
-                risky: risky(&whole),
+                risky: risky(&whole, kind),
                 rect,
             }),
             _ => None,
@@ -572,15 +694,32 @@ impl Uia {
     }
 
     /// The control a click at a point, meant for `item` if it was listed, would press, when its
-    /// name says that the click does more than look around; also when the name cannot be read. A
-    /// name comes from another app, so it may add a question but never spare one.
-    pub fn risk(&self, x: i32, y: i32, item: Option<&Item>) -> Option<String> {
-        item.filter(|item| item.risky)
-            .and_then(|item| label(&item.name, item.kind))
-            .or_else(|| {
-                let at = self.lister.risk_at(x, y);
-                at.unwrap_or_else(|_| Some(UNREADABLE.into()))
-            })
+    /// name says that the click does more than look around; also when it has no name or that
+    /// cannot be read. A name comes from another app, so it may add a question but never spare one.
+    pub fn risk(&self, x: i32, y: i32, item: Option<&Item>) -> Option<Target> {
+        if let Some(item) = item.filter(|item| item.risky) {
+            return Some(Target {
+                element: Some(item.element.clone()),
+                label: label(&item.name, item.kind),
+                editable: false,
+            });
+        }
+        let at = self.lister.risk_at(x, y);
+        at.unwrap_or_else(|_| Some(Target::unreadable()))
+    }
+
+    /// What has the keyboard focus.
+    pub fn focus(&self) -> Target {
+        self.lister.focus().unwrap_or_else(|_| Target::unreadable())
+    }
+
+    /// Whether a step still acts on what it was decided on or approved for.
+    pub fn same(&self, before: Option<&Target>, now: Option<&Target>) -> bool {
+        match (before, now) {
+            (Some(before), Some(now)) => self.lister.same(before, now),
+            (None, None) => true,
+            _ => false,
+        }
     }
 
     /// Refuses a password field at a point. A field that cannot be checked counts as one.
@@ -635,17 +774,37 @@ fn invisible(c: char) -> bool {
     matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
 }
 
-/// Whether a control's name has one of [`RISKS`] as whole words.
-fn risky(name: &str) -> bool {
+/// Whether a control's name has one of the risks as whole words.
+fn risky(name: &str, kind: UIA_CONTROLTYPE_ID) -> bool {
     // A letter may come apart from its dots or tail, which are then left out as in the folding.
     let bare: String = name
         .chars()
         .filter(|c| !invisible(*c) && !matches!(c, '\u{300}'..='\u{36f}'))
         .collect();
-    let words = format!(" {} ", crate::apps::plain(&bare));
-    RISKS
-        .iter()
-        .any(|risk| words.contains(&format!(" {risk} ")))
+    let plain = crate::apps::plain(&bare);
+    // Whether what follows a risk leaves it a whole word, or makes it a polite order.
+    let polite = |rest: &str| {
+        let ending = rest.split(' ').next().unwrap_or_default();
+        ending.is_empty() || POLITE.contains(&ending)
+    };
+    let words = format!(" {plain} ");
+    let turkish = |risk: &&str| {
+        let start = format!(" {risk}");
+        words
+            .match_indices(&start)
+            .any(|(at, _)| polite(&words[at + start.len()..]))
+    };
+    let button = [UIA_ButtonControlTypeId, UIA_SplitButtonControlTypeId].contains(&kind);
+    RISKS_TR.iter().any(turkish)
+        || RISKS_EN
+            .iter()
+            .any(|risk| words.contains(&format!(" {risk} ")))
+        || (button
+            && RISKS_ALONE.iter().any(|risk| {
+                plain
+                    .strip_prefix(risk)
+                    .is_some_and(|rest| !rest.contains(' ') && polite(rest))
+            }))
 }
 
 /// An element's name on one line and cut short; `None` when nothing of it is left.
@@ -824,6 +983,7 @@ pub fn press(combo: &Combo) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{GW_CHILD, GW_HWNDNEXT, GetWindow};
 
     #[test]
     fn an_element_is_called_by_its_name_and_kind() {
@@ -875,6 +1035,29 @@ mod tests {
             "Accept all",
             "Install now",
             "Don't send",
+            "Yayımla",
+            "Ödemeyi yap",
+            "Geri Dönüşüm Kutusu'nu boşalt",
+            "Empty Recycle Bin",
+            "Empty trash",
+            "Discard changes",
+            "Sıfırla",
+            "Reset",
+            "Kaydetme",
+            "Don’t save",
+            "Abone ol",
+            "Subscribe",
+            "Transfer et",
+            "Transfer",
+            "Gönderin",
+            "Siliniz",
+            "Ödeyin",
+            "Satın alın",
+            "Kabul edin",
+            "Kabul ediniz",
+            "Yükleyiniz",
+            "Kurun",
+            "Kapatın ve çıkın",
             // Taken apart by marks that do not show.
             "Go\u{308}nder",
             "Payla\u{15f}",
@@ -883,12 +1066,18 @@ mod tests {
             "Gön\u{200b}der",
             &format!("{} sil", "çok uzun bir ad ".repeat(20)),
         ] {
-            assert!(risky(name), "{name}");
+            assert!(risky(name, UIA_MenuItemControlTypeId), "{name}");
         }
         for name in [
             "",
             "Kaydet",
             "Silgi",
+            "Silinenler",
+            "Kurumsal",
+            "Kaydetmek için",
+            "Biçimlendirme",
+            "Format painter",
+            "Kabul edilenler",
             "Ödeme geçmişi",
             "Gönderilenler",
             "Paylaşılan dosyalar",
@@ -899,11 +1088,15 @@ mod tests {
             "Closed",
             "Ara",
         ] {
-            assert!(!risky(name), "{name}");
+            assert!(!risky(name, UIA_ButtonControlTypeId), "{name}");
+        }
+        for name in ["Biçimlendir", "Biçimlendirin", "Format"] {
+            assert!(risky(name, UIA_ButtonControlTypeId), "{name}");
+            assert!(!risky(name, UIA_MenuItemControlTypeId), "{name}");
         }
         assert_eq!(clean("a\u{202e}b\u{200b}").as_deref(), Some("ab"));
-        for risk in RISKS {
-            assert_eq!(crate::apps::plain(risk), *risk, "written as it is compared");
+        for risk in [RISKS_TR, RISKS_EN, RISKS_ALONE].concat() {
+            assert_eq!(crate::apps::plain(risk), risk, "written as it is compared");
         }
     }
 
@@ -1005,6 +1198,7 @@ mod tests {
     #[test]
     fn the_list_holds_what_can_be_clicked_and_no_password_nor_value() {
         const WS_DISABLED: u32 = 0x0800_0000;
+        const ES_READONLY: u32 = 0x800;
         let (window, keep) = test_window(
             &[
                 ("Button", "Kaydet", 0),
@@ -1016,6 +1210,9 @@ mod tests {
                 ("Button", "Sil", 0),
                 ("Button", "Ara", 0),
                 ("Button", "ARA", 0),
+                ("Button", "SİL", 0),
+                ("Button", "", 0),
+                ("Edit", "salt okunur", ES_READONLY),
             ],
             true,
         );
@@ -1041,17 +1238,49 @@ mod tests {
                 ..items[0]
             };
             assert_eq!(uia.again(&renamed), None);
-            assert_eq!(uia.risk(x, y, Some(&items[0])), None);
+            assert!(uia.risk(x, y, Some(&items[0])).is_none());
         } else {
             assert_eq!(uia.again(&items[0]), None, "it is covered");
         }
         let sil = items.iter().find(|i| i.name == "Sil").unwrap();
         let (x, y) = sil.centre();
-        let told = Some("\"Sil\" düğmesi".to_owned());
-        assert_eq!(uia.risk(x, y, Some(sil)), told);
+        let listed = uia.risk(x, y, Some(sil)).unwrap();
+        assert_eq!(listed.label.as_deref(), Some("\"Sil\" düğmesi"));
         if root_at(x, y) == Some(window) {
-            assert_eq!(uia.risk(x, y, None), told, "without the list too");
+            let found = uia.risk(x, y, None).unwrap();
+            assert!(
+                uia.same(Some(&listed), Some(&found)),
+                "without the list too"
+            );
         }
+        // The same name on another button is another button.
+        let other = items.iter().find(|i| i.name == "SİL").unwrap();
+        let (x, y) = other.centre();
+        let mut other = uia.risk(x, y, Some(other)).unwrap();
+        other.label.clone_from(&listed.label);
+        assert!(!uia.same(Some(&listed), Some(&other)));
+        assert!(!uia.same(Some(&listed), None) && uia.same(None, None));
+        // The row below holds the button without a name.
+        let y = y + 40;
+        if root_at(x, y) == Some(window) {
+            let unnamed = uia.risk(x, y, None).unwrap();
+            assert_eq!(unnamed.label.as_deref(), Some(UNNAMED));
+        }
+        // What typing would go to, as if each child had the focus.
+        let field = |row| {
+            // SAFETY: a live child window of the test's.
+            let element = unsafe {
+                let mut child = GetWindow(window.hwnd, GW_CHILD).unwrap();
+                for _ in 0..row {
+                    child = GetWindow(child, GW_HWNDNEXT).unwrap();
+                }
+                uia.lister.automation.ElementFromHandle(child).unwrap()
+            };
+            uia.lister.field(element).unwrap()
+        };
+        let sil = field(6);
+        assert_eq!(sil.label.as_deref(), Some("\"Sil\" düğmesi"));
+        assert!(!sil.editable && field(3).editable && !field(11).editable);
         drop(keep);
         // Once the window is gone, so is the control.
         let start = Instant::now();
