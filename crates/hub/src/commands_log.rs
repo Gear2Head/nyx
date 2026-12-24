@@ -15,6 +15,10 @@ use std::{
 
 use crate::command::Action;
 
+// Nothing asks for a suggestion yet: when and how Nyx offers one is still to be decided.
+#[cfg_attr(not(test), expect(dead_code, reason = "not offered anywhere yet"))]
+pub mod habits;
+
 /// Past this the file becomes `commands.1.jsonl`, replacing the one before.
 const CAP: u64 = 5 << 20;
 const FILE: &str = "commands.jsonl";
