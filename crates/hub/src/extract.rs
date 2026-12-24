@@ -29,6 +29,7 @@ use windows::{
                 IPersistStream,
             },
             Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode},
+            ErrorReporting::{WER_FAULT_REPORTING_FLAG_NOHEAP, WerSetFlags},
             Threading::CREATE_NO_WINDOW,
         },
         UI::Shell::SHCreateMemStream,
@@ -185,8 +186,12 @@ pub(crate) fn child(mut args: impl Iterator<Item = OsString>) {
 /// Reads a document of this `kind` from the standard input and writes its text to the standard
 /// output; answers the code to end with.
 fn serve(kind: &str) -> i32 {
-    // No window at a crash, and no report of it, which could take the document along.
-    unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX) };
+    // No window and no report at a common crash. Windows may still report others, such as a
+    // damaged heap; the heap, where the document is, is to stay out of those.
+    unsafe {
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+        let _ = WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP);
+    }
     let mut bytes = Vec::new();
     if io::stdin().read_to_end(&mut bytes).is_err() {
         return BROKEN;
@@ -224,6 +229,8 @@ fn filtered(kind: &str, bytes: &[u8]) -> Result<String, i32> {
         | IFILTER_INIT_DISABLE_EMBEDDED.0
         | IFILTER_INIT_HARD_LINE_BREAKS.0;
     let mut text = String::new();
+    // Not on the stack, which a crash report holds.
+    let mut units = vec![0; 4096];
     // SAFETY: COM is started on this thread and used on it alone; every pointer is to a local
     // that outlives its call, and `len` is the room there is in `units`.
     unsafe {
@@ -258,7 +265,6 @@ fn filtered(kind: &str, bytes: &[u8]) -> Result<String, i32> {
             });
             let mut said = Vec::new();
             while said.len() <= MAX_BYTES {
-                let mut units = [0; 4096];
                 let mut len = units.len() as u32;
                 let code = HRESULT(filter.GetText(&raw mut len, PWSTR(units.as_mut_ptr())));
                 if [FILTER_E_NO_MORE_TEXT, FILTER_E_NO_TEXT].contains(&code) {
