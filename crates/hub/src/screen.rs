@@ -29,8 +29,14 @@ use crate::{hold::Hold, island, voice};
 
 /// Words that start a task when they open the sentence.
 const TRIGGERS: &[&str] = &["ekranda", "ekrandaki", "bilgisayarda"];
-/// These do too, unless the rest reads as talk ("ekranımda çizik oluştu").
-const MINE: &[&str] = &["ekranimda", "ekranimdaki", "ekraninda"];
+/// These do too, but only before an order or a question: "ekranımda çatlak oluşmuş" is talk.
+const MINE: &[&str] = &["ekranimda", "ekranimdaki"];
+/// The orders a goal of [`MINE`] may end with, besides [`voice::ORDERS`]; folded.
+const SCREEN_ORDERS: &[&str] = &[
+    "tikla", "bas", "bul", "doldur", "yaz", "sil", "kaydet", "sec", "indir", "yukle", "gonder",
+    "kaydir", "kopyala", "yapistir", "ekle", "cikar", "duzelt", "tasi", "isaretle", "onayla",
+    "buyut", "kucult", "temizle", "kaldir", "yenile",
+];
 /// Words that stop a running task.
 const STOP_WORDS: &[&str] = &[
     "dur",
@@ -255,7 +261,33 @@ pub fn goal(text: &str) -> Option<&str> {
     }
     let rest =
         text[first.len()..].trim_matches(|c: char| c.is_whitespace() || ",.:;!?".contains(c));
-    (rest.split_whitespace().count() >= 2 && !(mine && talk(rest))).then_some(rest)
+    (rest.split_whitespace().count() >= 2 && (!mine || clear(rest))).then_some(rest)
+}
+
+/// Whether a goal can only be an order or a question: it ends in one ("… aç", "… açsana",
+/// "… açar mısın", "… nerede").
+fn clear(goal: &str) -> bool {
+    let mut words = words(goal);
+    while words
+        .pop_if(|w| TAIL_FILLERS.contains(&w.as_str()))
+        .is_some()
+    {}
+    let polite = words
+        .pop_if(|w| ["misin", "musun", "misiniz", "musunuz"].contains(&w.as_str()))
+        .is_some();
+    let ordered = words.last().is_some_and(|last| {
+        let ends = |order: &str| {
+            last.strip_prefix(order).is_some_and(|end| match end {
+                "" | "sana" | "sene" => !polite,
+                _ => polite && end.ends_with('r') && end.len() <= "yabilir".len(),
+            })
+        };
+        SCREEN_ORDERS.iter().any(|order| ends(order))
+            || voice::ORDERS
+                .iter()
+                .any(|order| ends(&nyx_intent::fold(order)))
+    });
+    ordered || only_asks(goal) || !polite && words.last().is_some_and(|w| w == "nerede")
 }
 
 fn has_word(text: &str, words: &[&str]) -> bool {
@@ -303,7 +335,7 @@ pub fn question(text: &str) -> bool {
     // "ne görüyorsun ekranımda" is "ekranımda ne görüyorsun".
     if matches!(
         words.last().map(String::as_str),
-        Some("ekranda" | "ekranimda" | "ekraninda")
+        Some("ekranda" | "ekranimda")
     ) {
         words.rotate_right(1);
     }
@@ -318,7 +350,7 @@ pub fn question(text: &str) -> bool {
         "ekrandakini" | "ekranimdakini" | "ekrandakileri" | "ekranimdakileri" => {
             TELL_IT.contains(&rest)
         }
-        "ekranda" | "ekranimda" | "ekraninda" => ON_SCREEN.contains(&rest),
+        "ekranda" | "ekranimda" => ON_SCREEN.contains(&rest),
         "bu" | "su" => pointed(rest, &["hata", "uyari", "pencere"]),
         "ekrandaki" | "ekranimdaki" => pointed(rest, &["hata", "uyari", "pencere", "yazi"]),
         _ => false,
@@ -1000,12 +1032,31 @@ mod tests {
             Some("Not Defteri'ni aç")
         );
         assert_eq!(goal("ekranımdaki formu doldur"), Some("formu doldur"));
-        assert_eq!(goal("ekranında ayarları bul"), Some("ayarları bul"));
+        for order in [
+            "ekranımda ayarları bul lütfen",
+            "ekranımdaki dosyayı açsana",
+            "ekranımda ayarları açar mısın",
+            "ekranımdaki yazıyı kopyalayabilir misin",
+            "ekranımda kaydet düğmesi nerede",
+            "ekranımda hata var mı",
+        ] {
+            assert!(goal(order).is_some(), "{order}");
+        }
         for chatter in [
             "ekranımda çizik oluştu",
             "ekranımda bir leke var",
             "ekranımdaki filmi izliyorum",
             "ekranında çok güzel duruyor",
+            "ekranında ayarları bul",
+            "Ekranında ne varmış onun",
+            "ekranımda bir şeyler oluyor galiba",
+            "ekranında ne yazdığını okuyamadım",
+            "ekranımda çatlak oluşmuş bugün",
+            "ekranında reklam çıktı yine",
+            "ekranımda sorun olabilir",
+            "ekranımda çizik nasıl oldu",
+            "ekranımda film açıktı",
+            "ekranımda ne kadar toz var",
             "ekranımda oyun açık değil",
             "benim ekranımda sorun var",
         ] {
@@ -1056,7 +1107,6 @@ mod tests {
             "şu anda ekranımda ne var",
             "ekranımı görebiliyor musun",
             "ekranımdakini oku",
-            "ekranında ne görüyorsun",
             "ekranımdaki hata ne",
         ] {
             assert!(question(text), "{text}");
@@ -1085,6 +1135,8 @@ mod tests {
             "ekranımı temizler misin",
             "ekranımdakini sil",
             "telefonun ekranında ne var",
+            "ekranında ne var",
+            "ne var ekranında",
             "neyi görüyorsun",
             "film ekranda ne güzel",
             "ekranımda",
