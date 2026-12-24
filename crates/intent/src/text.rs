@@ -121,16 +121,7 @@ const CASE: &[&str] = &[
     "ini", "unu", "ünü", "si", "sı", "su", "sü", "ları", "leri", "lar", "ler",
 ];
 const NEG_WORDS: &[&str] = &[
-    "sakin",
-    "degil",
-    "asla",
-    "hayir",
-    "etme",
-    "etmeyin",
-    "etmesene",
-    "istemiyorum",
-    "istemiyoruz",
-    "istemem",
+    "sakin", "degil", "asla", "hayir", "etme", "etmeyin", "etmesene",
 ];
 
 /// Endings a name takes besides [`CASE`]: whose it is, what it is like, a question and "is".
@@ -357,9 +348,31 @@ pub fn collapse(s: &str) -> String {
     o
 }
 
-/// Words that forbid whatever follows: "sakın modu kapat".
-pub fn forbids(folded: &str) -> bool {
-    ["sakin", "asla"].contains(&folded)
+/// The word that forbids whatever follows: "sakın modu kapat". Folded it would be "sakin", which
+/// is only calm.
+pub fn forbids(word: &str) -> bool {
+    word == "sakın"
+}
+
+/// Turns the whole order down when the sentence ends in it: "daha yüksek ses istemiyorum".
+pub fn refuses(folded: &str) -> bool {
+    ["istemiyorum", "istemiyoruz", "istemem"].contains(&folded)
+}
+
+/// The verb of a folded word that tells what is or will be: "kalkacagim" is "kalk". "var" and "yok"
+/// are such verbs themselves.
+pub fn tells(folded: &str) -> Option<&str> {
+    if ["var", "yok"].contains(&folded) {
+        return Some(folded);
+    }
+    [
+        "acak", "acagim", "acagiz", "ecek", "ecegim", "ecegiz", "yor", "yorum", "yoruz", "riz",
+        "ruz",
+    ]
+    .iter()
+    .find_map(|end| folded.strip_suffix(end))
+    .map(|verb| verb.trim_end_matches(['a', 'e', 'i', 'u', 'y']))
+    .filter(|verb| verb.len() > 1)
 }
 
 /// The verb of a folded word that tells or asks what took place: "kapattin" is "kapat".

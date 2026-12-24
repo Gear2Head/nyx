@@ -489,7 +489,6 @@ fn near_miss_nulls() {
         "sakın modu kapat",
         "sakın notlar dosyası oluştur",
         "sakın gizli klasörünü aç",
-        "sakın yolculuk çalma listemi çal",
         "televizyonu aç",
         "klimayı kapat",
         "kapıyı kilitle",
@@ -1065,12 +1064,21 @@ fn what_took_place_or_is_asked_is_no_order() {
         "ses açık mı",
         "parlaklık yüzde elli mi",
         "daha yüksek ses istemiyorum",
+        "ışıkları kapatıp açtın mı",
         // about a song, not a wish to hear it
         "bir sonraki şarkı ne",
         "bir sonraki şarkı hangisi",
         "bir sonraki şarkı ne zaman başlıyor",
         "bir önceki şarkı neydi",
         "bir önceki şarkı çok güzeldi",
+        "bir sonraki şarkıyı kim söylüyor",
+        "bir önceki şarkıyı beğenmedim",
+        "bir sonraki şarkı çok güzel",
+        // the order hangs on what is asked first
+        "hava karardı mı ışıkları aç",
+        "güneş doğdu mu ışıkları kapat",
+        "bebek uyudu mu sesi kıs",
+        "annem geldi mi ışıkları aç",
     ] {
         safe(&tb, s);
     }
@@ -1086,10 +1094,57 @@ fn what_took_place_or_is_asked_is_no_order() {
         ("bir sonraki şarkı gelsin", "media.next"),
         ("bir sonraki şarkı lütfen", "media.next"),
         ("bir sonraki şarkıya geçiversene", "media.next"),
+        ("bir sonraki şarkıya geçiniz", "media.next"),
+        ("bir sonraki şarkıya geçebilirmisin", "media.next"),
+        ("bir sonraki şarkıya geçsen", "media.next"),
+        ("bir sonraki şarkıya gidelim", "media.next"),
+        ("bir sonraki şarkıyı çalsan", "media.next"),
+        ("bir sonraki şarkı lütfen Nyx", "media.next"),
+        ("ne olur bir sonraki şarkıya geç", "media.next"),
+        ("bir sonraki şarkı ne olur", "media.next"),
+        ("sesi biraz daha kıs duydun mu", "volume.down"),
+        ("önceki şarkıya dön oldu mu", "media.prev"),
+        ("oda ışıklarını kapat çıktım", "light.off"),
+        ("oyun modunu iptal et film bitti", "mode.off"),
+        ("bir önceki şarkıyı açınız", "media.prev"),
+        ("bir önceki şarkıya dönebilirmisin", "media.prev"),
+        ("bu şarkıyı istemiyorum sonraki şarkıya geç", "media.next"),
+        ("artık istemiyorum müziği durdur", "media.pause"),
+        ("istemiyorum kapat ışıkları", "light.off"),
         ("spotify'da gitti gideli çal", "spotify.play"),
         ("google'da maçı kim kazandı ara", "google.search"),
     ] {
         assert_eq!(intent(s).as_deref(), Some(want), "{s:?}");
+    }
+}
+
+#[test]
+fn a_name_may_be_calm_or_forbid() {
+    let mut tb = t();
+    tb.set_query_values("scene.apply", &["Sakin".to_string()])
+        .unwrap();
+    for (s, want, name) in [
+        ("sakin çalma listemi çal", "spotify.playlist", "sakin"),
+        ("sakin sahnesini aç", "scene.apply", "Sakin"),
+        (
+            "sakin şarkılar spotifyda çal",
+            "spotify.play",
+            "sakin şarkılar",
+        ),
+        ("sakin klasörünü aç", "folder.open", "sakin"),
+        ("Sakın Gelme spotify'da çal", "spotify.play", "sakın gelme"),
+        (
+            "asla vazgeçme youtube'da aç",
+            "youtube.search",
+            "asla vazgeçme",
+        ),
+    ] {
+        let m = tb.match_text(s).unwrap_or_else(|| panic!("{s}"));
+        assert_eq!(m.intent, want, "{s}");
+        assert_eq!(m.slots["query"], Slot::Text(name.into()), "{s}");
+    }
+    for title in ["Seni İstemiyorum", "Para İstemem", "Sezen Aksu İstemem"] {
+        assert!(tb.song(&format!("{title} çal")).is_some(), "{title}");
     }
 }
 
@@ -1102,8 +1157,16 @@ fn an_order_for_tomorrow_does_not_run_now() {
         "yarın müziği durdur",
         "parlaklığı yarın düşür",
         "sesi yarın yap",
+        "yarın ışıklarım açılsın",
     ] {
         safe(&tb, s);
+    }
+    for (s, want) in [
+        ("yarın erken kalkacağım oda ışıklarını kapat", "light.off"),
+        ("yarın sınavım var bir sonraki şarkıya geç", "media.next"),
+        ("yarın görüşürüz müziği durdur", "media.pause"),
+    ] {
+        assert_eq!(intent(s).as_deref(), Some(want), "{s:?}");
     }
     assert_eq!(level("yarın"), None);
     assert_eq!(level("yarıya"), Some(50));

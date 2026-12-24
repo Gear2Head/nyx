@@ -39,6 +39,26 @@ const MAX_VALUES: usize = 512;
 const HEADS: &[&str] = &["ses", "isik", "led", "lamb"];
 // a phrase may end in one of these without a verb ("bir sonraki şarkı")
 const SONGS: &[&str] = &["sark", "parc"];
+// what makes the words after a song a question about it, or a remark
+const ASKS: &[&str] = &[
+    "ne", "hangi", "hangisi", "kim", "kimin", "nasıl", "kaç", "neden", "niye",
+];
+const REMARKS: &[&str] = &[
+    "neymiş",
+    "güzel",
+    "güzelmiş",
+    "harika",
+    "kötü",
+    "berbat",
+    "başlıyor",
+    "çalıyor",
+    "söylüyor",
+    "seviyorum",
+    "sevmiyorum",
+    "beğenmiyorum",
+];
+// makes or opens files: "sakın" before the name in these forbids it
+const FORBIDDEN: &[&str] = &["file.create", "file.open", "folder.create", "folder.open"];
 const MARGIN: f32 = 0.1;
 const MAX_QUERY_WORDS: usize = 8;
 const MAX_QUERY_CHARS: usize = 64;
@@ -168,6 +188,9 @@ struct Tok {
     neg: bool,
 }
 
+/// The key of a verb of the past the table does not know.
+const TOLD: &str = "{told}";
+
 /// What [`Intents::told`] finds.
 #[derive(Default)]
 struct Told {
@@ -215,6 +238,22 @@ struct Index {
     cands: Vec<(Vec<String>, u32, u8)>,
 }
 
+/// Whether the words after a song make a sentence about it: "bir sonraki şarkı ne", "… çok güzel".
+fn about_song(input: &[String], vocab: &HashSet<String>) -> bool {
+    static KEYS: OnceLock<[Vec<String>; 2]> = OnceLock::new();
+    let [asks, remarks] = KEYS
+        .get_or_init(|| [ASKS, REMARKS].map(|w| w.iter().map(|w| text::key_token(w)).collect()));
+    let song = input.iter().rposition(|t| SONGS.contains(&t.as_str()));
+    let Some([said @ .., last]) = song.map(|at| &input[at + 1..]) else {
+        return false;
+    };
+    let order = |t: &String| vocab.contains(t) && !NEUTRAL.contains(&t.as_str());
+    // "Ne olur" only begs.
+    let begs = said == [text::key_token("ne")] && *last == text::key_token("olur");
+    !begs && asks.contains(said.first().unwrap_or(last))
+        || (last == TOLD || remarks.contains(last)) && !said.iter().any(order)
+}
+
 fn sorted_key(keys: &[String]) -> String {
     let mut s = keys.to_vec();
     s.sort();
@@ -254,10 +293,7 @@ impl Index {
         let il: usize = input.iter().map(String::len).sum();
         let screen = |ts: &[String]| ts.iter().any(|t| SCREEN.iter().any(|s| t.starts_with(s)));
         let screen_said = screen(input);
-        // words after a song make a sentence about it: "bir sonraki şarkı ne", "… çok güzel"
-        let about = input
-            .last()
-            .is_some_and(|t| !vocab.contains(t) && !NEUTRAL.contains(&t.as_str()));
+        let about = about_song(input, vocab);
         for (toks, e, m) in &self.cands {
             if screen_said && !screen(toks)
                 || about && toks.last().is_some_and(|t| SONGS.contains(&t.as_str()))
@@ -324,6 +360,8 @@ pub struct Intents {
     slotted: Index,
     patterns: Vec<Pattern>,
     roots: HashSet<String>,
+    /// The words of the plain phrases that stand before the last one.
+    inner: HashSet<String>,
     bigrams: HashSet<String>,
     vocab: HashSet<String>,
     phrases: usize,
@@ -448,6 +486,7 @@ impl Intents {
             slotted: Index::default(),
             patterns: Vec::new(),
             roots: HashSet::new(),
+            inner: HashSet::new(),
             bigrams: HashSet::new(),
             vocab: HashSet::new(),
             phrases: 0,
@@ -524,6 +563,7 @@ impl Intents {
                         self.vocab
                             .extend(k.iter().filter(|t| !t.starts_with('{')).cloned());
                         self.roots.extend(k.last().cloned());
+                        self.inner.extend(k.iter().rev().skip(1).cloned());
                         self.bigrams.extend(
                             k.windows(2)
                                 .filter(|w| HEADS.contains(&w[1].as_str()))
@@ -591,6 +631,11 @@ impl Intents {
     fn told(&self, words: &[(String, String)], keys: &mut [String]) -> Told {
         let last = keys.iter().rposition(|k| !k.is_empty());
         let mut told = Told::default();
+        // After an order it is only a remark: "sesi kıs, duydun mu", "ışıkları kapat, çıktım".
+        let ordered = words
+            .iter()
+            .zip(&*keys)
+            .position(|((_, word), key)| self.orders(&text::fold_str(word), key));
         for (n, (_, word)) in words.iter().enumerate() {
             let asked = words
                 .get(n + 1)
@@ -599,10 +644,11 @@ impl Intents {
                 continue;
             }
             let ends = asked && last == Some(n);
+            let remark = last == Some(n) && ordered.is_some_and(|at| at < n);
             told.asked |= ends;
             let key = &keys[n];
             // "Ses açık mı", but "açalım mı" and "olsun mu" want something.
-            if ends && !key.is_empty() && !self.roots.contains(key) {
+            if ends && !remark && !key.is_empty() && !self.roots.contains(key) {
                 told.verb = Some(n);
             }
             let folded = text::fold_str(word);
@@ -615,18 +661,27 @@ impl Intents {
             if ours {
                 continue;
             }
-            if self.roots.contains(&root) {
+            if !remark && self.roots.contains(&root) {
                 told.verb = Some(n);
             }
-            keys[n] = "{told}".into();
+            keys[n] = TOLD.into();
         }
         told
+    }
+
+    /// The verb of an order, by its folded word and its key: "kapat", but not "kapattın" or
+    /// "kapatıp", nor a noun that ends a phrase ("daha yüksek ses").
+    fn orders(&self, folded: &str, key: &str) -> bool {
+        self.roots.contains(key)
+            && (!self.inner.contains(key) || ["yap", "cal"].contains(&key))
+            && text::past(folded).is_none()
+            && !["ip", "up"].iter().any(|end| folded.ends_with(end))
     }
 
     /// A word that may precede a device noun without owning it: table vocabulary, filler, a slot, or a
     /// conjugated verb that ends the previous clause ("yatıyorum, ışıkları söndür").
     fn known_word(&self, k: &str) -> bool {
-        k.starts_with('{')
+        k.starts_with('{') && k != TOLD
             || self.vocab.contains(k)
             || NEUTRAL.contains(&k)
             || ["yor", "yorum", "yoruz"].iter().any(|s| k.ends_with(s))
@@ -713,8 +768,11 @@ impl Intents {
             if !ok || j <= i || j - i > MAX_QUERY_WORDS {
                 continue;
             }
-            // "sakın notlar dosyası oluştur" names no "sakın notlar"
-            if i == 0 && text::forbids(&text::fold_str(&toks[0].raw)) {
+            // "sakın notlar dosyası oluştur" names no "sakın notlar", but songs and lists do
+            if i == 0
+                && text::forbids(&toks[0].raw)
+                && FORBIDDEN.contains(&self.entries[p.entry as usize].intent.as_str())
+            {
                 continue;
             }
             let mut q = toks[i..j]
@@ -758,16 +816,25 @@ impl Intents {
                 .for_each(|k| *k = "kis".into());
         }
         let told = self.told(&words, &mut keys_of);
+        let last = keys_of.iter().rposition(|k| !k.is_empty());
+        let folded: Vec<String> = words.iter().map(|w| text::fold_str(&w.1)).collect();
+        // An order for tomorrow is none for now, but "yarın erken kalkacağım, ışıkları kapat" is.
+        let tomorrow = folded.iter().rposition(|w| w == "yarin").filter(|&at| {
+            !folded[at..].iter().any(|w| {
+                text::tells(w)
+                    .is_some_and(|v| !self.roots.contains(&text::stem(&text::collapse(v))))
+            })
+        });
         let toks: Vec<Tok> = words
             .into_iter()
             .enumerate()
             .map(|(n, (raw, cmd))| {
-                let folded = text::fold_str(&cmd);
-                // An order for tomorrow is none for now.
+                let folded = &folded[n];
                 let neg = told.verb == Some(n)
-                    || folded == "yarin"
-                    || text::forbids(&folded)
-                    || self.is_negative(&text::collapse(&folded))
+                    || tomorrow == Some(n)
+                    || text::forbids(&cmd)
+                    || last == Some(n) && text::refuses(folded)
+                    || self.is_negative(&text::collapse(folded))
                         && !keys_of.get(n + 1).is_some_and(|k| {
                             k.starts_with("list") || ["mod", "yap", "et"].contains(&k.as_str())
                         });
