@@ -80,6 +80,8 @@
 
   #lamp { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 0 28px; align-content: end; }
   #lamp .up { grid-row: 1 / 9; position: relative; width: 64px; touch-action: none; cursor: ns-resize; border-radius: 6px; }
+  #apps3 input:focus-visible { outline-offset: -5px; }
+  #lamp .up:focus-visible { outline: none; } #lamp .up:focus-visible u { outline: 2px solid var(--text); outline-offset: 2px; border-radius: 2px; }
   #lamp .up i { position: absolute; left: 0; width: 24px; bottom: 0; top: 0; border-left: 1px solid var(--edge); }
   #lamp .up i::before, #lamp .up i::after { content: ""; position: absolute; left: 0; width: 8px; border-top: 1px solid var(--edge); } #lamp .up i::before { top: 0; } #lamp .up i::after { bottom: 0; }
   #lamp .up u { position: absolute; left: 0; bottom: 0; width: 100%; text-decoration: none; border-top: 2px solid var(--text); padding: 2px 0 0 10px; font: 500 14px/18px "Geist Mono", monospace; }
@@ -125,7 +127,7 @@
     #lap { grid-template-columns: minmax(0, 1fr); } #lap .index { border: 0; } #lap .index button { height: 40px; } #lap.deep .index { display: none; } #lap:not(.deep) .detail { display: none; } #lap .back { display: block; } #lap .detail { padding: 12px 20px; }
     #screen { padding: 20px 16px; gap: 12px; } #screen .rest { columns: 1; } #screen .rest li { grid-template-columns: 20px 116px minmax(0, 1fr); } #screen .bad-ones li { grid-template-columns: 24px minmax(0, 1fr); } #screen .bad-ones .btn { grid-column: 2; grid-row: auto; justify-self: start; margin-top: 8px; }
     #lamp { grid-template-columns: 56px minmax(0, 1fr); gap: 0 12px; } #lamp .up { width: 56px; } #lamp .effects { grid-template-columns: repeat(2, 1fr); } #lamp .effects button { height: 38px; }
-    #kub { padding: 0 44px 8px 16px; }
+    #kub { padding: 0 8px 8px; }
     .sheet { padding: 16px !important; } #apps3 .slider { --label: 76px; } #plan li { grid-template-columns: 68px minmax(0, 1fr) auto auto; gap: 8px; } #plan li .btn { padding: 0 4px; } #talk .said { font-size: 22px; line-height: 28px; }
     #v-voice { width: 300px; }
   }

@@ -201,7 +201,7 @@ function frameOf(name) {
   const sm = narrow.matches ? v.small : null, r = sm?.r ?? v.r;
   let s = Math.min((vw - side * 2) / r[2], (vh - top - foot) / r[3]), cx = r[0] + r[2] / 2, cy = r[1] + r[3] / 2, box = v.box?.slice();
   if (sm?.fill) { s = (vh - top - foot - 8) / v.box[3]; box = [cx - (vw - 24) / 2 / s, v.box[1], (vw - 24) / s, v.box[3]]; cy = v.box[1] + v.box[3] / 2; }
-  if (sm?.fillBox) { s = 4.6; cy = 580; box = [cx - Math.min(55, (vw - 16) / 2 / s), 562, Math.min(110, (vw - 16) / s), 60]; }
+  if (sm?.fillBox) { s = Math.min(4.6, (vw - 16) / 122); cy = 590; box = [964, 552, 108, 66]; }
   let mid = top + (vh - top - foot) / 2;
   if (sm?.sheet) { const room = vh - top - foot - sm.sheet - 16; s = Math.min((vw - side * 2) / r[2], room / r[3]); mid = top + room / 2; }
   const c = { x: cx, y: cy - (mid - vh / 2) / s, s };
@@ -217,7 +217,7 @@ function layout() {
     const v = VIEWS[name], main_ = v.with ?? name, f = frameOf(main_); let box = f.box;
     if (name === 'renk') { box = v.box.slice(); if (narrow.matches) { const half = (vw / 2 - 16) / f.cam.s; box[0] = f.cam.x - half; box[2] = half * 2; } }
     if (name === 'uygulama') { p.el.classList.toggle('three', !f.sheet); if (!f.sheet) box = [APPS[0].x, APPS[0].y, APPS[2].x + APPS[2].w - APPS[0].x, APPS[0].h]; }
-    p.box = box; p.s = f.cam.s; p.fades = f.sheet || WALLY.has(main_); p.el.classList.toggle('sheet', f.sheet);
+    p.box = box; p.s = f.cam.s; p.fades = f.sheet || WALLY.has(main_) || (narrow.matches && !!v.small?.fill); p.el.classList.toggle('sheet', f.sheet);
     p.el.style.width = `${box[2] * p.s / u}px`; p.el.style.height = `${box[3] * p.s / u}px`;
   }
   const t = current === 'home' ? home : frameOf(current).cam; cam.x.jump(t.x); cam.y.jump(t.y); cam.z.jump(Math.log(t.s)); run(move); leadIn();
@@ -231,7 +231,7 @@ function move(dt) {
   const [lx, ly] = proj(WX, WY, c); wash.style.transform = `translate(${lx}px, ${ly}px) scale(${c.s * WK})`;
   const zl = Math.log(home.s); near = current === 'home' ? 1 - clamp((cam.z.value - zl) / 0.5, 0, 1) : 0;
   const away = clamp((cam.z.value - zl) / 0.35, 0, 1), dim = 1 - away;
-  names.style.opacity = leads.style.opacity = dim; names.style.visibility = leads.style.visibility = dim > 0.01 ? 'visible' : 'hidden';
+  names.style.opacity = leads.style.opacity = dim; names.style.visibility = leads.style.visibility = dim > 0.01 || current === 'home' ? 'visible' : 'hidden'; // at once on the way home, so the keyboard can return
   if (dim > 0.01) placeNames(c);
   for (const [name, p] of Object.entries(panels)) {
     const mine = current !== 'home' && (VIEWS[name].with ?? name) === current, [x, y] = proj(p.box[0], p.box[1], c), k = c.s / p.s;
@@ -257,7 +257,7 @@ function go(name, focus = true) {
   front.querySelectorAll('[data-go]').forEach(g => g.classList.toggle('on', false));
   run(move); if (name === 'isik') { lampWait = 0; run(lampFrame); }
   if (!focus) return;
-  if (name === 'home') { if (cameFrom && !N.approval) cameFrom.focus({ preventScroll: true }); cameFrom = null; }
+  if (name === 'home') { names.style.visibility = 'visible'; if (cameFrom && !N.approval) cameFrom.focus({ preventScroll: true }); cameFrom = null; }
   else { say(THINGS.find(x => x.go === name)?.name ?? ''); panels[name].el.style.visibility = 'visible'; (panels[name].first?.() ?? panels[name].el.querySelector('button, input'))?.focus({ preventScroll: true }); }
 }
 $('#back').addEventListener('click', () => go('home'));
@@ -273,10 +273,10 @@ addEventListener('resize', layout);
 const lampSays = () => { const d = N.doing(); return d[0].toLocaleUpperCase('tr') + d.slice(1); };
 const THINGS = [
   { go: 'isik', name: 'Işık', value: lampSays, ev: ['lamp'], text: [1120, 58], to: [1176, 130], bend: 1 },
-  { go: 'saat', name: 'Zamanlama', value: () => { const p = nextPlan(); return p ? `${p.time} ${N.planText(p)}` : 'Kayıtlı zaman yok'; }, ev: ['plan', 'minute'], text: [530, 206], to: [512, 236] },
+  { go: 'saat', name: 'Zamanlama', value: () => { const p = nextPlan(); return p ? `${p.time} ${N.planText(p)}` : 'Kayıtlı zaman yok'; }, ev: ['plan', 'minute'], text: [530, 176], to: [506, 214] },
   { go: 'mikrofon', name: 'Nyx', value: () => A.voice ? 'Win+Alt+N' : 'Sesli komut kapalı', ev: ['assistant'], text: [364, 322], to: [434, 396] },
   { go: 'ses', name: 'Ses', value: () => media.muted ? 'Sessiz' : `%${media.volume}`, ev: ['media'], text: [500, 330], to: [527, 400] },
-  { go: 'monitor', name: 'Kendini kontrol', value: () => N.troubles().length ? N.troubles().map(c => c.name).join(', ') : 'Her şey çalışıyor', ev: ['check'], text: [664, 246], to: [706, 316] },
+  { go: 'monitor', name: 'Kendini kontrol', value: () => N.troubles().length ? N.troubles().map(c => c.name).join(', ') : 'Her şey çalışıyor', ev: ['check'], text: [690, 250], to: [732, 316] },
   { go: 'bilgisayar', name: 'Asistan', value: () => A.voice ? 'Sesli komut açık' : 'Sesli komut kapalı', ev: ['assistant'], text: [908, 290], to: [1000, 386] },
   { go: 'calan', name: 'Şimdi çalıyor', value: () => media.song.title, ev: ['media'], text: [1372, 186], to: [1326, 222] },
   { go: 'uygulama', name: 'Uygulama sesleri', value: () => media.apps.map(a => a.muted ? `${a.name} sessiz` : '').filter(Boolean).join(', ') || 'Hepsi açık', ev: ['media'], text: [1372, 322], to: [1326, 358] },
@@ -441,7 +441,7 @@ panel('calan', h('section', { id: 'song', 'aria-label': 'Şimdi çalıyor' }, li
 const board = $('#board'), hang = $('#hang'), cords = $('#cords path'), sitter = h('div', { id: 'sitter', hidden: true }), sitterFace = N.crescent(40); sitter.append(sitterFace);
 const bars = n => h('span', { class: 'bars', 'aria-hidden': true }, Array.from({ length: n }, () => h('i')));
 const hudIcon = glyph('speaker'), hudFill = h('i'), hudOut = h('span', { class: 'mono' }), leftOut = h('span', { class: 'mono quiet' }), askText = h('p', { id: 'asked' }), voiceText = h('p');
-const fill = h('span', { class: 'fill', 'aria-hidden': true }, 'Tut…'), yesBtn = h('button', { type: 'button' }, 'Onayla', fill), noBtn = h('button', { type: 'button', onclick: () => N.deny() }, 'İptal');
+const fill = h('span', { class: 'fill', 'aria-hidden': true }, 'Onayla'), yesBtn = h('button', { type: 'button' }, 'Onayla', fill), noBtn = h('button', { type: 'button', onclick: () => N.deny() }, 'İptal');
 N.holder(yesBtn, p => { fill.style.clipPath = `inset(0 ${(1 - p) * 100}% 0 0)`; });
 const V = {
   notch: h('div', { style: 'width:96px;height:30px' }),
