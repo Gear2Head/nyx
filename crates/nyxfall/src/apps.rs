@@ -76,6 +76,8 @@ pub struct App {
     path: PathBuf,
     /// The program the shortcut starts.
     target: String,
+    /// One of [`BUILT_IN`] in System32, which opens without a question.
+    pub built_in: bool,
 }
 
 /// The longest target path shown; the hub drops a question over its length limit.
@@ -233,7 +235,7 @@ fn denied(key: &str) -> bool {
 
 /// A shortcut's name or path in [`key`]'s form, with an apostrophe as a space: "Steam'i
 /// Kaldır" stays "steam i kaldir", so its suffix is not cut away.
-fn plain(name: &str) -> String {
+pub fn plain(name: &str) -> String {
     key(&name.replace(['\'', '’'], " "))
 }
 
@@ -304,6 +306,7 @@ pub fn resolve(name: &str) -> Result<App, String> {
                 name: name.trim().to_owned(),
                 target: path.to_string_lossy().into_owned(),
                 path,
+                built_in: true,
             });
         }
     }
@@ -337,6 +340,7 @@ fn shortcut(path: &Path) -> Result<App, String> {
         name,
         path: path.to_owned(),
         target,
+        built_in: false,
     })
 }
 
@@ -504,7 +508,7 @@ mod tests {
         assert_eq!(built_in(&key("hesap makinesi")), Some("calc.exe"));
         assert_eq!(built_in(&key("notepad++")), None);
         let notepad = resolve("Not Defteri").unwrap();
-        assert!(notepad.path.ends_with("notepad.exe"));
+        assert!(notepad.path.ends_with("notepad.exe") && notepad.built_in);
     }
 
     #[test]
@@ -551,6 +555,7 @@ mod tests {
             name: "Spotify".into(),
             path: PathBuf::new(),
             target: target.into(),
+            built_in: false,
         };
         assert_eq!(
             app(r"C:\Apps\Other.exe").question(),
@@ -591,6 +596,7 @@ mod tests {
         assert!(shell.unwrap_err().contains("açılamaz"));
         let app = app.unwrap();
         assert_eq!(app.name, "Notes");
+        assert!(!app.built_in, "a shortcut asks, whatever it starts");
         assert!(app.target.to_lowercase().ends_with(r"\notepad.exe"));
         assert!(missing.unwrap_err().contains("okunamadı"));
     }

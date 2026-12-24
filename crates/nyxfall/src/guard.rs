@@ -14,11 +14,11 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationCondition, IUIAutomationElement, IUIAutomationTreeWalker, TreeScope_Descendants,
     UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID,
     UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId,
-    UIA_DataItemControlTypeId, UIA_EditControlTypeId, UIA_HyperlinkControlTypeId,
-    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
-    UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId,
-    UIA_RadioButtonControlTypeId, UIA_SplitButtonControlTypeId, UIA_TabItemControlTypeId,
-    UIA_TreeItemControlTypeId,
+    UIA_DataItemControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+    UIA_HyperlinkControlTypeId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
+    UIA_IsPasswordPropertyId, UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId,
+    UIA_NamePropertyId, UIA_RadioButtonControlTypeId, UIA_SplitButtonControlTypeId,
+    UIA_TabItemControlTypeId, UIA_TreeItemControlTypeId, UIA_WindowControlTypeId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
@@ -58,6 +58,74 @@ const ROLES: [(UIA_CONTROLTYPE_ID, &str); 12] = [
     (UIA_TreeItemControlTypeId, "treeitem"),
     (UIA_DataItemControlTypeId, "row"),
 ];
+/// What a control says that sends, pays, deletes, signs in, accepts, installs, publishes or closes,
+/// in the form of [`crate::apps::plain`]; a click on one is asked for each time.
+const RISKS: &[&str] = &[
+    // Send and publish.
+    "gonder",
+    "paylas",
+    "yayinla",
+    "send",
+    "submit",
+    "share",
+    "post",
+    "publish",
+    // Pay.
+    "ode",
+    "odeme yap",
+    "odemeyi tamamla",
+    "satin al",
+    "siparis ver",
+    "siparisi tamamla",
+    "siparisi onayla",
+    "pay",
+    "buy",
+    "purchase",
+    "checkout",
+    "check out",
+    "place order",
+    // Delete.
+    "sil",
+    "kaldir",
+    "delete",
+    "remove",
+    "uninstall",
+    "erase",
+    // Sign in.
+    "oturum ac",
+    "giris yap",
+    "sign in",
+    "signin",
+    "log in",
+    "login",
+    // Accept.
+    "kabul et",
+    "kabul ediyorum",
+    "onayla",
+    "onayliyorum",
+    "izin ver",
+    "accept",
+    "agree",
+    "approve",
+    "confirm",
+    "allow",
+    // Install.
+    "yukle",
+    "kur",
+    "install",
+    // Close.
+    "kapat",
+    "cik",
+    "cikis",
+    "close",
+    "quit",
+    "exit",
+    "sign out",
+    "log out",
+    "logout",
+];
+/// What a control is called whose name cannot be read, so that a click on it is asked for too.
+const UNREADABLE: &str = "adı okunamayan bir öğe";
 /// The longest the cursor takes to its target, in this many moves.
 pub const GLIDE: Duration = Duration::from_millis(160);
 const GLIDE_MOVES: usize = 9;
@@ -224,6 +292,9 @@ pub struct Item {
     /// On one line and cut short. It comes from another app: only to be shown and compared.
     pub name: String,
     pub role: &'static str,
+    kind: UIA_CONTROLTYPE_ID,
+    /// [`risky`] by its whole name.
+    risky: bool,
     /// Its part on the primary monitor.
     rect: RECT,
 }
@@ -315,6 +386,42 @@ impl Lister {
         Ok(items)
     }
 
+    /// The control a click at a point would press, as shown to the user, if its name is [`risky`].
+    fn risk_at(&self, x: i32, y: i32) -> windows::core::Result<Option<String>> {
+        // SAFETY: COM calls on live objects and reads of cached properties, all asked for.
+        unsafe {
+            let mut element = self
+                .automation
+                .ElementFromPointBuildCache(POINT { x, y }, &self.asked)?;
+            // The text or the picture of a button may be what is hit.
+            for depth in 0..MAX_PARENTS {
+                let kind = element.CachedControlType()?;
+                // The title of the page or the window around it says nothing of the click.
+                if depth > 0 && [UIA_DocumentControlTypeId, UIA_WindowControlTypeId].contains(&kind)
+                {
+                    break;
+                }
+                let name = String::from_utf16_lossy(&element.CachedName()?);
+                if risky(&name) {
+                    return Ok(label(&name, kind));
+                }
+                if ROLES.iter().any(|(k, _)| *k == kind) {
+                    break;
+                }
+                element = match self
+                    .walker
+                    .GetParentElementBuildCache(&element, &self.asked)
+                {
+                    Ok(parent) => parent,
+                    // No error but no element either: that was the desktop.
+                    Err(e) if e.code().is_ok() => break,
+                    Err(e) => return Err(e),
+                };
+            }
+        }
+        Ok(None)
+    }
+
     /// The middle of `item` now; `None` when it is gone, is called otherwise or something else
     /// would take the click.
     fn again(&self, item: &Item) -> windows::core::Result<Option<(i32, i32)>> {
@@ -360,13 +467,15 @@ fn item(element: IUIAutomationElement, screen: (u32, u32)) -> windows::core::Res
             .iter()
             .find(|(k, _)| *k == kind)
             .map(|(_, role)| *role);
-        let name = clean(&String::from_utf16_lossy(&element.CachedName()?));
+        let whole = String::from_utf16_lossy(&element.CachedName()?);
         let rect = on_screen(element.CachedBoundingRectangle()?, screen);
-        Ok(match (role, name, rect) {
+        Ok(match (role, clean(&whole), rect) {
             (Some(role), Some(name), Some(rect)) => Some(Item {
                 element,
                 name,
                 role,
+                kind,
+                risky: risky(&whole),
                 rect,
             }),
             _ => None,
@@ -407,6 +516,18 @@ impl Uia {
     /// Reads `item` again: its middle now, or `None` when a click there would not reach it.
     pub fn again(&self, item: &Item) -> Option<(i32, i32)> {
         self.lister.again(item).ok().flatten()
+    }
+
+    /// The control a click at a point, meant for `item` if it was listed, would press, when its
+    /// name says that the click does more than look around; also when the name cannot be read. A
+    /// name comes from another app, so it may add a question but never spare one.
+    pub fn risk(&self, x: i32, y: i32, item: Option<&Item>) -> Option<String> {
+        item.filter(|item| item.risky)
+            .and_then(|item| label(&item.name, item.kind))
+            .or_else(|| {
+                let at = self.lister.risk_at(x, y);
+                at.unwrap_or_else(|_| Some(UNREADABLE.into()))
+            })
     }
 
     /// Refuses a password field at a point. A field that cannot be checked counts as one.
@@ -456,8 +577,27 @@ impl Uia {
     }
 }
 
+/// Whether `c` takes no place on the screen but can hide or turn around the text by it.
+fn invisible(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
+/// Whether a control's name has one of [`RISKS`] as whole words.
+fn risky(name: &str) -> bool {
+    // A letter may come apart from its dots or tail, which are then left out as in the folding.
+    let bare: String = name
+        .chars()
+        .filter(|c| !invisible(*c) && !matches!(c, '\u{300}'..='\u{36f}'))
+        .collect();
+    let words = format!(" {} ", crate::apps::plain(&bare));
+    RISKS
+        .iter()
+        .any(|risk| words.contains(&format!(" {risk} ")))
+}
+
 /// An element's name on one line and cut short; `None` when nothing of it is left.
 fn clean(name: &str) -> Option<String> {
+    let name: String = name.chars().filter(|c| !invisible(*c)).collect();
     let line = name
         .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|word| !word.is_empty())
@@ -659,6 +799,62 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_says_more_than_looking_around_is_asked_for() {
+        for name in [
+            "Gönder",
+            "GÖNDER",
+            "Yanıtı gönder (Ctrl+Enter)",
+            "Öde",
+            "Hemen öde: 250 TL",
+            "SATIN AL",
+            "Sil",
+            "SİL",
+            "Kaldır",
+            "KALDIR",
+            "Oturum aç",
+            "Kabul et",
+            "Tümünü kabul et",
+            "Yükle",
+            "Paylaş",
+            "Kapat",
+            "Delete…",
+            "Sign in",
+            "Accept all",
+            "Install now",
+            "Don't send",
+            // Taken apart by marks that do not show.
+            "Go\u{308}nder",
+            "Payla\u{15f}",
+            "Paylas\u{327}",
+            "S\u{ad}il",
+            "Gön\u{200b}der",
+            &format!("{} sil", "çok uzun bir ad ".repeat(20)),
+        ] {
+            assert!(risky(name), "{name}");
+        }
+        for name in [
+            "",
+            "Kaydet",
+            "Silgi",
+            "Ödeme geçmişi",
+            "Gönderilenler",
+            "Paylaşılan dosyalar",
+            "Kapatma",
+            "Yükleniyor",
+            "Payment",
+            "Postane",
+            "Closed",
+            "Ara",
+        ] {
+            assert!(!risky(name), "{name}");
+        }
+        assert_eq!(clean("a\u{202e}b\u{200b}").as_deref(), Some("ab"));
+        for risk in RISKS {
+            assert_eq!(crate::apps::plain(risk), *risk, "written as it is compared");
+        }
+    }
+
+    #[test]
     fn only_the_part_on_the_primary_monitor_counts() {
         let rect = |left, top, right, bottom| RECT {
             left,
@@ -764,6 +960,7 @@ mod tests {
                 ("Edit", "yazılmış değer", 0),
                 ("Static", "Yalnız yazı", 0),
                 ("Button", "Koyu tema", 3),
+                ("Button", "Sil", 0),
             ],
             true,
         );
@@ -786,8 +983,16 @@ mod tests {
                 ..items[0]
             };
             assert_eq!(uia.again(&renamed), None);
+            assert_eq!(uia.risk(x, y, Some(&items[0])), None);
         } else {
             assert_eq!(uia.again(&items[0]), None, "it is covered");
+        }
+        let sil = items.iter().find(|i| i.name == "Sil").unwrap();
+        let (x, y) = sil.centre();
+        let told = Some("\"Sil\" düğmesi".to_owned());
+        assert_eq!(uia.risk(x, y, Some(sil)), told);
+        if root_at(x, y) == Some(window) {
+            assert_eq!(uia.risk(x, y, None), told, "without the list too");
         }
         drop(keep);
         // Once the window is gone, so is the control.

@@ -28,6 +28,8 @@ const TOOK_OVER: &str = "the user took control for a moment; look at the screen 
 /// How often the user may redirect one run, and what is said to one time more.
 pub const MAX_SAID: usize = 3;
 pub const SAID_ENOUGH: &str = "Yön bir işte en çok 3 kez değişir.";
+/// The longest part of one typed text a question shows; of several, twice as much of the last.
+const MAX_TYPED: usize = 60;
 /// The longest reason for an invalid answer the model is told.
 const MAX_WHY: usize = 200;
 
@@ -114,21 +116,31 @@ impl Course {
         (*place == window).then_some(text)
     }
 
-    /// Keeps or forgets the typed text once `step` was really sent to `window`; an approved step
-    /// that was dropped asks again, with that text.
-    fn sent(&mut self, step: &Step, window: guard::Win) {
-        match step {
-            Step::Type(text) => self.typed = Some((window, text.chars().take(60).collect())),
-            // Its question does not show the text, so the next key's in that window still has to.
-            Step::Click { .. } if self.typed_in(window).is_some() => {}
-            _ => self.typed = None,
+    /// Keeps or forgets the typed text once `step` was really sent to `window`, after a question
+    /// that had `shown` that text or without one; an approved step that was dropped asks again,
+    /// with that text.
+    fn sent(&mut self, step: &Step, window: guard::Win, shown: bool) {
+        let before = self.typed_in(window).filter(|_| !shown).map(str::to_owned);
+        self.typed = match step {
+            Step::Type(text) => {
+                let text: String = text.chars().take(MAX_TYPED).collect();
+                // The one before may be in another field, reached without a question.
+                Some(before.map_or(text.clone(), |before| {
+                    let all = format!("{before} · {text}");
+                    let over = all.chars().count().saturating_sub(2 * MAX_TYPED);
+                    all.chars().skip(over).collect()
+                }))
+            }
+            // The next question in that window still has to show it.
+            _ => before,
         }
+        .map(|text| (window, text));
     }
 }
 
 /// What holds right before an input.
 struct Now {
-    /// The listed control to click is not under the point any more.
+    /// The control under the click is not the one any more that was decided on or approved.
     moved: bool,
     /// The environment, no password field and still the same, live window.
     checked: Result<(), String>,
@@ -341,27 +353,17 @@ fn act(
         Ok(window) => window,
         Err(why) => return Err(End::Stopped(why)),
     };
-    // Only clicks and typing in the approved window go without asking.
-    let free = matches!(step, Step::Click { .. } | Step::Type(_)) && course.target == Some(window);
+    let risk = risk(&step, decided.item, uia);
+    let consent = consent(&step, course.target == Some(window), risk.is_some());
+    let free = consent == Consent::Free;
     if !free {
-        // Short, so the island's two lines hold it.
-        let question = match &step {
-            Step::Click { .. } => format!(
-                "\"{}\" penceresine tıklayıp yazsın mı? Bu pencere için bir daha sorulmaz.",
-                title(window.hwnd)
-            ),
-            // A key such as Enter acts on what was typed without asking; that text is shown.
-            other => {
-                let typed = course
-                    .typed_in(window)
-                    .map_or_else(String::new, |t| format!(" (yazılan: \"{t}\")"));
-                format!(
-                    "\"{}\": {}{typed} yapılsın mı?",
-                    title(window.hwnd),
-                    describe(other)
-                )
-            }
-        };
+        let question = question(
+            &consent,
+            &step,
+            &title(window.hwnd),
+            risk.as_deref(),
+            course.typed_in(window),
+        );
         let asking = Instant::now();
         let yes = host.approve(&question);
         course.asked += asking.elapsed();
@@ -371,7 +373,7 @@ fn act(
         if !yes {
             return Err(End::Stopped("onay verilmedi".into()));
         }
-        if matches!(step, Step::Click { .. }) {
+        if consent == Consent::Window {
             course.target = Some(window);
         }
     }
@@ -401,11 +403,14 @@ fn act(
     // Right before the input: the screen may have changed while asking. The slow checks come
     // first, so what the user does during them still counts.
     let mut last = || {
+        let checked = checked();
+        let moved = decided
+            .item
+            .is_some_and(|item| point(&step) != uia.again(item))
+            || (checked.is_ok() && self::risk(&step, decided.item, uia) != risk);
         decide(Now {
-            moved: decided
-                .item
-                .is_some_and(|item| point(&step) != uia.again(item)),
-            checked: checked(),
+            moved,
+            checked,
             redirected: course.redirect(host),
             button: overlay::held(),
             paused: overlay.paused(),
@@ -444,8 +449,60 @@ fn act(
     if let Err(why) = sent {
         return Err(End::Failed(why));
     }
-    course.sent(&step, window);
+    let shown = matches!(consent, Consent::Control | Consent::Step);
+    course.sent(&step, window, shown);
     effect(decided.seen.clone(), Settling::after_input, overlay).map(Some)
+}
+
+/// What a step needs of the user before it is sent.
+#[derive(Debug, PartialEq, Eq)]
+enum Consent {
+    Free,
+    /// The window, for all clicks and typing in it.
+    Window,
+    /// This one click, as the control's name says that it does more than look around.
+    Control,
+    /// This one step.
+    Step,
+}
+
+/// The rules of what is asked; never the model's choice. `approved` is whether the window was
+/// approved, `risky` whether [`risk`] found something, which only ever adds a question.
+fn consent(step: &Step, approved: bool, risky: bool) -> Consent {
+    match step {
+        Step::Click { .. } if risky => Consent::Control,
+        Step::Click { .. } | Step::Type(_) | Step::Scroll { .. } if approved => Consent::Free,
+        Step::Key(combo) if approved && combo.moves() => Consent::Free,
+        Step::Click { .. } => Consent::Window,
+        _ => Consent::Step,
+    }
+}
+
+/// What the user is asked before `step`; short, so the island's two lines hold it. Enter or
+/// "Gönder" act on what was typed without asking, so that text is shown.
+fn question(
+    consent: &Consent,
+    step: &Step,
+    window: &str,
+    risk: Option<&str>,
+    typed: Option<&str>,
+) -> String {
+    let typed = typed.map_or_else(String::new, |t| format!(" (yazılan: \"{t}\")"));
+    match (consent, risk) {
+        (Consent::Window, _) => format!(
+            "\"{window}\" penceresine tıklayıp yazsın mı? Bu pencere için bir daha sorulmaz."
+        ),
+        (Consent::Control, Some(control)) => {
+            format!("\"{window}\" penceresinde {control} tıklansın mı?{typed}")
+        }
+        _ => format!("\"{window}\": {}{typed} yapılsın mı?", describe(step)),
+    }
+}
+
+/// The control `step` would press, when its name is reason to ask.
+fn risk(step: &Step, item: Option<&Item>, uia: &Uia) -> Option<String> {
+    let (x, y) = point(step)?;
+    uia.risk(x, y, item)
 }
 
 /// The controls of the window in front; none of one that is never touched.
@@ -604,7 +661,8 @@ fn refused(why: &str) -> String {
     format!("invalid answer ({why}); choose a different action")
 }
 
-/// Starts the app the model named, once resolved to an allowed one and approved; returns the
+/// Starts the app the model named, once resolved to an allowed one and, unless it is one of the few
+/// built-in ones, approved; returns the
 /// screen right before it, or `None` when the user took over or changed the goal and nothing was
 /// started.
 fn open(
@@ -617,14 +675,16 @@ fn open(
     if overlay.paused() {
         return Ok(None);
     }
-    let asking = Instant::now();
-    let yes = host.approve(&app.question());
-    course.asked += asking.elapsed();
-    if overlay.stopped() {
-        return Err(stopped());
-    }
-    if !yes {
-        return Err(End::Stopped("onay verilmedi".into()));
+    if !app.built_in {
+        let asking = Instant::now();
+        let yes = host.approve(&app.question());
+        course.asked += asking.elapsed();
+        if overlay.stopped() {
+            return Err(stopped());
+        }
+        if !yes {
+            return Err(End::Stopped("onay verilmedi".into()));
+        }
     }
     let before = Signature::of(&screen::capture().map_err(End::Failed)?);
     match decide(Now {
@@ -688,7 +748,7 @@ fn ask(
 }
 
 /// The step as the user reads it: with what is clicked by name where it has one.
-/// The approval's question does not use that name, as another app chose it.
+/// Another app chose that name, so an approval shows it only where it adds a question.
 fn shown(step: &Step, label: Option<&str>) -> String {
     match (step, label) {
         (Step::Click { .. }, Some(label)) => match label.chars().last() {
@@ -862,22 +922,77 @@ mod tests {
         let mut b = a;
         b.hwnd = HWND(1 as _);
         let (click, text) = (Step::Click { x: 1, y: 2 }, Step::Type("merhaba".into()));
-        let enter = Step::Key(crate::action::combo_of("enter").unwrap());
+        let key = |name| Step::Key(crate::action::combo_of(name).unwrap());
         let mut course = Course::default();
-        course.sent(&text, a);
+        course.sent(&text, a, false);
         assert_eq!(course.typed_in(a), Some("merhaba"));
         assert_eq!(course.typed_in(b), None, "Enter there does not act on it");
-        course.sent(&click, a);
-        assert_eq!(
-            course.typed_in(a),
-            Some("merhaba"),
-            "a click does not show it"
-        );
-        course.sent(&enter, a);
+        for unasked in [&click, &key("tab")] {
+            course.sent(unasked, a, false);
+            assert_eq!(course.typed_in(a), Some("merhaba"), "{unasked:?}");
+        }
+        course.sent(&Step::Type("dünya".into()), a, false);
+        assert_eq!(course.typed_in(a), Some("merhaba · dünya"));
+        course.sent(&key("enter"), a, true);
         assert_eq!(course.typed_in(a), None, "the key's question showed it");
-        course.sent(&text, a);
-        course.sent(&click, b);
+        course.sent(&text, a, false);
+        course.sent(&click, b, false);
         assert_eq!((course.typed_in(a), course.typed_in(b)), (None, None));
+        for _ in 0..9 {
+            course.sent(&Step::Type("ş".repeat(200)), a, false);
+        }
+        assert_eq!(course.typed_in(a).unwrap().chars().count(), 2 * MAX_TYPED);
+    }
+
+    #[test]
+    fn what_is_asked_follows_fixed_rules() {
+        let key = |name| Step::Key(crate::action::combo_of(name).unwrap());
+        let click = || Step::Click { x: 1, y: 2 };
+        let scroll = Step::Scroll {
+            x: 1,
+            y: 2,
+            notches: -3,
+        };
+        // (step, in an approved window, in any other)
+        for (step, approved, other) in [
+            (click(), Consent::Free, Consent::Window),
+            (Step::Type("a".into()), Consent::Free, Consent::Step),
+            (scroll, Consent::Free, Consent::Step),
+            (key("tab"), Consent::Free, Consent::Step),
+            (key("pagedown"), Consent::Free, Consent::Step),
+            (key("shift+tab"), Consent::Step, Consent::Step),
+            (key("enter"), Consent::Step, Consent::Step),
+            (key("space"), Consent::Step, Consent::Step),
+            (key("delete"), Consent::Step, Consent::Step),
+            (key("backspace"), Consent::Step, Consent::Step),
+            (key("ctrl+s"), Consent::Step, Consent::Step),
+            (key("f5"), Consent::Step, Consent::Step),
+        ] {
+            assert_eq!(consent(&step, true, false), approved, "{step:?}");
+            assert_eq!(consent(&step, false, false), other, "{step:?}");
+        }
+        for approved in [true, false] {
+            assert_eq!(consent(&click(), approved, true), Consent::Control);
+        }
+    }
+
+    #[test]
+    fn a_question_names_the_control_and_shows_what_was_typed() {
+        let click = Step::Click { x: 1, y: 2 };
+        let ask = |consent, step: &Step, risk| question(&consent, step, "Posta", risk, Some("a"));
+        assert_eq!(
+            ask(Consent::Control, &click, Some("\"Gönder\" düğmesi")),
+            "\"Posta\" penceresinde \"Gönder\" düğmesi tıklansın mı? (yazılan: \"a\")"
+        );
+        assert_eq!(
+            ask(Consent::Window, &click, None),
+            "\"Posta\" penceresine tıklayıp yazsın mı? Bu pencere için bir daha sorulmaz."
+        );
+        let enter = Step::Key(crate::action::combo_of("enter").unwrap());
+        assert_eq!(
+            ask(Consent::Step, &enter, None),
+            "\"Posta\": tuşa bas enter (yazılan: \"a\") yapılsın mı?"
+        );
     }
 
     #[test]

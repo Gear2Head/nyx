@@ -82,6 +82,14 @@ pub struct Combo {
     pub key: u16,
 }
 
+impl Combo {
+    /// Whether it only moves the focus, the caret or the view: Tab, the arrows, Home, End and the
+    /// page keys, with nothing held.
+    pub fn moves(&self) -> bool {
+        self.modifiers.is_empty() && matches!(self.key, 0x09 | 0x21..=0x28)
+    }
+}
+
 /// A checked action, in screen pixels of the primary monitor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
@@ -508,6 +516,20 @@ mod tests {
             ),
             Ok(Step::Fail("düğme yok [31m".into()))
         );
+    }
+
+    #[test]
+    fn only_plain_navigation_keys_move() {
+        let moves = |name: &str| combo_of(name).unwrap().moves();
+        for key in [
+            "tab", "up", "down", "left", "right", "home", "end", "pageup", "pagedown",
+        ] {
+            assert!(moves(key), "{key}");
+            assert!(!moves(&format!("shift+{key}")), "shift+{key}");
+        }
+        for key in ["enter", "space", "delete", "backspace", "f5", "a", "1"] {
+            assert!(!moves(key), "{key}");
+        }
     }
 
     #[test]
