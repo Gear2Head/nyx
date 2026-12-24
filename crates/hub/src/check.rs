@@ -95,7 +95,9 @@ pub struct Shown {
 enum Hotkey {
     Ours,
     Taken,
-    /// What it belongs to is off or does not run.
+    /// What it belongs to is on but could not start.
+    Dead,
+    /// What it belongs to is off, or its own row says why it does not run.
     Off,
 }
 
@@ -106,6 +108,7 @@ struct Here {
     /// Since the microphone's last frame and its last sound.
     heard: (Option<Duration>, Option<Duration>),
     whisper_loaded: bool,
+    whisper_failed: bool,
     agent_loaded: bool,
     speak: bool,
     speaker: bool,
@@ -135,6 +138,10 @@ struct There {
     agent: bool,
     /// The VRAM the agent's model needs, when its files are there.
     agent_needs: Option<u64>,
+    /// llama-server, which the agent shares with the talk and command models.
+    server: bool,
+    /// NVIDIA's driver is there, without which Whisper and the agent do not run.
+    cuda: bool,
     free: Option<u64>,
     online: Option<bool>,
 }
@@ -148,11 +155,15 @@ fn here() -> Here {
         (true, true) => Hotkey::Taken,
         (true, false) => Hotkey::Ours,
     };
-    let clip_key = |name| key(clip.listening, clip.taken.contains(&name));
+    let clip_key = |name| match (clip.on, clip.listening) {
+        (true, false) => Hotkey::Dead,
+        (on, _) => key(on, clip.taken.contains(&name)),
+    };
     Here {
         ears,
         heard: nyx_voice::mic_heard(),
         whisper_loaded: nyx_voice::whisper_loaded(),
+        whisper_failed: nyx_voice::whisper_failed(),
         agent_loaded: screen::loaded(),
         speak: speech::enabled(),
         speaker: speech::able(),
@@ -192,7 +203,9 @@ fn there(voice: &str) -> There {
             .ok()
             .map(|paths| nyx_tts::voices(&paths).iter().any(|v| v.id == voice)),
         agent: screen::program().is_ok_and(|exe| exe.is_file()),
-        agent_needs: models.filter(|_| server).and_then(|m| agent_needs(&m)),
+        agent_needs: models.and_then(|m| agent_needs(&m)),
+        server,
+        cuda: win::cuda(),
         free: nyx_voice::free_vram(),
         online: system::online(),
     }
@@ -230,7 +243,7 @@ fn row(name: &'static str, state: State, line: impl Into<String>, fix: Option<Fi
 fn rows(here: &Here, there: &There) -> Vec<Row> {
     vec![
         microphone(here, there),
-        listening(here),
+        listening(here, there),
         recognition(here, there),
         graphics(here, there),
         speaking(here, there),
@@ -248,16 +261,20 @@ fn microphone(here: &Here, there: &There) -> Row {
     use State::*;
     let recent = |at: Option<Duration>| at.is_some_and(|ago| ago < RECENT);
     let (frame, sound) = here.heard;
-    let (state, line, fix) = if there.allowed == Some(false) {
+    let (state, line, fix) = if here.ears.ear == Ear::Off {
+        (Off, "Sesli komut kapalı, denenmedi.", None)
+    } else if there.allowed == Some(false) {
         (
             Broken,
             "Windows mikrofon kullanımına izin vermiyor.",
             Some(Fix::Privacy),
         )
     } else if there.microphone == Some(false) {
-        (Broken, "Takılı ya da açık bir mikrofon yok.", None)
-    } else if here.ears.ear == Ear::Off {
-        (Off, "Sesli komut kapalı, ses denenmedi.", None)
+        (
+            Broken,
+            "Takılı ya da açık bir mikrofon yok; bir tane tak, sonra yeniden bak.",
+            None,
+        )
     } else if here.ears.ear != Ear::Ready {
         (Care, "Ses motoru çalışmıyor, ses denenemedi.", None)
     } else if recent(sound) {
@@ -284,7 +301,7 @@ fn microphone(here: &Here, there: &There) -> Row {
     row(MICROPHONE, state, line, fix)
 }
 
-fn listening(here: &Here) -> Row {
+fn listening(here: &Here, there: &There) -> Row {
     use State::*;
     let Ears { ear, faults, .. } = here.ears;
     let (state, line, fix) = match ear {
@@ -305,6 +322,11 @@ fn listening(here: &Here) -> Row {
         Ear::Starting => (
             Care,
             "Ses motoru daha açılıyor; birazdan yeniden bak.",
+            None,
+        ),
+        Ear::Ready if microphone(here, there).state == Broken => (
+            Broken,
+            "Mikrofon çalışmadığı için seni duyamaz; Mikrofon satırına bak.",
             None,
         ),
         Ear::Ready if faults.wake => (
@@ -348,17 +370,33 @@ fn recognition(here: &Here, there: &There) -> Row {
     } else if here.ears.ear != Ear::Ready {
         (
             Care,
-            "Modeller yerinde ama ses motoru çalışmıyor.".to_owned(),
+            "Modeller yerinde ama ses motoru çalışmıyor; Dinleme satırına bak.".to_owned(),
             None,
         )
+    } else if !there.cuda {
+        let line = format!("Whisper NVIDIA ekran kartı ve sürücüsü ister; şimdi {spare} tanıyor.");
+        (Care, line, None)
+    } else if here.whisper_failed {
+        let line = format!(
+            "Whisper son denemede çalışmadı; şimdi {spare} tanıyor. Sürerse Nyx'i yeniden başlat."
+        );
+        (Care, line, None)
     } else if !here.ears.gpu {
         let line = format!("Oyun ya da tam ekran açık; şimdi {spare} tanıyor.");
         (Good, line, None)
     } else if no_room(here, there) {
-        let line = format!("Ekran kartında yer yok; şimdi {spare} tanıyor.");
+        let line = format!(
+            "Ekran kartında yer az; şimdi {spare} tanıyor. Bir oyunu ya da programı kapat."
+        );
         (Care, line, None)
-    } else {
+    } else if here.whisper_loaded {
         (Good, "Whisper, ekran kartında.".to_owned(), None)
+    } else {
+        (
+            Good,
+            "Whisper hazır; ilk komutta yüklenir.".to_owned(),
+            None,
+        )
     };
     row(NAME, state, line, fix)
 }
@@ -367,31 +405,50 @@ fn graphics(here: &Here, there: &There) -> Row {
     use State::*;
     const NAME: &str = "Ekran kartı";
     let whisper = here.ears.ear != Ear::Off && there.files.is_some_and(|f| f.whisper);
-    let agent = there.agent_needs.filter(|_| there.agent);
+    let agent = there.agent_needs.filter(|_| there.agent && there.server);
     if !whisper && agent.is_none() {
         return row(NAME, Off, "Onu kullanacak bir model açık değil.", None);
     }
+    if !there.cuda {
+        let line = "NVIDIA sürücüsü yok; Whisper ve ekran ajanı onsuz çalışmaz. Kartın NVIDIA ise sürücüsünü kur.";
+        return row(NAME, Care, line, None);
+    }
+    let whisper_said = match (whisper, here.whisper_loaded) {
+        (false, _) => None,
+        (true, true) => Some("Whisper yüklü"),
+        (true, false) => Some("Whisper'a yer var"),
+    };
+    let agent_said = agent.map(|_| {
+        if here.agent_loaded {
+            "ekran ajanı açık"
+        } else {
+            "ekran ajanına yer var"
+        }
+    });
+    let said: Vec<_> = whisper_said.into_iter().chain(agent_said).collect();
+    let said = command::sentence(&said.join(", "));
+    if (!whisper || here.whisper_loaded) && (agent.is_none() || here.agent_loaded) {
+        return row(NAME, Good, said, None);
+    }
     let Some(free) = there.free else {
-        return row(NAME, Care, "Boş belleği okunamadı.", None);
+        let line = "Boş belleği okunamadı; ekran kartının sürücüsünü güncelle.";
+        return row(NAME, Care, line, None);
     };
     let room = gigabytes(free);
     if whisper && no_room(here, there) {
         let needs = gigabytes(WHISPER_VRAM);
-        let line = format!("{room} boş, Whisper {needs} ister; oyun ya da başka program kapat.");
+        let line =
+            format!("Yaklaşık {room} boş, Whisper {needs} ister; bir oyunu ya da programı kapat.");
         return row(NAME, Care, line, None);
     }
     if let Some(needs) = agent.filter(|needs| !here.agent_loaded && free < *needs) {
         let needs = gigabytes(needs);
-        let line =
-            format!("{room} boş, ekran ajanı {needs} ister; oyun ya da başka program kapat.");
+        let line = format!(
+            "Yaklaşık {room} boş, ekran ajanı {needs} ister; bir oyunu ya da programı kapat."
+        );
         return row(NAME, Care, line, None);
     }
-    let line = match (whisper, agent) {
-        (true, Some(_)) => format!("{room} boş; Whisper'a da ekran ajanına da yeter."),
-        (true, None) => format!("{room} boş; Whisper'a yeter."),
-        _ => format!("{room} boş; ekran ajanına yeter."),
-    };
-    row(NAME, Good, line, None)
+    row(NAME, Good, format!("{said} Yaklaşık {room} boş."), None)
 }
 
 fn speaking(here: &Here, there: &There) -> Row {
@@ -451,17 +508,25 @@ fn thinking(here: &Here, there: &There) -> Row {
 
 fn agent(there: &There) -> Row {
     use State::*;
-    let (state, line) = if !there.agent {
-        (Broken, "nyxfall.exe, Nyx'in yanında yok.")
-    } else if there.agent_needs.is_none() {
+    // Few have its model, which only a command of its own fetches, so without it the agent is off.
+    let (state, line, fix) = if there.agent_needs.is_none() {
+        (
+            Off,
+            "Modeli kurulu değil ve Nyx onu kendisi indirmez; öbür komutlar onsuz çalışır.",
+            None,
+        )
+    } else if !there.agent {
+        (Broken, "Programı eksik; Nyx'i yeniden kur.", None)
+    } else if !there.server {
         (
             Broken,
-            "Modeli eksik; \"nyxfall --download\" komutu indirir.",
+            "Modeli yerinde ama onu çalıştıran program eksik.",
+            Some(Fix::Download),
         )
     } else {
-        (Good, "Program ve modeli yerinde.")
+        (Good, "Program ve modeli yerinde.", None)
     };
-    row("Ekran ajanı", state, line, None)
+    row("Ekran ajanı", state, line, fix)
 }
 
 fn hotkeys(here: &Here) -> Row {
@@ -470,23 +535,30 @@ fn hotkeys(here: &Here) -> Row {
         let found = here.keys.iter().filter(|(_, key)| *key == state);
         found.map(|(name, _)| *name).collect::<Vec<_>>().join(", ")
     };
-    let (taken, off) = (names(Hotkey::Taken), names(Hotkey::Off));
-    let idle = if off.is_empty() {
-        String::new()
-    } else {
-        format!(" Kullanımda değil: {off}.")
+    let (taken, dead, off) = (
+        names(Hotkey::Taken),
+        names(Hotkey::Dead),
+        names(Hotkey::Off),
+    );
+    let (state, mut said) = match (taken.is_empty(), dead.is_empty()) {
+        (true, true) if off.is_empty() => (Good, vec!["Hepsi Nyx'te.".to_owned()]),
+        (true, true) => (Good, vec!["Açık olanlar Nyx'te.".to_owned()]),
+        _ => (Care, Vec::new()),
     };
-    if taken.is_empty() {
-        let line = if off.is_empty() {
-            "Hepsi Nyx'te.".to_owned()
-        } else {
-            format!("Açık olanlar Nyx'te.{idle}")
-        };
-        row("Kısayollar", Good, line, None)
-    } else {
-        let line = format!("Başka program kullanıyor: {taken}.{idle}");
-        row("Kısayollar", Care, line, None)
+    if !taken.is_empty() {
+        said.push(format!(
+            "Başka program kullanıyor: {taken}; o programı kapat ya da kısayolunu değiştir."
+        ));
     }
+    if !dead.is_empty() {
+        said.push(format!(
+            "Pano başlayamadı: {dead}; Pano sayfasından kapatıp aç."
+        ));
+    }
+    if !off.is_empty() {
+        said.push(format!("Kullanımda değil: {off}."));
+    }
+    row("Kısayollar", state, said.join(" "), None)
 }
 
 fn island_row(here: &Here) -> Row {
@@ -500,7 +572,7 @@ fn island_row(here: &Here) -> Row {
         ),
         (true, false) => (
             Care,
-            "Açık, ama son onayda düğmesi korunamadı; onaylar yalnız iptal edilebilir.",
+            "Açık, ama son onayda düğmesi korunamadı, yalnız iptal edilebildi; sürerse Nyx'i yeniden başlat.",
             None,
         ),
         (true, true) => (Good, "Açık; onaylar orada sorulur.", None),
@@ -589,13 +661,8 @@ fn report(rows: &[Row]) -> String {
 
 /// What Nyx lacks to work as it is set up, for the bar; empty when nothing is missing.
 fn lacks(rows: &[Row]) -> String {
-    // Without spoken commands no microphone is needed.
-    let listens = rows
-        .iter()
-        .any(|row| row.name == LISTENING && row.state != State::Off);
     let missing = rows.iter().filter(|row| {
-        row.state == State::Broken
-            && (row.fix == Some(Fix::Download) || (row.name == MICROPHONE && listens))
+        row.state == State::Broken && (row.fix == Some(Fix::Download) || row.name == MICROPHONE)
     });
     let names: Vec<_> = missing.map(|row| row.name).take(NAMED).collect();
     if names.is_empty() {
@@ -792,6 +859,7 @@ mod tests {
             },
             heard: (Some(Duration::ZERO), Some(Duration::from_secs(1))),
             whisper_loaded: false,
+            whisper_failed: false,
             agent_loaded: false,
             speak: true,
             speaker: true,
@@ -825,6 +893,8 @@ mod tests {
             voice: Some(true),
             agent: true,
             agent_needs: Some(4 * GB),
+            server: true,
+            cuda: true,
             free: Some(7 * GB),
             online: Some(true),
         };
@@ -888,16 +958,60 @@ mod tests {
             here.ears.faults.mic = mic;
             assert_eq!(state(&here, &there, MICROPHONE).0, expected, "{heard:?}");
         }
-        here.ears.ear = Ear::Off;
-        assert_eq!(state(&here, &there, MICROPHONE).0, State::Off);
+        assert_eq!(state(&here, &there, LISTENING).0, State::Good);
+        here.ears.faults.mic = true;
+        assert_eq!(state(&here, &there, LISTENING).0, State::Broken);
         there.microphone = Some(false);
         assert_eq!(state(&here, &there, MICROPHONE).0, State::Broken);
+        assert_eq!(state(&here, &there, LISTENING).0, State::Broken);
         there.allowed = Some(false);
         let denied = microphone(&here, &there);
         assert_eq!(
             (denied.state, denied.fix),
             (State::Broken, Some(Fix::Privacy))
         );
+        // Nobody listens, so nothing is wrong with it.
+        here.ears.ear = Ear::Off;
+        assert_eq!(state(&here, &there, MICROPHONE).0, State::Off);
+        assert_eq!(state(&here, &there, LISTENING).0, State::Off);
+    }
+
+    #[test]
+    fn whisper_is_good_only_while_it_works() {
+        let (mut here, mut there) = well();
+        const NAME: &str = "Konuşma tanıma";
+        assert_eq!(
+            state(&here, &there, NAME),
+            (State::Good, "Whisper hazır; ilk komutta yüklenir.".into())
+        );
+        here.whisper_failed = true;
+        let (failed, line) = state(&here, &there, NAME);
+        assert_eq!(failed, State::Care);
+        assert!(line.contains("şimdi seda tanıyor"), "{line}");
+        here.whisper_failed = false;
+        there.cuda = false;
+        there.files = Some(Files {
+            seda: false,
+            ..there.files.unwrap()
+        });
+        let (without, line) = state(&here, &there, NAME);
+        assert_eq!(without, State::Care);
+        assert!(line.contains("şimdi Vosk tanıyor"), "{line}");
+        assert_eq!(state(&here, &there, "Ekran kartı").0, State::Care);
+    }
+
+    #[test]
+    fn the_screen_agent_is_off_until_its_model_is_there() {
+        let (here, mut there) = well();
+        let row = |there: &There| (agent(there).state, agent(there).fix);
+        assert_eq!(row(&there), (State::Good, None));
+        there.server = false;
+        assert_eq!(row(&there), (State::Broken, Some(Fix::Download)));
+        there.agent = false;
+        assert_eq!(row(&there), (State::Broken, None));
+        there.agent_needs = None;
+        assert_eq!(row(&there), (State::Off, None));
+        assert!(!summary(&rows(&here, &there)).contains("Ekran ajanı"));
     }
 
     #[test]
@@ -910,9 +1024,16 @@ mod tests {
         assert_eq!(state(&here, &there, "Konuşma tanıma").0, State::Good);
         let (short, line) = state(&here, &there, "Ekran kartı");
         assert_eq!(short, State::Care);
-        assert!(line.contains("1,0 GB boş, ekran ajanı 4,0 GB"), "{line}");
+        assert!(
+            line.contains("Yaklaşık 1,0 GB boş, ekran ajanı 4,0 GB"),
+            "{line}"
+        );
         here.agent_loaded = true;
-        assert_eq!(state(&here, &there, "Ekran kartı").0, State::Good);
+        there.free = None;
+        assert_eq!(
+            state(&here, &there, "Ekran kartı"),
+            (State::Good, "Whisper yüklü, ekran ajanı açık.".into())
+        );
         there.agent_needs = None;
         there.files = Some(Files::default());
         assert_eq!(state(&here, &there, "Ekran kartı").0, State::Off);
@@ -927,8 +1048,12 @@ mod tests {
         assert_eq!(state, State::Care);
         assert_eq!(
             line,
-            "Başka program kullanıyor: Win+Alt+V. Kullanımda değil: Win+Alt+I."
+            "Başka program kullanıyor: Win+Alt+V; o programı kapat ya da kısayolunu değiştir. Kullanımda değil: Win+Alt+I."
         );
+        here.keys[1].1 = Hotkey::Dead;
+        let (state, line) = self::state(&here, &there, "Kısayollar");
+        assert_eq!(state, State::Care);
+        assert!(line.contains("Pano başlayamadı: Win+Alt+V"), "{line}");
     }
 
     #[test]
@@ -938,11 +1063,11 @@ mod tests {
         there.files = Some(Files::default());
         there.brain = false;
         there.online = Some(false);
-        there.agent = false;
+        there.agent_needs = None;
         let all = rows(&here, &there);
         assert_eq!(
             summary(&all),
-            "Çalışmayan: Dinleme, Konuşma tanıma, Yapay zekâ; 3 sorun daha var."
+            "Çalışmayan: Dinleme, Konuşma tanıma, Yapay zekâ; 2 sorun daha var."
         );
         assert_eq!(
             lacks(&all),

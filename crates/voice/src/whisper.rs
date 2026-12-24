@@ -108,11 +108,31 @@ pub struct Transcript {
     pub confidence: f32,
 }
 
-/// Whether the server is up or loading; the free VRAM no longer counts what it takes.
-static LOADED: AtomicBool = AtomicBool::new(false);
+/// How the engine's server fares, for the hub's self-check.
+struct Health {
+    loaded: AtomicBool,
+    failed: AtomicBool,
+}
 
+impl Health {
+    const fn new() -> Self {
+        Self {
+            loaded: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+        }
+    }
+}
+
+static HEALTH: Health = Health::new();
+
+/// Whether the server is up or loading; the free VRAM no longer counts what it takes.
 pub fn loaded() -> bool {
-    LOADED.load(Ordering::Relaxed)
+    HEALTH.loaded.load(Ordering::Relaxed)
+}
+
+/// Whether the last start or request failed, or the server died, and nothing was answered since.
+pub fn failed() -> bool {
+    HEALTH.failed.load(Ordering::Relaxed)
 }
 
 pub(crate) struct Running {
@@ -138,10 +158,14 @@ pub struct Server {
     limit: fn(usize) -> Duration,
     /// Whether the run's own process listens on its port; tests stand in their fake server's.
     owns_port: fn(&Running) -> bool,
+    /// Tests watch their own.
+    health: &'static Health,
 }
 
 impl Server {
     pub fn new(paths: Paths, gpu: bool, hint: NameHint) -> Self {
+        // A new engine may have better files.
+        HEALTH.failed.store(false, Ordering::Relaxed);
         Self {
             paths,
             gpu,
@@ -152,6 +176,7 @@ impl Server {
             late: false,
             limit: request_timeout,
             owns_port: |run| crate::llm::listens(run.port, run.child.id()),
+            health: &HEALTH,
         }
     }
 
@@ -172,8 +197,9 @@ impl Server {
         {
             return Ok(());
         }
-        self.running = Some(spawn(&self.paths.server, &self.paths.model)?);
-        LOADED.store(true, Ordering::Relaxed);
+        let started = spawn(&self.paths.server, &self.paths.model);
+        self.running = Some(started.inspect_err(|_| self.failed())?);
+        self.health.loaded.store(true, Ordering::Relaxed);
         Ok(())
     }
 
@@ -182,8 +208,19 @@ impl Server {
         self.running.is_some()
     }
 
+    fn failed(&self) {
+        self.health.failed.store(true, Ordering::Relaxed);
+    }
+
     /// Stops the server once it has been idle for `idle`.
     pub fn unload_after(&mut self, idle: Duration) {
+        // One that died is only told of; the next command finds it gone, reports it and rests.
+        if let Some(run) = &mut self.running
+            && matches!(run.child.try_wait(), Ok(Some(_)))
+        {
+            self.health.loaded.store(false, Ordering::Relaxed);
+            self.failed();
+        }
         if self.running.is_some() && self.last_used.elapsed() >= idle {
             self.stop();
         }
@@ -191,7 +228,7 @@ impl Server {
 
     pub fn stop(&mut self) {
         if let Some(mut run) = self.running.take() {
-            LOADED.store(false, Ordering::Relaxed);
+            self.health.loaded.store(false, Ordering::Relaxed);
             // Already exited is the only failure, and the job kills it on drop anyway.
             let _ = run.child.kill();
             let _ = run.child.wait();
@@ -205,6 +242,7 @@ impl Server {
         self.last_used = Instant::now();
         result.map_err(|failure| {
             self.stop();
+            self.failed();
             let first = matches!(failure, Failure::Timeout) && !mem::replace(&mut self.late, true);
             let rest = if first {
                 PAUSE_AFTER_TIMEOUT
@@ -238,6 +276,7 @@ impl Server {
         let body = post(run.port, "/inference", &multipart(pcm, &hint), limit)?;
         self.late = false;
         let transcript = parse(&body, &hint)?;
+        self.health.failed.store(false, Ordering::Relaxed);
         Ok((!transcript.text.is_empty()).then_some(transcript))
     }
 }
@@ -652,6 +691,8 @@ mod tests {
             NameHint::default(),
         );
         server.running = Some(running(port, child));
+        server.health = Box::leak(Box::new(Health::new()));
+        server.health.loaded.store(true, Ordering::Relaxed);
         // The fake server is this test's own listener.
         server.owns_port = |run| crate::llm::listens(run.port, std::process::id());
         server
@@ -758,6 +799,34 @@ mod tests {
             server.transcribe(&[0; 1600]),
             Err(VoiceError::ModelMissing(_)) | Ok(None)
         ));
+    }
+
+    #[test]
+    fn a_failure_is_known_until_whisper_answers_again() {
+        let health = |server: &Server| {
+            let read = |flag: &AtomicBool| flag.load(Ordering::Relaxed);
+            (read(&server.health.loaded), read(&server.health.failed))
+        };
+        let port = fake(vec![
+            OK,
+            ("500 Internal Server Error", r#"{"error":"boom"}"#),
+        ]);
+        let mut server = adopted(port, cmd("ping -n 30 127.0.0.1"));
+        assert_eq!(health(&server), (true, false));
+        assert!(server.transcribe(&[0; 1600]).is_err());
+        assert_eq!(health(&server), (false, true));
+        let port = fake(vec![OK, ("200 OK", r#"{"text":" Sesi kıs."}"#)]);
+        server.running = Some(running(port, cmd("ping -n 30 127.0.0.1")));
+        assert!(server.transcribe(&[0; 1600]).expect("answer").is_some());
+        assert_eq!(health(&server), (false, false));
+
+        // Dies with nothing asked of it.
+        let mut server = adopted(1, cmd("exit 3"));
+        let run = server.running.as_mut().expect("running");
+        run.child.wait().expect("exit");
+        server.unload_after(Duration::from_secs(3600));
+        assert_eq!(health(&server), (false, true));
+        assert!(server.running.is_some(), "the next command reports it");
     }
 
     #[test]

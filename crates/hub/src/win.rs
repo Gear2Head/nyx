@@ -110,6 +110,15 @@ const MICROPHONE_DESKTOP: PCWSTR = w!(
     "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone\\NonPackaged"
 );
 
+/// Whether NVIDIA's driver is installed, without which nothing of CUDA runs.
+pub fn cuda() -> bool {
+    std::env::var_os("SystemRoot").is_some_and(|root| {
+        std::path::Path::new(&root)
+            .join(r"System32\nvcuda.dll")
+            .is_file()
+    })
+}
+
 /// Whether Windows' privacy settings let desktop programs use the microphone; `None` when it
 /// cannot be read.
 pub fn microphone_allowed() -> Option<bool> {

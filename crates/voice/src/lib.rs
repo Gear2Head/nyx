@@ -38,7 +38,8 @@ pub use seda::Paths as SedaPaths;
 pub use silero::Paths as VadPaths;
 pub use wake::{Thresholds, WakeWord};
 pub use whisper::{
-    Paths as WhisperPaths, VRAM_NEEDED as WHISPER_VRAM, free_vram, loaded as whisper_loaded,
+    Paths as WhisperPaths, VRAM_NEEDED as WHISPER_VRAM, failed as whisper_failed, free_vram,
+    loaded as whisper_loaded,
 };
 
 /// 2.56 s of 20 ms frames between capture and recognition.
