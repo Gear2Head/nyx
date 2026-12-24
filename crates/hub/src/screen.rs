@@ -13,7 +13,7 @@
 use std::{
     cell::RefCell,
     io::{BufRead, BufReader, Read, Write},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -209,9 +209,9 @@ enum Stage {
     },
 }
 
-struct Proc {
+pub(crate) struct Proc {
     child: Child,
-    stdin: ChildStdin,
+    pub(crate) stdin: ChildStdin,
     /// Closing the job ends the child and its llama-server.
     job: Option<Job>,
 }
@@ -589,8 +589,8 @@ pub fn program() -> Result<std::path::PathBuf, String> {
     Ok(nyx.with_file_name("nyxfall.exe"))
 }
 
-/// Starts the child with its output read on a thread.
-fn spawn() -> Result<Proc, String> {
+/// Starts nyxfall.exe in `mode`, in a job of its own.
+pub(crate) fn child(mode: &str) -> Result<(Proc, ChildStdout), String> {
     crate::gate::pass("nyxfall")?;
     let exe = program()?;
     if !exe.is_file() {
@@ -598,7 +598,7 @@ fn spawn() -> Result<Proc, String> {
     }
     let mut command = Command::new(&exe);
     command
-        .args(["--nyx", "--owner", &std::process::id().to_string()])
+        .args([mode, "--owner", &std::process::id().to_string()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -608,6 +608,17 @@ fn spawn() -> Result<Proc, String> {
         let _ = child.kill();
         return Err("Ekran ajanı başlatılamadı.".into());
     };
+    let proc = Proc {
+        child,
+        stdin,
+        job: Some(job),
+    };
+    Ok((proc, stdout))
+}
+
+/// Starts the child with its output read on a thread.
+fn spawn() -> Result<Proc, String> {
+    let (proc, stdout) = child("--nyx")?;
     let generation = with(|s| {
         s.generation += 1;
         s.generation
@@ -615,18 +626,13 @@ fn spawn() -> Result<Proc, String> {
     let reader = thread::Builder::new()
         .name("nyx-screen".into())
         .spawn(move || read(stdout, generation));
-    let proc = Proc {
-        child,
-        stdin,
-        job: Some(job),
-    };
     reader.map_err(|_| "Ekran ajanı okunamadı.".to_owned())?;
     Ok(proc)
 }
 
 /// Reads the child's lines until it closes them or breaks a rule, and hands each to the UI
 /// thread. Lines are bounded in length and, per task, in number.
-fn read(stdout: std::process::ChildStdout, generation: u64) {
+fn read(stdout: ChildStdout, generation: u64) {
     let post = move |message: Message| {
         let _ = slint::invoke_from_event_loop(move || received(generation, message));
     };
