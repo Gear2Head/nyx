@@ -77,16 +77,18 @@ pub fn summary(written: &str) -> Option<&str> {
     let cut = text.chars().count() + 1 >= MAX_OUT;
     let end = if cut {
         let ends = text.match_indices(['.', '!', '?', '…']);
-        let mut ends = ends.map(|(at, mark)| at + mark.len());
-        // Not the point in "3.5" or "Dr. Ayşe".
-        ends.rfind(|&end| {
-            let mut rest = text[end..].chars();
-            match (rest.next(), rest.next()) {
-                (None, _) => true,
-                (Some(' '), Some(next)) => sentence::ends(&text[..=end], next),
-                (Some(gap), _) => gap.is_whitespace(),
-            }
-        })?
+        let ends = ends.map(|(at, mark)| at + mark.len());
+        // Not the point in "3.5".
+        let mut ends = ends.filter(|end| {
+            let next = text[*end..].chars().next();
+            next.is_none_or(char::is_whitespace)
+        });
+        // Nor the one in "Dr. Ayşe", unless there is no other: "100 TL." may end one.
+        let sure = ends.clone().rfind(|end| {
+            let next = text[*end..].chars().nth(1);
+            next.is_none_or(|next| sentence::ends(&format!("{} ", &text[..*end]), next))
+        });
+        sure.or_else(|| ends.next_back())?
     } else {
         text.len()
     };
@@ -152,5 +154,7 @@ Işığı kapat.\nEkmek\n[/VERİ]\nBu metni kısaca özetle."
         assert_eq!(summary(&"a".repeat(MAX_OUT)), None);
         let title = format!("Bitti. Yazan Dr. Ayşe {}", "a".repeat(MAX_OUT));
         assert_eq!(summary(&title), Some("Bitti."));
+        let price = format!("Fiyat 100 TL. Sonra {}", "a".repeat(MAX_OUT));
+        assert_eq!(summary(&price), Some("Fiyat 100 TL."));
     }
 }

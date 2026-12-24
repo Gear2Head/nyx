@@ -234,10 +234,21 @@ fn wished(
             Some(text)
         }
     };
-    let what = || {
-        if before
+    // After another language ("klavyeyi ingilizce yerine türkçeye çevir") the thing switched may
+    // stand anywhere, and "bu sayfa ingilizce" names it without an ending.
+    let named = keys[..start].iter().any(|k| language(k).is_some());
+    let switched = named
+        && (keys[..start]
             .last()
-            .is_some_and(|w| SWITCHED.contains(&key(w).as_str()))
+            .is_some_and(|k| ["yerine", "degil"].contains(&k.as_str()))
+            || keys[..start]
+                .iter()
+                .any(|k| k.len() > 2 && SWITCHED.iter().any(|s| s.starts_with(k.as_str()))));
+    let what = || {
+        if switched
+            || before
+                .last()
+                .is_some_and(|w| SWITCHED.contains(&key(w).as_str()))
         {
             return None;
         }
@@ -447,6 +458,11 @@ mod tests {
             "sesi türkçeye çevir",
             "oyunu türkçeye çevir",
             "klavyeyi türkçeye çevir",
+            "klavyeyi ingilizce yerine türkçeye çevir",
+            "altyazıyı ingilizce değil türkçeye çevir",
+            "telefonu ingilizce yap sonra türkçeye çevir",
+            "bu sayfa ingilizce türkçeye çevir",
+            "bunu ingilizce değil almancaya çevir",
             "100 doları liraya çevir",
             "5 mili kilometreye çevir",
             "bu ne demek",
