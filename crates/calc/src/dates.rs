@@ -519,14 +519,19 @@ fn between(items: &[Item], today: Date) -> Option<String> {
     if !HOW_LONG.contains(&question) && !(until_today && HOW_LONG_AGO.contains(&question)) {
         return None;
     }
-    // "20 Aralık ile bugün" goes either way, "1 Ocak'tan bugüne" only back. A year said only at the
-    // end is that of both: "3 Mart ile 10 Mayıs 2026" is the March before that May.
+    // "20 Aralık ile bugün" goes either way, "1 Ocak'tan bugüne" only back. Before a
+    // year said only at the end comes the last one: "3 Mart ile 10 Mayıs 2026" is that March.
     let from = match (first, second) {
         (Said::Day { year: None, .. } | Said::Feast(_), Said::Day { year: Some(_), .. }) => {
             let Some(to) = second.near(today, false) else {
                 return Some(missing(second));
             };
-            first.near(to, true)
+            match first {
+                // Beyond the known feasts the last of them need not be the one before `to`.
+                Said::Feast(_) => first.near(to, false).and_then(|_| first.near(to, true)),
+                // "1 Mayıs'tan 1 Mayıs 2027'ye" is a year, not nothing.
+                _ => first.near(Date::from_days(to.days() - 1), true),
+            }
         }
         _ if until_today && joined_by => first.nearest(today),
         _ => first.near(today, until_today),
@@ -699,7 +704,15 @@ mod tests {
                 "1 Ocak ile 23 Aralık arası 356 gün.",
             ),
             ("23 Aralık hangi gündü", "23 Aralık Çarşamba günü."),
-            // The year behind the second date is that of both.
+            // A year behind the second date only: the first is the last one before it.
+            (
+                "1 Ocak'tan 1 Ocak 2028'e kaç gün var",
+                "1 Ocak 2027 ile 1 Ocak 2028 arası 365 gün.",
+            ),
+            (
+                "Ramazan Bayramı ile 1 Ocak 2040 arası kaç gün",
+                "Sorduğun Ramazan Bayramı'nın tarihini bilmiyorum.",
+            ),
             (
                 "3 Mart ile 10 Mayıs 2026 arası kaç gün",
                 "3 Mart ile 10 Mayıs arası 68 gün.",
