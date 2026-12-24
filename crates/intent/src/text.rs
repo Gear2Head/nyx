@@ -121,7 +121,16 @@ const CASE: &[&str] = &[
     "ini", "unu", "ünü", "si", "sı", "su", "sü", "ları", "leri", "lar", "ler",
 ];
 const NEG_WORDS: &[&str] = &[
-    "sakin", "degil", "asla", "hayir", "etme", "etmeyin", "etmesene",
+    "sakin",
+    "degil",
+    "asla",
+    "hayir",
+    "etme",
+    "etmeyin",
+    "etmesene",
+    "istemiyorum",
+    "istemiyoruz",
+    "istemem",
 ];
 
 /// Endings a name takes besides [`CASE`]: whose it is, what it is like, a question and "is".
@@ -348,9 +357,38 @@ pub fn collapse(s: &str) -> String {
     o
 }
 
+/// Words that forbid whatever follows: "sakın modu kapat".
+pub fn forbids(folded: &str) -> bool {
+    ["sakin", "asla"].contains(&folded)
+}
+
+/// The verb of a folded word that tells or asks what took place: "kapattin" is "kapat".
+pub fn past(folded: &str) -> Option<&str> {
+    // Six, seven and "own" only look like one.
+    if ["alti", "yedi", "kendi"].contains(&folded) {
+        return None;
+    }
+    ["", "m", "n", "k", "niz", "nuz", "lar", "ler"]
+        .iter()
+        .find_map(|who| {
+            let did = folded.strip_suffix(who)?;
+            ["di", "du", "ti", "tu"]
+                .iter()
+                .find_map(|end| did.strip_suffix(end))
+        })
+        .filter(|verb| verb.len() > 1)
+}
+
 /// Matching key of one raw word; empty for filler words.
 pub fn key_token(raw: &str) -> String {
     let f = fold_str(raw);
+    // The stem would make "yarı" of "tomorrow", and take "sana" off the numbers as off "açsana".
+    match f.as_str() {
+        "yarin" => return f,
+        "seksene" => return "seksen".into(),
+        "doksana" => return "doksan".into(),
+        _ => {}
+    }
     if STOP.contains(&collapse(&f).as_str()) {
         return String::new();
     }
