@@ -663,11 +663,13 @@ fn question(
     }
 }
 
-/// The control a click would press, when there is reason to ask, or the one that typing goes to.
+/// The control a click would press, when there is reason to ask, or the one with the focus, which
+/// typing and any key but a mere move act on.
 fn target(step: &Step, item: Option<&Item>, uia: &Uia) -> Option<Target> {
     match step {
         Step::Click { x, y } => uia.risk(*x, *y, item),
         Step::Type(_) => Some(uia.focus()),
+        Step::Key(combo) if !combo.moves() => Some(uia.focus()),
         _ => None,
     }
 }
@@ -938,11 +940,17 @@ fn shown(step: &Step, label: Option<&str>) -> String {
     }
 }
 
+/// "ctrl+s" as "Ctrl+S".
+fn key_name(name: &str) -> String {
+    let part = |part: &str| part[..1].to_ascii_uppercase() + &part[1..];
+    name.split('+').map(part).collect::<Vec<_>>().join("+")
+}
+
 fn describe(step: &Step) -> String {
     match step {
         Step::Click { x, y } => format!("tıkla ({x}, {y})"),
         Step::Type(text) => format!("yaz \"{text}\""),
-        Step::Key(combo) => format!("tuşa bas {}", combo.name),
+        Step::Key(combo) => format!("{} tuşuna bas", key_name(&combo.name)),
         Step::Scroll { notches, .. } => format!("kaydır {notches}"),
         Step::Open(name) => format!("aç: {name}"),
         Step::Point { x, y, .. } => format!("göster ({x}, {y})"),
@@ -1232,7 +1240,19 @@ mod tests {
         let enter = Step::Key(crate::action::combo_of("enter").unwrap());
         assert_eq!(
             ask(Consent::Step, &enter, None),
-            "\"Posta\": tuşa bas enter (yazılan: \"a\") yapılsın mı?"
+            "\"Posta\": Enter tuşuna bas (yazılan: \"a\") yapılsın mı?"
+        );
+        let key = |name, focus| {
+            let step = Step::Key(crate::action::combo_of(name).unwrap());
+            question(&Consent::Step, &step, "Posta", Some(focus), None)
+        };
+        assert_eq!(
+            key("space", "\"Sil\" düğmesi"),
+            "\"Posta\": Space tuşuna bas (odak: \"Sil\" düğmesi) yapılsın mı?"
+        );
+        assert_eq!(
+            key("ctrl+s", "okunamadı"),
+            "\"Posta\": Ctrl+S tuşuna bas (odak: okunamadı) yapılsın mı?"
         );
     }
 

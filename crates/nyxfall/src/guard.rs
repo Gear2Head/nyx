@@ -162,6 +162,8 @@ const POLITE: &[&str] = &["in", "iniz", "un", "unuz", "yin", "yiniz", "yun", "yu
 const UNREADABLE: &str = "adı okunamayan bir öğe";
 /// The same for one that has neither a name nor a help text.
 const UNNAMED: &str = "adsız bir öğe";
+/// What a question says in place of the focused control when the focus cannot be read.
+const NO_FOCUS: &str = "okunamadı";
 /// The longest the cursor takes to its target, in this many moves.
 pub const GLIDE: Duration = Duration::from_millis(160);
 const GLIDE_MOVES: usize = 9;
@@ -384,10 +386,10 @@ pub struct Target {
 }
 
 impl Target {
-    fn unreadable() -> Self {
+    fn unreadable(label: &str) -> Self {
         Self {
             element: None,
-            label: Some(UNREADABLE.into()),
+            label: Some(label.into()),
             editable: false,
         }
     }
@@ -705,12 +707,14 @@ impl Uia {
             });
         }
         let at = self.lister.risk_at(x, y);
-        at.unwrap_or_else(|_| Some(Target::unreadable()))
+        at.unwrap_or_else(|_| Some(Target::unreadable(UNREADABLE)))
     }
 
     /// What has the keyboard focus.
     pub fn focus(&self) -> Target {
-        self.lister.focus().unwrap_or_else(|_| Target::unreadable())
+        self.lister
+            .focus()
+            .unwrap_or_else(|_| Target::unreadable(NO_FOCUS))
     }
 
     /// Whether a step still acts on what it was decided on or approved for.
@@ -1260,6 +1264,8 @@ mod tests {
         other.label.clone_from(&listed.label);
         assert!(!uia.same(Some(&listed), Some(&other)));
         assert!(!uia.same(Some(&listed), None) && uia.same(None, None));
+        let unknown = Target::unreadable(NO_FOCUS);
+        assert!(!unknown.editable && !uia.same(Some(&unknown), Some(&listed)));
         // The row below holds the button without a name.
         let y = y + 40;
         if root_at(x, y) == Some(window) {
