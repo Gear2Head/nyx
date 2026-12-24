@@ -70,14 +70,15 @@ pub trait Host {
 }
 
 /// The course of a run: what the model is told of it, how often the user changed it, the window
-/// approved for clicks and typing, and the text typed since the last approval that showed it, with
-/// its window.
+/// approved for clicks and typing, the text typed since the last approval that showed it, with its
+/// window, and how long the user took to answer.
 #[derive(Default)]
 struct Course {
     history: Vec<String>,
     said: usize,
     target: Option<guard::Win>,
     typed: Option<(guard::Win, String)>,
+    asked: Duration,
 }
 
 impl Course {
@@ -166,7 +167,6 @@ pub fn run(
     host: &mut dyn Host,
 ) -> End {
     let started = Instant::now();
-    let mut asked = Duration::ZERO;
     let mut paused = Duration::ZERO;
     let mut course = Course::default();
     // Steps taken, an invalid answer included.
@@ -187,7 +187,7 @@ pub fn run(
         }
         course.redirect(host);
         // Neither the user's answers nor the pauses count.
-        let active = started.elapsed().saturating_sub(asked + paused);
+        let active = started.elapsed().saturating_sub(course.asked + paused);
         if let Some(why) = LIMITS.exceeded(done, active) {
             return End::Stopped(why);
         }
@@ -252,141 +252,177 @@ pub fn run(
                 overlay.point(*x, *y, text.as_deref().unwrap_or_default());
                 return End::Done(Some(text.clone().unwrap_or_else(|| "Burada.".into())));
             }
-            Step::Open(name) => {
-                let before = match open(name, overlay, host, &mut course, &mut asked) {
-                    Ok(Some(before)) => before,
-                    Ok(None) => continue,
-                    Err(end) => return end,
-                };
-                let after = settle(Settling::after_open(before.clone()), overlay);
-                if overlay.stopped() {
-                    return stopped();
-                }
-                let note = outcome(model_note(&step, &frame), &before, after.as_ref());
-                course.history.push(note);
-                if after.is_some_and(|after| streak.stuck(&step, &before, &after)) {
-                    return stuck();
-                }
-                continue;
-            }
             _ => {}
         }
-        let window = place(&step)
-            .ok_or_else(|| "eylemin gideceği pencere yok".to_owned())
-            // Never a console (typed text there is a command) nor the starter's own windows.
-            .and_then(|window| guard::allowed(window, host.owner()).map(|()| window));
-        // The user took over: the step is dropped, whatever window is there now.
-        if overlay.paused() {
-            continue;
-        }
-        let window = match window {
-            Ok(window) => window,
-            Err(why) => return End::Stopped(why),
+        let decided = Decided {
+            step,
+            seen,
+            screen: frame.screen,
         };
-        // Only clicks and typing in the approved window go without asking.
-        let free =
-            matches!(step, Step::Click { .. } | Step::Type(_)) && course.target == Some(window);
-        if !free {
-            // Short, so the island's two lines hold it.
-            let question = match &step {
-                Step::Click { .. } => format!(
-                    "\"{}\" penceresine tıklayıp yazsın mı? Bu pencere için bir daha sorulmaz.",
-                    title(window.hwnd)
-                ),
-                // A key such as Enter acts on what was typed without asking; that text is shown.
-                other => {
-                    let typed = course
-                        .typed_in(window)
-                        .map_or_else(String::new, |t| format!(" (yazılan: \"{t}\")"));
-                    format!(
-                        "\"{}\": {}{typed} yapılsın mı?",
-                        title(window.hwnd),
-                        describe(other)
-                    )
-                }
-            };
-            let asking = Instant::now();
-            let yes = host.approve(&question);
-            asked += asking.elapsed();
-            if overlay.stopped() {
-                return stopped();
-            }
-            if !yes {
-                return End::Stopped("onay verilmedi".into());
-            }
-            if matches!(step, Step::Click { .. }) {
-                course.target = Some(window);
-            }
-        }
-        // An approval is a held button, still down as it comes.
-        let_go(overlay);
-        // The dialog took the keyboard focus; keys go back to the window they were meant for.
-        if !free && matches!(step, Step::Type(_) | Step::Key(_)) && !overlay.halted() {
-            guard::bring_to_front(window);
-        }
-        let checked = || {
-            guard::environment()?;
-            match &step {
-                Step::Click { x, y } | Step::Scroll { x, y, .. } => uia.no_password_at(*x, *y),
-                _ => uia.no_password_focused(),
-            }?;
-            // Still the same, live window that was approved or decided.
-            if place(&step) == Some(window) && guard::is_live(window) {
-                Ok(())
-            } else {
-                Err("eylemin penceresi değişti".to_owned())
-            }
+        let Effect { before, after } = match act(&decided, overlay, uia, host, &mut course) {
+            Ok(Some(effect)) => effect,
+            Ok(None) => continue,
+            Err(end) => return end,
         };
-        // Right before the input: the screen may have changed while asking. The slow checks come
-        // first, so what the user does during them still counts.
-        let mut last = || {
-            decide(Now {
-                checked: checked(),
-                redirected: course.redirect(host),
-                button: overlay::held(),
-                paused: overlay.paused(),
-                stopped: overlay.stopped(),
-            })
-        };
-        let size = frame.screen;
-        let mut go = last();
-        if let Step::Click { x, y } | Step::Scroll { x, y, .. } = &step
-            && go == Go::Send
-        {
-            overlay.ring(*x, *y);
-            let halted = || overlay.halted() || overlay::held();
-            if let Err(why) = guard::glide(*x, *y, size, &halted) {
-                return End::Failed(why);
-            }
-            // All of it once more, as the glide took its time.
-            go = last();
-        }
-        match go {
-            Go::Send => {}
-            Go::Retry => continue,
-            Go::End(end) => return end,
-        }
-        let sent = match &step {
-            Step::Click { x, y } => guard::click(*x, *y, size),
-            Step::Type(text) => guard::type_text(text),
-            Step::Key(combo) => guard::press(combo),
-            Step::Scroll { x, y, notches } => guard::scroll(*x, *y, *notches, size),
-            Step::Open(_) | Step::Point { .. } | Step::Done(_) | Step::Fail(_) => Ok(()),
-        };
-        if let Err(why) = sent {
-            return End::Failed(why);
-        }
-        course.sent(&step, window);
-        let after = settle(Settling::after_input(seen.clone()), overlay);
-        if overlay.stopped() {
-            return stopped();
-        }
-        let note = outcome(model_note(&step, &frame), &seen, after.as_ref());
+        let note = outcome(model_note(&decided.step, &frame), &before, after.as_ref());
         course.history.push(note);
-        if after.is_some_and(|after| streak.stuck(&step, &seen, &after)) {
+        if after.is_some_and(|after| streak.stuck(&decided.step, &before, &after)) {
             return stuck();
         }
     }
+}
+
+/// A step to do, with the screen it was decided on.
+struct Decided {
+    step: Step,
+    seen: Signature,
+    /// The size of that screen.
+    screen: (u32, u32),
+}
+
+/// The screen right before a step and after it; `None` when the user took over or it cannot be
+/// read.
+struct Effect {
+    before: Signature,
+    after: Option<Signature>,
+}
+
+/// The one way to the screen: finds the window of a decided step, asks the user where it must,
+/// checks everything once more, sends the input and waits for its effect. `None` when the step was
+/// dropped, as the user took over or changed the goal, and nothing was sent.
+fn act(
+    decided: &Decided,
+    overlay: &Overlay,
+    uia: &Uia,
+    host: &mut dyn Host,
+    course: &mut Course,
+) -> Result<Option<Effect>, End> {
+    let step = &decided.step;
+    if let Step::Open(name) = step {
+        return match open(name, overlay, host, course)? {
+            Some(before) => effect(before, Settling::after_open, overlay).map(Some),
+            None => Ok(None),
+        };
+    }
+    let window = place(step)
+        .ok_or_else(|| "eylemin gideceği pencere yok".to_owned())
+        // Never a console (typed text there is a command) nor the starter's own windows.
+        .and_then(|window| guard::allowed(window, host.owner()).map(|()| window));
+    // The user took over: the step is dropped, whatever window is there now.
+    if overlay.paused() {
+        return Ok(None);
+    }
+    let window = match window {
+        Ok(window) => window,
+        Err(why) => return Err(End::Stopped(why)),
+    };
+    // Only clicks and typing in the approved window go without asking.
+    let free = matches!(step, Step::Click { .. } | Step::Type(_)) && course.target == Some(window);
+    if !free {
+        // Short, so the island's two lines hold it.
+        let question = match step {
+            Step::Click { .. } => format!(
+                "\"{}\" penceresine tıklayıp yazsın mı? Bu pencere için bir daha sorulmaz.",
+                title(window.hwnd)
+            ),
+            // A key such as Enter acts on what was typed without asking; that text is shown.
+            other => {
+                let typed = course
+                    .typed_in(window)
+                    .map_or_else(String::new, |t| format!(" (yazılan: \"{t}\")"));
+                format!(
+                    "\"{}\": {}{typed} yapılsın mı?",
+                    title(window.hwnd),
+                    describe(other)
+                )
+            }
+        };
+        let asking = Instant::now();
+        let yes = host.approve(&question);
+        course.asked += asking.elapsed();
+        if overlay.stopped() {
+            return Err(stopped());
+        }
+        if !yes {
+            return Err(End::Stopped("onay verilmedi".into()));
+        }
+        if matches!(step, Step::Click { .. }) {
+            course.target = Some(window);
+        }
+    }
+    // An approval is a held button, still down as it comes.
+    let_go(overlay);
+    // The dialog took the keyboard focus; keys go back to the window they were meant for.
+    if !free && matches!(step, Step::Type(_) | Step::Key(_)) && !overlay.halted() {
+        guard::bring_to_front(window);
+    }
+    let checked = || {
+        guard::environment()?;
+        match step {
+            Step::Click { x, y } | Step::Scroll { x, y, .. } => uia.no_password_at(*x, *y),
+            _ => uia.no_password_focused(),
+        }?;
+        // Still the same, live window that was approved or decided.
+        if place(step) == Some(window) && guard::is_live(window) {
+            Ok(())
+        } else {
+            Err("eylemin penceresi değişti".to_owned())
+        }
+    };
+    // Right before the input: the screen may have changed while asking. The slow checks come
+    // first, so what the user does during them still counts.
+    let mut last = || {
+        decide(Now {
+            checked: checked(),
+            redirected: course.redirect(host),
+            button: overlay::held(),
+            paused: overlay.paused(),
+            stopped: overlay.stopped(),
+        })
+    };
+    let size = decided.screen;
+    let mut go = last();
+    if let Step::Click { x, y } | Step::Scroll { x, y, .. } = step
+        && go == Go::Send
+    {
+        overlay.ring(*x, *y);
+        let halted = || overlay.halted() || overlay::held();
+        if let Err(why) = guard::glide(*x, *y, size, &halted) {
+            return Err(End::Failed(why));
+        }
+        // All of it once more, as the glide took its time.
+        go = last();
+    }
+    match go {
+        Go::Send => {}
+        Go::Retry => return Ok(None),
+        Go::End(end) => return Err(end),
+    }
+    let sent = match step {
+        Step::Click { x, y } => guard::click(*x, *y, size),
+        Step::Type(text) => guard::type_text(text),
+        Step::Key(combo) => guard::press(combo),
+        Step::Scroll { x, y, notches } => guard::scroll(*x, *y, *notches, size),
+        Step::Open(_) | Step::Point { .. } | Step::Done(_) | Step::Fail(_) => Ok(()),
+    };
+    if let Err(why) = sent {
+        return Err(End::Failed(why));
+    }
+    course.sent(step, window);
+    effect(decided.seen.clone(), Settling::after_input, overlay).map(Some)
+}
+
+/// Waits for what a sent step does to the screen, which was `before`.
+fn effect(
+    before: Signature,
+    wait: fn(Signature) -> Settling,
+    overlay: &Overlay,
+) -> Result<Effect, End> {
+    let after = settle(wait(before.clone()), overlay);
+    if overlay.stopped() {
+        return Err(stopped());
+    }
+    Ok(Effect { before, after })
 }
 
 /// Answers a question about the screen: one look, at most two answers, and no path to any input.
@@ -502,7 +538,6 @@ fn open(
     overlay: &Overlay,
     host: &mut dyn Host,
     course: &mut Course,
-    asked: &mut Duration,
 ) -> Result<Option<Signature>, End> {
     let app = crate::apps::resolve(name).map_err(End::Failed)?;
     if overlay.paused() {
@@ -510,7 +545,7 @@ fn open(
     }
     let asking = Instant::now();
     let yes = host.approve(&app.question());
-    *asked += asking.elapsed();
+    course.asked += asking.elapsed();
     if overlay.stopped() {
         return Err(stopped());
     }
