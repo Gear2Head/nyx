@@ -26,8 +26,9 @@ const MAX_SAID: usize = 2000;
 const LOOK_BACK: usize = 12;
 /// How many wordings of a command are tried for one that a routine takes.
 const MAX_WORDINGS: usize = 3;
-/// The most pairs tried, so the UI thread never works on it for long.
-const MAX_PAIRS: usize = 100;
+/// The most wordings no routine takes that are tried in all, so the UI thread never works on them
+/// for long.
+const MAX_REFUSED: usize = 200;
 /// The most declined suggestions remembered, the newest ones.
 const MAX_DECLINED: usize = 256;
 
@@ -154,7 +155,12 @@ pub fn suggest(past: &Past) -> Option<Suggestion> {
     }
     let mut habits = Habits::of(&past.said);
     let mut taken: Option<Vec<Vec<String>>> = None;
+    // The sets that are routines already: each other pair in one would only grow into it again.
+    let mut done: Vec<Vec<usize>> = Vec::new();
     for (pair, times) in habits.pairs() {
+        if done.iter().any(|set| pair.iter().all(|k| set.contains(k))) {
+            continue;
+        }
         if !habits.fit(&pair) || habits.refused(&pair, &past.declined) {
             continue;
         }
@@ -162,6 +168,7 @@ pub fn suggest(past: &Past) -> Option<Suggestion> {
         let does = habits.does(&set);
         let taken = taken.get_or_insert_with(in_routines);
         if taken.iter().any(|routine| within(&does, routine)) {
+            done.push(set);
             continue;
         }
         let (times, order) = habits.together(&set);
@@ -209,6 +216,8 @@ struct Habits<'a> {
     near: HashMap<[usize; 2], u32>,
     /// The words and the action of each kind asked about so far; `None` for one no routine takes.
     commands: HashMap<usize, Option<(String, Action)>>,
+    /// The wordings tried so far that no routine takes.
+    refused: usize,
 }
 
 impl<'a> Habits<'a> {
@@ -242,6 +251,7 @@ impl<'a> Habits<'a> {
             places,
             near,
             commands: HashMap::new(),
+            refused: 0,
         }
     }
 
@@ -260,7 +270,6 @@ impl<'a> Habits<'a> {
             })
             .collect();
         pairs.sort_by(|a, b| (b.1, b.2, &a.0).cmp(&(a.1, a.2, &b.0)));
-        pairs.truncate(MAX_PAIRS);
         pairs.into_iter().map(|(set, n, _)| (set, n)).collect()
     }
 
@@ -375,7 +384,11 @@ impl<'a> Habits<'a> {
             if tried.contains(&key) {
                 continue;
             }
+            if self.refused >= MAX_REFUSED {
+                break;
+            }
             found = command(said);
+            self.refused += usize::from(found.is_none());
             tried.push(key);
             if found.is_some() || tried.len() == MAX_WORDINGS {
                 break;
@@ -790,7 +803,7 @@ mod tests {
         }
         let past = read(&log.0, NOW).expect("read");
         assert_eq!(past.said.len(), 22 * 90);
-        assert_eq!(Habits::of(&past.said).pairs().len(), MAX_PAIRS);
+        assert_eq!(Habits::of(&past.said).pairs().len(), 15 * 15);
         assert_eq!(
             suggest(&past).map(|s| (s.commands.len(), s.times)),
             Some((6, 22))
@@ -804,6 +817,31 @@ mod tests {
             .collect();
         fresh(&all);
         assert_eq!(suggest(&past), None);
+        fresh(&[]);
+    }
+
+    #[test]
+    fn routines_there_are_do_not_hide_a_new_habit() {
+        let sites: Vec<String> = (0..48).map(|n| format!("s{n}.com'u aç")).collect();
+        let lists: Vec<String> = sites.chunks(6).map(|six| six.join(", ")).collect();
+        let phrases: Vec<String> = (0..8).map(|n| format!("rutin {n}")).collect();
+        let all: Vec<(&str, &str)> = phrases
+            .iter()
+            .zip(&lists)
+            .map(|(phrase, list)| (phrase.as_str(), list.as_str()))
+            .collect();
+        let log = Log::new("hidden");
+        for day in (1..=12).rev() {
+            for (n, text) in sites.iter().enumerate() {
+                log.say(day * DAY - (n / 6 * 600 + n % 6) as u64, text);
+            }
+            if day > 1 {
+                log.say(day * DAY - 9000, "ışığı kapat");
+                log.say(day * DAY - 9010, "müziği durdur");
+            }
+        }
+        fresh(&all);
+        assert_eq!(log.found(), some(&["ışığı kapat", "müziği durdur"], 11));
         fresh(&[]);
     }
 
