@@ -98,6 +98,18 @@ impl Course {
         }
     }
 
+    /// Tells the model once why `step` was dropped, as it would only repeat it otherwise.
+    fn dropped(&mut self, step: &Step) {
+        let note = match step {
+            Step::Type(_) => "the focus changed, nothing was typed; click the field first",
+            Step::Key(_) => "the focus changed, no key was pressed; click the control first",
+            _ => "the control there changed and was not clicked; look again",
+        };
+        if self.history.last().is_none_or(|last| last != note) {
+            self.history.push(note.into());
+        }
+    }
+
     /// Takes what the user said meanwhile, at most [`MAX_SAID`] times a run; true when something
     /// was taken. The window was approved for the wish before, so it is asked for again.
     fn redirect(&mut self, host: &mut dyn Host) -> bool {
@@ -555,9 +567,10 @@ fn act(
     };
     // Right before the input: the screen may have changed while asking. The slow checks come
     // first, so what the user does during them still counts.
+    let mut moved = false;
     let mut last = || {
         let checked = checked();
-        let moved = decided
+        moved = decided
             .item
             .is_some_and(|item| point(&step) != uia.again(item))
             || (checked.is_ok() && {
@@ -589,8 +602,13 @@ fn act(
     match go {
         Go::Send => {}
         Go::Retry => {
-            // Only for its note, when the control is what went away.
-            aim(&mut step, decided.item, uia, course);
+            if decided.item.is_some() {
+                // Only for its note, when the control is what went away.
+                aim(&mut step, decided.item, uia, course);
+            } else if moved && !overlay.paused() {
+                // A pause has its own note.
+                course.dropped(&step);
+            }
             return Ok(None);
         }
         Go::End(end) => return Err(end),
@@ -1099,6 +1117,19 @@ mod tests {
         course.history.push("clicked (1, 2)".into());
         course.took_over();
         assert_eq!(course.history.len(), 3);
+    }
+
+    #[test]
+    fn a_step_dropped_for_its_focus_is_told_once_in_a_row() {
+        let mut course = Course::default();
+        let typing = Step::Type("a".into());
+        let enter = Step::Key(crate::action::combo_of("enter").unwrap());
+        for step in [&typing, &typing, &enter, &enter, &typing] {
+            course.dropped(step);
+        }
+        let typed = "the focus changed, nothing was typed; click the field first";
+        let pressed = "the focus changed, no key was pressed; click the control first";
+        assert_eq!(course.history, [typed, pressed, typed]);
     }
 
     #[test]
