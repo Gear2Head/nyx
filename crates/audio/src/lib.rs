@@ -541,16 +541,16 @@ mod tests {
     #[test]
     fn a_silent_wait_counts_the_pause_before_it() {
         let (wake, ready) = (Event::new().unwrap(), Event::new().unwrap());
-        let [pause, patience] = [60, 40].map(Duration::from_millis);
+        let [pause, patience] = [600, 40].map(Duration::from_millis);
         let rested = rest(&wake, &ready, pause, patience).unwrap().unwrap();
         // Timers of Windows may fire a few milliseconds early.
         assert!(
-            rested.passed >= Duration::from_millis(85),
+            rested.passed >= pause + patience - Duration::from_millis(15),
             "{:?}",
             rested.passed
         );
-        // What was not waited for the data is the pause, however late a busy PC wakes the thread.
-        assert!(rested.passed - rested.waited >= Duration::from_millis(50));
+        // What was not waited for the data is the pause; a busy PC may wake the thread late.
+        assert!(rested.passed >= rested.waited + pause / 2);
         assert!(rested.woken.is_none());
         wake.set();
         assert!(rest(&wake, &ready, pause, patience).unwrap().is_none());

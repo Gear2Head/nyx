@@ -987,10 +987,12 @@ mod tests {
         assert_eq!(end.unwrap(), End::Cancelled);
         assert!(started.elapsed() < Duration::from_secs(30));
 
-        // Without a cancel the time limit ends it, and silence from the start is a failure.
+        // Without a cancel the time limit ends it, not the one for the first words, and silence
+        // from the start is a failure.
         let (port, _served) = serve(open.to_vec(), Duration::from_secs(60));
         let short = Limits {
-            total: Duration::from_secs(3),
+            first: Duration::from_secs(4),
+            total: Duration::from_secs(5),
             ..PATIENT
         };
         let end = read_stream(port, "k", "{}", short, &live, &mut |_| true);

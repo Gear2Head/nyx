@@ -852,7 +852,17 @@ mod tests {
             let c = calendar(&one.repeat(MAX_EVENTS));
             assert_eq!(c.entries.len(), kept, "{start}");
             assert_eq!(c.skipped, MAX_EVENTS - kept, "{start}");
-            assert_eq!(starts(&c, 366).len(), if kept > 0 { MAX_FOUND } else { 0 });
+            let times = |c: &Calendar| {
+                let began = std::time::Instant::now();
+                (starts(c, 366).len(), began.elapsed())
+            };
+            let (found, counted) = times(&c);
+            assert_eq!(found, if kept > 0 { MAX_FOUND } else { 0 });
+            // The centuries before are reckoned, not gone through: that takes over 100 times as
+            // long as the same rule without a count, on any computer.
+            let plain = calendar(&one.replace(";COUNT=4000000000", "").repeat(MAX_EVENTS));
+            let (_, plain) = times(&plain);
+            assert!(counted < plain * 20, "{counted:?}, {plain:?} without");
         }
         // Minutes before; the bound is only wide enough for a busy computer.
         assert!(began.elapsed().as_secs() < 60, "{:?}", began.elapsed());
