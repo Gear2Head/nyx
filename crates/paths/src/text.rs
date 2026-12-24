@@ -21,7 +21,7 @@ pub const MAX_BYTES: usize = 64 << 10;
 /// The largest document; of one, no part can be read alone.
 const MAX_DOCUMENT: usize = 32 << 20;
 /// Offline, or fetched by its cloud drive once it is opened or read.
-const AWAY: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
+pub(crate) const AWAY: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
 const NOT_TEXT: &str = "Yalnızca metin, PDF ve Word dosyalarını okuyabilirim: txt, md, csv, log, \
 pdf, docx ve doc.";
 const TOO_BIG: &str =

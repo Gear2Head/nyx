@@ -10,3 +10,5 @@ notify = "9.0.1"
 nucleo-matcher = "0.3.1"
 nyx-intent = { version = "0.1.0", path = "../intent" }
 nyx-kubra = { version = "0.1.0", path = "../kubra" }
+sha2 = "0.10.9"
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"] }

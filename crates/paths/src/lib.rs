@@ -1,6 +1,6 @@
 //! Files and folders by spoken name: an index of the folders the user chose, a matcher for
 //! references such as "src içindeki dashboard css", and the checks before one is opened or a new
-//! one is made. Only [`read`] looks at what a file holds. A name that fits several entries is
+//! one is made. Only [`read`] and [`twins()`] look at what a file holds. A name that fits several entries is
 //! answered with all of them, never with a guess. Every path that leaves this crate went through
 //! [`nyx_kubra::root`]: it is real, on a local drive and inside a chosen folder.
 
@@ -10,6 +10,7 @@ mod recent;
 mod resolve;
 mod target;
 mod text;
+mod twins;
 
 use std::path::{Path, PathBuf};
 
@@ -18,6 +19,7 @@ pub use index::Finder;
 pub use resolve::{Found, New, Want, pick, subject};
 pub use target::{Opened, create, open};
 pub use text::{MAX_BYTES, Text, read, reads};
+pub use twins::{Limits, MIN_SIZE, Report, Twins, named_root, twins};
 
 /// The most folders the user may choose.
 pub const MAX_ROOTS: usize = 8;

@@ -3223,6 +3223,8 @@ dependencies = [
  "nucleo-matcher",
  "nyx-intent",
  "nyx-kubra",
+ "sha2",
+ "windows 0.101.0",
 ]
 
 [[package]]
