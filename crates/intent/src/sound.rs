@@ -144,6 +144,19 @@ fn ending(rest: &[char]) -> Option<(&'static str, bool)> {
     }
 }
 
+/// Whether a name's glued ending `tail` still says what was meant: the verb whole at its end, and
+/// before it nothing, a case ending or a sound of the voice. "daç" may be "da" and a lost word, and
+/// "'da aç" lacks what to open there.
+fn clear(tail: &str) -> bool {
+    let (rest, opens) = match (tail.strip_suffix("aç"), tail.strip_suffix("çal")) {
+        (Some(rest), _) => (rest, true),
+        (_, Some(rest)) => (rest, false),
+        _ => return false,
+    };
+    rest.chars().all(|c| vowel(c) || soft(c))
+        || (text::is_cased(&format!("x'{rest}")) && !(opens && PLACE.contains(&rest)))
+}
+
 /// `input` with one misheard name put right, likeliest first. `names` are the user's scenes;
 /// `known` tells the words a rule may already mean, which are left alone.
 pub fn repairs(input: &str, names: &[String], known: impl Fn(&str) -> bool) -> Vec<Repair> {
@@ -159,15 +172,20 @@ pub fn repairs(input: &str, names: &[String], known: impl Fn(&str) -> bool) -> V
         .filter(|(_, form)| form.len() >= MIN_SOUNDS)
         .collect();
     let mut found: Vec<(f32, Repair)> = Vec::new();
+    let (last, before) = (&words[n - 1], words[..n - 1].join(" "));
+    let glued = last
+        .split_once('\'')
+        .filter(|_| !text::is_cased(last))
+        .filter(|(_, tail)| !clear(tail));
+    let unclear = glued.is_some();
     let mut keep = |distance: f32, limit: (f32, f32), parts: [&str; 3]| {
         let text = parts.join(" ").trim().to_owned();
         if distance <= limit.1 && text != words.join(" ") {
-            let sure = distance <= limit.0;
+            let sure = distance <= limit.0 && !unclear;
             found.push((distance, Repair { text, sure }));
         }
     };
     // "Cem Adrianaç" has its verb run on, and "şal" at the end is "çal"; a rule must take the rest.
-    let (last, before) = (&words[n - 1], words[..n - 1].join(" "));
     if last == "şal" {
         keep(SURE, (SURE, SURE), [&before, "çal", ""]);
     } else if n > 1 {
@@ -221,6 +239,15 @@ pub fn repairs(input: &str, names: &[String], known: impl Fn(&str) -> bool) -> V
                 keep(cost, limit, ["", name, &after.join(" ")]);
             }
         }
+    }
+    // "Spotify'açi": the verb is whole and only a vowel trails it, which reads in no other way.
+    if let Some((name, tail)) = glued
+        && let Some(trail) = tail.strip_prefix("aç")
+        && trail.chars().count() == 1
+        && trail.chars().all(vowel)
+    {
+        let text = format!("{before} {name} aç").trim().to_owned();
+        found.push((0.0, Repair { text, sure: true }));
     }
     found.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut out: Vec<Repair> = Vec::new();

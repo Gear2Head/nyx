@@ -51,6 +51,10 @@ impl NameHint {
         self.put(String::new());
     }
 
+    pub fn is_clear(&self) -> bool {
+        self.get().is_empty()
+    }
+
     pub(crate) fn get(&self) -> String {
         self.0
             .lock()

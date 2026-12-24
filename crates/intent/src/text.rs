@@ -124,6 +124,13 @@ const NEG_WORDS: &[&str] = &[
     "sakin", "degil", "asla", "hayir", "etme", "etmeyin", "etmesene",
 ];
 
+/// Whether `word`, a raw one of [`split`], ends as a name does: bare or with a case ending after its
+/// apostrophe, unlike "youtube'daç".
+pub fn is_cased(word: &str) -> bool {
+    word.split_once('\'')
+        .is_none_or(|(name, tail)| name.is_empty() || CASE.contains(&tail))
+}
+
 /// Words as (raw, command form). Raw keeps apostrophes (for query text); the command form drops
 /// Turkish case suffixes after an apostrophe ("youtube'da" -> "youtube") and removes other apostrophes.
 pub fn split(s: &str, placeholders: bool) -> Vec<(String, String)> {

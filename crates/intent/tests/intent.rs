@@ -821,6 +821,26 @@ fn a_name_written_by_ear_is_put_right() {
             "{said}"
         );
     }
+    // The verb is whole, and only what was glued to it is wrong.
+    for said in [
+        "Spotify'açi.",
+        "Spotify’açı",
+        "Spotify'aç",
+        "Spotify'yaç",
+        "Spotify'ıaç",
+    ] {
+        assert_eq!(
+            by_ear(said),
+            Some(("app.open".into(), "spotify".into(), true)),
+            "{said}"
+        );
+    }
+    // The verb is broken as well, so it may have been another name or another wish.
+    for said in ["YouTube'daç.", "YouTube'dç", "YouTube'daaç", "YouTube'taç"] {
+        assert_eq!(t().match_text(said), None, "{said}");
+        let found = t().match_sound(said);
+        assert!(found.is_none_or(|(_, repair)| !repair.sure), "{said}");
+    }
     // Far enough off to ask first; so is what no light could be told from by ear.
     for said in ["Vışılır pembe yap", "Saçları pembe yap"] {
         assert_eq!(

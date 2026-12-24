@@ -19,7 +19,9 @@ use std::{
 use nyx_intent::{Intents, Match, Slot};
 use nyx_light::{app, ui::NyxState};
 use nyx_memory::Role;
-use nyx_voice::{Complete, Config, Event, State, Trigger, Voice, VoiceError, WakeWord};
+use nyx_voice::{
+    Complete, Config, Event, NameHint, Names, State, Trigger, Voice, VoiceError, WakeWord,
+};
 use slint::{Timer, TimerMode};
 
 use crate::{
@@ -202,6 +204,11 @@ struct Speech {
     /// Set at the end, so every relay stops within [`RELAY_CHECK`] of it.
     quitting: Arc<AtomicBool>,
     intents: Option<Intents>,
+    /// The user's names for whisper, shared with the engine; see [`hint_names`].
+    hint: NameHint,
+    /// Whether [`hint_names`] fills the hint. Nothing turns it on yet: with the names, whisper put
+    /// "Wi-Fi'yi aç" as "Işı, aç", which turned the light on.
+    hinting: bool,
     /// The ticket of the sentence the local model is thinking about, and what to show if it
     /// cannot map it either.
     guess: Option<(u64, String, String)>,
@@ -629,6 +636,9 @@ fn launch() {
         // What Kübra waits for, such as her code, is not looked at.
         !crate::kubra::waits() && whole(text)
     }));
+    if let Some(asr) = &mut config.command {
+        asr.hint = with(|s| s.hint.clone());
+    }
     let present = config.library.is_file() && config.model_dir.join("final.mdl").is_file();
     let whisper = config.command.as_ref().is_some_and(|c| {
         c.whisper.model.is_file() && c.whisper.server.is_file() && c.vad.model.is_file()
@@ -800,9 +810,49 @@ fn adopt(generation: u64, voice: Voice) {
     crate::shell::voice_changed();
 }
 
+/// Gives whisper the user's names for the listen that began, or none when what it hears is or may
+/// be Kübra's: her sentence, her code or a cancel for her. Every listen begins here before a word of
+/// it is sent, so one after a change of the settings has the new names, and one for Kübra keeps
+/// none until the next that is not.
+fn hint_names() {
+    let hint = with(|s| s.hint.clone());
+    if with(|s| !s.hinting || s.kubra || s.echo || s.ignoring) || kubra_waits() {
+        return hint.clear();
+    }
+    hint.set(&names());
+}
+
+/// The names the hub already holds; nothing is read or fetched for them.
+fn names() -> Names {
+    let written = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    let folders = paths::roots();
+    let folders = folders.iter().filter_map(|folder| folder.file_name());
+    let scenes = scenes();
+    let scenes = scenes.iter().filter_map(|scene| scene.rsplit_once(':'));
+    let mut sites = written(command::SEARCH_SITES);
+    sites.extend(self::sites().into_keys());
+    let (mut titles, ..) = crate::spotify::playlists();
+    // Named in Turkish like the playlists, which has no kind of its own.
+    titles.extend(scenes.map(|(name, _)| name.to_owned()));
+    Names {
+        apps: written(command::FOREIGN_APPS),
+        folders: folders.map(|f| f.to_string_lossy().into_owned()).collect(),
+        artists: titles,
+        sites,
+    }
+}
+
 fn heard(generation: u64, event: Event) {
     if with(|s| s.generation) != generation {
         return;
+    }
+    // Before anything of her sentence is transcribed; the engine speaks of the listen after this.
+    if let Event::Wake {
+        word: WakeWord::Kubra,
+        ..
+    } = event
+    {
+        with(|s| s.hint.clear());
     }
     match event {
         Event::Wake {
@@ -864,6 +914,9 @@ fn heard(generation: u64, event: Event) {
                     ignoring
                 }
             });
+            if state == State::Listening {
+                hint_names();
+            }
             match state {
                 _ if ignoring => {}
                 State::Listening => {
@@ -2105,6 +2158,8 @@ pub(crate) fn helpers() -> (bool, bool, Option<cloud::Provider>) {
 pub(crate) fn listen_code() -> bool {
     crate::speech::stop();
     with(|s| {
+        // First, as the engine may begin the listen at once.
+        s.hint.clear();
         let running = s.engine == Engine::Running;
         match &s.voice {
             Some(voice) if running && voice.listen_code() => {
@@ -3966,6 +4021,98 @@ pub(crate) mod tests {
         heard(5, Event::State(State::Listening));
         heard(5, said("saat kaç"));
         assert_eq!(mood(), Some(NyxState::Happy), "the next command runs");
+        reset();
+    }
+
+    #[test]
+    fn whisper_gets_no_names_while_kubra_or_her_code_is_heard() {
+        let clear = || with(|s| s.hint.is_clear());
+        let wake = |word| Event::Wake {
+            word,
+            confidence: 1.0,
+            at: std::time::Instant::now(),
+            over: false,
+        };
+        let idle = || heard(7, Event::State(State::Idle));
+        let listen = || heard(7, Event::State(State::Listening));
+        let code = || Event::Utterance {
+            text: "dört yedi iki bir".into(),
+            by: Trigger::Listen,
+            confidence: 1.0,
+            audio_ms: 900,
+        };
+        reset();
+        crate::kubra::enable_for_test(true);
+        with(|s| {
+            s.on = true;
+            s.generation = 7;
+        });
+        listen();
+        assert!(clear(), "no name is given unless it is turned on");
+        idle();
+        with(|s| s.hinting = true);
+        heard(7, wake(WakeWord::Nyx));
+        listen();
+        assert!(!clear(), "Nyx's own listen has the names");
+        heard(7, said("saat kaç"));
+        idle();
+        // Her sentence.
+        heard(7, wake(WakeWord::Kubra));
+        assert!(clear(), "gone with her name, before the listen is told");
+        listen();
+        assert!(clear());
+        heard(7, Event::State(State::Processing));
+        assert!(clear(), "her sentence is still being transcribed");
+        heard(7, said("rapor dosyasını sil"));
+        idle();
+        listen();
+        assert!(!clear(), "back with the first listen after her transcript");
+        // Her code: gone before the engine is asked to listen, which no engine is here to do.
+        assert!(!listen_code());
+        assert!(clear());
+        with(|s| s.code = Some(false));
+        idle();
+        assert!(clear(), "that Idle is of the command that asked");
+        listen();
+        assert!(clear());
+        heard(7, code());
+        assert!(clear(), "the listen is not over yet");
+        idle();
+        listen();
+        assert!(!clear(), "back after the code's transcript");
+        // A code's listen that is cancelled brings no transcript.
+        assert!(!listen_code());
+        with(|s| s.code = Some(false));
+        idle();
+        listen();
+        end_code_listen();
+        assert!(clear(), "the cancel is still on its way");
+        idle();
+        listen();
+        assert!(!clear());
+        // Kübra is off: what follows her name is cancelled, and hers all the same.
+        idle();
+        crate::kubra::enable_for_test(false);
+        heard(7, wake(WakeWord::Kubra));
+        listen();
+        assert!(clear());
+        idle();
+        reset();
+    }
+
+    #[test]
+    fn whisper_gets_only_names_the_hub_holds() {
+        reset();
+        with(|s| s.sites = Some([("okul".to_owned(), "https://okul.edu.tr".to_owned())].into()));
+        let names = names();
+        assert_eq!(names.apps, command::FOREIGN_APPS);
+        assert_eq!(names.sites, ["YouTube", "Spotify", "Google", "okul"]);
+        let hint = nyx_voice::name_hint(&names);
+        assert!(
+            hint.contains("Discord'u") && hint.contains("YouTube'da"),
+            "{hint}"
+        );
+        assert!(!hint.contains("https"), "{hint}");
         reset();
     }
 

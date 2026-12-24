@@ -13,6 +13,14 @@ pub use slots::{Slot, color, level};
 pub use sound::Repair;
 pub use text::{fold, key, normalize};
 
+/// Whether the last word of `input` is a name with something other than a case ending glued to it
+/// ("Spotify'açi"): it hides its verb, so naming the thing is no order to open it.
+pub fn glued(input: &str) -> bool {
+    text::said(input)
+        .last()
+        .is_some_and(|(raw, _)| !text::is_cased(raw))
+}
+
 type BoxErr = Box<dyn Error>;
 
 const DEFAULT: &str = include_str!("../data/phrases.tr.json");

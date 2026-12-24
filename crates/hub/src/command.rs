@@ -129,6 +129,21 @@ const fn app(name: &'static str, open: &'static str) -> Target {
     Target { name, open }
 }
 
+/// The apps of [`APPS`] with a foreign name, as it is written, those opened the most first; whisper
+/// knows the Turkish ones without a hint.
+pub const FOREIGN_APPS: &[&str] = &[
+    "Discord",
+    "Steam",
+    "Epic Games",
+    "Chrome",
+    "WhatsApp",
+    "Telegram",
+    "Firefox",
+    "OBS",
+];
+/// The sites a search is ordered on, as [`FOREIGN_APPS`].
+pub const SEARCH_SITES: &[&str] = &["YouTube", "Spotify", "Google"];
+
 /// The canonical names of the apps that can be opened.
 #[cfg(test)]
 pub fn app_names() -> impl Iterator<Item = &'static str> {
@@ -969,6 +984,19 @@ mod tests {
         }
         assert_eq!(action(&matched("app.open", &[])), Err("Bunu anlayamadım."));
         assert_eq!(action(&matched("nope", &[])), Err("Bunu anlayamadım."));
+    }
+
+    #[test]
+    fn every_hinted_name_opens_or_is_searched_on() {
+        for app in FOREIGN_APPS {
+            let action = heard(&format!("{app} aç"));
+            assert!(matches!(action, Ok(Action::Open(_))), "{app} {action:?}");
+        }
+        for site in SEARCH_SITES {
+            let verb = if *site == "Spotify" { "çal" } else { "ara" };
+            let action = heard(&format!("{site}'da kedi {verb}"));
+            assert!(matches!(action, Ok(Action::Search(..))), "{site}");
+        }
     }
 
     #[test]
