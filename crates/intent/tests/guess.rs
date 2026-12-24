@@ -281,5 +281,8 @@ fn an_app_is_guessed_by_the_way_its_name_is_said() {
 fn a_name_put_into_a_phrase_is_no_search() {
     let t = t();
     let found = t.guesses("YouTube'daç", &[]);
-    assert!(found.iter().all(|g| g.found.intent == "app.open"), "{found:?}");
+    assert!(
+        found.iter().all(|g| g.found.intent == "app.open"),
+        "{found:?}"
+    );
 }
