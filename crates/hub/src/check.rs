@@ -344,6 +344,11 @@ fn listening(here: &Here, there: &There) -> Row {
             "Model uyandırma sözünü tanımıyor; yalnız kısayolla dinler.",
             Some(Fix::Assistant),
         ),
+        Ear::Ready if microphone(here, there).state == Care => (
+            Care,
+            "Hazır ama mikrofondan ses gelmiyor; Mikrofon satırına bak.",
+            None,
+        ),
         Ear::Ready => (Good, "\"Nyx\" demeni bekliyor.", None),
     };
     row(LISTENING, state, line, fix)
@@ -384,8 +389,9 @@ fn recognition(here: &Here, there: &There) -> Row {
             None,
         )
     } else if !there.cuda {
-        let line = format!("Whisper NVIDIA ekran kartı ve sürücüsü ister; şimdi {spare} tanıyor.");
-        (Care, line, None)
+        // Mostly lasting, and commands are heard all the same, so it is told but no problem.
+        let line = format!("{spare} tanıyor; Whisper NVIDIA ekran kartı ve sürücüsü ister.");
+        (Good, command::sentence(&line), None)
     } else if here.whisper_failed {
         let line = format!(
             "Whisper son denemede çalışmadı; şimdi {spare} tanıyor. Sürerse Nyx'i yeniden başlat."
@@ -420,8 +426,9 @@ fn graphics(here: &Here, there: &There) -> Row {
         return row(NAME, Off, "Onu kullanacak bir model açık değil.", None);
     }
     if !there.cuda {
-        let line = "NVIDIA sürücüsü yok; Whisper ve ekran ajanı onsuz çalışmaz. Kartın NVIDIA ise sürücüsünü kur.";
-        return row(NAME, Care, line, None);
+        let line =
+            "NVIDIA sürücüsü yok, modeller kartı kullanmaz. Kartın NVIDIA ise sürücüsünü kur.";
+        return row(NAME, Off, line, None);
     }
     let whisper_said = match (whisper, here.whisper_loaded) {
         (false, _) => None,
@@ -525,6 +532,8 @@ fn agent(there: &There) -> Row {
             "Modeli kurulu değil ve Nyx onu kendisi indirmez; öbür komutlar onsuz çalışır.",
             None,
         )
+    } else if !there.cuda {
+        (Off, "NVIDIA ekran kartı ve sürücüsü ister.", None)
     } else if !there.agent {
         (Broken, "Programı eksik; Nyx'i yeniden kur.", None)
     } else if !there.server {
@@ -968,7 +977,14 @@ mod tests {
             here.ears.faults.mic = mic;
             assert_eq!(state(&here, &there, MICROPHONE).0, expected, "{heard:?}");
         }
-        assert_eq!(state(&here, &there, LISTENING).0, State::Good);
+        for (heard, expected) in [
+            ((now, now), State::Good),
+            ((now, old), State::Care),
+            ((None, None), State::Care),
+        ] {
+            here.heard = heard;
+            assert_eq!(state(&here, &there, LISTENING).0, expected, "{heard:?}");
+        }
         here.ears.faults.mic = true;
         assert_eq!(state(&here, &there, LISTENING).0, State::Broken);
         there.microphone = Some(false);
@@ -1005,9 +1021,17 @@ mod tests {
             ..there.files.unwrap()
         });
         let (without, line) = state(&here, &there, NAME);
-        assert_eq!(without, State::Care);
-        assert!(line.contains("şimdi Vosk tanıyor"), "{line}");
-        assert_eq!(state(&here, &there, "Ekran kartı").0, State::Care);
+        assert_eq!(without, State::Good);
+        assert!(line.starts_with("Vosk tanıyor; Whisper NVIDIA"), "{line}");
+        assert_eq!(state(&here, &there, "Ekran kartı").0, State::Off);
+        assert_eq!(state(&here, &there, "Ekran ajanı").0, State::Off);
+        // The user cannot clear it, so it is no problem to speak of.
+        let all = rows(&here, &there);
+        assert_eq!(
+            summary(&all),
+            "Açık olan her şey çalışıyor. 2 bölüm kapalı."
+        );
+        assert_eq!(lacks(&all), "");
     }
 
     #[test]
