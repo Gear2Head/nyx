@@ -15,6 +15,8 @@ use nyx_paths::{Finder, Found, Hit, MAX_ROOTS, New, Opened, Want};
 use crate::{command::Action, extract};
 
 pub(crate) const NO_ROOTS: &str = "Dosya komutları için Ayarlar'dan bir klasör ekle.";
+/// The longest path Explorer opens, with its end mark.
+const MAX_PATH: usize = 260;
 const NOT_CHOSEN: &str = "Bu klasör artık ekli değil.";
 /// Said when nothing was found in folders too big to read whole.
 const PARTLY: &str = "Klasör çok büyük, yalnızca bir kısmını arayabildim; bulamadım.";
@@ -414,11 +416,21 @@ pub fn show_folder(hit: &Hit) -> Result<(), String> {
     {
         return Err(NOT_CHOSEN.into());
     }
-    let folder = match nyx_paths::open(hit)? {
-        Opened::Entry(path) => path.parent().map(Path::to_owned),
-        Opened::Folder(path) => Some(path),
+    // The folder alone, as the file's own path may be longer than Windows takes here.
+    let folder = Hit {
+        root: hit.root.clone(),
+        rel: hit
+            .rel
+            .rsplit_once('\\')
+            .map_or("", |(folder, _)| folder)
+            .to_owned(),
     };
-    explore(&folder.ok_or("Bu yol kabul edilmez.")?)
+    let long = folder.root.join(&folder.rel);
+    if long.to_string_lossy().encode_utf16().count() >= MAX_PATH {
+        return Err("Bu klasörün yolu Gezgin için çok uzun; açamadım.".into());
+    }
+    let (Opened::Entry(path) | Opened::Folder(path)) = nyx_paths::open(&folder)?;
+    explore(&path)
 }
 
 /// The candidates the command of `ticket` ended with, once.
@@ -621,6 +633,28 @@ mod tests {
         );
         assert_eq!(heard("odadaki ışığı aç"), None);
         assert_eq!(heard("src içindeki dashboard css'i sil"), None);
+
+        let folder_of = |name: &str| Hit {
+            root: roots()[0].clone(),
+            rel: format!(r"src\{name}"),
+        };
+        assert_eq!(show_folder(&folder_of("dashboard.css")), Ok(()));
+        let mut top = folder_of("");
+        top.rel = "kökte.bin".into();
+        assert_eq!(show_folder(&top), Ok(()));
+        // Only the file's path is too long, then its folder's as well.
+        assert_eq!(show_folder(&folder_of(&"u".repeat(255))), Ok(()));
+        let deep = format!(r"{}\a.bin", vec!["u".repeat(60); 5].join(r"\"));
+        assert!(
+            show_folder(&folder_of(&deep))
+                .unwrap_err()
+                .contains("çok uzun")
+        );
+        let gone = Hit {
+            root: r"C:\yok".into(),
+            rel: "a.bin".into(),
+        };
+        assert_eq!(show_folder(&gone), Err(NOT_CHOSEN.into()));
 
         reported_commands(&dir);
         read_aloud(&dir);
