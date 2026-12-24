@@ -519,10 +519,17 @@ fn between(items: &[Item], today: Date) -> Option<String> {
     if !HOW_LONG.contains(&question) && !(until_today && HOW_LONG_AGO.contains(&question)) {
         return None;
     }
-    // "20 Aralık ile bugün" goes either way, "1 Ocak'tan bugüne" only back.
-    let from = match first {
-        first if until_today && joined_by => first.nearest(today),
-        first => first.near(today, until_today),
+    // "20 Aralık ile bugün" goes either way, "1 Ocak'tan bugüne" only back. A year said only at the
+    // end is that of both: "3 Mart ile 10 Mayıs 2026" is the March before that May.
+    let from = match (first, second) {
+        (Said::Day { year: None, .. } | Said::Feast(_), Said::Day { year: Some(_), .. }) => {
+            let Some(to) = second.near(today, false) else {
+                return Some(missing(second));
+            };
+            first.near(to, true)
+        }
+        _ if until_today && joined_by => first.nearest(today),
+        _ => first.near(today, until_today),
     };
     let Some(from) = from else {
         return Some(missing(first));
@@ -692,6 +699,35 @@ mod tests {
                 "1 Ocak ile 23 Aralık arası 356 gün.",
             ),
             ("23 Aralık hangi gündü", "23 Aralık Çarşamba günü."),
+            // The year behind the second date is that of both.
+            (
+                "3 Mart ile 10 Mayıs 2026 arası kaç gün",
+                "3 Mart ile 10 Mayıs arası 68 gün.",
+            ),
+            (
+                "1 Ocak'tan 31 Aralık 2030'a kaç gün var",
+                "1 Ocak 2030 ile 31 Aralık 2030 arası 364 gün.",
+            ),
+            (
+                "29 Ekim ile 1 Ocak 2027 arası kaç gün",
+                "29 Ekim ile 1 Ocak 2027 arası 64 gün.",
+            ),
+            (
+                "Kurban Bayramı ile 29 Ekim 2026 arası kaç gün",
+                "27 Mayıs Kurban Bayramı ile 29 Ekim arası 155 gün.",
+            ),
+            (
+                "bugün ile 1 Mart 2028 arası kaç gün",
+                "23 Aralık ile 1 Mart 2028 arası 434 gün.",
+            ),
+            (
+                "31 Nisan ile 10 Mayıs 2026 arası kaç gün",
+                "31 Nisan diye bir gün yok.",
+            ),
+            (
+                "3 Mart ile 31 Nisan 2026 arası kaç gün",
+                "31 Nisan 2026 diye bir gün yok.",
+            ),
         ] {
             assert_eq!(told(sentence).as_deref(), Some(answer), "{sentence}");
         }
