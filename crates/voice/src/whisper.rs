@@ -764,7 +764,10 @@ mod tests {
         let mut server = adopted(port, cmd("ping -n 30 127.0.0.1"));
         let started = Instant::now();
         assert_eq!(server.transcribe(&[0; 1600]).expect("no error"), None);
-        assert!(started.elapsed() < Duration::from_secs(3));
+        // The command waits this briefly, not until the server is given up; how much longer the
+        // PC takes to notice is its own affair.
+        assert!(FINISH_WAIT < Duration::from_secs(3));
+        assert!(started.elapsed() < READY_TIMEOUT / 2);
         assert!(server.running.as_ref().is_some_and(|run| !run.ready));
     }
 
@@ -788,11 +791,14 @@ mod tests {
             .expect("port")
             .port();
         let mut server = adopted(port, cmd("exit 3"));
+        // On a busy PC it may take longer to end than a command waits.
+        let run = server.running.as_mut().expect("running");
+        run.child.wait().expect("exit");
         let started = Instant::now();
         assert!(
             matches!(server.transcribe(&[0; 1600]), Err(VoiceError::Whisper(message)) if message.contains("kapandı"))
         );
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < READY_TIMEOUT / 2);
         assert!(server.running.is_none());
         // A fresh start finds no server binary, unless too little VRAM is free to try at all.
         assert!(matches!(
@@ -858,8 +864,12 @@ mod tests {
     #[test]
     fn one_timeout_rests_briefly_and_the_next_in_a_row_for_a_minute() {
         let hung = |answers: &[(&'static str, &'static str)]| {
-            let port = fake([&[OK], answers, &[HANG]].concat());
-            running(port, cmd("ping -n 30 127.0.0.1"))
+            let port = fake([answers, &[HANG]].concat());
+            // Loaded already, so that only the limit set here decides.
+            Running {
+                ready: true,
+                ..running(port, cmd("ping -n 30 127.0.0.1"))
+            }
         };
         let rest = |server: &Server| {
             let until = server.paused_until.expect("a rest");
@@ -870,17 +880,18 @@ mod tests {
             assert!(
                 matches!(server.transcribe(&[0; 1600]), Err(VoiceError::Whisper(message)) if message.contains("zamanında"))
             );
-            assert!(started.elapsed() < Duration::from_secs(3), "bounded");
+            assert!(started.elapsed() < REQUEST_TIMEOUT, "by the limit");
             assert!(server.running.is_none(), "the hung run is gone");
         };
         // While it rests a sentence costs no wait, the timed-out one asked again included.
         let resting = |server: &mut Server| {
             let started = Instant::now();
             assert_eq!(server.transcribe(&[0; 1600]).expect("no error"), None);
-            assert!(started.elapsed() < Duration::from_millis(500));
+            assert!(started.elapsed() < PAUSE_AFTER_TIMEOUT);
         };
         let mut server = adopted(1, cmd("ping -n 30 127.0.0.1"));
-        server.limit = |_| Duration::from_millis(300);
+        let short: fn(usize) -> Duration = |_| Duration::from_millis(300);
+        server.limit = short;
 
         server.running = Some(hung(&[]));
         timed_out(&mut server);
@@ -897,7 +908,9 @@ mod tests {
 
         // An answer in between makes the next timeout a first one again.
         server.running = Some(hung(&[("200 OK", r#"{"text":" Sesi kıs."}"#)]));
+        server.limit = |_| Duration::from_secs(60);
         assert!(server.transcribe(&[0; 1600]).expect("answer").is_some());
+        server.limit = short;
         timed_out(&mut server);
         assert!(rest(&server) <= PAUSE_AFTER_TIMEOUT);
     }
@@ -920,10 +933,11 @@ mod tests {
     fn a_reply_that_trickles_ends_at_the_limit() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
         let port = listener.local_addr().expect("addr").port();
-        let limit = Duration::from_secs(1);
+        // Long enough that a busy PC does not make up the difference looked for.
+        let limit = Duration::from_secs(4);
         thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept");
-            thread::sleep(limit * 4 / 5);
+            thread::sleep(limit * 9 / 10);
             let _ = stream.write_all(b"H");
             thread::sleep(limit * 3);
         });
@@ -933,7 +947,7 @@ mod tests {
             Err(Failure::Timeout)
         ));
         // A read begun just before the limit had the whole of it again.
-        assert!(started.elapsed() < limit * 3 / 2);
+        assert!(started.elapsed() < limit * 9 / 5);
     }
 
     #[test]

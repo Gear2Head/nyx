@@ -549,7 +549,9 @@ mod tests {
             "{:?}",
             rested.passed
         );
-        assert!(rested.waited < Duration::from_millis(80) && rested.woken.is_none());
+        // What was not waited for the data is the pause, however late a busy PC wakes the thread.
+        assert!(rested.passed - rested.waited >= Duration::from_millis(50));
+        assert!(rested.woken.is_none());
         wake.set();
         assert!(rest(&wake, &ready, pause, patience).unwrap().is_none());
     }

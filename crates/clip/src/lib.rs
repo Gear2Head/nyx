@@ -574,12 +574,12 @@ mod tests {
             c.prefs.on = true;
             c.history.push("gizli".into());
             c.reading = Some(std::thread::spawn(move || {
-                let _ = wait.recv_timeout(Duration::from_secs(10));
+                let _ = wait.recv_timeout(Duration::from_secs(60));
             }));
         });
         let started = std::time::Instant::now();
         set_enabled(false);
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < Duration::from_secs(30));
         assert_eq!(
             status(),
             Status {

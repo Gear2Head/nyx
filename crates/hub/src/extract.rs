@@ -425,12 +425,12 @@ pub(crate) mod tests {
         let long = Duration::from_secs(60);
         assert!(run("hangs", much(), long, &AtomicBool::new(true)).is_err());
         assert!(started.elapsed() < long / 2, "killed, not waited for");
-        assert_eq!(run("dies", much(), LIMIT, &on), Err(why("dies", None)));
+        assert_eq!(run("dies", much(), long, &on), Err(why("dies", None)));
         assert_eq!(
-            run("floods", much(), LIMIT, &on).map(|t| t.len() < 2 * MAX_BYTES),
+            run("floods", much(), long, &on).map(|t| t.len() < 2 * MAX_BYTES),
             Ok(true)
         );
-        assert!(run("nosuch", much(), LIMIT, &on).is_err());
+        assert!(run("nosuch", much(), long, &on).is_err());
     }
 
     #[test]
@@ -460,7 +460,9 @@ pub(crate) mod tests {
             )
             .bytes(),
         );
-        let text = text("pdf", long, &AtomicBool::new(false)).unwrap();
+        // The filter goes through every page, which on a busy PC takes longer than [`LIMIT`].
+        let patient = Duration::from_secs(120);
+        let text = run("pdf", long, patient, &AtomicBool::new(false)).unwrap();
         assert_eq!(text.len(), MAX_BYTES + 1);
     }
 

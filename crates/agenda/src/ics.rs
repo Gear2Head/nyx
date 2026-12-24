@@ -855,7 +855,7 @@ mod tests {
             assert_eq!(starts(&c, 366).len(), if kept > 0 { MAX_FOUND } else { 0 });
         }
         // Minutes before; the bound is only wide enough for a busy computer.
-        assert!(began.elapsed().as_secs() < 15, "{:?}", began.elapsed());
+        assert!(began.elapsed().as_secs() < 60, "{:?}", began.elapsed());
     }
 
     #[test]

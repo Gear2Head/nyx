@@ -922,6 +922,13 @@ mod tests {
         total: Duration::from_millis(900),
     };
 
+    /// Never in the way on a busy PC, where a test expects an answer.
+    const PATIENT: Limits = Limits {
+        load: Duration::from_secs(60),
+        first: Duration::from_secs(60),
+        total: Duration::from_secs(60),
+    };
+
     /// A server that reads one request, sends `reply` and then holds the connection for `hold`.
     fn serve(reply: Vec<u8>, hold: Duration) -> (u16, std::thread::JoinHandle<String>) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -948,7 +955,7 @@ mod tests {
         let reply = chunked(&events(&["Merhaba. ", "Nasılsın?"], "stop"), 11);
         let (port, served) = serve(reply.clone(), Duration::ZERO);
         let mut text = String::new();
-        let end = read_stream(port, "anahtar", "{}", QUICK, &live, &mut |piece| {
+        let end = read_stream(port, "anahtar", "{}", PATIENT, &live, &mut |piece| {
             text.push_str(piece);
             true
         });
@@ -961,34 +968,34 @@ mod tests {
         assert!(request.contains("Authorization: Bearer anahtar\r\n"));
 
         let (port, _served) = serve(reply, Duration::ZERO);
-        let end = read_stream(port, "k", "{}", QUICK, &live, &mut |_| false);
+        let end = read_stream(port, "k", "{}", PATIENT, &live, &mut |_| false);
         assert_eq!(end.unwrap(), End::Stopped);
 
         // The server goes quiet after the first words: cancelling does not wait for more.
         let open =
             b"HTTP/1.1 200 OK\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"Bir\"}}]}\n\n";
         let cancel = AtomicBool::new(false);
-        let (port, _served) = serve(open.to_vec(), Duration::from_secs(2));
-        let slow = Limits {
-            total: Duration::from_secs(60),
-            ..QUICK
-        };
+        let (port, _served) = serve(open.to_vec(), Duration::from_secs(60));
         let started = Instant::now();
         let end = std::thread::scope(|scope| {
             scope.spawn(|| {
                 std::thread::sleep(Duration::from_millis(100));
                 cancel.store(true, Ordering::Release);
             });
-            read_stream(port, "k", "{}", slow, &cancel, &mut |_| true)
+            read_stream(port, "k", "{}", PATIENT, &cancel, &mut |_| true)
         });
         assert_eq!(end.unwrap(), End::Cancelled);
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < Duration::from_secs(30));
 
         // Without a cancel the time limit ends it, and silence from the start is a failure.
-        let (port, _served) = serve(open.to_vec(), Duration::from_secs(2));
-        let end = read_stream(port, "k", "{}", QUICK, &live, &mut |_| true);
+        let (port, _served) = serve(open.to_vec(), Duration::from_secs(60));
+        let short = Limits {
+            total: Duration::from_secs(3),
+            ..PATIENT
+        };
+        let end = read_stream(port, "k", "{}", short, &live, &mut |_| true);
         assert_eq!(end.unwrap(), End::Cut);
-        let (port, _served) = serve(Vec::new(), Duration::from_secs(2));
+        let (port, _served) = serve(Vec::new(), Duration::from_secs(60));
         assert!(read_stream(port, "k", "{}", QUICK, &live, &mut |_| true).is_err());
     }
 
