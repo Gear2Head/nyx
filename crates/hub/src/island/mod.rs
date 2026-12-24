@@ -276,7 +276,10 @@ pub fn enabled() -> bool {
 
 /// What the settings page should say about the island, empty when all is well.
 pub fn note() -> String {
-    NOTE.with_borrow(Clone::clone)
+    // The bar's comes along, as the page has no other place for it.
+    let mut notes = vec![NOTE.with_borrow(Clone::clone), crate::bar::note()];
+    notes.retain(|note| !note.is_empty());
+    notes.join("\n")
 }
 
 /// Turns the island on or off and keeps the choice once it holds.
@@ -1472,6 +1475,7 @@ fn volume_failed(live: &Live, why: &str) {
 /// which stays while the state is not idle.
 pub fn voice(state: NyxState, line: &str) {
     mate::voice(state, line);
+    crate::bar::voice(state, line);
     with_live(|live| {
         let island = live.window.global::<Island>();
         island.set_nyx(state);
@@ -1574,6 +1578,7 @@ fn ask(text: &str, countdown: bool, asker: Asker) -> bool {
     rest.sheet(true);
     live.rest.set(rest);
     rest_changed(&live);
+    crate::bar::asked();
     true
 }
 
@@ -1600,6 +1605,7 @@ pub fn sheet_shows(held: f32, left: u64, focus: i32) {
 }
 
 pub fn sheet_closed() {
+    crate::bar::sheet_closed();
     with_live(|live| {
         live.layered.take_sheet_keys(false);
         live.layered
@@ -1618,15 +1624,17 @@ pub fn task(progress: Option<f32>) {
         mate::follow_unseen();
         with_live(|live| live.layered.follow_unseen());
     }
+    crate::bar::task(progress);
     with_live(|live| {
         let share = progress.map_or(-1.0, |p| p.clamp(0.0, 1.0));
         live.window.global::<Island>().set_task(share);
     });
 }
 
-/// What was heard, for the desktop mate's bubble.
+/// What was heard, for the desktop mate's bubble and the command bar.
 pub fn said(text: &str) {
     mate::said(text);
+    crate::bar::said(text);
 }
 
 /// The mascot jumps as a wake word is heard.

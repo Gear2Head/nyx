@@ -4,6 +4,7 @@
 #![windows_subsystem = "windows"]
 
 mod agenda;
+mod bar;
 mod calc;
 mod cloud;
 mod command;
@@ -113,6 +114,7 @@ fn run(options: &Options) -> Result<(), String> {
     kubra::stop();
     watch::stop();
     screen::end();
+    bar::close();
     voice::stop();
     memory::stop();
     agenda::stop();
