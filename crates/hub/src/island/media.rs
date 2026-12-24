@@ -27,8 +27,43 @@ const COVER_BYTES: u64 = 4 * 1024 * 1024;
 /// The cover is shown at up to 88 logical pixels, so this is sharp up to 200 % scale.
 const COVER_SIDE: u32 = 176;
 
+/// How far a session can be trusted to name a song.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Player {
+    /// A browser's tab or an app not known here: the title may be anything.
+    #[default]
+    Other,
+    Music,
+    Spotify,
+}
+
+/// The player by its application id, "Spotify.exe" or "SpotifyAB.SpotifyMusic_…!Spotify".
+fn player(id: &str) -> Player {
+    const MUSIC: [&str; 10] = [
+        "appleinc.applemusic",
+        "appleinc.itunes",
+        "itunes",
+        "microsoft.zunemusic",
+        "tidal",
+        "deezer",
+        "foobar2000",
+        "aimp",
+        "musicbee",
+        "winamp",
+    ];
+    let id = id.to_lowercase();
+    if id.starts_with("spotify") {
+        Player::Spotify
+    } else if MUSIC.iter().any(|app| id.starts_with(app)) {
+        Player::Music
+    } else {
+        Player::Other
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Playing {
+    pub player: Player,
     pub title: String,
     pub artist: String,
     pub playing: bool,
@@ -61,6 +96,7 @@ pub enum Button {
 
 /// The facts of one session as Windows gives them.
 pub struct Facts {
+    pub player: Player,
     pub status: Status,
     pub title: String,
     pub artist: String,
@@ -76,6 +112,7 @@ pub fn playing(facts: Option<Facts>) -> Option<Playing> {
     let [can_previous, can_toggle, can_next, can_seek] = facts.controls;
     let (position, length) = facts.timeline;
     Some(Playing {
+        player: facts.player,
         position: position.min(length),
         length,
         title: facts.title.trim().into(),
@@ -274,6 +311,11 @@ fn describe(session: Option<&Session>) -> (Option<Playing>, Option<Properties>) 
     let facts = properties.as_ref().zip(info).and_then(|(p, info)| {
         let controls = info.Controls().ok()?;
         Some(Facts {
+            // Without its id the session is only not trusted.
+            player: session
+                .SourceAppUserModelId()
+                .map(|id| player(&id.to_string_lossy()))
+                .unwrap_or_default(),
             status: info.PlaybackStatus().ok()?,
             title: p.Title().ok()?.to_string_lossy(),
             artist: p.Artist().map(|a| a.to_string_lossy()).unwrap_or_default(),
@@ -477,12 +519,34 @@ mod tests {
 
     fn facts(status: Status, title: &str) -> Option<Facts> {
         Some(Facts {
+            player: Player::Spotify,
             status,
             title: title.into(),
             artist: " Sanatçı ".into(),
             controls: [false, true, true, true],
             timeline: (Duration::from_secs(41), Duration::from_secs(184)),
         })
+    }
+
+    #[test]
+    fn only_a_music_player_names_a_song_surely() {
+        for (id, want) in [
+            ("Spotify.exe", Player::Spotify),
+            (
+                "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify",
+                Player::Spotify,
+            ),
+            (
+                "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic",
+                Player::Music,
+            ),
+            ("Chrome", Player::Other),
+            ("MSEdge", Player::Other),
+            ("308046B0AF4A39CB", Player::Other),
+            ("", Player::Other),
+        ] {
+            assert_eq!(player(id), want, "{id}");
+        }
     }
 
     #[test]
@@ -500,6 +564,7 @@ mod tests {
         assert_eq!(
             now,
             Playing {
+                player: Player::Spotify,
                 title: "Şarkı".into(),
                 artist: "Sanatçı".into(),
                 playing: true,

@@ -159,6 +159,7 @@ fn bind(window: &AppWindow) {
     crate::kubra::bind(&window.global::<Kubra>());
     hub.on_set_memory(voice::set_memory);
     hub.on_set_talk(voice::set_talk);
+    hub.on_set_song(voice::song::set_on);
     hub.on_clear_memory(voice::forget_memory);
     let weak = window.as_weak();
     let alerts = move |edit: &dyn Fn(&mut watch::Alerts)| {
@@ -566,6 +567,7 @@ fn show_voice(hub: &Hub) {
     hub.set_command_log(voice::command_log());
     hub.set_memory(voice::memory());
     hub.set_talk(voice::talk_on());
+    hub.set_song(voice::song::on());
     hub.set_talk_missing(!voice::talk_model());
     let (voices, chosen, speed, pitch) = speech::voices();
     let rows: Vec<VoiceRow> = voices

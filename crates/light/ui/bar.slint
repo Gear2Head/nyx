@@ -156,7 +156,7 @@ export component BarWindow inherits Window {
     // before it ran was never told as said, and its line says why already.
     out property <string> advice: root.mark == BarMark.failed && field.text != "" && root.said != "" ? (root.screen ? "Düzeltip Enter'a bas." : "Düzeltip Enter'a bas ya da Ctrl+Enter ile ekranda yaptır.")
         : root.mark == BarMark.asking && !root.focused ? "Yanıtlamak için Win+Alt+Boşluk'a bas." : "";
-    private property <[string]> examples: ["Spotify'ı aç", "Ekranımda ne var?", "Yarın hava nasıl?"];
+    private property <[string]> examples: ["Spotify'ı aç", "Ekranımda ne var?", "Yarın hava nasıl?", "Bu şarkı ne?"];
 
     public function start() {
         field.focus();

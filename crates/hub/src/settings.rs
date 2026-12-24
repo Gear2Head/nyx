@@ -51,6 +51,10 @@ pub struct HubPrefs {
     pub memory: bool,
     /// Whether Nyx talks about what is no command, with a model on this computer.
     pub talk: bool,
+    /// Whether "bu şarkı ne" may have the sound of the PC recognised by Shazam.
+    pub song: bool,
+    /// The user was told what that sends.
+    pub song_told: bool,
     /// The folders spoken file commands may look and make things in; none until the user adds one.
     pub folders: Vec<PathBuf>,
     /// The user's own phrases and the commands each stands for; none until the user adds one.
@@ -87,6 +91,8 @@ impl Default for HubPrefs {
             command_log: false,
             memory: false,
             talk: true,
+            song: true,
+            song_told: false,
             folders: Vec::new(),
             routines: Vec::new(),
             city: String::new(),

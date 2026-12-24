@@ -52,7 +52,7 @@ use girl::Sprite;
 use hover::{DWELL, DWELL_OVER_TABS, Do, Hover, Input, IslandState, LINGER};
 use layered::{Event, Layered};
 pub use media::Button;
-use media::{Media, Update};
+use media::{Media, Player, Update};
 use meter::Meter;
 use mixer::App;
 use rest::Rest;
@@ -199,6 +199,8 @@ struct Live {
     /// The track last heard of; the outer `None` until the media thread first spoke.
     track: RefCell<Option<Option<(String, String)>>>,
     timeline: Cell<Option<Timeline>>,
+    /// Who names the track the island shows.
+    player: Cell<Player>,
     /// Hears the volume while the island lives, for the panel and the HUD; `None` once it failed,
     /// until the panel opens again.
     volume: RefCell<Option<Volume>>,
@@ -240,6 +242,22 @@ thread_local! {
 /// Lets the hub read what the island knows and press its buttons; `None` while it is off.
 pub fn with_island<R>(f: impl FnOnce(&Island) -> R) -> Option<R> {
     live().map(|live| f(&live.window.global::<Island>()))
+}
+
+/// The title and artist of the song that plays and whether Spotify plays it, when its player surely
+/// knows them; a browser's tab may be named anything.
+pub fn song() -> Option<(String, String, bool)> {
+    let live = live()?;
+    let player = live.player.get();
+    with_island(|island| {
+        let (title, artist) = (island.get_title(), island.get_artist());
+        let sure = player != Player::Other && island.get_playing();
+        (sure && !title.trim().is_empty() && !artist.trim().is_empty()).then(|| {
+            let spotify = player == Player::Spotify;
+            (title.into(), artist.into(), spotify)
+        })
+    })
+    .flatten()
 }
 
 /// Has the apps of the mixer read while the hub's Medya page shows them.
@@ -384,6 +402,7 @@ fn create() -> Result<(), String> {
         media,
         track: RefCell::new(None),
         timeline: Cell::new(None),
+        player: Cell::default(),
         volume: RefCell::new(None),
         mixer: Cell::new(false),
         apps: RefCell::new(Vec::new()),
@@ -1726,6 +1745,8 @@ fn show_media(live: &Live, update: Update) {
                 read: Instant::now(),
                 running: n.playing,
             }));
+            live.player
+                .set(now.as_ref().map(|n| n.player).unwrap_or_default());
             island.set_media(now.is_some());
             let now = now.unwrap_or_default();
             island.set_title(now.title.into());

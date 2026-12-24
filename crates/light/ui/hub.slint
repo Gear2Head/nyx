@@ -95,6 +95,9 @@ export global Hub {
     in property <bool> talk;
     in property <bool> talk-missing;
     callback set-talk(bool);
+    // "Bu şarkı ne?" may have the sound of the PC recognised.
+    in property <bool> song;
+    callback set-song(bool);
     // The opt-in command log.
     in property <bool> command-log;
     callback set-command-log(bool);
@@ -429,6 +432,12 @@ component AssistantPage inherits Page {
     }
     Note { text: "Komut olmayan sözlere de bu bilgisayardaki bir yapay zekâ karşılık verir ve \"Nyx\" demeni beklemeden bir süre daha dinler. Yalnızca dünyayla ilgili sorular, o da Bulut yardımı açıksa, son birkaç bulut yanıtıyla birlikte seçtiğin hesaba gider."; }
     if Hub.talk && Hub.talk-missing: Body { text: "Sohbet modeli bu bilgisayarda yok; Modelleri indir ile gelir. O zamana kadar Nyx eskisi gibi çalışır."; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    HorizontalLayout {
+        padding-top: 12px;
+        Toggle { text: "Şarkı tanıma"; checked: Hub.song; toggled(on) => { Hub.set-song(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "\"Bu şarkı ne?\" dersen bilgisayarda çalanı birkaç saniye dinler. Ses gitmez; ondan çıkarılan kısa bir iz Shazam'ın sunucularına gider. Yalnızca sen sorunca çalışır."; }
     HorizontalLayout {
         padding-top: 12px;
         spacing: 12px;

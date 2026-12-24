@@ -36,6 +36,7 @@ use crate::{
 };
 
 pub(crate) mod routines;
+pub(crate) mod song;
 
 /// How long an answer or a failure stays in the pill at least; a long one stays until it was read.
 const SHOW: Duration = Duration::from_secs(3);
@@ -296,8 +297,11 @@ pub fn start(prefs: PathBuf) {
         folders,
         city,
         routines,
+        song,
+        song_told,
         ..
     } = HubPrefs::load(&prefs);
+    song::start(song, song_told);
     routines::set(routines);
     paths::set_roots(folders);
     weather::set_city(city);
@@ -326,6 +330,7 @@ pub fn start(prefs: PathBuf) {
 
 /// Stops the engine at the end; waits for its threads, so only after the event loop.
 pub fn stop() {
+    song::cancel();
     let (voice, threads) = with(|s| {
         s.generation += 1;
         s.quitting.store(true, Ordering::Release);
@@ -762,6 +767,7 @@ fn halt() {
     });
     GPU_LATER.with(Timer::stop);
     end_dialog();
+    song::cancel();
     talk::cancel();
     talk::rest();
     if let Some(voice) = voice {
@@ -927,6 +933,7 @@ fn heard(generation: u64, event: Event) {
                     }
                     // The rest of a routine would run, and be told, while the user speaks.
                     routines::stop();
+                    song::cancel();
                     talk::cancel();
                     crate::speech::stop();
                     crate::speech::warm();
@@ -1089,6 +1096,7 @@ pub(crate) fn typed(text: &str, screen: bool) -> Result<(), &'static str> {
         talk::cancel();
         crate::plan::cancel();
         routines::stop();
+        song::cancel();
         with(|s| s.window = None);
         island::said(text);
         crate::screen::typed(text);
@@ -1146,6 +1154,7 @@ pub(crate) fn mic_or_answer() {
 /// The user cut her off: neither the rest of what she says nor what she was still finding out is
 /// said into what comes next. A command or task that runs on tells its failure or end after that.
 fn cut_off() {
+    song::cancel();
     talk::cancel();
     crate::speech::stop();
     with(|s| {
@@ -1198,8 +1207,11 @@ fn take(text: &str, by: Trigger, chat: bool) {
     // A real sentence ends a task of several steps and a routine; noise does not.
     crate::plan::cancel();
     routines::stop();
+    song::cancel();
     island::said(text);
     let last = with(|s| s.last.take());
+    // After the wake word alone, but any sentence ends what "çal" would mean.
+    let song = song::wanted(text);
     if chat {
         let learned = routines::learned(text);
         let text = learned.as_deref().unwrap_or(text);
@@ -1247,6 +1259,15 @@ fn take(text: &str, by: Trigger, chat: bool) {
     let text = learned.as_deref().unwrap_or(text);
     if routines::run(text) {
         return;
+    }
+    // Before the rules, which know "çal" as going on with what is paused.
+    if let Some((action, reply)) = song {
+        memory::episode(Role::User, text);
+        ran(text, &action);
+        return act(action, reply);
+    }
+    if song::asked(text) {
+        return song::name(text);
     }
     // "… ingilizceye çevir" stays on this PC; before the rules, as what is translated may read as one.
     if let Some(wish) = nyx_talk::translation(text) {
@@ -1763,7 +1784,8 @@ fn go_on(text: &str) {
     let wanted = nyx_talk::meant(text)
         || talk::tells(text)
         || nyx_talk::translation(text).is_some()
-        || document::meant(text);
+        || document::meant(text)
+        || song::asked(text);
     if named.is_none() && !clear && !wanted && !routine {
         return show(NyxState::Idle, "", false);
     }
@@ -1817,6 +1839,7 @@ fn in_window(text: &str) -> bool {
         || crate::screen::goal(text).is_some()
         || crate::screen::question(text)
         || document::meant(text)
+        || song::asked(text)
         || agenda::parse(text).is_some_and(|wish| wish.sure())
     {
         show(NyxState::Error, NEEDS_NAME, true);
@@ -2092,6 +2115,7 @@ fn whole(text: &str) -> bool {
         || ["evet", "hayır"].contains(&nyx_intent::normalize(text).as_str())
         || nyx_weather::ask(text).is_some()
         || crate::watch::parse(text).is_some()
+        || song::asked(text)
         || agenda::whole(text)
 }
 
@@ -2779,6 +2803,7 @@ fn orders(text: &str) -> bool {
         || crate::screen::question(text)
         || nyx_talk::translation(text).is_some()
         || document::meant(text)
+        || song::asked(text)
         || site::heard(text, &sites()).is_some()
         || paths::heard(text).is_some()
 }
@@ -2906,10 +2931,12 @@ fn follow_up(text: &str) {
             _ => show(NyxState::Idle, "", false),
         };
     }
-    // A translation or a question of the screen or a file is no answer to hers: it stays on this PC.
+    // A translation or a question of the screen, the song or a file is no answer to hers, and
+    // the cloud gets none of it.
     let file = document::ask(text, Trigger::Listen);
     if nyx_talk::translation(text).is_some()
         || crate::screen::question(text)
+        || song::asked(text)
         || file.as_ref().is_some_and(document::Ask::sure)
     {
         end_dialog();
@@ -3326,6 +3353,7 @@ pub fn mic() {
     talk::cancel();
     crate::plan::cancel();
     routines::stop();
+    song::cancel();
     let click = with(|s| {
         s.typed = false;
         if let Some(why) = s.deaf() {
@@ -5948,6 +5976,7 @@ pub(crate) mod tests {
     #[test]
     fn the_bar_s_examples_are_commands() {
         assert!(matches!(rules("Spotify'ı aç").1, Some(Ok(_))));
+        assert!(song::asked("Bu şarkı ne?"));
         assert!(crate::screen::question("Ekranımda ne var?"));
         assert!(nyx_weather::ask("Yarın hava nasıl?").is_some());
     }
