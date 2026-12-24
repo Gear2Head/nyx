@@ -8,6 +8,7 @@ mod pcm;
 mod reactive;
 mod tempo;
 
+use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -17,7 +18,7 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_RESOURCES_INVALIDATED, AUDCLNT_E_UNSUPPORTED_FORMAT,
 };
 
-pub use analyzer::{AudioAnalyzer, AudioFrame};
+pub use analyzer::{AudioAnalyzer, AudioFrame, fft};
 pub use beat::Beat;
 pub use reactive::{AudioConfig, MOODS, Reaction, ReactiveMapper, Source};
 
@@ -85,6 +86,32 @@ impl Shared {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Hands what the PC plays to `sink` as mono blocks with their sample rate, until it breaks.
+/// `sink` also gets empty blocks, at least every [`QUIET_PAUSE`], because nothing arrives while
+/// nothing plays; it must not block. Blocks the thread itself, which must not be a UI thread.
+/// A lost device ends it with [`Status::Starting`].
+pub fn listen(mut sink: impl FnMut(&[f32], f32) -> ControlFlow<()>) -> Result<(), Status> {
+    let mut run = || {
+        let _com = Com::init()?;
+        let devices = Devices::new(Box::new(|_| {}))?;
+        let mut capture = Capture::open(&devices, Source::System)?;
+        let mut flow = sink(&[], 0.0);
+        while flow.is_continue() {
+            wait(&[&capture.ready], QUIET_PAUSE)?;
+            capture.drain(|samples, rate| {
+                if flow.is_continue() {
+                    flow = sink(samples, rate);
+                }
+            })?;
+            if flow.is_continue() {
+                flow = sink(&[], 0.0);
+            }
+        }
+        Ok(())
+    };
+    run().map_err(|error| classify(&error, Source::System))
 }
 
 /// Captures and analyzes audio on its own thread until dropped.

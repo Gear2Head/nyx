@@ -247,18 +247,24 @@ impl AudioAnalyzer {
 }
 
 /// In-place radix-2 transform.
-fn fft(re: &mut [f32; BLOCK], im: &mut [f32; BLOCK], twiddles: &[(f32, f32); BINS]) {
-    for i in 0..BLOCK {
-        let j = i.reverse_bits() >> (usize::BITS - BLOCK.trailing_zeros());
+/// In place, over a power of two. Twiddle `k` is the cosine and the sine of `-2πk / N`.
+pub fn fft<const N: usize, const HALF: usize>(
+    re: &mut [f32; N],
+    im: &mut [f32; N],
+    twiddles: &[(f32, f32); HALF],
+) {
+    const { assert!(N.is_power_of_two() && N == 2 * HALF) };
+    for i in 0..N {
+        let j = i.reverse_bits() >> (usize::BITS - N.trailing_zeros());
         if i < j {
             re.swap(i, j);
             im.swap(i, j);
         }
     }
     let mut half = 1;
-    while half < BLOCK {
-        let stride = BINS / half;
-        for start in (0..BLOCK).step_by(half * 2) {
+    while half < N {
+        let stride = HALF / half;
+        for start in (0..N).step_by(half * 2) {
             for k in 0..half {
                 let (wr, wi) = twiddles[k * stride];
                 let (a, b) = (start + k, start + k + half);

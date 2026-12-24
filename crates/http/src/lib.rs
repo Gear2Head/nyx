@@ -27,6 +27,8 @@ const TIMEOUT_MS: i32 = 10_000;
 /// How long a whole call may take: a server that drips bytes never hits [`TIMEOUT_MS`].
 const LIMIT: Duration = Duration::from_secs(60);
 const LATE: &str = "yanıt çok uzun sürdü";
+/// The error of [`https`] and [`get`] for an answer over the caller's limit.
+pub const TOO_BIG: &str = "yanıt çok büyük";
 const MAX_URL: usize = 4096;
 
 pub struct Response {
@@ -217,7 +219,7 @@ fn talk(
                 break;
             }
             if body.len() + available as usize > max_body {
-                return Err("yanıt çok büyük".into());
+                return Err(TOO_BIG.into());
             }
             let start = body.len();
             body.resize(start + available as usize, 0);
