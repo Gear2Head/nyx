@@ -723,7 +723,6 @@ mod tests {
         fresh(&[("çıkıyorum", "ışığı kapat")]);
         assert!(log.found().is_some(), "only a part of it");
         // What starts another routine is no command of one.
-        fresh(&[("saat kaç", "ışığı kapat")]);
         let clock = Log::new("phrase");
         clock.daily(6, &["ışığı kapat", "saat kaç"]);
         assert!(clock.found().is_some());
@@ -775,27 +774,37 @@ mod tests {
     }
 
     #[test]
-    fn a_full_log_whose_habits_are_routines_already_is_gone_through_quickly() {
+    fn a_full_log_whose_habits_are_routines_already_is_not_gone_through_for_long() {
         let log = Log::new("busy");
-        let levels: Vec<String> = (1..=90).map(|n| format!("ışığı yüzde {n} yap")).collect();
-        let sounds: Vec<String> = (1..=90).map(|n| format!("sesi yüzde {n} yap")).collect();
-        let mut lines = Vec::new();
-        for day in (1..=10).rev() {
-            for (n, texts) in levels.iter().zip(&sounds).enumerate() {
-                // Each pair ten minutes after the one before.
-                let ago = day * DAY - n as u64 * 600;
-                lines.push((ago, texts.0, Action::Brightness(n as u8 + 1)));
-                lines.push((ago - 5, texts.1, Action::SetVolume(n as u8 + 1)));
+        let sites: Vec<String> = (0..90).map(|n| format!("s{n}.com'u aç")).collect();
+        let does: Vec<Action> = sites
+            .iter()
+            .map(|text| routines::step(text).expect(text).0)
+            .collect();
+        for day in (1..=22).rev() {
+            for (n, text) in sites.iter().enumerate() {
+                // Six at a time, then nothing for ten minutes.
+                let ago = day * DAY - (n / 6 * 600 + n % 6) as u64;
+                log.say_as(ago, text, Tier::Rule, std::slice::from_ref(&does[n]));
             }
         }
-        for (ago, text, action) in &lines {
-            log.say_as(*ago, text, Tier::Rule, std::slice::from_ref(action));
-        }
         let past = read(&log.0, NOW).expect("read");
-        let habits = Habits::of(&past.said);
-        assert_eq!(habits.near.len(), 90);
-        assert_eq!(habits.pairs().len(), 90);
-        assert!(suggest(&past).is_some());
+        assert_eq!(past.said.len(), 22 * 90);
+        assert_eq!(Habits::of(&past.said).pairs().len(), MAX_PAIRS);
+        assert_eq!(
+            suggest(&past).map(|s| (s.commands.len(), s.times)),
+            Some((6, 22))
+        );
+        let lists: Vec<String> = sites.chunks(6).map(|six| six.join(", ")).collect();
+        let phrases: Vec<String> = (0..15).map(|n| format!("rutin {n}")).collect();
+        let all: Vec<(&str, &str)> = phrases
+            .iter()
+            .zip(&lists)
+            .map(|(phrase, list)| (phrase.as_str(), list.as_str()))
+            .collect();
+        fresh(&all);
+        assert_eq!(suggest(&past), None);
+        fresh(&[]);
     }
 
     #[test]
