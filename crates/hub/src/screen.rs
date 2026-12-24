@@ -35,8 +35,10 @@ const MINE: &[&str] = &["ekranimda", "ekranimdaki"];
 const SCREEN_ORDERS: &[&str] = &[
     "tikla", "bas", "bul", "doldur", "yaz", "sil", "kaydet", "sec", "indir", "yukle", "gonder",
     "kaydir", "kopyala", "yapistir", "ekle", "cikar", "duzelt", "tasi", "isaretle", "onayla",
-    "buyut", "kucult", "temizle", "kaldir", "yenile",
+    "buyut", "kucult", "temizle", "kaldir", "yenile", "ozetle", "acikla", "cevir", "et",
 ];
+/// What "git", "et" and "kaydet" become in "gider misin"; no other order here changes its end.
+const SOFTENED: &[&str] = &["gid", "ed", "kayded"];
 /// Words that stop a running task.
 const STOP_WORDS: &[&str] = &[
     "dur",
@@ -283,6 +285,7 @@ fn clear(goal: &str) -> bool {
             })
         };
         SCREEN_ORDERS.iter().any(|order| ends(order))
+            || polite && SOFTENED.iter().any(|order| ends(order))
             || voice::ORDERS
                 .iter()
                 .any(|order| ends(&nyx_intent::fold(order)))
@@ -1039,6 +1042,17 @@ mod tests {
             "ekranımdaki yazıyı kopyalayabilir misin",
             "ekranımda kaydet düğmesi nerede",
             "ekranımda hata var mı",
+            "ekranımdaki yazıyı özetle",
+            "ekranımdaki metni özetler misin",
+            "ekranımdaki grafiği açıkla",
+            "ekranımdaki yazıyı Türkçeye çevir",
+            "ekranımdaki yazıyı çevirebilir misin",
+            "ekranımdaki formu kontrol et",
+            "ekranımdaki formu kontrol etsene",
+            "ekranımdaki formu kontrol eder misin",
+            "ekranımdaki dosyayı kaydeder misin",
+            "ekranımdaki dosyayı kaydedebilir misin",
+            "ekranımda ayarlara gider misin",
         ] {
             assert!(goal(order).is_some(), "{order}");
         }
@@ -1056,6 +1070,8 @@ mod tests {
             "ekranımda sorun olabilir",
             "ekranımda çizik nasıl oldu",
             "ekranımda film açıktı",
+            "ekranımda et yemeği tarifi çıktı",
+            "ekranımdaki yazı devam eder",
             "ekranımda ne kadar toz var",
             "ekranımda oyun açık değil",
             "benim ekranımda sorun var",

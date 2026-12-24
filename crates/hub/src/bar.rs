@@ -109,6 +109,8 @@ struct Bar {
     pending: bool,
     /// Its own sentence is under way and nothing came of it yet.
     waits: bool,
+    /// That sentence was meant for the screen, by the chip or Ctrl+Enter.
+    screen: bool,
     /// That sentence started a screen task.
     task: bool,
     focused: bool,
@@ -381,6 +383,7 @@ fn submit(text: &str, screen: bool) {
         clear(b);
         b.turn += 1;
         b.pending = true;
+        b.screen = false;
         if kept {
             b.recent.add(&text);
         }
@@ -413,7 +416,17 @@ fn refused(why: &str) {
         why.clone_into(&mut b.line);
         b.said.clear();
     });
+    retry_on_screen();
     reveal();
+}
+
+/// Puts the chip on again for a sentence that failed on the screen, so Enter alone tries it again.
+fn retry_on_screen() {
+    if with(|b| std::mem::take(&mut b.screen))
+        && let Some(window) = window()
+    {
+        window.set_screen(true);
+    }
 }
 
 /// Sends the sentence out once the remembered window is in front again.
@@ -427,7 +440,16 @@ fn hand_over(turn: u64, text: String, screen: bool, tries: u32) {
     if !there && tries > 0 {
         return Timer::single_shot(POLL, move || hand_over(turn, text, screen, tries - 1));
     }
-    with(|b| b.pending = false);
+    // The answer to a question goes to it, not to the screen agent.
+    let screen = screen && !voice::asks();
+    with(|b| {
+        b.pending = false;
+        b.screen = screen;
+    });
+    // The next one is for the screen only if this one fails or it is asked for again.
+    if let Some(window) = window() {
+        window.set_screen(false);
+    }
     let looks = screen || screen::question(&text) || screen::goal(&text).is_some();
     if !there && looks {
         refused(NOT_IN_FRONT);
@@ -436,10 +458,6 @@ fn hand_over(turn: u64, text: String, screen: bool, tries: u32) {
     let ran = screen::running();
     if let Err(why) = voice::typed(&text, screen) {
         return refused(why);
-    }
-    // The next one is for the screen only if it is asked for again.
-    if let Some(window) = window() {
-        window.set_screen(false);
     }
     let task = screen::running() && (looks || !ran);
     with(|b| b.task = task);
@@ -466,6 +484,7 @@ fn mic() {
     }
     with(|b| {
         b.sentence.clear();
+        b.screen = false;
         b.sent = None;
         b.waits = true;
     });
@@ -541,6 +560,9 @@ pub fn voice(state: NyxState, line: &str) {
             b.waits = false;
             b.task = false;
         });
+        if mark == BarMark::Failed {
+            retry_on_screen();
+        }
         reveal();
         if mark != BarMark::Done && undisturbed() {
             activate();
@@ -695,14 +717,19 @@ fn step_aside() {
     }
 }
 
-/// Puts the remembered window in front again, or the desktop when that one is gone or refuses.
-/// Whether the bar is without the keyboard then.
+/// Puts the remembered window in front again, or the next one, or else the desktop. The one that
+/// takes the place of a window that is gone is remembered instead; one that only refuses is not
+/// replaced, as a goal was meant for it. Whether the bar is without the keyboard then.
 fn give_back() -> bool {
     let bar = desk::bar();
-    for window in [with(|b| b.front), desk::shell()] {
+    let front = with(|b| b.front);
+    for window in [front, desk::behind(), desk::shell()] {
         if desk::exists(window) {
             desk::raise(window);
             if bar != Some(desk::front()) {
+                if !desk::exists(front) {
+                    with(|b| b.front = window);
+                }
                 return true;
             }
         }
@@ -1070,6 +1097,22 @@ mod tests {
             assert_eq!(desk::FRONT.get(), desk::SHELL);
             reveal();
         }
+        // With another window open that one gets it, and a goal runs there.
+        desk::BEHIND.set(OTHER);
+        with(|b| b.front = APP);
+        desk::FRONT.set(desk::BAR);
+        step_aside();
+        assert_eq!((desk::FRONT.get(), with(|b| b.front)), (OTHER, OTHER));
+        reveal();
+        // One that is there but refuses stays the one that is meant.
+        desk::GONE.set(0);
+        desk::REFUSE.set(vec![APP]);
+        with(|b| b.front = APP);
+        desk::FRONT.set(desk::BAR);
+        step_aside();
+        assert_eq!((desk::FRONT.get(), with(|b| b.front)), (OTHER, APP));
+        reveal();
+        desk::BEHIND.set(0);
         // Nobody takes it: the bar stays, and only a sentence about the screen is held back.
         desk::GONE.set(0);
         desk::REFUSE.set(vec![APP, desk::SHELL]);
@@ -1115,6 +1158,46 @@ mod tests {
         assert_eq!(voice::tests::shown().len(), 1, "run once");
         assert!(!window.get_screen(), "off again once it was accepted");
         voice::show(NyxState::Idle, "", false);
+        close();
+    }
+
+    #[test]
+    fn a_sentence_that_fails_on_the_screen_keeps_the_chip_for_the_retry() {
+        let (_, window) = opened();
+        // The window does not come forward.
+        with(|b| b.front = APP);
+        desk::REFUSE.set(vec![APP]);
+        window.invoke_submit("Not Defteri'ni aç".into(), true);
+        let turn = with(|b| b.turn);
+        hand_over(turn, "Not Defteri'ni aç".into(), true, 0);
+        assert_eq!(window.get_line(), NOT_IN_FRONT);
+        assert!(window.get_screen());
+        // It does, but the task fails: without the island nothing could be approved.
+        desk::REFUSE.take();
+        window.set_screen(false);
+        window.invoke_submit("Not Defteri'ni aç".into(), true);
+        assert_eq!(window.get_mark(), BarMark::Failed);
+        assert!(window.get_screen());
+        assert_eq!(window.get_advice(), "Düzeltip Enter'a bas.");
+        // One that was not for the screen leaves it off.
+        window.set_screen(false);
+        window.invoke_submit("zıvırt gümbür".into(), false);
+        assert_eq!(window.get_mark(), BarMark::Failed);
+        assert!(!window.get_screen());
+        assert!(window.get_advice().contains("Ctrl+Enter"));
+        voice::show(NyxState::Idle, "", false);
+        close();
+    }
+
+    #[test]
+    fn ctrl_enter_answers_an_open_question() {
+        let (_, window) = opened();
+        voice::tests::question("Hangisi?");
+        window.invoke_submit("iptal".into(), true);
+        assert!(!voice::asks(), "it got the answer");
+        assert!(!screen::running());
+        assert!(!window.get_screen());
+        assert_ne!(window.get_line(), "Onay için dinamik adayı aç.");
         close();
     }
 
@@ -1242,6 +1325,8 @@ mod tests {
         press(&screen, Key::Return);
         screen.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: ctrl });
         assert_eq!(window.get_line(), "Onay için dinamik adayı aç.");
+        assert!(window.get_screen(), "on for the retry");
+        window.set_screen(false);
         with(|b| b.recent.add("sesi kıs"));
         window.invoke_start();
         window.invoke_write("".into());
