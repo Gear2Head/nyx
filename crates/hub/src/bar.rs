@@ -62,6 +62,9 @@ const KUBRA_HEARD: &str = "Kübra'nın adı geçince dinlemeyi bıraktım; buray
 const KUBRA_WRITTEN: &str = "Kübra'nın adı geçen bir yazıyı yazmam; adını çıkarıp yeniden dene.";
 /// Enter so soon after a refusal in a dictation was not meant as an answer to it.
 const READ: Duration = Duration::from_millis(600);
+/// Enter is up for good after this long; until then a second press lands in the bar, which ignores
+/// it, and not in the window.
+const UP: Duration = Duration::from_millis(300);
 /// How many looks an Enter still down is waited for: two seconds.
 const HELD_TRIES: u32 = 100;
 /// The longest part of a window's title that is shown.
@@ -558,7 +561,7 @@ fn mic() {
     // The bar keeps the keyboard then, as what is heard is corrected in it.
     if with(|b| b.dictation.is_some()) {
         if !voice::leave_dictation()
-            && let Err(why) = voice::dictate()
+            && let Err(why) = blocked().map_or_else(voice::dictate, Err)
         {
             refused(why);
         }
@@ -752,7 +755,7 @@ fn write_out(text: &str) {
     }
     with(clear);
     push();
-    let_go(turn, place, text, HELD_TRIES);
+    let_go(turn, place, text, HELD_TRIES, None);
 }
 
 /// Asks whether the window `title` names is meant, after the user went there from another one.
@@ -765,17 +768,26 @@ fn other_window(title: &str) -> String {
     format!("Arada \"{short}\" penceresine geçtin; oraya yazılsın istiyorsan yeniden Enter'a bas.")
 }
 
-/// Brings the window forward once Enter is up: held, its repeats would go there and send what the
-/// user has in it.
-fn let_go(turn: u64, place: Place, text: String, tries: u32) {
+/// Brings the window forward once Enter is up, seen so `since`: held or pressed twice, it would go
+/// there and send what the user has in it.
+fn let_go(turn: u64, place: Place, text: String, tries: u32, since: Option<Instant>) {
     if with(|b| !b.pending || b.turn != turn) {
         return;
     }
-    if desk::enter_held() {
-        if tries > 0 {
-            return Timer::single_shot(POLL, move || let_go(turn, place, text, tries - 1));
+    // The window must not take the keyboard from an approval.
+    if let Some(why) = blocked() {
+        return written(dictation::Written::failed(why));
+    }
+    let (tries, since) = if desk::enter_held() {
+        if tries == 0 {
+            return written(dictation::Written::failed(ENTER_HELD));
         }
-        return written(dictation::Written::failed(ENTER_HELD));
+        (tries - 1, None)
+    } else {
+        (tries, since.or_else(|| Some(Instant::now())))
+    };
+    if since.is_none_or(|at| at.elapsed() < UP) {
+        return Timer::single_shot(POLL, move || let_go(turn, place, text, tries, since));
     }
     with(|b| b.sent = Some(moment()));
     desk::raise(place.window);
@@ -827,7 +839,8 @@ pub fn written(how: dictation::Written) {
         window.invoke_write(left.into());
         refused(&format!("{why} Kalanı burada."));
     }
-    if undisturbed() {
+    // An approval has the keyboard, and the screen agent needs its window in front.
+    if blocked().is_none() && undisturbed() {
         activate();
     }
 }
@@ -1297,8 +1310,8 @@ mod tests {
             pub static BEHIND: Cell<isize> = const { Cell::new(0) };
             pub static REFUSE: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
             pub static GONE: Cell<isize> = const { Cell::new(0) };
-            /// What was handed on to be written, and into which window.
             pub static ENTER: Cell<bool> = const { Cell::new(false) };
+            /// What was handed on to be written, and into which window.
             pub static WRITTEN: RefCell<Vec<(isize, String)>> = const { RefCell::new(Vec::new()) };
         }
 
@@ -1774,6 +1787,16 @@ mod tests {
         with(|b| b.refused = Instant::now().checked_sub(READ));
     }
 
+    /// What is handed on to be written once Enter is up for good.
+    fn handed() -> Vec<(isize, String)> {
+        let started = Instant::now();
+        while desk::WRITTEN.with_borrow(Vec::is_empty) && started.elapsed() < 10 * UP {
+            std::thread::sleep(POLL);
+            later();
+        }
+        desk::WRITTEN.take()
+    }
+
     fn wrote(chars: usize, why: Option<&str>) {
         written(dictation::Written {
             chars,
@@ -1801,7 +1824,7 @@ mod tests {
         press(&screen, Key::Return);
         press(&screen, Key::Return);
         let text = "Işıkları kapat. Saat kaç? Tamam.";
-        assert_eq!(desk::WRITTEN.take(), [(APP, text.to_owned())], "once");
+        assert_eq!(handed(), [(APP, text.to_owned())], "once");
         assert!(!voice::dictating(), "it hears nothing more");
         assert!(!dictated("geç kalan"));
         wrote(text.chars().count(), None);
@@ -1897,7 +1920,7 @@ mod tests {
         assert_eq!(window.get_typed(), "bir iki üç");
         read();
         press(&screen, Key::Return);
-        assert_eq!(desk::WRITTEN.take().len(), 1, "read, then agreed to");
+        assert_eq!(handed().len(), 1, "read, then agreed to");
         close();
     }
 
@@ -1908,17 +1931,24 @@ mod tests {
         desk::ENTER.set(true);
         window.invoke_submit("bir".into(), false);
         assert_eq!(desk::FRONT.get(), desk::BAR);
+        // Up, but down again soon after: a double press.
         desk::ENTER.set(false);
         std::thread::sleep(POLL);
         later();
+        assert_eq!(desk::FRONT.get(), desk::BAR);
+        desk::ENTER.set(true);
+        std::thread::sleep(UP);
+        later();
+        assert_eq!(desk::FRONT.get(), desk::BAR);
+        desk::ENTER.set(false);
+        assert_eq!(handed(), [(APP, "bir".to_owned())]);
         assert_eq!(desk::FRONT.get(), APP);
-        assert_eq!(desk::WRITTEN.take(), [(APP, "bir".to_owned())]);
         wrote(0, Some("Olmadı."));
         // Never let go of.
         read();
         desk::ENTER.set(true);
         window.invoke_submit("bir".into(), false);
-        let_go(with(|b| b.turn), Place::of(APP), "bir".into(), 0);
+        let_go(with(|b| b.turn), Place::of(APP), "bir".into(), 0, None);
         assert_eq!(window.get_line(), ENTER_HELD);
         assert!(desk::WRITTEN.with_borrow(Vec::is_empty));
         close();
@@ -1949,8 +1979,35 @@ mod tests {
         assert!(desk::WRITTEN.with_borrow(Vec::is_empty));
         assert_eq!(window.get_typed(), "bir");
         assert_eq!(window.get_line(), SCREEN_BUSY);
+        window.invoke_mic();
+        assert!(!voice::dictating(), "the microphone stays closed as well");
+        // The task ends, and another begins while the text waits for Enter to come up.
         screen::run_for_test(false);
         task(None);
+        read();
+        desk::FRONT.set(desk::BAR);
+        window.invoke_submit("bir".into(), false);
+        assert!(with(|b| b.pending));
+        screen::run_for_test(true);
+        desk::FRONT.set(OTHER);
+        std::thread::sleep(POLL);
+        later();
+        assert!(!with(|b| b.pending));
+        assert_eq!(window.get_line(), SCREEN_BUSY);
+        assert_eq!(desk::FRONT.get(), OTHER, "the window is not raised");
+        assert!(desk::WRITTEN.with_borrow(Vec::is_empty));
+        // Or while the text is being written, which then fails.
+        screen::run_for_test(false);
+        read();
+        desk::FRONT.set(desk::BAR);
+        window.invoke_submit("bir".into(), false);
+        assert_eq!(handed().len(), 1);
+        screen::run_for_test(true);
+        desk::FRONT.set(OTHER);
+        wrote(0, Some("Olmadı."));
+        assert_eq!(window.get_typed(), "bir");
+        assert_eq!(desk::FRONT.get(), OTHER, "the bar takes no keyboard");
+        screen::run_for_test(false);
         voice::show(NyxState::Idle, "", false);
         close();
     }
@@ -1967,7 +2024,7 @@ mod tests {
         // A second Enter agrees.
         read();
         window.invoke_submit(window.get_typed(), false);
-        assert_eq!(desk::WRITTEN.take(), [(OTHER, "bir iki üç".to_owned())]);
+        assert_eq!(handed(), [(OTHER, "bir iki üç".to_owned())]);
         wrote(4, Some("İmleç başka bir yere geçti."));
         assert_eq!(window.get_typed(), "iki üç");
         assert_eq!(window.get_mark(), BarMark::Failed);
