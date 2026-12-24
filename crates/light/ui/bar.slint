@@ -57,7 +57,7 @@ component Mark {
     }
 }
 
-// Something to press, reached by Shift+Tab from the field as well.
+// Something to press, reached by Tab.
 component Tap {
     in property <string> label;
     in property <length> corner: 8px;
@@ -154,7 +154,7 @@ export component BarWindow inherits Window {
 
     // One thing to do next, where the line itself does not say it. A sentence that was refused
     // before it ran was never told as said, and its line says why already.
-    private property <string> advice: root.mark == BarMark.failed && field.text != "" && root.said != "" ? (root.screen ? "Düzeltip Enter'a bas." : "Düzeltip Enter'a bas ya da Tab ile ekranda yaptır.")
+    private property <string> advice: root.mark == BarMark.failed && field.text != "" && root.said != "" ? (root.screen ? "Düzeltip Enter'a bas." : "Düzeltip Enter'a bas ya da Ctrl+Enter ile ekranda yaptır.")
         : root.mark == BarMark.asking && !root.focused ? "Yanıtlamak için Win+Alt+Boşluk'a bas." : "";
     private property <[string]> examples: ["Spotify'ı aç", "Ekranımda ne var?", "Yarın hava nasıl?"];
 
@@ -171,6 +171,9 @@ export component BarWindow inherits Window {
         if (root.busy) { root.stop(); } else { root.dismiss(); }
     }
     changed wanted => { root.resized(); }
+    changed line => { scroll.content-y = 0px; }
+    // How far a long answer is scrolled.
+    out property <length> scrolled: -scroll.content-y;
 
     title: "Nyx'e yaz";
     no-frame: true;
@@ -186,7 +189,8 @@ export component BarWindow inherits Window {
     default-font-size: Theme.body-size;
 
     FocusScope {
-        // Esc from any control in it.
+        // Esc from any control in it; it is none itself.
+        focus-on-tab-navigation: false;
         capture-key-pressed(event) => {
             if (event.text == Key.Escape) {
                 root.escape();
@@ -220,8 +224,8 @@ export component BarWindow inherits Window {
                 vertical-alignment: center;
                 wrap: no-wrap;
                 overflow: elide;
-                text: root.screen ? "Öndeki pencerede adım adım yapar, önemli adımda sana sorar. Tab ile kapat."
-                    : "Enter çalıştırır  ·  Tab ekranda yaptırır  ·  Esc kapatır";
+                text: root.screen ? "Öndeki pencerede adım adım yapar, önemli adımda sana sorar."
+                    : "Enter çalıştırır  ·  Ctrl+Enter ekranda yaptırır  ·  Esc kapatır";
                 accessible-role: text;
                 accessible-label: self.text;
             }
@@ -365,12 +369,13 @@ export component BarWindow inherits Window {
                         if (self.text == "") { self.x = 0; }
                     }
                     key-pressed(event) => {
-                        if (event.text == Key.Tab && !event.modifiers.shift && !event.modifiers.control) {
-                            root.screen = !root.screen;
+                        if (event.text == Key.Return) {
+                            root.submit(self.text, root.screen || event.modifiers.control);
                             return accept;
                         }
-                        if (event.text == Key.Return) {
-                            root.submit(self.text, root.screen);
+                        if (event.text == Key.PageUp || event.text == Key.PageDown) {
+                            scroll.content-y = clamp(scroll.content-y + (event.text == Key.PageUp ? 1 : -1) * (scroll.height - 19px),
+                                min(0px, scroll.height - scroll.content-height), 0px);
                             return accept;
                         }
                         if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
