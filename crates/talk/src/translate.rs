@@ -240,7 +240,7 @@ fn wished(
     let switched = named
         && (keys[..start]
             .last()
-            .is_some_and(|k| ["yerine", "degil"].contains(&k.as_str()))
+            .is_some_and(|k| ["yerine", "degil", "olmus"].contains(&k.as_str()))
             || keys[..start]
                 .iter()
                 .any(|k| k.len() > 2 && SWITCHED.iter().any(|s| s.starts_with(k.as_str()))));
@@ -462,6 +462,8 @@ mod tests {
             "altyazıyı ingilizce değil türkçeye çevir",
             "telefonu ingilizce yap sonra türkçeye çevir",
             "bu sayfa ingilizce türkçeye çevir",
+            "klavyem ingilizce olmuş türkçeye çevir",
+            "menüler ingilizce olmuş türkçeye çevir",
             "bunu ingilizce değil almancaya çevir",
             "100 doları liraya çevir",
             "5 mili kilometreye çevir",
