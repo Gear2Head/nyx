@@ -2,6 +2,10 @@
 members = ["crates/*"]
 resolver = "3"
 
+# The number Nyx shows, for the programs and the crates that tell it.
+[workspace.package]
+version = "0.2.0"
+
 [workspace.lints.clippy]
 # A false alarm of the GNU toolchain, where initializers that are const already are reported.
 missing_const_for_thread_local = "allow"

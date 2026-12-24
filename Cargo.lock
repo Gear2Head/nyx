@@ -3069,7 +3069,7 @@ dependencies = [
 
 [[package]]
 name = "nyx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "i-slint-backend-winit",
  "i-slint-core",
@@ -3170,7 +3170,7 @@ dependencies = [
 
 [[package]]
 name = "nyx-light"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "lantern-audio",
@@ -3198,7 +3198,7 @@ dependencies = [
 
 [[package]]
 name = "nyx-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nyx-agent",
  "nyx-voice",
@@ -3292,7 +3292,7 @@ dependencies = [
 
 [[package]]
 name = "nyxfall"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "lantern-game",
