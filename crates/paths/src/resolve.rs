@@ -168,6 +168,27 @@ impl Finder {
     /// [`crate::read`] refuses with the reason. One that only fits loosely is asked about. Unless
     /// it is `sure` that a file is meant, only a text file really called so is found.
     pub fn find_text(&self, said: &str, sure: bool) -> Found {
+        let found = self.named_text(said, sure);
+        // "rapor word dosyasını", where no name has the word in it.
+        let words = words(said);
+        let word = words
+            .windows(2)
+            .rposition(|pair| pair[0] == "word" && pair[1].starts_with("dosya"));
+        let (Found::Nothing, Some(at)) = (&found, word) else {
+            return found;
+        };
+        let of = |kind: &str| {
+            let mut words = words.clone();
+            words[at] = kind.to_owned();
+            self.named_text(&words.join(" "), sure)
+        };
+        match (of("docx"), of("doc")) {
+            (Found::One(new), Found::One(old)) if new != old => Found::Unsure(vec![new, old]),
+            (Found::Nothing, found) | (found, _) => found,
+        }
+    }
+
+    fn named_text(&self, said: &str, sure: bool) -> Found {
         let (tier, found) = self.ranked(said, Want::Text);
         if !sure {
             return if tier >= STEM_LOOSE {
@@ -558,6 +579,41 @@ mod tests {
             assert_eq!(any(none), ["-"], "{none:?}");
         }
         assert_eq!(found(&finder, "dashboard css", Want::Folder), ["-"]);
+    }
+
+    #[test]
+    fn a_word_file_is_found_by_that_word_unless_a_name_has_it() {
+        let temp = Temp::new("word");
+        let root = temp.root(
+            "kök",
+            &[
+                "rapor.txt",
+                "rapor.docx",
+                "eski.doc",
+                "iki.doc",
+                "iki.docx",
+                "bütçe.txt",
+                "word dersi.txt",
+                "eski word.txt",
+            ],
+        );
+        let finder = Finder::new(std::slice::from_ref(&root));
+        let hit = |rel: &str| Hit {
+            root: root.clone(),
+            rel: rel.into(),
+        };
+        for (said, found) in [
+            ("rapor word dosyasını", Found::One(hit("rapor.docx"))),
+            (
+                "iki word dosyasını",
+                Found::Unsure(vec![hit("iki.docx"), hit("iki.doc")]),
+            ),
+            ("bütçe word dosyasını", Found::Nothing),
+            ("word dersi dosyasını", Found::One(hit("word dersi.txt"))),
+            ("eski word dosyasını", Found::One(hit("eski word.txt"))),
+        ] {
+            assert_eq!(finder.find_text(said, true), found, "{said}");
+        }
     }
 
     #[test]

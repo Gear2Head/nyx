@@ -70,6 +70,8 @@ const VAGUE: &[&str] = &[
     "o", "bir", "en", "son", "ilk", "yeni", "eski", "buyuk", "kucuk", "diger", "hangi", "secili",
     "acik",
 ];
+/// Kinds of files, which name none either as a word of their own ("bir pdf oku").
+const KINDS: &[&str] = &["pdf", "docx", "doc", "word"];
 
 /// A wish to hear what a file says.
 #[derive(Clone, Debug, PartialEq)]
@@ -186,9 +188,12 @@ fn parse(text: &str, by: Trigger) -> Option<Ask> {
         .any(|key| POINTERS.contains(key) || key.starts_with("ekran"));
     if joined
         || elsewhere
-        || keys
-            .iter()
-            .all(|key| key.starts_with("dosya") || VAGUE.contains(key))
+        || words.iter().all(|(_, key)| {
+            KINDS.contains(&key.as_str())
+                || key
+                    .split(' ')
+                    .all(|key| key.starts_with("dosya") || VAGUE.contains(&key))
+        })
     {
         return None;
     }
@@ -290,6 +295,12 @@ mod tests {
                 true,
             ),
             (
+                "rapor word dosyasını özetle",
+                "rapor word dosyasını",
+                false,
+                true,
+            ),
+            (
                 "src içindeki notlar dosyasında ne var",
                 "src içindeki notlar dosyasında",
                 false,
@@ -380,6 +391,11 @@ mod tests {
             "en büyük dosyayı özetle",
             "açık dosyayı özetle",
             "package.json'u oku",
+            "bir pdf oku",
+            "bu pdf'i özetle",
+            "en son pdf'i özetle",
+            "word dosyasını oku",
+            "word belgemi özetle",
             "bugün takvimde ne var",
             "gazetede ne var",
             "bu ne diyor",
