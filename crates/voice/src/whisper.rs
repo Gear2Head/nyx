@@ -806,7 +806,7 @@ mod tests {
             Err(VoiceError::ModelMissing(_)) | Ok(None)
         ));
         // One that ends while it is waited for.
-        let mut run = running(port, cmd("ping -n 2 127.0.0.1 >nul & exit 3"));
+        let mut run = running(1, cmd("ping -n 2 127.0.0.1 >nul & exit 3"));
         let long = Duration::from_secs(60);
         let started = Instant::now();
         assert!(

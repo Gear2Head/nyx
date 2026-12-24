@@ -858,8 +858,8 @@ mod tests {
             };
             let (found, counted) = times(&c);
             assert_eq!(found, if kept > 0 { MAX_FOUND } else { 0 });
-            // The centuries before are reckoned, not gone through: that takes over 100 times as
-            // long as the same rule without a count, on any computer.
+            // The centuries before are reckoned, not gone through: that takes 50 to 100 times as
+            // long as the same rule without a count.
             let plain = calendar(&one.replace(";COUNT=4000000000", "").repeat(MAX_EVENTS));
             let (_, plain) = times(&plain);
             assert!(counted < plain * 20, "{counted:?}, {plain:?} without");
