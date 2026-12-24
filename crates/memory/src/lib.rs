@@ -521,13 +521,13 @@ fn only_match(conn: &Connection, query: &str) -> Result<Option<(i64, String)>, E
             .iter()
             .map(|w| {
                 if w.chars().count() < 3 {
-                    format!("\"{w}\"")
+                    term(w, "")
                 } else {
-                    format!("\"{}\"*", w.chars().take(letters).collect::<String>())
+                    term(&w.chars().take(letters).collect::<String>(), "*")
                 }
             })
             .collect();
-        stmt.query_map([terms.join(" ")], pair)?
+        stmt.query_map([terms.join(" AND ")], pair)?
             .collect::<Result<Vec<_>, _>>()
     };
     let mut found = search(STEM)?;
@@ -612,12 +612,34 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|w| !w.is_empty())
 }
 
-/// What a fact is about: the words before a ":" or "=", else, for a preference only, its first
-/// two words. Any other fact is only about itself, so only the same words replace it.
+/// What stands before the ":" or "=" that names a subject; the one inside a clock ("10:30") or
+/// an address ("https://…") names none.
+fn label(text: &str) -> Option<&str> {
+    let mut start = 0;
+    for word in text.split_inclusive(char::is_whitespace) {
+        if !word.contains("://") {
+            let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+            let mark = word.char_indices().find(|&(at, c)| {
+                let clock =
+                    digit(word[..at].chars().next_back()) && digit(word[at..].chars().nth(1));
+                c == '=' || c == ':' && !clock
+            });
+            if let Some((at, _)) = mark {
+                return Some(&text[..start + at]);
+            }
+        }
+        start += word.len();
+    }
+    None
+}
+
+/// What a fact is about: the words before a ":" or "=" (see [`label`]), else, for a preference
+/// only, its first two words. Any other fact is only about itself, so only the same words replace
+/// it.
 /// shortcut: a word guess, not a parse; a model could name the subject if this misses often.
 fn subject(kind: Kind, text: &str) -> String {
     let folded = lower(text);
-    if let Some((head, _)) = folded.split_once([':', '=']) {
+    if let Some(head) = label(&folded) {
         let head: Vec<&str> = words(head).collect();
         if !head.is_empty() {
             return head.join(" ");
@@ -649,6 +671,22 @@ fn clean(text: &str) -> Result<String, Error> {
     }
 }
 
+/// The FTS5 term for a word of [`lower`], with `end` after each phrase. The index folds "I" to
+/// "i", not "ı", so a word with "ı" is also looked for as a capital first letter ("Iğdır") or
+/// all capitals ("KIRMIZI") left it there.
+fn term(word: &str, end: &str) -> String {
+    let mut forms = vec![word.to_owned()];
+    if let Some(rest) = word.strip_prefix('ı') {
+        forms.push(format!("i{rest}"));
+    }
+    let capitals = word.replace('ı', "i");
+    if !forms.contains(&capitals) {
+        forms.push(capitals);
+    }
+    let forms: Vec<String> = forms.iter().map(|w| format!("\"{w}\"{end}")).collect();
+    format!("({})", forms.join(" OR "))
+}
+
 /// The FTS5 query for `text`: its longer words, each a quoted prefix of their first letters,
 /// joined by `join` (" OR " for any, " " for all). Only letters and digits get in, so the text cannot add syntax.
 fn match_query(text: &str, join: &str) -> Option<String> {
@@ -668,7 +706,7 @@ fn match_query(text: &str, join: &str) -> Option<String> {
     }
     (!seen.is_empty()).then(|| {
         seen.iter()
-            .map(|w| format!("\"{w}\"*"))
+            .map(|w| term(w, "*"))
             .collect::<Vec<_>>()
             .join(join)
     })
@@ -1067,6 +1105,63 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(m.recent_facts(5).unwrap().1, 1);
+    }
+
+    #[test]
+    fn a_word_with_a_dotless_i_is_found_however_it_was_written() {
+        for (fact, asked) in [
+            ("Iğdır'da doğdum", "Iğdır"),
+            ("Iğdır'da doğdum", "ığdır"),
+            ("Işıklar salonda", "ışık"),
+            ("KIRMIZI araba benim", "kırmızı araba"),
+            ("arabam kırmızı", "KIRMIZI"),
+            ("wifi modem dolapta", "WIFI"),
+        ] {
+            let m = memory();
+            m.remember(Kind::Fact, fact).unwrap();
+            assert_eq!(texts(&m.recall(asked, 5).unwrap()), [fact], "{asked}");
+        }
+        let m = memory();
+        m.remember(Kind::Fact, "Iğdır'da doğdum").unwrap();
+        m.remember(Kind::Fact, "KIRMIZI araba benim").unwrap();
+        for (asked, fact) in [
+            ("Iğdır", "Iğdır'da doğdum"),
+            ("kırmızı araba", "KIRMIZI araba benim"),
+        ] {
+            let gone = m.forget(Target::Query(asked)).unwrap();
+            assert_eq!(gone.as_deref(), Some(fact), "{asked}");
+        }
+    }
+
+    #[test]
+    fn a_clock_or_an_address_does_not_name_the_subject() {
+        for (first, second) in [
+            (
+                "yarın saat 10:30'da dişçi",
+                "yarın saat 10:45'te toplantı var",
+            ),
+            (
+                "site https://a.example?v=1 güzel",
+                "site https://a.example?v=2 kötü",
+            ),
+        ] {
+            let m = memory();
+            m.remember(Kind::Date, first).unwrap();
+            m.remember(Kind::Date, second).unwrap();
+            assert_eq!(m.recent_facts(5).unwrap().1, 2, "{second}");
+        }
+        for (first, second) in [
+            ("toplantı: 10:30", "toplantı: 11:45"),
+            ("saat 10: dişçi", "saat 10: berber"),
+            ("şehir=Ankara", "şehir=İzmir"),
+            ("kat:3", "kat:4"),
+        ] {
+            let m = memory();
+            m.remember(Kind::Fact, first).unwrap();
+            m.remember(Kind::Fact, second).unwrap();
+            let (left, _) = m.recent_facts(5).unwrap();
+            assert_eq!(texts(&left), [second]);
+        }
     }
 
     #[test]
