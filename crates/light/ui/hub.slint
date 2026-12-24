@@ -1024,7 +1024,7 @@ export component AppWindow inherits Window {
                     Toggle { text: "Oyun kapanınca yedekle"; checked: Hub.saves-after-game; toggled(on) => { Hub.set-saves-after-game(on); } }
                     Rectangle { horizontal-stretch: 1; }
                 }
-                Note { text: "Oyun kapandıktan 10 saniye sonra. Oyunu Işık sayfasındaki Oyun özelliği fark eder; o kapalıyken çalışmaz."; }
+                Note { text: "Oyun kapandıktan 10 saniye sonra. Oyunu Işık sayfasındaki Oyun özelliği fark eder; o kapalıyken ya da ışık bağlı değilken çalışmaz."; }
                 HorizontalLayout {
                     spacing: 12px;
                     Body { text: "Ludusavi"; vertical-alignment: center; }

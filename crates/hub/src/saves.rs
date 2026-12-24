@@ -760,7 +760,11 @@ mod tests {
             .filter_map(|exe| usable(exe, roots, None).ok())
             .collect();
         let real = local.join(r"Microsoft\WinGet\Packages\mtkennerly.ludusavi_x\ludusavi.exe");
-        assert_eq!(found, [real.clone()], "not the one among the documents");
+        assert_eq!(
+            found,
+            std::slice::from_ref(&real),
+            "not the one among the documents"
+        );
         assert!(usable(&real, roots, real.parent()).is_err(), "started here");
         assert!(usable(&docs.join(EXE), &[], None).is_ok());
         for bad in [
