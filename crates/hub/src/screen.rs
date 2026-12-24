@@ -29,6 +29,8 @@ use crate::{hold::Hold, island, voice};
 
 /// Words that start a task when they open the sentence.
 const TRIGGERS: &[&str] = &["ekranda", "ekrandaki", "bilgisayarda"];
+/// These do too, unless the rest reads as talk ("ekranımda çizik oluştu").
+const MINE: &[&str] = &["ekranimda", "ekranimdaki", "ekraninda"];
 /// Words that stop a running task.
 const STOP_WORDS: &[&str] = &[
     "dur",
@@ -106,6 +108,8 @@ const TELL_IT: &[&str] = &[
     "okusana",
     "okuyabilir misin",
 ];
+/// What may be asked after "ekranı" or "ekranımı", besides [`TELL_IT`].
+const SEE_IT: &[&str] = &["goruyor musun", "gorebiliyor musun", "gorebilir misin"];
 /// What may be asked after "ekranda" or "ekranımda".
 const ON_SCREEN: &[&str] = &[
     "ne var",
@@ -113,6 +117,9 @@ const ON_SCREEN: &[&str] = &[
     "ne yaziyor",
     "neler yaziyor",
     "ne goruyorsun",
+    "neyi goruyorsun",
+    "neler goruyorsun",
+    "neleri goruyorsun",
     "ne gorunuyor",
     "ne oluyor",
     "neler oluyor",
@@ -131,6 +138,9 @@ const ONLY_ASKS: &[&str] = &[
     "ne diyor",
     "ne demek",
     "ne goruyorsun",
+    "neyi goruyorsun",
+    "neler goruyorsun",
+    "neleri goruyorsun",
     "ne gorunuyor",
     "ne oluyor",
     "neler oluyor",
@@ -238,12 +248,14 @@ pub fn goal(text: &str) -> Option<&str> {
     let text = text.trim_start();
     let first = text.split_whitespace().next()?;
     let word = nyx_intent::fold(first);
-    if !TRIGGERS.contains(&word.as_str()) {
+    let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+    let mine = MINE.contains(&word);
+    if !mine && !TRIGGERS.contains(&word) {
         return None;
     }
     let rest =
         text[first.len()..].trim_matches(|c: char| c.is_whitespace() || ",.:;!?".contains(c));
-    (rest.split_whitespace().count() >= 2).then_some(rest)
+    (rest.split_whitespace().count() >= 2 && !(mine && talk(rest))).then_some(rest)
 }
 
 fn has_word(text: &str, words: &[&str]) -> bool {
@@ -288,6 +300,13 @@ fn asks(words: &[String]) -> bool {
 pub fn question(text: &str) -> bool {
     let mut words = words(text);
     words.retain(|w| !ASK_FILLERS.contains(&w.as_str()));
+    // "ne görüyorsun ekranımda" is "ekranımda ne görüyorsun".
+    if matches!(
+        words.last().map(String::as_str),
+        Some("ekranda" | "ekranimda" | "ekraninda")
+    ) {
+        words.rotate_right(1);
+    }
     let said = format!(" {} ", words.join(" "))
         .replace(" su anda ", " ")
         .replace(" su an ", " ");
@@ -295,11 +314,13 @@ pub fn question(text: &str) -> bool {
         return false;
     };
     match first {
-        "ekrani" | "ekranimi" => TELL_IT.contains(&rest),
-        "ekranimda" => ON_SCREEN.contains(&rest),
-        "ekranda" => ON_SCREEN.contains(&rest),
+        "ekrani" | "ekranimi" => TELL_IT.contains(&rest) || SEE_IT.contains(&rest),
+        "ekrandakini" | "ekranimdakini" | "ekrandakileri" | "ekranimdakileri" => {
+            TELL_IT.contains(&rest)
+        }
+        "ekranda" | "ekranimda" | "ekraninda" => ON_SCREEN.contains(&rest),
         "bu" | "su" => pointed(rest, &["hata", "uyari", "pencere"]),
-        "ekrandaki" => pointed(rest, &["hata", "uyari", "pencere", "yazi"]),
+        "ekrandaki" | "ekranimdaki" => pointed(rest, &["hata", "uyari", "pencere", "yazi"]),
         _ => false,
     }
 }
@@ -408,6 +429,18 @@ pub fn heard(text: &str, wake: bool) -> bool {
     };
     start(goal, only_asks(goal));
     true
+}
+
+/// Takes `text`, typed for the screen agent, as [`heard`] would after "ekranda".
+pub fn typed(text: &str) {
+    if running() && opens_with_stop(text) {
+        return stop();
+    }
+    if asked().is_some() {
+        return voice::show(NyxState::Idle, "Onay ekranda; önce onu yanıtla.", false);
+    }
+    let goal = goal(text).unwrap_or(text);
+    start(goal, question(text) || only_asks(goal));
 }
 
 /// The line that hands nyxfall a goal; `look` forbids it every action.
@@ -642,7 +675,8 @@ fn received(generation: u64, message: Message) {
     }
 }
 
-fn running() -> bool {
+/// Whether a task runs or asks.
+pub fn running() -> bool {
     !with(|s| matches!(s.stage, Stage::Idle))
 }
 
@@ -960,6 +994,46 @@ mod tests {
     }
 
     #[test]
+    fn my_screen_opens_a_goal_but_not_talk_about_it() {
+        assert_eq!(
+            goal("Ekranımda Not Defteri'ni aç"),
+            Some("Not Defteri'ni aç")
+        );
+        assert_eq!(goal("ekranımdaki formu doldur"), Some("formu doldur"));
+        assert_eq!(goal("ekranında ayarları bul"), Some("ayarları bul"));
+        for chatter in [
+            "ekranımda çizik oluştu",
+            "ekranımda bir leke var",
+            "ekranımdaki filmi izliyorum",
+            "ekranında çok güzel duruyor",
+            "ekranımda oyun açık değil",
+            "benim ekranımda sorun var",
+        ] {
+            assert_eq!(goal(chatter), None, "{chatter}");
+            assert!(!question(chatter), "{chatter}");
+        }
+    }
+
+    #[test]
+    fn a_typed_goal_needs_no_trigger_and_a_stop_word_is_none() {
+        let last = || voice::tests::shown().pop().unwrap_or_default();
+        reset();
+        voice::tests::shown();
+        // Without the island nothing could be approved, so only a question goes on.
+        typed("Not Defteri'ni aç");
+        assert_eq!(last(), "Onay için dinamik adayı aç.");
+        typed("bu hatayı açıkla");
+        assert_ne!(last(), "Onay için dinamik adayı aç.", "it only looks");
+        run_for_test(true);
+        typed("ne var");
+        assert_eq!(last(), "Ekranda zaten bir iş sürüyor.");
+        typed("dur");
+        assert!(!running(), "without a child a stop ends the task");
+        voice::show(NyxState::Idle, "", false);
+        reset();
+    }
+
+    #[test]
     fn a_question_that_can_only_be_about_the_screen_needs_no_trigger() {
         for text in [
             "bu hata ne",
@@ -976,6 +1050,14 @@ mod tests {
             "bana şu uyarıyı açıklar mısın",
             "ekrandaki yazıyı oku",
             "ekranımı okur musun",
+            "neyi görüyorsun ekranımda",
+            "ne görüyorsun ekranda",
+            "Ekranımda ne var?",
+            "şu anda ekranımda ne var",
+            "ekranımı görebiliyor musun",
+            "ekranımdakini oku",
+            "ekranında ne görüyorsun",
+            "ekranımdaki hata ne",
         ] {
             assert!(question(text), "{text}");
         }
@@ -996,6 +1078,16 @@ mod tests {
             "ekranı kapat",
             "ekranda Not Defteri'ni aç",
             "bu hata ne zaman düzelecek",
+            "ne güzel ekranımda",
+            "ekranımda çizik var",
+            "ekranımı kırdım",
+            "ekranımı değiştireceğim",
+            "ekranımı temizler misin",
+            "ekranımdakini sil",
+            "telefonun ekranında ne var",
+            "neyi görüyorsun",
+            "film ekranda ne güzel",
+            "ekranımda",
             "",
         ] {
             assert!(!question(text), "{text}");
