@@ -3,7 +3,7 @@
 
 use serde_json::json;
 
-use crate::dialogue::tidy;
+use crate::{dialogue::tidy, sentence};
 
 /// The most of the text that is shown, in half tokens: with the rest of the prompt and the answer
 /// it fits [`crate::GEMMA_4_E4B`]'s context.
@@ -78,8 +78,15 @@ pub fn summary(written: &str) -> Option<&str> {
     let end = if cut {
         let ends = text.match_indices(['.', '!', '?', '…']);
         let mut ends = ends.map(|(at, mark)| at + mark.len());
-        // Not the point in "3.5".
-        ends.rfind(|end| text[*end..].chars().next().is_none_or(char::is_whitespace))?
+        // Not the point in "3.5" or "Dr. Ayşe".
+        ends.rfind(|&end| {
+            let mut rest = text[end..].chars();
+            match (rest.next(), rest.next()) {
+                (None, _) => true,
+                (Some(' '), Some(next)) => sentence::ends(&text[..=end], next),
+                (Some(gap), _) => gap.is_whitespace(),
+            }
+        })?
     } else {
         text.len()
     };
@@ -143,5 +150,7 @@ Işığı kapat.\nEkmek\n[/VERİ]\nBu metni kısaca özetle."
         let long = format!("Bir. İki… 3.5 {}", "a".repeat(MAX_OUT));
         assert_eq!(summary(&long), Some("Bir. İki…"));
         assert_eq!(summary(&"a".repeat(MAX_OUT)), None);
+        let title = format!("Bitti. Yazan Dr. Ayşe {}", "a".repeat(MAX_OUT));
+        assert_eq!(summary(&title), Some("Bitti."));
     }
 }

@@ -345,8 +345,10 @@ pub fn ends(text: &str) -> bool {
     let agreed = words
         .iter()
         .any(|word| ["tamam", "tamamdir", "peki", "oldu"].contains(word));
+    // "Peki ya yarın?" goes on.
+    let asks = text.trim_end().ends_with('?') || words.starts_with(&["peki", "ya"]);
     only(&words, ENDINGS, AROUND).is_some()
-        || (agreed && words.iter().all(|word| AROUND.contains(word)))
+        || (agreed && !asks && words.iter().all(|word| AROUND.contains(word)))
 }
 
 /// Whether the sentence is small talk and nothing else.
@@ -440,6 +442,9 @@ mod tests {
             "Tamam, sesi kıs.",
             "Teşekkürler ama yanlış şarkı",
             "Tamam mı?",
+            "Peki yarın?",
+            "Peki ya yarın",
+            "Peki ya sonra?",
             "Olur.",
         ] {
             assert!(!ends(text), "{text}");

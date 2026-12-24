@@ -201,12 +201,29 @@ pub fn translation(text: &str) -> Option<Translation> {
         .count();
     let words = &words[skipped..];
     let keys: Vec<String> = words.iter().map(|w| key(w)).collect();
-    let (at, (to, case)) = keys
-        .iter()
+    // The text may name a language itself: "ingilizce sınavım var almancaya çevir".
+    keys.iter()
         .enumerate()
-        .find_map(|(at, word)| Some((at, language(word)?)))?;
-    let (before, after) = (&words[..at], &words[at + 1..]);
-    let pointed = keys[..at].iter().all(|k| POINTERS.contains(&k.as_str()));
+        .filter_map(|(at, word)| Some((at, language(word)?)))
+        .find_map(|(at, (to, case))| wished(words, &keys, at, to, case))
+}
+
+/// [`translation`] when the language asked for is the word at `at`.
+fn wished(
+    words: &[&str],
+    keys: &[String],
+    at: usize,
+    to: Option<Language>,
+    case: Case,
+) -> Option<Translation> {
+    // "İngilizceden" says what the text is in, and is no part of it.
+    let from = |k: &String| {
+        let name = k.strip_suffix("den").or_else(|| k.strip_suffix("dan"));
+        name.is_some_and(|name| LANGUAGES.iter().any(|l| l.0 == name))
+    };
+    let start = at - usize::from(keys[..at].last().is_some_and(from));
+    let (before, after) = (&words[..start], &words[at + 1..]);
+    let pointed = keys[..start].iter().all(|k| POINTERS.contains(&k.as_str()));
     let tail = keys[at + 1..].join(" ");
     let wish = |text| Some(Translation { text, to });
     let text_of = |words: &[&str]| {
@@ -393,6 +410,22 @@ mod tests {
                 Some(Turkish),
             ),
             ("bunu ingilizceye çevir", None, Some(English)),
+            ("bunu ingilizceden türkçeye çevir", None, Some(Turkish)),
+            (
+                "good night'ı İngilizce'den Türkçe'ye çevir",
+                Some("good night"),
+                Some(Turkish),
+            ),
+            (
+                "ingilizceden türkçeye çevir: good night",
+                Some("good night"),
+                Some(Turkish),
+            ),
+            (
+                "yarın ingilizce sınavım var almancaya çevir",
+                Some("yarın ingilizce sınavım var"),
+                Some(German),
+            ),
             ("ingilizceye çevir", None, Some(English)),
             ("bunun almancası ne", None, Some(German)),
             ("bunu rusçaya çevir", None, None),
