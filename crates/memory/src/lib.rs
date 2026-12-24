@@ -712,17 +712,18 @@ fn clean(text: &str) -> Result<String, Error> {
 struct Term {
     text: String,
     whole: bool,
+    /// The same with a plain "i", for a word that is not Turkish, as "WIFI" is not.
+    dotted: Option<String>,
 }
 
 impl Term {
     fn new(word: &str, letters: usize) -> Self {
-        // No Turkish word has these letters, so the "I" of "WIFI" is a plain "i".
+        let text: String = word.chars().take(letters).collect();
+        // No Turkish word has these letters.
         let foreign = word.contains(['q', 'w', 'x']);
-        let text = word.chars().take(letters);
         Self {
-            text: text
-                .map(|c| if foreign && c == 'ı' { 'i' } else { c })
-                .collect(),
+            dotted: foreign.then(|| text.replace('ı', "i")),
+            text,
             whole: word.chars().count() < 3,
         }
     }
@@ -751,12 +752,15 @@ impl Term {
 
     /// Whether a word of `lowered`, a text from [`lower`], is or begins with this one.
     fn begins_word(&self, lowered: &str) -> bool {
+        let forms = [Some(&self.text), self.dotted.as_ref()];
         words(lowered).any(|word| {
-            if self.whole {
-                word == self.text
-            } else {
-                word.starts_with(&self.text)
-            }
+            forms.into_iter().flatten().any(|form| {
+                if self.whole {
+                    word == form
+                } else {
+                    word.starts_with(form.as_str())
+                }
+            })
         })
     }
 }
@@ -1189,6 +1193,7 @@ mod tests {
             ("KIRMIZI araba benim", "kırmızı araba"),
             ("arabam kırmızı", "KIRMIZI"),
             ("wifi modem dolapta", "WIFI"),
+            ("şirketteki maxım bozuldu", "maxım"),
         ] {
             let m = memory();
             m.remember(Kind::Fact, fact).unwrap();
