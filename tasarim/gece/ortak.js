@@ -677,7 +677,7 @@ const N = (() => {
   }
   function parse(text) {
     const routine = A.routines.find(([p]) => fold(p) === fold(text));
-    const parts = (routine ? routine[1] : text).split(/,(?=\s*\D)|\sve\s/).map(p => p.trim()).filter(p => p && !/^(hey )?nyx$/i.test(p)).map(parseOne);
+    const parts = (routine ? routine[1] : /^kubra\b/.test(fold(text)) ? text.replace(',', '') : text).split(/,(?=\s*\D)|\sve\s/).map(p => p.trim()).filter(p => p && !/^(hey )?nyx$/i.test(p)).map(parseOne);
     if (!parts.length || parts.some(p => !p)) return null;
     return parts.length === 1 && !routine ? parts[0] : { does: parts.map(p => p.does).join(', '), about: parts[0].about, run: () => { const said = parts.map(p => p.run()); return said.includes(DARK_LAMP) ? DARK_LAMP : `Tamam, ${parts.length} komutu yaptım.`; } };
   }

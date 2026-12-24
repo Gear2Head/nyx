@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gün, Nyx tasarım örneği</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  /* One axis. Left of the now line is what was, right of it what comes. What lies ahead stands above
+     the band, what happened hangs below it; the two corners this leaves empty hold the time and the controls. */
+  :root { --nx: 446px; --num: 262px; --numh: 54px; --band: 316px; --bandh: 97px; --below: 413px; --big: 140px; --foot: 48px; --isle: #0E0E11; }
+  html, body { height: 100%; }
+  body { overflow: hidden; }
+  main { position: relative; height: 100dvh; overflow: hidden; }
+  #paint { position: absolute; left: 0; top: 0; pointer-events: none; }
+  #axis { position: absolute; inset: 52px 0 auto; height: calc(var(--below) - 52px); touch-action: pan-y; cursor: grab; }
+  #axis.drag { cursor: grabbing; }
+  #axis:focus-visible { outline: none; }
+  #axis:focus-visible::after { content: ""; position: absolute; left: 2px; right: 2px; bottom: 0; height: calc(var(--numh) + var(--bandh)); outline: 2px solid var(--text); outline-offset: -2px; border-radius: 6px; }
+  #past { position: absolute; left: 0; top: var(--below); width: var(--nx); bottom: var(--foot); overflow: hidden; pointer-events: none; }
+
+  /* Upper left: the time */
+  #time { position: absolute; right: calc(100% - var(--nx) + 24px); top: 48px; bottom: calc(100% - var(--num) + 12px); width: calc(var(--nx) - 48px); display: flex; flex-direction: column; align-items: flex-end; justify-content: flex-end; pointer-events: none; }
+  #time > * { pointer-events: auto; }
+  #clock { font-size: var(--big); line-height: .82; letter-spacing: -.055em; font-weight: 400; margin-right: -.02em; pointer-events: none; }
+  #when { margin-top: 12px; min-height: 20px; white-space: nowrap; }
+  #trouble { margin-top: 12px; min-height: 40px; display: flex; align-items: center; gap: 12px; max-width: 100%; }
+  #trouble .words { min-width: 0; line-height: 18px; font-size: 13px; }
+  #trouble b { font-weight: 600; font-size: 14px; }
+  #trouble .more { color: var(--quiet); text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 3px; margin-left: 8px; }
+
+  /* Upper right: marks on their stems */
+  .mark-at { position: absolute; left: 0; top: 0; white-space: nowrap; will-change: transform; }
+  .mark-at > .face { display: grid; text-align: left; padding: 1px 8px 1px 8px; height: 38px; line-height: 18px; border-radius: 0 6px 6px 0; align-content: center; touch-action: none; transition: background-color var(--fast); max-width: 220px; }
+  .mark-at .t { font: 400 12px/17px "Geist Mono", monospace; color: var(--quiet); }
+  .mark-at .t em { font: 400 12px/17px Geist, sans-serif; }
+  .mark-at .face:hover { background: var(--hover); }
+  .mark-at.moves > .face { cursor: ew-resize; }
+  .mark-at.off .w { color: var(--quiet); text-decoration: line-through; }
+  .mark-at .edit { display: flex; gap: 8px; align-items: center; padding: 4px 8px 6px; }
+  .mark-at.open { background: var(--window); border-radius: 0 6px 6px 0; z-index: 2; }
+  .mark-at.held .t { color: var(--text); }
+  #past .mark-at > .face { text-align: right; border-radius: 6px 0 0 6px; max-width: 210px; pointer-events: auto; cursor: default; }
+  #past .mark-at > .face:hover { background: none; }
+  #past .mark-at .w { font-size: 13px; }
+  #ghost { position: absolute; top: 0; left: 0; pointer-events: none; opacity: 0; font: 400 13px/20px Geist, sans-serif; white-space: nowrap; padding: 0 8px; background: var(--text); color: var(--window); border-radius: 0 6px 6px 0; }
+  #ghost.on { opacity: 1; }
+  #back { position: absolute; top: calc(var(--band) + var(--bandh) / 2 - 16px); left: 0; background: var(--text); color: var(--window); height: 32px; padding: 0 12px; border-radius: 6px; font-weight: 500; white-space: nowrap; z-index: 3; }
+  #back:focus-visible { outline: 2px solid var(--window); outline-offset: -4px; }
+
+  /* Lower right: what can be done now */
+  #hands { position: absolute; left: var(--nx); right: 0; top: var(--below); bottom: var(--foot); padding: 10px 32px 0 24px; }
+  .hand { position: relative; }
+  .hand > .row { display: flex; align-items: center; gap: 16px; min-height: 64px; }
+  .hand > .row::before { content: ""; position: absolute; left: -24px; width: 16px; height: 2px; background: var(--text); top: calc(var(--rowh, 64px) / 2 - 1px); }
+  .hand .grow { flex: 1; min-width: 0; }
+  .hand h2 { line-height: 20px; }
+  .what { width: 184px; flex: none; min-width: 0; }
+  .what p { line-height: 20px; }
+  .hand .btn.open { min-width: 76px; }
+  #light .mono { width: 40px; text-align: right; }
+  #song .cover { border-radius: 6px; }
+  #song .seek { flex: 1; min-width: 120px; }
+  #nyx .field { flex: 1; height: 40px; font-size: 16px; border-radius: 8px; }
+  #nyx .row { min-height: 56px; }
+  .tries { display: flex; flex-wrap: wrap; gap: 0 20px; padding-left: 64px; height: 28px; overflow: hidden; }
+  .tries button { height: 28px; color: var(--quiet); font-size: 13px; transition: color var(--fast); }
+  .tries button:hover { color: var(--text); }
+  .answer { padding-left: 64px; line-height: 28px; height: 28px; }
+  #hands.one .hand:not(.on) { display: none; }
+  .pane { overflow: auto; scrollbar-gutter: stable; max-height: calc(100dvh - var(--below) - var(--foot) - 82px); margin-right: -20px; padding: 6px 8px 12px 2px; }
+  .pane .slider { --label: 104px; }
+  .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 40px; align-items: start; }
+  .set { display: flex; flex-wrap: wrap; gap: 2px; margin: 0 -8px; }
+  .set button { height: 32px; padding: 0 9px; border-radius: 6px; }
+  .set button:hover { background: var(--hover); }
+  .set [aria-checked="true"] { background: var(--text); color: var(--window); }
+  .paint { display: flex; flex-wrap: wrap; gap: 6px; }
+  .paint button { width: 30px; height: 30px; border-radius: 6px; border: 1px solid var(--edge); }
+  .paint [aria-checked="true"] { outline: 2px solid var(--text); outline-offset: 2px; }
+  .hue { height: 32px; }
+  .hue::-webkit-slider-runnable-track { height: 16px !important; border-radius: 4px !important; background: linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00) !important; }
+  .hue::-webkit-slider-thumb { margin-top: -4px !important; height: 24px !important; border: 1px solid var(--window) !important; }
+  .pane h3 { font-weight: 600; margin: 0 0 4px; }
+  .pane section + section { margin-top: 8px; }
+  .app { display: flex; align-items: center; gap: 8px; } .app .slider { flex: 1; }
+  .app .btn { width: 76px; }
+  .topics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 32px; }
+  .topic { display: flex; align-items: center; gap: 12px; min-height: 36px; border-bottom: 1px solid var(--line); }
+  .topic > .name { flex: 1; min-width: 0; display: flex; justify-content: space-between; gap: 12px; text-align: left; height: 35px; align-items: center; border-radius: 4px; }
+  .topic > .name span:first-child { white-space: nowrap; }
+  .topic > .name:hover span:first-child { text-decoration: underline; text-underline-offset: 3px; }
+  .detail { display: grid; gap: 10px; justify-items: start; max-width: 720px; }
+  .detail > .slider { width: min(420px, 100%); }
+  .detail .head { display: flex; align-items: center; gap: 12px; } .detail .head h3 { margin: 0; font-size: 20px; line-height: 28px; letter-spacing: -.02em; }
+  .line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .list { width: 100%; } .list li { display: flex; align-items: center; gap: 12px; min-height: 36px; border-bottom: 1px solid var(--line); } .list .grow { flex: 1; min-width: 0; }
+  .check { display: grid; grid-template-columns: 20px 120px minmax(0, 1fr) auto; gap: 10px; align-items: center; min-height: 36px; border-bottom: 1px solid var(--line); }
+  .check .btn { height: 28px; } .check b { font-weight: 600; }
+
+  /* Kübra: a minute, laid out */
+  #ask { position: absolute; left: calc(var(--nx) + 24px); right: 32px; bottom: calc(100% - var(--num) + 14px); display: grid; gap: 14px; justify-items: start; z-index: 2; }
+  #ask p { font-size: 28px; line-height: 34px; letter-spacing: -.025em; font-weight: 500; max-width: 24ch; text-wrap: balance; }
+  #ask .btn { height: 40px; min-width: 112px; font-weight: 500; border-radius: 8px; user-select: none; -webkit-user-select: none; background: var(--window); }
+  #ask .btn:focus { outline: 2px solid var(--text); outline-offset: 2px; }
+  #inside { position: absolute; left: calc(var(--nx) + 16px); top: var(--band); height: var(--bandh); display: flex; align-items: center; pointer-events: none; font-size: calc(var(--bandh) * .44); letter-spacing: -.04em; white-space: nowrap; }
+
+  footer { position: absolute; left: 0; right: 0; bottom: 0; height: var(--foot); padding: 0 32px 0 24px; display: flex; align-items: center; gap: 12px; }
+  footer .end { margin-left: auto; display: flex; align-items: center; gap: 12px; color: var(--quiet); font-size: 13px; }
+
+  /* The island: a cut of the axis on which now is always the middle */
+  #isle { position: absolute; left: 50%; top: 0; width: 0; height: 0; z-index: 5; color: #EDEDED; color-scheme: dark;
+    --text: #EDEDED; --quiet: #A1A1A1; --edge: #7A7A82; --line: #FFFFFF24; --hover: #FFFFFF1F; --window: var(--isle); --back: var(--isle); }
+  #isle > .cut { position: absolute; left: -210px; top: 0; width: 420px; height: 160px; background: var(--isle); }
+  #isle canvas { position: absolute; left: 0; top: 0; width: 420px; height: 160px; pointer-events: none; }
+  #isle .v { position: absolute; left: 50%; transform: translateX(-50%); top: 0; opacity: 0; visibility: hidden; transition: opacity 120ms, visibility 120ms; font-size: 13px; line-height: 18px; text-align: center; }
+  #isle .v.here { opacity: 1; visibility: visible; transition: opacity 180ms 90ms, visibility 0s; }
+  #isle .v > * { position: absolute; }
+  #isle .poke { position: absolute; left: 50%; top: 0; border-radius: 0 0 10px 10px; }
+  #isle .btn { height: 32px; width: 108px; border-color: var(--edge); font-weight: 500; user-select: none; -webkit-user-select: none; background: var(--isle); }
+  #isle .face { left: 50%; top: 4px; margin-left: -12px; }
+
+  @media (max-width: 1100px) and (min-width: 721px) {
+    #hands { padding-right: 24px; } .what { width: 144px; } .hand > .row { min-height: 52px; --rowh: 52px; gap: 12px; } #nyx .row { min-height: 48px; }
+    .set button { padding: 0 7px; } .two { gap: 8px 24px; } #ask p { font-size: 24px; line-height: 28px; }
+    .topics { gap: 0 20px; } footer { padding-inline: 16px 24px; }
+  }
+  .short #song { --rowh: 52px; }
+  @media (max-width: 720px) {
+    html, body { height: auto; } body { overflow: auto; }
+    main { height: auto; min-height: 100dvh; padding-top: var(--stage); overflow: visible; }
+    #time { left: 16px; right: 16px; width: auto; top: 48px; bottom: auto; align-items: flex-start; }
+    #past { height: calc(var(--stage) - var(--below)); bottom: auto; }
+    #hands { position: static; padding: 12px 16px; } .hand > .row { flex-wrap: wrap; padding: 10px 0; gap: 8px 12px; } .hand > .row::before { display: none; }
+    .hand { border-top: 1px solid var(--line); } .what { flex: 1; width: auto; } #light .ledbar { order: 5; flex-basis: calc(100% - 52px) !important; } #light .mono { order: 6; }
+    #song .seek { order: 5; flex-basis: 100%; } #song .open { order: 6; } #nyx .field { flex-basis: 180px; } .tries, .answer { padding-left: 0; height: auto; min-height: 28px; }
+    .pane { max-height: none; margin: 0; padding: 0 0 16px; } .two, .topics { grid-template-columns: minmax(0, 1fr); }
+    .check { grid-template-columns: 20px minmax(0, 1fr) auto; } .check span:nth-child(3) { grid-column: 2 / -1; grid-row: 2; }
+    #ask { left: 16px; right: 16px; background: var(--window); padding-top: 8px; } #ask p { font-size: 24px; line-height: 30px; }
+    footer { position: static; height: auto; flex-wrap: wrap; padding: 16px; border-top: 1px solid var(--line); }
+    #inside { font-size: 24px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1 class="sr">Gün</h1>
+  <div id="axis" tabindex="0" role="slider" aria-label="Zaman" aria-valuemin="-1440" aria-valuemax="1440" aria-valuenow="0"></div>
+  <canvas id="paint" aria-hidden="true"></canvas>
+  <section id="time" aria-label="Şimdi"><p id="clock"></p><p id="when" class="quiet"></p><div id="trouble"></div></section>
+  <section id="ahead" aria-label="Gelecek"></section>
+  <section id="past" aria-label="Bugün olanlar"></section>
+  <div id="ghost" aria-hidden="true"></div>
+  <div id="inside" class="mono" hidden></div>
+  <section id="ask" role="alertdialog" aria-label="Kübra onayı" aria-describedby="asked" hidden></section>
+  <button id="back" type="button" hidden>Şimdi</button>
+  <section id="hands" aria-label="Şimdi yapılabilecekler"></section>
+  <footer></footer>
+  <section id="isle" aria-label="Ada"></section>
+  <div class="sr" aria-live="polite" id="live"></div>
+</main>
+<script src="ortak.js"></script>
+<script src="3-gun.js"></script>
+</body>
+</html>
