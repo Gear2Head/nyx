@@ -164,6 +164,61 @@ struct Told {
     remark: Option<String>,
 }
 
+/// What a running engine could not get.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Faults {
+    /// Another program holds [`HOTKEY`].
+    pub hotkey: bool,
+    /// The microphone could not be opened, though it may have been since.
+    pub mic: bool,
+    /// The model does not know a wake word.
+    pub wake: bool,
+}
+
+/// How far the engine is, for the self-check.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Ear {
+    #[default]
+    Off,
+    Starting,
+    Missing,
+    Failed,
+    Ready,
+}
+
+/// What the hub knows of the engine without asking it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Ears {
+    pub ear: Ear,
+    pub downloading: bool,
+    pub faults: Faults,
+    /// Whisper may use the GPU, so no game or full-screen window has it.
+    pub gpu: bool,
+}
+
+/// Which files spoken commands need are on this computer.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Files {
+    pub vosk: bool,
+    pub whisper: bool,
+    pub seda: bool,
+}
+
+impl Files {
+    pub(crate) fn of(config: &Config) -> Self {
+        let command = config.command.as_ref();
+        Self {
+            vosk: config.library.is_file() && config.model_dir.join("final.mdl").is_file(),
+            whisper: command.is_some_and(|c| {
+                c.whisper.model.is_file() && c.whisper.server.is_file() && c.vad.model.is_file()
+            }),
+            seda: command.is_some_and(|c| {
+                c.seda.library.is_file() && c.seda.model.join("tokens.txt").is_file()
+            }),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Speech {
     prefs: Option<PathBuf>,
@@ -210,6 +265,8 @@ struct Speech {
     download: Option<String>,
     /// The last problem the engine or a download reported.
     note: String,
+    /// What this engine could not get, for the self-check.
+    faults: Faults,
     /// Why the choice could not be kept, until a save works.
     save_error: String,
     /// Engines being dropped on threads of their own; each lets go of Win+Alt+N when it ends.
@@ -595,6 +652,22 @@ pub fn set_enabled(on: bool) {
     with(|s| s.save_error = error);
 }
 
+/// How the engine stands, for the self-check.
+pub(crate) fn ears() -> Ears {
+    with(|s| Ears {
+        ear: match s.engine {
+            _ if !s.on => Ear::Off,
+            Engine::Off | Engine::Starting => Ear::Starting,
+            Engine::Missing => Ear::Missing,
+            Engine::Failed(_) => Ear::Failed,
+            Engine::Running => Ear::Ready,
+        },
+        downloading: s.download.is_some(),
+        faults: s.faults,
+        gpu: s.gpu != Some(false),
+    })
+}
+
 /// Which recognizer takes commands now, for the Asistan page.
 pub fn recognizer() -> String {
     with(|s| {
@@ -662,15 +735,12 @@ fn launch() {
     if let Some(asr) = &mut config.command {
         asr.hint = with(|s| s.hint.clone());
     }
-    let present = config.library.is_file() && config.model_dir.join("final.mdl").is_file();
-    let whisper = config.command.as_ref().is_some_and(|c| {
-        c.whisper.model.is_file() && c.whisper.server.is_file() && c.vad.model.is_file()
-    });
+    let Files {
+        vosk: present,
+        whisper,
+        seda,
+    } = Files::of(&config);
     let llm = nyx_voice::llm::Paths::new().is_ok_and(|paths| paths.present());
-    let seda = config
-        .command
-        .as_ref()
-        .is_some_and(|c| c.seda.library.is_file() && c.seda.model.join("tokens.txt").is_file());
     let generation = with(|s| {
         if s.voice.is_some() || s.starting {
             return None;
@@ -679,6 +749,7 @@ fn launch() {
         s.llm = llm;
         s.seda = seda;
         s.note.clear();
+        s.faults = Faults::default();
         s.retiring.retain(|engine| !engine.is_finished());
         s.relays.retain(|relay| !relay.is_finished());
         s.generation += 1;
@@ -1015,6 +1086,12 @@ fn heard(generation: u64, event: Event) {
         Event::Error(error) => {
             let note: String = error.to_string().chars().take(MAX_NOTE).collect();
             let fatal_voice = with(|s| {
+                match &error {
+                    VoiceError::Hotkey(_) => s.faults.hotkey = true,
+                    VoiceError::Audio(_) => s.faults.mic = true,
+                    VoiceError::WakeWordUnknown(_) => s.faults.wake = true,
+                    _ => {}
+                }
                 let vosk = |path: &PathBuf| {
                     s.vosk
                         .as_ref()
@@ -1874,13 +1951,13 @@ fn in_window(text: &str) -> bool {
     use crate::watch::Said;
     let tells = match crate::watch::parse(text) {
         Some(Said::Alerts(_) | Said::Greet(_)) => false,
-        Some(_) => {
+        None if crate::check::parse(text).is_none() => true,
+        _ => {
             if let Some(outcome) = watched(text) {
                 shown(outcome);
             }
             return true;
         }
-        None => true,
     };
     if !tells
         || memory::parse(text).is_some()
@@ -2011,10 +2088,11 @@ fn outdate() {
     });
 }
 
-/// Does what [`crate::watch`] takes, under a ticket of its own; `None` when it is not for it.
+/// Does what [`crate::watch`] and [`crate::check`] take, under a ticket of its own; `None` when it is not for it.
 fn watched(text: &str) -> Option<Outcome> {
     let ticket = with(|s| s.ticket) + 1;
-    let outcome = crate::watch::heard(text, ticket)?;
+    let outcome =
+        crate::watch::heard(text, ticket).or_else(|| crate::check::heard(text, ticket))?;
     with(|s| s.ticket = ticket);
     Some(outcome)
 }
@@ -2195,6 +2273,7 @@ fn whole(text: &str) -> bool {
         || ["evet", "hayır"].contains(&nyx_intent::normalize(text).as_str())
         || nyx_weather::ask(text).is_some()
         || crate::watch::parse(text).is_some()
+        || crate::check::parse(text).is_some()
         || song::asked(text)
         || agenda::whole(text)
 }
@@ -3760,6 +3839,7 @@ fn downloaded(result: Result<(), String>) {
     // After the start, which clears older notes.
     with(|s| s.note = note);
     crate::shell::voice_changed();
+    crate::check::run();
 }
 
 #[cfg(test)]

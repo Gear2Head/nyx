@@ -6,6 +6,7 @@
 mod agenda;
 mod bar;
 mod calc;
+mod check;
 mod cloud;
 mod command;
 mod commands_log;
@@ -105,6 +106,7 @@ fn run(options: &Options) -> Result<(), String> {
     mcp::start(&prefs);
     voice::start(prefs);
     timer::restore(commands_log::now());
+    check::run();
     if !options.tray {
         shell::open(None);
     }

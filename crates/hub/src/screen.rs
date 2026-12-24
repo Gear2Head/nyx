@@ -583,12 +583,16 @@ fn line_back(now: Instant) {
     }
 }
 
+/// Where the agent's program belongs, beside Nyx.
+pub fn program() -> Result<std::path::PathBuf, String> {
+    let nyx = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(nyx.with_file_name("nyxfall.exe"))
+}
+
 /// Starts the child with its output read on a thread.
 fn spawn() -> Result<Proc, String> {
     crate::gate::pass("nyxfall")?;
-    let exe = std::env::current_exe()
-        .map_err(|e| e.to_string())?
-        .with_file_name("nyxfall.exe");
+    let exe = program()?;
     if !exe.is_file() {
         return Err("Ekran ajanı (nyxfall.exe) kurulu değil.".into());
     }
@@ -708,6 +712,11 @@ fn received(generation: u64, message: Message) {
             gone(&why);
         }
     }
+}
+
+/// Whether the agent's process is up, so its model may already be on the GPU.
+pub fn loaded() -> bool {
+    with(|s| s.proc.is_some())
 }
 
 /// Whether a task runs or asks.

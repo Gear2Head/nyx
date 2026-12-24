@@ -300,6 +300,11 @@ pub fn note() -> String {
     notes.join("\n")
 }
 
+/// Whether Win+Alt+I is the island's; `None` while there is no island.
+pub fn toggle_key() -> Option<bool> {
+    live().map(|live| live.layered.has_toggle_key())
+}
+
 /// Turns the island on or off and keeps the choice once it holds.
 pub fn set_enabled(on: bool) -> Result<(), String> {
     if on {

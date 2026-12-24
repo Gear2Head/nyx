@@ -130,6 +130,8 @@ struct Bar {
     recent: Recent,
     /// Another program holds the hotkey.
     taken: bool,
+    /// What Nyx still lacks to work, shown in the empty bar until it was open once with it.
+    lacks: String,
 }
 
 thread_local! {
@@ -155,9 +157,20 @@ pub fn hotkey(registered: bool) {
     with(|b| b.taken = !registered);
 }
 
+/// Whether another program holds the hotkey.
+pub fn hotkey_taken() -> bool {
+    with(|b| b.taken)
+}
+
+/// What the empty bar says instead of its examples; an empty text takes it back.
+pub fn lacks(what: String) {
+    with(|b| b.lacks = what);
+    push();
+}
+
 /// What the settings page should say about the bar, empty when all is well.
 pub fn note() -> String {
-    if with(|b| b.taken) {
+    if hotkey_taken() {
         format!(
             "{HOTKEY} kısayolunu başka bir uygulama kullanıyor; komut çubuğunu bildirim alanındaki \"Nyx'e yaz\" açar."
         )
@@ -352,6 +365,7 @@ pub fn close() {
         b.window.take()
     });
     if let Some(window) = window {
+        with(|b| b.lacks.clear());
         // Nothing is left to hide if this fails, because the window is dropped next.
         let _ = window.hide();
     }
@@ -666,18 +680,20 @@ fn busy() -> bool {
 /// Shows what the bar knows, if its window is there.
 fn push() {
     let Some(window) = window() else { return };
-    let (mark, line, said, share) = with(|b| {
+    let (mark, line, said, share, lacks) = with(|b| {
         (
             b.mark,
             b.line.clone(),
             b.said.clone(),
             b.share.unwrap_or(-1.0),
+            b.lacks.clone(),
         )
     });
     window.set_mark(mark);
     window.set_said(said.into());
     window.set_line(line.into());
     window.set_share(share);
+    window.set_lacks(lacks.into());
     window.set_busy(busy());
 }
 
@@ -1057,6 +1073,21 @@ mod tests {
     }
 
     #[test]
+    fn what_nyx_lacks_is_told_until_the_bar_was_open_with_it() {
+        lacks("Eksik var: Dinleme.".into());
+        let (_, window) = opened();
+        assert_eq!(window.get_lacks(), "Eksik var: Dinleme.");
+        window.invoke_submit("Hangi sürümsün?".into(), false);
+        assert_eq!(window.get_mark(), BarMark::Done);
+        let version = format!("Sürümüm {}.", crate::check::VERSION);
+        assert_eq!(window.get_line(), version);
+        close();
+        open(0);
+        assert_eq!(super::window().unwrap().get_lacks(), "");
+        close();
+    }
+
+    #[test]
     fn a_click_into_the_bar_after_a_refused_focus_remembers_the_window_clicked_from() {
         let (_, _window) = opened();
         // The hotkey over another window, but Windows gives the bar no focus.
@@ -1363,8 +1394,9 @@ mod tests {
         let long = "Ankara'da bugün parçalı bulutlu, en yüksek 18, en düşük 7 derece. Öğleden sonra hafif yağmur bekleniyor, yağış ihtimali yüzde 60; şemsiyeni almayı unutma. Akşam rüzgâr güneybatıdan saatte 25 kilometre hızla esecek ve gece sis görülebilir. Yarın hava açık, en yüksek 21 derece olacak, hafta sonu ise sıcaklık düşüyor. ".repeat(3);
         // Name, mark, line, said, field, screen, share, focused.
         type Shot<'a> = (&'a str, BarMark, &'a str, &'a str, &'a str, bool, f32, bool);
-        let shots: [Shot; 13] = [
+        let shots: [Shot; 14] = [
             ("empty", BarMark::Idle, "", "", "", false, -1.0, true),
+            ("lacks", BarMark::Idle, "", "", "", false, -1.0, true),
             (
                 "typing",
                 BarMark::Idle,
@@ -1483,6 +1515,8 @@ mod tests {
                 window.set_mark(mark);
                 window.set_line(line.into());
                 window.set_said(said.into());
+                let lacks = "Eksik var: Dinleme, Konuşma tanıma. Sistem sayfasına bak.";
+                window.set_lacks(if name == "lacks" { lacks } else { "" }.into());
                 window.set_screen(on);
                 window.set_share(share);
                 window.set_focused(focused);

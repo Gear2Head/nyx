@@ -6,12 +6,12 @@ use std::{cell::RefCell, collections::BTreeMap, time::Duration};
 use lantern_core::engine::LinkState;
 use nyx_light::{
     app::{self, App},
-    ui::{AppWindow, Hub, Kubra, LogRow, RoutineRow, SiteRow, ToolRow, VoiceRow},
+    ui::{AppWindow, Check, CheckRow, Hub, Kubra, LogRow, RoutineRow, SiteRow, ToolRow, VoiceRow},
 };
 use slint::{CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, Timer, VecModel};
 
 use crate::{
-    cloud, commands_log, island, mcp,
+    check, cloud, commands_log, island, mcp,
     settings::{self, Skin, Source},
     site, speech, spotify,
     tray::{Checks, Command},
@@ -20,8 +20,10 @@ use crate::{
 
 pub const LIGHT_PAGE: i32 = 1;
 const HUB_PAGE: i32 = 0;
-const ASSISTANT_PAGE: i32 = 2;
-const MEDIA_PAGE: i32 = 3;
+pub const ASSISTANT_PAGE: i32 = 2;
+pub const MEDIA_PAGE: i32 = 3;
+pub const SYSTEM_PAGE: i32 = 4;
+pub const SETTINGS_PAGE: i32 = 6;
 
 /// How often Nyx looks whether Lantern has given the light back.
 const LANTERN_CHECK: Duration = Duration::from_secs(3);
@@ -30,7 +32,7 @@ thread_local! {
     static WINDOW: RefCell<Option<AppWindow>> = const { RefCell::new(None) };
 }
 
-fn window() -> Option<AppWindow> {
+pub(crate) fn window() -> Option<AppWindow> {
     WINDOW.with_borrow(|w| w.as_ref().map(ComponentHandle::clone_strong))
 }
 
@@ -157,6 +159,11 @@ fn bind(window: &AppWindow) {
     });
     hub.on_download_voice(voice::download);
     crate::kubra::bind(&window.global::<Kubra>());
+    let page = window.global::<Check>();
+    page.set_version(check::VERSION.into());
+    page.on_again(check::run);
+    page.on_act(check::act);
+    show_check(window);
     hub.on_set_memory(voice::set_memory);
     hub.on_set_talk(voice::set_talk);
     hub.on_set_song(voice::song::set_on);
@@ -517,6 +524,36 @@ pub fn kubra_changed() {
     }
 }
 
+/// The self-check began or ended; the Sistem page shows it if the window is open.
+pub fn check_changed() {
+    if let Some(window) = window() {
+        show_check(&window);
+    }
+}
+
+fn show_check(window: &AppWindow) {
+    let page = window.global::<Check>();
+    let shown = check::shown();
+    page.set_busy(shown.busy);
+    page.set_line(shown.line.into());
+    page.set_report(shown.report.into());
+    let rows: Vec<CheckRow> = shown
+        .rows
+        .iter()
+        .map(|row| CheckRow {
+            name: row.name.into(),
+            state: row.state as i32,
+            word: row.state.word().into(),
+            line: row.line.clone().into(),
+            action: row.fix.map_or("", check::Fix::label).into(),
+        })
+        .collect();
+    // New rows would take the keyboard from the button in one.
+    if !page.get_rows().iter().eq(rows.iter().cloned()) {
+        page.set_rows(ModelRc::new(VecModel::from(rows)));
+    }
+}
+
 /// The clipboard's state changed; the Pano page shows it if the window is open.
 pub fn clip_changed() {
     if let Some(window) = window() {
@@ -725,6 +762,7 @@ fn show_page(window: &AppWindow) {
             show_tools(&hub);
         }
         MEDIA_PAGE => show_media(&hub),
+        SYSTEM_PAGE => check::run(),
         _ => {}
     }
 }

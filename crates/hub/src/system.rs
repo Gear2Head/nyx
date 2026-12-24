@@ -12,7 +12,9 @@ use windows::{
             DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
             GetPhysicalMonitorsFromHMONITOR, PHYSICAL_MONITOR, SetMonitorBrightness,
         },
-        Foundation::{E_FAIL, ERROR_TIMEOUT, FARPROC, LPARAM, PROPERTYKEY, RECT, WIN32_ERROR},
+        Foundation::{
+            E_FAIL, ERROR_NOT_FOUND, ERROR_TIMEOUT, FARPROC, LPARAM, PROPERTYKEY, RECT, WIN32_ERROR,
+        },
         Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
         Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eConsole},
         Networking::WinSock::{
@@ -329,6 +331,22 @@ const ENUMERATOR_NAME: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
     pid: 24,
 };
+
+/// Whether Windows has a microphone to listen on. Only looks for the device; it is not opened.
+pub fn microphone() -> Result<bool, String> {
+    let _mta = Mta::join()?;
+    // SAFETY: COM calls on this thread's apartment.
+    let found = unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| e.message())?;
+        enumerator.GetDefaultAudioEndpoint(eCapture, eConsole)
+    };
+    match found {
+        Ok(_) => Ok(true),
+        Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => Ok(false),
+        Err(e) => Err(e.message()),
+    }
+}
 
 /// Whether the microphone Nyx listens on, the default capture device, sits on Bluetooth.
 pub fn mic_on_bluetooth() -> Result<bool, String> {

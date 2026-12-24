@@ -85,6 +85,7 @@ pub fn add(routines: &mut Vec<Routine>, phrase: &str, commands: &str) -> Result<
     }
     if orders(phrase)
         || crate::watch::parse(phrase).is_some()
+        || crate::check::parse(phrase).is_some()
         || agenda::parse(phrase).is_some_and(|wish| wish.sure())
     {
         return Err(format!("«{phrase}» zaten bir komut, başka bir söz yaz."));
@@ -197,6 +198,7 @@ fn step(piece: &str) -> Result<(Action, String), String> {
     if memory::parse(piece).is_some()
         || nyx_talk::translation(piece).is_some()
         || crate::watch::parse(piece).is_some()
+        || crate::check::parse(piece).is_some()
         || agenda::parse(piece).is_some_and(|wish| wish.sure() || !does(piece))
     {
         return no("bu komut rutinde çalışmaz.");

@@ -269,6 +269,11 @@ pub fn note() -> String {
     with(|s| s.note.clone())
 }
 
+/// The id of the chosen voice, whether or not its files are there.
+pub fn chosen() -> String {
+    with(|s| s.prefs.voice.clone())
+}
+
 /// Names and details of the voices on disk, and the index of the chosen one (-1 if it is missing).
 pub fn voices() -> (Vec<(&'static str, &'static str)>, i32, u16, u16) {
     with(|s| {

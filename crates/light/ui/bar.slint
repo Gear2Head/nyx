@@ -3,7 +3,7 @@ import { Theme, Body, Note } from "theme.slint";
 // What the bar says about the sentence at hand; each has a shape of its own.
 export enum BarMark { idle, listening, working, asking, done, failed }
 
-component Glyph inherits Path {
+export component Glyph inherits Path {
     in property <color> ink: Theme.text;
     viewbox-width: 20;
     viewbox-height: 20;
@@ -142,6 +142,8 @@ export component BarWindow inherits Window {
     out property <string> typed: field.text;
     // The height the bar needs; Rust sets it together with the place, as it grows upwards.
     out property <length> wanted: row.height + (root.line != "" ? answer.height : 44px);
+    // What Nyx still lacks to work, instead of the examples.
+    in property <string> lacks;
     callback submit(string, bool);
     callback stop();
     callback mic();
@@ -202,7 +204,7 @@ export component BarWindow inherits Window {
         if root.line == "": tips := Rectangle {
             y: root.height - row.height - 44px;
             height: 44px;
-            if field.text == "" && !root.screen: HorizontalLayout {
+            if field.text == "" && !root.screen && root.lacks == "": HorizontalLayout {
                 x: 14px;
                 y: 8px;
                 height: 28px;
@@ -216,7 +218,7 @@ export component BarWindow inherits Window {
                     clicked => { root.submit(example, false); }
                 }
             }
-            if field.text != "" || root.screen: Note {
+            if field.text != "" || root.screen || root.lacks != "": Note {
                 x: 16px;
                 y: 6px;
                 width: parent.width - 32px;
@@ -225,6 +227,7 @@ export component BarWindow inherits Window {
                 wrap: no-wrap;
                 overflow: elide;
                 text: root.screen ? "Öndeki pencerede adım adım yapar, önemli adımda sana sorar."
+                    : field.text == "" ? root.lacks
                     : "Enter çalıştırır  ·  Ctrl+Enter ekranda yaptırır  ·  Esc kapatır";
                 accessible-role: text;
                 accessible-label: self.text;
