@@ -3,12 +3,15 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     error::Error,
     path::Path,
+    sync::OnceLock,
 };
 
+mod guess;
 mod slots;
 mod sound;
 mod text;
 
+pub use guess::Guess;
 pub use slots::{Slot, color, level};
 pub use sound::Repair;
 pub use text::{fold, key, normalize};
@@ -307,6 +310,10 @@ pub struct Intents {
     bigrams: HashSet<String>,
     vocab: HashSet<String>,
     phrases: usize,
+    /// Every phrase as the table writes it, with its entry, for [`Intents::guesses`].
+    written: Vec<(String, u32)>,
+    /// The sounds of the plain ones, made on first use.
+    forms: OnceLock<Vec<guess::Form>>,
 }
 
 /// The words before "çal" as (raw, folded), or `None` for another verb.
@@ -425,6 +432,8 @@ impl Intents {
             bigrams: HashSet::new(),
             vocab: HashSet::new(),
             phrases: 0,
+            written: Vec::new(),
+            forms: OnceLock::new(),
         }
     }
 
@@ -480,11 +489,14 @@ impl Intents {
                     allowed,
                 },
                 ps,
+                r.phrases,
             ));
         }
-        for (e, ps) in prepared {
+        self.forms = OnceLock::new();
+        for (e, ps, written) in prepared {
             let id = self.entries.len() as u32;
             self.entries.push(e);
+            self.written.extend(written.into_iter().map(|p| (p, id)));
             for p in ps {
                 self.phrases += 1;
                 match &p {
@@ -559,6 +571,16 @@ impl Intents {
             || self.vocab.contains(k)
             || NEUTRAL.contains(&k)
             || ["yor", "yorum", "yoruz"].iter().any(|s| k.ends_with(s))
+    }
+
+    /// "spotify sesini kıs", "bebek ışığı kapat": an owner or app word before the noun means
+    /// another thing.
+    fn owned(&self, keys: &[String]) -> bool {
+        keys.windows(2).any(|w| {
+            HEADS.contains(&w[1].as_str())
+                && !self.bigrams.contains(&w.join(" "))
+                && !self.known_word(&w[0])
+        })
     }
 
     pub fn intent_count(&self) -> usize {
@@ -724,12 +746,7 @@ impl Intents {
         if neg_any || compound || keys.iter().any(|k| text::is_other_device(k)) {
             return None;
         }
-        // "spotify sesini kıs", "bebek ışığı kapat": an owner or app word before the noun means another thing
-        if sub.windows(2).any(|w| {
-            HEADS.contains(&w[1].as_str())
-                && !self.bigrams.contains(&w.join(" "))
-                && !self.known_word(&w[0])
-        }) {
+        if self.owned(&sub) {
             return None;
         }
         let mut cands = Vec::new();

@@ -2,6 +2,8 @@
 //! up to three words is compared, sound by sound, with the names Nyx knows; the caller keeps a
 //! repair only when a rule then takes the whole sentence.
 
+use std::collections::HashMap;
+
 use crate::text;
 
 /// Foreign names as the rules write them, all apps and radios, and how they sound to a Turkish speller.
@@ -54,7 +56,7 @@ pub struct Repair {
 }
 
 /// The word as sounds: what Turkish and English spell differently comes out alike.
-fn sounds(word: &str) -> Vec<char> {
+pub(crate) fn sounds(word: &str) -> Vec<char> {
     let mut s = text::tr_lower(word);
     for (from, to) in [
         ("tch", "ç"),
@@ -127,6 +129,58 @@ fn costs(name: &[char], heard: &[char]) -> Vec<f32> {
         }
     }
     row
+}
+
+/// A heard sentence made ready to be compared with many: what each sound costs against it is
+/// worked out once, as [`swap`] is too slow for every pair of every sentence.
+pub(crate) struct Heard {
+    sounds: Vec<char>,
+    extras: Vec<f32>,
+    swaps: HashMap<char, (f32, Vec<f32>)>,
+    row: Vec<f32>,
+}
+
+impl Heard {
+    pub(crate) fn new(sounds: Vec<char>) -> Self {
+        Self {
+            extras: sounds.iter().map(|c| extra(*c)).collect(),
+            sounds,
+            swaps: HashMap::new(),
+            row: Vec::new(),
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.sounds.len()
+    }
+
+    /// How far the sentence is from `said` as a whole, when its beginning or end may be missing:
+    /// either costs `cut` once, however much of it was lost.
+    pub(crate) fn lost_ends(&mut self, said: &[char], cut: f32) -> f32 {
+        let row = &mut self.row;
+        row.clear();
+        row.push(0.0);
+        for cost in &self.extras {
+            row.push(row[row.len() - 1] + cost);
+        }
+        let mut best = row[self.sounds.len()] + cut;
+        for (i, &a) in said.iter().enumerate() {
+            let (lost, swaps) = self
+                .swaps
+                .entry(a)
+                .or_insert_with(|| (extra(a), self.sounds.iter().map(|b| swap(a, *b)).collect()));
+            let mut diagonal = row[0];
+            row[0] = (row[0] + *lost).min(cut);
+            for (j, (swapped, added)) in swaps.iter().zip(&self.extras).enumerate() {
+                let above = row[j + 1];
+                row[j + 1] = (diagonal + swapped).min(above + *lost).min(row[j] + added);
+                diagonal = above;
+            }
+            let tail = if i + 1 == said.len() { 0.0 } else { cut };
+            best = best.min(row[self.sounds.len()] + tail);
+        }
+        best
+    }
 }
 
 /// What is left of a stretch after the name: a case ending and a run-on "aç"; `None` for more.
