@@ -5,6 +5,7 @@ use std::mem;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -68,7 +69,7 @@ const SHORT_AUDIO: usize = 8 * 16_000;
 const POLL: Duration = Duration::from_millis(50);
 /// Turbo q8 needs about 1.3 GB of VRAM; with less free, commands stay on Vosk. Whisper on the CPU
 /// takes over 8 s per command (measured), so there is no CPU build.
-const VRAM_NEEDED: u64 = 1_800 << 20;
+pub const VRAM_NEEDED: u64 = 1_800 << 20;
 /// Kills a runaway server long before it can starve the machine.
 const RAM_LIMIT: usize = 3 << 30;
 const MAX_RESPONSE: u64 = 1 << 20;
@@ -105,6 +106,13 @@ pub fn ensure(paths: &Paths) -> Result<(), VoiceError> {
 pub struct Transcript {
     pub text: String,
     pub confidence: f32,
+}
+
+/// Whether the server is up or loading; the free VRAM no longer counts what it takes.
+static LOADED: AtomicBool = AtomicBool::new(false);
+
+pub fn loaded() -> bool {
+    LOADED.load(Ordering::Relaxed)
 }
 
 pub(crate) struct Running {
@@ -165,6 +173,7 @@ impl Server {
             return Ok(());
         }
         self.running = Some(spawn(&self.paths.server, &self.paths.model)?);
+        LOADED.store(true, Ordering::Relaxed);
         Ok(())
     }
 
@@ -182,6 +191,7 @@ impl Server {
 
     pub fn stop(&mut self) {
         if let Some(mut run) = self.running.take() {
+            LOADED.store(false, Ordering::Relaxed);
             // Already exited is the only failure, and the job kills it on drop anyway.
             let _ = run.child.kill();
             let _ = run.child.wait();

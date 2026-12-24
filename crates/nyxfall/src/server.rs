@@ -8,7 +8,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use nyx_voice::job::{self, Job};
-use nyx_voice::model::Artifact;
+use nyx_voice::{
+    SCREEN_MODEL, SCREEN_MODEL_SMALL, SCREEN_VRAM_MARGIN as VRAM_MARGIN, model::Artifact,
+};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::action::Coords;
@@ -17,8 +19,6 @@ use crate::action::Coords;
 const READY_TIMEOUT: Duration = Duration::from_secs(180);
 /// Kills a runaway server before it starves the machine; the weights go to VRAM, not RAM.
 const RAM_LIMIT: usize = 8 << 30;
-/// VRAM the context and the image encoder need on top of the files.
-const VRAM_MARGIN: u64 = 1 << 30;
 /// The server listens on this machine, so a connection takes no time or fails.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// Tokens for the prompt, the picture and the answer. The room in VRAM_MARGIN is for this many: at
@@ -60,8 +60,8 @@ macro_rules! tars {
 pub const MODELS: [Model; 3] = [
     Model {
         name: "holo2",
-        file: r"nyxfall\Holo2-4B.Q4_K_M.gguf",
-        mmproj: r"nyxfall\Holo2-4B.mmproj-Q8_0.gguf",
+        file: SCREEN_MODEL_SMALL[0],
+        mmproj: SCREEN_MODEL_SMALL[1],
         downloads: Some((
             Artifact {
                 url: holo!("Holo2-4B.Q4_K_M.gguf"),
@@ -82,8 +82,8 @@ pub const MODELS: [Model; 3] = [
     },
     Model {
         name: "uitars",
-        file: r"nyxfall\UI-TARS-1.5-7B.Q4_K_M.gguf",
-        mmproj: r"nyxfall\UI-TARS-1.5-7B.mmproj-Q8_0.gguf",
+        file: SCREEN_MODEL[0],
+        mmproj: SCREEN_MODEL[1],
         downloads: Some((
             Artifact {
                 url: tars!("UI-TARS-1.5-7B.Q4_K_M.gguf"),

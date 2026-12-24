@@ -748,6 +748,7 @@ pub fn run(
     }
     // A stopped engine hears nothing; the bars must not keep its last loudness.
     crate::set_mic_level(0.0);
+    crate::forget_frames();
     if let Some((stop, thread)) = capture {
         stop.set();
         let _ = thread.join();
@@ -800,6 +801,7 @@ impl Engine {
 
     fn frame(&mut self, frame: &[i16; FRAME]) {
         self.heard += frame.len() as u64;
+        crate::note_frame(frame);
         let vad = self.gate.push(frame);
         let hearing = matches!(self.mode, Mode::Command { .. });
         crate::set_mic_level(if hearing {

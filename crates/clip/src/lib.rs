@@ -58,6 +58,10 @@ pub struct Status {
     pub count: usize,
     /// The last problem or result worth saying.
     pub note: String,
+    /// It hears copies and its hotkeys.
+    pub listening: bool,
+    /// Its hotkeys another program holds.
+    pub taken: Vec<&'static str>,
 }
 
 #[derive(Default)]
@@ -79,6 +83,7 @@ struct Clip {
     /// The thread reading a framed part; joined at the end.
     reading: Option<std::thread::JoinHandle<()>>,
     note: String,
+    taken: Vec<&'static str>,
     /// Why the choices are not saved; stays in the note until the end.
     stuck: Option<String>,
     changed: Option<fn()>,
@@ -142,6 +147,8 @@ pub fn status() -> Status {
         exclude: c.prefs.exclude.join(", "),
         count: c.history.len(),
         note: c.note.clone(),
+        listening: c.watcher.is_some(),
+        taken: c.taken.clone(),
     })
 }
 
@@ -227,6 +234,7 @@ fn notify() {
 fn listen() {
     let (shared, generation) = with(|c| {
         c.generation += 1;
+        c.taken.clear();
         (c.shared.clone(), c.generation)
     });
     let started = Watcher::start(shared, move |event| {
@@ -259,10 +267,14 @@ fn heard(generation: u64, event: Event) {
         }
         Event::History(front) => toggle_popup(front),
         Event::Ocr => start_ocr(),
-        Event::Taken(keys) => tell(format!(
-            "{} kısayolunu başka bir uygulama kullanıyor.",
-            keys.join(" ve ")
-        )),
+        Event::Taken(keys) => {
+            let note = format!(
+                "{} kısayolunu başka bir uygulama kullanıyor.",
+                keys.join(" ve ")
+            );
+            with(|c| c.taken = keys);
+            tell(note);
+        }
     }
 }
 
