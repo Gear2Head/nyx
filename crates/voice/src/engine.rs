@@ -351,7 +351,7 @@ impl Transcriber {
     fn new(config: CommandAsr) -> Self {
         Self {
             decoders: Arc::new(Mutex::new(Decoders {
-                server: Server::new(config.whisper.clone(), config.gpu),
+                server: Server::new(config.whisper.clone(), config.gpu, config.hint.clone()),
                 warned: false,
                 seda: SedaState::Off,
                 seda_paths: config.seda.clone(),

@@ -18,6 +18,7 @@ use windows::core::Interface;
 use crate::VoiceError;
 use crate::job::{self, Job};
 use crate::model::Artifact;
+use crate::names::{self, NameHint};
 
 pub const MODEL: Artifact = Artifact {
     url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin",
@@ -118,6 +119,7 @@ pub(crate) struct Running {
 pub struct Server {
     paths: Paths,
     pub gpu: bool,
+    hint: NameHint,
     running: Option<Running>,
     last_used: Instant,
     /// After a failure whisper rests, so a broken server does not cost every command a timeout.
@@ -131,10 +133,11 @@ pub struct Server {
 }
 
 impl Server {
-    pub fn new(paths: Paths, gpu: bool) -> Self {
+    pub fn new(paths: Paths, gpu: bool, hint: NameHint) -> Self {
         Self {
             paths,
             gpu,
+            hint,
             running: None,
             last_used: Instant::now(),
             paused_until: None,
@@ -221,9 +224,10 @@ impl Server {
         }
         let pcm = &pcm[..pcm.len().min(MAX_AUDIO)];
         let limit = (self.limit)(pcm.len());
-        let body = post(run.port, "/inference", &multipart(pcm), limit)?;
+        let hint = self.hint.get();
+        let body = post(run.port, "/inference", &multipart(pcm, &hint), limit)?;
         self.late = false;
-        let transcript = parse(&body)?;
+        let transcript = parse(&body, &hint)?;
         Ok((!transcript.text.is_empty()).then_some(transcript))
     }
 }
@@ -357,9 +361,10 @@ pub fn free_vram() -> Option<u64> {
     }
 }
 
-const BOUNDARY: &str = "nyx-voice-7d1f0c";
+pub(crate) const BOUNDARY: &str = "nyx-voice-7d1f0c";
 
-fn multipart(pcm: &[i16]) -> Vec<u8> {
+/// `hint` comes from [`crate::name_hint`], so it holds neither a line end nor the boundary.
+fn multipart(pcm: &[i16], hint: &str) -> Vec<u8> {
     let mut body = format!(
         "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"command.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
     )
@@ -374,7 +379,11 @@ fn multipart(pcm: &[i16]) -> Vec<u8> {
         ("response_format", "verbose_json"),
         ("temperature", "0.0"),
         ("no_timestamps", no_timestamps),
+        ("prompt", hint),
     ] {
+        if value.is_empty() {
+            continue;
+        }
         body.extend_from_slice(
             format!(
                 "\r\n--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}"
@@ -498,7 +507,8 @@ fn reply(response: &[u8]) -> Result<String, VoiceError> {
     String::from_utf8(body.to_vec()).map_err(|_| fail("yanıt UTF-8 değil"))
 }
 
-fn parse(body: &str) -> Result<Transcript, VoiceError> {
+/// `hint` is what the request carried.
+fn parse(body: &str, hint: &str) -> Result<Transcript, VoiceError> {
     let value: serde_json::Value =
         serde_json::from_str(body).map_err(|error| fail(format!("JSON: {error}")))?;
     if let Some(error) = value["error"].as_str() {
@@ -512,7 +522,7 @@ fn parse(body: &str) -> Result<Transcript, VoiceError> {
     let mut segments: Vec<_> = value["segments"].as_array().into_iter().flatten().collect();
     let invented = |text: &str| {
         let lower = text.replace('I', "ı").replace('İ', "i").to_lowercase();
-        HALLUCINATIONS.iter().any(|credit| lower.contains(credit))
+        HALLUCINATIONS.iter().any(|credit| lower.contains(credit)) || names::echoed(hint, text)
     };
     let silent = |segment: &serde_json::Value| {
         segment["no_speech_prob"]
@@ -528,6 +538,10 @@ fn parse(body: &str) -> Result<Transcript, VoiceError> {
             .map(str::trim)
             .collect();
         text = kept.join(" ");
+        // An echo cut into segments of a name or two each.
+        if names::echoed(hint, &text) {
+            text.clear();
+        }
     } else if segments.iter().any(|s| silent(s)) || invented(&text) {
         text.clear();
     }
@@ -625,6 +639,7 @@ mod tests {
                 server: missing,
             },
             true,
+            NameHint::default(),
         );
         server.running = Some(running(port, child));
         // The fake server is this test's own listener.
@@ -863,22 +878,25 @@ mod tests {
     fn parses_text_confidence_and_errors() {
         let got = parse(
             r#"{"text":" Işıkları aç.\n","segments":[{"avg_logprob":-0.1},{"avg_logprob":-0.3}]}"#,
+            "",
         )
         .expect("transcript");
         assert_eq!(got.text, "Işıkları aç.");
         assert!((got.confidence - ((-0.1f64).exp() + (-0.3f64).exp()) as f32 / 2.0).abs() < 1e-6);
         assert!(
-            matches!(parse(r#"{"error":"no audio"}"#), Err(VoiceError::Whisper(message)) if message == "no audio")
+            matches!(parse(r#"{"error":"no audio"}"#, ""), Err(VoiceError::Whisper(message)) if message == "no audio")
         );
-        assert!(parse("<html>").is_err());
-        assert!(parse(r#"{"segments":[]}"#).is_err());
-        assert_eq!(parse(r#"{"text":""}"#).expect("empty").confidence, 0.0);
+        assert!(parse("<html>", "").is_err());
+        assert!(parse(r#"{"segments":[]}"#, "").is_err());
+        assert_eq!(parse(r#"{"text":""}"#, "").expect("empty").confidence, 0.0);
         assert_eq!(
-            parse(r#"{"text":" Altyazı M.K."}"#).expect("credit").text,
+            parse(r#"{"text":" Altyazı M.K."}"#, "")
+                .expect("credit")
+                .text,
             ""
         );
         let silent = r#"{"text":"Sesi kıs","segments":[{"avg_logprob":0.0,"no_speech_prob":0.9}]}"#;
-        assert_eq!(parse(silent).expect("silence").text, "");
+        assert_eq!(parse(silent, "").expect("silence").text, "");
     }
 
     #[test]
@@ -888,7 +906,7 @@ mod tests {
             {"text":" Müziği aç.","avg_logprob":0.0,"no_speech_prob":0.0},
             {"text":" Hı.","avg_logprob":-2.0,"no_speech_prob":0.9},
             {"text":" Altyazı M.K.","avg_logprob":-2.0,"no_speech_prob":0.0}]}"#;
-        let got = parse(long).expect("transcript");
+        let got = parse(long, "").expect("transcript");
         assert_eq!(got.text, "Sesi kıs. Müziği aç.");
         assert!((got.confidence - 1.0).abs() < 1e-6);
     }
@@ -896,10 +914,57 @@ mod tests {
     #[test]
     fn only_long_speech_asks_for_timestamps() {
         let asks = |samples: usize| {
-            let body = multipart(&vec![0; samples]);
+            let body = multipart(&vec![0; samples], "");
             String::from_utf8_lossy(&body[body.len() - 80..]).contains("\r\n\r\nfalse\r\n")
         };
         assert!(!asks(LONG_AUDIO));
         assert!(asks(LONG_AUDIO + 1));
+    }
+
+    #[test]
+    fn a_hint_is_its_own_field_and_none_sends_no_field() {
+        let without = multipart(&[0; 4], "");
+        assert!(!String::from_utf8_lossy(&without).contains("prompt"));
+        let hint = "Discord'u, Projects klasörünü. Işıkları kıs.";
+        let with = String::from_utf8_lossy(&multipart(&[0; 4], hint)).into_owned();
+        let field = format!(
+            "\r\n--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n{hint}\r\n--{BOUNDARY}--\r\n"
+        );
+        assert!(with.ends_with(&field));
+        assert_eq!(
+            with.replace(&field, &format!("\r\n--{BOUNDARY}--\r\n")),
+            String::from_utf8_lossy(&without)
+        );
+    }
+
+    #[test]
+    fn noise_that_only_reads_the_hint_back_is_dropped() {
+        let hint = "Discord'u, Steam'i, Epic Games'i. Işıkları kıs.";
+        let text = |body: &str| parse(body, hint).expect("transcript").text;
+        assert_eq!(text(&format!(r#"{{"text":" {hint}"}}"#)), "");
+        assert_eq!(text(r#"{"text":" Işıkları kıs."}"#), "Işıkları kıs.");
+        assert_eq!(text(r#"{"text":" İzlediğiniz için teşekkür ederim."}"#), "");
+        let after = r#"{"text":"","segments":[
+            {"text":" Işıkları kıs."},
+            {"text":" Discord'u, Steam'i, Epic Games'i. Işıkları kıs."}]}"#;
+        assert_eq!(text(after), "Işıkları kıs.");
+        let cut = r#"{"text":"","segments":[
+            {"text":" Discord'u,"},{"text":" Steam'i,"},{"text":" Epic Games'i."}]}"#;
+        assert_eq!(text(cut), "");
+    }
+
+    #[test]
+    fn each_request_reads_the_hint_anew() {
+        let echo = r#"{"text":" Discord'u. Işıkları kıs."}"#;
+        let port = fake(vec![OK, ("200 OK", echo), ("200 OK", echo)]);
+        let mut server = adopted(port, cmd("ping -n 30 127.0.0.1"));
+        let hub = server.hint.clone();
+        hub.set(&crate::Names {
+            apps: vec!["Discord".into()],
+            ..Default::default()
+        });
+        assert_eq!(server.transcribe(&[0; 1600]).expect("dropped"), None);
+        hub.clear();
+        assert!(server.transcribe(&[0; 1600]).expect("kept").is_some());
     }
 }

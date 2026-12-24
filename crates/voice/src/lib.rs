@@ -11,6 +11,7 @@ mod hotkey;
 pub mod job;
 pub mod llm;
 pub mod model;
+mod names;
 mod resample;
 mod seda;
 mod silero;
@@ -32,6 +33,7 @@ use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKno
 pub use endpoint::Complete;
 pub use hotkey::{Hotkey, HotkeyError};
 pub use model::{MODEL_URL, ensure_library, ensure_model};
+pub use names::{NameHint, Names, name_hint};
 pub use seda::Paths as SedaPaths;
 pub use silero::Paths as VadPaths;
 pub use wake::{Thresholds, WakeWord};
@@ -161,6 +163,9 @@ pub struct CommandAsr {
     pub gpu: bool,
     /// The server and VAD are unloaded after this long without a command.
     pub idle_unload: Duration,
+    /// The user's own names, read for each command. The hub keeps a clone, sets it at any time and
+    /// clears it while Kübra's code is spoken.
+    pub hint: NameHint,
 }
 
 impl CommandAsr {
@@ -171,6 +176,7 @@ impl CommandAsr {
             seda: seda::Paths::under(models),
             gpu: true,
             idle_unload: Duration::from_secs(10 * 60),
+            hint: NameHint::default(),
         }
     }
 
