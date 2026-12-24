@@ -1181,7 +1181,7 @@ fn an_order_for_tomorrow_does_not_run_now() {
         ("yarın erken kalkacağım oda ışıklarını kapat", "light.off"),
         ("yarın sınavım var bir sonraki şarkıya geç", "media.next"),
         ("yarın görüşürüz müziği durdur", "media.pause"),
-        ("yarın sınavım var saat kaç", "assistant.time"),
+        ("yarın görüşürüz saat kaç", "assistant.time"),
     ] {
         assert_eq!(intent(s).as_deref(), Some(want), "{s:?}");
     }
