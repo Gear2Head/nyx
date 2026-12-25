@@ -130,6 +130,13 @@ enum To {
 
 type Answer = Box<dyn FnOnce(Option<Look>)>;
 
+/// A wait that has yet to begin.
+struct First {
+    id: u64,
+    said: String,
+    answer: Answer,
+}
+
 thread_local! {
     static WAITING: RefCell<Vec<Waiting>> = const { RefCell::new(Vec::new()) };
     static LAST_ID: Cell<u64> = const { Cell::new(0) };
@@ -137,8 +144,8 @@ thread_local! {
     static LOOKS: slint::Timer = slint::Timer::default();
     /// A look is under way, so a slow one never piles up.
     static LOOKING: Cell<bool> = const { Cell::new(false) };
-    /// The sentence whose first look is under way.
-    static ASKED: RefCell<Option<(u64, Answer)>> = const { RefCell::new(None) };
+    /// The sentences whose first look is under way.
+    static ASKED: RefCell<Vec<First>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Does what `order` says and hands `answer` the line to show; `None` when the sentence is none of
@@ -147,7 +154,8 @@ pub fn arrange(order: Order, answer: impl FnOnce(Option<Result<String, String>>)
     let asked = match order {
         Order::List => return answer(Some(Ok(list()))),
         Order::Cancel { name, shown, loose } => {
-            let none = loose && WAITING.with_borrow(Vec::is_empty);
+            let none =
+                loose && WAITING.with_borrow(Vec::is_empty) && ASKED.with_borrow(Vec::is_empty);
             return answer((!none).then(|| Ok(cancel(&name, &shown))));
         }
         Order::Wait(asked) => asked,
@@ -170,9 +178,20 @@ pub fn arrange(order: Order, answer: impl FnOnce(Option<Result<String, String>>)
         menu: named,
     };
     let id = next_id();
+    let said = asked.said.clone();
     let begun = move |look: Option<Look>| answer(look.and_then(|look| begin(asked, look)));
-    ASKED.set(Some((id, Box::new(begun))));
+    let first = First {
+        id,
+        said,
+        answer: Box::new(begun),
+    };
+    ASKED.with_borrow_mut(|asked| asked.push(first));
     away(ask, To::Asked(id));
+}
+
+/// She was told to stop: a wait that has yet to begin never does.
+pub fn stop() {
+    ASKED.take();
 }
 
 /// Whether what is to be done then is one command a timer may keep, checked as the timer does; no
@@ -339,17 +358,13 @@ fn cancel(name: &[String], shown: &str) -> String {
         .flat_map(|word| ENDINGS.iter().filter_map(|end| word.strip_suffix(end)))
         .filter(|word| word.len() >= 3)
         .collect();
-    let meant = |one: &Waiting| {
-        let said = fold(&one.said);
-        name.is_empty() || said.split(' ').any(|word| names.contains(&word))
-    };
-    let (before, after) = WAITING.with_borrow_mut(|all| {
-        let before = all.len();
-        all.retain(|one| !meant(one));
-        (before, all.len())
-    });
+    let meant =
+        |said: &str| name.is_empty() || fold(said).split(' ').any(|word| names.contains(&word));
+    // One whose first look is still under way must not begin after this.
+    let first = ASKED.with_borrow_mut(|all| all.extract_if(.., |one| meant(&one.said)).count());
+    let begun = WAITING.with_borrow_mut(|all| all.extract_if(.., |one| meant(&one.said)).count());
     rest();
-    match before - after {
+    match first + begun {
         0 if name.is_empty() => "Zaten bir şey beklemiyorum.".to_owned(),
         0 => format!("«{shown}» için bir şey beklemiyorum."),
         1 => "Tamam, beklemeyi bıraktım.".to_owned(),
@@ -413,10 +428,13 @@ use tests::{away, now, track};
 fn arrived(to: To, look: Option<Look>) {
     match to {
         To::Asked(id) => {
-            // A newer sentence may have taken its place.
-            let waits = ASKED.with_borrow_mut(|asked| asked.take_if(|(of, _)| *of == id));
-            if let Some((_, answer)) = waits {
-                answer(look);
+            // It may have been given up meanwhile.
+            let waits = ASKED.with_borrow_mut(|all| {
+                let at = all.iter().position(|first| first.id == id)?;
+                Some(all.remove(at))
+            });
+            if let Some(first) = waits {
+                (first.answer)(look);
             }
         }
         To::Waiting(last) => {
@@ -776,6 +794,9 @@ mod tests {
         static PLAYS: RefCell<Option<Track>> = const { RefCell::new(None) };
         /// How many looks were made.
         static LOOKED: Cell<u32> = const { Cell::new(0) };
+        /// The next look takes until [`back`].
+        static SLOW: Cell<bool> = const { Cell::new(false) };
+        static LATE: RefCell<Option<(Ask, To)>> = const { RefCell::new(None) };
     }
 
     pub(super) fn now() -> u64 {
@@ -788,6 +809,21 @@ mod tests {
 
     pub(super) fn away(ask: Ask, to: To) {
         LOOKED.set(LOOKED.get() + 1);
+        if SLOW.get() {
+            return LATE.set(Some((ask, to)));
+        }
+        see(ask, to);
+    }
+
+    /// The slow look comes back.
+    fn back() {
+        SLOW.set(false);
+        if let Some((ask, to)) = LATE.take() {
+            see(ask, to);
+        }
+    }
+
+    fn see(ask: Ask, to: To) {
         let look = SEEN.with_borrow(Clone::clone).map(|look| Look {
             programs: look.programs.filter(|_| ask.programs),
             files: look.files.filter(|_| ask.files),
@@ -1219,6 +1255,49 @@ mod tests {
         runs(&[]);
         after(5);
         assert_eq!((gate::ran(), waiting()), (vec![], 0));
+        fresh();
+    }
+
+    #[test]
+    fn a_wait_given_up_during_its_first_look_never_begins() {
+        fresh();
+        for stop in ["dur", "iptal et", "beklemeyi bırak", "bekleme"] {
+            runs(&[DISCORD]);
+            SLOW.set(true);
+            says("Discord kapanınca ışığı kapat");
+            says(stop);
+            back();
+            assert_eq!(waiting(), 0, "{stop}");
+            runs(&[]);
+            after(GONE);
+            assert_eq!(gate::ran(), [], "{stop}");
+        }
+        // Another one is not what was given up.
+        runs(&[DISCORD]);
+        SLOW.set(true);
+        says("Discord kapanınca ışığı kapat");
+        says("Telegram'ı beklemeyi bırak");
+        back();
+        assert_eq!(waiting(), 1);
+        fresh();
+    }
+
+    #[test]
+    fn how_a_slow_first_look_ended_is_told_after_a_newer_sentence() {
+        fresh();
+        for (open, told) in [
+            (&[DISCORD][..], "Tamam, Discord kapanınca yapacağım."),
+            (&[], "Discord açık değil."),
+        ] {
+            runs(open);
+            SLOW.set(true);
+            says("Discord kapanınca ışığı kapat");
+            says("saat kaç");
+            voice::tests::reset();
+            voice::tests::shown();
+            back();
+            assert_eq!(voice::tests::shown(), [told]);
+        }
         fresh();
     }
 

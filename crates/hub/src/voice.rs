@@ -1853,9 +1853,13 @@ fn upon(order: crate::wait::Order, text: &str, by: Trigger) {
     let text = text.to_owned();
     let listing = order == crate::wait::Order::List;
     crate::wait::arrange(order, move |result| {
-        // A newer sentence is on the island by now.
+        // A newer sentence is on the island by now; whether this one waits is told after it.
         if with(|s| s.ticket) != ticket {
-            return;
+            return match result {
+                Some(Ok(line)) => timed_result(NyxState::Happy, line),
+                Some(Err(why)) => timed_result(NyxState::Error, why),
+                None => {}
+            };
         }
         match result {
             Some(result) => {
@@ -3917,6 +3921,7 @@ fn say_held() {
 fn act(action: Action, reply: String) {
     if action == Action::Stop {
         talk::cancel();
+        crate::wait::stop();
         crate::speech::stop();
         with(|s| s.ticket += 1);
         return show(NyxState::Idle, "", false);
