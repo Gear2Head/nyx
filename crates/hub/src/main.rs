@@ -26,6 +26,7 @@ mod plan;
 mod platform;
 mod saves;
 mod screen;
+mod selected;
 mod settings;
 mod shell;
 mod site;

@@ -28,7 +28,7 @@ use crate::{
     agenda, cloud,
     command::{self, Action, Outcome, Wireless},
     commands_log::{self, Tier},
-    document, gate, guess, island, memory, paths,
+    document, gate, guess, island, memory, paths, selected,
     settings::HubPrefs,
     site,
     talk::{self, Said},
@@ -1490,6 +1490,10 @@ fn take(text: &str, by: Trigger, chat: bool) {
         if routines::run(text) {
             return;
         }
+        // Before a translation, which would take "seçileni" for the text itself.
+        if selected::asked(text) {
+            return show(NyxState::Error, NEEDS_NAME, true);
+        }
         if let Some(wish) = nyx_talk::translation(text) {
             return translate(text, wish, last);
         }
@@ -1545,6 +1549,9 @@ fn take(text: &str, by: Trigger, chat: bool) {
     if errand(text) {
         return;
     }
+    if let Some(ask) = selected::ask(text) {
+        return look(ask, text);
+    }
     // "… ingilizceye çevir" stays on this PC; before the rules, as what is translated may read as one.
     if let Some(wish) = nyx_talk::translation(text) {
         return translate(text, wish, last);
@@ -1559,11 +1566,11 @@ fn take(text: &str, by: Trigger, chat: bool) {
 /// Whether `text` asks for something only the user's own words start, never a routine, a timer or
 /// a model.
 fn errands(text: &str) -> bool {
-    crate::twins::asked(text) || crate::saves::asked(text)
+    crate::twins::asked(text) || crate::saves::asked(text) || selected::asked(text)
 }
 
-/// Does what [`errands`] knows. Neither the sentence nor what comes of it is logged, remembered or
-/// handed to a model.
+/// Does what [`errands`] knows, but for a selected text, which [`look`] takes. Neither the sentence
+/// nor what comes of it is logged, remembered or handed to a model.
 fn errand(text: &str) -> bool {
     let Some(answer) = crate::twins::heard(text).or_else(|| crate::saves::heard(text)) else {
         return false;
@@ -1652,6 +1659,29 @@ fn read(ask: document::Ask, text: &str) {
     };
     let gpu = !island::covered_now() && !game_playing();
     if !talk::read(ask, cannot, gpu, ticket) {
+        talked(ticket, Said::Unread(talk::CANNOT.to_owned(), None));
+    }
+}
+
+/// Has the text `ask` is about told, for the sentence `text`, as [`read`] does with a file's.
+fn look(ask: selected::Ask, text: &str) {
+    if ask.unknown() {
+        outdate();
+        return show(NyxState::Error, NO_LANGUAGE, true);
+    }
+    let (ticket, cannot) = with(|s| {
+        s.ticket += 1;
+        s.guess = Some((s.ticket, String::new(), text.to_owned()));
+        let cannot = match (s.talk, s.brain) {
+            (_, false) => Some(selected::NO_MODEL),
+            (false, _) => Some(selected::TALK_OFF),
+            _ => None,
+        };
+        (s.ticket, cannot)
+    });
+    show(NyxState::Thinking, ask.line(), false);
+    let gpu = !island::covered_now() && !game_playing();
+    if !talk::selected(ask, cannot, gpu, ticket) {
         talked(ticket, Said::Unread(talk::CANNOT.to_owned(), None));
     }
 }
@@ -4044,6 +4074,8 @@ pub(crate) mod tests {
     use nyx_voice::llm::End;
 
     use super::*;
+
+    mod selection;
 
     thread_local! {
         /// What the island was given.
