@@ -51,6 +51,10 @@ pub fn toggle() {
 }
 
 fn open() -> Result<(), String> {
+    // The sheet has the keys.
+    if crate::voice::approving() {
+        return Ok(());
+    }
     let front = foreground();
     let game = island::covered_now();
     let slots = ring(game);
