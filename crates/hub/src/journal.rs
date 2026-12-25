@@ -226,6 +226,10 @@ pub fn undoes(text: &str) -> bool {
         "geri alabilir misin",
         "bunu geri al",
         "onu geri al",
+        "geri al bunu",
+        "geri al onu",
+        "geri aliver",
+        "geri aliversene",
         "son komutu geri al",
         "yaptigini geri al",
         "son yaptigini geri al",
@@ -233,6 +237,8 @@ pub fn undoes(text: &str) -> bool {
         "eski haline getirir misin",
         "eski haline dondur",
         "eski haline al",
+        "eskisi gibi yap",
+        "eskisi gibi olsun",
     ];
     let text = after_no(text).unwrap_or(text);
     let folded = nyx_intent::fold(text);
@@ -1505,6 +1511,7 @@ pub(crate) mod tests {
             "geri git",
             "10 saniye geri sar",
             "önceki şarkı",
+            "eskisi gibi değil",
             "önceki şarkıya geri al",
             "şarkıyı geri al",
             "geri aldım",
@@ -1523,6 +1530,19 @@ pub(crate) mod tests {
         // And no rule, so neither a timer, a routine nor a model's answer brings one.
         for text in ["geri al", "eski haline getir", "hayır, mavi yap"] {
             assert_eq!(voice::rules(text), (false, None), "{text}");
+        }
+    }
+
+    #[test]
+    fn undo_is_said_in_many_ways() {
+        for text in [
+            "geri al onu",
+            "Geri alıver.",
+            "eskisi gibi yap",
+            "hayır, eskisi gibi yap",
+            "lütfen geri al",
+        ] {
+            assert!(undoes(text), "{text}");
         }
     }
 
