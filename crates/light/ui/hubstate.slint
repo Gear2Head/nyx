@@ -98,6 +98,9 @@ export global Hub {
     in property <bool> memory;
     callback set-memory(bool);
     callback clear-memory();
+    // The other programs play more quietly while Nyx listens.
+    in property <bool> duck;
+    callback set-duck(bool);
     // Talk about what is no command, and whether its model is not on this computer.
     in property <bool> talk;
     in property <bool> talk-missing;
@@ -105,6 +108,9 @@ export global Hub {
     // "Bu şarkı ne?" may have the sound of the PC recognised.
     in property <bool> song;
     callback set-song(bool);
+    // The microphone stays open for a moment after a step, for "biraz daha".
+    in property <bool> follow-up;
+    callback set-follow-up(bool);
     // The opt-in command log.
     in property <bool> command-log;
     callback set-command-log(bool);

@@ -9,6 +9,7 @@ mod dialogue;
 mod own;
 mod persona;
 mod route;
+pub mod selected;
 mod sentence;
 mod small;
 mod summary;

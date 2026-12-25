@@ -13,6 +13,8 @@ use slint::{Timer, TimerMode};
 use crate::settings::HubPrefs;
 
 const SAMPLE: &str = "Merhaba, ben Nyx. Sesim böyle duyuluyor.";
+/// The tempo of a voice as it was made, in percent.
+const NORMAL: u16 = 100;
 /// How often the end of what is said is looked for while more waits.
 const TICK: Duration = Duration::from_millis(50);
 /// How long a line handed over may take to be heard before the next one goes anyway.
@@ -325,6 +327,21 @@ pub fn set_tune(speed: f32, pitch: f32) {
         p.speed = speed;
         p.pitch = pitch;
     });
+}
+
+/// Moves the tempo by `by` percent of the normal one, or back to that without it, and keeps it as
+/// the settings page does; `false` when it is there already.
+pub fn pace(by: Option<i16>) -> bool {
+    let now = with(|s| s.prefs.speed);
+    let to = by.map_or(NORMAL, |by| {
+        now.saturating_add_signed(by).clamp(SPEED.0, SPEED.1)
+    });
+    if to == now {
+        return false;
+    }
+    change(|p| p.speed = to);
+    crate::shell::voice_changed();
+    true
 }
 
 /// Says a sample in the chosen voice, even while spoken replies are off.

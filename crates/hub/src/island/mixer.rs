@@ -9,36 +9,25 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HANDLE, S_FALSE},
+        Foundation::S_FALSE,
         Graphics::Gdi::{
             BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS,
             DeleteDC, DeleteObject, GetDIBits, GetObjectW, HBITMAP, HDC,
         },
-        Media::Audio::{
-            AudioSessionStateActive, AudioSessionStateExpired, IAudioSessionControl2,
-            IAudioSessionManager2, IMMDevice, ISimpleAudioVolume,
-        },
-        System::{
-            Com::{CLSCTX_ALL, CoTaskMemFree},
-            Threading::{
-                OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-                QueryFullProcessImageNameW,
-            },
-        },
+        Media::Audio::{AudioSessionStateActive, IMMDevice, ISimpleAudioVolume},
         UI::{
             Shell::SHDefExtractIconW,
             WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO},
         },
     },
-    core::{GUID, Interface, PCWSTR, PWSTR},
+    core::{GUID, Interface, PCWSTR},
 };
 
 use super::volume::{percent, scalar};
+use crate::sessions::{display_name, exe_path, walk};
 
 /// The mixer shows at most this many apps: two rows of four.
 pub const MAX_APPS: usize = 8;
-/// Live sessions read at most; far more than the mixer shows.
-const MAX_SESSIONS: usize = 64;
 /// Names are kept for this many processes at most, and forgotten all at once past it.
 const NAMES: usize = 32;
 /// Icons are kept for this many programs at most, and forgotten all at once past it.
@@ -158,62 +147,48 @@ pub fn hold(apps: &mut [App], changed: Option<(u32, i32, bool, Instant)>, now: I
 /// The sessions of `device`; `known` keeps what each process is called and looks like between
 /// reads.
 pub fn sessions(device: &IMMDevice, known: &mut Known) -> windows::core::Result<Vec<Session>> {
-    // SAFETY: plain COM calls in this thread's apartment.
-    unsafe {
-        let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
-        let all = manager.GetSessionEnumerator()?;
-        let count = all.GetCount()?.max(0);
-        if known.who.len() > NAMES {
-            known.who.clear();
-        }
-        let mut found = Vec::new();
-        // Windows keeps the expired sessions too, so all are walked and only the live ones count.
-        for i in 0..count {
-            if found.len() >= MAX_SESSIONS {
-                break;
-            }
-            let Ok(control) = all.GetSession(i) else {
-                continue;
-            };
-            let Ok(control) = control.cast::<IAudioSessionControl2>() else {
-                continue;
-            };
-            let state = control.GetState()?;
-            if state == AudioSessionStateExpired {
-                continue;
-            }
-            let Ok(volume) = control.cast::<ISimpleAudioVolume>() else {
-                continue;
-            };
-            let pid = control.GetProcessId().unwrap_or(0);
-            let system = control.IsSystemSoundsSession().0 == 0;
-            let (name, icon) = if system {
-                ("Sistem sesleri".to_owned(), None)
-            } else {
-                let (name, path) = known
-                    .who
-                    .entry(pid)
-                    .or_insert_with(|| {
-                        let path = exe_path(pid);
-                        let name = display_name(&control)
-                            .or_else(|| path.as_deref().and_then(stem))
-                            .unwrap_or_else(|| "Uygulama".into());
-                        (name, path)
-                    })
-                    .clone();
-                (name, path.and_then(|p| known.icon(&p, extract_icon)))
-            };
-            found.push(Session {
-                pid,
-                name,
-                icon,
-                percent: percent(volume.GetMasterVolume()?),
-                muted: volume.GetMute()?.as_bool(),
-                active: state == AudioSessionStateActive,
-            });
-        }
-        Ok(found)
+    if known.who.len() > NAMES {
+        known.who.clear();
     }
+    let mut found = Vec::new();
+    walk(device, |control, state| {
+        let Ok(volume) = control.cast::<ISimpleAudioVolume>() else {
+            return Ok(());
+        };
+        // SAFETY: plain queries.
+        let (pid, system) = unsafe {
+            let system = control.IsSystemSoundsSession().0 == 0;
+            (control.GetProcessId().unwrap_or(0), system)
+        };
+        let (name, icon) = if system {
+            ("Sistem sesleri".to_owned(), None)
+        } else {
+            let (name, path) = known
+                .who
+                .entry(pid)
+                .or_insert_with(|| {
+                    let path = exe_path(pid);
+                    let name = display_name(control)
+                        .or_else(|| path.as_deref().and_then(stem))
+                        .unwrap_or_else(|| "Uygulama".into());
+                    (name, path)
+                })
+                .clone();
+            (name, path.and_then(|p| known.icon(&p, extract_icon)))
+        };
+        // SAFETY: plain queries.
+        let (level, muted) = unsafe { (volume.GetMasterVolume()?, volume.GetMute()?) };
+        found.push(Session {
+            pid,
+            name,
+            icon,
+            percent: percent(level),
+            muted: muted.as_bool(),
+            active: state == AudioSessionStateActive,
+        });
+        Ok(())
+    })?;
+    Ok(found)
 }
 
 /// Sets the volume or the mute of every session of `pid`, marked with `context`.
@@ -224,23 +199,16 @@ pub fn change(
     mute: Option<bool>,
     context: &GUID,
 ) -> windows::core::Result<()> {
-    // SAFETY: plain COM calls in this thread's apartment; the context outlives them.
-    unsafe {
-        let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
-        let all = manager.GetSessionEnumerator()?;
-        for i in 0..all.GetCount()?.max(0) {
-            let Ok(control) = all.GetSession(i) else {
-                continue;
-            };
-            let Ok(control) = control.cast::<IAudioSessionControl2>() else {
-                continue;
-            };
-            if control.GetProcessId().unwrap_or(0) != pid {
-                continue;
-            }
-            let Ok(volume) = control.cast::<ISimpleAudioVolume>() else {
-                continue;
-            };
+    walk(device, |control, _| {
+        // SAFETY: a plain query.
+        if unsafe { control.GetProcessId() }.unwrap_or(0) != pid {
+            return Ok(());
+        }
+        let Ok(volume) = control.cast::<ISimpleAudioVolume>() else {
+            return Ok(());
+        };
+        // SAFETY: plain calls; the context outlives them.
+        unsafe {
             if let Some(level) = level {
                 volume.SetMasterVolume(scalar(level), context)?;
             }
@@ -249,40 +217,7 @@ pub fn change(
             }
         }
         Ok(())
-    }
-}
-
-/// The name the app gave its session, unless it is empty or a resource reference.
-fn display_name(control: &IAudioSessionControl2) -> Option<String> {
-    // SAFETY: Windows hands over a string the caller frees once.
-    unsafe {
-        let raw: PWSTR = control.GetDisplayName().ok()?;
-        let name = raw.to_string().ok();
-        CoTaskMemFree(Some(raw.0 as _));
-        name.map(|n| n.trim().to_owned())
-            .filter(|n| !n.is_empty() && !n.starts_with('@'))
-    }
-}
-
-/// The path of the process's program, unless it cannot be read.
-fn exe_path(pid: u32) -> Option<String> {
-    let mut buffer = [0u16; 1024];
-    let mut len = buffer.len() as u32;
-    // SAFETY: the handle is closed below; the buffer and its length are live locals.
-    let read = unsafe {
-        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).and_then(|process: HANDLE| {
-            let read = QueryFullProcessImageNameW(
-                process,
-                PROCESS_NAME_WIN32,
-                PWSTR(buffer.as_mut_ptr()),
-                &mut len,
-            );
-            let _ = CloseHandle(process);
-            read
-        })
-    };
-    read.ok()
-        .map(|()| String::from_utf16_lossy(&buffer[..len as usize]))
+    })
 }
 
 /// The icon of the program at `path` at [`ICON`] pixels, `Ok(None)` when it has none, or
@@ -391,11 +326,9 @@ unsafe fn bgra(dc: HDC, bitmap: HBITMAP) -> Option<Vec<u8>> {
     (lines == ICON).then_some(pixels)
 }
 
-/// The file name without its folder and extension, its first letter capital.
+/// The program's file name for people, its first letter capital.
 fn stem(path: &str) -> Option<String> {
-    let file = path.rsplit(['\\', '/']).next()?;
-    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-    let mut chars = stem.chars();
+    let mut chars = crate::sessions::stem(path)?.chars();
     let first = chars.next()?;
     Some(first.to_uppercase().chain(chars).collect())
 }

@@ -13,14 +13,33 @@ use crate::whisper::Transcript;
 /// whole: 1.1 s in all, over the 0.5 to 0.8 s people stop for to think.
 const LONG_PAUSE: usize = 800 * 16;
 
+/// The same for a sentence that clearly breaks off ("ışığı kapat ve"): 2.3 s in all, after which
+/// it is taken as it is.
+const HELD_PAUSE: usize = 2000 * 16;
+
 /// Whether a transcript is a whole command, asked on the engine's thread at a short pause; it
 /// must be quick.
 #[derive(Clone)]
-pub struct Complete(Arc<dyn Fn(&str) -> bool + Send + Sync>);
+pub struct Complete {
+    whole: Check,
+    unfinished: Check,
+}
+
+type Check = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 impl Complete {
     pub fn new(check: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
-        Self(Arc::new(check))
+        Self {
+            whole: Arc::new(check),
+            unfinished: Arc::new(|_| false),
+        }
+    }
+
+    /// Waits longer for a sentence `unfinished` says breaks off, whatever the other check makes
+    /// of it.
+    pub fn holding(mut self, unfinished: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
+        self.unfinished = Arc::new(unfinished);
+        self
     }
 }
 
@@ -51,6 +70,8 @@ pub struct Early {
     state: State,
     /// Samples of silence since the short pause.
     quiet: usize,
+    /// The text heard at this pause breaks off.
+    held: bool,
 }
 
 impl Early {
@@ -65,6 +86,7 @@ impl Early {
     ) -> bool {
         if speaking {
             self.quiet = 0;
+            self.held = false;
             match &mut self.state {
                 State::Decoding { stale, .. } => *stale = true,
                 state => *state = State::Nothing,
@@ -78,7 +100,10 @@ impl Early {
             let stale = *stale;
             let text = self.join();
             if !stale {
-                let over = text.as_ref().is_none_or(|t| (complete.0)(&t.text));
+                self.held = text
+                    .as_ref()
+                    .is_some_and(|t| (complete.unfinished)(&t.text));
+                let over = !self.held && text.as_ref().is_none_or(|t| (complete.whole)(&t.text));
                 self.state = State::Heard(text);
                 if over {
                     return true;
@@ -93,7 +118,8 @@ impl Early {
                 stale: false,
             };
         }
-        self.quiet >= LONG_PAUSE
+        let pause = if self.held { HELD_PAUSE } else { LONG_PAUSE };
+        self.quiet >= pause
     }
 
     /// The transcript of the whole command, waiting for it if it is under way; `None` when speech
@@ -175,6 +201,22 @@ mod tests {
         let mut early = Early::default();
         assert_eq!(silence(&mut early, "Cem Adrian'ı"), LONG_PAUSE / FRAME);
         assert_eq!(text(early).as_deref(), Some("Cem Adrian'ı"));
+    }
+
+    #[test]
+    fn a_sentence_that_breaks_off_waits_longer_even_if_it_reads_as_whole() {
+        let holds = Complete::new(|_| true).holding(|text| text.ends_with(" ve"));
+        let mut early = Early::default();
+        let ended = (1..=200).find(|_| early.over(false, &holds, || Some(said("müziği çal ve"))));
+        assert_eq!(ended, Some(HELD_PAUSE / FRAME), "and not for ever");
+
+        let mut early = Early::default();
+        for _ in 0..LONG_PAUSE / FRAME + 5 {
+            assert!(!early.over(false, &holds, || Some(said("müziği çal ve"))));
+        }
+        assert!(!early.over(true, &holds, || unreachable!()));
+        let ended = (1..=200).find(|_| early.over(false, &holds, || Some(said("müziği çal"))));
+        assert_eq!(ended, Some(2), "a whole one still ends at once");
     }
 
     #[test]

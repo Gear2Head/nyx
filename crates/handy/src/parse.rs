@@ -45,11 +45,23 @@ pub enum Period {
 
 /// The command `text` is; `None` for any other sentence, a negated one among them.
 pub fn parse(text: &str) -> Option<Command> {
-    let folded = nyx_intent::fold(text)
+    let mut folded = folded(text);
+    // "2027'de … hatırlat": the year of a reminder is no password.
+    if folded.contains("hatirlat") {
+        folded = self::folded(&undated(text));
+    }
+    understand(&folded)
+}
+
+fn folded(text: &str) -> String {
+    nyx_intent::fold(text)
         .replace("wi fi", "wifi")
         .replace("vay fay", "wifi")
         .replace("vayfay", "wifi")
-        .replace("blue tooth", "bluetooth");
+        .replace("blue tooth", "bluetooth")
+}
+
+fn understand(folded: &str) -> Option<Command> {
     let mut words: Vec<&str> = folded.split(' ').filter(|w| !w.is_empty()).collect();
     while words
         .first()
@@ -171,12 +183,39 @@ fn password(words: &[&str]) -> bool {
         && words.iter().any(|w| wireless(w) || NETWORK.contains(w));
     let join = words.iter().any(|w| w.starts_with("baglan"))
         && !words.iter().any(|w| w.starts_with("hatirlat"));
-    // Digits said one by one.
+    // Digits said one by one or in short groups: "12 34 56 78".
     let spelled = words.windows(3).any(|run| {
         run.iter()
-            .all(|w| w.len() == 1 && w.as_bytes()[0].is_ascii_digit())
+            .all(|w| (1..=3).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_digit()))
     });
     named && (join || spelled || words.iter().any(|w| value(w)))
+}
+
+/// `text` without the years that say when: "2027'de", "2027 de", "2027 yılında". A bare "2027"
+/// may be the password, and so stays. Read before folding, which drops what follows an apostrophe.
+fn undated(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let year =
+        |w: &str| w.len() == 4 && w.starts_with("20") && w.bytes().all(|b| b.is_ascii_digit());
+    let ends = |w: &str| ["de", "da", "te", "ta", "ye", "ya"].contains(&w);
+    let dated = |at: usize| {
+        let word = words[at];
+        match word.split_once(['\'', '’']) {
+            Some((number, ending)) => year(number) && ends(ending),
+            None => {
+                year(word)
+                    && words.get(at + 1).is_some_and(|next| {
+                        let next = nyx_intent::fold(next);
+                        ends(&next) || next.starts_with("yili")
+                    })
+            }
+        }
+    };
+    let kept: Vec<&str> = (0..words.len())
+        .filter(|&at| !dated(at))
+        .map(|at| words[at])
+        .collect();
+    kept.join(" ")
 }
 
 fn connect(words: &[&str]) -> Option<Command> {
@@ -540,5 +579,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_password_said_in_groups_is_one() {
+        check(
+            &[
+                "wifi şifresi 12 34 56 78",
+                "ağımın parolası 123 45 67",
+                "wifi şifresi 12 34 56 78 bunu aklında tut",
+            ],
+            Some(Command::WifiPassword),
+        );
+        check(&["wifi şifresi 12 34", "wifi ağları 1 2"], None);
+    }
+
+    #[test]
+    fn a_year_in_a_reminder_is_no_password() {
+        check(
+            &[
+                "2027'de wifi şifresini değiştirmeyi hatırlat",
+                "2027 yılında wifi şifresini değiştirmeyi hatırlat",
+            ],
+            None,
+        );
+        // Anything that may be the password itself wins over the year.
+        check(
+            &[
+                "2027'de wifi şifresi abcd1234 bunu hatırlat",
+                "wifi şifresi 2027 bunu hatırlat",
+                "wifi şifresini 2027 yap ve hatırlat",
+                "wifi şifresi 2027'de",
+            ],
+            Some(Command::WifiPassword),
+        );
     }
 }

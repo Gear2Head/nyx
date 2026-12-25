@@ -179,6 +179,11 @@ impl Media {
         let _ = self.jobs.send(Job::Press(button));
     }
 
+    /// Reads the session now, without an event.
+    pub fn read(&self) {
+        let _ = self.jobs.send(Job::Read);
+    }
+
     /// Follows the player of this id from now on, or with `None` whichever Windows picks.
     pub fn choose(&self, id: Option<String>) {
         let _ = self.jobs.send(Job::Choose(id));

@@ -6,7 +6,10 @@ use std::{cell::RefCell, collections::BTreeMap, time::Duration};
 use lantern_core::engine::LinkState;
 use nyx_light::{
     app::{self, App},
-    ui::{AppWindow, Check, CheckRow, Hub, Kubra, LogRow, RoutineRow, SiteRow, ToolRow, VoiceRow},
+    ui::{
+        AppWindow, Check, CheckRow, Exam, Hub, Identity, Kubra, LogRow, RoutineRow, SiteRow,
+        ToolRow, VoiceRow,
+    },
 };
 use slint::{CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, Timer, VecModel};
 
@@ -177,14 +180,18 @@ fn bind(window: &AppWindow) {
     });
     hub.on_download_voice(voice::download);
     crate::kubra::bind(&window.global::<Kubra>());
+    crate::identity::bind(&window.global::<Identity>());
     let page = window.global::<Check>();
     page.set_version(check::VERSION.into());
     page.on_again(check::run);
     page.on_act(check::act);
     show_check(window);
+    hub.on_set_duck(crate::duck::set_on);
+    crate::exam::bind(&window.global::<Exam>());
     hub.on_set_memory(voice::set_memory);
     hub.on_set_talk(voice::set_talk);
     hub.on_set_song(voice::song::set_on);
+    hub.on_set_follow_up(voice::more::set_on);
     hub.on_clear_memory(voice::forget_memory);
     let weak = window.as_weak();
     let alerts = move |edit: &dyn Fn(&mut watch::Alerts)| {
@@ -400,6 +407,13 @@ fn bind(window: &AppWindow) {
     });
 }
 
+/// Who may speak to Nyx changed; the Ayarlar page shows it.
+pub fn identity_changed() {
+    if let Some(window) = window() {
+        crate::identity::fill_settings(&window.global::<Identity>());
+    }
+}
+
 /// What plays, the volume or the mixer changed; the Hub and Medya pages show it.
 pub fn media_changed() {
     if let Some(window) = window() {
@@ -574,6 +588,13 @@ pub fn kubra_changed() {
     }
 }
 
+/// The exam moved on; the Sistem page shows it if the window is open.
+pub fn exam_changed() {
+    if let Some(window) = window() {
+        crate::exam::fill(&window.global::<Exam>());
+    }
+}
+
 /// The self-check began or ended; the Sistem page shows it if the window is open.
 pub fn check_changed() {
     if let Some(window) = window() {
@@ -672,10 +693,12 @@ fn show_voice(hub: &Hub) {
     hub.set_voice_note(voice::save_error().into());
     hub.set_voice_downloading(voice::downloading());
     hub.set_voice_download_size(voice::download_size().into());
+    hub.set_duck(crate::duck::on());
     hub.set_command_log(voice::command_log());
     hub.set_memory(voice::memory());
     hub.set_talk(voice::talk_on());
     hub.set_song(voice::song::on());
+    hub.set_follow_up(voice::more::on());
     hub.set_talk_missing(!voice::talk_model());
     let (voices, chosen, speed, pitch) = speech::voices();
     let rows: Vec<VoiceRow> = voices
@@ -822,10 +845,14 @@ pub fn add_routine(phrase: &str, commands: &str) -> Result<(), String> {
 }
 
 /// Keeps the routines for the next start, then uses them, as [`keep_sites`].
-fn keep_routines(routines: Vec<voice::routines::Routine>) -> Result<(), String> {
+pub fn keep_routines(routines: Vec<voice::routines::Routine>) -> Result<(), String> {
     island::write(|prefs| prefs.routines = routines.clone())
         .map_err(|e| format!("Rutinler kaydedilemedi ({e}), değişiklik yapılmadı."))?;
     voice::routines::set(routines);
+    // Those taught by voice show at once too.
+    if let Some(window) = window() {
+        show_routines(&window.global::<Hub>(), "");
+    }
     Ok(())
 }
 

@@ -250,6 +250,8 @@ thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     /// The girl skin is chosen.
     static GIRL: Cell<bool> = const { Cell::new(false) };
+    static INTRUDERS: Cell<i32> = const { Cell::new(0) };
+    static RECORDING: Cell<bool> = const { Cell::new(false) };
     /// Something the island could not do that the settings page should say.
     static NOTE: RefCell<String> = const { RefCell::new(String::new()) };
     /// The volume's failure is told once per run, not at every opening.
@@ -281,6 +283,39 @@ pub fn song() -> Option<(String, String, bool)> {
         })
     })
     .flatten()
+}
+
+/// What the player is at, for a command that waits for its end.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Track {
+    pub title: String,
+    pub playing: bool,
+    /// `None` when the player does not say how long it is.
+    pub left: Option<Duration>,
+}
+
+/// The song or video of the current player; `None` while there is none or the island is off.
+pub fn track() -> Option<Track> {
+    let live = live()?;
+    let island = live.window.global::<Island>();
+    let time = live.timeline.get().filter(|t| !t.length.is_zero());
+    island.get_media().then(|| Track {
+        title: island.get_title().into(),
+        playing: island.get_playing(),
+        left: time.map(|t| {
+            let moved = if t.running {
+                t.read.elapsed()
+            } else {
+                Duration::ZERO
+            };
+            t.length.saturating_sub(t.position + moved)
+        }),
+    })
+}
+
+/// Has the player read again, as Windows tells of no jump within a song.
+pub fn read_media() {
+    with_live(|live| live.media.read());
 }
 
 /// Has the apps of the mixer read while the hub's Medya page shows them.
@@ -378,6 +413,12 @@ pub(crate) fn write(change: impl FnOnce(&mut HubPrefs)) -> std::io::Result<()> {
 
 pub use mate::{cheer as mate_cheer, redress as mate_redress};
 pub use roam::keep as mate_stays;
+
+/// Has [`write`] keep the choices of this thread's test in `path`.
+#[cfg(test)]
+pub(crate) fn keep_in(path: Option<PathBuf>) {
+    PREFS.set(path);
+}
 
 /// Frees the island, at the end or when it is turned off.
 pub fn stop() {
@@ -521,6 +562,9 @@ fn bind(window: &IslandWindow) {
     });
     island.on_settings(|| crate::shell::open(None));
     island.on_mic(crate::voice::mic);
+    island.on_show_intruders(crate::identity::show_attempts);
+    island.set_intruders(INTRUDERS.get());
+    island.set_recording(RECORDING.get());
     island.on_toggle_details(|| with_live(|live| toggle_sheet(live, Band::System)));
     island.on_toggle_mixer(|| with_live(|live| toggle_sheet(live, Band::Mixer)));
     island.on_toggle_models(|| with_live(|live| toggle_sheet(live, Band::Models)));
@@ -1985,6 +2029,19 @@ pub fn task(progress: Option<f32>) {
     });
 }
 
+/// The recorded attempts of strangers, shown in the panel.
+pub fn identity_attempts(count: usize) {
+    let count = i32::try_from(count).unwrap_or(i32::MAX);
+    INTRUDERS.set(count);
+    with_live(|live| live.window.global::<Island>().set_intruders(count));
+}
+
+/// The red dot while the camera records a stranger.
+pub fn identity_recording(on: bool) {
+    RECORDING.set(on);
+    with_live(|live| live.window.global::<Island>().set_recording(on));
+}
+
 /// What was heard, for the desktop mate's bubble, the command bar and the hub's talk.
 pub fn said(text: &str) {
     mate::said(text);
@@ -2072,6 +2129,7 @@ fn deliver(generation: u64, update: Update) {
         if media::is_current(current, generation) {
             with_live(|live| show_media(live, update));
             crate::shell::media_changed();
+            crate::wait::song_changed();
         }
     });
 }
