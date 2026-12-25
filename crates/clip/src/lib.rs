@@ -3,10 +3,12 @@
 //! While it is on, a thread hears every copy and two hotkeys: [`HISTORY_HOTKEY`] opens the last
 //! [`MAX_ENTRIES`] texts to search and paste, [`OCR_HOTKEY`] lets the user frame part of the
 //! screen and puts its text on the clipboard. The history is dropped when it is turned off and at
-//! the end; nothing copied or read is written to disk or to a log.
+//! the end; nothing copied or read is written to disk or to a log. A copy that holds a key (see
+//! [`holds_key`]) is only told of: it never leaves the thread that read it.
 
 mod board;
 mod history;
+mod key;
 mod ocr;
 mod prefs;
 mod select;
@@ -34,6 +36,7 @@ use windows::Win32::{
 
 pub use board::write_text;
 pub use history::{MAX_ENTRIES, MAX_TEXT};
+pub use key::holds_key;
 pub use ocr::{Area, Shot, Word, capture, cut, max_side, words};
 pub use prefs::DEFAULT_EXCLUDE;
 pub use select::{Taken, take};
@@ -51,6 +54,8 @@ pub const OCR_HOTKEY: &str = watch::OCR_KEY.1;
 /// How often the paste looks whether the window is back in front, and how many times.
 const PASTE_POLL: Duration = Duration::from_millis(20);
 const PASTE_TRIES: u32 = 25;
+
+const KEY_KEPT_OUT: &str = "Kopyaladığın metin bir anahtara benziyor; geçmişe almadım.";
 
 /// What the settings page shows.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -92,6 +97,7 @@ struct Clip {
     /// Why the choices are not saved; stays in the note until the end.
     stuck: Option<String>,
     changed: Option<fn()>,
+    key: Option<fn()>,
 }
 
 thread_local! {
@@ -103,8 +109,8 @@ fn with<R>(f: impl FnOnce(&mut Clip) -> R) -> R {
 }
 
 /// Reads the choices kept at `prefs` and starts listening when it is on. `changed` is called
-/// on the main thread whenever [`status`] changes.
-pub fn start(prefs: PathBuf, changed: fn()) {
+/// on the main thread whenever [`status`] changes, `key` when a key was copied.
+pub fn start(prefs: PathBuf, changed: fn(), key: fn()) {
     let loaded = Prefs::load(&prefs);
     let on = loaded.prefs.on;
     with(|c| {
@@ -116,6 +122,7 @@ pub fn start(prefs: PathBuf, changed: fn()) {
         }
         c.note = loaded.note.unwrap_or_default();
         c.changed = Some(changed);
+        c.key = Some(key);
     });
     if on {
         listen();
@@ -289,6 +296,10 @@ fn heard(generation: u64, event: Event) {
     }
     match event {
         Event::Copied(text) => {
+            // What was said of a key is of an older copy now.
+            if with(|c| !c.paused && c.note == KEY_KEPT_OUT) {
+                tell(String::new());
+            }
             if with(|c| !c.paused && c.history.push(text)) {
                 // Entry numbers moved; the popup lists them again for what is typed.
                 let query = with(|c| c.popup.as_ref().map(|p| p.get_query()));
@@ -296,6 +307,16 @@ fn heard(generation: u64, event: Event) {
                     refresh_popup(&query);
                 }
                 notify();
+            }
+        }
+        Event::Key => {
+            // Paused since, it is as if it was not heard.
+            if with(|c| c.paused) {
+                return;
+            }
+            tell(KEY_KEPT_OUT.into());
+            if let Some(key) = with(|c| c.key) {
+                key();
             }
         }
         Event::History(front) => toggle_popup(front),
@@ -606,6 +627,29 @@ mod tests {
         assert!(refused(4 * 63, 8, 8));
         assert!(refused(4, u32::MAX, u32::MAX));
         assert!(refused(4 * 16, 4, 4), "too small");
+    }
+
+    #[test]
+    fn a_copied_key_is_noted_but_not_kept() {
+        static TOLD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        with(|c| {
+            c.key = Some(|| {
+                TOLD.fetch_add(1, Ordering::SeqCst);
+            });
+            c.watcher = Some(Watcher::idle());
+        });
+        heard(0, Event::Copied("merhaba".into()));
+        heard(0, Event::Key);
+        assert_eq!((status().count, TOLD.load(Ordering::SeqCst)), (1, 1));
+        assert_eq!(status().note, KEY_KEPT_OUT);
+        heard(0, Event::Copied("yine".into()));
+        assert_eq!(status().note, "");
+        set_paused(true);
+        heard(0, Event::Key);
+        assert_eq!(TOLD.load(Ordering::SeqCst), 1, "paused");
+        heard(1, Event::Key);
+        assert_eq!(TOLD.load(Ordering::SeqCst), 1, "of a stopped watcher");
+        stop();
     }
 
     #[test]

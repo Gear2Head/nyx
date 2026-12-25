@@ -500,7 +500,8 @@ fn moment() -> (Instant, u32) {
 
 /// Why a sentence did not go out; it stays in the field, unless it may be Kübra's code.
 fn refused(why: &str) {
-    if voice::typable("").is_err()
+    // Nor does a pasted key stay in sight.
+    if (voice::typable("").is_err() || why == voice::TYPED_KEY)
         && let Some(window) = window()
     {
         window.invoke_write("".into());

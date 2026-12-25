@@ -359,7 +359,8 @@ fn say(text: &str) -> bool {
         let why = refused.err().unwrap_or_default();
         window.global::<Home>().set_refused(why.into());
     });
-    refused.is_ok()
+    // A pasted key does not stay in sight either.
+    refused.is_ok() || refused == Err(voice::TYPED_KEY)
 }
 
 fn listen() {

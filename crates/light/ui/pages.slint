@@ -5,6 +5,8 @@ import { Hub } from "hubstate.slint";
 import { LightView } from "app.slint";
 import { KubraPage } from "kubra.slint";
 import { UsagePage } from "usage.slint";
+import { MemoryPage } from "memory.slint";
+import { PrivacyPage } from "privacy.slint";
 import { RequestsPage } from "requests.slint";
 import { Welcome } from "welcome.slint";
 
@@ -524,6 +526,7 @@ export component MemoryPart inherits VerticalLayout {
     Note { text: "\"hatırla: …\", \"unut …\" ve \"ne hatırlıyorsun\" dersen; ayrıca söylediklerin ve Nyx'in yanıtları yalnızca bu bilgisayarda saklanır, ses saklanmaz. Şifre gibi şeyler ve Kübra'ya söylenenler hiç saklanmaz. Bulut yardımı açıksa ilgili birkaç not cümleyle birlikte gönderilir."; }
     HorizontalLayout {
         spacing: 12px;
+        Btn { text: "Hatırladıklarını gör"; label: "Hafıza sayfasını aç"; clicked => { Hub.page = 8; Hub.page-changed(); } }
         if !root.forgetting: Btn { text: "Hepsini sil"; label: "Hafızadaki her şeyi sil"; clicked => { root.forgetting = true; } }
         if root.forgetting: Btn {
             text: "Evet, sil";
@@ -767,7 +770,7 @@ export component ClipPage inherits Page {
         Toggle { text: "Pano geçmişi ve ekrandan metin"; checked: Hub.clip; toggled(on) => { Hub.set-clip(on); } }
         Rectangle { horizontal-stretch: 1; }
     }
-    Note { text: "Kopyaladığın son 50 metni tutar, ekrandaki yazıyı okuyup panoya koyar. Hepsi yalnız bellekte durur; diske yazılmaz, kapatınca silinir."; }
+    Note { text: "Kopyaladığın son 50 metni tutar, ekrandaki yazıyı okuyup panoya koyar. Hepsi yalnız bellekte durur; diske yazılmaz, kapatınca silinir. Geçmiş açıkken anahtara benzeyen bir kopyayı almaz; uyarılar açıksa adada haber verir."; }
     Body { text: Hub.clip-status; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     if Hub.clip-note != "": Body { text: Hub.clip-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     if Hub.clip: HorizontalLayout {
@@ -938,10 +941,12 @@ export component PageBody {
     if Hub.page == 5: ClipPage { }
     if Hub.page == 6: SettingsPage { }
     if Hub.page == 7: UsagePage { }
-    if Hub.page == 8: RequestsPage { }
+    if Hub.page == 8: MemoryPage { }
+    if Hub.page == 9: PrivacyPage { }
+    if Hub.page == 10: RequestsPage { }
 }
 
-// The window as it always was: a menu and seven pages.
+// The window as it always was: a menu and its pages.
 export component ClassicView {
     function go(page: int) {
         Hub.page = page;
@@ -959,14 +964,16 @@ export component ClassicView {
             }
             VerticalLayout {
                 accessible-role: tab-list;
-                NavItem { index: 0; count: 8; text: "Hub"; here: Hub.page == 0; go => { root.go(0); } }
-                NavItem { index: 1; count: 8; text: "Işık"; here: Hub.page == 1; go => { root.go(1); } }
-                NavItem { index: 2; count: 8; text: "Asistan"; here: Hub.page == 2; go => { root.go(2); } }
-                NavItem { index: 3; count: 8; text: "Medya"; here: Hub.page == 3; go => { root.go(3); } }
-                NavItem { index: 4; count: 8; text: "Sistem"; here: Hub.page == 4; go => { root.go(4); } }
-                NavItem { index: 5; count: 8; text: "Pano"; here: Hub.page == 5; go => { root.go(5); } }
-                NavItem { index: 6; count: 8; text: "Ayarlar"; here: Hub.page == 6; go => { root.go(6); } }
-                NavItem { index: 7; count: 8; text: "Kullanım"; here: Hub.page == 7; go => { root.go(7); } }
+                NavItem { index: 0; count: 10; text: "Hub"; here: Hub.page == 0; go => { root.go(0); } }
+                NavItem { index: 1; count: 10; text: "Işık"; here: Hub.page == 1; go => { root.go(1); } }
+                NavItem { index: 2; count: 10; text: "Asistan"; here: Hub.page == 2; go => { root.go(2); } }
+                NavItem { index: 3; count: 10; text: "Medya"; here: Hub.page == 3; go => { root.go(3); } }
+                NavItem { index: 4; count: 10; text: "Sistem"; here: Hub.page == 4; go => { root.go(4); } }
+                NavItem { index: 5; count: 10; text: "Pano"; here: Hub.page == 5; go => { root.go(5); } }
+                NavItem { index: 6; count: 10; text: "Ayarlar"; here: Hub.page == 6; go => { root.go(6); } }
+                NavItem { index: 7; count: 10; text: "Kullanım"; here: Hub.page == 7; go => { root.go(7); } }
+                NavItem { index: 8; count: 10; text: "Hafıza"; here: Hub.page == 8; go => { root.go(8); } }
+                NavItem { index: 9; count: 10; text: "Gizlilik"; here: Hub.page == 9; go => { root.go(9); } }
             }
         }
         Rectangle { width: 1px; background: Theme.line; }

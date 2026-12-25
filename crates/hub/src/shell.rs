@@ -29,7 +29,9 @@ pub const SYSTEM_PAGE: i32 = 4;
 pub const CLIP_PAGE: i32 = 5;
 pub const SETTINGS_PAGE: i32 = 6;
 const USAGE_PAGE: i32 = 7;
-pub const LEDGER_PAGE: i32 = 8;
+pub const MEMORY_PAGE: i32 = 8;
+const PRIVACY_PAGE: i32 = 9;
+pub const LEDGER_PAGE: i32 = 10;
 
 /// How often Nyx looks whether Lantern has given the light back.
 const LANTERN_CHECK: Duration = Duration::from_secs(3);
@@ -412,6 +414,8 @@ fn bind(window: &AppWindow) {
     hub.on_spotify_connect(|text| spotify::connect(&text));
     hub.on_spotify_disconnect(spotify::disconnect);
     crate::usage::bind(window);
+    crate::memory::page::bind(window);
+    crate::privacy::bind(window);
     let weak = window.as_weak();
     hub.on_page_changed(move || {
         if let Some(window) = weak.upgrade() {
@@ -432,6 +436,18 @@ fn bind(window: &AppWindow) {
             .into(),
         });
     });
+}
+
+/// Whether the window is on `page`.
+pub(crate) fn on_page(window: &AppWindow, page: i32) -> bool {
+    window.global::<Hub>().get_page() == page
+}
+
+/// Opens another page of the window that shows one already.
+pub(crate) fn go(window: &AppWindow, page: i32) {
+    let hub = window.global::<Hub>();
+    hub.set_page(page);
+    hub.invoke_page_changed();
 }
 
 /// Who may speak to Nyx changed; the Ayarlar page shows it.
@@ -952,6 +968,8 @@ fn show_page(window: &AppWindow) {
         MEDIA_PAGE => show_media(&hub),
         SYSTEM_PAGE => check::run(),
         USAGE_PAGE => crate::usage::show(window, ""),
+        MEMORY_PAGE => crate::memory::page::show(window),
+        PRIVACY_PAGE => crate::privacy::show(window),
         LEDGER_PAGE => ledger::fill(&window.global::<Requests>()),
         _ => {}
     }
@@ -1242,6 +1260,83 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn the_memory_page_searches_edits_pins_and_deletes_one_entry() {
+        use crate::memory::{self, Command};
+        use nyx_light::ui::{Memories, MemoryRow};
+
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Offscreen(screen))).unwrap();
+        open(None);
+        let window = window().unwrap();
+        super::go(&window, MEMORY_PAGE);
+        let page = window.global::<Memories>();
+        let rows = || page.get_rows().iter().collect::<Vec<MemoryRow>>();
+        let texts = || {
+            let all = rows().into_iter().map(|row| row.text.to_string());
+            all.collect::<Vec<_>>()
+        };
+        assert_eq!((page.get_state(), rows().len()), (1, 0), "read, and empty");
+        memory::set_on(true);
+        let remember = |text: &str| memory::run(Command::Remember(text.into()), |_| {});
+        remember("kedim Pamuk");
+        remember("favori rengim mavi");
+        memory::episode(nyx_memory::Role::User, "balkonda hava nasıl");
+        page.invoke_load();
+        assert_eq!(rows().len(), 3, "told ones show at once");
+        page.invoke_look("RENG".into());
+        assert_eq!(texts(), ["favori rengim mavi"]);
+        let row = rows().remove(0);
+        // While one is written no answer takes the row away; a refusal leaves it open.
+        page.set_edit(row.key.clone());
+        page.invoke_look("".into());
+        assert_eq!(texts(), ["favori rengim mavi"]);
+        let key = format!("(ghp_{})", "a1B2".repeat(9));
+        for secret in ["wifi şifresi kedi1234", key.as_str()] {
+            page.set_note("".into());
+            page.invoke_keep(row.key.clone(), row.text.clone(), secret.into());
+            assert_eq!(page.get_edit(), row.key);
+            assert!(page.get_note().contains("saklamam"), "{}", page.get_note());
+        }
+        page.invoke_keep(row.key.clone(), row.text, "favori rengim yeşil".into());
+        assert_eq!(page.get_edit(), "");
+        assert!(
+            texts().contains(&"favori rengim yeşil".into()),
+            "{:?} {}",
+            texts(),
+            page.get_note()
+        );
+        // The row of a text that changed meanwhile names nothing any more.
+        page.invoke_remove(row.key, "favori rengim mavi".into());
+        assert!(page.get_note().contains("değişmiş"));
+        assert_eq!(rows().len(), 3);
+        let talk = rows().into_iter().find(|row| row.talk).unwrap();
+        page.invoke_pin(talk.key.clone(), talk.text.clone(), true);
+        assert!(rows()[0].pinned && rows()[0].key == talk.key, "on top");
+        // An answer under way when it goes is not kept, and another row being written stays open.
+        crate::voice::tests::reset();
+        memory::pause();
+        page.invoke_remove(talk.key, talk.text);
+        assert!(crate::voice::wiped(), "before the job runs");
+        let other = rows().into_iter().find(|row| !row.talk).unwrap().key;
+        page.set_edit(other.clone());
+        memory::resume();
+        assert_eq!(page.get_edit(), other);
+        page.set_edit("".into());
+        page.invoke_load();
+        assert_eq!(rows().len(), 2);
+        memory::pause();
+        page.invoke_look("ked".into());
+        page.invoke_look("yeşil".into());
+        memory::resume();
+        assert_eq!(texts(), ["favori rengim yeşil"], "of the last search");
+        page.invoke_look("".into());
+        memory::forget_all();
+        assert_eq!((page.get_state(), rows().len()), (1, 0));
+        memory::set_on(false);
+        close();
+    }
+
     /// Every look is filled by the app and drawn, and leaves nothing running behind.
     #[test]
     fn every_look_is_filled_and_drawn() {
@@ -1292,6 +1387,11 @@ mod tests {
             .global::<nyx_light::ui::Light>()
             .invoke_set_hex("#0000FF".into());
         let (hub, home) = (window.global::<Hub>(), window.global::<Home>());
+        crate::memory::set_on(true);
+        for text in ["favori rengim mavi", "her zaman kısa yanıt ver"] {
+            let told = crate::memory::Command::Remember(text.into());
+            crate::memory::run(told, |done| assert!(done.is_ok()));
+        }
         for (index, look) in Look::ALL.into_iter().enumerate() {
             hub.invoke_set_look(index as i32);
             assert_eq!((hub.get_look(), home::look()), (index as i32, look));
@@ -1309,6 +1409,11 @@ mod tests {
             picture(&format!("{look:?}-kucuk"), 981, 560);
             theme.set_dark(false);
             light.invoke_set_hex("#0000FF".into());
+            for (page, name) in [(MEMORY_PAGE, "hafiza"), (PRIVACY_PAGE, "gizlilik")] {
+                super::go(&window, page);
+                picture(&format!("{look:?}-{name}"), 981, 560);
+            }
+            super::go(&window, HUB_PAGE);
             // The request ledger opens in each, empty, filled and with a file it cannot read.
             let requests = window.global::<Requests>();
             hub.set_page(LEDGER_PAGE);

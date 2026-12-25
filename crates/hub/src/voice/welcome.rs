@@ -163,7 +163,7 @@ fn requests(text: &str) -> bool {
 
 /// Whether `text` holds a password, which is neither kept nor shown.
 fn secret(text: &str) -> bool {
-    nyx_memory::looks_secret(text) || crate::extras::password(text)
+    nyx_memory::looks_secret(text) || nyx_clip::holds_key(text) || crate::extras::password(text)
 }
 
 /// Whether `text` tells of the user's own life, or has a number as long as a phone's: no model

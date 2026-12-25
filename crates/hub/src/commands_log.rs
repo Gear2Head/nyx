@@ -410,7 +410,7 @@ fn line(
         return None;
     }
     // What the memory refuses as a credential is not written here either.
-    let secret = nyx_memory::looks_secret(text);
+    let secret = crate::cloud::secret(text);
     let text: String = if secret { SECRET } else { text.trim() }
         .chars()
         .take(MAX_TEXT)
@@ -645,8 +645,10 @@ fn missed(dir: &Path, now: u64) -> io::Result<Vec<Mistake>> {
 pub fn correction(text: &str, fixed: &str) -> Option<(String, String)> {
     let (heard, meant) = (nyx_intent::normalize(text), nyx_intent::normalize(fixed));
     let odd = heard.is_empty() || meant.is_empty() || heard == meant || text == SECRET;
-    let private =
-        crate::kubra::named(text) || crate::kubra::named(fixed) || nyx_memory::looks_secret(fixed);
+    let private = crate::kubra::named(text)
+        || crate::kubra::named(fixed)
+        || nyx_memory::looks_secret(fixed)
+        || nyx_clip::holds_key(fixed);
     (!odd && !private).then(|| (heard, fixed.trim().to_owned()))
 }
 
@@ -1082,6 +1084,13 @@ mod tests {
         assert_eq!(fs::read_dir(&dir).expect("listing").count(), 0);
         remove(&dir).expect("clearing twice is fine");
         fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_key_is_no_correction() {
+        assert!(correction("ışığı aç", "lambayı aç").is_some());
+        let key = format!("şunu yaz (ghp_{})", "a1B2".repeat(9));
+        assert_eq!(correction("ışığı aç", &key), None);
     }
 
     #[test]

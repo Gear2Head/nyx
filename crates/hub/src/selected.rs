@@ -45,6 +45,7 @@ const READ_LONG: &str = "Okumak için uzun, özetliyorum.";
 const CUT: &str = "Metin uzun, yalnızca baş kısmına baktım.";
 const COPIED: &str = "Panoya kopyaladım";
 const LOST: &str = "Panondaki eski içeriği geri koyamadım.";
+pub(crate) const KEY: &str = "Bu metin bir anahtara benziyor; okumadım ve modele vermedim.";
 
 /// A wish for a text, and the window that was in front when it was said.
 #[derive(Clone, Debug, PartialEq)]
@@ -166,6 +167,10 @@ fn done(
     let line = shown.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.is_empty() {
         return Err(failed(NOTHING));
+    }
+    // Not even as it is: a short answer is also shown and said.
+    if nyx_clip::holds_key(text) {
+        return Err(failed(KEY));
     }
     let short = line.chars().count() <= MAX_ALOUD;
     let plain = |text| Line { first: None, text };
@@ -375,6 +380,24 @@ pub(crate) mod tests {
 
     fn read(line: &str) -> Said {
         Said::Read(line.to_owned())
+    }
+
+    #[test]
+    fn a_selected_key_reaches_no_model_no_voice_and_no_clipboard() {
+        let key = format!("anahtar: ghp_{}", "a1B2".repeat(9));
+        for text in [key.clone(), format!("{} {key}", "Uzun yazı. ".repeat(900))] {
+            for said in [
+                "seçileni oku",
+                "seçileni özetle",
+                "seçileni çevir ve kopyala",
+                "seçileni düzeltip kopyala",
+            ] {
+                let (said, bodies) = told(said, &text, |_| panic!("no model"));
+                assert_eq!(said, Said::Unread(KEY.into(), None));
+                assert!(bodies.is_empty());
+                assert_eq!(super::tests::board(), None);
+            }
+        }
     }
 
     #[test]

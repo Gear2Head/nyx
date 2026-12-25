@@ -18,6 +18,8 @@ use std::{
     time::Duration,
 };
 
+pub mod page;
+
 use nyx_memory::{Error, Kind, Memory, Role, Target};
 
 /// The most notes a cloud request carries, and their bytes in all.
@@ -121,9 +123,15 @@ pub fn run(command: Command, done: impl FnOnce(Result<String, String>) + Send + 
     if waiting() >= MAX_JOBS {
         return done(Err(BUSY.into()));
     }
+    let looks = command == Command::Status;
     queue(Box::new(move |store| {
         let reply = answer(store, command);
-        deliver(move || done(reply));
+        deliver(move || {
+            done(reply);
+            if !looks {
+                page::changed();
+            }
+        });
     }));
 }
 
@@ -165,6 +173,8 @@ fn why(error: Error) -> String {
             let found: String = found.join("; ").chars().take(MAX_REPLY).collect();
             format!("Hangisi, emin olamadım: {found}. Bir şey silmedim, daha açık söyle.")
         }
+        Error::Pins => "Çok fazla konuşma iğneli; önce birinin iğnesini kaldır.".into(),
+        Error::Known => "Aynısı zaten hafızada var.".into(),
         Error::Folder(_) | Error::Db(_) => "Kaydedemedim.".into(),
     }
 }
@@ -206,7 +216,10 @@ pub fn keep_all(
     }
     queue(Box::new(move |store| {
         let kept = with(store, |m| m.remember_all(&facts)).map_err(why);
-        deliver(move || done(kept));
+        deliver(move || {
+            done(kept);
+            page::changed();
+        });
     }));
 }
 
@@ -225,7 +238,7 @@ pub fn with_profile(text: &str, done: impl FnOnce(Vec<String>, Vec<String>) + Se
 }
 
 /// Hands `done`, on the main thread, the notes to send with a cloud request for `text`: few,
-/// short, and nothing while the memory is off.
+/// short, none that looks like a password, and nothing while the memory is off.
 pub fn with_notes(text: &str, done: impl FnOnce(Vec<String>) + Send + 'static) {
     // A caller that would say there is no note asks `busy` first.
     if !on() || busy() {
@@ -234,7 +247,9 @@ pub fn with_notes(text: &str, done: impl FnOnce(Vec<String>) + Send + 'static) {
     let text = text.to_owned();
     queue(Box::new(move |store| {
         let found = with(store, |m| m.context(&text, NOTES, NOTE_BYTES));
-        deliver(move || done(found.unwrap_or_default()));
+        let mut found = found.unwrap_or_default();
+        found.retain(|note| !crate::cloud::secret(note));
+        deliver(move || done(found));
     }));
 }
 
@@ -251,6 +266,7 @@ pub fn forget_all() {
     queue(Box::new(|store| {
         // The command log shows its own note on the same page.
         let _ = with(store, Memory::forget_all);
+        deliver(page::changed);
     }));
 }
 
@@ -367,8 +383,21 @@ fn queue(job: Job) {
     });
     let Some(job) = job else { return };
     let mut store = STORE.take();
+    RUNNING.set(true);
     job(&mut store);
+    RUNNING.set(false);
     STORE.set(store);
+    // As the main thread would, so what is delivered may queue a job of its own.
+    for f in DELIVERED.take() {
+        f();
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static RUNNING: Cell<bool> = const { Cell::new(false) };
+    /// What the job under way delivers.
+    static DELIVERED: std::cell::RefCell<Vec<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Runs `f` on the main thread.
@@ -380,7 +409,11 @@ fn deliver(f: impl FnOnce() + Send + 'static) {
 
 #[cfg(test)]
 fn deliver(f: impl FnOnce() + Send + 'static) {
-    f();
+    if RUNNING.get() {
+        DELIVERED.with_borrow_mut(|all| all.push(Box::new(f)));
+    } else {
+        f();
+    }
 }
 
 /// Runs `f` on the open memory, opening it first. A failure is shown on the settings page and
@@ -401,13 +434,29 @@ fn with<R>(
 }
 
 #[cfg(not(test))]
+fn file() -> Result<std::path::PathBuf, Error> {
+    let dir = nyx_voice::local_app_data().map_err(|e| Error::Folder(e.to_string()))?;
+    Ok(dir.join(r"GearTech\Nyx\memory.db"))
+}
+
+/// Whether there may be anything to read; a folder that cannot be had fails when it is opened.
+#[cfg(not(test))]
+fn kept() -> bool {
+    file().map_or(true, |file| file.try_exists().unwrap_or(true))
+}
+
+#[cfg(test)]
+fn kept() -> bool {
+    true
+}
+
+#[cfg(not(test))]
 fn open() -> Result<Memory, Error> {
-    let folder = |e: &dyn std::fmt::Display| Error::Folder(e.to_string());
-    let dir = nyx_voice::local_app_data()
-        .map_err(|e| folder(&e))?
-        .join(r"GearTech\Nyx");
-    std::fs::create_dir_all(&dir).map_err(|e| folder(&e))?;
-    let memory = Memory::open(&dir.join("memory.db"))?;
+    let file = file()?;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| Error::Folder(e.to_string()))?;
+    }
+    let memory = Memory::open(&file)?;
     memory.prune(nyx_memory::EPISODE_DAYS, nyx_memory::MAX_EPISODES)?;
     Ok(memory)
 }
