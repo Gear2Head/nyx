@@ -360,7 +360,7 @@ pub fn tools(ticket: u64, goal: &str) -> Found {
     let round = Round::new(
         move |ask| user.permits(ask),
         move || !plan::live(ticket),
-        nyx_memory::looks_secret,
+        crate::cloud::secret,
     );
     SERVERS.with_borrow_mut(|servers| {
         servers.retain(|server| wanted.iter().any(|e| server.fits(e, &keys(&e.id))));

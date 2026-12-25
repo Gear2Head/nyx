@@ -375,6 +375,31 @@ pub fn set_enabled(on: bool) -> Result<(), String> {
     save(|prefs| prefs.island = on)
 }
 
+/// Whether the words of songs are fetched, and whether files may be sent to a device nearby; as
+/// chosen on the island.
+pub fn outgoing() -> (bool, bool) {
+    read_prefs().map_or((false, false), |p| (p.lyrics, p.localsend))
+}
+
+/// Opens the panel at the switch of the songs' words, or with `files` at the one of sending. False
+/// without an island.
+pub fn show_switch(files: bool) -> bool {
+    let Some(live) = live() else { return false };
+    if view(&live) != IslandState::Panel {
+        step(&live, Input::Toggle);
+    }
+    let island = live.window.global::<Island>();
+    let (band, shown) = if files {
+        (Band::Share, island.get_share_band())
+    } else {
+        (Band::Media, island.get_media_band())
+    };
+    if !shown {
+        toggle_sheet(&live, band);
+    }
+    true
+}
+
 /// Whether the pixel girl is the mascot.
 pub fn girl() -> bool {
     GIRL.get()

@@ -6,7 +6,7 @@
 //! whole status and each value.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -45,6 +45,11 @@ const APART: u32 = 5;
 const STEADY: u32 = 90;
 /// How long the silent welcome stays; no voice calls the eye to it, so longer than it takes to read.
 const SILENT: Duration = Duration::from_secs(10);
+/// How often the moment for the warning of a copied key is looked for, and how many times.
+const KEY_EVERY: Duration = Duration::from_millis(500);
+const KEY_WAIT: u32 = 120;
+const KEY_COPIED: &str = "Kopyaladığın metin bir anahtara benziyor. Pano geçmişine almadım; \
+yapıştırdığın yere dikkat et.";
 const ONLINE_AGAIN: &str = "İnternet geri geldi.";
 
 /// The user's choices about warnings, kept in `hub.json`.
@@ -450,6 +455,8 @@ thread_local! {
     static TICK: Timer = Timer::default();
     /// Takes the silent welcome away.
     static CLEAR: Timer = Timer::default();
+    /// Looks for the moment to warn of a copied key.
+    static KEY: Timer = Timer::default();
 }
 
 /// Starts the slow look; the choices are read from `prefs` at each one.
@@ -474,6 +481,7 @@ pub fn start(prefs: PathBuf) {
 pub fn stop() {
     TICK.with(Timer::stop);
     CLEAR.with(Timer::stop);
+    KEY.with(Timer::stop);
     STATE.set(None);
 }
 
@@ -588,6 +596,27 @@ pub(crate) fn show_silently(line: &str) -> Duration {
         });
     });
     stays
+}
+
+/// A copy held a key: says so on the island, never aloud and never with any of it. While Nyx is
+/// busy or the island covered it waits, at most [`KEY_WAIT`] looks; a later copy starts them over.
+pub fn key_copied() {
+    if !alerts().on {
+        return;
+    }
+    let left = Cell::new(KEY_WAIT);
+    KEY.with(|key| {
+        key.start(TimerMode::Repeated, KEY_EVERY, move || {
+            left.set(left.get() - 1);
+            let free = !voice::occupied() && !island::covered_now();
+            if free {
+                show_silently(KEY_COPIED);
+            }
+            if free || left.get() == 0 {
+                KEY.with(Timer::stop);
+            }
+        });
+    });
 }
 
 /// The choices as they are kept.
