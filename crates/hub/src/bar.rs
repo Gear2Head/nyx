@@ -1761,7 +1761,11 @@ mod tests {
         screen.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: ctrl.clone() });
         press(&screen, Key::Return);
         screen.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: ctrl });
-        assert_eq!(window.get_line(), "Onay için dinamik adayı aç.");
+        let why = crate::island::line_for_test(
+            "Tam ekranda ekran ajanı çalışmaz.",
+            "Onay için dinamik adayı aç.",
+        );
+        assert_eq!(window.get_line(), why);
         assert!(window.get_screen(), "on for the retry");
         window.set_screen(false);
         with(|b| b.recent.add("sesi kıs"));

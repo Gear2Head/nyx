@@ -1651,7 +1651,12 @@ pub(crate) mod tests {
             assert_eq!(gate::ran(), [], "Nyx does not run what was said to Kübra");
             // Her own gates still stand.
             let shown = voice::tests::shown();
-            assert_eq!(shown.last().unwrap(), "Onay için dinamik adayı aç.");
+            // A full screen in front of this PC is the gate she meets first.
+            let why = crate::island::line_for_test(
+                "Tam ekranda Kübra çalışmaz.",
+                "Onay için dinamik adayı aç.",
+            );
+            assert_eq!(shown.last().unwrap(), why);
             crate::kubra::enable_for_test(false);
             voice::tests::reset();
         }

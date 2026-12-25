@@ -1125,7 +1125,11 @@ mod tests {
         voice::tests::shown();
         // Without the island nothing could be approved, so only a question goes on.
         typed("Not Defteri'ni aç");
-        assert_eq!(last(), "Onay için dinamik adayı aç.");
+        let why = island::line_for_test(
+            "Tam ekranda ekran ajanı çalışmaz.",
+            "Onay için dinamik adayı aç.",
+        );
+        assert_eq!(last(), why);
         typed("bu hatayı açıkla");
         assert_ne!(last(), "Onay için dinamik adayı aç.", "it only looks");
         run_for_test(true);
