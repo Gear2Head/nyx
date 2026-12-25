@@ -112,12 +112,23 @@ fn answer(
     if city.is_empty() {
         return Err(NO_CITY.into());
     }
-    let key = fold(&city);
+    let place = place_of(&city, places, find)?;
+    nyx_weather::say(&place, ask.day, &forecast(&place)?)
+        .ok_or_else(|| "O günün tahmini yanıtta yok.".into())
+}
+
+/// The place called `city`, searched for once a run.
+fn place_of(
+    city: &str,
+    places: &Mutex<Vec<(String, Place)>>,
+    find: impl Fn(&str) -> Result<Vec<Place>, String>,
+) -> Result<Place, String> {
+    let key = fold(city);
     let known = lock(places).iter().find(|(name, _)| *name == key).cloned();
     let place = match known {
         Some((_, place)) => place,
         None => {
-            let place = find(&city)?
+            let place = find(city)?
                 .into_iter()
                 .next()
                 .ok_or_else(|| format!("«{city}» adında bir şehir bulamadım."))?;
@@ -129,8 +140,49 @@ fn answer(
             place
         }
     };
-    nyx_weather::say(&place, ask.day, &forecast(&place)?)
-        .ok_or_else(|| "O günün tahmini yanıtta yok.".into())
+    Ok(place)
+}
+
+/// Whether rain falls in the user's city and the chances of the coming hours, for the warning.
+/// Waits for the network, so never on the main thread.
+#[cfg(not(test))]
+pub fn ahead() -> Result<(bool, Vec<(u32, u8)>), String> {
+    let home = city();
+    if home.is_empty() {
+        return Err(NO_CITY.into());
+    }
+    nyx_weather::ahead(&place_of(&home, &PLACES, find)?)
+}
+
+/// Tests never reach the network.
+#[cfg(test)]
+pub fn ahead() -> Result<(bool, Vec<(u32, u8)>), String> {
+    Err("ağ yok".into())
+}
+
+/// The sky's WMO code and the temperature in the user's city, for the island's scene. `None`
+/// without a city or an answer. Waits for the network, so never on the main thread.
+pub fn sky() -> Option<(u8, i32)> {
+    let home = city();
+    if home.is_empty() {
+        return None;
+    }
+    let key = fold(&home);
+    let known = lock(&PLACES).iter().find(|(name, _)| *name == key).cloned();
+    let place = match known {
+        Some((_, place)) => place,
+        None => {
+            let place = find(&home).ok()?.into_iter().next()?;
+            let mut places = lock(&PLACES);
+            if places.len() >= MAX_PLACES {
+                places.remove(0);
+            }
+            places.push((key, place.clone()));
+            place
+        }
+    };
+    let now = forecast(&place).ok()?.now;
+    Some((now.code, now.temp))
 }
 
 /// What a task's model asks with `input`, such as "yarın Ankara". What it read before may steer

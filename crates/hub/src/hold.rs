@@ -190,6 +190,12 @@ fn note_press(press: &AtomicU64, real: bool) {
     press.store(at, Ordering::SeqCst);
 }
 
+/// Whether the user's own left button just went down on the sheet, for a button that takes one
+/// click; as with a hold, nothing counts without the hooks.
+pub fn clicked() -> bool {
+    guarded() && take(&CLICK)
+}
+
 /// Whether the last press in [`CLICK`] or [`TAB`] was the user's own and just now; each press
 /// counts once, so a hook that Windows dropped cannot leave an old one standing.
 fn take(press: &AtomicU64) -> bool {

@@ -547,6 +547,29 @@ saklanır.";
     }
 }
 
+/// Whether Nyx may ask something unasked now, under the same rules as a warning; if so it counts as
+/// one of today's.
+#[cfg_attr(test, expect(dead_code, reason = "the tests answer for it"))]
+pub(crate) fn speaks_up() -> bool {
+    let free = open(system::locked())
+        && !voice::occupied()
+        && !voice::game_playing()
+        && !island::covered_now();
+    let count = STATE.with_borrow_mut(|state| {
+        let state = state.as_mut()?;
+        let prefs = HubPrefs::load(&state.prefs).alerts;
+        let may = prefs.on && state.watcher.may(prefs, clock::now(), free);
+        may.then(|| {
+            state.watcher.count.1 += 1;
+            state.watcher.count
+        })
+    });
+    let Some(count) = count else { return false };
+    // Unsaved, the count still holds until Nyx is restarted.
+    let _ = island::write(|prefs| prefs.alerted = Some(count));
+    true
+}
+
 /// Writes `line` on the island for a while. [`voice::show`] speaks every line it takes away again,
 /// and one it leaves would keep Nyx occupied for good, so it does not go through there. Returns
 /// how long it stays.

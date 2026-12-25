@@ -35,6 +35,11 @@ pub struct HubPrefs {
     /// Spoken commands: the wake word, push-to-talk and the mascot's listen button.
     pub voice: bool,
     pub mascot: Skin,
+    /// How the hub looks.
+    pub look: Look,
+    /// The sentences pinned in the Sohbet look, by their names.
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub pins: Vec<String>,
     /// Where the user left the desktop mate; `None` is under the island.
     #[serde(deserialize_with = "lenient")]
     pub mate_at: Option<MateSpot>,
@@ -66,12 +71,18 @@ pub struct HubPrefs {
     pub calendar: String,
     /// The Client ID of the user's own Spotify app; empty until given. Not a secret.
     pub spotify: String,
+    /// Whether the words of the playing song are fetched from LRCLIB, which is sent its title and
+    /// artist; off unless the user chooses.
+    pub lyrics: bool,
+    /// Whether files may be sent to devices on this network with LocalSend's protocol; off
+    /// unless the user chooses.
+    pub localsend: bool,
     /// Whether the end of a game has its saves backed up by Ludusavi; off unless the user chooses.
     pub saves_after_game: bool,
     /// The full path of ludusavi.exe; empty to look for it.
     pub ludusavi: String,
     /// Warnings Nyx gives on her own, their quiet hours and daily cap.
-    #[serde(deserialize_with = "lenient_alerts")]
+    #[serde(deserialize_with = "lenient_or_default")]
     pub alerts: crate::watch::Alerts,
     /// The last day with a warning and how many it had.
     #[serde(deserialize_with = "lenient")]
@@ -90,6 +101,8 @@ impl Default for HubPrefs {
             island: true,
             voice: true,
             mascot: Skin::Crescent,
+            look: Look::Classic,
+            pins: Vec::new(),
             mate_at: None,
             sites: crate::site::default_aliases(),
             speech: nyx_tts::Prefs::default(),
@@ -104,6 +117,8 @@ impl Default for HubPrefs {
             city: String::new(),
             calendar: String::new(),
             spotify: String::new(),
+            lyrics: false,
+            localsend: false,
             saves_after_game: false,
             ludusavi: String::new(),
             alerts: crate::watch::Alerts::default(),
@@ -120,6 +135,46 @@ impl Default for HubPrefs {
 pub struct MateSpot {
     pub screen: String,
     pub share: (f32, f32),
+}
+
+/// How the hub looks, in the order of the choice in Ayarlar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Look {
+    #[default]
+    Classic,
+    /// Gelişmiş
+    Plus,
+    /// Oda
+    House,
+    /// Gün
+    Day,
+    /// Konsol
+    Desk,
+    /// Sohbet
+    Talk,
+}
+
+impl Look {
+    pub const ALL: [Look; 6] = [
+        Look::Classic,
+        Look::Plus,
+        Look::House,
+        Look::Day,
+        Look::Desk,
+        Look::Talk,
+    ];
+}
+
+/// Anything unknown is the classic look, so a hand-edited value never costs the other choices.
+impl<'de> serde::Deserialize<'de> for Look {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(d)?;
+        Ok(Look::ALL
+            .into_iter()
+            .find(|look| serde_json::to_value(look).is_ok_and(|name| name == value))
+            .unwrap_or_default())
+    }
 }
 
 /// How Nyx looks: the crescent, or the pixel girl who also comes down onto the desktop.
@@ -153,10 +208,11 @@ where
     Ok(serde_json::from_value(value).ok())
 }
 
-/// As [`lenient`], for the warnings' choices.
-fn lenient_alerts<'de, D>(d: D) -> Result<crate::watch::Alerts, D::Error>
+/// As [`lenient`], for what has a default.
+fn lenient_or_default<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
 {
     Ok(lenient(d)?.unwrap_or_default())
 }
@@ -544,6 +600,26 @@ mod tests {
         );
         let json = serde_json::to_string(&HubPrefs::default()).unwrap();
         assert!(json.contains("\"mascot\":\"crescent\""), "{json}");
+    }
+
+    #[test]
+    fn an_unknown_look_is_the_classic_one_and_keeps_the_rest() {
+        for look in Look::ALL {
+            let prefs = HubPrefs {
+                look,
+                pins: vec!["light".into()],
+                ..HubPrefs::default()
+            };
+            let json = serde_json::to_string(&prefs).unwrap();
+            assert_eq!(serde_json::from_str::<HubPrefs>(&json).unwrap(), prefs);
+        }
+        for look in ["\"mutfak\"", "3", "null", "\"Talk\""] {
+            let json = format!("{{\"island\":false,\"look\":{look},\"pins\":5}}");
+            let prefs: HubPrefs = serde_json::from_str(&json).unwrap();
+            assert_eq!(prefs.look, Look::Classic, "{look}");
+            assert!(prefs.pins.is_empty() && !prefs.island, "{look}");
+        }
+        assert_eq!(HubPrefs::default().look, Look::Classic);
     }
 
     #[test]

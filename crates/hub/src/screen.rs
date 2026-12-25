@@ -524,6 +524,9 @@ fn start(goal: &str, look: bool) {
         s.looking = look;
         s.last = Some(Instant::now());
     });
+    if !look {
+        crate::journal::other();
+    }
     ticking();
     let line = if look {
         "Ekrana bakıyorum…"
@@ -898,6 +901,13 @@ fn unload() {
         s.proc.take()
     });
     drop(proc);
+}
+
+/// Gives the screen model's memory back, unless a task runs.
+pub(crate) fn rest() {
+    if !running() {
+        unload();
+    }
 }
 
 /// Ends everything at Nyx's exit.

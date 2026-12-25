@@ -64,6 +64,19 @@ const HEARD: &[(&str, &[&str])] = &[
     ("ledleri kap", &["light.off"]),
 ];
 
+/// Whole orders the table does not know, which a model or the cloud may: none is asked about first
+/// as if it were another one heard wrongly.
+const OTHERS: &[&str] = &[
+    "oyunu kapat",
+    "oyunu başlat",
+    "bilgisayarın sesini sustur",
+    "videoyu aç",
+    "aramayı durdur",
+    "saati kur",
+    "ekranı kur",
+    "spotify'ı kur",
+];
+
 const TALK: &[&str] = &[
     "şu niçin",
     "defterini dolduruyoruz",
@@ -160,6 +173,29 @@ fn talk_is_not_guessed() {
     }
     assert!(strong.is_empty(), "{strong:#?}");
     assert!(weak.is_empty(), "{weak:#?}");
+}
+
+#[test]
+fn another_order_is_not_taken_for_one_heard_in_part() {
+    let t = t();
+    let strong: Vec<_> = OTHERS
+        .iter()
+        .flat_map(|text| t.guesses(text, &[]).into_iter().map(move |g| (text, g)))
+        .filter(|(_, guess)| guess.strong)
+        .collect();
+    assert!(strong.is_empty(), "{strong:#?}");
+    let louder = t.guesses("bilgisayarın sesini sustur", &[]);
+    assert!(louder.iter().all(|g| g.found.intent != "volume.up"));
+    // What was cut or slipped still is.
+    for text in [
+        "ışıkları ka",
+        "kları kapat",
+        "ışıları kapa",
+        "saat ka",
+        "sesi aza",
+    ] {
+        assert!(t.guesses(text, &[])[0].strong, "{text}");
+    }
 }
 
 #[test]
