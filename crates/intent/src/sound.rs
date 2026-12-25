@@ -132,6 +132,38 @@ fn costs(name: &[char], heard: &[char], anywhere: bool) -> Vec<f32> {
     row
 }
 
+/// How a heard word may have lost sounds against the one that was said.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cut {
+    No,
+    /// Its beginning: the listen began too late.
+    Start,
+    /// Its end: the listen ended too soon.
+    End,
+}
+
+/// Whether `heard` may be `said`, each a word's sounds, with a slip or two or the part that `cut`
+/// allows missing.
+pub(crate) fn same_word(heard: &[char], said: &[char], cut: Cut) -> bool {
+    /// The most a sound of `heard` may be off: for a whole word, and for a part, which fits more.
+    const WHOLE: f32 = 0.15;
+    const PART: f32 = 0.1;
+    let near = |cost: f32, far: f32| cost <= far * heard.len() as f32;
+    let whole = costs(heard, said, false);
+    if whole.last().is_some_and(|cost| near(*cost, WHOLE)) {
+        return true;
+    }
+    match cut {
+        Cut::No => false,
+        Cut::End => whole.iter().any(|cost| near(*cost, PART)),
+        Cut::Start => {
+            let back = |word: &[char]| word.iter().rev().copied().collect::<Vec<_>>();
+            let costs = costs(&back(heard), &back(said), false);
+            costs.iter().any(|cost| near(*cost, PART))
+        }
+    }
+}
+
 /// A heard sentence made ready to be compared with many: what each sound costs against it is
 /// worked out once, as [`swap`] is too slow for every pair of every sentence.
 pub(crate) struct Heard {

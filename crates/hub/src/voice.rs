@@ -138,6 +138,8 @@ struct Dialog {
     offers: Vec<Offer>,
     /// The question names the first two offers, so a bare yes picks neither.
     either: bool,
+    /// Asked before any model saw the sentence; see [`hand_over`].
+    untried: bool,
     /// She asked nothing: the user may go on talking after her answer.
     chat: bool,
 }
@@ -1786,7 +1788,8 @@ fn unruled(text: &str, why: String, delayed: bool, refused: bool, chat: bool) {
         if why.is_empty() {
             keep(Role::User, text);
         }
-        return ask_whether(text, &meant, action, reply);
+        ask_whether(text, &meant, action, reply);
+        return untried();
     }
     if named && !refused {
         let found = guesses(text);
@@ -1794,9 +1797,15 @@ fn unruled(text: &str, why: String, delayed: bool, refused: bool, chat: bool) {
             if why.is_empty() {
                 keep(Role::User, text);
             }
-            return ask_guess(text, found.into_iter().map(|(offer, _)| offer).collect());
+            ask_guess(text, found.into_iter().map(|(offer, _)| offer).collect());
+            return untried();
         }
     }
+    try_models(text, why, way, delayed, refused, named);
+}
+
+/// The rest of [`unruled`], for a sentence no name, file or guess was found in: the models' turn.
+fn try_models(text: &str, why: String, way: Way, delayed: bool, refused: bool, named: bool) {
     // Only the cloud's planner reaches the user's own tools.
     let tool = !refused && named && cloud_on() && crate::mcp::named(text);
     let talks = way == Way::Talk && !tool;
@@ -1829,11 +1838,11 @@ fn unruled(text: &str, why: String, delayed: bool, refused: bool, chat: bool) {
         return talk_about(text, ticket);
     }
     let asked = if local {
-        guess::ask(text, aliases, gpu, ticket)
+        guess::ask(text, sites(), gpu, ticket)
     } else if may_leave(text, &why) {
         return;
     } else {
-        ask_cloud(text, aliases, ticket, true)
+        ask_cloud(text, sites(), ticket, true)
     };
     if asked {
         show(NyxState::Thinking, "Düşünüyorum…", false);
@@ -2096,6 +2105,7 @@ fn listen_on(text: &str, answer: &str) {
             confirm: None,
             offers: Vec::new(),
             either: false,
+            untried: false,
             chat: true,
         });
     });
@@ -2933,7 +2943,7 @@ pub fn planned(ticket: u64, end: nyx_agent::End) {
 
 /// The dialog after one more question about `said`, or `None` when [`MAX_QUESTIONS`] were asked.
 fn next_dialog(before: Option<Dialog>, said: &str) -> Option<Dialog> {
-    let asked = before.map_or(0, |d| d.asked);
+    let (asked, untried) = before.map_or((0, false), |d| (d.asked, d.untried));
     (asked < MAX_QUESTIONS).then(|| Dialog {
         said: said.to_owned(),
         asked: asked + 1,
@@ -2942,6 +2952,7 @@ fn next_dialog(before: Option<Dialog>, said: &str) -> Option<Dialog> {
         confirm: None,
         offers: Vec::new(),
         either: false,
+        untried,
         chat: false,
     })
 }
@@ -3038,6 +3049,37 @@ fn ask_whether(text: &str, meant: &str, action: Action, reply: String) {
             dialog.confirm = Some((action, reply));
         }
     });
+}
+
+/// The question just asked came before any model was: a last "hayır" to it hands them the sentence.
+fn untried() {
+    with(|s| {
+        if let Some(dialog) = &mut s.dialog {
+            dialog.untried = true;
+        }
+    });
+}
+
+/// After the last "hayır": the sentence that was asked about goes to the models, which were not
+/// asked yet; `false` when they were or there is none.
+fn hand_over() -> bool {
+    let there = with(|s| s.llm) || cloud_on() || talks();
+    let said = with(|s| {
+        let dialog = s.dialog.as_ref().filter(|d| there && d.untried)?;
+        let said = dialog.said.clone();
+        // What the models make of it is logged, and nothing before.
+        s.dialog = None;
+        Some(said)
+    });
+    let Some(said) = said else {
+        return false;
+    };
+    end_dialog();
+    island::said(&said);
+    // She was meant, so a miss is told; and with this line for it, without another question.
+    let way = way(&said, GIVE_UP, false);
+    try_models(&said, GIVE_UP.to_owned(), way, false, false, true);
+    true
 }
 
 /// "Işıkları aç" mı dedin?
@@ -3454,7 +3496,7 @@ fn follow_up(text: &str) {
             return act(action, reply);
         }
         if let Some(agreed) = agreed
-            && asks_again(agreed)
+            && (asks_again(agreed) || !agreed && hand_over())
         {
             return;
         }
@@ -5681,6 +5723,7 @@ pub(crate) mod tests {
                 confirm: None,
                 offers: Vec::new(),
                 either: false,
+                untried: false,
                 chat: false,
             });
         });
@@ -5716,6 +5759,7 @@ pub(crate) mod tests {
                 confirm: None,
                 offers: Vec::new(),
                 either: false,
+                untried: false,
                 chat: false,
             });
         });
@@ -8277,5 +8321,39 @@ pub(crate) mod tests {
             !speech.behind(&files(false, false)),
             "none gone is taken away"
         );
+    }
+
+    #[test]
+    fn after_the_last_no_the_models_get_the_sentence_once() {
+        reset();
+        with_cloud();
+        cloud::sent();
+        commands_log::recorded();
+        respond("Işıkları ka", Trigger::Hotkey);
+        assert!(with(|s| s.dialog.is_some()), "asked first");
+        assert!(cloud::sent().is_empty());
+        follow_up("Hayır.");
+        follow_up("Hayır.");
+        assert!(with(|s| s.dialog.is_none()));
+        assert_eq!(cloud::sent().len(), 1, "then the cloud is");
+        let logged = commands_log::recorded();
+        assert!(logged.iter().all(|r| r.1 == Tier::Question), "{logged:?}");
+        let ticket = with(|s| s.ticket);
+        helped(ticket, Ok(None));
+        assert_eq!(
+            with(|s| s.pill.clone()),
+            GIVE_UP,
+            "and not asked about again"
+        );
+        assert!(with(|s| s.dialog.is_none()));
+        assert!(commands_log::recorded().contains(&("Işıkları ka".into(), Tier::None)));
+        // What the models had already is not sent twice.
+        with(|s| s.guess = Some((s.ticket, unmatched("Işıkları ka"), "Işıkları ka".into())));
+        helped(with(|s| s.ticket), Ok(None));
+        assert!(with(|s| s.dialog.is_some()));
+        follow_up("Hayır.");
+        follow_up("Hayır.");
+        assert!(cloud::sent().is_empty() && with(|s| s.dialog.is_none()));
+        reset();
     }
 }
