@@ -7,9 +7,12 @@ use std::{
     any::Any,
     fs::{self, File},
     io::Read,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -18,12 +21,33 @@ use crate::{cards, sessions::Session};
 
 /// The most one call of Git may print; what a list has beyond it is only known to be there.
 const MAX_OUTPUT: u64 = 1 << 20;
+/// As much of the names of all files in a project.
+const MAX_NAMES: u64 = 16 << 20;
 /// The most of a list of things to do that is read.
 const MAX_TODO: u64 = 64 << 10;
 /// Folders looked at for repositories, and how deep below a chosen one: "Projects\client\app".
 const MAX_FOLDERS: usize = 2000;
 const DEPTH: usize = 2;
 const MAX_FILTERS: usize = 32;
+/// The most linked work trees of one repository that are known.
+const MAX_TREES: usize = 64;
+/// What is looked through for other repositories before Git may look at the files: how many files
+/// and folders, for how long, and how many repositories.
+const MAX_ENTRIES: usize = 200_000;
+const SEARCH: Duration = Duration::from_secs(3);
+const MAX_NESTED: usize = 16;
+/// Folders that hold so much that Git is asked first whether it passes over them, and how many.
+const BIG: &[&str] = &[
+    "node_modules",
+    "target",
+    "build",
+    "dist",
+    ".venv",
+    "venv",
+    ".next",
+    ".gradle",
+];
+const MAX_BIG: usize = 64;
 const COMMITS: &str = "-2";
 const NAMES: usize = 2;
 /// What the five lines of the island's pill hold, and how many characters one has about.
@@ -34,25 +58,60 @@ pub const NO_GIT: &str = "Git kurulu değil ya da bulunamadı.";
 const FAILED: &str = "Git bu projeyi okuyamadı.";
 const SLOW: &str = "Git zamanında yanıt vermedi.";
 const UNSAFE: &str = "Bu projenin git ayarları alışılmadık; güvenli olmadığı için bakmadım.";
+const SHARED: &str =
+    "Bu proje commit'lerini başka bir depodan alıyor (git clone --shared); böylesine bakmıyorum.";
+/// Why the changed files are not told.
+const NESTED: &str = "içindeki başka bir depo ya da bağlantı dışarıya çıkabilir";
+const CLOSED: &str = "içinde açılamayan bir klasör var";
+const BIG_ONE: &str = "klasör çok büyük";
+
+/// How long a look may take in all, and whether anybody still waits for it.
+#[derive(Clone, Copy)]
+pub struct Limit<'a> {
+    pub until: Instant,
+    pub stop: &'a AtomicBool,
+}
+
+impl Limit<'_> {
+    pub fn over(&self) -> bool {
+        self.stop.load(Ordering::Relaxed) || Instant::now() >= self.until
+    }
+}
 
 /// A folder that may be a project.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Project {
     pub dir: PathBuf,
+    /// The work tree the repository was made in, whose name the linked ones go by as well; `dir`
+    /// itself for most.
+    pub main: PathBuf,
     /// When Git last changed something in it; `None` without a repository.
     pub touched: Option<SystemTime>,
 }
 
 impl Project {
+    /// The folder's name, after that of the repository when it is a linked work tree.
     pub fn name(&self) -> String {
-        let name = self.dir.file_name().unwrap_or_default();
-        clean(&name.to_string_lossy(), 40)
+        let name = |dir: &Path| {
+            let name = dir.file_name().unwrap_or_default();
+            clean(&name.to_string_lossy(), 40)
+        };
+        if same(&self.dir, &self.main) {
+            name(&self.dir)
+        } else {
+            format!("{} ({})", name(&self.main), name(&self.dir))
+        }
     }
 }
 
-/// The folders in `roots`, which the user chose, and those of the open agent `sessions`. The one
-/// the user worked on last comes first: that of the newest session, then by what Git changed.
-pub fn projects(roots: &[PathBuf], sessions: &[Session]) -> Vec<Project> {
+/// The folders in `roots`, which the user chose, those of the open agent `sessions`, and the other
+/// work trees of their repositories. The one the user worked on last comes first: that of the
+/// newest session, then by what Git changed.
+pub fn projects(
+    roots: &[PathBuf],
+    sessions: &[Session],
+    limit: Limit,
+) -> Result<Vec<Project>, String> {
     let mut found = Vec::new();
     for session in sessions.iter().rev() {
         let dir = Path::new(&session.cwd);
@@ -66,7 +125,10 @@ pub fn projects(roots: &[PathBuf], sessions: &[Session]) -> Vec<Project> {
     for depth in 0..=DEPTH {
         let mut next = Vec::new();
         for dir in level {
-            let repo = dir.join(".git").exists();
+            if limit.over() {
+                return Err(SLOW.into());
+            }
+            let repo = there(&dir.join(".git"));
             // Deeper ones without a repository are parts of something else.
             if repo || depth == 1 {
                 add(&mut found, &dir);
@@ -77,17 +139,141 @@ pub fn projects(roots: &[PathBuf], sessions: &[Session]) -> Vec<Project> {
         }
         level = next;
     }
+    let mut looked: Vec<PathBuf> = Vec::new();
+    for at in 0..found.len() {
+        if limit.over() {
+            return Err(SLOW.into());
+        }
+        if found[at].touched.is_some()
+            && let Ok((_, common)) = place(&found[at].dir)
+            && !looked.iter().any(|other| same(other, &common))
+        {
+            for tree in trees(&common) {
+                add(&mut found, &tree);
+            }
+            looked.push(common);
+        }
+    }
     found[open..].sort_by_key(|p| std::cmp::Reverse(p.touched));
-    found
+    Ok(found)
 }
 
 fn add(found: &mut Vec<Project>, dir: &Path) {
-    if !found.iter().any(|p| p.dir == dir) {
+    if !found.iter().any(|p| same(&p.dir, dir)) {
         found.push(Project {
             dir: dir.to_owned(),
+            main: match place(dir) {
+                // That of a submodule lies in the repository around it.
+                Ok((folder, common)) if folder != common || folder.ends_with(".git") => {
+                    main(&common)
+                }
+                _ => dir.to_owned(),
+            },
             touched: touched(dir),
         });
     }
+}
+
+/// Whether two paths are of one folder, which Git and an agent may write in other letters.
+pub fn same(one: &Path, other: &Path) -> bool {
+    let plain = |path: &Path| path.to_string_lossy().to_lowercase();
+    one == other || cfg!(windows) && plain(one) == plain(other)
+}
+
+/// The work tree the repository in `common` was made in; a bare one has none and is it itself.
+fn main(common: &Path) -> PathBuf {
+    match common.parent() {
+        Some(tree) if common.file_name().is_some_and(|name| name == ".git") => tree.to_owned(),
+        _ => common.to_owned(),
+    }
+}
+
+/// The work trees of the repository in `common`, but for those that are gone or another's.
+fn trees(common: &Path) -> Vec<PathBuf> {
+    let main = main(common);
+    let mut found = Vec::new();
+    if main != common {
+        found.push(main);
+    }
+    let listed = common.join("worktrees");
+    if fs::symlink_metadata(&listed).is_ok_and(|m| m.is_dir()) {
+        for entry in fs::read_dir(listed)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .take(MAX_TREES)
+        {
+            let id = entry.path();
+            let tree = named(&id.join("gitdir"), "")
+                .ok()
+                .and_then(|dot| near(&id, &dot))
+                .filter(|dot| dot.file_name().is_some_and(|name| name == ".git"))
+                .and_then(|dot| Some(dot.parent()?.to_owned()));
+            if let Some(tree) = tree
+                && place(&tree).is_ok_and(|(_, of)| same(&of, common))
+            {
+                found.push(tree);
+            }
+        }
+    }
+    found
+}
+
+/// Whether something is at `path`, a link too: it is not followed.
+fn there(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+/// Where the `path` that one of Git's files in `base` names is, if it is a plain one on this PC
+/// with no link on the way. No link and no other computer is touched to tell.
+fn near(base: &Path, path: &str) -> Option<PathBuf> {
+    // A drive's letter has the only colon; "\\??\\" and streams are no plain paths.
+    let odd = |(at, c)| c == '?' || c == ':' && at != 1;
+    let drive = path.as_bytes().get(1) == Some(&b':');
+    if cards::remote(Path::new(path))
+        || path.char_indices().any(odd)
+        || drive && !matches!(path.as_bytes().get(2), Some(b'/' | b'\\'))
+    {
+        return None;
+    }
+    let whole = base.join(path);
+    if cards::remote(&whole) {
+        return None;
+    }
+    let mut at = PathBuf::new();
+    for part in whole.components() {
+        match part {
+            Component::ParentDir => {
+                at.pop();
+            }
+            Component::CurDir => {}
+            part => at.push(part),
+        }
+        let linked = || fs::symlink_metadata(&at).is_ok_and(|m| m.is_symlink());
+        // `base` itself was come to in a way the user chose.
+        if matches!(part, Component::Normal(_)) && !base.starts_with(&at) && linked() {
+            return None;
+        }
+    }
+    Some(at)
+}
+
+/// Where Git keeps what is of the work tree `dir` alone, and what all of its repository share.
+fn place(dir: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let dot = dir.join(".git");
+    let kind = fs::symlink_metadata(&dot).map_err(|_| FAILED)?;
+    let folder = if kind.is_dir() {
+        dot
+    } else {
+        near(dir, &named(&dot, "gitdir: ")?).ok_or(UNSAFE)?
+    };
+    let other = folder.join("commondir");
+    let common = if there(&other) {
+        near(&folder, &named(&other, "")?).ok_or(UNSAFE)?
+    } else {
+        folder.clone()
+    };
+    Ok((folder, common))
 }
 
 /// The plain folders in `dir`; no link leads out of what the user chose.
@@ -108,14 +294,16 @@ fn folders(dir: &Path, left: &mut usize) -> Vec<PathBuf> {
 }
 
 fn touched(dir: &Path) -> Option<SystemTime> {
-    if !dir.join(".git").exists() {
+    if !there(&dir.join(".git")) {
         return None;
     }
-    let folder = cards::folder(dir);
-    let newest = folder.and_then(|folder| {
+    let newest = place(dir).ok().and_then(|(folder, _)| {
         ["index", "HEAD", "logs/HEAD"]
             .iter()
-            .filter_map(|name| fs::metadata(folder.join(name)).ok()?.modified().ok())
+            .filter_map(|name| {
+                let file = fs::symlink_metadata(folder.join(name)).ok()?;
+                file.modified().ok()
+            })
             .max()
     });
     Some(newest.unwrap_or(SystemTime::UNIX_EPOCH))
@@ -128,8 +316,8 @@ pub type Start<'a> = &'a dyn Fn(&mut Command) -> Result<(Child, Box<dyn Any>), S
 pub struct Git<'a> {
     pub program: PathBuf,
     pub start: Start<'a>,
-    /// The longest one call may take.
-    pub wait: Duration,
+    /// For all its calls together.
+    pub limit: Limit<'a>,
 }
 
 /// Git's program in the folders of `path`, a `PATH`; none relative, as that would be looked for in
@@ -166,16 +354,30 @@ pub struct State {
     pub more: bool,
     /// The first few of the changed.
     pub names: Vec<String>,
+    /// Why the changed files were not looked at.
+    pub unseen: Option<&'static str>,
     pub unpushed: Unpushed,
     pub todo: Option<String>,
 }
 
 /// Asks Git where the project in `dir` stands. Blocks, so never on the UI thread.
 pub fn look(dir: &Path, git: &Git) -> Result<State, String> {
-    let guard = guard(dir, git)?;
+    let mut search = Search {
+        git,
+        left: MAX_ENTRIES,
+        until: (Instant::now() + SEARCH).min(git.limit.until),
+        safe: Vec::new(),
+    };
+    let guard = guard(dir, &mut search)?;
+    let unseen = search.files(dir, &guard).err();
     let ask = |args: &[&str]| {
         let mut command = command(git, dir);
         command.args(&guard).args(args);
+        if unseen.is_some() {
+            // With no list of files Git looks at none in the project; there is nothing here.
+            let none = format!("nyx-no-index-{}", std::process::id());
+            command.env("GIT_INDEX_FILE", std::env::temp_dir().join(none));
+        }
         let printed = run(git, command)?;
         if printed.cut || printed.code == Some(0) {
             Ok(printed)
@@ -189,11 +391,19 @@ pub fn look(dir: &Path, git: &Git) -> Result<State, String> {
         "-z",
         "--branch",
         "--ahead-behind",
-        "--untracked-files=normal",
+        if unseen.is_some() {
+            "--untracked-files=no"
+        } else {
+            "--untracked-files=normal"
+        },
         "--ignore-submodules=all",
         "--no-renames",
     ])?;
     let (mut state, born) = parse_status(&status).ok_or(FAILED)?;
+    if unseen.is_some() {
+        (state.changed, state.more, state.unseen) = (0, false, unseen);
+        state.names.clear();
+    }
     if born {
         let log = ask(&[
             "log",
@@ -215,34 +425,249 @@ pub fn look(dir: &Path, git: &Git) -> Result<State, String> {
     Ok(state)
 }
 
-/// The settings that keep Git from running or reaching anything the repository in `dir` names, or
-/// why it is not looked at.
-fn guard(dir: &Path, git: &Git) -> Result<Vec<String>, String> {
-    let dot = dir.join(".git");
-    if dot.is_file() {
-        named(&dot, "gitdir: ")?;
+/// Looks through folders before Git does, as Git follows what other repositories in a project name,
+/// even to another computer, and has no setting against it.
+struct Search<'a> {
+    git: &'a Git<'a>,
+    /// How many more files and folders may be looked at, and until when.
+    left: usize,
+    until: Instant,
+    /// Git's own folders that lead nowhere else.
+    safe: Vec<PathBuf>,
+}
+
+impl Search<'_> {
+    /// Refuses the files of the project in `dir` unless no repository and no link in it leads Git
+    /// elsewhere. What Git passes over by the `guard`'s settings is not looked through.
+    fn files(&mut self, dir: &Path, guard: &[String]) -> Result<(), &'static str> {
+        let tracked = self.tracked(dir, guard)?;
+        let mut big = Vec::new();
+        let mut nested = 0;
+        let mut open = vec![dir.to_owned()];
+        let mut asked = false;
+        loop {
+            while let Some(folder) = open.pop() {
+                for entry in self.list(&folder)? {
+                    let (name, path) = (entry.file_name(), entry.path());
+                    let Ok(kind) = entry.file_type() else {
+                        return Err(NESTED);
+                    };
+                    if name.eq_ignore_ascii_case(".git") {
+                        if folder != dir {
+                            nested += 1;
+                            if nested > MAX_NESTED {
+                                return Err(BIG_ONE);
+                            }
+                            self.repository(&folder).map_err(|_| NESTED)?;
+                        }
+                    } else if enters(kind) {
+                        return Err(NESTED);
+                    } else if kind.is_dir() {
+                        let deep = BIG.iter().any(|big| name.eq_ignore_ascii_case(big));
+                        // One that is a repository itself is looked at even when passed over.
+                        if deep && !asked && big.len() < MAX_BIG && !there(&path.join(".git")) {
+                            big.push(path);
+                        } else {
+                            open.push(path);
+                        }
+                    }
+                }
+            }
+            if asked || big.is_empty() {
+                return Ok(());
+            }
+            asked = true;
+            open = self.kept(dir, guard, std::mem::take(&mut big), &tracked);
+        }
     }
-    let folder = cards::folder(dir).ok_or(UNSAFE)?;
-    let other = folder.join("commondir");
-    let common = if fs::symlink_metadata(&other).is_ok() {
-        folder.join(named(&other, "")?)
-    } else {
-        folder.clone()
+
+    /// The names of the files Git tracks in `dir`, in small letters. Its own list of them may be
+    /// anybody's, and Git looks for each as it stands there.
+    fn tracked(&self, dir: &Path, guard: &[String]) -> Result<Vec<String>, &'static str> {
+        let mut ask = command(self.git, dir);
+        ask.args(guard).args(["ls-files", "-z", "--cached"]);
+        let listed = run_to(self.git, ask, MAX_NAMES).map_err(|_| BIG_ONE)?;
+        if listed.cut {
+            return Err(BIG_ONE);
+        }
+        if listed.code != Some(0) {
+            return Err(NESTED);
+        }
+        let names = listed.text.split_terminator('\0');
+        names
+            .map(|name| inner(name).then(|| name.to_lowercase()).ok_or(NESTED))
+            .collect()
+    }
+
+    /// Those of the folders `big` in `dir` that Git does not pass over: it goes into one with a
+    /// `tracked` file, which Windows finds in any letters and Git's own answer does not.
+    fn kept(
+        &self,
+        dir: &Path,
+        guard: &[String],
+        big: Vec<PathBuf>,
+        tracked: &[String],
+    ) -> Vec<PathBuf> {
+        let named = |path: &Path| {
+            let inside = path.strip_prefix(dir).ok()?.to_str()?;
+            Some(format!("./{}", inside.replace('\\', "/")))
+        };
+        let mut ask = command(self.git, dir);
+        ask.args(guard)
+            .args(["-c", "core.quotePath=false", "check-ignore", "--"]);
+        ask.args(big.iter().filter_map(|path| named(path)));
+        let passed = run(self.git, ask).ok().filter(|p| !p.cut);
+        let passed = passed.map_or_else(String::new, |p| p.text);
+        let mut big = big;
+        big.retain(|path| {
+            !named(path).is_some_and(|name| {
+                let inside = format!("{}/", name[2..].to_lowercase());
+                passed.lines().any(|line| line == name)
+                    && !tracked.iter().any(|file| file.starts_with(&inside))
+            })
+        });
+        big
+    }
+
+    /// Refuses the repository of the work tree `dir` when it leads elsewhere, else tells where it
+    /// is and the settings that take the rest out of it.
+    fn repository(&mut self, dir: &Path) -> Result<(PathBuf, PathBuf, Vec<String>), String> {
+        let (folder, common) = place(dir)?;
+        let mut open: Vec<PathBuf> = [&folder, &common]
+            .into_iter()
+            .filter(|dir| !self.safe.iter().any(|safe| dir.starts_with(safe)))
+            .cloned()
+            .collect();
+        while let Some(at) = open.pop() {
+            let entries = self.list(&at);
+            for entry in entries.map_err(|why| if why == BIG_ONE { SLOW } else { UNSAFE })? {
+                let kind = entry.file_type().map_err(|_| UNSAFE)?;
+                if kind.is_symlink() {
+                    return Err(UNSAFE.into());
+                }
+                if kind.is_dir() {
+                    open.push(entry.path());
+                }
+            }
+        }
+        // It names folders with more objects, whose own list may lead on to another computer.
+        if there(&common.join("objects/info/alternates")) {
+            return Err(SHARED.into());
+        }
+        let mut left_out = Vec::new();
+        for file in [common.join("config"), folder.join("config.worktree")] {
+            if file.is_file() {
+                left_out.extend(settings(self.git, &file)?);
+            }
+        }
+        self.safe.extend([folder.clone(), common.clone()]);
+        Ok((folder, common, left_out))
+    }
+
+    /// What is in `dir`, all of it: Git may go through a folder that does not tell.
+    fn list(&mut self, dir: &Path) -> Result<Vec<fs::DirEntry>, &'static str> {
+        let mut found = Vec::new();
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            // Removed since it was listed.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(found),
+            Err(_) => return Err(CLOSED),
+        };
+        for entry in entries {
+            if self.left == 0 || self.git.limit.over() || Instant::now() >= self.until {
+                return Err(BIG_ONE);
+            }
+            self.left -= 1;
+            found.push(entry.map_err(|_| CLOSED)?);
+        }
+        Ok(found)
+    }
+}
+
+/// Whether the file `name` in Git's list is one inside the project, and written as it is there:
+/// "NODE_M~1" and "x." are other names Windows has for a folder.
+fn inner(name: &str) -> bool {
+    let short = |part: &str| {
+        let mut parts = part.split('~').skip(1);
+        parts.any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
     };
-    let linked = |path: &Path| fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink());
-    if cards::remote(&common) || linked(&dot) || linked(&common.join("config")) {
+    !name.contains(['\\', ':'])
+        && name
+            .split('/')
+            .all(|part| !part.is_empty() && !part.ends_with(['.', ' ']) && !short(part))
+}
+
+/// Whether Git may go through a link in a project as if it were the folder: on Windows one kind
+/// of them does not look like a link to it.
+fn enters(kind: fs::FileType) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        kind.is_symlink_dir()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = kind;
+        false
+    }
+}
+
+/// Reads the settings in `file`, a repository's own, on their own, so that no other file they name
+/// is opened yet. Refuses those that lead elsewhere; the ones told take the rest out.
+fn settings(git: &Git, file: &Path) -> Result<Vec<String>, String> {
+    let mut list = command(git, &std::env::temp_dir());
+    list.args(["config", "--no-includes", "--null", "--list", "--file"]);
+    list.arg(file);
+    let list = run(git, list)?;
+    if list.cut || list.code != Some(0) {
         return Err(UNSAFE.into());
     }
+    let mut left_out = Vec::new();
+    for entry in list.text.split('\0') {
+        let (key, value) = match entry.split_once('\n') {
+            Some((key, value)) => (key, Some(value)),
+            None => (entry, None),
+        };
+        let extension = key.strip_prefix("extensions.");
+        if key.starts_with("include.")
+            || key.starts_with("includeif.")
+            // An older Git reaches for the remote when something is missing here.
+            || key.starts_with("remote.")
+                && (key.ends_with(".promisor") || key.ends_with(".partialclonefilter"))
+            || extension.is_some_and(|name| !harmless(name, value))
+        {
+            return Err(UNSAFE.into());
+        }
+        // They may name a file on another computer.
+        if ["core.excludesfile", "core.attributesfile"].contains(&key) {
+            left_out.push(format!("{key}="));
+        }
+    }
+    Ok(left_out)
+}
+
+/// Whether the extension `name` of a repository changes only how Git reads what is in it. The
+/// value of "refStorage" may lead to another computer, and what a new one does is not known.
+fn harmless(name: &str, value: Option<&str>) -> bool {
+    match name {
+        "noop" | "noop-v1" | "preciousobjects" | "worktreeconfig" | "relativeworktrees" => true,
+        "objectformat" | "compatobjectformat" => matches!(value, Some("sha1" | "sha256")),
+        "refstorage" => matches!(value, Some("files" | "reftable")),
+        _ => false,
+    }
+}
+
+/// The settings that keep Git from running or reaching anything the repository in `dir` names, or
+/// why it is not looked at.
+fn guard(dir: &Path, search: &mut Search) -> Result<Vec<String>, String> {
+    let git = search.git;
+    let (folder, common, left_out) = search.repository(dir)?;
     // Without these Git would take the project for no repository and look further.
     if cards::line(&folder.join("HEAD")).is_none()
         || !common.join("objects").is_dir()
         || !common.join("refs").is_dir()
     {
         return Err(FAILED.into());
-    }
-    // It names folders with more objects, whose own list may lead on to another computer.
-    if fs::symlink_metadata(common.join("objects/info/alternates")).is_ok() {
-        return Err(UNSAFE.into());
     }
     let mut guard = vec!["--no-pager".to_owned()];
     let mut set = |setting: String| guard.extend(["-c".to_owned(), setting]);
@@ -251,6 +676,8 @@ fn guard(dir: &Path, git: &Git) -> Result<Vec<String>, String> {
         "core.hooksPath=/dev/null",
         "core.pager=cat",
         "diff.external=",
+        // It may name a file on another computer.
+        "diff.orderFile=/dev/null",
         "log.mailmap=false",
         "status.submoduleSummary=false",
         "submodule.recurse=false",
@@ -258,29 +685,7 @@ fn guard(dir: &Path, git: &Git) -> Result<Vec<String>, String> {
     ] {
         set(setting.to_owned());
     }
-    // Read as files on their own, so that no other file they name is opened yet.
-    for file in [common.join("config"), folder.join("config.worktree")] {
-        if !file.is_file() {
-            continue;
-        }
-        let mut list = command(git, &std::env::temp_dir());
-        list.args(["config", "--no-includes", "--null", "--list", "--file"]);
-        list.arg(&file);
-        let list = run(git, list)?;
-        if list.cut || list.code != Some(0) {
-            return Err(UNSAFE.into());
-        }
-        for entry in list.text.split('\0') {
-            let key = entry.split('\n').next().unwrap_or_default();
-            if key.starts_with("include.") || key.starts_with("includeif.") {
-                return Err(UNSAFE.into());
-            }
-            // They may name a file on another computer.
-            if ["core.excludesfile", "core.attributesfile"].contains(&key) {
-                set(format!("{key}="));
-            }
-        }
-    }
+    left_out.into_iter().for_each(&mut set);
     // A filter is a program for the files that changed; the user's own, as that of Git LFS, would
     // run on what the repository holds.
     let mut names = command(git, dir);
@@ -318,9 +723,12 @@ fn guard(dir: &Path, git: &Git) -> Result<Vec<String>, String> {
 }
 
 /// The path after `start` in one of Git's files that hold nothing else; refused when Git could read
-/// another one there than Nyx does.
+/// another one there than Nyx does, or when the file is a link.
 fn named(file: &Path, start: &str) -> Result<String, String> {
-    text(file, MAX_TODO)
+    fs::symlink_metadata(file)
+        .is_ok_and(|m| m.is_file())
+        .then(|| text(file, MAX_TODO))
+        .flatten()
         .and_then(|text| {
             let path = text.trim_end_matches(['\r', '\n']).strip_prefix(start)?;
             let odd = |c: char| c.is_control() || c == char::REPLACEMENT_CHARACTER;
@@ -360,8 +768,15 @@ struct Printed {
     code: Option<i32>,
 }
 
-fn run(git: &Git, mut command: Command) -> Result<Printed, String> {
-    let end = Instant::now() + git.wait;
+fn run(git: &Git, command: Command) -> Result<Printed, String> {
+    run_to(git, command, MAX_OUTPUT)
+}
+
+/// Runs `command` and reads the first `most` bytes it prints.
+fn run_to(git: &Git, mut command: Command, most: u64) -> Result<Printed, String> {
+    if git.limit.over() {
+        return Err(SLOW.into());
+    }
     let (mut child, whole) = (git.start)(&mut command)?;
     let read = child.stdout.take().map(|stdout| {
         let (tell, told) = mpsc::channel();
@@ -369,23 +784,26 @@ fn run(git: &Git, mut command: Command) -> Result<Printed, String> {
             .name("nyx-git".into())
             .spawn(move || {
                 let mut bytes = Vec::new();
-                let read = stdout.take(MAX_OUTPUT + 1).read_to_end(&mut bytes);
+                let read = stdout.take(most + 1).read_to_end(&mut bytes);
                 // Fails only when it took too long.
                 let _ = tell.send(read.map(|_| bytes));
             });
         reader.map_err(|_| FAILED)?;
-        let left = end.saturating_duration_since(Instant::now());
-        told.recv_timeout(left)
-            .map_err(|_| SLOW)?
-            .map_err(|_| FAILED)
+        loop {
+            match told.recv_timeout(Duration::from_millis(50)) {
+                Ok(read) => break read.map_err(|_| FAILED),
+                Err(mpsc::RecvTimeoutError::Timeout) if !git.limit.over() => {}
+                Err(_) => break Err(SLOW),
+            }
+        }
     });
-    let cut = matches!(&read, Some(Ok(bytes)) if bytes.len() as u64 > MAX_OUTPUT);
+    let cut = matches!(&read, Some(Ok(bytes)) if bytes.len() as u64 > most);
     let mut code = None;
     if let Some(Ok(_)) = read
         && !cut
     {
         // All was printed, so it is about to end.
-        while Instant::now() < end {
+        while !git.limit.over() {
             match child.try_wait() {
                 Ok(None) => thread::sleep(Duration::from_millis(2)),
                 ended => {
@@ -400,6 +818,9 @@ fn run(git: &Git, mut command: Command) -> Result<Printed, String> {
     drop(whole);
     let _ = child.wait();
     let bytes = read.unwrap_or(Err(FAILED))?;
+    if code.is_none() && !cut && git.limit.over() {
+        return Err(SLOW.into());
+    }
     Ok(Printed {
         text: String::from_utf8_lossy(&bytes).into_owned(),
         cut,
@@ -458,6 +879,7 @@ fn parse_status(printed: &Printed) -> Option<(State, bool)> {
         changed,
         more: printed.cut,
         names,
+        unseen: None,
         unpushed,
         todo: None,
     };
@@ -611,7 +1033,10 @@ fn lines(project: &str, state: &State, now: i64, most: usize) -> String {
         ""
     };
     lines.push(match names.as_slice() {
-        [] => files(state),
+        [] => match state.unseen {
+            Some(why) => format!("{}: {why}", files(state)),
+            None => files(state),
+        },
         names => format!("{}: {}{rest}", files(state), names.join(", ")),
     });
     let commits: Vec<String> = state
@@ -630,6 +1055,9 @@ fn lines(project: &str, state: &State, now: i64, most: usize) -> String {
 }
 
 fn files(state: &State) -> String {
+    if state.unseen.is_some() {
+        return "değişen dosyalara bakmadım".into();
+    }
     match state.changed {
         0 => "commit edilmemiş dosya yok".into(),
         n if state.more => format!("en az {n} dosya commit edilmemiş"),
@@ -753,6 +1181,7 @@ mod tests {
             changed: 3,
             more: false,
             names: vec!["a.rs".into(), "b.rs".into()],
+            unseen: None,
             unpushed: Unpushed::Count(2),
             todo: Some("Canlı dene".into()),
         }
@@ -836,11 +1265,20 @@ mod tests {
         Ok((child, Box::new(())))
     }
 
+    static NEVER: AtomicBool = AtomicBool::new(false);
+
+    fn limit(seconds: u64) -> Limit<'static> {
+        Limit {
+            until: Instant::now() + Duration::from_secs(seconds),
+            stop: &NEVER,
+        }
+    }
+
     fn git() -> Git<'static> {
         Git {
             program: program(&std::env::var_os("PATH").unwrap()).expect("these tests need Git"),
             start: &start,
-            wait: Duration::from_secs(60),
+            limit: limit(60),
         }
     }
 
@@ -1121,6 +1559,11 @@ mod tests {
             assert_eq!(look(&dir, &git()), Err(UNSAFE.into()), "{key}");
             fs::write(&config, &before).unwrap();
         }
+        for key in ["remote.o.promisor", "remote.o.partialCloneFilter"] {
+            does(&dir, &["config", key, "true"]);
+            assert_eq!(look(&dir, &git()), Err(UNSAFE.into()), "{key}");
+            fs::write(&config, &before).unwrap();
+        }
         does(&dir, &["config", "filter.a=b.clean", "x"]);
         assert_eq!(look(&dir, &git()), Err(UNSAFE.into()));
         fs::write(&config, &before).unwrap();
@@ -1128,7 +1571,7 @@ mod tests {
         let far = dir.join(".git/objects/info/alternates");
         fs::create_dir_all(far.parent().unwrap()).unwrap();
         fs::write(&far, "\"//server/share\"\n").unwrap();
-        assert_eq!(look(&dir, &git()), Err(UNSAFE.into()));
+        assert_eq!(look(&dir, &git()), Err(SHARED.into()));
         fs::remove_file(far).unwrap();
         for common in [
             &b"//server/share\n"[..],
@@ -1162,7 +1605,7 @@ mod tests {
             };
             command.current_dir(&temp.0).stdout(Stdio::piped());
             let git = Git {
-                wait: Duration::from_secs(wait),
+                limit: limit(wait),
                 ..git()
             };
             run(&git, command)
@@ -1220,7 +1663,7 @@ mod tests {
             state: "boşta",
         };
         let names = |sessions: &[Session]| {
-            let known = projects(std::slice::from_ref(&root), sessions);
+            let known = projects(std::slice::from_ref(&root), sessions, limit(60)).unwrap();
             let names = known.iter().map(|p| (p.name(), p.touched.is_some()));
             names.collect::<Vec<_>>()
         };
@@ -1237,8 +1680,10 @@ mod tests {
         let known = names(&both);
         assert_eq!((known[0].0.as_str(), known[1].0.as_str()), ("eski", "app"));
         assert_eq!(known.len(), 6);
-        assert_eq!(projects(&[], &[session(Path::new("//server/x"))]), []);
-        assert_eq!(projects(&[], &[session(Path::new("goreli"))]), []);
+        for elsewhere in ["//server/x", "goreli"] {
+            let sessions = [session(Path::new(elsewhere))];
+            assert_eq!(projects(&[], &sessions, limit(60)), Ok(vec![]));
+        }
     }
 
     #[test]
@@ -1260,5 +1705,354 @@ mod tests {
         assert_eq!(read("düz yazı"), None);
         fs::remove_file(temp.0.join("TODO.md")).unwrap();
         assert_eq!(todo(&temp.0), None);
+    }
+
+    #[test]
+    fn an_extension_or_a_file_of_the_settings_that_leads_elsewhere_is_not_followed() {
+        let temp = Temp::new("extension");
+        let (dir, _, _) = trapped(&temp, "extension");
+        let config = dir.join(".git/config");
+        let before = fs::read_to_string(&config).unwrap();
+        let with = |line: &str| {
+            let text = before.replace("repositoryformatversion = 0", "repositoryformatversion = 1");
+            fs::write(&config, format!("{text}[extensions]\n\t{line}\n")).unwrap();
+            look(&dir, &git())
+        };
+        for line in [
+            "refStorage = files:////host/share/x",
+            "refStorage = reftable://x",
+            "refStorage",
+            "objectFormat = //host/share",
+            "yeni = true",
+        ] {
+            assert_eq!(with(line), Err(UNSAFE.into()), "{line}");
+        }
+        assert!(with("preciousObjects = true").is_ok());
+        assert!(with("objectFormat = sha1").is_ok());
+        // Git fails when it cannot open this one, so it is seen to try.
+        fs::write(&config, &before).unwrap();
+        does(&dir, &["config", "diff.orderFile", "//host/share/x"]);
+        assert!(!plain(&dir, &["status"]));
+        assert_eq!(look(&dir, &git()).unwrap().changed, 1);
+    }
+
+    #[test]
+    fn a_link_in_the_folder_of_git_is_not_followed() {
+        let temp = Temp::new("link");
+        let dir = repo(&temp, "link");
+        commit(&dir, "a", "Bir");
+        #[cfg(unix)]
+        {
+            let refs = dir.join(".git/hooks/x");
+            fs::create_dir_all(refs.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink("//host/share/x", &refs).unwrap();
+            assert_eq!(look(&dir, &git()), Err(UNSAFE.into()));
+            fs::remove_file(refs).unwrap();
+            assert!(look(&dir, &git()).is_ok());
+            // Nor is one on the way to it.
+            let tree = temp.at("agac");
+            std::os::unix::fs::symlink(&dir, temp.0.join("yol")).unwrap();
+            fs::write(tree.join(".git"), "gitdir: ../yol/.git\n").unwrap();
+            assert_eq!(look(&tree, &git()), Err(UNSAFE.into()));
+        }
+        #[cfg(windows)]
+        {
+            let link = |at: &Path, to: &Path| {
+                let made = Command::new("cmd")
+                    .args(["/c", "mklink", "/J"])
+                    .args([at, to])
+                    .stdout(Stdio::null())
+                    .status();
+                assert!(made.unwrap().success());
+            };
+            let refs = dir.join(".git/refs/heads/x");
+            link(&refs, &temp.at("bos"));
+            assert_eq!(look(&dir, &git()), Err(UNSAFE.into()));
+            fs::remove_dir(refs).unwrap();
+            // Git may take one among the files for a folder.
+            link(&dir.join("yol"), &temp.at("bos"));
+            assert_eq!(look(&dir, &git()).unwrap().unseen, Some(NESTED));
+        }
+    }
+
+    #[test]
+    fn only_plain_names_are_looked_for() {
+        for name in ["a", "a/b c.rs", ".github/x~", "a~b/c", "ş/..x"] {
+            assert!(inner(name), "{name}");
+        }
+        for name in [
+            "//host/share/f",
+            "/a",
+            r"\\host\x",
+            r"a\b",
+            "C:/x",
+            "a:b",
+            "../x",
+            "a/../b",
+            "a//b",
+            "NODE_M~1/x",
+            "node_modules./x",
+            "node_modules /x",
+            "",
+        ] {
+            assert!(!inner(name), "{name}");
+        }
+    }
+
+    /// Has the list of files name `path` as another repository, whatever Git thinks of it.
+    fn lists(dir: &Path, path: &str) {
+        let index = dir.join(".git/index");
+        let _ = fs::remove_file(&index);
+        // As long as the path, which then takes its place.
+        let safe = "z".repeat(path.len());
+        let id = "0123456789012345678901234567890123456789";
+        let info = format!("160000,{id},{safe}");
+        does(dir, &["update-index", "--add", "--cacheinfo", &info]);
+        does(dir, &["config", "index.skipHash", "true"]);
+        let mut bytes = fs::read(&index).unwrap();
+        let at = bytes
+            .windows(safe.len())
+            .position(|part| part == safe.as_bytes());
+        let at = at.unwrap();
+        bytes[at..at + safe.len()].copy_from_slice(path.as_bytes());
+        // Git takes a sum of zeros for none.
+        let end = bytes.len();
+        bytes[end - 20..].fill(0);
+        fs::write(index, bytes).unwrap();
+    }
+
+    #[test]
+    fn git_s_own_list_of_files_leads_nowhere_else() {
+        let temp = Temp::new("index");
+        let dir = repo(&temp, "p");
+        commit(&dir, ".gitignore", "node_modules/\n");
+        lists(&dir, "//host/share/f");
+        let state = look(&dir, &git()).unwrap();
+        assert_eq!((state.unseen, state.changed), (Some(NESTED), 0));
+        // Windows finds this one in the folder of small letters, which Git is said to pass over.
+        let deep = dir.join("node_modules/x");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join(".git"), "gitdir: //host/share/x\n").unwrap();
+        lists(&dir, "NODE_MODULES/x");
+        assert_eq!(look(&dir, &git()).unwrap().unseen, Some(NESTED));
+        lists(&dir, "node/x");
+        assert_eq!(look(&dir, &git()).unwrap().unseen, None);
+    }
+
+    #[test]
+    fn a_folder_that_does_not_tell_what_is_in_it_is_told() {
+        let git = git();
+        let mut search = Search {
+            git: &git,
+            left: 9,
+            until: Instant::now() + Duration::from_secs(60),
+            safe: Vec::new(),
+        };
+        let temp = Temp::new("closed");
+        fs::write(temp.0.join("a"), "").unwrap();
+        // A file cannot be listed, by an administrator neither.
+        assert_eq!(search.list(&temp.0.join("a")).err(), Some(CLOSED));
+        assert!(search.list(&temp.0.join("yok")).is_ok_and(|l| l.is_empty()));
+    }
+
+    #[test]
+    fn only_a_plain_path_on_this_pc_is_near() {
+        let base = std::env::temp_dir();
+        for path in [
+            "//host/x",
+            r"\\host\x",
+            r"\/host/x",
+            r"\\?\UNC\host\x",
+            r"\??\UNC\host\x",
+            "C:x",
+            "a:b",
+            "a/b:c",
+        ] {
+            assert_eq!(near(&base, path), None, "{path}");
+        }
+        assert_eq!(near(&base, "a/./b/../c"), Some(base.join("a").join("c")));
+    }
+
+    #[test]
+    fn a_repository_inside_that_leads_elsewhere_keeps_git_from_the_files_alone() {
+        let temp = Temp::new("nested");
+        let dir = repo(&temp, "nested");
+        commit(&dir, ".gitignore", "node_modules/\n");
+        let far = temp.at("uzak");
+        does(&far, &["init", "-q", "--bare"]);
+        does(&dir, &["remote", "add", "origin", "../uzak"]);
+        does(&dir, &["push", "-q", "-u", "origin", "ana"]);
+        // A whole one inside, which the project tracks.
+        let inner = dir.join("ic");
+        fs::create_dir_all(&inner).unwrap();
+        does(&inner, &["init", "-q", "-b", "ana"]);
+        commit(&inner, "b", "İçteki");
+        does(&dir, &["add", "ic"]);
+        does(&dir, &["commit", "-q", "-m", "Alt depo"]);
+        fs::write(dir.join("yeni"), "x").unwrap();
+        // Git passes over what is in here.
+        let deep = dir.join("node_modules/a");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join(".git"), "gitdir: //host/share/x\n").unwrap();
+        let state = look(&dir, &git()).unwrap();
+        assert_eq!((state.unseen, state.changed), (None, 1));
+
+        let unseen = |case: &str| {
+            let state = look(&dir, &git()).unwrap();
+            assert_eq!(state.unseen, Some(NESTED), "{case}");
+            assert_eq!((state.changed, state.names.len()), (0, 0), "{case}");
+            assert_eq!(state.head, Head::Branch("ana".into()), "{case}");
+            assert_eq!(state.unpushed, Unpushed::Count(1), "{case}");
+            assert_eq!(state.commits.len(), 2, "{case}");
+        };
+        let config = inner.join(".git/config");
+        let before = fs::read_to_string(&config).unwrap();
+        let text = before.replace("repositoryformatversion = 0", "repositoryformatversion = 1");
+        let text = format!("{text}[extensions]\n\trefStorage = files:////host/share/x\n");
+        fs::write(&config, text).unwrap();
+        unseen("its settings");
+        fs::write(&config, before).unwrap();
+        fs::write(inner.join(".git/commondir"), "//host/share/x\n").unwrap();
+        unseen("its other folder");
+        fs::remove_file(inner.join(".git/commondir")).unwrap();
+        assert_eq!(look(&dir, &git()).unwrap().unseen, None);
+        fs::rename(inner.join(".git"), temp.0.join("eski")).unwrap();
+        fs::write(inner.join(".git"), "gitdir: //host/share/x\n").unwrap();
+        unseen("a tracked one");
+        fs::remove_file(inner.join(".git")).unwrap();
+        let new = dir.join("bir/iki");
+        fs::create_dir_all(&new).unwrap();
+        fs::write(new.join(".git"), "gitdir: //host/share/x\n").unwrap();
+        unseen("a new one");
+        fs::remove_file(new.join(".git")).unwrap();
+        // Git looks at one that it passes over itself, and into those it does not.
+        let over = dir.join("node_modules/.git");
+        fs::write(&over, "gitdir: //host/share/x\n").unwrap();
+        unseen("one passed over");
+        fs::remove_file(over).unwrap();
+        fs::write(dir.join(".gitignore"), "").unwrap();
+        unseen("one no longer passed over");
+
+        let (line, aloud) = told("p", &look(&dir, &git()).unwrap(), NOW);
+        let why = format!("değişen dosyalara bakmadım: {NESTED}");
+        assert!(line.contains(&why), "{line}");
+        assert!(aloud.ends_with("değişen dosyalara bakmadım, 1 commit gönderilmemiş."));
+    }
+
+    #[test]
+    fn a_folder_too_big_to_look_through_is_left_to_nobody() {
+        let temp = Temp::new("big");
+        does(&temp.0, &["init", "-q"]);
+        // With the folder of Git there are 20.
+        for n in 0..19 {
+            fs::write(temp.0.join(n.to_string()), "").unwrap();
+        }
+        let git = git();
+        let files = |left: usize, until: Instant| {
+            let mut search = Search {
+                git: &git,
+                left,
+                until,
+                safe: Vec::new(),
+            };
+            search.files(&temp.0, &[])
+        };
+        let later = Instant::now() + Duration::from_secs(60);
+        assert_eq!(files(20, later), Ok(()));
+        assert_eq!(files(19, later), Err(BIG_ONE));
+        assert_eq!(files(20, Instant::now()), Err(BIG_ONE));
+    }
+
+    #[test]
+    fn one_deadline_and_one_stop_are_for_the_whole_look() {
+        let temp = Temp::new("deadline");
+        let dir = repo(&temp, "p");
+        commit(&dir, "a", "Bir");
+        let calls = std::cell::Cell::new(0);
+        let slowly = |command: &mut Command| {
+            calls.set(calls.get() + 1);
+            thread::sleep(Duration::from_millis(400));
+            start(command)
+        };
+        let late = Git {
+            start: &slowly,
+            limit: limit(1),
+            ..git()
+        };
+        assert_eq!(look(&dir, &late), Err(SLOW.into()));
+        assert!((2..=3).contains(&calls.get()), "{}", calls.get());
+
+        // Nobody waits any more after the first call.
+        let stop = AtomicBool::new(false);
+        calls.set(0);
+        let stopping = |command: &mut Command| {
+            calls.set(calls.get() + 1);
+            stop.store(true, Ordering::Relaxed);
+            start(command)
+        };
+        let left = Limit {
+            stop: &stop,
+            ..limit(60)
+        };
+        let left_alone = Git {
+            start: &stopping,
+            limit: left,
+            ..git()
+        };
+        assert!(look(&dir, &left_alone).is_err());
+        assert_eq!(calls.get(), 1);
+        assert_eq!(
+            projects(std::slice::from_ref(&temp.0), &[], left),
+            Err(SLOW.into())
+        );
+        assert!(projects(std::slice::from_ref(&temp.0), &[], limit(0)).is_err());
+    }
+
+    #[test]
+    fn the_other_work_trees_of_a_repository_are_known_by_its_name() {
+        let temp = Temp::new("trees");
+        let root = temp.at("Projects");
+        let main = root.join("proje");
+        fs::create_dir_all(&main).unwrap();
+        does(&main, &["init", "-q", "-b", "ana"]);
+        commit(&main, "a", "Bir");
+        let tree = temp.at("baska").join("agac");
+        let to = tree.to_str().unwrap();
+        does(&main, &["worktree", "add", "-q", "-b", "yan", to]);
+        // Neither one elsewhere nor one that is of another repository.
+        let other = repo(&temp, "yabanci");
+        commit(&other, "a", "Bir");
+        for (id, path) in [
+            ("x", "//host/share/x/.git".to_owned()),
+            ("y", format!("{}/.git", other.to_str().unwrap())),
+            ("z", "/yok/.git".to_owned()),
+        ] {
+            let listed = main.join(".git/worktrees").join(id);
+            fs::create_dir_all(&listed).unwrap();
+            fs::write(listed.join("gitdir"), format!("{path}\n")).unwrap();
+        }
+        let old = SystemTime::now() - Duration::from_secs(1000);
+        for file in ["index", "HEAD", "logs/HEAD"] {
+            let file = File::options()
+                .write(true)
+                .open(main.join(".git").join(file));
+            file.unwrap().set_modified(old).unwrap();
+        }
+        let known = projects(std::slice::from_ref(&root), &[], limit(60)).unwrap();
+        let names: Vec<String> = known.iter().map(Project::name).collect();
+        assert_eq!(names, ["proje (agac)", "proje"], "the last touched first");
+        assert!(known.iter().all(|p| same(&p.main, &main)));
+        let state = look(&known[0].dir, &git()).unwrap();
+        assert_eq!(state.head, Head::Branch("yan".into()));
+        // One inside another goes by its own name.
+        does(
+            &main,
+            &["submodule", "add", "-q", other.to_str().unwrap(), "alt"],
+        );
+        let inside = projects(&[main.join("alt")], &[], limit(60)).unwrap();
+        assert_eq!(inside[0].name(), "alt");
+        // The repository is found from the other one as well.
+        let from = projects(&[tree], &[], limit(60)).unwrap();
+        assert_eq!(from.len(), 2);
     }
 }

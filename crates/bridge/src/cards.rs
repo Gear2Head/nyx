@@ -31,7 +31,9 @@ pub fn top(dir: &Path) -> Option<&Path> {
     if remote(dir) {
         return None;
     }
-    dir.ancestors().find(|d| d.join(".git").exists())
+    // A link there is not followed: it may lead to another computer.
+    dir.ancestors()
+        .find(|d| d.join(".git").symlink_metadata().is_ok())
 }
 
 /// Where Git keeps the repository of the work tree `top`; a linked one's `.git` is a file that
