@@ -3,7 +3,13 @@
 //! which it announced; nothing of the request, not the path with its PIN or token either, goes out
 //! before that matches. No proxy, no redirect, and only private addresses.
 
-use std::{cell::RefCell, ffi::c_void, io::Read, net::Ipv4Addr, ptr::null_mut};
+use std::{
+    cell::{Cell, RefCell},
+    ffi::c_void,
+    io::Read,
+    net::Ipv4Addr,
+    ptr::null_mut,
+};
 
 use windows::{
     Win32::{
@@ -90,7 +96,29 @@ unsafe fn certificate(request: *mut c_void, fingerprint: &str) -> Result<(), Str
 /// What [`sending`] is to check, and what it found once it ran.
 struct Check<'a> {
     fingerprint: &'a str,
-    found: RefCell<Option<Result<(), String>>>,
+    passed: Cell<bool>,
+    /// Why it refused; the request's handle is closed from then on.
+    refused: RefCell<Option<String>>,
+}
+
+impl Check<'_> {
+    fn refusal(&self) -> Result<(), String> {
+        self.refused.borrow().clone().map_or(Ok(()), Err)
+    }
+}
+
+/// Closes the request on every way out, unless [`sending`] has closed it already.
+struct Request<'a, 'f> {
+    handle: Option<Handle>,
+    check: Option<&'a Check<'f>>,
+}
+
+impl Drop for Request<'_, '_> {
+    fn drop(&mut self) {
+        if self.check.is_some_and(|c| c.refusal().is_err()) {
+            std::mem::forget(self.handle.take());
+        }
+    }
 }
 
 /// WinHTTP calls this after the TLS handshake and before the first byte of the request. A device
@@ -107,13 +135,17 @@ unsafe extern "system" fn sending(
     }
     // SAFETY: the context is the `Check` of the `post` that waits for this very call.
     let check = unsafe { &*(context as *const Check<'_>) };
+    if check.refusal().is_err() {
+        return;
+    }
     // SAFETY: the handshake is done by now.
-    let found = unsafe { certificate(request, check.fingerprint) };
-    let refused = found.is_err();
-    check.found.replace(Some(found));
-    if refused {
-        // SAFETY: `post` forgets the handle then, so it is closed here alone.
-        let _ = unsafe { WinHttpCloseHandle(request) };
+    match unsafe { certificate(request, check.fingerprint) } {
+        Ok(()) => check.passed.set(true),
+        Err(why) => {
+            check.refused.replace(Some(why));
+            // SAFETY: `Request` leaves a refused handle alone, so it is closed here alone.
+            let _ = unsafe { WinHttpCloseHandle(request) };
+        }
     }
 }
 
@@ -136,8 +168,10 @@ pub fn post(
     let failed = |e: windows::core::Error| e.message();
     let check = peer.fingerprint.map(|fingerprint| Check {
         fingerprint,
-        found: RefCell::new(None),
+        passed: Cell::new(false),
+        refused: RefCell::new(None),
     });
+    let refusal = || check.as_ref().map_or(Ok(()), Check::refusal);
     let context = check.as_ref().map_or(0, |c| &raw const *c as usize);
     // SAFETY: every pointer handed on lives through its call, `check` longer than the request
     // that knows it; the handles close on drop.
@@ -156,7 +190,7 @@ pub fn post(
             peer.port,
             0,
         ))?;
-        let request = Handle::new(WinHttpOpenRequest(
+        let handle = Handle::new(WinHttpOpenRequest(
             connection.0,
             w!("POST"),
             &HSTRING::from(path),
@@ -169,8 +203,13 @@ pub fn post(
                 WINHTTP_OPEN_REQUEST_FLAGS(0)
             },
         ))?;
+        let request = handle.0;
+        let _closes = Request {
+            handle: Some(handle),
+            check: check.as_ref(),
+        };
         WinHttpSetOption(
-            Some(request.0),
+            Some(request),
             WINHTTP_OPTION_REDIRECT_POLICY,
             Some(&WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes()),
         )
@@ -181,13 +220,13 @@ pub fn post(
                 | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID
                 | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
             WinHttpSetOption(
-                Some(request.0),
+                Some(request),
                 WINHTTP_OPTION_SECURITY_FLAGS,
                 Some(&ignore.to_ne_bytes()),
             )
             .map_err(failed)?;
             WinHttpSetStatusCallback(
-                request.0,
+                request,
                 Some(sending),
                 WINHTTP_CALLBACK_STATUS_SENDING_REQUEST | WINHTTP_CALLBACK_STATUS_REQUEST_SENT,
                 0,
@@ -197,20 +236,12 @@ pub fn post(
             .encode_utf16()
             .collect();
         // Only the headers go here, after `sending` saw the certificate.
-        let went = WinHttpSendRequest(request.0, Some(&headers), None, 0, total, context);
-        if let Some(check) = &check {
-            match check.found.take() {
-                Some(Ok(())) => {}
-                Some(Err(why)) => {
-                    std::mem::forget(request);
-                    return Err(why);
-                }
-                // Not looked at: an error before the handshake, or else nothing more is sent.
-                None => {
-                    went.map_err(failed)?;
-                    return Err("cihazın sertifikası okunamadı".into());
-                }
-            }
+        let went = WinHttpSendRequest(request, Some(&headers), None, 0, total, context);
+        refusal()?;
+        // Not looked at: an error before the handshake, or else nothing more is sent.
+        if check.as_ref().is_some_and(|c| !c.passed.get()) {
+            went.map_err(failed)?;
+            return Err("cihazın sertifikası okunamadı".into());
         }
         went.map_err(failed)?;
         let mut chunk = vec![0; CHUNK];
@@ -222,13 +253,15 @@ pub fn post(
                 return Err("dosya gönderilirken kısaldı".into());
             }
             let mut written = 0u32;
-            WinHttpWriteData(
-                request.0,
+            let wrote = WinHttpWriteData(
+                request,
                 Some(chunk.as_ptr().cast()),
                 read as u32,
                 &mut written,
-            )
-            .map_err(failed)?;
+            );
+            // `sending` may run again here; its refusal leaves no handle to go on with.
+            refusal()?;
+            wrote.map_err(failed)?;
             if written as usize != read {
                 return Err("gönderim yarıda kaldı".into());
             }
@@ -237,11 +270,13 @@ pub fn post(
                 return Err("Gönderim iptal edildi".into());
             }
         }
-        WinHttpReceiveResponse(request.0, null_mut()).map_err(failed)?;
+        let received = WinHttpReceiveResponse(request, null_mut());
+        refusal()?;
+        received.map_err(failed)?;
         let mut status = 0u32;
         let mut size = size_of::<u32>() as u32;
         WinHttpQueryHeaders(
-            request.0,
+            request,
             WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
             PCWSTR::null(),
             Some((&raw mut status).cast()),
@@ -252,7 +287,7 @@ pub fn post(
         let mut answer = Vec::new();
         loop {
             let mut available = 0u32;
-            WinHttpQueryDataAvailable(request.0, &mut available).map_err(failed)?;
+            WinHttpQueryDataAvailable(request, &mut available).map_err(failed)?;
             if available == 0 {
                 break;
             }
@@ -263,7 +298,7 @@ pub fn post(
             answer.resize(start + available as usize, 0);
             let mut read = 0u32;
             WinHttpReadData(
-                request.0,
+                request,
                 answer[start..].as_mut_ptr().cast(),
                 available,
                 &mut read,
