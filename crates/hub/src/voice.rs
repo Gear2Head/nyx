@@ -1559,7 +1559,7 @@ fn take(text: &str, by: Trigger, chat: bool) {
 /// Whether `text` asks for something only the user's own words start, never a routine, a timer or
 /// a model.
 fn errands(text: &str) -> bool {
-    crate::twins::asked(text) || crate::saves::asked(text)
+    crate::twins::asked(text) || crate::saves::asked(text) || crate::loud::asked(text)
 }
 
 /// Does what [`errands`] knows. Neither the sentence nor what comes of it is logged, remembered or
@@ -2272,11 +2272,13 @@ fn outdate() {
     });
 }
 
-/// Does what [`crate::watch`] and [`crate::check`] take, under a ticket of its own; `None` when it is not for it.
+/// Does what [`crate::watch`], [`crate::check`] and [`crate::loud`] take, under a ticket of its own;
+/// `None` when it is not for them.
 fn watched(text: &str) -> Option<Outcome> {
     let ticket = with(|s| s.ticket) + 1;
-    let outcome =
-        crate::watch::heard(text, ticket).or_else(|| crate::check::heard(text, ticket))?;
+    let outcome = crate::watch::heard(text, ticket)
+        .or_else(|| crate::check::heard(text, ticket))
+        .or_else(|| crate::loud::heard(text, ticket))?;
     with(|s| s.ticket = ticket);
     Some(outcome)
 }
@@ -6697,6 +6699,25 @@ pub(crate) mod tests {
         }
         assert!(cloud::sent().is_empty());
         assert_eq!(talk::tests::run_jobs(), 0);
+    }
+
+    #[test]
+    fn a_program_is_turned_down_only_after_the_wake_word() {
+        reset();
+        gate::held();
+        with(|s| s.window = Some(true));
+        assert!(in_window("Discord'u kıs"));
+        assert_eq!(last_line(), NEEDS_NAME);
+        assert!(gate::held().is_empty());
+        reset();
+        heard(0, said("Discord'u kıs"));
+        assert_eq!(gate::held(), ["command"]);
+        assert!(whole("Discord'u kıs"));
+        // It answers from its own thread, as any command does.
+        let ticket = with(|s| s.ticket);
+        finish(ticket, Ok("Discord sesi %30.".into()));
+        assert_eq!(last_line(), "Discord sesi %30.");
+        reset();
     }
 
     #[test]
