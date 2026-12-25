@@ -630,7 +630,7 @@ pub(crate) fn fits(text: &str, action: &Action) -> bool {
                     || said(&["vazgec", "iptal", "yeter", "bosver", "sessiz", "kapan"]))
         }
         // The model gives none of these.
-        Action::Weather(_) | Action::Calc(_) | Action::Later(..) => false,
+        Action::App(_) | Action::Weather(_) | Action::Calc(_) | Action::Later(..) => false,
     }
 }
 

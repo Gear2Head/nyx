@@ -3079,6 +3079,7 @@ dependencies = [
  "nvml-wrapper",
  "nyx-agenda",
  "nyx-agent",
+ "nyx-apps",
  "nyx-calc",
  "nyx-clip",
  "nyx-http",

@@ -210,10 +210,12 @@ fn amount(parts: &[Part]) -> Option<u64> {
 pub const CANNOT_WAIT: &str = "Bunu sonraya kuramam.";
 
 pub fn can_wait(action: &Action) -> bool {
-    !matches!(
-        action,
-        Action::Stop | Action::Time | Action::Later(..) | Action::CancelTimers
-    )
+    match action {
+        Action::Stop | Action::Time | Action::Later(..) | Action::CancelTimers => false,
+        // Which one is meant is asked at once or never.
+        Action::App(apps) => apps.len() == 1,
+        _ => true,
+    }
 }
 
 /// `action`, to run after `seconds`; refused when it cannot wait or the delay is out of bounds.
