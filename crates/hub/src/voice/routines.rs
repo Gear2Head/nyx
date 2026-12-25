@@ -8,10 +8,10 @@ use std::{cell::RefCell, collections::VecDeque};
 use super::*;
 
 /// The most routines, and the most characters and commands of one.
-const MAX_ROUTINES: usize = 32;
+pub(crate) const MAX_ROUTINES: usize = 32;
 const MAX_PHRASE: usize = 60;
 const MAX_COMMANDS: usize = 200;
-const MAX_ACTIONS: usize = 6;
+pub(crate) const MAX_ACTIONS: usize = 6;
 /// A phrase of one word shorter than this is said by accident too easily.
 const MIN_WORD: usize = 4;
 
@@ -107,7 +107,7 @@ pub fn add(routines: &mut Vec<Routine>, phrase: &str, commands: &str) -> Result<
 }
 
 /// Whether both sides are there and within their bounds.
-fn fits(phrase: &str, commands: &str) -> Result<(), String> {
+pub(crate) fn fits(phrase: &str, commands: &str) -> Result<(), String> {
     let letters = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).count();
     let pieces = pieces(commands).len();
     Err(if letters(phrase) == 0 {
@@ -150,7 +150,7 @@ fn stops(text: &str) -> bool {
 
 /// The commands of a list: cut at commas, but not at that of a number, and at a "ve" after the verb
 /// of an order, as the one in "ateş ve su çal" belongs to the title.
-fn pieces(commands: &str) -> Vec<String> {
+pub(crate) fn pieces(commands: &str) -> Vec<String> {
     let ordered = |words: &[&str]| {
         let key = nyx_intent::key(&words.join(" "));
         let last = key.rsplit(' ').next().unwrap_or_default();
@@ -182,7 +182,7 @@ fn pieces(commands: &str) -> Vec<String> {
 
 /// The command `piece` is and its reply, as the rules have it in [`known`], or why it cannot be in
 /// a routine.
-fn step(piece: &str) -> Result<(Action, String), String> {
+pub(crate) fn step(piece: &str) -> Result<(Action, String), String> {
     use nyx_kubra::Action as Kubra;
     let no = |why: &str| Err(format!("«{piece}»: {why}"));
     if crate::kubra::named(piece) {
@@ -272,7 +272,7 @@ fn find(text: &str) -> Option<String> {
     (!stops(text)).then_some(commands)
 }
 
-pub(super) fn has(text: &str) -> bool {
+pub(crate) fn has(text: &str) -> bool {
     find(text).is_some()
 }
 
@@ -383,7 +383,7 @@ impl Run {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::{super::tests::shown, *};
     use crate::command::{Media, Site};
 
