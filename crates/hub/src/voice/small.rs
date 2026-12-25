@@ -1,4 +1,4 @@
-//! Small things said to Nyx about herself: "tekrar et". They are looked for only in what the user
+//! Small things said to Nyx about herself: "tekrar et", "daha yavaş konuş". They are looked for only in what the user
 //! says or types, so no routine, timer, model or page can bring one.
 
 use std::{
@@ -11,11 +11,24 @@ use super::*;
 /// How long what she said can be repeated; later nobody means it any more.
 const FRESH: Duration = Duration::from_secs(10 * 60);
 const NOTHING: &str = "Az önce bir şey söylemedim.";
+/// How far one "daha yavaş konuş" moves her tempo, in percent of the normal one.
+const STEP: i16 = 15;
+const PACED: &str = "Tamam, bundan sonra böyle konuşuyorum.";
+const NO_VOICE: &str = "Sesli yanıt kapalı, Ayarlar'dan açabilirsin.";
 const PRIVATE: &str = "Son söylediğim özeldi, aklımda tutmadım.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ask {
     Repeat,
+    Pace(Pace),
+}
+
+/// How fast she is to speak from now on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pace {
+    Slower,
+    Faster,
+    Normal,
 }
 
 /// What she said last, only in memory.
@@ -82,7 +95,40 @@ fn words(text: &str) -> Vec<String> {
 fn asked(text: &str) -> Option<Ask> {
     let words = words(text);
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    repeats(&words).then_some(Ask::Repeat)
+    repeats(&words)
+        .then_some(Ask::Repeat)
+        .or_else(|| pace(&words).map(Ask::Pace))
+}
+
+/// "Daha yavaş söyle", "biraz hızlı konuşur musun", "normal hızda konuş"; it has to name speaking,
+/// as "daha hızlı" may be about the light or a song.
+fn pace(words: &[&str]) -> Option<Pace> {
+    const MORE: &[&str] = &["biraz", "daha", "az", "bir", "bi", "cok", "tekrar", "bana"];
+    match words {
+        ["cok", "hizli", "konusuyorsun"] => return Some(Pace::Slower),
+        ["cok", "yavas", "konusuyorsun"] => return Some(Pace::Faster),
+        _ => {}
+    }
+    let rest: Vec<&str> = words
+        .iter()
+        .filter(|w| !MORE.contains(w))
+        .copied()
+        .collect();
+    let (pace, verb) = match rest.as_slice() {
+        ["yavas" | "yavasca", verb @ ..] => (Pace::Slower, verb),
+        ["hizli" | "hizlica", verb @ ..] => (Pace::Faster, verb),
+        ["normal", "hizda" | "hizla" | "hizinda", verb @ ..] | ["normal", verb @ ..] => {
+            (Pace::Normal, verb)
+        }
+        _ => return None,
+    };
+    matches!(
+        verb,
+        ["konus" | "konussana" | "soyle" | "soylesene"]
+            | ["konusur", "musun"]
+            | ["soyler", "misin"]
+    )
+    .then_some(pace)
 }
 
 /// "Tekrar et", "ne dedin", "bir daha söyle". A bare "bir daha" is no wish to hear it again: it may
@@ -160,32 +206,60 @@ fn take(text: &str, chat: bool) -> bool {
 /// Does `ask`; what she said.
 fn answer(ask: Ask) -> String {
     match ask {
-        Ask::Repeat => repeat(NOTHING),
+        Ask::Repeat => repeat().unwrap_or_else(|| remark(NyxState::Error, NOTHING)),
+        Ask::Pace(pace) => match set(pace) {
+            Ok(()) => repeat().unwrap_or_else(|| remark(NyxState::Happy, PACED)),
+            Err(why) => remark(NyxState::Error, why),
+        },
     }
 }
 
-/// Says her last words again, or `else_` when there are none.
-fn repeat(else_: &str) -> String {
-    let last = LAST.with_borrow(|last| {
+/// Changes her tempo, or says why it stays.
+fn set(pace: Pace) -> Result<(), &'static str> {
+    if !crate::speech::enabled() {
+        return Err(NO_VOICE);
+    }
+    let (by, why) = match pace {
+        Pace::Slower => (Some(-STEP), "Daha yavaş konuşamıyorum."),
+        Pace::Faster => (Some(STEP), "Daha hızlı konuşamıyorum."),
+        Pace::Normal => (None, "Zaten normal hızımda konuşuyorum."),
+    };
+    crate::speech::pace(by).then_some(()).ok_or(why)
+}
+
+/// Says her last words again; `None` when there are none.
+fn repeat() -> Option<String> {
+    let (state, line) = LAST.with_borrow(|last| {
         let last = last.as_ref().filter(|last| last.at.elapsed() < FRESH)?;
         Some((last.state, last.line.clone()))
-    });
-    let (state, line) = match last {
-        Some((state, Some(line))) => (state, line),
-        Some((_, None)) => (NyxState::Error, PRIVATE.to_owned()),
-        None => (NyxState::Error, else_.to_owned()),
+    })?;
+    let Some(line) = line else {
+        return Some(remark(NyxState::Error, PRIVATE));
     };
     show(state, &line, true);
-    line
+    Some(line)
+}
+
+/// Says `line`, which is about her words and does not take the place of the last ones.
+fn remark(state: NyxState, line: &str) -> String {
+    let last = LAST.take();
+    show(state, line, true);
+    LAST.set(last);
+    line.to_owned()
 }
 
 /// Takes `text`, heard as the answer to an open question of hers, when it only wants to hear that
-/// question again; it stays open.
+/// question again, or at another tempo; it stays open.
 pub(super) fn again(text: &str) -> bool {
     // What is to be translated may be any words.
-    if with(|s| s.translating.is_some()) || asked(text) != Some(Ask::Repeat) {
+    if with(|s| s.translating.is_some()) {
         return false;
     }
+    let pace = match asked(text) {
+        Some(Ask::Repeat) => None,
+        Some(Ask::Pace(pace)) => Some(pace),
+        _ => return false,
+    };
     let question = LAST.with_borrow(|last| {
         let last = last.as_ref().filter(|last| last.question)?;
         last.line.clone()
@@ -194,6 +268,10 @@ pub(super) fn again(text: &str) -> bool {
         return false;
     };
     FOLLOW.with(Timer::stop);
+    if let Some(pace) = pace {
+        // At its end she just asks as before.
+        let _ = set(pace);
+    }
     with(|s| {
         if let Some(dialog) = &mut s.dialog {
             dialog.listening = false;
@@ -252,6 +330,9 @@ mod tests {
         "ışığı azalt",
         "ışığı yavaşça kıs",
         "daha hızlı",
+        "ışığı daha yavaş kıs",
+        "daha yavaş çal",
+        "daha hızlı oku",
         "ramazan bayramına ne kadar kaldı",
         "yılbaşına kaç gün kaldı",
         "yılbaşına ne kadar kaldı",
@@ -389,6 +470,57 @@ mod tests {
         shown();
         follow_up("Ne dedin?");
         assert!(shown().contains(&"Ankara'da.".to_owned()));
+        fresh();
+    }
+
+    #[test]
+    fn a_wish_for_another_tempo_is_understood() {
+        for (text, pace) in [
+            ("daha yavaş söyle", Pace::Slower),
+            ("Daha yavaş konuş.", Pace::Slower),
+            ("yavaş konuş", Pace::Slower),
+            ("biraz daha yavaş konuşur musun?", Pace::Slower),
+            ("daha yavaş tekrar söyle", Pace::Slower),
+            ("çok hızlı konuşuyorsun", Pace::Slower),
+            ("daha hızlı konuş", Pace::Faster),
+            ("biraz hızlı söyler misin", Pace::Faster),
+            ("normal hızda konuş", Pace::Normal),
+            ("normal konuş", Pace::Normal),
+        ] {
+            assert_eq!(asked(text), Some(Ask::Pace(pace)), "{text}");
+            assert!(rules(text).1.is_none(), "no rule loses it: {text}");
+        }
+    }
+
+    fn tempo() -> u16 {
+        crate::speech::voices().2
+    }
+
+    #[test]
+    fn her_tempo_moves_within_its_bounds_and_the_answer_comes_again() {
+        fresh();
+        crate::speech::pace(None);
+        assert_eq!(say("daha hızlı konuş"), PACED);
+        assert_eq!(say("normal hızda konuş"), PACED);
+        assert_eq!(tempo(), 100);
+        show(NyxState::Happy, "Ses %40.", true);
+        for slower in [85, 70] {
+            assert_eq!(say("daha yavaş söyle"), "Ses %40.");
+            assert_eq!(tempo(), slower);
+        }
+        assert_eq!(say("daha yavaş söyle"), "Daha yavaş konuşamıyorum.");
+        assert_eq!(tempo(), 70);
+        assert_eq!(say("normal hızda konuş"), "Ses %40.", "not the refusal");
+        assert_eq!(tempo(), 100);
+        assert_eq!(
+            say("normal hızda konuş"),
+            "Zaten normal hızımda konuşuyorum."
+        );
+        // Nobody would hear it.
+        crate::speech::set_enabled(false);
+        assert_eq!(say("daha yavaş konuş"), NO_VOICE);
+        assert_eq!(tempo(), 100);
+        crate::speech::set_enabled(true);
         fresh();
     }
 
