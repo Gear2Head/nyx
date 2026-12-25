@@ -1,0 +1,57 @@
+import { VerticalBox, Button, ScrollView } from "std-widgets.slint";
+
+export struct Card {
+    title: string,
+    git: string,
+    ports: string,
+}
+
+export component AgentsWindow inherits Window {
+    title: "Nyx · Ajanlar";
+    preferred-width: 420px;
+    preferred-height: 460px;
+    in property <string> quota;
+    in property <string> note;
+    in property <bool> connected;
+    in property <[Card]> cards;
+    callback connect();
+    callback disconnect();
+    callback refresh();
+
+    VerticalBox {
+        Text {
+            text: "Claude Code kotası: " + (root.quota == "" ? "bilinmiyor" : root.quota);
+            wrap: word-wrap;
+        }
+        ScrollView {
+            VerticalLayout {
+                alignment: start;
+                spacing: 8px;
+                if root.cards.length == 0: Text { text: "Henüz oturum yok."; }
+                for card in root.cards: Rectangle {
+                    border-width: 1px;
+                    border-color: #8884;
+                    border-radius: 8px;
+                    VerticalLayout {
+                        padding: 8px;
+                        spacing: 4px;
+                        Text { text: card.title; font-weight: 700; wrap: word-wrap; }
+                        if card.git != "": Text { text: card.git; wrap: word-wrap; }
+                        if card.ports != "": Text { text: card.ports; wrap: word-wrap; }
+                    }
+                }
+            }
+        }
+        if root.note != "": Text { text: root.note; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px;
+            Button { text: "Yenile"; clicked => { root.refresh(); } }
+            Button {
+                text: root.connected ? "Bağlantıyı kes" : "Claude Code'a bağla";
+                clicked => {
+                    if (root.connected) { root.disconnect(); } else { root.connect(); }
+                }
+            }
+        }
+    }
+}

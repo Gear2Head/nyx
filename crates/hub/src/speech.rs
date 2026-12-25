@@ -103,12 +103,23 @@ pub fn start(path: PathBuf) {
     let spawned = std::thread::Builder::new()
         .name("nyx-tts-migrate".into())
         .spawn(|| {
-            if let Err(why) = nyx_tts::migrate() {
-                let _ = slint::invoke_from_event_loop(move || moved(why));
-            }
+            let moved_in = nyx_tts::migrate();
+            let _ = slint::invoke_from_event_loop(move || match moved_in {
+                Ok(0) => {}
+                Ok(_) => refresh_voices(),
+                Err(why) => moved(why),
+            });
         });
     if let Err(e) = spawned {
         moved(e.to_string());
+    }
+}
+
+/// Looks again which voices are there, after a download brought some.
+pub fn refresh_voices() {
+    if let Ok(paths) = Paths::new() {
+        with(|s| s.voices = nyx_tts::voices(&paths));
+        crate::shell::voice_changed();
     }
 }
 

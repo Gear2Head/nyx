@@ -23,6 +23,8 @@ pub struct Rest {
     /// Nyx's voice pill, over everything but Kübra's sheet.
     voice: bool,
     sheet: bool,
+    /// The activity pill, where the notches would be.
+    activity: bool,
 }
 
 impl Rest {
@@ -35,6 +37,7 @@ impl Rest {
         }
         match self.show {
             Some(view) => view,
+            None if self.activity => IslandState::Activity,
             None if self.track => IslandState::Music,
             None => IslandState::Notch,
         }
@@ -76,6 +79,11 @@ impl Rest {
         };
         self.show = Some(view);
         Some(time)
+    }
+
+    /// An activity other than the music is to be shown, or no longer.
+    pub fn activity(&mut self, on: bool) {
+        self.activity = on;
     }
 
     /// Nyx listens, thinks or answers, or is done.

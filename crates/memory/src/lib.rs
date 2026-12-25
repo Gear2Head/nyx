@@ -210,8 +210,9 @@ impl Memory {
         Self::init(Connection::open_in_memory()?)
     }
 
-    fn init(conn: Connection) -> Result<Self, Error> {
+    fn init(mut conn: Connection) -> Result<Self, Error> {
         conn.execute_batch(SCHEMA)?;
+        resubject(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -347,27 +348,30 @@ impl Memory {
     /// What matches `query`, facts first, at most `limit` (and [`MAX_RECALL`]) items.
     pub fn recall(&self, query: &str, limit: usize) -> Result<Vec<Item>, Error> {
         let limit = limit.min(MAX_RECALL);
-        let Some(q) = match_query(query, " OR ") else {
-            return Ok(Vec::new());
-        };
-        if limit == 0 {
+        let terms = search_terms(query);
+        if limit == 0 || terms.is_empty() {
             return Ok(Vec::new());
         }
         let conn = self.conn();
-        let mut items = collect(
+        let mut items = search(
             &conn,
-            "SELECT f.id, f.kind, f.text FROM facts_fts JOIN facts f ON f.id = facts_fts.rowid \
+            "SELECT f.id, f.kind, f.text, \
+             f.id IN (SELECT rowid FROM facts_fts WHERE facts_fts MATCH ?2) \
+             FROM facts_fts JOIN facts f ON f.id = facts_fts.rowid \
              WHERE facts_fts MATCH ?1 AND f.superseded_by IS NULL \
-             ORDER BY facts_fts.rank LIMIT ?2",
-            params![q, n(limit)],
+             ORDER BY facts_fts.rank",
+            &terms,
+            limit,
         )?;
         if items.len() < limit {
-            items.extend(collect(
+            items.extend(search(
                 &conn,
-                "SELECT e.id, 'episode', e.text FROM episodes_fts \
-                 JOIN episodes e ON e.id = episodes_fts.rowid \
-                 WHERE episodes_fts MATCH ?1 ORDER BY episodes_fts.rank LIMIT ?2",
-                params![q, n(limit - items.len())],
+                "SELECT e.id, 'episode', e.text, \
+                 e.id IN (SELECT rowid FROM episodes_fts WHERE episodes_fts MATCH ?2) \
+                 FROM episodes_fts JOIN episodes e ON e.id = episodes_fts.rowid \
+                 WHERE episodes_fts MATCH ?1 ORDER BY episodes_fts.rank",
+                &terms,
+                limit - items.len(),
             )?);
         }
         Ok(items)
@@ -512,23 +516,26 @@ fn only_match(conn: &Connection, query: &str) -> Result<Option<(i64, String)>, E
         return Ok(None);
     }
     let mut stmt = conn.prepare_cached(
-        "SELECT f.id, f.text FROM facts_fts JOIN facts f ON f.id = facts_fts.rowid \
+        "SELECT f.id, f.text, f.id IN (SELECT rowid FROM facts_fts WHERE facts_fts MATCH ?2) \
+         FROM facts_fts JOIN facts f ON f.id = facts_fts.rowid \
          WHERE facts_fts MATCH ?1 AND f.superseded_by IS NULL ORDER BY facts_fts.rank",
     )?;
     // Rows are bounded by MAX_FACTS; all are read so an exact one is never missed.
     let mut search = |letters: usize| {
-        let terms: Vec<String> = wanted
-            .iter()
-            .map(|w| {
-                if w.chars().count() < 3 {
-                    format!("\"{w}\"")
-                } else {
-                    format!("\"{}\"*", w.chars().take(letters).collect::<String>())
-                }
-            })
-            .collect();
-        stmt.query_map([terms.join(" ")], pair)?
-            .collect::<Result<Vec<_>, _>>()
+        let terms: Vec<Term> = wanted.iter().map(|w| Term::new(w, letters)).collect();
+        let mut rows = stmt.query(params![
+            joined(&terms, " AND ", Term::wide),
+            joined(&terms, " AND ", Term::plain)
+        ])?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next()? {
+            let (id, text) = pair(row)?;
+            let lowered = lower(&text);
+            if row.get(2)? || terms.iter().all(|term| term.begins_word(&lowered)) {
+                found.push((id, text));
+            }
+        }
+        Ok::<_, Error>(found)
     };
     let mut found = search(STEM)?;
     let exact = found
@@ -563,18 +570,43 @@ fn only_match(conn: &Connection, query: &str) -> Result<Option<(i64, String)>, E
     Err(Error::Unclear(some.collect()))
 }
 
-/// Rows of `(id, kind or 'episode', text)`.
+/// The first `limit` items of `sql` that hold one of `terms`. It gets the wide query as `?1` and
+/// the plain one as `?2`, and its last column says whether the plain one matches too; a row that
+/// only the wide one found must really hold the word.
+fn search(conn: &Connection, sql: &str, terms: &[Term], limit: usize) -> Result<Vec<Item>, Error> {
+    let mut stmt = conn.prepare_cached(sql)?;
+    let mut rows = stmt.query(params![
+        joined(terms, " OR ", Term::wide),
+        joined(terms, " OR ", Term::plain)
+    ])?;
+    let mut items = Vec::new();
+    while items.len() < limit
+        && let Some(row) = rows.next()?
+    {
+        let item = item(row)?;
+        let lowered = lower(&item.text);
+        if row.get(3)? || terms.iter().any(|term| term.begins_word(&lowered)) {
+            items.push(item);
+        }
+    }
+    Ok(items)
+}
+
+/// Rows of [`item`]s.
 fn collect(conn: &Connection, sql: &str, args: impl rusqlite::Params) -> Result<Vec<Item>, Error> {
     let mut stmt = conn.prepare_cached(sql)?;
-    let rows = stmt.query_map(args, |row| {
-        let kind: String = row.get(1)?;
-        Ok(Item {
-            id: row.get(0)?,
-            source: Kind::from_name(&kind).map_or(Source::Episode, Source::Fact),
-            text: row.get(2)?,
-        })
-    })?;
+    let rows = stmt.query_map(args, item)?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// A row that begins with `(id, kind or 'episode', text)`.
+fn item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
+    let kind: String = row.get(1)?;
+    Ok(Item {
+        id: row.get(0)?,
+        source: Kind::from_name(&kind).map_or(Source::Episode, Source::Fact),
+        text: row.get(2)?,
+    })
 }
 
 /// Deletes all but the newest `max_rows` episodes.
@@ -612,24 +644,129 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|w| !w.is_empty())
 }
 
-/// What a fact is about: the words before a ":" or "=", else, for a preference only, its first
-/// two words. Any other fact is only about itself, so only the same words replace it.
+/// What stands before the ":" or "=" that names a subject; the one inside a clock ("10:30") or
+/// an address ("https://…") names none.
+fn label(text: &str) -> Option<&str> {
+    let mut start = 0;
+    for word in text.split_inclusive(char::is_whitespace) {
+        for (at, mark) in word.match_indices([':', '=']) {
+            let after = &word[at + 1..];
+            if mark == ":" && after.starts_with("//") {
+                break;
+            }
+            let digit = |c: char| c.is_ascii_digit();
+            let clock = mark == ":"
+                && word[..at].ends_with(digit)
+                && after.chars().take_while(|c| digit(*c)).count() >= 2;
+            if !clock {
+                return Some(&text[..start + at]);
+            }
+        }
+        start += word.len();
+    }
+    None
+}
+
+/// What a fact is about: the words before a ":" or "=" (see [`label`]), else, for a preference
+/// without such a mark, its first two words. Any other fact is only about itself, so only the
+/// same words replace it.
 /// shortcut: a word guess, not a parse; a model could name the subject if this misses often.
 fn subject(kind: Kind, text: &str) -> String {
     let folded = lower(text);
-    if let Some((head, _)) = folded.split_once([':', '=']) {
+    let label = label(&folded);
+    if let Some(head) = label {
         let head: Vec<&str> = words(head).collect();
         if !head.is_empty() {
             return head.join(" ");
         }
     }
     let all: Vec<&str> = words(&folded).collect();
-    let keep = if kind == Kind::Preference && all.len() > 3 {
+    // "hafta içi 07:30'da" and "hafta içi 23:00'te" are not one subject.
+    let skipped = label.is_none() && folded.contains([':', '=']);
+    let keep = if kind == Kind::Preference && all.len() > 3 && !skipped {
         2
     } else {
         all.len()
     };
+    if let Some(topic) = superlative(kind, &all)
+        && !folded.contains([':', '='])
+    {
+        return topic;
+    }
     all[..keep].join(" ")
+}
+
+/// The subject of "en …", which two words do not name: "en çok mavi rengi seviyorum" is about the
+/// colour and "en çok pizzayı seviyorum" about pizza, while "en sevdiğim renk mavi" is about the
+/// favourite colour. When unsure it keeps more words: both facts then stay, and none is lost.
+fn superlative(kind: Kind, all: &[&str]) -> Option<String> {
+    // They end like a noun that goes with the one before, as in "bilgisayar oyunu", but are none.
+    const VALUES: &[&str] = &["mavi", "sarı", "koyu", "gri", "yeni", "eski", "iyi"];
+    let owner = usize::from(matches!(all.first(), Some(&("ben" | "benim"))));
+    let (&"en", said) = all.get(owner..)?.split_first()? else {
+        return None;
+    };
+    let liked = |w: &str| {
+        ["sevdi", "beğendi"].iter().any(|v| w.starts_with(v)) && w.chars().any(|c| c == 'ğ')
+    };
+    let said = match said {
+        ["çok", rest @ ..] if rest.first().is_some_and(|w| liked(w)) => rest,
+        said => said,
+    };
+    let head = *said.first()?;
+    // Only a favourite is surely one of its kind; "en büyük kardeşim" may have many facts.
+    if said.len() < 3 || (kind != Kind::Preference && !liked(head)) {
+        return None;
+    }
+    let object = |w: &str| w.ends_with(['ı', 'i', 'u', 'ü']);
+    let verb = |w: &str| w.ends_with("mayı") || w.ends_with("meyi");
+    let topic = match said {
+        // Of "mavi rengi" the colour is the value; "pizza yemeyi" is one thing.
+        ["çok", _, noun, _] if object(noun) && !verb(noun) => vec![*noun],
+        ["çok", things @ .., _] => things.to_vec(),
+        [_, noun, of, _, ..] if object(of) && !VALUES.contains(of) => vec![*noun, *of],
+        [_, noun, ..] => vec![*noun],
+        _ => return None,
+    };
+    Some(format!("en {head} {}", topic.join(" ")))
+}
+
+/// Gives the facts of an older Nyx the subjects of this one (see [`subject`]), and the ones that
+/// were hidden by a fact on something else their place back: the newest on a subject counts.
+fn resubject(conn: &mut Connection) -> Result<(), Error> {
+    let tx = conn.transaction()?;
+    let mut moved = Vec::new();
+    {
+        let mut stmt = tx.prepare("SELECT id, text, kind, subject FROM facts")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let (id, text) = pair(row)?;
+            let (kind, old): (String, String) = (row.get(2)?, row.get(3)?);
+            let Some(kind) = Kind::from_name(&kind) else {
+                continue;
+            };
+            let new = subject(kind, &text);
+            if new != old {
+                moved.push((id, new));
+            }
+        }
+    }
+    if moved.is_empty() {
+        return Ok(());
+    }
+    for (id, subject) in &moved {
+        tx.execute(
+            "UPDATE facts SET subject = ?1 WHERE id = ?2",
+            params![subject, id],
+        )?;
+    }
+    tx.execute(
+        "UPDATE facts SET superseded_by = (SELECT nullif(max(o.id), facts.id) FROM facts o \
+         WHERE o.kind = facts.kind AND o.subject = facts.subject)",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// `text` on one line without control characters, or why it is not kept. The secret check sees
@@ -649,29 +786,86 @@ fn clean(text: &str) -> Result<String, Error> {
     }
 }
 
-/// The FTS5 query for `text`: its longer words, each a quoted prefix of their first letters,
-/// joined by `join` (" OR " for any, " " for all). Only letters and digits get in, so the text cannot add syntax.
-fn match_query(text: &str, join: &str) -> Option<String> {
+/// A word looked for: the first letters of one of [`lower`]'s, or all of a short one. Only
+/// letters and digits get in, so it cannot add syntax to a query.
+struct Term {
+    text: String,
+    whole: bool,
+    /// The same with a plain "i", for a word that is not Turkish, as "WIFI" is not.
+    dotted: Option<String>,
+}
+
+impl Term {
+    fn new(word: &str, letters: usize) -> Self {
+        let text: String = word.chars().take(letters).collect();
+        // No Turkish word has these letters.
+        let foreign = word.contains(['q', 'w', 'x']);
+        Self {
+            dotted: foreign.then(|| text.replace('ı', "i")),
+            text,
+            whole: word.chars().count() < 3,
+        }
+    }
+
+    fn phrase(&self, text: &str) -> String {
+        format!("\"{text}\"{}", if self.whole { "" } else { "*" })
+    }
+
+    fn plain(&self) -> String {
+        self.phrase(&self.text)
+    }
+
+    /// The index folds "I" to "i", not "ı", so a word with "ı" is also looked for as a capital
+    /// first letter ("Iğdır") or all capitals ("KIRMIZI") left it there. That meets "kişilik" for
+    /// "kış" too: see [`Term::begins_word`].
+    fn wide(&self) -> String {
+        let mut phrases = vec![self.plain()];
+        if let Some(rest) = self.text.strip_prefix('ı') {
+            phrases.push(self.phrase(&format!("i{rest}")));
+        }
+        if self.text.contains('ı') {
+            phrases.push(self.phrase(&self.text.replace('ı', "i")));
+        }
+        format!("({})", phrases.join(" OR "))
+    }
+
+    /// Whether a word of `lowered`, a text from [`lower`], is or begins with this one.
+    fn begins_word(&self, lowered: &str) -> bool {
+        let forms = [Some(&self.text), self.dotted.as_ref()];
+        words(lowered).any(|word| {
+            forms.into_iter().flatten().any(|form| {
+                if self.whole {
+                    word == form
+                } else {
+                    word.starts_with(form.as_str())
+                }
+            })
+        })
+    }
+}
+
+/// The FTS5 query for `terms`, each in its `form`, put together with `join`.
+fn joined(terms: &[Term], join: &str, form: fn(&Term) -> String) -> String {
+    terms.iter().map(form).collect::<Vec<_>>().join(join)
+}
+
+/// What to search for `text`: the first letters of its longer words, each once.
+fn search_terms(text: &str) -> Vec<Term> {
     let folded = lower(text);
-    let mut seen: Vec<String> = Vec::new();
+    let mut terms: Vec<Term> = Vec::new();
     for word in words(&folded) {
         if word.chars().count() < 3 || COMMON.contains(&word) {
             continue;
         }
-        let stem: String = word.chars().take(STEM).collect();
-        if !seen.contains(&stem) {
-            seen.push(stem);
+        let term = Term::new(word, STEM);
+        if !terms.iter().any(|t| t.text == term.text) {
+            terms.push(term);
         }
-        if seen.len() == QUERY_WORDS {
+        if terms.len() == QUERY_WORDS {
             break;
         }
     }
-    (!seen.is_empty()).then(|| {
-        seen.iter()
-            .map(|w| format!("\"{w}\"*"))
-            .collect::<Vec<_>>()
-            .join(join)
-    })
+    terms
 }
 
 /// Whether the words before a closing "şifresi" hold more than what the password is for, as in
@@ -1038,6 +1232,96 @@ mod tests {
         assert!(m.recall("favori rengim", 5).unwrap().is_empty());
     }
 
+    /// What is recalled after `facts` were told in this order, the newest first.
+    fn told(kind: Kind, facts: &[&str]) -> Vec<String> {
+        let m = memory();
+        for fact in facts {
+            m.remember(kind, fact).unwrap();
+        }
+        let (left, _) = m.recent_facts(9).unwrap();
+        left.into_iter().map(|item| item.text).collect()
+    }
+
+    #[test]
+    fn two_things_liked_most_are_two_subjects_and_forgetting_one_keeps_the_other() {
+        let m = memory();
+        let (colour, food) = ("en çok mavi rengi seviyorum", "en çok pizzayı seviyorum");
+        m.remember(Kind::Preference, colour).unwrap();
+        m.remember(Kind::Preference, food).unwrap();
+        assert_eq!(texts(&m.recall("mavi", 5).unwrap()), [colour]);
+        let gone = m.forget(Target::Query("pizzayı")).unwrap();
+        assert_eq!(gone.as_deref(), Some(food));
+        assert_eq!(texts(&m.recent_facts(5).unwrap().0), [colour]);
+        for (first, second) in [
+            ("en sevdiğim renk mavi", "en sevdiğim yemek mantı"),
+            ("ben en çok çayı severim", "ben en çok kediyi severim"),
+            ("en çok pizza yemeyi severim", "en çok mantı yemeyi severim"),
+            (
+                "en sevdiğim bilgisayar oyunu Hades",
+                "en sevdiğim bilgisayar markası Asus",
+            ),
+        ] {
+            let left = told(Kind::Preference, &[first, second]);
+            assert_eq!(left, [second, first]);
+        }
+        // A plain fact is only replaced by a favourite of the same kind.
+        let brother = [
+            "en büyük kardeşim İzmir'de yaşıyor",
+            "en büyük kardeşim doktor oldu artık",
+        ];
+        assert_eq!(told(Kind::Fact, &brother).len(), 2);
+    }
+
+    #[test]
+    fn a_new_favourite_replaces_the_old_one_of_its_kind() {
+        for (old, new) in [
+            ("en sevdiğim renk mavi", "en sevdiğim renk yeşil"),
+            ("en sevdiğim renk mavi", "benim en sevdiğim renk koyu mavi"),
+            ("en sevdiğim renk mavi", "en çok sevdiğim renk artık yeşil"),
+            ("en beğendiğim dizi Dark", "en beğendiğim dizi Breaking Bad"),
+        ] {
+            // The hub takes these for plain facts, as no verb says "seviyorum".
+            for kind in [Kind::Fact, Kind::Preference] {
+                assert_eq!(told(kind, &[old, new]), [new], "{kind:?}");
+            }
+        }
+        for (old, new) in [
+            (
+                "en çok mavi rengi seviyorum",
+                "en çok yeşil rengi seviyorum",
+            ),
+            ("en çok pizzayı seviyorum", "ben en çok pizzayı severim"),
+        ] {
+            assert_eq!(told(Kind::Preference, &[old, new]), [new]);
+        }
+    }
+
+    #[test]
+    fn a_memory_of_an_older_nyx_gets_its_hidden_favourites_back() {
+        let m = memory();
+        let old = |id: i64, text: &str, by: Option<i64>| {
+            m.conn()
+                .execute(
+                    "INSERT INTO facts(id, kind, text, subject, created, updated, superseded_by) \
+                     VALUES (?1, 'preference', ?2, 'en çok', 1, ?1, ?3)",
+                    params![id, text, by],
+                )
+                .unwrap();
+        };
+        old(1, "en çok mavi rengi seviyorum", Some(3));
+        old(2, "en çok yeşil rengi seviyorum", Some(3));
+        old(3, "en çok pizzayı seviyorum", None);
+        resubject(&mut m.conn()).unwrap();
+        let (left, total) = m.recent_facts(5).unwrap();
+        assert_eq!(
+            texts(&left),
+            ["en çok pizzayı seviyorum", "en çok yeşil rengi seviyorum"]
+        );
+        assert_eq!(total, 2);
+        m.forget(Target::Id(3)).unwrap();
+        assert_eq!(m.recent_facts(5).unwrap().1, 1);
+    }
+
     #[test]
     fn the_same_fact_twice_is_one_and_short_ones_do_not_replace_each_other() {
         let m = memory();
@@ -1067,6 +1351,121 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(m.recent_facts(5).unwrap().1, 1);
+    }
+
+    #[test]
+    fn a_word_with_a_dotless_i_is_found_however_it_was_written() {
+        for (fact, asked) in [
+            ("Iğdır'da doğdum", "Iğdır"),
+            ("Iğdır'da doğdum", "ığdır"),
+            ("Işıklar salonda", "ışık"),
+            ("KIRMIZI araba benim", "kırmızı araba"),
+            ("arabam kırmızı", "KIRMIZI"),
+            ("wifi modem dolapta", "WIFI"),
+            ("şirketteki maxım bozuldu", "maxım"),
+        ] {
+            let m = memory();
+            m.remember(Kind::Fact, fact).unwrap();
+            assert_eq!(texts(&m.recall(asked, 5).unwrap()), [fact], "{asked}");
+        }
+        let m = memory();
+        m.remember(Kind::Fact, "Iğdır'da doğdum").unwrap();
+        m.remember(Kind::Fact, "KIRMIZI araba benim").unwrap();
+        for (asked, fact) in [
+            ("Iğdır", "Iğdır'da doğdum"),
+            ("kırmızı araba", "KIRMIZI araba benim"),
+        ] {
+            let gone = m.forget(Target::Query(asked)).unwrap();
+            assert_eq!(gone.as_deref(), Some(fact), "{asked}");
+        }
+    }
+
+    #[test]
+    fn a_dotless_i_finds_no_word_with_a_dotted_one() {
+        for (fact, asked) in [
+            (
+                "iki kişilik otel odası ayırttım",
+                "kış lastiği ne zaman takılır",
+            ),
+            ("işim gereği Bolu'da kalıyorum", "ısı pompası nedir"),
+            ("şikayetim var komşudan", "sık idrara çıkma"),
+            ("kiraz alerjim var", "kır çiçekleri"),
+            ("kiraz alerjim var", "KIR ÇİÇEKLERİ"),
+        ] {
+            let m = memory();
+            m.remember(Kind::Fact, fact).unwrap();
+            m.log_episode(Role::Nyx, fact, "s1").unwrap();
+            assert_eq!(texts(&m.recall(asked, 5).unwrap()), [""; 0], "{asked}");
+            assert_eq!(m.context(asked, 5, 600).unwrap(), [""; 0], "{asked}");
+        }
+        let m = memory();
+        m.remember(Kind::Fact, "kiraz severim").unwrap();
+        assert_eq!(m.forget(Target::Query("kıra")).unwrap(), None);
+        // Those that only look alike take no place from the one that is meant.
+        for i in 0..20 {
+            m.remember(Kind::Fact, &format!("kişilik {i}")).unwrap();
+        }
+        m.remember(Kind::Fact, "bu yılın en uzun mevsimi olan KIŞ geldi")
+            .unwrap();
+        let found = m.recall("kış", 1).unwrap();
+        assert_eq!(texts(&found), ["bu yılın en uzun mevsimi olan KIŞ geldi"]);
+    }
+
+    #[test]
+    fn a_clock_or_an_address_does_not_name_the_subject() {
+        for (first, second) in [
+            (
+                "yarın saat 10:30'da dişçi",
+                "yarın saat 10:45'te toplantı var",
+            ),
+            (
+                "site https://a.example?v=1 güzel",
+                "site https://a.example?v=2 kötü",
+            ),
+        ] {
+            let m = memory();
+            m.remember(Kind::Date, first).unwrap();
+            m.remember(Kind::Date, second).unwrap();
+            assert_eq!(m.recent_facts(5).unwrap().1, 2, "{second}");
+        }
+        for (first, second) in [
+            (
+                "hafta içi 07:30'da uyanmayı severim",
+                "hafta içi 23:00'te yatmayı severim",
+            ),
+            (
+                "hafta içi 07:30'da uyanmayı severim",
+                "hafta içi evde çalışmayı tercih ederim",
+            ),
+            (
+                "her sabah 08:00'de kahve içmeyi severim",
+                "her sabah 09:15'te yürümeyi severim",
+            ),
+            (
+                "favori ekran oranım 16:9 olsun",
+                "favori ekran rengim mavi olsun",
+            ),
+        ] {
+            let m = memory();
+            m.remember(Kind::Preference, first).unwrap();
+            m.remember(Kind::Preference, second).unwrap();
+            assert_eq!(m.recent_facts(5).unwrap().1, 2, "{second}");
+        }
+        for (first, second) in [
+            ("site=https://a.example", "site=https://b.example"),
+            ("site:https://a.example", "site:https://b.example"),
+            ("oda 2:5", "oda 2:7"),
+            ("toplantı: 10:30", "toplantı: 11:45"),
+            ("saat 10: dişçi", "saat 10: berber"),
+            ("şehir=Ankara", "şehir=İzmir"),
+            ("kat:3", "kat:4"),
+        ] {
+            let m = memory();
+            m.remember(Kind::Fact, first).unwrap();
+            m.remember(Kind::Fact, second).unwrap();
+            let (left, _) = m.recent_facts(5).unwrap();
+            assert_eq!(texts(&left), [second]);
+        }
     }
 
     #[test]

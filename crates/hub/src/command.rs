@@ -17,6 +17,7 @@ use nyx_light::app::{self, App};
 use crate::{
     gate,
     island::{self, Button},
+    journal::{self, Dial, Turn},
 };
 
 /// The longest search handed on, in characters.
@@ -53,6 +54,8 @@ pub enum Action {
     /// To this percent.
     SetVolume(u8),
     Open(Target),
+    /// An installed program by its name, or the few it may be; see [`crate::apps`].
+    App(Vec<nyx_apps::App>),
     /// A checked `http(s)` URL from [`crate::site`].
     Site(String),
     Search(Site, String),
@@ -297,10 +300,18 @@ pub enum Outcome {
     Running,
 }
 
-/// Does `action` on the main thread, or starts it on a thread when Windows may block.
+/// Does `action` on the main thread, or starts it on a thread when Windows may block. What it
+/// changes is noted, so the user can take it back.
 pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
     #[cfg(test)]
     gate::note(&action);
+    journal::begin(&action, ticket);
+    let outcome = start(action, reply, ticket);
+    journal::close(&outcome);
+    outcome
+}
+
+fn start(action: Action, reply: String, ticket: u64) -> Outcome {
     let done = |result: Result<(), String>| match result {
         Ok(()) => Outcome::Done(reply.clone()),
         Err(why) => Outcome::Failed(why),
@@ -308,15 +319,19 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
     // Synthetic input never goes to a full-screen game.
     let nudge = matches!(
         action,
-        Action::Open(_) | Action::Site(_) | Action::Search(..) | Action::Playlist(_)
+        Action::Open(_)
+            | Action::App(_)
+            | Action::Site(_)
+            | Action::Search(..)
+            | Action::Playlist(_)
     ) && !island::covered_now();
     match action {
         Action::Power(on) => done(light(|app| {
-            app.apply(vec![LightAction::Power { on }]);
+            journal::apply(app, vec![LightAction::Power { on }]);
             Ok(())
         })),
         Action::Color(rgb) => done(light(|app| {
-            app.set_color(rgb.into());
+            journal::apply(app, vec![LightAction::Color { color: rgb.into() }]);
             Ok(())
         })),
         Action::Brightness(percent) => light_level(|power, _| Some(absolute(power, percent))),
@@ -368,7 +383,7 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
         Action::Scene(id) => done(light(|app| {
             let scene = app.light.settings().scenes.into_iter().find(|s| s.id == id);
             let scene = scene.ok_or("Bu sahneyi bulamadım.")?;
-            app.apply(scene.actions);
+            journal::apply(app, scene.actions);
             Ok(())
         })),
         Action::Mode(mode) => done(light(|app| {
@@ -396,6 +411,9 @@ pub fn run(action: Action, reply: String, ticket: u64) -> Outcome {
             shell_open(target.open, nudge)
                 .map(|()| reply)
                 .map_err(|why| format!("Açılamadı: {why}"))
+        }),
+        Action::App(apps) => later(ticket, move || {
+            crate::apps::run(apps, ticket, |target| shell_open(target, nudge))
         }),
         Action::Site(url) => later(ticket, move || {
             shell_open(&url, nudge)
@@ -518,7 +536,7 @@ fn light(f: impl FnOnce(&App) -> Result<(), String>) -> Result<(), String> {
 fn light_level(to: impl FnOnce(Option<bool>, Option<u8>) -> Option<(bool, u8)>) -> Outcome {
     let mut percent = None;
     let result = light(|app| {
-        let state = &app.light.snapshot().light;
+        let state = journal::light_now(app);
         let Some((on, level)) = to(state.power, state.brightness) else {
             return Ok(());
         };
@@ -529,7 +547,7 @@ fn light_level(to: impl FnOnce(Option<bool>, Option<u8>) -> Option<(bool, u8)>) 
             actions.push(LightAction::Power { on: true });
         }
         actions.push(LightAction::Brightness { percent: level });
-        app.apply(actions);
+        journal::apply(app, actions);
         Ok(())
     });
     match (result, percent) {
@@ -604,23 +622,27 @@ fn may_cut_mic(
 
 /// Sets the volume to `to` of its current percent.
 fn volume(ticket: u64, to: impl Fn(i32) -> i32 + Send + 'static) -> Outcome {
+    let turn = Turn::new(to);
     later(ticket, move || {
         // Spotify playing on a phone or speaker is turned there; otherwise this computer.
         if spotify_on()
-            && let Ok(Some(percent)) = nyx_spotify::volume(&to)
+            && let Ok(Some(percent)) = nyx_spotify::volume(|now| turn.to(Dial::Spotify, now))
         {
+            turn.done(ticket, Dial::Spotify);
             return Ok(format!("Spotify sesi %{percent}."));
         }
-        island::volume::change(&to)
-            .map(|percent| format!("Ses %{percent}."))
-            .map_err(|why| format!("Ses değiştirilemedi: {why}"))
+        let percent = journal::set_dial(Dial::Volume, &|now| turn.to(Dial::Volume, now))?;
+        turn.done(ticket, Dial::Volume);
+        Ok(format!("Ses %{percent}."))
     })
 }
 
 /// Sets the screen's brightness to `to` of its current percent and shows it in the island's HUD.
 fn screen(ticket: u64, to: impl Fn(i32) -> i32 + Send + 'static) -> Outcome {
+    let turn = Turn::new(to);
     later(ticket, move || {
-        let (percent, reply) = crate::system::screen(&to)?;
+        let (percent, reply) = crate::system::screen(|now| turn.to(Dial::Screen, now))?;
+        turn.done(ticket, Dial::Screen);
         // Fails only while the app quits.
         let _ = slint::invoke_from_event_loop(move || island::brightness(percent));
         Ok(reply)
@@ -639,11 +661,19 @@ pub(crate) fn later(
             RUNNING.fetch_sub(1, Ordering::AcqRel);
         }
     }
+    #[cfg(all(test, feature = "fake-light"))]
+    if journal::tests::BUSY.get() {
+        return Outcome::Failed(BUSY.into());
+    }
     if RUNNING.fetch_add(1, Ordering::AcqRel) >= MAX_RUNNING {
         drop(Place);
-        return Outcome::Failed("Meşgulüm, birazdan dene.".into());
+        return Outcome::Failed(BUSY.into());
     }
     let place = Place;
+    #[cfg(all(test, feature = "fake-light"))]
+    let Some(job) = journal::tests::kept(ticket, job) else {
+        return Outcome::Running;
+    };
     if gate::pass("command").is_err() {
         return Outcome::Running;
     }
@@ -653,7 +683,10 @@ pub(crate) fn later(
             let _place = place;
             let result = job();
             // Fails only while the app quits.
-            let _ = slint::invoke_from_event_loop(move || crate::voice::finish(ticket, result));
+            let _ = slint::invoke_from_event_loop(move || {
+                journal::ended(ticket, &result);
+                crate::voice::finish(ticket, result);
+            });
         });
     match spawned {
         Ok(_) => Outcome::Running,
@@ -671,6 +704,7 @@ pub fn open_url(url: &str) -> Result<(), String> {
 /// Commands running on their own threads; a hung shell call cannot pile up more than this.
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
 const MAX_RUNNING: usize = 4;
+const BUSY: &str = "Meşgulüm, birazdan dene.";
 /// How long an opened program gets to show its window before Nyx stops looking for it.
 const FRONT_WAIT: Duration = Duration::from_secs(3);
 const FRONT_POLL: Duration = Duration::from_millis(100);

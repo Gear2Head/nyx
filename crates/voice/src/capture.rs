@@ -17,7 +17,7 @@ use windows::Win32::System::Com::{
     CoUninitialize,
 };
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
-use windows::core::{Error, PCWSTR, Result, implement};
+use windows::core::{Error, HRESULT, PCWSTR, Result, implement};
 
 use crate::resample::{Format, Resampler};
 use crate::{Event, Input, VoiceError};
@@ -241,6 +241,22 @@ impl Drop for Microphone {
     }
 }
 
+/// What the hub was last told of the microphone: a missing one is reported once, not on every
+/// retry, and its return once.
+#[derive(Default)]
+struct Told(Option<HRESULT>);
+
+impl Told {
+    fn failed(&mut self, error: Error) -> Option<Event> {
+        let news = self.0.replace(error.code()) != Some(error.code());
+        news.then(|| Event::Error(VoiceError::Audio(error)))
+    }
+
+    fn hears(&mut self) -> Option<Event> {
+        self.0.take().map(|_| Event::Microphone)
+    }
+}
+
 /// Feeds 16 kHz frames to `input` until `stop` is set, reopening the default microphone after errors.
 pub fn run(input: SyncSender<Input>, events: Sender<Event>, stop: Arc<Signal>) {
     let started = Com::init().and_then(|com| {
@@ -261,9 +277,9 @@ pub fn run(input: SyncSender<Input>, events: Sender<Event>, stop: Arc<Signal>) {
             stop.set();
         }
     };
-    let mut reported = None;
+    let mut told = Told::default();
     'reopen: loop {
-        let error = match Microphone::open(&devices).inspect(|_| reported = None) {
+        let error = match Microphone::open(&devices) {
             Ok(mut microphone) => loop {
                 match wait(&[&microphone.ready, &stop, &changed], RETRY) {
                     Ok(Some(1)) => return,
@@ -274,19 +290,43 @@ pub fn run(input: SyncSender<Input>, events: Sender<Event>, stop: Arc<Signal>) {
                 if let Err(error) = microphone.drain(&mut emit) {
                     break error;
                 }
+                // Only now: a device can open and fail at its first sound.
+                if let Some(news) = told.hears() {
+                    // A hub that is gone also ends this thread.
+                    let _ = events.send(news);
+                }
             },
             Err(error) => error,
         };
-        // A missing microphone is reported once, not on every retry.
-        if reported != Some(error.code()) {
-            reported = Some(error.code());
-            if events.send(Event::Error(VoiceError::Audio(error))).is_err() {
-                return;
-            }
+        if let Some(news) = told.failed(error)
+            && events.send(news).is_err()
+        {
+            return;
         }
         match wait(&[&stop, &changed], RETRY) {
             Ok(Some(0)) | Err(_) => return,
             Ok(_) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_microphone_that_goes_and_comes_back_is_told_once_each() {
+        let gone = || Error::from_hresult(AUDCLNT_E_UNSUPPORTED_FORMAT);
+        let mut told = Told::default();
+        assert!(told.hears().is_none(), "it was never gone");
+        assert!(matches!(
+            told.failed(gone()),
+            Some(Event::Error(VoiceError::Audio(_)))
+        ));
+        assert!(told.failed(gone()).is_none(), "the same on every retry");
+        assert!(told.failed(Error::empty()).is_some(), "another reason");
+        assert!(matches!(told.hears(), Some(Event::Microphone)));
+        assert!(told.hears().is_none());
+        assert!(told.failed(gone()).is_some(), "gone again");
     }
 }

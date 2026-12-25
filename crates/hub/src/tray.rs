@@ -37,10 +37,14 @@ const WM_ICON: u32 = WM_APP + 1;
 const WM_OPEN: u32 = WM_APP + 2;
 const ICON_ID: u32 = 1;
 const BAR_KEY: i32 = 1;
+/// The action wheel's hotkey.
+const RING_KEY: i32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Open,
+    /// The window of the coding agents.
+    Agents,
     Light,
     Game,
     Music,
@@ -117,6 +121,8 @@ impl Tray {
             let modifiers = MOD_WIN | MOD_ALT | MOD_NOREPEAT;
             let key = RegisterHotKey(Some(hwnd), BAR_KEY, modifiers, u32::from(VK_SPACE.0));
             bar::hotkey(key.is_ok());
+            // Win+Alt+X; one that another program holds only fails.
+            let _ = RegisterHotKey(Some(hwnd), RING_KEY, modifiers, u32::from(b'X'));
             Ok(Self(hwnd))
         }
     }
@@ -129,6 +135,7 @@ impl Drop for Tray {
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &data);
             let _ = UnregisterHotKey(Some(self.0), BAR_KEY);
+            let _ = UnregisterHotKey(Some(self.0), RING_KEY);
             let _ = DestroyWindow(self.0);
         }
     }
@@ -179,6 +186,7 @@ fn show_menu(hwnd: HWND, handlers: &Handlers) -> Option<Command> {
     let items = [
         (Some(Command::Open), "Aç", false),
         (None, "Nyx'e yaz", false),
+        (Some(Command::Agents), "Ajanlar", false),
         (Some(Command::Light), "Işık açık", checks.light),
         (Some(Command::Game), "Oyun tepkileri", checks.game),
         (Some(Command::Music), "Müzik ritmi", checks.music),
@@ -227,6 +235,10 @@ fn show_menu(hwnd: HWND, handlers: &Handlers) -> Option<Command> {
 extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if message == WM_HOTKEY && w.0 == BAR_KEY as usize {
         bar::toggle();
+        return LRESULT(0);
+    }
+    if message == WM_HOTKEY && w.0 == RING_KEY as usize {
+        crate::ring::toggle();
         return LRESULT(0);
     }
     let command = HANDLERS.get().and_then(|handlers| {

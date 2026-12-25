@@ -81,6 +81,8 @@ pub enum Event {
     },
     State(State),
     Error(VoiceError),
+    /// The microphone hears again after a [`VoiceError::Audio`] or [`VoiceError::MicSilent`].
+    Microphone,
 }
 
 #[derive(Debug, Clone)]
@@ -92,6 +94,8 @@ pub enum VoiceError {
     WakeWordUnknown(WakeWord),
     Grammar,
     Audio(windows::core::Error),
+    /// Nothing came from the microphone while a command was to be heard; the command is dropped.
+    MicSilent,
     Hotkey(HotkeyError),
     Download(String),
     Thread(String),
@@ -122,6 +126,7 @@ impl fmt::Display for VoiceError {
             }
             Self::Grammar => f.write_str("tanıyıcı kurulamadı"),
             Self::Audio(error) => write!(f, "mikrofon: {error}"),
+            Self::MicSilent => f.write_str("mikrofondan ses gelmiyor"),
             Self::Hotkey(error) => write!(f, "kısayol: {error}"),
             Self::Download(error) => write!(f, "model indirilemedi: {error}"),
             Self::Thread(error) => write!(f, "iş parçacığı başlatılamadı: {error}"),
