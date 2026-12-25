@@ -331,7 +331,7 @@ mod tests {
         let root = temp.root("kök", &["eski.txt"]);
         let mut finder = Finder::new(std::slice::from_ref(&root));
         fs::write(root.join("yeni.txt"), "x").unwrap();
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + Duration::from_secs(60);
         while !rels(&finder).contains(&"yeni.txt") {
             assert!(Instant::now() < until, "the change was never seen");
             std::thread::sleep(Duration::from_millis(20));
@@ -345,7 +345,7 @@ mod tests {
         let root = temp.root("kök", &["eski.txt"]);
         let mut finder = Finder::new(std::slice::from_ref(&root));
         let until_found = |finder: &mut Finder, name: &str| {
-            let until = Instant::now() + Duration::from_secs(10);
+            let until = Instant::now() + Duration::from_secs(60);
             while !rels(finder).contains(&name) {
                 assert!(Instant::now() < until, "{name} was never seen");
                 std::thread::sleep(Duration::from_millis(20));

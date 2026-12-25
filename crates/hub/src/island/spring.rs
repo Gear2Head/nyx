@@ -81,6 +81,14 @@ pub const HUD: Shape = Shape {
     radius: 17.0,
 };
 
+/// A countdown, a copy or a download on the closed island.
+pub const ACTIVITY: Shape = Shape {
+    width: 240.0,
+    height: 26.0,
+    shoulder: 7.0,
+    radius: 13.0,
+};
+
 pub const PANEL: Shape = Shape {
     width: 840.0,
     height: 136.0,

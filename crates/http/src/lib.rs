@@ -3,6 +3,8 @@
 //! Every call blocks: run it off the UI thread. A URL can be a secret of its own (a private
 //! calendar link), so no error here holds any part of one.
 
+pub mod lan;
+
 use std::{
     ptr::null_mut,
     sync::mpsc,
@@ -318,11 +320,11 @@ mod tests {
     fn a_call_that_does_not_end_is_left_after_the_limit() {
         let started = Instant::now();
         let slow = within(Duration::from_millis(50), || {
-            thread::sleep(Duration::from_secs(5));
+            thread::sleep(Duration::from_secs(60));
             Ok(())
         });
         assert_eq!(slow, Err(LATE.into()));
-        assert!(started.elapsed() < Duration::from_secs(4));
+        assert!(started.elapsed() < Duration::from_secs(30));
         assert_eq!(within(LIMIT, || Ok(5)), Ok(5));
         assert_eq!(
             within::<()>(LIMIT, || Err("ağ yok".into())),

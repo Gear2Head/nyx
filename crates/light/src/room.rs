@@ -572,7 +572,7 @@ mod tests {
             .expect("first picture");
         let start = Instant::now();
         drop(mirror);
-        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(start.elapsed() < RETRY_MAX);
         // Whether this machine lets the screen be read or not, no frame is too large.
         for (w, h) in std::iter::once(first).chain(shown.try_iter()).flatten() {
             assert!(w <= MIRROR_SIDE && h <= MIRROR_SIDE);

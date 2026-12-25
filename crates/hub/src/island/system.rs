@@ -41,17 +41,17 @@ pub struct Sampler {
     /// "C:", where Windows lives.
     drive: String,
     /// Open only while the panel is: the counters cost a little at every read.
-    gpu: Option<Gpu>,
+    gpu: Option<Counter>,
 }
 
-/// The GPU Engine utilization counters, every engine of every process.
-struct Gpu {
+/// One PDH counter with a value per instance, such as every GPU engine of every process.
+pub(super) struct Counter {
     query: PDH_HQUERY,
     counter: PDH_HCOUNTER,
 }
 
-impl Gpu {
-    fn open() -> Option<Self> {
+impl Counter {
+    pub(super) fn open(path: PCWSTR) -> Option<Self> {
         let mut query = PDH_HQUERY::default();
         // SAFETY: the handle is a live local and is closed on failure or in `drop`.
         unsafe {
@@ -63,7 +63,6 @@ impl Gpu {
                 query,
                 counter: PDH_HCOUNTER::default(),
             };
-            let path = w!("\\GPU Engine(*)\\Utilization Percentage");
             if PdhAddEnglishCounterW(query, path, 0, &mut gpu.counter) != 0 {
                 return None;
             }
@@ -75,6 +74,12 @@ impl Gpu {
 
     /// The busiest engine's load in percent since the last read.
     fn load(&mut self) -> Option<f32> {
+        self.values()
+            .and_then(|values| gpu_load(values.into_iter()))
+    }
+
+    /// Each instance's name and value now.
+    pub(super) fn values(&mut self) -> Option<Vec<(String, f64)>> {
         // SAFETY: the query and counter are open; the buffer is sized as PDH asks, in whole items.
         unsafe {
             if PdhCollectQueryData(self.query) != 0 {
@@ -115,13 +120,14 @@ impl Gpu {
                 .filter_map(|item| {
                     let name = item.szName.to_string().ok()?;
                     Some((name, item.FmtValue.Anonymous.doubleValue))
-                });
-            gpu_load(values)
+                })
+                .collect();
+            Some(values)
         }
     }
 }
 
-impl Drop for Gpu {
+impl Drop for Counter {
     fn drop(&mut self) {
         // SAFETY: the query was opened in `open`; closing it frees its counters.
         unsafe { PdhCloseQuery(self.query) };
@@ -179,7 +185,7 @@ impl Sampler {
         let total = self.system.total_memory();
         Sample {
             cpu,
-            gpu: self.gpu.as_mut().and_then(Gpu::load),
+            gpu: self.gpu.as_mut().and_then(Counter::load),
             ghz: (mhz > 0).then(|| mhz as f32 / 1000.0),
             ram: (total > 0).then(|| (self.system.used_memory(), total)),
             disk: self.disk(),
@@ -208,7 +214,7 @@ impl Sampler {
         self.system
             .refresh_cpu_specifics(CpuRefreshKind::nothing().with_usage());
         self.cpu_started = true;
-        self.gpu = Gpu::open();
+        self.gpu = Counter::open(w!("\\GPU Engine(*)\\Utilization Percentage"));
     }
 
     /// The next opening starts the processor count anew.

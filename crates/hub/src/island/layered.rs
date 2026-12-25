@@ -47,9 +47,10 @@ use windows::{
                 PostMessageW, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE,
                 SetWindowDisplayAffinity, SetWindowLongPtrW, ShowWindow, ULW_ALPHA,
                 UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE,
-                WDA_NONE, WM_APP, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-                WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED,
-                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+                WDA_NONE, WM_APP, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
+                WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
+                WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
@@ -114,6 +115,15 @@ pub enum Event {
     Display,
     /// What the island shows changed since the screen reader was told.
     Tell,
+    /// The wheel turned over the island, by raw delta, up positive; `control` with Ctrl held.
+    Wheel {
+        delta: i32,
+        control: bool,
+        x: f32,
+        y: f32,
+    },
+    /// The middle button was clicked.
+    Middle,
 }
 
 /// The bitmap's size in physical pixels, for a scale, never above [`MAX_BOX`] at [`MAX_SCALE`].
@@ -499,6 +509,10 @@ impl Layered {
         }
     }
 
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
     /// Whether Win+Alt+I was free to take.
     pub fn has_toggle_key(&self) -> bool {
         self.toggle_key
@@ -618,6 +632,15 @@ impl Layered {
     /// The bitmap's width in DIP.
     pub fn width(&self) -> f32 {
         self.size.0 as f32 / self.scale
+    }
+
+    /// Hands a turn of the wheel to what is under it, such as a mixer row.
+    pub fn scroll(&self, x: f32, y: f32, delta: i32) {
+        self.window.dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(x, y),
+            delta_x: 0.0,
+            delta_y: delta as f32 / 2.0,
+        });
     }
 
     /// Runs frames while something moves, and stops them.
@@ -804,6 +827,25 @@ impl Layered {
                 if message == WM_LBUTTONUP {
                     self.release();
                 }
+            }
+            WM_MBUTTONUP => {
+                (self.events)(Event::Middle);
+            }
+            // Its position is the screen's, not the window's.
+            WM_MOUSEWHEEL => {
+                let delta = i32::from((wparam.0 >> 16) as u16 as i16);
+                // MK_CONTROL.
+                let control = wparam.0 & 0x0008 != 0;
+                let (left, top) = self.origin.get();
+                let px = i32::from(lparam.0 as u16 as i16) - left;
+                let py = i32::from((lparam.0 >> 16) as u16 as i16) - top;
+                let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+                (self.events)(Event::Wheel {
+                    delta,
+                    control,
+                    x,
+                    y,
+                });
             }
             // Another window took the pointer, or the system cancels the press.
             WM_CAPTURECHANGED => {

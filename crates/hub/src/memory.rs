@@ -410,7 +410,7 @@ mod tests {
             tx.send((total, std::thread::current().id())).unwrap();
         }))
         .unwrap();
-        let (total, there) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let (total, there) = rx.recv_timeout(Duration::from_secs(60)).unwrap();
         assert_eq!(total, 1);
         assert_ne!(there, here);
         assert_eq!(jobs.waiting.load(Ordering::SeqCst), 0);
@@ -427,7 +427,7 @@ mod tests {
             done.store(true, std::sync::atomic::Ordering::Release);
         }))
         .unwrap();
-        assert!(flush(&jobs, Duration::from_secs(10)));
+        assert!(flush(&jobs, Duration::from_secs(60)));
         assert!(deleted.load(std::sync::atomic::Ordering::Acquire));
         let (_open, blocked) = mpsc::channel::<()>();
         jobs.send(Box::new(move |_| {

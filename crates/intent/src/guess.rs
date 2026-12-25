@@ -6,7 +6,7 @@ use std::{collections::HashMap, iter, sync::PoisonError};
 
 use crate::{
     Intents, MAX_INPUT, Match, REPAIRABLE, Slot, slots,
-    sound::{Heard, NAMES, sounds},
+    sound::{Cut, Heard, NAMES, same_word, sounds},
     text,
 };
 
@@ -77,6 +77,16 @@ const OPPOSITES: &[(&[&str], &[&str])] = &[
     (&["baslat"], &["media.pause", "mode.off"]),
     (&["sonraki", "siradaki"], &["media.prev"]),
     (&["onceki"], &["media.next"]),
+    (
+        &["sus", "sustur"],
+        &[
+            "media.play",
+            "mode.music",
+            "spotify.play",
+            "spotify.playlist",
+            "volume.up",
+        ],
+    ),
     (
         &["ses", "sesi"],
         &[
@@ -166,6 +176,8 @@ impl Form {
 /// What was heard, as far as candidates need it.
 struct Said {
     sounds: Vec<char>,
+    /// The sounds of each word that is no filler.
+    each: Vec<Vec<char>>,
     /// Words that are no filler.
     words: usize,
     color: Option<[u8; 3]>,
@@ -184,6 +196,33 @@ fn form(sentence: &str) -> Vec<char> {
         .map(String::as_str)
         .collect();
     sounds(&kept)
+}
+
+/// The sounds of each word of `sentence` that is no filler.
+fn word_forms(sentence: &str) -> Vec<Vec<char>> {
+    text::words(sentence, false)
+        .iter()
+        .filter(|w| !text::key_token(w).is_empty())
+        .map(|w| sounds(w))
+        .collect()
+}
+
+/// Whether the two sentences are the same word for word, but for slips and what was cut off at
+/// either end. A whole order the table does not know ("oyunu kapat") is none of its own with a
+/// word more or another one ("senkronizasyonu kapat").
+fn word_for_word(heard: &[Vec<char>], said: &[Vec<char>]) -> bool {
+    let last = heard.len().saturating_sub(1);
+    let cut = |at: usize| match at {
+        0 => Cut::Start,
+        _ if at == last => Cut::End,
+        _ => Cut::No,
+    };
+    heard.len() == said.len()
+        && heard
+            .iter()
+            .zip(said)
+            .enumerate()
+            .all(|(at, (heard, said))| same_word(heard, said, cut(at)))
 }
 
 fn guessable(intent: &str) -> bool {
@@ -225,7 +264,7 @@ impl Intents {
             .map(|(sentence, runs)| (text::normalize(sentence), *runs))
             .collect();
         let mut near: Vec<(f32, f32, String, Option<&str>)> = Vec::new();
-        let (words, against) = (said.words, said.against);
+        let (words, each, against) = (said.words, said.each, said.against);
         let mut heard = Heard::new(said.sounds);
         let h = heard.len();
         let mut weigh = |heard: &mut Heard,
@@ -331,11 +370,12 @@ impl Intents {
                 continue;
             }
             found.score = 1.0 - far;
+            // A lone noun names no command.
+            let strong = far <= STRONG && words > 1 && word_for_word(&each, &word_forms(&sentence));
             out.push(Guess {
                 found,
                 text: sentence,
-                // A lone noun names no command.
-                strong: far <= STRONG && words > 1,
+                strong,
             });
             if out.len() == MAX_GUESSES {
                 break;
@@ -375,7 +415,7 @@ impl Intents {
     }
 
     /// A "not" in `input`, also one cut short ("kapatm").
-    fn forbids(&self, input: &str) -> bool {
+    pub fn forbids(&self, input: &str) -> bool {
         if input.len() > MAX_INPUT {
             return true;
         }
@@ -451,6 +491,7 @@ impl Intents {
         Some(Said {
             against: against(input),
             sounds,
+            each: word_forms(input),
             words: keys.len(),
             color,
             level,

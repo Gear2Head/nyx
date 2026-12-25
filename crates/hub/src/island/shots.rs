@@ -80,6 +80,19 @@ fn outline(s: Shape) -> (f32, f32) {
 }
 
 impl Rig {
+    fn new(out: PathBuf) -> Self {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Offscreen(screen.clone()))).unwrap();
+        let rig = Self {
+            screen,
+            window: IslandWindow::new().unwrap(),
+            out,
+        };
+        rig.window.show().unwrap();
+        fill(&rig.island(), true);
+        rig
+    }
+
     fn island(&self) -> Island<'_> {
         self.window.global::<Island>()
     }
@@ -244,20 +257,43 @@ fn fill(i: &Island<'_>, media: bool) {
 }
 
 #[test]
+fn her_voice_shows_on_the_face_over_any_mood_and_the_mood_comes_back() {
+    let rig = Rig::new(PathBuf::new());
+    rig.window.global::<Theme>().set_calm(true);
+    // The pill's face, left of its line, and the panel's, above it.
+    let face = |shape: Shape, view, area: [usize; 4], nyx, talking| {
+        rig.shape(shape, view);
+        let i = rig.island();
+        i.set_nyx(nyx);
+        i.set_listening(nyx == NyxState::Listening);
+        i.set_talking(talking);
+        i.set_voice(if talking { 0.8 } else { 0.0 });
+        let (w, h) = outline(shape);
+        let (width, _, px) = rig.render(w, h, 1.0);
+        let [x, y, w, h] = area;
+        let x = x + ((width as f32 - shape.width) / 2.0) as usize;
+        let rows = (y..y + h).flat_map(|y| &px[y * width as usize + x..][..w]);
+        rows.map(|p| [p.r, p.g, p.b, p.a]).collect::<Vec<_>>()
+    };
+    for (shape, view, area) in [(VOICE, 5, [4, 0, 40, 34]), (PANEL, 3, [336, 0, 168, 92])] {
+        let face = |nyx, talking| face(shape, view, area, nyx, talking);
+        let speaks = face(NyxState::Speaking, true);
+        for mood in [NyxState::Happy, NyxState::Error, NyxState::Listening] {
+            let before = face(mood, false);
+            assert!(before != speaks, "{view} {mood:?}");
+            assert!(face(mood, true) == speaks, "{view} {mood:?} speaks");
+            assert!(face(mood, false) == before, "{view} {mood:?} again");
+        }
+    }
+}
+
+#[test]
 fn island_shots() {
     let Some(out) = std::env::var_os("ISLAND_SHOTS").map(PathBuf::from) else {
         return;
     };
     std::fs::create_dir_all(&out).unwrap();
-    let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Offscreen(screen.clone()))).unwrap();
-    let rig = Rig {
-        screen,
-        window: IslandWindow::new().unwrap(),
-        out,
-    };
-    rig.window.show().unwrap();
-    fill(&rig.island(), true);
+    let rig = Rig::new(out);
 
     for (name, shape, view) in [
         ("notch-idle", NOTCH, 0),
@@ -288,6 +324,7 @@ fn island_shots() {
         ("listening", NyxState::Listening, "Dinliyorum…"),
         ("thinking", NyxState::Thinking, "Düşünüyorum…"),
         ("happy", NyxState::Happy, "Işıklar açıldı."),
+        ("talking", NyxState::Happy, "Işıklar açıldı."),
         (
             "error",
             NyxState::Error,
@@ -315,6 +352,8 @@ fn island_shots() {
             line.into()
         });
         i.set_tick(40);
+        i.set_talking(name == "talking");
+        i.set_voice(if name == "talking" { 0.8 } else { 0.0 });
         rig.pill(&format!("voice-pill-{name}"));
         rig.shape(PANEL, 3);
         rig.both(&format!("voice-panel-{name}"), pw, ph);

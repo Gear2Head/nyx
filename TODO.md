@@ -24,6 +24,8 @@ Last updated: 2026-12-20. `main` passes all checks: fmt, clippy `-D warnings`, `
 - Lantern: no strobe prompt (the user's choice); the flash limiter still applies to the software strobes.
 
 ## Open
+- [ ] **Coding agents** (`crates/bridge`, tray "Ajanlar"): live test with Claude Code on Windows (connect, approve, deny, a question, Nyx closed, the status line quota, disconnect); needs a Claude Code new enough for hook `args`. Multi-select questions and plans stay in the terminal.
+- [ ] **Live tests** of the everyday commands (`crates/handy`): listing and joining saved Wi-Fi networks (also with location access off), connecting a paired Bluetooth headset and speaker, screen time over a day with a lock and a film, the rain warning on a rainy day, a screenshot on a second monitor.
 - [ ] **Live tests** on the real desktop:
   - a real "Nyx" still wakes her and chatter does not; Vosk sometimes hears Kubra for Nyx;
   - the microphone bars, TTS mouth sync, mate drag;
@@ -41,6 +43,10 @@ Last updated: 2026-12-20. `main` passes all checks: fmt, clippy `-D warnings`, `
   - a timer's result is spoken even while Nyx listens;
   - the Bluetooth "yeniden söyle" warning is logged as a rule command that ran;
   - Nyxfall's Start menu shortcuts may point at shell launchers (MSYS2, ssh, git); the approval shows the shortcut name, not its target.
+- [ ] **Live tests of the island extras** (never run): wheel and middle click on the closed island; the activity pill with a timer, an Explorer copy and a browser download; microphone/camera dots; a Bluetooth headset's battery on connect; the model list's RAM/VRAM and "Boşalt"; the weather scene.
+- [ ] **Live tests of the media band** (never run): a real LRCLIB answer for a Spotify song, word highlighting, the local translation, picking among two players, switching the output device (it goes through the undocumented `IPolicyConfig`).
+- [ ] **Live tests of the file band** (never run): dragging files onto the closed and open island and the drop zones; shelf, image conversion, zip, copy path; finding text on the screen; reading a QR code; LocalSend to a phone (discovery, PIN, progress; Windows Firewall may ask once).
+- [ ] **Live tests of the action wheel** (never run): Win+Alt+X on the desktop and over a borderless game; each slot; Esc and keys 1-8; focus going back to the game; exclusive full screen will minimise.
 - [ ] Benchmarks.
 
 ## Waiting for the user

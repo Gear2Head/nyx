@@ -1,10 +1,16 @@
 mod controller;
+mod idle;
+mod look;
+mod roam;
 mod sheet;
 #[cfg(test)]
 mod shots;
 mod state;
 
 pub use controller::{Animator, Frame, LEVEL_LEN, MIN_LEVEL_STEP};
+pub use idle::{Around, Idler, Scene};
+pub use look::{Look, dress};
+pub use roam::{Area, Body, Ledge, Trail, ledges};
 pub use sheet::{Strip, Tier, strip};
 pub use state::{Anchors, Clip, MAX_MS, Manifest, ManifestError, MateState, Overlay};
 
@@ -92,7 +98,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(files.len(), 11);
+        assert_eq!(files.len(), 14);
         for path in files {
             let text = std::fs::read_to_string(&path).unwrap();
             assert!(!has_comment(&text), "{}", path.display());

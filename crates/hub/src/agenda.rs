@@ -1207,6 +1207,8 @@ fn tell() {
         let waits = held.wait.is_some_and(|until| Instant::now() < until);
         let busy = waits
             || voice::approving()
+            // However long it takes, or the reminder would be written down.
+            || voice::dictating()
             || voice::song::searching()
             || held.busy.is_some_and(|at| at.elapsed() < BUSY_MAX);
         // The computer may have slept, or she was busy, since the store gave them.

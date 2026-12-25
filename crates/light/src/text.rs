@@ -25,6 +25,23 @@ pub const STYLES: [(GradientStyle, &str); 13] = [
     (GradientStyle::Twinkle, "Pırıltı"),
 ];
 
+/// What the animation at `index` of the Light page is called.
+pub fn style_name(index: i32) -> Option<&'static str> {
+    let index = usize::try_from(index).ok()?;
+    STYLES.get(index).map(|(_, name)| *name)
+}
+
+/// The animation after the one at `index`. One that flashes is left out, because whoever goes
+/// through them all did not ask for it.
+pub fn next_style(index: i32) -> i32 {
+    let count = STYLES.len() as i32;
+    let after = (1..=count).map(|by| (index + by).rem_euclid(count));
+    after
+        .into_iter()
+        .find(|&next| STYLES[next as usize].0 != GradientStyle::Strobe)
+        .unwrap_or(0)
+}
+
 /// In the order of the Game page: name and one-line description.
 pub const REACTIONS: [(Reaction, &str, &str); 13] = [
     (

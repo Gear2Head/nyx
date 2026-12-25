@@ -58,16 +58,26 @@ pub enum Script {
     Stop,
 }
 
+/// Without it PowerShell writes in the console's old code page, and "ş" or "ğ" come out broken.
+macro_rules! utf8 {
+    ($script:literal) => {
+        concat!(
+            "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); ",
+            $script
+        )
+    };
+}
+
 impl Script {
     fn text(self) -> &'static str {
         match self {
-            Self::Processes => {
+            Self::Processes => utf8!(
                 "Get-Process | Sort-Object -Property WorkingSet64 -Descending | Select-Object -First 5 | ForEach-Object { $_.ProcessName + ' ' + [int]($_.WorkingSet64 / 1MB) + ' MB' }"
-            }
-            Self::List => {
+            ),
+            Self::List => utf8!(
                 "Get-ChildItem -LiteralPath $env:NYX_KUBRA_VALUE -Force | Select-Object -First 30 | ForEach-Object { $_.Name }"
-            }
-            Self::Stop => "Stop-Process -Name $env:NYX_KUBRA_VALUE -ErrorAction Stop",
+            ),
+            Self::Stop => utf8!("Stop-Process -Name $env:NYX_KUBRA_VALUE -ErrorAction Stop"),
         }
     }
 }
@@ -520,12 +530,14 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("b'; echo hacked; '.txt"), b"x").unwrap();
+        fs::write(dir.join("çığ şöülen İ.txt"), b"x").unwrap();
         let output = powershell(Script::List, Some(dir.as_os_str()))
             .output()
             .unwrap();
         let out = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success(), "{output:?}");
-        assert_eq!(out.trim(), "b'; echo hacked; '.txt");
+        let names: Vec<&str> = out.lines().map(str::trim).collect();
+        assert_eq!(names, ["b'; echo hacked; '.txt", "çığ şöülen İ.txt"]);
         let _ = fs::remove_dir_all(&dir);
     }
 

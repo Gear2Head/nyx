@@ -1,0 +1,508 @@
+import { Theme, Body, Note, Line } from "theme.slint";
+import { Btn, Toggle, NavItem, FocusRing, Focusable, Press, Page } from "controls.slint";
+import { Shell, StripState, Light } from "state.slint";
+import { Hub } from "hubstate.slint";
+import { Home, Turn } from "homestate.slint";
+import { NyxState } from "island.slint";
+import { Check, CheckRow, Sign } from "check.slint";
+import { Glyph } from "bar.slint";
+import { ColorPart, ScenePart, StylePart, FirmwarePart } from "light.slint";
+import { MusicPage } from "music.slint";
+import { GamePage } from "game.slint";
+import { PlanPage } from "plan.slint";
+import { DevicePage } from "device.slint";
+import { RoomPage } from "room.slint";
+import { PageBody, Empty, VoicePart, SpeakPart, TalkPart, SongPart, CloudPart, AccountsPart, SitesPart, FoldersPart, RoutinesPart, ToolsPart, WeatherPart, CalendarPart, MemoryPart, LogPart, SpotifyPart } from "pages.slint";
+import { Icon, Mono, IconBtn, Transport, Cover, Seek, Fill, Cells, Row, Face, Ask, Try, Told, Effects, Styles, Link } from "kit.slint";
+
+// Gelişmiş: the hub as it was, set larger and quieter, with the light hanging from its top edge.
+
+component Head inherits Text {
+    color: Theme.text;
+    font-size: 40px;
+    font-weight: 600;
+    letter-spacing: -1.4px;
+    vertical-alignment: center;
+    accessible-role: text;
+    accessible-label: self.text;
+}
+
+component Nav {
+    in property <string> text;
+    in property <int> index;
+    in property <int> wrong;
+    private property <bool> here: Hub.page == root.index;
+    callback go();
+    height: 40px;
+    accessible-role: tab;
+    accessible-label: root.text + (root.wrong > 0 ? ", " + root.wrong + " sorun" : "");
+    accessible-item-selectable: true;
+    accessible-item-selected: root.here;
+    accessible-item-index: root.index;
+    accessible-item-count: 8;
+    accessible-action-default => { root.go(); }
+    Rectangle {
+        x: 12px;
+        width: parent.width - 24px;
+        border-radius: 8px;
+        background: root.here ? Theme.text : touch.has-hover ? Theme.hover : transparent;
+        Body {
+            x: 12px;
+            width: parent.width - 48px;
+            height: 100%;
+            text: root.text;
+            font-size: 15px;
+            color: root.here ? Theme.window : touch.has-hover ? Theme.text : Theme.quiet;
+        }
+        if root.wrong > 0: Mono {
+            x: parent.width - self.width - 12px;
+            height: 100%;
+            text: root.wrong;
+            color: root.here ? Theme.window : Icon.broken;
+        }
+        FocusRing { shown: focus.ring; }
+    }
+    touch := Press { taken => { focus.focus(); } clicked => { root.go(); } }
+    focus := Focusable {
+        scrolls: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.go(); return accept; }
+            reject
+        }
+    }
+}
+
+// One of the first two things that are wrong, with what mends it.
+component Trouble {
+    in property <CheckRow> what;
+    in property <int> index;
+    height: 48px;
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout { alignment: center; Glyph { commands: root.what.state == 2 ? Icon.close : "M10 3 L18 16.8 L2 16.8 Z M10 8 L10 11.8 M10 14.3 L10 14.4"; ink: root.what.state == 2 ? Icon.broken : Icon.care; } }
+        Body { text: root.what.name; font-weight: 600; }
+        Body { horizontal-stretch: 1; min-width: 0px; text: root.what.line; color: Theme.quiet; font-size: 13px; wrap: word-wrap; overflow: elide; }
+        if root.what.action != "": VerticalLayout {
+            alignment: center;
+            Btn { text: root.what.action; label: root.what.name + ": " + root.what.action; clicked => { Check.act(root.index); } }
+        }
+    }
+}
+
+component Spoken {
+    in property <Turn> turn;
+    height: 36px;
+    accessible-role: list-item;
+    accessible-label: root.turn.time + ", " + root.turn.said + ". " + root.turn.answer;
+    Line { y: 0; }
+    HorizontalLayout {
+        spacing: 16px;
+        Mono { width: 48px; text: root.turn.time; color: Theme.quiet; }
+        Body { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: root.turn.said; overflow: elide; }
+        Body { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; text: root.turn.answer; color: root.turn.state == 1 ? Icon.broken : Theme.quiet; overflow: elide; }
+    }
+}
+
+component Chip {
+    in property <string> name;
+    in property <[color]> colors;
+    in property <bool> on;
+    callback clicked();
+    height: 36px;
+    min-width: content.preferred-width;
+    horizontal-stretch: 0;
+    accessible-role: button;
+    accessible-label: root.name + " sahnesini uygula";
+    accessible-action-default => { root.clicked(); }
+    FocusRing { shown: focus.ring; }
+    Rectangle {
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: root.on ? Theme.text : Theme.edge;
+        background: root.on ? Theme.text : touch.has-hover ? Theme.hover : transparent;
+        content := HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 12px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    spacing: 2px;
+                    for c[i] in root.colors: Rectangle { visible: i < 4; width: i < 4 ? 6px : 0px; height: 16px; border-radius: 1px; background: c; }
+                }
+            }
+            Body { text: root.name; color: root.on ? Theme.window : Theme.text; }
+        }
+    }
+    touch := Press { taken => { focus.focus(); } clicked => { root.clicked(); } }
+    focus := Focusable {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.clicked(); return accept; }
+            reject
+        }
+    }
+}
+
+component Now {
+    in property <length> cover: 216px;
+    HorizontalLayout {
+        spacing: root.cover < 200px ? 20px : 32px;
+        VerticalLayout { alignment: center; Cover { width: root.cover; height: root.cover; } }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 16px;
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: !Hub.island ? "Dinamik ada kapalı" : Hub.media-failed ? "Medya okunamıyor" : Hub.media ? Hub.title : "Bir şey çalmıyor";
+                    font-size: root.cover < 200px ? 22px : 28px;
+                    font-weight: 600;
+                    letter-spacing: -0.8px;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                    max-height: 76px;
+                    overflow: elide;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                }
+                Body { text: !Hub.island ? "Müziği ve sesi ada okur." : Hub.media ? Hub.artist : ""; color: Theme.quiet; overflow: elide; min-width: 0px; }
+            }
+            if !Hub.island: HorizontalLayout { Btn { text: "Adayı aç"; label: "Dinamik adayı aç"; clicked => { Hub.set-island(true); } } Rectangle { horizontal-stretch: 1; } }
+            if Hub.media: Transport { }
+            if Hub.media: Seek { }
+            if Hub.island: Fill { label: "Ses düzeyi"; known: Hub.volume >= 0; value: max(0, Hub.volume); moved(v) => { Hub.set-volume(v); } }
+        }
+    }
+}
+
+component Start {
+    private property <int> first: Check.first;
+    private property <int> second: Check.second;
+    private property <bool> low: root.height < 620px;
+    callback go(int);
+    VerticalLayout {
+        padding: 40px;
+        padding-top: root.low ? 32px : 44px;
+        padding-right: min(56px, root.width / 18);
+        padding-bottom: root.low ? 16px : 24px;
+        HorizontalLayout {
+            height: root.first < 0 ? 0px : 48px;
+            visible: root.first >= 0;
+            spacing: 40px;
+            if root.first >= 0: Trouble { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; what: Check.rows[root.first]; index: root.first; }
+            if root.second >= 0 && root.second != root.first: Trouble { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; what: Check.rows[root.second]; index: root.second; }
+        }
+        if root.first >= 0: Rectangle { height: 8px; }
+        if root.first >= 0: Line { }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            VerticalLayout {
+                width: (root.width - 40px - min(56px, root.width / 18)) * (root.width > 1000px ? 57% : 53%);
+                padding-right: root.width > 1000px ? 40px : 24px;
+                Now { cover: root.width > 1200px ? 280px : root.width > 1000px ? 216px : 112px; }
+            }
+            Rectangle { width: 1px; background: Theme.line; }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+                min-width: 0px;
+                padding-left: root.width > 1000px ? 40px : 24px;
+                alignment: center;
+                spacing: root.low ? 8px : 16px;
+                HorizontalLayout {
+                    spacing: root.low ? 20px : 32px;
+                    padding-left: 16px;
+                    padding-right: 8px;
+                    VerticalLayout { alignment: center; Face { size: 56px; } }
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        height: 72px;
+                        text: Home.nyx != NyxState.idle && Home.line != "" ? Home.line : !Hub.voice ? "Yaz, yapayım." : "\"Nyx\" de ya da kısayolu basılı tut.";
+                        font-size: root.low ? 20px : 24px;
+                        font-weight: 600;
+                        letter-spacing: -0.6px;
+                        color: Home.nyx == NyxState.error ? Icon.broken : Theme.text;
+                        wrap: word-wrap;
+                        overflow: elide;
+                        vertical-alignment: center;
+                        accessible-role: text;
+                        accessible-label: self.text;
+                    }
+                }
+                ask := Ask { }
+                if Home.refused != "": Note { text: Home.refused; color: Icon.broken; }
+                HorizontalLayout {
+                    height: Home.turns.length > 2 && root.low ? 0px : 28px;
+                    visible: self.height > 0px;
+                    spacing: 16px;
+                    alignment: start;
+                    for text in ["Işığı mavi yap", "Bugün ne var?", "Bu şarkı ne?"]: Try { text: text; chosen => { Home.say(text); } }
+                }
+                VerticalLayout {
+                    accessible-role: list;
+                    accessible-label: "Son komutlar";
+                    // The newest first.
+                    for i in min(root.low ? 2 : root.height > 800px ? 7 : 4, Home.turns.length): Spoken { turn: Home.turns[Home.turns.length - 1 - i]; }
+                }
+            }
+        }
+        Line { }
+        Rectangle { height: root.low ? 12px : 24px; }
+        HorizontalLayout {
+            height: 40px;
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                min-width: 80px;
+                text: Hub.light-busy ? "Işık Lantern'de açık" : Light.style-running ? Styles.names[Light.style] : Hub.light-ready ? "Işık" : Hub.light-connecting ? "Bağlanıyor" : "Işık bağlı değil";
+                font-size: 26px;
+                font-weight: 600;
+                letter-spacing: -0.8px;
+                color: Theme.text;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            VerticalLayout {
+                alignment: center;
+                visible: Hub.light-ready;
+                HorizontalLayout {
+                    spacing: 8px;
+                    for scene[i] in Light.scenes: Chip {
+                        private property <int> most: max(1, floor((root.width - 420px) / 118px));
+                        visible: i < min(5, self.most);
+                        width: self.visible ? self.min-width : 0px;
+                        name: scene.name;
+                        colors: scene.colors;
+                        on: scene.active;
+                        clicked => { Light.apply-scene(scene.id); }
+                    }
+                }
+            }
+            if !Hub.light-ready: VerticalLayout { alignment: center; Link { } }
+            Text { width: 72px; text: Shell.brightness-known ? "%" + round(Shell.brightness) : ""; font-size: 26px; horizontal-alignment: right; vertical-alignment: center; color: Theme.text; }
+            Rectangle { width: 8px; }
+            VerticalLayout { alignment: center; Toggle { label: "Işık"; checked: Hub.light-on && Hub.light-ready; enabled: Hub.light-ready; toggled(on) => { Shell.set-power(on); } } }
+        }
+        Rectangle { height: root.low ? 8px : 16px; }
+        Cells { height: root.low ? 32px : 48px; }
+    }
+}
+
+component LightPlus {
+    callback go(int);
+    function to(page: int) { Shell.page = page; Shell.page-changed(); }
+    VerticalLayout {
+        padding-top: 40px;
+        HorizontalLayout {
+            padding-left: 40px;
+            padding-right: 40px;
+            height: 56px;
+            spacing: 24px;
+            Head { horizontal-stretch: 1; min-width: 0px; overflow: elide; text: Shell.page != 0 ? ["Işık", "Müzik", "Oyun", "Zamanlama", "Cihaz", "Oda"][Shell.page] : Light.style-running ? Styles.names[Light.style] : "Işık"; }
+            VerticalLayout { alignment: center; Link { } }
+            VerticalLayout { alignment: center; Cells { width: 280px; height: 32px; pitch: 10px; cell: 6px; } }
+            Text { width: 64px; text: Shell.brightness-known ? "%" + round(Shell.brightness) : ""; font-size: 24px; color: Theme.text; horizontal-alignment: right; vertical-alignment: center; }
+            VerticalLayout { alignment: center; Toggle { label: "Işık"; checked: Shell.power-on; enabled: Shell.power-known; toggled(on) => { Shell.set-power(on); } } }
+        }
+        HorizontalLayout {
+            padding-left: 28px;
+            height: 48px;
+            spacing: 4px;
+            alignment: start;
+            for name[i] in ["Işık", "Müzik", "Oyun", "Zamanlama", "Cihaz ve ayarlar", "Oda"]: VerticalLayout {
+                alignment: center;
+                Btn { plain: Shell.page != i; primary: Shell.page == i; scrolls: false; text: name; label: name + (Shell.page == i ? ", açık" : ""); clicked => { root.to(i); } }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            if Shell.page == 0: page := Page {
+                x: 16px;
+                y: 0;
+                width: parent.width - 16px;
+                height: 100%;
+                Effects { columns: page.wide ? 5 : 4; gap: 8px; tall: 44px; }
+                Rectangle { height: 8px; }
+                ColorPart { inner: page.inner; wide: page.wide; }
+                ScenePart { inner: page.inner; wide: page.wide; }
+                StylePart { inner: page.inner; wide: page.wide; }
+                FirmwarePart { inner: page.inner; wide: page.wide; }
+            }
+            if Shell.page == 1: MusicPage { x: 16px; y: 0; width: parent.width - 16px; height: 100%; }
+            if Shell.page == 2: GamePage { x: 16px; y: 0; width: parent.width - 16px; height: 100%; }
+            if Shell.page == 3: PlanPage { x: 16px; y: 0; width: parent.width - 16px; height: 100%; }
+            if Shell.page == 4: DevicePage { x: 16px; y: 0; width: parent.width - 16px; height: 100%; }
+            if Shell.page == 5: RoomPage { x: 16px; y: 0; width: parent.width - 16px; height: 100%; }
+        }
+    }
+}
+
+component MediaPlus {
+    private property <length> cover: min(400px, max(200px, min(root.width * 0.4 - 40px, root.height - 260px)));
+    HorizontalLayout {
+        VerticalLayout {
+            width: root.cover + 80px;
+            padding: 40px;
+            padding-top: 44px;
+            alignment: start;
+            spacing: 16px;
+            Cover { height: root.cover; }
+            Text {
+                text: !Hub.island ? "Dinamik ada kapalı" : Hub.media-failed ? "Medya okunamıyor" : Hub.media ? Hub.title : "Bir şey çalmıyor";
+                font-size: 28px;
+                font-weight: 600;
+                letter-spacing: -0.8px;
+                color: Theme.text;
+                overflow: elide;
+                accessible-role: text;
+                accessible-label: self.text;
+            }
+            if Hub.media: Body { text: Hub.artist; color: Theme.quiet; overflow: elide; }
+            if !Hub.island: HorizontalLayout { Btn { text: "Adayı aç"; label: "Dinamik adayı aç"; clicked => { Hub.set-island(true); } } Rectangle { horizontal-stretch: 1; } }
+            if Hub.media: Transport { }
+            if Hub.media: Seek { }
+        }
+        Page {
+            horizontal-stretch: 1;
+            Rectangle { height: 16px; }
+            Text { text: "Ses"; font-size: 20px; font-weight: 600; color: Theme.text; }
+            Fill { label: "Ses düzeyi"; height: 56px; known: Hub.volume >= 0; value: max(0, Hub.volume); moved(v) => { Hub.set-volume(v); } }
+            if Hub.island && Hub.volume < 0: Note { text: "Ses düzeyi okunamıyor; hoparlör takılı mı bak."; }
+            if Hub.island && Hub.apps.length == 0: Note { text: "Şu an ses çıkaran uygulama yok."; }
+            VerticalLayout {
+                spacing: 8px;
+                accessible-role: list;
+                accessible-label: "Uygulamaların ses düzeyi";
+                for app[i] in Hub.apps: HorizontalLayout {
+                    spacing: 8px;
+                    Fill { horizontal-stretch: 1; height: 40px; label: app.name; value: app.percent; muted: app.muted; moved(v) => { Hub.set-app-volume(i, round(v)); } }
+                    IconBtn { size: 40px; icon: app.muted ? Icon.muted : Icon.speaker; ink: app.muted ? Theme.quiet : Theme.text; label: app.muted ? app.name + " sesini aç" : app.name + " sesini kapat"; clicked => { Hub.mute-app(i); } }
+                }
+            }
+            Rectangle { height: 12px; }
+            Line { }
+            Rectangle { height: 4px; }
+            SpotifyPart { }
+        }
+    }
+}
+
+// The assistant's settings one at a time: the list tells how each stands.
+export component AssistantPlus {
+    private property <int> part;
+    in property <length> list: root.width > 900px ? 420px : 300px;
+    private property <[{ name: string, state: string }]> parts: [
+        { name: "Sesli komut", state: Hub.voice ? "Açık, " + Hub.voice-hotkey : "Kapalı" },
+        { name: "Sesli yanıt", state: Hub.speak ? "Açık" : "Kapalı" },
+        { name: "Sohbet", state: Hub.talk ? "Açık" : "Kapalı" },
+        { name: "Şarkı tanıma", state: Hub.song ? "Açık" : "Kapalı" },
+        { name: "Bulut yardımı", state: Hub.cloud == 1 ? "agy" : Hub.cloud == 2 ? "Claude" : "Kapalı" },
+        { name: "Hesaplar", state: "" },
+        { name: "Siteler", state: Hub.sites.length == 0 ? "Yok" : Hub.sites.length + " site" },
+        { name: "Dosya klasörleri", state: Hub.folders.length == 0 ? "Seçilmedi" : Hub.folders.length + " klasör" },
+        { name: "Rutinler", state: Hub.routines.length == 0 ? "Yok" : Hub.routines.length + " rutin" },
+        { name: "Kendi araçların (MCP)", state: Hub.tools.length == 0 ? "Yok" : Hub.tools.length + " araç" },
+        { name: "Hava durumu", state: Hub.city == "" ? "Şehir yok" : Hub.city },
+        { name: "Takvim", state: Hub.calendar == "" ? "Seçilmedi" : "Seçili" },
+        { name: "Hafıza", state: Hub.memory ? "Açık" : "Kapalı" },
+        { name: "Komut kaydı", state: Hub.command-log ? "Açık" : "Kapalı" },
+    ];
+    HorizontalLayout {
+        Page {
+            width: root.list;
+            VerticalLayout {
+                padding-top: 24px;
+                accessible-role: radio-group;
+                accessible-label: "Asistan ayarları";
+                for row[i] in root.parts: item := Rectangle {
+                    height: 40px;
+                    border-radius: 8px;
+                    background: root.part == i ? Theme.hover : touch.has-hover ? Theme.hover.with-alpha(0.6) : transparent;
+                    accessible-role: radio-button;
+                    accessible-label: row.name;
+                    accessible-description: row.state;
+                    accessible-checkable: true;
+                    accessible-checked: root.part == i;
+                    accessible-action-default => { root.part = i; }
+                    FocusRing { shown: focus.ring; }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 12px;
+                        Body { text: row.name; font-weight: root.part == i ? 600 : 400; horizontal-stretch: 1; }
+                        Body { text: row.state; color: Theme.quiet; font-size: 13px; overflow: elide; min-width: 0px; horizontal-alignment: right; }
+                    }
+                    touch := Press { taken => { focus.focus(); } clicked => { root.part = i; } }
+                    focus := Focusable {
+                        key-pressed(event) => {
+                            if (event.text == Key.Return || event.text == " ") { root.part = i; return accept; }
+                            reject
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle { width: 1px; background: Theme.line; }
+        Page {
+            horizontal-stretch: 1;
+            Rectangle { height: 16px; }
+            if root.part == 0: VoicePart { }
+            if root.part == 1: SpeakPart { }
+            if root.part == 2: TalkPart { }
+            if root.part == 3: SongPart { }
+            if root.part == 4: CloudPart { }
+            if root.part == 5: AccountsPart { }
+            if root.part == 6: SitesPart { }
+            if root.part == 7: FoldersPart { }
+            if root.part == 8: RoutinesPart { }
+            if root.part == 9: ToolsPart { }
+            if root.part == 10: WeatherPart { }
+            if root.part == 11: CalendarPart { }
+            if root.part == 12: MemoryPart { }
+            if root.part == 13: LogPart { }
+        }
+    }
+}
+
+export component PlusView {
+    function go(page: int) {
+        Hub.page = page;
+        Hub.page-changed();
+    }
+    HorizontalLayout {
+        Rectangle {
+            width: 200px;
+            VerticalLayout {
+                padding-top: 16px;
+                alignment: start;
+                HorizontalLayout { height: 52px; padding-left: 24px; Text { text: "Nyx"; color: Theme.text; font-size: 18px; font-weight: 600; vertical-alignment: center; } }
+                VerticalLayout {
+                    accessible-role: tab-list;
+                    for name[i] in ["Hub", "Işık", "Asistan", "Medya", "Sistem", "Pano", "Ayarlar", "Kullanım"]: Nav {
+                        text: name;
+                        index: i;
+                        wrong: i == 4 ? Check.wrong : 0;
+                        go => { root.go(i); }
+                    }
+                }
+            }
+        }
+        Rectangle { width: 1px; background: Theme.line; }
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.pane;
+            if Hub.page == 0: Start { width: 100%; height: 100%; }
+            if Hub.page == 1 && !Hub.light-busy: LightPlus { width: 100%; height: 100%; }
+            if Hub.page == 2: AssistantPlus { width: 100%; height: 100%; }
+            if Hub.page == 3: MediaPlus { width: 100%; height: 100%; }
+            if Hub.page > 3 || (Hub.page == 1 && Hub.light-busy): PageBody { x: 16px; y: 20px; width: parent.width - 32px; height: parent.height - 20px; }
+            Told { x: 40px; width: parent.width - 80px; y: parent.height - self.height - 16px; }
+        }
+    }
+    // The strip hangs from the top edge and lights a little of what is under it.
+    Row { x: 0; y: 0; width: 100%; height: 6px; }
+    Row { x: 200px; y: 9px; width: root.width - 200px; height: 6px; fade: 0.3; visible: Shell.strip == StripState.lit; }
+    Row { x: 200px; y: 17px; width: root.width - 200px; height: 5px; fade: 0.12; visible: Shell.strip == StripState.lit; }
+}

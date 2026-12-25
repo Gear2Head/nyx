@@ -1,6 +1,10 @@
 //! Copies the state into the window and passes what the user does to the app.
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use lantern_audio::{MOODS, Reaction as MusicReaction, Source};
 use lantern_core::{
@@ -22,7 +26,10 @@ use slint::{
 };
 
 use crate::{
-    app::{App, GAME_PAGE, MUSIC_PAGE, ROOM_PAGE, Ui, own_look, reaction, usable, with},
+    app::{
+        App, GAME_PAGE, MUSIC_PAGE, ROOM_PAGE, Ui, default_palette, own_look, reaction, usable,
+        with,
+    },
     room, text,
     ui::{
         AppWindow, Device, DeviceRow, FoundRow, Game, Light, Music, Plan, PlanRow, ReactionRow,
@@ -42,6 +49,9 @@ const MUSIC_REACTIONS: [MusicReaction; 7] = [
 ];
 /// In the order of the choice on the Game page.
 const LOOKS: [Look; 3] = [Look::Screen, Look::Agent, Look::Combat];
+/// How many colours the strip is remembered by, and how often a moving one adds the next.
+const TRAIL: usize = 48;
+const TRAIL_STEP: Duration = Duration::from_millis(90);
 /// The longest palette the engine and the music accept.
 const PALETTE_MAX: usize = 8;
 
@@ -51,6 +61,8 @@ type Rows<T> = Rc<VecModel<T>>;
 /// built or drawn again.
 pub struct Models {
     strip: Rows<Color>,
+    trail: Rows<Color>,
+    trailed: Cell<Option<Instant>>,
     scenes: Rows<SceneRow>,
     palette: Rows<Color>,
     palette_codes: Rows<SharedString>,
@@ -82,6 +94,8 @@ impl Models {
         let (plan, device) = (window.global::<Plan>(), window.global::<Device>());
         Models {
             strip: rows(|m| shell.set_strip_colors(m)),
+            trail: rows(|m| shell.set_trail(m)),
+            trailed: Cell::new(None),
             scenes: rows(|m| light.set_scenes(m)),
             palette: rows(|m| light.set_palette(m)),
             palette_codes: rows(|m| light.set_palette_codes(m)),
@@ -100,7 +114,8 @@ impl Models {
     }
 }
 
-fn sync<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
+/// Makes `model` show `rows`, touching only what is not the same.
+pub fn sync<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
     sync_by(model, rows, T::eq);
 }
 
@@ -246,22 +261,49 @@ pub fn fill_strip(app: &App, ui: &Ui, snap: &Snapshot) {
         base,
         live.and_then(|(_, level)| level),
     );
-    sync(&ui.models.strip, colors);
-    shell.set_strip(state);
-    shell.set_linking(
-        state == StripState::Connecting && snap.devices.iter().any(|d| first_try(d.state)),
-    );
     let moving = snap.overlay.is_some()
         || matches!(
             snap.light.look,
             Some(LightAction::Gradient { .. } | LightAction::Fade { .. })
         );
+    if app.whole() {
+        fill_trail(&ui.models, &colors, moving && win::animations_enabled());
+    }
+    sync(&ui.models.strip, colors);
+    shell.set_strip(state);
+    shell.set_linking(
+        state == StripState::Connecting && snap.devices.iter().any(|d| first_try(d.state)),
+    );
     let said = (state, if moving { None } else { shown.or(base) }, moving);
     if ui.models.said.replace(Some(said)) != Some(said) {
         shell.set_preview(preview(said.0, said.1, said.2).into());
     }
     let testing = app.draft.borrow().wire_test.is_some();
     shell.set_status(text::status(snap, reaction(app), own_look(app), testing).into());
+}
+
+/// The colours of the last seconds, for the looks that draw the strip as a row of cells. One that
+/// stands still, or with movement turned off in Windows, is the same all along.
+fn fill_trail(models: &Models, now: &[Color], moving: bool) {
+    let Some(&first) = now.first() else {
+        models.trailed.set(None);
+        return models.trail.set_vec(Vec::new());
+    };
+    let (trail, last) = (&models.trail, models.trailed.get());
+    if !moving {
+        models.trailed.set(None);
+        // A firmware effect's colours stand in blocks, as nobody knows which one is on.
+        let all = (0..TRAIL).map(|i| now[i * now.len() / TRAIL]);
+        return sync(trail, all.collect());
+    }
+    if last.is_some_and(|at| at.elapsed() < TRAIL_STEP) {
+        return;
+    }
+    models.trailed.set(Some(Instant::now()));
+    let older: Vec<Color> = trail.iter().take(TRAIL - 1).collect();
+    let mut next: Vec<Color> = std::iter::once(first).chain(older).collect();
+    next.resize(TRAIL, first);
+    sync(trail, next);
 }
 
 /// The light at a glance, for the island.
@@ -365,13 +407,22 @@ pub fn fill(app: &App, ui: &Ui, snap: &Snapshot) {
     shell.set_power_on(snap.light.power == Some(true));
     shell.set_brightness_known(snap.light.brightness.is_some());
     shell.set_brightness(snap.light.brightness.unwrap_or(100).into());
-    match shell.get_page() {
-        0 => fill_light(app, ui, snap),
-        MUSIC_PAGE => fill_music(app, ui, snap),
-        GAME_PAGE => fill_game(app, ui, snap),
-        3 => fill_plan(app, ui, snap),
-        ROOM_PAGE => {}
-        _ => fill_device(app, ui, snap),
+    // The other looks show parts of every page at once.
+    let (page, whole) = (shell.get_page(), app.whole());
+    if whole || page == 0 {
+        fill_light(app, ui, snap);
+    }
+    if whole || page == MUSIC_PAGE {
+        fill_music(app, ui, snap);
+    }
+    if whole || page == GAME_PAGE {
+        fill_game(app, ui, snap);
+    }
+    if whole || page == 3 {
+        fill_plan(app, ui, snap);
+    }
+    if whole || !(0..=3).contains(&page) && page != ROOM_PAGE {
+        fill_device(app, ui, snap);
     }
 }
 
@@ -814,6 +865,13 @@ fn with_address(text: &str, f: impl FnOnce(&App, Address)) {
 }
 
 pub fn bind(window: &AppWindow) {
+    let light = window.global::<Light>();
+    let styles = text::STYLES.iter().map(|&(style, _)| {
+        let colors: Vec<Color> = default_palette(style).into_iter().map(color).collect();
+        ModelRc::from(colors.as_slice())
+    });
+    let styles: Vec<ModelRc<Color>> = styles.collect();
+    light.set_style_colors(ModelRc::from(styles.as_slice()));
     bind_shell(window);
     bind_light(window);
     bind_music(window);

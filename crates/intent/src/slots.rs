@@ -38,6 +38,7 @@ enum W {
 const NUMBERS: &[(&str, W)] = &[
     ("sıfır", W::Abs(0)),
     ("yüz", W::Abs(100)),
+    ("yüze", W::Abs(100)),
     ("yarı", W::Abs(50)),
     ("yarım", W::Abs(50)),
     ("full", W::Abs(100)),
@@ -68,6 +69,8 @@ fn colors() -> &'static [(Vec<String>, [u8; 3])] {
     T.get_or_init(|| {
         let mut v: Vec<_> = COLORS
             .iter()
+            // The stem keeps the ending of this one, as it is short.
+            .chain(&[("mora", [128, 0, 255])])
             .map(|&(n, c)| (key(n).split(' ').map(String::from).collect::<Vec<_>>(), c))
             .collect();
         v.sort_by_key(|(k, _)| std::cmp::Reverse(k.len()));
@@ -75,9 +78,26 @@ fn colors() -> &'static [(Vec<String>, [u8; 3])] {
     })
 }
 
+/// Short forms whose ending [`crate::text::stem`] leaves on. They are plain words as well ("ona",
+/// "bire bir"), so they are numbers only where one must stand: after tens or "yüzde".
+const FORMS: &[(&str, W)] = &[
+    ("bire", W::Unit(1)),
+    ("üçe", W::Unit(3)),
+    ("dörde", W::Unit(4)),
+    ("beşe", W::Unit(5)),
+    ("ona", W::Tens(10)),
+];
+
 fn numbers() -> &'static HashMap<String, W> {
     static T: OnceLock<HashMap<String, W>> = OnceLock::new();
     T.get_or_init(|| NUMBERS.iter().map(|&(n, w)| (key(n), w)).collect())
+}
+
+/// The number word `k` is where one must stand.
+fn expected(k: &str) -> Option<W> {
+    static T: OnceLock<HashMap<String, W>> = OnceLock::new();
+    let forms = T.get_or_init(|| FORMS.iter().map(|&(n, w)| (key(n), w)).collect());
+    numbers().get(k).or_else(|| forms.get(k)).copied()
 }
 
 pub fn find_color(keys: &[String]) -> Option<(usize, usize, [u8; 3])> {
@@ -89,15 +109,22 @@ pub fn find_color(keys: &[String]) -> Option<(usize, usize, [u8; 3])> {
     })
 }
 
-fn number(keys: &[String], j: usize) -> Option<(usize, u8)> {
+/// The number at `j` and how many words it takes; `percent` when "yüzde" is right before it.
+fn number(keys: &[String], j: usize, percent: bool) -> Option<(usize, u8)> {
     let k = keys.get(j)?;
     if k.len() <= 3 && !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()) {
         return k.parse::<u8>().ok().filter(|v| *v <= 100).map(|v| (1, v));
     }
-    match *numbers().get(k)? {
+    let word = if percent {
+        expected(k)
+    } else {
+        numbers().get(k).copied()
+    };
+    match word? {
         W::Abs(v) => Some((1, v)),
-        W::Unit(_) => None,
-        W::Tens(t) => match keys.get(j + 1).and_then(|n| numbers().get(n)) {
+        // "bir" alone is mostly no number.
+        W::Unit(v) => percent.then_some((1, v)),
+        W::Tens(t) => match keys.get(j + 1).and_then(|n| expected(n)) {
             Some(W::Unit(u)) => Some((2, t + u)),
             _ => Some((1, t)),
         },
@@ -107,7 +134,7 @@ fn number(keys: &[String], j: usize) -> Option<(usize, u8)> {
 pub fn find_level(keys: &[String]) -> Option<(usize, usize, u8)> {
     (0..keys.len()).find_map(|i| {
         let lead = usize::from(keys[i] == "yuzd");
-        let (n, v) = number(keys, i + lead)?;
+        let (n, v) = number(keys, i + lead, lead > 0)?;
         let end = i + lead + n;
         let trail = usize::from(keys.get(end).is_some_and(|k| k == "yuzd"));
         Some((i, lead + n + trail, v))

@@ -342,11 +342,19 @@ pub fn ends(text: &str) -> bool {
         return false;
     };
     let words: Vec<&str> = folded.split_whitespace().collect();
-    let agreed = words
-        .iter()
-        .any(|word| ["tamam", "tamamdir", "peki", "oldu"].contains(word));
+    let agrees = |word: &&str| ["tamam", "tamamdir", "peki", "oldu"].contains(word);
+    let agreed = words.iter().any(agrees);
+    // "Peki ya yarın?" goes on.
+    let asks = text.trim_end().ends_with('?')
+        || words
+            .windows(2)
+            .position(|pair| pair == ["peki", "ya"])
+            .is_some_and(|at| {
+                let rest = &words[at + 2..];
+                !rest.is_empty() && !rest.iter().any(agrees)
+            });
     only(&words, ENDINGS, AROUND).is_some()
-        || (agreed && words.iter().all(|word| AROUND.contains(word)))
+        || (agreed && !asks && words.iter().all(|word| AROUND.contains(word)))
 }
 
 /// Whether the sentence is small talk and nothing else.
@@ -428,6 +436,7 @@ mod tests {
             "Tamamdır, teşekkürler.",
             "Teşekkürler Nyx!",
             "Peki, sağ ol.",
+            "Peki ya tamam",
             "Görüşürüz.",
             "Bu kadar yeter.",
             "Sus.",
@@ -440,6 +449,10 @@ mod tests {
             "Tamam, sesi kıs.",
             "Teşekkürler ama yanlış şarkı",
             "Tamam mı?",
+            "Peki yarın?",
+            "Peki ya yarın",
+            "Nyx peki ya yarın",
+            "Peki ya sonra?",
             "Olur.",
         ] {
             assert!(!ends(text), "{text}");

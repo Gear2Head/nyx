@@ -14,20 +14,27 @@ lantern-core = { version = "0.1.0", path = "../core" }
 lantern-game = { version = "0.1.0", path = "../game" }
 nyx-calc = { version = "0.1.0", path = "../calc" }
 nyx-clip = { version = "0.1.0", path = "../clip" }
+nyx-apps = { version = "0.1.0", path = "../apps" }
+nyx-handy = { version = "0.1.0", path = "../handy" }
 nyx-agenda = { version = "0.1.0", path = "../agenda" }
+nyx-activity = { path = "../activity" }
 nyx-agent = { version = "0.1.0", path = "../agent" }
+nyx-bridge = { version = "0.1.0", path = "../bridge" }
 nyx-http = { version = "0.1.0", path = "../http" }
 nyx-intent = { version = "0.1.0", path = "../intent" }
 nyx-kubra = { version = "0.1.0", path = "../kubra" }
 nyx-light = { path = "../light" }
+nyx-lyrics = { path = "../lyrics" }
 nyx-mcp = { path = "../mcp" }
 nyx-memory = { version = "0.1.0", path = "../memory" }
 nyx-paths = { version = "0.1.0", path = "../paths" }
 nyx-mate = { version = "0.1.0", path = "../mate" }
+nyx-share = { path = "../share" }
 nyx-song = { version = "0.1.0", path = "../song" }
 nyx-spotify = { version = "0.1.0", path = "../spotify" }
 nyx-talk = { version = "0.1.0", path = "../talk" }
 nyx-tts = { version = "0.1.0", path = "../tts" }
+nyx-usage = { version = "0.1.0", path = "../usage" }
 nyx-voice = { version = "0.1.0", path = "../voice" }
 nyx-weather = { version = "0.1.0", path = "../weather" }
 # Loads nvml.dll at run time, so a machine without an NVIDIA driver starts as before.
@@ -38,7 +45,7 @@ slint = { version = "1.19.1", default-features = false, features = ["compat-1-2"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 # The COM callback macro of `windows` names this crate directly.
 windows-core = "0.101"
-windows = { version = "0.101", features = ["Devices_Radios", "Foundation", "Foundation_Collections", "Media_Control", "Storage_Streams", "Win32_Devices_Display", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Storage_IndexServer", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_Debug", "Win32_System_ErrorReporting", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Performance", "Win32_System_Power", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Rpc", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_Wmi", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.101", features = ["Devices_Radios", "Foundation", "Foundation_Collections", "Media_Control", "Storage_Streams", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Display", "Win32_Devices_Properties", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Media_KernelStreaming", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_WiFi", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Storage_IndexServer", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_Debug", "Win32_System_ErrorReporting", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Performance", "Win32_System_Power", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Rpc", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_Wmi", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
 
 [features]
 # Replaces Bluetooth with a light that exists only in memory, for measuring.
