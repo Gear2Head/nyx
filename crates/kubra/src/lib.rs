@@ -167,10 +167,10 @@ pub fn stoppable(word: &str) -> Option<&'static str> {
         return None;
     }
     let key = nyx_intent::fold(word).replace(' ', "");
-    let named = |name: &&str| key.strip_prefix(*name).is_some_and(ending);
+    let named = |name: &&'static str| key.strip_prefix(*name).is_some_and(ending);
     STOPPABLE
         .iter()
-        .find(|(name, words)| *name == key || words.iter().any(|w| named(w)))
+        .find(|(name, words)| *name == key || words.iter().any(named))
         .map(|(name, _)| *name)
 }
 
