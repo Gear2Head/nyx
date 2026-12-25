@@ -3,6 +3,8 @@
 //! Every call blocks: run it off the UI thread. A URL can be a secret of its own (a private
 //! calendar link), so no error here holds any part of one.
 
+pub mod lan;
+
 use std::{
     ptr::null_mut,
     sync::mpsc,

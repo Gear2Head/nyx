@@ -509,6 +509,10 @@ impl Layered {
         }
     }
 
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
     /// Whether Win+Alt+I was free to take.
     pub fn has_toggle_key(&self) -> bool {
         self.toggle_key

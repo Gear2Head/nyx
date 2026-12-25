@@ -361,3 +361,133 @@ export component MediaBand inherits Rectangle {
         pick(i) => { root.pick-output(i); }
     }
 }
+
+component Wide inherits Rectangle {
+    in property <string> label;
+    in property <bool> lit;
+    callback clicked();
+    height: 22px;
+    border-radius: 8px;
+    background: root.lit ? #FFFFFF2E : touch.has-hover ? #FFFFFF1A : #FFFFFF0F;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Text {
+        width: parent.width - 6px;
+        horizontal-alignment: center;
+        text: root.label;
+        color: #EDEDED;
+        font-size: 10px;
+        overflow: elide;
+        accessible-role: none;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// The file shelf, what can be done with files, and the screen's tools. A drag over the island
+// shows the zones; `zones` then names them in equal columns across the band.
+export component ShareBand inherits Rectangle {
+    in property <bool> dragging;
+    in property <[string]> zones;
+    in property <[string]> files;
+    // The buttons under the status line: what may be done with the shelf or with what was found.
+    in property <[string]> actions;
+    in property <[Choice]> peers;
+    in property <string> status;
+    in property <bool> send-on;
+    callback act(int);
+    callback remove(int);
+    callback pick-peer(int);
+    callback find-text();
+    callback read-qr();
+    callback set-send(bool);
+    width: 800px;
+    height: 70px;
+    if root.dragging: Rectangle {
+        for zone[i] in root.zones: Rectangle {
+            x: i * (800px / root.zones.length) + 3px;
+            y: 2px;
+            width: 800px / root.zones.length - 6px;
+            height: 62px;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: #FFFFFF2E;
+            background: #FFFFFF0A;
+            Text {
+                text: zone;
+                color: #EDEDED;
+                font-size: 12px;
+                font-weight: 600;
+            }
+        }
+    }
+    if !root.dragging: Rectangle {
+        for file[i] in root.files: Wide {
+            x: Math.mod(i, 5) * 118px;
+            y: floor(i / 5) * 24px;
+            width: 112px;
+            label: file + "  ×";
+            clicked => { root.remove(i); }
+        }
+        if root.files.length == 0 && root.peers.length == 0: Text {
+            x: 0;
+            y: 4px;
+            text: "Raf boş. Dosyaları adanın üstüne sürükle.";
+            color: #8B8B93;
+            font-size: 11px;
+        }
+        if root.peers.length > 0: Rectangle {
+            x: 0;
+            width: 590px;
+            height: 46px;
+            background: #0E0E11;
+            for peer[i] in root.peers: Wide {
+                x: Math.mod(i, 4) * 147px;
+                y: floor(i / 4) * 24px;
+                width: 141px;
+                label: peer.name;
+                lit: peer.picked;
+                clicked => { root.pick-peer(i); }
+            }
+        }
+        Wide {
+            x: 600px;
+            width: 62px;
+            label: "Yazı bul";
+            clicked => { root.find-text(); }
+        }
+        Wide {
+            x: 668px;
+            width: 56px;
+            label: "QR oku";
+            clicked => { root.read-qr(); }
+        }
+        Wide {
+            x: 730px;
+            width: 70px;
+            label: root.send-on ? "Gönderme açık" : "Gönderme kapalı";
+            lit: root.send-on;
+            clicked => { root.set-send(!root.send-on); }
+        }
+        Text {
+            x: 600px;
+            y: 26px;
+            width: 200px;
+            height: 44px;
+            text: root.status;
+            color: #C9C9D0;
+            font-size: 10px;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+        for action[i] in root.actions: Wide {
+            x: i * 98px;
+            y: 48px;
+            width: 92px;
+            label: action;
+            clicked => { root.act(i); }
+        }
+    }
+}

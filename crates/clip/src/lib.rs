@@ -30,7 +30,9 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow},
 };
 
+pub use board::write_text;
 pub use history::{MAX_ENTRIES, MAX_TEXT};
+pub use ocr::{Area, Shot, Word, capture, cut, max_side, words};
 pub use prefs::DEFAULT_EXCLUDE;
 
 use history::History;

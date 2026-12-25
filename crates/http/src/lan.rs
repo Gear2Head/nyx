@@ -1,0 +1,229 @@
+//! One request to a device on the local network, such as a LocalSend receiver. Such a device
+//! signs its own certificate, so the usual checks are replaced by its certificate's SHA-256,
+//! which it announced; nothing of the body goes out before that matches. No proxy, no redirect,
+//! and only private addresses.
+
+use std::{io::Read, net::Ipv4Addr, ptr::null_mut};
+
+use windows::{
+    Win32::{
+        Networking::WinHttp::{
+            SECURITY_FLAG_IGNORE_CERT_CN_INVALID, SECURITY_FLAG_IGNORE_CERT_DATE_INVALID,
+            SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE, SECURITY_FLAG_IGNORE_UNKNOWN_CA,
+            WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
+            WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
+            WINHTTP_OPTION_SECURITY_FLAGS, WINHTTP_OPTION_SERVER_CERT_CONTEXT,
+            WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpConnect, WinHttpOpen,
+            WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpQueryOption,
+            WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
+            WinHttpSetTimeouts, WinHttpWriteData,
+        },
+        Security::Cryptography::{
+            BCRYPT_SHA256_ALG_HANDLE, BCryptHash, CERT_CONTEXT, CertFreeCertificateContext,
+        },
+    },
+    core::{HSTRING, PCWSTR, w},
+};
+
+use super::Handle;
+
+/// A receiver answers the first request only once its user accepted or refused.
+const ANSWER_MS: i32 = 180_000;
+const STEP_MS: i32 = 15_000;
+const CHUNK: usize = 64 << 10;
+
+/// Where a request goes and how the other side is recognised.
+#[derive(Clone, Copy, Debug)]
+pub struct Peer<'a> {
+    pub addr: Ipv4Addr,
+    pub port: u16,
+    /// The SHA-256 of its certificate in hex for HTTPS; `None` for a peer that speaks plain
+    /// HTTP, which nothing can recognise.
+    pub fingerprint: Option<&'a str>,
+}
+
+/// Whether `addr` is of this network: private or link-local.
+pub fn local(addr: Ipv4Addr) -> bool {
+    addr.is_private() || addr.is_link_local()
+}
+
+fn matches(der: &[u8], fingerprint: &str) -> bool {
+    let mut digest = [0u8; 32];
+    // SAFETY: both buffers live through the call; the pseudo-handle needs no opening.
+    let hashed = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, der, &mut digest) };
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    hashed.is_ok() && hex.eq_ignore_ascii_case(fingerprint)
+}
+
+/// POSTs `length` bytes of `body` to `path` and answers the status and at most `max_body` bytes.
+/// `sent` hears how many bytes went and may stop the send by answering `false`. Blocks.
+pub fn post(
+    peer: Peer<'_>,
+    path: &str,
+    content_type: &str,
+    length: u64,
+    body: &mut dyn Read,
+    max_body: usize,
+    sent: &mut dyn FnMut(u64) -> bool,
+) -> Result<(u16, Vec<u8>), String> {
+    if !local(peer.addr) {
+        return Err("adres yerel ağda değil".into());
+    }
+    let total = u32::try_from(length).map_err(|_| "dosya 4 GB'den büyük")?;
+    let secure = peer.fingerprint.is_some();
+    let failed = |e: windows::core::Error| e.message();
+    // SAFETY: every pointer handed on lives through its call; the handles close on drop.
+    unsafe {
+        let session = Handle::new(WinHttpOpen(
+            w!("Nyx"),
+            WINHTTP_ACCESS_TYPE_NO_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        ))?;
+        WinHttpSetTimeouts(session.0, STEP_MS, STEP_MS, STEP_MS, ANSWER_MS).map_err(failed)?;
+        let connection = Handle::new(WinHttpConnect(
+            session.0,
+            &HSTRING::from(peer.addr.to_string()),
+            peer.port,
+            0,
+        ))?;
+        let request = Handle::new(WinHttpOpenRequest(
+            connection.0,
+            w!("POST"),
+            &HSTRING::from(path),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            null_mut(),
+            if secure {
+                WINHTTP_FLAG_SECURE
+            } else {
+                WINHTTP_OPEN_REQUEST_FLAGS(0)
+            },
+        ))?;
+        WinHttpSetOption(
+            Some(request.0),
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            Some(&WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes()),
+        )
+        .map_err(failed)?;
+        if secure {
+            let ignore = SECURITY_FLAG_IGNORE_UNKNOWN_CA
+                | SECURITY_FLAG_IGNORE_CERT_CN_INVALID
+                | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID
+                | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
+            WinHttpSetOption(
+                Some(request.0),
+                WINHTTP_OPTION_SECURITY_FLAGS,
+                Some(&ignore.to_ne_bytes()),
+            )
+            .map_err(failed)?;
+        }
+        let headers: Vec<u16> = format!("Content-Type: {content_type}")
+            .encode_utf16()
+            .collect();
+        // Only the headers go here, so the certificate is checked before the body.
+        WinHttpSendRequest(request.0, Some(&headers), None, 0, total, 0).map_err(failed)?;
+        if let Some(fingerprint) = peer.fingerprint {
+            let mut context: *mut CERT_CONTEXT = null_mut();
+            let mut size = size_of::<*mut CERT_CONTEXT>() as u32;
+            WinHttpQueryOption(
+                request.0,
+                WINHTTP_OPTION_SERVER_CERT_CONTEXT,
+                Some((&raw mut context).cast()),
+                &mut size,
+            )
+            .map_err(failed)?;
+            if context.is_null() {
+                return Err("cihazın sertifikası okunamadı".into());
+            }
+            let der = std::slice::from_raw_parts(
+                (*context).pbCertEncoded,
+                (*context).cbCertEncoded as usize,
+            );
+            let same = matches(der, fingerprint);
+            let _ = CertFreeCertificateContext(Some(context));
+            if !same {
+                return Err("cihazın kimliği duyurduğuyla uyuşmuyor, gönderilmedi".into());
+            }
+        }
+        let mut chunk = vec![0; CHUNK];
+        let mut done = 0u64;
+        while done < length {
+            let want = CHUNK.min(usize::try_from(length - done).unwrap_or(CHUNK));
+            let read = body.read(&mut chunk[..want]).map_err(|e| e.to_string())?;
+            if read == 0 {
+                return Err("dosya gönderilirken kısaldı".into());
+            }
+            let mut written = 0u32;
+            WinHttpWriteData(
+                request.0,
+                Some(chunk.as_ptr().cast()),
+                read as u32,
+                &mut written,
+            )
+            .map_err(failed)?;
+            if written as usize != read {
+                return Err("gönderim yarıda kaldı".into());
+            }
+            done += read as u64;
+            if !sent(done) {
+                return Err("Gönderim iptal edildi".into());
+            }
+        }
+        WinHttpReceiveResponse(request.0, null_mut()).map_err(failed)?;
+        let mut status = 0u32;
+        let mut size = size_of::<u32>() as u32;
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some((&raw mut status).cast()),
+            &mut size,
+            null_mut(),
+        )
+        .map_err(failed)?;
+        let mut answer = Vec::new();
+        loop {
+            let mut available = 0u32;
+            WinHttpQueryDataAvailable(request.0, &mut available).map_err(failed)?;
+            if available == 0 {
+                break;
+            }
+            if answer.len() + available as usize > max_body {
+                return Err(super::TOO_BIG.into());
+            }
+            let start = answer.len();
+            answer.resize(start + available as usize, 0);
+            let mut read = 0u32;
+            WinHttpReadData(
+                request.0,
+                answer[start..].as_mut_ptr().cast(),
+                available,
+                &mut read,
+            )
+            .map_err(failed)?;
+            answer.truncate(start + read as usize);
+        }
+        Ok((status as u16, answer))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_this_network_is_sent_to() {
+        for (addr, ok) in [
+            ([192, 168, 1, 5], true),
+            ([10, 0, 0, 2], true),
+            ([172, 16, 3, 4], true),
+            ([169, 254, 1, 1], true),
+            ([8, 8, 8, 8], false),
+            ([127, 0, 0, 1], false),
+        ] {
+            assert_eq!(local(addr.into()), ok, "{addr:?}");
+        }
+    }
+}

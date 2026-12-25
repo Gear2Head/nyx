@@ -69,6 +69,9 @@ pub struct HubPrefs {
     /// Whether the words of the playing song are fetched from LRCLIB, which is sent its title and
     /// artist; off unless the user chooses.
     pub lyrics: bool,
+    /// Whether files may be sent to devices on this network with LocalSend's protocol; off
+    /// unless the user chooses.
+    pub localsend: bool,
     /// Whether the end of a game has its saves backed up by Ludusavi; off unless the user chooses.
     pub saves_after_game: bool,
     /// The full path of ludusavi.exe; empty to look for it.
@@ -106,6 +109,7 @@ impl Default for HubPrefs {
             calendar: String::new(),
             spotify: String::new(),
             lyrics: false,
+            localsend: false,
             saves_after_game: false,
             ludusavi: String::new(),
             alerts: crate::watch::Alerts::default(),

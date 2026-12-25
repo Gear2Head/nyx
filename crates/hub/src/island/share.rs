@@ -1,0 +1,548 @@
+//! The panel's file band: the shelf, the zones files are dropped on, converting, zipping, copying
+//! a path, sending to another device, and the screen's text and QR code.
+
+use std::{
+    cell::{Cell, RefCell},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use nyx_light::ui::{Choice, Island};
+use nyx_share::{
+    convert,
+    qr::{self, Qr},
+    shelf::Shelf,
+    zip,
+    zones::{Zone, zones_for},
+};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use windows::Win32::Foundation::POINT;
+
+use super::{Band, Live, hover::Input, hover::IslandState};
+use crate::send;
+
+/// What the buttons under the status line do, in their order.
+#[derive(Clone, Debug, PartialEq)]
+enum Action {
+    Zone(Zone),
+    ClearShelf,
+    /// Opens the link a QR code held, after the user saw its host.
+    Open(String),
+    Copy(String),
+    Send,
+    Cancel,
+}
+
+fn label(action: &Action) -> &'static str {
+    match action {
+        Action::Zone(Zone::Keep) => "Rafta tut",
+        Action::Zone(Zone::Convert) => "Resmi dönüştür",
+        Action::Zone(Zone::Zip) => "Zip yap",
+        Action::Zone(Zone::CopyPath) => "Yolu kopyala",
+        Action::Zone(Zone::Send) => "LocalSend",
+        Action::ClearShelf => "Rafı boşalt",
+        Action::Open(_) => "Bağlantıyı aç",
+        Action::Copy(_) => "Kopyala",
+        Action::Send => "Gönder",
+        Action::Cancel => "Vazgeç",
+    }
+}
+
+#[derive(Default)]
+pub struct State {
+    shelf: RefCell<Shelf>,
+    /// The files under the pointer while a drag runs.
+    dragged: RefCell<Vec<PathBuf>>,
+    zones: RefCell<Vec<Zone>>,
+    actions: RefCell<Vec<Action>>,
+    peers: RefCell<Vec<send::Receiver>>,
+    picked: Cell<Option<usize>>,
+    sending: Cell<bool>,
+    send_on: Cell<bool>,
+}
+
+pub fn start(live: &Live) {
+    let on = super::read_prefs().is_some_and(|p| p.localsend);
+    live.share.send_on.set(on);
+    live.window.global::<Island>().set_send_on(on);
+    show_shelf(live);
+}
+
+pub fn set_send(live: &Live, on: bool) {
+    if let Err(e) = super::write(|prefs| prefs.localsend = on) {
+        return status(live, &format!("Seçim kaydedilemedi: {e}"));
+    }
+    live.share.send_on.set(on);
+    live.window.global::<Island>().set_send_on(on);
+    forget_peers(live);
+    show_shelf(live);
+    status(
+        live,
+        if on {
+            "Dosyalar yalnız sen onaylayınca, bu ağdaki seçtiğin cihaza gider."
+        } else {
+            "Gönderme kapalı."
+        },
+    );
+}
+
+fn status(live: &Live, line: &str) {
+    live.window.global::<Island>().set_share_status(line.into());
+}
+
+fn set_actions(live: &Live, actions: Vec<Action>) {
+    let labels: Vec<SharedString> = actions.iter().map(|a| label(a).into()).collect();
+    live.window
+        .global::<Island>()
+        .set_share_actions(ModelRc::new(VecModel::from(labels)));
+    live.share.actions.replace(actions);
+}
+
+/// The shelf's files and the buttons that act on them.
+fn show_shelf(live: &Live) {
+    let names: Vec<SharedString> = live
+        .share
+        .shelf
+        .borrow()
+        .list()
+        .iter()
+        .map(|p| name(p).into())
+        .collect();
+    live.window
+        .global::<Island>()
+        .set_shelf(ModelRc::new(VecModel::from(names)));
+    let files = live.share.shelf.borrow().list().to_vec();
+    let mut actions: Vec<Action> = if files.is_empty() {
+        Vec::new()
+    } else {
+        zones_for(&files, live.share.send_on.get())
+            .into_iter()
+            .filter(|z| *z != Zone::Keep)
+            .map(Action::Zone)
+            .collect()
+    };
+    if !files.is_empty() {
+        actions.push(Action::ClearShelf);
+    }
+    set_actions(live, actions);
+}
+
+fn name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn keep(live: &Live, files: &[PathBuf]) {
+    let mut shelf = live.share.shelf.borrow_mut();
+    let failed = files.iter().filter_map(|f| shelf.add(f).err()).next();
+    drop(shelf);
+    show_shelf(live);
+    status(live, failed.as_deref().unwrap_or(""));
+}
+
+/// Opens the panel with this band, whatever it showed.
+fn open_band(live: &Live) {
+    if super::view(live) == IslandState::Sheet || super::front::covered() {
+        return;
+    }
+    if super::view(live) != IslandState::Panel {
+        super::step(live, Input::Toggle);
+    }
+    if !live.window.global::<Island>().get_share_band() {
+        super::toggle_sheet(live, Band::Share);
+    }
+}
+
+/// A drag came over the island; answers whether it can be dropped here.
+pub fn entered(files: Vec<PathBuf>) -> bool {
+    let Some(live) = super::live() else {
+        return false;
+    };
+    if files.is_empty() || super::view(&live) == IslandState::Sheet {
+        return false;
+    }
+    let zones = zones_for(&files, live.share.send_on.get());
+    live.share.dragged.replace(files);
+    live.share.zones.replace(zones.clone());
+    open_band(&live);
+    let labels: Vec<SharedString> = zones
+        .iter()
+        .map(|z| label(&Action::Zone(*z)).into())
+        .collect();
+    let island = live.window.global::<Island>();
+    island.set_drop_zones(ModelRc::new(VecModel::from(labels)));
+    island.set_dragging(true);
+    true
+}
+
+pub fn dragging() -> bool {
+    super::live().is_some_and(|live| !live.share.dragged.borrow().is_empty())
+}
+
+pub fn left() {
+    super::with_live(|live| {
+        live.share.dragged.borrow_mut().clear();
+        live.window.global::<Island>().set_dragging(false);
+    });
+}
+
+/// The zone at `x`, in DIP from the band's left edge, of `count` equal columns across 800.
+fn column(x: f32, count: usize) -> usize {
+    let each = 800.0 / count.max(1) as f32;
+    ((x / each).max(0.0) as usize).min(count.saturating_sub(1))
+}
+
+/// The files were let go at `at`, a point of the screen.
+pub fn dropped(at: POINT) {
+    super::with_live(|live| {
+        let files = live.share.dragged.take();
+        live.window.global::<Island>().set_dragging(false);
+        let zones = live.share.zones.borrow().clone();
+        let x = (at.x - live.layered.origin().0) as f32 / live.layered.scale();
+        // The band starts 20 into the panel, which is 840 wide and centred.
+        let left = (live.layered.width() - 840.0) / 2.0 + 20.0;
+        let Some(zone) = zones.get(column(x - left, zones.len())) else {
+            return;
+        };
+        if files.is_empty() {
+            return;
+        }
+        keep(live, &files);
+        run(live, *zone, files);
+    });
+}
+
+fn run(live: &Live, zone: Zone, files: Vec<PathBuf>) {
+    match zone {
+        Zone::Keep => {}
+        Zone::CopyPath => {
+            let text: Vec<String> = files.iter().map(|p| p.display().to_string()).collect();
+            copy(live, &text.join("\r\n"));
+        }
+        Zone::Convert | Zone::Zip => {
+            status(live, "Hazırlanıyor…");
+            work(move || {
+                let Some(folder) = files.first().and_then(|f| f.parent()) else {
+                    return Err("Dosyanın klasörü bulunamadı".into());
+                };
+                if zone == Zone::Zip {
+                    return Ok(vec![zip::zip_paths(&files, folder)?]);
+                }
+                files
+                    .iter()
+                    .map(|f| convert::convert_image(f, folder))
+                    .collect()
+            });
+        }
+        Zone::Send => look_for_peers(live),
+    }
+}
+
+/// Runs a file job off the UI thread and puts what it made on the shelf.
+fn work(job: impl FnOnce() -> Result<Vec<PathBuf>, String> + Send + 'static) {
+    let spawned = std::thread::Builder::new()
+        .name("island-files".into())
+        .spawn(move || {
+            let made = job();
+            let _ = slint::invoke_from_event_loop(move || {
+                super::with_live(|live| match made {
+                    Ok(made) => {
+                        keep(live, &made);
+                        let names: Vec<String> = made.iter().map(|p| name(p)).collect();
+                        status(live, &format!("Hazır: {}", names.join(", ")));
+                    }
+                    Err(e) => status(live, &e),
+                });
+            });
+        });
+    if spawned.is_err() {
+        super::with_live(|live| status(live, "İş başlatılamadı"));
+    }
+}
+
+fn copy(live: &Live, text: &str) {
+    let done = crate::gate::pass("clipboard").and_then(|()| nyx_clip::write_text(text));
+    status(
+        live,
+        done.as_ref()
+            .map_or_else(|e| e.as_str(), |()| "Kopyalandı."),
+    );
+}
+
+pub fn act(live: &Live, index: i32) {
+    let action = usize::try_from(index)
+        .ok()
+        .and_then(|i| live.share.actions.borrow().get(i).cloned());
+    match action {
+        None => {}
+        Some(Action::Zone(zone)) => {
+            let files = live.share.shelf.borrow().list().to_vec();
+            run(live, zone, files);
+        }
+        Some(Action::ClearShelf) => {
+            live.share.shelf.borrow_mut().clear();
+            forget_peers(live);
+            show_shelf(live);
+            status(live, "");
+        }
+        Some(Action::Open(url)) => {
+            if let Err(e) = crate::command::open_url(&url) {
+                status(live, &e);
+            }
+        }
+        Some(Action::Copy(text)) => copy(live, &text),
+        Some(Action::Send) => send_now(live, None),
+        Some(Action::Cancel) => {
+            forget_peers(live);
+            show_shelf(live);
+            status(live, "");
+        }
+    }
+}
+
+pub fn unshelve(live: &Live, index: i32) {
+    let path = usize::try_from(index)
+        .ok()
+        .and_then(|i| live.share.shelf.borrow().list().get(i).cloned());
+    if let Some(path) = path {
+        live.share.shelf.borrow_mut().remove(&path);
+        show_shelf(live);
+    }
+}
+
+fn forget_peers(live: &Live) {
+    live.share.peers.borrow_mut().clear();
+    live.share.picked.set(None);
+    live.window
+        .global::<Island>()
+        .set_send_peers(ModelRc::default());
+}
+
+fn show_peers(live: &Live) {
+    let rows: Vec<Choice> = live
+        .share
+        .peers
+        .borrow()
+        .iter()
+        .enumerate()
+        .map(|(i, r)| Choice {
+            name: r.info.alias.as_str().into(),
+            picked: live.share.picked.get() == Some(i),
+        })
+        .collect();
+    live.window
+        .global::<Island>()
+        .set_send_peers(ModelRc::new(VecModel::from(rows)));
+}
+
+fn look_for_peers(live: &Live) {
+    if !live.share.send_on.get() || live.share.sending.get() {
+        return;
+    }
+    forget_peers(live);
+    status(live, "Cihazlar aranıyor…");
+    let spawned = std::thread::Builder::new()
+        .name("island-discover".into())
+        .spawn(|| {
+            let found = send::discover();
+            let _ = slint::invoke_from_event_loop(move || {
+                super::with_live(|live| match found {
+                    Ok(found) if found.is_empty() => status(
+                        live,
+                        "Cihaz bulunamadı. Diğer cihazda LocalSend açık ve aynı ağda olmalı.",
+                    ),
+                    Ok(found) => {
+                        live.share.peers.replace(found);
+                        show_peers(live);
+                        set_actions(live, vec![Action::Cancel]);
+                        status(live, "Cihazı seç.");
+                    }
+                    Err(e) => status(live, &e),
+                });
+            });
+        });
+    if spawned.is_err() {
+        status(live, "Arama başlatılamadı");
+    }
+}
+
+/// A device was chosen; nothing goes until "Gönder" confirms it.
+pub fn pick_peer(live: &Live, index: i32) {
+    let index = usize::try_from(index).ok();
+    let Some(receiver) = index.and_then(|i| live.share.peers.borrow().get(i).cloned()) else {
+        return;
+    };
+    live.share.picked.set(index);
+    show_peers(live);
+    let files = live.share.shelf.borrow().list().to_vec();
+    let bytes: u64 = files
+        .iter()
+        .filter_map(|f| f.metadata().ok())
+        .map(|m| m.len())
+        .sum();
+    let secure = if receiver.info.protocol == nyx_share::localsend::Protocol::Http {
+        " Bu cihaz şifresiz alıyor."
+    } else {
+        ""
+    };
+    status(
+        live,
+        &format!(
+            "{} dosya ({:.1} MB) «{}» cihazına gönderilsin mi?{secure}",
+            files.len(),
+            bytes as f64 / 1_048_576.0,
+            receiver.info.alias
+        ),
+    );
+    set_actions(live, vec![Action::Send, Action::Cancel]);
+}
+
+fn send_now(live: &Live, pin: Option<String>) {
+    let receiver = live
+        .share
+        .picked
+        .get()
+        .and_then(|i| live.share.peers.borrow().get(i).cloned());
+    let Some(receiver) = receiver else { return };
+    if !live.share.send_on.get() || live.share.sending.replace(true) {
+        return;
+    }
+    let files = live.share.shelf.borrow().list().to_vec();
+    status(live, "Diğer cihazın onayı bekleniyor…");
+    set_actions(live, Vec::new());
+    let spawned = std::thread::Builder::new()
+        .name("island-send".into())
+        .spawn(move || {
+            let mut told = -1;
+            let sent = send::send(&receiver, &files, pin.as_deref(), &mut |share| {
+                let percent = (share * 100.0) as i32;
+                if percent != told {
+                    told = percent;
+                    let _ = slint::invoke_from_event_loop(move || {
+                        super::with_live(|live| status(live, &format!("Gönderiliyor %{percent}")));
+                    });
+                }
+            });
+            let name = receiver.info.alias.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                super::with_live(|live| sent_done(live, &name, sent));
+            });
+        });
+    if spawned.is_err() {
+        live.share.sending.set(false);
+        status(live, "Gönderim başlatılamadı");
+    }
+}
+
+fn sent_done(live: &Live, name: &str, sent: Result<usize, send::Failed>) {
+    live.share.sending.set(false);
+    match sent {
+        Err(send::Failed::Pin) => {
+            status(live, "PIN gerekli.");
+            set_actions(live, vec![Action::Cancel]);
+            let asked = crate::find::pin(name, |pin| {
+                super::with_live(|live| send_now(live, Some(pin)));
+            });
+            if let Err(e) = asked {
+                status(live, &e);
+            }
+        }
+        done => {
+            forget_peers(live);
+            show_shelf(live);
+            status(
+                live,
+                &match done {
+                    Ok(n) => format!("{n} dosya «{name}» cihazına gönderildi."),
+                    Err(send::Failed::Other(why)) => why,
+                    Err(send::Failed::Pin) => String::new(),
+                },
+            );
+        }
+    }
+}
+
+/// Closes the panel and, once it is off the screen, does `then`.
+fn after_closing(live: &Live, then: fn()) {
+    super::step(live, Input::Escape);
+    slint::Timer::single_shot(Duration::from_millis(600), then);
+}
+
+pub fn find_text(live: &Live) {
+    after_closing(live, || {
+        crate::find::text(|why| {
+            super::with_live(|live| {
+                open_band(live);
+                status(live, &why);
+            });
+        });
+    });
+}
+
+pub fn read_qr(live: &Live) {
+    after_closing(live, || {
+        let shot = nyx_clip::capture().and_then(|shot| {
+            let area = nyx_clip::Area {
+                x: 0,
+                y: 0,
+                width: shot.width(),
+                height: shot.height(),
+            };
+            nyx_clip::cut(&shot, area, 4096).ok_or_else(|| "Ekran okunamadı.".to_owned())
+        });
+        let spawned = std::thread::Builder::new()
+            .name("island-qr".into())
+            .spawn(move || {
+                let found = shot.map(|(gray, w, h)| qr::decode_luma(&gray, w as usize, h as usize));
+                let _ = slint::invoke_from_event_loop(move || {
+                    super::with_live(|live| show_qr(live, found));
+                });
+            });
+        if spawned.is_err() {
+            super::with_live(|live| status(live, "QR okunamadı"));
+        }
+    });
+}
+
+/// Shows what the code holds. A link is only named here; it opens at the user's click alone.
+fn show_qr(live: &Live, found: Result<Vec<String>, String>) {
+    open_band(live);
+    forget_peers(live);
+    let text = match found {
+        Ok(codes) => codes.into_iter().next(),
+        Err(e) => return status(live, &e),
+    };
+    let Some(text) = text else {
+        show_shelf(live);
+        return status(live, "Ekranda QR kod bulunamadı.");
+    };
+    match qr::classify(&text) {
+        Qr::Link { url, host } => {
+            status(live, &format!("QR bağlantısı: {host}"));
+            set_actions(
+                live,
+                vec![Action::Open(url.clone()), Action::Copy(url), Action::Cancel],
+            );
+        }
+        Qr::Text(text) => {
+            status(live, &format!("QR: {text}"));
+            set_actions(live, vec![Action::Copy(text), Action::Cancel]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::column;
+
+    #[test]
+    fn a_drop_falls_into_the_column_under_it() {
+        assert_eq!(column(-5.0, 4), 0);
+        assert_eq!(column(199.0, 4), 0);
+        assert_eq!(column(200.0, 4), 1);
+        assert_eq!(column(900.0, 4), 3);
+        assert_eq!(column(10.0, 0), 0);
+    }
+}

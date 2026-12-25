@@ -5,6 +5,7 @@
 
 mod access;
 pub mod clock;
+mod drop;
 mod extras;
 mod front;
 mod girl;
@@ -19,6 +20,7 @@ mod models;
 mod outputs;
 mod rest;
 mod sense;
+mod share;
 #[cfg(all(test, feature = "fake-light"))]
 mod shots;
 mod spring;
@@ -228,6 +230,9 @@ struct Live {
     /// The panel's pixel girl, only while the panel shows her.
     girl: RefCell<Option<Sprite>>,
     extras: extras::Extras,
+    share: share::State,
+    /// Takes files dragged over the island.
+    _drops: Option<drop::Registered>,
     lyrics: lyrics::State,
     players: RefCell<Players>,
     /// The output devices in the order the band lists them.
@@ -394,6 +399,7 @@ fn create() -> Result<(), String> {
     bind(&window);
     let media = Media::start(deliver).map_err(|e| failed(&e))?;
     window.show().map_err(|e| failed(&e))?;
+    let drops = layered.hwnd();
     // The island's full-screen hooks tell the desktop mate too, and take the one slot from hers.
     mate::release_watch();
     let live = Rc::new(Live {
@@ -440,6 +446,8 @@ fn create() -> Result<(), String> {
         girl: RefCell::new(None),
         girl_frames: Timer::default(),
         extras: extras::Extras::default(),
+        share: share::State::default(),
+        _drops: drop::register(drops),
         lyrics: lyrics::State::default(),
         players: RefCell::default(),
         outputs: RefCell::default(),
@@ -453,6 +461,7 @@ fn create() -> Result<(), String> {
     listen_volume(&live);
     extras::start(&live);
     lyrics::start(&live);
+    share::start(&live);
     show_shape(&live);
     rest(&live);
     if front::covered() {
@@ -511,6 +520,13 @@ fn bind(window: &IslandWindow) {
     island.on_toggle_mixer(|| with_live(|live| toggle_sheet(live, Band::Mixer)));
     island.on_toggle_models(|| with_live(|live| toggle_sheet(live, Band::Models)));
     island.on_unload_models(extras::unload);
+    island.on_toggle_share_band(|| with_live(|live| toggle_sheet(live, Band::Share)));
+    island.on_share_act(|i| with_live(|live| share::act(live, i)));
+    island.on_unshelve(|i| with_live(|live| share::unshelve(live, i)));
+    island.on_pick_peer(|i| with_live(|live| share::pick_peer(live, i)));
+    island.on_find_text(|| with_live(share::find_text));
+    island.on_read_qr(|| with_live(share::read_qr));
+    island.on_set_send(|on| with_live(|live| share::set_send(live, on)));
     island.on_toggle_media_band(|| with_live(|live| toggle_sheet(live, Band::Media)));
     island.on_set_lyrics(|on| with_live(|live| lyrics::set_enabled(live, on)));
     island.on_translate_lyrics(|| with_live(lyrics::translate));
@@ -577,6 +593,7 @@ enum Band {
     Mixer,
     Models,
     Media,
+    Share,
 }
 
 /// Opens the band under the panel, swaps what it shows, or closes it when it already shows that.
@@ -591,6 +608,8 @@ fn toggle_sheet(live: &Live, band: Band) {
         Band::Models
     } else if island.get_media_band() {
         Band::Media
+    } else if island.get_share_band() {
+        Band::Share
     } else {
         Band::System
     };
@@ -601,6 +620,7 @@ fn toggle_sheet(live: &Live, band: Band) {
     island.set_models_shown(tall && band == Band::Models);
     let media = tall && band == Band::Media;
     island.set_media_band(media);
+    island.set_share_band(tall && band == Band::Share);
     island.set_details(tall);
     extras::read_models(live);
     if media {
@@ -1082,6 +1102,8 @@ fn fold(live: &Live, open: bool) {
         island.set_details(false);
         island.set_models_shown(false);
         island.set_media_band(false);
+        island.set_share_band(false);
+        island.set_dragging(false);
         show_mixer(live, false);
         live.last_input.set(Instant::now());
     } else if live.mixer.get() {
