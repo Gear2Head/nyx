@@ -91,6 +91,11 @@ impl Schedule {
         }
     }
 
+    /// How long from `from` until it runs next.
+    pub fn due_in(&self, from: LocalTime) -> Duration {
+        Duration::from_secs(self.next_after(from).0.abs_diff(from.0))
+    }
+
     pub fn next_after(&self, from: LocalTime) -> LocalTime {
         let midnight = from.0.div_euclid(DAY) * DAY;
         let time = i64::from(self.hour) * 3600 + i64::from(self.minute) * 60;

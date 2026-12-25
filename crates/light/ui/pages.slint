@@ -1,0 +1,902 @@
+import { Theme, Drag, Body, Note, Title, Section } from "theme.slint";
+import { Btn, Toggle, Field, Choice, NavItem, Page, Pick, Slider } from "controls.slint";
+import { Hub } from "hubstate.slint";
+import { LightView } from "app.slint";
+import { KubraPage } from "kubra.slint";
+
+export component Empty inherits Page {
+    in property <string> title;
+    in property <string> line: "Yakında";
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    Title { text: root.title; }
+    Body { text: root.line; color: Theme.quiet; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+}
+
+// Moves to another page of the hub.
+export component Go inherits Btn {
+    in property <int> to;
+    clicked => {
+        Hub.page = root.to;
+        Hub.page-changed();
+    }
+}
+
+// A name and its value on one line.
+export component Fact {
+    in property <string> name;
+    in property <string> value;
+    HorizontalLayout {
+        spacing: 12px;
+        Body { text: root.name; width: 140px; color: Theme.quiet; vertical-alignment: top; }
+        Body { text: root.value; horizontal-stretch: 1; wrap: word-wrap; vertical-alignment: top; accessible-role: text; accessible-label: root.name + ": " + self.text; }
+    }
+}
+
+// What plays, with its cover and buttons, or why nothing is known.
+export component NowPlaying {
+    in property <length> cover: 56px;
+    private property <string> empty: !Hub.island ? "Dinamik ada kapalı; çalanı ve ses düzeyini o izliyor."
+        : Hub.media-failed ? "Windows çalan medyayı bildirmedi."
+        : "Şu an bir şey çalmıyor.";
+    HorizontalLayout {
+        spacing: 16px;
+        if Hub.media && Hub.has-art: Rectangle {
+            width: root.cover;
+            height: root.cover;
+            border-radius: Theme.radius;
+            clip: true;
+            Image { width: 100%; height: 100%; source: Hub.art; image-fit: ImageFit.cover; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Body {
+                text: Hub.media ? Hub.title : root.empty;
+                font-weight: Hub.media ? 600 : 400;
+                color: Hub.media ? Theme.text : Theme.quiet;
+                overflow: elide;
+                accessible-role: text;
+                accessible-label: Hub.media ? "Çalan: " + Hub.title : self.text;
+            }
+            if Hub.media && Hub.artist != "": Note { text: Hub.artist; wrap: no-wrap; overflow: elide; }
+        }
+        if Hub.media: VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 4px;
+                Btn { plain: true; text: "Önceki"; label: "Önceki parça"; enabled: Hub.can-previous; clicked => { Hub.media-previous(); } }
+                Btn { text: Hub.playing ? "Duraklat" : "Oynat"; enabled: Hub.can-toggle; clicked => { Hub.media-toggle(); } }
+                Btn { plain: true; text: "Sonraki"; label: "Sonraki parça"; enabled: Hub.can-next; clicked => { Hub.media-next(); } }
+            }
+        }
+    }
+}
+
+export component HubPage inherits Page {
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    Title { text: "Hub"; }
+    Section {
+        title: "Işık";
+        ruled: false;
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 12px;
+                    height: 12px;
+                    border-radius: 6px;
+                    background: Hub.light-lit ? Hub.light-color : transparent;
+                    border-width: Hub.light-lit ? 0px : 1px;
+                    border-color: Theme.edge;
+                }
+            }
+            Body {
+                horizontal-stretch: 1;
+                overflow: elide;
+                text: Hub.light-busy ? "Lantern uygulamasında açık"
+                    : !Hub.light-ready ? (Hub.light-connecting ? "Bağlanıyor…" : "Bağlı değil")
+                    : Hub.light-on ? "Açık, " + Hub.light-mode : "Kapalı";
+                accessible-role: text;
+                accessible-label: "Işık: " + self.text;
+            }
+            if !Hub.light-busy && Hub.light-ready: Btn {
+                text: Hub.light-on ? "Kapat" : "Aç";
+                label: Hub.light-on ? "Işığı kapat" : "Işığı aç";
+                clicked => { Hub.toggle-light(); }
+            }
+            Go { to: 1; text: "Işık sayfası"; label: "Işık sayfasına git"; }
+        }
+    }
+    Section {
+        title: "Şimdi çalıyor";
+        NowPlaying { }
+        HorizontalLayout {
+            spacing: 12px;
+            if !Hub.island: Btn { text: "Adayı aç"; label: "Dinamik adayı aç"; clicked => { Hub.set-island(true); } }
+            Go { to: 3; text: "Medya sayfası"; label: "Medya sayfasına git"; }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+    Section {
+        title: "Asistan";
+        Fact {
+            name: "Sesli komut";
+            value: Hub.voice ? "Açık. \"Nyx\" de ya da \{Hub.voice-hotkey} basılı tut." : "Kapalı.";
+        }
+        Fact { name: "Yazarak"; value: "Win+Alt+Boşluk ile Nyx'e her komutu yaz; ekrandaki işi de oradan başlat."; }
+        if Hub.voice: Fact { name: "Durum"; value: Hub.voice-status; }
+        Fact { name: "Bulut yardımı"; value: Hub.cloud == 1 ? "agy" : Hub.cloud == 2 ? "Claude" : "Kapalı"; }
+        Fact { name: "Spotify"; value: Hub.spotify-connected ? "Bağlı" : "Bağlı değil"; }
+        HorizontalLayout {
+            Go { to: 2; text: "Asistan sayfası"; label: "Asistan sayfasına git"; }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+}
+
+// The parts of the assistant's settings, one under the other here and one at a time in Gelişmiş.
+export component VoicePart inherits VerticalLayout {
+    spacing: 12px;
+    HorizontalLayout {
+        padding-top: 12px;
+        Toggle { text: "Sesli komut"; checked: Hub.voice; toggled(on) => { Hub.set-voice(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "\"Nyx\" de, \{Hub.voice-hotkey} kısayolunu basılı tut ya da adadaki Nyx'e dokun. Ses bu bilgisayarda tanınır, kaydedilmez."; }
+    Body { text: Hub.voice-status; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    if Hub.voice-note != "": Body { text: Hub.voice-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    HorizontalLayout {
+        Btn {
+            text: Hub.voice-downloading ? "İndiriliyor…" : "Modelleri indir (\{Hub.voice-download-size})";
+            label: "Ses modellerini indir, en çok \{Hub.voice-download-size}";
+            enabled: !Hub.voice-downloading;
+            clicked => { Hub.download-voice(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Fact { name: "Tanıma"; value: Hub.voice ? Hub.recognizer : "Kapalı"; }
+    Fact { name: "Yerel model"; value: Hub.local-model ? "Qwen hazır; kuralların anlamadığı cümleleri o yorumlar." : "Yok. Modelleri indir ile gelir."; }
+}
+
+export component SpeakPart inherits VerticalLayout {
+    spacing: 12px;
+    HorizontalLayout {
+        padding-top: 12px;
+        Toggle { text: "Sesli yanıt"; checked: Hub.speak; toggled(on) => { Hub.set-speak(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "Nyx komutların sonucunu sesle söyler. Ses bu bilgisayarda üretilir."; }
+    VerticalLayout {
+        accessible-role: list;
+        accessible-label: "Ses";
+        for row[i] in Hub.speak-voices: Pick {
+            text: row.name;
+            detail: row.detail;
+            chosen: i == Hub.speak-voice;
+            clicked => { Hub.set-speak-voice(i); }
+        }
+    }
+    Slider {
+        label: "Hız";
+        value: Hub.speak-speed;
+        minimum: 70;
+        maximum: 150;
+        step: 5;
+        prefix: "%";
+        moved(v) => { Hub.speak-speed = v; }
+        released => { Hub.set-speak-tune(Hub.speak-speed, Hub.speak-pitch); }
+    }
+    Slider {
+        label: "Ton";
+        value: Hub.speak-pitch;
+        minimum: 80;
+        maximum: 125;
+        step: 5;
+        prefix: "%";
+        moved(v) => { Hub.speak-pitch = v; }
+        released => { Hub.set-speak-tune(Hub.speak-speed, Hub.speak-pitch); }
+    }
+    HorizontalLayout {
+        Btn {
+            text: "Dinle";
+            label: "Seçili sesi dinle";
+            enabled: Hub.speak-voices.length > 0;
+            clicked => { Hub.preview-speak(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.speak-note != "": Body { text: Hub.speak-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+}
+
+export component TalkPart inherits VerticalLayout {
+    spacing: 12px;
+    HorizontalLayout {
+        padding-top: 12px;
+        Toggle { text: "Sohbet"; checked: Hub.talk; toggled(on) => { Hub.set-talk(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "Komut olmayan sözlere de bu bilgisayardaki bir yapay zekâ karşılık verir ve \"Nyx\" demeni beklemeden bir süre daha dinler. Yalnızca dünyayla ilgili sorular, o da Bulut yardımı açıksa, son birkaç bulut yanıtıyla birlikte seçtiğin hesaba gider."; }
+    if Hub.talk && Hub.talk-missing: Body { text: "Sohbet modeli bu bilgisayarda yok; Modelleri indir ile gelir. O zamana kadar Nyx eskisi gibi çalışır."; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+}
+
+export component SongPart inherits VerticalLayout {
+    spacing: 12px;
+    HorizontalLayout {
+        padding-top: 12px;
+        Toggle { text: "Şarkı tanıma"; checked: Hub.song; toggled(on) => { Hub.set-song(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "\"Bu şarkı ne?\" dersen bilgisayarda çalanı birkaç saniye dinler. Ses gitmez; ondan çıkarılan kısa bir iz Shazam'ın sunucularına gider. Yalnızca sen sorunca çalışır."; }
+}
+
+export component CloudPart inherits VerticalLayout {
+    spacing: 12px;
+    HorizontalLayout {
+        padding-top: 12px;
+        spacing: 12px;
+        Body { text: "Bulut yardımı"; vertical-alignment: center; }
+        Choice {
+            label: "Bulut yardımı";
+            options: ["Kapalı", "agy", "Claude"];
+            index: Hub.cloud;
+            selected(i) => { Hub.set-cloud(i); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "Birden çok komut ya da soru içeren cümleleri giriş yaptığın hesaba gönderir. Yalnızca söylediğin cümle gider; açıkken kullanılır."; }
+}
+
+export component AccountsPart inherits VerticalLayout {
+    spacing: 12px;
+    Title { text: "Hesaplar"; }
+    HorizontalLayout {
+        spacing: 12px;
+        Body { text: "agy: \{Hub.agy-status}"; vertical-alignment: center; }
+        Rectangle { horizontal-stretch: 1; }
+        Btn { text: "Giriş yap"; label: "agy hesabına giriş yap"; clicked => { Hub.sign-in(1); } }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        Body { text: "Claude: \{Hub.claude-status}"; vertical-alignment: center; }
+        Rectangle { horizontal-stretch: 1; }
+        Btn { text: "Giriş yap"; label: "Claude hesabına giriş yap"; clicked => { Hub.sign-in(2); } }
+    }
+    Note { text: "Giriş kendi penceresinde açılır; kodu orada gir. Nyx kodu ya da oturumu görmez, saklamaz."; }
+}
+
+export component SitesPart inherits VerticalLayout {
+    spacing: 12px;
+    Title { text: "Siteler"; }
+    Note { text: "\"sitemi aç\" gibi sesli komutlarda kullanılan kendi site adların."; }
+    VerticalLayout {
+        spacing: 4px;
+        accessible-role: list;
+        accessible-label: "Siteler";
+        for row in Hub.sites: HorizontalLayout {
+            spacing: 12px;
+            Body { text: row.name; width: 160px; overflow: elide; }
+            Body { text: row.url; color: Theme.quiet; overflow: elide; horizontal-stretch: 1; }
+            Btn { text: "Kaldır"; label: "\{row.name} sitesini kaldır"; clicked => { Hub.remove-site(row.name); } }
+        }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        site-name := Field { label: "Site adı"; placeholder: "sitem"; field-width: 160px; }
+        site-link := Field { label: "Bağlantı"; placeholder: "https://ornek.com"; field-width: 320px; }
+        Btn {
+            text: "Ekle";
+            label: "Siteyi ekle";
+            clicked => {
+                if (Hub.add-site(site-name.draft, site-link.draft)) {
+                    site-name.clear();
+                    site-link.clear();
+                }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.sites-note != "": Body { text: Hub.sites-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+}
+
+export component FoldersPart inherits VerticalLayout {
+    spacing: 12px;
+    Title { text: "Dosya klasörleri"; }
+    Note { text: "\"src içindeki dashboard css dosyasını aç\" ve \"masaüstünde raporlar klasörü oluştur\" gibi sesli komutlar yalnızca bu klasörlerde çalışır; hiçbir dosya silinmez ya da değiştirilmez. \"notlar dosyasını özetle\" dersen metin, PDF ya da Word dosyasını bu bilgisayardaki yapay zekâ okur; içeriği buluta gitmez, saklanmaz. Bulut yardımı açıksa, çok adımlı görevlerde bulunan dosya ve klasör adları da gönderilebilir."; }
+    VerticalLayout {
+        spacing: 4px;
+        accessible-role: list;
+        accessible-label: "Dosya klasörleri";
+        for folder in Hub.folders: HorizontalLayout {
+            spacing: 12px;
+            Body { text: folder; color: Theme.quiet; overflow: elide; horizontal-stretch: 1; }
+            Btn { text: "Kaldır"; label: "\{folder} klasörünü listeden kaldır"; clicked => { Hub.remove-folder(folder); } }
+        }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        folder-path := Field { label: "Klasör yolu"; placeholder: "C:\\Projects"; field-width: 320px; }
+        Btn {
+            text: "Ekle";
+            label: "Klasörü ekle";
+            clicked => {
+                if (Hub.add-folder(folder-path.draft)) {
+                    folder-path.clear();
+                }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.folders-note != "": Body { text: Hub.folders-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    HorizontalLayout {
+        padding-top: 12px;
+        spacing: 12px;
+        Body { text: "Kopya dosyalar"; vertical-alignment: center; }
+        Rectangle { horizontal-stretch: 1; }
+        Btn {
+            text: Hub.twins-busy ? "Aramayı durdur" : "Kopyaları bul";
+            label: Hub.twins-busy ? "Kopya aramasını durdur" : "Bu klasörlerde kopya dosyaları bul";
+            clicked => { Hub.find-twins(); }
+        }
+    }
+    Note { text: "\"kopya dosyaları bul\" ya da \"indirilenlerde kopya var mı\" diyerek de aranır. İçeriği birebir aynı dosyalar yalnızca listelenir; Nyx hiçbirini silmez ya da taşımaz. 1 MB'tan küçük ve yalnızca bulutta duran dosyalara bakılmaz; oyun açılınca arama durur."; }
+    if Hub.twins-note != "": Body { text: Hub.twins-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    if Hub.twins.length > 0: VerticalLayout {
+        spacing: 4px;
+        accessible-role: list;
+        accessible-label: "Kopya dosyalar";
+        for row[index] in Hub.twins: VerticalLayout {
+            if row.head != "": Body { text: row.head; accessible-role: text; accessible-label: self.text; }
+            HorizontalLayout {
+                spacing: 12px;
+                Body { text: row.path; color: Theme.quiet; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; accessible-role: text; accessible-label: self.text; }
+                Btn { text: "Klasörde göster"; label: "\{row.path} dosyasını klasöründe göster"; clicked => { Hub.show-twin(index); } }
+            }
+        }
+    }
+}
+
+export component RoutinesPart inherits VerticalLayout {
+    spacing: 12px;
+    Title { text: "Rutinler"; }
+    Note { text: "Kendi sözün, yazdığın komutları sırayla yapar. Yalnızca söz aynen söylenince çalışır. Komutları virgülle ya da \"ve\" ile ayır; en çok 6 komut."; }
+    if Hub.routines.length == 0: Note { text: "Henüz rutin yok. Örneğin \"çıkıyorum\" deyince \"ışığı kapat, müziği durdur\"."; }
+    VerticalLayout {
+        spacing: 4px;
+        accessible-role: list;
+        accessible-label: "Rutinler";
+        for row in Hub.routines: HorizontalLayout {
+            spacing: 12px;
+            Body { text: row.phrase; width: 160px; wrap: word-wrap; vertical-alignment: center; }
+            Body { text: row.commands; color: Theme.quiet; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; }
+            Btn { text: "Kaldır"; label: "\{row.phrase} rutinini kaldır"; clicked => { Hub.remove-routine(row.phrase); } }
+        }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        routine-phrase := Field { label: "Rutinin sözü"; placeholder: "çıkıyorum"; field-width: 160px; }
+        routine-commands := Field { label: "Rutinin komutları"; placeholder: "ışığı kapat, müziği durdur"; field-width: 320px; }
+        Btn {
+            text: "Ekle";
+            label: "Rutini ekle";
+            clicked => {
+                if (Hub.add-routine(routine-phrase.draft, routine-commands.draft)) {
+                    routine-phrase.clear();
+                    routine-commands.clear();
+                }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.routines-note != "": Body { text: Hub.routines-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+}
+
+export component ToolsPart inherits VerticalLayout {
+    spacing: 12px;
+    Title { text: "Kendi araçların (MCP)"; }
+    Note { text: "\"takvimimde yarın ne var\" gibi görevlerde bulut yardımının kullanabileceği programlar. Listeyi sen yazarsın: \{Hub.tools-file}. Her çağrı önce adada onayına sunulur; onayladığın aracın yanıtı buluta gider. Bir aracın sormadan okumasına izin vermek için aynı klasördeki mcp-tools.txt dosyasına bak."; }
+    VerticalLayout {
+        spacing: 4px;
+        accessible-role: list;
+        accessible-label: "Kendi araçların";
+        for row in Hub.tools: VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 12px;
+                Body { text: row.name; width: 160px; overflow: elide; vertical-alignment: center; }
+                Body { text: row.detail; color: Theme.quiet; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; }
+                if row.has-keys: Btn { text: "Anahtarı sil"; label: "\{row.name} anahtarlarını sil"; clicked => { Hub.forget-tool-keys(row.name); } }
+                Toggle { label: "\{row.name} aracı"; checked: row.on; enabled: row.usable; toggled(on) => { Hub.set-tool(row.name, on); } }
+            }
+            if row.missing != "": HorizontalLayout {
+                spacing: 12px;
+                key := Field { label: "\{row.name} için \{row.missing}"; placeholder: row.missing; secret: true; field-width: 320px; }
+                Btn {
+                    text: "Sakla";
+                    label: "\{row.missing} anahtarını sakla";
+                    clicked => {
+                        Hub.set-tool-key(row.name, row.missing, key.draft);
+                        key.clear();
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+    }
+    if Hub.tools-note != "": Body { text: Hub.tools-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+}
+
+export component WeatherPart inherits VerticalLayout {
+    spacing: 12px;
+    Title { text: "Hava durumu"; }
+    Note { text: "Buraya yazdığın ya da sorarken söylediğin şehrin adı Open-Meteo'ya gönderilir; veriler de oradan gelir."; }
+    HorizontalLayout {
+        spacing: 12px;
+        Body { text: "Şehir"; vertical-alignment: center; }
+        Field { label: "Hava durumu şehri"; placeholder: "Ankara"; value: Hub.city; field-width: 200px; accepted(text) => { Hub.set-city(text); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.city-note != "": Body { text: Hub.city-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+}
+
+export component CalendarPart inherits VerticalLayout {
+    spacing: 12px;
+    Title { text: "Takvim"; }
+    Note { text: "Bu .ics dosyasındaki etkinlikler \"bugün ne var\" deyince ve brifingde söylenir; dosya yalnızca bu bilgisayarda okunur. Hatırlatıcılar ve yapılacaklar da burada kalır."; }
+    HorizontalLayout {
+        spacing: 12px;
+        Body { text: "Dosya"; vertical-alignment: center; }
+        Field { label: "Takvim dosyasının yolu"; placeholder: "C:\\Takvim\\takvim.ics"; value: Hub.calendar; field-width: 320px; accepted(text) => { Hub.set-calendar(text); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.calendar-note != "": Body { text: Hub.calendar-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+}
+
+export component MemoryPart inherits VerticalLayout {
+    // "Hepsini sil" asks once before it deletes.
+    private property <bool> forgetting;
+    spacing: 12px;
+    HorizontalLayout {
+        padding-top: 12px;
+        Toggle { text: "Hafıza"; checked: Hub.memory; toggled(on) => { Hub.set-memory(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "\"hatırla: …\", \"unut …\" ve \"ne hatırlıyorsun\" dersen; ayrıca söylediklerin ve Nyx'in yanıtları yalnızca bu bilgisayarda saklanır, ses saklanmaz. Şifre gibi şeyler ve Kübra'ya söylenenler hiç saklanmaz. Bulut yardımı açıksa ilgili birkaç not cümleyle birlikte gönderilir."; }
+    HorizontalLayout {
+        spacing: 12px;
+        if !root.forgetting: Btn { text: "Hepsini sil"; label: "Hafızadaki her şeyi sil"; clicked => { root.forgetting = true; } }
+        if root.forgetting: Btn {
+            text: "Evet, sil";
+            label: "Hafızayı silmeyi onayla";
+            clicked => {
+                root.forgetting = false;
+                Hub.clear-memory();
+            }
+        }
+        if root.forgetting: Btn { plain: true; text: "Vazgeç"; label: "Hafızayı silme"; clicked => { root.forgetting = false; } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}
+
+export component LogPart inherits VerticalLayout {
+    // "Kaydı sil" asks once before it deletes.
+    private property <bool> clearing;
+    spacing: 12px;
+    HorizontalLayout {
+        padding-top: 12px;
+        Toggle { text: "Komut kaydı"; checked: Hub.command-log; toggled(on) => { Hub.set-command-log(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "Duyulan cümleyi, onu neyin anladığını ve yapılanı bu bilgisayarda bir dosyaya yazar; ses ve bulutun yanıtı yazılmaz. Yerel yapay zekâyı eğitmek için."; }
+    HorizontalLayout {
+        spacing: 12px;
+        if !root.clearing: Btn { text: "Kaydı sil"; label: "Komut kaydını sil"; clicked => { root.clearing = true; } }
+        if root.clearing: Btn {
+            text: "Evet, sil";
+            label: "Komut kaydını silmeyi onayla";
+            clicked => {
+                root.clearing = false;
+                Hub.clear-command-log();
+            }
+        }
+        if root.clearing: Btn { plain: true; text: "Vazgeç"; label: "Komut kaydını silme"; clicked => { root.clearing = false; } }
+        Btn { text: "Yenile"; label: "Son komutları yeniden oku"; clicked => { Hub.load-command-log(); } }
+        Btn { text: "Klasörü aç"; label: "Komut kaydının klasörünü aç"; clicked => { Hub.open-command-log(); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.log-note != "": Body { text: Hub.log-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    if Hub.log-rows.length == 0 && Hub.log-note == "": Note {
+        text: Hub.command-log ? "Henüz kayıt yok. Bir komut söyleyince burada görünür." : "Kayıt kapalı ve boş.";
+    }
+    VerticalLayout {
+        spacing: 8px;
+        accessible-role: list;
+        accessible-label: "Son komutlar";
+        for row in Hub.log-rows: entry := VerticalLayout {
+            property <string> key: row.time + "\n" + row.text;
+            property <bool> editing: Hub.log-edit == self.key;
+            spacing: 2px;
+            HorizontalLayout {
+                spacing: 8px;
+                Body { text: row.text == "" ? "(boş)" : row.text; overflow: elide; horizontal-stretch: 1; }
+                if !entry.editing: Btn { plain: true; text: "Düzelt"; label: "Bu komutun doğrusunu yaz"; clicked => { Hub.log-edit = entry.key; } }
+            }
+            Note { text: row.detail; wrap: no-wrap; overflow: elide; }
+            if row.fixed != "" && !entry.editing: Note { text: "Doğrusu: \{row.fixed}"; wrap: no-wrap; overflow: elide; }
+            if entry.editing: HorizontalLayout {
+                spacing: 8px;
+                fix := Field {
+                    label: "Doğru komut";
+                    placeholder: "Doğru komutu yaz";
+                    value: row.fixed;
+                    field-width: 320px;
+                    init => { self.start(); }
+                    // The editor closes once the correction is written; a refusal keeps it.
+                    accepted(text) => {
+                        Hub.fix-command(row.time, row.text, text);
+                    }
+                }
+                Btn {
+                    text: "Kaydet";
+                    label: "Düzeltmeyi kaydet";
+                    clicked => {
+                        Hub.fix-command(row.time, row.text, fix.draft);
+                    }
+                }
+                Btn { plain: true; text: "Vazgeç"; label: "Düzeltmeden çık"; clicked => { Hub.log-edit = ""; Hub.load-command-log(); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+    }
+    if Hub.log-rows.length > 0: Note { text: "En yeni \{Hub.log-rows.length} komut, en yenisi üstte."; }
+}
+
+export component AssistantPage inherits Page {
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    Title { text: "Asistan"; }
+    VoicePart { }
+    SpeakPart { }
+    TalkPart { }
+    SongPart { }
+    CloudPart { }
+    AccountsPart { }
+    SitesPart { }
+    FoldersPart { }
+    RoutinesPart { }
+    ToolsPart { }
+    WeatherPart { }
+    CalendarPart { }
+    MemoryPart { }
+    LogPart { }
+}
+
+export component SpotifyPart inherits VerticalLayout {
+    spacing: 12px;
+    Body { text: "Spotify"; font-weight: 600; }
+    HorizontalLayout {
+        spacing: 12px;
+        Body { text: "Client ID"; vertical-alignment: center; }
+        spotify-id := Field {
+            label: "Spotify Client ID";
+            placeholder: "32 karakter";
+            value: Hub.spotify-id;
+            field-width: 320px;
+            accepted(text) => { Hub.set-spotify-id(text); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        Body { text: "Yönlendirme adresi"; vertical-alignment: center; }
+        redirect := TextInput {
+            text: Hub.spotify-redirect;
+            read-only: true;
+            single-line: true;
+            vertical-alignment: center;
+            color: Theme.text;
+            font-size: Theme.body-size;
+            accessible-role: text;
+            accessible-label: "Spotify yönlendirme adresi";
+            accessible-value: self.text;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Btn { text: "Kopyala"; label: "Yönlendirme adresini kopyala"; clicked => { redirect.select-all(); redirect.copy(); } }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        Body { text: "Durum: \{Hub.spotify-status}"; vertical-alignment: center; wrap: word-wrap; }
+        Rectangle { horizontal-stretch: 1; }
+        Btn { text: "Bağlan"; label: "Spotify hesabına bağlan"; clicked => { Hub.spotify-connect(spotify-id.draft); } }
+        Btn { text: "Bağlantıyı kes"; label: "Spotify bağlantısını kes"; clicked => { Hub.spotify-disconnect(); } }
+    }
+    Note { text: "developer.spotify.com'da bir uygulama oluştur, yönlendirme adresini aynen ekle ve Client ID'yi buraya yapıştır. Bağlan tarayıcıda Spotify'ı açar. Çalma kontrolü Premium ister. Anahtarlar bu Windows hesabına şifreli saklanır."; }
+    if Hub.spotify-connected: HorizontalLayout {
+        spacing: 12px;
+        Body { text: "Çalma listeleri"; font-weight: 600; }
+        Rectangle { horizontal-stretch: 1; }
+        Btn {
+            text: Hub.playlists-busy ? "Bekleniyor…" : Hub.playlists.length > 0 ? "Yenile" : "Listeleri getir";
+            label: "Spotify çalma listelerini getir";
+            enabled: !Hub.playlists-busy;
+            clicked => { Hub.spotify-playlists(); }
+        }
+    }
+    if Hub.spotify-connected && Hub.playlist-note != "": Body { text: Hub.playlist-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    if Hub.spotify-connected: VerticalLayout {
+        spacing: 4px;
+        accessible-role: list;
+        accessible-label: "Çalma listeleri";
+        for name[i] in Hub.playlists: HorizontalLayout {
+            spacing: 12px;
+            Body { text: name; overflow: elide; horizontal-stretch: 1; }
+            Btn { plain: true; text: "Çal"; label: name + " listesini çal"; enabled: !Hub.playlists-busy; clicked => { Hub.play-playlist(i); } }
+        }
+    }
+    if !Hub.spotify-connected: Note { text: "Bağlanınca çalma listelerin burada listelenir ve tek tıkla çalınır."; }
+}
+
+export component MediaPage inherits Page {
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    Title { text: "Medya"; }
+    Section {
+        title: "Şimdi çalıyor";
+        ruled: false;
+        NowPlaying { cover: 88px; }
+        if !Hub.island: HorizontalLayout {
+            Btn { text: "Adayı aç"; label: "Dinamik adayı aç"; clicked => { Hub.set-island(true); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+    Section {
+        title: "Ses";
+        Slider {
+            label: "Ses düzeyi";
+            label-width: 180px;
+            known: Hub.volume >= 0;
+            enabled: Hub.volume >= 0;
+            value: max(0, Hub.volume);
+            step: 2;
+            suffix: "%";
+            moved(v) => { Hub.set-volume(round(v)); }
+        }
+        if Hub.island && Hub.volume < 0: Note { text: "Ses düzeyi okunamıyor; hoparlör takılı mı bak."; }
+        if Hub.island: Body { text: "Uygulamalar"; font-weight: 600; }
+        if Hub.island && Hub.apps.length == 0: Note { text: "Şu an ses çıkaran uygulama yok."; }
+        VerticalLayout {
+            spacing: 4px;
+            accessible-role: list;
+            accessible-label: "Uygulamaların ses düzeyi";
+            for app[i] in Hub.apps: HorizontalLayout {
+                spacing: 12px;
+                Slider {
+                    label: app.name;
+                    label-width: 180px;
+                    value: app.percent;
+                    enabled: !app.muted;
+                    step: 2;
+                    suffix: "%";
+                    moved(v) => { Hub.set-app-volume(i, round(v)); }
+                }
+                Btn {
+                    plain: true;
+                    width: 72px;
+                    text: app.muted ? "Sesi aç" : "Sessiz";
+                    label: app.muted ? app.name + " sesini aç" : app.name + " sesini kapat";
+                    clicked => { Hub.mute-app(i); }
+                }
+            }
+        }
+    }
+    Section { SpotifyPart { } }
+}
+
+export component ClipPage inherits Page {
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    Title { text: "Pano"; }
+    HorizontalLayout {
+        Toggle { text: "Pano geçmişi ve ekrandan metin"; checked: Hub.clip; toggled(on) => { Hub.set-clip(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "Kopyaladığın son 50 metni tutar, ekrandaki yazıyı okuyup panoya koyar. Hepsi yalnız bellekte durur; diske yazılmaz, kapatınca silinir."; }
+    Body { text: Hub.clip-status; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    if Hub.clip-note != "": Body { text: Hub.clip-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    if Hub.clip: HorizontalLayout {
+        padding-top: 12px;
+        Toggle { text: "Duraklat"; checked: Hub.clip-paused; toggled(on) => { Hub.set-clip-paused(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.clip: Note { text: "Duraklatınca yeni kopyalar eklenmez. Nyx yeniden açılınca devam eder."; }
+    if Hub.clip: HorizontalLayout {
+        padding-top: 12px;
+        Toggle { text: "Seçince yapıştır"; checked: Hub.clip-paste; toggled(on) => { Hub.set-clip-paste(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.clip: Note { text: "Geçmişten seçilen metin, önceki pencereye Ctrl+V ile yapıştırılır. Kapalıyken yalnız panoya kopyalanır."; }
+    if Hub.clip: Rectangle { height: 4px; }
+    if Hub.clip: Body { text: "Hariç programlar"; }
+    if Hub.clip: HorizontalLayout {
+        Field {
+            label: "Hariç programlar";
+            placeholder: "KeePass.exe, Bitwarden.exe";
+            value: Hub.clip-exclude;
+            field-width: 480px;
+            accepted(text) => { Hub.set-clip-exclude(text); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.clip: Note { text: "Bu programlardan kopyalananlar alınmaz; virgülle ayır, Enter ile kaydet. Şifre olarak işaretlenen kopyalar zaten alınmaz."; }
+    HorizontalLayout {
+        padding-top: 12px;
+        Btn { text: "Temizle"; label: "Pano geçmişini temizle"; clicked => { Hub.clear-clip(); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}
+
+export component SettingsPage inherits Page {
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    Title { text: "Ayarlar"; }
+    HorizontalLayout {
+        Toggle { text: "Windows ile başlat"; checked: Hub.autostart; toggled(on) => { Hub.set-autostart(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "Pencere açılmadan bildirim alanında başlar."; }
+    if Hub.autostart-note != "": Body { text: Hub.autostart-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    HorizontalLayout {
+        padding-top: 12px;
+        Toggle { text: "Dinamik ada"; checked: Hub.island; toggled(on) => { Hub.set-island(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "Ekranın üstünde medya, sistem ve ışık özeti. Tam ekran uygulamalarda gizlenir."; }
+    if Hub.island-note != "": Body { text: Hub.island-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    HorizontalLayout {
+        padding-top: 12px;
+        spacing: 12px;
+        Body { text: "Görünüm"; vertical-alignment: center; }
+        Choice {
+            label: "Görünüm";
+            options: ["Klasik", "Gelişmiş", "Oda", "Gün", "Konsol", "Sohbet"];
+            index: Hub.look;
+            selected(i) => { Hub.set-look(i); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "Bu pencerenin görünüşü. Hepsi aynı ayarlarla çalışır; Klasik'e buradan istediğin zaman dönersin."; }
+    if Hub.look-note != "": Body { text: Hub.look-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    HorizontalLayout {
+        padding-top: 12px;
+        spacing: 12px;
+        Body { text: "Maskot"; vertical-alignment: center; }
+        Choice {
+            label: "Maskot";
+            options: ["Hilal", "Nyx kız"];
+            index: Hub.mascot;
+            selected(i) => { Hub.set-mascot(i); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "Nyx kız seçiliyken sesli komutta ekrana iner, söylediğini ve cevabını gösterir."; }
+    HorizontalLayout {
+        padding-top: 12px;
+        Toggle { text: "Uyarılar"; checked: Hub.alerts; toggled(on) => { Hub.set-alerts(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "Disk dolunca, bellek azalınca ya da ekran kartı ısınınca Nyx söyler. Dinlerken, oyunda ve tam ekranda bekler. \"uyarıları kapat\" diyerek de kapatılır; \"günlük özet\" dersen durumu okur."; }
+    if Hub.alerts-note != "": Body { text: Hub.alerts-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    if Hub.alerts: HorizontalLayout {
+        Toggle { text: "Sessiz saatler"; checked: Hub.quiet; toggled(on) => { Hub.set-quiet(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.alerts && Hub.quiet: Slider {
+        label: "Sessizlik başı";
+        value: Hub.quiet-from;
+        minimum: 0;
+        maximum: 23;
+        moved(v) => { Hub.quiet-from = round(v); }
+        released => { Hub.set-alert-limits(Hub.quiet-from, Hub.quiet-to, Hub.alerts-per-day); }
+    }
+    if Hub.alerts && Hub.quiet: Slider {
+        label: "Sessizlik sonu";
+        value: Hub.quiet-to;
+        minimum: 0;
+        maximum: 23;
+        moved(v) => { Hub.quiet-to = round(v); }
+        released => { Hub.set-alert-limits(Hub.quiet-from, Hub.quiet-to, Hub.alerts-per-day); }
+    }
+    if Hub.alerts && Hub.quiet && Hub.quiet-from == Hub.quiet-to: Note { text: "Başlangıç ve bitiş aynı: sessiz saat yok."; }
+    if Hub.alerts: Slider {
+        label: "Günde en çok";
+        value: Hub.alerts-per-day;
+        minimum: 1;
+        maximum: 10;
+        moved(v) => { Hub.alerts-per-day = round(v); }
+        released => { Hub.set-alert-limits(Hub.quiet-from, Hub.quiet-to, Hub.alerts-per-day); }
+    }
+    Title { text: "Oyun kayıtları"; }
+    Note { text: "\"oyun kayıtlarımı yedekle\" deyince kayıtları senin kurduğun Ludusavi yedekler; Nyx onu indirmez, kurmaz. Geri yükleme yalnızca Ludusavi'nin kendi penceresinden yapılır."; }
+    HorizontalLayout {
+        Toggle { text: "Oyun kapanınca yedekle"; checked: Hub.saves-after-game; toggled(on) => { Hub.set-saves-after-game(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "Oyun kapandıktan 10 saniye sonra. Oyunu Işık sayfasındaki Oyun özelliği fark eder; o kapalıyken ya da ışık bağlı değilken çalışmaz."; }
+    HorizontalLayout {
+        spacing: 12px;
+        Body { text: "Ludusavi"; vertical-alignment: center; }
+        Field {
+            label: "ludusavi.exe'nin yolu";
+            placeholder: "Boşsa kendisi bulunur";
+            value: Hub.ludusavi;
+            field-width: 320px;
+            accepted(text) => { Hub.set-ludusavi(text); }
+        }
+        Btn { text: "Ludusavi'nin sayfasını aç"; clicked => { Hub.open-ludusavi-page(); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.saves-note != "": Body { text: Hub.saves-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+}
+
+// The page the hub is on, whatever stands around it; the Hub page itself is each look's own.
+export component PageBody {
+    if Hub.page == 1 && !Hub.light-busy: LightView { x: 0; y: 0; width: 100%; height: 100%; }
+    if Hub.page == 1 && Hub.light-busy: Empty { title: "Işık"; line: "Işık şu an Lantern uygulamasında açık"; }
+    if Hub.page == 2: AssistantPage { }
+    if Hub.page == 3: MediaPage { }
+    if Hub.page == 4: KubraPage { }
+    if Hub.page == 5: ClipPage { }
+    if Hub.page == 6: SettingsPage { }
+}
+
+// The window as it always was: a menu and seven pages.
+export component ClassicView {
+    function go(page: int) {
+        Hub.page = page;
+        Hub.page-changed();
+    }
+    HorizontalLayout {
+        VerticalLayout {
+            width: 160px;
+            padding-top: 12px;
+            alignment: start;
+            HorizontalLayout {
+                height: 36px;
+                padding-left: 18px;
+                Body { text: "Nyx"; font-weight: 600; }
+            }
+            VerticalLayout {
+                accessible-role: tab-list;
+                NavItem { index: 0; count: 7; text: "Hub"; here: Hub.page == 0; go => { root.go(0); } }
+                NavItem { index: 1; count: 7; text: "Işık"; here: Hub.page == 1; go => { root.go(1); } }
+                NavItem { index: 2; count: 7; text: "Asistan"; here: Hub.page == 2; go => { root.go(2); } }
+                NavItem { index: 3; count: 7; text: "Medya"; here: Hub.page == 3; go => { root.go(3); } }
+                NavItem { index: 4; count: 7; text: "Sistem"; here: Hub.page == 4; go => { root.go(4); } }
+                NavItem { index: 5; count: 7; text: "Pano"; here: Hub.page == 5; go => { root.go(5); } }
+                NavItem { index: 6; count: 7; text: "Ayarlar"; here: Hub.page == 6; go => { root.go(6); } }
+            }
+        }
+        Rectangle { width: 1px; background: Theme.line; }
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.pane;
+            if Hub.page == 0: HubPage { }
+            if Hub.page != 0: PageBody { x: 0; y: 0; width: 100%; height: 100%; }
+        }
+    }
+}

@@ -1,0 +1,614 @@
+import { Theme, Drag, Body } from "theme.slint";
+import { Btn, FocusRing, Focusable, Press, Page } from "controls.slint";
+import { Shell, StripState, Light } from "state.slint";
+import { Hub } from "hubstate.slint";
+import { Home } from "homestate.slint";
+import { Mascot, NyxState } from "island.slint";
+import { Glyph } from "bar.slint";
+import { PageBody } from "pages.slint";
+
+// The parts the other looks of the window share. The light and the cover give the only colours.
+
+export global Icon {
+    out property <string> previous: "M5 5v10M15 5 8 10l7 5z";
+    out property <string> next: "M15 5v10M5 5l7 5-7 5z";
+    out property <string> play: "M7 4.8l9 5.2-9 5.2z";
+    out property <string> pause: "M6.5 4.5H7.5A1 1 0 0 1 8.5 5.5V14.5A1 1 0 0 1 7.5 15.5H6.5A1 1 0 0 1 5.5 14.5V5.5A1 1 0 0 1 6.5 4.5ZM12.5 4.5H13.5A1 1 0 0 1 14.5 5.5V14.5A1 1 0 0 1 13.5 15.5H12.5A1 1 0 0 1 11.5 14.5V5.5A1 1 0 0 1 12.5 4.5Z";
+    out property <string> speaker: "M3 8h3l4-3.5v11L6 12H3zM13.2 7.8a3.2 3.2 0 0 1 0 4.4M15.6 5.4a6.6 6.6 0 0 1 0 9.2";
+    out property <string> muted: "M3 8h3l4-3.5v11L6 12H3zM13 8l4 4M17 8l-4 4";
+    out property <string> mic: "M10 3 A2.5 2.5 0 0 1 12.5 5.5 L12.5 9.5 A2.5 2.5 0 0 1 7.5 9.5 L7.5 5.5 A2.5 2.5 0 0 1 10 3 Z M4.8 9.5 A5.2 5.2 0 0 0 15.2 9.5 M10 14.7 L10 17.2";
+    out property <string> close: "M5 5 L15 15 M15 5 L5 15";
+    out property <string> pin: "M7.5 3.5h5M8.5 3.5v5L6 11.5h8L11.5 8.5v-5M10 11.5v5";
+    out property <color> care: Theme.dark ? #F5B301 : #9A6700;
+    out property <color> broken: Theme.dark ? #FF6B6B : #C62828;
+}
+
+export component Mono inherits Text {
+    color: Theme.text;
+    font-family: "Geist Mono";
+    font-size: 13px;
+    vertical-alignment: center;
+}
+
+export component IconBtn {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> filled;
+    in property <bool> enabled: true;
+    in property <length> size: 36px;
+    in property <color> ink: Theme.text;
+    callback clicked();
+    width: root.size;
+    height: root.size;
+    opacity: root.enabled ? 1 : 0.35;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    FocusRing { shown: focus.ring; }
+    Rectangle {
+        border-radius: Theme.radius;
+        background: touch.pressed ? Theme.line : touch.has-hover && root.enabled ? Theme.hover : transparent;
+    }
+    Glyph {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        commands: root.icon;
+        ink: root.ink;
+        fill: root.filled ? root.ink : transparent;
+    }
+    touch := Press {
+        enabled: root.enabled;
+        taken => { focus.focus(); }
+        clicked => { root.clicked(); }
+    }
+    focus := Focusable {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+export component Transport inherits HorizontalLayout {
+    in property <length> size: 36px;
+    spacing: 8px;
+    alignment: start;
+    IconBtn { size: root.size; icon: Icon.previous; filled: true; label: "Önceki"; enabled: Hub.can-previous; clicked => { Hub.media-previous(); } }
+    IconBtn { size: root.size; icon: Hub.playing ? Icon.pause : Icon.play; filled: true; label: Hub.playing ? "Duraklat" : "Çal"; enabled: Hub.can-toggle; clicked => { Hub.media-toggle(); } }
+    IconBtn { size: root.size; icon: Icon.next; filled: true; label: "Sonraki"; enabled: Hub.can-next; clicked => { Hub.media-next(); } }
+}
+
+export component Cover inherits Rectangle {
+    border-radius: 8px;
+    clip: true;
+    background: Theme.hover;
+    border-width: Hub.has-art ? 0px : 1px;
+    border-color: Theme.line;
+    accessible-role: image;
+    accessible-label: Hub.title == "" ? "Kapak yok" : Hub.title + " kapağı";
+    if Hub.has-art: Image { width: 100%; height: 100%; source: Hub.art; image-fit: cover; }
+    if !Hub.has-art: Glyph {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: min(48px, parent.width / 3);
+        height: self.width;
+        commands: "M7 15V5l9-2v10M7 15a2.5 2 0 1 1-5 0 2.5 2 0 1 1 5 0M16 13a2.5 2 0 1 1-5 0 2.5 2 0 1 1 5 0";
+        ink: Theme.edge;
+    }
+}
+
+// How far the track is; dragged where the player allows it.
+export component Seek {
+    in property <bool> times: true;
+    private property <float> live;
+    private property <float> part: max(0, min(1, touch.pressed ? root.live : Hub.progress));
+    height: 28px;
+    min-width: 120px;
+    accessible-role: slider;
+    accessible-label: "Şarkının konumu";
+    accessible-value: Hub.elapsed + " / " + Hub.total;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-enabled: Hub.can-seek;
+    accessible-action-increment => { Hub.seek(min(1, Hub.progress + 0.05)); }
+    accessible-action-decrement => { Hub.seek(max(0, Hub.progress - 0.05)); }
+    if root.times: Mono { x: 0; height: 100%; text: Hub.elapsed; color: Theme.quiet; }
+    if root.times: Mono { x: root.width - self.width; height: 100%; text: Hub.total; color: Theme.quiet; }
+    rail := Rectangle {
+        x: root.times ? 56px : 0px;
+        width: root.width - (root.times ? 112px : 0px);
+        height: 100%;
+        Rectangle { y: 13px; height: 2px; background: Theme.edge; }
+        Rectangle { x: 0; y: 13px; height: 2px; width: parent.width * root.part; background: Hub.has-art ? Hub.accent : Theme.text; }
+        Rectangle {
+            x: (parent.width - self.width) * root.part;
+            y: 4px;
+            width: 8px;
+            height: 20px;
+            border-radius: 4px;
+            background: Theme.text;
+            visible: Hub.can-seek;
+            FocusRing { shown: focus.ring; }
+        }
+        touch := TouchArea {
+            enabled: Hub.can-seek;
+            function at() { root.live = max(0, min(1, self.mouse-x / self.width)); }
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) { focus.focus(); self.at(); }
+                // One jump when let go: a player that seeks at every step stutters.
+                if (event.kind == PointerEventKind.up) { Hub.seek(root.live); }
+            }
+            moved => { if (self.pressed) { self.at(); } }
+        }
+    }
+    focus := Focusable {
+        enabled: Hub.can-seek;
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow) { Hub.seek(max(0, Hub.progress - 0.05)); return accept; }
+            if (event.text == Key.RightArrow) { Hub.seek(min(1, Hub.progress + 0.05)); return accept; }
+            reject
+        }
+    }
+}
+
+component Words inherits Rectangle {
+    in property <string> label;
+    in property <string> reading;
+    in property <color> ink;
+    Body { x: 16px; width: max(0px, parent.width - 96px); height: 100%; text: root.label; font-weight: 500; color: root.ink; overflow: elide; }
+    Mono { x: parent.width - self.width - 16px; height: 100%; text: root.reading; color: root.ink; }
+}
+
+// A level as a field that fills up: the label stands in it, and the whole of it is dragged.
+export component Fill {
+    in property <string> label;
+    in property <float> value;
+    in property <bool> known: true;
+    in property <bool> muted;
+    in property <float> step: 2;
+    callback moved(float);
+    private property <float> live;
+    private property <float> shown: touch.pressed ? root.live : root.value;
+    private property <string> reading: !root.known ? "–" : root.muted ? "Sessiz" : "%" + round(root.shown);
+    function ask(to: float) {
+        root.live = max(0, min(100, round(to / root.step) * root.step));
+        root.moved(root.live);
+    }
+    height: 48px;
+    min-width: 160px;
+    opacity: root.known ? 1 : 0.45;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.reading;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value-step: root.step;
+    accessible-enabled: root.known;
+    accessible-action-increment => { root.ask(root.value + root.step); }
+    accessible-action-decrement => { root.ask(root.value - root.step); }
+    FocusRing { shown: focus.ring; }
+    Rectangle {
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: root.muted ? Theme.line : Theme.edge;
+        background: Theme.window;
+        clip: true;
+        Words { x: 0; width: root.width; label: root.label; reading: root.reading; ink: root.muted ? Theme.quiet : Theme.text; }
+        if root.known && !root.muted: Rectangle {
+            x: 0;
+            width: root.width * root.shown / 100;
+            background: Theme.text;
+            clip: true;
+            Words { x: 0; width: root.width; label: root.label; reading: root.reading; ink: Theme.window; }
+        }
+    }
+    touch := TouchArea {
+        enabled: root.known;
+        function at() { root.ask(self.mouse-x / self.width * 100); }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                Drag.active = true;
+                focus.focus();
+                self.at();
+            }
+            if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) { Drag.active = false; }
+        }
+        moved => { if (self.pressed) { self.at(); } }
+    }
+    focus := Focusable {
+        enabled: root.known;
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow || event.text == Key.DownArrow) { root.ask(root.value - root.step); }
+            else if (event.text == Key.RightArrow || event.text == Key.UpArrow) { root.ask(root.value + root.step); }
+            else { return reject; }
+            accept
+        }
+    }
+}
+
+// The brightness as cells of the light's own colours; the dark ones are what is left to the top.
+export component Cells {
+    in property <length> pitch: 12px;
+    in property <length> cell: 8px;
+    private property <int> count: max(1, floor((root.width + root.pitch - root.cell) / root.pitch));
+    private property <float> live;
+    private property <float> shown: touch.pressed ? root.live : Shell.brightness;
+    private property <bool> lit: Shell.strip == StripState.lit && Shell.trail.length > 0;
+    function ask(to: float) {
+        root.live = max(1, min(100, round(to)));
+        Shell.set-brightness(root.live);
+    }
+    height: 48px;
+    min-width: 120px;
+    accessible-role: slider;
+    accessible-label: "Parlaklık";
+    accessible-value: Shell.brightness-known ? "%" + round(root.shown) : "bilinmiyor";
+    accessible-value-minimum: 1;
+    accessible-value-maximum: 100;
+    accessible-value-step: 5;
+    accessible-action-increment => { root.ask(Shell.brightness + 5); }
+    accessible-action-decrement => { root.ask(Shell.brightness - 5); }
+    FocusRing { shown: focus.ring; }
+    for i in root.count: Rectangle {
+        private property <bool> on: Shell.brightness-known && i < root.shown / 100 * root.count;
+        x: root.count < 2 ? 0px : i * (root.width - root.cell) / (root.count - 1);
+        width: root.cell;
+        border-radius: 2px;
+        border-width: self.on && root.lit ? 0px : 1px;
+        border-color: Theme.edge;
+        background: !self.on ? transparent : root.lit ? Shell.trail[floor(i * Shell.trail.length / root.count)] : Theme.line;
+    }
+    touch := TouchArea {
+        function at() { root.ask(self.mouse-x / self.width * 100); }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                Drag.active = true;
+                focus.focus();
+                self.at();
+            }
+            if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) { Drag.active = false; }
+        }
+        moved => { if (self.pressed) { self.at(); } }
+    }
+    focus := Focusable {
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow || event.text == Key.DownArrow) { root.ask(Shell.brightness - 5); }
+            else if (event.text == Key.RightArrow || event.text == Key.UpArrow) { root.ask(Shell.brightness + 5); }
+            else { return reject; }
+            accept
+        }
+    }
+}
+
+// A row of the strip's own cells along an edge, dark ones as outlines.
+export component Row inherits Rectangle {
+    in property <length> pitch: 12px;
+    in property <length> cell: 8px;
+    in property <float> fade: 1;
+    private property <int> count: ceil(root.width / root.pitch);
+    private property <bool> lit: Shell.strip == StripState.lit && Shell.trail.length > 0;
+    clip: true;
+    for i in root.count: Rectangle {
+        x: i * root.pitch + 2px;
+        width: root.cell;
+        border-radius: 2px;
+        border-width: root.lit ? 0px : 1px;
+        border-color: Theme.line;
+        background: root.lit ? Shell.trail[floor(i * Shell.trail.length / root.count)].with-alpha(root.fade) : transparent;
+    }
+}
+
+// Nyx herself. She moves only while she does something, and blinks now and then.
+export component Face {
+    in property <length> size: 48px;
+    in property <color> back: Theme.pane;
+    private property <int> frame;
+    private property <bool> blink;
+    private property <int> hovered: 100;
+    width: root.size;
+    height: root.size;
+    mascot := Mascot {
+        size: root.size;
+        state: Home.nyx;
+        frame: root.frame;
+        blink: root.blink;
+        hover: touch.has-hover;
+        hover-age: root.frame - root.hovered;
+        voice: Home.mic;
+        ink: Theme.text;
+        back: root.back;
+        accent: Hub.light-lit ? Hub.light-color : Theme.quiet;
+    }
+    touch := TouchArea {
+        clicked => { Home.listen(); }
+        changed has-hover => { root.hovered = root.frame; }
+    }
+    Timer {
+        interval: 62ms;
+        running: !Theme.calm && (Home.nyx != NyxState.idle || touch.has-hover);
+        triggered => { root.frame += 1; }
+    }
+    Timer {
+        interval: root.blink ? 130ms : 4.6s;
+        running: !Theme.calm && Home.nyx == NyxState.idle;
+        triggered => { root.blink = !root.blink; }
+    }
+}
+
+// The field a command is typed into, and the button that listens instead.
+export component Ask {
+    in property <length> size: 40px;
+    in property <length> font: 15px;
+    in property <string> placeholder: "Ne yapayım?";
+    in property <bool> framed: true;
+    in property <bool> button: true;
+    in property <string> listen-text: "Dinle";
+    public function start() { input.focus(); }
+    public function write(text: string) { input.text = text; input.focus(); }
+    function send() {
+        if (input.text != "" && Home.say(input.text)) {
+            input.text = "";
+        }
+    }
+    private property <int> back;
+    height: root.size;
+    min-width: 220px;
+    HorizontalLayout {
+        spacing: 8px;
+        Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 8px;
+            border-width: !root.framed ? 0px : input.has-focus ? 2px : 1px;
+            border-color: input.has-focus ? Theme.text : Theme.edge;
+            background: root.framed ? Theme.window : transparent;
+            Text {
+                x: root.framed ? 12px : 0px;
+                width: parent.width - 24px;
+                height: 100%;
+                visible: input.text == "";
+                text: root.placeholder;
+                color: Theme.quiet;
+                font-size: root.font;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            input := TextInput {
+                x: root.framed ? 12px : 0px;
+                width: parent.width - 24px;
+                height: 100%;
+                accessible-role: text-input;
+                accessible-label: "Nyx'e yaz";
+                accessible-placeholder-text: root.placeholder;
+                accessible-value: self.text;
+                vertical-alignment: center;
+                single-line: true;
+                color: Theme.text;
+                font-size: root.font;
+                selection-background-color: Theme.text;
+                selection-foreground-color: Theme.window;
+                accepted => { root.back = 0; root.send(); }
+                key-pressed(event) => {
+                    if (event.text == Key.Escape && self.text != "") {
+                        self.text = "";
+                        root.back = 0;
+                        return accept;
+                    }
+                    // The sentences said before, the newest first.
+                    if (event.text == Key.UpArrow && root.back < Home.turns.length) {
+                        root.back += 1;
+                        self.text = Home.turns[Home.turns.length - root.back].said;
+                        return accept;
+                    }
+                    if (event.text == Key.DownArrow && root.back > 0) {
+                        root.back -= 1;
+                        self.text = root.back == 0 ? "" : Home.turns[Home.turns.length - root.back].said;
+                        return accept;
+                    }
+                    reject
+                }
+            }
+        }
+        if root.button: VerticalLayout {
+            alignment: center;
+            Btn {
+                height: root.framed ? root.size : 32px;
+                primary: root.framed && Home.nyx != NyxState.listening;
+                text: Home.nyx == NyxState.listening ? "Vazgeç" : root.listen-text;
+                label: Home.nyx == NyxState.listening ? "Dinlemeyi bırak" : "Nyx'i dinlet";
+                clicked => { Home.listen(); }
+            }
+        }
+    }
+}
+
+// A sentence to try: a click says it.
+export component Try {
+    in property <string> text;
+    in property <bool> on;
+    callback chosen();
+    height: 28px;
+    min-width: words.preferred-width;
+    horizontal-stretch: 0;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.chosen(); }
+    FocusRing { shown: focus.ring; }
+    words := Body { x: 0; height: 100%; text: root.text; color: root.on || touch.has-hover ? Theme.text : Theme.quiet; }
+    touch := Press { mouse-cursor: pointer; taken => { focus.focus(); } clicked => { root.chosen(); } }
+    focus := Focusable {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.chosen(); return accept; }
+            reject
+        }
+    }
+}
+
+// What the light's own pages would tell in a line of their own.
+export component Told inherits Rectangle {
+    visible: Shell.notice != "";
+    height: words.preferred-height + 24px;
+    background: Theme.pane;
+    border-width: 1px;
+    border-color: Theme.edge;
+    border-radius: 8px;
+    HorizontalLayout {
+        padding: 12px;
+        padding-left: 16px;
+        spacing: 16px;
+        words := Body { horizontal-stretch: 1; min-width: 0px; text: Shell.notice; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+        VerticalLayout {
+            alignment: center;
+            Btn { plain: true; text: "Tamam"; label: "Bildirimi kapat"; clicked => { Shell.dismiss-notice(); } }
+        }
+    }
+}
+
+// A whole page of the hub over a look that has none of its own for it.
+export component Sheet {
+    in property <length> most: 1040px;
+    callback closed();
+    visible: Hub.page != 0;
+    if Hub.page != 0: Rectangle {
+        background: Theme.window.with-alpha(0.7);
+        TouchArea { clicked => { root.closed(); } }
+        panel := Rectangle {
+            width: min(root.most, parent.width - 48px);
+            x: (parent.width - self.width) / 2;
+            y: 24px;
+            height: parent.height - 48px;
+            background: Theme.pane;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.edge;
+            clip: true;
+            // Clicks beside a control stay here.
+            TouchArea { }
+            PageBody { x: 1px; y: 48px; width: parent.width - 2px; height: parent.height - 49px; }
+            Rectangle { y: 48px; height: 1px; background: Theme.line; }
+            HorizontalLayout {
+                x: 0;
+                y: 0;
+                height: 48px;
+                padding: 8px;
+                padding-left: 16px;
+                spacing: 4px;
+                for name[i] in ["Işık", "Asistan", "Medya", "Sistem", "Pano", "Ayarlar"]: Btn {
+                    plain: Hub.page != i + 1;
+                    primary: Hub.page == i + 1;
+                    scrolls: false;
+                    text: name;
+                    label: name + (Hub.page == i + 1 ? ", açık" : " sayfasını aç");
+                    clicked => { Hub.page = i + 1; Hub.page-changed(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                IconBtn { size: 32px; icon: Icon.close; label: "Kapat"; clicked => { root.closed(); } }
+            }
+        }
+        FocusScope {
+            focus-on-click: false;
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if (event.text == Key.Escape) { root.closed(); return accept; }
+                reject
+            }
+        }
+    }
+}
+
+// An animation of the light, with the colours it has.
+export component Effect {
+    in property <string> name;
+    in property <[color]> colors;
+    in property <bool> chosen;
+    in property <string> key;
+    callback clicked();
+    height: 36px;
+    min-width: 100px;
+    accessible-role: radio-button;
+    accessible-label: root.name;
+    accessible-checkable: true;
+    accessible-checked: root.chosen;
+    accessible-action-default => { root.clicked(); }
+    FocusRing { shown: focus.ring; }
+    Rectangle {
+        border-radius: Theme.radius;
+        background: root.chosen ? Theme.text : touch.has-hover ? Theme.line : Theme.hover;
+        Body {
+            x: 8px;
+            y: 3px;
+            width: parent.width - 16px - (root.key != "" ? 14px : 0px);
+            height: parent.height - 14px;
+            text: root.name;
+            font-size: 13px;
+            font-weight: root.chosen ? 600 : 400;
+            color: root.chosen ? Theme.window : Theme.text;
+            overflow: elide;
+        }
+        if root.key != "": Mono { x: parent.width - self.width - 8px; y: 3px; height: parent.height - 14px; text: root.key; font-size: 11px; color: root.chosen ? Theme.window : Theme.quiet; }
+        for i in 8: Rectangle {
+            private property <length> room: root.width - 16px;
+            x: 8px + i * self.room / 8;
+            y: parent.height - 9px;
+            width: self.room / 8 - 2px;
+            height: 4px;
+            background: root.colors.length > 0 ? root.colors[floor(i * root.colors.length / 8)] : Theme.edge;
+        }
+    }
+    touch := Press { taken => { focus.focus(); } clicked => { root.clicked(); } }
+    focus := Focusable {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.clicked(); return accept; }
+            reject
+        }
+    }
+}
+
+export global Styles {
+    out property <[string]> names: ["Döngü", "Nefes", "Mum", "Ateş", "Okyanus", "Fırtına", "4-7-8 nefes", "Gökkuşağı", "Nabız", "Çakar", "Kutup ışığı", "Plazma", "Pırıltı"];
+    public function start(i: int) {
+        Light.set-style(i);
+        Light.start-animation();
+    }
+}
+
+export component Effects {
+    in property <int> columns: 4;
+    in property <length> gap: 4px;
+    in property <length> tall: 36px;
+    in property <[string]> keys;
+    private property <length> cell: (root.width - (root.columns - 1) * root.gap) / root.columns;
+    height: ceil(Styles.names.length / root.columns) * (root.tall + root.gap) - root.gap;
+    accessible-role: radio-group;
+    accessible-label: "Animasyonlar";
+    for name[i] in Styles.names: Effect {
+        x: mod(i, root.columns) * (root.cell + root.gap);
+        y: floor(i / root.columns) * (root.tall + root.gap);
+        width: root.cell;
+        height: root.tall;
+        name: name;
+        key: root.keys.length > i ? root.keys[i] : "";
+        colors: Light.style == i && Light.palette.length > 0 ? Light.palette : Light.style-colors[i];
+        chosen: Light.style-running && Light.style == i;
+        clicked => { Styles.start(i); }
+    }
+}
+
+// Connects the light while there is none; what the light does once there is one.
+export component Link {
+    in property <bool> broken: Shell.strip == StripState.broken || Shell.strip == StripState.connecting;
+    visible: root.broken;
+    height: Theme.control;
+    min-width: button.min-width;
+    horizontal-stretch: 0;
+    button := Btn {
+        primary: Shell.strip == StripState.broken;
+        enabled: Shell.strip == StripState.broken && !Hub.light-busy;
+        text: Shell.connect-text;
+        clicked => { Shell.connect(); }
+    }
+}

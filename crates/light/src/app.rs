@@ -36,7 +36,7 @@ use crate::{
     room::{self, Mirror},
     scenefile, text,
     tune::Tuning,
-    ui::{AppWindow, Room, Shell},
+    ui::{AppWindow, Hub, Room, Shell},
     view::{self, Models},
     win,
 };
@@ -44,6 +44,8 @@ use crate::{
 pub const MUSIC_PAGE: i32 = 1;
 pub const GAME_PAGE: i32 = 2;
 pub const DEVICE_PAGE: i32 = 4;
+/// The light among the pages of the hub.
+pub const HUB_LIGHT_PAGE: i32 = 1;
 pub const ROOM_PAGE: i32 = 5;
 
 /// Pin numbers in the order of the choices on the device page.
@@ -178,7 +180,7 @@ impl Default for Draft {
     }
 }
 
-fn default_palette(style: GradientStyle) -> Vec<Rgb> {
+pub fn default_palette(style: GradientStyle) -> Vec<Rgb> {
     match style {
         GradientStyle::Loop => vec![rgb(255, 0, 128), rgb(255, 213, 0), rgb(0, 225, 255)],
         GradientStyle::Breathe => vec![rgb(255, 157, 92), rgb(201, 106, 61)],
@@ -212,6 +214,8 @@ pub struct App {
     ui: RefCell<Option<Ui>>,
     /// Whether the hub shows the light pages of `ui` now.
     shown: Cell<bool>,
+    /// Whether the hub's look shows parts of every light page at once.
+    whole: Cell<bool>,
     timer: Timer,
     interval: Cell<Option<Duration>>,
     look: RefCell<Option<LightAction>>,
@@ -332,6 +336,7 @@ impl App {
             draft: RefCell::default(),
             ui: RefCell::default(),
             shown: Cell::new(false),
+            whole: Cell::new(false),
             timer: Timer::default(),
             interval: Cell::new(None),
             look: RefCell::default(),
@@ -381,6 +386,17 @@ impl App {
         if self.shown.replace(shown) != shown {
             self.refresh();
         }
+    }
+
+    /// Fills every light page at once while they are shown, for the looks that mix them.
+    pub fn show_whole(&self, whole: bool) {
+        if self.whole.replace(whole) != whole {
+            self.refresh();
+        }
+    }
+
+    pub fn whole(&self) -> bool {
+        self.whole.get()
     }
 
     /// Frees the light pages. The engine, the music and the games go on.
@@ -497,7 +513,7 @@ impl App {
                         snap.light.look,
                         Some(LightAction::Gradient { .. } | LightAction::Fade { .. })
                     ));
-            let music = page == MUSIC_PAGE && self.audio.borrow().is_some();
+            let music = (page == MUSIC_PAGE || self.whole.get()) && self.audio.borrow().is_some();
             // The strip still glides to a new colour or brightness, and the preview follows it.
             let lively = animated || music || self.light.moving();
             // The watcher has no event for a capture that fails or recovers.
@@ -536,10 +552,12 @@ impl App {
                 return;
             }
             view::fill_strip(self, ui, &snap);
-            match ui.window.global::<Shell>().get_page() {
-                MUSIC_PAGE => view::fill_levels(self, ui, &snap),
-                GAME_PAGE => view::fill_game_state(self, ui, &snap),
-                _ => {}
+            let page = ui.window.global::<Shell>().get_page();
+            if page == MUSIC_PAGE || self.whole.get() && self.audio.borrow().is_some() {
+                view::fill_levels(self, ui, &snap);
+            }
+            if page == GAME_PAGE {
+                view::fill_game_state(self, ui, &snap);
             }
         }
     }
@@ -646,6 +664,12 @@ impl App {
         if devices.is_empty() {
             if let Some(ui) = &*self.ui.borrow() {
                 ui.window.global::<Shell>().set_page(DEVICE_PAGE);
+                if self.whole.get() {
+                    // The light pages are not in sight there until the hub opens them.
+                    let hub = ui.window.global::<Hub>();
+                    hub.set_page(HUB_LIGHT_PAGE);
+                    hub.invoke_page_changed();
+                }
             }
             self.report(self.light.start_scan());
             return;

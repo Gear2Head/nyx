@@ -16,6 +16,7 @@ mod extract;
 mod gate;
 mod guess;
 mod hold;
+mod home;
 mod island;
 mod kubra;
 mod mcp;

@@ -11,8 +11,8 @@ use nyx_light::{
 use slint::{CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, Timer, VecModel};
 
 use crate::{
-    check, cloud, commands_log, island, mcp,
-    settings::{self, Skin, Source},
+    check, cloud, commands_log, home, island, mcp,
+    settings::{self, Look, Skin, Source},
     site, speech, spotify,
     tray::{Checks, Command},
     voice, watch, weather, win,
@@ -23,6 +23,7 @@ const HUB_PAGE: i32 = 0;
 pub const ASSISTANT_PAGE: i32 = 2;
 pub const MEDIA_PAGE: i32 = 3;
 pub const SYSTEM_PAGE: i32 = 4;
+pub const CLIP_PAGE: i32 = 5;
 pub const SETTINGS_PAGE: i32 = 6;
 
 /// How often Nyx looks whether Lantern has given the light back.
@@ -55,6 +56,7 @@ fn begin(source: &Source) -> Result<(), String> {
     if let Some(window) = window() {
         window.global::<Hub>().set_light_busy(false);
         app::with(|app| app.attach(&window));
+        home::attach(&window);
         show_page(&window);
     }
     Ok(())
@@ -90,6 +92,7 @@ pub fn open(page: Option<i32>) {
         }
         WINDOW.set(Some(window.clone_strong()));
         app::with(|app| app.attach(&window));
+        home::attach(&window);
         show_page(&window);
         window.show()?;
         nyx_light::bring_to_front(&window);
@@ -107,6 +110,7 @@ pub fn open(page: Option<i32>) {
 pub fn close() {
     let Some(window) = WINDOW.take() else { return };
     island::watch_apps(false);
+    home::detach();
     // Nothing is left to hide if this fails, because the window is dropped next.
     let _ = window.hide();
     app::with(App::detach);
@@ -148,6 +152,19 @@ fn bind(window: &AppWindow) {
         let hub = window.global::<Hub>();
         hub.set_mascot(i32::from(island::girl()));
         hub.set_island_note(result.err().unwrap_or_else(island::note).into());
+    });
+    hub.set_look(home::look() as i32);
+    let weak = window.as_weak();
+    hub.on_set_look(move |index| {
+        let Some(&look) = usize::try_from(index).ok().and_then(|i| Look::ALL.get(i)) else {
+            return;
+        };
+        let result = home::set_look(look);
+        let Some(window) = weak.upgrade() else { return };
+        window
+            .global::<Hub>()
+            .set_look_note(result.err().unwrap_or_default().into());
+        show_page(&window);
     });
     show_voice(&hub);
     let weak = window.as_weak();
@@ -215,6 +232,10 @@ fn bind(window: &AppWindow) {
     hub.on_media_previous(press(|i| i.invoke_previous()));
     hub.on_media_toggle(press(|i| i.invoke_play_pause()));
     hub.on_media_next(press(|i| i.invoke_next()));
+    hub.on_seek(|share| {
+        island::with_island(|i| i.invoke_seek(share));
+        media_changed();
+    });
     // The island shows the change at once; the page copies it from there.
     hub.on_set_volume(|percent| {
         island::with_island(|i| i.invoke_set_volume(percent));
@@ -377,9 +398,10 @@ fn bind(window: &AppWindow) {
 pub fn media_changed() {
     if let Some(window) = window() {
         let hub = window.global::<Hub>();
-        if matches!(hub.get_page(), HUB_PAGE | MEDIA_PAGE) {
+        if whole() || matches!(hub.get_page(), HUB_PAGE | MEDIA_PAGE) {
             show_media(&hub);
         }
+        home::changed();
     }
 }
 
@@ -387,9 +409,10 @@ pub fn media_changed() {
 pub fn light_changed() {
     if let Some(window) = window() {
         let hub = window.global::<Hub>();
-        if hub.get_page() == HUB_PAGE {
+        if whole() || hub.get_page() == HUB_PAGE {
             show_light(&hub);
         }
+        home::changed();
     }
 }
 
@@ -503,19 +526,38 @@ fn show_media(hub: &Hub) {
         hub.set_can_next(i.get_can_next());
         hub.set_volume(i.get_volume());
         hub.set_apps(i.get_apps());
+        hub.set_accent(i.get_accent());
+        hub.set_can_seek(i.get_can_seek());
     });
     if known.is_none() {
         hub.set_media(false);
         hub.set_media_failed(false);
         hub.set_volume(-1);
         hub.set_apps(ModelRc::default());
+        hub.set_can_seek(false);
     }
+    show_time(hub);
+}
+
+/// How far the track is; only the other looks show it.
+pub fn show_time(hub: &Hub) {
+    let (elapsed, total, progress) =
+        island::track_time().unwrap_or_else(|| ("00:00".into(), "—".into(), 0.0));
+    hub.set_elapsed(elapsed.into());
+    hub.set_total(total.into());
+    hub.set_progress(progress);
+}
+
+/// Whether the hub's look shows the light and what plays beside every page.
+fn whole() -> bool {
+    home::look() != Look::Classic
 }
 
 /// The voice engine's state changed; the settings page shows it if the window is open.
 pub fn voice_changed() {
     if let Some(window) = window() {
         show_voice(&window.global::<Hub>());
+        home::changed();
     }
 }
 
@@ -530,6 +572,7 @@ pub fn kubra_changed() {
 pub fn check_changed() {
     if let Some(window) = window() {
         show_check(&window);
+        home::changed();
     }
 }
 
@@ -554,6 +597,11 @@ fn show_check(window: &AppWindow) {
     if !page.get_rows().iter().eq(rows.iter().cloned()) {
         page.set_rows(ModelRc::new(VecModel::from(rows)));
     }
+    let worst = check::worst(&shown.rows);
+    let place = |at: usize| worst.get(at).map_or(-1, |&at| at as i32);
+    page.set_wrong(worst.len() as i32);
+    page.set_first(place(0));
+    page.set_second(place(1));
 }
 
 /// The search for copies began, ended or was forgotten; the Asistan page shows it.
@@ -574,6 +622,7 @@ pub fn saves_changed() {
 pub fn clip_changed() {
     if let Some(window) = window() {
         show_clip(&window.global::<Hub>());
+        home::changed();
     }
 }
 
@@ -765,8 +814,12 @@ fn keep_sites(sites: BTreeMap<String, String>) -> Result<(), String> {
 fn show_page(window: &AppWindow) {
     let hub = window.global::<Hub>();
     let page = hub.get_page();
-    app::with(|app| app.show(page == LIGHT_PAGE));
-    island::watch_apps(page == MEDIA_PAGE);
+    app::with(|app| app.show(whole() || page == LIGHT_PAGE));
+    island::watch_apps(whole() || page == MEDIA_PAGE);
+    if whole() && page != HUB_PAGE {
+        show_light(&hub);
+        show_media(&hub);
+    }
     match page {
         HUB_PAGE => {
             show_light(&hub);
@@ -943,6 +996,142 @@ mod tests {
         go(LIGHT_PAGE);
         assert_eq!(light_page(), Some(0));
         close();
+        App::stop().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every look is filled by the app and drawn, and leaves nothing running behind.
+    #[test]
+    fn every_look_is_filled_and_drawn() {
+        use nyx_light::ui::{Home, NyxState, Plan, Shell, StripState};
+
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Offscreen(screen.clone()))).unwrap();
+        let dir = std::env::temp_dir().join(format!("nyx-looks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        start_light(Source::File(dir.join("settings.json")), || false).unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while !app::with(|app| {
+            let devices = &app.light.snapshot().devices;
+            devices.iter().any(|d| d.state == LinkState::Ready)
+        })
+        .unwrap()
+        {
+            assert!(std::time::Instant::now() < end, "no fake light");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let picture = |name: &str, width: u32, height: u32| {
+            screen.set_size(slint::PhysicalSize::new(width, height));
+            let mut pixels = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(width, height);
+            for _ in 0..4 {
+                slint::platform::update_timers_and_animations();
+                app::with(App::refresh);
+                light_changed();
+                screen.request_redraw();
+                screen.draw_if_needed(|renderer| {
+                    renderer.render(pixels.make_mut_slice(), width as usize);
+                });
+                std::thread::sleep(Duration::from_millis(160));
+            }
+            let first = pixels.as_slice()[0];
+            assert!(pixels.as_slice().iter().any(|p| *p != first), "{name}");
+            if let Some(folder) = std::env::var_os("LANTERN_SHOTS") {
+                let mut file = format!("P6 {width} {height} 255\n").into_bytes();
+                file.extend_from_slice(pixels.as_bytes());
+                let path = std::path::Path::new(&folder).join(format!("{name}.ppm"));
+                std::fs::write(path, file).unwrap();
+            }
+        };
+        open(None);
+        let window = window().unwrap();
+        window.global::<Shell>().invoke_set_power(true);
+        window.global::<Shell>().invoke_set_brightness(70.0);
+        window
+            .global::<nyx_light::ui::Light>()
+            .invoke_set_hex("#0000FF".into());
+        let (hub, home) = (window.global::<Hub>(), window.global::<Home>());
+        for (index, look) in Look::ALL.into_iter().enumerate() {
+            hub.invoke_set_look(index as i32);
+            assert_eq!((hub.get_look(), home::look()), (index as i32, look));
+            let whole = look != Look::Classic;
+            assert_eq!(app::with(App::whole), Some(whole));
+            assert_eq!(light_page().is_some(), whole);
+            island::said("ışığı mavi yap");
+            island::voice(NyxState::Happy, "Işık mavi.");
+            picture(&format!("{look:?}"), 1240, 720);
+            // Dark, and with a light that moves.
+            let theme = window.global::<nyx_light::ui::Theme>();
+            theme.set_dark(true);
+            let light = window.global::<nyx_light::ui::Light>();
+            light.invoke_start_animation();
+            picture(&format!("{look:?}-kucuk"), 981, 560);
+            theme.set_dark(false);
+            light.invoke_set_hex("#0000FF".into());
+            if !whole {
+                continue;
+            }
+            assert_eq!(window.global::<Shell>().get_strip(), StripState::Lit);
+            assert_eq!(window.global::<Shell>().get_trail().row_count(), 48);
+            assert!(!home.get_date().is_empty());
+            let told = home.get_turns();
+            let last = told.row_data(told.row_count() - 1).unwrap();
+            assert_eq!((last.answer.as_str(), last.state), ("Işık mavi.", 0));
+            island::voice(NyxState::Idle, "");
+            // Its pages open over it.
+            hub.set_page(SETTINGS_PAGE);
+            hub.invoke_page_changed();
+            picture(&format!("{look:?}-ayarlar"), 1240, 720);
+            hub.set_page(HUB_PAGE);
+            hub.invoke_page_changed();
+        }
+
+        // The words of Sohbet do what they say.
+        assert_eq!(home::look(), Look::Talk);
+        let word = |act: &str| {
+            let says = home.get_says();
+            let mut words = says
+                .iter()
+                .flat_map(|say| say.words.iter().collect::<Vec<_>>());
+            words
+                .find(|word| word.act == act)
+                .map(|word| word.text.to_string())
+        };
+        // The light answers from its own thread.
+        let becomes = |act: &str, text: &str| {
+            let end = std::time::Instant::now() + Duration::from_secs(5);
+            while word(act).as_deref() != Some(text) {
+                assert!(std::time::Instant::now() < end, "{act}: {:?}", word(act));
+                std::thread::sleep(Duration::from_millis(5));
+                app::with(App::refresh);
+                light_changed();
+            }
+        };
+        home.invoke_set_topic(0);
+        becomes("light:bright", "yüzde 70");
+        home.invoke_turn("light:bright".into(), -20);
+        becomes("light:bright", "yüzde 50");
+        home.invoke_act("light:power".into());
+        becomes("light:power", "kapalı");
+        home.invoke_act("light:power".into());
+        becomes("light:power", "yanıyor");
+        home.invoke_pin("light".into());
+        assert_eq!(home.get_pinned().row_count(), 1);
+        home.invoke_pin("light".into());
+        assert_eq!(home.get_pinned().row_count(), 0);
+        for topic in 0..8 {
+            home.invoke_set_topic(topic);
+            assert!(home.get_says().row_count() > 0, "{topic}");
+            picture(&format!("Talk-{topic}"), 1240, 720);
+        }
+        home.invoke_set_topic(4);
+        home.invoke_act("plan-add".into());
+        assert_eq!(hub.get_page(), LIGHT_PAGE);
+        assert!(window.global::<Plan>().get_editing());
+
+        drop(window);
+        close();
+        assert_eq!(light_page(), None);
+        home::set_look(Look::Classic).unwrap();
         App::stop().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }

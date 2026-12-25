@@ -278,6 +278,7 @@ fn live() -> Option<Rc<Live>> {
 pub fn start(prefs: PathBuf) {
     let chosen = HubPrefs::load(&prefs);
     let on = chosen.island;
+    crate::home::start(chosen.look, chosen.pins);
     GIRL.set(chosen.mascot == Skin::Girl);
     mate::remember(chosen.mate_at);
     PREFS.set(Some(prefs));
@@ -332,7 +333,7 @@ pub fn set_skin(skin: Skin) -> Result<(), String> {
 }
 
 /// Keeps `change` in `hub.json`, or says that it holds only until Nyx restarts.
-fn save(change: impl FnOnce(&mut HubPrefs)) -> Result<(), String> {
+pub(crate) fn save(change: impl FnOnce(&mut HubPrefs)) -> Result<(), String> {
     write(change)
         .map_err(|e| format!("Seçim kaydedilemedi ({e}), Nyx yeniden açılınca eski haline döner."))
 }
@@ -1366,11 +1367,20 @@ fn tick(live: &Live) {
 
 fn show_time(live: &Live) {
     let island = live.window.global::<Island>();
+    let (elapsed, total, share) = time(live);
+    island.set_elapsed(elapsed.into());
+    island.set_total(total.into());
+    island.set_progress(share);
+}
+
+/// How far the track is now, how long it is and the share of it, for the hub.
+pub fn track_time() -> Option<(String, String, f32)> {
+    live().map(|live| time(&live))
+}
+
+fn time(live: &Live) -> (String, String, f32) {
     let Some(t) = live.timeline.get() else {
-        island.set_elapsed("00:00".into());
-        island.set_total("—".into());
-        island.set_progress(0.0);
-        return;
+        return ("00:00".into(), "—".into(), 0.0);
     };
     let moved = if t.running {
         t.read.elapsed()
@@ -1378,18 +1388,11 @@ fn show_time(live: &Live) {
         Duration::ZERO
     };
     let at = (t.position + moved).min(t.length);
-    island.set_elapsed(clock::mmss(at).into());
-    island.set_total(if t.length.is_zero() {
-        "—".into()
-    } else {
-        clock::mmss(t.length).into()
-    });
-    let share = if t.length.is_zero() {
-        0.0
-    } else {
-        at.as_secs_f32() / t.length.as_secs_f32()
-    };
-    island.set_progress(share);
+    if t.length.is_zero() {
+        return (clock::mmss(at), "—".into(), 0.0);
+    }
+    let share = at.as_secs_f32() / t.length.as_secs_f32();
+    (clock::mmss(at), clock::mmss(t.length), share)
 }
 
 /// Closes the eyes after a random 2.5 to 6 seconds, for [`BLINK`], and opens them again.
@@ -1500,6 +1503,7 @@ fn volume_failed(live: &Live, why: &str) {
 pub fn voice(state: NyxState, line: &str) {
     mate::voice(state, line);
     crate::bar::voice(state, line);
+    crate::home::voice(state, line);
     with_live(|live| {
         let island = live.window.global::<Island>();
         island.set_nyx(state);
@@ -1655,10 +1659,11 @@ pub fn task(progress: Option<f32>) {
     });
 }
 
-/// What was heard, for the desktop mate's bubble and the command bar.
+/// What was heard, for the desktop mate's bubble, the command bar and the hub's talk.
 pub fn said(text: &str) {
     mate::said(text);
     crate::bar::said(text);
+    crate::home::said(text);
 }
 
 /// The mascot jumps as a wake word is heard.

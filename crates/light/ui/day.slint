@@ -1,0 +1,311 @@
+import { Theme, Body, Note } from "theme.slint";
+import { Btn, Choice, FocusRing, Focusable, Press, Toggle } from "controls.slint";
+import { Shell, StripState, Plan } from "state.slint";
+import { Hub } from "hubstate.slint";
+import { Home, Mark, Lit } from "homestate.slint";
+import { NyxState } from "island.slint";
+import { Check } from "check.slint";
+import { Glyph } from "bar.slint";
+import { Icon, Mono, Transport, Seek, Cover, Cells, Face, Ask, Told, Sheet, Try, Link } from "kit.slint";
+
+// Gün: one axis of time. Left of the line is what was, right of it what comes; what lies ahead
+// stands above the light's band, what was said hangs below it.
+
+component Flag {
+    in property <Mark> mark;
+    in property <bool> back;
+    in property <length> stem;
+    callback clicked();
+    private property <bool> opens: root.mark.kind != 4;
+    private property <length> words: 200px;
+    width: root.words;
+    height: 40px;
+    // The stem down to the band, or up to it.
+    Rectangle {
+        x: root.back ? parent.width : 0px;
+        y: root.back ? -root.stem : 0px;
+        width: 1px;
+        height: root.stem + 40px;
+        background: Theme.edge;
+    }
+    if root.opens: FocusRing { shown: focus.ring; }
+    Rectangle {
+        x: root.back ? 0px : 1px;
+        width: parent.width - 1px;
+        border-radius: Theme.radius;
+        background: touch.has-hover && root.opens ? Theme.hover : transparent;
+        opacity: root.mark.on ? 1 : 0.5;
+        accessible-role: button;
+        accessible-label: root.mark.time + " " + root.mark.text;
+        accessible-action-default => { root.clicked(); }
+        Mono { x: 8px; y: 3px; width: parent.width - 16px; text: root.mark.time; font-size: 12px; color: Theme.quiet; horizontal-alignment: root.back ? right : left; }
+        Body { x: 8px; y: 19px; width: parent.width - 16px; height: 18px; text: root.mark.text; font-size: root.back ? 13px : 14px; overflow: elide; horizontal-alignment: root.back ? right : left; }
+    }
+    touch := Press { enabled: root.opens; taken => { focus.focus(); } clicked => { root.clicked(); } }
+    focus := Focusable {
+        enabled: root.opens;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.clicked(); return accept; }
+            reject
+        }
+    }
+}
+
+component Tick inherits Rectangle { x: -24px; width: 16px; height: 2px; background: Theme.text; }
+
+export component DayView {
+    private property <int> scale;
+    private property <bool> near: root.scale == 1;
+    private property <length> now: round(root.width * 0.36 / 1px) * 1px;
+    // One hour on the axis, and how far the view is from now, in hours.
+    private property <length> hour: root.near ? root.width / 1.25 : root.width / 11;
+    private property <float> off;
+    private property <length> num: root.height * 0.365;
+    private property <length> digits: max(36px, min(68px, root.height * 0.066));
+    private property <length> band: root.num + root.digits * 1.12;
+    private property <length> deep: root.height * 0.135;
+    private property <length> below: root.band + root.deep;
+    private property <length> foot: root.height - 48px;
+    private property <float> step: root.near ? 1 / 6 : 1;
+    // The first tick, in steps since midnight.
+    private property <int> first: floor((Home.hour + root.off - root.now / root.hour) / root.step);
+    pure function at(hours: float) -> length { root.now + (hours - root.off) * root.hour }
+    pure function two(value: int) -> string { value < 10 ? "0" + value : "" + value }
+    function close() { Hub.page = 0; Hub.page-changed(); }
+    function go(page: int) { Hub.page = page; Hub.page-changed(); }
+    function look(to: float) { root.off = max(-12, min(24, to)); }
+    background := Rectangle { background: Theme.window; }
+
+    // The axis is dragged and scrolled to another part of the day.
+    drag := TouchArea {
+        private property <float> from;
+        y: root.num;
+        height: root.deep + root.digits * 1.12;
+        mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+        pointer-event(event) => { if (event.kind == PointerEventKind.down) { self.from = root.off; axis.focus(); } }
+        moved => { if (self.pressed) { root.look(self.from - (self.mouse-x - self.pressed-x) / root.hour); } }
+        scroll-event(event) => {
+            root.look(root.off - (event.delta-y + event.delta-x) / 1px * 0.01 * (root.near ? 0.12 : 1));
+            accept
+        }
+    }
+    axis := Focusable {
+        accessible-role: slider;
+        accessible-label: "Günün ekseni";
+        accessible-value: Home.clock;
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow) { root.look(root.off - root.step); return accept; }
+            if (event.text == Key.RightArrow) { root.look(root.off + root.step); return accept; }
+            if (event.text == Key.Home || event.text == Key.Escape) { root.off = 0; return accept; }
+            reject
+        }
+    }
+
+    // Quiet hours, hatched.
+    if Hub.alerts && Hub.quiet && Hub.quiet-from != Hub.quiet-to: Rectangle {
+        private property <float> long: mod(Hub.quiet-to - Hub.quiet-from + 24, 24);
+        for day in [-1, 0, 1]: Rectangle {
+            private property <length> left: root.at(Hub.quiet-from - Home.hour + day * 24);
+            private property <length> right: self.left + parent.long * root.hour;
+            x: max(0px, self.left);
+            y: root.num;
+            width: max(0px, min(root.width, self.right) - self.x);
+            height: root.digits * 1.12;
+            clip: true;
+            visible: self.width > 0px;
+            for i in self.visible ? ceil(self.width / 160px) : 0: Path {
+                x: i * 160px;
+                y: 0;
+                width: 160px;
+                height: 80px;
+                viewbox-width: 160;
+                viewbox-height: 80;
+                stroke: Theme.line;
+                stroke-width: 1px;
+                commands: "M-80 80L0 0M-70 80L10 0M-60 80L20 0M-50 80L30 0M-40 80L40 0M-30 80L50 0M-20 80L60 0M-10 80L70 0M0 80L80 0M10 80L90 0M20 80L100 0M30 80L110 0M40 80L120 0M50 80L130 0M60 80L140 0M70 80L150 0M80 80L160 0M90 80L170 0M100 80L180 0M110 80L190 0M120 80L200 0M130 80L210 0M140 80L220 0M150 80L230 0";
+                clip: true;
+            }
+        }
+    }
+    // Hours, or ten minutes of one.
+    for i in root.near ? 10 : 14: Rectangle {
+        private property <float> hours: (root.first + i) * root.step;
+        private property <int> of-day: mod(root.first + i, root.near ? 144 : 24);
+        private property <length> room: root.digits * (root.near ? 2.7 : 1.25);
+        x: root.at(self.hours - Home.hour);
+        y: root.num;
+        width: 1px;
+        height: root.digits * 1.12 - 3px;
+        background: Theme.edge;
+        accessible-role: none;
+        Text {
+            x: 7px;
+            y: 0;
+            height: parent.height;
+            // The one the line would cut steps aside: the great clock says it.
+            visible: parent.x + 7px > root.now || parent.x + parent.room < root.now;
+            text: root.near ? root.two(floor(parent.of-day / 6)) + ":" + mod(parent.of-day, 6) + "0" : root.two(parent.of-day);
+            color: parent.x > root.now - root.off * root.hour ? Theme.text : Theme.quiet;
+            font-size: root.digits;
+            letter-spacing: root.digits * -0.045;
+            vertical-alignment: center;
+        }
+    }
+    Rectangle { x: 0; y: root.band; width: 100%; height: 1px; background: Theme.edge; }
+    // What the light was and what its schedules will make of it.
+    for lit in Home.day: Rectangle {
+        private property <length> left: root.at(lit.at);
+        x: self.left;
+        y: root.band;
+        width: max(1px, lit.long * root.hour - 2px);
+        height: max(3px, root.deep * lit.level);
+        visible: self.x < root.width && self.x + self.width > 0px;
+        border-width: lit.at < -0.001 ? 0px : 1px;
+        border-color: lit.color;
+        background: lit.at < -0.001 ? lit.color : transparent;
+    }
+    for mark in Home.marks: Flag {
+        private property <int> lane: root.near ? mark.near-lane : mark.lane;
+        private property <length> spot: root.at(mark.at);
+        mark: mark;
+        back: mark.kind == 4;
+        visible: self.lane >= 0 && self.spot < root.width - 20px && (mark.kind == 4 ? self.spot > 60px && self.spot <= root.at(0) + 1px : self.spot > root.now - 1px);
+        x: mark.kind == 4 ? self.spot - self.width : self.spot;
+        y: mark.kind == 4 ? root.below + 24px + self.lane * 44px : root.num - 42px - self.lane * 44px;
+        stem: mark.kind == 4 ? 24px + self.lane * 44px + root.deep : self.lane * 44px + 2px;
+        clicked => {
+            if (mark.kind == 0) { Shell.page = 3; root.go(1); Plan.edit(mark.id); }
+            else if (mark.kind == 1 || mark.kind == 2) { root.go(6); }
+        }
+    }
+
+    // The time
+    Text {
+        x: root.now - self.width - 20px;
+        y: 28px;
+        text: Home.clock;
+        color: Theme.text;
+        font-size: min(root.now * 0.38, root.num * 0.52);
+        letter-spacing: self.font-size * -0.055;
+        height: self.font-size;
+        vertical-alignment: center;
+    }
+    VerticalLayout {
+        x: 24px;
+        y: root.num - 92px;
+        width: root.now - 48px;
+        height: 84px;
+        alignment: end;
+        spacing: 8px;
+        Body { text: Home.date; color: Theme.quiet; horizontal-alignment: right; }
+        if Check.first >= 0: HorizontalLayout {
+            height: 40px;
+            spacing: 12px;
+            VerticalLayout { alignment: center; Glyph { commands: Check.rows[Check.first].state == 2 ? Icon.close : "M10 3 L18 16.8 L2 16.8 Z M10 8 L10 11.8 M10 14.3 L10 14.4"; ink: Check.rows[Check.first].state == 2 ? Icon.broken : Icon.care; } }
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                HorizontalLayout {
+                    y: 0;
+                    height: 20px;
+                    spacing: 10px;
+                    alignment: start;
+                    Body { text: Check.rows[Check.first].name; font-weight: 600; }
+                    if Check.wrong > 1: Try { height: 20px; text: (Check.wrong - 1) + " sorun daha"; chosen => { root.go(4); } }
+                }
+                Body { x: 0; y: 20px; width: parent.width; height: 20px; font-size: 13px; text: Check.rows[Check.first].line; overflow: elide; }
+            }
+            if Check.rows[Check.first].action != "": VerticalLayout { alignment: center; Btn { text: Check.rows[Check.first].action; label: Check.rows[Check.first].name + ": " + Check.rows[Check.first].action; clicked => { Check.act(Check.first); } } }
+        }
+    }
+    // The line of now moves along when the view does.
+    Rectangle { private property <bool> home: root.off > -0.02 && root.off < 0.02; x: root.at(0) - 1px; y: self.home ? 56px : root.num; width: 2px; height: (self.home ? root.foot : root.below) - self.y; background: Theme.text; visible: self.x > 0px && self.x < root.width; }
+    if root.off < -0.02 || root.off > 0.02: Btn {
+        x: root.now - self.width / 2;
+        y: root.band + (root.deep - self.height) / 2;
+        width: self.min-width;
+        primary: true;
+        text: "Şimdiye dön";
+        clicked => { root.off = 0; }
+    }
+
+    // What can be done now
+    hands := VerticalLayout {
+        x: root.now + 24px;
+        y: root.below + 12px;
+        width: root.width - root.now - 56px;
+        height: root.foot - root.below - 12px;
+        alignment: start;
+        spacing: min(16px, max(2px, (root.foot - root.below - 200px) / 4));
+        private property <bool> wide: self.width > 640px;
+        Rectangle {
+            height: 48px;
+            Tick { }
+            HorizontalLayout {
+                spacing: 16px;
+                VerticalLayout {
+                    width: hands.wide ? 176px : 128px;
+                    alignment: center;
+                    Body { text: "Işık"; font-weight: 600; }
+                    Body { text: Hub.light-mode; color: Theme.quiet; overflow: elide; }
+                }
+                VerticalLayout { horizontal-stretch: 1; alignment: center; Cells { height: 24px; } }
+                Mono { width: 40px; text: Shell.brightness-known ? "%" + round(Shell.brightness) : "–"; horizontal-alignment: right; }
+                VerticalLayout { alignment: center; if Shell.strip != StripState.broken && Shell.strip != StripState.connecting: Toggle { label: "Işık"; checked: Shell.power-on; enabled: Shell.power-known; toggled(on) => { Shell.set-power(on); } } if Shell.strip == StripState.broken || Shell.strip == StripState.connecting: Link { } }
+                VerticalLayout { width: 76px; alignment: center; Btn { text: "Renk"; clicked => { root.go(1); } } }
+            }
+        }
+        Rectangle {
+            height: 48px;
+            Tick { }
+            HorizontalLayout {
+                spacing: 16px;
+                VerticalLayout { alignment: center; Cover { width: 44px; height: 44px; border-radius: 6px; } }
+                VerticalLayout {
+                    width: hands.wide ? 116px : 120px;
+                    horizontal-stretch: hands.wide ? 0 : 1;
+                    alignment: center;
+                    Body { text: !Hub.island ? "Dinamik ada kapalı" : Hub.media ? Hub.title : "Bir şey çalmıyor"; font-weight: 600; overflow: elide; }
+                    if Hub.media: Body { text: Hub.artist; color: Theme.quiet; overflow: elide; }
+                }
+                VerticalLayout { width: 124px; alignment: center; Transport { } }
+                if hands.wide: VerticalLayout { horizontal-stretch: 1; min-width: 0px; alignment: center; Seek { visible: Hub.media; } }
+                VerticalLayout { width: 76px; alignment: center; Btn { text: "Sesler"; clicked => { root.go(3); } } }
+            }
+        }
+        Rectangle {
+            height: 48px;
+            Tick { }
+            HorizontalLayout {
+                spacing: 16px;
+                Face { size: 48px; back: Theme.window; }
+                VerticalLayout { horizontal-stretch: 1; alignment: center; Ask { size: 40px; } }
+                VerticalLayout { width: 76px; alignment: center; Btn { text: "Asistan"; clicked => { root.go(2); } } }
+            }
+        }
+        HorizontalLayout {
+            height: 24px;
+            padding-left: 64px;
+            spacing: 20px;
+            alignment: start;
+            if Home.refused != "": Body { text: Home.refused; color: Icon.broken; }
+            if Home.refused == "" && Home.nyx != NyxState.idle && Home.line != "": Body { text: Home.line; max-width: hands.width - 80px; overflow: elide; }
+            if Home.refused == "" && (Home.nyx == NyxState.idle || Home.line == ""): Try { height: 24px; text: "bugün ne var"; chosen => { Home.say("bugün ne var"); } }
+            if Home.refused == "" && (Home.nyx == NyxState.idle || Home.line == ""): Try { height: 24px; text: "20 dakika sonra müziği durdur"; chosen => { Home.say("20 dakika sonra müziği durdur"); } }
+        }
+    }
+
+    HorizontalLayout {
+        x: 24px;
+        y: root.foot;
+        width: root.width - 56px;
+        height: 40px;
+        spacing: 16px;
+        VerticalLayout { alignment: center; Choice { label: "Ölçek"; options: ["Gün", "Saat"]; index: root.scale; selected(i) => { root.scale = i; root.off = 0; } } }
+        VerticalLayout { alignment: center; Btn { plain: true; text: "Zaman ekle"; clicked => { Shell.page = 3; root.go(1); Plan.add(); } } }
+        Rectangle { horizontal-stretch: 1; }
+        for name[i] in ["Sistem", "Pano", "Ayarlar"]: VerticalLayout { alignment: center; Try { text: name; chosen => { root.go(4 + i); } } }
+    }
+    Told { x: root.now + 24px; width: root.width - root.now - 56px; y: 20px; }
+    Sheet { x: 0; y: 0; width: 100%; height: 100%; closed => { root.close(); } }
+}

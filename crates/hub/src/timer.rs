@@ -294,6 +294,16 @@ fn fire(id: u64, run: impl FnOnce(&str)) {
     run(&entry.said);
 }
 
+/// The commands that wait: their moments in Unix seconds and what was said, or `None` for one that
+/// must not be shown. Main thread only.
+pub fn list() -> Vec<(u64, Option<String>)> {
+    WAITING.with_borrow(|all| {
+        let all = all.iter();
+        all.map(|one| (one.entry.due, one.kept.then(|| one.entry.said.clone())))
+            .collect()
+    })
+}
+
 /// How many commands wait. Main thread only.
 pub fn waiting() -> usize {
     WAITING.with_borrow(Vec::len)
