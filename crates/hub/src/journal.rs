@@ -476,9 +476,6 @@ impl Kind {
             | Action::Mode(_) => Kind::Light,
             Action::Volume(_) | Action::SetVolume(_) => Kind::Volume,
             Action::Screen(_) | Action::SetScreen(_) => Kind::Screen,
-            Action::Open(_) | Action::Site(_) | Action::Search(..) => {
-                Kind::Fixed("Açtığım pencereyi geri kapatamıyorum.")
-            }
             Action::Playlist(_) => Kind::Fixed("Başlattığım müziği geri alamam."),
             Action::Media(Media::Play) => {
                 Kind::Fixed("Başlattığım müziği geri alamam; «müziği durdur» de.")
@@ -499,6 +496,8 @@ impl Kind {
             Action::CancelTimers => Kind::Fixed("İptal ettiğim zamanlayıcıyı geri getiremem."),
             Action::Path(_) => Kind::Fixed("Dosya ve klasör işlerini geri alamam."),
             Action::Weather(_) | Action::Calc(_) | Action::Time | Action::Stop => Kind::Nothing,
+            // All that is left opens something: an app, a site, a search.
+            _ => Kind::Fixed("Açtığım pencereyi geri kapatamıyorum."),
         }
     }
 
