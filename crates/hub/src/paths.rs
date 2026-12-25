@@ -63,6 +63,8 @@ pub enum Then {
     Read {
         aloud: bool,
     },
+    /// Tell where the work on it stands; [`crate::resume`] does it.
+    Resume,
 }
 
 /// Candidates to ask the user about.
@@ -93,6 +95,15 @@ impl Choice {
         Self {
             hits,
             then: Then::Read { aloud },
+            programs: Vec::new(),
+        }
+    }
+
+    /// The question which of `hits`, all projects, is meant.
+    pub fn resuming(hits: Vec<Hit>) -> Self {
+        Self {
+            hits,
+            then: Then::Resume,
             programs: Vec::new(),
         }
     }
@@ -516,7 +527,7 @@ fn finish(hit: &Hit, then: Then, label: &str) -> Result<String, String> {
             remember(&hit.root, &path);
             Ok(format!("«{label}\\{name}» oluşturuldu."))
         }
-        Then::Read { .. } => Err("Bu dosyayı okuyamadım.".into()),
+        Then::Read { .. } | Then::Resume => Err("Bu dosyayı okuyamadım.".into()),
     }
 }
 

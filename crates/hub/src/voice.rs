@@ -28,7 +28,7 @@ use crate::{
     agenda, cloud,
     command::{self, Action, Outcome, Wireless},
     commands_log::{self, Tier},
-    document, gate, guess, island, journal, memory, paths, selected,
+    document, gate, guess, island, journal, memory, paths, resume, selected,
     settings::HubPrefs,
     site,
     talk::{self, Said},
@@ -91,7 +91,7 @@ const WINDOW_TURNS: u8 = 12;
 const ORDER_WORDS: usize = 8;
 /// Asked before an order that carries something private goes to the cloud.
 const MAY_LEAVE: &str = "Bu özel görünüyor. Buluta göndereyim mi?";
-const NEEDS_NAME: &str = "Bunun için önce adımı söyle.";
+pub(crate) const NEEDS_NAME: &str = "Bunun için önce adımı söyle.";
 /// Said while the model that talks loads.
 const WAKING: &str = "Sohbet modelim açılıyor, birkaç saniye bekle.";
 const NO_MODEL: &str = "Yapay zekâ yok; serbest cümleler için Modelleri indir.";
@@ -188,6 +188,21 @@ struct Told {
     text: String,
     /// Her words for when it worked.
     remark: Option<String>,
+}
+
+/// A look at where the work stands, on a thread that ends once this is dropped.
+struct Resuming {
+    ticket: u64,
+    text: String,
+    /// Where the sentence goes when it is about no project.
+    back: document::Back,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Resuming {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 /// What a running engine could not get.
@@ -344,6 +359,8 @@ struct Speech {
     agenda: Option<agenda::Question>,
     /// The open question is about a routine she offers.
     habit: Option<habit::Asked>,
+    /// What asked where the work stands, until that is told or the user moves on.
+    resuming: Option<Resuming>,
     /// The open question asks what to translate into this language.
     translating: Option<nyx_talk::Language>,
     /// What "bunu çevir" points at: the latest answer to a question, or what was just translated.
@@ -1727,6 +1744,7 @@ fn take(text: &str, by: Trigger, chat: bool) {
     // A new sentence ends any question still open, and the answer to the one before.
     end_dialog();
     talk::cancel();
+    with(|s| s.resuming = None);
     let text = text.trim();
     // Only punctuation or noise marks is nothing to repeat back.
     if !text.chars().any(char::is_alphanumeric) {
@@ -1830,6 +1848,14 @@ fn take(text: &str, by: Trigger, chat: bool) {
     if song::asked(text) {
         return song::name(text);
     }
+    // Words the user once had taken for the question may come from a TV into an open one.
+    if let Some(ask) = resume::ask(text) {
+        let called = by != Trigger::Listen || with(|s| s.typed);
+        if !called && ask.sure() {
+            return show(NyxState::Error, NEEDS_NAME, true);
+        }
+        return stand(ask, text, document::Back::Heard(by), called);
+    }
     if errand(text) {
         return;
     }
@@ -1898,6 +1924,7 @@ pub(crate) fn errands(text: &str) -> bool {
         || crate::loud::asked(text)
         || selected::asked(text)
         || crate::exam::asked(text)
+        || resume::asked(text)
         || crate::marks::asked(text)
         || crate::breaks::asked(text)
         || crate::lychnos::wanted(text).is_some()
@@ -1945,6 +1972,61 @@ fn errand(text: &str) -> bool {
         Err(why) => show(NyxState::Error, &why, true),
     }
     true
+}
+
+/// Has a thread tell where the project of `ask` stands, which `text` asked for. A name no project
+/// has leaves the sentence to where it came from, `back`; unless her name `called` her, one that has
+/// it needs that.
+fn stand(ask: resume::Ask, text: &str, back: document::Back, called: bool) {
+    outdate();
+    let stop = Arc::new(AtomicBool::new(false));
+    let ticket = with(|s| {
+        s.resuming = Some(Resuming {
+            ticket: s.ticket,
+            text: text.to_owned(),
+            back,
+            stop: stop.clone(),
+        });
+        s.ticket
+    });
+    let sure = ask.sure();
+    let outcome = command::later(ticket, move || resume::run(&ask, ticket, called, &stop));
+    if matches!(outcome, Outcome::Failed(_))
+        && !sure
+        && let Some(asked) = with(|s| s.resuming.take())
+    {
+        // Too busy to look for a project, so it is taken for what it most likely is.
+        return pass_on(&asked);
+    }
+    shown(outcome);
+}
+
+/// Shows what [`stand`] found out for `ticket`, or passes its sentence on; `false` when there is
+/// nothing but the text, which goes as any command's.
+fn stood(ticket: u64, line: &str) -> bool {
+    let standing = with(|s| s.resuming.take_if(|asked| asked.ticket == ticket));
+    let Some(note) = resume::note(ticket) else {
+        return false;
+    };
+    // The user may have moved on just as it was found.
+    let Some(standing) = standing.filter(|_| with(|s| s.ticket) == ticket) else {
+        return true;
+    };
+    match note {
+        resume::Note::Dropped => {}
+        // Only the short of it is said; nothing of it is kept or handed to a model.
+        resume::Note::Aloud(aloud) => small::show_more(NyxState::Happy, line, &aloud),
+        resume::Note::Pass => pass_on(&standing),
+    }
+    true
+}
+
+/// Takes the sentence of `asked` for one that is about no project.
+fn pass_on(asked: &Resuming) {
+    match asked.back {
+        document::Back::Heard(by) => others(&asked.text, by),
+        _ => back_to_talk(&asked.text),
+    }
 }
 
 /// [`take`] for a sentence that asks for no translation and no file's text.
@@ -2406,11 +2488,7 @@ pub(crate) fn talked(ticket: u64, said: Said) {
         }
         Said::Which(choice) => ask_choice(choice),
         Said::NoFile(document::Back::Heard(by)) => others(&text, by),
-        Said::NoFile(document::Back::Window) => {
-            if !window_order(&text) {
-                unruled(&text, String::new(), rules(&text).0, false, true);
-            }
-        }
+        Said::NoFile(document::Back::Window) => back_to_talk(&text),
         Said::NoFile(document::Back::Answer) => answer_cloud(&text),
         Said::NeedsName => show(NyxState::Error, NEEDS_NAME, true),
         Said::Cancelled => {
@@ -2625,6 +2703,11 @@ fn in_window(text: &str) -> bool {
             return true;
         }
     };
+    // One that names no project as one needs her name only if there is one called so.
+    if let Some(ask) = resume::ask(text).filter(|ask| !ask.sure()) {
+        stand(ask, text, document::Back::Window, false);
+        return true;
+    }
     if !tells
         || memory::parse(text).is_some()
         || crate::screen::goal(text).is_some()
@@ -2644,6 +2727,13 @@ fn in_window(text: &str) -> bool {
         return true;
     }
     window_order(text)
+}
+
+/// Goes on with a sentence of a talk that turned out to ask for nothing her name must bring.
+fn back_to_talk(text: &str) {
+    if !window_order(text) {
+        unruled(text, String::new(), rules(text).0, false, true);
+    }
 }
 
 /// The rest of [`in_window`], for a sentence that asks nothing only her name may bring.
@@ -2757,6 +2847,7 @@ fn outdate() {
     with(|s| {
         s.ticket += 1;
         s.guess = None;
+        s.resuming = None;
     });
 }
 
@@ -3935,6 +4026,7 @@ fn follow_up(text: &str) {
     if (crate::extras::taken(text)
         || crate::loud::asked(text)
         || crate::exam::asked(text)
+        || resume::ask(text).is_some_and(|ask| ask.sure())
         || crate::marks::asked(text)
         || crate::breaks::asked(text)
         || crate::lychnos::wanted(text).is_some())
@@ -3943,6 +4035,11 @@ fn follow_up(text: &str) {
         end_dialog();
         with(|s| s.choice = None);
         return show(NyxState::Error, NEEDS_NAME, true);
+    }
+    // Nor is this an answer, whether there is such a project or not.
+    if resume::asked(text) {
+        with(|s| s.choice = None);
+        return respond(text, Trigger::Listen);
     }
     if let Some(asked) = with(|s| s.lesson.take()) {
         return teach::answer(asked, text);
@@ -4002,6 +4099,11 @@ fn follow_up(text: &str) {
             Some(paths::Wish::Picked(hit, paths::Then::Read { aloud })) => {
                 end_dialog();
                 read(document::Ask::picked(hit, aloud), text);
+            }
+            Some(paths::Wish::Picked(hit, paths::Then::Resume)) => {
+                end_dialog();
+                let back = document::Back::Heard(Trigger::Listen);
+                stand(resume::Ask::picked(&hit), text, back, true);
             }
             Some(wish) => {
                 end_dialog();
@@ -4283,12 +4385,16 @@ pub(crate) fn act(action: Action, reply: String) {
         talk::cancel();
         crate::wait::stop();
         crate::speech::stop();
-        with(|s| s.ticket += 1);
+        with(|s| {
+            s.ticket += 1;
+            s.resuming = None;
+        });
         why::note(why::Why::Stopped);
         return show(NyxState::Idle, "", false);
     }
     let ticket = with(|s| {
         s.ticket += 1;
+        s.resuming = None;
         s.ticket
     });
     let outcome = command::run(action, reply, ticket);
@@ -4419,6 +4525,9 @@ pub fn finish(ticket: u64, result: Result<String, String>) {
     {
         return ask_choice(choice);
     }
+    if stood(ticket, result.as_deref().unwrap_or_default()) {
+        return;
+    }
     ended(ticket, result);
 }
 
@@ -4535,6 +4644,7 @@ pub fn mic() {
             // A command being transcribed still sends its words; they are dropped.
             s.ignoring = busy;
             s.ticket += 1;
+            s.resuming = None;
             Click::Cancel
         } else if voice.listen() {
             // A Kübra wake whose cancel is still on its way must not drop this command.
@@ -7548,6 +7658,8 @@ pub(crate) mod tests {
         "oyun kayıtlarımı yedekle",
         "kayıtları geri yükle",
         "sınav modu",
+        "nerede kalmıştım",
+        "lutheus projesinde nerede kalmıştım",
         "numaraları göster",
         "numaraları gizle",
         "4'e tıkla",
@@ -7555,6 +7667,144 @@ pub(crate) mod tests {
         "4321 numaralı süreci durdur",
         "hangi portlar kullanımda",
     ];
+
+    #[cfg(feature = "fake-light")]
+    #[test]
+    fn where_the_work_stands_is_shown_whole_and_said_short() {
+        use crate::resume::{Note, tests::leave};
+        talking("Olmaz.");
+        with_cloud();
+        crate::speech::tests::mute(false);
+        gate::held();
+        respond("Nerede kalmıştım?", Trigger::Wake);
+        assert_eq!(gate::held(), ["command"], "on a thread");
+        let ticket = with(|s| s.ticket);
+        leave(ticket, Note::Aloud("nyx, ana dalında.".into()));
+        finish(ticket, Ok("nyx · ana\nSon: gizli iş".into()));
+        assert_eq!(last_line(), "nyx · ana\nSon: gizli iş");
+        assert_eq!(small::said_last().as_deref(), Some("nyx, ana dalında."));
+        // Neither the talk nor the cloud hears of it.
+        assert_eq!(talk::tests::run_jobs(), 0);
+        assert!(cloud::sent().is_empty() && cloud::sent_turns().is_empty());
+        assert!(commands_log::recorded().is_empty());
+        assert!(with(|s| s.dialog.is_none()), "no listen follows");
+        // An answer that came too late is not shown over a newer one.
+        respond("Nerede kalmıştım?", Trigger::Wake);
+        let late = with(|s| s.ticket);
+        respond("saat kaç", Trigger::Wake);
+        let line = last_line();
+        leave(late, Note::Aloud("eski".into()));
+        finish(late, Ok("eski".into()));
+        assert_eq!(last_line(), line);
+        crate::speech::end();
+        gate::ran();
+        reset();
+    }
+
+    #[cfg(feature = "fake-light")]
+    #[test]
+    fn what_is_about_no_project_goes_on_to_the_talk() {
+        use crate::resume::{Note, tests::leave};
+        let pass = || {
+            assert_eq!(gate::held(), ["command"], "looked for on a thread");
+            assert_eq!(talk::tests::run_jobs(), 0, "not before it is known");
+            let ticket = with(|s| s.ticket);
+            leave(ticket, Note::Pass);
+            finish(ticket, Ok(String::new()));
+        };
+        for text in ["Otelde nerede kalmıştım?", "konuşmada nerede kalmıştık"] {
+            talking("Oradaydık.");
+            gate::held();
+            respond(text, Trigger::Wake);
+            pass();
+            assert_eq!(talk::tests::run_jobs(), 1, "{text}");
+            // In a talk without her name as well; one that is a project needs it.
+            talking("Oradaydık.");
+            with(|s| s.window = Some(true));
+            assert!(in_window(text), "{text}");
+            pass();
+            assert_eq!(talk::tests::run_jobs(), 1, "{text}");
+            with(|s| s.window = Some(true));
+            assert!(in_window(text), "{text}");
+            finish(with(|s| s.ticket), Err(NEEDS_NAME.into()));
+            assert_eq!(last_line(), NEEDS_NAME, "{text}");
+            // With no thread free to look for one it is no project either.
+            talking("Oradaydık.");
+            gate::held();
+            crate::journal::tests::BUSY.set(true);
+            respond(text, Trigger::Wake);
+            crate::journal::tests::BUSY.set(false);
+            assert_eq!(talk::tests::run_jobs(), 1, "{text}");
+        }
+        gate::held();
+        reset();
+    }
+
+    #[test]
+    fn moving_on_ends_the_look_at_a_project() {
+        reset();
+        let began = || {
+            respond("Nerede kalmıştım?", Trigger::Wake);
+            with(|s| s.resuming.as_ref().map(|asked| asked.stop.clone())).unwrap()
+        };
+        let stop = began();
+        assert!(!stop.load(Ordering::Relaxed));
+        respond("saat kaç", Trigger::Wake);
+        assert!(stop.load(Ordering::Relaxed), "a newer sentence");
+        let stop = began();
+        cut_off();
+        assert!(stop.load(Ordering::Relaxed), "cut off");
+        let stop = began();
+        act(Action::Stop, String::new());
+        assert!(stop.load(Ordering::Relaxed), "stopped");
+        gate::held();
+        reset();
+    }
+
+    #[test]
+    fn a_project_is_picked_from_those_asked_about_and_nothing_else() {
+        reset();
+        let ask = || {
+            respond("Lantern'de nerede kalmıştım?", Trigger::Wake);
+            let ticket = with(|s| s.ticket);
+            let hit = |rel: &str| nyx_paths::Hit {
+                root: r"C:\Projects".into(),
+                rel: rel.into(),
+            };
+            let hits = vec![hit("lantern-core"), hit("lantern-web")];
+            let question = paths::ask(ticket, paths::Choice::resuming(hits));
+            finish(ticket, Err(question));
+            assert_eq!(
+                last_line(),
+                r"Hangisi: «Projects\lantern-core», «Projects\lantern-web»?"
+            );
+            listening();
+            gate::held();
+        };
+        ask();
+        follow_up("İkincisi.");
+        assert_eq!(gate::held(), ["command"]);
+        assert!(with(|s| s.dialog.is_none() && s.choice.is_none()));
+        ask();
+        follow_up("Hayır.");
+        assert!(gate::held().is_empty() && with(|s| s.dialog.is_none()));
+        // The question itself needs her name there, as a TV may ask it.
+        ask();
+        follow_up("Nyx projesinde nerede kalmıştım?");
+        assert_eq!(last_line(), NEEDS_NAME);
+        // One that may be about anything needs it once there is such a project.
+        ask();
+        follow_up("Lutheus'ta nerede kalmıştım?");
+        assert_eq!(gate::held(), ["command"]);
+        assert!(with(|s| s.dialog.is_none() && s.choice.is_none()));
+        finish(with(|s| s.ticket), Err(NEEDS_NAME.into()));
+        assert_eq!(last_line(), NEEDS_NAME);
+        // Nor is it for an answer that is taken as a new sentence.
+        respond("nerede kalmıştım", Trigger::Listen);
+        assert_eq!(last_line(), NEEDS_NAME);
+        assert!(gate::held().is_empty());
+        reset();
+    }
 
     #[test]
     fn the_exam_takes_no_answer_said_into_an_open_question_without_her_name() {
@@ -8854,6 +9104,7 @@ pub(crate) mod tests {
             "hatırla: kapı kodu mavi",
             "Discord'u kıs.",
             "sınav modu",
+            "Nerede kalmıştım?",
         ] {
             ask();
             follow_up(text);

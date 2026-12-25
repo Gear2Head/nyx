@@ -41,6 +41,7 @@ mod picture;
 mod plan;
 mod platform;
 mod rain;
+mod resume;
 mod ring;
 mod saves;
 mod screen;
