@@ -76,6 +76,17 @@ fn top(pixels: &SharedPixelBuffer<Rgba8Pixel>, x0: u32, w: u32) -> Option<u32> {
         .find(|&y| (x0..x0 + w).any(|x| px[(y * pixels.width() + x) as usize].a > 0))
 }
 
+pub(crate) fn lifts(pixels: &SharedPixelBuffer<Rgba8Pixel>, fw: u32, frames: u32) -> Vec<i32> {
+    let tops: Vec<Option<u32>> = (0..frames).map(|f| top(pixels, f * fw, fw)).collect();
+    let base = tops.iter().flatten().next().copied();
+    tops.iter()
+        .map(|t| match (t, base) {
+            (Some(t), Some(b)) => *t as i32 - b as i32,
+            _ => 0,
+        })
+        .collect()
+}
+
 pub fn strip(tier: Tier, manifest: &Manifest, state: MateState) -> Result<Strip, ManifestError> {
     strip_from(tier.png(), manifest, state)
 }
@@ -121,15 +132,7 @@ fn strip_from(
             out[at..at + line].copy_from_slice(data);
         }
     }
-    let tops: Vec<Option<u32>> = (0..clip.frames()).map(|f| top(&buf, f * fw, fw)).collect();
-    let base = tops.iter().flatten().next().copied();
-    let dy = tops
-        .iter()
-        .map(|t| match (t, base) {
-            (Some(t), Some(b)) => *t as i32 - b as i32,
-            _ => 0,
-        })
-        .collect();
+    let dy = lifts(&buf, fw, clip.frames());
     Ok(Strip { pixels: buf, dy })
 }
 

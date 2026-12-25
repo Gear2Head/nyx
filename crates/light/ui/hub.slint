@@ -7,8 +7,9 @@ import { Island, IslandWindow, NyxState, MateOverlay, MateAnchors } from "island
 import { Kubra, KubraPage } from "kubra.slint";
 import { Check, CheckRow } from "check.slint";
 import { BarWindow, BarMark } from "bar.slint";
+import { Usage, UsagePage } from "usage.slint";
 
-export { Theme, Drag, Shell, Light, Music, Game, Plan, Device, Room, Island, IslandWindow, NyxState, MateOverlay, MateAnchors, Kubra, Check, CheckRow, BarWindow, BarMark }
+export { Theme, Drag, Shell, Light, Music, Game, Plan, Device, Room, Island, IslandWindow, NyxState, MateOverlay, MateAnchors, Kubra, Check, CheckRow, BarWindow, BarMark, Usage }
 
 export struct VoiceRow {
     name: string,
@@ -54,7 +55,7 @@ export struct LogRow {
 
 // The hub around the features. Rust fills the properties and handles the callbacks.
 export global Hub {
-    // 0 Hub, 1 Işık, 2 Asistan, 3 Medya, 4 Sistem, 5 Pano, 6 Ayarlar
+    // 0 Hub, 1 Işık, 2 Asistan, 3 Medya, 4 Sistem, 5 Pano, 6 Ayarlar, 7 Kullanım
     in-out property <int> page: 0;
     // Lantern holds the strip, which takes only one connection.
     in property <bool> light-busy;
@@ -887,13 +888,14 @@ export component AppWindow inherits Window {
             }
             VerticalLayout {
                 accessible-role: tab-list;
-                NavItem { index: 0; count: 7; text: "Hub"; here: Hub.page == 0; go => { root.go(0); } }
-                NavItem { index: 1; count: 7; text: "Işık"; here: Hub.page == 1; go => { root.go(1); } }
-                NavItem { index: 2; count: 7; text: "Asistan"; here: Hub.page == 2; go => { root.go(2); } }
-                NavItem { index: 3; count: 7; text: "Medya"; here: Hub.page == 3; go => { root.go(3); } }
-                NavItem { index: 4; count: 7; text: "Sistem"; here: Hub.page == 4; go => { root.go(4); } }
-                NavItem { index: 5; count: 7; text: "Pano"; here: Hub.page == 5; go => { root.go(5); } }
-                NavItem { index: 6; count: 7; text: "Ayarlar"; here: Hub.page == 6; go => { root.go(6); } }
+                NavItem { index: 0; count: 8; text: "Hub"; here: Hub.page == 0; go => { root.go(0); } }
+                NavItem { index: 1; count: 8; text: "Işık"; here: Hub.page == 1; go => { root.go(1); } }
+                NavItem { index: 2; count: 8; text: "Asistan"; here: Hub.page == 2; go => { root.go(2); } }
+                NavItem { index: 3; count: 8; text: "Medya"; here: Hub.page == 3; go => { root.go(3); } }
+                NavItem { index: 4; count: 8; text: "Sistem"; here: Hub.page == 4; go => { root.go(4); } }
+                NavItem { index: 5; count: 8; text: "Pano"; here: Hub.page == 5; go => { root.go(5); } }
+                NavItem { index: 6; count: 8; text: "Ayarlar"; here: Hub.page == 6; go => { root.go(6); } }
+                NavItem { index: 7; count: 8; text: "Kullanım"; here: Hub.page == 7; go => { root.go(7); } }
             }
         }
         Rectangle { width: 1px; background: Theme.line; }
@@ -950,6 +952,7 @@ export component AppWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                 }
             }
+            if Hub.page == 7: UsagePage { }
             if Hub.page == 6: Page {
                 x: 0;
                 y: 0;

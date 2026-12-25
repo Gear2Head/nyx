@@ -36,6 +36,7 @@ mod talk;
 mod timer;
 mod tray;
 mod twins;
+mod usage;
 mod voice;
 mod watch;
 mod weather;
@@ -100,6 +101,7 @@ fn run(options: &Options) -> Result<(), String> {
     let prefs = HubPrefs::path(&source);
     shell::start_light(source, LANTERN)?;
     island::start(prefs.clone());
+    usage::start(&prefs);
     speech::start(prefs.clone());
     spotify::start(prefs.clone());
     nyx_clip::start(prefs.with_file_name("clip.json"), shell::clip_changed);
@@ -129,6 +131,7 @@ fn run(options: &Options) -> Result<(), String> {
     agenda::stop();
     speech::end();
     nyx_clip::stop();
+    usage::stop();
     island::stop();
     let saved = App::stop();
     looped.map_err(|e| format!("Uygulama beklenmedik şekilde durdu: {e}"))?;

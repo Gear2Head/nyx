@@ -499,6 +499,12 @@ fn answer(talk: &mut Talk, turn: &Turn, now: Instant, model: &mut Model) -> Said
 /// Hands `said` to the main thread. Of an answer cancelled by then only the end arrives, as such.
 fn hand(turn: &Turn, said: Said) {
     let (ticket, cancel) = (turn.ticket, turn.cancel.clone());
+    if matches!(said, Said::Done(_) | Said::Cloud(_)) {
+        crate::usage::talk();
+    }
+    if matches!(said, Said::Done(_) | Said::Command { .. } | Said::Cloud(_)) {
+        crate::usage::model(false);
+    }
     deliver(move || {
         let said = match (cancel.load(Ordering::Acquire), said) {
             (true, Said::Sentence(_) | Said::Loading) => return,

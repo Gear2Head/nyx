@@ -267,6 +267,10 @@ pub fn record(text: &str, tier: Tier, actions: &[Action]) {
     // A talk's answer or a translation is logged with no action and ran nothing.
     if ran_a_command(tier.name()) && !actions.is_empty() {
         remember(text);
+        crate::usage::command(actions);
+        if tier == Tier::Qwen {
+            crate::usage::model(false);
+        }
     }
     let line = line(on(), false, text, tier, actions, now());
     #[cfg(test)]

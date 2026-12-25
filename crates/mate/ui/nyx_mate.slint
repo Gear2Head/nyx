@@ -91,6 +91,28 @@ component PixelCode inherits Rectangle {
     }
 }
 
+component PixelNote {
+    in property <length> cell;
+    width: 4 * cell;
+    height: 5 * cell;
+    Cell {
+        cell: root.cell;
+        cx: 2;
+        ch: 4;
+    }
+    Cell {
+        cell: root.cell;
+        cx: 3;
+        cy: 1;
+    }
+    Cell {
+        cell: root.cell;
+        cy: 3;
+        cw: 2;
+        ch: 2;
+    }
+}
+
 component PixelBang {
     in property <length> cell;
     width: cell;
@@ -215,6 +237,8 @@ export component NyxMate {
     in property <string> reply-text;
     in property <bool> thinking;
     in property <bool> calm;
+    in property <bool> notes;
+    in property <bool> waving;
     in property <length> ceiling;
     in property <length> bubble-width: 200px;
     in property <length> text-px: 1px;
@@ -308,7 +332,24 @@ export component NyxMate {
                         y: (root.anchors.ear-r-y + root.frame-dy) * root.px - 2 * root.cell;
                     }
                 }
-                if root.overlay.badge: PixelCode {
+                if root.notes: Rectangle {
+                    PixelNote {
+                        cell: root.cell;
+                        x: root.anchors.ear-l-x * root.px - 8 * root.cell;
+                        y: root.head-y + (root.odd ? 2 : 4) * root.cell;
+                    }
+                    PixelNote {
+                        cell: root.cell;
+                        x: root.anchors.ear-r-x * root.px + 4 * root.cell;
+                        y: root.head-y + (root.odd ? 4 : 1) * root.cell;
+                    }
+                }
+                if root.waving: PixelArc {
+                    cell: root.cell;
+                    x: root.anchors.hand-x * root.px + 3 * root.cell;
+                    y: (root.anchors.mouth-y + root.frame-dy) * root.px - 3 * root.cell;
+                }
+                if root.overlay.badge && !root.waving: PixelCode {
                     cell: root.fine;
                     x: root.anchors.hand-x * root.px + root.cell;
                     y: (root.anchors.mouth-y + root.frame-dy) * root.px - 10 * root.fine;
