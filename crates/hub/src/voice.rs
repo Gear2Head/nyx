@@ -1323,6 +1323,23 @@ pub(crate) fn only_answers(text: &str, allowed: fn(&Action) -> bool) -> bool {
     })
 }
 
+/// Whether `text` is the word that stops her. The rule for "iptal et" takes any "… iptal et", so
+/// what surely cancels a reminder is not.
+pub(crate) fn stops(text: &str) -> bool {
+    matches!(rules(text).1, Some(Ok((Action::Stop, _))))
+        && !agenda::parse(text).is_some_and(|wish| wish.sure())
+}
+
+/// Drops `text`, heard in the listen after a step, unless it names her: the room said it, not
+/// somebody to her. `false` when it was heard in any other listen.
+pub(crate) fn overheard(text: &str) -> bool {
+    let room = more::listening() && !more::calls(text);
+    if room {
+        more::ignore();
+    }
+    room
+}
+
 /// The stop or cancel word someone not yet known said: the word itself runs, not their sentence.
 pub(crate) fn stop_said(word: &str) {
     if leave_dictation() {
@@ -1766,7 +1783,7 @@ fn taken_back(text: &str, chat: bool) -> bool {
 
 /// Whether `text` asks for something only the user's own words start, never a routine, a timer or
 /// a model.
-fn errands(text: &str) -> bool {
+pub(crate) fn errands(text: &str) -> bool {
     crate::twins::asked(text)
         || crate::saves::asked(text)
         || crate::wait::asked(text)
@@ -1783,8 +1800,8 @@ fn errand(text: &str) -> bool {
         outdate();
         // Silent: her own voice must not say the commands the exam asks the user to try.
         match answer {
-            Ok(line) => put(NyxState::Happy, &line, true),
-            Err(why) => put(NyxState::Error, &why, true),
+            Ok(line) => small::show_silent(NyxState::Happy, &line),
+            Err(why) => small::show_silent(NyxState::Error, &why),
         }
         return true;
     }
@@ -3734,9 +3751,6 @@ fn follow_up(text: &str) {
         end_dialog();
         return show(NyxState::Idle, "", false);
     }
-    if let Some(asked) = with(|s| s.lesson.take()) {
-        return teach::answer(asked, text);
-    }
     // Whatever it says is the text, never a command.
     if let Some(to) = with(|s| s.translating.take()) {
         end_dialog();
@@ -3751,6 +3765,9 @@ fn follow_up(text: &str) {
         end_dialog();
         with(|s| s.choice = None);
         return show(NyxState::Error, NEEDS_NAME, true);
+    }
+    if let Some(asked) = with(|s| s.lesson.take()) {
+        return teach::answer(asked, text);
     }
     // "uyarıları kapat" is no answer to anything she asks.
     if let Some(outcome) = watched(text) {
@@ -7266,6 +7283,15 @@ pub(crate) mod tests {
             assert_eq!(last_line(), NEEDS_NAME, "{text}");
             assert_eq!(answered(), 0, "{text}");
             reset();
+            // Nor when the question is about a routine, which leaves any other words to the rest.
+            respond("Bundan sonra sinema deyince ışığı kıs.", Trigger::Wake);
+            assert!(with(|s| s.lesson.is_some()));
+            listening();
+            follow_up(text);
+            assert_eq!(last_line(), NEEDS_NAME, "{text}");
+            assert!(with(|s| s.lesson.is_none()), "{text}");
+            assert_eq!(answered(), 0, "{text}");
+            reset();
         }
         // The engine asks on its own thread.
         assert!(std::thread::spawn(|| whole("kaldı")).join().unwrap());
@@ -7274,6 +7300,28 @@ pub(crate) mod tests {
         assert!(typed("sınavı bitir", false).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
         gate::held();
+    }
+
+    #[test]
+    fn what_the_exam_says_stays_silent_when_it_is_asked_for_again() {
+        use crate::{exam::tests::under_way, speech};
+        reset();
+        let (_one, dir) = under_way("again");
+        speech::tests::mute(false);
+        let said = speech::line();
+        respond("geçti", Trigger::Wake);
+        let line = last_line();
+        respond("ne dedin", Trigger::Wake);
+        assert_eq!(last_line(), line);
+        // Her voice would say the command to try.
+        assert_eq!(speech::line(), said);
+        respond("saat kaç", Trigger::Wake);
+        assert_ne!(speech::line(), said);
+        assert!(typed("sınavı bitir", false).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+        speech::end();
+        gate::held();
+        reset();
     }
 
     #[test]

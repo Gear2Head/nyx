@@ -290,13 +290,23 @@ pub(super) fn began() -> Option<&'static str> {
     first.then_some(LINE)
 }
 
+/// Whether `text` begins with her name, which does what the wake word does.
+pub(super) fn calls(text: &str) -> bool {
+    named(text).is_some() || alone(text)
+}
+
+/// Whether `text` is her name and nothing else.
+fn alone(text: &str) -> bool {
+    ["nyx", "hey nyx"].contains(&nyx_intent::fold(text).as_str())
+}
+
 /// What was heard after a step without the wake word.
 pub(super) fn heard(text: &str) {
     // Her name does what the wake word does.
     if let Some(rest) = named(text).filter(|rest| !crate::kubra::named(rest)) {
         return respond(rest, Trigger::Wake);
     }
-    if ["nyx", "hey nyx"].contains(&nyx_intent::fold(text).as_str()) {
+    if alone(text) {
         end_dialog();
         if !with(|s| s.hear_on(COMMAND)) {
             show(NyxState::Idle, "", false);
@@ -325,7 +335,7 @@ pub(super) fn heard(text: &str) {
 
 /// Something else was heard, by a TV or somebody in the room: it leaves nothing, and what is left
 /// of the time is still listened to.
-fn ignore() {
+pub(super) fn ignore() {
     let goes_on = with(|s| {
         let until = s.more.window.as_ref().and_then(|window| window.until);
         let left = until.map_or(Duration::ZERO, |until| {
@@ -470,6 +480,34 @@ mod tests {
         ] {
             assert_eq!(word(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn a_voice_nobody_knows_is_not_asked_who_it_is_for_what_the_room_says() {
+        use crate::identity::tests::{speaks, suspects};
+        use nyx_identity::decide::Verdict;
+        fresh(true);
+        speaks(Verdict::Owner, false);
+        said("Işığı kıs.");
+        assert_eq!(gate::ran(), [Action::LightStep(-20)]);
+        done();
+        assert!(listens());
+        shown();
+        commands_log::recorded();
+        for verdict in [Verdict::Stranger, Verdict::Unknown, Verdict::Unsure] {
+            speaks(verdict, false);
+            let before = with(|s| s.ticket);
+            for text in ["Bu akşam hava yağmurlu.", "Biraz daha.", "wifi'yi kapat"] {
+                overheard(text);
+                no_trace(text, before);
+                assert!(!suspects(), "{verdict:?} {text}");
+                assert!(listens(), "the owner may still go on");
+            }
+        }
+        speaks(Verdict::Owner, false);
+        overheard("Biraz daha.");
+        assert_eq!(gate::ran(), [Action::LightStep(-20)]);
+        fresh(false);
     }
 
     #[test]

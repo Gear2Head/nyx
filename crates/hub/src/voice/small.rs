@@ -122,7 +122,7 @@ struct Spoken {
     state: NyxState,
     /// `None` for what is kept nowhere: Kübra's, a file's or beside a password.
     line: Option<String>,
-    /// The part of it she says, when it is not all.
+    /// The part of it she says, when it is not all; empty for a line only shown.
     aloud: Option<String>,
     /// It asks something.
     question: bool,
@@ -445,6 +445,16 @@ fn examples() -> (String, String) {
     (line + ".", aloud)
 }
 
+/// Shows `line` and says nothing of it, now or when it is asked for again.
+pub(super) fn show_silent(state: NyxState, line: &str) {
+    put(state, line, true);
+    LAST.with_borrow_mut(|last| {
+        if let Some(last) = last {
+            last.aloud = Some(String::new());
+        }
+    });
+}
+
 /// Shows `line` and says only `aloud` of it; without a voice all is there to read.
 fn show_more(state: NyxState, line: &str, aloud: &str) {
     if !crate::speech::able() {
@@ -550,6 +560,7 @@ fn repeat() -> Option<String> {
         return Some(remark(NyxState::Error, PRIVATE));
     };
     match aloud {
+        Some(aloud) if aloud.is_empty() => show_silent(state, &line),
         Some(aloud) => show_more(state, &line, &aloud),
         None => show(state, &line, true),
     }

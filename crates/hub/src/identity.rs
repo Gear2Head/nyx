@@ -20,7 +20,7 @@ use nyx_identity::{
     average,
     code::CodeHash,
     cosine,
-    decide::{ENOUGH_SAMPLES, Scores, VOICE_NEAR, decide},
+    decide::{ENOUGH_SAMPLES, Scores, VOICE_NEAR, Verdict, decide},
     face::Faces,
     session::{Admit, CodeResult, Level, Session},
     store::{Meta, Profile, Vault},
@@ -313,8 +313,12 @@ pub(crate) fn audio(samples: Vec<i16>) {
     with(|s| s.audio = samples);
 }
 
-/// Judges the latest audio.
-fn judge() -> Admit {
+/// Whose voice the latest audio is.
+fn verdict() -> Verdict {
+    #[cfg(test)]
+    if let Some(verdict) = tests::SPEAKS.get() {
+        return verdict;
+    }
     let audio = with(|s| std::mem::take(&mut s.audio));
     let (enrolled, speaker, face) =
         with(|s| (s.profile.voice.clone(), s.speaker.clone(), s.face.take()));
@@ -325,11 +329,15 @@ fn judge() -> Admit {
     let face = face
         .filter(|(at, _)| at.elapsed() < FACE_FRESH)
         .and_then(|(_, r)| r.recv_timeout(FACE_WAIT).ok().flatten());
-    let verdict = decide(Scores {
+    decide(Scores {
         voice,
         long: audio.len() >= ENOUGH_SAMPLES,
         face,
-    });
+    })
+}
+
+/// What `verdict` may do now.
+fn judge(verdict: Verdict) -> Admit {
     with(|s| s.session.heard(verdict, s.profile.guests, clock()))
 }
 
@@ -347,13 +355,18 @@ pub(crate) fn admits(text: &str, answer: bool) -> bool {
     // Stopping is always heard, whoever says it: only the stop word itself runs, and nobody is
     // judged by it.
     let cancel = voice::approving() && voice::cancels(text);
-    if cancel || matches!(voice::rules(text).1, Some(Ok((Action::Stop, _)))) {
+    if cancel || voice::stops(text) {
         discard();
         voice::stop_said(if cancel { "iptal" } else { "dur" });
         return false;
     }
-    let admit = judge();
-    match admit {
+    let verdict = verdict();
+    // The listen after a step is open to the room: what a TV says there was not said to Nyx, so
+    // nobody is asked for a code, let alone recorded.
+    if answer && verdict != Verdict::Owner && voice::overheard(text) {
+        return false;
+    }
+    match judge(verdict) {
         Admit::Owner { greet } => {
             if greet {
                 welcomed();
@@ -400,7 +413,7 @@ pub(crate) fn idle() {
         }
         return;
     }
-    match judge() {
+    match judge(verdict()) {
         Admit::Owner { greet: true } => {
             welcomed();
             voice::show(NyxState::Happy, GREETING, true);
@@ -425,6 +438,10 @@ fn welcomed() {
 
 /// Runs `text` if it asks only for what anyone may.
 fn run_harmless(text: &str) -> bool {
+    // "Sınav modunu kapat" is the owner's to say, and no rule for "modu kapat" may take it.
+    if voice::errands(text) {
+        return false;
+    }
     match voice::rules(text).1 {
         Some(Ok((action, reply))) if harmless(&action) => voice::act(action, reply),
         _ => match nyx_weather::ask(text) {
@@ -1125,8 +1142,40 @@ fn enroll_face() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::cell::Cell;
+
     use super::*;
+    use crate::gate;
+
+    thread_local! {
+        /// Whose voice every sentence is.
+        pub(super) static SPEAKS: Cell<Option<Verdict>> = const { Cell::new(None) };
+    }
+
+    /// The owner is known, and every sentence from now on is said in `verdict`'s voice.
+    pub(crate) fn speaks(verdict: Verdict, guests: bool) {
+        with(|s| {
+            s.profile = Profile {
+                enabled: true,
+                guests,
+                // Made once, as it takes a while.
+                code: s
+                    .profile
+                    .code
+                    .take()
+                    .or_else(|| CodeHash::new("1234-abcd").ok()),
+                voice: Some(vec![1.0]),
+                ..Profile::default()
+            };
+        });
+        SPEAKS.set(Some(verdict));
+    }
+
+    /// Whether somebody is asked for a code.
+    pub(crate) fn suspects() -> bool {
+        with(|s| s.session.pending().is_some() || s.window.is_some())
+    }
 
     #[test]
     fn a_guest_gets_light_and_sound_and_nothing_that_opens_or_cuts() {
@@ -1176,5 +1225,33 @@ mod tests {
     #[test]
     fn off_admits_everything() {
         assert!(admits("wifi'yi kapat", false));
+    }
+
+    #[test]
+    fn a_guest_does_not_have_a_rule_take_what_only_the_owner_starts() {
+        voice::tests::reset();
+        speaks(Verdict::Stranger, true);
+        gate::ran();
+        assert!(!admits("sınav modunu kapat", false));
+        assert_eq!(gate::ran(), []);
+        assert!(!admits("modu kapat", false));
+        assert_eq!(gate::ran().len(), 1, "the light's mode is anybody's");
+    }
+
+    #[test]
+    fn a_cancelled_reminder_is_no_stop_word_and_dur_is_anybody_s() {
+        voice::tests::reset();
+        speaks(Verdict::Owner, false);
+        for text in [
+            "toplantı hatırlatıcısını iptal et",
+            "Hatırlatıcıyı iptal et.",
+        ] {
+            assert!(admits(text, false), "{text}");
+        }
+        speaks(Verdict::Stranger, false);
+        for text in ["dur", "Yeter.", "iptal et"] {
+            assert!(!admits(text, false), "{text}");
+            assert!(!suspects(), "{text}");
+        }
     }
 }
