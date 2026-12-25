@@ -206,7 +206,10 @@ const DAYS: &[&str] = &[
     "ay",
     "ayin",
     "ayda",
+    "obursu",
 ];
+/// What may stand between the hours of a range: "16-17 arası".
+const DASHES: &str = "-\u{2010}\u{2011}\u{2012}\u{2013}\u{2014}\u{2212}";
 const ORDER: &[&str] = &[
     "once", "onceki", "onceden", "oncesi", "sonra", "sonraki", "sonrasi",
 ];
@@ -310,9 +313,9 @@ impl Span {
         zone.utc(Wall::on(day, wall.0.rem_euclid(DAY))) + sign * self.secs
     }
 
-    /// Whether it is short enough to reckon with at all.
+    /// Whether it is short enough to reckon with at all; [`Parser::said`] has the last word.
     fn bounded(self) -> bool {
-        self.months * 31 + self.days + self.secs / DAY <= MAX_AHEAD
+        self.months * 30 + self.days + self.secs / DAY <= MAX_AHEAD
     }
 }
 
@@ -330,6 +333,8 @@ enum Part {
     Morning,
     Noon,
     Afternoon,
+    /// "akşamüstü", or an evening that has no small hours.
+    Dusk,
     Evening,
     Night,
     Midnight,
@@ -411,7 +416,7 @@ pub fn parse(text: &str, now: i64, zone: &Zone) -> Result<Said, Miss> {
     let clock = p.clock(asked)?;
     p.unsure |= day.is_some_and(|day| p.in_name(day));
     p.end = p.last_taken().filter(|_| clock.is_some());
-    let part = p.part(clock.is_some());
+    let part = p.part(clock);
     p.trail()?;
     let claim = if asked { Claim::Asked } else { Claim::Named };
     if let Some(span) = delay {
@@ -511,7 +516,7 @@ fn times(clock: Option<Clock>, part: Option<(Part, bool)>, named: bool) -> (Vec<
             Some(Part::Morning) => (8 * 60, true),
             Some(Part::Noon) => (12 * 60, false),
             Some(Part::Afternoon) => (15 * 60, true),
-            Some(Part::Evening) => (19 * 60, true),
+            Some(Part::Dusk | Part::Evening) => (19 * 60, true),
             Some(Part::Night) => (22 * 60, true),
             Some(Part::Midnight) => (24 * 60, false),
         };
@@ -533,11 +538,18 @@ fn times(clock: Option<Clock>, part: Option<(Part, bool)>, named: bool) -> (Vec<
             12 => (24, false),
             _ => (h, false),
         },
+        // The hours past midnight are the end of the evening, which said after midnight is still
+        // this one.
+        Part::Evening if near && h <= 3 => {
+            let end = at(h + 24);
+            let times = if named { vec![end] } else { vec![at(h), end] };
+            return (times, h > 0);
+        }
         _ if h == 0 || h > 12 => (h, false),
         Part::Morning => (h, false),
         Part::Noon => (if h < 6 { h + 12 } else { h }, false),
         Part::Afternoon => (if h < 12 { h + 12 } else { h }, false),
-        Part::Evening => (h + 12, false),
+        Part::Dusk | Part::Evening => (h + 12, false),
     };
     (vec![at(hour)], guessed || !near)
 }
@@ -569,10 +581,11 @@ impl<'a> Parser<'a> {
             let joined = word.replace(['\'', '’', '‘', '`', '´'], "");
             for part in nyx_intent::normalize(&joined).split_whitespace() {
                 // Folded, "geçe" is "gece": past the hour would read as night.
-                let word = if part == "geçe" {
-                    part.to_owned()
-                } else {
-                    nyx_intent::fold(part)
+                let word = match part {
+                    // "7'yi 10 geçeye alarm kur"
+                    "geçe" | "geçeye" | "geçede" => "geçe".to_owned(),
+                    "kalaya" | "kalada" => "kala".to_owned(),
+                    _ => nyx_intent::fold(part),
                 };
                 toks.push(Tok {
                     word,
@@ -620,6 +633,33 @@ impl<'a> Parser<'a> {
                 .toks
                 .get(i)
                 .is_some_and(|t| t.at == self.toks[i - 1].at)
+    }
+
+    /// Whether one of `marks` stands before the number at `i` in its word, after another number:
+    /// the ":" of "14:30".
+    fn parted(&self, i: usize, marks: &str) -> bool {
+        let runs = |text: &str| {
+            let numbers = text.split(|c: char| !c.is_ascii_digit());
+            numbers.filter(|n| !n.is_empty()).count()
+        };
+        let words = (0..i).rev().take_while(|j| self.joined(j + 1));
+        let before: usize = words.map(|j| runs(&self.toks[j].word)).sum();
+        let raw = self.raw[self.toks[i].at];
+        let mut ends = raw.char_indices().filter(|(at, c)| {
+            c.is_ascii_digit() && !raw[at + 1..].starts_with(|c: char| c.is_ascii_digit())
+        });
+        before
+            .checked_sub(1)
+            .and_then(|last| ends.nth(last))
+            .and_then(|(at, _)| raw[at + 1..].chars().next())
+            .is_some_and(|c| marks.contains(c))
+    }
+
+    /// Whether a dash stands before the number at `i`: "16-17", "16 - 17".
+    fn dashed(&self, i: usize) -> bool {
+        let (at, before) = (self.toks[i].at, self.toks[i - 1].at);
+        let alone = |word: &str| word.chars().all(|c| DASHES.contains(c));
+        self.parted(i, DASHES) || at == before + 2 && alone(self.raw[before + 1])
     }
 
     /// Whether the sentence asks for a reminder; an error when it says not to.
@@ -726,6 +766,17 @@ impl<'a> Parser<'a> {
         };
         match self.w(before) {
             "yarim" => return Some((part(2)?, before)),
+            // "üç çeyrek saat"
+            "ceyrek" if before > 0 && ["uc", "3"].contains(&self.w(before - 1)) => {
+                let secs = 3 * part(4)?.secs;
+                return Some((
+                    Span {
+                        secs,
+                        ..Span::default()
+                    },
+                    before - 1,
+                ));
+            }
             "ceyrek" => return Some((part(4)?, before)),
             _ => {}
         }
@@ -739,8 +790,8 @@ impl<'a> Parser<'a> {
         };
         let (mut num, mut start) = whole(end)?;
         if self.joined(start) {
-            // "1,5 saat"; any other fraction is not read.
-            if half || num.value != 5 || num.digits != 1 {
+            // "1,5 saat"; any other fraction is not read, and "3-5 saat" is none.
+            if half || num.value != 5 || num.digits != 1 || !self.parted(start, ",.") {
                 return None;
             }
             half = true;
@@ -1095,7 +1146,9 @@ impl<'a> Parser<'a> {
                     Some(_) => (today, i + 1),
                     None => continue,
                 },
-                "yarin" if next == "degil" && self.w(i + 2) == "obur" => (today + 2, i + 4),
+                "yarin" if next == "degil" && ["obur", "obursu"].contains(&self.w(i + 2)) => {
+                    (today + 2, i + 4)
+                }
                 "yarin" | "yarina" => {
                     self.tomorrow = true;
                     (today + 1, i + 1)
@@ -1103,7 +1156,10 @@ impl<'a> Parser<'a> {
                 "yarindan" if next == "itibaren" || next == "baslayarak" => (today + 1, i + 2),
                 "yarindan" if next == "sonra" => (today + 2, i + 2),
                 "yarindan" if next == "sonraki" => (today + 2, i + 3),
-                "obur" if next.starts_with("gun") => (today + 2, i + 2),
+                // Not "öbürsü günkü sınavı".
+                "obur" | "obursu" if next.starts_with("gun") && !next.starts_with("gunku") => {
+                    (today + 2, i + 2)
+                }
                 "oburgun" => (today + 2, i + 1),
                 "haftaya" => (today + 7, i + 1),
                 word if NEXT.contains(&word) && next == "hafta" => (today + 7, i + 2),
@@ -1291,13 +1347,13 @@ impl<'a> Parser<'a> {
             "ogleden" if next == "sonra" => (Part::Afternoon, 2, false),
             "ogleden" if next == "once" => (Part::Morning, 2, false),
             "sabaha" if next == "karsi" => (Part::Morning, 2, false),
-            "aksam" if next == "ustu" || next == "uzeri" => (Part::Evening, 2, false),
+            "aksam" if next == "ustu" || next == "uzeri" => (Part::Dusk, 2, false),
+            "aksamustu" | "aksamuzeri" => (Part::Dusk, 1, false),
             "gece" if next.starts_with("yaris") => (Part::Midnight, 2, false),
             "geceyarisi" | "geceyarisinda" => (Part::Midnight, 1, false),
             "sabah" | "sabaha" | "sabahi" | "sabahin" | "sabahleyin" => (Part::Morning, 1, false),
             "ogle" | "oglen" | "ogleyin" | "oglene" | "ogleye" => (Part::Noon, 1, false),
-            "aksam" | "aksama" | "aksami" | "aksamin" | "aksamleyin" | "aksamustu"
-            | "aksamuzeri" => (Part::Evening, 1, false),
+            "aksam" | "aksama" | "aksami" | "aksamin" | "aksamleyin" => (Part::Evening, 1, false),
             "gece" | "geceye" | "gecesi" | "gecenin" | "geceleyin" => (Part::Night, 1, false),
             "sabahlari" => (Part::Morning, 1, true),
             "oglenleri" => (Part::Noon, 1, true),
@@ -1316,6 +1372,8 @@ impl<'a> Parser<'a> {
                 return Ok(Some(clock));
             }
         }
+        // "10-15 arası kişiye" may be no time, so any other clock goes first.
+        let mut ranged = None;
         for i in 0..self.toks.len() {
             let saat = self.w(i) == "saat";
             let at = i + usize::from(saat);
@@ -1332,10 +1390,27 @@ impl<'a> Parser<'a> {
             let Some(num) = self.number(at) else {
                 continue;
             };
+            // The end of "25:00'te" is no hour of its own.
+            if self.joined(at) && self.number(at - 1).is_some() {
+                continue;
+            }
             let part = self.part_at(i.wrapping_sub(1)).is_some();
             let (mut end, mut last, mut minutes) = (at + num.len, num.case, 0);
             let (mut half, mut colon, mut dot) = (false, false, false);
-            if last == Case::Bare {
+            // "16-17 arası" is two hours, "8-30 arası" is one with its minutes.
+            let range = last == Case::Bare
+                && num.value <= 24
+                && self.number(end).is_some_and(|m| {
+                    let hours = m.value <= 24 && m.case == Case::Bare && self.dashed(end);
+                    hours && self.w(end + m.len).starts_with("aras")
+                });
+            if range && !saat {
+                if part || self.taken(i.wrapping_sub(1)) {
+                    ranged = ranged.or(Some((i, num.value, self.w(at).starts_with('0'))));
+                }
+                continue;
+            }
+            if last == Case::Bare && !range {
                 let half_end = ["bucuk", "bucug"]
                     .iter()
                     .find_map(|b| case(self.w(end).strip_prefix(b)?));
@@ -1347,14 +1422,22 @@ impl<'a> Parser<'a> {
                     && m.case != Case::Of
                 {
                     let joined = self.joined(end) && m.digits == 2;
-                    // "saat dokuz otuz", "10 30'da"
+                    // "saat dokuz otuz", "10 30'da", "16 05'te", but not "17 05 numaralı"
+                    let name = self.w(end + m.len).starts_with("numara");
                     let apart = !self.joined(end)
-                        && m.value >= 10
+                        && (m.value >= 10 || m.digits == 2 && !name)
                         && (saat || part || m.case == Case::In)
-                        && unit(self.w(end + m.len)).is_none();
+                        && (m.case != Case::Bare || unit(self.w(end + m.len)).is_none());
                     if joined || apart {
                         colon = joined && self.raw[self.toks[end].at].contains(':');
                         dot = joined && !colon;
+                        // "15-20 kişi gelir"
+                        self.unsure |= dot
+                            && !saat
+                            && m.value <= 24
+                            && m.case == Case::Bare
+                            && self.dashed(end)
+                            && !self.closing(end + m.len);
                         (minutes, last) = (m.value, m.case);
                         end += m.len;
                     }
@@ -1370,13 +1453,13 @@ impl<'a> Parser<'a> {
             // "yarın bir hatırlat": just remind.
             let closing = self.closing(end) && (num.digits > 0 || num.value > 1 || half);
             // "10'dan 12'ye kadar", "10 ile 12 arası"
-            let range = match last {
+            let until = match last {
                 Case::From => self.number(end).is_some_and(|n| n.case == Case::To),
                 _ => (part || near) && self.w(end) == "ile" && self.number(end + 1).is_some(),
             };
             let fits = saat
                 || colon
-                || range
+                || until
                 || last == Case::In
                 || ABOUT.contains(&self.w(end))
                 || (part && (half || matches!(last, Case::To | Case::Of) || closing))
@@ -1402,7 +1485,17 @@ impl<'a> Parser<'a> {
                 open: (1..=12).contains(&num.value) && !zero,
             }));
         }
-        Ok(None)
+        let Some((i, hour, zero)) = ranged else {
+            return Ok(None);
+        };
+        self.unsure = true;
+        self.take(i..i + 1);
+        self.clock_at = Some(i);
+        Ok(Some(Clock {
+            hour,
+            minutes: 0,
+            open: (1..=12).contains(&hour) && !zero,
+        }))
     }
 
     /// "10'u çeyrek geçe", "yediye beş kala" at `i`.
@@ -1429,7 +1522,7 @@ impl<'a> Parser<'a> {
         let minutes = match self.w(end) {
             "geçe" => minutes,
             // Written without its mark.
-            "gece" if hour.case == Case::The => minutes,
+            "gece" | "geceye" | "gecede" if hour.case == Case::The => minutes,
             "kala" => -minutes,
             _ => return None,
         };
@@ -1444,7 +1537,7 @@ impl<'a> Parser<'a> {
     /// Takes the part of the day that goes with the time, and says whether it stands next to it.
     /// One that stands elsewhere is most likely a name ("akşam yemeğini 7'de hatırlat"): it
     /// still tells which 7, but stays in the text.
-    fn part(&mut self, clock: bool) -> Option<(Part, bool)> {
+    fn part(&mut self, clock: Option<Clock>) -> Option<(Part, bool)> {
         let parts: Vec<_> = (0..self.toks.len())
             .filter_map(|i| {
                 self.part_at(i)
@@ -1463,10 +1556,21 @@ impl<'a> Parser<'a> {
         let near = near(i, len);
         self.repeat |= many;
         let name = NAMED.iter().any(|n| self.w(i + len).starts_with(n));
-        if (near || !clock) && !name {
+        // "akşam 1'de" is past midnight, but "1'de akşam yemeğini" and "akşam için 3'te" are not,
+        // nor is a day of the month that would become the next one.
+        let before = self.clock_at == Some(i + len) || clock.is_some_and(|c| c.hour == 0);
+        let dated = matches!(self.day, Day::Next(Every::Month(_) | Every::Year(..)));
+        let late = !name && before && !(self.repeat && dated);
+        let part = if part == Part::Evening && !late {
+            Part::Dusk
+        } else {
+            part
+        };
+        let near = near || clock.is_none();
+        if near && !name {
             self.take(i..i + len);
         }
-        Some((part, near || !clock))
+        Some((part, near))
     }
 
     /// Takes the small words that follow a time.
@@ -1475,7 +1579,10 @@ impl<'a> Parser<'a> {
             let after = self.taken(i.wrapping_sub(1));
             let word = self.w(i);
             // "cumaya kadar her gün", "cumadan itibaren her gün": a repeat has no such bounds.
-            let bound = word == "itibaren" || word == "boyunca" || (after && word == "kadar");
+            // "10'dan 12'ye kadar" and "gelene kadar" are the text.
+            let day = word == "kadar" && self.until_day(i);
+            let until = word == "kadar" && after || day && self.ends(i + 1);
+            let bound = word == "itibaren" || word == "boyunca" || until;
             if self.repeat && bound {
                 return Err(Miss::Unsupported);
             }
@@ -1483,15 +1590,53 @@ impl<'a> Parser<'a> {
             let ahead = word == "saat" && self.taken(i + 1);
             if ahead || (after && (TRAIL.contains(&word) || ABOUT.contains(&word))) {
                 self.take(i..i + 1);
-            } else if after
-                && (word == "ve" || word == "veya" || word == "yada")
-                && self.number(i + 1).is_some_and(|n| n.case == Case::In)
-            {
-                // "9'da ve 21'de", "9'da veya 10'da"
+                continue;
+            }
+            let and = match word {
+                "ve" | "veya" | "yada" => 1,
+                "ya" if self.w(i + 1) == "da" => 2,
+                _ => 0,
+            };
+            // "her gün 16'da cumaya kadar ilaç"
+            self.unsure |= self.repeat && day;
+            if and == 0 {
+                continue;
+            }
+            // "9'da ve 21'de", "9'da veya 10'da"
+            if after && self.number(i + and).is_some_and(|n| n.case == Case::In) {
                 return Err(Miss::Unsupported);
+            }
+            // "her gün 9 ve 21'de", but not "salon 3 ve 16'da"
+            let hour = |at: &usize| {
+                let hour = |n: Num| n.case == Case::Bare && n.value <= 24 && at + n.len == i;
+                self.number(*at).is_some_and(hour)
+            };
+            if self.clock_at == Some(i + and)
+                && let Some(at) = (0..i).find(hour)
+            {
+                let first = at == 0 || self.taken(at - 1);
+                if first && self.repeat {
+                    return Err(Miss::Unsupported);
+                }
+                // "ilacı 9 ve 21'de", "9, 15 ve 21'de"; and a dose lost from "her gün ilaç 9 ve
+                // 21'de" is worse than a question about "salon 3".
+                self.unsure |= first
+                    || self.repeat
+                    || self.w(at - 1).ends_with(['i', 'u'])
+                    || self.number(at - 1).is_some();
             }
         }
         Ok(())
+    }
+
+    /// Whether the "kadar" at `i` follows a day that is said after the clock: "cumaya kadar",
+    /// "1 Mart'a kadar", "ay sonuna kadar".
+    fn until_day(&self, i: usize) -> bool {
+        let named = |at: usize| self.weekday_at(at).is_some() || self.month_at(at).is_some();
+        self.clock_at.is_some_and(|clock| {
+            (i.saturating_sub(2).max(clock + 1)..i).any(named)
+                || i > clock + 1 && ["sonuna", "basina"].contains(&self.w(i - 1))
+        })
     }
 
     /// Whether the time is one gone by: "dün", "geçen cuma saat 9'da". With another time in the
@@ -1557,6 +1702,27 @@ impl<'a> Parser<'a> {
         !self.repeat && bare && !next.is_empty() && (belongs || clock)
     }
 
+    /// Whether "yılbaşında", "yıl sonu" or "haftabaşı" at `i` is the day meant, and not only part
+    /// of a name as in "yılbaşı hediyelerini".
+    fn far_day(&self, i: usize) -> bool {
+        const LONG: &[&str] = &["yil", "yilin", "sene", "senenin"];
+        const ONE: &[&str] = &["yilson", "yilbas", "ayson", "aybas", "haftabas"];
+        let edge = |word: &str| word.starts_with("sonu") || word.starts_with("basi");
+        let last = if LONG.contains(&self.w(i)) && edge(self.w(i + 1)) {
+            i + 1
+        } else if ONE.iter().any(|name| self.w(i).starts_with(name)) {
+            i
+        } else {
+            return false;
+        };
+        let Some(clock) = self.clock_at else {
+            return false;
+        };
+        let after = i > clock;
+        let on = !after && self.w(last).ends_with("nda");
+        !self.dated && (on || !after && self.taken(last + 1) || after && self.ends(last + 1))
+    }
+
     /// Whether a word about a day, a time or a "not" is left that nothing was made of, so that
     /// another moment may be meant than the one found. After the day and the clock most such
     /// words belong to the text; after the clock alone, those that name no day.
@@ -1577,7 +1743,18 @@ impl<'a> Parser<'a> {
                     || self.weekday_at(i + 1).is_some();
             }
             if day {
-                return !self.in_text(i);
+                // "öbürsü günkü sınavı" tells which one.
+                let told = word.starts_with("obur") && self.w(i + 1).starts_with("gunku");
+                return !told && !self.in_text(i);
+            }
+            // "yarın toplantı var bu akşam 8'de"
+            if word == "bu" {
+                let next = self.toks.get(i + 1).filter(|t| t.taken);
+                let parts = ["sabah", "ogle", "aksam", "gece"];
+                return next.is_some_and(|t| parts.iter().any(|part| t.word.starts_with(part)));
+            }
+            if self.far_day(i) {
+                return true;
             }
             if ORDER.contains(&word) {
                 // "17:00'den sonra"
@@ -2424,6 +2601,180 @@ mod tests {
     }
 
     #[test]
+    fn a_part_of_the_time_is_never_dropped_unsaid() {
+        check(
+            NOW,
+            &[
+                // The end of an evening is after midnight.
+                ("yarın akşam 00:30'da film", (2026, 12, 24, 0, 30), "film"),
+                ("cuma akşamı 00:00'da film", (2026, 12, 26, 0, 0), "film"),
+                ("bu akşam 00:30'da film", (2026, 12, 23, 0, 30), "film"),
+                ("akşam 1'de film", (2026, 12, 23, 1, 0), "film"),
+                (
+                    "akşam yemeğini yarın 00:30'da hatırlat",
+                    (2026, 12, 23, 0, 30),
+                    "akşam yemeğini",
+                ),
+                ("akşam 4'te film", (2026, 12, 22, 16, 0), "film"),
+                // "kala" and "geçe" with the ending "alarm kur" asks for.
+                (
+                    "yarın sabah 7'ye çeyrek kalaya alarm kur",
+                    (2026, 12, 23, 6, 45),
+                    "alarm",
+                ),
+                (
+                    "yarın sabah yediyi on geçeye alarm kur",
+                    (2026, 12, 23, 7, 10),
+                    "alarm",
+                ),
+                (
+                    "yarın sabah yediyi on geceye alarm kur",
+                    (2026, 12, 23, 7, 10),
+                    "alarm",
+                ),
+                ("öbürsü gün 16'da ara", (2026, 12, 24, 16, 0), "ara"),
+                (
+                    "yarın değil öbürsü gün 16'da ara",
+                    (2026, 12, 24, 16, 0),
+                    "ara",
+                ),
+                ("16 00'da ara", (2026, 12, 22, 16, 0), "ara"),
+                ("yarın 16 05'te ara", (2026, 12, 23, 16, 5), "ara"),
+                (
+                    "yarın 16-17 arası toplantıyı hatırlat",
+                    (2026, 12, 23, 16, 0),
+                    "16-17 arası toplantıyı",
+                ),
+                (
+                    "yarın akşam 8-10 arası toplantıyı hatırlat",
+                    (2026, 12, 23, 20, 0),
+                    "8-10 arası toplantıyı",
+                ),
+                (
+                    "10 yıl sonra pasaportu yenile",
+                    (2036, 12, 22, 15, 0),
+                    "pasaportu yenile",
+                ),
+                (
+                    "üç çeyrek saat sonra fırına bak",
+                    (2026, 12, 22, 15, 45),
+                    "fırına bak",
+                ),
+            ],
+        );
+        for text in [
+            "akşam 1'de film",
+            "yarın toplantı var bu akşam 8'de hatırlat",
+            "yılbaşında 16'da hatırlat",
+            "yıl sonunda 16'da hatırlat",
+            "haftabaşı 16'da hatırlat",
+            "aybaşında 16'da hatırlat",
+        ] {
+            assert!(said(text, NOW).unwrap().guessed, "{text:?}");
+        }
+        for (text, miss) in [
+            ("25:00'te ara", Miss::NoTime),
+            ("3-5 saat sonra ara", Miss::NoTime),
+            ("her gün 9 ve 21'de ilaç", Miss::Unsupported),
+            ("her gün 16'da cumaya kadar hatırlat", Miss::Unsupported),
+        ] {
+            assert_eq!(said(text, NOW), Err(miss), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn what_was_clear_stays_unasked() {
+        let tomorrow = |h, m| (2026, 12, 23, h, m);
+        let today = |h, m| (2026, 12, 22, h, m);
+        for (text, at) in [
+            // A dash before minutes is no range.
+            ("yarın saat 14-30'da ara", tomorrow(14, 30)),
+            ("yarın sabah 8-30'da ara", tomorrow(8, 30)),
+            ("saat 16/45'te ara", today(16, 45)),
+            ("her gün saat 14-30'da ara", tomorrow(14, 30)),
+            ("yarın 14-30 toplantıyı hatırlat", tomorrow(14, 30)),
+            ("yarın saat 16-17 arası ara, toplantı", tomorrow(16, 0)),
+            ("yarın saat:16-17 arası toplantı", tomorrow(16, 0)),
+            ("akşamüstü 3'te ara", tomorrow(15, 0)),
+            ("akşam üzeri 3'te ara", tomorrow(15, 0)),
+            ("her akşamüstü 3'te ara", tomorrow(15, 0)),
+            ("yarın akşam için 3'te et al", tomorrow(15, 0)),
+            ("salon 3 ve 16'da toplantı", today(16, 0)),
+            ("Beşiktaş 3 ve 16'da maç", today(16, 0)),
+            ("her ayın 5'inde akşam 00:30'da ara", (2027, 1, 5, 0, 30)),
+            ("her 25 Aralık akşam 00:30'da ara", (2026, 12, 25, 0, 30)),
+            ("evlilik yıl dönümünü yarın 16'da hatırlat", tomorrow(16, 0)),
+            ("yeni yıl mesajını yarın 16'da hatırlat", tomorrow(16, 0)),
+            ("yılbaşı hediyelerini yarın 16'da hatırlat", tomorrow(16, 0)),
+            ("yılbaşı hediyelerini 16'da hatırlat", today(16, 0)),
+            ("yıl sonu raporunu 16'da hatırlat", today(16, 0)),
+            ("saat 17 05 numaralı odayı hatırlat", today(17, 0)),
+            ("yaklaşık-1,5 saat sonra ara", today(16, 30)),
+            (
+                "1 saat sonra yılbaşında yapılacakları hatırlat",
+                today(16, 0),
+            ),
+            ("yarın 16 05'te yıl dönümünü hatırlat", tomorrow(16, 5)),
+            ("her akşam 10'dan 12'ye kadar hatırlat", today(22, 0)),
+            ("bu 25 Aralık'ta 16'da ara", (2026, 12, 25, 16, 0)),
+            ("16'da öbürsü günkü sınavı hatırlat", today(16, 0)),
+            ("öbürsü günkü sınavı yarın 16'da hatırlat", tomorrow(16, 0)),
+            ("her gün 16'da gelene kadar hatırlat", today(16, 0)),
+            ("yarın saat 16 05 toplantı hatırlat", tomorrow(16, 5)),
+        ] {
+            let zone = istanbul();
+            let found = said(text, NOW).unwrap_or_else(|e| panic!("{text:?} {e:?}"));
+            let at = wall(at.0, at.1, at.2, at.3, at.4);
+            assert_eq!(
+                (zone.wall(found.moment), found.guessed),
+                (at, false),
+                "{text:?}"
+            );
+        }
+        // After midnight the evening is still the one that ends.
+        for text in ["bu akşam 00:45'te ara", "bugün akşam 00:45'te ara"] {
+            check((2026, 12, 23, 0, 30), &[(text, tomorrow(0, 45), "ara")]);
+        }
+    }
+
+    #[test]
+    fn what_may_be_another_time_is_asked_about() {
+        for (text, hour) in [
+            ("yarın 16-17 arası toplantıyı hatırlat", 16),
+            ("yarın 16 - 17 arası toplantıyı hatırlat", 16),
+            ("yarın 16\u{2014}17 arası toplantıyı hatırlat", 16),
+            ("her akşam 20-30 arası sayfa oku", 19),
+            ("her sabah 20-30 arası şınav çek", 8),
+            ("yarın 10-15 arası kişiye mesaj at", 10),
+            ("yarın 10-15 arası kişiye 19:00'da mesaj at", 19),
+            ("yarın 15-20 kişi gelir hatırlat", 15),
+            ("yarın 5 ve 17'de ara", 17),
+            ("öbürsü 16'da ara", 16),
+            ("sene sonunda 16'da ara", 16),
+            ("sene başında 16'da ara", 16),
+            ("16'da yılbaşında hatırlat", 16),
+            ("her gün 16'da cumaya kadar ilaç hatırlat", 16),
+            ("her gün 16'da 1 Mart'a kadar ilaç hatırlat", 16),
+            ("her gün 16'da 5 Ocak 2027'ye kadar ilaç hatırlat", 16),
+            ("her gün 16'da cuma gününe kadar ilaç hatırlat", 16),
+            ("her gün 16'da ay sonuna kadar ilaç hatırlat", 16),
+            ("her pazartesi 16'da hazirana kadar ilaç hatırlat", 16),
+            ("her gün ilacı 9 ve 21'de hatırlat", 21),
+            ("her gün ilaç 9 ve 21'de ara", 21),
+            ("yarın annemi 15 ve 17'de ara", 17),
+            ("her gün 9, 15 ve 21'de ilaç", 21),
+        ] {
+            let found = said(text, NOW).unwrap_or_else(|e| panic!("{text:?} {e:?}"));
+            let (h, m, _) = istanbul().wall(found.moment).clock();
+            assert_eq!((h, found.guessed), (hour, true), "{text:?} {m}");
+        }
+        assert_eq!(
+            said("yarın 9'da ya da 10'da ara", NOW),
+            Err(Miss::Unsupported)
+        );
+    }
+
+    #[test]
     fn delays_and_how_early() {
         check(
             NOW,
@@ -2823,6 +3174,7 @@ mod tests {
             ("Şubat'ın 30'unda ara", Impossible),
             ("saat 25'te ara", Impossible),
             ("25 Aralık 2090'da ara", Impossible),
+            ("11 yıl sonra ara", Impossible),
             ("999999 yıl sonra ara", Impossible),
             ("999999 saat sonra ara", Impossible),
             ("iki saatte bir su iç", Unsupported),
