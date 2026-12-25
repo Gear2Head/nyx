@@ -5876,6 +5876,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_question_about_a_project_she_cannot_tell_of_is_not_for_the_ledger() {
+        use crate::ledger::{Reason, tests::kept};
+        let dir = crate::ledger::tests::fresh("project");
+        reset();
+        gate::held();
+        // A name that reads as an order, so that the ledger takes the sentence for nobody's own life.
+        let ask = "Yemek planla projesinde nerede kalmıştım?";
+        assert!(!crate::ledger::private(ask));
+        respond(ask, Trigger::Wake);
+        assert_eq!(gate::held(), ["command"], "on a thread");
+        // As that thread would: no project has the name, so it leaves no note.
+        let ticket = with(|s| s.ticket);
+        let found = crate::resume::ask(ask).unwrap();
+        let result = crate::resume::run(&found, ticket, true, &AtomicBool::new(false));
+        assert!(result.is_err(), "{result:?}");
+        finish(ticket, result);
+        assert_eq!(kept(), []);
+        // A request about no project that fails is still kept.
+        respond("perdeleri aç", Trigger::Wake);
+        assert_eq!(kept(), [("perdeleri aç".into(), Reason::Unclear, 1)]);
+        gate::held();
+        reset();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn what_a_sentence_brings_is_told_without_running_it() {
         reset();
         shown();
