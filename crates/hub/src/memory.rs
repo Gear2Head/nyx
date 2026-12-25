@@ -150,7 +150,12 @@ fn answer(store: &mut Option<Memory>, command: Command) -> Result<String, String
                 .collect()
         }),
     };
-    done.map_err(|e| match e {
+    done.map_err(why)
+}
+
+/// Why something was not done, as Nyx says it.
+fn why(error: Error) -> String {
+    match error {
         Error::Empty => "Neyi hatırlayayım?".into(),
         Error::TooLong => "Bu çok uzun, kısaltıp söyle.".into(),
         Error::Secret => "Şifre ya da anahtar gibi şeyleri saklamam.".into(),
@@ -161,7 +166,7 @@ fn answer(store: &mut Option<Memory>, command: Command) -> Result<String, String
             format!("Hangisi, emin olamadım: {found}. Bir şey silmedim, daha açık söyle.")
         }
         Error::Folder(_) | Error::Db(_) => "Kaydedemedim.".into(),
-    })
+    }
 }
 
 /// A fact as it is named aloud.
@@ -185,6 +190,38 @@ pub fn episode(role: Role, text: &str) {
 /// Whether the queue takes nothing but [`forget_all`], so no notes come back.
 pub fn busy() -> bool {
     waiting() >= MAX_JOBS
+}
+
+/// Keeps what the welcome learned, after the user confirmed it, and hands `done`, on the main
+/// thread, whether it is kept: all of it or nothing.
+pub fn keep_all(
+    facts: Vec<(Kind, String)>,
+    done: impl FnOnce(Result<(), String>) + Send + 'static,
+) {
+    if !on() {
+        return done(Err(OFF.to_owned()));
+    }
+    if busy() {
+        return done(Err(BUSY.into()));
+    }
+    queue(Box::new(move |store| {
+        let kept = with(store, |m| m.remember_all(&facts)).map_err(why);
+        deliver(move || done(kept));
+    }));
+}
+
+/// [`with_notes`], with the facts of the welcome, which the talk model has in view at every turn.
+/// Nothing while the memory is off, and only for the model on this computer.
+pub fn with_profile(text: &str, done: impl FnOnce(Vec<String>, Vec<String>) + Send + 'static) {
+    if !on() || busy() {
+        return done(Vec::new(), Vec::new());
+    }
+    let text = text.to_owned();
+    queue(Box::new(move |store| {
+        let profile = with(store, |m| m.headed(&crate::welcome::HEADS));
+        let notes = with(store, |m| m.context(&text, NOTES, NOTE_BYTES));
+        deliver(move || done(profile.unwrap_or_default(), notes.unwrap_or_default()));
+    }));
 }
 
 /// Hands `done`, on the main thread, the notes to send with a cloud request for `text`: few,
