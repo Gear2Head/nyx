@@ -514,6 +514,11 @@ fn action(answer: &str, aliases: &BTreeMap<String, String>) -> Option<Action> {
 /// The built-in table, for readers away from the main thread.
 pub(crate) static TABLE: LazyLock<Intents> = LazyLock::new(Intents::builtin);
 
+/// Whether `text` says no to `action` in so many words, which no model's answer may pass over.
+pub(crate) fn forbidden(text: &str, action: &Action) -> bool {
+    *action != Action::Stop && forbids(text, action)
+}
+
 /// Whether a word of `text` forbids: "sakın", "açma". A "hayır" or "değil" may only correct, and
 /// "sakin", "çalma listesi" and a title `action` holds ("Gitme") name things.
 fn forbids(text: &str, action: &Action) -> bool {
@@ -536,7 +541,12 @@ fn forbids(text: &str, action: &Action) -> bool {
         let wished = [
             "mani", "meni", "manizi", "menizi", "masini", "mesini", "mayi", "meyi", "maya", "meye",
         ];
-        let names = wished.iter().any(|end| folded.ends_with(end))
+        // But not "açmamanı": what is left is a "not" already.
+        let names = wished.iter().any(|end| {
+            folded
+                .strip_suffix(end)
+                .is_some_and(|verb| !verb.ends_with("ma") && !verb.ends_with("me"))
+        })
             // The table's own "istiyorum" looks cut short.
             || ["hayir", "degil", "istiyorum"].contains(&folded.as_str())
             || folded == "sakin" && word.to_lowercase().contains("sakin")
@@ -555,7 +565,7 @@ pub(crate) fn fits(text: &str, action: &Action) -> bool {
         return false;
     }
     // Nor does it heed a "not".
-    if *action != Action::Stop && forbids(text, action) {
+    if forbidden(text, action) {
         return false;
     }
     let words = nyx_intent::fold(text);
@@ -944,6 +954,9 @@ mod tests {
             ),
         ] {
             assert!(!fits(said, &answer), "{said:?}");
+        }
+        for said in ["ledleri açmamanı istiyorum", "ledleri açmamasını istiyorum"] {
+            assert!(!fits(said, &Action::Power(true)), "{said:?}");
         }
         for (said, answer) in [
             ("Ses seviyesini %70 yapın.", Action::SetVolume(70)),

@@ -2908,9 +2908,9 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
         }
         // A file is opened or made only when the user's own words order it.
         Ok(Some(cloud::Help::Actions(actions)))
-            if !actions
-                .iter()
-                .all(|a| paths::ordered(&text, a) && !turned_down(&text, a)) =>
+            if !actions.iter().all(|a| {
+                paths::ordered(&text, a) && !turned_down(&text, a) && !guess::forbidden(&text, a)
+            }) =>
         {
             missed(&text, &why);
         }
@@ -8528,6 +8528,11 @@ pub(crate) mod tests {
             let command = "light.on".to_owned();
             let remark = None;
             talked(with(|s| s.ticket), Said::Command { command, remark });
+            assert_eq!(gate::ran(), [], "{text}");
+            // So may the cloud.
+            with(|s| s.guess = Some((s.ticket, unmatched(text), text.into())));
+            let on = vec![Action::Power(true)];
+            helped(with(|s| s.ticket), Ok(Some(cloud::Help::Actions(on))));
             assert_eq!(gate::ran(), [], "{text}");
         }
         reset();
