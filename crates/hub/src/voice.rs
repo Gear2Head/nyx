@@ -1153,13 +1153,22 @@ fn heard(generation: u64, event: Event) {
                 respond(&text, by);
             }
         }
-        Event::Microphone => {}
+        // It may come twice, once from the capture and once from the engine.
+        Event::Microphone => {
+            with(|s| {
+                s.faults.mic = false;
+                if s.note.starts_with("mikrofon") {
+                    s.note.clear();
+                }
+            });
+            crate::shell::voice_changed();
+        }
         Event::Error(error) => {
             let note: String = error.to_string().chars().take(MAX_NOTE).collect();
             let fatal_voice = with(|s| {
                 match &error {
                     VoiceError::Hotkey(_) => s.faults.hotkey = true,
-                    VoiceError::Audio(_) => s.faults.mic = true,
+                    VoiceError::Audio(_) | VoiceError::MicSilent => s.faults.mic = true,
                     VoiceError::WakeWordUnknown(_) => s.faults.wake = true,
                     _ => {}
                 }
@@ -1208,6 +1217,10 @@ fn heard(generation: u64, event: Event) {
                 song::cancel();
                 end_dictation();
                 show(NyxState::Error, "Mikrofon açılamadı.", true);
+            } else if matches!(error, VoiceError::MicSilent) {
+                song::cancel();
+                end_dictation();
+                show(NyxState::Error, "Mikrofondan ses gelmiyor.", true);
             }
         }
     }
@@ -5550,6 +5563,31 @@ pub(crate) mod tests {
         );
         heard(0, Event::State(State::Listening));
         assert_eq!(mood(), Some(NyxState::Error));
+        reset();
+    }
+
+    #[test]
+    fn a_microphone_that_fell_silent_is_told_and_forgotten_once_it_hears_again() {
+        reset();
+        with(|s| {
+            s.on = true;
+            s.engine = Engine::Running;
+        });
+        for error in [
+            VoiceError::MicSilent,
+            VoiceError::Audio(windows::core::Error::empty()),
+        ] {
+            heard(0, Event::Error(error));
+            assert_eq!(mood(), Some(NyxState::Error));
+            assert!(with(|s| s.faults.mic));
+            assert!(status().contains("mikrofon"));
+            heard(0, Event::Microphone);
+            assert!(!with(|s| s.faults.mic));
+            assert!(!status().contains("mikrofon"));
+        }
+        heard(0, Event::Error(VoiceError::Whisper("kapandı".into())));
+        heard(0, Event::Microphone);
+        assert!(status().contains("kapandı"), "another note stays");
         reset();
     }
 
