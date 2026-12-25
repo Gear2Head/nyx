@@ -11,7 +11,7 @@ import "fonts/GeistMono-Regular.ttf";
 import "fonts/GeistMono-Medium.ttf";
 import "fonts/GeistMono-SemiBold.ttf";
 
-import { ProgressRing, PrivacyDots, WeatherScene, ModelList, ModelRow, MediaBand, LyricWord, Choice } from "extras.slint";
+import { ProgressRing, PrivacyDots, WeatherScene, ModelList, ModelRow, MediaBand, LyricWord, Choice, ShareBand } from "extras.slint";
 
 export { MateOverlay, MateAnchors, ModelRow, LyricWord, Choice }
 
@@ -53,6 +53,7 @@ global Glyphs {
     out property <string> sun: "M7 10A3 3 0 1 0 13 10A3 3 0 1 0 7 10ZM10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4";
     out property <string> mixer: "M4 5h12M4 10h12M4 15h12M7 3.5v3M13 8.5v3M9 13.5v3";
     out property <string> chip: "M5 5h10v10H5zM8 8h4v4H8zM7.5 2.5V5M12.5 2.5V5M7.5 15v2.5M12.5 15v2.5M2.5 7.5H5M2.5 12.5H5M15 7.5h2.5M15 12.5h2.5";
+    out property <string> tray: "M3 11h4l1.5 2.5h3L13 11h4M3 11l2.5-6h9l2.5 6v5H3z";
     out property <string> battery: "M3 6.5h12v7H3zM17 8.5v3M5 8.5v3M8 8.5v3";
 }
 
@@ -203,6 +204,24 @@ export global Island {
     callback translate-lyrics();
     callback pick-player(int);
     callback pick-output(int);
+
+    // The tall panel's band with the file shelf and the screen's tools; while files are dragged
+    // over the island it shows where they can be dropped.
+    in property <bool> share-band;
+    in property <bool> dragging;
+    in property <[string]> drop-zones;
+    in property <[string]> shelf;
+    in property <[string]> share-actions;
+    in property <[Choice]> send-peers;
+    in property <string> share-status;
+    in property <bool> send-on;
+    callback toggle-share-band();
+    callback share-act(int);
+    callback unshelve(int);
+    callback pick-peer(int);
+    callback find-text();
+    callback read-qr();
+    callback set-send(bool);
 
     callback previous();
     callback play-pause();
@@ -877,6 +896,17 @@ component Panel {
         label: Island.media-band ? "Sözleri ve aygıtları gizle" : "Sözler, oynatıcılar ve ses çıkışı";
         clicked => { Island.toggle-media-band(); }
     }
+    Button {
+        x: 20px;
+        y: 92px;
+        width: 22px;
+        height: 22px;
+        corner: 11px;
+        icon: 12px;
+        glyph: Glyphs.tray;
+        label: Island.share-band ? "Rafı gizle" : "Dosya rafı ve ekran araçları";
+        clicked => { Island.toggle-share-band(); }
+    }
     if !Island.media: Label {
         x: 120px;
         base: 44px;
@@ -1131,8 +1161,8 @@ component Panel {
         width: 40px;
         height: 22px;
         corner: 11px;
-        label: Island.details && !Island.mixer && !Island.models-shown ? "Ayrıntıyı gizle" : "Sistem ayrıntıları";
-        glyph: Island.details && !Island.mixer && !Island.models-shown ? Glyphs.up : Glyphs.down;
+        label: Island.details && !Island.mixer && !Island.models-shown && !Island.media-band && !Island.share-band ? "Ayrıntıyı gizle" : "Sistem ayrıntıları";
+        glyph: Island.details && !Island.mixer && !Island.models-shown && !Island.media-band && !Island.share-band ? Glyphs.up : Glyphs.down;
         clicked => { Island.toggle-details(); }
     }
     Button {
@@ -1176,7 +1206,7 @@ component Panel {
         height: 1px;
         background: Ink.divider;
     }
-    if Island.details && !Island.mixer && !Island.models-shown && !Island.media-band: Rectangle {
+    if Island.details && !Island.mixer && !Island.models-shown && !Island.media-band && !Island.share-band: Rectangle {
         for row[i] in [
             { name: "İşlemci", value: Island.cpu + " · " + Island.ghz, level: Island.cpu-level, share: Island.cpu-share },
             { name: "Ekran kartı", value: Island.gpu-temp == "" ? Island.gpu : Island.gpu + " · " + Island.gpu-temp + "C", level: Island.gpu-level, share: Island.gpu-share },
@@ -1255,6 +1285,24 @@ component Panel {
         translate => { Island.translate-lyrics(); }
         pick-player(i) => { Island.pick-player(i); }
         pick-output(i) => { Island.pick-output(i); }
+    }
+
+    if Island.details && Island.share-band: ShareBand {
+        x: 20px;
+        y: 132px;
+        dragging: Island.dragging;
+        zones: Island.drop-zones;
+        files: Island.shelf;
+        actions: Island.share-actions;
+        peers: Island.send-peers;
+        status: Island.share-status;
+        send-on: Island.send-on;
+        act(i) => { Island.share-act(i); }
+        remove(i) => { Island.unshelve(i); }
+        pick-peer(i) => { Island.pick-peer(i); }
+        find-text => { Island.find-text(); }
+        read-qr => { Island.read-qr(); }
+        set-send(on) => { Island.set-send(on); }
     }
 
     // Volume

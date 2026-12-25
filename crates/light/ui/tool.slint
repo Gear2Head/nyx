@@ -1,0 +1,69 @@
+// A small ordinary window for what needs the keyboard: finding words on a picture of the screen,
+// and a receiver's PIN.
+import { LineEdit, Button } from "std-widgets.slint";
+
+export struct Mark {
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+}
+
+export component ToolWindow inherits Window {
+    in property <string> heading;
+    in property <string> note;
+    // The picture of the screen with its size in pixels, and what was found on it.
+    in property <image> picture;
+    in property <float> picture-width;
+    in property <float> picture-height;
+    in property <[Mark]> marks;
+    in property <bool> finding;
+    in-out property <string> entry;
+    callback edited(string);
+    callback accepted(string);
+    title: root.heading;
+    preferred-width: root.finding ? 900px : 360px;
+    preferred-height: root.finding ? 600px : 140px;
+    background: #16161A;
+    forward-focus: line;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+        Text {
+            text: root.note;
+            color: #C9C9D0;
+            wrap: word-wrap;
+        }
+        line := LineEdit {
+            text <=> root.entry;
+            input-type: root.finding ? InputType.text : InputType.password;
+            edited(text) => { root.edited(text); }
+            accepted(text) => { root.accepted(text); }
+        }
+        if !root.finding: Button {
+            text: "Tamam";
+            clicked => { root.accepted(root.entry); }
+        }
+        if root.finding: area := Rectangle {
+            vertical-stretch: 1;
+            // The picture fitted into the room left, and the marks scaled with it.
+            property <float> k: min(self.width / 1px / max(1, root.picture-width), self.height / 1px / max(1, root.picture-height));
+            Image {
+                x: 0;
+                y: 0;
+                width: root.picture-width * area.k * 1px;
+                height: root.picture-height * area.k * 1px;
+                source: root.picture;
+            }
+            for mark in root.marks: Rectangle {
+                x: mark.x * area.k * 1px - 2px;
+                y: mark.y * area.k * 1px - 2px;
+                width: mark.width * area.k * 1px + 4px;
+                height: mark.height * area.k * 1px + 4px;
+                border-width: 2px;
+                border-color: #EAB308;
+                background: #EAB30830;
+            }
+        }
+    }
+}
