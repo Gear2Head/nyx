@@ -55,6 +55,9 @@ pub struct HubPrefs {
     pub song: bool,
     /// The user was told what that sends.
     pub song_told: bool,
+    /// Whether the microphone stays open for a moment after "ışığı kıs", for "biraz daha" without
+    /// the wake word; off unless the user chooses, as it opens without being called.
+    pub follow_up: bool,
     /// The folders spoken file commands may look and make things in; none until the user adds one.
     pub folders: Vec<PathBuf>,
     /// The user's own phrases and the commands each stands for; none until the user adds one.
@@ -97,6 +100,7 @@ impl Default for HubPrefs {
             talk: true,
             song: true,
             song_told: false,
+            follow_up: false,
             folders: Vec::new(),
             routines: Vec::new(),
             city: String::new(),

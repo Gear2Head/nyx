@@ -39,6 +39,10 @@ pub(crate) mod routines;
 pub(crate) mod small;
 pub(crate) mod song;
 
+// What is said without the wake word or not yet to its end.
+pub(crate) mod more;
+mod pause;
+
 /// How long an answer or a failure stays in the pill at least; a long one stays until it was read.
 const SHOW: Duration = Duration::from_secs(3);
 /// How often a relay with no events looks whether the app ends.
@@ -365,6 +369,10 @@ struct Speech {
     typed: bool,
     /// The latest sentence and what Vosk made of the same audio; only guesses use it.
     also: (String, String),
+    /// The last step and the listen after it.
+    more: more::More,
+    /// She waits a moment longer for what the user has yet to say.
+    pause: Option<pause::Kept>,
 }
 
 thread_local! {
@@ -396,9 +404,11 @@ pub fn start(prefs: PathBuf) {
         routines,
         song,
         song_told,
+        follow_up,
         ..
     } = HubPrefs::load(&prefs);
     song::start(song, song_told);
+    more::start(follow_up);
     routines::set(routines);
     paths::set_roots(folders);
     weather::set_city(city);
@@ -1034,6 +1044,7 @@ fn heard(generation: u64, event: Event) {
             });
             let ignoring = with(|s| {
                 s.heard = Some(state);
+                pause::state(s, state);
                 s.transcribing = state == State::Processing;
                 if state == State::Idle {
                     s.echo = false;
@@ -1077,6 +1088,7 @@ fn heard(generation: u64, event: Event) {
                     if with(|s| s.dialog.as_ref().is_some_and(|d| !d.listening)) {
                         end_dialog();
                     }
+                    let more = more::began();
                     // The rest of a routine would run, and be told, while the user speaks.
                     routines::stop();
                     song::cancel();
@@ -1092,11 +1104,14 @@ fn heard(generation: u64, event: Event) {
                     .filter(|_| !crate::speech::enabled());
                     let line = crate::kubra::listening_line()
                         .or_else(|| with(|s| s.kubra).then_some("Kübra dinliyor…"))
+                        .or(more)
+                        .or_else(pause::line)
                         .or_else(|| dictating().then_some(DICTATING))
                         .or(question.as_deref())
                         .unwrap_or("Dinliyorum…");
                     show(NyxState::Listening, line, false);
                 }
+                State::Processing | State::Idle if more::stays() => {}
                 State::Processing if dictating() => {
                     // Asked for now, the listen begins right behind what is being transcribed, so
                     // the next words are not lost; refused, it is asked for again after them.
@@ -1137,6 +1152,13 @@ fn heard(generation: u64, event: Event) {
             if dictating() && !with(|s| s.kubra) {
                 return dictated(&text);
             }
+            // Before anything else sees it, as the room may have said it.
+            if by == Trigger::Listen && more::listening() {
+                return more::heard(&text);
+            }
+            let Some((text, also, by)) = pause::held(text, also, by) else {
+                return;
+            };
             // Meant for Kübra but not brought by her wake word: neither run, kept nor sent.
             if !with(|s| s.kubra) && crate::kubra::named(&text) {
                 end_dialog();
@@ -1531,6 +1553,9 @@ fn take(text: &str, by: Trigger, chat: bool) {
     let last = with(|s| s.last.take());
     // After the wake word alone, but any sentence ends what "çal" would mean.
     let song = song::wanted(text);
+    if more::again(text, chat) {
+        return;
+    }
     if chat {
         let learned = routines::learned(text);
         let text = learned.as_deref().unwrap_or(text);
@@ -2359,8 +2384,12 @@ fn ended(ticket: u64, result: Result<String, String>) {
             listen_on(&text, &line);
         }
         None => {
+            let worked = result.is_ok();
             let (Ok(line) | Err(line)) = result;
             show(state, &line, true);
+            if worked {
+                more::listen_on(ticket);
+            }
         }
     }
 }
@@ -2610,6 +2639,7 @@ const BLUETOOTH_OFF: Action = Action::Radio(Wireless::Bluetooth, false);
 /// Logs a rule's command about to run. A Bluetooth off waits for its answer, under the ticket
 /// [`act`] takes next.
 fn ran(text: &str, action: &Action) {
+    more::note(action);
     if *action == BLUETOOTH_OFF {
         with(|s| s.unlogged.push((s.ticket + 1, text.to_owned())));
     } else {
@@ -3071,6 +3101,8 @@ fn end_dialog() {
         s.agenda = None;
         s.translating = None;
         s.share = None;
+        s.more.close();
+        s.pause = None;
     });
     // A sentence asked about and not agreed to is logged too, so "Düzelt" can mend it.
     if let Some(dialog) = with(|s| s.dialog.take())
@@ -3373,7 +3405,7 @@ fn wait_for_question(ticks: u32, mut quiet: Option<u32>) {
         return FOLLOW.with(|t| t.start(TimerMode::SingleShot, ANSWER_CAP, no_answer));
     }
     let listening = with(|s| match &s.voice {
-        Some(voice) if s.engine == Engine::Running && voice.listen_for(FOLLOW_UP) => {
+        Some(voice) if s.engine == Engine::Running && voice.listen_for(s.more.wait()) => {
             s.ignoring = false;
             s.echo = false;
             s.kubra = false;
@@ -3386,7 +3418,8 @@ fn wait_for_question(ticks: u32, mut quiet: Option<u32>) {
         _ => false,
     });
     if listening {
-        FOLLOW.with(|t| t.start(TimerMode::SingleShot, ANSWER_CAP, no_answer));
+        let cap = with(|s| s.more.cap());
+        FOLLOW.with(|t| t.start(TimerMode::SingleShot, cap, no_answer));
     } else {
         let chat = with(|s| s.dialog.as_ref().is_some_and(|d| d.chat));
         end_dialog();
