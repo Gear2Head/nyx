@@ -280,6 +280,10 @@ pub fn record(text: &str, tier: Tier, actions: &[Action]) {
         if let [action] = actions {
             crate::voice::habit::said(action, now());
         }
+        crate::usage::command(actions);
+        if tier == Tier::Qwen {
+            crate::usage::model(false);
+        }
     }
     let line = line(on(), false, text, tier, actions, now());
     #[cfg(test)]

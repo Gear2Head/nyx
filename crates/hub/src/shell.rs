@@ -24,6 +24,7 @@ pub const ASSISTANT_PAGE: i32 = 2;
 pub const MEDIA_PAGE: i32 = 3;
 pub const SYSTEM_PAGE: i32 = 4;
 pub const SETTINGS_PAGE: i32 = 6;
+const USAGE_PAGE: i32 = 7;
 
 /// How often Nyx looks whether Lantern has given the light back.
 const LANTERN_CHECK: Duration = Duration::from_secs(3);
@@ -353,6 +354,7 @@ fn bind(window: &AppWindow) {
     });
     hub.on_spotify_connect(|text| spotify::connect(&text));
     hub.on_spotify_disconnect(spotify::disconnect);
+    crate::usage::bind(window);
     let weak = window.as_weak();
     hub.on_page_changed(move || {
         if let Some(window) = weak.upgrade() {
@@ -817,6 +819,7 @@ fn show_page(window: &AppWindow) {
         }
         MEDIA_PAGE => show_media(&hub),
         SYSTEM_PAGE => check::run(),
+        USAGE_PAGE => crate::usage::show(window, ""),
         _ => {}
     }
 }

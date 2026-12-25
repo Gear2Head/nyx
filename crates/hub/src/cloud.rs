@@ -309,6 +309,7 @@ pub fn sign_in(provider: Provider) {
 fn login(provider: Provider, args: &[&str]) -> Result<(), String> {
     crate::gate::pass("cloud login")?;
     let exe = executable(provider).ok_or("kurulu değil")?;
+    crate::usage::model(true);
     let dir = Scratch::new()?;
     let mut child = Command::new(exe)
         .args(args)

@@ -19,6 +19,7 @@ mod mixer;
 mod models;
 mod outputs;
 mod rest;
+mod roam;
 mod sense;
 mod share;
 #[cfg(all(test, feature = "fake-light"))]
@@ -373,6 +374,9 @@ pub(crate) fn write(change: impl FnOnce(&mut HubPrefs)) -> std::io::Result<()> {
         prefs.save(&path)
     })
 }
+
+pub use mate::{cheer as mate_cheer, redress as mate_redress};
+pub use roam::keep as mate_stays;
 
 /// Frees the island, at the end or when it is turned off.
 pub fn stop() {

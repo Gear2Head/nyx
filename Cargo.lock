@@ -3147,6 +3147,7 @@ dependencies = [
  "nyx-spotify",
  "nyx-talk",
  "nyx-tts",
+ "nyx-usage",
  "nyx-voice",
  "nyx-weather",
  "serde",
@@ -3367,6 +3368,14 @@ dependencies = [
  "serde_json",
  "windows 0.101.0",
  "windows-core 0.101.0",
+]
+
+[[package]]
+name = "nyx-usage"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

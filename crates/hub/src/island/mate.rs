@@ -2,6 +2,7 @@
 //! shows what was said and Nyx's answer in bubbles, and climbs back [`STAY`] after Nyx went idle.
 //! Gone, nothing of her is left: no window, no timer, no strip. Dragged elsewhere, she comes
 //! down there, on that monitor, from then on; a double-click sends her back under the island.
+//! Told to stay, she does not leave: [`super::roam`] moves her between commands.
 
 use std::{
     cell::{Cell, RefCell},
@@ -30,9 +31,11 @@ use super::{
     NOTE, front, girl,
     girl::Sprite,
     layered::{self, Event, Layered},
+    roam,
     typing::Typing,
 };
-use crate::{platform, settings::MateSpot};
+use crate::{platform, settings::MateSpot, usage};
+pub use roam::cheer;
 
 /// Her place in DIP: the bubbles over her head and her 128 DIP frame at the bottom. Where the user
 /// left her counts for this box, which stays whole on screen.
@@ -74,15 +77,19 @@ pub(super) enum Move {
     Climb,
 }
 
-struct Mate {
-    window: MateWindow,
-    layered: Rc<Layered>,
-    sprite: RefCell<Sprite>,
+pub(super) struct Mate {
+    pub(super) window: MateWindow,
+    pub(super) layered: Rc<Layered>,
+    pub(super) sprite: RefCell<Sprite>,
+    /// How far each frame of the strip she wears lifts her.
+    pub(super) dy: RefCell<Vec<i32>>,
     /// What Nyx does, and whether her voice sounds meanwhile, which shows instead.
     mood: Cell<NyxState>,
-    talking: Cell<bool>,
+    pub(super) talking: Cell<bool>,
+    /// A command is on, or its bubbles still show.
+    pub(super) busy: Cell<bool>,
     /// Her next animation frame.
-    frames: Timer,
+    pub(super) frames: Timer,
     /// What was heard and the answer, as they are written.
     said: RefCell<Typing>,
     reply: RefCell<Typing>,
@@ -90,14 +97,14 @@ struct Mate {
     writing: Timer,
     /// Sends her back once Nyx stayed idle.
     stay: Timer,
-    motion: Cell<Option<(Move, Instant)>>,
+    pub(super) motion: Cell<Option<(Move, Instant)>>,
     /// She is on her way up after her stay; a new command calls her back.
     leaving: Cell<bool>,
     /// Tells her of full-screen windows while the island, which otherwise does, is off.
     watch: RefCell<Option<front::Watch>>,
-    calm: bool,
+    pub(super) calm: bool,
     /// The press on her: where the pointer and her window were, and whether it became a drag.
-    grab: Cell<Option<Grab>>,
+    pub(super) grab: Cell<Option<Grab>>,
     clicks: Cell<Clicks>,
     /// Asks Nyx to listen once the double-click time passed without a second click.
     click: Timer,
@@ -134,10 +141,10 @@ struct Screen {
 }
 
 #[derive(Clone, Copy)]
-struct Grab {
+pub(super) struct Grab {
     pointer: (i32, i32),
     origin: (i32, i32),
-    moved: bool,
+    pub(super) moved: bool,
 }
 
 thread_local! {
@@ -146,7 +153,7 @@ thread_local! {
     static AT: RefCell<Option<MateSpot>> = const { RefCell::new(None) };
 }
 
-fn current() -> Option<Rc<Mate>> {
+pub(super) fn current() -> Option<Rc<Mate>> {
     MATE.with_borrow(Clone::clone)
 }
 
@@ -320,6 +327,9 @@ pub fn voice(state: NyxState, line: &str) {
     mate.window.set_thinking(state == NyxState::Thinking);
     write_in(&mate, Duration::ZERO);
     mate.mood.set(state);
+    if state != NyxState::Idle {
+        mate.busy.set(true);
+    }
     pose(&mate);
     let (leaving, back) = turn(mate.leaving.get(), state);
     mate.leaving.set(leaving);
@@ -352,8 +362,57 @@ pub fn talking(on: bool) {
 /// Plays the clip for what Nyx does now.
 fn pose(mate: &Mate) {
     let state = girl::clip(girl::face(mate.mood.get(), mate.talking.get()));
+    // She may come from roaming, which dresses her on its own.
+    mate.window.set_notes(false);
+    mate.window.set_waving(false);
     let shown = mate.sprite.borrow_mut().show(state, Instant::now());
+    redress_mate(mate);
+    wear(mate);
     animate(mate, shown);
+}
+
+/// Puts on the chosen look for the clip that shows.
+fn redress_mate(mate: &Mate) {
+    let sprite = mate.sprite.borrow();
+    match nyx_mate::dress(
+        usage::look(),
+        Tier::S64,
+        sprite.manifest(),
+        sprite.state(),
+        0,
+    ) {
+        Ok(strip) => wear_strip(mate, strip),
+        Err(e) => NOTE.set(format!("Masaüstü maskotu çizilemedi: {e}")),
+    }
+}
+
+pub(super) fn wear_strip(mate: &Mate, strip: nyx_mate::Strip) {
+    mate.window
+        .set_sheet(slint::Image::from_rgba8(strip.pixels));
+    mate.dy.replace(strip.dy);
+}
+
+/// The look was changed on the Kullanım page.
+pub fn redress() {
+    if let Some(mate) = current() {
+        redress_mate(&mate);
+        roam::moved();
+    }
+}
+
+/// Puts her place at `at`, on a work area that begins at `top`, both in physical pixels.
+pub(super) fn stand(mate: &Mate, at: (i32, i32), top: i32) {
+    let seat = Seat {
+        at,
+        top,
+        home: false,
+    };
+    sit(&mate.window, &mate.layered, seat);
+}
+
+/// The work area of the monitor under `at`.
+pub(super) fn work_at(at: (i32, i32)) -> Option<RECT> {
+    screen_at(at).map(|s| s.work)
 }
 
 /// What was heard, in her upper bubble.
@@ -479,7 +538,7 @@ fn sit(window: &MateWindow, layered: &Layered, seat: Seat) {
 }
 
 /// Her place now, as [`Seat::at`].
-fn seated(mate: &Mate) -> (i32, i32) {
+pub(super) fn seated(mate: &Mate) -> (i32, i32) {
     let (x, y) = mate.layered.origin();
     (x, y + rise(mate.layered.scale()))
 }
@@ -513,7 +572,7 @@ fn place() -> Result<(Seat, f32), String> {
 }
 
 /// Her place in physical pixels at `scale`.
-fn pixels(scale: f32) -> (i32, i32) {
+pub(super) fn pixels(scale: f32) -> (i32, i32) {
     let (w, h) = layered::pixels(scale, SEAT);
     (w as i32, h as i32)
 }
@@ -570,7 +629,7 @@ fn screen_at(at: (i32, i32)) -> Option<Screen> {
     screen(monitor)
 }
 
-fn pointer() -> Option<(i32, i32)> {
+pub(super) fn pointer() -> Option<(i32, i32)> {
     let mut at = POINT::default();
     // SAFETY: `at` is a live local.
     unsafe { GetCursorPos(&mut at) }.ok()?;
@@ -601,6 +660,7 @@ fn dragged() {
     let Some(screen) = screen_at(now).filter(|_| grab.moved) else {
         return;
     };
+    roam::carried(now);
     let size = size(&mate);
     let wanted = (grab.origin.0 + dx, grab.origin.1 + dy);
     let work = screen.work;
@@ -619,6 +679,11 @@ fn dropped() {
     let Some(screen) = pointer().filter(|_| moved).and_then(screen_at) else {
         return;
     };
+    if usage::stays() {
+        let scale = mate.layered.scale();
+        let ((x, y), (w, h)) = (seated(&mate), pixels(scale));
+        roam::thrown(((x + w / 2) as f32, (y + h) as f32), scale);
+    }
     let share = share(screen.work, size(&mate), seated(&mate));
     keep(Some(MateSpot {
         screen: screen.name,
@@ -644,6 +709,7 @@ fn clicked() {
             let listen = clicks.take();
             mate.clicks.set(clicks);
             if listen {
+                usage::petted();
                 crate::voice::mic();
             }
         }
@@ -660,6 +726,7 @@ fn reset() {
     keep(None);
     if let Ok((seat, _)) = place() {
         sit(&mate.window, &mate.layered, seat);
+        roam::moved();
     }
 }
 
@@ -674,7 +741,7 @@ fn size(mate: &Mate) -> (i32, i32) {
     pixels(mate.layered.scale())
 }
 
-fn summon() -> Result<Rc<Mate>, String> {
+pub(super) fn summon() -> Result<Rc<Mate>, String> {
     let (seat, scale) = place()?;
     let layered = Layered::mate(scale, seat.at, SIZE, on_event)?;
     let window = platform::island(layered.clone(), MateWindow::new).map_err(|e| e.to_string())?;
@@ -700,6 +767,8 @@ fn summon() -> Result<Rc<Mate>, String> {
         sprite: RefCell::new(sprite),
         mood: Cell::new(NyxState::Listening),
         talking: Cell::new(false),
+        dy: RefCell::default(),
+        busy: Cell::new(false),
         frames: Timer::default(),
         said: RefCell::new(nothing.clone()),
         reply: RefCell::new(nothing),
@@ -716,6 +785,7 @@ fn summon() -> Result<Rc<Mate>, String> {
     MATE.set(Some(mate.clone()));
     watch_alone();
     wear(&mate);
+    redress_mate(&mate);
     animate(&mate, shown);
     if !mate.calm {
         start(&mate, Move::Fall);
@@ -762,8 +832,9 @@ fn wear(mate: &Mate) {
 /// Shows a new strip if the clip changed, the frame, and waits for the next one.
 fn animate(mate: &Mate, shown: Result<Option<slint::Image>, nyx_mate::ManifestError>) {
     match shown {
-        Ok(Some(sheet)) => {
-            mate.window.set_sheet(sheet);
+        // The sheet is made again in the chosen look.
+        Ok(Some(_)) => {
+            redress_mate(mate);
             wear(mate);
         }
         Ok(None) => {}
@@ -775,7 +846,8 @@ fn animate(mate: &Mate, shown: Result<Option<slint::Image>, nyx_mate::ManifestEr
         }
     }
     let sprite = mate.sprite.borrow();
-    let (index, dy) = sprite.frame();
+    let (index, _) = sprite.frame();
+    let dy = mate.dy.borrow().get(index as usize).copied().unwrap_or(0);
     mate.window.set_frame_index(index);
     mate.window.set_frame_dy(dy);
     match sprite.next_due() {
@@ -813,6 +885,16 @@ fn leave() {
     // hand until she is let go.
     if crate::speech::speaking() || mate.grab.get().is_some() {
         return mate.stay.start(TimerMode::SingleShot, SPEAKING, leave);
+    }
+    // Told to stay, she only clears her bubbles and is on her own again.
+    if usage::stays() {
+        let now = Instant::now();
+        mate.said.borrow_mut().set(String::new(), now);
+        mate.reply.borrow_mut().set(String::new(), now);
+        write(&mate);
+        mate.window.set_thinking(false);
+        mate.busy.set(false);
+        return;
     }
     if mate.calm {
         dismiss();

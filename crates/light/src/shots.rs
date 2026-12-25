@@ -561,7 +561,13 @@ fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
     camera.size(1080, 1400);
     for (state, full) in [("bos", false), ("dolu", true)] {
         fill(full);
-        for (page, name) in [(0, "hub"), (2, "asistan"), (3, "medya"), (6, "ayarlar")] {
+        for (page, name) in [
+            (0, "hub"),
+            (2, "asistan"),
+            (3, "medya"),
+            (6, "ayarlar"),
+            (7, "kullanim"),
+        ] {
             h.set_page(page);
             camera.save(&format!("{name}-{state}-{theme}"));
         }
