@@ -164,6 +164,7 @@ fn bind(window: &AppWindow) {
     page.on_again(check::run);
     page.on_act(check::act);
     show_check(window);
+    hub.on_set_duck(crate::duck::set_on);
     hub.on_set_memory(voice::set_memory);
     hub.on_set_talk(voice::set_talk);
     hub.on_set_song(voice::song::set_on);
@@ -617,6 +618,7 @@ fn show_voice(hub: &Hub) {
     hub.set_voice_note(voice::save_error().into());
     hub.set_voice_downloading(voice::downloading());
     hub.set_voice_download_size(voice::download_size().into());
+    hub.set_duck(crate::duck::on());
     hub.set_command_log(voice::command_log());
     hub.set_memory(voice::memory());
     hub.set_talk(voice::talk_on());

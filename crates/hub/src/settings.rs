@@ -49,6 +49,8 @@ pub struct HubPrefs {
     /// Whether Nyx remembers what is told and said, in a file on this computer; off unless the
     /// user chooses.
     pub memory: bool,
+    /// Whether the other programs play more quietly while Nyx listens; off unless the user chooses.
+    pub duck: bool,
     /// Whether Nyx talks about what is no command, with a model on this computer.
     pub talk: bool,
     /// Whether "bu şarkı ne" may have the sound of the PC recognised by Shazam.
@@ -94,6 +96,7 @@ impl Default for HubPrefs {
             cloud: crate::cloud::Provider::Off,
             command_log: false,
             memory: false,
+            duck: false,
             talk: true,
             song: true,
             song_told: false,
@@ -417,8 +420,10 @@ mod tests {
         assert!(HubPrefs::load(&path).island, "on by default");
         let old: HubPrefs = serde_json::from_str("{}").unwrap();
         assert!(old.talk && !old.saves_after_game && old.ludusavi.is_empty());
+        assert!(!old.duck);
         let girl = HubPrefs {
             island: false,
+            duck: true,
             mascot: Skin::Girl,
             mate_at: Some(MateSpot {
                 screen: "\\\\.\\DISPLAY2".into(),

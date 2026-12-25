@@ -334,7 +334,10 @@ pub fn heard(text: &str, ticket: u64) -> Option<Outcome> {
     if who == Who::Game && game.is_none() {
         return Some(Outcome::Failed(WHICH_GAME.to_owned()));
     }
+    // The levels of a listen that just ended are not the program's own.
+    let settled = crate::duck::settle();
     Some(command::later(ticket, move || {
+        settled();
         set(&mut Speakers::open()?, &who, game.as_deref(), turn)
     }))
 }

@@ -12,6 +12,7 @@ mod command;
 mod commands_log;
 mod dictation;
 mod document;
+mod duck;
 mod extract;
 mod gate;
 mod guess;
@@ -103,6 +104,7 @@ fn run(options: &Options) -> Result<(), String> {
     shell::start_light(source, LANTERN)?;
     island::start(prefs.clone());
     speech::start(prefs.clone());
+    duck::start(&prefs);
     spotify::start(prefs.clone());
     nyx_clip::start(prefs.with_file_name("clip.json"), shell::clip_changed);
     kubra::start(&prefs);
@@ -125,6 +127,7 @@ fn run(options: &Options) -> Result<(), String> {
     screen::end();
     bar::close();
     voice::stop();
+    duck::stop();
     twins::forget();
     saves::stop();
     memory::stop();

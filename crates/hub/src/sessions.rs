@@ -1,13 +1,14 @@
-//! The audio sessions of the programs that play here, each with its own volume. The island's mixer
-//! and [`crate::loud`] go through this. Core Audio can block, so all of it runs off the main thread.
+//! The audio sessions of the programs that play here, each with its own volume. The island's mixer,
+//! [`crate::loud`] and [`crate::duck`] go through this. Core Audio can block, so all of it runs off
+//! the main thread.
 
 use windows::{
     Win32::{
         Foundation::{CloseHandle, HANDLE},
         Media::Audio::{
             AudioSessionState, AudioSessionStateActive, AudioSessionStateExpired,
-            DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionManager2, IMMDevice,
-            ISimpleAudioVolume, eRender,
+            DEVICE_STATE_ACTIVE, EDataFlow, IAudioSessionControl2, IAudioSessionManager2,
+            IMMDevice, ISimpleAudioVolume, eCapture, eRender,
         },
         System::{
             Com::{
@@ -32,6 +33,8 @@ const MAX_SESSIONS: usize = 64;
 pub struct Session {
     /// Names this session alone, on all devices.
     pub id: String,
+    /// Names what Windows keeps the volume by, the same after a restart of the program.
+    pub key: String,
     /// The program's file name in small letters without ".exe"; empty when it cannot be read.
     pub exe: String,
     /// What the program calls the session, else the program's file name.
@@ -47,6 +50,10 @@ pub struct Session {
 pub trait Sessions {
     /// Those on every device in use, without Nyx's own and the system's sounds.
     fn list(&mut self) -> Result<Vec<Session>, String>;
+    /// The programs at a microphone now, as [`Session::exe`].
+    fn callers(&mut self) -> Vec<String>;
+    /// The level now of a session of the last [`Sessions::list`].
+    fn level(&self, id: &str) -> Option<f32>;
     /// Changes a session of the last [`Sessions::list`].
     fn set(&mut self, id: &str, level: Option<f32>, mute: Option<bool>) -> Result<(), String>;
 }
@@ -92,7 +99,7 @@ impl Sessions for Speakers {
         self.volumes.clear();
         let mut found = Vec::new();
         // A program may play on another device than the default one, such as a headset.
-        for device in outputs().map_err(|e| e.message())? {
+        for device in endpoints(eRender).map_err(|e| e.message())? {
             // A device just unplugged must not hide the others.
             let _ = walk(&device, |control, state| {
                 let Ok(volume) = control.cast::<ISimpleAudioVolume>() else {
@@ -114,10 +121,13 @@ impl Sessions for Speakers {
                 let Some(id) = (unsafe { text(control.GetSessionInstanceIdentifier()) }) else {
                     return Ok(());
                 };
+                // SAFETY: as above.
+                let key = unsafe { text(control.GetSessionIdentifier()) }.unwrap_or_default();
                 let path = exe_path(pid);
                 let stem = path.as_deref().and_then(stem).unwrap_or_default();
                 found.push(Session {
                     id: id.clone(),
+                    key,
                     exe: stem.to_lowercase(),
                     name: display_name(control).unwrap_or_else(|| stem.to_owned()),
                     level,
@@ -129,6 +139,30 @@ impl Sessions for Speakers {
             });
         }
         Ok(found)
+    }
+
+    fn callers(&mut self) -> Vec<String> {
+        let mut found = Vec::new();
+        for device in endpoints(eCapture).unwrap_or_default() {
+            let _ = walk(&device, |control, state| {
+                // SAFETY: a plain query.
+                let pid = unsafe { control.GetProcessId() }.unwrap_or(0);
+                if state == AudioSessionStateActive
+                    && let Some(path) = exe_path(pid)
+                    && let Some(stem) = stem(&path)
+                {
+                    found.push(stem.to_lowercase());
+                }
+                Ok(())
+            });
+        }
+        found
+    }
+
+    fn level(&self, id: &str) -> Option<f32> {
+        let (_, volume) = self.volumes.iter().find(|(one, _)| one == id)?;
+        // SAFETY: a plain query.
+        unsafe { volume.GetMasterVolume() }.ok()
     }
 
     fn set(&mut self, id: &str, level: Option<f32>, mute: Option<bool>) -> Result<(), String> {
@@ -149,11 +183,11 @@ impl Sessions for Speakers {
     }
 }
 
-/// Every output in use, in the calling thread's apartment.
-fn outputs() -> windows::core::Result<Vec<IMMDevice>> {
+/// Every output or input in use, in the calling thread's apartment.
+fn endpoints(flow: EDataFlow) -> windows::core::Result<Vec<IMMDevice>> {
     // SAFETY: plain COM calls in this thread's apartment.
     unsafe {
-        let all = volume::devices()?.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        let all = volume::devices()?.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
         (0..all.GetCount()?).map(|i| all.Item(i)).collect()
     }
 }
@@ -252,6 +286,8 @@ pub(crate) mod tests {
         pub changes: Vec<(String, Option<f32>, Option<bool>)>,
         /// Core Audio does not answer.
         pub broken: bool,
+        /// Who is at the microphone.
+        pub callers: Vec<String>,
     }
 
     impl Fake {
@@ -275,6 +311,14 @@ pub(crate) mod tests {
             Ok(self.all.clone())
         }
 
+        fn callers(&mut self) -> Vec<String> {
+            self.callers.clone()
+        }
+
+        fn level(&self, id: &str) -> Option<f32> {
+            self.all.iter().find(|s| s.id == id).map(|s| s.level)
+        }
+
         fn set(&mut self, id: &str, level: Option<f32>, mute: Option<bool>) -> Result<(), String> {
             self.changes.push((id.to_owned(), level, mute));
             let one = self.all.iter_mut().find(|s| s.id == id).ok_or("kapandı")?;
@@ -288,6 +332,7 @@ pub(crate) mod tests {
     pub fn plays(id: &str, exe: &str, percent: i32) -> Session {
         Session {
             id: id.into(),
+            key: exe.into(),
             exe: exe.into(),
             name: exe.into(),
             level: volume::scalar(percent),
