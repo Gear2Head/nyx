@@ -35,7 +35,7 @@ const MAX_TREES: usize = 64;
 /// and folders, for how long, and how many repositories.
 const MAX_ENTRIES: usize = 200_000;
 const SEARCH: Duration = Duration::from_secs(3);
-const MAX_NESTED: usize = 16;
+const MAX_NESTED: usize = 100;
 /// Folders that hold so much that Git is asked first whether it passes over them, and how many.
 const BIG: &[&str] = &[
     "node_modules",
@@ -48,6 +48,9 @@ const BIG: &[&str] = &[
     ".gradle",
 ];
 const MAX_BIG: usize = 64;
+/// How many times it is asked so, and the most links to folders.
+const MAX_ASKED: usize = 4;
+const MAX_LINKS: usize = 256;
 const COMMITS: &str = "-2";
 const NAMES: usize = 2;
 /// What the five lines of the island's pill hold, and how many characters one has about.
@@ -60,6 +63,8 @@ const SLOW: &str = "Git zamanında yanıt vermedi.";
 const UNSAFE: &str = "Bu projenin git ayarları alışılmadık; güvenli olmadığı için bakmadım.";
 const SHARED: &str =
     "Bu proje commit'lerini başka bir depodan alıyor (git clone --shared); böylesine bakmıyorum.";
+const PARTIAL: &str = "Bu proje kısmi bir klon (partial clone) ve bu Git sürümü eksiğini ağdan \
+     isteyebilir; bakmam için Git'i güncelle.";
 /// Why the changed files are not told.
 const NESTED: &str = "içindeki başka bir depo ya da bağlantı dışarıya çıkabilir";
 const CLOSED: &str = "içinde açılamayan bir klasör var";
@@ -176,7 +181,7 @@ fn add(found: &mut Vec<Project>, dir: &Path) {
 
 /// Whether two paths are of one folder, which Git and an agent may write in other letters.
 pub fn same(one: &Path, other: &Path) -> bool {
-    let plain = |path: &Path| path.to_string_lossy().to_lowercase();
+    let plain = |path: &Path| path.to_string_lossy().to_uppercase();
     one == other || cfg!(windows) && plain(one) == plain(other)
 }
 
@@ -438,34 +443,46 @@ struct Search<'a> {
 
 impl Search<'_> {
     /// Refuses the files of the project in `dir` unless no repository and no link in it leads Git
-    /// elsewhere. What Git passes over by the `guard`'s settings is not looked through.
+    /// elsewhere. What Git does not go into by the `guard`'s settings is not looked through.
     fn files(&mut self, dir: &Path, guard: &[String]) -> Result<(), &'static str> {
         let tracked = self.tracked(dir, guard)?;
-        let mut big = Vec::new();
-        let mut nested = 0;
+        let (own, _) = place(dir).map_err(|_| NESTED)?;
+        let (mut big, mut links) = (Vec::new(), Vec::new());
+        let (mut nested, mut asked) = (0, 0);
         let mut open = vec![dir.to_owned()];
-        let mut asked = false;
         loop {
             while let Some(folder) = open.pop() {
+                if folder != dir && there(&folder.join(".git")) {
+                    nested += 1;
+                    if nested > MAX_NESTED {
+                        return Err(BIG_ONE);
+                    }
+                    let (at, common, _) = self.repository(&folder).map_err(|_| NESTED)?;
+                    // Git goes into another repository only for a file that this one tracks there.
+                    if whole(&at, &common) && !same(&at, &own) && !tracks(&tracked, dir, &folder) {
+                        continue;
+                    }
+                }
                 for entry in self.list(&folder)? {
                     let (name, path) = (entry.file_name(), entry.path());
-                    let Ok(kind) = entry.file_type() else {
-                        return Err(NESTED);
-                    };
+                    let kind = entry.file_type().map_err(|_| NESTED)?;
                     if name.eq_ignore_ascii_case(".git") {
-                        if folder != dir {
-                            nested += 1;
-                            if nested > MAX_NESTED {
-                                return Err(BIG_ONE);
-                            }
-                            self.repository(&folder).map_err(|_| NESTED)?;
+                        continue;
+                    }
+                    if enters(kind) {
+                        links.push(path);
+                        if links.len() > MAX_LINKS {
+                            return Err(NESTED);
                         }
-                    } else if enters(kind) {
-                        return Err(NESTED);
                     } else if kind.is_dir() {
-                        let deep = BIG.iter().any(|big| name.eq_ignore_ascii_case(big));
-                        // One that is a repository itself is looked at even when passed over.
-                        if deep && !asked && big.len() < MAX_BIG && !there(&path.join(".git")) {
+                        let first =
+                            folder == dir || BIG.iter().any(|big| name.eq_ignore_ascii_case(big));
+                        // Git looks for a repository even in one that it passes over.
+                        if first
+                            && asked < MAX_ASKED
+                            && big.len() < MAX_BIG
+                            && !there(&path.join(".git"))
+                        {
                             big.push(path);
                         } else {
                             open.push(path);
@@ -473,15 +490,38 @@ impl Search<'_> {
                     }
                 }
             }
-            if asked || big.is_empty() {
+            let (over, into) = self.sorted(dir, guard, std::mem::take(&mut links), &tracked);
+            if !into.is_empty() {
+                return Err(NESTED);
+            }
+            for link in over {
+                self.behind(&link)?;
+            }
+            if big.is_empty() {
                 return Ok(());
             }
-            asked = true;
-            open = self.kept(dir, guard, std::mem::take(&mut big), &tracked);
+            asked += 1;
+            open = self
+                .sorted(dir, guard, std::mem::take(&mut big), &tracked)
+                .1;
         }
     }
 
-    /// The names of the files Git tracks in `dir`, in small letters. Its own list of them may be
+    /// Refuses a `link` that Git passes over when the folder behind it is not a plain one on this PC
+    /// or holds a repository that leads elsewhere, as Git looks for one there.
+    fn behind(&mut self, link: &Path) -> Result<(), &'static str> {
+        let to = fs::read_link(link).map_err(|_| NESTED)?;
+        let to = near(link.parent().ok_or(NESTED)?, to.to_str().ok_or(NESTED)?).ok_or(NESTED)?;
+        if there(&to.join(".git")) {
+            // What it names may be meant from either place.
+            for dir in [&to, link] {
+                self.repository(dir).map_err(|_| NESTED)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The names of the files Git tracks in `dir`, in capital letters. Its own list of them may be
     /// anybody's, and Git looks for each as it stands there.
     fn tracked(&self, dir: &Path, guard: &[String]) -> Result<Vec<String>, &'static str> {
         let mut ask = command(self.git, dir);
@@ -495,38 +535,52 @@ impl Search<'_> {
         }
         let names = listed.text.split_terminator('\0');
         names
-            .map(|name| inner(name).then(|| name.to_lowercase()).ok_or(NESTED))
+            .map(|name| inner(name).then(|| name.to_uppercase()).ok_or(NESTED))
             .collect()
     }
 
-    /// Those of the folders `big` in `dir` that Git does not pass over: it goes into one with a
+    /// The `paths` in `dir` that Git passes over, and those it does not: it goes into one with a
     /// `tracked` file, which Windows finds in any letters and Git's own answer does not.
-    fn kept(
+    fn sorted(
         &self,
         dir: &Path,
         guard: &[String],
-        big: Vec<PathBuf>,
+        paths: Vec<PathBuf>,
         tracked: &[String],
-    ) -> Vec<PathBuf> {
-        let named = |path: &Path| {
-            let inside = path.strip_prefix(dir).ok()?.to_str()?;
-            Some(format!("./{}", inside.replace('\\', "/")))
-        };
+    ) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let named = |path: &Path| Some(format!("./{}", inside(dir, path)?));
+        let names: Vec<String> = paths.iter().filter_map(|path| named(path)).collect();
+        let mut passed = Vec::new();
+        for names in names.chunks(MAX_BIG) {
+            passed.extend(self.passed(dir, guard, names));
+        }
+        paths.into_iter().partition(|path| {
+            named(path).is_some_and(|name| passed.contains(&name)) && !tracks(tracked, dir, path)
+        })
+    }
+
+    /// Those of `names` in `dir` that Git says it passes over.
+    fn passed(&self, dir: &Path, guard: &[String], names: &[String]) -> Vec<String> {
+        if names.is_empty() || Instant::now() >= self.until {
+            return Vec::new();
+        }
         let mut ask = command(self.git, dir);
         ask.args(guard)
             .args(["-c", "core.quotePath=false", "check-ignore", "--"]);
-        ask.args(big.iter().filter_map(|path| named(path)));
-        let passed = run(self.git, ask).ok().filter(|p| !p.cut);
-        let passed = passed.map_or_else(String::new, |p| p.text);
-        let mut big = big;
-        big.retain(|path| {
-            !named(path).is_some_and(|name| {
-                let inside = format!("{}/", name[2..].to_lowercase());
-                passed.lines().any(|line| line == name)
-                    && !tracked.iter().any(|file| file.starts_with(&inside))
-            })
-        });
-        big
+        ask.args(names);
+        match run(self.git, ask) {
+            Ok(told) if !told.cut && matches!(told.code, Some(0 | 1)) => {
+                told.text.lines().map(str::to_owned).collect()
+            }
+            // One name that it does not take, as of a file in a submodule, leaves all unanswered.
+            Ok(_) if names.len() > 1 => {
+                let (one, other) = names.split_at(names.len() / 2);
+                let mut passed = self.passed(dir, guard, one);
+                passed.extend(self.passed(dir, guard, other));
+                passed
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Refuses the repository of the work tree `dir` when it leads elsewhere, else tells where it
@@ -556,12 +610,26 @@ impl Search<'_> {
         }
         let mut left_out = Vec::new();
         for file in [common.join("config"), folder.join("config.worktree")] {
-            if file.is_file() {
-                left_out.extend(settings(self.git, &file)?);
+            // Those of a repository with many work trees are read once.
+            let read = file.starts_with(&common) && self.safe.contains(&common);
+            if file.is_file() && (!read || file.starts_with(&folder)) {
+                let (more, partial) = settings(self.git, &file)?;
+                left_out.extend(more);
+                if partial && !self.stays_here() {
+                    return Err(PARTIAL.into());
+                }
             }
         }
         self.safe.extend([folder.clone(), common.clone()]);
         Ok((folder, common, left_out))
+    }
+
+    /// Whether Git can be kept from fetching what a partial clone lacks. An older one does not know
+    /// the setting for it, and would not say so.
+    fn stays_here(&self) -> bool {
+        let mut ask = command(self.git, &std::env::temp_dir());
+        ask.args(["--no-lazy-fetch", "version"]);
+        run(self.git, ask).is_ok_and(|told| told.code == Some(0))
     }
 
     /// What is in `dir`, all of it: Git may go through a folder that does not tell.
@@ -597,6 +665,29 @@ fn inner(name: &str) -> bool {
             .all(|part| !part.is_empty() && !part.ends_with(['.', ' ']) && !short(part))
 }
 
+/// The name in Git's way of the `path` in `dir`.
+fn inside(dir: &Path, path: &Path) -> Option<String> {
+    Some(path.strip_prefix(dir).ok()?.to_str()?.replace('\\', "/"))
+}
+
+/// Whether one of the `tracked` files of `dir` lies in its folder `path`. In capital letters names
+/// are one when they are for Windows; small ones differ by their place in a word, "ς" and "σ".
+fn tracks(tracked: &[String], dir: &Path, path: &Path) -> bool {
+    inside(dir, path).is_none_or(|name| {
+        let within = format!("{}/", name.to_uppercase());
+        tracked.iter().any(|file| file.starts_with(&within))
+    })
+}
+
+/// Whether Git surely takes what is in `folder` and `common` for a repository.
+fn whole(folder: &Path, common: &Path) -> bool {
+    let head = cards::line(&folder.join("HEAD")).is_some_and(|head| {
+        let id = matches!(head.len(), 40 | 64) && head.bytes().all(|b| b.is_ascii_hexdigit());
+        id || head.starts_with("ref: refs/heads/")
+    });
+    head && common.join("objects").is_dir() && common.join("refs").is_dir()
+}
+
 /// Whether Git may go through a link in a project as if it were the folder: on Windows one kind
 /// of them does not look like a link to it.
 fn enters(kind: fs::FileType) -> bool {
@@ -607,14 +698,14 @@ fn enters(kind: fs::FileType) -> bool {
     }
     #[cfg(not(windows))]
     {
-        let _ = kind;
-        false
+        kind.is_symlink()
     }
 }
 
 /// Reads the settings in `file`, a repository's own, on their own, so that no other file they name
-/// is opened yet. Refuses those that lead elsewhere; the ones told take the rest out.
-fn settings(git: &Git, file: &Path) -> Result<Vec<String>, String> {
+/// is opened yet. Refuses those that lead elsewhere; the ones told take the rest out. Also tells
+/// whether it is a partial clone, for which Git fetches what is missing.
+fn settings(git: &Git, file: &Path) -> Result<(Vec<String>, bool), String> {
     let mut list = command(git, &std::env::temp_dir());
     list.args(["config", "--no-includes", "--null", "--list", "--file"]);
     list.arg(file);
@@ -622,7 +713,7 @@ fn settings(git: &Git, file: &Path) -> Result<Vec<String>, String> {
     if list.cut || list.code != Some(0) {
         return Err(UNSAFE.into());
     }
-    let mut left_out = Vec::new();
+    let (mut left_out, mut partial) = (Vec::new(), false);
     for entry in list.text.split('\0') {
         let (key, value) = match entry.split_once('\n') {
             Some((key, value)) => (key, Some(value)),
@@ -631,19 +722,19 @@ fn settings(git: &Git, file: &Path) -> Result<Vec<String>, String> {
         let extension = key.strip_prefix("extensions.");
         if key.starts_with("include.")
             || key.starts_with("includeif.")
-            // An older Git reaches for the remote when something is missing here.
-            || key.starts_with("remote.")
-                && (key.ends_with(".promisor") || key.ends_with(".partialclonefilter"))
             || extension.is_some_and(|name| !harmless(name, value))
         {
             return Err(UNSAFE.into());
         }
+        partial |= key == "extensions.partialclone"
+            || key.starts_with("remote.")
+                && (key.ends_with(".promisor") || key.ends_with(".partialclonefilter"));
         // They may name a file on another computer.
         if ["core.excludesfile", "core.attributesfile"].contains(&key) {
             left_out.push(format!("{key}="));
         }
     }
-    Ok(left_out)
+    Ok((left_out, partial))
 }
 
 /// Whether the extension `name` of a repository changes only how Git reads what is in it. The
@@ -651,6 +742,8 @@ fn settings(git: &Git, file: &Path) -> Result<Vec<String>, String> {
 fn harmless(name: &str, value: Option<&str>) -> bool {
     match name {
         "noop" | "noop-v1" | "preciousobjects" | "worktreeconfig" | "relativeworktrees" => true,
+        // Looked at on its own.
+        "partialclone" => true,
         "objectformat" | "compatobjectformat" => matches!(value, Some("sha1" | "sha256")),
         "refstorage" => matches!(value, Some("files" | "reftable")),
         _ => false,
@@ -1561,7 +1654,11 @@ mod tests {
         }
         for key in ["remote.o.promisor", "remote.o.partialCloneFilter"] {
             does(&dir, &["config", key, "true"]);
-            assert_eq!(look(&dir, &git()), Err(UNSAFE.into()), "{key}");
+            // Told only by a Git that can be kept from fetching.
+            let able = plain(&dir, &["--no-lazy-fetch", "version"]);
+            let told = look(&dir, &git()).map(|state| state.commits.len());
+            let told_so = if able { Ok(1) } else { Err(PARTIAL.into()) };
+            assert_eq!(told, told_so, "{key}");
             fs::write(&config, &before).unwrap();
         }
         does(&dir, &["config", "filter.a=b.clean", "x"]);
@@ -1757,14 +1854,6 @@ mod tests {
         }
         #[cfg(windows)]
         {
-            let link = |at: &Path, to: &Path| {
-                let made = Command::new("cmd")
-                    .args(["/c", "mklink", "/J"])
-                    .args([at, to])
-                    .stdout(Stdio::null())
-                    .status();
-                assert!(made.unwrap().success());
-            };
             let refs = dir.join(".git/refs/heads/x");
             link(&refs, &temp.at("bos"));
             assert_eq!(look(&dir, &git()), Err(UNSAFE.into()));
@@ -1835,8 +1924,91 @@ mod tests {
         fs::write(deep.join(".git"), "gitdir: //host/share/x\n").unwrap();
         lists(&dir, "NODE_MODULES/x");
         assert_eq!(look(&dir, &git()).unwrap().unseen, Some(NESTED));
+        // Small letters are not enough to tell: "Σ" ends a word as "ς".
+        let deep = dir.join("aσ/node_modules/x");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join(".git"), "gitdir: //host/share/x\n").unwrap();
+        lists(&dir, "aΣ/node_modules/x");
+        assert_eq!(look(&dir, &git()).unwrap().unseen, Some(NESTED));
         lists(&dir, "node/x");
         assert_eq!(look(&dir, &git()).unwrap().unseen, None);
+    }
+
+    /// Makes a link to a folder at `at`.
+    fn link(at: &Path, to: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, at).unwrap();
+        #[cfg(windows)]
+        {
+            let made = Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([at, to])
+                .stdout(Stdio::null())
+                .status();
+            assert!(made.unwrap().success());
+        }
+    }
+
+    #[test]
+    fn what_git_does_not_go_into_is_no_reason_to_refuse_the_files() {
+        let temp = Temp::new("into");
+        let dir = repo(&temp, "p");
+        commit(&dir, ".gitignore", "cikti/\nyol\n");
+        let unseen = || look(&dir, &git()).unwrap().unseen;
+        let far = temp.at("uzak");
+        // In another repository, and in a folder that is passed over.
+        let inner = dir.join("ic");
+        fs::create_dir_all(inner.join("alt/s")).unwrap();
+        does(&inner, &["init", "-q", "-b", "ana"]);
+        link(&inner.join("bag"), &far);
+        fs::create_dir_all(dir.join("cikti/x")).unwrap();
+        link(&dir.join("cikti/x/bag"), &far);
+        fs::write(inner.join("alt/s/.git"), "gitdir: //host/share/x\n").unwrap();
+        assert_eq!(unseen(), None);
+        // Git goes into the other one for a file of this one, or when it is no whole repository.
+        lists(&dir, "ic/alt/s");
+        assert_eq!(unseen(), Some(NESTED));
+        lists(&dir, "baska");
+        assert_eq!(unseen(), None);
+        let head = inner.join(".git/HEAD");
+        let before = fs::read(&head).unwrap();
+        fs::write(&head, "x\n").unwrap();
+        assert_eq!(unseen(), Some(NESTED));
+        fs::write(&head, before).unwrap();
+        assert_eq!(unseen(), None);
+
+        // A link of its own that is passed over, until what is behind it leads elsewhere.
+        link(&dir.join("yol"), &far);
+        assert_eq!(unseen(), None);
+        fs::write(far.join(".git"), "gitdir: //host/share/x\n").unwrap();
+        assert_eq!(unseen(), Some(NESTED));
+        fs::remove_file(far.join(".git")).unwrap();
+        fs::write(dir.join(".gitignore"), "cikti/\n").unwrap();
+        assert_eq!(unseen(), Some(NESTED), "not passed over");
+    }
+
+    #[test]
+    fn a_name_git_does_not_take_leaves_the_others_answered() {
+        let temp = Temp::new("answer");
+        let dir = repo(&temp, "p");
+        commit(&dir, ".gitignore", "build/\ntarget/\n");
+        for name in ["build", "target", "ic", "src"] {
+            fs::create_dir_all(dir.join(name)).unwrap();
+        }
+        lists(&dir, "ic");
+        let git = git();
+        let search = Search {
+            git: &git,
+            left: 9,
+            until: Instant::now() + Duration::from_secs(60),
+            safe: Vec::new(),
+        };
+        let names = ["./build", "./ic/target", "./src", "./target"].map(str::to_owned);
+        assert!(!plain(
+            &dir,
+            &["check-ignore", "--", "./build", "./ic/target"]
+        ));
+        assert_eq!(search.passed(&dir, &[], &names), ["./build", "./target"]);
     }
 
     #[test]

@@ -1911,9 +1911,16 @@ fn stand(ask: resume::Ask, text: &str, back: document::Back, called: bool) {
         });
         s.ticket
     });
-    shown(command::later(ticket, move || {
-        resume::run(&ask, ticket, called, &stop)
-    }));
+    let sure = ask.sure();
+    let outcome = command::later(ticket, move || resume::run(&ask, ticket, called, &stop));
+    if matches!(outcome, Outcome::Failed(_))
+        && !sure
+        && let Some(asked) = with(|s| s.resuming.take())
+    {
+        // Too busy to look for a project, so it is taken for what it most likely is.
+        return pass_on(&asked);
+    }
+    shown(outcome);
 }
 
 /// Shows what [`stand`] found out for `ticket`, or passes its sentence on; `false` when there is
@@ -1927,14 +1934,21 @@ fn stood(ticket: u64, line: &str) -> bool {
     let Some(standing) = standing.filter(|_| with(|s| s.ticket) == ticket) else {
         return true;
     };
-    match (note, standing.back) {
-        (resume::Note::Dropped, _) => {}
+    match note {
+        resume::Note::Dropped => {}
         // Only the short of it is said; nothing of it is kept or handed to a model.
-        (resume::Note::Aloud(aloud), _) => small::show_more(NyxState::Happy, line, &aloud),
-        (resume::Note::Pass, document::Back::Heard(by)) => others(&standing.text, by),
-        (resume::Note::Pass, _) => back_to_talk(&standing.text),
+        resume::Note::Aloud(aloud) => small::show_more(NyxState::Happy, line, &aloud),
+        resume::Note::Pass => pass_on(&standing),
     }
     true
+}
+
+/// Takes the sentence of `asked` for one that is about no project.
+fn pass_on(asked: &Resuming) {
+    match asked.back {
+        document::Back::Heard(by) => others(&asked.text, by),
+        _ => back_to_talk(&asked.text),
+    }
 }
 
 /// [`take`] for a sentence that asks for no translation and no file's text.
@@ -7540,6 +7554,13 @@ pub(crate) mod tests {
             assert!(in_window(text), "{text}");
             finish(with(|s| s.ticket), Err(NEEDS_NAME.into()));
             assert_eq!(last_line(), NEEDS_NAME, "{text}");
+            // With no thread free to look for one it is no project either.
+            talking("Oradaydık.");
+            gate::held();
+            crate::journal::tests::BUSY.set(true);
+            respond(text, Trigger::Wake);
+            crate::journal::tests::BUSY.set(false);
+            assert_eq!(talk::tests::run_jobs(), 1, "{text}");
         }
         gate::held();
         reset();

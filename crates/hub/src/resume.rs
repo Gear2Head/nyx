@@ -566,8 +566,7 @@ pub(crate) mod tests {
         assert_eq!(run(&Ask::Last, 987_654, true, &stop), Ok(String::new()));
         assert_eq!(note(987_654), Some(Note::Dropped));
         assert_eq!(note(987_654), None, "once");
-        let newer = || Some((987_656, Note::Pass));
-        *NOTE.lock().unwrap() = newer();
+        *NOTE.lock().unwrap() = Some((987_656, Note::Pass));
         assert_eq!(run(&Ask::Last, 987_655, true, &stop), Ok(String::new()));
         assert_eq!(note(987_656), Some(Note::Pass), "a newer one's is kept");
     }
