@@ -8,9 +8,9 @@ use windows::Win32::Foundation::{E_NOINTERFACE, HANDLE, PROPERTYKEY, WAIT_OBJECT
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_UNSUPPORTED_FORMAT, AUDCLNT_SHAREMODE_SHARED,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDIO_EFFECT, AUDIO_EFFECT_STATE_ON, AUDIO_STREAM_CATEGORY,
-    AudioCategory_Communications, AudioCategory_Speech, AudioClientProperties, DEVICE_STATE,
-    EDataFlow, ERole, IAcousticEchoCancellationControl, IAudioCaptureClient, IAudioClient,
-    IAudioClient2, IAudioEffectsManager, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient,
+    AudioCategory_Speech, AudioClientProperties, DEVICE_STATE, EDataFlow, ERole,
+    IAcousticEchoCancellationControl, IAudioCaptureClient, IAudioClient, IAudioClient2,
+    IAudioEffectsManager, IMMDevice, IMMDeviceEnumerator, IMMNotificationClient,
     IMMNotificationClient_Impl, MMDeviceEnumerator, WAVE_FORMAT_PCM, WAVEFORMATEX,
     WAVEFORMATEXTENSIBLE, eCapture, eConsole, eRender,
 };
@@ -33,9 +33,9 @@ const BUFFER_DURATION: i64 = 2_000_000;
 const RETRY: Duration = Duration::from_secs(2);
 /// How often Windows is asked whether it still cancels the echo.
 const ECHO_LOOK: Duration = Duration::from_secs(5);
-/// The kinds of stream Windows may cancel the echo of, in the order they are tried. Speech goes
-/// first: opening a communications stream has Windows turn all other programs down.
-const ECHO_KINDS: [AUDIO_STREAM_CATEGORY; 2] = [AudioCategory_Speech, AudioCategory_Communications];
+/// The kind of stream Windows is asked to cancel the echo of. Never a communications one: Windows
+/// turns all other programs down while one is open, and the microphone always is.
+const ECHO_KIND: AUDIO_STREAM_CATEGORY = AudioCategory_Speech;
 
 /// Whether the microphone is to be opened with Windows' echo cancellation.
 static WANTED: AtomicBool = AtomicBool::new(false);
@@ -49,8 +49,6 @@ pub enum Echo {
     Off,
     /// Windows says that it cancels it.
     Active,
-    /// Active on a communications stream, for which Windows turns other programs down.
-    Ducking,
     /// Neither the driver nor Windows offers it; the microphone is open as without it.
     Unsupported,
 }
@@ -64,8 +62,7 @@ pub fn cancel_echo(on: bool) {
 pub fn echo() -> Echo {
     match ECHO.load(Ordering::Relaxed) {
         1 => Echo::Active,
-        2 => Echo::Ducking,
-        3 => Echo::Unsupported,
+        2 => Echo::Unsupported,
         _ => Echo::Off,
     }
 }
@@ -75,8 +72,7 @@ fn set_echo(echo: Echo) -> bool {
     let value = match echo {
         Echo::Off => 0,
         Echo::Active => 1,
-        Echo::Ducking => 2,
-        Echo::Unsupported => 3,
+        Echo::Unsupported => 2,
     };
     ECHO.swap(value, Ordering::Relaxed) != value
 }
@@ -207,8 +203,10 @@ fn echo_free(devices: &Devices, client: &IAudioClient) -> Option<IAudioEffectsMa
                 .GetDefaultAudioEndpoint(eRender, eConsole)
             && let Ok(id) = speakers.GetId()
         {
-            let _ = control.SetEchoCancellationRenderEndpoint(PCWSTR(id.0));
+            let set = control.SetEchoCancellationRenderEndpoint(PCWSTR(id.0));
             CoTaskMemFree(Some(id.0.cast()));
+            // Else the echo of other speakers might be what is cancelled.
+            set.ok()?;
         }
         let manager: IAudioEffectsManager = client.GetService().ok()?;
         let off = effects(&manager).ok()?.into_iter().any(|effect| {
@@ -227,6 +225,12 @@ fn echo_free(devices: &Devices, client: &IAudioClient) -> Option<IAudioEffectsMa
     }
 }
 
+/// Whether other speakers have the microphone opened anew: only as what the echo comes from, so not
+/// where Windows does not cancel it. `Off` is a microphone just being opened.
+fn follows_speakers(wanted: bool, echo: Echo) -> bool {
+    wanted && echo != Echo::Unsupported
+}
+
 #[implement(IMMNotificationClient)]
 struct Listener(Arc<Signal>);
 
@@ -241,8 +245,7 @@ impl IMMNotificationClient_Impl for Listener_Impl {
         Ok(())
     }
     fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, _: &PCWSTR) -> Result<()> {
-        // The speakers matter only as what the echo comes from.
-        let speakers = flow == eRender && WANTED.load(Ordering::Relaxed);
+        let speakers = flow == eRender && follows_speakers(WANTED.load(Ordering::Relaxed), echo());
         if (flow == eCapture || speakers) && role == eConsole {
             self.0.set();
         }
@@ -253,8 +256,8 @@ impl IMMNotificationClient_Impl for Listener_Impl {
     }
 }
 
-/// Device enumerator that sets `changed` whenever the default microphone changes, or the speakers whose echo is cancelled, for
-/// as long as it lives.
+/// Device enumerator that sets `changed` whenever the default microphone changes, or the speakers
+/// whose echo is cancelled, for as long as it lives.
 struct Devices {
     enumerator: IMMDeviceEnumerator,
     listener: IMMNotificationClient,
@@ -308,14 +311,10 @@ impl Microphone {
                 .GetDefaultAudioEndpoint(eCapture, eConsole)?
         };
         // One that cannot be opened so is no error: the plain one tells what is wrong, if anything.
-        let echo_free = wanted.then(|| {
-            ECHO_KINDS
-                .iter()
-                .find_map(|&kind| Self::on(devices, &device, Some(kind)).ok())
-        });
+        let echo_free = wanted.then(|| Self::on(devices, &device, true).ok());
         let mut microphone = match echo_free.flatten() {
             Some(microphone) => microphone,
-            None => Self::on(devices, &device, None)?,
+            None => Self::on(devices, &device, false)?,
         };
         microphone.wanted = wanted;
         if wanted && microphone.effects.is_none() {
@@ -324,21 +323,17 @@ impl Microphone {
         Ok(microphone)
     }
 
-    /// Opens `device`, as a stream of `kind` only if Windows cancels the echo of it.
-    fn on(
-        devices: &Devices,
-        device: &IMMDevice,
-        kind: Option<AUDIO_STREAM_CATEGORY>,
-    ) -> Result<Self> {
+    /// Opens `device`; with `cancel` only if Windows cancels the echo.
+    fn on(devices: &Devices, device: &IMMDevice, cancel: bool) -> Result<Self> {
         let ready = Signal::new()?;
         unsafe {
             let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
-            if let Some(kind) = kind {
+            if cancel {
                 client
                     .cast::<IAudioClient2>()?
                     .SetClientProperties(&AudioClientProperties {
                         cbSize: size_of::<AudioClientProperties>() as u32,
-                        eCategory: kind,
+                        eCategory: ECHO_KIND,
                         ..Default::default()
                     })?;
             }
@@ -352,9 +347,10 @@ impl Microphone {
                 mix.0,
                 None,
             )?;
-            let effects = match kind {
-                Some(_) => Some(echo_free(devices, &client).ok_or(E_NOINTERFACE)?),
-                None => None,
+            let effects = if cancel {
+                Some(echo_free(devices, &client).ok_or(E_NOINTERFACE)?)
+            } else {
+                None
             };
             client.SetEventHandle(ready.handle())?;
             let packets = client.GetService()?;
@@ -365,11 +361,7 @@ impl Microphone {
                 ready,
                 resampler: Resampler::new(format),
                 wanted: false,
-                echo: match kind {
-                    None => Echo::Off,
-                    Some(kind) if kind == AudioCategory_Communications => Echo::Ducking,
-                    Some(_) => Echo::Active,
-                },
+                echo: if cancel { Echo::Active } else { Echo::Off },
                 effects,
                 looked: Instant::now(),
             })
@@ -536,9 +528,23 @@ mod tests {
     }
 
     #[test]
+    fn no_stream_that_turns_other_programs_down_is_opened() {
+        use windows::Win32::Media::Audio::AudioCategory_Communications;
+        assert_ne!(ECHO_KIND, AudioCategory_Communications);
+    }
+
+    #[test]
+    fn other_speakers_matter_only_where_their_echo_is_cancelled() {
+        assert!(follows_speakers(true, Echo::Active));
+        assert!(follows_speakers(true, Echo::Off), "it is being opened");
+        assert!(!follows_speakers(true, Echo::Unsupported));
+        assert!(!follows_speakers(false, Echo::Off));
+    }
+
+    #[test]
     fn what_came_of_it_is_news_once_and_gone_with_the_microphone() {
         assert_eq!(echo(), Echo::Off);
-        for state in [Echo::Active, Echo::Ducking, Echo::Unsupported] {
+        for state in [Echo::Active, Echo::Unsupported] {
             let _shut = Shut;
             assert!(set_echo(state));
             assert!(!set_echo(state));

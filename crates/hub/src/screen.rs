@@ -238,6 +238,8 @@ struct State {
     /// What the running task last said, and since when the pill shows nothing in its place.
     line: String,
     empty: Option<Instant>,
+    /// The request the task is of, as [`voice::why`] counts them.
+    request: u64,
 }
 
 thread_local! {
@@ -445,6 +447,7 @@ pub fn heard(text: &str, wake: bool) -> bool {
         }
         // "Kapan" ends the task and the model at once; the other stop words let it stop itself.
         Now::Running if opens_with_stop(text) && nyx_intent::fold(text) != "kapan" => {
+            of_this_request();
             stop();
             return true;
         }
@@ -466,9 +469,15 @@ pub fn heard(text: &str, wake: bool) -> bool {
     true
 }
 
+/// The task goes on or ends as the last request wants it, so its end is that one's result.
+fn of_this_request() {
+    with(|s| s.request = voice::why::current());
+}
+
 /// Takes `text`, typed for the screen agent, as [`heard`] would after "ekranda".
 pub fn typed(text: &str) {
     if running() && opens_with_stop(text) {
+        of_this_request();
         return stop();
     }
     if asked().is_some() {
@@ -527,6 +536,7 @@ fn start(goal: &str, look: bool) {
     if !look {
         crate::journal::other();
     }
+    of_this_request();
     ticking();
     let line = if look {
         "Ekrana bakıyorum…"
@@ -543,6 +553,7 @@ fn redirect(goal: &str) {
     if !send(&line) {
         return gone("Ekran ajanına ulaşılamadı.");
     }
+    of_this_request();
     tell(format!("İletiliyor: {goal}"), true);
 }
 
@@ -565,11 +576,11 @@ fn goes_on(line: String) {
 /// Shows how the task ended, after a result still being told or waiting, which would cut it or be
 /// cut by it.
 fn ended(state: NyxState, line: &str) {
+    voice::why::over(with(|s| s.request), state, line);
     if voice::telling() || voice::holding() {
-        voice::why::answered(state, Some(line));
         voice::timed_result(state, line.to_owned());
     } else {
-        voice::show(state, line, true);
+        voice::why::aside(|| voice::show(state, line, true));
     }
 }
 
@@ -1507,6 +1518,35 @@ mod tests {
         assert_eq!(voice::tests::shown(), ["", "Bitti. Sonra."]);
         voice::show(NyxState::Idle, "", false);
         reset();
+    }
+
+    #[test]
+    fn a_task_s_failure_is_its_own_whatever_was_asked_meanwhile() {
+        use voice::why::{self, Why};
+        let fails = |before: Why| {
+            reset();
+            voice::tests::reset();
+            why::begin();
+            of_this_request();
+            with(|s| s.stage = Stage::Running { stopping: None });
+            why::begin();
+            why::note(before);
+            on_event(Event::End {
+                ok: false,
+                text: "Düğmeyi bulamadım.".into(),
+            });
+            voice::show(NyxState::Idle, "", false);
+            voice::tests::shown();
+            voice::typed("neden yapmadın", false).unwrap();
+            let said = voice::tests::shown().concat();
+            voice::show(NyxState::Idle, "", false);
+            reset();
+            said
+        };
+        // The newer one is done: the task's failure is not lost.
+        assert_eq!(fails(Why::Done), "Çünkü olmadı: Düğmeyi bulamadım.");
+        // It is still under way: the failure is not its reason.
+        assert!(fails(Why::Open).contains("henüz bilmiyorum"));
     }
 
     #[test]

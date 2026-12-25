@@ -2,7 +2,7 @@
 //! here; only the latest is kept, in memory alone, and never the words of the request. Only what the
 //! user says or types asks for it, so no routine, timer, model or page can.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use super::*;
 
@@ -74,11 +74,29 @@ impl Why {
 
 thread_local! {
     static LAST: RefCell<Why> = const { RefCell::new(Why::None) };
+    /// How many requests there were, to tell whether one is still the last.
+    static COUNT: Cell<u64> = const { Cell::new(0) };
 }
 
 /// A new request of the user: what became of the one before no longer counts.
 pub(crate) fn begin() {
     LAST.set(Why::Open);
+    COUNT.set(COUNT.get() + 1);
+}
+
+/// The number of the last request, for [`over`].
+pub(crate) fn current() -> u64 {
+    COUNT.get()
+}
+
+/// The request numbered `asked` came to an end that took its time: with another one since, only a
+/// failure of it is news.
+pub(crate) fn over(asked: u64, state: NyxState, line: &str) {
+    if asked == current() {
+        answered(state, Some(line));
+    } else if state == NyxState::Error {
+        late(told(line));
+    }
 }
 
 /// Notes the reason where it is decided.
@@ -96,7 +114,7 @@ pub(super) fn or(why: Why) {
 }
 
 /// [`note`] for what was asked earlier and failed only now, unless a newer request is under way.
-pub(super) fn late(why: Why) {
+pub(crate) fn late(why: Why) {
     LAST.with_borrow_mut(|last| {
         if *last != Why::Open {
             *last = why;
@@ -138,7 +156,7 @@ fn opens(text: &str) -> bool {
 }
 
 /// An answer goes on show; `line` is `None` when it may be kept nowhere.
-pub(crate) fn answered(state: NyxState, line: Option<&str>) {
+pub(super) fn answered(state: NyxState, line: Option<&str>) {
     match (state, line) {
         (NyxState::Happy, _) => or(Why::Done),
         (NyxState::Error, None) => or(Why::Private),
@@ -443,6 +461,45 @@ mod tests {
         assert_eq!(why(), "Çünkü olmadı: Ağ yok.");
         run_timed("zırtapoz bıldırcın");
         assert_eq!(why(), Why::Unclear.line(), "without its words");
+    }
+
+    #[test]
+    fn an_answer_that_broke_off_is_no_success() {
+        fresh();
+        begin();
+        with(|s| {
+            s.ticket = 7;
+            s.guess = Some((7, String::new(), "bana bir masal anlat".into()));
+        });
+        talked(7, Said::Sentence("Bir varmış.".into()));
+        talked(7, Said::Failed("model kapandı".into()));
+        assert_eq!(why(), Why::Helper.line());
+    }
+
+    #[test]
+    fn the_question_is_no_answer_of_the_welcome() {
+        fresh();
+        note(Why::Refused);
+        welcome::begin();
+        assert!(welcome::waits());
+        // Heard by the open question without her name, a TV may have said it.
+        shown();
+        follow_up("neden yapmadın");
+        assert_eq!(shown().pop().as_deref(), Some(NEEDS_NAME));
+        assert_eq!(why(), Why::Refused.line());
+        with(|s| s.typed = false);
+        shown();
+        welcome::listen();
+        follow_up("Nyx neden yapmadın");
+        assert_eq!(shown().pop(), Some(Why::Refused.line()));
+        shown();
+        assert!(welcome::typed("neden yapmadın"));
+        assert_eq!(shown().pop(), Some(Why::Refused.line()));
+        assert_eq!(welcome::heard_lines(), 0, "nothing of it is an answer");
+        // Nor is an answer a request.
+        assert!(welcome::typed("Deniz"));
+        assert_eq!(why(), Why::Refused.line());
+        welcome::closed();
     }
 
     #[test]

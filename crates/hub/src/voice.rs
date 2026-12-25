@@ -45,6 +45,7 @@ pub(crate) mod why;
 // What is said without the wake word or not yet to its end.
 pub(crate) mod more;
 mod pause;
+pub(crate) mod welcome;
 
 /// How long an answer or a failure stays in the pill at least; a long one stays until it was read.
 const SHOW: Duration = Duration::from_secs(3);
@@ -417,9 +418,12 @@ pub fn start(prefs: PathBuf) {
         song_told,
         follow_up,
         echo,
+        welcomed,
+        unread,
         ..
     } = HubPrefs::load(&prefs);
     nyx_voice::cancel_echo(echo);
+    welcome::set_due(!welcomed && unread.is_none());
     song::start(song, song_told);
     more::start(follow_up);
     routines::set(routines);
@@ -770,11 +774,6 @@ fn echo_line(running: bool, echo: nyx_voice::Echo) -> &'static str {
         _ if !running => "Şu an çalışmıyor: sesli komut açık ve hazır değil.",
         Echo::Off => "Şu an çalışmıyor: mikrofon henüz açılmadı.",
         Echo::Active => "Çalışıyor: Windows yankı gidermenin açık olduğunu bildiriyor.",
-        Echo::Ducking => {
-            "Çalışıyor: Windows yankı gidermenin açık olduğunu bildiriyor. Mikrofon arama gibi \
-açıldığı için Windows diğer sesleri kısabilir; istemezsen Windows'ta Ses > İletişim sekmesinde \
-\"Hiçbir şey yapma\"yı seç."
-        }
         Echo::Unsupported => {
             "Çalışmıyor: mikrofonun sürücüsü ya da bu Windows sürümü sunmuyor. Nyx eskisi gibi \
 dinliyor."
@@ -1676,20 +1675,25 @@ fn wake(echo: bool) {
 /// Runs what was said and shows the answer. A sentence the wake word brought that nothing maps
 /// was most likely talk to someone else, so it is dropped quietly instead of answered.
 fn respond(text: &str, by: Trigger) {
-    if !small::heard(text) && !why::heard(text) {
+    if why::heard(text) {
+        return;
+    }
+    // "Daha yavaş konuş" tells the welcome how she should be.
+    let answers = welcome::waits() && !small::repeats_question(text);
+    if answers || !small::heard(text) {
         take(text, by, false);
     }
 }
 
 /// [`respond`], also for what was heard after her answer in a talk (`chat`), with no wake word.
 fn take(text: &str, by: Trigger, chat: bool) {
-    why::begin();
     // A new sentence ends any question still open, and the answer to the one before.
     end_dialog();
     talk::cancel();
     let text = text.trim();
     // Only punctuation or noise marks is nothing to repeat back.
     if !text.chars().any(char::is_alphanumeric) {
+        why::begin();
         return match by {
             Trigger::Wake => show(NyxState::Idle, "", false),
             _ => show(NyxState::Error, "Seni duyamadım.", true),
@@ -1697,11 +1701,18 @@ fn take(text: &str, by: Trigger, chat: bool) {
     }
     // The user's own words, before any routine, rule or model sees them.
     if crate::dictation::wanted(text) {
+        why::begin();
         if let Err(why) = crate::bar::dictation() {
             show(NyxState::Error, why, true);
         }
         return;
     }
+    // Before anything of it is logged or kept: an answer to the welcome is not yet agreed to. It
+    // asks for nothing either.
+    if why::aside(|| welcome::take(text)) {
+        return;
+    }
+    why::begin();
     // A real sentence ends a task of several steps and a routine; noise does not.
     crate::plan::cancel();
     routines::stop();
@@ -2012,7 +2023,7 @@ fn upon(order: crate::wait::Order, text: &str, by: Trigger) {
         if with(|s| s.ticket) != ticket {
             return match result {
                 Some(Ok(line)) => timed_result(NyxState::Happy, line),
-                Some(Err(why)) => timed_result(NyxState::Error, why),
+                Some(Err(why)) => timed_failure(why),
                 None => {}
             };
         }
@@ -2208,15 +2219,19 @@ fn talk_about(text: &str, ticket: u64) {
     show(NyxState::Thinking, "Düşünüyorum…", false);
     with(|s| s.saying.clear());
     let said = text.to_owned();
-    memory::with_notes(text, move |notes| {
+    memory::with_profile(text, move |profile, notes| {
         // A newer sentence or a cancel meanwhile leaves this one unanswered.
         if with(|s| s.ticket != ticket) {
             return;
         }
         // Read before a "Hepsini sil", they are not shown after it.
-        let notes = if wiped() { Vec::new() } else { notes };
+        let (profile, notes) = if wiped() {
+            Default::default()
+        } else {
+            (profile, notes)
+        };
         let gpu = !island::covered_now() && !game_playing();
-        if !talk::ask(&said, notes, gpu, ticket) {
+        if !talk::ask(&said, profile, notes, gpu, ticket) {
             talked(ticket, Said::Failed("başlatılamadı".into()));
         }
     });
@@ -2225,6 +2240,9 @@ fn talk_about(text: &str, ticket: u64) {
 /// What the model that talks made of the sentence of `ticket`: her answer sentence by sentence and
 /// then as a whole, a command, a question for the cloud, or why there is none of it.
 pub(crate) fn talked(ticket: u64, said: Said) {
+    if welcome::talked(ticket, &said) {
+        return;
+    }
     if matches!(said, Said::Loading | Said::Sentence(_)) {
         let waits = |s: &mut Speech| s.guess.as_ref().is_some_and(|(asked, ..)| *asked == ticket);
         if !with(|s| s.ticket == ticket && waits(s)) {
@@ -2259,7 +2277,8 @@ pub(crate) fn talked(ticket: u64, said: Said) {
         end_dialog();
     }
     match said {
-        Said::Loading | Said::Sentence(_) => {}
+        // The welcome's own, taken above; one that comes late says nothing.
+        Said::Loading | Said::Sentence(_) | Said::Extracted(_) => {}
         Said::Done(answer) => {
             keep_meant(&text, &why);
             log_talk(&text, Tier::Qwen);
@@ -2356,6 +2375,8 @@ pub(crate) fn talked(ticket: u64, said: Said) {
             log_talk(&text, Tier::Qwen);
             keep(Role::Nyx, &so_far);
             put(NyxState::Happy, &so_far, true);
+            // The first of it was noted as done.
+            why::note(why::Why::Helper);
         }
     }
 }
@@ -2469,7 +2490,7 @@ pub(crate) fn listen_after(greeting: &str) {
 /// What was heard after her answer in a talk, without the wake word: a closing ends it without a
 /// word, and what is not for her is neither answered, kept nor logged.
 fn go_on(text: &str) {
-    if small::in_talk(text) || why::overheard(text) {
+    if why::overheard(text) || !welcome::waits() && small::in_talk(text) {
         return;
     }
     end_dialog();
@@ -2645,7 +2666,7 @@ fn ended(ticket: u64, result: Result<String, String>) {
         if let Err(why) = result
             && with(|s| s.cut.contains(&ticket))
         {
-            timed_result(NyxState::Error, told.map_or(why, |(_, line)| line));
+            timed_failure(told.map_or(why, |(_, line)| line));
         }
         return;
     }
@@ -3299,7 +3320,7 @@ pub fn planned(ticket: u64, end: nyx_agent::End) {
                 nyx_agent::End::Done(line) | nyx_agent::End::Ask(line) => {
                     timed_result(NyxState::Happy, line);
                 }
-                nyx_agent::End::Failed(why) => timed_result(NyxState::Error, why),
+                nyx_agent::End::Failed(why) => timed_failure(why),
                 nyx_agent::End::Cancelled => {}
             }
         }
@@ -3808,6 +3829,9 @@ fn orders(text: &str) -> bool {
 /// The words heard after a question: a cancel word or nothing ends it; anything else is joined to
 /// the sentence and the cloud asked again.
 fn follow_up(text: &str) {
+    if with(|s| s.dialog.as_ref().is_some_and(|d| d.said == welcome::ASKED)) {
+        return welcome::heard(text);
+    }
     if with(|s| s.dialog.as_ref().is_some_and(|d| d.chat)) {
         return go_on(text);
     }
@@ -4088,7 +4112,17 @@ pub(crate) fn run_timed(said: &str) {
 
 /// What was asked earlier failed only now: that is what a "neden yapmadın" is about from now on.
 pub(crate) fn timed_failure(line: String) {
-    why::late(why::told(&line));
+    why::late(if small::keeps(&line) {
+        why::told(&line)
+    } else {
+        why::Why::Private
+    });
+    timed_result(NyxState::Error, line);
+}
+
+/// [`timed_failure`] for a `line` that quotes the request: only `reason` is kept of it.
+pub(crate) fn quoted_failure(reason: &str, line: String) {
+    why::late(why::told(reason));
     timed_result(NyxState::Error, line);
 }
 
@@ -4736,10 +4770,10 @@ pub(crate) mod tests {
             (true, Echo::Off, false),
             (true, Echo::Unsupported, false),
             (true, Echo::Active, true),
-            (true, Echo::Ducking, true),
         ] {
             let line = echo_line(running, echo);
             assert_eq!(line.starts_with("Çalışıyor"), works, "{line}");
+            assert!(!line.contains("kısabilir"), "{line}");
         }
         with(|s| *s = Speech::default());
         assert_eq!(echo_status(), "", "off, there is nothing to tell");

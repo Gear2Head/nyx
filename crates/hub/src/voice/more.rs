@@ -247,7 +247,14 @@ pub(super) fn listen_on(ticket: u64) {
             && s.more.turns < MOST
             && step.is_some_and(|step| step.ticket == ticket)
     });
-    if !wanted || holding() || kubra_waits() || approving() || song::searching() {
+    // An answer of the welcome would be dropped as the room's.
+    if !wanted
+        || welcome::active()
+        || holding()
+        || kubra_waits()
+        || approving()
+        || song::searching()
+    {
         return;
     }
     with(|s| {

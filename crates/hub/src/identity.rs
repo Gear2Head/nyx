@@ -403,14 +403,14 @@ pub(crate) fn admits(text: &str, answer: bool) -> bool {
     false
 }
 
-/// Turns `text` away with `how` and notes `why`, for the owner to ask about. That question itself,
-/// turned away, leaves what it asks about as it was.
+/// Turns `text` away with `how` and notes `why`, for the owner to ask about, unless a request of the
+/// owner is still under way. That question itself, turned away, leaves what it asks about as it was.
 fn deny(text: &str, why: Why, how: impl FnOnce()) {
     if why::asked(text) {
         return why::aside(how);
     }
-    why::note(why);
-    how();
+    why::aside(how);
+    why::late(why);
 }
 
 /// Audio and a look nobody will judge are not held.
@@ -1318,5 +1318,9 @@ pub(crate) mod tests {
         why::note(Why::Refused);
         deny("neden yapmadın", Why::Voice, refuse);
         assert!(line().contains("güvenli"));
+        // The owner's own is still under way: who else spoke is no reason for it.
+        why::begin();
+        deny("wifi'yi kapat", Why::Voice, refuse);
+        assert!(line().contains("henüz bilmiyorum"));
     }
 }

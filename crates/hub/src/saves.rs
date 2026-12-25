@@ -209,7 +209,7 @@ fn away(
             if let Err(why) = work() {
                 // Fails only while the app quits.
                 let _ = slint::invoke_from_event_loop(move || {
-                    voice::timed_result(NyxState::Error, why);
+                    voice::timed_failure(why);
                 });
             }
         })

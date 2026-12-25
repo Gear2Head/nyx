@@ -591,6 +591,11 @@ pub(super) fn remark(state: NyxState, line: &str) -> String {
     line.to_owned()
 }
 
+/// Whether `text` only asks to hear her last words again.
+pub(super) fn repeats_question(text: &str) -> bool {
+    asked(text) == Some(Ask::Repeat)
+}
+
 /// Takes `text`, heard as the answer to an open question of hers. A wish to hear that question
 /// again, or at another tempo, leaves it open; any other of these is a new sentence.
 pub(super) fn again(text: &str) -> bool {
