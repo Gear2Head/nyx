@@ -210,7 +210,7 @@ component ChoiceList inherits Rectangle {
         y: 14px;
         width: root.width;
         height: 52px;
-        viewport-height: max(self.height, root.choices.length * 17px);
+        content-height: max(self.height, root.choices.length * 17px);
         for choice[i] in root.choices: Rectangle {
             x: 0;
             y: i * 17px;

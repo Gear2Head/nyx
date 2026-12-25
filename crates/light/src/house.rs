@@ -185,7 +185,9 @@ fn enlarged(small: &[[f32; 4]]) -> Image {
     let across: Vec<_> = (0..WIDE * LARGER).map(|x| spot(x, WIDE)).collect();
     for (y, line) in large
         .make_mut_slice()
-        .chunks_exact_mut(WIDE * LARGER)
+        .as_chunks_mut::<{ WIDE * LARGER }>()
+        .0
+        .iter_mut()
         .enumerate()
     {
         let (top, bottom, down) = spot(y, HIGH);
