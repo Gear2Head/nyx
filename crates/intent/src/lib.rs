@@ -18,6 +18,12 @@ pub use sound::{Repair, Voiced};
 pub use text::{fold, key, normalize};
 pub use unfinished::unfinished;
 
+/// Whether the word of key `next` makes a "-ma" word before it a name and no "don't": "oynatma
+/// listesi", "uyutma modu", "arama yap".
+pub fn names_with(next: &str) -> bool {
+    next.starts_with("list") || ["mod", "yap", "et"].contains(&next)
+}
+
 /// Whether the last word of `input` is a name with something other than a case ending glued to it
 /// ("Spotify'açi"): it hides its verb, so naming the thing is no order to open it.
 pub fn glued(input: &str) -> bool {
@@ -853,9 +859,7 @@ impl Intents {
                     || last == Some(n) && text::refuses(folded)
                     || self.is_negative(&text::collapse(folded))
                         && must(n).is_none()
-                        && !keys_of.get(n + 1).is_some_and(|k| {
-                            k.starts_with("list") || ["mod", "yap", "et"].contains(&k.as_str())
-                        });
+                        && !keys_of.get(n + 1).is_some_and(|k| names_with(k));
                 Tok {
                     key: keys_of[n].clone(),
                     raw,
