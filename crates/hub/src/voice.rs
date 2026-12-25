@@ -35,10 +35,12 @@ use crate::{
     timer, weather,
 };
 
-pub(crate) mod more;
-mod pause;
 pub(crate) mod routines;
 pub(crate) mod song;
+
+// What is said without the wake word or not yet to its end.
+pub(crate) mod more;
+mod pause;
 
 /// How long an answer or a failure stays in the pill at least; a long one stays until it was read.
 const SHOW: Duration = Duration::from_secs(3);
@@ -1390,16 +1392,6 @@ pub(crate) fn typed(text: &str, screen: bool) -> Result<(), &'static str> {
 }
 
 impl Speech {
-    /// Asks the engine for one more listen, which waits `wait` for speech; `false` when it takes
-    /// none now.
-    fn hear_on(&self, wait: Duration) -> bool {
-        #[cfg(test)]
-        if tests::HEARS.get() {
-            return true;
-        }
-        self.engine == Engine::Running && self.voice.as_ref().is_some_and(|v| v.listen_for(wait))
-    }
-
     fn deaf(&self) -> Option<&'static str> {
         #[cfg(test)]
         if tests::HEARS.get() {

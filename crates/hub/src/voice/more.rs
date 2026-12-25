@@ -81,6 +81,18 @@ impl More {
     }
 }
 
+impl Speech {
+    /// Asks the engine for one more listen, which waits `wait` for speech; `false` when it takes
+    /// none now.
+    pub(super) fn hear_on(&self, wait: Duration) -> bool {
+        #[cfg(test)]
+        if super::tests::HEARS.get() {
+            return true;
+        }
+        self.engine == Engine::Running && self.voice.as_ref().is_some_and(|v| v.listen_for(wait))
+    }
+}
+
 /// The choice read at the start.
 pub(super) fn start(on: bool) {
     with(|s| s.more.on = on);
