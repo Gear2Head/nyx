@@ -1,4 +1,5 @@
-//! Small things said to Nyx about herself: "tekrar et", "daha yavaş konuş". They are looked for only in what the user
+//! Small things said to Nyx about herself: "tekrar et", "daha yavaş konuş",
+//! "ne kadar kaldı", "5 dakika ekle". They are looked for only in what the user
 //! says or types, so no routine, timer, model or page can bring one.
 
 use std::{
@@ -11,6 +12,22 @@ use super::*;
 /// How long what she said can be repeated; later nobody means it any more.
 const FRESH: Duration = Duration::from_secs(10 * 60);
 const NOTHING: &str = "Az önce bir şey söylemedim.";
+/// What every form of "zamanlayıcı" begins with.
+const TIMER: &str = "zamanlayici";
+/// The names of the timers in the order they end; no more wait at once.
+const NTH: [&str; timer::MAX_WAITING] = [
+    "birinci",
+    "ikinci",
+    "üçüncü",
+    "dördüncü",
+    "beşinci",
+    "altıncı",
+    "yedinci",
+    "sekizinci",
+];
+/// The most of them told at once.
+const TOLD: usize = 3;
+const NO_TIMER: &str = "Çalışan zamanlayıcı yok.";
 /// How far one "daha yavaş konuş" moves her tempo, in percent of the normal one.
 const STEP: i16 = 15;
 const PACED: &str = "Tamam, bundan sonra böyle konuşuyorum.";
@@ -21,6 +38,19 @@ const PRIVATE: &str = "Son söylediğim özeldi, aklımda tutmadım.";
 enum Ask {
     Repeat,
     Pace(Pace),
+    /// How long the timers still wait.
+    Left,
+    /// One of them is to wait so many seconds longer, or less.
+    Shift(i64, Which),
+}
+
+/// The timer meant, counted from the soonest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Which {
+    /// The one there is.
+    Only,
+    Nth(usize),
+    Last,
 }
 
 /// How fast she is to speak from now on.
@@ -98,6 +128,82 @@ fn asked(text: &str) -> Option<Ask> {
     repeats(&words)
         .then_some(Ask::Repeat)
         .or_else(|| pace(&words).map(Ask::Pace))
+        .or_else(|| left(&words).then_some(Ask::Left))
+        .or_else(|| shift(&words))
+}
+
+/// "Ne kadar kaldı", "zamanlayıcıda kaç dakika kaldı". Named, any other thing is not a timer: the
+/// days to a holiday and the battery have answers of their own.
+fn left(words: &[&str]) -> bool {
+    const TO: &[&str] = &[
+        "bitmesine",
+        "dolmasina",
+        "calmasina",
+        "daha",
+        "simdi",
+        "su",
+        "an",
+    ];
+    let timer = words.first().is_some_and(|w| w.starts_with(TIMER));
+    let rest: Vec<&str> = words
+        .iter()
+        .skip(usize::from(timer))
+        .filter(|w| !TO.contains(w))
+        .copied()
+        .collect();
+    match rest.as_slice() {
+        ["ne", "kadar", "kaldi"] => true,
+        ["ne", "kadar", "sure" | "zaman" | "vakit", "kaldi"] => true,
+        ["kac", "saniye" | "dakika" | "saat", "kaldi"] => true,
+        ["ne", "durumda"] | ["var", "mi"] => timer,
+        ["kac" | "hangi" | "bekleyen", one, "var"] | ["bekleyen", one, "var", "mi"] => {
+            one.starts_with(TIMER)
+        }
+        _ => false,
+    }
+}
+
+/// "5 dakika ekle", "ikinci zamanlayıcıdan yarım saat azalt". Every other word makes it something
+/// else, as a list takes "ekle" too.
+fn shift(words: &[&str]) -> Option<Ask> {
+    const UNITS: &[&str] = &["saniye", "sn", "dakika", "dk", "saat"];
+    const MORE: &[&str] = &["daha", "bir", "bi", "tane"];
+    let unit = words.iter().rposition(|w| UNITS.contains(w))?;
+    let (amount, end) = words.split_at(unit + 1);
+    // The amount is read as that of a delay.
+    let end = end.iter().filter(|w| !MORE.contains(w)).copied();
+    let said: Vec<&str> = amount.iter().copied().chain(["sonra"]).chain(end).collect();
+    let (seconds, rest) = timer::split(&said.join(" "))?;
+    let rest: Vec<&str> = rest.split(' ').collect();
+    let (which, verb) = match rest.as_slice() {
+        [verb] => (Which::Only, verb),
+        [one, verb] if one.starts_with(TIMER) || ["sureye", "sureyi", "sureden"].contains(one) => {
+            (Which::Only, verb)
+        }
+        [nth, one, verb] if one.starts_with(TIMER) => (which(nth)?, verb),
+        [nth, verb] => (which(nth)?, verb),
+        _ => return None,
+    };
+    let seconds = i64::try_from(seconds).ok()?;
+    let by = match *verb {
+        "ekle" | "ekler" | "eklesene" | "uzat" => seconds,
+        "azalt" | "cikar" | "eksilt" | "kisalt" => -seconds,
+        _ => return None,
+    };
+    Some(Ask::Shift(by, which))
+}
+
+/// "Birinci", "ikinciye", "sonuncuyu".
+fn which(word: &str) -> Option<Which> {
+    if word == "son" || word.starts_with("sonuncu") {
+        return Some(Which::Last);
+    }
+    if ["ilk", "ilkine", "ilkini", "ilkinden"].contains(&word) {
+        return Some(Which::Nth(0));
+    }
+    NTH.iter()
+        .position(|nth| word.starts_with(&nyx_intent::fold(nth)))
+        .map(Which::Nth)
 }
 
 /// "Daha yavaş söyle", "biraz hızlı konuşur musun", "normal hızda konuş"; it has to name speaking,
@@ -182,6 +288,10 @@ fn take(text: &str, chat: bool) -> bool {
     let Some(ask) = asked(meant) else {
         return false;
     };
+    // In a talk it is about what they talk of, unless a timer runs.
+    if chat && ask == Ask::Left && timer::waiting() == 0 {
+        return false;
+    }
     // As any other sentence it ends what is under way.
     end_dialog();
     talk::cancel();
@@ -196,6 +306,11 @@ fn take(text: &str, chat: bool) -> bool {
     });
     island::said(text);
     log_talk(meant, Tier::Rule);
+    // A TV may say it as well.
+    if chat && matches!(ask, Ask::Shift(..)) {
+        show(NyxState::Error, NEEDS_NAME, true);
+        return true;
+    }
     let line = answer(ask);
     if chat {
         listen_on(text, &line);
@@ -211,7 +326,77 @@ fn answer(ask: Ask) -> String {
             Ok(()) => repeat().unwrap_or_else(|| remark(NyxState::Happy, PACED)),
             Err(why) => remark(NyxState::Error, why),
         },
+        Ask::Left => tell(Ok(remaining(&timer::left()))),
+        Ask::Shift(by, which) => tell(moved(by, which)),
     }
+}
+
+fn tell(result: Result<String, String>) -> String {
+    let state = if result.is_ok() {
+        NyxState::Happy
+    } else {
+        NyxState::Error
+    };
+    let (Ok(line) | Err(line)) = result;
+    show(state, &line, true);
+    line
+}
+
+/// How long `all`, the soonest first, still wait.
+fn remaining(all: &[timer::Left]) -> String {
+    match all {
+        [] => NO_TIMER.to_owned(),
+        [one] => command::sentence(&format!("{} için {} kaldı", name(one), short(one.time))),
+        _ => format!("{} zamanlayıcı çalışıyor. {}", all.len(), list(all)),
+    }
+}
+
+/// "Birinci «ışığı kapat», 3 dakika. İkinci …"
+fn list(all: &[timer::Left]) -> String {
+    let mut lines: Vec<String> = NTH
+        .iter()
+        .zip(all.iter().take(TOLD))
+        .map(|(nth, one)| command::sentence(&format!("{nth} {}, {}", name(one), short(one.time))))
+        .collect();
+    if all.len() > TOLD {
+        lines.push(format!("{} tane daha var.", all.len() - TOLD));
+    }
+    lines.join(" ")
+}
+
+fn name(one: &timer::Left) -> String {
+    one.said
+        .as_ref()
+        .map_or_else(|| "özel bir komut".to_owned(), |said| format!("«{said}»"))
+}
+
+/// The time left as one says it: nobody counts the seconds of an hour.
+fn short(time: Duration) -> String {
+    match time.as_secs() {
+        0 => "birkaç saniye".to_owned(),
+        s @ 3600.. => timer::spoken(Duration::from_secs(s / 60 * 60)),
+        _ => timer::spoken(time),
+    }
+}
+
+/// Moves the timer `which` by `by` seconds.
+fn moved(by: i64, which: Which) -> Result<String, String> {
+    let all = timer::left();
+    let one = match (all.as_slice(), which) {
+        ([], _) => return Err(NO_TIMER.into()),
+        ([one], Which::Only) | ([.., one], Which::Last) => one,
+        (all, Which::Only) => {
+            return Err(format!(
+                "Hangisi? {} «Birinciye 5 dakika ekle» gibi söyle.",
+                list(all)
+            ));
+        }
+        (all, Which::Nth(n)) => all
+            .get(n)
+            .ok_or_else(|| format!("O kadar yok, {} zamanlayıcı çalışıyor.", all.len()))?,
+    };
+    let time = timer::shift(one.id, by)?;
+    Ok(format!("Tamam, {} için {} kaldı.", name(one), short(time)))
 }
 
 /// Changes her tempo, or says why it stays.
@@ -248,16 +433,21 @@ fn remark(state: NyxState, line: &str) -> String {
     line.to_owned()
 }
 
-/// Takes `text`, heard as the answer to an open question of hers, when it only wants to hear that
-/// question again, or at another tempo; it stays open.
+/// Takes `text`, heard as the answer to an open question of hers. A wish to hear that question
+/// again, or at another tempo, leaves it open; any other of these is a new sentence.
 pub(super) fn again(text: &str) -> bool {
-    // What is to be translated may be any words.
+    // What is to be translated or put on a list may be any words.
     if with(|s| s.translating.is_some()) {
         return false;
     }
+    let free = with(|s| s.agenda.as_ref().is_some_and(agenda::Question::free));
     let pace = match asked(text) {
         Some(Ask::Repeat) => None,
         Some(Ask::Pace(pace)) => Some(pace),
+        Some(_) if !free => {
+            with(|s| s.choice = None);
+            return heard(text);
+        }
         _ => return false,
     };
     let question = LAST.with_borrow(|last| {
@@ -521,6 +711,140 @@ mod tests {
         assert_eq!(say("daha yavaş konuş"), NO_VOICE);
         assert_eq!(tempo(), 100);
         crate::speech::set_enabled(true);
+        fresh();
+    }
+
+    #[test]
+    fn a_question_or_an_order_about_the_timers_is_understood() {
+        for text in [
+            "ne kadar kaldı",
+            "Ne kadar kaldı?",
+            "daha ne kadar kaldı",
+            "ne kadar süre kaldı",
+            "kaç dakika kaldı",
+            "zamanlayıcıda ne kadar kaldı",
+            "zamanlayıcının bitmesine ne kadar kaldı",
+            "zamanlayıcı ne durumda",
+            "kaç zamanlayıcı var",
+            "bekleyen zamanlayıcı var mı",
+        ] {
+            assert_eq!(asked(text), Some(Ask::Left), "{text}");
+            assert!(crate::calc::ask(text).is_none(), "{text}");
+        }
+        for (text, by, which) in [
+            ("5 dakika ekle", 300, Which::Only),
+            ("Beş dakika daha ekle.", 300, Which::Only),
+            ("yarım saat ekle", 1800, Which::Only),
+            ("1 saat 30 dakika ekle", 5400, Which::Only),
+            ("zamanlayıcıya 5 dakika ekle", 300, Which::Only),
+            ("zamanlayıcıyı 10 dakika uzat", 600, Which::Only),
+            ("5 dakika azalt", -300, Which::Only),
+            ("zamanlayıcıdan 30 saniye çıkar", -30, Which::Only),
+            ("süreyi 2 dakika kısalt", -120, Which::Only),
+            ("ilk zamanlayıcıya 5 dakika ekle", 300, Which::Nth(0)),
+            ("birinciye 5 dakika ekle", 300, Which::Nth(0)),
+            ("ikinci zamanlayıcıya 5 dakika ekle", 300, Which::Nth(1)),
+            ("üçüncüden 5 dakika azalt", -300, Which::Nth(2)),
+            ("sonuncuya 5 dakika ekle", 300, Which::Last),
+        ] {
+            assert_eq!(asked(text), Some(Ask::Shift(by, which)), "{text}");
+        }
+        for text in [
+            "5 ekle",
+            "5 dakika",
+            "saat ekle",
+            "listeme 5 dakika ekle",
+            "sesi 5 dakika azalt",
+        ] {
+            assert_eq!(asked(text), None, "{text}");
+        }
+    }
+
+    fn minutes(waits: &[(u64, &str)]) {
+        timer::cancel();
+        for (minutes, said) in waits {
+            // A little more, so a slow test still reads whole minutes.
+            timer::start(Duration::from_secs(minutes * 60 + 3), (*said).into()).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_time_left_is_told_and_the_only_timer_is_moved() {
+        fresh();
+        minutes(&[]);
+        assert_eq!(say("ne kadar kaldı"), NO_TIMER);
+        assert_eq!(say("5 dakika ekle"), NO_TIMER);
+        minutes(&[(3, "ışığı kapat")]);
+        let line = say("zamanlayıcıda ne kadar kaldı");
+        assert!(line.starts_with("«ışığı kapat» için 3 dakika"), "{line}");
+        let line = say("5 dakika ekle");
+        assert!(
+            line.starts_with("Tamam, «ışığı kapat» için 8 dakika"),
+            "{line}"
+        );
+        let line = say("zamanlayıcıdan 5 dakika azalt");
+        assert!(line.contains("için 3 dakika"), "{line}");
+        assert!(say("5 dakika azalt").starts_with("O kadar kalmadı"));
+        assert_eq!(timer::waiting(), 1);
+        assert_eq!(gate::ran(), []);
+        // Its words hold a password.
+        minutes(&[(61, "youtube'da şifrem kedi1234 ara")]);
+        assert_eq!(
+            say("ne kadar kaldı"),
+            "Özel bir komut için 1 saat 1 dakika kaldı."
+        );
+        minutes(&[]);
+        fresh();
+    }
+
+    #[test]
+    fn of_several_timers_the_one_named_is_moved() {
+        fresh();
+        minutes(&[(10, "sesi kıs"), (3, "ışığı kapat")]);
+        let line = say("ne kadar kaldı");
+        assert!(
+            line.starts_with("2 zamanlayıcı çalışıyor. Birinci «ışığı kapat», 3"),
+            "{line}"
+        );
+        assert!(line.contains("İkinci «sesi kıs», 10"), "{line}");
+        let line = say("5 dakika ekle");
+        assert!(line.starts_with("Hangisi? Birinci «ışığı kapat»"), "{line}");
+        let line = say("ikinciye 5 dakika ekle");
+        assert!(
+            line.starts_with("Tamam, «sesi kıs» için 15 dakika"),
+            "{line}"
+        );
+        assert!(say("üçüncüye 5 dakika ekle").starts_with("O kadar yok"));
+        minutes(&[(1, "a"), (2, "b"), (3, "c"), (4, "ç"), (5, "d")]);
+        assert!(say("ne kadar kaldı").ends_with("2 tane daha var."));
+        minutes(&[]);
+        fresh();
+    }
+
+    #[test]
+    fn in_a_talk_no_timer_is_moved_and_without_one_the_question_is_not_about_it() {
+        fresh();
+        minutes(&[]);
+        assert!(!in_talk("ne kadar kaldı"));
+        minutes(&[(3, "ışığı kapat")]);
+        assert!(in_talk("ne kadar kaldı"));
+        assert!(shown().pop().unwrap().contains("için 3 dakika"));
+        assert!(in_talk("5 dakika ekle"));
+        assert_eq!(shown(), [NEEDS_NAME]);
+        assert!(timer::left()[0].time < Duration::from_secs(200));
+        minutes(&[]);
+        fresh();
+    }
+
+    #[test]
+    fn a_question_about_the_timers_ends_an_open_one() {
+        fresh();
+        minutes(&[]);
+        with(|s| s.typed = true);
+        ask_user("ışığı ayarla", "Hangi renk?");
+        follow_up("ne kadar kaldı");
+        assert_eq!(shown().pop().unwrap(), NO_TIMER);
+        assert!(with(|s| s.dialog.is_none()));
         fresh();
     }
 
