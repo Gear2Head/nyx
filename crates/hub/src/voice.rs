@@ -36,6 +36,7 @@ use crate::{
 };
 
 pub(crate) mod more;
+mod pause;
 pub(crate) mod routines;
 pub(crate) mod song;
 
@@ -363,6 +364,8 @@ struct Speech {
     also: (String, String),
     /// The last step and the listen after it.
     more: more::More,
+    /// She waits a moment longer for what the user has yet to say.
+    pause: Option<pause::Kept>,
 }
 
 thread_local! {
@@ -1023,6 +1026,7 @@ fn heard(generation: u64, event: Event) {
             });
             let ignoring = with(|s| {
                 s.heard = Some(state);
+                pause::state(s, state);
                 s.transcribing = state == State::Processing;
                 if state == State::Idle {
                     s.echo = false;
@@ -1077,6 +1081,7 @@ fn heard(generation: u64, event: Event) {
                     let line = crate::kubra::listening_line()
                         .or_else(|| with(|s| s.kubra).then_some("Kübra dinliyor…"))
                         .or(more)
+                        .or_else(pause::line)
                         .or_else(|| dictating().then_some(DICTATING))
                         .unwrap_or("Dinliyorum…");
                     show(NyxState::Listening, line, false);
@@ -1126,6 +1131,9 @@ fn heard(generation: u64, event: Event) {
             if by == Trigger::Listen && more::listening() {
                 return more::heard(&text);
             }
+            let Some((text, also, by)) = pause::held(text, also, by) else {
+                return;
+            };
             // Meant for Kübra but not brought by her wake word: neither run, kept nor sent.
             if !with(|s| s.kubra) && crate::kubra::named(&text) {
                 end_dialog();
@@ -2957,6 +2965,7 @@ fn end_dialog() {
         s.translating = None;
         s.share = None;
         s.more.close();
+        s.pause = None;
     });
     // A sentence asked about and not agreed to is logged too, so "Düzelt" can mend it.
     if let Some(dialog) = with(|s| s.dialog.take())
