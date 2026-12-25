@@ -28,7 +28,7 @@ use crate::{
     agenda, cloud,
     command::{self, Action, Outcome, Wireless},
     commands_log::{self, Tier},
-    document, gate, guess, island, memory, paths,
+    document, gate, guess, island, journal, memory, paths,
     settings::HubPrefs,
     site,
     talk::{self, Said},
@@ -763,7 +763,7 @@ fn launch() {
     };
     config.complete = Some(Complete::new(|text| {
         // What Kübra waits for, such as her code, is not looked at.
-        !crate::kubra::waits() && whole(text)
+        !crate::kubra::waits() && whole(text) && !journal::awaits(text)
     }));
     if let Some(asr) = &mut config.command {
         asr.hint = with(|s| s.hint.clone());
@@ -1526,13 +1526,14 @@ fn take(text: &str, by: Trigger, chat: bool) {
     routines::stop();
     song::cancel();
     island::said(text);
+    journal::said(text);
     let last = with(|s| s.last.take());
     // After the wake word alone, but any sentence ends what "çal" would mean.
     let song = song::wanted(text);
     if chat {
         let learned = routines::learned(text);
         let text = learned.as_deref().unwrap_or(text);
-        if routines::run(text) {
+        if routines::run(text) || taken_back(text, chat) {
             return;
         }
         if let Some(wish) = nyx_talk::translation(text) {
@@ -1574,7 +1575,7 @@ fn take(text: &str, by: Trigger, chat: bool) {
     // What the user wrote for the same words with "Düzelt" is taken as said from here on.
     let learned = routines::learned(text);
     let text = learned.as_deref().unwrap_or(text);
-    if routines::run(text) {
+    if routines::run(text) || taken_back(text, chat) {
         return;
     }
     // Before the rules, which know "çal" as going on with what is paused.
@@ -1599,6 +1600,36 @@ fn take(text: &str, by: Trigger, chat: bool) {
         return read(ask, text);
     }
     others(text, by);
+}
+
+/// Does what `text` asks of the [`journal`]: "geri al", or "hayır, mavi yap" right after a command.
+/// In a talk without the wake word (`chat`) it does no more than a command there may.
+fn taken_back(text: &str, chat: bool) -> bool {
+    match journal::heard(text, chat) {
+        None => return false,
+        // Her question may have been what it answers.
+        Some(journal::Wish::Leave) if chat => return false,
+        Some(journal::Wish::Leave) => {
+            outdate();
+            missed(text, "");
+        }
+        Some(journal::Wish::Instead(action, _)) if !permitted(text, &action) => {
+            show(NyxState::Error, NEEDS_NAME, true);
+        }
+        Some(journal::Wish::Instead(action, reply)) => {
+            keep(Role::User, text);
+            ran(text, &action);
+            journal::correct(&action);
+            act(action, reply);
+        }
+        Some(journal::Wish::Undo) => {
+            keep(Role::User, text);
+            commands_log::record(text, Tier::Rule, &[]);
+            outdate();
+            shown(journal::undo(with(|s| s.ticket)));
+        }
+    }
+    true
 }
 
 /// Whether `text` asks for something only the user's own words start, never a routine, a timer or
@@ -2152,7 +2183,8 @@ fn go_on(text: &str) {
         || nyx_talk::translation(text).is_some()
         || document::meant(text)
         || song::asked(text)
-        || errands(text);
+        || errands(text)
+        || journal::meant(text);
     if named.is_none() && !clear && !wanted && !routine {
         return show(NyxState::Idle, "", false);
     }
@@ -2555,6 +2587,7 @@ fn whole(text: &str) -> bool {
         || crate::check::parse(text).is_some()
         || song::asked(text)
         || errands(text)
+        || journal::undoes(text)
         || agenda::whole(text)
 }
 
@@ -4202,6 +4235,12 @@ pub(crate) mod tests {
     /// What the island was given on this thread since the last call.
     pub(crate) fn shown() -> Vec<String> {
         SHOWN.take()
+    }
+
+    /// `text`, said after the wake word.
+    #[cfg(feature = "fake-light")]
+    pub(crate) fn hear(text: &str) {
+        heard(with(|s| s.generation), said(text));
     }
 
     /// As if what is held had waited its longest.
@@ -7247,6 +7286,34 @@ pub(crate) mod tests {
             assert_eq!(last_line(), "Anlamadım: «Bugün çok yoruldum.»", "{command}");
             assert_eq!(with(|s| s.ticket), 40, "nothing ran");
         }
+        reset();
+    }
+
+    #[cfg(feature = "fake-light")]
+    #[test]
+    fn a_talk_s_command_is_taken_back_or_corrected_without_the_wake_word() {
+        use journal::tests::{Lit, light};
+        let _lit = Lit::new("talk");
+        let green = light().look;
+        talking("<light.on> Buyur.");
+        for (text, power) in [
+            ("Geri al.", Some(false)),
+            ("Hayır, mavi yap.", Some(true)),
+            // Not hers to open anything on a word a TV may have said.
+            ("Hayır, Chrome aç.", Some(true)),
+        ] {
+            respond("Işığı kapat.", Trigger::Wake);
+            respond("Burası çok karanlık, ışık lazım.", Trigger::Wake);
+            talk::tests::run_jobs();
+            assert_eq!(light().power, Some(true), "{text}");
+            gate::ran();
+            goes_on(text);
+            assert_eq!(light().power, power, "{text}");
+            let named = last_line() == NEEDS_NAME;
+            assert_eq!(named, text.contains("Chrome"), "{text}");
+        }
+        assert_eq!(gate::ran(), [], "Chrome stays closed");
+        assert_ne!(light().look, green, "the blue one is still there");
         reset();
     }
 
