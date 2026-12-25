@@ -239,14 +239,11 @@ fn answer(text: &str) {
         talk::cancel();
         understood(welcome::by_rules(before.asked, &before.text));
     }
+    let secret = nyx_memory::looks_secret(text) || crate::extras::password(text);
     let Some((card, asked, saving)) = live(|l| {
         l.touched = Instant::now();
         l.note.clear();
-        let shown = if nyx_memory::looks_secret(text) {
-            "…"
-        } else {
-            text
-        };
+        let shown = if secret { "…" } else { text };
         push(l, false, shown);
         (l.session.card, l.session.asked, l.saving)
     }) else {
@@ -255,7 +252,7 @@ fn answer(text: &str) {
     if saving {
         return;
     }
-    if nyx_memory::looks_secret(text) {
+    if secret {
         return say(welcome::SECRET);
     }
     match welcome::input(text, card) {
@@ -699,6 +696,20 @@ mod tests {
         assert!(live(|l| l.session.learned.is_empty()).unwrap());
         closed();
         assert!(!active());
+    }
+
+    /// The hub's talk, which shows what was said, holds nothing of the welcome, skipped or not.
+    #[test]
+    fn the_talk_of_the_hub_holds_nothing_of_the_welcome() {
+        island::said("saat kaç");
+        begin();
+        assert!(take("adım Kadir"));
+        assert!(take("ev ağının şifresi mavi balina"));
+        assert_eq!(said(), welcome::SECRET);
+        assert!(take("atla"));
+        assert_eq!(crate::home::told(), ["saat kaç"]);
+        island::said("ışığı aç");
+        assert_eq!(crate::home::told(), ["saat kaç", "ışığı aç"]);
     }
 
     /// An answer under way to the model of this computer, with agy chosen and signed in; how

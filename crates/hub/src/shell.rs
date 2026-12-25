@@ -1057,6 +1057,74 @@ mod tests {
         window.hide().unwrap();
     }
 
+    /// The welcome stands in place of every look, takes the keyboard there, and gives it back.
+    #[test]
+    fn the_welcome_opens_and_closes_in_every_look() {
+        use slint::platform::WindowEvent;
+
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Offscreen(screen.clone()))).unwrap();
+        let window = AppWindow::new().unwrap();
+        window.show().unwrap();
+        screen.set_size(slint::PhysicalSize::new(1240, 720));
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let (hub, welcome) = (window.global::<Hub>(), window.global::<Welcome>());
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let answers = sent.clone();
+        welcome.on_answer(move |text| {
+            answers.borrow_mut().push(text.to_string());
+            true
+        });
+        let switched = Rc::new(std::cell::Cell::new(0));
+        let switches = switched.clone();
+        hub.on_set_voice(move |_| switches.set(switches.get() + 1));
+        let mut buffer = vec![slint::Rgb8Pixel::default(); 1240 * 720];
+        let mut draw = || {
+            slint::platform::update_timers_and_animations();
+            window.window().request_redraw();
+            screen.draw_if_needed(|renderer| {
+                renderer.render(&mut buffer, 1240);
+            });
+            buffer.clone()
+        };
+        let press = |text: &str| {
+            let text = slint::SharedString::from(text);
+            let window = window.window();
+            window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            window.dispatch_event(WindowEvent::KeyReleased { text });
+        };
+        let press_shifted = |text: &str| {
+            let (window, shift) = (window.window(), slint::platform::Key::Shift);
+            window.dispatch_event(WindowEvent::KeyPressed { text: shift.into() });
+            press(text);
+            window.dispatch_event(WindowEvent::KeyReleased { text: shift.into() });
+        };
+        let mut pages = Vec::new();
+        for look in 0..Look::ALL.len() as i32 {
+            hub.set_look(look);
+            let before = draw();
+            welcome.set_open(true);
+            let during = draw();
+            assert!(during != before, "look {look} is still there");
+            press_shifted("Q");
+            press("\n");
+            assert_eq!(sent.take(), ["Q"], "look {look}");
+            assert_eq!(switched.get(), 0, "a key of look {look} was behind it");
+            welcome.set_open(false);
+            assert!(draw() == before, "look {look} is not back");
+            // The desk is the one that works by keys.
+            press_shifted("Q");
+            assert!(sent.borrow().is_empty());
+            assert_eq!(switched.take(), i32::from(look == Look::Desk as i32));
+            pages.push(during);
+        }
+        // The same page over all of them, but for the typeface.
+        assert!(pages[1..].windows(2).all(|two| two[0] == two[1]));
+        window.hide().unwrap();
+    }
+
     /// Runs on the fake light, with a Lantern that quits while the window is closed.
     #[test]
     fn the_window_comes_and_goes_while_the_light_stays() {
