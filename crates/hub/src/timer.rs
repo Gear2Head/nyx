@@ -323,6 +323,16 @@ fn fire(id: u64, run: impl FnOnce(&str)) {
     run(&entry.said);
 }
 
+/// The command that runs soonest: its moment in Unix seconds and its sentence. Main thread only.
+pub fn next() -> Option<(u64, String)> {
+    WAITING.with_borrow(|waiting| {
+        waiting
+            .iter()
+            .map(|w| (w.entry.due, w.entry.said.clone()))
+            .min()
+    })
+}
+
 /// How many commands wait. Main thread only.
 pub fn waiting() -> usize {
     WAITING.with_borrow(Vec::len)

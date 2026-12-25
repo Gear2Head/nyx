@@ -903,6 +903,13 @@ fn unload() {
     drop(proc);
 }
 
+/// Gives the screen model's memory back, unless a task runs.
+pub(crate) fn rest() {
+    if !running() {
+        unload();
+    }
+}
+
 /// Ends everything at Nyx's exit.
 pub fn end() {
     TICKER.with(Timer::stop);

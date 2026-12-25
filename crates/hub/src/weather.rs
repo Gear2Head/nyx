@@ -133,6 +133,31 @@ fn answer(
         .ok_or_else(|| "O günün tahmini yanıtta yok.".into())
 }
 
+/// The sky's WMO code and the temperature in the user's city, for the island's scene. `None`
+/// without a city or an answer. Waits for the network, so never on the main thread.
+pub fn sky() -> Option<(u8, i32)> {
+    let home = city();
+    if home.is_empty() {
+        return None;
+    }
+    let key = fold(&home);
+    let known = lock(&PLACES).iter().find(|(name, _)| *name == key).cloned();
+    let place = match known {
+        Some((_, place)) => place,
+        None => {
+            let place = find(&home).ok()?.into_iter().next()?;
+            let mut places = lock(&PLACES);
+            if places.len() >= MAX_PLACES {
+                places.remove(0);
+            }
+            places.push((key, place.clone()));
+            place
+        }
+    };
+    let now = forecast(&place).ok()?.now;
+    Some((now.code, now.temp))
+}
+
 /// What a task's model asks with `input`, such as "yarın Ankara". What it read before may steer
 /// it, so a city counts only when `goal`, the user's own words, names it, or it is theirs.
 pub fn asked(input: &str, goal: &str) -> Result<Ask, String> {

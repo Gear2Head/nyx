@@ -41,6 +41,7 @@ Last updated: 2026-12-20. `main` passes all checks: fmt, clippy `-D warnings`, `
   - a timer's result is spoken even while Nyx listens;
   - the Bluetooth "yeniden söyle" warning is logged as a rule command that ran;
   - Nyxfall's Start menu shortcuts may point at shell launchers (MSYS2, ssh, git); the approval shows the shortcut name, not its target.
+- [ ] **Live tests of the island extras** (never run): wheel and middle click on the closed island; the activity pill with a timer, an Explorer copy and a browser download; microphone/camera dots; a Bluetooth headset's battery on connect; the model list's RAM/VRAM and "Boşalt"; the weather scene.
 - [ ] Benchmarks.
 
 ## Waiting for the user

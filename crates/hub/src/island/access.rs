@@ -96,9 +96,10 @@ impl Parts {
             IslandState::Hud => {
                 let what = match state.hud_kind {
                     1 => "Parlaklık",
+                    2 => "Bağlanan cihazın pili",
                     _ => "Ses",
                 };
-                parts.hud = Some(if state.hud_kind != 1 && state.hud_muted {
+                parts.hud = Some(if state.hud_kind == 0 && state.hud_muted {
                     format!("{what} kapalı")
                 } else {
                     format!("{what} %{}", state.hud_level)

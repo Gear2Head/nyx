@@ -5,6 +5,7 @@
 
 mod access;
 pub mod clock;
+mod extras;
 mod front;
 mod girl;
 mod hover;
@@ -13,7 +14,9 @@ mod mate;
 mod media;
 mod meter;
 mod mixer;
+mod models;
 mod rest;
+mod sense;
 #[cfg(all(test, feature = "fake-light"))]
 mod shots;
 mod spring;
@@ -57,8 +60,8 @@ use meter::Meter;
 use mixer::App;
 use rest::Rest;
 use spring::{
-    COMPACT, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, SHEET,
-    SHEET_TALL, Shape, VOICE,
+    ACTIVITY, COMPACT, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK,
+    SHEET, SHEET_TALL, Shape, VOICE,
 };
 use system::Sampler;
 use typing::Typing;
@@ -219,6 +222,7 @@ struct Live {
     place: (u32, (i32, i32)),
     /// The panel's pixel girl, only while the panel shows her.
     girl: RefCell<Option<Sprite>>,
+    extras: extras::Extras,
     /// Her next frame while the panel shows her and reduced motion stops the pulse.
     girl_frames: Timer,
     /// Ends the full-screen hooks when dropped.
@@ -421,6 +425,7 @@ fn create() -> Result<(), String> {
         place,
         girl: RefCell::new(None),
         girl_frames: Timer::default(),
+        extras: extras::Extras::default(),
         // Without the hooks the island only stays over full-screen windows.
         _front: front::Watch::start(covered),
     });
@@ -429,6 +434,7 @@ fn create() -> Result<(), String> {
     island.set_app_icons(ModelRc::from(live.icons.clone()));
     LIVE.set(Some(live.clone()));
     listen_volume(&live);
+    extras::start(&live);
     show_shape(&live);
     rest(&live);
     if front::covered() {
@@ -452,6 +458,7 @@ fn destroy() {
     ] {
         timer.stop();
     }
+    extras::stop(&live);
     live.volume.take();
     live.meter.take();
     live.girl.take();
@@ -482,8 +489,10 @@ fn bind(window: &IslandWindow) {
     });
     island.on_settings(|| crate::shell::open(None));
     island.on_mic(crate::voice::mic);
-    island.on_toggle_details(|| with_live(|live| toggle_sheet(live, false)));
-    island.on_toggle_mixer(|| with_live(|live| toggle_sheet(live, true)));
+    island.on_toggle_details(|| with_live(|live| toggle_sheet(live, Band::System)));
+    island.on_toggle_mixer(|| with_live(|live| toggle_sheet(live, Band::Mixer)));
+    island.on_toggle_models(|| with_live(|live| toggle_sheet(live, Band::Models)));
+    island.on_unload_models(extras::unload);
     island.on_set_app_volume(|row, percent| {
         with_live(|live| {
             let Some(pid) = app_at(live, row) else { return };
@@ -520,17 +529,34 @@ fn bind(window: &IslandWindow) {
     island.on_ask_cancel(|| ask_cancel("İptal"));
 }
 
-/// Opens the band under the panel with the mixer or the system details, swaps one for the other,
-/// or closes it when it already shows that one.
-fn toggle_sheet(live: &Live, mixer: bool) {
+/// What the band under the panel shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Band {
+    System,
+    Mixer,
+    Models,
+}
+
+/// Opens the band under the panel, swaps what it shows, or closes it when it already shows that.
+fn toggle_sheet(live: &Live, band: Band) {
     if view(live) != IslandState::Panel {
         return;
     }
+    let island = live.window.global::<Island>();
+    let shown = if live.mixer.get() {
+        Band::Mixer
+    } else if island.get_models_shown() {
+        Band::Models
+    } else {
+        Band::System
+    };
     let was_tall = live.tall.get();
-    let tall = !(was_tall && live.mixer.get() == mixer);
+    let tall = !(was_tall && shown == band);
     live.tall.set(tall);
-    show_mixer(live, tall && mixer);
-    live.window.global::<Island>().set_details(tall);
+    show_mixer(live, tall && band == Band::Mixer);
+    island.set_models_shown(tall && band == Band::Models);
+    island.set_details(tall);
+    extras::read_models(live);
     if tall == was_tall {
         return;
     }
@@ -652,6 +678,7 @@ fn shape(view: IslandState, tall: bool) -> Shape {
         IslandState::Peek => PEEK,
         IslandState::Live => VOICE,
         IslandState::Hud => HUD,
+        IslandState::Activity => ACTIVITY,
         IslandState::Sheet if tall => SHEET_TALL,
         IslandState::Sheet => SHEET,
         IslandState::Panel if tall => PANEL_TALL,
@@ -714,6 +741,7 @@ fn index(view: IslandState) -> i32 {
         IslandState::Live => 5,
         IslandState::Hud => 6,
         IslandState::Sheet => 7,
+        IslandState::Activity => 8,
         _ => 0,
     }
 }
@@ -846,6 +874,27 @@ fn on_event(event: Event) -> bool {
     let input = match event {
         Event::Frame => return frame(&live),
         Event::Key(_) | Event::Tell => return false,
+        Event::Wheel {
+            delta,
+            control,
+            x,
+            y,
+        } => {
+            if view(&live) == IslandState::Panel {
+                live.layered.scroll(x, y, delta);
+            } else {
+                // A pointer that scrolls is not resting: the panel stays shut until it leaves.
+                step(&live, Input::Press);
+                extras::wheel(&live, delta, control);
+            }
+            return false;
+        }
+        Event::Middle => {
+            step(&live, Input::Press);
+            // Nothing playing is nothing to say here.
+            let _ = media(Button::Toggle, None);
+            return false;
+        }
         Event::Move { x, y } => Input::Move {
             x,
             y,
@@ -980,6 +1029,7 @@ fn fold(live: &Live, open: bool) {
     if open {
         live.tall.set(false);
         island.set_details(false);
+        island.set_models_shown(false);
         show_mixer(live, false);
         live.last_input.set(Instant::now());
     } else if live.mixer.get() {
@@ -1209,6 +1259,7 @@ fn schedule(live: &Live) {
                 listen_volume(live);
             }
             blink_later(live);
+            extras::look_up_sky(live);
         } else {
             live.sampling.stop();
             live.sampler.borrow_mut().rest();
@@ -1230,8 +1281,10 @@ fn schedule(live: &Live) {
     // The voice pill writes its line on the pulse too.
     let writing = shown == IslandState::Live && write_line(live);
     let animate = (!live.calm || voiced || writing)
-        && (matches!(shown, IslandState::Panel | IslandState::Live)
-            || (shown == IslandState::Music && playing));
+        && (matches!(
+            shown,
+            IslandState::Panel | IslandState::Live | IslandState::Activity
+        ) || (shown == IslandState::Music && playing));
     if live.pulse_on.replace(animate) != animate {
         if animate {
             live.pulse
@@ -1404,6 +1457,7 @@ fn sample(live: &Live) {
     island.set_disk_level(system::level(disk));
     island.set_disk_share(disk.unwrap_or(0.0) / 100.0);
     island.set_disk_detail(system::disk(&drive, now.disk).into());
+    extras::read_models(live);
 }
 
 /// Shows the time and the track's time, and wakes again when either changes.
@@ -1837,6 +1891,7 @@ fn show_media(live: &Live, update: Update) {
                 live.peek.stop();
             }
             rest_changed(live);
+            extras::refresh(live);
         }
         Update::Cover(cover) => {
             let accent = cover.as_ref().and_then(media::accent);
