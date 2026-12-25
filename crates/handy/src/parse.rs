@@ -147,16 +147,36 @@ fn wireless(word: &str) -> bool {
     word.starts_with("wifi") || word.starts_with("kablosuz")
 }
 
-/// A network's password, said together with the network.
+/// Whether `word` may be a password itself: it holds a digit and is no hour or small number with
+/// its ending ("10da", "9").
+fn value(word: &str) -> bool {
+    let rest = word.trim_start_matches(|c: char| c.is_ascii_digit());
+    let number = word.len() - rest.len();
+    let small = (1..=2).contains(&number)
+        && rest.len() <= 4
+        && !rest.contains(|c: char| c.is_ascii_digit());
+    word.contains(|c: char| c.is_ascii_digit()) && !small
+}
+
+/// A network's password said together with the network, to join it or with the password in it; a
+/// question or a reminder about one is neither.
 fn password(words: &[&str]) -> bool {
     const NETWORK: &[&str] = &[
         "ag", "aga", "agi", "agin", "agim", "agina", "agima", "aginin", "agimin", "agimiz",
         "agimizin", "aginda", "agimda",
     ];
-    words
+    let named = words
         .iter()
         .any(|w| w.starts_with("sifre") || w.starts_with("parola"))
-        && words.iter().any(|w| wireless(w) || NETWORK.contains(w))
+        && words.iter().any(|w| wireless(w) || NETWORK.contains(w));
+    let join = words.iter().any(|w| w.starts_with("baglan"))
+        && !words.iter().any(|w| w.starts_with("hatirlat"));
+    // Digits said one by one.
+    let spelled = words.windows(3).any(|run| {
+        run.iter()
+            .all(|w| w.len() == 1 && w.as_bytes()[0].is_ascii_digit())
+    });
+    named && (join || spelled || words.iter().any(|w| value(w)))
 }
 
 fn connect(words: &[&str]) -> Option<Command> {
@@ -388,6 +408,8 @@ mod tests {
                 "ofis wifisine parolayla bağlan",
                 "wifi'ye bağlan, şifre abcd1234",
                 "wi-fi şifresi abcd1234",
+                "wifi şifresi 1 2 3 4 5 6 7 8",
+                "wifi'ye şifre a b c 1 2 3 4 5 6 7 8 ile bağlan",
                 "evdeki ağın şifresi abcd1234 onunla bağlanmanı istiyorum hadi bakalım bir dene lütfen",
             ],
             Some(Command::WifiPassword),
@@ -401,6 +423,13 @@ mod tests {
                 "bağlan",
                 "Ali'ye bağlan",
                 "ağır bir şifre öner",
+                "yarın wifi şifresini değiştirmeyi hatırlat",
+                "yarın saat 10'da wifi şifresini değiştirmeyi hatırlat",
+                "yarın 9'da wifi parolasını yenile",
+                "wifi şifresiyle bağlanmayı hatırlat",
+                "wifi şifresi nasıl değiştirilir",
+                "wifi şifremi unuttum ne yapmalıyım",
+                "google'da wifi şifresi kırma ara",
             ],
             None,
         );
