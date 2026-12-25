@@ -1117,7 +1117,7 @@ fn heard(generation: u64, event: Event) {
             if with(|s| s.ignoring || (s.echo && by == Trigger::Wake)) {
                 return;
             }
-            if by != Trigger::Hotkey && !crate::identity::admits(&text) {
+            if by != Trigger::Hotkey && !crate::identity::admits(&text, by == Trigger::Listen) {
                 with(|s| s.kubra = false);
                 return nyx_kubra::code::wipe(also);
             }
@@ -1199,6 +1199,32 @@ fn heard(generation: u64, event: Event) {
             }
         }
     }
+}
+
+/// Whether the next sentence goes into the bar's field and runs nothing.
+pub(crate) fn takes_dictation() -> bool {
+    dictating() && !with(|s| s.kubra)
+}
+
+/// Whether `text` only answers the question she listens for and can run nothing `allowed` does
+/// not cover: a no or a cancel, or a yes or pick where every command offered is allowed.
+pub(crate) fn only_answers(text: &str, allowed: fn(&Action) -> bool) -> bool {
+    let named = named_guess(text).is_some();
+    with(|s| {
+        let Some(dialog) = s.dialog.as_ref().filter(|d| d.listening && !d.chat) else {
+            return false;
+        };
+        let Some((action, _)) = &dialog.confirm else {
+            // "Buluta göndereyim mi?": a no sends nothing.
+            return s.leave.is_some() && (cancels(text) || sends(text) == Some(false));
+        };
+        if !named && (cancels(text) || agrees(text) == Some(false)) {
+            return true;
+        }
+        (named || agrees(text) == Some(true))
+            && allowed(action)
+            && dialog.offers.iter().all(|offer| allowed(&offer.action))
+    })
 }
 
 /// The stop or cancel word someone not yet known said: the word itself runs, not their sentence.
@@ -4320,6 +4346,31 @@ pub(crate) mod tests {
                 "{answer}"
             );
         }
+        reset();
+    }
+
+    #[test]
+    fn a_short_answer_runs_no_more_than_the_question_offers() {
+        reset();
+        let timed = |action: &Action| *action == Action::Time;
+        assert!(!only_answers("evet", timed), "no question");
+        let asks = |action: Action| {
+            with(|s| {
+                s.dialog = next_dialog(None, "x").map(|d| Dialog {
+                    listening: true,
+                    confirm: Some((action, String::new())),
+                    ..d
+                });
+            });
+        };
+        asks(Action::Time);
+        assert!(only_answers("evet", timed));
+        assert!(only_answers("hayır", timed));
+        assert!(!only_answers("wifi'yi kapat", timed), "a new sentence");
+        asks(Action::Stop);
+        assert!(!only_answers("evet", timed), "not allowed");
+        assert!(only_answers("hayır", timed));
+        assert!(only_answers("vazgeç", timed));
         reset();
     }
 

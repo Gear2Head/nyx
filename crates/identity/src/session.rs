@@ -8,7 +8,7 @@ pub const OWNER_GRACE: u64 = 5 * 60_000;
 const FREE_TRIES: u32 = 3;
 const FIRST_WAIT: u64 = 30_000;
 pub const MAX_WAIT: u64 = 5 * 60_000;
-/// How long a typed code stands in for a voice that could not be matched at all.
+/// How long a typed code stands in for an unclear voice.
 pub const CODE_COVERS: u64 = 2 * 60_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,7 +23,7 @@ pub enum Level {
 pub enum Admit {
     /// Every command; `greet` the first time.
     Owner { greet: bool },
-    /// The owner's time, but not clearly the owner's voice: harmless ones, else ask the code.
+    /// The owner's time or code, but not clearly their voice: harmless ones, else ask the code.
     Grace,
     /// Only harmless ones.
     Guest,
@@ -89,7 +89,9 @@ impl Session {
         }
         let typed = self.code_until.is_some_and(|until| now < until);
         match verdict {
-            Verdict::Unsure | Verdict::Unknown if typed => Admit::Owner { greet: false },
+            Verdict::Unsure if typed => Admit::Owner { greet: false },
+            // Too little like the owner's to open more, code or not.
+            Verdict::Unknown if typed => Admit::Grace,
             Verdict::Unsure if self.owner(now) => Admit::Grace,
             Verdict::Unsure | Verdict::Unknown => {
                 self.pending = Some(Level::Guest);
@@ -189,12 +191,12 @@ mod tests {
     }
 
     #[test]
-    fn a_typed_code_covers_a_voice_not_matched_but_never_a_stranger() {
+    fn a_typed_code_covers_an_unclear_voice_but_opens_nothing_more_for_an_unknown_one() {
         let mut s = Session::default();
         assert_eq!(s.heard(Verdict::Unknown, false, 0), Admit::AskCode);
         s.code(true, 10);
         let full = Admit::Owner { greet: false };
-        assert_eq!(s.heard(Verdict::Unknown, false, 11), full);
+        assert_eq!(s.heard(Verdict::Unknown, false, 11), Admit::Grace);
         assert_eq!(s.heard(Verdict::Unsure, false, 12), full);
         let later = 10 + CODE_COVERS;
         assert_eq!(s.heard(Verdict::Unsure, false, later), Admit::Grace);

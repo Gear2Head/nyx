@@ -101,6 +101,8 @@ struct State {
     audio: Vec<i16>,
     /// The camera's thread, until it ends.
     filming: Option<thread::JoinHandle<()>>,
+    /// Everything is being deleted: nothing opens, records or saves until that ends.
+    resetting: bool,
     /// The saved profile cannot be read: nothing opens until a reset.
     unreadable: bool,
     /// Until when the typed code opens the guarded actions.
@@ -329,8 +331,8 @@ fn judge() -> Admit {
 }
 
 /// Whether the sentence the microphone brought may go on as usual. When not, all that happens to
-/// it has happened here.
-pub(crate) fn admits(text: &str) -> bool {
+/// it has happened here. `answer` when it was listened for without the wake word.
+pub(crate) fn admits(text: &str, answer: bool) -> bool {
     if with(|s| s.takes.is_some()) {
         take_voice();
         return false;
@@ -356,6 +358,10 @@ pub(crate) fn admits(text: &str) -> bool {
             return true;
         }
         Admit::Grace => {
+            // A dictation runs nothing, and a harmless question's answer needs no code.
+            if voice::takes_dictation() || answer && voice::only_answers(text, harmless) {
+                return true;
+            }
             if !run_harmless(text) {
                 with(|s| s.session.challenge());
                 ask();
@@ -490,6 +496,9 @@ fn intrude() {
 
 fn record() {
     let Some(vault) = vault() else { return };
+    if with(|s| s.resetting) {
+        return;
+    }
     stop_recording();
     let id = match vault.begin(unix_ms()) {
         Ok(id) => id,
@@ -603,6 +612,7 @@ fn enter(code: &str) -> Option<String> {
 fn unlocked() -> bool {
     with(|s| {
         !s.unreadable
+            && !s.resetting
             && (s.profile.code.is_none() || s.typed.is_some_and(|until| Instant::now() < until))
     })
 }
@@ -897,6 +907,9 @@ fn guarded(change: impl FnOnce(&mut Profile) -> Result<(), &'static str>) {
 }
 
 fn save(profile: Profile) -> Result<(), String> {
+    if with(|s| s.resetting) {
+        return Err("Sıfırlanıyor; biraz bekle.".into());
+    }
     let vault = vault().ok_or("Kimlik klasörü bulunamadı.")?;
     vault
         .save_profile(&profile)
@@ -911,22 +924,41 @@ fn save(profile: Profile) -> Result<(), String> {
 }
 
 /// Always allowed, so a forgotten code never locks the owner out. It takes every recording too.
+/// The deleting runs on a thread, as a stuck camera must not freeze the windows.
 fn reset() {
-    stop_recording();
-    // Its last pictures are written before the folder goes.
-    if let Some(thread) = with(|s| s.filming.take()) {
-        let _ = thread.join();
+    if with(|s| std::mem::replace(&mut s.resetting, true)) {
+        return;
     }
+    stop_recording();
+    end_enrollment();
     close();
+    say("Siliniyor…");
+    let (filming, vault) = with(|s| (s.filming.take(), s.vault.clone()));
+    let spawned = thread::Builder::new()
+        .name("nyx-identity-reset".into())
+        .spawn(move || {
+            // Its last pictures are written before the folder goes.
+            if let Some(thread) = filming {
+                let _ = thread.join();
+            }
+            let result = vault.map_or(Ok(()), |v| v.wipe().map_err(|e| e.to_string()));
+            let _ = slint::invoke_from_event_loop(move || reset_done(result));
+        });
+    if let Err(e) = spawned {
+        reset_done(Err(e.to_string()));
+    }
+}
+
+fn reset_done(result: Result<(), String>) {
+    with(|s| s.resetting = false);
     // What could not be deleted stays behind the code it had.
-    if let Err(e) = vault().map_or(Ok(()), |v| v.wipe()) {
+    if let Err(e) = result {
         changed();
         return say(&format!("Silinemedi: {e}"));
     }
     with(|s| {
         s.profile = Profile::default();
         s.session = Session::default();
-        s.takes = None;
         s.typed = None;
         s.unreadable = false;
     });
@@ -1102,7 +1134,22 @@ mod tests {
     }
 
     #[test]
+    fn a_reset_locks_until_it_ends_and_a_failed_one_keeps_the_code() {
+        with(|s| {
+            s.profile.code = CodeHash::new("1234-abcd").ok();
+            s.typed = Some(Instant::now() + TYPED_FOR);
+            s.resetting = true;
+        });
+        assert!(!unlocked());
+        assert!(save(Profile::default()).is_err());
+        reset_done(Err("dolu".into()));
+        assert!(with(|s| !s.resetting && s.profile.code.is_some()));
+        reset_done(Ok(()));
+        assert!(with(|s| s.profile.code.is_none()));
+    }
+
+    #[test]
     fn off_admits_everything() {
-        assert!(admits("wifi'yi kapat"));
+        assert!(admits("wifi'yi kapat", false));
     }
 }
