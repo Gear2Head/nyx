@@ -14,7 +14,7 @@ use nyx_light::{
 use slint::{CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, Timer, VecModel};
 
 use crate::{
-    check, cloud, commands_log, home, island, mcp,
+    breaks, check, cloud, commands_log, home, island, mcp,
     settings::{self, Look, Skin, Source},
     site, speech, spotify,
     tray::{Checks, Command},
@@ -202,6 +202,7 @@ fn bind(window: &AppWindow) {
     hub.on_set_talk(voice::set_talk);
     hub.on_set_song(voice::song::set_on);
     hub.on_set_follow_up(voice::more::set_on);
+    hub.on_set_echo(voice::set_echo);
     hub.on_clear_memory(voice::forget_memory);
     let weak = window.as_weak();
     let alerts = move |edit: &dyn Fn(&mut watch::Alerts)| {
@@ -222,6 +223,20 @@ fn bind(window: &AppWindow) {
             a.to = to.clamp(0, 23) as u8;
             a.per_day = per_day.clamp(1, i32::from(watch::MAX_PER_DAY)) as u8;
         });
+    });
+    let weak = window.as_weak();
+    hub.on_set_breaks(move |on, every| {
+        let Some(&minutes) = usize::try_from(every)
+            .ok()
+            .and_then(|i| breaks::CHOICES.get(i))
+        else {
+            return;
+        };
+        let result = breaks::choose(breaks::Breaks { on, minutes });
+        let Some(window) = weak.upgrade() else { return };
+        let hub = window.global::<Hub>();
+        show_breaks(&hub);
+        hub.set_breaks_note(result.err().unwrap_or_default().into());
     });
     hub.on_set_command_log(voice::set_command_log);
     hub.on_clear_command_log(|| {
@@ -699,8 +714,15 @@ fn show_alerts(hub: &Hub) {
     hub.set_alerts_per_day(alerts.per_day.into());
 }
 
+fn show_breaks(hub: &Hub) {
+    let breaks = breaks::chosen();
+    hub.set_breaks(breaks.on);
+    hub.set_breaks_every(breaks.choice() as i32);
+}
+
 fn show_voice(hub: &Hub) {
     show_alerts(hub);
+    show_breaks(hub);
     let (calendar, calendar_note) = crate::agenda::calendar();
     hub.set_calendar(calendar.into());
     hub.set_calendar_note(calendar_note.into());
@@ -716,6 +738,8 @@ fn show_voice(hub: &Hub) {
     hub.set_talk(voice::talk_on());
     hub.set_song(voice::song::on());
     hub.set_follow_up(voice::more::on());
+    hub.set_echo(voice::echo());
+    hub.set_echo_status(voice::echo_status().into());
     hub.set_talk_missing(!voice::talk_model());
     let (voices, chosen, speed, pitch) = speech::voices();
     let rows: Vec<VoiceRow> = voices

@@ -65,6 +65,9 @@ pub struct HubPrefs {
     /// Whether the microphone stays open for a moment after "ışığı kıs", for "biraz daha" without
     /// the wake word; off unless the user chooses, as it opens without being called.
     pub follow_up: bool,
+    /// Whether Windows is asked to take the echo of the speakers out of the microphone; off unless
+    /// the user chooses.
+    pub echo: bool,
     /// The folders spoken file commands may look and make things in; none until the user adds one.
     pub folders: Vec<PathBuf>,
     /// The user's own phrases and the commands each stands for; none until the user adds one.
@@ -92,6 +95,9 @@ pub struct HubPrefs {
     /// The last day with a warning and how many it had.
     #[serde(deserialize_with = "lenient")]
     pub alerted: Option<crate::watch::Count>,
+    /// The reminder of a break, and how often.
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub breaks: crate::breaks::Breaks,
     /// The user went through the welcome or put it off; until then it is offered. Only
     /// [`first_start`] says no: a file that does not tell is older than the welcome.
     pub welcomed: bool,
@@ -120,6 +126,7 @@ impl Default for HubPrefs {
             song: true,
             song_told: false,
             follow_up: false,
+            echo: false,
             folders: Vec::new(),
             routines: Vec::new(),
             city: String::new(),
@@ -131,6 +138,7 @@ impl Default for HubPrefs {
             ludusavi: String::new(),
             alerts: crate::watch::Alerts::default(),
             alerted: None,
+            breaks: crate::breaks::Breaks::default(),
             welcomed: true,
             unread: None,
         }
@@ -519,7 +527,7 @@ mod tests {
         assert!(HubPrefs::load(&path).island, "on by default");
         let old: HubPrefs = serde_json::from_str("{}").unwrap();
         assert!(old.talk && !old.saves_after_game && old.ludusavi.is_empty());
-        assert!(!old.duck);
+        assert!(!old.duck && !old.echo);
         let girl = HubPrefs {
             island: false,
             duck: true,

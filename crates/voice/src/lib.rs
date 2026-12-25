@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 
+pub use capture::{Echo, cancel_echo, echo};
 pub use endpoint::Complete;
 pub use hotkey::{Hotkey, HotkeyError};
 pub use model::{MODEL_URL, ensure_library, ensure_model};
@@ -91,6 +92,8 @@ pub enum Event {
     Error(VoiceError),
     /// The microphone hears again after a [`VoiceError::Audio`] or [`VoiceError::MicSilent`].
     Microphone,
+    /// [`echo`] changed.
+    Echo,
 }
 
 #[derive(Debug, Clone)]

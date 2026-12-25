@@ -1,5 +1,5 @@
-//! The text in the newest screenshot or in the picture on the clipboard, read by Windows itself. The
-//! picture is only looked at: nothing of it is kept, and it goes to no model.
+//! The text in the newest screenshot, in the picture or picture file on the clipboard, or in a
+//! picture file dropped on the island, read by Windows itself. The picture is only looked at: nothing of it is kept, and it goes to no model.
 
 use std::{
     fs,
@@ -25,19 +25,28 @@ const MAX_FILES: usize = 50_000;
 const NO_SHOT: &str = "Ekran Görüntüleri klasöründe bir resim bulamadım.";
 const NO_PICTURE: &str = "Panoda bir resim yok.";
 const NO_TEXT: &str = "Resimde okunacak bir yazı bulamadım.";
-const TOO_BIG: &str = "Son ekran görüntüsü çok büyük, okuyamadım.";
-const UNREADABLE: &str = "Son ekran görüntüsünü açamadım.";
+const TOO_BIG: &str = "Resim çok büyük, okuyamadım.";
+const UNREADABLE: &str = "Resmi açamadım.";
 
 /// The text in the newest screenshot. Reads the disk, so never on the main thread.
 pub(crate) fn newest() -> Result<String, String> {
-    let shot = latest(&folders()).ok_or(NO_SHOT)?;
-    let (rgba, width, height) = open(&shot)?;
-    text(nyx_clip::picture_text(&rgba, width, height)?)
+    of_file(&latest(&folders()).ok_or(NO_SHOT)?)
 }
 
-/// The text in the picture on the clipboard.
+/// The text in the picture on the clipboard, or in the picture file copied there.
 pub(crate) fn copied() -> Result<String, String> {
-    text(nyx_clip::copied_picture_text().ok_or(NO_PICTURE)??)
+    if let Some(read) = nyx_clip::copied_picture_text() {
+        return text(read?);
+    }
+    let file = nyx_clip::copied_file().filter(|path| picture(path));
+    of_file(&file.ok_or(NO_PICTURE)?)
+}
+
+/// The text in the picture file at `path`, which passes [`picture`]. Reads the disk, so never on
+/// the main thread.
+pub(crate) fn of_file(path: &Path) -> Result<String, String> {
+    let (rgba, width, height) = open(path)?;
+    text(nyx_clip::picture_text(&rgba, width, height)?)
 }
 
 fn text(text: String) -> Result<String, String> {
@@ -88,7 +97,8 @@ fn latest(folders: &[PathBuf]) -> Option<PathBuf> {
         .map(|(_, path)| path)
 }
 
-fn picture(path: &Path) -> bool {
+/// Whether `path` is named as a picture that can be read.
+pub(crate) fn picture(path: &Path) -> bool {
     let kind = path.extension().and_then(|kind| kind.to_str());
     kind.is_some_and(|kind| {
         ["png", "jpg", "jpeg"]
@@ -99,7 +109,11 @@ fn picture(path: &Path) -> bool {
 
 /// The pixels of the picture at `path`, four bytes each, and its size.
 fn open(path: &Path) -> Result<(Vec<u8>, u32, u32), String> {
-    if fs::metadata(path).map_err(|_| UNREADABLE)?.len() > MAX_BYTES {
+    let meta = fs::metadata(path).map_err(|_| UNREADABLE)?;
+    if !meta.is_file() {
+        return Err(UNREADABLE.into());
+    }
+    if meta.len() > MAX_BYTES {
         return Err(TOO_BIG.into());
     }
     let bytes = fs::read(path).map_err(|_| UNREADABLE)?;

@@ -56,7 +56,7 @@ fn run_until(until: Option<Instant>) {
     });
 }
 
-fn running() -> bool {
+pub(crate) fn running() -> bool {
     RUNNING.get().is_some_and(|until| Instant::now() < until)
 }
 

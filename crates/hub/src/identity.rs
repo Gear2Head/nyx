@@ -32,7 +32,14 @@ use slint::{
     ComponentHandle, Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel,
 };
 
-use crate::{command::Action, island, voice};
+use crate::{
+    command::Action,
+    island,
+    voice::{
+        self,
+        why::{self, Why},
+    },
+};
 
 const SPEAKER: Artifact = Artifact {
     url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_CAM++.onnx",
@@ -423,19 +430,30 @@ pub(crate) fn admits(text: &str, answer: bool) -> bool {
             }
             if !run_harmless(text) {
                 with(|s| s.session.challenge());
-                ask(held());
+                deny(text, Why::Voice, || ask(held()));
             }
         }
         Admit::Guest => {
             if !run_harmless(text) {
-                voice::show(NyxState::Error, GUEST_ONLY, true);
+                let only = || voice::show(NyxState::Error, GUEST_ONLY, true);
+                deny(text, Why::Guest, only);
             }
         }
-        Admit::AskCode => ask(held()),
-        Admit::Intrude => intrude(),
-        Admit::Refuse => refuse(),
+        Admit::AskCode => deny(text, Why::Voice, || ask(held())),
+        Admit::Intrude => deny(text, Why::Voice, intrude),
+        Admit::Refuse => deny(text, Why::Voice, refuse),
     }
     false
+}
+
+/// Turns `text` away with `how` and notes `why`, for the owner to ask about, unless a request of the
+/// owner is still under way. That question itself, turned away, leaves what it asks about as it was.
+fn deny(text: &str, why: Why, how: impl FnOnce()) {
+    if why::asked(text) {
+        return why::aside(how);
+    }
+    why::aside(how);
+    why::late(why);
 }
 
 /// Audio and a look nobody will judge are not held.
@@ -486,9 +504,15 @@ fn run_harmless(text: &str) -> bool {
         return false;
     }
     match voice::rules(text).1 {
-        Some(Ok((action, reply))) if harmless(&action) => voice::act(action, reply),
+        Some(Ok((action, reply))) if harmless(&action) => {
+            why::begin();
+            voice::act(action, reply);
+        }
         _ => match nyx_weather::ask(text) {
-            Some(weather) => voice::act(Action::Weather(weather), String::new()),
+            Some(weather) => {
+                why::begin();
+                voice::act(Action::Weather(weather), String::new());
+            }
             None => return false,
         },
     }
@@ -1631,5 +1655,50 @@ pub(crate) mod tests {
             crate::kubra::enable_for_test(false);
             voice::tests::reset();
         }
+    }
+
+    #[test]
+    fn a_stranger_does_not_hear_why_the_owner_s_request_failed() {
+        let asked = |by: &dyn Fn()| {
+            voice::tests::shown();
+            by();
+            voice::tests::shown().join("|")
+        };
+        let typed = || voice::typed("neden yapmadın", false).unwrap();
+        voice::tests::reset();
+        speaks(Verdict::Stranger, true);
+        why::note(Why::Refused);
+        let said = asked(&|| assert!(!admits("neden yapmadın", false)));
+        assert_eq!(said, GUEST_ONLY);
+        // The owner still learns it, not that the stranger was turned away.
+        assert!(asked(&typed).contains("güvenli"));
+        // What the stranger wanted done is told by its kind alone.
+        assert!(!admits("notlar klasörünü aç", false));
+        let said = asked(&typed);
+        assert!(
+            said.contains("Misafir") && !said.contains("notlar"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_voice_not_known_is_the_reason_unless_it_asked_for_one() {
+        voice::tests::reset();
+        let line = || {
+            voice::tests::shown();
+            voice::typed("neden yapmadın", false).unwrap();
+            voice::tests::shown().join("|")
+        };
+        // Without the window and the camera of the real refusal.
+        let refuse = || voice::show(NyxState::Error, UNSURE, true);
+        deny("wifi'yi kapat", Why::Voice, refuse);
+        assert!(line().contains("tanıyamadım"));
+        why::note(Why::Refused);
+        deny("neden yapmadın", Why::Voice, refuse);
+        assert!(line().contains("güvenli"));
+        // The owner's own is still under way: who else spoke is no reason for it.
+        why::begin();
+        deny("wifi'yi kapat", Why::Voice, refuse);
+        assert!(line().contains("henüz bilmiyorum"));
     }
 }

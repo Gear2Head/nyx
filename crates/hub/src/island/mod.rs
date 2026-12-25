@@ -1951,6 +1951,8 @@ fn ask(text: &str, countdown: bool, asker: Asker) -> bool {
     island.set_ask_focus(0);
     // A coding agent's sheet comes unasked, maybe while the user types: it takes no key.
     let keys = asker != Asker::Agent;
+    // Their Esc is the sheet's now.
+    crate::marks::stop();
     live.layered.take_escape(keys);
     live.layered.take_sheet_keys(keys);
     let mut rest = live.rest.get();

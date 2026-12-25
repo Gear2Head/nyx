@@ -314,7 +314,10 @@ fn fire(id: u64, run: impl FnOnce(&str)) {
             "«{}» komutunu yapmadım, çünkü kaydını silemedim. Nyx yeniden açılınca çalışabilir.",
             entry.said
         );
-        return timed_result(NyxState::Error, line);
+        return voice::quoted_failure(
+            "Zamanlı komutun kaydını silemedim, o yüzden yapmadım.",
+            line,
+        );
     }
     // The timer runs on while the computer sleeps, and it may wake hours later.
     if now().saturating_sub(entry.due) > LATE {
@@ -322,7 +325,8 @@ fn fire(id: u64, run: impl FnOnce(&str)) {
             "«{}» komutunu yapmadım, zamanı geldiğinde bilgisayar uykudaydı.",
             entry.said
         );
-        return timed_result(NyxState::Error, line);
+        let reason = "Zamanlı komutun zamanı geldiğinde bilgisayar uykudaydı.";
+        return voice::quoted_failure(reason, line);
     }
     run(&entry.said);
 }
@@ -503,8 +507,11 @@ fn tell(mut lines: Vec<String>) {
             all.len()
         )),
     }
-    if !lines.is_empty() {
-        timed_result(NyxState::Error, lines.join(" "));
+    if !missed.is_empty() {
+        let reason = "Zamanlı komutun zamanı geldiğinde Nyx kapalıydı.";
+        voice::quoted_failure(reason, lines.join(" "));
+    } else if !lines.is_empty() {
+        voice::timed_failure(lines.join(" "));
     }
 }
 
@@ -774,6 +781,17 @@ mod tests {
         WAITING.with_borrow(|all| all[0].id)
     }
 
+    /// What the user hears after a timer failed: `why`, and never the `word` of the request.
+    fn reason(why: &str, word: &str) {
+        voice::show(NyxState::Idle, "", false);
+        voice::tests::shown();
+        voice::typed("neden yapmadın", false).unwrap();
+        let said = voice::tests::shown().concat();
+        assert!(said.contains(why) && !said.contains(word), "{said}");
+        voice::show(NyxState::Idle, "", false);
+        voice::tests::shown();
+    }
+
     const MINUTE: Duration = Duration::from_secs(60);
     const NOW: u64 = 1_800_000_000;
 
@@ -898,6 +916,7 @@ mod tests {
         tell(Vec::new());
         assert!(!file().unwrap().exists());
         assert!(voice::tests::shown()[0].contains("«sesi kıs» komutunu yapamadım"));
+        reason("Nyx kapalıydı", "sesi");
         // A cancel takes it as well, and then it is not told.
         kept.write(&[(old.due, &old.said)]);
         kept.restart(NOW);
@@ -961,6 +980,9 @@ mod tests {
             assert!(!file().unwrap().exists());
             let told = voice::tests::shown().concat();
             assert_eq!(told.contains("«müziği aç» komutunu yapmadım"), !runs);
+            if !runs {
+                reason("uykudaydı", "müziği");
+            }
         }
     }
 
@@ -1053,6 +1075,7 @@ mod tests {
         fire(first(), |_| panic!("it could run again after a restart"));
         let line = voice::tests::shown().join("|");
         assert!(line.contains("Nyx yeniden açılınca çalışabilir"), "{line}");
+        reason("kaydını silemedim", "sesi");
         assert_eq!(cancel(), (0, false));
         // Unreadable is not broken: it stays where it is.
         restore(NOW);

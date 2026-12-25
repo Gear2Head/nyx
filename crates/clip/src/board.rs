@@ -2,6 +2,9 @@
 //! and nothing read is ever logged.
 
 use std::{
+    ffi::OsString,
+    os::windows::ffi::OsStringExt,
+    path::PathBuf,
     sync::atomic::{AtomicBool, AtomicU32, Ordering},
     thread,
     time::Duration,
@@ -48,6 +51,7 @@ const CF_DIB: u32 = 8;
 const CF_PALETTE: u32 = 9;
 const CF_UNICODETEXT: u32 = 13;
 const CF_ENHMETAFILE: u32 = 14;
+const CF_HDROP: u32 = 15;
 const CF_DIBV5: u32 = 17;
 /// The most of the clipboard that is kept: a 4K screenshot is 33 MB.
 const MAX_KEPT: usize = 256 << 20;
@@ -314,6 +318,45 @@ pub fn picture() -> Option<ocr::Shot> {
     ocr::of_bitmap(HBITMAP(bitmap.0))
 }
 
+/// The file on the clipboard, as copied in Explorer; `None` for several and for one that is marked
+/// private.
+pub fn file() -> Option<PathBuf> {
+    let _open = Open::new(None)?;
+    if !available(CF_HDROP) || private() {
+        return None;
+    }
+    // SAFETY: the clipboard is open.
+    let data = unsafe { GetClipboardData(CF_HDROP) }.ok()?;
+    only_file(&bytes(data, MAX_COPIED)?)
+}
+
+/// The path in `data`, a `DROPFILES` with one file; it names where the list begins and whether it
+/// is in UTF-16, as every Windows of today writes it.
+fn only_file(data: &[u8]) -> Option<PathBuf> {
+    let number = |at: usize| {
+        let four = data.get(at..at + 4)?;
+        Some(u32::from_le_bytes(four.try_into().ok()?))
+    };
+    let (list, wide) = (number(0)?, number(16)?);
+    if wide == 0 {
+        return None;
+    }
+    let units: Vec<u16> = data
+        .get(list as usize..)?
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|unit| u16::from_le_bytes(*unit))
+        .collect();
+    let mut names = units.split(|unit| *unit == 0);
+    let first = names.next().filter(|name| !name.is_empty())?;
+    // An empty name ends the list.
+    names
+        .next()
+        .is_none_or(<[u16]>::is_empty)
+        .then(|| OsString::from_wide(first).into())
+}
+
 /// Whether an editor copied the line the cursor is in because nothing was selected.
 fn whole_line() -> bool {
     // SAFETY: the names are static strings.
@@ -545,6 +588,33 @@ mod tests {
         assert_eq!(paste_step(false, false, 0), Step::GiveUp);
         assert_eq!(paste_step(true, true, 0), Step::GiveUp);
         assert!(!in_front(0));
+    }
+
+    #[test]
+    fn only_a_single_copied_file_is_taken() {
+        let list = |names: &str, start: u32, wide: u32| {
+            let mut data = vec![0u8; 20];
+            data[..4].copy_from_slice(&start.to_le_bytes());
+            data[16..20].copy_from_slice(&wide.to_le_bytes());
+            data.extend(names.encode_utf16().flat_map(u16::to_le_bytes));
+            data
+        };
+        let one = "C:\\Resimler\\fiş.png\0\0";
+        assert_eq!(
+            only_file(&list(one, 20, 1)),
+            Some(PathBuf::from("C:\\Resimler\\fiş.png"))
+        );
+        assert_eq!(only_file(&list("C:\\a.png\0C:\\b.png\0\0", 20, 1)), None);
+        for bad in [
+            Vec::new(),
+            vec![0; 19],
+            list("\0\0", 20, 1),
+            list(one, 5000, 1),
+            list(one, u32::MAX, 1),
+            list(one, 20, 0),
+        ] {
+            assert_eq!(only_file(&bad), None);
+        }
     }
 
     #[test]

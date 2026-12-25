@@ -167,6 +167,13 @@ export component VoicePart inherits VerticalLayout {
     }
     Fact { name: "Tanıma"; value: Hub.voice ? Hub.recognizer : "Kapalı"; }
     Fact { name: "Yerel model"; value: Hub.local-model ? "Qwen hazır; kuralların anlamadığı cümleleri o yorumlar." : "Yok. Modelleri indir ile gelir."; }
+    HorizontalLayout {
+        padding-top: 12px;
+        Toggle { text: "Yankı giderme"; checked: Hub.echo; toggled(on) => { Hub.set-echo(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "Bilgisayarda müzik çalarken ya da Nyx konuşurken seni duyabilmesi için Windows'tan hoparlör sesini mikrofondan çıkarması istenir. Windows 11 ve bunu sunan bir mikrofon sürücüsü gerekir; yoksa Nyx eskisi gibi dinler."; }
+    if Hub.echo-status != "": Body { text: Hub.echo-status; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
 }
 
 export component SpeakPart inherits VerticalLayout {
@@ -881,6 +888,20 @@ export component SettingsPage inherits Page {
         moved(v) => { Hub.alerts-per-day = round(v); }
         released => { Hub.set-alert-limits(Hub.quiet-from, Hub.quiet-to, Hub.alerts-per-day); }
     }
+    HorizontalLayout {
+        padding-top: 12px;
+        spacing: 12px;
+        Toggle { text: "Mola hatırlatıcısı"; checked: Hub.breaks; toggled(on) => { Hub.set-breaks(on, Hub.breaks-every); } }
+        if Hub.breaks: Choice {
+            label: "Mola aralığı";
+            options: ["30 dk", "45 dk", "60 dk", "90 dk"];
+            index: Hub.breaks-every;
+            selected(i) => { Hub.set-breaks(Hub.breaks, i); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "Bu kadar süre ara vermezsen adada sessizce yazar; 5 dakika dokunmazsan süre baştan başlar. Oyunda, tam ekranda, sınavda ve dinlerken bekler. \"molayı ertele\" dersen 10 dakika sonraya kalır."; }
+    if Hub.breaks-note != "": Body { text: Hub.breaks-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     Title { text: "Oyun kayıtları"; }
     Note { text: "\"oyun kayıtlarımı yedekle\" deyince kayıtları senin kurduğun Ludusavi yedekler; Nyx onu indirmez, kurmaz. Geri yükleme yalnızca Ludusavi'nin kendi penceresinden yapılır."; }
     HorizontalLayout {
