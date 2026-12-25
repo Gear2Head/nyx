@@ -821,13 +821,24 @@ impl Intents {
         let told = self.told(&words, &mut keys_of);
         let last = keys_of.iter().rposition(|k| !k.is_empty());
         let folded: Vec<String> = words.iter().map(|w| text::fold_str(&w.1)).collect();
+        // What one does not do oneself: "kalkmam lazım" forbids nothing, "kapatmam lazım" is left
+        // alone.
+        let own = |v: &str| !self.roots.contains(&text::stem(&text::collapse(v)));
+        let must = |n: usize| {
+            folded
+                .get(n + 1)
+                .and_then(|next| text::must(&folded[n], next))
+                .filter(|v| own(v))
+        };
         // An order for tomorrow is none for now, but "yarın erken kalkacağım, ışıkları kapat" is.
         let tomorrow = folded.iter().rposition(|w| w == "yarin").filter(|&at| {
-            let told = folded[at..].iter().position(|w| {
-                text::tells(w)
-                    .is_some_and(|v| !self.roots.contains(&text::stem(&text::collapse(v))))
+            let told = (at..folded.len()).find(|&n| {
+                text::tells(&folded[n])
+                    .filter(|v| own(v))
+                    .or(must(n))
+                    .is_some()
             });
-            told.is_none_or(|told| text::when(&folded[at + told + 1..]))
+            told.is_none_or(|n| text::when(&folded[n + 1..]))
         });
         let toks: Vec<Tok> = words
             .into_iter()
@@ -839,6 +850,7 @@ impl Intents {
                     || text::forbids(&cmd)
                     || last == Some(n) && text::refuses(folded)
                     || self.is_negative(&text::collapse(folded))
+                        && must(n).is_none()
                         && !keys_of.get(n + 1).is_some_and(|k| {
                             k.starts_with("list") || ["mod", "yap", "et"].contains(&k.as_str())
                         });
