@@ -185,10 +185,10 @@ impl<S: Sessions> Ducker<S> {
         self.fade(&ids, false);
     }
 
+    /// Also with nothing down: a program closed while it was low may be back by now.
     fn raise(&mut self) {
-        if std::mem::take(&mut self.down) {
-            self.restore();
-        }
+        self.down = false;
+        self.restore();
     }
 
     /// Brings back what is in the file; what is not there now stays in it.
@@ -592,6 +592,15 @@ pub(crate) mod tests {
         ducker.audio.all.push(again);
         ducker.lower();
         assert_eq!(levels(&ducker), [30, 27, 100]);
+        ducker.raise();
+        assert_eq!(levels(&ducker), [100, 90, 100]);
+        assert!(!folder.file().exists());
+        // The end of any listen looks for it too, also of one that lowers nothing.
+        ducker.lower();
+        ducker.audio.all.pop();
+        ducker.raise();
+        assert_eq!(read(&folder.file()).len(), 1);
+        ducker.audio.all.push(plays("a3", "vlc", 30));
         ducker.raise();
         assert_eq!(levels(&ducker), [100, 90, 100]);
         assert!(!folder.file().exists());

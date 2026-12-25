@@ -141,6 +141,10 @@ fn parse(text: &str) -> Option<(Who, Turn)> {
     const FILLER: &[&str] = &[
         "hey", "nyx", "lutfen", "hadi", "simdi", "su", "bu", "bana", "acaba", "zahmet",
     ];
+    // "5 dakika sonra Discord'un sesini kıs" names no program "5 dakika sonra Discord".
+    if crate::timer::split(text).is_some() {
+        return None;
+    }
     let mut words: Vec<Word> = text
         .split_whitespace()
         .take(MAX_WORDS + 1)
@@ -517,6 +521,7 @@ mod tests {
     #[test]
     fn what_was_said_before_keeps_its_meaning() {
         for text in [
+            "5 dakika sonra Discord'un sesini kıs",
             "ışığı kıs",
             "ışıkları kıs",
             "Işık'ı kıs",
