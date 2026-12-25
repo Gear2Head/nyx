@@ -464,15 +464,16 @@ mod tests {
             ("Sonraki şarkı.", Action::Media(Media::Next)),
             ("Önceki şarkı.", Action::Media(Media::Previous)),
         ] {
+            let step = [step];
             said(order);
-            assert_eq!(gate::ran(), [step.clone()], "{order}");
+            assert_eq!(gate::ran(), step, "{order}");
             said("Biraz daha.");
-            assert_eq!(gate::ran(), [step.clone()], "{order}");
+            assert_eq!(gate::ran(), step, "{order}");
             assert_eq!(typed("biraz daha", false), Ok(()));
-            assert_eq!(gate::ran(), [step.clone()], "{order}, in the bar");
+            assert_eq!(gate::ran(), step, "{order}, in the bar");
             assert!(with(|s| s.dialog.is_none()), "the switch is off");
             // The other way, and on in that one.
-            let back = turned(&step, Word::Way(true));
+            let back = turned(&step[0], Word::Way(true));
             said("Biraz daha artır.");
             assert_eq!(gate::ran(), back.as_slice(), "{order}");
             if let Some(back) = back {
