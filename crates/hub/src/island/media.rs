@@ -85,6 +85,8 @@ pub enum Update {
     Cover(Option<SharedPixelBuffer<Rgba8Pixel>>),
     /// Windows did not give its media controls, so nothing about media is known.
     Unavailable,
+    /// The players with a session, as their id and name, and the one the user picked.
+    Players(Vec<(String, String)>, Option<String>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +136,8 @@ enum Job {
     /// Moves the track to this share of its length.
     Seek(f32),
     Stop,
+    /// Follow this player, or with `None` whichever Windows picks.
+    Choose(Option<String>),
 }
 
 pub struct Media {
@@ -173,6 +177,11 @@ impl Media {
     pub fn press(&self, button: Button) {
         // Fails only once the thread has ended, and then there is no session to press.
         let _ = self.jobs.send(Job::Press(button));
+    }
+
+    /// Follows the player of this id from now on, or with `None` whichever Windows picks.
+    pub fn choose(&self, id: Option<String>) {
+        let _ = self.jobs.send(Job::Choose(id));
     }
 
     /// Moves the track to `share` of its length, 0 to 1.
@@ -241,7 +250,14 @@ fn listen(inbox: &Receiver<Job>, me: &Sender<Job>, deliver: impl Fn(Update)) {
         let _ = tx.send(Job::Session);
         Ok(())
     }));
+    let tx = me.clone();
+    let listed = manager.SessionsChanged(&TypedEventHandler::new(move |_, _| {
+        let _ = tx.send(Job::Session);
+        Ok(())
+    }));
     let mut watched: Option<Watched> = None;
+    let mut chosen: Option<String> = None;
+    let mut players: Vec<(String, String)> = Vec::new();
     let mut track: Track = None;
     let mut next = Some(Job::Session);
     'jobs: while let Some(job) = next {
@@ -254,14 +270,40 @@ fn listen(inbox: &Receiver<Job>, me: &Sender<Job>, deliver: impl Fn(Update)) {
                 Job::Press(button) => presses.push(button),
                 Job::Seek(share) => seek = Some(share),
                 Job::Stop => break 'jobs,
+                Job::Choose(id) => {
+                    chosen = id;
+                    session = true;
+                    // Told again even if the list is the same: the pick changed.
+                    players.clear();
+                }
             }
         }
         if session {
             drop(watched.take());
-            watched = manager
-                .GetCurrentSession()
-                .ok()
-                .map(|s| Watched::new(s, me));
+            let all = sessions(&manager);
+            // A picked player that closed gives way to Windows' choice, for good.
+            if chosen
+                .as_ref()
+                .is_some_and(|id| !all.iter().any(|(other, _)| other == id))
+            {
+                chosen = None;
+            }
+            watched = match &chosen {
+                Some(id) => all
+                    .iter()
+                    .find(|(other, _)| other == id)
+                    .map(|(_, s)| s.clone()),
+                None => manager.GetCurrentSession().ok(),
+            }
+            .map(|s| Watched::new(s, me));
+            let now: Vec<(String, String)> = all
+                .iter()
+                .map(|(id, _)| (id.clone(), player_name(id)))
+                .collect();
+            if now != players {
+                players = now;
+                deliver(Update::Players(players.clone(), chosen.clone()));
+            }
             read = true;
         }
         if let Some(w) = &watched {
@@ -293,9 +335,42 @@ fn listen(inbox: &Receiver<Job>, me: &Sender<Job>, deliver: impl Fn(Update)) {
         next = inbox.recv().ok();
     }
     drop(watched);
+    if let Ok(token) = listed {
+        let _ = manager.RemoveSessionsChanged(token);
+    }
     if let Ok(token) = changed {
         let _ = manager.RemoveCurrentSessionChanged(token);
     }
+}
+
+/// The most players listed.
+const MAX_PLAYERS: usize = 6;
+
+/// Every player with a session, by its application id.
+fn sessions(manager: &Manager) -> Vec<(String, Session)> {
+    let Ok(all) = manager.GetSessions() else {
+        return Vec::new();
+    };
+    all.into_iter()
+        .filter_map(|s| {
+            let id = s.SourceAppUserModelId().ok()?.to_string_lossy();
+            Some((id, s))
+        })
+        .take(MAX_PLAYERS)
+        .collect()
+}
+
+/// A readable name from an application id such as "SpotifyAB.SpotifyMusic_x!Spotify",
+/// "chrome.exe" or a browser's bare hash.
+fn player_name(id: &str) -> String {
+    let app = id.rsplit('!').next().unwrap_or(id);
+    let app = app.strip_suffix(".exe").unwrap_or(app);
+    let app = app.rsplit(['.', '\\']).next().unwrap_or(app);
+    if app.len() >= 16 && app.chars().all(|c| c.is_ascii_hexdigit()) {
+        // Firefox names its session by a hash.
+        return "Tarayıcı".into();
+    }
+    app.chars().take(32).collect()
 }
 
 /// A session that does not answer is shown as no session; there is nothing to do about it.
@@ -546,6 +621,18 @@ mod tests {
             ("", Player::Other),
         ] {
             assert_eq!(player(id), want, "{id}");
+        }
+    }
+
+    #[test]
+    fn players_are_named_for_people() {
+        for (id, want) in [
+            ("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", "Spotify"),
+            ("chrome.exe", "chrome"),
+            ("308046B0AF4A39CB", "Tarayıcı"),
+            ("MSEdge", "MSEdge"),
+        ] {
+            assert_eq!(player_name(id), want, "{id}");
         }
     }
 

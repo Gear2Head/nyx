@@ -21,6 +21,7 @@ nyx-http = { version = "0.1.0", path = "../http" }
 nyx-intent = { version = "0.1.0", path = "../intent" }
 nyx-kubra = { version = "0.1.0", path = "../kubra" }
 nyx-light = { path = "../light" }
+nyx-lyrics = { path = "../lyrics" }
 nyx-mcp = { path = "../mcp" }
 nyx-memory = { version = "0.1.0", path = "../memory" }
 nyx-paths = { version = "0.1.0", path = "../paths" }

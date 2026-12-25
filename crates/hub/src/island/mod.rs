@@ -10,11 +10,13 @@ mod front;
 mod girl;
 mod hover;
 mod layered;
+mod lyrics;
 mod mate;
 mod media;
 mod meter;
 mod mixer;
 mod models;
+mod outputs;
 mod rest;
 mod sense;
 #[cfg(all(test, feature = "fake-light"))]
@@ -33,7 +35,7 @@ use std::{
 };
 
 use lantern_game::foreground;
-use nyx_light::ui::{Island, IslandWindow, NyxState, Theme};
+use nyx_light::ui::{Choice, Island, IslandWindow, NyxState, Theme};
 use slint::{
     Color, ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, SharedString, Timer,
     TimerMode, VecModel,
@@ -66,6 +68,9 @@ use spring::{
 use system::Sampler;
 use typing::Typing;
 use volume::{Heard, Volume};
+
+/// The players with a session, as their id and name, and the one the user picked.
+type Players = (Vec<(String, String)>, Option<String>);
 
 /// One mixer row as the island shows it: muted, the app's name and its volume.
 type AppRow = (bool, SharedString, i32);
@@ -221,6 +226,10 @@ struct Live {
     /// The panel's pixel girl, only while the panel shows her.
     girl: RefCell<Option<Sprite>>,
     extras: extras::Extras,
+    lyrics: lyrics::State,
+    players: RefCell<Players>,
+    /// The output devices in the order the band lists them.
+    outputs: RefCell<Vec<outputs::Output>>,
     /// Her next frame while the panel shows her and reduced motion stops the pulse.
     girl_frames: Timer,
     /// Ends the full-screen hooks when dropped.
@@ -341,6 +350,11 @@ fn save(change: impl FnOnce(&mut HubPrefs)) -> Result<(), String> {
         .map_err(|e| format!("Seçim kaydedilemedi ({e}), Nyx yeniden açılınca eski haline döner."))
 }
 
+/// The choices kept in `hub.json`, once the island was started.
+fn read_prefs() -> Option<HubPrefs> {
+    PREFS.with_borrow(|path| path.as_deref().map(HubPrefs::load))
+}
+
 /// Writes `change` into `hub.json`.
 pub(crate) fn write(change: impl FnOnce(&mut HubPrefs)) -> std::io::Result<()> {
     let path = PREFS.with_borrow(Clone::clone);
@@ -422,6 +436,9 @@ fn create() -> Result<(), String> {
         girl: RefCell::new(None),
         girl_frames: Timer::default(),
         extras: extras::Extras::default(),
+        lyrics: lyrics::State::default(),
+        players: RefCell::default(),
+        outputs: RefCell::default(),
         // Without the hooks the island only stays over full-screen windows.
         _front: front::Watch::start(covered),
     });
@@ -431,6 +448,7 @@ fn create() -> Result<(), String> {
     LIVE.set(Some(live.clone()));
     listen_volume(&live);
     extras::start(&live);
+    lyrics::start(&live);
     show_shape(&live);
     rest(&live);
     if front::covered() {
@@ -489,6 +507,29 @@ fn bind(window: &IslandWindow) {
     island.on_toggle_mixer(|| with_live(|live| toggle_sheet(live, Band::Mixer)));
     island.on_toggle_models(|| with_live(|live| toggle_sheet(live, Band::Models)));
     island.on_unload_models(extras::unload);
+    island.on_toggle_media_band(|| with_live(|live| toggle_sheet(live, Band::Media)));
+    island.on_set_lyrics(|on| with_live(|live| lyrics::set_enabled(live, on)));
+    island.on_translate_lyrics(|| with_live(lyrics::translate));
+    island.on_pick_player(|row| {
+        with_live(|live| {
+            let players = live.players.borrow();
+            // The first row is Windows' own choice.
+            let id = usize::try_from(row - 1)
+                .ok()
+                .and_then(|i| players.0.get(i))
+                .map(|(id, _)| id.clone());
+            live.media.choose(id);
+        });
+    });
+    island.on_pick_output(|row| {
+        with_live(|live| {
+            let outputs = live.outputs.borrow();
+            let picked = usize::try_from(row).ok().and_then(|i| outputs.get(i));
+            if let Some(output) = picked {
+                pick_output(output.id.clone());
+            }
+        });
+    });
     island.on_set_app_volume(|row, percent| {
         with_live(|live| {
             let Some(pid) = app_at(live, row) else { return };
@@ -531,6 +572,7 @@ enum Band {
     System,
     Mixer,
     Models,
+    Media,
 }
 
 /// Opens the band under the panel, swaps what it shows, or closes it when it already shows that.
@@ -543,6 +585,8 @@ fn toggle_sheet(live: &Live, band: Band) {
         Band::Mixer
     } else if island.get_models_shown() {
         Band::Models
+    } else if island.get_media_band() {
+        Band::Media
     } else {
         Band::System
     };
@@ -551,8 +595,15 @@ fn toggle_sheet(live: &Live, band: Band) {
     live.tall.set(tall);
     show_mixer(live, tall && band == Band::Mixer);
     island.set_models_shown(tall && band == Band::Models);
+    let media = tall && band == Band::Media;
+    island.set_media_band(media);
     island.set_details(tall);
     extras::read_models(live);
+    if media {
+        show_players(live);
+        read_outputs();
+        lyrics::refresh(live);
+    }
     if tall == was_tall {
         return;
     }
@@ -963,6 +1014,7 @@ fn fold(live: &Live, open: bool) {
         live.tall.set(false);
         island.set_details(false);
         island.set_models_shown(false);
+        island.set_media_band(false);
         show_mixer(live, false);
         live.last_input.set(Instant::now());
     } else if live.mixer.get() {
@@ -1362,6 +1414,9 @@ fn pulse(live: &Live) {
         island.set_drowsy(drowsy);
     }
     dress(live, shown);
+    if shown == IslandState::Panel {
+        lyrics::refresh(live);
+    }
 }
 
 fn sample(live: &Live) {
@@ -1391,6 +1446,75 @@ fn sample(live: &Live) {
     island.set_disk_share(disk.unwrap_or(0.0) / 100.0);
     island.set_disk_detail(system::disk(&drive, now.disk).into());
     extras::read_models(live);
+    // A device plugged in or taken out shows within a second.
+    if island.get_media_band() {
+        read_outputs();
+    }
+}
+
+/// The band's list of players: Windows' own choice first.
+fn show_players(live: &Live) {
+    let players = live.players.borrow();
+    let (all, chosen) = &*players;
+    let mut rows = vec![Choice {
+        name: "Otomatik".into(),
+        picked: chosen.is_none(),
+    }];
+    rows.extend(all.iter().map(|(id, name)| Choice {
+        name: name.as_str().into(),
+        picked: chosen.as_ref() == Some(id),
+    }));
+    live.window
+        .global::<Island>()
+        .set_players(ModelRc::new(VecModel::from(rows)));
+}
+
+/// Reads the output devices on a thread of their own.
+fn read_outputs() {
+    // Without the thread the list only stays as it was.
+    let _ = std::thread::Builder::new()
+        .name("island-outputs".into())
+        .spawn(|| {
+            let found = outputs::list();
+            let _ =
+                slint::invoke_from_event_loop(move || with_live(|live| show_outputs(live, found)));
+        });
+}
+
+fn show_outputs(live: &Live, found: Result<Vec<outputs::Output>, String>) {
+    // A failed read keeps the last list.
+    let Ok(found) = found else { return };
+    if *live.outputs.borrow() == found {
+        return;
+    }
+    let rows: Vec<Choice> = found
+        .iter()
+        .map(|o| Choice {
+            name: o.name.as_str().into(),
+            picked: o.default,
+        })
+        .collect();
+    live.window
+        .global::<Island>()
+        .set_outputs(ModelRc::new(VecModel::from(rows)));
+    live.outputs.replace(found);
+}
+
+fn pick_output(id: String) {
+    let _ = std::thread::Builder::new()
+        .name("island-outputs".into())
+        .spawn(move || {
+            let set = outputs::set_default(&id);
+            let found = outputs::list();
+            let _ = slint::invoke_from_event_loop(move || {
+                with_live(|live| {
+                    if let Err(e) = set {
+                        NOTE.set(format!("Ses çıkışı değiştirilemedi: {e}"));
+                    }
+                    show_outputs(live, found);
+                });
+            });
+        });
 }
 
 /// Shows the time and the track's time, and wakes again when either changes.
@@ -1411,6 +1535,7 @@ fn tick(live: &Live) {
     }
     let running = live.timeline.get().is_some_and(|t| t.running);
     show_time(live);
+    lyrics::refresh(live);
     live.tick.start(
         TimerMode::SingleShot,
         clock::next_tick(now, running),
@@ -1794,6 +1919,10 @@ fn show_media(live: &Live, update: Update) {
     let island = live.window.global::<Island>();
     match update {
         Update::Unavailable => island.set_media_failed(true),
+        Update::Players(players, chosen) => {
+            live.players.replace((players, chosen));
+            show_players(live);
+        }
         Update::Now(now) => {
             let key = now.as_ref().map(|n| (n.title.clone(), n.artist.clone()));
             let before = live.track.replace(Some(key.clone()));
