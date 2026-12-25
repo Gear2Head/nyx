@@ -195,10 +195,25 @@ pub fn said(text: &str) {
 
 /// Something was done that no value brings back.
 pub fn other() {
+    noted(0, 0);
+}
+
+/// [`other`] for what `outcome` tells of, under `ticket`: what failed did nothing, and what runs on
+/// a thread counts until [`ended`] says that it did.
+pub fn other_by(outcome: &Outcome, ticket: u64) {
+    match outcome {
+        Outcome::Done(_) => other(),
+        Outcome::Running => noted(ticket, 1),
+        Outcome::Failed(_) => {}
+    }
+}
+
+fn noted(ticket: u64, running: usize) {
     with(|j| {
-        let mut entry = Entry::new(Action::Stop, 0, j.said);
+        let mut entry = Entry::new(Action::Stop, ticket, j.said);
         entry.stays = Some(OTHER);
         entry.said = None;
+        entry.running = running;
         j.entries.push(entry);
         j.prune();
     });
@@ -1484,6 +1499,39 @@ pub(crate) mod tests {
         assert_eq!(light().power, Some(false));
         assert_eq!(say("geri al"), "Geri aldım, ışık yine açık.");
         assert_eq!(color(), BLUE, "the first one stayed");
+    }
+
+    #[test]
+    fn a_command_of_the_extras_is_not_passed_over_for_an_older_one() {
+        let lit = Lit::new("extras");
+        crate::rain::start(lit.0.join("hub.json"));
+        for text in [
+            "yağmur uyarısını kapat",
+            "ekran görüntüsü al",
+            "ofis ağına bağlan",
+            "kulaklığıma bağlan",
+        ] {
+            say("ışığı mavi yap");
+            say(text);
+            assert_eq!(say("geri al"), format!("{OTHER} {BEFORE_IT}"), "{text}");
+            assert_eq!(color(), BLUE, "{text}");
+            assert_eq!(say("geri al"), "Geri aldım, ışık yine yeşil.", "{text}");
+        }
+        crate::rain::stop();
+        // One that failed did nothing, at once or on its thread, and one that tells changes nothing.
+        dials(&[]);
+        for text in [
+            "ekran süresini aç",
+            "ekran görüntüsü al",
+            "ekran sürem ne kadar",
+        ] {
+            say("ışığı mavi yap");
+            say(text);
+            for (ticket, _) in JOBS.take() {
+                ended(ticket, &Err("olmadı".into()));
+            }
+            assert_eq!(say("geri al"), "Geri aldım, ışık yine yeşil.", "{text}");
+        }
     }
 
     #[test]

@@ -12,7 +12,7 @@ use nyx_handy::{Command, parse};
 use crate::{
     bluetooth,
     command::{self, Outcome},
-    rain, screenshot, screentime, wifi,
+    journal, rain, screenshot, screentime, wifi,
 };
 
 /// How long a deletion waits to be said again.
@@ -31,7 +31,26 @@ pub fn taken(text: &str) -> bool {
 /// Does what `text` asks, or starts it on a thread when Windows may block; `None` when it is none
 /// of these.
 pub fn heard(text: &str, ticket: u64) -> Option<Outcome> {
-    Some(match parse(text)? {
+    let command = parse(text)?;
+    let changes = matches!(
+        command,
+        Command::WifiConnect(_)
+            | Command::BluetoothConnect { .. }
+            | Command::ScreenTimeSwitch(_)
+            | Command::ScreenTimeDelete
+            | Command::RainSwitch(_)
+            | Command::Screenshot
+    );
+    let outcome = run(command, ticket);
+    // Else "geri al" would take back an older command for it. A deletion only warned of did nothing.
+    if changes && outcome != Outcome::Done(DELETE_WARNING.into()) {
+        journal::other_by(&outcome, ticket);
+    }
+    Some(outcome)
+}
+
+fn run(command: Command, ticket: u64) -> Outcome {
+    match command {
         Command::WifiList => command::later(ticket, wifi::list),
         Command::WifiConnect(name) => command::later(ticket, move || wifi::connect(&name)),
         Command::WifiPassword => Outcome::Failed(
@@ -52,7 +71,7 @@ pub fn heard(text: &str, ticket: u64) -> Option<Outcome> {
         }
         Command::RainSwitch(on) => done(rain::switch(on)),
         Command::Screenshot => command::later(ticket, screenshot::take),
-    })
+    }
 }
 
 fn done(result: Result<String, String>) -> Outcome {

@@ -3489,6 +3489,7 @@ fn follow_up(text: &str) {
         end_dialog();
         with(|s| s.choice = None);
         island::said(text);
+        journal::said(text);
         return shown(outcome);
     }
     if let Some(asked) = with(|s| s.habit.take()) {
