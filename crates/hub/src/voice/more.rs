@@ -129,6 +129,11 @@ fn steps(action: &Action) -> bool {
     )
 }
 
+/// Whether `text` is one of the few words that go on after a step.
+pub(super) fn says(text: &str) -> bool {
+    word(text).is_some()
+}
+
 /// What `text` is, if it is one of the few words and nothing else.
 fn word(text: &str) -> Option<Word> {
     let folded = nyx_intent::fold(text);

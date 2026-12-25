@@ -183,6 +183,11 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether `text` is one of these, whatever there is to say to it now.
+pub(super) fn asks(text: &str) -> bool {
+    asked(text).is_some()
+}
+
 fn asked(text: &str) -> Option<Ask> {
     let words = words(text);
     let words: Vec<&str> = words.iter().map(String::as_str).collect();

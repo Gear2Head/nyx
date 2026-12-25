@@ -20,6 +20,24 @@ const COMMON: &[&str] = &[
     "efendim", "falan", "galiba", "gibi", "hadi", "haydi", "iste", "lutfen", "nasil", "neden",
     "nerede", "orada", "oyle", "peki", "sana", "simdi", "sonra", "sunu", "yani",
 ];
+/// Whole answers in passing, which are said to her and to others all the time.
+const PASSING: &[&str] = &[
+    "anladim",
+    "anlamadim",
+    "biliyorum",
+    "bilmem",
+    "bilmiyorum",
+    "bos ver",
+    "bosver",
+    "fark etmez",
+    "istemem",
+    "isterim",
+    "istiyorum",
+    "kalsin",
+    "olmaz",
+    "olsun",
+    "rica ederim",
+];
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Routine {
@@ -102,7 +120,7 @@ pub fn add(routines: &mut Vec<Routine>, phrase: &str, commands: &str) -> Result<
     if folded.split(' ').all(|word| ["hey", "nyx"].contains(&word)) {
         return Err("Benim adım rutin olamaz.".into());
     }
-    if folded.split(' ').all(|word| COMMON.contains(&word)) {
+    if passing(phrase) {
         return Err(format!(
             "«{phrase}» konuşurken çok geçer, yanlışlıkla çalışır. Başka bir söz seç."
         ));
@@ -111,6 +129,7 @@ pub fn add(routines: &mut Vec<Routine>, phrase: &str, commands: &str) -> Result<
         return Err(format!("«{phrase}» için bir rutin zaten var."));
     }
     if orders(phrase)
+        || small::asks(phrase)
         || crate::watch::parse(phrase).is_some()
         || crate::check::parse(phrase).is_some()
         || agenda::parse(phrase).is_some_and(|wish| wish.sure())
@@ -167,9 +186,24 @@ pub(super) fn same(a: &str, b: &str) -> bool {
     nyx_intent::normalize(a) == nyx_intent::normalize(b)
 }
 
-/// Whether `text` stops her, answers a yes or no, or tells her to be quiet.
+/// Whether `text` is said in passing all the time: common words, thanks, "bilmiyorum", or what goes
+/// on after a command ("biraz daha", "bir saniye").
+fn passing(text: &str) -> bool {
+    let folded = nyx_intent::fold(text);
+    let mut words = folded.split(' ').filter(|word| *word != "nyx").peekable();
+    let said = words.clone().collect::<Vec<_>>().join(" ");
+    words.peek().is_some() && words.all(|word| COMMON.contains(&word))
+        || PASSING.contains(&said.as_str())
+        || (nyx_talk::ends(text) && nyx_talk::closes(text).is_none())
+        || more::says(text)
+        || pause::only(text)
+}
+
+/// Whether `text` stops her, takes the last command back, answers a yes or no, or tells her to be
+/// quiet.
 fn stops(text: &str) -> bool {
     cancels(text)
+        || journal::undoes(text)
         || agrees(text).is_some()
         || nyx_talk::closes(text) == Some(nyx_talk::Ending::Quiet)
         || matches!(rules(text).1, Some(Ok((Action::Stop, _))))
@@ -564,6 +598,19 @@ pub(super) mod tests {
             ("Kübra geldim", good, "Kübra"),
             ("hey Nyx", good, "Benim adım"),
             ("peki", good, "çok geçer"),
+            ("geri al", good, "durdurma"),
+            ("bunu geri al", good, "durdurma"),
+            ("bilmiyorum", good, "çok geçer"),
+            ("Sağ ol!", good, "çok geçer"),
+            ("çok teşekkür ederim", good, "çok geçer"),
+            ("istemem", good, "çok geçer"),
+            ("kalsın", good, "çok geçer"),
+            ("fark etmez", good, "çok geçer"),
+            ("biraz daha", good, "çok geçer"),
+            ("bir saniye", good, "çok geçer"),
+            ("ne dedin", good, "zaten bir komut"),
+            ("ne kadar kaldı", good, "zaten bir komut"),
+            ("yardım", good, "zaten bir komut"),
             ("şimdi nasıl", good, "çok geçer"),
             ("Çıkıyorum!", good, "zaten var"),
             ("ışığı aç", good, "zaten bir komut"),

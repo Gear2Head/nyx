@@ -152,6 +152,11 @@ fn split(text: &str) -> Option<(String, Asked)> {
     })
 }
 
+/// Whether `text` only asks for a moment.
+pub(super) fn only(text: &str) -> bool {
+    split(text).is_some_and(|(before, _)| before.is_empty())
+}
+
 /// Whether `text`, which asks for a moment, means something else now, as it always did.
 fn means(text: &str, asked: Asked) -> bool {
     let (translating, about, cut, ticket) = with(|s| {

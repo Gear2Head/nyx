@@ -231,7 +231,7 @@ fn agreed(asked: &Asked, text: &str) -> Option<bool> {
         })
         .collect();
     match words.first() {
-        Some(&"hayir") => Some(false),
+        Some(&("hayir" | "yok" | "istemiyorum")) => Some(false),
         _ => agrees(&words.join(" ")),
     }
 }
@@ -619,6 +619,8 @@ mod tests {
         for (yes, keeps) in [
             ("hayır", false),
             ("Hayır, mavi yap", false),
+            ("Yok, sesi kıs", false),
+            ("İstemiyorum, sesi kıs", false),
             ("vazgeç", false),
             ("kaydetme", false),
             ("unut gitsin", false),
@@ -706,6 +708,11 @@ mod tests {
             ),
             ("bundan sonra dur deyince sesi kıs", "en az 4"),
             ("bundan sonra peki deyince sesi kıs", "çok geçer"),
+            ("bundan sonra bilmiyorum deyince sesi kıs", "çok geçer"),
+            (
+                "bundan sonra geri al deyince sesi kıs",
+                "durdurma ya da yanıt",
+            ),
             ("bundan sonra deyince sesi kıs", "sözü yaz"),
             ("bundan sonra sinema deyince", "ne yapacağımı"),
             ("bundan sonra sinema deyince kahve yap", "«kahve yap»"),
