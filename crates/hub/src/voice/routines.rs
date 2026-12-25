@@ -21,14 +21,26 @@ pub struct Routine {
     pub commands: String,
 }
 
-/// A routine that runs: what is left of it while a command works on a thread.
+/// A routine that runs, or the cloud's several commands: what is left of it while a command works on
+/// a thread.
 struct Run {
     ticket: u64,
     left: VecDeque<(Action, String)>,
     lines: Vec<String>,
     failed: bool,
+    /// For the cloud's: the end says how many were done.
+    count: Option<Count>,
     /// Ended by something that takes no new ticket, as a screen order.
     stopped: bool,
+}
+
+/// How the cloud's commands went so far.
+#[derive(Default)]
+struct Count {
+    done: usize,
+    not: usize,
+    /// Which file was meant is asked once the others are through, as a question ends a run.
+    choice: Option<paths::Choice>,
 }
 
 thread_local! {
@@ -319,10 +331,31 @@ pub(super) fn run(text: &str) -> bool {
         left: steps.into_iter().map(|(_, a, reply)| (a, reply)).collect(),
         failed: !lines.is_empty(),
         lines,
+        count: None,
         stopped: false,
     });
     true
 }
+
+/// Runs the cloud's `actions` one after another, so none is refused for too many at once, and tells
+/// at the end how many were done and why the others were not.
+pub(super) fn several(actions: Vec<Action>) {
+    let ticket = with(|s| {
+        s.ticket += 1;
+        s.ticket
+    });
+    go_on_with(Run {
+        ticket,
+        left: actions.into_iter().map(|a| (a, DONE.to_owned())).collect(),
+        lines: Vec::new(),
+        failed: false,
+        count: Some(Count::default()),
+        stopped: false,
+    });
+}
+
+const DONE: &str = "Tamam.";
+const ONE_AT_A_TIME: &str = "Bir dosyayı daha soramadım, onu ayrıca söyle.";
 
 /// A new sentence, or the listen for one, ends what still waits, as a sentence does a task.
 pub(super) fn stop() {
@@ -342,7 +375,16 @@ fn go_on_with(mut run: Run) {
             }
         }
     }
-    let line = run.lines.join(" ");
+    let line = run.line();
+    let choice = run.count.as_mut().and_then(|count| count.choice.take());
+    if let Some(choice) = choice.filter(|_| with(|s| s.ticket) == run.ticket) {
+        ask_choice(choice);
+        // Told once the question is answered.
+        if run.failed {
+            timed_result(NyxState::Error, line);
+        }
+        return;
+    }
     ended(run.ticket, if run.failed { Err(line) } else { Ok(line) });
 }
 
@@ -359,14 +401,31 @@ pub(super) fn finished(
     let Some(mut run) = run else {
         return Some(result);
     };
-    run.add(result);
+    // A routine holds no command that asks which file.
+    let choice = run
+        .count
+        .as_mut()
+        .and_then(|c| Some((c, paths::choice(ticket)?)));
+    match choice {
+        Some((count, choice)) if count.choice.is_none() => count.choice = Some(choice),
+        Some(_) => run.add(Err(ONE_AT_A_TIME.into())),
+        None => run.add(result),
+    }
     if run.left.is_empty() || (!run.stopped && with(|s| s.ticket) == ticket) {
         go_on_with(run);
     } else {
-        let rest = format!("Rutin yarıda kaldı, {} komut yapılmadı.", run.left.len());
-        let mut lines = if run.failed { run.lines } else { Vec::new() };
-        lines.push(rest);
-        timed_result(NyxState::Error, lines.join(" "));
+        let left = run.left.len();
+        let rest = if run.count.is_some() {
+            format!("Yarıda kaldı, {left} komut yapılmadı.")
+        } else {
+            format!("Rutin yarıda kaldı, {left} komut yapılmadı.")
+        };
+        let line = if run.failed {
+            run.line()
+        } else {
+            String::new()
+        };
+        timed_result(NyxState::Error, format!("{line} {rest}").trim().to_owned());
     }
     None
 }
@@ -375,10 +434,36 @@ impl Run {
     /// Keeps what came of a command; the same "Tamam." is said once.
     fn add(&mut self, result: Result<String, String>) {
         self.failed |= result.is_err();
+        if let Some(count) = &mut self.count {
+            match &result {
+                Ok(line) => {
+                    count.done += 1;
+                    // The count says it.
+                    if line == DONE {
+                        return;
+                    }
+                }
+                Err(_) => count.not += 1,
+            }
+        }
         let (Ok(line) | Err(line)) = result;
         if !self.lines.contains(&line) {
             self.lines.push(line);
         }
+    }
+
+    /// All that came of it so far, after how many were done.
+    fn line(&self) -> String {
+        let count = self
+            .count
+            .as_ref()
+            .map(|count| match (count.done, count.not) {
+                (done, 0) => format!("Tamam, {done} komutu yaptım."),
+                (0, not) => format!("{not} komutu yapamadım."),
+                (done, not) => format!("{done} komutu yaptım, {not} komutu yapamadım."),
+            });
+        let lines = self.lines.iter().cloned();
+        count.into_iter().chain(lines).collect::<Vec<_>>().join(" ")
     }
 }
 

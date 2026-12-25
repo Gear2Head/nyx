@@ -3534,35 +3534,21 @@ fn answer_cloud(text: &str) {
     }
 }
 
-/// Runs the cloud's commands in order and stops at the first that fails.
-fn act_all(actions: Vec<Action>) {
-    let count = actions.len();
-    if count == 1 {
-        let reply = if matches!(actions[0], Action::Site(_)) {
-            SITE_REPLY
-        } else {
-            "Tamam."
-        };
-        return act(
-            actions.into_iter().next().unwrap_or(Action::Stop),
-            reply.to_owned(),
-        );
+/// Runs the cloud's commands, several one after another.
+fn act_all(mut actions: Vec<Action>) {
+    if actions.len() > 1 {
+        actions.retain(|action| *action != Action::Stop);
     }
-    let ticket = with(|s| {
-        s.ticket += 1;
-        s.ticket
-    });
-    let summary = format!("Tamam, {count} komutu yaptım.");
-    for action in actions {
-        if action == Action::Stop {
-            continue;
-        }
-        // Commands on threads report under the same ticket, so they repeat the summary.
-        if let Outcome::Failed(why) = command::run(action, summary.clone(), ticket) {
-            return show(NyxState::Error, &why, true);
-        }
+    if actions.len() > 1 {
+        return routines::several(actions);
     }
-    show(NyxState::Happy, &summary, true);
+    let action = actions.pop().unwrap_or(Action::Stop);
+    let reply = if matches!(action, Action::Site(_)) {
+        SITE_REPLY
+    } else {
+        "Tamam."
+    };
+    act(action, reply.to_owned());
 }
 
 /// The ticket of commands a timer runs: their results always show, and they leave the ticket of
@@ -8173,5 +8159,46 @@ pub(crate) mod tests {
         }
         crate::timer::cancel();
         reset();
+    }
+
+    #[test]
+    fn several_commands_of_the_cloud_run_in_turn_and_the_end_is_true() {
+        routines::tests::fresh(&[]);
+        let volume = |to| Action::SetVolume(to);
+        act_all(vec![volume(10), volume(20), Action::Stop, volume(30)]);
+        let ticket = with(|s| s.ticket);
+        assert_eq!(gate::ran(), [volume(10)], "one at a time");
+        finish(ticket, Ok("Tamam.".into()));
+        assert_eq!(gate::ran(), [volume(20)]);
+        shown();
+        finish(ticket, Err("Ses aygıtı yok.".into()));
+        assert_eq!(gate::ran(), [volume(30)], "one that fails holds none back");
+        finish(ticket, Ok("Tamam.".into()));
+        let end = "2 komutu yaptım, 1 komutu yapamadım. Ses aygıtı yok.";
+        assert_eq!(with(|s| s.pill.clone()), end);
+        assert_eq!(mood(), Some(NyxState::Error));
+
+        act_all(vec![volume(10), volume(20)]);
+        let ticket = with(|s| s.ticket);
+        finish(ticket, Ok("Tamam.".into()));
+        finish(ticket, Ok("Tamam.".into()));
+        assert_eq!(with(|s| s.pill.clone()), "Tamam, 2 komutu yaptım.");
+        assert_eq!(mood(), Some(NyxState::Happy));
+
+        // A new sentence ends it, and what was not done is told.
+        act_all(vec![volume(10), volume(20), volume(30)]);
+        let ticket = with(|s| s.ticket);
+        gate::ran();
+        respond("Saat kaç?", Trigger::Hotkey);
+        assert_eq!(gate::ran(), [Action::Time]);
+        finish(ticket, Ok("Tamam.".into()));
+        assert_eq!(gate::ran(), []);
+        let told = with(|s| {
+            s.held
+                .iter()
+                .any(|(_, line)| line.contains("2 komut yapılmadı"))
+        });
+        assert!(told || shown().join("|").contains("2 komut yapılmadı"));
+        routines::tests::fresh(&[]);
     }
 }
