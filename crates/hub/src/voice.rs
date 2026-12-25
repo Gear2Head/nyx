@@ -37,6 +37,7 @@ use crate::{
 
 pub(crate) mod routines;
 pub(crate) mod song;
+mod teach;
 
 /// How long an answer or a failure stays in the pill at least; a long one stays until it was read.
 const SHOW: Duration = Duration::from_secs(3);
@@ -318,6 +319,8 @@ struct Speech {
     held_since: Option<Instant>,
     /// The result the pill shows for a while.
     standing: Option<(NyxState, String)>,
+    /// The open question is about a routine the user teaches or deletes.
+    lesson: Option<teach::Asked>,
     /// Her last question, to tell a password said as its answer.
     question: String,
     /// The sentence that was the latest at the last "Hepsini sil": nothing more of it is kept.
@@ -1502,6 +1505,10 @@ fn take(text: &str, by: Trigger, chat: bool) {
         s.window = None;
         s.turns = (0, 0);
     });
+    // "Bundan sonra «sinema» deyince ışığı kıs": before all that would dim the light now.
+    if teach::heard(text) {
+        return;
+    }
     // A screen task's stop, its approval's cancel or a new "ekranda …" goal.
     if crate::screen::heard(text, by == Trigger::Wake) {
         return;
@@ -1559,7 +1566,7 @@ fn take(text: &str, by: Trigger, chat: bool) {
 /// Whether `text` asks for something only the user's own words start, never a routine, a timer or
 /// a model.
 fn errands(text: &str) -> bool {
-    crate::twins::asked(text) || crate::saves::asked(text)
+    crate::twins::asked(text) || crate::saves::asked(text) || teach::asked(text)
 }
 
 /// Does what [`errands`] knows. Neither the sentence nor what comes of it is logged, remembered or
@@ -2443,6 +2450,9 @@ fn whole(text: &str) -> bool {
         let verbs = ORDERS.iter().map(|v| nyx_intent::key(v)).collect();
         (Intents::builtin(), verbs)
     });
+    if teach::begins(text) {
+        return false;
+    }
     let (rules, verbs) = &*RULES;
     let said = timer::split(text).map_or_else(|| text.to_owned(), |(_, rest)| rest);
     let keys = nyx_intent::key(&said);
@@ -2922,6 +2932,7 @@ fn kubra_waits() -> bool {
 fn end_dialog() {
     FOLLOW.with(Timer::stop);
     with(|s| {
+        s.lesson = None;
         s.leave = None;
         s.agenda = None;
         s.translating = None;
@@ -3134,6 +3145,7 @@ fn ask_here(question: &str, keep: impl FnOnce(&mut Speech)) {
     }
     let dialog = with(|s| {
         s.dialog = next_dialog(s.dialog.take(), "");
+        s.lesson = None;
         s.choice = None;
         s.agenda = None;
         s.translating = None;
@@ -3291,6 +3303,9 @@ fn follow_up(text: &str) {
         crate::speech::stop();
         end_dialog();
         return show(NyxState::Idle, "", false);
+    }
+    if let Some(asked) = with(|s| s.lesson.take()) {
+        return teach::answer(asked, text);
     }
     // Whatever it says is the text, never a command.
     if let Some(to) = with(|s| s.translating.take()) {
@@ -4631,7 +4646,7 @@ pub(crate) mod tests {
         reset();
     }
 
-    fn dictation_begins(generation: u64) {
+    pub(super) fn dictation_begins(generation: u64) {
         reset();
         HEARS.set(true);
         with(|s| {
@@ -5608,7 +5623,7 @@ pub(crate) mod tests {
         });
     }
 
-    fn utterance(text: &str) -> Event {
+    pub(super) fn utterance(text: &str) -> Event {
         Event::Utterance {
             text: text.into(),
             also: String::new(),

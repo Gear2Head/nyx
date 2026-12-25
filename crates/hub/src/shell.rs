@@ -733,10 +733,14 @@ fn show_routines(hub: &Hub, note: &str) {
 }
 
 /// Keeps the routines for the next start, then uses them, as [`keep_sites`].
-fn keep_routines(routines: Vec<voice::routines::Routine>) -> Result<(), String> {
+pub fn keep_routines(routines: Vec<voice::routines::Routine>) -> Result<(), String> {
     island::write(|prefs| prefs.routines = routines.clone())
         .map_err(|e| format!("Rutinler kaydedilemedi ({e}), değişiklik yapılmadı."))?;
     voice::routines::set(routines);
+    // Those taught by voice show at once too.
+    if let Some(window) = window() {
+        show_routines(&window.global::<Hub>(), "");
+    }
     Ok(())
 }
 

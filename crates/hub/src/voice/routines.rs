@@ -151,7 +151,7 @@ pub(super) fn breaks(c: char) -> bool {
 }
 
 /// The same words, whatever their case and punctuation, as [`commands_log::learned`] has it.
-fn same(a: &str, b: &str) -> bool {
+pub(super) fn same(a: &str, b: &str) -> bool {
     nyx_intent::normalize(a) == nyx_intent::normalize(b)
 }
 
@@ -165,7 +165,7 @@ fn stops(text: &str) -> bool {
 
 /// The commands of a list: cut at commas, but not at that of a number, and at a "ve" after the verb
 /// of an order, as the one in "ateş ve su çal" belongs to the title.
-fn pieces(commands: &str) -> Vec<String> {
+pub(crate) fn pieces(commands: &str) -> Vec<String> {
     let ordered = |words: &[&str]| {
         let key = nyx_intent::key(&words.join(" "));
         let last = key.rsplit(' ').next().unwrap_or_default();
@@ -197,7 +197,7 @@ fn pieces(commands: &str) -> Vec<String> {
 
 /// The command `piece` is and its reply, as the rules have it in [`known`], or why it cannot be in
 /// a routine.
-fn step(piece: &str) -> Result<(Action, String), String> {
+pub(crate) fn step(piece: &str) -> Result<(Action, String), String> {
     use nyx_kubra::Action as Kubra;
     let no = |why: &str| Err(format!("«{piece}»: {why}"));
     if crate::kubra::named(piece) {
@@ -215,6 +215,7 @@ fn step(piece: &str) -> Result<(Action, String), String> {
         || crate::watch::parse(piece).is_some()
         || crate::check::parse(piece).is_some()
         || agenda::parse(piece).is_some_and(|wish| wish.sure() || !does(piece))
+        || errands(piece)
     {
         return no("bu komut rutinde çalışmaz.");
     }

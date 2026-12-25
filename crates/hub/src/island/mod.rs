@@ -347,6 +347,12 @@ pub(crate) fn write(change: impl FnOnce(&mut HubPrefs)) -> std::io::Result<()> {
     })
 }
 
+/// Has [`write`] keep the choices of this thread's test in `path`.
+#[cfg(test)]
+pub(crate) fn keep_in(path: Option<PathBuf>) {
+    PREFS.set(path);
+}
+
 /// Frees the island, at the end or when it is turned off.
 pub fn stop() {
     mate::dismiss();
