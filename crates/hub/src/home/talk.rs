@@ -6,8 +6,8 @@ use lantern_core::color::Rgb;
 use nyx_light::{
     sync,
     ui::{
-        AppWindow, Check, Game, Hub, Light, Music, Plan, PlanRow, Say, SceneRow, Shell, StripState,
-        Word,
+        AppWindow, Check, Game, Home, Hub, Light, Music, Plan, PlanRow, Say, SceneRow, Shell,
+        StripState, Word,
     },
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
@@ -301,6 +301,14 @@ impl Facts {
             game: window.global::<Game>().get_on(),
         }
     }
+}
+
+/// Drops what waits, and says when the record of it stayed, as the spoken command does.
+fn cancel_waiting() -> Option<&'static str> {
+    let (_, gone) = timer::cancel();
+    (!gone).then_some(
+        "Zamanlayıcıları iptal ettim ama kaydı silemedim, Nyx yeniden açılınca geri gelebilir.",
+    )
 }
 
 /// The commands that wait, the soonest first: their time and what was said.
@@ -891,7 +899,9 @@ pub fn act(window: &AppWindow, act: &str) {
             }
         }
         ("timers", _) => {
-            timer::cancel();
+            if let Some(why) = cancel_waiting() {
+                window.global::<Home>().set_refused(why.into());
+            }
         }
         ("say", text) => {
             super::say(text);
@@ -1024,6 +1034,15 @@ mod tests {
 
     fn texts(lines: &[Line]) -> Vec<String> {
         lines.iter().map(Line::text).collect()
+    }
+
+    #[test]
+    fn a_record_of_the_timers_that_stays_is_told() {
+        assert_eq!(cancel_waiting(), None);
+        // A folder where the file should be: it can be neither written nor removed.
+        timer::keep_at(std::env::temp_dir());
+        let why = cancel_waiting().expect("the record stayed");
+        assert!(why.contains("geri gelebilir"));
     }
 
     #[test]

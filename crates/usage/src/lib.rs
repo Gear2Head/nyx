@@ -196,8 +196,14 @@ impl Stats {
     }
 
     pub fn xp(&self) -> u64 {
-        let t = self.totals();
-        t.commands * 5 + t.talks * 8 + t.minutes / 10 + self.care.xp
+        // Not through `totals`, which allocates: this is asked for on every frame.
+        let (mut commands, mut talks, mut minutes) = (0u64, 0u64, 0u64);
+        for d in self.days.values() {
+            commands += u64::from(d.commands);
+            talks += u64::from(d.talks);
+            minutes += u64::from(d.minutes);
+        }
+        commands * 5 + talks * 8 + minutes / 10 + self.care.xp
     }
 
     /// The days in a row with a command or a talk: the run that reaches `today` (a day not used

@@ -60,6 +60,11 @@ pub fn parse(text: &str) -> Option<Command> {
     while words.last() == Some(&"lutfen") {
         words.pop();
     }
+    // A spoken password is caught wherever it stands and however long the sentence runs, so it
+    // goes on to no model.
+    if password(&words) {
+        return Some(Command::WifiPassword);
+    }
     if words.is_empty() || words.len() > MAX_WORDS {
         return None;
     }
@@ -138,6 +143,22 @@ fn wifi_list(words: &[&str]) -> Option<Command> {
     (asked || ordered).then_some(Command::WifiList)
 }
 
+fn wireless(word: &str) -> bool {
+    word.starts_with("wifi") || word.starts_with("kablosuz")
+}
+
+/// A network's password, said together with the network.
+fn password(words: &[&str]) -> bool {
+    const NETWORK: &[&str] = &[
+        "ag", "aga", "agi", "agin", "agim", "agina", "agima", "aginin", "agimin", "agimiz",
+        "agimizin", "aginda", "agimda",
+    ];
+    words
+        .iter()
+        .any(|w| w.starts_with("sifre") || w.starts_with("parola"))
+        && words.iter().any(|w| wireless(w) || NETWORK.contains(w))
+}
+
 fn connect(words: &[&str]) -> Option<Command> {
     const VERBS: &[&str] = &[
         "baglanabilir misin",
@@ -150,18 +171,9 @@ fn connect(words: &[&str]) -> Option<Command> {
     ];
     let head = without(words, VERBS)?;
     let (&last, before) = head.split_last()?;
-    let wireless = |w: &&str| w.starts_with("wifi") || w.starts_with("kablosuz");
     let bluetooth = head
         .iter()
         .any(|w| w.starts_with("bluetooth") || w.starts_with("blutut"));
-    let secret = |w: &&str| w.starts_with("sifre") || w.starts_with("parola");
-    if head.iter().any(secret)
-        && head
-            .iter()
-            .any(|w| wireless(w) || ["agina", "aga"].contains(w))
-    {
-        return Some(Command::WifiPassword);
-    }
     let kind = match last {
         "kulakliga" | "kulakligima" | "kulakligimi" | "kulakligi" | "kulaklik" => {
             Some(Device::Headset)
@@ -374,6 +386,9 @@ mod tests {
             &[
                 "wifi ev ağına şifre 1234 ile bağlan",
                 "ofis wifisine parolayla bağlan",
+                "wifi'ye bağlan, şifre abcd1234",
+                "wi-fi şifresi abcd1234",
+                "evdeki ağın şifresi abcd1234 onunla bağlanmanı istiyorum hadi bakalım bir dene lütfen",
             ],
             Some(Command::WifiPassword),
         );
@@ -385,6 +400,7 @@ mod tests {
                 "wifi'ye bağlanma",
                 "bağlan",
                 "Ali'ye bağlan",
+                "ağır bir şifre öner",
             ],
             None,
         );

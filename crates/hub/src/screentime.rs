@@ -40,15 +40,22 @@ fn today() -> i64 {
     usage::day_number(now.year, now.month, now.day)
 }
 
-/// The file's counts. One that cannot be read is set aside rather than written over.
-fn load(file: &Path) -> usage::Usage {
-    let Ok(text) = fs::read_to_string(file) else {
-        return usage::Usage::default();
-    };
-    serde_json::from_str(&text).unwrap_or_else(|_| {
-        let _ = fs::rename(file, file.with_extension("json.bad"));
-        usage::Usage::default()
-    })
+/// The file's counts. A broken one is set aside; one that can be neither read nor set aside is an
+/// error, so it is never written over.
+fn load(file: &Path) -> io::Result<usage::Usage> {
+    match fs::read_to_string(file) {
+        Ok(text) => {
+            if let Ok(usage) = serde_json::from_str(&text) {
+                return Ok(usage);
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(usage::Usage::default()),
+        // Not UTF-8.
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {}
+        Err(e) => return Err(e),
+    }
+    fs::rename(file, file.with_extension("json.bad"))?;
+    Ok(usage::Usage::default())
 }
 
 fn save(file: &Path, usage: &usage::Usage) -> io::Result<()> {
@@ -58,7 +65,14 @@ fn save(file: &Path, usage: &usage::Usage) -> io::Result<()> {
 }
 
 pub fn start(file: PathBuf) {
-    let usage = load(&file);
+    let usage = match load(&file) {
+        Ok(usage) => usage,
+        // Without a state every screen time command says it cannot be used.
+        Err(e) => {
+            crate::voice::noted(format!("Ekran süresi dosyası okunamadı: {e}"));
+            return;
+        }
+    };
     STATE.set(Some(State {
         file,
         usage,
@@ -163,11 +177,17 @@ mod tests {
         };
         usage.add(100, "chrome", 60);
         save(&file, &usage).unwrap();
-        assert_eq!(load(&file), usage);
-        fs::write(&file, "{").unwrap();
-        assert_eq!(load(&file), usage::Usage::default());
+        assert_eq!(load(&file).unwrap(), usage);
         let bad = file.with_extension("json.bad");
-        assert!(bad.exists() && !file.exists());
+        for broken in [&b"{"[..], &b"\xff\xfe"[..]] {
+            fs::write(&file, broken).unwrap();
+            assert_eq!(load(&file).unwrap(), usage::Usage::default());
+            assert!(bad.exists() && !file.exists());
+        }
         fs::remove_file(bad).unwrap();
+        // A folder stands for a file that cannot be read.
+        fs::create_dir(&file).unwrap();
+        assert!(load(&file).is_err() && file.is_dir());
+        fs::remove_dir(file).unwrap();
     }
 }

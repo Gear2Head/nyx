@@ -343,6 +343,8 @@ fn bind(window: &AppWindow) {
     // Reports back through voice_changed.
     hub.on_set_calendar(|text| crate::agenda::set_calendar(&text));
     show_sites(&hub, "");
+    // The talk look counts the tools before the Assistant page was ever opened.
+    show_tools(&hub);
     let weak = window.as_weak();
     hub.on_add_site(move |name, link| {
         let mut sites = voice::sites();

@@ -379,12 +379,24 @@ pub fn tells(folded: &str) -> Option<&str> {
     }
     [
         "acak", "acagim", "acagiz", "ecek", "ecegim", "ecegiz", "yor", "yorum", "yoruz", "riz",
-        "ruz",
+        "ruz", "icam", "icem", "ucam", "ucem",
     ]
     .iter()
     .find_map(|end| folded.strip_suffix(end))
     .map(|verb| verb.trim_end_matches(['a', 'e', 'i', 'u', 'y']))
     .filter(|verb| verb.len() > 1)
+}
+
+/// The verb of a folded word that says what one has to do, before `next`: "kalkmam lazim" is
+/// "kalk".
+pub fn must<'a>(folded: &'a str, next: &str) -> Option<&'a str> {
+    if !["lazim", "gerek", "gerekiyor", "gerekecek"].contains(&next) {
+        return None;
+    }
+    ["mam", "mem", "mamiz", "memiz"]
+        .iter()
+        .find_map(|end| folded.strip_suffix(end))
+        .filter(|verb| verb.len() > 1)
 }
 
 /// The verb of a folded word that tells or asks what took place: "kapattin" is "kapat".

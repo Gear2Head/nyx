@@ -1165,6 +1165,8 @@ fn an_order_for_tomorrow_does_not_run_now() {
         "yarın uyanacağım zaman oda ışıklarını mavi yap",
         "yarın uyanacağım zaman sesi yüzde elli yap",
         "yarın kalkacağım saatte ışıkları mavi yap",
+        "yarın ışıkları kapatmam lazım",
+        "yarın kalkıcam saatte ışıkları mavi yap",
         "yarın sabah misafirim var saat yedide oda ışıklarını yüzde elli yap",
     ] {
         safe(&tb, s);
@@ -1180,6 +1182,11 @@ fn an_order_for_tomorrow_does_not_run_now() {
     assert_eq!(tb.song("Yarın Yok çal").as_deref(), Some("yarın yok"));
     for (s, want) in [
         ("yarın erken kalkacağım oda ışıklarını kapat", "light.off"),
+        (
+            "yarın erken kalkmam lazım, oda ışıklarını kapat",
+            "light.off",
+        ),
+        ("yarın erken kalkıcam, oda ışıklarını kapat", "light.off"),
         ("yarın sınavım var bir sonraki şarkıya geç", "media.next"),
         ("yarın görüşürüz müziği durdur", "media.pause"),
         ("yarın görüşürüz saat kaç", "assistant.time"),
