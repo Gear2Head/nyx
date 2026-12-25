@@ -3123,6 +3123,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nyx-apps"
+version = "0.1.0"
+dependencies = [
+ "lantern-game",
+ "nyx-intent",
+ "serde_json",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "nyx-calc"
 version = "0.1.0"
 dependencies = [
@@ -3298,6 +3308,7 @@ version = "0.2.0"
 dependencies = [
  "image",
  "lantern-game",
+ "nyx-apps",
  "nyx-voice",
  "serde",
  "serde_json",
