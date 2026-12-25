@@ -4,8 +4,10 @@ use std::{fs::File, io::Read, path::Path, process::Command};
 
 /// A network path would reach out to another computer.
 fn remote(path: &Path) -> bool {
+    // Windows takes either slash, mixed too.
+    let slash = |c: u8| c == b'\\' || c == b'/';
     path.to_str()
-        .is_none_or(|p| p.starts_with(r"\\") || p.starts_with("//"))
+        .is_none_or(|p| matches!(p.as_bytes(), [a, b, ..] if slash(*a) && slash(*b)))
 }
 
 /// The first line of a small file; `None` for anything bigger than Git would write there.
@@ -105,7 +107,14 @@ mod tests {
         assert_eq!(git(&tree).unwrap(), "0123456 (dalsız)");
         std::fs::write(tree.join(".git"), "gitdir: //server/share\n").unwrap();
         assert_eq!(git(&tree), None);
-        assert_eq!(git(Path::new(r"\\server\share")), None);
+        for share in [
+            r"\\server\share",
+            r"//server/share",
+            r"/\server\share",
+            r"\/server/share",
+        ] {
+            assert!(remote(Path::new(share)), "{share}");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
