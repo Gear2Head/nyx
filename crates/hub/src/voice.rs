@@ -1613,13 +1613,20 @@ fn taken_back(text: &str, chat: bool) -> bool {
             outdate();
             missed(text, "");
         }
-        Some(journal::Wish::Instead(action, _)) if !permitted(text, &action) => {
+        Some(journal::Wish::Instead(action, _) | journal::Wish::Besides(action, _))
+            if !permitted(text, &action) =>
+        {
             show(NyxState::Error, NEEDS_NAME, true);
         }
         Some(journal::Wish::Instead(action, reply)) => {
             keep(Role::User, text);
             ran(text, &action);
             journal::correct(&action);
+            act(action, reply);
+        }
+        Some(journal::Wish::Besides(action, reply)) => {
+            keep(Role::User, text);
+            ran(text, &action);
             act(action, reply);
         }
         Some(journal::Wish::Undo) => {

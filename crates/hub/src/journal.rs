@@ -47,6 +47,8 @@ pub enum Wish {
     Leave,
     /// This command and its reply instead of the last one.
     Instead(Action, String),
+    /// This command and its reply besides the last one, which stays: "yok ya, ışığı da kapat".
+    Besides(Action, String),
 }
 
 /// A level that is turned up and down on a thread of its own.
@@ -277,7 +279,21 @@ pub fn heard(text: &str, chat: bool) -> Option<Wish> {
     if declines(rest) {
         return Some(Wish::Leave);
     }
-    instead(rest, &last).map(|(action, reply)| Wish::Instead(action, reply))
+    instead(rest, &last).map(|(action, reply)| {
+        if adds(rest) {
+            Wish::Besides(action, reply)
+        } else {
+            Wish::Instead(action, reply)
+        }
+    })
+}
+
+/// Whether `rest` orders one thing more: "ışığı da kapat", "bir de sesi kıs".
+fn adds(rest: &str) -> bool {
+    let folded = nyx_intent::fold(rest);
+    folded
+        .split(' ')
+        .any(|word| ["da", "de", "ayrica"].contains(&word))
 }
 
 /// What follows the no at the beginning of `text`: "hayır öyle değil, mavi yap" leaves "mavi yap".
@@ -366,12 +382,11 @@ fn declines(rest: &str) -> bool {
 /// elli", "kıs") or name is taken for the kind of thing the last command was about.
 fn instead(rest: &str, last: &Action) -> Option<(Action, String)> {
     let ruled = |said: &str, fits: &dyn Fn(&Action) -> bool| match voice::rules(said).1 {
-        Some(Ok((action, reply))) if action != Action::Stop && fits(&action) => {
-            Some((action, reply))
-        }
+        Some(Ok((action, reply))) if fits(&action) => Some((action, reply)),
         _ => None,
     };
-    let any = |_: &Action| true;
+    // "Yok, saat kaç" asks something and says nothing against the last command.
+    let any = |a: &Action| Kind::of(a) != Kind::Nothing;
     if let Some(value) = bare_value(rest) {
         let found = match Kind::of(last) {
             Kind::Light => ruled(&format!("{value} yap"), &|a| matches!(a, Action::Color(_)))
@@ -1428,6 +1443,24 @@ pub(crate) mod tests {
         assert_eq!(say("geri al"), "Geri aldım, ışık yine yeşil.");
         say("yeşil yap");
         assert_eq!(say("geri al"), SAME);
+    }
+
+    #[test]
+    fn a_question_or_one_thing_more_takes_nothing_back() {
+        let _lit = Lit::new("besides");
+        for text in ["yok, saat kaç", "hayır, saat kaç", "yok ya, sesi de kıs"] {
+            say("ışığı mavi yap");
+            say(text);
+            assert_eq!(color(), BLUE, "{text}");
+            say("ışığı yeşil yap");
+        }
+        say("ışığı mavi yap");
+        gate::ran();
+        say("yok ya, ışığı da kapat");
+        assert_eq!(gate::ran(), [Action::Power(false)]);
+        assert_eq!(light().power, Some(false));
+        assert_eq!(say("geri al"), "Geri aldım, ışık yine açık.");
+        assert_eq!(color(), BLUE, "the first one stayed");
     }
 
     #[test]
