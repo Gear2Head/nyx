@@ -214,7 +214,15 @@ component Wrong {
     if root.what.action != "": Pad { x: parent.width - self.width; y: 0; width: 120px; text: root.what.action; key: root.key; label: root.what.name + ": " + root.what.action; hit => { Check.act(root.index); } }
 }
 
-export component DeskView {
+export component DeskView inherits FocusScope {
+    // The keys on the desk. It is the parent of everything, so what a focused control does not
+    // take arrives here; a field being typed into keeps its keys.
+    focus-on-click: false;
+    init => { self.focus(); }
+    key-pressed(event) => {
+        if (ask.typing) { return reject; }
+        private-key(event.text.to-lowercase(), event.modifiers.shift, event.modifiers.control || event.modifiers.alt || event.modifiers.meta)
+    }
     private property <int> chosen: 1;
     private property <length> foot: root.height - 28px;
     private property <length> half: 44px + 292px;
@@ -223,7 +231,7 @@ export component DeskView {
     private property <length> c: root.width * 0.733;
     private property <length> pad: 12px;
     private property <[string]> scene-keys: ["Y", "U", "I", "O", "P", "Ğ"];
-    function close() { Hub.page = 0; Hub.page-changed(); keys.focus(); }
+    function close() { Hub.page = 0; Hub.page-changed(); root.focus(); }
     function go(page: int) { Hub.page = page; Hub.page-changed(); }
     function scene(i: int) { if (i < Light.scenes.length) { Light.apply-scene(Light.scenes[i].id); } }
     function nudge(by: float) {
@@ -235,14 +243,6 @@ export component DeskView {
         else if (root.chosen == 9) { f9.nudge(by); }
         else if (root.chosen - 5 < Hub.apps.length) {
             Hub.set-app-volume(root.chosen - 5, max(0, min(100, Hub.apps[root.chosen - 5].percent + round(by))));
-        }
-    }
-    // The keys on the desk, as long as no field has the keyboard.
-    keys := FocusScope {
-        focus-on-click: false;
-        init => { self.focus(); }
-        key-pressed(event) => {
-            private-key(event.text.to-lowercase(), event.modifiers.shift, event.modifiers.control || event.modifiers.alt || event.modifiers.meta)
         }
     }
     function private-key(key: string, shift: bool, other: bool) -> EventResult {
@@ -304,7 +304,7 @@ export component DeskView {
         else { return reject; }
         accept
     }
-    TouchArea { clicked => { keys.focus(); } }
+    TouchArea { clicked => { root.focus(); } }
     background := Rectangle { background: Theme.window; }
 
     // The strip along the top, and its glow under it.
@@ -505,8 +505,8 @@ export component DeskView {
 
         private property <length> n: root.b;
         private property <length> pair: (root.c - root.b - 2 * root.pad - 8px) / 2;
-        f8 := Fader { x: parent.n; y: 0; width: parent.pair; height: parent.tall; number: 8; text: "Konuşma hızı"; minimum: 50; maximum: 200; step: 5; known: Hub.speak; value: Hub.speak-speed; chosen: root.chosen == 8; take => { root.chosen = 8; } moved(v) => { Hub.speak-speed = v; } released => { Hub.set-speak-tune(Hub.speak-speed, Hub.speak-pitch); } }
-        f9 := Fader { x: parent.n + parent.pair + 8px; y: 0; width: parent.pair; height: parent.tall; number: 9; text: "Ses tonu"; minimum: 50; maximum: 150; step: 5; known: Hub.speak; value: Hub.speak-pitch; chosen: root.chosen == 9; take => { root.chosen = 9; } moved(v) => { Hub.speak-pitch = v; } released => { Hub.set-speak-tune(Hub.speak-speed, Hub.speak-pitch); } }
+        f8 := Fader { x: parent.n; y: 0; width: parent.pair; height: parent.tall; number: 8; text: "Konuşma hızı"; minimum: 70; maximum: 150; step: 5; known: Hub.speak; value: Hub.speak-speed; chosen: root.chosen == 8; take => { root.chosen = 8; } moved(v) => { Hub.speak-speed = v; } released => { Hub.set-speak-tune(Hub.speak-speed, Hub.speak-pitch); } }
+        f9 := Fader { x: parent.n + parent.pair + 8px; y: 0; width: parent.pair; height: parent.tall; number: 9; text: "Ses tonu"; minimum: 80; maximum: 125; step: 5; known: Hub.speak; value: Hub.speak-pitch; chosen: root.chosen == 9; take => { root.chosen = 9; } moved(v) => { Hub.speak-pitch = v; } released => { Hub.set-speak-tune(Hub.speak-speed, Hub.speak-pitch); } }
         Pad { x: parent.n; y: parent.height - 32px; width: parent.pair; text: Home.nyx == NyxState.listening ? "Vazgeç" : "Konuş"; key: "⎵"; lit: Home.nyx == NyxState.listening; hit => { Home.listen(); } }
         Pad { x: parent.n + parent.pair + 8px; y: parent.height - 32px; width: parent.pair; text: "Yaz"; key: "↵"; hit => { ask.start(); } }
     }
