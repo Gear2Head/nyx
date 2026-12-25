@@ -490,6 +490,7 @@ fn undoes(a: &Action, b: &Action) -> bool {
             Action::Search(..) => "search",
             Action::Time => "time",
             Action::Open(_)
+            | Action::App(_)
             | Action::Site(_)
             | Action::Path(_)
             | Action::Weather(_)
