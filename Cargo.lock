@@ -3079,6 +3079,7 @@ dependencies = [
  "nvml-wrapper",
  "nyx-agenda",
  "nyx-agent",
+ "nyx-apps",
  "nyx-calc",
  "nyx-clip",
  "nyx-http",
@@ -3120,6 +3121,16 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "nyx-apps"
+version = "0.1.0"
+dependencies = [
+ "lantern-game",
+ "nyx-intent",
+ "serde_json",
+ "windows 0.101.0",
 ]
 
 [[package]]
@@ -3298,6 +3309,7 @@ version = "0.2.0"
 dependencies = [
  "image",
  "lantern-game",
+ "nyx-apps",
  "nyx-voice",
  "serde",
  "serde_json",

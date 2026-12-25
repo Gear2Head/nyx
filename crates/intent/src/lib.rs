@@ -13,7 +13,7 @@ mod text;
 
 pub use guess::Guess;
 pub use slots::{Slot, color, level};
-pub use sound::Repair;
+pub use sound::{Repair, Voiced};
 pub use text::{fold, key, normalize};
 
 /// Whether the last word of `input` is a name with something other than a case ending glued to it

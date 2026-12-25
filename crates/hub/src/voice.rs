@@ -1755,9 +1755,12 @@ fn plan_ahead(wish: agenda::Wish, text: &str, by: Trigger) {
 }
 
 /// Whether a rule does something with `text`. The one for "iptal et" takes any "… iptal et", so it
-/// comes after what may be a reminder's.
+/// comes after what may be a reminder's, and so does an installed program, which no rule names.
 fn does(text: &str) -> bool {
-    !matches!(rules(text).1, None | Some(Ok((Action::Stop, _))))
+    !matches!(
+        rules(text).1,
+        None | Some(Ok((Action::Stop | Action::App(_), _)))
+    )
 }
 
 /// [`take`] for a sentence that is about no reminder.
@@ -2507,13 +2510,15 @@ fn undelayed(said: &str) -> Ruled {
     let found = found.filter(|found| {
         command::action(found).map_or(true, |action| paths::ordered(said, &action))
     });
-    found.map(|found| {
+    let ruled = found.map(|found| {
         let reply = found
             .reply
             .as_deref()
             .map_or_else(|| "Tamam.".to_owned(), command::sentence);
         command::action(&found).map(|action| (action, reply))
-    })
+    });
+    // "Blender'ı aç": what is installed comes after every rule.
+    ruled.or_else(|| crate::apps::ruled(said).map(Ok))
 }
 
 /// What the rules made of `text`, or else the calculation it asks for: worked out here, never
@@ -3515,6 +3520,10 @@ fn follow_up(text: &str) {
     if let Some(choice) = with(|s| s.choice.take()) {
         island::said(text);
         let refused = ["hayır", "hiçbiri"].contains(&nyx_intent::normalize(text).as_str());
+        if let Some(app) = choice.program(text) {
+            end_dialog();
+            return act(Action::App(vec![app]), String::new());
+        }
         return match choice.pick(text) {
             Some(paths::Wish::Picked(hit, paths::Then::Read { aloud })) => {
                 end_dialog();
@@ -6803,6 +6812,29 @@ pub(crate) mod tests {
         ask_choice(paths::Choice::sample());
         assert_eq!(typed("hayır", false), Ok(()));
         assert!(with(|s| s.dialog.is_none() && s.choice.is_none()));
+        reset();
+    }
+
+    #[test]
+    fn one_of_two_near_programs_is_started_by_the_answer() {
+        reset();
+        let apps = crate::apps::install(&["Blender 4.2", "Blender 3.6"]);
+        gate::ran();
+        assert_eq!(typed("Blender'ı aç", false), Ok(()));
+        assert_eq!(gate::ran(), [Action::App(apps.clone())]);
+        let ticket = with(|s| s.ticket);
+        let question = crate::apps::run(apps.clone(), ticket, |_| Ok(()));
+        finish(ticket, question);
+        assert!(asks());
+        assert_eq!(last_line(), "Hangisi: «Blender 4.2», «Blender 3.6»?");
+        assert_eq!(typed("3.6", false), Ok(()));
+        assert!(!asks());
+        assert_eq!(gate::ran(), [Action::App(vec![apps[1].clone()])]);
+        // Without the wake word it needs her name, as all that opens something.
+        with(|s| s.window = Some(true));
+        assert!(in_window("Blender 3.6'yı aç"));
+        assert_eq!(last_line(), NEEDS_NAME);
+        assert_eq!(gate::ran(), []);
         reset();
     }
 
