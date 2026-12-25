@@ -124,17 +124,18 @@ fn downloading(folder: &Path) -> Vec<Activity> {
             let entry = entry.ok()?;
             let name = entry.file_name();
             let stem = partial_download(name.to_str()?)?.to_owned();
-            let meta = entry.metadata().ok()?;
+            // The listing's own figures go stale on NTFS while the browser holds the file.
+            let meta = std::fs::metadata(entry.path()).ok()?;
             let age = now
                 .duration_since(meta.modified().ok()?)
                 .unwrap_or_default();
             if !meta.is_file() || age > STILL_WRITING {
                 return None;
             }
-            let mb = meta.len() / (1 << 20);
             Some(Activity::Transfer {
-                label: format!("{stem} · {mb} MB"),
+                label: stem,
                 share: None,
+                mb: Some(meta.len() / (1 << 20)),
             })
         })
         .take(MAX_TRANSFERS)
@@ -170,6 +171,7 @@ fn copies() -> Vec<Activity> {
             // Numbered, so two copies stay two while their titles change.
             label: format!("Kopyalama {}", i + 1),
             share: copy_share(&title),
+            mb: None,
         })
         .collect()
 }
@@ -374,4 +376,26 @@ fn batteries() -> Vec<Device> {
         }
     }
     devices
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_download_is_named_by_its_file_alone_and_its_size_is_apart() {
+        let folder = std::env::temp_dir().join(format!("nyx-sense-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("film.mp4.part"), vec![0; 3 << 20]).unwrap();
+        let found = downloading(&folder);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(
+            found,
+            [Activity::Transfer {
+                label: "film.mp4".into(),
+                share: None,
+                mb: Some(3),
+            }]
+        );
+    }
 }

@@ -629,6 +629,9 @@ fn toggle_sheet(live: &Live, band: Band) {
     island.set_models_shown(tall && band == Band::Models);
     let media = tall && band == Band::Media;
     island.set_media_band(media);
+    if !media {
+        live.lyrics.forget_failed();
+    }
     island.set_share_band(tall && band == Band::Share);
     island.set_details(tall);
     extras::read_models(live);
@@ -1112,6 +1115,7 @@ fn fold(live: &Live, open: bool) {
         island.set_details(false);
         island.set_models_shown(false);
         island.set_media_band(false);
+        live.lyrics.forget_failed();
         island.set_share_band(false);
         island.set_dragging(false);
         show_mixer(live, false);
@@ -1364,11 +1368,8 @@ fn schedule(live: &Live) {
     let voiced = island.get_talking() || island.get_nyx() == NyxState::Listening;
     // The voice pill writes its line on the pulse too.
     let writing = shown == IslandState::Live && write_line(live);
-    let animate = (!live.calm || voiced || writing)
-        && (matches!(
-            shown,
-            IslandState::Panel | IslandState::Live | IslandState::Activity
-        ) || (shown == IslandState::Music && playing));
+    let animate =
+        (!live.calm || voiced || writing) && moves(shown, playing, island.get_activity_share());
     if live.pulse_on.replace(animate) != animate {
         if animate {
             live.pulse
@@ -1386,6 +1387,17 @@ fn schedule(live: &Live) {
         live.meter.replace(meter);
     }
     dress(live, shown);
+}
+
+/// Whether what `shown` draws moves by itself. The activity pill does only for the turning ring of
+/// a transfer of unknown `share`; its figures come with their own readings.
+fn moves(shown: IslandState, playing: bool, share: f32) -> bool {
+    match shown {
+        IslandState::Panel | IslandState::Live => true,
+        IslandState::Activity => share < 0.0,
+        IslandState::Music => playing,
+        _ => false,
+    }
 }
 
 /// The panel's pixel girl follows the mood while the panel shows her; closed, she is dropped
@@ -2190,6 +2202,14 @@ mod tests {
         assert_eq!(aloud(), "Tamam");
         crate::speech::tests::fail();
         assert_eq!(aloud(), "", "nothing sounded, so the screen reader says it");
+    }
+
+    #[test]
+    fn the_activity_pill_pulses_only_for_an_unknown_share() {
+        assert!(moves(IslandState::Activity, false, -1.0));
+        assert!(!moves(IslandState::Activity, false, 1.0));
+        assert!(!moves(IslandState::Activity, false, 0.4));
+        assert!(moves(IslandState::Music, true, -1.0) && !moves(IslandState::Music, false, -1.0));
     }
 
     #[test]

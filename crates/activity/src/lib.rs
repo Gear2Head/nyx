@@ -15,10 +15,12 @@ pub enum Activity {
         left: Duration,
         label: String,
     },
-    /// A copy or a download; `share` is `None` when nothing tells how far it is.
+    /// A copy or a download; `share` is `None` when nothing tells how far it is, and `mb` is what
+    /// a download holds so far.
     Transfer {
         label: String,
         share: Option<f32>,
+        mb: Option<u64>,
     },
 }
 
@@ -236,6 +238,19 @@ mod tests {
         board.set(Vec::new());
         assert!(board.shown().is_none() && board.is_empty());
         board.turn(3);
+    }
+
+    #[test]
+    fn a_growing_download_stays_the_same_activity() {
+        let download = |mb| Activity::Transfer {
+            label: "a.zip".into(),
+            share: None,
+            mb: Some(mb),
+        };
+        let mut board = Board::default();
+        board.set(vec![timer("a"), download(1)]);
+        board.set(vec![timer("a"), download(2)]);
+        assert_eq!(board.shown(), Some((0, &timer("a"))));
     }
 
     #[test]

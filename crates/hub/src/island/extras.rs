@@ -85,6 +85,7 @@ pub fn refresh(live: &Live) {
 
 fn show(live: &Live) {
     let island = live.window.global::<Island>();
+    let turned = island.get_activity_share() < 0.0;
     let wanted = {
         let board = live.extras.board.borrow();
         let wanted = board.wants_pill();
@@ -106,6 +107,10 @@ fn show(live: &Live) {
         super::rest_changed(live);
     } else if wanted {
         live.layered.changed();
+        // The pulse runs for the turning ring alone.
+        if turned != (island.get_activity_share() < 0.0) {
+            super::schedule(live);
+        }
     }
 }
 
@@ -121,10 +126,14 @@ fn describe(activity: &Activity) -> (String, String, f32) {
             } else {
                 format!("{:02}:{:02}", s / 60, s % 60)
             };
-            (label.clone(), value, -1.0)
+            // A still, whole ring: only a transfer of unknown share turns.
+            (label.clone(), value, 1.0)
         }
-        Activity::Transfer { label, share } => {
-            let value = share.map_or_else(String::new, |s| format!("%{:.0}", s * 100.0));
+        Activity::Transfer { label, share, mb } => {
+            let value = match share {
+                Some(s) => format!("%{:.0}", s * 100.0),
+                None => mb.map_or_else(String::new, models::size),
+            };
             (label.clone(), value, share.unwrap_or(-1.0))
         }
     }
