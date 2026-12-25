@@ -312,7 +312,7 @@ fn alone(text: &str) -> bool {
 pub(super) fn heard(text: &str) {
     // Her name does what the wake word does.
     if let Some(rest) = named(text).filter(|rest| !crate::kubra::named(rest)) {
-        return respond(rest, Trigger::Wake);
+        return by_name(rest);
     }
     if alone(text) {
         end_dialog();

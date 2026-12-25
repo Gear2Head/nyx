@@ -13,7 +13,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use crate::command::Action;
+use crate::{
+    command::Action,
+    ledger::{self, hunt::Mistake},
+};
 
 pub mod habits;
 
@@ -33,6 +36,10 @@ pub const SHOWN: usize = 200;
 const MAX_LEARNED: usize = 256;
 /// How many different sentences that ran are kept to guess from.
 const MAX_HISTORY: usize = 200;
+/// How long ago a sentence may have been missed to be looked into, in seconds, and how many
+/// different ones are.
+const MISSED_FOR: u64 = 30 * 86_400;
+const MAX_MISSED: usize = 500;
 /// The newest commands are read from at most this much of the file's end; a line is under 2 KB.
 const TAIL: u64 = 512 * 1024;
 
@@ -89,6 +96,14 @@ enum Job {
     Read,
     /// Reads the habits for the look with this number.
     Habits(u64),
+    /// Looks for what the user's mistakes may have been, for the look with this number.
+    Mistakes {
+        look: u64,
+        /// Whether the log is on; it is not read otherwise.
+        log: bool,
+        mistakes: Vec<Mistake>,
+        meant: Vec<(String, String)>,
+    },
 }
 
 /// One logged command, as the Asistan page shows it.
@@ -189,6 +204,17 @@ pub fn look_for_habits(look: u64) {
     send(Job::Habits(look));
 }
 
+/// Looks off the UI thread for what these `mistakes`, and while the log is on those in it, may have
+/// been; see [`ledger::hunt`]. Whether it began.
+pub fn look_for_mistakes(look: u64, mistakes: Vec<Mistake>, meant: Vec<(String, String)>) -> bool {
+    send(Job::Mistakes {
+        look,
+        log: on(),
+        mistakes,
+        meant,
+    })
+}
+
 /// The corrections were read, or are gone after a clear.
 fn keep_learned(corrections: HashMap<String, String>) {
     if on() {
@@ -233,11 +259,29 @@ fn remember(text: &str) {
     });
 }
 
+/// What `text` is taken for: what the user wrote with "Düzelt", or else a proposal of the ledger's
+/// they agreed to.
+pub fn taken_for(text: &str) -> Option<String> {
+    let heard = nyx_intent::normalize(text);
+    LEARNED
+        .with_borrow(|all| all.get(&heard).cloned())
+        .or_else(|| ledger::learned(&heard))
+}
+
+/// What was heard, when `text` is only what the latest sentence was taken for.
+pub fn as_heard(text: &str) -> String {
+    let heard = TAKEN.with_borrow(|taken| {
+        let (fixed, heard) = taken.as_ref()?;
+        (fixed == text).then(|| heard.clone())
+    });
+    heard.unwrap_or_else(|| text.to_owned())
+}
+
 /// What the user wrote as the right command for exactly these words, whatever their case and
-/// punctuation; `None` for any others, and while the log is off. Until the next sentence or answer
+/// punctuation, or agreed to on the ledger's page; `None` for any others. Until the next sentence or answer
 /// [`record`] writes `text` for it, as only what was heard can be corrected again.
 pub fn learned(text: &str) -> Option<String> {
-    let fixed = LEARNED.with_borrow(|all| all.get(&nyx_intent::normalize(text)).cloned());
+    let fixed = taken_for(text);
     TAKEN.set(fixed.clone().map(|fixed| (fixed, text.to_owned())));
     fixed
 }
@@ -267,11 +311,8 @@ pub fn on() -> bool {
 /// Only `respond`, `follow_up` and the answers to their sentences call it, never the raw utterance
 /// events, so nothing said to Kübra or as her code is written.
 pub fn record(text: &str, tier: Tier, actions: &[Action]) {
-    let taken = TAKEN.with_borrow(|taken| {
-        let (fixed, heard) = taken.as_ref()?;
-        (fixed == text).then(|| heard.clone())
-    });
-    let text = taken.as_deref().unwrap_or(text);
+    let heard = as_heard(text);
+    let text = heard.as_str();
     #[cfg(test)]
     RECORDED.with_borrow_mut(|seen| seen.push((text.to_owned(), tier)));
     // A talk's answer or a translation is logged with no action and ran nothing.
@@ -313,6 +354,7 @@ pub fn clear() {
     LEARNED.take();
     HISTORY.take();
     crate::voice::habit::forget();
+    ledger::log_deleted();
     send(Job::Clear);
 }
 
@@ -408,6 +450,8 @@ fn send(job: Job) -> bool {
                             let _ = slint::invoke_from_event_loop(|| {
                                 keep_learned(HashMap::new());
                                 keep_history(Vec::new());
+                                // One was written while this waited its turn.
+                                ledger::log_deleted();
                             });
                             remove(&dir)
                         }
@@ -424,12 +468,38 @@ fn send(job: Job) -> bool {
                                 crate::voice::habit::looked(look, past);
                             });
                         }),
+                        Job::Mistakes {
+                            look,
+                            log,
+                            mut mistakes,
+                            meant,
+                        } => {
+                            // Shown on the ledger's page, not as a disk failure elsewhere.
+                            let read = if log {
+                                missed(&dir, now()).and_then(|more| {
+                                    mistakes.extend(more);
+                                    sentences(&dir)
+                                })
+                            } else {
+                                Ok(Vec::new())
+                            };
+                            let found = read
+                                .map(|past| ledger::hunt::find(mistakes, &meant, past))
+                                .map_err(|e| format!("komut kaydı okunamadı ({e})."));
+                            let _ = slint::invoke_from_event_loop(move || {
+                                ledger::found(look, found);
+                            });
+                            Ok(())
+                        }
                         Job::Fix { time, text, fixed } => {
                             // Shown on the log page itself, not as a disk failure elsewhere.
                             let note = amend(&dir, time, &text, &fixed)
                                 .err()
                                 .map(|e| format!("Düzeltme kaydedilemedi: {e}"));
                             let _ = slint::invoke_from_event_loop(move || {
+                                if note.is_none() {
+                                    ledger::corrected(&text, &fixed);
+                                }
                                 crate::shell::command_fixed(note);
                                 learn();
                             });
@@ -532,9 +602,47 @@ fn entry(line: &str) -> Option<Entry> {
     })
 }
 
+/// The sentences of the last [`MISSED_FOR`] seconds that nothing mapped and the user has not
+/// corrected, of both files, each with how often.
+fn missed(dir: &Path, now: u64) -> io::Result<Vec<Mistake>> {
+    let mut all: Vec<Mistake> = Vec::new();
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for name in [FILE, OLD] {
+        let file = match File::open(dir.join(name)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            file => file?,
+        };
+        let mut bytes = Vec::new();
+        file.take(2 * CAP).read_to_end(&mut bytes)?;
+        let text = String::from_utf8_lossy(&bytes);
+        for entry in text.lines().rev().filter_map(entry) {
+            if ![Tier::None.name(), Tier::Dropped.name()].contains(&entry.tier.as_str())
+                || !entry.fixed.is_empty()
+                || now.saturating_sub(entry.time) > MISSED_FOR
+                || !recallable(&entry.text)
+            {
+                continue;
+            }
+            let key = nyx_intent::normalize(&entry.text);
+            match at.get(&key) {
+                Some(&i) => all[i].times = all[i].times.saturating_add(1),
+                None if all.len() < MAX_MISSED => {
+                    at.insert(key, all.len());
+                    all.push(Mistake {
+                        text: entry.text,
+                        times: 1,
+                    });
+                }
+                None => {}
+            }
+        }
+    }
+    Ok(all)
+}
+
 /// The normalised words and the command written for them; `None` for what must not be used: Nyx's
 /// own lines, hidden text, a sentence for Kübra or one with a password.
-fn correction(text: &str, fixed: &str) -> Option<(String, String)> {
+pub fn correction(text: &str, fixed: &str) -> Option<(String, String)> {
     let (heard, meant) = (nyx_intent::normalize(text), nyx_intent::normalize(fixed));
     let odd = heard.is_empty() || meant.is_empty() || heard == meant || text == SECRET;
     let private =
@@ -974,5 +1082,46 @@ mod tests {
         assert_eq!(fs::read_dir(&dir).expect("listing").count(), 0);
         remove(&dir).expect("clearing twice is fine");
         fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn mistakes_are_the_recent_misses_nobody_corrected() {
+        let dir = std::env::temp_dir().join(format!("nyx-missed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(missed(&dir, 0).unwrap(), []);
+        let now = 100 * 86_400;
+        let put = |name: &str, lines: &[(u64, &str, &str, &str)]| {
+            let lines: Vec<String> = lines
+                .iter()
+                .map(|(time, text, tier, fixed)| {
+                    serde_json::json!({"time": time, "text": text, "tier": tier,
+                        "actions": [], "fixed": fixed})
+                    .to_string()
+                })
+                .collect();
+            fs::write(dir.join(name), lines.join("\n")).unwrap();
+        };
+        put(OLD, &[(now - 9, "Sesi aza.", "none", "")]);
+        put(
+            FILE,
+            &[
+                (now - MISSED_FOR - 1, "çok eski", "none", ""),
+                (now, "sesi aza", "dropped", ""),
+                (now, "ışığı kapay", "none", "ışığı kapat"),
+                (now, "ışığı kapat", "rule", ""),
+                (now, "Tam anlayamadım", "gave_up", ""),
+                (now, SECRET, "none", ""),
+                (now, "kübra kapat", "none", ""),
+            ],
+        );
+        assert_eq!(
+            missed(&dir, now).unwrap(),
+            [Mistake {
+                text: "sesi aza".into(),
+                times: 2
+            }]
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 }

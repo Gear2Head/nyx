@@ -156,6 +156,7 @@ fn requests(text: &str) -> bool {
     };
     routines::has(text)
         || orders(text)
+        || crate::ledger::asked(text)
         || agenda::parse(text).is_some_and(|wish| wish.sure())
         || timer()
 }
@@ -184,7 +185,7 @@ pub(super) fn heard(text: &str) {
     }
     // Her name does what the wake word does.
     if let Some(rest) = named(text) {
-        return respond(rest, Trigger::Wake);
+        return by_name(rest);
     }
     end_dialog();
     talk::cancel();
