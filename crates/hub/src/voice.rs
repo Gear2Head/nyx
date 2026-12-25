@@ -42,6 +42,8 @@ pub(crate) mod song;
 const SHOW: Duration = Duration::from_secs(3);
 /// How often a relay with no events looks whether the app ends.
 const RELAY_CHECK: Duration = Duration::from_millis(100);
+/// How often a new start of the engine looks whether it disturbs nobody.
+const RENEW_WAIT: Duration = Duration::from_secs(1);
 /// How long nothing may cover the screen before whisper takes the GPU back.
 const GPU_BACK: Duration = Duration::from_secs(2);
 const SCENE_NOTE: &str = "Sahneler sesle seçilemiyor: ";
@@ -370,6 +372,7 @@ thread_local! {
     /// Looks for the end of a listen a timer's result waits for.
     static HELD: Timer = Timer::default();
     static GPU_LATER: Timer = Timer::default();
+    static RENEW: Timer = Timer::default();
 }
 
 fn with<R>(f: impl FnOnce(&mut Speech) -> R) -> R {
@@ -1388,6 +1391,11 @@ pub(crate) fn typed(text: &str, screen: bool) -> Result<(), &'static str> {
 }
 
 impl Speech {
+    /// Whether the engine runs without a model that is there by now.
+    fn behind(&self, files: &Files) -> bool {
+        files.whisper && !self.whisper || files.seda && !self.seda
+    }
+
     fn deaf(&self) -> Option<&'static str> {
         #[cfg(test)]
         if tests::HEARS.get() {
@@ -4068,6 +4076,7 @@ fn downloaded(result: Result<(), String>) {
         s.brain = talk::present();
         s.on && s.voice.is_none()
     });
+    crate::speech::refresh_voices();
     if start {
         // A model that was missing is there now; a failed whisper step still leaves Vosk.
         with(|s| {
@@ -4081,6 +4090,26 @@ fn downloaded(result: Result<(), String>) {
     with(|s| s.note = note);
     crate::shell::voice_changed();
     crate::check::run();
+    renew();
+}
+
+/// Starts the engine anew when it runs without a model that is there by now, as it takes whisper and
+/// seda only when it starts; not before nobody speaks to it or waits for an answer.
+fn renew() {
+    let files = Config::new().map(|config| Files::of(&config));
+    let behind = files.is_ok_and(|files| with(|s| s.behind(&files)));
+    let (runs, starting) = with(|s| (s.voice.is_some(), s.starting));
+    if !behind || !(runs || starting) {
+        return;
+    }
+    if starting || busy() || crate::plan::running() || crate::kubra::waits() {
+        return RENEW.with(|t| t.start(TimerMode::SingleShot, RENEW_WAIT, renew));
+    }
+    let note = with(|s| s.note.clone());
+    halt();
+    launch();
+    with(|s| s.note = note);
+    crate::shell::voice_changed();
 }
 
 #[cfg(test)]
@@ -8230,5 +8259,23 @@ pub(crate) mod tests {
         assert_eq!(listens(5), "Dinliyorum…", "it was heard");
         crate::speech::set_enabled(spoken);
         reset();
+    }
+
+    #[test]
+    fn an_engine_without_a_model_that_came_later_is_behind() {
+        let files = |whisper, seda| Files {
+            vosk: true,
+            whisper,
+            seda,
+        };
+        let mut speech = Speech::default();
+        assert!(speech.behind(&files(true, false)) && speech.behind(&files(false, true)));
+        assert!(!speech.behind(&files(false, false)));
+        (speech.whisper, speech.seda) = (true, true);
+        assert!(!speech.behind(&files(true, true)));
+        assert!(
+            !speech.behind(&files(false, false)),
+            "none gone is taken away"
+        );
     }
 }
