@@ -5,6 +5,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -110,8 +111,25 @@ thread_local! {
     static JOURNAL: RefCell<Journal> = RefCell::default();
 }
 
+/// Until when a bare "hayır" may be the beginning of a correction; for the engine's thread.
+static AWAITS: Mutex<Option<Instant>> = Mutex::new(None);
+
 fn with<R>(f: impl FnOnce(&mut Journal) -> R) -> R {
     JOURNAL.with_borrow_mut(f)
+}
+
+fn await_no(until: Option<Instant>) {
+    *AWAITS.lock().unwrap_or_else(|e| e.into_inner()) = until;
+}
+
+/// Whether `text` is a no that may go on: "hayır …, mavi yap" must not end at its comma.
+pub fn awaits(text: &str) -> bool {
+    let until = *AWAITS.lock().unwrap_or_else(|e| e.into_inner());
+    until.is_some_and(|until| Instant::now() < until) && bare_no(text)
+}
+
+fn bare_no(text: &str) -> bool {
+    after_no(text).is_some_and(str::is_empty)
 }
 
 impl Journal {
@@ -167,6 +185,7 @@ pub fn said(text: &str) {
         j.open = j.just_now();
         j.said += 1;
     });
+    await_no(None);
     if changes(text) {
         other();
     }
@@ -581,6 +600,9 @@ pub fn close(outcome: &Outcome) {
         }
         j.prune();
     });
+    if said {
+        await_no(Some(Instant::now() + CORRECT));
+    }
 }
 
 impl Entry {
@@ -1805,6 +1827,14 @@ pub(crate) mod tests {
             assert!(fits(&change.0, &light()), "{actions:?} taken back");
             app::with(|app| apply(app, actions.to_vec()));
             settle();
+        }
+    }
+
+    #[test]
+    fn only_a_bare_no_waits_for_the_rest() {
+        assert!(bare_no("Hayır.") && bare_no("hayır, öyle değil"));
+        for text in ["hayır kapat", "evet", "kapat", ""] {
+            assert!(!bare_no(text), "{text}");
         }
     }
 

@@ -747,7 +747,7 @@ fn launch() {
     };
     config.complete = Some(Complete::new(|text| {
         // What Kübra waits for, such as her code, is not looked at.
-        !crate::kubra::waits() && whole(text)
+        !crate::kubra::waits() && whole(text) && !journal::awaits(text)
     }));
     if let Some(asr) = &mut config.command {
         asr.hint = with(|s| s.hint.clone());
