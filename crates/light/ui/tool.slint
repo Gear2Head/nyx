@@ -2,7 +2,7 @@
 // and a receiver's PIN.
 import { LineEdit, Button } from "std-widgets.slint";
 
-export struct TextMark {
+export struct FindMark {
     x: float,
     y: float,
     width: float,
@@ -16,7 +16,7 @@ export component ToolWindow inherits Window {
     in property <image> picture;
     in property <float> picture-width;
     in property <float> picture-height;
-    in property <[TextMark]> marks;
+    in property <[FindMark]> marks;
     in property <bool> finding;
     in-out property <string> entry;
     callback edited(string);
