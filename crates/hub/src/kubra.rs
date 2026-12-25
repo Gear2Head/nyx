@@ -353,6 +353,17 @@ pub fn spoken(text: String) {
         }
         return;
     };
+    // Nothing but a cancel is no code, and must not count as a wrong one.
+    if only_cancel(&text) {
+        code::wipe(text);
+        with(|s| {
+            s.stage = Stage::Code {
+                plan,
+                since: Instant::now(),
+            }
+        });
+        return cancel("ses");
+    }
     let ticket = ticket();
     let hashed = with(|s| s.config.code.clone());
     let name = plan.action.name();
@@ -381,6 +392,16 @@ fn is_cancel(text: &str) -> bool {
     nyx_intent::fold(text)
         .split_whitespace()
         .any(|word| CANCEL.iter().any(|c| word.starts_with(c)))
+}
+
+/// Whether every word of `text` cancels: "iptal", "hayır vazgeç", "iptal et".
+fn only_cancel(text: &str) -> bool {
+    let folded = nyx_intent::fold(text);
+    let mut words = folded
+        .split_whitespace()
+        .filter(|w| !["et", "lutfen"].contains(w))
+        .peekable();
+    words.peek().is_some() && words.all(is_cancel)
 }
 
 /// The code check of `ticket` came back.

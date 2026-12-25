@@ -162,11 +162,27 @@ pub fn plan(action: Action, root: Option<&Path>) -> Result<Plan, String> {
 
 /// The process name a spoken word stands for, if Kübra may stop it.
 pub fn stoppable(word: &str) -> Option<&'static str> {
+    // "notepad++" is another program.
+    if word.contains('+') {
+        return None;
+    }
     let key = nyx_intent::fold(word).replace(' ', "");
+    let named = |name: &&str| key.strip_prefix(*name).is_some_and(ending);
     STOPPABLE
         .iter()
-        .find(|(name, words)| *name == key || words.iter().any(|w| key.starts_with(w)))
+        .find(|(name, words)| *name == key || words.iter().any(|w| named(w)))
         .map(|(name, _)| *name)
+}
+
+/// Whether `rest` is what Turkish puts after a name ("discord-u", "obs-yi"), not more of another one
+/// ("obs-idian").
+pub(crate) fn ending(rest: &str) -> bool {
+    [
+        "", "a", "e", "i", "u", "ya", "ye", "yi", "yu", "in", "un", "nin", "nun", "ini", "unu",
+        "da", "de", "ta", "te", "dan", "den", "tan", "ten", "teki", "taki", "deki", "daki", "la",
+        "le", "yla", "yle",
+    ]
+    .contains(&rest)
 }
 
 /// A fresh folder for a test, under the build folder: the temp folder is inside AppData, which
