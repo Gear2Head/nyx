@@ -897,7 +897,11 @@ mod tests {
             assert!(start(MINUTE, said.into()).unwrap().ends_with(UNKEPT));
         }
         assert_eq!(waiting(), 2, "it still runs in this session");
-        assert_eq!(next().unwrap().1, "kurduğun komut", "nor shown on the island");
+        assert_eq!(
+            next().unwrap().1,
+            "kurduğun komut",
+            "nor shown on the island"
+        );
         assert!(!file().unwrap().exists());
     }
 
