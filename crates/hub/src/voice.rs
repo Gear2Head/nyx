@@ -2510,7 +2510,7 @@ fn missed(text: &str, why: &str) {
     }
     log_talk(text, Tier::None);
     log_give_up(why);
-    show(NyxState::Error, why, true);
+    show(NyxState::Error, &teach::hint(text, why), true);
 }
 
 /// Asks what `text` may have been instead of saying "Anlamadım": only for that line, and never

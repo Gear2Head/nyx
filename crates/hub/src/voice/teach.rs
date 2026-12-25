@@ -3,6 +3,8 @@
 //! page. Only the user's own sentence teaches: it is no [`Action`], so no model, file, timer or
 //! routine can.
 
+use std::cell::RefCell;
+
 use super::{
     routines::{Routine, add, all, has, pieces, same, step},
     *,
@@ -10,6 +12,8 @@ use super::{
 
 /// How many routines are named aloud.
 const MAX_NAMED: usize = 6;
+/// The same sentence missed again within this time gets the hint in [`hint`].
+const AGAIN: Duration = Duration::from_secs(2 * 60);
 const NONE_YET: &str =
     "Henüz bir rutin yok. «Bundan sonra sinema deyince ışığı kıs» gibi söyle, öğreneyim.";
 const WHICH: &str = "Hangi rutini sileyim? Adıyla söyle.";
@@ -40,6 +44,11 @@ enum Wish {
     List,
     /// The name, empty when none was said.
     Forget(String),
+}
+
+thread_local! {
+    /// The sentence missed last, and when.
+    static MISSED: RefCell<Option<(String, Instant)>> = const { RefCell::new(None) };
 }
 
 /// Whether `text` teaches, lists or deletes a routine.
@@ -98,6 +107,29 @@ pub(super) fn answer(asked: Asked, text: &str) {
         (None, _) if with(|s| s.typed) => respond(text, Trigger::Hotkey),
         (None, _) => respond(text, Trigger::Listen),
     }
+}
+
+/// `why`, the line for `text` that nothing knew, with one sentence more when the same was missed
+/// just before: how to teach it.
+pub(super) fn hint(text: &str, why: &str) -> String {
+    let phrase = bare(text);
+    let nameable = why == unmatched(text)
+        && !text.trim_end().ends_with('?')
+        && !nyx_memory::looks_secret(text)
+        // "Çıkıyorum" may be a name, "bugün çok yoruldum" is talk.
+        && (phrase.split_whitespace().count() == 1 || !nyx_talk::states(text))
+        && add(&mut Vec::new(), phrase, "ışığı aç").is_ok();
+    let before = MISSED.take();
+    if !nameable {
+        return why.to_owned();
+    }
+    if before.is_some_and(|(said, at)| same(&said, text) && at.elapsed() < AGAIN) {
+        return format!(
+            "{why} Bana öğretebilirsin: «Bundan sonra {phrase} deyince ışığı aç» gibi söyle."
+        );
+    }
+    MISSED.set(Some((text.to_owned(), Instant::now())));
+    why.to_owned()
 }
 
 fn told(result: Result<String, String>) {
@@ -870,6 +902,46 @@ mod tests {
         assert!(!asks() && with(|s| s.lesson.is_none()));
         end_dictation();
         assert!(kept().is_empty() && cloud::sent().is_empty());
+        fresh(&[]);
+    }
+
+    #[test]
+    fn a_sentence_missed_twice_gets_one_hint_how_to_teach_it() {
+        fresh(&[]);
+        let text = "zırtapoz gecesi";
+        let why = unmatched(text);
+        assert_eq!(told_to(text), why, "the first time");
+        let line = told_to("Zırtapoz gecesi.");
+        assert!(line.starts_with("Anlamadım: «Zırtapoz gecesi.»"), "{line}");
+        assert!(
+            line.contains("«Bundan sonra Zırtapoz gecesi deyince"),
+            "{line}"
+        );
+        assert_eq!(told_to(text), why, "nor does she go on about it");
+        for text in [
+            "zırtapoz nedir?",
+            "şifrem kedi1234",
+            "peki",
+            "bugün çok yoruldum",
+        ] {
+            let why = unmatched(text);
+            for _ in 0..3 {
+                assert_eq!(hint(text, &why), why, "{text}");
+            }
+        }
+        let other = "Bulut yanıt vermedi.";
+        assert_eq!(hint(text, other), other);
+        assert_eq!(hint(text, other), other);
+        // Another sentence between them starts anew, and so does time.
+        hint(text, &why);
+        hint("başka bir laf", &unmatched("başka bir laf"));
+        assert_eq!(hint(text, &why), why);
+        MISSED.set(Some((
+            text.to_owned(),
+            Instant::now().checked_sub(AGAIN).unwrap(),
+        )));
+        assert_eq!(hint(text, &why), why);
+        MISSED.take();
         fresh(&[]);
     }
 
