@@ -1153,6 +1153,7 @@ fn heard(generation: u64, event: Event) {
                 respond(&text, by);
             }
         }
+        Event::Microphone => {}
         Event::Error(error) => {
             let note: String = error.to_string().chars().take(MAX_NOTE).collect();
             let fatal_voice = with(|s| {

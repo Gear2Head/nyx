@@ -2404,7 +2404,7 @@ mod tests {
                     Event::Wake { .. } => wakes += 1,
                     Event::Utterance { text, .. } => texts.push(text),
                     Event::Error(error) => panic!("round {round}: {error}"),
-                    Event::State(_) | Event::Hush => {}
+                    Event::State(_) | Event::Hush | Event::Microphone => {}
                 }
             }
         }

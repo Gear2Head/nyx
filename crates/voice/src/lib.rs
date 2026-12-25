@@ -81,6 +81,8 @@ pub enum Event {
     },
     State(State),
     Error(VoiceError),
+    /// The microphone hears again after a [`VoiceError::Audio`].
+    Microphone,
 }
 
 #[derive(Debug, Clone)]
