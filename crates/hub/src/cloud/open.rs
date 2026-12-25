@@ -8,9 +8,13 @@ const KEYS: &[&str] = &[
     "anahtar",
 ];
 /// The short ones, whole.
-const SHORT_KEYS: &[&str] = &["key", "kod", "kodu", "kodunu", "pin", "pini"];
+const SHORT_KEYS: &[&str] = &[
+    "pinim", "pinimi", "pinimiz", "key", "kod", "kodu", "kodunu", "pin", "pini",
+];
 /// "Şifrem": what follows it may be the password, unless it asks.
 const MINE: &[&str] = &[
+    "pinim",
+    "pinimiz",
     "sifrem",
     "sifremiz",
     "parolam",
@@ -26,6 +30,10 @@ const ASKS: &[&str] = &[
 ];
 /// Words that may stand right after one for a secret, beside verbs.
 const AFTER: &[&str] = &[
+    "yonetici",
+    "yoneticim",
+    "yoneticileri",
+    "yoneticisini",
     "ile",
     "arasinda",
     "arasindaki",
@@ -47,10 +55,15 @@ const AFTER: &[&str] = &[
     "yapabilirim",
     "yaparim",
 ];
+/// "… şifre mi?" asks whether what was said before is one, so only these may stand there.
+const IS_IT: &[&str] = &["mi", "mu", "midir", "mudur"];
+const BEFORE_IS_IT: &[&str] = &[
+    "bir", "iyi", "guclu", "guvenli", "zayif", "bu", "hey", "nyx",
+];
 const VERBS: &[&str] = &[
-    "unut", "degistir", "degis", "olustur", "sifirla", "kurtar", "yenile", "guncelle", "sakla",
-    "koru", "calin", "calis", "uret", "alin", "ogren", "kullan", "gel", "kiril", "belirle",
-    "hatirla",
+    "kaldir", "unut", "degistir", "degis", "olustur", "sifirla", "kurtar", "yenile", "guncelle",
+    "sakla", "koru", "calin", "calis", "uret", "alin", "ogren", "kullan", "gel", "kiril",
+    "belirle", "hatirla",
 ];
 const ENDINGS: &[&str] = &[
     "",
@@ -102,6 +115,7 @@ const ENDINGS: &[&str] = &[
 ];
 /// The other words of such questions.
 const OTHERS: &[&str] = &[
+    "yonetici",
     "bir",
     "bu",
     "guclu",
@@ -222,7 +236,8 @@ const TITLES: &[&str] = &[
     "romanini",
 ];
 /// English words for a secret that titles have.
-const TITLE_KEYS: &[&str] = &["secret", "secrets", "token", "tokens", "password", "otp"];
+const TITLE_KEYS: &[&str] = &["secret", "secrets", "token", "tokens"];
+const BEFORE_TITLE: &[&str] = &["hey", "nyx", "bana", "lutfen", "the", "bir"];
 /// What may follow a title.
 const WANTS: &[&str] = &[
     "ac",
@@ -242,7 +257,7 @@ const WANTS: &[&str] = &[
     "guzel",
     "var",
 ];
-/// The most words of a title before the one for a secret and after it.
+/// The most words from the one for a secret to the end of the title.
 const TITLE_WORDS: usize = 4;
 
 fn key(word: &str) -> bool {
@@ -263,9 +278,9 @@ fn known(word: &str) -> bool {
 /// The endings a word for a secret has here; "şifremavi" is none.
 fn plain_key(word: &str) -> bool {
     const ENDS: &[&str] = &[
-        "", "m", "mi", "min", "me", "miz", "mizi", "n", "ni", "nin", "ne", "si", "sini", "sinin",
-        "yi", "ye", "ler", "leri", "lerim", "lerimi", "lar", "lari", "larim", "larimi", "i", "in",
-        "im", "imi", "ini", "a", "e", "yla", "yle", "s",
+        "leme", "", "m", "mi", "min", "me", "miz", "mizi", "n", "ni", "nin", "ne", "si", "sini",
+        "sinin", "yi", "ye", "ler", "leri", "lerim", "lerimi", "lar", "lari", "larim", "larimi",
+        "i", "in", "im", "imi", "ini", "a", "e", "yla", "yle", "s",
     ];
     SHORT_KEYS.contains(&word)
         || KEYS.iter().any(|key| {
@@ -291,7 +306,11 @@ pub(super) fn open(text: &str) -> bool {
     }
     let words: Vec<String> = words.iter().map(|w| nyx_intent::fold(w)).collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
-    (super::asks(text) && question(&words)) || (!text.contains(',') && title(&words))
+    ["sifremi", "parolami"]
+        .iter()
+        .any(|key| words == [*key, "unuttum"])
+        || (super::asks(text) && question(&words))
+        || (!text.contains(',') && title(&words))
 }
 
 fn question(words: &[&str]) -> bool {
@@ -306,6 +325,9 @@ fn question(words: &[&str]) -> bool {
                     Some(after) if ["i", "u", "yi", "yu", "in", "nin"].contains(next) => after,
                     _ => next,
                 };
+                if IS_IT.contains(next) {
+                    return words[..i].iter().all(|w| BEFORE_IS_IT.contains(w));
+                }
                 ASKS.contains(next)
                     || !MINE.contains(word)
                         && (AFTER.contains(next) || verb(next) || plain_key(next))
@@ -313,21 +335,17 @@ fn question(words: &[&str]) -> bool {
     })
 }
 
-/// "Secret Garden filmi", "Da Vinci Şifresi filmini aç".
+/// "Secret Garden filmi". Any other word before the one for a secret may tell whose it is, and what
+/// follows is then the password.
 fn title(words: &[&str]) -> bool {
     let keys: Vec<usize> = (0..words.len()).filter(|i| key(words[*i])).collect();
     let (&[at], Some(end)) = (&keys[..], words.iter().position(|w| TITLES.contains(w))) else {
         return false;
     };
-    let near = end == at + 1 && ["sifre", "sifresi", "parola", "parolasi"].contains(&words[at]);
+    let near = end == at + 1 && ["sifre", "parola"].contains(&words[at]);
     let english = TITLE_KEYS.contains(&words[at]) && end > at && end - at <= TITLE_WORDS;
-    // "wifi password …" is about a password, not a title.
-    let before = &words[..at];
     (near || english)
-        && before.len() <= TITLE_WORDS
-        && before
-            .iter()
-            .all(|w| !OTHERS.contains(w) || ["hey", "nyx", "bana", "lutfen"].contains(w))
+        && words[..at].iter().all(|w| BEFORE_TITLE.contains(w))
         && words[end + 1..]
             .iter()
             .all(|w| known(w) || WANTS.contains(w))
@@ -354,7 +372,13 @@ mod tests {
             "Secret Garden filmi",
             "Secret Garden filmini aç",
             "The Secret Life filmi ne zaman çıktı?",
-            "Da Vinci Şifresi filmi",
+            "şifremi unuttum",
+            "Şifre filmi",
+            "şifre yöneticisi nedir?",
+            "yönetici şifresi nasıl kaldırılır?",
+            "şifreleme nedir?",
+            "API anahtarı nasıl alınır?",
+            "bu güçlü bir şifre mi?",
             "bugün hava nasıl?",
         ] {
             assert!(!held_back(text), "{text}");
@@ -382,7 +406,19 @@ mod tests {
             "şifrem mavi kedi filmi",
             "secret gaRden filmi",
             "şifrem mavi",
-            "şifremi unuttum",
+            "exxen password kaplan film aç",
+            "blutv password kaplan filmi",
+            "benim password pamuk filmi",
+            "hesabım password kedi filmi",
+            "otp kaplan filmi",
+            "hesabım secret kedi filmi",
+            "Da Vinci Şifresi filmi",
+            "iki iki iki güçlü bir şifre mi?",
+            "yeni telefon güçlü bir şifre mi?",
+            "netflix iyi bir şifre mi?",
+            "kart pinim 1234, nasıl değiştiririm?",
+            "şifremi unuttum pamuk",
+            "şifrem kaldırım, nasıl değişir?",
             "token nedir a_b?",
             "482913 doğrulama kodu nedir?",
             key.as_str(),

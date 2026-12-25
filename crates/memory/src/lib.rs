@@ -1218,6 +1218,8 @@ pub fn looks_secret(text: &str) -> bool {
         "bearer",
     ];
     const CODE_OF: &[&str] = &["güvenlik", "doğrulama", "onay", "sms", "pin"];
+    // Whole, as "ping" is none.
+    const PINS: &[&str] = &["pin", "pinim", "pini", "pinimi", "pinimiz"];
     const PREFIXES: &[&str] = &[
         "sk-",
         "sk_",
@@ -1252,7 +1254,7 @@ pub fn looks_secret(text: &str) -> bool {
                 .get(i + 1)
                 .is_some_and(|next| next.starts_with("key") || next.starts_with("anahtar"));
         // "kodum 4721" or "pin 4721": the value follows at once.
-        let spoken = (word.starts_with("kod") || CODE_OF.contains(word))
+        let spoken = (word.starts_with("kod") || CODE_OF.contains(word) || PINS.contains(word))
             && list
                 .get(i + 1)
                 .is_some_and(|next| next.chars().filter(char::is_ascii_digit).count() >= 4);
@@ -1271,7 +1273,7 @@ pub fn looks_secret(text: &str) -> bool {
         // "482913 güvenlik kodu", "4721 kodum"; "2025 yılında kod yazdım" and "1500 lira onay
         // bekliyor" are no codes.
         let coded = (word.starts_with("kod") && i > 0 && CODE_OF.contains(&list[i - 1]))
-            || (["pin", "kod", "kodu", "kodum"].contains(word)
+            || ((PINS.contains(word) || ["kod", "kodu", "kodum"].contains(word))
                 && (!after || (i > 0 && digits(list[i - 1]) >= 4)));
         // "pamuk benim şifrem", "pamuk is the password": no digit, so only at the end.
         let owned = !after
@@ -2182,6 +2184,22 @@ mod tests {
             assert_eq!(m.recall("konu7", 5).unwrap().len(), 1, "{way}");
             drop(m);
             let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_pin_is_a_secret_in_each_of_its_forms() {
+        for text in [
+            "kart pinim 1234, nasıl değiştiririm?",
+            "kartımın pini 1234",
+            "pinimi 4321 yaptım",
+            "pinimiz 1234",
+            "1234 kart pinim",
+        ] {
+            assert!(looks_secret(text), "{text}");
+        }
+        for text in ["ping 1234", "pingim 1234 ms", "kart pinimi unuttum"] {
+            assert!(!looks_secret(text), "{text}");
         }
     }
 

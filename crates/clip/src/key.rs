@@ -86,6 +86,7 @@ const ANY: usize = usize::MAX;
 
 /// The words before "KEY" that make it one.
 const KEY_KINDS: &[&str] = &[
+    "ACCOUNT",
     "API",
     "ENCRYPTION",
     "PRIVATE",
@@ -107,11 +108,14 @@ const CODE: &[&str] = &[
 /// The most of a value that is looked at.
 const MOST_VALUE: usize = 400;
 /// The words of a name that make its value a secret, and the last ones that make it none.
-const SECRET_NAMES: &[&str] = &["SECRET", "TOKEN", "PASSWORD", "PASSWD", "APIKEY"];
+const SECRET_NAMES: &[&str] = &[
+    "PWD", "SIFRE", "SIFREM", "SIFRESI", "PAROLA", "PAROLAM", "PAROLASI", "SECRET", "TOKEN",
+    "PASSWORD", "PASSWD", "APIKEY",
+];
 const PLAIN_NAMES: &[&str] = &[
-    "URL", "URI", "FILE", "PATH", "DIR", "NAME", "ID", "TYPE", "LENGTH", "LIMIT", "SIZE", "COUNT",
-    "TTL", "AGE", "EXPIRY", "EXPIRES", "TIMEOUT", "HEADER", "PREFIX", "FIELD", "PARAM", "HASH",
-    "HINT", "ENABLED",
+    "COLOR", "COLOUR", "URL", "URI", "FILE", "PATH", "DIR", "NAME", "ID", "TYPE", "LENGTH",
+    "LIMIT", "SIZE", "COUNT", "TTL", "AGE", "EXPIRY", "EXPIRES", "TIMEOUT", "HEADER", "PREFIX",
+    "FIELD", "PARAM", "HASH", "HINT", "ENABLED",
 ];
 /// The least a password in a line or a link has.
 const LEAST_VALUE: usize = 6;
@@ -202,7 +206,12 @@ fn name_words(name: &str) -> Vec<String> {
     let mut words = vec![String::new()];
     let mut small = false;
     for c in name.chars() {
-        let mark = !c.is_ascii_alphanumeric();
+        let c = match c {
+            'ş' | 'Ş' => 's',
+            'ı' | 'İ' => 'i',
+            c => c,
+        };
+        let mark = !c.is_alphanumeric();
         if mark || (small && c.is_ascii_uppercase()) {
             words.push(String::new());
         }
@@ -222,7 +231,9 @@ fn secret_name(name: &str) -> bool {
         || words
             .windows(2)
             .any(|two| two[1] == "PASS" || (two[1] == "KEY" && KEY_KINDS.contains(&two[0])));
-    secret && words.last().is_some_and(|w| !PLAIN_NAMES.contains(w))
+    // "nextToken" and "page_token" are the place in a list.
+    let place = words.ends_with(&["TOKEN"]) && words.iter().any(|w| ["NEXT", "PAGE"].contains(w));
+    secret && !place && words.last().is_some_and(|w| !PLAIN_NAMES.contains(w))
 }
 
 /// "NAME=value", "name: value" and "\"name\": \"value\"" around the mark at `at`. Around a spaced
@@ -235,17 +246,22 @@ fn named(text: &str, at: usize) -> bool {
     let spaced = !colon && (name.len() < before.len() || value.len() < after.len());
     let name = name.strip_suffix(['"', '\'']).unwrap_or(name);
     let start = name
-        .rfind(|c: char| !(c.is_ascii_alphanumeric() || "_-".contains(c)))
+        .rfind(|c: char| !(c.is_alphanumeric() || "_-".contains(c)))
         .map_or(0, |i| {
             i + name[i..].chars().next().map_or(0, char::len_utf8)
         });
-    // "öğe_token" is no such name.
-    if name[..start].ends_with(char::is_alphanumeric) {
-        return false;
-    }
     let name = &name[start..];
     let name = name.strip_prefix("-D").unwrap_or(name);
-    if !secret_name(name) {
+    if name.eq_ignore_ascii_case("authorization") {
+        return authorized(value);
+    }
+    // "boarding pass: …" is none.
+    let alone = || {
+        let line = text[..start].rsplit('\n').next().unwrap_or_default();
+        let line = line.trim_end();
+        line.is_empty() || line.ends_with(['{', ',', ';', '"', '\'', '?', '&'])
+    };
+    if !(secret_name(name) || (name == "pass" && alone())) {
         return false;
     }
     let settings = !colon && !name.contains(|c: char| c.is_ascii_lowercase());
@@ -266,12 +282,30 @@ fn named(text: &str, at: usize) -> bool {
             || bare.ends_with([')', ']'])
             || CODE.iter().any(|start| value.starts_with(start))
             || (!settings && (bare.contains(|c| "<>()[]{}|.".contains(c)) || kind(bare))));
-    let path = ["/", "./", "~/"]
+    // Also a colour.
+    let path = ["/", "./", "~/", "#"]
         .iter()
-        .any(|start| value.starts_with(start));
+        .any(|start| value.starts_with(start))
+        || value.get(1..3) == Some(":\\");
+    // Told to a reader, as in the texts of a page.
+    let words = colon && quoted.is_some() && value.contains(char::is_whitespace);
     let strong = settings
         || (value.contains(|c: char| c.is_ascii_digit()) && value.contains(char::is_alphabetic));
-    value.chars().count() >= LEAST_VALUE && strong && !code && !path && !stands_in(value)
+    value.chars().count() >= LEAST_VALUE && strong && !(code || path || words) && !stands_in(value)
+}
+
+/// The value of an "Authorization" header: the way it signs in, then the key.
+fn authorized(value: &str) -> bool {
+    let value = value.trim_start_matches(['"', '\'']);
+    let Some((way, key)) = value.split_once(' ') else {
+        return false;
+    };
+    let end = |c: char| c.is_whitespace() || "\"'`".contains(c);
+    let key = key.split(end).next().unwrap_or_default();
+    ["bearer", "basic", "token"].contains(&&*way.to_ascii_lowercase())
+        && key.chars().count() >= LEAST_VALUE
+        && key.contains(|c: char| c.is_ascii_digit())
+        && !stands_in(key)
 }
 
 /// "sha256" and "uint64" name a kind of value.
@@ -418,6 +452,15 @@ mod tests {
             format!("api_key = '{word}'"),
             format!("password: {word}"),
             format!("x-api-key: {word}"),
+            format!("Server=db;Uid=ali;Pwd={word};"),
+            format!("pass: {word}"),
+            format!("{{\"pass\": \"{word}\"}}"),
+            format!("şifre: {word}"),
+            format!("Wifi şifresi: {word}"),
+            format!("parola={word}"),
+            format!("AccountName=a;AccountKey={word}==;"),
+            format!("curl -H 'Authorization: Bearer {word}' x"),
+            format!("NEXT_PUBLIC_API_KEY={word}"),
             format!("{{\"user\": \"ali\", \"password\": \"{word}\"}}"),
             format!("{{\"accessToken\":\"{word}\"}}"),
             format!("DATABASE_URL=redis://:{word}@localhost"),
@@ -472,6 +515,16 @@ mod tests {
             "max_tokens: 4096",
             "private_key: /etc/ssl/anahtar1",
             "boarding pass: A12B34",
+            "PASS: test_1234",
+            "--token-color: #a1b2c3;",
+            "\"tokenColor\": \"#a1b2c3\"",
+            "nextToken: page2abc",
+            "\"password\": \"Parola en az 8 karakter olmalı\"",
+            "PWD=/home/ali",
+            "PWD=C:\\Users\\ali",
+            "Authorization: Bearer ${TOKEN_1}",
+            "Authorization: Bearer <token>",
+            "headers.Authorization = \"Bearer \" + token1",
             "şifre: yok",
             "12:45:30 AA",
             "1234567890:AAkisa",
