@@ -22,7 +22,7 @@ use nyx_identity::{
     cosine,
     decide::{ENOUGH_SAMPLES, Scores, VOICE_NEAR, decide},
     face::Faces,
-    session::{Admit, CodeResult, Session},
+    session::{Admit, CodeResult, Level, Session},
     store::{Meta, Profile, Vault},
     win::{Camera, Dpapi},
 };
@@ -97,6 +97,10 @@ struct State {
     woke: bool,
     /// The camera's score for that wake word.
     face: Option<(Instant, Receiver<Option<f32>>)>,
+    /// The audio the engine sent ahead of the sentence it belongs to.
+    audio: Vec<i16>,
+    /// The camera's thread, until it ends.
+    filming: Option<thread::JoinHandle<()>>,
     /// The saved profile cannot be read: nothing opens until a reset.
     unreadable: bool,
     /// Until when the typed code opens the guarded actions.
@@ -299,9 +303,14 @@ pub(crate) fn woke(nyx: bool) {
     }
 }
 
+/// The audio of what comes next from the engine.
+pub(crate) fn audio(samples: Vec<i16>) {
+    with(|s| s.audio = samples);
+}
+
 /// Judges the latest audio.
 fn judge() -> Admit {
-    let audio = TAP.with(Tap::take);
+    let audio = with(|s| std::mem::take(&mut s.audio));
     let (enrolled, speaker, face) =
         with(|s| (s.profile.voice.clone(), s.speaker.clone(), s.face.take()));
     let voice = enrolled.and_then(|enrolled| {
@@ -346,18 +355,30 @@ pub(crate) fn admits(text: &str) -> bool {
             }
             return true;
         }
-        Admit::Guest => guest(text),
+        Admit::Grace => {
+            if !run_harmless(text) {
+                with(|s| s.session.challenge());
+                ask();
+            }
+        }
+        Admit::Guest => {
+            if !run_harmless(text) {
+                voice::show(NyxState::Error, GUEST_ONLY, true);
+            }
+        }
         Admit::AskCode => ask(),
         Admit::Intrude => intrude(),
-        Admit::Refuse => voice::show(NyxState::Error, WAITING, true),
+        Admit::Refuse => refuse(),
     }
     false
 }
 
 /// Audio and a look nobody will judge are not held.
 fn discard() {
-    TAP.with(Tap::take);
-    with(|s| s.face = None);
+    with(|s| {
+        s.audio.clear();
+        s.face = None;
+    });
 }
 
 /// The engine is idle again: a wake word with nothing after it is greeted.
@@ -378,7 +399,8 @@ pub(crate) fn idle() {
         }
         Admit::AskCode => ask(),
         Admit::Intrude => intrude(),
-        Admit::Owner { greet: false } | Admit::Guest | Admit::Refuse => {}
+        Admit::Refuse => refuse(),
+        Admit::Owner { greet: false } | Admit::Grace | Admit::Guest => {}
     }
 }
 
@@ -392,14 +414,27 @@ fn welcomed() {
     changed();
 }
 
-fn guest(text: &str) {
+/// Runs `text` if it asks only for what anyone may.
+fn run_harmless(text: &str) -> bool {
     match voice::rules(text).1 {
         Some(Ok((action, reply))) if harmless(&action) => voice::act(action, reply),
         _ => match nyx_weather::ask(text) {
             Some(weather) => voice::act(Action::Weather(weather), String::new()),
-            None => voice::show(NyxState::Error, GUEST_ONLY, true),
+            None => return false,
         },
     }
+    true
+}
+
+/// A code is still awaited; a closed window comes back, without a new recording.
+fn refuse() {
+    let closed = with(|s| s.window.is_none());
+    if closed {
+        let stranger = with(|s| s.session.pending()) == Some(Level::Stranger);
+        let (mode, line) = if stranger { (1, INTRUDER) } else { (0, UNSURE) };
+        open(mode, line);
+    }
+    voice::show(NyxState::Error, WAITING, true);
 }
 
 /// What a guest may ask for.
@@ -473,8 +508,9 @@ fn record() {
             let result = film(&vault, id, &flag);
             let _ = slint::invoke_from_event_loop(move || recorded(&flag, result));
         });
-    if let Err(e) = spawned {
-        recorded(&stop, Err(e.to_string()));
+    match spawned {
+        Ok(thread) => with(|s| s.filming = Some(thread)),
+        Err(e) => recorded(&stop, Err(e.to_string())),
     }
 }
 
@@ -877,8 +913,16 @@ fn save(profile: Profile) -> Result<(), String> {
 /// Always allowed, so a forgotten code never locks the owner out. It takes every recording too.
 fn reset() {
     stop_recording();
+    // Its last pictures are written before the folder goes.
+    if let Some(thread) = with(|s| s.filming.take()) {
+        let _ = thread.join();
+    }
     close();
-    let result = vault().map_or(Ok(()), |v| v.wipe());
+    // What could not be deleted stays behind the code it had.
+    if let Err(e) = vault().map_or(Ok(()), |v| v.wipe()) {
+        changed();
+        return say(&format!("Silinemedi: {e}"));
+    }
     with(|s| {
         s.profile = Profile::default();
         s.session = Session::default();
@@ -888,9 +932,7 @@ fn reset() {
     });
     arm();
     changed();
-    say(&result
-        .err()
-        .map_or_else(|| "Sıfırlandı.".to_owned(), |e| format!("Silinemedi: {e}")));
+    say("Sıfırlandı.");
 }
 
 /// Only from the settings page's button.
@@ -958,7 +1000,7 @@ fn end_enrollment() {
 
 /// One sentence of the enrollment arrived.
 fn take_voice() {
-    let audio = TAP.with(Tap::take);
+    let audio = with(|s| std::mem::take(&mut s.audio));
     let speaker = with(|s| s.speaker.clone());
     let embedding = (audio.len() >= ENOUGH_SAMPLES)
         .then(|| lock(&speaker).as_mut()?.embed(&audio))

@@ -218,8 +218,13 @@ impl<S: Sealer> Vault<S> {
         Ok(())
     }
 
-    /// Everything: the profile and every attempt.
+    /// Everything: the profile and every attempt. The attempts go first, so a failure never
+    /// leaves them without the profile whose code guards them.
     pub fn wipe(&self) -> Result<(), String> {
+        match fs::remove_dir_all(self.attempts()) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(text(e)),
+            _ => {}
+        }
         match fs::remove_dir_all(&self.dir) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(text(e)),
             _ => Ok(()),
@@ -305,6 +310,19 @@ mod tests {
         assert!(v.append(id, &[b"late".to_vec()]).is_err(), "stays deleted");
         assert!(v.list().is_empty());
         v.wipe().unwrap();
+    }
+
+    #[test]
+    fn a_wipe_that_cannot_delete_the_attempts_keeps_the_profile() {
+        let v = vault("wipe");
+        v.save_profile(&Profile::default()).unwrap();
+        // A file in the folder's place cannot be removed as one.
+        fs::write(v.attempts(), b"stuck").unwrap();
+        assert!(v.wipe().is_err());
+        assert!(v.dir.join("profile.bin").exists());
+        fs::remove_file(v.attempts()).unwrap();
+        v.wipe().unwrap();
+        assert!(!v.dir.exists());
     }
 
     #[test]

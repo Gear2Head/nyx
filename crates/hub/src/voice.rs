@@ -1098,6 +1098,7 @@ fn heard(generation: u64, event: Event) {
                 show(NyxState::Idle, "", false);
             }
         }
+        Event::Audio(audio) => crate::identity::audio(audio),
         Event::Utterance { text, also, by, .. } => {
             with(|s| {
                 s.transcribing = false;
@@ -1202,6 +1203,9 @@ fn heard(generation: u64, event: Event) {
 
 /// The stop or cancel word someone not yet known said: the word itself runs, not their sentence.
 pub(crate) fn stop_said(word: &str) {
+    if leave_dictation() {
+        return;
+    }
     cut_off();
     respond(word, Trigger::Wake);
 }
@@ -4714,6 +4718,14 @@ pub(crate) mod tests {
         }
         HEARS.set(false);
         reset();
+    }
+
+    #[test]
+    fn a_stranger_s_stop_word_ends_a_dictation_too() {
+        reset();
+        dictation_begins(with(|s| s.generation));
+        stop_said("dur");
+        assert!(!dictating());
     }
 
     #[test]

@@ -8,6 +8,8 @@ pub const OWNER_GRACE: u64 = 5 * 60_000;
 const FREE_TRIES: u32 = 3;
 const FIRST_WAIT: u64 = 30_000;
 pub const MAX_WAIT: u64 = 5 * 60_000;
+/// How long a typed code stands in for a voice that could not be matched at all.
+pub const CODE_COVERS: u64 = 2 * 60_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Level {
@@ -21,6 +23,8 @@ pub enum Level {
 pub enum Admit {
     /// Every command; `greet` the first time.
     Owner { greet: bool },
+    /// The owner's time, but not clearly the owner's voice: harmless ones, else ask the code.
+    Grace,
     /// Only harmless ones.
     Guest,
     /// Ask for the code; nothing is recorded.
@@ -44,6 +48,7 @@ pub enum CodeResult {
 #[derive(Debug, Default)]
 pub struct Session {
     owner_until: Option<u64>,
+    code_until: Option<u64>,
     pending: Option<Level>,
     wrong: u32,
     wait_until: u64,
@@ -82,14 +87,17 @@ impl Session {
         if self.pending.is_some() && !escalates {
             return Admit::Refuse;
         }
+        let typed = self.code_until.is_some_and(|until| now < until);
         match verdict {
-            Verdict::Unsure if self.owner(now) => Admit::Owner { greet: false },
+            Verdict::Unsure | Verdict::Unknown if typed => Admit::Owner { greet: false },
+            Verdict::Unsure if self.owner(now) => Admit::Grace,
             Verdict::Unsure | Verdict::Unknown => {
                 self.pending = Some(Level::Guest);
                 Admit::AskCode
             }
             _ => {
                 self.owner_until = None;
+                self.code_until = None;
                 self.pending = Some(Level::Stranger);
                 Admit::Intrude
             }
@@ -103,6 +111,7 @@ impl Session {
         }
         if right {
             self.wrong = 0;
+            self.code_until = Some(now + CODE_COVERS);
             return CodeResult::Opened {
                 greet: self.open(now),
             };
@@ -118,6 +127,11 @@ impl Session {
 
     pub fn waits(&self, now: u64) -> Option<u64> {
         (now < self.wait_until).then(|| self.wait_until - now)
+    }
+
+    /// A sentence in the owner's time asked for more than it may: the code is asked.
+    pub fn challenge(&mut self) {
+        self.pending = Some(Level::Guest);
     }
 
     /// The question went unanswered; the next sentence is judged anew.
@@ -137,10 +151,7 @@ mod tests {
             s.heard(Verdict::Owner, false, 0),
             Admit::Owner { greet: true }
         );
-        assert_eq!(
-            s.heard(Verdict::Unsure, false, 1),
-            Admit::Owner { greet: false }
-        );
+        assert_eq!(s.heard(Verdict::Unsure, false, 1), Admit::Grace);
         assert_eq!(
             s.heard(Verdict::Owner, false, 2),
             Admit::Owner { greet: false }
@@ -175,6 +186,31 @@ mod tests {
         // And a stranger's voice after that question is still recorded, once.
         assert_eq!(s.heard(Verdict::Stranger, false, 2), Admit::Intrude);
         assert_eq!(s.heard(Verdict::Stranger, false, 3), Admit::Refuse);
+    }
+
+    #[test]
+    fn a_typed_code_covers_a_voice_not_matched_but_never_a_stranger() {
+        let mut s = Session::default();
+        assert_eq!(s.heard(Verdict::Unknown, false, 0), Admit::AskCode);
+        s.code(true, 10);
+        let full = Admit::Owner { greet: false };
+        assert_eq!(s.heard(Verdict::Unknown, false, 11), full);
+        assert_eq!(s.heard(Verdict::Unsure, false, 12), full);
+        let later = 10 + CODE_COVERS;
+        assert_eq!(s.heard(Verdict::Unsure, false, later), Admit::Grace);
+        assert_eq!(s.heard(Verdict::Unknown, false, later), Admit::AskCode);
+        s.code(true, later);
+        assert_eq!(s.heard(Verdict::Stranger, false, later + 1), Admit::Intrude);
+        s.forget_pending();
+        assert_eq!(s.heard(Verdict::Unknown, false, later + 2), Admit::AskCode);
+    }
+
+    #[test]
+    fn a_challenge_holds_until_answered() {
+        let mut s = Session::default();
+        s.heard(Verdict::Owner, false, 0);
+        s.challenge();
+        assert_eq!(s.heard(Verdict::Unsure, false, 1), Admit::Refuse);
     }
 
     #[test]

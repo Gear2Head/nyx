@@ -36,8 +36,8 @@ impl Tap {
         self.0.hurry.load(Ordering::Acquire)
     }
 
-    /// The audio of the latest sentence, which is then gone from here.
-    pub fn take(&self) -> Vec<i16> {
+    /// The audio of the sentence being ended, which is then gone from here.
+    pub(crate) fn take(&self) -> Vec<i16> {
         let mut taken = Vec::new();
         self.change(|audio| std::mem::swap(audio, &mut taken));
         taken

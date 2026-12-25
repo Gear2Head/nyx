@@ -76,6 +76,9 @@ pub enum Event {
     },
     /// "Dur" said alone over Nyx's own voice.
     Hush,
+    /// The audio of the sentence that follows, or of a wake word nothing followed. Sent only
+    /// while [`Tap`] is armed.
+    Audio(Vec<i16>),
     Utterance {
         text: String,
         /// What Vosk heard when `text` is another model's and they differ; else empty.

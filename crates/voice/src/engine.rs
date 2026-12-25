@@ -1243,6 +1243,7 @@ impl Engine {
         {
             return self.begin(Trigger::Wake, false);
         }
+        self.lend_audio();
         self.emit(Event::Utterance {
             text,
             also,
@@ -1270,7 +1271,15 @@ impl Engine {
             asr.command.finish();
         }
         self.mode = Mode::Wake;
+        self.lend_audio();
         self.idle();
+    }
+
+    /// Ahead of what it belongs to, on the same channel, so the two cannot be mismatched.
+    fn lend_audio(&mut self) {
+        if self.tap.armed() {
+            self.emit(Event::Audio(self.tap.take()));
+        }
     }
 
     fn idle(&mut self) {
@@ -2423,7 +2432,7 @@ mod tests {
                     Event::Wake { .. } => wakes += 1,
                     Event::Utterance { text, .. } => texts.push(text),
                     Event::Error(error) => panic!("round {round}: {error}"),
-                    Event::State(_) | Event::Hush => {}
+                    Event::State(_) | Event::Hush | Event::Audio(_) => {}
                 }
             }
         }
