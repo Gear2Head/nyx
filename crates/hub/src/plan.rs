@@ -480,7 +480,7 @@ impl Tool for HubTool {
                 if let Some(why) = crate::when::refuses(&self.goal, &action) {
                     return Err(why.to_owned().into());
                 }
-                execute(self.ticket, action, self.left)?
+                execute(self.ticket, &self.goal, action, self.left)?
             }
             _ => return Err(NOT_ALLOWED.to_owned().into()),
         })
@@ -624,25 +624,34 @@ fn on_main<T: Send + 'static>(
 
 /// Runs a checked command on the main thread as a spoken one runs, and waits for its result,
 /// also when it goes on on a thread of its own.
-fn execute(ticket: u64, action: Action, left: Duration) -> Result<String, Fault> {
+fn execute(ticket: u64, goal: &str, action: Action, left: Duration) -> Result<String, Fault> {
     let step = STEPS.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = mpsc::sync_channel(1);
+    let goal = goal.to_owned();
     slint::invoke_from_event_loop(move || {
-        if !live(ticket) {
-            return;
-        }
-        match command::run(action, "Tamam.".to_owned(), step) {
-            Outcome::Done(reply) => {
-                let _ = tx.send(Ok(reply));
-            }
-            Outcome::Failed(why) => {
-                let _ = tx.send(Err(why));
-            }
-            Outcome::Running => WAIT.set(Some((step, tx))),
+        if live(ticket) {
+            take_step(&goal, action, step, tx);
         }
     })
     .map_err(|e| e.to_string())?;
     wait(&rx, STEP_WAIT, left, || live(ticket))
+}
+
+/// Runs the `step` of the task for `goal` and answers `tx`; main thread.
+fn take_step(goal: &str, action: Action, step: u64, tx: Reply) {
+    if crate::voice::turned_down(goal, &action) {
+        let _ = tx.send(Err(NOT_ALLOWED.to_owned()));
+        return;
+    }
+    match command::run(action, "Tamam.".to_owned(), step) {
+        Outcome::Done(reply) => {
+            let _ = tx.send(Ok(reply));
+        }
+        Outcome::Failed(why) => {
+            let _ = tx.send(Err(why));
+        }
+        Outcome::Running => WAIT.set(Some((step, tx))),
+    }
 }
 
 /// The result a command sends to `rx` while `live`, or [`Fault::Unfinished`] after `limit` or
@@ -827,6 +836,23 @@ mod tests {
             let tool = tools.iter_mut().find(|t| t.name() == "light.off").unwrap();
             assert_eq!(tool.run(""), Err(Fault::Failed(why.into())), "{goal}");
         }
+    }
+
+    #[test]
+    fn a_step_is_not_what_the_user_just_said_no_to() {
+        let goal = "Işıkları ka";
+        crate::gate::ran();
+        crate::voice::tests::turn_down(goal, Action::Power(false));
+        let run = |action: Action| {
+            let (tx, rx) = mpsc::sync_channel(1);
+            take_step(goal, action, FIRST_STEP, tx);
+            rx.try_recv()
+        };
+        assert_eq!(run(Action::Power(false)), Ok(Err(NOT_ALLOWED.into())));
+        assert_eq!(crate::gate::ran(), []);
+        let _ = run(Action::Time);
+        assert_eq!(crate::gate::ran(), [Action::Time]);
+        crate::voice::tests::turn_down("", Action::Stop);
     }
 
     #[test]

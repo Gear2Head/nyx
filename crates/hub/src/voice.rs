@@ -367,6 +367,8 @@ struct Speech {
     typed: bool,
     /// The latest sentence and what Vosk made of the same audio; only guesses use it.
     also: (String, String),
+    /// A sentence she asked about and what the user said no to; see [`turned_down`].
+    refused: (String, Vec<Action>),
 }
 
 thread_local! {
@@ -1527,6 +1529,7 @@ fn take(text: &str, by: Trigger, chat: bool) {
     song::cancel();
     island::said(text);
     journal::said(text);
+    with(|s| s.refused = Default::default());
     let last = with(|s| s.last.take());
     // After the wake word alone, but any sentence ends what "çal" would mean.
     let song = song::wanted(text);
@@ -2002,8 +2005,8 @@ pub(crate) fn talked(ticket: u64, said: Said) {
             listen_on(&text, &answer);
         }
         Said::Command { command, remark } => {
-            let action =
-                guess::checked(&command, "", &sites()).filter(|action| guess::fits(&text, action));
+            let action = guess::checked(&command, "", &sites())
+                .filter(|action| guess::fits(&text, action) && !turned_down(&text, action));
             let Some(action) = action else {
                 let why = if why.is_empty() {
                     unmatched(&text)
@@ -2902,7 +2905,9 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
         }
         // A file is opened or made only when the user's own words order it.
         Ok(Some(cloud::Help::Actions(actions)))
-            if !actions.iter().all(|a| paths::ordered(&text, a)) =>
+            if !actions
+                .iter()
+                .all(|a| paths::ordered(&text, a) && !turned_down(&text, a)) =>
         {
             missed(&text, &why);
         }
@@ -3151,6 +3156,27 @@ fn hand_over() -> bool {
     let way = way(&said, GIVE_UP, false);
     try_models(&said, GIVE_UP.to_owned(), way, false, false, true);
     true
+}
+
+/// Notes what the question the user just said no to asked about.
+fn turn_down() {
+    with(|s| {
+        let Some(dialog) = &s.dialog else { return };
+        if s.refused.0 != dialog.said {
+            s.refused = (dialog.said.clone(), Vec::new());
+        }
+        let asked = dialog.offers.iter().take(1 + usize::from(dialog.either));
+        let asked = asked.map(|offer| &offer.action);
+        let confirm = dialog.confirm.iter().map(|(action, _)| action);
+        s.refused.1.extend(asked.chain(confirm).cloned());
+    });
+}
+
+/// Whether the user said no to `action` when asked what `text` meant: no model may pick it for that
+/// sentence then. A title counts whatever its case; what the user adds later makes another sentence.
+pub(crate) fn turned_down(text: &str, action: &Action) -> bool {
+    let plain = |action: &Action| nyx_intent::fold(&format!("{action:?}"));
+    with(|s| s.refused.0 == text && s.refused.1.iter().any(|a| plain(a) == plain(action)))
 }
 
 /// "Işıkları aç" mı dedin?
@@ -3580,6 +3606,9 @@ fn follow_up(text: &str) {
             ran(&dialog.said, &action);
             return act(action, reply);
         }
+        if agreed == Some(false) {
+            turn_down();
+        }
         if let Some(agreed) = agreed
             && (asks_again(agreed) || !agreed && hand_over())
         {
@@ -3832,6 +3861,11 @@ fn shown(outcome: Outcome) {
 pub fn guessed(ticket: u64, result: Result<Option<Action>, String>) {
     let Some((why, text)) = latest(ticket) else {
         return;
+    };
+    let result = match result {
+        // As good as a miss: the next one may know better.
+        Ok(Some(action)) if turned_down(&text, &action) => Ok(None),
+        result => result,
     };
     if !matches!(result, Ok(Some(_))) {
         if let Err(error) = &result {
@@ -4267,6 +4301,11 @@ pub(crate) mod tests {
     #[cfg(feature = "fake-light")]
     pub(crate) fn hear(text: &str) {
         heard(with(|s| s.generation), said(text));
+    }
+
+    /// As if the user had said no to `action` for `text`.
+    pub(crate) fn turn_down(text: &str, action: Action) {
+        with(|s| s.refused = (text.to_owned(), vec![action]));
     }
 
     /// As if what is held had waited its longest.
@@ -8482,6 +8521,61 @@ pub(crate) mod tests {
             talked(with(|s| s.ticket), Said::Command { command, remark });
             assert_eq!(gate::ran(), [], "{text}");
         }
+        reset();
+    }
+
+    #[test]
+    fn what_the_user_said_no_to_is_not_run_for_a_model() {
+        let light_off = || Action::Power(false);
+        let answers: [fn(u64); 4] = [
+            |t| guessed(t, Ok(Some(Action::Power(false)))),
+            |t| {
+                helped(
+                    t,
+                    Ok(Some(cloud::Help::Actions(vec![Action::Power(false)]))),
+                )
+            },
+            |t| {
+                let both = vec![Action::Time, Action::Power(false)];
+                helped(t, Ok(Some(cloud::Help::Actions(both))));
+            },
+            |t| {
+                let command = "light.off".to_owned();
+                talked(
+                    t,
+                    Said::Command {
+                        command,
+                        remark: None,
+                    },
+                );
+            },
+        ];
+        let text = "Işıkları ka";
+        for answer in answers {
+            reset();
+            with_cloud();
+            respond(text, Trigger::Hotkey);
+            follow_up("Hayır.");
+            follow_up("Hayır.");
+            assert!(
+                turned_down(text, &light_off()),
+                "one of the two asked about"
+            );
+            gate::ran();
+            answer(with(|s| s.ticket));
+            assert_eq!(gate::ran(), []);
+        }
+        // Something else may be what was meant, and the same words said again start anew.
+        reset();
+        with_cloud();
+        respond(text, Trigger::Hotkey);
+        follow_up("Hayır.");
+        follow_up("Hayır.");
+        gate::ran();
+        guessed(with(|s| s.ticket), Ok(Some(Action::Volume(-10))));
+        assert_eq!(gate::ran(), [Action::Volume(-10)]);
+        respond(text, Trigger::Hotkey);
+        assert!(!turned_down(text, &light_off()));
         reset();
     }
 
