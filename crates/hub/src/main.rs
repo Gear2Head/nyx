@@ -22,6 +22,7 @@ mod mcp;
 mod memory;
 mod nvidia;
 mod paths;
+mod picture;
 mod plan;
 mod platform;
 mod saves;

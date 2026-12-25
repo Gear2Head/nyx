@@ -1,5 +1,6 @@
-//! "Seçileni çevir": what is selected in the program in front, read out, told in a few words,
-//! explained, corrected or translated by the local model. `nyxfall.exe --select` asks the program
+//! "Seçileni çevir": what is selected in the program in front, or the text in a picture (see
+//! [`crate::picture`]), read out, told in a few words, explained, corrected or translated by the
+//! local model. `nyxfall.exe --select` asks the program
 //! for it and says whether Ctrl+C may be pressed there when it does not tell. Only the user's own
 //! words begin it: it is no [`crate::command::Action`], so no routine, timer or model can. The text
 //! is private and only data: the cloud, the log, the memory and the conversation never get it, and
@@ -60,7 +61,13 @@ pub(crate) struct Got {
     pub note: Option<&'static str>,
 }
 
-/// Whether `text` asks for something with a selected text.
+impl From<String> for Got {
+    fn from(text: String) -> Self {
+        Self { text, note: None }
+    }
+}
+
+/// Whether `text` asks for something with a selected text or the one in a picture.
 pub(crate) fn asked(text: &str) -> bool {
     selected::wish(text).is_some()
 }
@@ -75,7 +82,10 @@ pub(crate) fn ask(text: &str) -> Option<Ask> {
 impl Ask {
     /// What shows until the answer comes.
     pub(crate) fn line(&self) -> &'static str {
-        "Seçilene bakıyorum…"
+        match self.wish.source {
+            Source::Selection => "Seçilene bakıyorum…",
+            Source::Shot | Source::Copied => "Resme bakıyorum…",
+        }
     }
 
     /// Whether nothing comes of it as no such language is spoken here.
@@ -159,6 +169,9 @@ fn done(
     }
     let short = line.chars().count() <= MAX_ALOUD;
     let plain = |text| Line { first: None, text };
+    if way == Way::AsItIs {
+        return Ok(plain(text.trim().to_owned()));
+    }
     if way == Way::Aloud && short {
         return Ok(plain(line));
     }
@@ -192,7 +205,7 @@ fn done(
             })
         }
         Way::Corrected => in_pieces(text, true, "Düzeltme yarım kaldı.", &selected::correct_body),
-        Way::Aloud | Way::Summed | Way::Explained => {
+        Way::Aloud | Way::Summed | Way::Explained | Way::AsItIs => {
             let ((body, whole), half) = if way == Way::Explained {
                 (selected::explain_body(shown), "Açıklama yarım kaldı.")
             } else {
@@ -230,6 +243,8 @@ use tests::{get, put};
 fn fetch(ask: &Ask) -> Result<Got, String> {
     match ask.wish.source {
         Source::Selection => selection(ask.window),
+        Source::Shot => crate::picture::newest().map(Got::from),
+        Source::Copied => crate::picture::copied().map(Got::from),
     }
 }
 
@@ -251,7 +266,7 @@ fn selection(window: isize) -> Result<Got, String> {
         return Err(why);
     }
     if let Some(text) = told.text {
-        return Ok(Got { text, note: None });
+        return Ok(text.into());
     }
     if !told.copy {
         return Err(NOTHING.into());
@@ -428,6 +443,27 @@ pub(crate) mod tests {
         assert_eq!(said, read(&format!("Panoya kopyaladım: {fixed}")));
         assert_eq!(bodies.len(), 2);
         assert_eq!(board().as_deref(), Some(fixed));
+    }
+
+    #[test]
+    fn the_text_of_a_picture_is_copied_as_it_is() {
+        let text = "Fatura no: 42\nToplam 100 TL\n";
+        let said = "son ekran görüntüsündeki yazıyı kopyala";
+        let (said, bodies) = told(said, text, |_| panic!("no model"));
+        assert_eq!(
+            said,
+            read("Panoya kopyaladım: Fatura no: 42\nToplam 100 TL")
+        );
+        assert!(bodies.is_empty());
+        assert_eq!(board().as_deref(), Some(text.trim()));
+        let long = "Satır\n".repeat(3000);
+        let (said, _) = told("panodaki resimdeki yazıyı kopyala", &long, |_| {
+            String::new()
+        });
+        assert_eq!(said, read("Panoya kopyaladım."));
+        assert_eq!(board().as_deref(), Some(long.trim()), "all of it");
+        let (said, _) = told("panodaki resimde ne yazıyor", text, |_| String::new());
+        assert_eq!(said, read("Fatura no: 42 Toplam 100 TL"));
     }
 
     #[test]

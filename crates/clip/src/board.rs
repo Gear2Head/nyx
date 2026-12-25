@@ -10,7 +10,9 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND},
-        Graphics::Gdi::{DeleteEnhMetaFile, GetEnhMetaFileBits, HENHMETAFILE, SetEnhMetaFileBits},
+        Graphics::Gdi::{
+            DeleteEnhMetaFile, GetEnhMetaFileBits, HBITMAP, HENHMETAFILE, SetEnhMetaFileBits,
+        },
         System::{
             DataExchange::{
                 CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
@@ -36,7 +38,7 @@ use windows::{
     core::{PWSTR, w},
 };
 
-use crate::{history::MAX_TEXT, prefs, select::Copied};
+use crate::{history::MAX_TEXT, ocr, prefs, select::Copied};
 
 const CF_TEXT: u32 = 1;
 const CF_BITMAP: u32 = 2;
@@ -299,6 +301,17 @@ pub fn copied() -> Option<(Copied, u32)> {
         text(MAX_COPIED).map_or(Copied::Nothing, Copied::Text)
     };
     Some((copied, number()))
+}
+
+/// The picture on the clipboard, unless it is marked private; Windows makes a bitmap of any kind.
+pub fn picture() -> Option<ocr::Shot> {
+    let _open = Open::new(None)?;
+    if !available(CF_BITMAP) || private() {
+        return None;
+    }
+    // SAFETY: the clipboard is open, so the bitmap stays valid until it was read.
+    let bitmap = unsafe { GetClipboardData(CF_BITMAP) }.ok()?;
+    ocr::of_bitmap(HBITMAP(bitmap.0))
 }
 
 /// Whether an editor copied the line the cursor is in because nothing was selected.
@@ -625,6 +638,36 @@ mod tests {
         assert!(!hers(number()));
         assert!(restore(kept, read, 0));
         assert_eq!(copied().unwrap().0, Copied::Text("yeni".into()));
+        // A picture comes back as it was copied, and is read top row first.
+        let (width, height) = (3i32, 2i32);
+        let mut dib = Vec::new();
+        dib.extend(40u32.to_le_bytes());
+        dib.extend(width.to_le_bytes());
+        dib.extend(height.to_le_bytes());
+        dib.extend([1, 0, 24, 0]);
+        dib.extend([0; 24]);
+        // The bottom row, blue, and the top one, red; each filled up to twelve bytes.
+        for color in [[255, 0, 0], [0, 0, 255]] {
+            dib.extend(color.repeat(3));
+            dib.extend([0; 3]);
+        }
+        assert!(picture().is_none(), "there is only text");
+        {
+            let _open = Open::new(None).unwrap();
+            // SAFETY: the clipboard is open.
+            unsafe { EmptyClipboard() }.unwrap();
+            put(CF_DIB, &dib).unwrap();
+        }
+        let (kept, _) = keep().unwrap();
+        write_text("seçili").unwrap();
+        assert!(restore(kept, number(), 0));
+        assert_eq!(there(CF_DIB).unwrap()[..dib.len()], dib);
+        let shot = picture().unwrap();
+        assert_eq!((shot.width(), shot.height()), (3, 2));
+        let [top, bottom] = [0, 5].map(|i| shot.pixels.as_slice()[i]);
+        assert_eq!([top.r, top.g, top.b], [255, 0, 0]);
+        assert_eq!([bottom.r, bottom.g, bottom.b], [0, 0, 255]);
+        write_text("yeni").unwrap();
         // What is marked private is neither read nor touched.
         {
             let _open = Open::new(None).unwrap();

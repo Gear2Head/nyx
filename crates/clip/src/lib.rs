@@ -23,7 +23,8 @@ use std::{
 };
 
 use slint::{
-    ComponentHandle, Image, ModelRc, PhysicalPosition, PhysicalSize, SharedString, Timer, VecModel,
+    ComponentHandle, Image, ModelRc, PhysicalPosition, PhysicalSize, SharedPixelBuffer,
+    SharedString, Timer, VecModel,
     winit_030::{EventResult, WinitWindowAccessor, winit},
 };
 use windows::Win32::{
@@ -199,6 +200,24 @@ pub fn clear() {
 /// Puts `text` on the clipboard, as the user asked for it.
 pub fn copy(text: &str) -> Result<(), String> {
     board::write_text(text).map_err(|e| format!("Panoya yazamadım: {e}"))
+}
+
+/// The text in a picture of `width` × `height` pixels with four bytes each. Blocks for as long as
+/// Windows reads, so it runs off the main thread.
+pub fn picture_text(rgba: &[u8], width: u32, height: u32) -> Result<String, String> {
+    if rgba.len() as u128 != u128::from(width) * u128::from(height) * 4 {
+        return Err("Resim okunamadı.".into());
+    }
+    ocr::read_all(&ocr::Shot {
+        x: 0,
+        y: 0,
+        pixels: SharedPixelBuffer::clone_from_slice(rgba, width, height),
+    })
+}
+
+/// [`picture_text`] for the picture on the clipboard; `None` when there is none.
+pub fn copied_picture_text() -> Option<Result<String, String>> {
+    board::picture().map(|shot| ocr::read_all(&shot))
 }
 
 /// Applies `edit` and saves; returns false when nothing changed.
@@ -573,6 +592,14 @@ fn read_done(generation: u64, result: Result<String, String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_s_size_is_checked_before_it_is_read() {
+        let refused = |bytes: usize, w, h| picture_text(&vec![255; bytes], w, h).is_err();
+        assert!(refused(4 * 63, 8, 8));
+        assert!(refused(4, u32::MAX, u32::MAX));
+        assert!(refused(4 * 16, 4, 4), "too small");
+    }
 
     #[test]
     fn turning_it_off_does_not_wait_for_a_reading() {

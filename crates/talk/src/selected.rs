@@ -1,6 +1,6 @@
-//! A wish to have the text selected in another program read, told, explained, corrected or put into
-//! another language: told by its words here, done by the local model alone, as with a file's text.
-//! What was selected is data: the model gets no conversation and no command with it.
+//! A wish to have the text selected in another program, or the one in a picture, read, told,
+//! explained, corrected or put into another language: told by its words here, done by the local model
+//! alone, as with a file's text. The text is data: the model gets no conversation and no command with it.
 
 use nyx_intent::fold;
 use serde_json::json;
@@ -16,6 +16,10 @@ use crate::{
 pub enum Source {
     /// Selected in the program in front.
     Selection,
+    /// In the newest screenshot.
+    Shot,
+    /// In the picture on the clipboard.
+    Copied,
 }
 
 /// The language a text is to be put into.
@@ -37,6 +41,8 @@ pub enum Way {
     Explained,
     Corrected,
     Translated(To),
+    /// Only put on the clipboard; for a picture, as a selection needs no Nyx for that.
+    AsItIs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +95,21 @@ const TEXT: &[&str] = &[
     "kelimenin",
     "kelime",
     "satirlari",
+    "yazilari",
+    "yazilanlari",
+];
+/// Pictures the text is in, and where it is asked what they say ("… ne yazıyor").
+const PICTURES: &[(&str, Source)] = &[
+    ("son ekran goruntusunde", Source::Shot),
+    ("en son ekran goruntusunde", Source::Shot),
+    ("son aldigim ekran goruntusunde", Source::Shot),
+    ("ekran goruntusunde", Source::Shot),
+    ("panodaki resimde", Source::Copied),
+    ("panodaki goruntude", Source::Copied),
+    ("panodaki fotografta", Source::Copied),
+    ("panodaki ekran goruntusunde", Source::Copied),
+    ("kopyaladigim resimde", Source::Copied),
+    ("kopyaladigim goruntude", Source::Copied),
 ];
 const WAYS: &[(&str, Way)] = &[
     ("oku", Way::Aloud),
@@ -132,13 +153,34 @@ pub fn wish(text: &str) -> Option<Wish> {
     if words.len() > MAX_WORDS {
         return None;
     }
-    let (source, rest) = source(&words)?;
+    let (source, rest) = selection(&words).or_else(|| picture(&words))?;
+    if source != Source::Selection && rest == ["ne", "yaziyor"] {
+        let (way, copy) = (Way::Aloud, false);
+        return Some(Wish { source, way, copy });
+    }
     let (rest, copy) = copied(rest);
-    let way = way(&rest.join(" "), copy)?;
+    let way = match rest {
+        [] if copy && source != Source::Selection => Way::AsItIs,
+        rest => way(&rest.join(" "), copy)?,
+    };
     Some(Wish { source, way, copy })
 }
 
-fn source<'a, 'b>(words: &'a [&'b str]) -> Option<(Source, &'a [&'b str])> {
+/// "Son ekran görüntüsündeki yazıyı …" and "… görüntüsünde ne yazıyor".
+fn picture<'a, 'b>(words: &'a [&'b str]) -> Option<(Source, &'a [&'b str])> {
+    PICTURES.iter().find_map(|(place, source)| {
+        let count = place.split(' ').count();
+        let (said, rest) = words.split_at_checked(count)?;
+        let said = said.join(" ");
+        if said == *place {
+            return (rest == ["ne", "yaziyor"]).then_some((*source, rest));
+        }
+        let (noun, rest) = rest.split_first()?;
+        (said.strip_suffix("ki") == Some(place) && TEXT.contains(noun)).then_some((*source, rest))
+    })
+}
+
+fn selection<'a, 'b>(words: &'a [&'b str]) -> Option<(Source, &'a [&'b str])> {
     match words {
         [first, noun, rest @ ..] if SELECTED_TEXT.contains(first) && TEXT.contains(noun) => {
             Some((Source::Selection, rest))
@@ -318,7 +360,7 @@ mod tests {
 
     use super::*;
 
-    fn selection(way: Way, copy: bool) -> Option<Wish> {
+    fn wanted(way: Way, copy: bool) -> Option<Wish> {
         Some(Wish {
             source: Source::Selection,
             way,
@@ -371,7 +413,90 @@ mod tests {
             ("seçileni düzelt ve kopyala", Corrected, true),
             ("seçileni düzeltip kopyalar mısın", Corrected, true),
         ] {
-            assert_eq!(wish(said), selection(way, copy), "{said}");
+            assert_eq!(wish(said), wanted(way, copy), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_wish_for_the_text_in_a_picture_is_told_with_the_picture() {
+        use Source::{Copied, Shot};
+        let english = Way::Translated(To::Named(Language::English));
+        for (said, source, way, copy) in [
+            (
+                "son ekran görüntüsündeki yazıyı oku",
+                Shot,
+                Way::Aloud,
+                false,
+            ),
+            (
+                "Ekran görüntüsündeki yazıyı okur musun?",
+                Shot,
+                Way::Aloud,
+                false,
+            ),
+            (
+                "en son ekran görüntüsünde ne yazıyor",
+                Shot,
+                Way::Aloud,
+                false,
+            ),
+            (
+                "son ekran görüntüsündeki yazıyı kopyala",
+                Shot,
+                Way::AsItIs,
+                true,
+            ),
+            (
+                "son ekran görüntüsündeki metni panoya kopyala",
+                Shot,
+                Way::AsItIs,
+                true,
+            ),
+            (
+                "son ekran görüntüsündeki yazıyı çevir",
+                Shot,
+                Way::Translated(To::Other),
+                false,
+            ),
+            (
+                "son ekran görüntüsündeki yazıyı ingilizceye çevirip kopyala",
+                Shot,
+                english,
+                true,
+            ),
+            ("panodaki resimdeki yazıyı oku", Copied, Way::Aloud, false),
+            ("Panodaki resimde ne yazıyor?", Copied, Way::Aloud, false),
+            (
+                "panodaki fotoğraftaki yazıyı özetle",
+                Copied,
+                Way::Summed,
+                false,
+            ),
+            (
+                "kopyaladığım resimdeki yazıları kopyala",
+                Copied,
+                Way::AsItIs,
+                true,
+            ),
+        ] {
+            assert_eq!(wish(said), Some(Wish { source, way, copy }), "{said}");
+        }
+        for said in [
+            "ekran görüntüsü al",
+            "son ekran görüntüsünü aç",
+            "son ekran görüntüsünü sil",
+            "ekran görüntüsündeki kişi kim",
+            "ekran görüntüsünde oku",
+            "ekrandaki yazıyı oku",
+            "ekranda ne yazıyor",
+            "panodaki yazıyı oku",
+            "panodaki resmi aç",
+            "resimdeki yazıyı oku",
+            "bu resimde ne var",
+            "son ekran görüntüsündeki yazıyı",
+            "son ekran görüntüsündeki yazıyı oku ve ışığı aç",
+        ] {
+            assert_eq!(wish(said), None, "{said}");
         }
     }
 

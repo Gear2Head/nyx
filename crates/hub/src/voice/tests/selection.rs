@@ -34,6 +34,8 @@ const OTHERS: &[&str] = &[
     "ekrandaki yazıyı oku",
     "ekranda ne yazıyor",
     "ekran görüntüsü al",
+    "panodaki yazıyı oku",
+    "bu resimde ne var",
     "10 dakika sonra ışığı kapat",
     "yarın 10'da toplantıyı hatırlat",
     "listeme süt ekle",
@@ -128,11 +130,41 @@ fn a_selected_text_is_told_on_this_pc_alone() {
 }
 
 #[test]
+fn the_text_in_a_picture_goes_the_same_way() {
+    talking_with(|_, on_text| {
+        on_text("Toplantı yarın.");
+        Ok(End::Done)
+    });
+    with_cloud();
+    select("The meeting is tomorrow.");
+    for (text, line) in [
+        (
+            "son ekran görüntüsündeki yazıyı oku",
+            "The meeting is tomorrow.",
+        ),
+        ("son ekran görüntüsündeki yazıyı çevir", "Toplantı yarın."),
+        (
+            "panodaki resimdeki yazıyı kopyala",
+            "Panoya kopyaladım: The meeting is tomorrow.",
+        ),
+    ] {
+        respond(text, Trigger::Wake);
+        assert_eq!(last_line(), "Resme bakıyorum…", "{text}");
+        assert_eq!(talk::tests::run_jobs(), 1, "{text}");
+        assert_eq!(last_line(), line, "{text}");
+        assert_eq!(commands_log::recorded(), [], "{text}");
+    }
+    assert!(cloud::sent().is_empty());
+    reset();
+}
+
+#[test]
 fn only_the_user_s_own_sentence_begins_it() {
     for text in [
         "seçileni çevir",
         "seçileni ingilizceye çevir",
         "seçileni oku",
+        "panodaki resimdeki yazıyı oku",
     ] {
         talking_with(|_, _| Ok(End::Done));
         select("gizli");
@@ -156,7 +188,7 @@ fn only_the_user_s_own_sentence_begins_it() {
         // Said to a question of hers it is a sentence of its own.
         listening_dialog(1);
         follow_up(text);
-        assert_eq!(last_line(), LOOKING_AT_IT, "{text}");
+        assert_eq!(mood(), Some(NyxState::Thinking), "{text}");
         assert_eq!(talk::tests::run_jobs(), 1, "{text}");
         assert!(with(|s| s.dialog.is_none()), "{text}");
     }
