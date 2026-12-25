@@ -3518,6 +3518,12 @@ fn follow_up(text: &str) {
         keep(Role::User, text);
         return render(text, text.to_owned(), to);
     }
+    // A TV may have said it into the open question.
+    if crate::extras::taken(text) && !with(|s| s.typed) {
+        end_dialog();
+        with(|s| s.choice = None);
+        return show(NyxState::Error, NEEDS_NAME, true);
+    }
     // "uyarıları kapat" is no answer to anything she asks.
     if let Some(outcome) = watched(text) {
         end_dialog();
@@ -8595,6 +8601,24 @@ pub(crate) mod tests {
         let waits = crate::agents::tests::waits();
         heard(0, Event::State(State::Listening));
         assert_eq!(waits.try_recv(), Ok(None));
+        reset();
+    }
+
+    #[test]
+    fn an_answer_without_her_name_starts_nothing_on_the_computer() {
+        for text in ["Ekran görüntüsü al.", "Ofis ağına bağlan."] {
+            for typed in [false, true] {
+                reset();
+                ask_user("ışıkları yap", "Hangi renk?");
+                with(|s| s.typed = typed);
+                gate::held();
+                follow_up(text);
+                let started = !gate::held().is_empty();
+                assert_eq!(started, typed, "{text}");
+                assert_eq!(with(|s| s.pill == NEEDS_NAME), !typed, "{text}");
+                assert!(with(|s| s.dialog.is_none()), "{text}");
+            }
+        }
         reset();
     }
 
