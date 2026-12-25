@@ -3087,6 +3087,7 @@ dependencies = [
  "nyx-intent",
  "nyx-kubra",
  "nyx-light",
+ "nyx-lyrics",
  "nyx-mate",
  "nyx-mcp",
  "nyx-memory",
@@ -3199,6 +3200,14 @@ dependencies = [
  "slint",
  "slint-build",
  "windows 0.101.0",
+]
+
+[[package]]
+name = "nyx-lyrics"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

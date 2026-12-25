@@ -128,6 +128,9 @@ enum Job {
     Forget,
     /// The GPU is needed elsewhere.
     Rest,
+    /// A line of a song's words into that language; the answer goes to the function given, not
+    /// into the conversation.
+    Lyric(Box<Turn>, Language, Box<dyn FnOnce(Option<String>) + Send>),
 }
 
 /// Posts a request to the model and hands on each piece of its reply, as [`Llm::stream`] does.
@@ -190,6 +193,31 @@ pub(crate) fn ask(text: &str, notes: Vec<String>, gpu: bool, ticket: u64) -> boo
 /// [`ask`] for a translation of `text`, which the conversation neither sees nor keeps.
 pub(crate) fn translate(text: &str, to: Language, gpu: bool, ticket: u64) -> bool {
     put(Job::Translate(alone(text, gpu, ticket), to))
+}
+
+/// Translates one line of a song's words without touching the conversation or what is being
+/// said; `done` gets the translation on the model's thread, `None` when there is none.
+pub(crate) fn lyric(
+    text: &str,
+    to: Language,
+    gpu: bool,
+    done: Box<dyn FnOnce(Option<String>) + Send>,
+) -> bool {
+    let turn = Turn {
+        text: text.to_owned(),
+        facts: Facts {
+            now: String::new(),
+            playing: String::new(),
+            system: String::new(),
+            notes: Vec::new(),
+        },
+        gpu,
+        // No command has this ticket, so a "loading" from the model is not shown.
+        ticket: u64::MAX - 1,
+        cancel: Arc::new(AtomicBool::new(false)),
+        room: Box::new(guess::room()),
+    };
+    put(Job::Lyric(Box::new(turn), to, done))
 }
 
 /// [`translate`] for what a file says; why the model `cannot` tell it is said once it is needed.
@@ -433,6 +461,10 @@ fn run(talk: &mut Talk, job: Job, model: &mut Model) {
         Job::Forget => talk.forget(),
         // The thread's own matter.
         Job::Rest => {}
+        Job::Lyric(turn, to, done) => done(match translated(&turn, to, model) {
+            Said::Translated(line) => Some(line),
+            _ => None,
+        }),
     }
 }
 

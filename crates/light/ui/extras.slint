@@ -180,3 +180,184 @@ export component ModelList inherits Rectangle {
         }
     }
 }
+
+export struct LyricWord {
+    text: string,
+    // Already sung, so it is lit.
+    sung: bool,
+}
+
+export struct Choice {
+    name: string,
+    picked: bool,
+}
+
+component ChoiceList inherits Rectangle {
+    in property <string> title;
+    in property <[Choice]> choices;
+    callback pick(int);
+    width: 150px;
+    Text {
+        x: 0;
+        y: 0;
+        text: root.title;
+        color: #8B8B93;
+        font-size: 10px;
+        font-weight: 500;
+    }
+    Flickable {
+        x: 0;
+        y: 14px;
+        width: root.width;
+        height: 52px;
+        viewport-height: max(self.height, root.choices.length * 17px);
+        for choice[i] in root.choices: Rectangle {
+            x: 0;
+            y: i * 17px;
+            width: root.width;
+            height: 16px;
+            border-radius: 4px;
+            background: choice.picked ? #FFFFFF1A : touch.has-hover ? #FFFFFF0F : transparent;
+            accessible-role: button;
+            accessible-label: choice.name + (choice.picked ? ", seçili" : "");
+            accessible-action-default => { root.pick(i); }
+            Text {
+                x: 4px;
+                width: parent.width - 8px;
+                text: choice.name;
+                color: #EDEDED;
+                font-size: 10px;
+                overflow: elide;
+                accessible-role: none;
+            }
+            touch := TouchArea {
+                clicked => { root.pick(i); }
+            }
+        }
+    }
+}
+
+component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> lit;
+    callback clicked();
+    width: 52px;
+    height: 18px;
+    border-radius: 9px;
+    background: root.lit ? #FFFFFF24 : touch.has-hover ? #FFFFFF1A : #FFFFFF0F;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Text {
+        text: root.label;
+        color: #EDEDED;
+        font-size: 10px;
+        accessible-role: none;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// The song's words on the left, the players and the output devices on the right.
+export component MediaBand inherits Rectangle {
+    in property <bool> on;
+    in property <bool> translating;
+    in property <[LyricWord]> words;
+    // A line with no words of its own, or why there are none.
+    in property <string> line;
+    in property <string> next;
+    in property <string> roman;
+    in property <string> translation;
+    in property <color> accent;
+    in property <[Choice]> players;
+    in property <[Choice]> outputs;
+    callback set-on(bool);
+    callback translate();
+    callback pick-player(int);
+    callback pick-output(int);
+    width: 800px;
+    height: 66px;
+    if !root.on: Rectangle {
+        x: 0;
+        width: 460px;
+        Text {
+            x: 0;
+            y: 2px;
+            width: 450px;
+            text: "Şarkı sözleri kapalı. Açınca çalan şarkının adı ve sanatçısı lrclib.net'e gönderilir.";
+            color: #8B8B93;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+        Chip {
+            x: 0;
+            y: 40px;
+            label: "Aç";
+            clicked => { root.set-on(true); }
+        }
+    }
+    if root.on: Rectangle {
+        x: 0;
+        width: 400px;
+        clip: true;
+        HorizontalLayout {
+            x: 0;
+            y: 0;
+            height: 18px;
+            alignment: start;
+            spacing: 4px;
+            for word in root.words: Text {
+                text: word.text;
+                color: word.sung ? root.accent : #EDEDED;
+                font-size: 13px;
+                font-weight: 600;
+            }
+        }
+        Text {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: 18px;
+            text: root.line;
+            color: #EDEDED;
+            font-size: 12px;
+            overflow: elide;
+        }
+        for row[i] in [root.roman, root.translation, root.next]: Text {
+            x: 0;
+            y: 18px + i * 16px;
+            width: parent.width;
+            height: 15px;
+            text: row;
+            color: i == 2 ? #8B8B93 : #C9C9D0;
+            font-size: 11px;
+            overflow: elide;
+        }
+    }
+    if root.on: Chip {
+        x: 408px;
+        y: 2px;
+        label: "Çevir";
+        lit: root.translating;
+        clicked => { root.translate(); }
+    }
+    if root.on: Chip {
+        x: 408px;
+        y: 24px;
+        label: "Kapat";
+        clicked => { root.set-on(false); }
+    }
+    ChoiceList {
+        x: 478px;
+        title: "Oynatıcı";
+        choices: root.players;
+        pick(i) => { root.pick-player(i); }
+    }
+    ChoiceList {
+        x: 646px;
+        title: "Ses çıkışı";
+        choices: root.outputs;
+        pick(i) => { root.pick-output(i); }
+    }
+}

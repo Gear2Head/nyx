@@ -11,9 +11,9 @@ import "fonts/GeistMono-Regular.ttf";
 import "fonts/GeistMono-Medium.ttf";
 import "fonts/GeistMono-SemiBold.ttf";
 
-import { ProgressRing, PrivacyDots, WeatherScene, ModelList, ModelRow } from "extras.slint";
+import { ProgressRing, PrivacyDots, WeatherScene, ModelList, ModelRow, MediaBand, LyricWord, Choice } from "extras.slint";
 
-export { MateOverlay, MateAnchors, ModelRow }
+export { MateOverlay, MateAnchors, ModelRow, LyricWord, Choice }
 
 // What Nyx is doing; the mascot shows it.
 export enum NyxState { idle, listening, thinking, speaking, sleeping, happy, error }
@@ -188,6 +188,23 @@ export global Island {
     in property <[ModelRow]> models;
     callback toggle-models();
     callback unload-models();
+
+    // The tall panel's band shows the song's words, the players and the output devices.
+    in property <bool> media-band;
+    in property <bool> lyrics-on;
+    in property <bool> lyrics-translating;
+    in property <[LyricWord]> lyric-words;
+    in property <string> lyric-line;
+    in property <string> lyric-next;
+    in property <string> lyric-roman;
+    in property <string> lyric-translation;
+    in property <[Choice]> players;
+    in property <[Choice]> outputs;
+    callback toggle-media-band();
+    callback set-lyrics(bool);
+    callback translate-lyrics();
+    callback pick-player(int);
+    callback pick-output(int);
 
     callback previous();
     callback play-pause();
@@ -851,6 +868,17 @@ component Panel {
         size: 88px;
         border-radius: 10px;
     }
+    Button {
+        x: 88px;
+        y: 92px;
+        width: 22px;
+        height: 22px;
+        corner: 11px;
+        icon: 12px;
+        glyph: Glyphs.note;
+        label: Island.media-band ? "Sözleri ve aygıtları gizle" : "Sözler, oynatıcılar ve ses çıkışı";
+        clicked => { Island.toggle-media-band(); }
+    }
     if !Island.media: Label {
         x: 120px;
         base: 44px;
@@ -1150,7 +1178,7 @@ component Panel {
         height: 1px;
         background: Ink.divider;
     }
-    if Island.details && !Island.mixer && !Island.models-shown: Rectangle {
+    if Island.details && !Island.mixer && !Island.models-shown && !Island.media-band: Rectangle {
         for row[i] in [
             { name: "İşlemci", value: Island.cpu + " · " + Island.ghz, level: Island.cpu-level, share: Island.cpu-share },
             { name: "Ekran kartı", value: Island.gpu-temp == "" ? Island.gpu : Island.gpu + " · " + Island.gpu-temp + "C", level: Island.gpu-level, share: Island.gpu-share },
@@ -1210,6 +1238,25 @@ component Panel {
         y: 134px;
         models: Island.models;
         unload => { Island.unload-models(); }
+    }
+
+    if Island.details && Island.media-band: MediaBand {
+        x: 20px;
+        y: 134px;
+        on: Island.lyrics-on;
+        translating: Island.lyrics-translating;
+        words: Island.lyric-words;
+        line: Island.lyric-line;
+        next: Island.lyric-next;
+        roman: Island.lyric-roman;
+        translation: Island.lyric-translation;
+        accent: Island.accent;
+        players: Island.players;
+        outputs: Island.outputs;
+        set-on(on) => { Island.set-lyrics(on); }
+        translate => { Island.translate-lyrics(); }
+        pick-player(i) => { Island.pick-player(i); }
+        pick-output(i) => { Island.pick-output(i); }
     }
 
     // Volume
