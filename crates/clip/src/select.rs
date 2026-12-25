@@ -8,9 +8,10 @@ use crate::board::{self, Hush, Kept};
 
 /// How often the keyboard and the clipboard are looked at.
 const LOOK: Duration = Duration::from_millis(20);
-/// How many looks a held key gets to come up (2 s), and a program to copy (1.2 s).
+/// How many looks a held key gets to come up (2 s), and a program to copy (3 s): one that
+/// copies later than that leaves its copy on the clipboard.
 const HELD_LOOKS: u32 = 100;
-const COPY_LOOKS: u32 = 60;
+const COPY_LOOKS: u32 = 150;
 
 const MOVED: &str = "Öndeki pencere değişti, yeniden dene.";
 const HELD: &str = "Ctrl, Alt, Shift ya da Windows tuşu basılı kaldı; bırakıp yeniden dene.";
