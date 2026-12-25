@@ -22,6 +22,7 @@ mod find;
 mod gate;
 mod guess;
 mod hold;
+mod home;
 mod island;
 mod journal;
 mod kubra;

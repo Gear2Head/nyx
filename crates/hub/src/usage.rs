@@ -137,7 +137,7 @@ fn feature(action: &Action) -> Feature {
         Action::Later(..) | Action::CancelTimers => Feature::Timer,
         Action::Media(_) => Feature::Media,
         Action::Volume(_) | Action::SetVolume(_) => Feature::Volume,
-        Action::Open(_) => Feature::Apps,
+        Action::Open(_) | Action::App(_) => Feature::Apps,
         Action::Site(_) | Action::Search(..) => Feature::Web,
         Action::Playlist(_) => Feature::Music,
         Action::Path(_) => Feature::Files,

@@ -750,6 +750,12 @@ fn done(found: Result<Vec<Row>, &'static str>) {
     }
 }
 
+/// The places of the rows with something wrong, the broken ones first.
+pub fn worst(rows: &[Row]) -> Vec<usize> {
+    let of = |state: State| (0..rows.len()).filter(move |&at| rows[at].state == state);
+    of(State::Broken).chain(of(State::Care)).collect()
+}
+
 pub fn shown() -> Shown {
     LAST.with_borrow(|last| Shown {
         rows: last.rows.clone(),

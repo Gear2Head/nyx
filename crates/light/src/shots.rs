@@ -26,14 +26,13 @@ use slint::{
 };
 
 use crate::{
-    app::{self, App},
+    app::{self, App, HUB_LIGHT_PAGE},
     fake::{LAMP, TempDir},
     ui::{AppWindow, Device, Hub, Shell, StripState, Theme},
     view,
 };
 
 /// The Işık entry of the hub navigation.
-const HUB_LIGHT_PAGE: i32 = 1;
 /// The hub navigation and its line, left of the light pages.
 const NAV: f32 = 161.0;
 

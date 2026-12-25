@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use nyx_light::ui::{Mark, ToolWindow};
+use nyx_light::ui::{TextMark, ToolWindow};
 use nyx_share::find::{Area, Word, find};
 use slint::{ComponentHandle, Image, ModelRc, VecModel};
 
@@ -95,9 +95,9 @@ fn show_search(picture: Image, words: Vec<Word>) -> Result<(), String> {
     let weak = window.as_weak();
     window.on_edited(move |query| {
         let Some(window) = weak.upgrade() else { return };
-        let marks: Vec<Mark> = find(&words, &query)
+        let marks: Vec<TextMark> = find(&words, &query)
             .into_iter()
-            .map(|a| Mark {
+            .map(|a| TextMark {
                 x: a.x,
                 y: a.y,
                 width: a.width,

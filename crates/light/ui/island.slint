@@ -607,7 +607,7 @@ component Unit inherits Path {
 
 // Nyx. `frame` counts at 16 a second while it shows; every motion is a function of it, so nothing
 // runs while the panel is closed. `hover-age` and `jump-age` are frames since those began.
-component Mascot {
+export component Mascot {
     in property <length> size: 64px;
     in property <NyxState> state;
     in property <bool> blink;
