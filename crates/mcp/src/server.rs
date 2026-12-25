@@ -205,7 +205,7 @@ impl Server {
     }
 }
 
-fn why(trouble: Trouble) -> String {
+pub(crate) fn why(trouble: Trouble) -> String {
     match trouble {
         Trouble::Refused { code, message } => format!("sunucu reddetti ({code}): {message}"),
         Trouble::Broken(why) => why,
@@ -214,7 +214,7 @@ fn why(trouble: Trouble) -> String {
     }
 }
 
-fn list(
+pub(crate) fn list(
     link: &mut Link,
     limit: Duration,
     cancel: &dyn Fn() -> bool,

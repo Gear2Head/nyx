@@ -35,6 +35,7 @@ export global Requests {
     in property <[CaseRow]> cases;
     // What the last run of the cases came to; empty before one.
     in property <string> report;
+    in property <bool> checking;
     in property <bool> looking;
     // What the last look for mistakes came to.
     in property <string> line;
@@ -81,7 +82,7 @@ export component RequestsPage inherits Page {
         Toggle { text: "Yapılamayan istekleri yaz"; checked: Requests.on; toggled(on) => { Requests.set-on(on); } }
         Rectangle { horizontal-stretch: 1; }
     }
-    Note { text: "\"Nyx\" diyerek ya da yazarak istediğin bir şey yapılamayınca cümleyi, nedenini ve kaç kez olduğunu bu bilgisayarda tutar; hiçbir yere gönderilmez. En çok 200 istek, 90 gün. Tanınmayan sesler, şifre ve kod gibi şeyler, sağlık ve para konuşmaları yazılmaz."; }
+    Note { text: "\"Nyx\" diyerek ya da yazarak istediğin bir şey yapılamayınca cümleyi, nedenini ve kaç kez olduğunu bu bilgisayarda tutar; hiçbir yere gönderilmez. En çok 200 istek, 90 gün. Tanınmayan sesler, şifre ve kod gibi şeyler, adres ve telefon, sağlık ve para konuşmaları yazılmaz."; }
     if Requests.note != "": Body { text: Requests.note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     HorizontalLayout {
         spacing: 12px;
@@ -145,10 +146,10 @@ export component RequestsPage inherits Page {
     }
     Section {
         title: "Düzeltme denemeleri";
-        Note { text: "Komut kaydında \"Düzelt\" ile yazdıkların ve kabul ettiğin öneriler. Deneme yalnız cümlenin nasıl anlaşıldığına bakar, hiçbir komutu çalıştırmaz. Kabul ettiğin bir öneriyi silersen Nyx onu unutur; komut kaydını silmek \"Düzelt\"ten gelenleri de siler."; }
+        Note { text: "Komut kaydında \"Düzelt\" ile yazdıkların ve kabul ettiğin öneriler; defter kapalıyken de tutulur, en çok 100. Deneme yalnız cümlenin nasıl anlaşıldığına bakar, hiçbir komutu çalıştırmaz. Kabul ettiğin bir öneriyi silersen Nyx onu unutur; komut kaydını silmek \"Düzelt\"ten gelenleri de siler."; }
         HorizontalLayout {
             spacing: 12px;
-            Btn { text: "Hepsini dene"; label: "Bütün düzeltmeleri dene"; enabled: Requests.cases.length > 0; clicked => { Requests.check(); } }
+            Btn { text: Requests.checking ? "Deniyor…" : "Hepsini dene"; label: "Bütün düzeltmeleri dene"; enabled: Requests.cases.length > 0 && !Requests.checking; clicked => { Requests.check(); } }
             Rectangle { horizontal-stretch: 1; }
         }
         if Requests.report != "": Body { text: Requests.report; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }

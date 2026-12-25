@@ -10,10 +10,11 @@ use std::{
     cell::RefCell,
     fs, io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use nyx_light::ui::{CaseRow, ProposalRow, RequestRow, Requests};
-use slint::{ModelRc, VecModel};
+use slint::{ModelRc, Timer, TimerMode, VecModel};
 
 use crate::{commands_log, guess, voice};
 use hunt::{Mistake, Proposal};
@@ -22,7 +23,7 @@ use hunt::{Mistake, Proposal};
 const MAX_REQUESTS: usize = 200;
 const MAX_CASES: usize = 100;
 const MAX_DROPPED: usize = 200;
-/// A request not made again for this many seconds is forgotten.
+/// A request not made again, and a dropped proposal, is forgotten after this many seconds.
 const KEEP: u64 = 90 * 86_400;
 /// The most of a sentence kept, in characters.
 const MAX_TEXT: usize = 300;
@@ -30,6 +31,8 @@ const MAX_TEXT: usize = 300;
 const MAX_FILE: u64 = 4 << 20;
 /// The most proposals shown at once.
 const MAX_PROPOSALS: usize = 10;
+/// Between two sentences read again, so the window and the light go on meanwhile.
+const STEP: Duration = Duration::from_millis(1);
 
 /// Why a request came to nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -86,14 +89,21 @@ struct Case {
     accepted: bool,
 }
 
+/// A proposal the user does not want, both sentences as [`key`] gives them.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Dropped {
+    heard: String,
+    meant: String,
+    time: u64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct Kept {
     /// The newest first, as all three.
     requests: Vec<Request>,
     cases: Vec<Case>,
-    /// Proposals the user does not want, as heard and meant.
-    dropped: Vec<(String, String)>,
+    dropped: Vec<Dropped>,
 }
 
 /// How a case went.
@@ -136,16 +146,34 @@ struct State {
     note: String,
     /// How each case went when they were last run, by what was heard.
     report: Option<Vec<(String, Verdict)>>,
+    /// The run of the cases under way.
+    run: Option<Run>,
     /// Counts the looks for mistakes, so a late one is dropped.
     look: u64,
     looking: bool,
     /// What the last look came to.
     line: String,
     proposals: Vec<Proposal>,
+    /// What the look found and is still being checked.
+    sift: Option<Sift>,
+}
+
+/// The cases left to run, by what was heard, and how the others went.
+struct Run {
+    left: std::vec::IntoIter<String>,
+    report: Vec<(String, Verdict)>,
+}
+
+/// The mistakes left to check, how many of the others are still mistakes, and what is proposed.
+struct Sift {
+    left: std::vec::IntoIter<hunt::Found>,
+    seen: usize,
+    proposals: Vec<Proposal>,
 }
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::default();
+    static STEPS: Timer = Timer::default();
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -246,7 +274,10 @@ fn bound(kept: &mut Kept, now: u64) {
         let last = kept.cases.iter().rposition(|case| !case.accepted);
         kept.cases.remove(last.unwrap_or(kept.cases.len() - 1));
     }
-    kept.dropped.retain(|(a, b)| plain(a) && plain(b));
+    kept.dropped.retain(|d| {
+        now.saturating_sub(d.time) <= KEEP
+            && [&d.heard, &d.meant].iter().all(|t| plain(t) && !private(t))
+    });
     kept.dropped.truncate(MAX_DROPPED);
 }
 
@@ -281,8 +312,8 @@ fn file() -> io::Result<PathBuf> {
 #[cfg(test)]
 use tests::file;
 
-/// Whether `text` must not be kept here: a password or a code, Kübra's, or somebody's health, money
-/// or private life.
+/// Whether `text` must not be kept here: a password or a code, Kübra's, an address or a phone
+/// number, or somebody's health, money or private life.
 pub fn private(text: &str) -> bool {
     // "Kapı kodunu dört sekiz yap": a code said in words looks like none.
     let code = nyx_intent::normalize(text).split_whitespace().any(|word| {
@@ -291,11 +322,34 @@ pub fn private(text: &str) -> bool {
             .any(|code| word.starts_with(code))
             || ["pin", "pın"].contains(&word)
     });
-    code || nyx_memory::looks_secret(text)
+    code || located(text)
+        || nyx_memory::looks_secret(text)
         || crate::kubra::named(text)
         || nyx_talk::touchy(text)
         || nyx_talk::secret(text)
         || (!crate::talk::ordered(text) && nyx_talk::life(text))
+}
+
+/// Whether `text` holds an address or a number as long as a phone's, however it is grouped.
+fn located(text: &str) -> bool {
+    let place = nyx_intent::normalize(text).split_whitespace().any(|word| {
+        [
+            "adres", "mahalle", "cadde", "sokak", "sokağ", "apartman", "telefon",
+        ]
+        .iter()
+        .any(|start| word.starts_with(start))
+            || ["mah", "cad", "apt"].contains(&word)
+    });
+    let mut digits = 0;
+    place
+        || text.chars().any(|c| {
+            if c.is_numeric() {
+                digits += 1;
+            } else if c.is_alphabetic() {
+                digits = 0;
+            }
+            digits >= 7
+        })
 }
 
 /// Keeps that `text` came to nothing, while the ledger is on. Only [`voice`] calls it, and only for
@@ -326,14 +380,21 @@ pub fn unmet(text: &str, reason: Reason) {
     }));
 }
 
-/// Forgets the request `text`.
+/// Forgets the request `text`, and that a proposal for it was dropped.
 fn forget(text: &str) {
-    told(change(|kept| kept.requests.retain(|r| r.text != text)));
+    told(change(|kept| {
+        kept.requests.retain(|r| r.text != text);
+        kept.dropped.retain(|d| d.heard != key(text));
+    }));
 }
 
 /// Forgets every request, also those of a broken file set aside, and what was found from them.
 fn forget_all() {
-    let done = change(|kept| kept.requests.clear()).and_then(|()| {
+    let done = change(|kept| {
+        kept.requests.clear();
+        kept.dropped.clear();
+    })
+    .and_then(|()| {
         let gone = file().and_then(|path| match fs::remove_file(set_aside(&path)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             done => done,
@@ -353,6 +414,7 @@ fn drop_look() {
         s.looking = false;
         s.line.clear();
         s.proposals.clear();
+        s.sift = None;
     });
 }
 
@@ -375,7 +437,8 @@ fn detail(request: &Request, now: u64) -> String {
 }
 
 /// The user wrote `fixed` for `heard` in the command log: a case from now on, or none when it was
-/// taken back. A private one is not kept.
+/// taken back. A private one is not kept. The log, which has a switch of its own, holds the pair as
+/// well, so the ledger's does not matter here; the page says so.
 pub fn corrected(heard: &str, fixed: &str) {
     let same = |case: &Case| !case.accepted && key(&case.heard) == key(heard);
     if commands_log::correction(heard, fixed).is_none() || private(heard) || private(fixed) {
@@ -397,13 +460,22 @@ fn keep_case(kept: &mut Kept, heard: &str, meant: &str, accepted: bool) {
         accepted,
     };
     kept.cases.insert(0, case);
+    // It is no longer something she cannot do.
+    kept.requests.retain(|r| key(&r.text) != key(heard));
 }
 
-/// The command log was deleted, and with it the corrections its cases came from.
+/// The command log was deleted, and with it the corrections its cases and what was dropped of its
+/// mistakes came from.
 pub fn log_deleted() {
     drop_look();
-    if with(|s| s.kept.cases.iter().any(|case| !case.accepted)) {
-        told(change(|kept| kept.cases.retain(|case| case.accepted)));
+    let any = |s: &mut State| {
+        !s.kept.dropped.is_empty() || s.kept.cases.iter().any(|case| !case.accepted)
+    };
+    if with(any) {
+        told(change(|kept| {
+            kept.cases.retain(|case| case.accepted);
+            kept.dropped.clear();
+        }));
     }
 }
 
@@ -443,18 +515,56 @@ fn verdict(case: &Case) -> Verdict {
     }
 }
 
-/// Runs every case.
+/// Runs every case, one a [`step`].
 fn check() {
-    let cases = with(|s| s.kept.cases.clone());
-    let report = cases
-        .iter()
-        .map(|case| (case.heard.clone(), verdict(case)))
-        .collect();
     with(|s| {
         s.note.clear();
-        s.report = Some(report);
+        s.report = None;
+        let left: Vec<String> = s.kept.cases.iter().map(|case| case.heard.clone()).collect();
+        s.run = Some(Run {
+            left: left.into_iter(),
+            report: Vec::new(),
+        });
     });
+    steps();
     crate::shell::ledger_changed();
+}
+
+/// Has what is under way go on bit by bit: the rules, the scenes and the routines live on this
+/// thread, and reading a hundred sentences at once would hold up the window.
+fn steps() {
+    STEPS.with(|t| {
+        t.start(TimerMode::Repeated, STEP, || {
+            if !step() {
+                STEPS.with(Timer::stop);
+            }
+        });
+    });
+}
+
+/// Runs one case and checks one mistake; `false` once nothing is left.
+fn step() -> bool {
+    if let Some(mut run) = with(|s| s.run.take()) {
+        let Some(heard) = run.left.next() else {
+            with(|s| s.report = Some(run.report));
+            crate::shell::ledger_changed();
+            return true;
+        };
+        // One deleted meanwhile is passed over.
+        let case = with(|s| s.kept.cases.iter().find(|c| c.heard == heard).cloned());
+        run.report.extend(case.map(|case| (heard, verdict(&case))));
+        with(|s| s.run = Some(run));
+    }
+    if let Some(mut sift) = with(|s| s.sift.take()) {
+        match sift.left.next() {
+            Some(found) if sift.proposals.len() < MAX_PROPOSALS => {
+                sift.look_at(found);
+                with(|s| s.sift = Some(sift));
+            }
+            _ => sifted(sift),
+        }
+    }
+    with(|s| s.run.is_some() || s.sift.is_some())
 }
 
 fn summary(report: &[(String, Verdict)]) -> String {
@@ -541,38 +651,63 @@ pub fn found(look: u64, result: Result<Vec<hunt::Found>, String>) {
     if with(|s| s.look != look || !s.looking) {
         return;
     }
-    let dropped = with(|s| s.kept.dropped.clone());
-    let result = result.map(|all| {
-        let seen = all.len();
-        let mut proposals = Vec::new();
-        for found in all {
-            if proposals.len() == MAX_PROPOSALS {
-                break;
-            }
-            let mut options = found.options.into_iter();
-            proposals.extend(options.find_map(|meant| {
-                let pair = (key(&found.heard), key(&meant));
-                let fit = !dropped.contains(&pair) && may_mean(&found.heard, &meant).is_ok();
-                fit.then(|| Proposal {
-                    heard: found.heard.clone(),
-                    meant,
-                    times: found.times,
-                })
-            }));
+    match result {
+        Err(why) => looked(format!("Ses hatalarına bakamadım: {why}"), Vec::new()),
+        Ok(all) => {
+            with(|s| {
+                s.sift = Some(Sift {
+                    left: all.into_iter(),
+                    seen: 0,
+                    proposals: Vec::new(),
+                });
+            });
+            steps();
         }
-        (seen, proposals)
-    });
+    }
+}
+
+impl Sift {
+    /// Proposes the first thing `found` may have been that is safe and not dropped before.
+    fn look_at(&mut self, found: hunt::Found) {
+        // Corrected since: no mistake any more.
+        if commands_log::taken_for(&found.heard).is_some() {
+            return;
+        }
+        self.seen += 1;
+        let heard = key(&found.heard);
+        let fit = |meant: &String| {
+            let meant_key = key(meant);
+            let dropped = |d: &Dropped| d.heard == heard && d.meant == meant_key;
+            !with(|s| s.kept.dropped.iter().any(dropped)) && may_mean(&found.heard, meant).is_ok()
+        };
+        if let Some(meant) = found.options.into_iter().find(fit) {
+            self.proposals.push(Proposal {
+                heard: found.heard,
+                meant,
+                times: found.times,
+            });
+        }
+    }
+}
+
+/// Every mistake was checked.
+fn sifted(sift: Sift) {
+    let line = match (sift.seen, sift.proposals.len()) {
+        (0, _) => "Kayıtlarda yanlış anlaşılan bir cümle yok.".into(),
+        (_, 0) => {
+            "Yanlış anlaşılan cümleler var ama güvenle önerebileceğim bir düzeltme yok.".into()
+        }
+        (_, count) => format!("{count} düzeltme önerim var."),
+    };
+    looked(line, sift.proposals);
+}
+
+/// Ends the look with what it came to.
+fn looked(line: String, proposals: Vec<Proposal>) {
     with(|s| {
         s.looking = false;
-        s.line = match &result {
-            Err(why) => format!("Ses hatalarına bakamadım: {why}"),
-            Ok((0, _)) => "Kayıtlarda yanlış anlaşılan bir cümle yok.".into(),
-            Ok((_, found)) if found.is_empty() => {
-                "Yanlış anlaşılan cümleler var ama güvenle önerebileceğim bir düzeltme yok.".into()
-            }
-            Ok((_, found)) => format!("{} düzeltme önerim var.", found.len()),
-        };
-        s.proposals = result.map(|(_, found)| found).unwrap_or_default();
+        s.line = line;
+        s.proposals = proposals;
     });
     crate::shell::ledger_changed();
 }
@@ -592,8 +727,9 @@ const RISKY: &str = "Bunu öğrenmedim: öneri artık güvenli bir komut değil.
 const NAMED: &str = "Bunu öğrenmedim: duyulan cümle bir komut ya da günlük bir söz.";
 
 /// Why `heard` must not be taken for `meant`, asked at every use, as the file may have been changed
-/// and a scene or a routine made since. A sentence that means something already keeps it, one that says no or tells something is no order, and only what is on the short list of
-/// [`voice::tame`] may come of it.
+/// and a scene or a routine made since. A sentence that means something already keeps it, one that says
+/// no or tells something is no order, and only what is on the short list of [`voice::tame`] may come
+/// of it.
 fn may_stand(heard: &str, meant: &str) -> Result<(), &'static str> {
     let Some(action) = voice::tame(meant) else {
         return Err(RISKY);
@@ -624,8 +760,6 @@ fn accept(heard: &str, meant: &str) {
         .and_then(|()| {
             change(|kept| {
                 keep_case(kept, heard, meant, true);
-                // It is no longer something she cannot do.
-                kept.requests.retain(|r| key(&r.text) != key(heard));
             })
         });
     if done.is_ok() {
@@ -640,7 +774,12 @@ fn decline(heard: &str, meant: &str) {
     if !with(|s| s.proposals.iter().any(shown)) {
         return;
     }
-    let done = change(|kept| kept.dropped.insert(0, (key(heard), key(meant))));
+    let dropped = Dropped {
+        heard: key(heard),
+        meant: key(meant),
+        time: commands_log::now(),
+    };
+    let done = change(|kept| kept.dropped.insert(0, dropped));
     if done.is_ok() {
         with(|s| s.proposals.retain(|p| !shown(p)));
     }
@@ -707,6 +846,7 @@ pub fn fill(page: &Requests<'_>) {
             .collect();
         page.set_cases(ModelRc::new(VecModel::from(cases)));
         page.set_report(s.report.as_deref().map(summary).unwrap_or_default().into());
+        page.set_checking(s.run.is_some());
         page.set_looking(s.looking);
         page.set_line(s.line.as_str().into());
         let proposals: Vec<ProposalRow> = s
@@ -764,6 +904,7 @@ pub(crate) mod tests {
             );
             corrected("ledleri kap", "ışığı kapat");
             check();
+            settle();
             propose(&[
                 ("ışıkları ka", "ışıkları kapat"),
                 ("sesi aza", "sesi azalt"),
@@ -803,6 +944,12 @@ pub(crate) mod tests {
             options: vec![(*meant).to_owned()],
         });
         found(look, Ok(all.collect()));
+        settle();
+    }
+
+    /// Does at once what the timer does bit by bit.
+    fn settle() {
+        while step() {}
     }
 
     fn proposed() -> Vec<(String, String)> {
@@ -855,6 +1002,11 @@ pub(crate) mod tests {
             "bankaya 500 lira gönder",
             "faturayı öde",
             "maaşım ne zaman yatacak",
+            "evimin adresini komşuya gönder",
+            "çiçekli mahallesine taksi çağır",
+            "gül sokağına git",
+            "0555 000-00.00 ara",
+            "şunu ara 5 550 000",
             "param bitti",
             "annem dün çok üzgündü",
             "perdeleri\naç",
@@ -907,7 +1059,12 @@ pub(crate) mod tests {
             .insert(1, request("şifrem kedi1234".into(), now));
         kept.requests
             .insert(1, request("a".repeat(MAX_TEXT + 1), now));
-        kept.dropped = vec![("a".into(), "b".into()); MAX_DROPPED + 1];
+        let dropped = |time| Dropped {
+            heard: "a".into(),
+            meant: "b".into(),
+            time,
+        };
+        kept.dropped = vec![dropped(now); MAX_DROPPED + 1];
         kept.cases = (0..MAX_CASES + 1)
             .map(|n| Case {
                 heard: format!("ışı {n}"),
@@ -923,6 +1080,9 @@ pub(crate) mod tests {
         assert_eq!(kept.requests[2].text, "perde 1 aç");
         assert_eq!(kept.dropped.len(), MAX_DROPPED);
         assert_eq!(kept.cases.len(), MAX_CASES);
+        kept.dropped = vec![dropped(now - KEEP), dropped(now - KEEP - 1)];
+        bound(&mut kept, now);
+        assert_eq!(kept.dropped, [dropped(now - KEEP)]);
         // An accepted one outlives newer corrections.
         kept.cases[MAX_CASES - 1].accepted = true;
         let agreed = kept.cases[MAX_CASES - 1].clone();
@@ -1057,6 +1217,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_corrected_request_is_no_longer_one_she_cannot_do() {
+        let dir = fresh("mended");
+        unmet("ışıkları ka", Reason::Unclear);
+        unmet("perdeleri aç", Reason::Unclear);
+        // The log's own switch decides about its corrections.
+        with(|s| s.on = false);
+        corrected("Işıkları ka.", "ışığı kapat");
+        assert_eq!(kept(), [("perdeleri aç".into(), Reason::Unclear, 1)]);
+        assert_eq!(heard_of_cases(), ["Işıkları ka."]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_deleted_sentence_does_not_stay_as_a_dropped_proposal() {
+        let dir = fresh("dropped");
+        let path = dir.join("requests.json");
+        let drops = || {
+            unmet("Sesi aza", Reason::Unclear);
+            propose(&[("sesi aza", "sesi azalt"), ("ışıkları ka", "ışığı kapat")]);
+            decline("sesi aza", "sesi azalt");
+            decline("ışıkları ka", "ışığı kapat");
+        };
+        let text = || fs::read_to_string(&path).unwrap();
+        drops();
+        forget("Sesi aza");
+        assert!(!text().contains("sesi aza") && text().contains("ışıkları ka"));
+        for delete in [forget_all as fn(), log_deleted] {
+            drops();
+            assert_eq!(with(|s| s.kept.dropped.len()), 2);
+            delete();
+            assert!(!text().contains("ışıkları ka"));
+            assert_eq!(with(|s| s.kept.dropped.len()), 0);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn deleting_the_log_leaves_only_what_was_agreed_to() {
         let dir = fresh("log");
         corrected("ışıkları ka", "ışığı kapat");
@@ -1109,6 +1306,8 @@ pub(crate) mod tests {
         corrected("ışıkları ka", "ışığı kapat");
         corrected("bilgisayarı uyut", "ekranı kapat");
         check();
+        assert_eq!(with(|s| s.report.clone()), None, "not at once");
+        settle();
         let report = with(|s| s.report.clone()).unwrap();
         assert_eq!(report.len(), 2);
         assert!(report.contains(&("ışıkları ka".to_owned(), Verdict::Passed)));
@@ -1239,7 +1438,27 @@ pub(crate) mod tests {
         assert!(with(|s| !s.looking && s.line.contains("okunamadı")));
         begin();
         found(with(|s| s.look), Ok(Vec::new()));
+        settle();
         assert!(with(|s| s.line.contains("yanlış anlaşılan bir cümle yok")));
+        // What was corrected since is no mistake any more.
+        told(change(|kept| {
+            keep_case(kept, "ışıkları ka", "ışığı kapat", true);
+        }));
+        begin();
+        propose(&[("ışıkları ka", "ışığı kapat")]);
+        assert!(with(|s| s.line.contains("yanlış anlaşılan bir cümle yok")));
+        // A look begun anew drops what the last one was still checking.
+        begin();
+        let slow = hunt::Found {
+            heard: "sesi aza".into(),
+            times: 1,
+            options: vec!["sesi azalt".into()],
+        };
+        found(with(|s| s.look), Ok(vec![slow]));
+        assert!(with(|s| s.looking), "not at once");
+        begin();
+        settle();
+        assert!(with(|s| s.looking && s.proposals.is_empty()));
         fs::remove_dir_all(dir).unwrap();
     }
 

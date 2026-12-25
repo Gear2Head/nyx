@@ -3,7 +3,9 @@
 //! handshake, and the revisions before it, which start with `initialize`; most servers still do.
 
 use std::{
-    env, fs,
+    env,
+    ffi::OsString,
+    fs,
     io::{self, BufRead, BufReader, Read, Write},
     path::PathBuf,
     process::{self, Child, Command, Stdio},
@@ -63,6 +65,12 @@ const KEPT: &[&str] = &[
     "USERPROFILE",
     "WINDIR",
 ];
+
+/// The variables of [`KEPT`] that are set.
+pub fn environment() -> impl Iterator<Item = (&'static str, OsString)> {
+    KEPT.iter()
+        .filter_map(|name| Some((*name, env::var_os(name)?)))
+}
 
 /// How long a server is waited for.
 #[derive(Clone, Copy, Debug)]
@@ -269,7 +277,7 @@ impl Link {
         command
             .args(&entry.args)
             .env_clear()
-            .envs(KEPT.iter().filter_map(|n| Some((n, env::var_os(n)?))))
+            .envs(environment())
             .envs(secrets.iter())
             .current_dir(&folder)
             .stdin(Stdio::piped())
