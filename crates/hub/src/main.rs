@@ -18,6 +18,7 @@ mod guess;
 mod hold;
 mod island;
 mod kubra;
+mod lychnos;
 mod mcp;
 mod memory;
 mod nvidia;
@@ -107,6 +108,7 @@ fn run(options: &Options) -> Result<(), String> {
     watch::start(prefs.clone());
     agenda::start(&prefs);
     mcp::start(&prefs);
+    lychnos::start(&prefs);
     voice::start(prefs.clone());
     // Last, as it may have something to tell.
     saves::start(&prefs);

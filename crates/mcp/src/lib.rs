@@ -11,11 +11,13 @@
 //! [`Round`]'s `approve` first, inside [`nyx_agent::Tool::run`], so no caller can go around it.
 
 mod config;
+mod direct;
 mod link;
 mod schema;
 mod server;
 mod text;
 
 pub use config::{Entry, MAX_SERVERS, Secrets, Slot, check};
+pub use direct::ask;
 pub use link::Limits;
 pub use server::{Ask, Listed, MAX_TOOLS, Round, Server, Use};

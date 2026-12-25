@@ -205,7 +205,7 @@ impl Server {
     }
 }
 
-fn why(trouble: Trouble) -> String {
+pub(crate) fn why(trouble: Trouble) -> String {
     match trouble {
         Trouble::Refused { code, message } => format!("sunucu reddetti ({code}): {message}"),
         Trouble::Broken(why) => why,
@@ -214,7 +214,7 @@ fn why(trouble: Trouble) -> String {
     }
 }
 
-fn list(
+pub(crate) fn list(
     link: &mut Link,
     limit: Duration,
     cancel: &dyn Fn() -> bool,
@@ -427,7 +427,7 @@ impl Tool for McpTool {
             }
         };
         match result {
-            Ok(result) => match answer(&result, &self.secrets) {
+            Ok(result) => match answer(&result, &self.secrets, MAX_RESULT) {
                 Some(answer) => Ok(answer.map(shown).map_err(shown)?),
                 None => Err(unsure(ODD.to_owned())),
             },
@@ -442,7 +442,11 @@ impl Tool for McpTool {
 }
 
 /// The words of a call's result, or of the error it tells of; `None` when it is no result.
-fn answer(result: &Value, secrets: &Secrets) -> Option<Result<String, String>> {
+pub(crate) fn answer(
+    result: &Value,
+    secrets: &Secrets,
+    most: usize,
+) -> Option<Result<String, String>> {
     let items = result.get("content")?.as_array()?;
     let mut text = String::new();
     let mut other = 0;
@@ -458,7 +462,7 @@ fn answer(result: &Value, secrets: &Secrets) -> Option<Result<String, String>> {
     if text.trim().is_empty() && result["structuredContent"].is_object() {
         text = result["structuredContent"].to_string();
     }
-    let mut text = secrets.scrub(&text, MAX_RESULT);
+    let mut text = secrets.scrub(&text, most);
     if text.is_empty() {
         text = if other == 0 {
             "Boş yanıt.".to_owned()
@@ -559,7 +563,7 @@ mod tests {
         let secrets: Secrets = [("K".to_owned(), "gizli-anahtar".to_owned())]
             .into_iter()
             .collect();
-        let read = |result: Value| answer(&result, &secrets);
+        let read = |result: Value| answer(&result, &secrets, MAX_RESULT);
         let text = |text: &str| json!({"content": [{"type": "text", "text": text}]});
         assert_eq!(
             read(text("a\u{202e}\n gizli-anahtar")),
