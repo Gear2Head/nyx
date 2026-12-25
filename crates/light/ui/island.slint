@@ -136,6 +136,8 @@ export global Island {
     in property <int> hud-level;
     in property <bool> hud-muted;
     in property <NyxState> nyx: NyxState.idle;
+    // Nyx's voice sounds: her face speaks, while words and colours stay those of `nyx`.
+    in property <bool> talking;
     in property <bool> blink;
     in property <bool> listening;
     // The open panel was left alone for a minute; an idle Nyx dozes off.
@@ -894,7 +896,7 @@ component Panel {
     Divider { x: 326px; }
 
     // Nyx, in the middle: a click wakes it to listen. The girl brings her own listening arcs.
-    if root.mood == NyxState.listening && !Island.girl: Rectangle {
+    if root.mood == NyxState.listening && !Island.talking && !Island.girl: Rectangle {
         // The microphone's level, each bar a little apart; a loop only while no level is known.
         for side in [364px, 460px]: Rectangle {
             for i in 3: Rectangle {
@@ -929,7 +931,7 @@ component Panel {
         x: 388px;
         y: 18px + (root.jumping ? -10px * sin(min(1, root.jump-age / 6.4) * 180deg) : 0);
         size: 64px;
-        state: root.mood;
+        state: Island.talking ? NyxState.speaking : root.mood;
         blink: Island.blink;
         frame: Island.tick;
         hover: nyx-touch.has-hover;
@@ -1380,7 +1382,7 @@ component Live {
         x: 12px;
         y: 5px + (root.jumping ? -4px * sin(min(1, root.jump-age / 6.4) * 180deg) : 0);
         size: 24px;
-        state: Island.nyx;
+        state: Island.talking ? NyxState.speaking : Island.nyx;
         frame: Island.tick;
         jump-age: root.jumping ? root.jump-age : 100;
         voice: Island.voice;

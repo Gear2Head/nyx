@@ -1,13 +1,49 @@
 //! Fixed Turkish rules for the sentences Kübra hears most; what they miss goes to the models in
 //! [`crate::model`].
 
-use crate::{Action, stoppable};
+use crate::{Action, ending, stoppable};
 
 /// Words around a name that are not part of it.
 const FILLERS: &[&str] = &[
     "klasor", "dosya", "program", "uygulama", "kok", "lutfen", "bana", "su", "bu", "icin", "icini",
     "icindeki", "hemen", "simdi", "kubra", "misin", "musun", "mi",
 ];
+
+/// The verbs an order may turn into a "don't" ("kapatma", "silmeyin").
+const VERBS: &[&str] = &[
+    "ac",
+    "baslat",
+    "bosalt",
+    "calistir",
+    "durdur",
+    "goster",
+    "kapa",
+    "kapan",
+    "kapat",
+    "kilitle",
+    "listele",
+    "resetle",
+    "sil",
+    "sonlandir",
+    "temizle",
+    "uyut",
+];
+
+/// Whether `word` forbids: "kapatma" and "silmiyorum", but not "kapatmak" or "silmeni" (istiyorum).
+fn forbids(word: &str) -> bool {
+    ["sakin", "degil", "asla", "hayir"].contains(&word)
+        || VERBS.iter().any(|verb| {
+            word.strip_prefix(verb).is_some_and(|rest| {
+                ["ma", "me"].contains(&rest)
+                    || [
+                        "mayin", "meyin", "masin", "mesin", "masana", "mesene", "mayalim",
+                        "meyelim", "miyor", "muyor",
+                    ]
+                    .iter()
+                    .any(|end| rest.starts_with(end))
+            })
+        })
+}
 
 /// Builds an action on a name inside the root.
 type Named = fn(String) -> Action;
@@ -23,6 +59,9 @@ pub fn parse(text: &str) -> Option<Action> {
             .position(|w| stems.iter().any(|s| w.starts_with(s)))
     };
     let pc = has(&["bilgisayar", "pc", "sistem"]);
+    if words.iter().any(|w| forbids(w)) {
+        return None;
+    }
 
     if (has(&["yeniden"]) && has(&["baslat"])) || has(&["restart", "resetle"]) {
         return Some(Action::Restart);
@@ -33,7 +72,11 @@ pub fn parse(text: &str) -> Option<Action> {
     if has(&["kilitle", "kilit"]) {
         return Some(Action::Lock);
     }
-    if has(&["gecici", "temp"]) {
+    // "Temp'i", not "template".
+    let temp = words
+        .iter()
+        .any(|w| w.strip_prefix("temp").is_some_and(ending));
+    if temp || has(&["gecici"]) {
         return Some(if has(&["temizle", "sil", "bosalt"]) {
             Action::TempClean
         } else {
@@ -44,7 +87,8 @@ pub fn parse(text: &str) -> Option<Action> {
         let named = words[..at]
             .iter()
             .chain(&words[at + 1..])
-            .find_map(|w| stoppable(w));
+            .find_map(|w| stoppable(w))
+            .filter(|_| !text.contains('+'));
         return match named {
             Some(name) => Some(Action::Stop(name)),
             None if pc => Some(Action::Shutdown),
@@ -119,6 +163,34 @@ mod tests {
         assert_eq!(parse("ne çalışıyor"), Some(Action::Processes));
         assert_eq!(parse("geçici dosyaları temizle"), Some(Action::TempClean));
         assert_eq!(parse("temp ne kadar yer kaplıyor"), Some(Action::TempSize));
+        assert_eq!(parse("Temp'i temizle"), Some(Action::TempClean));
+        assert_eq!(parse("OBS'yi kapat"), Some(Action::Stop("obs64")));
+        assert_eq!(parse("notepadi kapat"), Some(Action::Stop("notepad")));
+    }
+
+    #[test]
+    fn a_name_that_only_begins_alike_and_a_dont_do_nothing() {
+        assert_eq!(
+            parse("template dosyasını sil"),
+            Some(Action::Delete("template".into()))
+        );
+        for text in [
+            "obsidian'ı kapat",
+            "notepad++'ı kapat",
+            "chrome'u kapatma",
+            "bilgisayarı kapatma",
+            "bilgisayarı sakın kapat",
+            "bilgisayarı kapatmayın",
+            "rapor dosyasını silme",
+            "geçici dosyaları silmiyorum",
+            "bilgisayarı yeniden başlatma",
+        ] {
+            assert_eq!(parse(text), None, "{text}");
+        }
+        assert_eq!(
+            parse("bilgisayarı kapatmanı istiyorum"),
+            Some(Action::Shutdown)
+        );
     }
 
     #[test]

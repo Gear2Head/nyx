@@ -210,8 +210,9 @@ impl Memory {
         Self::init(Connection::open_in_memory()?)
     }
 
-    fn init(conn: Connection) -> Result<Self, Error> {
+    fn init(mut conn: Connection) -> Result<Self, Error> {
         conn.execute_batch(SCHEMA)?;
+        resubject(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -687,7 +688,85 @@ fn subject(kind: Kind, text: &str) -> String {
     } else {
         all.len()
     };
+    if let Some(topic) = superlative(kind, &all)
+        && !folded.contains([':', '='])
+    {
+        return topic;
+    }
     all[..keep].join(" ")
+}
+
+/// The subject of "en …", which two words do not name: "en çok mavi rengi seviyorum" is about the
+/// colour and "en çok pizzayı seviyorum" about pizza, while "en sevdiğim renk mavi" is about the
+/// favourite colour. When unsure it keeps more words: both facts then stay, and none is lost.
+fn superlative(kind: Kind, all: &[&str]) -> Option<String> {
+    // They end like a noun that goes with the one before, as in "bilgisayar oyunu", but are none.
+    const VALUES: &[&str] = &["mavi", "sarı", "koyu", "gri", "yeni", "eski", "iyi"];
+    let owner = usize::from(matches!(all.first(), Some(&("ben" | "benim"))));
+    let (&"en", said) = all.get(owner..)?.split_first()? else {
+        return None;
+    };
+    let liked = |w: &str| {
+        ["sevdi", "beğendi"].iter().any(|v| w.starts_with(v)) && w.chars().any(|c| c == 'ğ')
+    };
+    let said = match said {
+        ["çok", rest @ ..] if rest.first().is_some_and(|w| liked(w)) => rest,
+        said => said,
+    };
+    let head = *said.first()?;
+    // Only a favourite is surely one of its kind; "en büyük kardeşim" may have many facts.
+    if said.len() < 3 || (kind != Kind::Preference && !liked(head)) {
+        return None;
+    }
+    let object = |w: &str| w.ends_with(['ı', 'i', 'u', 'ü']);
+    let verb = |w: &str| w.ends_with("mayı") || w.ends_with("meyi");
+    let topic = match said {
+        // Of "mavi rengi" the colour is the value; "pizza yemeyi" is one thing.
+        ["çok", _, noun, _] if object(noun) && !verb(noun) => vec![*noun],
+        ["çok", things @ .., _] => things.to_vec(),
+        [_, noun, of, _, ..] if object(of) && !VALUES.contains(of) => vec![*noun, *of],
+        [_, noun, ..] => vec![*noun],
+        _ => return None,
+    };
+    Some(format!("en {head} {}", topic.join(" ")))
+}
+
+/// Gives the facts of an older Nyx the subjects of this one (see [`subject`]), and the ones that
+/// were hidden by a fact on something else their place back: the newest on a subject counts.
+fn resubject(conn: &mut Connection) -> Result<(), Error> {
+    let tx = conn.transaction()?;
+    let mut moved = Vec::new();
+    {
+        let mut stmt = tx.prepare("SELECT id, text, kind, subject FROM facts")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let (id, text) = pair(row)?;
+            let (kind, old): (String, String) = (row.get(2)?, row.get(3)?);
+            let Some(kind) = Kind::from_name(&kind) else {
+                continue;
+            };
+            let new = subject(kind, &text);
+            if new != old {
+                moved.push((id, new));
+            }
+        }
+    }
+    if moved.is_empty() {
+        return Ok(());
+    }
+    for (id, subject) in &moved {
+        tx.execute(
+            "UPDATE facts SET subject = ?1 WHERE id = ?2",
+            params![subject, id],
+        )?;
+    }
+    tx.execute(
+        "UPDATE facts SET superseded_by = (SELECT nullif(max(o.id), facts.id) FROM facts o \
+         WHERE o.kind = facts.kind AND o.subject = facts.subject)",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// `text` on one line without control characters, or why it is not kept. The secret check sees
@@ -1151,6 +1230,96 @@ mod tests {
         // Forgetting the new fact takes the ones it replaced along.
         m.forget(Target::Id(new)).unwrap();
         assert!(m.recall("favori rengim", 5).unwrap().is_empty());
+    }
+
+    /// What is recalled after `facts` were told in this order, the newest first.
+    fn told(kind: Kind, facts: &[&str]) -> Vec<String> {
+        let m = memory();
+        for fact in facts {
+            m.remember(kind, fact).unwrap();
+        }
+        let (left, _) = m.recent_facts(9).unwrap();
+        left.into_iter().map(|item| item.text).collect()
+    }
+
+    #[test]
+    fn two_things_liked_most_are_two_subjects_and_forgetting_one_keeps_the_other() {
+        let m = memory();
+        let (colour, food) = ("en çok mavi rengi seviyorum", "en çok pizzayı seviyorum");
+        m.remember(Kind::Preference, colour).unwrap();
+        m.remember(Kind::Preference, food).unwrap();
+        assert_eq!(texts(&m.recall("mavi", 5).unwrap()), [colour]);
+        let gone = m.forget(Target::Query("pizzayı")).unwrap();
+        assert_eq!(gone.as_deref(), Some(food));
+        assert_eq!(texts(&m.recent_facts(5).unwrap().0), [colour]);
+        for (first, second) in [
+            ("en sevdiğim renk mavi", "en sevdiğim yemek mantı"),
+            ("ben en çok çayı severim", "ben en çok kediyi severim"),
+            ("en çok pizza yemeyi severim", "en çok mantı yemeyi severim"),
+            (
+                "en sevdiğim bilgisayar oyunu Hades",
+                "en sevdiğim bilgisayar markası Asus",
+            ),
+        ] {
+            let left = told(Kind::Preference, &[first, second]);
+            assert_eq!(left, [second, first]);
+        }
+        // A plain fact is only replaced by a favourite of the same kind.
+        let brother = [
+            "en büyük kardeşim İzmir'de yaşıyor",
+            "en büyük kardeşim doktor oldu artık",
+        ];
+        assert_eq!(told(Kind::Fact, &brother).len(), 2);
+    }
+
+    #[test]
+    fn a_new_favourite_replaces_the_old_one_of_its_kind() {
+        for (old, new) in [
+            ("en sevdiğim renk mavi", "en sevdiğim renk yeşil"),
+            ("en sevdiğim renk mavi", "benim en sevdiğim renk koyu mavi"),
+            ("en sevdiğim renk mavi", "en çok sevdiğim renk artık yeşil"),
+            ("en beğendiğim dizi Dark", "en beğendiğim dizi Breaking Bad"),
+        ] {
+            // The hub takes these for plain facts, as no verb says "seviyorum".
+            for kind in [Kind::Fact, Kind::Preference] {
+                assert_eq!(told(kind, &[old, new]), [new], "{kind:?}");
+            }
+        }
+        for (old, new) in [
+            (
+                "en çok mavi rengi seviyorum",
+                "en çok yeşil rengi seviyorum",
+            ),
+            ("en çok pizzayı seviyorum", "ben en çok pizzayı severim"),
+        ] {
+            assert_eq!(told(Kind::Preference, &[old, new]), [new]);
+        }
+    }
+
+    #[test]
+    fn a_memory_of_an_older_nyx_gets_its_hidden_favourites_back() {
+        let m = memory();
+        let old = |id: i64, text: &str, by: Option<i64>| {
+            m.conn()
+                .execute(
+                    "INSERT INTO facts(id, kind, text, subject, created, updated, superseded_by) \
+                     VALUES (?1, 'preference', ?2, 'en çok', 1, ?1, ?3)",
+                    params![id, text, by],
+                )
+                .unwrap();
+        };
+        old(1, "en çok mavi rengi seviyorum", Some(3));
+        old(2, "en çok yeşil rengi seviyorum", Some(3));
+        old(3, "en çok pizzayı seviyorum", None);
+        resubject(&mut m.conn()).unwrap();
+        let (left, total) = m.recent_facts(5).unwrap();
+        assert_eq!(
+            texts(&left),
+            ["en çok pizzayı seviyorum", "en çok yeşil rengi seviyorum"]
+        );
+        assert_eq!(total, 2);
+        m.forget(Target::Id(3)).unwrap();
+        assert_eq!(m.recent_facts(5).unwrap().1, 1);
     }
 
     #[test]

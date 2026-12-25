@@ -252,6 +252,11 @@ pub fn cancel() {
     WAIT.take();
 }
 
+/// Whether a task runs.
+pub fn running() -> bool {
+    LIVE.load(Ordering::SeqCst) != 0
+}
+
 /// Whether `ticket` is a task's command, whose result a model reads.
 pub fn is_step(ticket: u64) -> bool {
     ticket >= FIRST_STEP && ticket != crate::voice::TIMED

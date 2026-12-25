@@ -249,7 +249,9 @@ impl Llm {
         let cudart = self.paths.cuda.join("cudart64_12.dll");
         let free = whisper::free_vram;
         if self.setup.cpu {
-            let fits = || free().is_none_or(|free| free >= self.setup.vram);
+            // Once it is loaded there, the free VRAM no longer counts what it takes itself.
+            let there = self.running.as_ref().is_some_and(|(_, on_gpu, _)| *on_gpu);
+            let fits = || there || free().is_none_or(|free| free >= self.setup.vram);
             return Ok(Some(gpu && cudart.is_file() && fits()));
         }
         if !gpu {

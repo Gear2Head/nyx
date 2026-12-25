@@ -515,6 +515,10 @@ fn action(answer: &str, aliases: &BTreeMap<String, String>) -> Option<Action> {
 /// something ("Kolaj çal" came back as play, "Saat 15 araç durdururdu" as stop), so an answer
 /// no word supports, or one about another device or a timer the rules did not take, is none.
 pub(crate) fn fits(text: &str, action: &Action) -> bool {
+    // It is for later, and the model knows only now.
+    if crate::when::refuses(text, action).is_some() {
+        return false;
+    }
     let words = nyx_intent::fold(text);
     let words: Vec<&str> = words.split(' ').collect();
     let said = |stems: &[&str]| {

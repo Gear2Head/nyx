@@ -379,6 +379,9 @@ impl App {
     /// Whether the light pages are in sight; hidden ones run no timer and no screen copy.
     pub fn show(&self, shown: bool) {
         if self.shown.replace(shown) != shown {
+            if !shown {
+                self.end_checks();
+            }
             self.refresh();
         }
     }
@@ -389,18 +392,22 @@ impl App {
         let Some(ui) = self.ui.take() else { return };
         drop(ui);
         self.sync_mirror();
-        if self.draft.borrow().wire_test.is_some() {
-            self.with_game(|g| g.hold(None));
-        }
-        self.end_tuning();
+        self.end_checks();
         {
             let mut draft = self.draft.borrow_mut();
             draft.plan = None;
             draft.calibration = None;
-            draft.wire_test = None;
             draft.notice.clear();
         }
         self.refresh();
+    }
+
+    /// Ends the wire test and the strip questions, whose colours nothing out of sight explains.
+    fn end_checks(&self) {
+        if self.draft.borrow_mut().wire_test.take().is_some() {
+            self.with_game(|g| g.hold(None));
+        }
+        self.end_tuning();
     }
 
     /// The light page in sight, if any.
@@ -1530,6 +1537,40 @@ mod tests {
         app.change_game(|p| p.watch.cs2.token = "short".into());
         app.install_cs2_in(Some(dir.0.clone()));
         assert!(dir.0.join(cs2::CFG_FILE_NAME).exists());
+        drop(app);
+        App::stop().unwrap();
+    }
+
+    #[test]
+    fn leaving_the_light_page_ends_the_wire_test_and_the_strip_questions() {
+        let dir = crate::fake::TempDir::new("leaving");
+        App::start(&dir.0.join("settings.json"), false, Vec::new()).unwrap();
+        let app = APP.with_borrow(Clone::clone).unwrap();
+        let ready = || {
+            let snap = app.light.snapshot();
+            let ready = snap.devices.iter().find(|d| d.state == LinkState::Ready);
+            ready.map(|d| d.address)
+        };
+        let address = (0..1000)
+            .find_map(|_| {
+                std::thread::sleep(Duration::from_millis(5));
+                ready()
+            })
+            .expect("a ready strip");
+        app.show(true);
+        app.test_wire(Some(0));
+        app.show(true);
+        assert_eq!(app.draft.borrow().wire_test, Some(0), "still in sight");
+        app.show(false);
+        assert_eq!(app.draft.borrow().wire_test, None);
+
+        app.show(true);
+        app.start_tuning(address);
+        app.refresh();
+        assert!(app.draft.borrow().tuning.is_some(), "still in sight");
+        app.show(false);
+        assert!(app.draft.borrow().tuning.is_none());
+        assert_eq!(app.draft.borrow().notice, "", "the user left on purpose");
         drop(app);
         App::stop().unwrap();
     }

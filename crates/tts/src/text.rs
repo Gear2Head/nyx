@@ -35,6 +35,76 @@ const WORDS: [(&str, &str); 14] = [
     ("streaming", "striming"),
     ("Spotify", "Spotifay"),
 ];
+/// Units written on their number, as in "5km"; those of [`WORDS`] count too.
+const UNITS: [(&str, &str); 22] = [
+    ("KB", "kilobayt"),
+    ("kB", "kilobayt"),
+    ("TB", "terabayt"),
+    ("km", "kilometre"),
+    ("m", "metre"),
+    ("cm", "santimetre"),
+    ("mm", "milimetre"),
+    ("kg", "kilogram"),
+    ("g", "gram"),
+    ("gr", "gram"),
+    ("mg", "miligram"),
+    ("lt", "litre"),
+    ("L", "litre"),
+    ("ml", "mililitre"),
+    ("dk", "dakika"),
+    ("sn", "saniye"),
+    ("TL", "lira"),
+    ("W", "vat"),
+    ("kW", "kilovat"),
+    ("Hz", "hertz"),
+    ("MHz", "megahertz"),
+    ("GHz", "gigahertz"),
+];
+/// Endings a number takes, with every a, ı and their like as in [`flat`].
+const ENDINGS: [&str; 27] = [
+    "a", "ya", "i", "yi", "si", "da", "ta", "dan", "tan", "in", "nin", "la", "yla", "li", "lik",
+    "ligi", "likta", "ar", "sar", "inci", "nci", "sini", "sina", "sinin", "sinda", "sindan", "dir",
+];
+/// Names that follow an ordinal, so "2. Dünya Savaşı" is neither two sentences nor a list.
+const NUMBERED: [&str; 33] = [
+    "Dünya",
+    "Balkan",
+    "Haçlı",
+    "Körfez",
+    "İnönü",
+    "Viyana",
+    "Kosova",
+    "Meşrutiyet",
+    "Cumhuriyet",
+    "Lig",
+    "Ordu",
+    "Kolordu",
+    "Cadde",
+    "Sokak",
+    "Levent",
+    "Murat",
+    "Mehmet",
+    "Mehmed",
+    "Mustafa",
+    "Mahmut",
+    "Mahmud",
+    "Osman",
+    "Ahmet",
+    "Ahmed",
+    "Selim",
+    "Süleyman",
+    "Bayezid",
+    "Beyazıt",
+    "Abdülhamid",
+    "Abdülhamit",
+    "Abdülmecid",
+    "Abdülmecit",
+    "Kılıçarslan",
+];
+/// Words before a time of day, which tell "saat 9.30" from the decimal "9.30".
+const TIMES: [&str; 8] = [
+    "saat", "saati", "saatler", "sabah", "öğle", "öğlen", "akşam", "gece",
+];
 /// Abbreviations that end in a dot, which they take with them.
 const SHORT: [(&str, &str); 5] = [
     ("Prof", "Profesör"),
@@ -97,6 +167,44 @@ fn digits(text: &str) -> String {
             .collect::<Vec<_>>()
             .join(" "),
     }
+}
+
+/// A number that counts nothing, such as "0532", is read digit by digit.
+fn one_by_one(text: &str) -> String {
+    text.bytes()
+        .map(|b| num(u64::from(b.saturating_sub(b'0'))))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The words of a number as its ordinal: "on beş" is "on beşinci".
+fn ordinal(words: &str) -> String {
+    let (before, last) = match words.rfind(' ') {
+        Some(space) => words.split_at(space + 1),
+        None => ("", words),
+    };
+    let ending = match last {
+        "iki" | "yedi" | "yirmi" | "elli" => "nci",
+        "altı" => "ncı",
+        "bir" | "beş" | "sekiz" | "yetmiş" | "seksen" | "bin" => "inci",
+        "üç" | "yüz" => "üncü",
+        "dört" => return format!("{before}dördüncü"),
+        "dokuz" | "on" | "otuz" | "milyon" => "uncu",
+        _ => "ıncı",
+    };
+    format!("{words}{ending}")
+}
+
+/// Lower-case letters without what vowel harmony changes, so one entry stands for all forms.
+fn flat(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            'ı' | 'u' | 'ü' => 'i',
+            'e' => 'a',
+            'ğ' => 'g',
+            _ => c,
+        })
+        .collect()
 }
 
 /// A fraction read as a number, its leading zeros one by one: "05" is "sıfır beş".
@@ -186,65 +294,159 @@ fn text_of(chars: &[char], from: usize, to: usize) -> String {
     chars[from..to].iter().collect()
 }
 
-/// A number token at `at`: its words and where it ends.
-fn number(chars: &[char], at: usize) -> (String, usize) {
-    let first = run_of(chars, at);
-    let digit_at = |i: usize| chars.get(i).is_some_and(char::is_ascii_digit);
-    // 19.12.2026
-    if (1..=2).contains(&first) && chars.get(at + first) == Some(&'.') {
-        let m = run_of(chars, at + first + 1);
-        let y_at = at + first + 1 + m + 1;
-        if (1..=2).contains(&m) && chars.get(y_at - 1) == Some(&'.') && run_of(chars, y_at) == 4 {
-            let day = text_of(chars, at, at + first).parse::<u64>().unwrap_or(0);
-            let month = text_of(chars, at + first + 1, at + first + 1 + m)
-                .parse::<usize>()
-                .unwrap_or(0);
-            if (1..=31).contains(&day) && (1..=12).contains(&month) {
-                let year = text_of(chars, y_at, y_at + 4);
-                return (
-                    format!("{} {} {}", num(day), MONTHS[month - 1], digits(&year)),
-                    y_at + 4,
-                );
-            }
+/// Where the letters and digits from `at` on end.
+fn word_end(chars: &[char], at: usize) -> usize {
+    at + chars[at.min(chars.len())..]
+        .iter()
+        .take_while(|c| is_word(**c))
+        .count()
+}
+
+/// Whether the number at `at`, as in "14.30", stands where a time of day does: after a word such
+/// as "saat", or with the ending of one at `end`.
+fn is_time(chars: &[char], at: usize, end: usize) -> bool {
+    if matches!(chars.get(end), Some('\'' | '’')) {
+        let ending = flat(&text_of(chars, end + 1, word_end(chars, end + 1)));
+        if matches!(ending.as_str(), "a" | "ya" | "da" | "ta" | "dan" | "tan") {
+            return true;
         }
     }
-    // 14:30
-    if (1..=2).contains(&first)
-        && chars.get(at + first) == Some(&':')
-        && run_of(chars, at + first + 1) == 2
+    // The start of a range such as "14.30-16.00" speaks for its end.
+    let token = chars[..at]
+        .iter()
+        .rposition(|c| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '–')))
+        .map_or(0, |i| i + 1);
+    let before: String = chars[..token].iter().collect();
+    let word = before.trim_end().rsplit(' ').next().unwrap_or_default();
+    TIMES.contains(&tr_lower(word).as_str())
+}
+
+/// The hour and minute at `at`, written with `mark` between them, and where they end.
+fn clock(chars: &[char], at: usize, mark: char) -> Option<(String, usize)> {
+    let first = run_of(chars, at);
+    if !(1..=2).contains(&first)
+        || chars.get(at + first) != Some(&mark)
+        || run_of(chars, at + first + 1) != 2
     {
-        let hour = text_of(chars, at, at + first).parse::<u64>().unwrap_or(99);
-        let minute = text_of(chars, at + first + 1, at + first + 3)
-            .parse::<u64>()
-            .unwrap_or(99);
-        if hour < 24 && minute < 60 {
-            let words = if minute == 0 {
-                num(hour)
-            } else {
-                format!("{} {}", num(hour), num(minute))
-            };
-            return (words, at + first + 3);
-        }
+        return None;
+    }
+    let end = at + first + 3;
+    let hour = text_of(chars, at, at + first).parse::<u64>().ok()?;
+    let minute = text_of(chars, end - 2, end).parse::<u64>().ok()?;
+    (hour < 24 && minute < 60).then(|| {
+        let words = if minute == 0 {
+            num(hour)
+        } else {
+            format!("{} {}", num(hour), num(minute))
+        };
+        (words, end)
+    })
+}
+
+/// The groups of digits with a dot between each two from `at` on, and where they end.
+fn dotted(chars: &[char], at: usize) -> (Vec<String>, usize) {
+    let mut end = at + run_of(chars, at);
+    let mut groups = vec![text_of(chars, at, end)];
+    while chars.get(end) == Some(&'.') && run_of(chars, end + 1) > 0 {
+        let next = end + 1 + run_of(chars, end + 1);
+        groups.push(text_of(chars, end + 1, next));
+        end = next;
+    }
+    (groups, end)
+}
+
+/// A number token at `at`: its words, where it ends and whether it is a plain whole number, which
+/// alone can be an ordinal.
+fn number(chars: &[char], at: usize) -> (String, usize, bool) {
+    let (groups, mut end) = dotted(chars, at);
+    // 19.12.2026
+    if let [day, month, year] = groups.as_slice()
+        && day.len() <= 2
+        && month.len() <= 2
+        && year.len() == 4
+        && let (Ok(day @ 1..=31), Ok(month @ 1..=12)) = (day.parse(), month.parse::<usize>())
+    {
+        let words = format!("{} {} {}", num(day), MONTHS[month - 1], digits(year));
+        return (words, end, false);
+    }
+    if let Some((words, end)) = clock(chars, at, ':') {
+        return (words, end, false);
+    }
+    if groups.len() == 2
+        && let Some((words, end)) = clock(chars, at, '.')
+        && is_time(chars, at, end)
+    {
+        return (words, end, false);
     }
     // 1.250 and 98,5
-    let mut end = at + first;
-    let mut whole: String = text_of(chars, at, end);
-    if first <= 3 {
-        while chars.get(end) == Some(&'.') && run_of(chars, end + 1) == 3 && !digit_at(end + 4) {
-            whole.push_str(&text_of(chars, end + 1, end + 4));
-            end += 4;
+    let first = &groups[0];
+    let thousands =
+        first.len() <= 3 && !first.starts_with('0') && groups[1..].iter().all(|g| g.len() == 3);
+    if groups.len() > 1 && !thousands {
+        // 1.75, or a version such as 1.2.3
+        let words = match groups.as_slice() {
+            [whole, part] => format!("{} virgül {}", digits(whole), fraction(part)),
+            _ => groups
+                .iter()
+                .map(|g| fraction(g))
+                .collect::<Vec<_>>()
+                .join(" nokta "),
+        };
+        return (words, end, false);
+    }
+    if groups.len() == 1 && first.len() > 1 && first.starts_with('0') {
+        return (one_by_one(first), end, false);
+    }
+    let words = digits(&groups.concat());
+    if chars.get(end) == Some(&',') && run_of(chars, end + 1) > 0 {
+        let from = end + 1;
+        end = from + run_of(chars, from);
+        let part = fraction(&text_of(chars, from, end));
+        return (format!("{words} virgül {part}"), end, false);
+    }
+    (words, end, true)
+}
+
+/// What the dot at `at` after a whole number, `words`, makes of it and where reading goes on;
+/// `None` when the dot ends a sentence. `opens` when the number begins one.
+fn dot(chars: &[char], at: usize, words: &str, opens: bool) -> Option<(String, usize)> {
+    let mut next = at + 1;
+    match chars.get(next)? {
+        ',' | ';' => return Some((ordinal(words), next)),
+        // 3.sü, and 3.'sü
+        '\'' | '’' => next += 1,
+        ' ' => {
+            let word = text_of(chars, next + 1, word_end(chars, next + 1));
+            let small = word.starts_with(char::is_lowercase);
+            return if small || NUMBERED.contains(&word.as_str()) {
+                Some((ordinal(words), next))
+            } else {
+                // "1. Süt": a number alone is no sentence.
+                (opens && !word.is_empty()).then(|| (format!("{words},"), next))
+            };
         }
+        _ => {}
     }
-    let mut words = digits(&whole);
-    if chars.get(end) == Some(&',') && digit_at(end + 1) {
-        let n = run_of(chars, end + 1);
-        words = format!(
-            "{words} virgül {}",
-            fraction(&text_of(chars, end + 1, end + 1 + n))
-        );
-        end += 1 + n;
+    let word = text_of(chars, next, word_end(chars, next));
+    if ENDINGS.contains(&flat(&word).as_str()) {
+        Some((ordinal(words), next))
+    } else if word.starts_with(char::is_lowercase) || NUMBERED.contains(&word.as_str()) {
+        // 3.sınıf
+        Some((ordinal(words) + " ", next))
+    } else {
+        None
     }
-    (words, end)
+}
+
+/// What is written on a number at `at`: a unit in words, an ending as it is, anything else apart.
+fn stuck(chars: &[char], at: usize) -> (String, usize) {
+    let end = word_end(chars, at);
+    let word = text_of(chars, at, end);
+    if ENDINGS.contains(&flat(&word).as_str()) {
+        return (word, end);
+    }
+    let unit = UNITS.iter().chain(&WORDS).find(|(short, _)| *short == word);
+    (format!(" {}", unit.map_or(word.as_str(), |u| u.1)), end)
 }
 
 /// Spells out numbers, dates, times, percentages and known words, as `tr_norm.normalize` does.
@@ -285,11 +487,29 @@ pub fn normalize(text: &str) -> String {
             } else {
                 i
             };
-            let (words, mut end) = number(&chars, start);
+            let (words, mut end, whole) = number(&chars, start);
             if percent {
                 out.push_str("yüzde ");
             }
+            if whole && !percent && chars.get(end) == Some(&'.') {
+                let opens = out
+                    .trim_end()
+                    .chars()
+                    .last()
+                    .is_none_or(|c| matches!(c, '.' | '!' | '?' | '…'));
+                if let Some((words, next)) = dot(&chars, end, &words, opens) {
+                    out.push_str(&words);
+                    i = next;
+                    continue;
+                }
+            }
             out.push_str(&words);
+            if chars.get(end).is_some_and(|c| c.is_alphabetic()) {
+                let (words, next) = stuck(&chars, end);
+                out.push_str(&words);
+                i = next;
+                continue;
+            }
             // 9'da is "dokuzda": a spelled-out number takes its suffix without the apostrophe.
             if matches!(chars.get(end), Some('\'' | '’'))
                 && chars.get(end + 1).is_some_and(|c| c.is_alphabetic())
@@ -351,9 +571,76 @@ pub fn sentences(text: &str) -> Vec<String> {
     out
 }
 
+/// The number a list's line begins with and where the line's text starts, behind any markup.
+fn item(line: &str) -> Option<(u32, usize)> {
+    let marks = |c: char| c.is_whitespace() || "*_#>-•".contains(c);
+    let text = line.trim_start_matches(marks);
+    let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let digits = &text[..text.len() - rest.len()];
+    let body = rest.strip_prefix(['.', ')'])?;
+    let inner = body.trim_start_matches(marks);
+    let apart = body[..body.len() - inner.len()].contains(char::is_whitespace);
+    let number = digits.parse().ok()?;
+    (digits.len() <= 2 && apart && !inner.is_empty()).then_some((number, line.len() - inner.len()))
+}
+
+/// Whether `line` closes with a mark a voice pauses at.
+fn closed(line: &str) -> bool {
+    line.trim_end_matches(|c: char| c.is_whitespace() || "*_`\")”’".contains(c))
+        .ends_with(['.', '!', '?', '…', ':', ';', ','])
+}
+
+/// Makes a sentence of each line of a numbered list: "1. Süt" is "1, süt." Lines are lost later on.
+fn listed(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let items: Vec<Option<(u32, usize)>> = lines.iter().map(|line| item(line)).collect();
+    let numbers: Vec<u32> = items.iter().flatten().map(|(n, _)| *n).collect();
+    let listed = |line: &str, (n, from): (u32, usize)| {
+        let body = &line[from..];
+        let word: String = body.chars().take_while(|c| is_word(*c)).collect();
+        let run = numbers.contains(&(n + 1)) || n > 0 && numbers.contains(&(n - 1));
+        // "2. Dünya Savaşı" and "3. katta" are ordinals, unless they stand in a list of short lines.
+        (run && !closed(line))
+            || !(word.starts_with(char::is_lowercase) || NUMBERED.contains(&word.as_str()))
+    };
+    let mut out = String::with_capacity(text.len() + 2 * lines.len());
+    for (line, item) in lines.iter().zip(&items) {
+        match item.filter(|item| listed(line, *item)) {
+            Some((n, from)) => {
+                if !out.trim_end().is_empty() && !closed(&out) {
+                    out.push('.');
+                }
+                out.push_str(&format!("\n{n}, {}", small_start(&line[from..])));
+                if !closed(line) {
+                    out.push('.');
+                }
+            }
+            None => {
+                out.push('\n');
+                out.push_str(line);
+            }
+        }
+    }
+    out
+}
+
+/// `text` going on after a comma: its first word small, unless it is a name read by [`WORDS`],
+/// an abbreviation or a single letter.
+fn small_start(text: &str) -> String {
+    let word: String = text.chars().take_while(|c| is_word(*c)).collect();
+    let mut rest = text.chars();
+    let known = WORDS.iter().chain(&SHORT).any(|(short, _)| *short == word);
+    match rest.next() {
+        Some(first) if !known && word.chars().nth(1).is_some_and(char::is_lowercase) => {
+            tr_lower(&first.to_string()) + rest.as_str()
+        }
+        _ => text.to_owned(),
+    }
+}
+
 /// Everything a voice is given for `text`, sentence by sentence.
 pub fn prepare(text: &str) -> Vec<String> {
-    sentences(&normalize(&sanitize(text)))
+    sentences(&normalize(&sanitize(&listed(text))))
 }
 
 /// What Pocket reads, the way the `pocket_tts_turkish` frontend prepares it: no apostrophes, a
@@ -417,6 +704,144 @@ mod tests {
         assert_eq!(normalize("saat 9:00"), "saat dokuz");
         assert_eq!(normalize("mp3 çal"), "mp3 çal");
         assert_eq!(normalize("ışık %40"), "ışık yüzde kırk");
+    }
+
+    #[test]
+    fn a_dot_after_a_number_makes_it_an_ordinal() {
+        for (text, read) in [
+            (
+                "2. Dünya Savaşı uzun sürdü.",
+                "İkinci Dünya Savaşı uzun sürdü.",
+            ),
+            (
+                "Osmanlı 15. yüzyılda büyüdü.",
+                "Osmanlı on beşinci yüzyılda büyüdü.",
+            ),
+            ("Toplantın 3. katta.", "Toplantın üçüncü katta."),
+            ("Yarışta 3.sü oldun.", "Yarışta üçüncüsü oldun."),
+            ("Yarışta 2.'si oldun.", "Yarışta ikincisi oldun."),
+            ("Yarışta 1.liği aldın.", "Yarışta birinciliği aldın."),
+            ("4.sınıf, 3.yıl", "Dördüncü sınıf, üçüncü yıl"),
+            ("1., 2. ve 6. sıra", "Birinci, ikinci ve altıncı sıra"),
+            ("2-3. sınıf", "İki-üçüncü sınıf"),
+            ("Bu 1.000. gün.", "Bu bininci gün."),
+            ("Bu 100. gün.", "Bu yüzüncü gün."),
+        ] {
+            assert_eq!(prepare(text), [read]);
+        }
+        // Each word a number can end with.
+        for (n, read) in [
+            (7, "yedinci"),
+            (8, "sekizinci"),
+            (9, "dokuzuncu"),
+            (10, "onuncu"),
+            (20, "yirminci"),
+            (30, "otuzuncu"),
+            (40, "kırkıncı"),
+            (50, "ellinci"),
+            (60, "altmışıncı"),
+            (70, "yetmişinci"),
+            (80, "sekseninci"),
+            (90, "doksanıncı"),
+            (0, "sıfırıncı"),
+            (1_000_000, "bir milyonuncu"),
+        ] {
+            assert_eq!(ordinal(&num(n)), read);
+        }
+    }
+
+    #[test]
+    fn a_number_that_ends_a_sentence_still_ends_it() {
+        assert_eq!(
+            prepare("Saat 14. Sonra gel."),
+            ["Saat on dört.", "Sonra gel."]
+        );
+        assert_eq!(prepare("Sonuç 42. Başka?"), ["Sonuç kırk iki.", "Başka?"]);
+        assert_eq!(prepare("Sonuç: 42. Başka?"), ["Sonuç: kırk iki.", "Başka?"]);
+        assert_eq!(prepare("Yıl 1990."), ["Yıl bin dokuz yüz doksan."]);
+        assert_eq!(prepare("Işık %40. sonra"), ["Işık yüzde kırk.", "sonra"]);
+    }
+
+    #[test]
+    fn dotted_numbers_are_times_decimals_or_thousands() {
+        for (text, read) in [
+            ("Saat 14.30'da", "Saat on dört otuzda"),
+            ("Toplantı 14.30'da", "Toplantı on dört otuzda"),
+            ("Buluşma saat 18.30.", "Buluşma saat on sekiz otuz."),
+            ("saat 09.05", "saat dokuz beş"),
+            ("sabah 9.30", "sabah dokuz otuz"),
+            ("saat 14.30-16.00 arası", "saat on dört otuz-on altı arası"),
+            ("1.75 metre", "Bir virgül yetmiş beş metre"),
+            ("Boyu 1.75'e çıktı", "Boyu bir virgül yetmiş beşe çıktı"),
+            ("yaklaşık 3.5 kilo", "yaklaşık üç virgül beş kilo"),
+            ("yaklaşık 9.30 kilo", "yaklaşık dokuz virgül otuz kilo"),
+            ("0.125", "Sıfır virgül yüz yirmi beş"),
+            ("1.250.000 kişi", "Bir milyon iki yüz elli bin kişi"),
+            ("1.250,50 lira", "Bin iki yüz elli virgül elli lira"),
+            ("sürüm 1.0.3", "sürüm bir nokta sıfır nokta üç"),
+        ] {
+            assert_eq!(normalize(text), read);
+        }
+    }
+
+    #[test]
+    fn what_is_written_on_a_number_is_read_after_it() {
+        for (text, read) in [
+            ("16GB", "On altı gigabayt"),
+            ("16GB'lık kart", "On altı gigabayt'lık kart"),
+            ("yol 5km", "yol beş kilometre"),
+            ("9da gel", "Dokuzda gel"),
+            ("saat 3te", "saat üçte"),
+            ("4K ekran", "Dört K ekran"),
+            ("mp3 çal", "mp3 çal"),
+        ] {
+            assert_eq!(normalize(text), read);
+        }
+    }
+
+    #[test]
+    fn leading_zeros_are_not_lost() {
+        assert_eq!(normalize("0532"), "Sıfır beş üç iki");
+        assert_eq!(normalize("kod 007"), "kod sıfır sıfır yedi");
+        assert_eq!(normalize("05.02.2026"), "Beş Şubat iki bin yirmi altı");
+        assert_eq!(normalize("saat 09:00"), "saat dokuz");
+        assert_eq!(normalize("0,5"), "Sıfır virgül beş");
+    }
+
+    #[test]
+    fn a_numbered_list_is_read_line_by_line() {
+        assert_eq!(prepare("1. Süt"), ["Bir, süt."]);
+        assert_eq!(prepare("3. Ocağı kapat."), ["Üç, ocağı kapat."]);
+        assert_eq!(
+            prepare("Alışveriş listen:\n1. **Süt**\n2. ekmek\n3) İki yumurta\n\nHepsi bu"),
+            [
+                "Alışveriş listen: bir, süt.",
+                "iki, ekmek.",
+                "üç, iki yumurta.",
+                "Hepsi bu"
+            ]
+        );
+        assert_eq!(
+            prepare("Uygulamalar\n**1. Spotify**\n2. Nyx"),
+            ["Uygulamalar.", "bir, Spotifay.", "iki, Niks."]
+        );
+        assert_eq!(
+            prepare("1. Murat\n2. Mehmet"),
+            ["Bir, murat.", "iki, mehmet."]
+        );
+        // Lines that only begin with an ordinal are no list.
+        assert_eq!(
+            prepare("1. katta market var.\n2. katta kafe var."),
+            ["Birinci katta market var.", "ikinci katta kafe var."]
+        );
+        assert_eq!(prepare("2. Dünya Savaşı"), ["İkinci Dünya Savaşı"]);
+        assert_eq!(
+            prepare("1. Dünya Savaşı 1914'te başladı.\n2. Dünya Savaşı 1939'da."),
+            [
+                "Birinci Dünya Savaşı bin dokuz yüz on dörtte başladı.",
+                "ikinci Dünya Savaşı bin dokuz yüz otuz dokuzda."
+            ]
+        );
     }
 
     #[test]
