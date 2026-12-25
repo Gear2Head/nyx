@@ -41,6 +41,8 @@ pub enum Reason {
     Helper,
     /// Nyx knows what it is and has no way to do it.
     Unable,
+    /// It was begun and did not work.
+    Failed,
     /// No rule and no model knew it. Also what a newer version may have written.
     #[default]
     #[serde(other)]
@@ -54,6 +56,7 @@ impl Reason {
             Reason::When => "O zamana kurulamadı",
             Reason::Helper => "Model ya da bulut yoktu",
             Reason::Unable => "Bunu yapacak yolu yok",
+            Reason::Failed => "Denedi, olmadı",
         }
     }
 }
@@ -200,13 +203,27 @@ fn load(path: &Path) -> io::Result<Option<Kept>> {
     if size <= MAX_FILE
         && let Ok(mut kept) = serde_json::from_slice::<Kept>(&fs::read(path)?)
     {
+        let read = kept.clone();
         bound(&mut kept, commands_log::now());
+        // What is too old leaves the disk as well; if not now, then with the next change.
+        if kept != read {
+            let _ = write(path, &kept);
+        }
         return Ok(Some(kept));
     }
+    fs::rename(path, set_aside(path))?;
+    Ok(None)
+}
+
+/// Where a broken file goes.
+fn set_aside(path: &Path) -> PathBuf {
     let mut bad = path.to_owned().into_os_string();
     bad.push(".bad");
-    fs::rename(path, bad)?;
-    Ok(None)
+    bad.into()
+}
+
+fn write(path: &Path, kept: &Kept) -> io::Result<()> {
+    lantern_core::store::write_atomic(path, &serde_json::to_vec_pretty(kept)?)
 }
 
 /// Whether `text` is one line of a size kept here.
@@ -224,7 +241,11 @@ fn bound(kept: &mut Kept, now: u64) {
     kept.requests.truncate(MAX_REQUESTS);
     kept.cases
         .retain(|c| [&c.heard, &c.meant].iter().all(|t| plain(t) && !private(t)));
-    kept.cases.truncate(MAX_CASES);
+    while kept.cases.len() > MAX_CASES {
+        // What the user agreed to is in use, and the log keeps the others itself.
+        let last = kept.cases.iter().rposition(|case| !case.accepted);
+        kept.cases.remove(last.unwrap_or(kept.cases.len() - 1));
+    }
     kept.dropped.retain(|(a, b)| plain(a) && plain(b));
     kept.dropped.truncate(MAX_DROPPED);
 }
@@ -238,11 +259,9 @@ fn change(edit: impl FnOnce(&mut Kept)) -> Result<(), String> {
     })?;
     edit(&mut kept);
     bound(&mut kept, commands_log::now());
-    let write = || {
-        let bytes = serde_json::to_vec_pretty(&kept)?;
-        lantern_core::store::write_atomic(&file()?, &bytes)
-    };
-    write().map_err(|e: io::Error| format!("İstek defteri kaydedilemedi: {e}"))?;
+    file()
+        .and_then(|path| write(&path, &kept))
+        .map_err(|e| format!("İstek defteri kaydedilemedi: {e}"))?;
     with(|s| s.kept = kept);
     Ok(())
 }
@@ -265,7 +284,14 @@ use tests::file;
 /// Whether `text` must not be kept here: a password or a code, Kübra's, or somebody's health, money
 /// or private life.
 pub fn private(text: &str) -> bool {
-    nyx_memory::looks_secret(text)
+    // "Kapı kodunu dört sekiz yap": a code said in words looks like none.
+    let code = nyx_intent::normalize(text).split_whitespace().any(|word| {
+        ["kod", "şifre", "parola", "sifre", "pini", "token"]
+            .iter()
+            .any(|code| word.starts_with(code))
+            || word == "pin"
+    });
+    code || nyx_memory::looks_secret(text)
         || crate::kubra::named(text)
         || nyx_talk::touchy(text)
         || nyx_talk::secret(text)
@@ -305,9 +331,15 @@ fn forget(text: &str) {
     told(change(|kept| kept.requests.retain(|r| r.text != text)));
 }
 
-/// Forgets every request, and what was found from them.
+/// Forgets every request, also those of a broken file set aside, and what was found from them.
 fn forget_all() {
-    let done = change(|kept| kept.requests.clear());
+    let done = change(|kept| kept.requests.clear()).and_then(|()| {
+        let gone = file().and_then(|path| match fs::remove_file(set_aside(&path)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            done => done,
+        });
+        gone.map_err(|e| format!("Bozuk eski defter silinemedi: {e}"))
+    });
     if done.is_ok() {
         drop_look();
     }
@@ -378,12 +410,15 @@ pub fn log_deleted() {
 /// What the user agreed `key`, the normalised words heard, stands for. Looked at again each time,
 /// as the rules, the scenes and the routines may have changed since.
 pub fn learned(heard: &str) -> Option<String> {
-    let meant = with(|s| {
+    let case = with(|s| {
         let mut cases = s.kept.cases.iter();
-        let case = cases.find(|case| case.accepted && key(&case.heard) == heard)?;
-        Some(case.meant.clone())
+        cases
+            .find(|case| case.accepted && key(&case.heard) == heard)
+            .cloned()
     })?;
-    voice::tame(&meant).is_some().then_some(meant)
+    may_stand(&case.heard, &case.meant)
+        .is_ok()
+        .then_some(case.meant)
 }
 
 /// How `case` goes with the rules as they are. Nothing of it runs.
@@ -542,29 +577,36 @@ pub fn found(look: u64, result: Result<Vec<hunt::Found>, String>) {
     crate::shell::ledger_changed();
 }
 
-/// Why `heard` must not be taken for `meant` from now on. A sentence that means something already
-/// keeps it, one that says no or tells something is no order, and only what is on the short list of
-/// [`voice::tame`] may come of it.
+/// Why `heard` must not become a correction to `meant`: as [`may_stand`], or it has one.
 fn may_mean(heard: &str, meant: &str) -> Result<(), &'static str> {
-    const RISKY: &str = "Bunu öğrenmedim: öneri artık güvenli bir komut değil.";
-    const NAMED: &str = "Bunu öğrenmedim: duyulan cümle bir komut ya da günlük bir söz.";
+    if private(heard) || private(meant) {
+        return Err(RISKY);
+    }
+    if commands_log::taken_for(heard).is_some() {
+        return Err(NAMED);
+    }
+    may_stand(heard, meant)
+}
+
+const RISKY: &str = "Bunu öğrenmedim: öneri artık güvenli bir komut değil.";
+const NAMED: &str = "Bunu öğrenmedim: duyulan cümle bir komut ya da günlük bir söz.";
+
+/// Why `heard` must not be taken for `meant`, asked at every use, as the file may have been changed
+/// and a scene or a routine made since. A sentence that means something already keeps it, one that says no or tells something is no order, and only what is on the short list of
+/// [`voice::tame`] may come of it.
+fn may_stand(heard: &str, meant: &str) -> Result<(), &'static str> {
     let Some(action) = voice::tame(meant) else {
         return Err(RISKY);
     };
-    if commands_log::correction(heard, meant).is_none() || private(heard) || private(meant) {
-        return Err(RISKY);
-    }
-    if guess::TABLE.forbids(heard)
+    if commands_log::correction(heard, meant).is_none()
+        || guess::TABLE.forbids(heard)
         || guess::forbidden(heard, &action)
         || crate::when::refuses(heard, &action).is_some()
         || nyx_talk::states(heard)
     {
         return Err(RISKY);
     }
-    if commands_log::taken_for(heard).is_some()
-        || voice::understood(heard).is_some()
-        || !voice::routines::nameable(heard)
-    {
+    if voice::understood(heard).is_some() || !voice::routines::nameable(heard) {
         return Err(NAMED);
     }
     Ok(())
@@ -630,7 +672,8 @@ pub fn fill(page: &Requests<'_>) {
     let now = commands_log::now();
     with(|s| {
         page.set_on(s.on);
-        page.set_note(s.note.as_str().into());
+        let unread = s.unread.as_deref().unwrap_or_default();
+        page.set_note(if s.note.is_empty() { unread } else { &s.note }.into());
         page.set_unread(s.unread.is_some());
         // Those that got too old while the page was away are not shown either.
         let requests: Vec<RequestRow> = s
@@ -703,8 +746,13 @@ pub(crate) mod tests {
         dir
     }
 
+    /// A name and what brings it about, which gives the folder it is kept in.
+    #[cfg(feature = "fake-light")]
+    type Shown = (&'static str, fn() -> PathBuf);
+
     /// What the page can look like, each with what brings it about.
-    pub(crate) const STATES: [(&str, fn() -> PathBuf); 3] = [
+    #[cfg(feature = "fake-light")]
+    pub(crate) const STATES: [Shown; 3] = [
         ("bos", || fresh("bos")),
         ("dolu", || {
             let dir = fresh("dolu");
@@ -794,6 +842,10 @@ pub(crate) mod tests {
             "şifrem kedi1234 bunu yaz",
             "wifi parolası 12345678",
             "doğrulama kodu 482913",
+            "kapı kodunu dört sekiz iki bir yap",
+            "pin 48 21",
+            "500 liraya bilet al",
+            "tansiyonumu ölçer misin",
             "sk-abcdefghijklmnopqrstuvwx1234567890 anahtarını kaydet",
             "kübra bilgisayarı kapat",
             "doktora randevu al",
@@ -870,6 +922,18 @@ pub(crate) mod tests {
         assert_eq!(kept.requests[2].text, "perde 1 aç");
         assert_eq!(kept.dropped.len(), MAX_DROPPED);
         assert_eq!(kept.cases.len(), MAX_CASES);
+        // An accepted one outlives newer corrections.
+        kept.cases[MAX_CASES - 1].accepted = true;
+        let agreed = kept.cases[MAX_CASES - 1].clone();
+        let newer = Case {
+            heard: "yeni".into(),
+            accepted: false,
+            ..agreed.clone()
+        };
+        kept.cases.insert(0, newer);
+        bound(&mut kept, now);
+        assert_eq!(kept.cases.len(), MAX_CASES);
+        assert_eq!(kept.cases.last(), Some(&agreed));
     }
 
     #[test]
@@ -895,6 +959,42 @@ pub(crate) mod tests {
         assert_eq!(kept(), []);
         assert!(with(|s| s.note.contains("okunamadı")));
         assert!(path.is_dir());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_is_deleted_or_too_old_leaves_the_disk() {
+        let dir = fresh("disk");
+        let path = dir.join("requests.json");
+        let old = r#"{"requests":[{"text":"çok eski istek","time":1,"times":3}]}"#;
+        fs::write(&path, old).unwrap();
+        start(true);
+        assert_eq!(kept(), []);
+        assert!(!fs::read_to_string(&path).unwrap().contains("eski"));
+        fs::write(&path, "{ perdeleri aç").unwrap();
+        start(true);
+        let bad = dir.join("requests.json.bad");
+        assert!(bad.exists());
+        forget_all();
+        assert!(!bad.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_changed_file_cannot_take_a_meaning_away() {
+        let dir = fresh("tampered");
+        for heard in ["dur", "hayır", "ışığı kapatma", "saat kaç", "tekrar et"] {
+            told(change(|kept| keep_case(kept, heard, "müziği çal", true)));
+            assert_eq!(commands_log::taken_for(heard), None, "{heard}");
+        }
+        // A routine of that name made since.
+        told(change(|kept| {
+            keep_case(kept, "film zamanı", "ışığı kapat", true);
+        }));
+        assert!(commands_log::taken_for("film zamanı").is_some());
+        voice::routines::tests::fresh(&[("film zamanı", "sesi kıs")]);
+        assert_eq!(commands_log::taken_for("film zamanı"), None);
+        voice::routines::set(Vec::new());
         fs::remove_dir_all(dir).unwrap();
     }
 

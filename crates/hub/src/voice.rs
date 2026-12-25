@@ -378,6 +378,11 @@ struct Speech {
     /// The latest sentence, when it was typed or said by name by nobody unknown: only that goes into
     /// the [`ledger`], once.
     called: Option<String>,
+    /// The ticket when they came: only a command begun since is theirs.
+    called_at: u64,
+    /// The latest words came from a listen open to the room, though what they go on with was said
+    /// by name; see [`pause`].
+    overheard: bool,
     /// The last step and the listen after it.
     more: more::More,
     /// She waits a moment longer for what the user has yet to say.
@@ -1202,6 +1207,7 @@ fn heard(generation: u64, event: Event) {
             if by == Trigger::Listen && more::listening() {
                 return more::heard(&text);
             }
+            with(|s| s.overheard = by == Trigger::Listen);
             let Some((text, also, by)) = pause::held(text, also, by) else {
                 return;
             };
@@ -1912,6 +1918,7 @@ fn read(ask: document::Ask, text: &str) {
 fn look(ask: selected::Ask, text: &str) {
     if ask.unknown() {
         outdate();
+        unmet(text, NO_LANGUAGE);
         return show(NyxState::Error, NO_LANGUAGE, true);
     }
     let (ticket, cannot) = with(|s| {
@@ -2270,6 +2277,7 @@ pub(crate) fn talked(ticket: u64, said: Said) {
             if let Some(error) = error {
                 noted(format!("Dosya: {error}"));
             }
+            unmet(&text, &line);
             show(NyxState::Error, &line, true);
         }
         Said::Which(choice) => ask_choice(choice),
@@ -2906,27 +2914,33 @@ fn missed(text: &str, why: &str) {
 fn called(text: &str, by: Trigger, chat: bool) {
     let known = with(|s| s.typed)
         || match by {
-            Trigger::Wake => true,
-            Trigger::Hotkey => !crate::identity::active(),
+            Trigger::Wake => !with(|s| s.overheard),
+            Trigger::Hotkey => !with(|s| s.overheard) && !crate::identity::active(),
             Trigger::Listen => false,
         };
-    with(|s| s.called = (known && !chat).then(|| text.to_owned()));
+    with(|s| {
+        s.called = (known && !chat).then(|| text.to_owned());
+        s.called_at = s.ticket;
+    });
 }
 
 /// Has the [`ledger`] keep that `text` came to nothing, for the reason the line `why` gives. A quiet
 /// drop (an empty one) was most likely talk to somebody else, unless it orders or asks something.
 fn unmet(text: &str, why: &str) {
     use ledger::Reason;
-    let text = commands_log::as_heard(text);
-    let said = with(|s| {
-        // With the answer to her question behind it, it is still the same request.
-        let same = |called: &mut String| {
-            text.strip_prefix(called.as_str())
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
-        };
-        s.called.take_if(same)
-    });
-    let Some(said) = said else { return };
+    let Some(said) = with(|s| s.called.clone()) else {
+        return;
+    };
+    // With the answer to her question behind it, it is still the same request, and so it is as what
+    // it was taken for.
+    let same = |request: &str| {
+        text.strip_prefix(request)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    };
+    if !same(&said) && !commands_log::taken_for(&said).is_some_and(|taken| same(&taken)) {
+        return;
+    }
+    with(|s| s.called = None);
     if why.is_empty() && !talk::ordered(&said) && !nyx_talk::meant(&said) {
         return;
     }
@@ -2938,6 +2952,17 @@ fn unmet(text: &str, why: &str) {
         _ => Reason::Unable,
     };
     ledger::unmet(&said, reason);
+}
+
+/// Has the [`ledger`] keep the request the command of `ticket` was for, unless it `worked`.
+fn tried(ticket: u64, worked: bool) {
+    let said = with(|s| {
+        let theirs = s.ticket == ticket && s.called_at < ticket;
+        s.called.take_if(|_| theirs)
+    });
+    if let Some(said) = said.filter(|_| !worked) {
+        ledger::unmet(&said, ledger::Reason::Failed);
+    }
 }
 
 /// What `text` would bring with the rules as they are: a routine, a command with what it names, or
@@ -4221,6 +4246,7 @@ pub(crate) fn act(action: Action, reply: String) {
     // One that never started has no answer to wait for.
     if outcome != Outcome::Running {
         log_bluetooth(ticket, false);
+        tried(ticket, !matches!(outcome, Outcome::Failed(_)));
     }
     match outcome {
         Outcome::Done(reply) => ended(ticket, Ok(reply)),
@@ -4329,6 +4355,7 @@ pub fn finish(ticket: u64, result: Result<String, String>) {
         };
     }
     log_bluetooth(ticket, result.as_deref() == Ok(command::BLUETOOTH_WARNING));
+    tried(ticket, result.is_ok());
     if with(|s| s.ticket) == ticket
         && let Some(choice) = paths::choice(ticket)
     {
@@ -5305,10 +5332,34 @@ pub(crate) mod tests {
         called("perdeleri aç", Trigger::Wake, false);
         failed("perdeleri aç salondakini", GIVE_UP);
         assert_eq!(kept()[0], ("perdeleri aç".into(), Reason::Unclear, 1));
+        // Also when it was taken for a correction.
+        commands_log::teach(&[("perdeyi", "perdeleri kapat")]);
+        called("perdeyi", Trigger::Wake, false);
+        failed("perdeleri kapat salondakini", GIVE_UP);
+        assert_eq!(kept()[0].0, "perdeyi");
+        commands_log::set_on(false);
+        // What the room said after "Nyx, bir saniye".
+        with(|s| s.overheard = true);
+        called("perdeleri aç", Trigger::Wake, false);
+        assert_eq!(with(|s| s.called.take()), None);
+        with(|s| s.overheard = false);
+        // A command that was begun and failed is one too, but not an older one's failure.
+        called("müziği aç", Trigger::Wake, false);
+        let old = with(|s| s.ticket);
+        finish(old, Err("Olmadı.".into()));
+        assert_ne!(kept()[0].0, "müziği aç");
+        with(|s| s.ticket += 1);
+        finish(old + 1, Err("Olmadı.".into()));
+        assert_eq!(kept()[0], ("müziği aç".into(), Reason::Failed, 1));
+        called("sesi aç", Trigger::Wake, false);
+        with(|s| s.ticket += 1);
+        finish(old + 2, Ok("Tamam.".into()));
+        assert_eq!(with(|s| s.called.take()), None);
+        assert_eq!(kept()[0].0, "müziği aç");
         // Another sentence is not hers.
         called("perdeleri aç", Trigger::Wake, false);
         missed("perdeleri açık", GIVE_UP);
-        assert_eq!(kept()[0].2, 1);
+        assert_eq!(kept()[2], ("perdeleri aç".into(), Reason::Unclear, 1));
         reset();
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -445,11 +445,13 @@ fn sensitive(word: &str) -> bool {
 /// for what is written down, where a word too many only leaves a line out.
 pub fn touchy(text: &str) -> bool {
     const STARTS: &[&str] = &[
-        "doktor", "psikolog", "ilaç", "ilac", "ağrı", "reçete", "fatura", "ödeme", "iban",
+        "doktor", "psikolog", "ilaç", "ilac", "ağrı", "reçete", "fatura", "ödeme", "iban", "lira",
+        "dolar", "euro", "kira", "vergi", "borsa", "bakiye", "havale", "tansiyon", "nabız", "nabz",
+        "tahlil", "muayene", "eczane", "migren", "diyabet", "alerji",
     ];
     const WHOLE: &[&str] = &[
-        "para", "parası", "param", "paramı", "parayı", "paraya", "öde", "ödedim", "lira", "tl",
-        "dolar", "euro",
+        "para", "parası", "param", "paramı", "parayı", "paraya", "paranın", "parayla", "paralar",
+        "paramız", "öde", "ödedim", "tl", "eft",
     ];
     normalize(text).split_whitespace().any(|word| {
         sensitive(word) || begins(word, MONEY) || begins(word, STARTS) || WHOLE.contains(&word)
@@ -824,6 +826,8 @@ mod tests {
             "Maaşım yattı mı",
             "kredi kartı borcunu göster",
             "100 dolar kaç lira",
+            "500 liraya bilet al",
+            "tansiyonumu ölç",
             "PARAYI gönder",
             "IBAN'ımı oku",
         ] {
