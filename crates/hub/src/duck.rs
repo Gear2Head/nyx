@@ -653,10 +653,16 @@ pub(crate) mod tests {
         }
     }
 
-    /// Runs the thread's loop over `jobs`, which hang up after a while, and answers how it left all.
-    fn served(name: &str, longest: Duration, jobs: Vec<Job>) -> Vec<(String, Option<f32>)> {
+    /// Runs the thread's loop over `jobs`, each sent once `apart` more levels were set than before
+    /// the last, then hangs up; answers how it left all.
+    fn served(
+        name: &str,
+        longest: Duration,
+        apart: usize,
+        jobs: Vec<Job>,
+    ) -> Vec<(String, Option<f32>)> {
         #[derive(Clone)]
-        struct Shared(std::rc::Rc<RefCell<Fake>>);
+        struct Shared(std::rc::Rc<RefCell<Fake>>, Arc<AtomicU32>);
         impl Sessions for Shared {
             fn list(&mut self) -> Result<Vec<Session>, String> {
                 self.0.borrow_mut().list()
@@ -668,18 +674,26 @@ pub(crate) mod tests {
                 self.0.borrow().level(id)
             }
             fn set(&mut self, id: &str, to: Option<f32>, mute: Option<bool>) -> Result<(), String> {
-                self.0.borrow_mut().set(id, to, mute)
+                let set = self.0.borrow_mut().set(id, to, mute);
+                self.1.fetch_add(1, Ordering::SeqCst);
+                set
             }
         }
         let folder = Folder::new(name);
-        let audio = Shared(std::rc::Rc::new(RefCell::new(Fake::of(vec![plays(
-            "a", "vlc", 100,
-        )]))));
+        let sets = Arc::new(AtomicU32::new(0));
+        let fake = Fake::of(vec![plays("a", "vlc", 100)]);
+        let audio = Shared(std::rc::Rc::new(RefCell::new(fake)), sets.clone());
         let (tx, rx) = channel();
         let sends = thread::spawn(move || {
-            for job in jobs {
+            for (i, job) in jobs.into_iter().enumerate() {
+                // Bounded: a level never set fails the count, it does not hang.
+                for _ in 0..500 {
+                    if sets.load(Ordering::SeqCst) as usize >= i * apart {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
                 tx.send(job).unwrap();
-                thread::sleep(Duration::from_millis(150));
             }
         });
         serve(
@@ -698,20 +712,20 @@ pub(crate) mod tests {
     fn the_thread_brings_all_back_at_a_lost_end_an_order_and_its_own_end() {
         let long = Duration::from_secs(60);
         let listen = || Job::Listen(true);
-        assert_eq!(served("end", long, vec![listen()]).len(), 2 * STEPS);
+        assert_eq!(served("end", long, 0, vec![listen()]).len(), 2 * STEPS);
         assert_eq!(
-            served("again", long, vec![listen(), listen()]).len(),
+            served("again", long, 0, vec![listen(), listen()]).len(),
             2 * STEPS
         );
         // The first listen's end never came, so the second lowers anew.
         let short = Duration::from_millis(20);
         assert_eq!(
-            served("lost", short, vec![listen(), listen()]).len(),
+            served("lost", short, 2 * STEPS, vec![listen(), listen()]).len(),
             4 * STEPS
         );
         let (done, settled) = sync_channel(1);
         let jobs = vec![listen(), Job::Settle(done), listen()];
-        assert_eq!(served("settle", long, jobs).len(), 4 * STEPS);
+        assert_eq!(served("settle", long, 0, jobs).len(), 4 * STEPS);
         assert_eq!(settled.try_recv(), Ok(()));
     }
 
