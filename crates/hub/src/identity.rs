@@ -59,8 +59,10 @@ const RECOGNIZER: Artifact = Artifact {
 const GREETING: &str = "Hoş geldin, bugün ne yapıyoruz?";
 const UNSURE: &str = "Seni tanıyamadım, kodunu yaz.";
 /// The window says more than the voice does.
-const UNSURE_WINDOW: &str =
-    "Seni tanıyamadım, kodunu yaz. Sesin benzemezse kod yalnız basit komutları açar.";
+const UNSURE_WINDOW: &str = "Seni tanıyamadım, kodunu yaz. Sesini tanımadıkça kod yalnız ışık, ses \
+     ve müzik gibi basit komutları açar.";
+const OLD: &str = "Cümlen eskidi; koddan sonra yeniden söyle.";
+const TOO_OLD: &str = "Kod doğru ama cümlen eskidi; yeniden söyle.";
 const INTRUDER: &str = "Yetkisiz erişim. Adını ve gizli kodu yaz.";
 const WAITING: &str = "Önce kodu yaz.";
 const GUEST_ONLY: &str = "Misafir modunda yalnız ışık, müzik, ses, saat ve hava durumu var.";
@@ -69,6 +71,10 @@ const NEEDS_CODE: &str = "Önce gizli kodu gir.";
 const TYPED_FOR: Duration = Duration::from_secs(5 * 60);
 /// How long an unanswered question stands before the next sentence is judged anew.
 const PENDING_FOR: Duration = Duration::from_secs(5 * 60);
+/// How long the sentence the code is asked for waits for it.
+const HELD_FOR: Duration = Duration::from_secs(60);
+/// The longest one that waits, as the window shows it whole.
+const MAX_HELD: usize = 200;
 const RECORD_FOR: Duration = Duration::from_secs(30);
 const PICTURE_EVERY: Duration = Duration::from_millis(200);
 /// Pictures sealed and written together.
@@ -87,6 +93,38 @@ type Shared<T> = Arc<Mutex<Option<T>>>;
 
 fn lock<T>(shared: &Shared<T>) -> std::sync::MutexGuard<'_, Option<T>> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The sentence the code is asked for: typed in time, it runs once. Only here and in the window.
+struct Held {
+    text: String,
+    /// It was said to Kübra.
+    kubra: bool,
+    at: Instant,
+}
+
+impl Held {
+    fn new(text: &str) -> Option<Self> {
+        let text = text.trim();
+        (!text.is_empty() && text.chars().count() <= MAX_HELD).then(|| Self {
+            text: text.to_owned(),
+            kubra: voice::to_kubra(),
+            at: Instant::now(),
+        })
+    }
+
+    fn left(&self) -> Duration {
+        HELD_FOR.saturating_sub(self.at.elapsed())
+    }
+
+    fn line(&self) -> String {
+        format!(
+            "Seni tanıyamadım, kodunu yaz. {} saniye içinde yazarsan şu cümle bir kez çalışır: \
+             \"{}\". Sonra sesini tanımadıkça yalnız ışık, ses ve müzik gibi basit komutlar açık.",
+            self.left().as_millis().div_ceil(1000),
+            self.text
+        )
+    }
 }
 
 #[derive(Default)]
@@ -116,6 +154,7 @@ struct State {
     takes: Option<Vec<Vec<f32>>>,
     busy: bool,
     status: String,
+    held: Option<Held>,
     window: Option<IdentityWindow>,
     mode: i32,
     line: String,
@@ -357,6 +396,7 @@ pub(crate) fn admits(text: &str, answer: bool) -> bool {
     let cancel = voice::approving() && voice::cancels(text);
     if cancel || voice::stops(text) {
         discard();
+        let_go();
         voice::stop_said(if cancel { "iptal" } else { "dur" });
         return false;
     }
@@ -366,8 +406,11 @@ pub(crate) fn admits(text: &str, answer: bool) -> bool {
     if answer && verdict != Verdict::Owner && voice::overheard(text) {
         return false;
     }
+    // An answer means nothing without its question, and a voice unlike the owner's opens no more.
+    let held = || Held::new(text).filter(|_| verdict == Verdict::Unsure && !answer);
     match judge(verdict) {
         Admit::Owner { greet } => {
+            let_go();
             if greet {
                 welcomed();
             }
@@ -380,7 +423,7 @@ pub(crate) fn admits(text: &str, answer: bool) -> bool {
             }
             if !run_harmless(text) {
                 with(|s| s.session.challenge());
-                ask();
+                ask(held());
             }
         }
         Admit::Guest => {
@@ -388,7 +431,7 @@ pub(crate) fn admits(text: &str, answer: bool) -> bool {
                 voice::show(NyxState::Error, GUEST_ONLY, true);
             }
         }
-        Admit::AskCode => ask(),
+        Admit::AskCode => ask(held()),
         Admit::Intrude => intrude(),
         Admit::Refuse => refuse(),
     }
@@ -419,7 +462,7 @@ pub(crate) fn idle() {
             voice::show(NyxState::Happy, GREETING, true);
             voice::listen_after(GREETING);
         }
-        Admit::AskCode => ask(),
+        Admit::AskCode => ask(None),
         Admit::Intrude => intrude(),
         Admit::Refuse => refuse(),
         Admit::Owner { greet: false } | Admit::Grace | Admit::Guest => {}
@@ -490,8 +533,18 @@ fn forget_later() {
     FORGET.with(|t| {
         t.start(TimerMode::SingleShot, PENDING_FOR, || {
             with(|s| s.session.forget_pending());
+            let_go();
         });
     });
+}
+
+/// The held sentence will not run any more, and the open window no longer says so.
+pub(crate) fn let_go() {
+    let told = with(|s| s.held.take().is_some() && s.mode == 0);
+    if told {
+        with(|s| UNSURE_WINDOW.clone_into(&mut s.line));
+        fill();
+    }
 }
 
 /// Someone not known is here: what the typed code had opened closes again.
@@ -500,15 +553,24 @@ fn revoke() {
     PLAY.with(Timer::stop);
 }
 
-fn ask() {
+/// Asks for the code; `held` runs once it is typed.
+fn ask(held: Option<Held>) {
     revoke();
     forget_later();
     voice::show(NyxState::Error, UNSURE, true);
-    open(0, UNSURE_WINDOW);
+    let line = held
+        .as_ref()
+        .map_or_else(|| UNSURE_WINDOW.to_owned(), Held::line);
+    // What was being typed into an open window was for something else.
+    close();
+    if open(0, &line) {
+        with(|s| s.held = held);
+    }
 }
 
 fn intrude() {
     revoke();
+    with(|s| s.held = None);
     forget_later();
     voice::show(NyxState::Error, INTRUDER, true);
     // The camera records only with its sign on the screen.
@@ -643,6 +705,8 @@ fn unlocked() -> bool {
 
 fn submit(name: &str, code: &str) {
     let (mode, attempt) = with(|s| (s.mode, s.attempt));
+    // Whether this code answers the question the sentence is held for.
+    let asked = mode == 0 && with(|s| s.session.pending() == Some(Level::Guest));
     if mode == 1
         && !name.trim().is_empty()
         && let (Some(vault), Some(id)) = (vault(), attempt)
@@ -653,9 +717,19 @@ fn submit(name: &str, code: &str) {
         let _ = vault.set_meta(id, &meta);
     }
     if let Some(why) = enter(code) {
-        with(|s| s.line = why);
+        let waits = with(|s| s.held.take()).filter(|_| asked);
+        with(|s| {
+            s.line = match &waits {
+                None => why,
+                Some(held) if held.left().is_zero() => format!("{why} {OLD}"),
+                // What the next try will run stays in sight.
+                Some(held) => format!("{why} {}", held.line()),
+            };
+            s.held = waits.filter(|held| !held.left().is_zero());
+        });
         return fill();
     }
+    let held = with(|s| s.held.take()).filter(|_| asked);
     if mode == 2 {
         with(|s| s.line = list_line());
         return fill();
@@ -671,7 +745,11 @@ fn submit(name: &str, code: &str) {
     }
     close();
     welcomed();
-    voice::show(NyxState::Happy, GREETING, true);
+    match held {
+        Some(held) if !held.left().is_zero() => voice::resume(&held.text, held.kubra),
+        Some(_) => voice::show(NyxState::Error, TOO_OLD, true),
+        None => voice::show(NyxState::Happy, GREETING, true),
+    }
 }
 
 fn list_line() -> String {
@@ -736,6 +814,7 @@ fn hide_from_capture() {
 
 fn close() {
     PLAY.with(Timer::stop);
+    with(|s| s.held = None);
     if let Some(window) = with(|s| s.window.take()) {
         let _ = window.hide();
     }
@@ -893,7 +972,11 @@ pub(crate) fn bind(page: &Identity) {
         });
     });
     page.on_unlock(|code| {
-        let said = enter(&code).unwrap_or_else(|| "Kod doğru; 5 dakika açık.".into());
+        let said = enter(&code).unwrap_or_else(|| {
+            // This code was typed for the settings, not for the sentence.
+            let_go();
+            "Kod doğru; bu ayarlar 5 dakika açık.".into()
+        });
         say(&said);
     });
     page.on_download(download);
@@ -1242,6 +1325,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_stranger_neither_asks_lychnos_nor_has_a_process_stopped() {
+        voice::tests::reset();
+        gate::held();
+        // What `admits` runs for a voice it does not know.
+        for text in ["4321 numaralı süreci durdur", "hangi portlar kullanımda"] {
+            assert!(!run_harmless(text), "{text}");
+            assert!(!gate::held().contains(&"lychnos".to_owned()), "{text}");
+        }
+    }
+
+    #[test]
     fn a_cancelled_reminder_is_no_stop_word_and_dur_is_anybody_s() {
         voice::tests::reset();
         speaks(Verdict::Owner, false);
@@ -1255,6 +1349,287 @@ pub(crate) mod tests {
         for text in ["dur", "Yeter.", "iptal et"] {
             assert!(!admits(text, false), "{text}");
             assert!(!suspects(), "{text}");
+        }
+    }
+
+    #[cfg(feature = "fake-light")]
+    mod after_the_code {
+        use std::rc::Rc;
+
+        use slint::{
+            PlatformError,
+            platform::{
+                Platform, WindowAdapter,
+                software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+            },
+        };
+
+        use super::*;
+        use crate::command::Wireless;
+
+        /// Windows without a screen, for the one that asks the code.
+        struct Offscreen;
+
+        impl Platform for Offscreen {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+            }
+        }
+
+        const CODE: &str = "1234-abcd";
+        const WIFI: &str = "wifi'yi kapat";
+
+        /// Nobody has spoken yet, and the next sentences are said in `verdict`'s voice.
+        fn fresh(verdict: Verdict) {
+            // The second time on a thread it is there already.
+            let _ = slint::platform::set_platform(Box::new(Offscreen));
+            voice::tests::reset();
+            with(|s| {
+                s.session = Session::default();
+                s.held = None;
+                s.window = None;
+            });
+            speaks(verdict, false);
+            gate::ran();
+            voice::tests::shown();
+        }
+
+        fn wifi_off() -> [Action; 1] {
+            [Action::Radio(Wireless::Wifi, false)]
+        }
+
+        /// As if the sentence had been held for `time`.
+        fn age(time: Duration) {
+            with(|s| {
+                let held = s.held.as_mut().expect("a sentence is held");
+                held.at = held.at.checked_sub(time).unwrap();
+            });
+        }
+
+        #[test]
+        fn after_the_code_only_the_owner_s_own_voice_does_more_than_the_harmless() {
+            for (verdict, typed, harmless, more) in [
+                (Verdict::Owner, false, true, true),
+                (Verdict::Owner, true, true, true),
+                (Verdict::Unsure, false, false, false),
+                (Verdict::Unsure, true, true, false),
+                (Verdict::Unknown, false, false, false),
+                (Verdict::Unknown, true, true, false),
+                (Verdict::Stranger, false, false, false),
+                (Verdict::Stranger, true, false, false),
+            ] {
+                for (text, runs) in [("ışıkları aç", harmless), (WIFI, more)] {
+                    fresh(verdict);
+                    if typed {
+                        assert_eq!(enter(CODE), None);
+                    }
+                    voice::tests::hear(text);
+                    assert_eq!(
+                        gate::ran().len(),
+                        usize::from(runs),
+                        "{verdict:?} {typed} {text}"
+                    );
+                    assert_eq!(suspects(), !runs, "{verdict:?} {typed} {text}");
+                }
+            }
+        }
+
+        #[test]
+        fn the_sentence_the_code_was_asked_for_runs_once() {
+            // Outside the owner's time, and inside it.
+            for known in [false, true] {
+                fresh(Verdict::Unsure);
+                if known {
+                    assert_eq!(enter(CODE), None);
+                }
+                voice::tests::hear(WIFI);
+                assert_eq!(gate::ran(), []);
+                assert!(with(|s| s.line.contains(WIFI)), "it is shown what will run");
+                submit("", "yanlış");
+                assert_eq!(gate::ran(), [], "a wrong code runs nothing");
+                assert!(with(|s| s.line.contains(WIFI)), "and still shows it");
+                assert!(with(|s| s.held.is_some()));
+                submit("", CODE);
+                assert_eq!(gate::ran(), wifi_off());
+                assert!(!suspects());
+                submit("", CODE);
+                assert_eq!(gate::ran(), [], "only once");
+                // Neither it nor another runs on the same code.
+                for text in [WIFI, "youtube'u aç"] {
+                    voice::tests::hear(text);
+                    assert_eq!(gate::ran(), [], "{text}");
+                    assert!(suspects(), "{text}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_held_sentence_grows_old() {
+            fresh(Verdict::Unsure);
+            voice::tests::hear(WIFI);
+            age(HELD_FOR);
+            voice::tests::shown();
+            submit("", CODE);
+            assert_eq!(gate::ran(), []);
+            assert!(voice::tests::shown().contains(&TOO_OLD.to_owned()));
+            assert!(with(|s| s.held.is_none()));
+            // Nor does a wrong code promise it anew.
+            fresh(Verdict::Unsure);
+            voice::tests::hear(WIFI);
+            age(HELD_FOR);
+            submit("", "yanlış");
+            assert!(with(|s| s.line.ends_with(OLD) && s.held.is_none()));
+            submit("", CODE);
+            assert_eq!(gate::ran(), []);
+        }
+
+        #[test]
+        fn a_code_being_typed_for_something_else_runs_no_sentence() {
+            fresh(Verdict::Unsure);
+            show_attempts();
+            let before = with(|s| s.window.as_ref().unwrap().as_weak());
+            voice::tests::hear(WIFI);
+            assert!(before.upgrade().is_none(), "what was typed went with it");
+            assert!(with(|s| s.window.is_some() && s.held.is_some()));
+        }
+
+        #[test]
+        fn a_known_owner_s_voice_or_dur_over_hers_ends_it() {
+            for hush in [false, true] {
+                fresh(Verdict::Owner);
+                voice::tests::hear("saat kaç");
+                speaks(Verdict::Unsure, false);
+                voice::tests::hear(WIFI);
+                assert!(with(|s| s.held.is_some()));
+                if hush {
+                    voice::tests::hush_now();
+                } else {
+                    speaks(Verdict::Owner, false);
+                    voice::tests::hear("saat kaç");
+                }
+                gate::ran();
+                assert!(
+                    with(|s| s.held.is_none() && !s.line.contains(WIFI)),
+                    "{hush}"
+                );
+                submit("", CODE);
+                assert_eq!(gate::ran(), [], "{hush}");
+            }
+        }
+
+        #[test]
+        fn what_is_heard_meanwhile_never_takes_the_held_sentence_s_place() {
+            for verdict in [Verdict::Unsure, Verdict::Unknown] {
+                fresh(Verdict::Unsure);
+                voice::tests::hear(WIFI);
+                speaks(verdict, false);
+                voice::tests::hear("youtube'u aç");
+                submit("", CODE);
+                assert_eq!(gate::ran(), wifi_off(), "{verdict:?}");
+            }
+        }
+
+        #[test]
+        fn a_held_sentence_goes_with_its_question() {
+            let ends: [(&str, fn()); 6] = [
+                ("a stranger", || {
+                    speaks(Verdict::Stranger, false);
+                    voice::tests::hear("youtube'u aç");
+                }),
+                ("the owner", || {
+                    speaks(Verdict::Owner, false);
+                    voice::tests::hear("saat kaç");
+                }),
+                ("dur", || voice::tests::hear("dur")),
+                ("the window closed", close),
+                ("the code for the recordings", || {
+                    show_attempts();
+                }),
+                ("the code in the settings", || {
+                    assert_eq!(enter(CODE), None);
+                }),
+            ];
+            for (what, end) in ends {
+                fresh(Verdict::Unsure);
+                voice::tests::hear(WIFI);
+                assert!(with(|s| s.held.is_some()), "{what}");
+                end();
+                gate::ran();
+                submit("", CODE);
+                assert_eq!(gate::ran(), [], "{what}");
+            }
+        }
+
+        #[test]
+        fn a_voice_unlike_the_owner_s_has_no_sentence_held() {
+            for typed in [false, true] {
+                fresh(Verdict::Unknown);
+                if typed {
+                    assert_eq!(enter(CODE), None);
+                }
+                voice::tests::hear(WIFI);
+                assert!(suspects());
+                submit("", CODE);
+                assert_eq!(gate::ran(), [], "{typed}");
+            }
+        }
+
+        #[test]
+        fn an_answer_is_not_held_and_runs_only_the_harmless() {
+            for (text, meant, runs) in [
+                ("ışıkları aç", Action::Power(true), true),
+                (WIFI, Action::Radio(Wireless::Wifi, false), false),
+            ] {
+                fresh(Verdict::Unsure);
+                assert_eq!(enter(CODE), None);
+                voice::tests::asks_whether(text, meant);
+                voice::tests::answer("evet");
+                assert_eq!(gate::ran().len(), usize::from(runs), "{text}");
+                assert_eq!(suspects(), !runs, "{text}");
+                submit("", CODE);
+                assert_eq!(gate::ran(), [], "{text}");
+            }
+        }
+
+        #[test]
+        fn the_code_gives_an_unclear_voice_no_exam_and_no_routine() {
+            let (_exam, dir) = crate::exam::tests::under_way("unclear");
+            for text in ["geçti", "sınavı bitir"] {
+                fresh(Verdict::Unsure);
+                assert_eq!(enter(CODE), None);
+                voice::tests::hear(text);
+                assert!(suspects(), "{text}");
+                assert_eq!(crate::exam::tests::answered(), 0, "{text}");
+            }
+            let _ = std::fs::remove_dir_all(dir);
+            fresh(Verdict::Unsure);
+            assert_eq!(enter(CODE), None);
+            for text in [
+                "bundan sonra sinema deyince wifi'yi kapat",
+                "biraz daha",
+                "5 dakika sonra ışığı kapat",
+                "Işığı, bir saniye",
+            ] {
+                voice::tests::hear(text);
+                assert_eq!(gate::ran(), [], "{text}");
+                assert!(suspects(), "{text}");
+                with(|s| s.session.forget_pending());
+                close();
+            }
+        }
+
+        #[test]
+        fn a_sentence_for_kubra_is_held_for_her() {
+            fresh(Verdict::Unsure);
+            crate::kubra::enable_for_test(true);
+            voice::tests::hear_kubra(WIFI);
+            submit("", CODE);
+            assert_eq!(gate::ran(), [], "Nyx does not run what was said to Kübra");
+            // Her own gates still stand.
+            let shown = voice::tests::shown();
+            assert_eq!(shown.last().unwrap(), "Onay için dinamik adayı aç.");
+            crate::kubra::enable_for_test(false);
+            voice::tests::reset();
         }
     }
 }

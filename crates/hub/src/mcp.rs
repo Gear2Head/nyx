@@ -76,10 +76,11 @@ thread_local! {
 }
 
 struct Asking {
-    ticket: u64,
+    /// Whether what asks still wants the answer.
+    live: Box<dyn Fn() -> bool>,
     hold: Hold,
     /// Dropped unused, it is a no.
-    answer: SyncSender<bool>,
+    answer: Box<dyn FnOnce(bool)>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -588,20 +589,44 @@ fn answered(answers: &Receiver<bool>, limit: Duration, live: impl Fn() -> bool) 
 }
 
 fn open(ticket: u64, text: &str, answer: SyncSender<bool>) {
-    if !island::tool_sheet(text) {
-        return voice::show(
+    let shown = confirm(
+        text,
+        move || plan::live(ticket),
+        // Fails only when the task no longer waits.
+        move |yes| {
+            let _ = answer.try_send(yes);
+        },
+    );
+    if !shown {
+        // The task goes on and tells its end over this.
+        voice::show(
             NyxState::Error,
             "Onay gösterilemedi; aracı çalıştırmadım.",
             false,
         );
     }
+}
+
+/// Shows `text` on the sheet and hands `answer` what the user did, a no when `live` ends first;
+/// main thread. `false` when it cannot show or one is already open: then `answer` is dropped and
+/// nothing is said.
+#[must_use]
+pub fn confirm(
+    text: &str,
+    live: impl Fn() -> bool + 'static,
+    answer: impl FnOnce(bool) + 'static,
+) -> bool {
+    if ASKING.with_borrow(Option::is_some) || !island::tool_sheet(text) {
+        return false;
+    }
     ASKING.set(Some(Asking {
-        ticket,
+        live: Box::new(live),
         hold: Hold::new(Instant::now()),
-        answer,
+        answer: Box::new(answer),
     }));
     voice::show(NyxState::Idle, "", false);
     TICKER.with(|timer| timer.start(TimerMode::Repeated, TICK, tick));
+    true
 }
 
 fn tick() {
@@ -610,7 +635,7 @@ fn tick() {
     let next = ASKING.with_borrow_mut(|asking| {
         asking
             .as_mut()
-            .map(|a| (plan::live(a.ticket), a.hold.at(now), a.hold.focus))
+            .map(|a| ((a.live)(), a.hold.at(now), a.hold.focus))
     });
     match next {
         None => TICKER.with(Timer::stop),
@@ -630,8 +655,7 @@ fn close(yes: bool, said: Option<&str>) {
     if let Some(said) = said {
         voice::show(NyxState::Thinking, said, false);
     }
-    // Fails only when the task no longer waits.
-    let _ = asking.answer.try_send(yes);
+    (asking.answer)(yes);
 }
 
 /// Refuses the call on the sheet: a button, a key or Esc.
@@ -999,10 +1023,15 @@ pub mod tests {
     #[test]
     fn a_stopped_task_closes_its_sheet_as_a_no() {
         let (answer, answers) = mpsc::sync_channel(1);
-        let asking = |ticket| Asking {
-            ticket,
-            hold: Hold::new(Instant::now()),
-            answer: answer.clone(),
+        let asking = |ticket| {
+            let answer = answer.clone();
+            Asking {
+                live: Box::new(move || plan::live(ticket)),
+                hold: Hold::new(Instant::now()),
+                answer: Box::new(move |yes| {
+                    let _ = answer.try_send(yes);
+                }),
+            }
         };
         ASKING.set(Some(asking(u64::MAX)));
         tick();
