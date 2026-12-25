@@ -191,14 +191,19 @@ pub fn asked(past: &mut Past, suggestion: &Suggestion, now: u64) {
     mark(suggestion, ASKED, now);
 }
 
-/// Whether she may ask about `suggestion` aloud at `now`: never twice about the same commands, or
-/// more or fewer of them, and about none within [`ASK_EVERY`] of the last.
-pub fn may_ask(past: &Past, suggestion: &Suggestion, now: u64) -> bool {
-    !past.asked.iter().any(|(time, does)| {
-        *time <= now && now - time < ASK_EVERY
-            || within(does, &suggestion.does)
-            || within(&suggestion.does, does)
-    })
+/// The routine to ask about aloud at `now`: never twice about the same commands, or more or fewer
+/// of them, and none within [`ASK_EVERY`] of the last.
+pub fn to_ask(past: &mut Past, now: u64) -> Option<Suggestion> {
+    let recent = |time: u64| time <= now && now - time < ASK_EVERY;
+    if past.asked.iter().any(|(time, _)| recent(*time)) {
+        return None;
+    }
+    let declined = past.declined.len();
+    let asked = past.asked.iter().map(|(_, does)| does.clone());
+    past.declined.extend(asked);
+    let found = suggest(past);
+    past.declined.truncate(declined);
+    found
 }
 
 /// The one routine most worth offering, or `None`. Every command in it is one [`routines::add`]
@@ -886,30 +891,38 @@ pub(crate) mod tests {
     #[test]
     fn she_asks_once_about_a_habit_and_once_a_day() {
         let log = Log::new("asked");
-        log.daily(5, &["ışığı kapat", "müziği durdur"]);
-        let one = log.suggest().expect("a habit");
+        log.daily(6, &["ışığı kapat", "müziği durdur"]);
         let mut past = read(&log.0, NOW).expect("read");
-        assert!(may_ask(&past, &one, NOW));
+        let one = to_ask(&mut past, NOW).expect("a habit");
         asked(&mut past, &one, NOW);
-        assert!(!may_ask(&past, &one, NOW + 90 * DAY), "never twice");
-        assert!(suggest(&past).is_some(), "the card still has it");
-        let other = Suggestion {
-            does: vec!["a".into(), "b".into()],
-            ..one.clone()
-        };
-        assert!(!may_ask(&past, &other, NOW + DAY - 1));
-        assert!(may_ask(&past, &other, NOW + DAY));
+        assert_eq!(to_ask(&mut past, NOW + 90 * DAY), None, "never twice");
+        assert_eq!(suggest(&past), Some(one.clone()), "the card still has it");
+        assert!(past.declined.is_empty());
         // The log keeps it, and the page and the counting pass over the line.
         log.write(&mark_line(&one, ASKED, NOW));
-        let again = read(&log.0, NOW).expect("read");
-        assert_eq!((again.said.len(), again.asked.len()), (10, 1));
-        assert!(!may_ask(&again, &one, NOW + 90 * DAY));
-        assert!(
-            !recent(&log.0, 50)
-                .expect("read")
-                .iter()
-                .any(|e| e.text.is_empty())
-        );
+        let mut again = read(&log.0, NOW).expect("read");
+        assert_eq!((again.said.len(), again.asked.len()), (12, 1));
+        assert_eq!(to_ask(&mut again, NOW + 90 * DAY), None);
+        let rows = recent(&log.0, 50).expect("read");
+        assert!(!rows.iter().any(|e| e.text.is_empty()));
+    }
+
+    #[test]
+    fn one_left_unanswered_does_not_keep_her_from_asking_about_the_next() {
+        let log = Log::new("next");
+        for day in (1..=5).rev() {
+            log.say(day * DAY, "ışığı kapat");
+            log.say(day * DAY - 10, "müziği durdur");
+            log.say(day * DAY - 6 * 3600, "saat kaç");
+            log.say(day * DAY - 6 * 3600 - 10, "sesi aç");
+        }
+        let mut past = read(&log.0, NOW).expect("read");
+        let first = to_ask(&mut past, NOW).expect("a habit");
+        asked(&mut past, &first, NOW);
+        assert_eq!(to_ask(&mut past, NOW + DAY - 1), None);
+        let next = to_ask(&mut past, NOW + DAY).expect("the other");
+        assert!(!within(&first.does, &next.does));
+        assert_eq!(suggest(&past), Some(first));
     }
 
     #[test]

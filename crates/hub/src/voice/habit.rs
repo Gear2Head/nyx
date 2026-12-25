@@ -17,6 +17,9 @@ const PAUSE: Duration = Duration::from_secs(4);
 const TRIES: u8 = 8;
 /// The most commands said just now that are kept to know the end of a habit.
 const MAX_JUST: usize = 12;
+/// The most words of a spoken phrase, so what a TV says makes no routine.
+const PHRASE_WORDS: usize = 4;
+const TOO_LONG: &str = "Söz en çok 4 kelime olsun. Asistan sayfasından da kurabilirsin.";
 const NAME: &str = "Tamam. Ne deyince yapayım?";
 const NEVER: &str = "Tamam, bunu bir daha önermem.";
 
@@ -32,12 +35,22 @@ struct State {
     past: Option<Past>,
     /// The suggestion of `past`, once it was worked out.
     found: Option<Option<Suggestion>>,
+    /// The one to ask about aloud, once it was worked out.
+    to_ask: Option<Option<Suggestion>>,
     looked: Option<Instant>,
     /// Counts the looks, so one from before the log was cleared brings nothing back.
     look: u64,
     /// What the commands said just now did, and when.
     just: VecDeque<(u64, String)>,
     tries: u8,
+}
+
+impl State {
+    /// What was worked out from `past` no longer holds.
+    fn outdate(&mut self) {
+        self.found = None;
+        self.to_ask = None;
+    }
 }
 
 thread_local! {
@@ -68,7 +81,7 @@ pub(crate) fn looked(look: u64, past: Past) {
             return None;
         }
         s.past = Some(past);
-        s.found = None;
+        s.outdate();
         Some(!s.just.is_empty())
     });
     let Some(waits) = waits else { return };
@@ -87,12 +100,22 @@ pub(crate) fn forget() {
         };
     });
     LATER.with(Timer::stop);
+    withdraw();
     crate::shell::habit_changed();
 }
 
 /// The routines changed, and with them what is worth offering.
 pub(super) fn routines_changed() {
-    state(|s| s.found = None);
+    state(State::outdate);
+    withdraw();
+}
+
+/// Ends her question about a routine, if it is open: what it asks no longer holds.
+fn withdraw() {
+    if with(|s| s.habit.is_some()) {
+        crate::speech::stop();
+        drop_question();
+    }
 }
 
 /// The routine to offer now, if any.
@@ -109,10 +132,26 @@ pub(crate) fn found() -> Option<Suggestion> {
     found
 }
 
+/// The routine to ask about aloud at `now`, if any.
+fn to_ask(now: u64) -> Option<Suggestion> {
+    if let Some(found) = state(|s| s.to_ask.clone()) {
+        return found;
+    }
+    let mut past = state(|s| s.past.take())?;
+    let found = habits::to_ask(&mut past, now);
+    state(|s| {
+        s.past = Some(past);
+        s.to_ask = Some(found.clone());
+    });
+    found
+}
+
 /// The user wants no routine for the commands of `suggestion`.
 fn decline(suggestion: &Suggestion) {
     state(|s| {
-        s.found = None;
+        // A read under way does not hold this yet.
+        s.look += 1;
+        s.outdate();
         if let Some(past) = &mut s.past {
             habits::decline(past, suggestion);
         }
@@ -123,6 +162,7 @@ fn decline(suggestion: &Suggestion) {
 pub(crate) fn declined(commands: &str) {
     if let Some(suggestion) = found().filter(|s| s.list() == commands) {
         decline(&suggestion);
+        withdraw();
     }
 }
 
@@ -157,16 +197,18 @@ fn moment() {
         }
         return;
     }
+    // One command alone ends no habit.
+    if state(|s| s.just.iter().all(|(_, does)| *does == s.just[0].1)) {
+        return;
+    }
     if state(|s| s.looked.is_none_or(|at| at.elapsed() >= FRESH)) {
         return look();
     }
     let now = commands_log::now();
-    let Some(suggestion) = found() else { return };
-    let ready = state(|s| {
-        let past = s.past.as_ref();
-        suggestion.just_said(s.just.make_contiguous(), now)
-            && past.is_some_and(|past| habits::may_ask(past, &suggestion, now))
-    });
+    let Some(suggestion) = to_ask(now) else {
+        return;
+    };
+    let ready = state(|s| suggestion.just_said(s.just.make_contiguous(), now));
     if ready && allowed() {
         ask(suggestion, now);
     }
@@ -187,6 +229,9 @@ use tests::allowed;
 fn ask(suggestion: Suggestion, now: u64) {
     state(|s| {
         s.just.clear();
+        // A read under way does not hold this yet.
+        s.look += 1;
+        s.to_ask = None;
         if let Some(past) = &mut s.past {
             habits::asked(past, &suggestion, now);
         }
@@ -204,8 +249,8 @@ fn wants(text: &str) -> Option<bool> {
     let words: Vec<&str> = folded
         .split(' ')
         .map(|word| match word {
-            "yap" | "kur" => "evet",
-            "yapma" | "kurma" | "gerek" => "hayir",
+            "yap" | "kur" | "isterim" | "yapabilirsin" => "evet",
+            "yapma" | "kurma" | "gerek" | "istemem" | "olmaz" => "hayir",
             word => word,
         })
         .collect();
@@ -243,6 +288,9 @@ pub(super) fn answer(asked: Asked, text: &str) {
             }
             None => {
                 end_dialog();
+                if with(|s| s.typed) {
+                    return respond(text, Trigger::Hotkey);
+                }
                 // She spoke up herself, so without her name only what needs none is done.
                 with(|s| s.window = Some(true));
                 if !in_window(text) {
@@ -257,6 +305,9 @@ pub(super) fn answer(asked: Asked, text: &str) {
             }
             island::said(text);
             let phrase = phrase(text);
+            if !with(|s| s.typed) && phrase.split_whitespace().count() > PHRASE_WORDS {
+                return show(NyxState::Error, TOO_LONG, true);
+            }
             match crate::shell::add_routine(phrase, &suggestion.list()) {
                 Ok(()) => show(
                     NyxState::Happy,
@@ -349,7 +400,7 @@ mod tests {
 
     #[test]
     fn a_no_is_kept_and_silence_or_another_sentence_makes_nothing() {
-        for no in ["Hayır.", "Gerek yok.", "Yapma."] {
+        for no in ["Hayır.", "Gerek yok.", "Yapma.", "Yok, istemem.", "Olmaz."] {
             asks();
             commands_log::written();
             follow_up(no);
@@ -419,6 +470,72 @@ mod tests {
         silent("the log is off");
         assert_eq!(found(), None);
         commands_log::set_on(true);
+    }
+
+    #[test]
+    fn a_typed_sentence_in_place_of_an_answer_is_a_new_one() {
+        asks();
+        with(|s| s.typed = true);
+        gate::ran();
+        follow_up("Chrome'u aç.");
+        assert_eq!(gate::ran().len(), 1);
+        assert_ne!(line(), NEEDS_NAME);
+        with(|s| *s = Speech::default());
+    }
+
+    #[test]
+    fn her_question_ends_when_what_it_asks_is_gone() {
+        let ends: [(&str, fn()); 4] = [
+            ("cleared", commands_log::clear),
+            ("off", || commands_log::set_on(false)),
+            ("declined on the card", || declined(LIST)),
+            ("added on the card", || {
+                crate::shell::add_routine("çıkıyorum", LIST).expect("added");
+            }),
+        ];
+        for (why, end) in ends {
+            for named in [false, true] {
+                asks();
+                if named {
+                    follow_up("Evet.");
+                    assert_eq!(line(), NAME);
+                }
+                end();
+                assert!(with(|s| s.dialog.is_none() && s.habit.is_none()), "{why}");
+                assert_eq!(line(), "", "{why}");
+                commands_log::set_on(true);
+            }
+        }
+        fresh(&[]);
+    }
+
+    #[test]
+    fn what_a_tv_goes_on_with_is_no_phrase() {
+        asks();
+        follow_up("Evet.");
+        follow_up("Hava yarın bütün yurtta yağışlı olacak sayın seyirciler.");
+        assert_eq!(line(), TOO_LONG);
+        assert!(routines::all().is_empty());
+    }
+
+    #[test]
+    fn a_read_under_way_does_not_undo_what_she_asked_or_was_told() {
+        known();
+        just(TWO);
+        look();
+        let before = state(|s| s.look);
+        moment();
+        assert_eq!(line(), QUESTION);
+        end_dialog();
+        looked(before, past(TWO));
+        just(TWO);
+        moment();
+        assert!(with(|s| s.dialog.is_none()), "asked today");
+        look();
+        let before = state(|s| s.look);
+        declined(LIST);
+        looked(before, past(TWO));
+        assert_eq!(found(), None);
     }
 
     #[test]

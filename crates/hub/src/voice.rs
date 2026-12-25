@@ -3231,6 +3231,11 @@ fn no_answer() {
     if with(|s| !s.dialog.as_ref().is_some_and(|d| d.listening)) {
         return;
     }
+    drop_question();
+}
+
+/// Ends the open question and the listen for its answer.
+fn drop_question() {
     end_dialog();
     with(|s| {
         if let Some(voice) = &s.voice {
