@@ -1723,6 +1723,10 @@ fn take(text: &str, by: Trigger, chat: bool) {
     if song::asked(text) {
         return song::name(text);
     }
+    // Words the user once had taken for the question may come from a TV into an open one.
+    if by == Trigger::Listen && !with(|s| s.typed) && resume::asked(text) {
+        return show(NyxState::Error, NEEDS_NAME, true);
+    }
     if errand(text) {
         return;
     }
@@ -7358,6 +7362,9 @@ pub(crate) mod tests {
         // The question itself needs her name there, as a TV may ask it.
         ask();
         follow_up("Nyx'te nerede kalmıştım?");
+        assert_eq!(last_line(), NEEDS_NAME);
+        // Nor is it for an answer that is taken as a new sentence.
+        respond("nerede kalmıştım", Trigger::Listen);
         assert_eq!(last_line(), NEEDS_NAME);
         assert!(gate::held().is_empty());
         reset();

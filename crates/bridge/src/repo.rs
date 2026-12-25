@@ -218,11 +218,19 @@ pub fn look(dir: &Path, git: &Git) -> Result<State, String> {
 /// The settings that keep Git from running or reaching anything the repository in `dir` names, or
 /// why it is not looked at.
 fn guard(dir: &Path, git: &Git) -> Result<Vec<String>, String> {
+    let dot = dir.join(".git");
+    if dot.is_file() {
+        named(&dot, "gitdir: ")?;
+    }
     let folder = cards::folder(dir).ok_or(UNSAFE)?;
-    let common = cards::line(&folder.join("commondir"))
-        .map_or_else(|| folder.clone(), |common| folder.join(common));
+    let other = folder.join("commondir");
+    let common = if fs::symlink_metadata(&other).is_ok() {
+        folder.join(named(&other, "")?)
+    } else {
+        folder.clone()
+    };
     let linked = |path: &Path| fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink());
-    if cards::remote(&common) || linked(&dir.join(".git")) || linked(&common.join("config")) {
+    if cards::remote(&common) || linked(&dot) || linked(&common.join("config")) {
         return Err(UNSAFE.into());
     }
     // Without these Git would take the project for no repository and look further.
@@ -232,10 +240,8 @@ fn guard(dir: &Path, git: &Git) -> Result<Vec<String>, String> {
     {
         return Err(FAILED.into());
     }
-    let others = common.join("objects/info/alternates");
-    if others.exists()
-        && text(&others, MAX_TODO).is_none_or(|t| t.lines().any(|l| cards::remote(Path::new(l))))
-    {
+    // It names folders with more objects, whose own list may lead on to another computer.
+    if fs::symlink_metadata(common.join("objects/info/alternates")).is_ok() {
         return Err(UNSAFE.into());
     }
     let mut guard = vec!["--no-pager".to_owned()];
@@ -309,6 +315,19 @@ fn guard(dir: &Path, git: &Git) -> Result<Vec<String>, String> {
         }
     }
     Ok(guard)
+}
+
+/// The path after `start` in one of Git's files that hold nothing else; refused when Git could read
+/// another one there than Nyx does.
+fn named(file: &Path, start: &str) -> Result<String, String> {
+    text(file, MAX_TODO)
+        .and_then(|text| {
+            let path = text.trim_end_matches(['\r', '\n']).strip_prefix(start)?;
+            let odd = |c: char| c.is_control() || c == char::REPLACEMENT_CHARACTER;
+            let plain = !path.is_empty() && path == path.trim() && !path.contains(odd);
+            plain.then(|| path.to_owned())
+        })
+        .ok_or_else(|| UNSAFE.into())
 }
 
 /// Git in `dir`, with no setting of the surroundings and no way to the network.
@@ -1108,11 +1127,24 @@ mod tests {
         assert!(look(&dir, &git()).is_ok());
         let far = dir.join(".git/objects/info/alternates");
         fs::create_dir_all(far.parent().unwrap()).unwrap();
-        fs::write(&far, "//server/share/objects\n").unwrap();
+        fs::write(&far, "\"//server/share\"\n").unwrap();
         assert_eq!(look(&dir, &git()), Err(UNSAFE.into()));
         fs::remove_file(far).unwrap();
-        fs::write(dir.join(".git/commondir"), "//server/share\n").unwrap();
-        assert_eq!(look(&dir, &git()), Err(UNSAFE.into()));
+        for common in [
+            &b"//server/share\n"[..],
+            b"x\xff\n",
+            b"x\xc2\xa0\n",
+            b"x\ny\n",
+            b"",
+        ] {
+            fs::write(dir.join(".git/commondir"), common).unwrap();
+            assert_eq!(look(&dir, &git()), Err(UNSAFE.into()), "{common:?}");
+        }
+        let tree = temp.at("agac");
+        for named in ["gitdir: ../else/.git\u{A0}\n", "gitdir: //server/x\n", "x"] {
+            fs::write(tree.join(".git"), named).unwrap();
+            assert_eq!(look(&tree, &git()), Err(UNSAFE.into()), "{named}");
+        }
     }
 
     #[test]

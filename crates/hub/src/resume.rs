@@ -56,10 +56,22 @@ pub(crate) fn asked(text: &str) -> bool {
     ask(text).is_some()
 }
 
-/// Every word but the name must belong to the question. "Nerede kalmıştık?" alone is about the talk.
+/// Every word but the name, which ends as a place does, "lutheus'ta" or "lutheus projesinde", must belong to the question. "Nerede kalmıştık?" alone is about the talk.
 pub(crate) fn ask(text: &str) -> Option<Ask> {
     const FILLER: &[&str] = &[
         "en", "son", "peki", "acaba", "hadi", "lutfen", "bana", "ben",
+    ];
+    const KIND: &[&str] = &[
+        "proje",
+        "projede",
+        "projemde",
+        "projesinde",
+        "projelerde",
+        "projelerimde",
+        "repo",
+        "repoda",
+        "repomda",
+        "reposunda",
     ];
     let folded = nyx_intent::fold(&text.replace(['\'', '’'], ""));
     let mut words: Vec<&str> = folded.split_whitespace().collect();
@@ -81,13 +93,16 @@ pub(crate) fn ask(text: &str) -> Option<Ask> {
     };
     let ours = words[at + 1] == "kalmistik";
     let named = match (&words[..at], &words[at + 2..]) {
-        (name, []) => name,
-        // "Nerede kalmıştım lutheus'ta", but not "… diye sorma".
-        ([], name) if locative(name[name.len() - 1]) => name,
+        ([], []) => &[],
+        // Neither "dün nerede kalmıştım" nor "nerede kalmıştım diye sorma".
+        (name, []) | ([], name) if name.last().is_some_and(|w| locative(w)) => name,
         _ => return None,
     };
-    let kind = |word: &&&str| word.starts_with("proje") || word.starts_with("repo");
-    let name: Vec<&str> = named.iter().filter(|w| !kind(w)).copied().collect();
+    let name: Vec<&str> = named
+        .iter()
+        .filter(|w| !KIND.contains(w))
+        .copied()
+        .collect();
     if name.len() > MAX_NAME || ours && named.is_empty() {
         return None;
     }
@@ -234,6 +249,7 @@ pub(crate) mod tests {
             ),
             ("nerede kalmıştım lutheus’ta", "lutheusta"),
             ("Nyx'te nerede kalmıştık?", "nyxte"),
+            ("report'ta nerede kalmıştım", "reportta"),
         ] {
             assert_eq!(ask(text), Some(Ask::Named(name.into())), "{text}");
         }
@@ -245,6 +261,8 @@ pub(crate) mod tests {
             "otelde nerede kalmıştım geçen yaz",
             "dün akşam seninle konuşurken biz nerede kalmıştık",
             "nerede kalmıştım diye sorma",
+            "dün nerede kalmıştım",
+            "geçen yaz nerede kalmıştım",
         ] {
             assert_eq!(ask(text), None, "{text}");
         }
