@@ -124,7 +124,7 @@ pub(super) fn hint(text: &str, why: &str) -> String {
         && !nyx_memory::looks_secret(text)
         // "Çıkıyorum" may be a name, "bugün çok yoruldum" is talk.
         && (phrase.split_whitespace().count() == 1 || !nyx_talk::states(text))
-        && add(&mut Vec::new(), phrase, "ışığı aç").is_ok();
+        && routines::nameable(phrase);
     let before = MISSED.take();
     if !nameable {
         return why.to_owned();
