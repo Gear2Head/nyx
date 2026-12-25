@@ -86,7 +86,7 @@ pub(crate) enum Said {
     /// She cannot talk now, for this reason.
     NotReady(&'static str),
     Failed(String),
-    /// What the model read out of an answer of the welcome; none if it could not.
+    /// What the model read out of an answer of the welcome; none if it came to no whole reading.
     Extracted(Option<String>),
 }
 
@@ -498,7 +498,12 @@ fn run(talk: &mut Talk, job: Job, model: &mut Model) {
             let said = if turn.cancel.load(Ordering::Acquire) {
                 Said::Cancelled
             } else {
-                Said::Extracted(whole(&turn, &turn.text, HALF, model).ok())
+                match whole(&turn, &turn.text, HALF, model) {
+                    Ok(reply) => Said::Extracted(Some(reply)),
+                    Err(Trouble::Cancelled) => Said::Cancelled,
+                    Err(Trouble::Failed(HALF, _)) => Said::Extracted(None),
+                    Err(Trouble::Failed(why, _)) => Said::NotReady(why),
+                }
             };
             hand(&turn, said);
         }

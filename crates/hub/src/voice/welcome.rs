@@ -134,15 +134,42 @@ pub(super) fn take(text: &str) -> bool {
     if !waits() || memory::parse(text).is_some() {
         return false;
     }
-    let command = welcome::input(text, card) == Input::Answer
+    let request = welcome::input(text, card) == Input::Answer
         && welcome::by_rules(None, text).is_empty()
-        && matches!(rules(text).1, Some(Ok(_)));
-    if command {
+        && !secret(text)
+        && requests(text);
+    if request {
         return false;
     }
     island::said(text);
     answer(text);
     true
+}
+
+/// Whether `text` surely wants something done or told, whatever she asked.
+fn requests(text: &str) -> bool {
+    let timer = || {
+        nyx_intent::fold(text)
+            .split_whitespace()
+            .any(|word| word.starts_with("zamanlayici"))
+            && talk::ordered(text)
+    };
+    routines::has(text)
+        || orders(text)
+        || agenda::parse(text).is_some_and(|wish| wish.sure())
+        || timer()
+}
+
+/// Whether `text` holds a password, which is neither kept nor shown.
+fn secret(text: &str) -> bool {
+    nyx_memory::looks_secret(text) || crate::extras::password(text)
+}
+
+/// Whether `text` tells of the user's own life, or has a number as long as a phone's: no model
+/// outside gets it. [`talk::stays`] would keep every answer, as none of them asks for anything.
+fn stays(text: &str) -> bool {
+    let digits = text.chars().filter(char::is_ascii_digit).count();
+    nyx_talk::secret(text) || nyx_talk::life(text) || digits >= 7
 }
 
 /// What was heard or typed as the answer to her question. A TV may have said it, so what is no
@@ -278,7 +305,7 @@ fn answer(text: &str) {
         talk::cancel();
         understood(welcome::by_rules(before.asked, &before.text));
     }
-    let secret = nyx_memory::looks_secret(text) || crate::extras::password(text);
+    let secret = secret(text);
     let Some((card, asked, saving)) = live(|l| {
         l.touched = Instant::now();
         l.note.clear();
@@ -331,7 +358,8 @@ fn advance() {
     }
 }
 
-/// Has a model read `text`; without one the rules do it at once.
+/// Has a model read `text`: the one on this computer, or agy when that is not there. While it is
+/// only switched off or a game has the graphics card, the rules do it at once.
 fn read(text: &str, asked: Option<Topic>) {
     let ticket = with(|s| {
         s.ticket += 1;
@@ -346,12 +374,18 @@ fn read(text: &str, asked: Option<Topic>) {
         });
     });
     let gpu = !island::covered_now() && !game_playing();
-    let local = with(|s| s.talk && s.brain) && gpu;
-    if local && talk::extract(&welcome::local_body(asked, text), gpu, ticket) {
+    let (on, there) = with(|s| (s.talk, s.brain));
+    if !on || !gpu {
+        return done(ticket, None);
+    }
+    if !there {
+        return ask_agy(ticket);
+    }
+    if talk::extract(&welcome::local_body(asked, text), gpu, ticket) {
         put(NyxState::Thinking, "Düşünüyorum…", false);
         return refresh();
     }
-    ask_agy(ticket);
+    done(ticket, None);
 }
 
 /// The answer of `ticket` goes to agy, if the user chose it and it is signed in; else to the
@@ -364,8 +398,7 @@ fn ask_agy(ticket: u64) {
         .flatten()
         .unwrap_or_default();
     let provider = with(|s| s.cloud);
-    // Somebody's health, trouble or money stays here, as it does in any other sentence.
-    let allowed = provider == cloud::Provider::Agy && cloud_on() && !nyx_talk::secret(&text);
+    let allowed = provider == cloud::Provider::Agy && cloud_on() && !stays(&text);
     let prompt = welcome::cloud_prompt(asked, &text);
     let spawned = allowed
         && crate::gate::pass("cloud").is_ok()
@@ -412,8 +445,14 @@ pub(super) fn talked(ticket: u64, said: &Said) -> bool {
             }
             return true;
         }
-        Said::Extracted(Some(reply)) => serde_json::from_str::<serde_json::Value>(reply).ok(),
-        _ => None,
+        Said::Extracted(reply) => reply
+            .as_deref()
+            .and_then(|reply| serde_json::from_str::<serde_json::Value>(reply).ok()),
+        // It could not read now, which is not that it did not understand.
+        _ => {
+            done(ticket, None);
+            return true;
+        }
     };
     match value {
         Some(value) if value.is_object() => done(ticket, Some(&value)),
@@ -470,7 +509,8 @@ pub fn remove(at: i32) {
 
 /// The button that puts the welcome off or throws the card away.
 pub fn skip() {
-    if active() {
+    // What is being saved is kept.
+    if live(|l| l.saving) == Some(false) {
         unhear();
         put_off();
     }
@@ -792,6 +832,26 @@ mod tests {
         assert_eq!(sent_after(Topic::Routines, text, &lost), 0);
         let habits = live(|l| l.session.learned.habits.clone()).unwrap();
         assert_eq!(habits, [text]);
+        // Nor does anything else of the user's own life go out.
+        for text in [
+            "astımım var, her sabah ilacımı alırım",
+            "her gün insülin vuruyorum",
+            "alkol bağımlısıyım",
+            "evim Moda Mahallesi Bahar Sokak 5",
+            "tc kimlik numaram 12345678901",
+            "her ay kiramı yatırırım",
+            "telefonum 0532 123 45 67",
+            "0532 123 45 67",
+            "+90 (532) 123-45-67",
+        ] {
+            assert_eq!(sent_after(Topic::Routines, text, &lost), 0, "{text}");
+        }
+        // Not ready or broken is not "not understood".
+        let text = "biraz ciddi, biraz şakacı";
+        for said in [Said::NotReady(""), Said::Failed(String::new())] {
+            assert_eq!(sent_after(Topic::Personality, text, &said), 0);
+            assert_eq!(manner().as_deref(), Some(text));
+        }
         LIVE.set(None);
         with(|s| *s = Speech::default());
     }
@@ -1051,6 +1111,99 @@ mod tests {
         overheard("Adım Deniz");
         let name = live(|l| l.session.learned.name.clone()).flatten();
         assert_eq!(name.as_deref(), Some("Deniz"));
+        over();
+    }
+
+    /// A request is done and not written down as a hobby; without her name it needs that first.
+    #[test]
+    fn a_request_is_no_answer() {
+        let start = || {
+            fresh();
+            let mut had = Vec::new();
+            routines::add(&mut had, "sinema keyfi", "ışığı kıs").unwrap();
+            routines::set(had);
+        };
+        let nothing = |text: &str| {
+            assert!(
+                live(|l| l.session.learned.is_empty()).unwrap(),
+                "{text} is on the card"
+            );
+        };
+        for topic in [Topic::Hobbies, Topic::Routines] {
+            for text in [
+                "yarın 9'da toplantıyı hatırlat",
+                "listeme süt ekle",
+                "10 dakikalık zamanlayıcı kur",
+                "hava nasıl",
+                "ekranda hesap makinesini aç",
+                "sınavı bitir",
+                "sinema keyfi",
+            ] {
+                start();
+                live(|l| l.session.asked = Some(topic));
+                assert!(!take(text), "{text}");
+                nothing(text);
+                if text != "hava nasıl" {
+                    overheard(text);
+                    assert_eq!(last_line(), NEEDS_NAME, "{text}");
+                    assert!(crate::gate::ran().is_empty(), "{text}");
+                    nothing(text);
+                }
+                over();
+            }
+            for text in [
+                "resim yaparım",
+                "her sabah 9'da toplantım var",
+                "zamanlayıcı",
+            ] {
+                start();
+                live(|l| l.session.asked = Some(topic));
+                assert!(take(text), "{text}");
+                over();
+            }
+        }
+        let (_one, dir) = crate::exam::tests::under_way("welcome");
+        for text in ["geçti", "kaldı"] {
+            start();
+            live(|l| l.session.asked = Some(Topic::Hobbies));
+            assert!(!take(text), "{text}");
+            nothing(text);
+            over();
+        }
+        routines::set(Vec::new());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Agy is for a model that is not there, not for one that is switched off.
+    #[test]
+    fn with_the_talk_off_the_rules_read_the_answer() {
+        cloud::fake();
+        let sent = |talk: bool| {
+            fresh();
+            with(|s| {
+                s.cloud = cloud::Provider::Agy;
+                s.talk = talk;
+            });
+            live(|l| l.session.asked = Some(Topic::Personality));
+            crate::gate::held();
+            assert!(take("biraz ciddi, biraz şakacı"));
+            let held = crate::gate::held();
+            over();
+            held.iter().filter(|what| *what == "cloud").count()
+        };
+        assert_eq!(sent(false), 0);
+        // A full screen in front of this computer now keeps it here as well.
+        let free = !island::covered_now() && !game_playing();
+        assert_eq!(sent(true), usize::from(free));
+    }
+
+    #[test]
+    fn what_is_being_saved_is_not_said_to_be_thrown_away() {
+        fresh();
+        live(|l| l.saving = true);
+        skip();
+        assert!(active());
+        assert!(SHOWN.take().is_empty());
         over();
     }
 
