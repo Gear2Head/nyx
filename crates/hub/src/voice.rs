@@ -787,10 +787,14 @@ fn launch() {
         Ok(config) => config,
         Err(e) => return engine(Engine::Failed(e.to_string())),
     };
-    config.complete = Some(Complete::new(|text| {
-        // What Kübra waits for, such as her code, is not looked at.
-        !crate::kubra::waits() && whole(text) && !journal::awaits(text)
-    }));
+    config.complete = Some(
+        Complete::new(|text| {
+            // What Kübra waits for, such as her code, is not looked at.
+            !crate::kubra::waits() && whole(text) && !journal::awaits(text)
+        })
+        // A sentence that breaks off ("… ve") gets longer to be finished.
+        .holding(|text| !crate::kubra::waits() && nyx_intent::unfinished(text)),
+    );
     config.tap = crate::identity::tap();
     if let Some(asr) = &mut config.command {
         asr.hint = with(|s| s.hint.clone());
