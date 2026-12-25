@@ -62,8 +62,11 @@ component Scene {
     }
 }
 
-export component LightPage inherits Page {
-    Title { text: "Işık"; }
+// The parts of the page; every look of the window arranges them its own way.
+export component ColorPart inherits VerticalLayout {
+    in property <length> inner;
+    in property <bool> wide;
+    spacing: 12px;
 
     HueField {
         height: root.wide ? 200px : 152px;
@@ -95,6 +98,12 @@ export component LightPage inherits Page {
         value-width: 64px;
         moved(v) => { Light.set-kelvin(v); }
     }
+}
+
+export component ScenePart inherits VerticalLayout {
+    in property <length> inner;
+    in property <bool> wide;
+    spacing: 12px;
 
     Section {
         title: "Sahneler";
@@ -129,6 +138,12 @@ export component LightPage inherits Page {
             Rectangle { horizontal-stretch: 1; }
         }
     }
+}
+
+export component StylePart inherits VerticalLayout {
+    in property <length> inner;
+    in property <bool> wide;
+    spacing: 12px;
 
     Section {
         title: "Animasyonlar";
@@ -167,6 +182,12 @@ export component LightPage inherits Page {
             if !Light.uses-period: Rectangle { horizontal-stretch: 1; }
         }
     }
+}
+
+export component FirmwarePart inherits VerticalLayout {
+    in property <length> inner;
+    in property <bool> wide;
+    spacing: 12px;
 
     Section {
         title: "Kumandanın kendi efektleri";
@@ -194,4 +215,12 @@ export component LightPage inherits Page {
             }
         }
     }
+}
+
+export component LightPage inherits Page {
+    Title { text: "Işık"; }
+    ColorPart { inner: root.inner; wide: root.wide; }
+    ScenePart { inner: root.inner; wide: root.wide; }
+    StylePart { inner: root.inner; wide: root.wide; }
+    FirmwarePart { inner: root.inner; wide: root.wide; }
 }

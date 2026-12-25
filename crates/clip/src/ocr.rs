@@ -4,15 +4,15 @@ use slint::{Rgba8Pixel, SharedPixelBuffer};
 use windows::{
     Globalization::Language,
     Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
-    Media::Ocr::OcrEngine,
+    Media::Ocr::{OcrEngine, OcrLine},
     Security::Cryptography::CryptographicBuffer,
     Win32::{
         Foundation::POINT,
         Graphics::Gdi::{
-            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
-            CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits,
-            GetMonitorInfoW, HBITMAP, HDC, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
-            ReleaseDC, SRCCOPY, SelectObject,
+            BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT,
+            CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject,
+            GetDC, GetDIBits, GetMonitorInfoW, GetObjectW, HBITMAP, HDC, MONITOR_DEFAULTTONEAREST,
+            MONITORINFO, MonitorFromPoint, ReleaseDC, SRCCOPY, SelectObject,
         },
         System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize},
         UI::WindowsAndMessaging::GetCursorPos,
@@ -130,6 +130,51 @@ pub fn capture() -> Result<Shot, String> {
         );
         SelectObject(gdi.memory, old);
         copied.map_err(|_| failed())?;
+        let pixels = pixels(gdi.memory, gdi.bitmap, w, h).ok_or_else(failed)?;
+        Ok(Shot {
+            x: r.left,
+            y: r.top,
+            pixels,
+        })
+    }
+}
+
+/// The picture behind `bitmap`, which stays its owner's; `None` when it is too big or not readable.
+pub fn of_bitmap(bitmap: HBITMAP) -> Option<Shot> {
+    let mut size = BITMAP::default();
+    // SAFETY: the struct is a live local of the size given; the device context is released by `Gdi`,
+    // which has no bitmap of its own here.
+    unsafe {
+        let got = GetObjectW(
+            bitmap.into(),
+            size_of::<BITMAP>() as i32,
+            Some((&raw mut size).cast()),
+        );
+        if got == 0 || !fits(size.bmWidth, size.bmHeight) {
+            return None;
+        }
+        let gdi = Gdi {
+            screen: GetDC(None),
+            memory: HDC::default(),
+            bitmap: HBITMAP::default(),
+        };
+        let pixels = pixels(gdi.screen, bitmap, size.bmWidth, size.bmHeight)?;
+        Some(Shot { x: 0, y: 0, pixels })
+    }
+}
+
+/// The `w` × `h` pixels of `bitmap`, top row first.
+///
+/// # Safety
+/// Both handles are live, and the size is the bitmap's own.
+unsafe fn pixels(
+    dc: HDC,
+    bitmap: HBITMAP,
+    w: i32,
+    h: i32,
+) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    // SAFETY: the bitmap is read into a buffer of exactly its size.
+    unsafe {
         let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(w as u32, h as u32);
         let mut header = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -145,28 +190,36 @@ pub fn capture() -> Result<Shot, String> {
             ..Default::default()
         };
         let lines = GetDIBits(
-            gdi.memory,
-            gdi.bitmap,
+            dc,
+            bitmap,
             0,
             h as u32,
             Some(pixels.make_mut_bytes().as_mut_ptr().cast()),
             &mut header,
             DIB_RGB_COLORS,
         );
-        drop(gdi);
         if lines != h {
-            return Err(failed());
+            return None;
         }
         // GDI gives BGR with alpha at zero.
         for p in pixels.make_mut_slice() {
             *p = Rgba8Pixel::new(p.b, p.g, p.r, 255);
         }
-        Ok(Shot {
-            x: r.left,
-            y: r.top,
-            pixels,
-        })
+        Some(pixels)
     }
+}
+
+/// The text of a whole picture. Blocks as [`read`] does.
+pub fn read_all(shot: &Shot) -> Result<String, String> {
+    let all = Area {
+        x: 0,
+        y: 0,
+        width: shot.width(),
+        height: shot.height(),
+    };
+    let (gray, width, height) =
+        cut(shot, all, max_side()).ok_or("Resim metin okumak için çok küçük.")?;
+    read(&gray, width, height)
 }
 
 /// The `area` of `shot` as gray pixels, every `step`th pixel so neither side passes `max`.
@@ -208,8 +261,35 @@ pub fn max_side() -> u32 {
     OcrEngine::MaxImageDimension().unwrap_or(2600)
 }
 
+/// One word of a picture: its line's number, the text and its box as x, y, width and height.
+pub type Word = (usize, String, [f32; 4]);
+
+/// The words of a gray picture with their places, line by line. Blocks, as [`read`] does.
+pub fn words(gray: &[u8], width: u32, height: u32) -> Result<Vec<Word>, String> {
+    let mut words = Vec::new();
+    for (number, line) in recognise(gray, width, height)?.into_iter().enumerate() {
+        let Ok(parts) = line.Words() else { continue };
+        for word in parts {
+            if let (Ok(text), Ok(area)) = (word.Text(), word.BoundingRect()) {
+                let area = [area.X, area.Y, area.Width, area.Height];
+                words.push((number, text.to_string_lossy(), area));
+            }
+        }
+    }
+    Ok(words)
+}
+
 /// Reads the text of a gray picture. Blocks, so it runs off the main thread.
 pub fn read(gray: &[u8], width: u32, height: u32) -> Result<String, String> {
+    let text: Vec<String> = recognise(gray, width, height)?
+        .into_iter()
+        .filter_map(|line| line.Text().ok())
+        .map(|t| t.to_string_lossy())
+        .collect();
+    Ok(text.join("\n"))
+}
+
+fn recognise(gray: &[u8], width: u32, height: u32) -> Result<Vec<OcrLine>, String> {
     // SAFETY: joins this thread to the multithreaded apartment; joining twice only fails.
     let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
     let failed = |e: windows::core::Error| format!("Metin okunamadı: {}", e.message());
@@ -231,12 +311,7 @@ pub fn read(gray: &[u8], width: u32, height: u32) -> Result<String, String> {
         .and_then(|result| result.Lines())
         .map_err(failed)?;
     let _ = bitmap.Close();
-    let text: Vec<String> = lines
-        .into_iter()
-        .filter_map(|line| line.Text().ok())
-        .map(|t| t.to_string_lossy())
-        .collect();
-    Ok(text.join("\n"))
+    Ok(lines.into_iter().collect())
 }
 
 #[cfg(test)]

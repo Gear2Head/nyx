@@ -18,6 +18,11 @@ pub fn mood(nyx: NyxState, listening: bool, drowsy: bool) -> NyxState {
     }
 }
 
+/// What a face shows: Nyx's voice, while it sounds, over any mood.
+pub fn face(mood: NyxState, talking: bool) -> NyxState {
+    if talking { NyxState::Speaking } else { mood }
+}
+
 /// Her clip for a mood; she has no face for an error, so it startles her once.
 pub fn clip(mood: NyxState) -> MateState {
     match mood {

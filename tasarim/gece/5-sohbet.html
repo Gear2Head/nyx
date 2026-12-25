@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sohbet, Nyx tasarım örneği</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  :root { --big: 34px; --lead: 48px; --old: 19px; --oldlead: 32px; --gutter: 88px; --face: 60px; --pins: 336px; --pad: 40px; --pin: 17px; --back: var(--window); }
+  html, body { height: 100%; }
+  body { overflow: hidden; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr) var(--pins); height: 100dvh; }
+
+  /* The talk */
+  main { position: relative; display: grid; grid-template-rows: minmax(0, 1fr) auto; min-width: 0; min-height: 0; padding-left: var(--pad); }
+  #thread { overflow-y: auto; overflow-x: hidden; margin-top: 56px; padding: 24px 40px 32px var(--gutter); scrollbar-gutter: stable; }
+  .shade { position: absolute; left: 0; right: 14px; top: 56px; height: 24px; background: linear-gradient(var(--window), transparent); pointer-events: none; z-index: 2; }
+  .turn { max-width: 900px; padding-bottom: 28px; }
+  .mine { font-size: 17px; line-height: 28px; color: var(--quiet); margin-bottom: 4px; text-align: right; } .mine .key { color: var(--text); }
+  .answer { font-size: var(--old); line-height: var(--oldlead); letter-spacing: -.012em; }
+  .turn.now .answer { font-size: var(--big); line-height: var(--lead); font-weight: 500; letter-spacing: -.028em; text-wrap: pretty; }
+  .answer .sentence { display: block; } .answer .sentence + .sentence { margin-top: .3em; }
+  .flow .answer .sentence { display: inline; } .gap { display: block; height: .5em; }
+  .turn.now.long .answer { font-size: calc(var(--big) * .74); line-height: calc(var(--lead) * .8); letter-spacing: -.02em; }
+  .foot { font-size: 14px; line-height: 22px; color: var(--quiet); margin-top: 10px; max-width: 64ch; display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; }
+  .foot p { flex: 0 1 auto; } .foot button { color: var(--text); height: 28px; }
+  .turn:not(.now) .foot { display: none; }
+  .turn .pin, .foot { transition: opacity 200ms ease-out, color var(--fast), background-color var(--fast); } .saying .pin, .saying .foot, .turn:has([role="option"]) .foot { opacity: 0; }
+  .try { margin-top: 32px; font-size: 17px; line-height: 34px; color: var(--quiet); max-width: 720px; }
+
+  /* A word: every word is its own box, so it can travel */
+  .t { display: inline-block; position: relative; transform-origin: 0 0; white-space: nowrap; }
+  .t.fly { z-index: 3; }
+  .t.wait { opacity: 0; } .t.said { transition: opacity 160ms ease-out; }
+  .g { white-space: nowrap; }
+  .t > canvas { position: absolute; left: 0; bottom: .02em; width: 100%; height: 4px; pointer-events: none; }
+  .answer .bad { color: var(--red); } .answer .care, .stay .care { color: var(--amber); } .stay .bad { color: var(--red); }
+  .m { font-family: "Geist Mono", monospace; font-size: .88em; letter-spacing: -.03em; }
+
+  /* A word that is a control: dashes carry a value, an unbroken rule does something */
+  .live { cursor: pointer; border-radius: 6px; }
+  .live[role="slider"] { cursor: ew-resize; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+  .live[role="slider"] .t { touch-action: pan-y; }
+  .live:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+  .do .t:not(.end)::after { content: ""; position: absolute; left: 0; right: 0; bottom: .06em; height: 2px; background: var(--edge); transition: background-color var(--fast); }
+  .do:hover .t::after { background: var(--text); }
+  .live[aria-disabled="true"] { cursor: default; }
+  .d { display: inline-block; position: relative; overflow: clip; overflow-clip-margin: 1px; }
+  .d b { visibility: hidden; font-weight: inherit; }
+  .d i { position: absolute; left: 0; top: 0; font-style: normal; transition: transform 420ms var(--out); }
+  .d u { display: block; text-decoration: none; }
+
+  /* The word opened: its other values stand in the sentence itself */
+  .list { color: var(--quiet); }
+  .list [role="option"] { cursor: pointer; border-radius: 6px; margin-right: .5em; }
+  .list [role="option"]:hover, .list [aria-selected="true"] { color: var(--text); }
+  .list [role="option"]:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; color: var(--text); }
+
+  .answer input, .stay input {
+    font: inherit; font-size: .8em; letter-spacing: 0; height: 1.5em; line-height: 1.4; color: var(--text); background: none; border: 0; border-bottom: 2px solid var(--edge); padding: 0 2px; width: 9em; max-width: 100%; border-radius: 0; vertical-align: baseline;
+  }
+  .answer input.wide, .stay input.wide { width: 13em; }
+  .answer input:focus, .stay input:focus { border-color: var(--text); outline: none; }
+  .answer input::placeholder { color: var(--quiet); opacity: 1; }
+  .oops { font-size: 14px; line-height: 20px; color: var(--quiet); font-weight: 400; letter-spacing: 0; }
+
+  .pin { scroll-margin: 24px 0; display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 6px; color: var(--quiet); vertical-align: middle; margin: 0 2px 0 4px; transition: color var(--fast), background-color var(--fast); }
+  .pin svg { width: 18px; height: 18px; } .pin:hover { color: var(--text); background: var(--hover); }
+  .pin[aria-pressed="true"] { color: var(--text); } .pin[aria-pressed="true"] path { fill: currentColor; }
+
+  /* Nyx stands in the margin, at the line that is hers */
+  #nyx { position: absolute; left: calc(var(--pad) + (var(--gutter) - var(--face)) / 2 - 14px); top: 0; width: var(--face); height: var(--face); border-radius: 12px; z-index: 3; }
+  #nyx > .nyx { width: 100%; height: 100%; }
+  #nyx .girl { position: absolute; inset: -2px; width: 64px; height: 64px; image-rendering: pixelated; background: url(assets/nyx_mate_32.png); background-size: auto; }
+
+  /* Your line */
+  form { position: relative; margin: 0 40px 0 var(--gutter); max-width: 900px; }
+  .ask { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; height: 56px; position: relative; }
+  #field { width: 100%; height: 56px; border: 0; padding: 0; background: none; color: var(--text); font: 400 24px/32px Geist, sans-serif; letter-spacing: -.02em; }
+  #field::placeholder { color: var(--quiet); opacity: 1; } #field:focus-visible { outline: none; }
+  #mirror { position: absolute; left: 0; top: 12px; white-space: pre; font: 400 24px/32px Geist, sans-serif; letter-spacing: -.02em; visibility: hidden; pointer-events: none; }
+  .ask .btn { display: flex; align-items: center; gap: 6px; padding: 0 12px 0 8px; } .ask .btn svg { width: 18px; height: 18px; }
+  #strip { display: block; width: 100%; height: 6px; }
+  .focusline { height: 2px; margin-top: 4px; background: var(--text); transform: scaleX(0); transform-origin: 0 0; transition: transform 380ms var(--out); }
+  #field:focus-visible ~ * { } .ask:has(#field:focus-visible) ~ .focusline { transform: none; }
+  .topics { display: flex; flex-wrap: wrap; gap: 0 18px; padding: 10px 0 16px; color: var(--quiet); font-size: 14px; }
+  .topics button { height: 32px; transition: color var(--fast); } .topics button:hover { color: var(--text); }
+
+  /* What stays */
+  aside { border-left: 1px solid var(--line); background: var(--pane); min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; --back: var(--pane); }
+  aside h2 { font-size: 14px; line-height: 20px; padding: 18px 28px 0; height: 56px; }
+  #stay { overflow-y: auto; padding: 24px 28px; }
+  .stay { font-size: var(--pin); line-height: 30px; letter-spacing: -.01em; margin-bottom: 18px; position: relative; }
+  .stay .pin { cursor: grab; touch-action: none; }
+  .none { color: var(--quiet); font-size: 14px; line-height: 22px; text-wrap: pretty; }
+  .site { display: flex; align-items: center; justify-content: space-between; padding: 12px 20px 14px 28px; font-size: 13px; color: var(--quiet); }
+
+  /* The island is one sentence */
+  #island { position: fixed; left: 50%; top: 0; width: 720px; margin-left: -360px; height: 150px; z-index: 5; color: #EDEDED; font-size: 15px; line-height: 24px; font-weight: 500; letter-spacing: -.01em; pointer-events: none; }
+  #ink { position: absolute; inset: 0; background: #0E0E11; }
+  #ink::after { content: ""; position: absolute; }
+  :root:not([data-theme="light"]) #ink { background: #1A1A1D; }
+  .line { position: absolute; left: 50%; top: 0; transform: translateX(-50%); width: max-content; max-width: min(640px, calc(100vw - 40px)); padding: 8px 18px 9px; opacity: 0; transition: opacity 110ms ease-out; text-align: center; }
+  .line.on { opacity: 1; transition: opacity 200ms ease-out 90ms; pointer-events: auto; }
+  .line .one { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .line button { font-weight: 500; }
+  .line button:focus-visible { outline-color: #EDEDED; }
+  #island .soft { color: #A1A1A8; }
+  .sheet { text-align: left; padding: 16px 20px 14px; width: 440px; max-width: calc(100vw - 24px); }
+  .sheet p { font-size: 20px; line-height: 28px; letter-spacing: -.02em; position: relative; }
+  .sheet .sweep { position: absolute; inset: 0 -6px; padding: 0 6px; background: #EDEDED; color: #0E0E11; clip-path: inset(0 100% 0 0); }
+  .sheet div { display: flex; align-items: center; gap: 8px; margin-top: 10px; } .sheet div .soft { flex: 1; font-weight: 400; font-size: 14px; }
+  .sheet button { height: 34px; padding: 0 14px; border-radius: 6px; border: 1px solid #8A8A92; user-select: none; -webkit-user-select: none; } .sheet button:hover { background: #FFFFFF14; }
+  .sheet button:focus { outline: 2px solid #EDEDED; outline-offset: 2px; }
+
+  @media (min-width: 1500px) { :root { --big: 54px; --lead: 74px; --old: 24px; --oldlead: 40px; --pad: 72px; --pins: 460px; --pin: 21px; --face: 88px; --gutter: 136px; } .turn, form { max-width: 1140px; } .turn.now.long .answer { font-size: 34px; line-height: 50px; } .mine, .try { font-size: 22px; line-height: 36px; } .try { line-height: 44px; max-width: 900px; } .foot { font-size: 16px; line-height: 26px; } #field, #mirror { font-size: 30px; line-height: 40px; } #mirror { top: 8px; } .topics { font-size: 16px; gap: 0 24px; } .pin svg { width: 22px; height: 22px; } #island { font-size: 17px; } .sheet p { font-size: 24px; line-height: 32px; } .sheet { width: 520px; } .stay { line-height: 34px; } }
+  @media (max-width: 1100px) { :root { --big: 28px; --lead: 40px; --old: 17px; --oldlead: 30px; --pad: 16px; --pins: 256px; --pin: 15px; --face: 48px; --gutter: 72px; } aside h2, .site { padding-left: 20px; } #stay { padding: 16px 20px; } .stay { line-height: 27px; } #thread { padding-right: 20px; } form { margin-right: 20px; } }
+  @media (max-height: 640px) { .try { margin-top: 16px; } #thread { padding-top: 8px; padding-bottom: 12px; } .turn { padding-bottom: 16px; } .topics { padding: 6px 0 8px; } .ask, #field { height: 48px; } #mirror { top: 8px; } }
+  @media (max-width: 760px) {
+    :root { --big: 23px; --lead: 35px; --old: 16px; --oldlead: 29px; --pad: 0px; --gutter: 52px; --face: 32px; --pin: 15px; }
+    body { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+    main { grid-row: 2; } aside { grid-row: 1; border: 0; background: none; display: block; padding-top: 48px; --back: var(--window); }
+    aside h2 { display: none; } #stay { max-height: 26dvh; padding: 6px 16px 0 52px; border-bottom: 1px solid var(--line); } #stay:has(.none) { display: none; } .stay { margin-bottom: 6px; line-height: 27px; }
+    .site { position: fixed; right: 0; top: 0; padding: 6px 8px; z-index: 6; display: none; }
+    #thread { margin-top: 0; padding: 20px 16px 20px var(--gutter); } .shade { top: 0; } #nyx { left: 10px; }
+    form { margin: 0 16px 0 16px; } .topics { gap: 0 14px; } .topics button { height: 36px; } .topics { padding-top: 6px; font-size: 15px; } .try, .mine { font-size: 15px; } .pin { width: 32px; height: 32px; }
+    #field, #mirror { font-size: 20px; } .site.low { display: flex; position: static; padding: 0; margin-left: auto; gap: 8px; }
+    .sheet p { font-size: 18px; line-height: 26px; } .sheet button { height: 40px; }
+  }
+  @media (min-width: 761px) { .site.low { display: none; } }
+</style>
+</head>
+<body>
+<main>
+  <h1 class="sr">Nyx</h1>
+  <button id="nyx" type="button" aria-label="Nyx, dinle"></button>
+  <div id="thread" tabindex="-1" role="log" aria-label="Konuşma" aria-live="off"></div>
+  <div class="shade"></div>
+  <form autocomplete="off">
+    <div class="ask"><input id="field" type="text" aria-label="Nyx'e yaz" placeholder="Nyx'e yaz" maxlength="200" spellcheck="false" autocomplete="off"><span id="mirror" aria-hidden="true"></span></div>
+    <canvas id="strip" role="img" aria-label="Işık şeridi"></canvas>
+    <div class="focusline"></div>
+    <div class="topics" role="group" aria-label="Konular"></div>
+    <div class="site low"><a href="index.html">Örnekler</a></div>
+  </form>
+</main>
+<aside aria-label="İğnelenen cümleler">
+  <h2>İğnelenenler</h2>
+  <div id="stay"></div>
+  <div class="site"><a href="index.html">Örnekler</a></div>
+</aside>
+<section id="island" aria-label="Ada"><div id="ink"></div></section>
+<div class="sr" aria-live="polite" id="live"></div>
+<script src="ortak.js"></script>
+<script src="5-sohbet.js"></script>
+</body>
+</html>

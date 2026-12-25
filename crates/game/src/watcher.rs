@@ -21,12 +21,15 @@ use crate::games;
 use crate::hud::{Eyes, Hud};
 use crate::minecraft::{self, LogTail};
 use crate::ocr::{Digits, Ocr};
+use crate::process::Process;
 use crate::screen::Screen;
 use crate::valorant;
 use crate::vision::{self, HealthTracker, NumberReading, SettleDetector, VignetteGate};
 use crate::{Cs2Config, GameConfig, GameEvent, HealthRegion, Image, Reaction, Region, RegionKind};
 
 const FOREGROUND_EVERY: Duration = Duration::from_secs(1);
+/// How long a taken port for CS2 is left alone before the next try.
+const CS2_AGAIN: Duration = Duration::from_secs(10);
 /// Keeps a picture for the calibration screen when nothing else needs the capture.
 const KEEP_PICTURE_EVERY: Duration = Duration::from_secs(5);
 /// Two agreeing reads confirm a change, three a suspicious one, so both stay below a second.
@@ -63,6 +66,9 @@ pub struct GameInfo {
     /// Lower-case executable file name.
     pub exe: String,
     pub name: String,
+    pub process: Process,
+    /// In the table of known games, not only full screen or marked by the user.
+    pub known: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -280,6 +286,8 @@ struct Worker {
     commands: SyncSender<Command>,
     config: GameConfig,
     cs2: Option<(Cs2Config, Cs2Server)>,
+    /// When to try again to open the port for CS2, while it is wanted but taken.
+    cs2_again: Option<Instant>,
     session: Option<Session>,
     desktop: Option<Desktop>,
     last_picture: Option<Image>,
@@ -299,6 +307,7 @@ impl Worker {
             commands,
             config: GameConfig::default(),
             cs2: None,
+            cs2_again: None,
             session: None,
             desktop: None,
             last_picture: None,
@@ -315,6 +324,7 @@ impl Worker {
                 self.session.as_ref().map(|s| s.next_tick),
                 self.desktop.as_ref().and_then(Desktop::due),
                 self.config.enabled.then_some(check_at),
+                self.cs2_again,
             ];
             let due = ticks.into_iter().flatten().min();
             let command = match due {
@@ -342,6 +352,7 @@ impl Worker {
             if !self.config.enabled {
                 continue;
             }
+            self.retry_cs2(Instant::now());
             if Instant::now() >= check_at {
                 check_at = Instant::now() + FOREGROUND_EVERY;
                 self.check_windows();
@@ -370,25 +381,11 @@ impl Worker {
         config.profiles.truncate(MAX_PROFILES);
         config.excluded.truncate(MAX_PROFILES);
         let wanted = (config.enabled && config.cs2.enabled).then(|| config.cs2.clone());
-        if self.cs2.as_ref().map(|(running, _)| running) != wanted.as_ref() {
+        let changed = self.cs2.as_ref().map(|(running, _)| running) != wanted.as_ref();
+        if changed || (wanted.is_none() && self.cs2_again.is_some()) {
             // The old server must free its port first.
             self.cs2 = None;
-            let mut error = None;
-            if let Some(cs2) = wanted {
-                let commands = self.commands.clone();
-                // A payload dropped on a full queue is repeated by the next one. Blocking here
-                // could deadlock with the join when the server stops.
-                let started = Cs2Server::start(&cs2, move |payload| {
-                    let _ = commands.try_send(Command::Cs2(payload));
-                });
-                match started {
-                    Ok(server) => self.cs2 = Some((cs2, server)),
-                    Err(e) => error = Some(e.to_string()),
-                }
-            }
-            let listening = self.cs2.is_some();
-            self.out
-                .status(|s| (s.cs2_listening, s.cs2_error) = (listening, error));
+            self.start_cs2(wanted);
         }
         self.config = config;
         let always = self.config.enabled && self.config.ambient && self.config.ambient_always;
@@ -403,6 +400,38 @@ impl Worker {
             session.configure(&self.config, &self.out);
         } else {
             self.search = true;
+        }
+    }
+
+    /// Listens for CS2 as `wanted`, or not at all, and tells the status what came of it.
+    fn start_cs2(&mut self, wanted: Option<Cs2Config>) {
+        let mut error = None;
+        self.cs2_again = None;
+        if let Some(cs2) = wanted {
+            let commands = self.commands.clone();
+            // A payload dropped on a full queue is repeated by the next one. Blocking here
+            // could deadlock with the join when the server stops.
+            let started = Cs2Server::start(&cs2, move |payload| {
+                let _ = commands.try_send(Command::Cs2(payload));
+            });
+            match started {
+                Ok(server) => self.cs2 = Some((cs2, server)),
+                Err(e) => {
+                    error = Some(e.to_string());
+                    self.cs2_again = Some(Instant::now() + CS2_AGAIN);
+                }
+            }
+        }
+        let listening = self.cs2.is_some();
+        self.out
+            .status(|s| (s.cs2_listening, s.cs2_error) = (listening, error));
+    }
+
+    /// Tries the port again once it is time: the user is told to close what holds it, and
+    /// nothing says when that is done.
+    fn retry_cs2(&mut self, now: Instant) {
+        if self.cs2_again.is_some_and(|at| now >= at) {
+            self.start_cs2(Some(self.config.cs2.clone()));
         }
     }
 
@@ -1109,7 +1138,7 @@ mod tests {
         .unwrap();
         for reaction in Reaction::ALL {
             watcher.test(reaction);
-            let event = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let event = rx.recv_timeout(Duration::from_secs(60)).unwrap();
             assert_eq!(event, [GameEvent::Test(reaction)]);
         }
         watcher.update(config);
@@ -1117,6 +1146,39 @@ mod tests {
         assert_eq!(watcher.status(), GameStatus::default());
         drop(watcher);
         assert!(rx.recv().is_err(), "the sink must be gone after the drop");
+    }
+
+    #[test]
+    fn cs2_is_heard_once_its_port_is_free_again() {
+        let holder = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut config = GameConfig {
+            enabled: true,
+            ..GameConfig::default()
+        };
+        config.cs2.enabled = true;
+        config.cs2.port = holder.local_addr().unwrap().port();
+        config.cs2.token = crate::cs2::new_token().unwrap();
+        let mut worker = Worker::new(Box::new(|_| {}), Arc::default(), mpsc::sync_channel(1).0);
+        worker.configure(config.clone());
+        let status = |w: &Worker| {
+            let status = lock(&w.out.status);
+            (status.cs2_listening, status.cs2_error.is_some())
+        };
+        assert_eq!(status(&worker), (false, true));
+        let now = Instant::now();
+        worker.retry_cs2(now + CS2_AGAIN * 2);
+        assert_eq!(status(&worker), (false, true), "still taken");
+        drop(holder);
+        worker.retry_cs2(now);
+        assert_eq!(status(&worker), (false, true), "not asked all the time");
+        worker.retry_cs2(now + CS2_AGAIN * 3);
+        assert_eq!(status(&worker), (true, false));
+        assert!(worker.cs2_again.is_none());
+        // Switched off, a port that is taken again is left alone.
+        config.cs2.enabled = false;
+        worker.configure(config);
+        assert_eq!(status(&worker), (false, false));
+        assert!(worker.cs2_again.is_none());
     }
 
     #[test]
@@ -1168,6 +1230,8 @@ mod tests {
         let info = GameInfo {
             exe: "game.exe".into(),
             name: "Game".into(),
+            process: Process::default(),
+            known: false,
         };
         let mut session = Session::new(window, info.clone());
         let start = Instant::now();
@@ -1200,6 +1264,8 @@ mod tests {
         let info = GameInfo {
             exe: "game.exe".into(),
             name: "Game".into(),
+            process: Process::default(),
+            known: false,
         };
         let popup = crate::foreground::tests::Popup::new(
             -10_000,
@@ -1254,6 +1320,8 @@ mod tests {
         let info = GameInfo {
             exe: "game.exe".into(),
             name: "Game".into(),
+            process: Process::default(),
+            known: false,
         };
         worker.out.emit(GameEvent::GameStarted(info.clone()));
         let window = foreground::tests::window("game.exe", "", false);

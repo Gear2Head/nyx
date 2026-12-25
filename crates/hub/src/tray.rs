@@ -1,13 +1,16 @@
 //! Notification area icon with a plain Win32 menu. Its hidden window lives on the main thread,
 //! whose event loop delivers the messages.
 
-use std::{cell::Cell, io};
+use std::{cell::Cell, io, time::Duration};
 
 use windows::{
     Win32::{
         Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
+            Input::KeyboardAndMouse::{
+                MOD_ALT, MOD_NOREPEAT, MOD_WIN, RegisterHotKey, UnregisterHotKey, VK_SPACE,
+            },
             Shell::{
                 NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
                 Shell_NotifyIconW,
@@ -19,22 +22,29 @@ use windows::{
                 LoadImageW, MENU_ITEM_FLAGS, MF_CHECKED, MF_SEPARATOR, MF_STRING, PostMessageW,
                 RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
                 SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-                WM_APP, WM_CONTEXTMENU, WM_ENDSESSION, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
-                WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+                WM_APP, WM_CONTEXTMENU, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_NULL,
+                WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
             },
         },
     },
     core::{HSTRING, PCWSTR, w},
 };
 
+use crate::bar;
+
 const CLASS: PCWSTR = w!("GearTech.Nyx.Tray");
 const WM_ICON: u32 = WM_APP + 1;
 const WM_OPEN: u32 = WM_APP + 2;
 const ICON_ID: u32 = 1;
+const BAR_KEY: i32 = 1;
+/// The action wheel's hotkey.
+const RING_KEY: i32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Open,
+    /// The window of the coding agents.
+    Agents,
     Light,
     Game,
     Music,
@@ -107,6 +117,12 @@ impl Tray {
             )?;
             // Explorer may still be starting; its broadcast adds the icon then.
             add_icon(hwnd);
+            // One that another program holds only fails; the settings page then says so.
+            let modifiers = MOD_WIN | MOD_ALT | MOD_NOREPEAT;
+            let key = RegisterHotKey(Some(hwnd), BAR_KEY, modifiers, u32::from(VK_SPACE.0));
+            bar::hotkey(key.is_ok());
+            // Win+Alt+X; one that another program holds only fails.
+            let _ = RegisterHotKey(Some(hwnd), RING_KEY, modifiers, u32::from(b'X'));
             Ok(Self(hwnd))
         }
     }
@@ -118,6 +134,8 @@ impl Drop for Tray {
         // SAFETY: removes the icon and the window that `new` created on this thread.
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &data);
+            let _ = UnregisterHotKey(Some(self.0), BAR_KEY);
+            let _ = UnregisterHotKey(Some(self.0), RING_KEY);
             let _ = DestroyWindow(self.0);
         }
     }
@@ -164,19 +182,22 @@ fn add_icon(hwnd: HWND) {
 
 fn show_menu(hwnd: HWND, handlers: &Handlers) -> Option<Command> {
     let checks = (handlers.checks)();
+    // Without a command it is the bar's, which the hub's window has no part in.
     let items = [
-        (Command::Open, "Aç", false),
-        (Command::Light, "Işık açık", checks.light),
-        (Command::Game, "Oyun tepkileri", checks.game),
-        (Command::Music, "Müzik ritmi", checks.music),
-        (Command::Quit, "Çık", false),
+        (Some(Command::Open), "Aç", false),
+        (None, "Nyx'e yaz", false),
+        (Some(Command::Agents), "Ajanlar", false),
+        (Some(Command::Light), "Işık açık", checks.light),
+        (Some(Command::Game), "Oyun tepkileri", checks.game),
+        (Some(Command::Music), "Müzik ritmi", checks.music),
+        (Some(Command::Quit), "Çık", false),
     ];
     // SAFETY: the menu is destroyed on every path after creation, and the strings outlive the
     // calls that copy them.
     unsafe {
         let menu = CreatePopupMenu().ok()?;
         for (i, (command, text, checked)) in items.iter().enumerate() {
-            if matches!(command, Command::Light | Command::Quit) {
+            if matches!(command, Some(Command::Light | Command::Quit)) {
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             }
             let check = if *checked {
@@ -202,11 +223,24 @@ fn show_menu(hwnd: HWND, handlers: &Handlers) -> Option<Command> {
         let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
         let index = usize::try_from(chosen.0).ok()?.checked_sub(1)?;
-        items.get(index).map(|(command, ..)| *command)
+        let (command, ..) = *items.get(index)?;
+        if command.is_none() {
+            // Once the menu has let go of the front.
+            slint::Timer::single_shot(Duration::ZERO, bar::from_tray);
+        }
+        command
     }
 }
 
 extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if message == WM_HOTKEY && w.0 == BAR_KEY as usize {
+        bar::toggle();
+        return LRESULT(0);
+    }
+    if message == WM_HOTKEY && w.0 == RING_KEY as usize {
+        crate::ring::toggle();
+        return LRESULT(0);
+    }
     let command = HANDLERS.get().and_then(|handlers| {
         let command = match message {
             WM_OPEN => Some(Command::Open),

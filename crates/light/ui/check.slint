@@ -1,0 +1,108 @@
+import { Theme, Body, Note, Section } from "theme.slint";
+import { Btn } from "controls.slint";
+import { Glyph } from "bar.slint";
+
+// What Nyx found about one of her parts.
+export struct CheckRow {
+    name: string,
+    // 0 good, 1 care, 2 broken, 3 off; `word` says the same.
+    state: int,
+    word: string,
+    line: string,
+    // What the button does; empty without one.
+    action: string,
+}
+
+// The self-check. Rust fills it.
+export global Check {
+    in property <string> version;
+    // What is wrong in a sentence, or that nothing is.
+    in property <string> line;
+    in property <[CheckRow]> rows;
+    // How many rows are wrong and the places of the worst two; -1 without one.
+    in property <int> wrong;
+    in property <int> first: -1;
+    in property <int> second: -1;
+    in property <bool> busy;
+    // The rows as plain text.
+    in property <string> report;
+    callback again();
+    // The button of a row, by its place.
+    callback act(int);
+}
+
+export component Sign inherits Rectangle {
+    in property <int> state;
+    width: 20px;
+    if root.state == 0: Glyph { commands: "M4 10.5 L8.2 14.7 L16 6"; stroke-width: 2px; }
+    if root.state == 1: Glyph { commands: "M10 3 L18 16.8 L2 16.8 Z M10 8 L10 11.8 M10 14.3 L10 14.4"; }
+    if root.state == 2: Glyph { commands: "M5 5 L15 15 M15 5 L5 15"; stroke-width: 2.5px; }
+    if root.state == 3: Glyph { commands: "M5 10 L15 10"; ink: Theme.quiet; }
+}
+
+export component CheckSection inherits Section {
+    title: "Kendini kontrol";
+    ruled: false;
+    HorizontalLayout {
+        spacing: 12px;
+        Body {
+            text: Check.line;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+        VerticalLayout {
+            alignment: start;
+            HorizontalLayout {
+                spacing: 8px;
+                // Not disabled meanwhile, which would take the keyboard from it.
+                Btn {
+                    text: Check.busy ? "Bakılıyor…" : "Yeniden bak";
+                    label: Check.busy ? "Bakılıyor" : "Kendini yeniden kontrol et";
+                    clicked => { Check.again(); }
+                }
+                Btn {
+                    text: copied.running ? "Kopyalandı" : "Raporu kopyala";
+                    enabled: Check.report != "";
+                    clicked => {
+                        report.select-all();
+                        report.copy();
+                        copied.running = true;
+                    }
+                }
+            }
+        }
+    }
+    VerticalLayout {
+        accessible-role: list;
+        accessible-label: "Kontrol sonuçları";
+        for row[i] in Check.rows: HorizontalLayout {
+            spacing: 12px;
+            accessible-role: list-item;
+            accessible-label: row.name + ", " + row.word + ". " + row.line;
+            Sign { state: row.state; }
+            Body { text: row.name; width: 116px; min-height: 36px; font-weight: 600; }
+            Body { text: row.word; width: 76px; color: Theme.quiet; }
+            Body { text: row.line; horizontal-stretch: 1; min-width: 0px; wrap: word-wrap; }
+            if row.action != "": VerticalLayout {
+                alignment: center;
+                Btn { text: row.action; label: row.name + ": " + row.action; clicked => { Check.act(i); } }
+            }
+        }
+    }
+    // Only holds the text for the clipboard.
+    report := TextInput {
+        visible: false;
+        height: 0px;
+        single-line: false;
+        read-only: true;
+        text: Check.report;
+    }
+    copied := Timer {
+        interval: 2s;
+        running: false;
+        triggered => { self.running = false; }
+    }
+}

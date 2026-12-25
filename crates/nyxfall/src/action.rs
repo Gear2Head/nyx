@@ -27,6 +27,10 @@ pub enum Action {
         x: i64,
         y: i64,
     },
+    /// Control `n` of the list the model was given, counted from 1.
+    Pick {
+        n: i64,
+    },
     Type {
         text: String,
     },
@@ -78,6 +82,14 @@ pub struct Combo {
     pub key: u16,
 }
 
+impl Combo {
+    /// Whether it only moves the focus, the caret or the view: Tab, the arrows, Home, End and the
+    /// page keys, with nothing held.
+    pub fn moves(&self) -> bool {
+        self.modifiers.is_empty() && matches!(self.key, 0x09 | 0x21..=0x28)
+    }
+}
+
 /// A checked action, in screen pixels of the primary monitor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
@@ -105,11 +117,34 @@ pub enum Step {
     Fail(String),
 }
 
+/// A checked answer to a request that listed controls.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Answer {
+    Step(Step),
+    /// The index of a listed control; the run makes a click of it.
+    Pick(usize),
+}
+
+fn read(reply: &str) -> Result<Action, String> {
+    serde_json::from_str(reply.trim()).map_err(|error| format!("modelin yanıtı geçersiz: {error}"))
+}
+
 /// Parses and checks the model's answer; anything off is an error and nothing runs.
 pub fn parse(reply: &str, frame: &Frame) -> Result<Step, String> {
-    let action: Action = serde_json::from_str(reply.trim())
-        .map_err(|error| format!("modelin yanıtı geçersiz: {error}"))?;
-    check(action, frame)
+    check(read(reply)?, frame)
+}
+
+/// The same for a request with `listed` controls, one of which the answer may pick.
+pub fn parse_listed(reply: &str, frame: &Frame, listed: usize) -> Result<Answer, String> {
+    match read(reply)? {
+        Action::Pick { n } => usize::try_from(n)
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .filter(|i| *i < listed)
+            .map(Answer::Pick)
+            .ok_or_else(|| format!("listede {n} numaralı denetim yok")),
+        action => check(action, frame).map(Answer::Step),
+    }
 }
 
 pub fn check(action: Action, frame: &Frame) -> Result<Step, String> {
@@ -118,6 +153,7 @@ pub fn check(action: Action, frame: &Frame) -> Result<Step, String> {
             let (x, y) = to_screen(x, y, frame).ok_or("tıklama noktası ekranın dışında")?;
             Step::Click { x, y }
         }
+        Action::Pick { .. } => return Err("seçilecek bir denetim listesi yok".into()),
         Action::Type { text } => {
             if text.is_empty() || text.chars().count() > MAX_TEXT {
                 return Err(format!("yazı boş ya da {MAX_TEXT} karakterden uzun"));
@@ -180,6 +216,18 @@ pub fn to_screen(x: i64, y: i64, frame: &Frame) -> Option<(i32, i32)> {
     // The middle of the screen pixels that image pixel covers.
     let map = |v: i64, from: i64, to: i64| ((2 * v + 1) * to / (2 * from)).min(to - 1);
     Some((map(x, w, sw) as i32, map(y, h, sh) as i32))
+}
+
+/// A point of the screen in the model's own coordinates, the way back of [`to_screen`].
+pub fn to_model(x: i32, y: i32, frame: &Frame) -> (i64, i64) {
+    let (w, h) = match frame.coords {
+        Coords::Pixels => (frame.image.0, frame.image.1),
+        Coords::Thousandths => (1000, 1000),
+    };
+    (
+        i64::from(x) * i64::from(w) / i64::from(frame.screen.0.max(1)),
+        i64::from(y) * i64::from(h) / i64::from(frame.screen.1.max(1)),
+    )
 }
 
 /// The size a screen of `w` x `h` shrinks to for the model: at most `MAX_PIXELS`, never larger
@@ -351,6 +399,7 @@ mod tests {
             r#"{"action":"done","answer":"iki\nsatır"}"#,
             r#"{"action":"done","answer":3}"#,
             r#"{"action":"done","reason":"x"}"#,
+            r#"{"action":"pick","n":1}"#,
         ] {
             assert!(parse(bad, &FRAME).is_err(), "{bad}");
         }
@@ -370,6 +419,31 @@ mod tests {
         };
         assert!(parse(&point(MAX_LABEL), &FRAME).is_ok());
         assert!(parse(&point(MAX_LABEL + 1), &FRAME).is_err());
+    }
+
+    #[test]
+    fn only_a_listed_control_is_picked() {
+        let pick = |n: &str, listed| {
+            parse_listed(&format!(r#"{{"action":"pick","n":{n}}}"#), &FRAME, listed)
+        };
+        assert_eq!(pick("1", 3), Ok(Answer::Pick(0)));
+        assert_eq!(pick("3", 3), Ok(Answer::Pick(2)));
+        for (n, listed) in [
+            ("0", 3),
+            ("4", 3),
+            ("-1", 3),
+            ("1", 0),
+            ("1.5", 3),
+            ("9223372036854775807", 3),
+            ("null", 3),
+        ] {
+            assert!(pick(n, listed).is_err(), "{n} of {listed}");
+        }
+        assert_eq!(
+            parse_listed(r#"{"action":"done"}"#, &FRAME, 3),
+            Ok(Answer::Step(Step::Done(None)))
+        );
+        assert!(parse_listed(r#"{"action":"click","x":-1,"y":0}"#, &FRAME, 3).is_err());
     }
 
     #[test]
@@ -442,6 +516,20 @@ mod tests {
             ),
             Ok(Step::Fail("düğme yok [31m".into()))
         );
+    }
+
+    #[test]
+    fn only_plain_navigation_keys_move() {
+        let moves = |name: &str| combo_of(name).unwrap().moves();
+        for key in [
+            "tab", "up", "down", "left", "right", "home", "end", "pageup", "pagedown",
+        ] {
+            assert!(moves(key), "{key}");
+            assert!(!moves(&format!("shift+{key}")), "shift+{key}");
+        }
+        for key in ["enter", "space", "delete", "backspace", "f5", "a", "1"] {
+            assert!(!moves(key), "{key}");
+        }
     }
 
     #[test]

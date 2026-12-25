@@ -6,7 +6,7 @@
 //! whole status and each value.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -45,6 +45,11 @@ const APART: u32 = 5;
 const STEADY: u32 = 90;
 /// How long the silent welcome stays; no voice calls the eye to it, so longer than it takes to read.
 const SILENT: Duration = Duration::from_secs(10);
+/// How often the moment for the warning of a copied key is looked for, and how many times.
+const KEY_EVERY: Duration = Duration::from_millis(500);
+const KEY_WAIT: u32 = 120;
+const KEY_COPIED: &str = "Kopyaladığın metin bir anahtara benziyor. Pano geçmişine almadım; \
+yapıştırdığın yere dikkat et.";
 const ONLINE_AGAIN: &str = "İnternet geri geldi.";
 
 /// The user's choices about warnings, kept in `hub.json`.
@@ -450,6 +455,8 @@ thread_local! {
     static TICK: Timer = Timer::default();
     /// Takes the silent welcome away.
     static CLEAR: Timer = Timer::default();
+    /// Looks for the moment to warn of a copied key.
+    static KEY: Timer = Timer::default();
 }
 
 /// Starts the slow look; the choices are read from `prefs` at each one.
@@ -474,6 +481,7 @@ pub fn start(prefs: PathBuf) {
 pub fn stop() {
     TICK.with(Timer::stop);
     CLEAR.with(Timer::stop);
+    KEY.with(Timer::stop);
     STATE.set(None);
 }
 
@@ -501,7 +509,7 @@ fn tick() {
     if broken {
         let line = "Ayar dosyası bozuk, varsayılanlar kullanılıyor; eskisi hub.json.bad olarak \
 saklanır.";
-        voice::show(NyxState::Error, line, true);
+        voice::why::aside(|| voice::show(NyxState::Error, line, true));
     }
     let free = free && !broken;
     let line = STATE.with_borrow_mut(|state| {
@@ -531,7 +539,7 @@ saklanır.";
             let line = briefing(now, timer::waiting(), reading);
             // Reminders are private, so only once the lock screen is surely gone.
             if !agenda::used() || system::locked() != Some(false) {
-                return voice::show(NyxState::Happy, &line, true);
+                return voice::why::aside(|| voice::show(NyxState::Happy, &line, true));
             }
             agenda::with_today(move |today| {
                 // The user may have asked something meanwhile; it waits for that.
@@ -542,9 +550,34 @@ saklanır.";
         Line::Silent => {
             show_silently(&invitation(now.hour, voice::enabled()));
         }
-        Line::Warning(line) if line == ONLINE_AGAIN => voice::show(NyxState::Happy, &line, true),
-        Line::Warning(line) => voice::show(NyxState::Error, &line, true),
+        Line::Warning(line) if line == ONLINE_AGAIN => {
+            voice::why::aside(|| voice::show(NyxState::Happy, &line, true))
+        }
+        Line::Warning(line) => voice::why::aside(|| voice::show(NyxState::Error, &line, true)),
     }
+}
+
+/// Whether Nyx may ask something unasked now, under the same rules as a warning; if so it counts as
+/// one of today's.
+#[cfg_attr(test, expect(dead_code, reason = "the tests answer for it"))]
+pub(crate) fn speaks_up() -> bool {
+    let free = open(system::locked())
+        && !voice::occupied()
+        && !voice::game_playing()
+        && !island::covered_now();
+    let count = STATE.with_borrow_mut(|state| {
+        let state = state.as_mut()?;
+        let prefs = HubPrefs::load(&state.prefs).alerts;
+        let may = prefs.on && state.watcher.may(prefs, clock::now(), free);
+        may.then(|| {
+            state.watcher.count.1 += 1;
+            state.watcher.count
+        })
+    });
+    let Some(count) = count else { return false };
+    // Unsaved, the count still holds until Nyx is restarted.
+    let _ = island::write(|prefs| prefs.alerted = Some(count));
+    true
 }
 
 /// Writes `line` on the island for a while. [`voice::show`] speaks every line it takes away again,
@@ -563,6 +596,27 @@ pub(crate) fn show_silently(line: &str) -> Duration {
         });
     });
     stays
+}
+
+/// A copy held a key: says so on the island, never aloud and never with any of it. While Nyx is
+/// busy or the island covered it waits, at most [`KEY_WAIT`] looks; a later copy starts them over.
+pub fn key_copied() {
+    if !alerts().on {
+        return;
+    }
+    let left = Cell::new(KEY_WAIT);
+    KEY.with(|key| {
+        key.start(TimerMode::Repeated, KEY_EVERY, move || {
+            left.set(left.get() - 1);
+            let free = !voice::occupied() && !island::covered_now();
+            if free {
+                show_silently(KEY_COPIED);
+            }
+            if free || left.get() == 0 {
+                KEY.with(Timer::stop);
+            }
+        });
+    });
 }
 
 /// The choices as they are kept.

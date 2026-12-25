@@ -1,0 +1,406 @@
+import { Theme, Body, Note, Line } from "theme.slint";
+import { Btn, FocusRing, Focusable, Press, Toggle, HueField, Page } from "controls.slint";
+import { Shell, StripState, Light, Plan } from "state.slint";
+import { Hub } from "hubstate.slint";
+import { Home, Turn } from "homestate.slint";
+import { NyxState } from "island.slint";
+import { Check } from "check.slint";
+import { Glyph } from "bar.slint";
+import { Icon, Mono, IconBtn, Transport, Seek, Cover, Cells, Fill, Face, Ask, Told, Sheet, Try, Effects, Link } from "kit.slint";
+
+// Oda: the hub as a room. What Nyx looks after stands in it as things; a click on one brings its
+// controls. The room is drawn in units of 1600 by 900, the floor at 820.
+
+struct Thing {
+    name: string,
+    value: string,
+    // Where its name stands and where the line to it ends.
+    x: float,
+    y: float,
+    to-x: float,
+    to-y: float,
+    // What a click takes: left, top, width, height.
+    left: float,
+    top: float,
+    wide: float,
+    tall: float,
+}
+
+component Label {
+    in property <Thing> thing;
+    in property <bool> on;
+    callback clicked();
+    width: max(name.preferred-width, min(168px, value.preferred-width));
+    height: 34px;
+    accessible-role: button;
+    accessible-label: root.thing.name + ": " + root.thing.value;
+    accessible-action-default => { root.clicked(); }
+    out property <bool> hovered: touch.has-hover;
+    FocusRing { shown: focus.ring; }
+    name := Text { x: 0; y: 0; height: 17px; text: root.thing.name; font-size: 13px; font-weight: 600; color: Theme.text; }
+    value := Text { x: 0; y: 17px; width: 100%; height: 17px; text: root.thing.value; font-size: 13px; color: Theme.text; overflow: elide; }
+    if touch.has-hover || root.on: Rectangle { x: 0; y: 16px; width: name.preferred-width; height: 1px; background: Theme.text; }
+    touch := Press { x: -8px; y: -6px; width: parent.width + 16px; height: parent.height + 12px; taken => { focus.focus(); } clicked => { root.clicked(); } }
+    focus := Focusable {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.clicked(); return accept; }
+            reject
+        }
+    }
+}
+
+component Hand {
+    in property <float> turn;
+    in property <float> long;
+    in property <float> tail: 4;
+    in property <length> thick;
+    in property <color> ink: Theme.text;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 78;
+        viewbox-height: 78;
+        stroke: root.ink;
+        stroke-width: root.thick;
+        stroke-line-cap: round;
+        MoveTo { x: 39 - root.tail * sin(root.turn * 1turn); y: 39 + root.tail * cos(root.turn * 1turn); }
+        LineTo { x: 39 + root.long * sin(root.turn * 1turn); y: 39 - root.long * cos(root.turn * 1turn); }
+    }
+}
+
+component Card {
+    in property <string> title;
+    callback closed();
+    min-width: 0px;
+    Rectangle { border-radius: 12px; border-width: 1px; border-color: Theme.edge; background: Theme.pane; }
+    // Clicks beside a control stay here.
+    TouchArea { }
+    VerticalLayout {
+        padding: 20px;
+        padding-top: 12px;
+        spacing: 12px;
+        HorizontalLayout {
+            height: 32px;
+            Text { horizontal-stretch: 1; text: root.title; color: Theme.text; font-size: 18px; font-weight: 600; vertical-alignment: center; }
+            IconBtn { size: 32px; icon: Icon.close; label: "Kapat"; clicked => { root.closed(); } }
+        }
+        @children
+    }
+}
+
+export component HouseView {
+    // The thing whose controls are open, -1 none.
+    private property <int> open: -1;
+    private property <int> pointed: -1;
+    private property <float> s: max(root.width / 1780px, min(root.width / 1580px, root.height / 900px));
+    private property <length> ground: root.height * 0.915;
+    private property <bool> linked: Shell.strip != StripState.broken && Shell.strip != StripState.connecting;
+    private property <bool> lit: Shell.strip == StripState.lit && Shell.trail.length > 0;
+    private property <bool> talking: Home.nyx != NyxState.idle && Home.line != "";
+    private property <[Thing]> all: [
+        { name: "Işık", value: Hub.light-mode, x: 1120, y: 58, to-x: 1176, to-y: 130, left: 1086, top: 122, wide: 258, tall: 22 },
+        { name: "Zamanlama", value: Home.next == "" ? "Bekleyen zaman yok" : Home.next, x: 530, y: 192, to-x: 506, to-y: 214, left: 431, top: 197, wide: 78, tall: 78 },
+        { name: "Nyx", value: Hub.voice ? "Dinlemeye açık" : "Kapalı", x: 356, y: 330, to-x: 434, to-y: 396, left: 406, top: 392, wide: 68, tall: 128 },
+        { name: "Ses", value: Hub.volume < 0 ? "Bilgi yok" : "%" + round(Hub.volume), x: 508, y: 330, to-x: 527, to-y: 400, left: 494, top: 402, wide: 66, tall: 118 },
+        { name: "Kendini kontrol", value: Check.rows.length == 0 ? "Bakılıyor" : Check.wrong == 0 ? "Her şey çalışıyor" : Check.wrong + " sorun var", x: 616, y: 250, to-x: 658, to-y: 316, left: 578, top: 318, wide: 284, tall: 200 },
+        { name: "Asistan", value: Hub.speak ? "Sesli yanıt açık" : "Sesli yanıt kapalı", x: 908, y: 290, to-x: 1000, to-y: 386, left: 958, top: 388, wide: 124, tall: 132 },
+        { name: "Şimdi çalıyor", value: !Hub.island ? "Dinamik ada kapalı" : Hub.media ? Hub.title : "Bir şey çalmıyor", x: 1372, y: 186, to-x: 1326, to-y: 222, left: 1108, top: 152, wide: 216, tall: 138 },
+        { name: "Uygulama sesleri", value: Hub.apps.length == 0 ? "Ses çıkaran yok" : Hub.apps.length + " uygulama", x: 1372, y: 322, to-x: 1326, to-y: 358, left: 1108, top: 296, wide: 216, tall: 114 },
+        { name: "Kübra", value: "Bilgisayar yönetimi", x: 726, y: 706, to-x: 962, to-y: 600, left: 958, top: 536, wide: 120, tall: 88 },
+        { name: root.linked ? "Cihaz" : "Işığı bağla", value: root.linked ? "Bağlı" : Shell.status, x: 1462, y: 684, to-x: 1436, to-y: 730, left: 1370, top: 700, wide: 86, tall: 118 },
+    ];
+    pure function rx(x: float) -> length { root.width / 2 + (x - 806) * root.s * 1px }
+    pure function ry(y: float) -> length { root.ground + (y - 820) * root.s * 1px }
+    function close() { Hub.page = 0; Hub.page-changed(); }
+    function go(page: int) { root.open = -1; Hub.page = page; Hub.page-changed(); }
+    function use(i: int) {
+        if (i == 4 || i == 8) { root.go(4); }
+        else if (i == 5) { root.go(2); }
+        else if (i == 9) {
+            if (Shell.strip == StripState.broken) { Shell.connect(); }
+            else { Shell.page = 4; root.go(1); }
+        }
+        else { root.open = root.open == i ? -1 : i; }
+    }
+    init => { Home.draw-room(root.s); }
+    changed s => { Home.draw-room(root.s); }
+
+    background := Rectangle { background: Theme.dark ? #0A0A0A : #FAFAFA; }
+    Rectangle { x: 0; y: root.ground; width: 100%; height: root.height - root.ground; background: Theme.dark ? #050505 : #EFEFEF; }
+    TouchArea { clicked => { root.open = -1; } }
+    Image { x: root.rx(-100); y: root.ry(90); width: 1820px * root.s; height: 1050px * root.s; source: Home.wall; }
+    Image { x: root.rx(100); y: root.ry(-170); width: 1550px * root.s; height: 1180px * root.s; source: Home.wash; image-rendering: smooth; visible: root.lit; }
+    // The strip runs from the plug round the bookcase and along the back of the desk.
+    for i in 200: Rectangle {
+        private property <float> way: i * 11.5;
+        // 674 up, 244 across, 382 down, 690 along the desk.
+        private property <bool> up: self.way < 674 || (self.way >= 918 && self.way < 1300);
+        private property <float> spot-x: self.way < 674 ? 1338 : self.way < 918 ? 1338 - (self.way - 674) : self.way < 1300 ? 1094 : 1094 - (self.way - 1300);
+        private property <float> spot-y: self.way < 674 ? 806 - self.way : self.way < 918 ? 132 : self.way < 1300 ? 132 + self.way - 918 : 514;
+        visible: self.way < 1990;
+        width: (self.up ? 3.4 : 7.2) * root.s * 1px;
+        height: (self.up ? 7.2 : 3.4) * root.s * 1px;
+        x: root.rx(self.spot-x) - self.width / 2;
+        y: root.ry(self.spot-y) - self.height / 2;
+        border-radius: 1px;
+        background: root.lit ? Shell.trail[floor(i * Shell.trail.length / 200)] : Theme.dark ? #262626 : #E2E2E2;
+    }
+    Image { x: root.rx(390); y: root.ry(130); width: 1070px * root.s; height: 694px * root.s; source: Home.things; }
+    // The edges that face the strip catch its light.
+    if root.lit: Rectangle { x: root.rx(1331.5); y: root.ry(144); width: 1.5px; height: 676px * root.s; background: Shell.trail[0].with-alpha(0.6); }
+    if root.lit: Rectangle { x: root.rx(399); y: root.ry(520) - 1px; width: 692px * root.s; height: 1.5px; background: Shell.trail[Shell.trail.length - 1].with-alpha(0.6); }
+
+    // The clock shows the time.
+    clock := Rectangle {
+        x: root.rx(431);
+        y: root.ry(197);
+        width: 78px * root.s;
+        height: 78px * root.s;
+        Hand { width: 100%; height: 100%; turn: Home.hour / 12; long: 18; thick: 3px; }
+        Hand { width: 100%; height: 100%; turn: mod(Home.hour, 1); long: 28; tail: 6; thick: 2px; }
+    }
+    // The screen: what the self-check says, or what Nyx does now.
+    Rectangle {
+        x: root.rx(583);
+        y: root.ry(323);
+        width: 274px * root.s;
+        height: 155px * root.s;
+        clip: true;
+        if root.talking: Text { x: 14px; y: 8px; width: parent.width - 28px; height: parent.height - 16px; text: Home.line; color: Home.nyx == NyxState.error ? Icon.broken : Theme.text; font-size: 15px * max(1, root.s); font-weight: 500; wrap: word-wrap; overflow: elide; vertical-alignment: center; }
+        if !root.talking: VerticalLayout {
+            padding: 10px * root.s / 0.8;
+            padding-left: 14px * root.s / 0.8;
+            alignment: start;
+            spacing: 6px * root.s / 0.8;
+            Text { text: Check.rows.length == 0 ? "Bakılıyor" : Check.wrong == 0 ? "Her şey çalışıyor" : "Çalışmayan " + Check.wrong + " parça var"; color: Theme.text; font-size: max(11px, 15px * root.s); font-weight: 600; overflow: elide; }
+            for i in [Check.first, Check.second]: HorizontalLayout {
+                private property <bool> there: i >= 0;
+                visible: self.there;
+                spacing: 8px;
+                VerticalLayout { alignment: center; Glyph { width: 12px * max(1, root.s); height: self.width; commands: i >= 0 && Check.rows[i].state == 2 ? Icon.close : "M10 3 L18 16.8 L2 16.8 Z M10 8 L10 11.8 M10 14.3 L10 14.4"; ink: i >= 0 && Check.rows[i].state == 2 ? Icon.broken : Icon.care; } }
+                Text { horizontal-stretch: 1; min-width: 0px; text: i >= 0 ? Check.rows[i].name : ""; color: Theme.text; font-size: max(11px, 13px * root.s); overflow: elide; }
+            }
+        }
+    }
+    // The laptop: which of the assistant's habits are on.
+    for on[i] in [Hub.voice, Hub.speak, Hub.talk, Hub.song]: Rectangle {
+        x: root.rx(978);
+        y: root.ry(401 + i * 14);
+        width: 84px * root.s;
+        height: 7px * root.s;
+        Rectangle { x: 0; width: 14px * root.s; border-radius: 1px; border-width: on ? 0px : 1px; border-color: Theme.edge; background: on ? Theme.text : transparent; }
+        Rectangle { x: 22px * root.s; width: (i == 0 ? 52px : i == 1 ? 44px : i == 2 ? 34px : 48px) * root.s; height: 2px; background: on ? Theme.edge : Theme.line; }
+    }
+    // The cover on the shelf, its record out while it plays.
+    Cover { x: root.rx(1116); y: root.ry(188); width: 101px * root.s; height: 101px * root.s; border-radius: 0px; }
+    if Hub.media: Rectangle {
+        x: root.rx(1236);
+        y: root.ry(200);
+        width: 82px * root.s;
+        height: 60px * root.s;
+        Text { x: 0; y: 0; width: parent.width; height: 34px * root.s; text: Hub.title; color: Theme.text; font-size: max(9px, 12px * root.s); font-weight: 600; wrap: word-wrap; overflow: elide; }
+        Rectangle { x: 0; y: 46px * root.s; height: 2px; background: Theme.line; }
+        Rectangle { x: 0; y: 46px * root.s; height: 2px; width: parent.width * max(0, min(1, Hub.progress)); background: Hub.has-art ? Hub.accent : Theme.text; }
+    }
+    // How loud: the desk's speaker and the shelf's three.
+    if Hub.volume >= 0: Rectangle {
+        x: root.rx(502);
+        y: root.ry(503);
+        width: 50px * root.s;
+        height: 3px;
+        background: Theme.line;
+        Rectangle { x: 0; width: parent.width * Hub.volume / 100; background: Theme.text; }
+    }
+    for i in min(3, Hub.apps.length): Rectangle {
+        x: root.rx(1122 + i * 69);
+        y: root.ry(376);
+        width: 50px * root.s;
+        height: 30px * root.s;
+        Text { x: 0; y: 0; width: parent.width; height: 18px * root.s; text: Hub.apps[i].name; color: Hub.apps[i].muted ? Theme.quiet : Theme.text; font-size: max(9px, 11px * root.s); overflow: elide; }
+        Rectangle { x: 0; y: 20px * root.s; height: 3px; background: Theme.line; }
+        if !Hub.apps[i].muted: Rectangle { x: 0; y: 20px * root.s; height: 3px; width: parent.width * Hub.apps[i].percent / 100; background: Theme.text; }
+    }
+    // The plug: in its socket while the light is connected.
+    Path {
+        x: root.rx(1340);
+        y: root.ry(700);
+        width: 100px * root.s;
+        height: 130px * root.s;
+        viewbox-width: 100;
+        viewbox-height: 130;
+        stroke: Theme.edge;
+        stroke-width: 1.5px;
+        commands: root.linked ? "M18 78C18 126 33 90 59 30" : "M18 78C18 118 20 118 44 112";
+    }
+    Rectangle {
+        x: root.rx(root.linked ? 1402 : 1384);
+        y: root.ry(root.linked ? 722 : 800);
+        width: 20px * root.s;
+        height: 16px * root.s;
+        border-radius: 3px;
+        border-width: 1px;
+        border-color: Theme.edge;
+        background: Theme.dark ? #262626 : #E2E2E2;
+        animate x, y { duration: Theme.calm ? 0ms : 260ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+    }
+
+    for thing[i] in root.all: spot := Rectangle {
+        private property <bool> marked: root.pointed == i || root.open == i;
+        private property <length> left: min(root.rx(thing.x), root.width - label.width - 12px);
+        private property <length> top: root.ry(thing.y) - 17px;
+        private property <length> end-x: root.rx(thing.to-x);
+        private property <length> end-y: root.ry(thing.to-y);
+        private property <bool> beside: i == 8 || self.end-x < self.left || self.end-x > self.left + label.width + 40px;
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        lead := Path {
+            private property <length> from: spot.end-x < spot.left ? spot.left - 6px : spot.left + label.width + 6px;
+            width: 100%;
+            height: 100%;
+            viewbox-width: self.width / 1px;
+            viewbox-height: self.height / 1px;
+            stroke: spot.marked ? Theme.text : Theme.edge;
+            stroke-width: spot.marked ? 1.5px : 1px;
+            // From the side it faces, or along under the words and then down.
+            MoveTo { x: (spot.beside ? lead.from : spot.left) / 1px; y: (spot.beside ? spot.top + 17px : spot.top + 38px) / 1px; }
+            LineTo { x: (spot.beside ? (i == 8 ? lead.from + 18px : lead.from) : max(spot.left + 12px, spot.end-x)) / 1px; y: (spot.beside ? spot.top + 17px : spot.top + 38px) / 1px; }
+            LineTo { x: spot.end-x / 1px; y: spot.end-y / 1px; }
+        }
+        Press {
+            x: root.rx(thing.left);
+            y: root.ry(thing.top);
+            width: thing.wide * root.s * 1px;
+            height: thing.tall * root.s * 1px;
+            clicked => { root.use(i); }
+            changed has-hover => { root.pointed = self.has-hover ? i : root.pointed == i ? -1 : root.pointed; }
+        }
+        label := Label {
+            x: parent.left;
+            y: parent.top;
+            thing: thing;
+            on: parent.marked;
+            clicked => { root.use(i); }
+            changed hovered => { root.pointed = self.hovered ? i : root.pointed == i ? -1 : root.pointed; }
+        }
+    }
+    Face { x: root.rx(796); y: root.ry(319) - self.height + 4px; size: max(36px, 40px * root.s); back: Theme.dark ? #0A0A0A : #FAFAFA; }
+
+    HorizontalLayout {
+        x: 24px;
+        y: root.height - 40px;
+        height: 28px;
+        spacing: 20px;
+        alignment: start;
+        for name[i] in ["Işık sayfası", "Sistem", "Pano", "Ayarlar", "Kullanım", "Hafıza", "Gizlilik"]: Try { text: name; chosen => { root.go([1, 4, 5, 6, 7, 8, 9][i]); } }
+    }
+
+    // The controls stand on the side the thing is not on.
+    if root.open >= 0: Rectangle {
+        private property <length> wide: 420px;
+        x: root.all[root.open].to-x > 806 ? max(32px, root.rx(620) - self.wide / 2) : min(root.width - self.wide - 32px, root.rx(980) - self.wide / 2);
+        y: max(24px, (root.ground - self.height) / 2);
+        width: self.wide;
+        height: root.open == 0 ? lamp.preferred-height : root.open == 1 ? times.preferred-height : root.open == 2 ? talk.preferred-height : root.open == 6 ? song.preferred-height : loud.preferred-height;
+        lamp := Card {
+            visible: root.open == 0;
+            width: 100%;
+            title: "Işık";
+            closed => { root.open = -1; }
+            HorizontalLayout {
+                height: Theme.control;
+                spacing: 12px;
+                Body { horizontal-stretch: 1; min-width: 0px; text: Hub.light-mode; overflow: elide; }
+                Mono { text: Shell.brightness-known ? "%" + round(Shell.brightness) : "–"; }
+                if root.linked: Toggle { label: "Işık"; checked: Shell.power-on; enabled: Shell.power-known; toggled(on) => { Shell.set-power(on); } }
+                if !root.linked: Link { }
+            }
+            Cells { height: 28px; }
+            HueField { height: 48px; hue: Light.hue; saturation: Light.saturation; marked: Light.has-color; picked(h, s) => { Light.pick(h, s); } }
+            Effects { columns: 4; tall: 34px; }
+            FlexboxLayout {
+                spacing: 4px;
+                for scene in Light.scenes: Btn { text: scene.name; label: scene.name + " sahnesini uygula"; primary: scene.active; plain: !scene.active; clicked => { Light.apply-scene(scene.id); } }
+            }
+        }
+        times := Card {
+            visible: root.open == 1;
+            width: 100%;
+            title: "Zamanlama";
+            closed => { root.open = -1; }
+            if Plan.rows.length == 0: Note { text: "Kayıtlı zaman yok."; }
+            for i in min(8, Plan.rows.length): HorizontalLayout {
+                spacing: 12px;
+                height: Theme.control;
+                Toggle { label: Plan.rows[i].time + " " + Plan.rows[i].action; checked: Plan.rows[i].on; toggled(on) => { Plan.set-on(Plan.rows[i].id, on); } }
+                Mono { width: 44px; text: Plan.rows[i].time; }
+                Body { horizontal-stretch: 1; min-width: 0px; text: Plan.rows[i].action; overflow: elide; }
+                Body { text: Plan.rows[i].days; color: Theme.quiet; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Btn { text: "Zaman ekle"; clicked => { Shell.page = 3; root.go(1); Plan.add(); } }
+                Btn { plain: true; text: "Hepsi"; label: "Bütün zamanları aç"; clicked => { Shell.page = 3; root.go(1); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+        talk := Card {
+            visible: root.open == 2;
+            width: 100%;
+            title: "Nyx";
+            closed => { root.open = -1; }
+            if Home.turns.length == 0: Note { text: "Henüz bir şey konuşmadınız. Yaz ya da Dinle'ye bas."; }
+            for i in min(4, Home.turns.length): said := VerticalLayout {
+                private property <Turn> turn: Home.turns[Home.turns.length - min(4, Home.turns.length) + i];
+                HorizontalLayout { spacing: 8px; Mono { text: said.turn.time; color: Theme.quiet; font-size: 12px; } Body { horizontal-stretch: 1; min-width: 0px; text: said.turn.said; color: Theme.quiet; font-size: 13px; overflow: elide; } }
+                Body { text: parent.turn.state == 2 ? "Düşünüyorum" : parent.turn.answer; color: parent.turn.state == 1 ? Icon.broken : Theme.text; wrap: word-wrap; }
+            }
+            Ask { }
+            if Home.refused != "": Note { text: Home.refused; color: Icon.broken; }
+        }
+        loud := Card {
+            visible: root.open == 3 || root.open == 7;
+            width: 100%;
+            title: "Sesler";
+            closed => { root.open = -1; }
+            Fill { label: "Ses düzeyi"; known: Hub.volume >= 0; value: max(0, Hub.volume); moved(v) => { Hub.set-volume(v); } }
+            if Hub.apps.length == 0: Note { text: Hub.island ? "Şu an ses çıkaran uygulama yok." : "Dinamik ada kapalıyken uygulama sesleri okunmaz."; }
+            for i in min(6, Hub.apps.length): HorizontalLayout {
+                spacing: 8px;
+                Fill { horizontal-stretch: 1; height: 40px; label: Hub.apps[i].name; value: Hub.apps[i].percent; muted: Hub.apps[i].muted; moved(v) => { Hub.set-app-volume(i, round(v)); } }
+                IconBtn { size: 40px; icon: Hub.apps[i].muted ? Icon.muted : Icon.speaker; ink: Hub.apps[i].muted ? Theme.quiet : Theme.text; label: Hub.apps[i].muted ? Hub.apps[i].name + " sesini aç" : Hub.apps[i].name + " sesini kapat"; clicked => { Hub.mute-app(i); } }
+            }
+        }
+        song := Card {
+            visible: root.open == 6;
+            width: 100%;
+            title: "Şimdi çalıyor";
+            closed => { root.open = -1; }
+            HorizontalLayout {
+                spacing: 16px;
+                VerticalLayout { alignment: start; Cover { width: 112px; height: 112px; } }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 4px;
+                    Text { min-width: 0px; text: !Hub.island ? "Dinamik ada kapalı" : Hub.media ? Hub.title : "Bir şey çalmıyor"; color: Theme.text; font-size: 18px; font-weight: 600; wrap: word-wrap; }
+                    if Hub.media: Body { text: Hub.artist; color: Theme.quiet; overflow: elide; }
+                    Transport { }
+                }
+            }
+            if Hub.media: Seek { }
+            HorizontalLayout { Btn { text: "Medya sayfası"; clicked => { root.go(3); } } Rectangle { horizontal-stretch: 1; } }
+        }
+        FocusScope {
+            focus-on-click: false;
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if (event.text == Key.Escape) { root.open = -1; return accept; }
+                reject
+            }
+        }
+    }
+    Told { x: (root.width - self.width) / 2; width: min(640px, root.width - 80px); y: root.height - self.height - 48px; }
+    Sheet { x: 0; y: 0; width: 100%; height: 100%; closed => { root.close(); } }
+}

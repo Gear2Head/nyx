@@ -9,8 +9,8 @@ use windows::{
         },
         System::{
             Registry::{
-                HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
-                RegSetKeyValueW,
+                HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_SZ, RRF_RT_REG_SZ,
+                RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
             },
             Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE},
         },
@@ -103,6 +103,65 @@ pub fn set_autostart(on: bool) -> io::Result<()> {
     result.ok().map_err(io::Error::from)
 }
 
+const MICROPHONE: PCWSTR = w!(
+    "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone"
+);
+const MICROPHONE_DESKTOP: PCWSTR = w!(
+    "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone\\NonPackaged"
+);
+
+/// Whether NVIDIA's driver is installed, without which nothing of CUDA runs.
+pub fn cuda() -> bool {
+    std::env::var_os("SystemRoot").is_some_and(|root| {
+        std::path::Path::new(&root)
+            .join(r"System32\nvcuda.dll")
+            .is_file()
+    })
+}
+
+/// Whether Windows' privacy settings let desktop programs use the microphone; `None` when it
+/// cannot be read.
+pub fn microphone_allowed() -> Option<bool> {
+    let choices = [
+        (HKEY_LOCAL_MACHINE, MICROPHONE),
+        (HKEY_CURRENT_USER, MICROPHONE),
+        (HKEY_CURRENT_USER, MICROPHONE_DESKTOP),
+    ];
+    allowed(choices.map(|(root, key)| choice(root, key)))
+}
+
+/// One "Deny" is enough to block it, and only all of them together allow it.
+fn allowed(choices: [Option<String>; 3]) -> Option<bool> {
+    let all = |word: &str| choices.iter().all(|c| c.as_deref() == Some(word));
+    if choices.iter().flatten().any(|c| c == "Deny") {
+        Some(false)
+    } else {
+        all("Allow").then_some(true)
+    }
+}
+
+/// The short text `Value` of `key`; a longer one is none of the words looked for.
+fn choice(root: HKEY, key: PCWSTR) -> Option<String> {
+    let mut text = [0u16; 16];
+    let mut size = size_of_val(&text) as u32;
+    // SAFETY: the buffer is a live local and `size` holds its bytes.
+    unsafe {
+        RegGetValueW(
+            root,
+            key,
+            w!("Value"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(text.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    }
+    .ok()
+    .ok()?;
+    let end = text.iter().position(|c| *c == 0)?;
+    String::from_utf16(&text[..end]).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, WIN32_ERROR};
@@ -115,6 +174,18 @@ mod tests {
         assert!(seen(Ok(())));
         assert!(seen(error(ERROR_ACCESS_DENIED)));
         assert!(!seen(error(ERROR_FILE_NOT_FOUND)));
+    }
+
+    #[test]
+    fn the_microphone_is_allowed_only_when_every_switch_says_so() {
+        let choices = |a: &str, b: &str, c: &str| {
+            allowed([a, b, c].map(|s| (!s.is_empty()).then(|| s.to_owned())))
+        };
+        assert_eq!(choices("Allow", "Allow", "Allow"), Some(true));
+        assert_eq!(choices("Allow", "Allow", "Deny"), Some(false));
+        assert_eq!(choices("Deny", "", ""), Some(false));
+        assert_eq!(choices("Allow", "Allow", ""), None);
+        assert_eq!(choices("Allow", "Prompt", "Allow"), None);
     }
 
     #[test]

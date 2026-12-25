@@ -13,7 +13,12 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use crate::command::Action;
+use crate::{
+    command::Action,
+    ledger::{self, hunt::Mistake},
+};
+
+pub mod habits;
 
 /// Past this the file becomes `commands.1.jsonl`, replacing the one before.
 const CAP: u64 = 5 << 20;
@@ -29,6 +34,12 @@ const MAX_FAULT: usize = 200;
 pub const SHOWN: usize = 200;
 /// How many of the newest corrections are used.
 const MAX_LEARNED: usize = 256;
+/// How many different sentences that ran are kept to guess from.
+const MAX_HISTORY: usize = 200;
+/// How long ago a sentence may have been missed to be looked into, in seconds, and how many
+/// different ones are.
+const MISSED_FOR: u64 = 30 * 86_400;
+const MAX_MISSED: usize = 500;
 /// The newest commands are read from at most this much of the file's end; a line is under 2 KB.
 const TAIL: u64 = 512 * 1024;
 
@@ -79,10 +90,20 @@ enum Job {
         text: String,
         fixed: String,
     },
-    /// Reads the corrections for [`learned`].
+    /// Reads the corrections for [`learned`] and the sentences for [`history`].
     Learn,
     /// Reads the newest commands in order with the writes, so a clear or a new line is seen.
     Read,
+    /// Reads the habits for the look with this number.
+    Habits(u64),
+    /// Looks for what the user's mistakes may have been, for the look with this number.
+    Mistakes {
+        look: u64,
+        /// Whether the log is on; it is not read otherwise.
+        log: bool,
+        mistakes: Vec<Mistake>,
+        meant: Vec<(String, String)>,
+    },
 }
 
 /// One logged command, as the Asistan page shows it.
@@ -128,11 +149,22 @@ thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     /// What the user wrote with "Düzelt", by the normalised words it was heard as.
     static LEARNED: RefCell<HashMap<String, String>> = RefCell::default();
+    /// The sentences that ran a command and how often, the newest first.
+    static HISTORY: RefCell<Vec<(String, u32)>> = RefCell::default();
     /// The correction the latest sentence was taken as, and what was heard.
     static TAKEN: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
     /// Every sentence handed to [`record`] on this thread, so tests can see what reaches it.
     #[cfg(test)]
     static RECORDED: std::cell::RefCell<Vec<(String, Tier)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The lines for the file, as [`RECORDED`].
+    #[cfg(test)]
+    static WRITTEN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The lines [`record`] wrote on this thread, taken; none while the log is off.
+#[cfg(test)]
+pub fn written() -> Vec<String> {
+    WRITTEN.take()
 }
 
 /// The sentences handed to [`record`] on this thread, taken.
@@ -150,11 +182,13 @@ pub fn folder() -> Result<PathBuf, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Turning the log off forgets the corrections too; [`learn`] reads them when it is on.
+/// Turning the log off forgets the corrections and the history; [`learn`] reads them when it is on.
 pub fn set_on(on: bool) {
     ON.set(on);
     if !on {
         LEARNED.take();
+        HISTORY.take();
+        crate::voice::habit::forget();
     }
 }
 
@@ -165,6 +199,22 @@ pub fn learn() {
     }
 }
 
+/// Reads what [`crate::voice::habit`] offers a routine for off the UI thread.
+pub fn look_for_habits(look: u64) {
+    send(Job::Habits(look));
+}
+
+/// Looks off the UI thread for what these `mistakes`, and while the log is on those in it, may have
+/// been; see [`ledger::hunt`]. Whether it began.
+pub fn look_for_mistakes(look: u64, mistakes: Vec<Mistake>, meant: Vec<(String, String)>) -> bool {
+    send(Job::Mistakes {
+        look,
+        log: on(),
+        mistakes,
+        meant,
+    })
+}
+
 /// The corrections were read, or are gone after a clear.
 fn keep_learned(corrections: HashMap<String, String>) {
     if on() {
@@ -172,11 +222,66 @@ fn keep_learned(corrections: HashMap<String, String>) {
     }
 }
 
+/// [`keep_learned`] for the sentences that ran.
+fn keep_history(past: Vec<(String, u32)>) {
+    if on() {
+        HISTORY.set(past);
+    }
+}
+
+/// The sentences that ran a command and how often, the newest first; none while the log is off.
+pub fn history() -> Vec<(String, u32)> {
+    HISTORY.with_borrow(Clone::clone)
+}
+
+/// Whether a sentence may be kept to guess from: not hidden, hers or one with a password.
+fn recallable(text: &str) -> bool {
+    !nyx_intent::normalize(text).is_empty()
+        && text != SECRET
+        && !crate::kubra::named(text)
+        && !nyx_memory::looks_secret(text)
+}
+
+/// Counts `text`, which ran just now, among [`history`].
+fn remember(text: &str) {
+    let text: String = text.trim().chars().take(MAX_TEXT).collect();
+    if !on() || !recallable(&text) {
+        return;
+    }
+    let key = nyx_intent::normalize(&text);
+    HISTORY.with_borrow_mut(|all| {
+        let at = all
+            .iter()
+            .position(|(t, _)| nyx_intent::normalize(t) == key);
+        let runs = at.map_or(0, |at| all.remove(at).1);
+        all.insert(0, (text, runs.saturating_add(1)));
+        all.truncate(MAX_HISTORY);
+    });
+}
+
+/// What `text` is taken for: what the user wrote with "Düzelt", or else a proposal of the ledger's
+/// they agreed to.
+pub fn taken_for(text: &str) -> Option<String> {
+    let heard = nyx_intent::normalize(text);
+    LEARNED
+        .with_borrow(|all| all.get(&heard).cloned())
+        .or_else(|| ledger::learned(&heard))
+}
+
+/// What was heard, when `text` is only what the latest sentence was taken for.
+pub fn as_heard(text: &str) -> String {
+    let heard = TAKEN.with_borrow(|taken| {
+        let (fixed, heard) = taken.as_ref()?;
+        (fixed == text).then(|| heard.clone())
+    });
+    heard.unwrap_or_else(|| text.to_owned())
+}
+
 /// What the user wrote as the right command for exactly these words, whatever their case and
-/// punctuation; `None` for any others, and while the log is off. Until the next sentence or answer
+/// punctuation, or agreed to on the ledger's page; `None` for any others. Until the next sentence or answer
 /// [`record`] writes `text` for it, as only what was heard can be corrected again.
 pub fn learned(text: &str) -> Option<String> {
-    let fixed = LEARNED.with_borrow(|all| all.get(&nyx_intent::normalize(text)).cloned());
+    let fixed = taken_for(text);
     TAKEN.set(fixed.clone().map(|fixed| (fixed, text.to_owned())));
     fixed
 }
@@ -206,14 +311,25 @@ pub fn on() -> bool {
 /// Only `respond`, `follow_up` and the answers to their sentences call it, never the raw utterance
 /// events, so nothing said to Kübra or as her code is written.
 pub fn record(text: &str, tier: Tier, actions: &[Action]) {
-    let taken = TAKEN.with_borrow(|taken| {
-        let (fixed, heard) = taken.as_ref()?;
-        (fixed == text).then(|| heard.clone())
-    });
-    let text = taken.as_deref().unwrap_or(text);
+    let heard = as_heard(text);
+    let text = heard.as_str();
     #[cfg(test)]
     RECORDED.with_borrow_mut(|seen| seen.push((text.to_owned(), tier)));
-    if let Some(line) = line(on(), false, text, tier, actions, now())
+    // A talk's answer or a translation is logged with no action and ran nothing.
+    if ran_a_command(tier.name()) && !actions.is_empty() {
+        remember(text);
+        if let [action] = actions {
+            crate::voice::habit::said(action, now());
+        }
+        crate::usage::command(actions);
+        if tier == Tier::Qwen {
+            crate::usage::model(false);
+        }
+    }
+    let line = line(on(), false, text, tier, actions, now());
+    #[cfg(test)]
+    WRITTEN.with_borrow_mut(|lines| lines.extend(line.clone()));
+    if let Some(line) = line
         && send(Job::Line(line))
     {
         crate::shell::command_logged();
@@ -236,6 +352,9 @@ fn fault_line(on: bool, tier: Tier, why: &str, time: u64) -> Option<String> {
 /// Deletes the log, its older half and the corrections in them.
 pub fn clear() {
     LEARNED.take();
+    HISTORY.take();
+    crate::voice::habit::forget();
+    ledger::log_deleted();
     send(Job::Clear);
 }
 
@@ -291,7 +410,7 @@ fn line(
         return None;
     }
     // What the memory refuses as a credential is not written here either.
-    let secret = nyx_memory::looks_secret(text);
+    let secret = crate::cloud::secret(text);
     let text: String = if secret { SECRET } else { text.trim() }
         .chars()
         .take(MAX_TEXT)
@@ -328,18 +447,59 @@ fn send(job: Job) -> bool {
                         Job::Line(line) => append(&dir, &line, CAP),
                         Job::Clear => {
                             // After it, so corrections being read just before do not come back.
-                            let _ = slint::invoke_from_event_loop(|| keep_learned(HashMap::new()));
+                            let _ = slint::invoke_from_event_loop(|| {
+                                keep_learned(HashMap::new());
+                                keep_history(Vec::new());
+                                // One was written while this waited its turn.
+                                ledger::log_deleted();
+                            });
                             remove(&dir)
                         }
-                        Job::Learn => corrections(&dir).map(|all| {
-                            let _ = slint::invoke_from_event_loop(move || keep_learned(all));
+                        Job::Learn => corrections(&dir).and_then(|all| {
+                            let past = sentences(&dir)?;
+                            let _ = slint::invoke_from_event_loop(move || {
+                                keep_learned(all);
+                                keep_history(past);
+                            });
+                            Ok(())
                         }),
+                        Job::Habits(look) => habits::read(&dir, now()).map(|past| {
+                            let _ = slint::invoke_from_event_loop(move || {
+                                crate::voice::habit::looked(look, past);
+                            });
+                        }),
+                        Job::Mistakes {
+                            look,
+                            log,
+                            mut mistakes,
+                            meant,
+                        } => {
+                            // Shown on the ledger's page, not as a disk failure elsewhere.
+                            let read = if log {
+                                missed(&dir, now()).and_then(|more| {
+                                    mistakes.extend(more);
+                                    sentences(&dir)
+                                })
+                            } else {
+                                Ok(Vec::new())
+                            };
+                            let found = read
+                                .map(|past| ledger::hunt::find(mistakes, &meant, past))
+                                .map_err(|e| format!("komut kaydı okunamadı ({e})."));
+                            let _ = slint::invoke_from_event_loop(move || {
+                                ledger::found(look, found);
+                            });
+                            Ok(())
+                        }
                         Job::Fix { time, text, fixed } => {
                             // Shown on the log page itself, not as a disk failure elsewhere.
                             let note = amend(&dir, time, &text, &fixed)
                                 .err()
                                 .map(|e| format!("Düzeltme kaydedilemedi: {e}"));
                             let _ = slint::invoke_from_event_loop(move || {
+                                if note.is_none() {
+                                    ledger::corrected(&text, &fixed);
+                                }
                                 crate::shell::command_fixed(note);
                                 learn();
                             });
@@ -442,13 +602,53 @@ fn entry(line: &str) -> Option<Entry> {
     })
 }
 
+/// The sentences of the last [`MISSED_FOR`] seconds that nothing mapped and the user has not
+/// corrected, of both files, each with how often.
+fn missed(dir: &Path, now: u64) -> io::Result<Vec<Mistake>> {
+    let mut all: Vec<Mistake> = Vec::new();
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for name in [FILE, OLD] {
+        let file = match File::open(dir.join(name)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            file => file?,
+        };
+        let mut bytes = Vec::new();
+        file.take(2 * CAP).read_to_end(&mut bytes)?;
+        let text = String::from_utf8_lossy(&bytes);
+        for entry in text.lines().rev().filter_map(entry) {
+            if ![Tier::None.name(), Tier::Dropped.name()].contains(&entry.tier.as_str())
+                || !entry.fixed.is_empty()
+                || now.saturating_sub(entry.time) > MISSED_FOR
+                || !recallable(&entry.text)
+            {
+                continue;
+            }
+            let key = nyx_intent::normalize(&entry.text);
+            match at.get(&key) {
+                Some(&i) => all[i].times = all[i].times.saturating_add(1),
+                None if all.len() < MAX_MISSED => {
+                    at.insert(key, all.len());
+                    all.push(Mistake {
+                        text: entry.text,
+                        times: 1,
+                    });
+                }
+                None => {}
+            }
+        }
+    }
+    Ok(all)
+}
+
 /// The normalised words and the command written for them; `None` for what must not be used: Nyx's
 /// own lines, hidden text, a sentence for Kübra or one with a password.
-fn correction(text: &str, fixed: &str) -> Option<(String, String)> {
+pub fn correction(text: &str, fixed: &str) -> Option<(String, String)> {
     let (heard, meant) = (nyx_intent::normalize(text), nyx_intent::normalize(fixed));
     let odd = heard.is_empty() || meant.is_empty() || heard == meant || text == SECRET;
-    let private =
-        crate::kubra::named(text) || crate::kubra::named(fixed) || nyx_memory::looks_secret(fixed);
+    let private = crate::kubra::named(text)
+        || crate::kubra::named(fixed)
+        || nyx_memory::looks_secret(fixed)
+        || nyx_clip::holds_key(fixed);
     (!odd && !private).then(|| (heard, fixed.trim().to_owned()))
 }
 
@@ -476,6 +676,50 @@ fn corrections(dir: &Path) -> io::Result<HashMap<String, String>> {
                 && let Some((heard, meant)) = correction(&entry.text, &entry.fixed)
             {
                 all.entry(heard).or_insert(meant);
+            }
+        }
+    }
+    Ok(all)
+}
+
+/// Whether a line of this tier is the user's sentence that a command came of.
+fn ran_a_command(tier: &str) -> bool {
+    [Tier::Rule, Tier::Site, Tier::Qwen, Tier::Agy, Tier::Claude]
+        .iter()
+        .any(|t| t.name() == tier)
+}
+
+/// The newest [`MAX_HISTORY`] sentences of both files that ran a command, the newest first, each
+/// with how often it did.
+fn sentences(dir: &Path) -> io::Result<Vec<(String, u32)>> {
+    let mut all: Vec<(String, u32)> = Vec::new();
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for name in [FILE, OLD] {
+        let file = match File::open(dir.join(name)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            file => file?,
+        };
+        let mut bytes = Vec::new();
+        file.take(2 * CAP).read_to_end(&mut bytes)?;
+        for entry in String::from_utf8_lossy(&bytes)
+            .lines()
+            .rev()
+            .filter_map(entry)
+        {
+            if !ran_a_command(&entry.tier)
+                || entry.actions.is_empty()
+                || entry.text.chars().count() > MAX_TEXT
+                || !recallable(&entry.text)
+            {
+                continue;
+            }
+            match at.get(&nyx_intent::normalize(&entry.text)) {
+                Some(&i) => all[i].1 = all[i].1.saturating_add(1),
+                None if all.len() < MAX_HISTORY => {
+                    at.insert(nyx_intent::normalize(&entry.text), all.len());
+                    all.push((entry.text, 1));
+                }
+                None => {}
             }
         }
     }
@@ -542,6 +786,45 @@ fn remove(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_ran_is_kept_to_guess_from() {
+        let dir = std::env::temp_dir().join(format!("nyx-command-past-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let ran = [Action::Power(true)];
+        for (text, tier, actions) in [
+            ("ışıkları aç", Tier::Rule, &ran[..]),
+            ("Işıkları aç.", Tier::Qwen, &ran),
+            ("nasılsın", Tier::Qwen, &[]),
+            ("ışığı kapa", Tier::None, &ran),
+            ("ışık yap", Tier::Question, &ran),
+            ("kübra ışığı aç", Tier::Rule, &ran),
+            ("kedi1234 wifi şifresi", Tier::Agy, &ran),
+        ] {
+            let line = line(true, false, text, tier, actions, 1).expect("on");
+            append(&dir, &line, CAP).expect("written");
+        }
+        assert_eq!(
+            sentences(&dir).expect("read"),
+            [("Işıkları aç.".to_owned(), 2)]
+        );
+        fs::remove_dir_all(&dir).expect("removed");
+
+        ON.set(true);
+        record("saat kaç", Tier::Rule, &ran);
+        record("ışıkları aç", Tier::Rule, &ran);
+        record("Saat kaç?", Tier::Rule, &ran);
+        record("zırva", Tier::None, &[]);
+        record("kübra ışığı aç", Tier::Rule, &ran);
+        let past = history();
+        assert_eq!(
+            past,
+            [("Saat kaç?".to_owned(), 2), ("ışıkları aç".to_owned(), 1)]
+        );
+        set_on(false);
+        assert!(history().is_empty());
+        recorded();
+    }
 
     #[test]
     fn a_credential_is_not_written() {
@@ -801,5 +1084,53 @@ mod tests {
         assert_eq!(fs::read_dir(&dir).expect("listing").count(), 0);
         remove(&dir).expect("clearing twice is fine");
         fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_key_is_no_correction() {
+        assert!(correction("ışığı aç", "lambayı aç").is_some());
+        let key = format!("şunu yaz (ghp_{})", "a1B2".repeat(9));
+        assert_eq!(correction("ışığı aç", &key), None);
+    }
+
+    #[test]
+    fn mistakes_are_the_recent_misses_nobody_corrected() {
+        let dir = std::env::temp_dir().join(format!("nyx-missed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(missed(&dir, 0).unwrap(), []);
+        let now = 100 * 86_400;
+        let put = |name: &str, lines: &[(u64, &str, &str, &str)]| {
+            let lines: Vec<String> = lines
+                .iter()
+                .map(|(time, text, tier, fixed)| {
+                    serde_json::json!({"time": time, "text": text, "tier": tier,
+                        "actions": [], "fixed": fixed})
+                    .to_string()
+                })
+                .collect();
+            fs::write(dir.join(name), lines.join("\n")).unwrap();
+        };
+        put(OLD, &[(now - 9, "Sesi aza.", "none", "")]);
+        put(
+            FILE,
+            &[
+                (now - MISSED_FOR - 1, "çok eski", "none", ""),
+                (now, "sesi aza", "dropped", ""),
+                (now, "ışığı kapay", "none", "ışığı kapat"),
+                (now, "ışığı kapat", "rule", ""),
+                (now, "Tam anlayamadım", "gave_up", ""),
+                (now, SECRET, "none", ""),
+                (now, "kübra kapat", "none", ""),
+            ],
+        );
+        assert_eq!(
+            missed(&dir, now).unwrap(),
+            [Mistake {
+                text: "sesi aza".into(),
+                times: 2
+            }]
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 }

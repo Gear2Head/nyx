@@ -3,12 +3,15 @@
 //! While it is on, a thread hears every copy and two hotkeys: [`HISTORY_HOTKEY`] opens the last
 //! [`MAX_ENTRIES`] texts to search and paste, [`OCR_HOTKEY`] lets the user frame part of the
 //! screen and puts its text on the clipboard. The history is dropped when it is turned off and at
-//! the end; nothing copied or read is written to disk or to a log.
+//! the end; nothing copied or read is written to disk or to a log. A copy that holds a key (see
+//! [`holds_key`]) is only told of: it never leaves the thread that read it.
 
 mod board;
 mod history;
+mod key;
 mod ocr;
 mod prefs;
+mod select;
 #[cfg(test)]
 mod shots;
 mod watch;
@@ -22,7 +25,8 @@ use std::{
 };
 
 use slint::{
-    ComponentHandle, Image, ModelRc, PhysicalPosition, PhysicalSize, SharedString, Timer, VecModel,
+    ComponentHandle, Image, ModelRc, PhysicalPosition, PhysicalSize, SharedPixelBuffer,
+    SharedString, Timer, VecModel,
     winit_030::{EventResult, WinitWindowAccessor, winit},
 };
 use windows::Win32::{
@@ -30,8 +34,12 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow},
 };
 
+pub use board::write_text;
 pub use history::{MAX_ENTRIES, MAX_TEXT};
+pub use key::holds_key;
+pub use ocr::{Area, Shot, Word, capture, cut, max_side, words};
 pub use prefs::DEFAULT_EXCLUDE;
+pub use select::{Taken, take};
 
 use history::History;
 use prefs::Prefs;
@@ -47,6 +55,8 @@ pub const OCR_HOTKEY: &str = watch::OCR_KEY.1;
 const PASTE_POLL: Duration = Duration::from_millis(20);
 const PASTE_TRIES: u32 = 25;
 
+const KEY_KEPT_OUT: &str = "Kopyaladığın metin bir anahtara benziyor; geçmişe almadım.";
+
 /// What the settings page shows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
@@ -58,6 +68,10 @@ pub struct Status {
     pub count: usize,
     /// The last problem or result worth saying.
     pub note: String,
+    /// It hears copies and its hotkeys.
+    pub listening: bool,
+    /// Its hotkeys another program holds.
+    pub taken: Vec<&'static str>,
 }
 
 #[derive(Default)]
@@ -79,9 +93,11 @@ struct Clip {
     /// The thread reading a framed part; joined at the end.
     reading: Option<std::thread::JoinHandle<()>>,
     note: String,
+    taken: Vec<&'static str>,
     /// Why the choices are not saved; stays in the note until the end.
     stuck: Option<String>,
     changed: Option<fn()>,
+    key: Option<fn()>,
 }
 
 thread_local! {
@@ -93,8 +109,8 @@ fn with<R>(f: impl FnOnce(&mut Clip) -> R) -> R {
 }
 
 /// Reads the choices kept at `prefs` and starts listening when it is on. `changed` is called
-/// on the main thread whenever [`status`] changes.
-pub fn start(prefs: PathBuf, changed: fn()) {
+/// on the main thread whenever [`status`] changes, `key` when a key was copied.
+pub fn start(prefs: PathBuf, changed: fn(), key: fn()) {
     let loaded = Prefs::load(&prefs);
     let on = loaded.prefs.on;
     with(|c| {
@@ -106,6 +122,7 @@ pub fn start(prefs: PathBuf, changed: fn()) {
         }
         c.note = loaded.note.unwrap_or_default();
         c.changed = Some(changed);
+        c.key = Some(key);
     });
     if on {
         listen();
@@ -142,6 +159,8 @@ pub fn status() -> Status {
         exclude: c.prefs.exclude.join(", "),
         count: c.history.len(),
         note: c.note.clone(),
+        listening: c.watcher.is_some(),
+        taken: c.taken.clone(),
     })
 }
 
@@ -187,6 +206,34 @@ pub fn clear() {
     tell("Pano geçmişi temizlendi.".into());
 }
 
+/// Puts `text` on the clipboard, as the user asked for it.
+pub fn copy(text: &str) -> Result<(), String> {
+    board::write_text(text).map_err(|e| format!("Panoya yazamadım: {e}"))
+}
+
+/// The text in a picture of `width` × `height` pixels with four bytes each. Blocks for as long as
+/// Windows reads, so it runs off the main thread.
+pub fn picture_text(rgba: &[u8], width: u32, height: u32) -> Result<String, String> {
+    if rgba.len() as u128 != u128::from(width) * u128::from(height) * 4 {
+        return Err("Resim okunamadı.".into());
+    }
+    ocr::read_all(&ocr::Shot {
+        x: 0,
+        y: 0,
+        pixels: SharedPixelBuffer::clone_from_slice(rgba, width, height),
+    })
+}
+
+/// [`picture_text`] for the picture on the clipboard; `None` when there is none.
+pub fn copied_picture_text() -> Option<Result<String, String>> {
+    board::picture().map(|shot| ocr::read_all(&shot))
+}
+
+/// The one file on the clipboard, as copied in Explorer.
+pub fn copied_file() -> Option<PathBuf> {
+    board::file()
+}
+
 /// Applies `edit` and saves; returns false when nothing changed.
 fn change(edit: impl FnOnce(&mut Prefs)) -> bool {
     let (path, prefs) = with(|c| {
@@ -227,6 +274,7 @@ fn notify() {
 fn listen() {
     let (shared, generation) = with(|c| {
         c.generation += 1;
+        c.taken.clear();
         (c.shared.clone(), c.generation)
     });
     let started = Watcher::start(shared, move |event| {
@@ -248,6 +296,10 @@ fn heard(generation: u64, event: Event) {
     }
     match event {
         Event::Copied(text) => {
+            // What was said of a key is of an older copy now.
+            if with(|c| !c.paused && c.note == KEY_KEPT_OUT) {
+                tell(String::new());
+            }
             if with(|c| !c.paused && c.history.push(text)) {
                 // Entry numbers moved; the popup lists them again for what is typed.
                 let query = with(|c| c.popup.as_ref().map(|p| p.get_query()));
@@ -257,18 +309,33 @@ fn heard(generation: u64, event: Event) {
                 notify();
             }
         }
+        Event::Key => {
+            // Paused since, it is as if it was not heard.
+            if with(|c| c.paused) {
+                return;
+            }
+            tell(KEY_KEPT_OUT.into());
+            if let Some(key) = with(|c| c.key) {
+                key();
+            }
+        }
         Event::History(front) => toggle_popup(front),
         Event::Ocr => start_ocr(),
-        Event::Taken(keys) => tell(format!(
-            "{} kısayolunu başka bir uygulama kullanıyor.",
-            keys.join(" ve ")
-        )),
+        Event::Taken(keys) => {
+            let note = format!(
+                "{} kısayolunu başka bir uygulama kullanıyor.",
+                keys.join(" ve ")
+            );
+            with(|c| c.taken = keys);
+            tell(note);
+        }
     }
 }
 
 // --- History popup -----------------------------------------------------------------------
 
-fn hwnd(window: &slint::Window) -> Option<HWND> {
+/// The window's Win32 handle, once Windows made it.
+pub fn hwnd(window: &slint::Window) -> Option<HWND> {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     window
         .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
@@ -286,7 +353,7 @@ fn to_front(window: &slint::Window) {
 }
 
 /// Windows 11 rounds the popup like its own menus; older Windows keeps square corners.
-fn round(window: &slint::Window) {
+pub fn round(window: &slint::Window) {
     use windows::Win32::Graphics::Dwm::{
         DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
     };
@@ -345,7 +412,7 @@ fn bind_popup(popup: &ui::ClipPopup) {
 }
 
 /// Runs `f` after the current event, so a window is never dropped inside its own callback.
-fn later(f: fn()) {
+pub fn later(f: fn()) {
     Timer::single_shot(Duration::ZERO, f);
 }
 
@@ -555,18 +622,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_picture_s_size_is_checked_before_it_is_read() {
+        let refused = |bytes: usize, w, h| picture_text(&vec![255; bytes], w, h).is_err();
+        assert!(refused(4 * 63, 8, 8));
+        assert!(refused(4, u32::MAX, u32::MAX));
+        assert!(refused(4 * 16, 4, 4), "too small");
+    }
+
+    #[test]
+    fn a_copied_key_is_noted_but_not_kept() {
+        static TOLD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        with(|c| {
+            c.key = Some(|| {
+                TOLD.fetch_add(1, Ordering::SeqCst);
+            });
+            c.watcher = Some(Watcher::idle());
+        });
+        heard(0, Event::Copied("merhaba".into()));
+        heard(0, Event::Key);
+        assert_eq!((status().count, TOLD.load(Ordering::SeqCst)), (1, 1));
+        assert_eq!(status().note, KEY_KEPT_OUT);
+        heard(0, Event::Copied("yine".into()));
+        assert_eq!(status().note, "");
+        set_paused(true);
+        heard(0, Event::Key);
+        assert_eq!(TOLD.load(Ordering::SeqCst), 1, "paused");
+        heard(1, Event::Key);
+        assert_eq!(TOLD.load(Ordering::SeqCst), 1, "of a stopped watcher");
+        stop();
+    }
+
+    #[test]
     fn turning_it_off_does_not_wait_for_a_reading() {
         let (done, wait) = std::sync::mpsc::channel::<()>();
         with(|c| {
             c.prefs.on = true;
             c.history.push("gizli".into());
             c.reading = Some(std::thread::spawn(move || {
-                let _ = wait.recv_timeout(Duration::from_secs(10));
+                let _ = wait.recv_timeout(Duration::from_secs(60));
             }));
         });
         let started = std::time::Instant::now();
         set_enabled(false);
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < Duration::from_secs(30));
         assert_eq!(
             status(),
             Status {

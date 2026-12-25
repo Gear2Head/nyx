@@ -1,0 +1,62 @@
+import { Theme, Body, Note, Section } from "theme.slint";
+import { Btn } from "controls.slint";
+
+// The walk through what was never tried. Rust fills it.
+export global Exam {
+    in property <bool> running;
+    // Where it is and the counts.
+    in property <string> line;
+    // Of the item under way; empty otherwise.
+    in property <string> task;
+    in property <string> expect;
+    // Why the last button did nothing.
+    in property <string> note;
+    in property <[string]> failed;
+    callback start();
+    callback stop();
+    callback undo();
+    callback pass();
+    callback fail();
+    callback skip();
+    // Asks a failed one again, by its place.
+    callback retry(int);
+}
+
+export component ExamSection inherits Section {
+    title: "Sınav modu";
+    ruled: false;
+    Body { text: Exam.line; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    if Exam.note != "": Body { text: Exam.note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    if Exam.running: Body { text: "Dene: " + Exam.task; font-weight: 600; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    if Exam.running: Body { text: "Beklenen: " + Exam.expect; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    HorizontalLayout {
+        spacing: 8px;
+        // Stays where it is, so the keyboard is not lost at the start or the end.
+        Btn {
+            text: Exam.running ? "Bitir" : "Sınava başla";
+            label: Exam.running ? "Sınavı bitir" : "Sınava başla";
+            clicked => { if Exam.running { Exam.stop(); } else { Exam.start(); } }
+        }
+        if Exam.running: Btn { text: "Geçti"; clicked => { Exam.pass(); } }
+        if Exam.running: Btn { text: "Kaldı"; clicked => { Exam.fail(); } }
+        if Exam.running: Btn { text: "Atla"; label: "Bu maddeyi atla"; clicked => { Exam.skip(); } }
+        if Exam.running: Btn { text: "Geri al"; label: "Son cevabı geri al"; clicked => { Exam.undo(); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Exam.failed.length > 0: Note { text: "Kalanlar"; accessible-role: text; accessible-label: self.text; }
+    if Exam.failed.length > 0: VerticalLayout {
+        spacing: 8px;
+        accessible-role: list;
+        accessible-label: "Kalan maddeler";
+        for task[i] in Exam.failed: HorizontalLayout {
+            spacing: 12px;
+            accessible-role: list-item;
+            accessible-label: task;
+            Body { text: task; horizontal-stretch: 1; min-width: 0px; wrap: word-wrap; }
+            VerticalLayout {
+                alignment: center;
+                Btn { text: "Yeniden sor"; label: "Yeniden sor: " + task; clicked => { Exam.retry(i); } }
+            }
+        }
+    }
+}

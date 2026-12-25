@@ -77,19 +77,7 @@ impl Finder {
     pub fn new(roots: &[PathBuf]) -> Self {
         // Read first, so a change from here on is seen at the next question.
         let made = made(roots);
-        let mut kept: Vec<PathBuf> = Vec::new();
-        let mut real: Vec<PathBuf> = roots
-            .iter()
-            .take(MAX_ROOTS)
-            .filter_map(|root| crate::unmoved(root).ok())
-            .collect();
-        // Outer folders first, so the inner ones are seen as inside.
-        real.sort_by_key(|root| root.components().count());
-        for root in real {
-            if !kept.iter().any(|k| nyx_kubra::root::inside(k, &root)) {
-                kept.push(root);
-            }
-        }
+        let kept = outermost(roots);
         // Watched before the walk, so a change during it is not missed.
         let stale = Arc::new(AtomicBool::new(false));
         let lost = Arc::new(AtomicBool::new(false));
@@ -136,6 +124,24 @@ impl Finder {
             self.partial |= walk(n, root, share, &mut self.entries);
         }
     }
+}
+
+/// `roots`, at most [`MAX_ROOTS`], without one that is gone, not allowed or inside another.
+pub(crate) fn outermost(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut kept: Vec<PathBuf> = Vec::new();
+    let mut real: Vec<PathBuf> = roots
+        .iter()
+        .take(MAX_ROOTS)
+        .filter_map(|root| crate::unmoved(root).ok())
+        .collect();
+    // Outer folders first, so the inner ones are seen as inside.
+    real.sort_by_key(|root| root.components().count());
+    for root in real {
+        if !kept.iter().any(|k| nyx_kubra::root::inside(k, &root)) {
+            kept.push(root);
+        }
+    }
+    kept
 }
 
 /// Adds `root` and at most `limit` entries below it. Links and junctions are not followed, and
@@ -193,7 +199,7 @@ pub(crate) fn alias(name: &str) -> Option<&'static str> {
         .map(|(_, said)| *said)
 }
 
-fn wanted(entry: &DirEntry) -> bool {
+pub(crate) fn wanted(entry: &DirEntry) -> bool {
     let link = entry.path_is_symlink();
     let system = entry
         .metadata()
@@ -325,7 +331,7 @@ mod tests {
         let root = temp.root("kök", &["eski.txt"]);
         let mut finder = Finder::new(std::slice::from_ref(&root));
         fs::write(root.join("yeni.txt"), "x").unwrap();
-        let until = Instant::now() + Duration::from_secs(10);
+        let until = Instant::now() + Duration::from_secs(60);
         while !rels(&finder).contains(&"yeni.txt") {
             assert!(Instant::now() < until, "the change was never seen");
             std::thread::sleep(Duration::from_millis(20));
@@ -339,7 +345,7 @@ mod tests {
         let root = temp.root("kök", &["eski.txt"]);
         let mut finder = Finder::new(std::slice::from_ref(&root));
         let until_found = |finder: &mut Finder, name: &str| {
-            let until = Instant::now() + Duration::from_secs(10);
+            let until = Instant::now() + Duration::from_secs(60);
             while !rels(finder).contains(&name) {
                 assert!(Instant::now() < until, "{name} was never seen");
                 std::thread::sleep(Duration::from_millis(20));

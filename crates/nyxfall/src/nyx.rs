@@ -165,41 +165,50 @@ pub fn serve(owner: Option<u32>) -> Result<(), String> {
         BUSY.store(true, Ordering::SeqCst);
         // The glow and Esc are there from the start, the model's load included.
         overlay.begin("");
-        if server.is_none() {
-            emit(&Out::Step {
-                n: 0,
-                of: LIMITS.steps,
-                text: "Model yükleniyor…",
-            });
-        }
-        let end = daemon::ready(
-            &mut server,
-            model.as_deref(),
-            &models,
-            &mut |note| emit(&Out::Note { text: &note }),
-            // Nothing to pause yet: the glow only turns back once the user lets go.
-            &|| {
-                overlay.resume();
-                overlay.stopped()
-            },
-        )
-        .map(|running| {
-            // Answers left from an earlier goal mean nothing now.
-            while answer_rx.try_recv().is_ok() {}
-            let mut host = Island {
-                overlay: &overlay,
-                answers: &answer_rx,
-                says: &said_rx,
-                asked: &mut asked,
-                owner,
-            };
-            if look {
-                run::look(&goal, running, &overlay)
-            } else {
-                run::run(&goal, running, &overlay, &uia, &mut host)
+        let mut host = Island {
+            overlay: &overlay,
+            answers: &answer_rx,
+            says: &said_rx,
+            asked: &mut asked,
+            owner,
+        };
+        let mut course = run::Course::default();
+        // Answers left from an earlier goal mean nothing now.
+        while answer_rx.try_recv().is_ok() {}
+        // One fixed command needs no model, so it does not wait for one to load.
+        let end = if look {
+            None
+        } else {
+            run::instant(&goal, &overlay, &uia, &mut host, &mut course)
+        };
+        let end = end.unwrap_or_else(|| {
+            if server.is_none() {
+                emit(&Out::Step {
+                    n: 0,
+                    of: LIMITS.steps,
+                    text: "Model yükleniyor…",
+                });
             }
-        })
-        .unwrap_or_else(|why| not_ready(why, overlay.stopped()));
+            daemon::ready(
+                &mut server,
+                model.as_deref(),
+                &models,
+                &mut |note| emit(&Out::Note { text: &note }),
+                // Nothing to pause yet: the glow only turns back once the user lets go.
+                &|| {
+                    overlay.resume();
+                    overlay.stopped()
+                },
+            )
+            .map(|running| {
+                if look {
+                    run::look(&goal, running, &overlay)
+                } else {
+                    run::run(&goal, running, &overlay, &uia, &mut host, course)
+                }
+            })
+            .unwrap_or_else(|why| not_ready(why, overlay.stopped()))
+        });
         overlay.end();
         let (ok, text) = end.told();
         BUSY.store(false, Ordering::SeqCst);

@@ -13,7 +13,7 @@
 use std::{
     cell::RefCell,
     io::{BufRead, BufReader, Read, Write},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -29,6 +29,16 @@ use crate::{hold::Hold, island, voice};
 
 /// Words that start a task when they open the sentence.
 const TRIGGERS: &[&str] = &["ekranda", "ekrandaki", "bilgisayarda"];
+/// These do too, but only before an order or a question: "ekranımda çatlak oluşmuş" is talk.
+const MINE: &[&str] = &["ekranimda", "ekranimdaki"];
+/// The orders a goal of [`MINE`] may end with, besides [`voice::ORDERS`]; folded.
+const SCREEN_ORDERS: &[&str] = &[
+    "tikla", "bas", "bul", "doldur", "yaz", "sil", "kaydet", "sec", "indir", "yukle", "gonder",
+    "kaydir", "kopyala", "yapistir", "ekle", "cikar", "duzelt", "tasi", "isaretle", "onayla",
+    "buyut", "kucult", "temizle", "kaldir", "yenile", "ozetle", "acikla", "cevir", "et",
+];
+/// What "git", "et" and "kaydet" become in "gider misin"; no other order here changes its end.
+const SOFTENED: &[&str] = &["gid", "ed", "kayded"];
 /// Words that stop a running task.
 const STOP_WORDS: &[&str] = &[
     "dur",
@@ -106,6 +116,8 @@ const TELL_IT: &[&str] = &[
     "okusana",
     "okuyabilir misin",
 ];
+/// What may be asked after "ekranı" or "ekranımı", besides [`TELL_IT`].
+const SEE_IT: &[&str] = &["goruyor musun", "gorebiliyor musun", "gorebilir misin"];
 /// What may be asked after "ekranda" or "ekranımda".
 const ON_SCREEN: &[&str] = &[
     "ne var",
@@ -113,6 +125,9 @@ const ON_SCREEN: &[&str] = &[
     "ne yaziyor",
     "neler yaziyor",
     "ne goruyorsun",
+    "neyi goruyorsun",
+    "neler goruyorsun",
+    "neleri goruyorsun",
     "ne gorunuyor",
     "ne oluyor",
     "neler oluyor",
@@ -131,6 +146,9 @@ const ONLY_ASKS: &[&str] = &[
     "ne diyor",
     "ne demek",
     "ne goruyorsun",
+    "neyi goruyorsun",
+    "neler goruyorsun",
+    "neleri goruyorsun",
     "ne gorunuyor",
     "ne oluyor",
     "neler oluyor",
@@ -191,9 +209,9 @@ enum Stage {
     },
 }
 
-struct Proc {
+pub(crate) struct Proc {
     child: Child,
-    stdin: ChildStdin,
+    pub(crate) stdin: ChildStdin,
     /// Closing the job ends the child and its llama-server.
     job: Option<Job>,
 }
@@ -220,6 +238,8 @@ struct State {
     /// What the running task last said, and since when the pill shows nothing in its place.
     line: String,
     empty: Option<Instant>,
+    /// The request the task is of, as [`voice::why`] counts them.
+    request: u64,
 }
 
 thread_local! {
@@ -238,12 +258,41 @@ pub fn goal(text: &str) -> Option<&str> {
     let text = text.trim_start();
     let first = text.split_whitespace().next()?;
     let word = nyx_intent::fold(first);
-    if !TRIGGERS.contains(&word.as_str()) {
+    let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+    let mine = MINE.contains(&word);
+    if !mine && !TRIGGERS.contains(&word) {
         return None;
     }
     let rest =
         text[first.len()..].trim_matches(|c: char| c.is_whitespace() || ",.:;!?".contains(c));
-    (rest.split_whitespace().count() >= 2).then_some(rest)
+    (rest.split_whitespace().count() >= 2 && (!mine || clear(rest))).then_some(rest)
+}
+
+/// Whether a goal can only be an order or a question: it ends in one ("… aç", "… açsana",
+/// "… açar mısın", "… nerede").
+fn clear(goal: &str) -> bool {
+    let mut words = words(goal);
+    while words
+        .pop_if(|w| TAIL_FILLERS.contains(&w.as_str()))
+        .is_some()
+    {}
+    let polite = words
+        .pop_if(|w| ["misin", "musun", "misiniz", "musunuz"].contains(&w.as_str()))
+        .is_some();
+    let ordered = words.last().is_some_and(|last| {
+        let ends = |order: &str| {
+            last.strip_prefix(order).is_some_and(|end| match end {
+                "" | "sana" | "sene" => !polite,
+                _ => polite && end.ends_with('r') && end.len() <= "yabilir".len(),
+            })
+        };
+        SCREEN_ORDERS.iter().any(|order| ends(order))
+            || polite && SOFTENED.iter().any(|order| ends(order))
+            || voice::ORDERS
+                .iter()
+                .any(|order| ends(&nyx_intent::fold(order)))
+    });
+    ordered || only_asks(goal) || !polite && words.last().is_some_and(|w| w == "nerede")
 }
 
 fn has_word(text: &str, words: &[&str]) -> bool {
@@ -288,6 +337,13 @@ fn asks(words: &[String]) -> bool {
 pub fn question(text: &str) -> bool {
     let mut words = words(text);
     words.retain(|w| !ASK_FILLERS.contains(&w.as_str()));
+    // "ne görüyorsun ekranımda" is "ekranımda ne görüyorsun".
+    if matches!(
+        words.last().map(String::as_str),
+        Some("ekranda" | "ekranimda")
+    ) {
+        words.rotate_right(1);
+    }
     let said = format!(" {} ", words.join(" "))
         .replace(" su anda ", " ")
         .replace(" su an ", " ");
@@ -295,11 +351,13 @@ pub fn question(text: &str) -> bool {
         return false;
     };
     match first {
-        "ekrani" | "ekranimi" => TELL_IT.contains(&rest),
-        "ekranimda" => ON_SCREEN.contains(&rest),
-        "ekranda" => ON_SCREEN.contains(&rest),
+        "ekrani" | "ekranimi" => TELL_IT.contains(&rest) || SEE_IT.contains(&rest),
+        "ekrandakini" | "ekranimdakini" | "ekrandakileri" | "ekranimdakileri" => {
+            TELL_IT.contains(&rest)
+        }
+        "ekranda" | "ekranimda" => ON_SCREEN.contains(&rest),
         "bu" | "su" => pointed(rest, &["hata", "uyari", "pencere"]),
-        "ekrandaki" => pointed(rest, &["hata", "uyari", "pencere", "yazi"]),
+        "ekrandaki" | "ekranimdaki" => pointed(rest, &["hata", "uyari", "pencere", "yazi"]),
         _ => false,
     }
 }
@@ -389,6 +447,7 @@ pub fn heard(text: &str, wake: bool) -> bool {
         }
         // "Kapan" ends the task and the model at once; the other stop words let it stop itself.
         Now::Running if opens_with_stop(text) && nyx_intent::fold(text) != "kapan" => {
+            of_this_request();
             stop();
             return true;
         }
@@ -408,6 +467,24 @@ pub fn heard(text: &str, wake: bool) -> bool {
     };
     start(goal, only_asks(goal));
     true
+}
+
+/// The task goes on or ends as the last request wants it, so its end is that one's result.
+fn of_this_request() {
+    with(|s| s.request = voice::why::current());
+}
+
+/// Takes `text`, typed for the screen agent, as [`heard`] would after "ekranda".
+pub fn typed(text: &str) {
+    if running() && opens_with_stop(text) {
+        of_this_request();
+        return stop();
+    }
+    if asked().is_some() {
+        return voice::show(NyxState::Idle, "Onay ekranda; önce onu yanıtla.", false);
+    }
+    let goal = goal(text).unwrap_or(text);
+    start(goal, question(text) || only_asks(goal));
 }
 
 /// The line that hands nyxfall a goal; `look` forbids it every action.
@@ -456,6 +533,10 @@ fn start(goal: &str, look: bool) {
         s.looking = look;
         s.last = Some(Instant::now());
     });
+    if !look {
+        crate::journal::other();
+    }
+    of_this_request();
     ticking();
     let line = if look {
         "Ekrana bakıyorum…"
@@ -472,6 +553,7 @@ fn redirect(goal: &str) {
     if !send(&line) {
         return gone("Ekran ajanına ulaşılamadı.");
     }
+    of_this_request();
     tell(format!("İletiliyor: {goal}"), true);
 }
 
@@ -494,10 +576,11 @@ fn goes_on(line: String) {
 /// Shows how the task ended, after a result still being told or waiting, which would cut it or be
 /// cut by it.
 fn ended(state: NyxState, line: &str) {
+    voice::why::over(with(|s| s.request), state, line);
     if voice::telling() || voice::holding() {
         voice::timed_result(state, line.to_owned());
     } else {
-        voice::show(state, line, true);
+        voice::why::aside(|| voice::show(state, line, true));
     }
 }
 
@@ -515,18 +598,22 @@ fn line_back(now: Instant) {
     }
 }
 
-/// Starts the child with its output read on a thread.
-fn spawn() -> Result<Proc, String> {
+/// Where the agent's program belongs, beside Nyx.
+pub fn program() -> Result<std::path::PathBuf, String> {
+    let nyx = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(nyx.with_file_name("nyxfall.exe"))
+}
+
+/// Starts nyxfall.exe in `mode`, in a job of its own.
+pub(crate) fn child(mode: &str) -> Result<(Proc, ChildStdout), String> {
     crate::gate::pass("nyxfall")?;
-    let exe = std::env::current_exe()
-        .map_err(|e| e.to_string())?
-        .with_file_name("nyxfall.exe");
+    let exe = program()?;
     if !exe.is_file() {
         return Err("Ekran ajanı (nyxfall.exe) kurulu değil.".into());
     }
     let mut command = Command::new(&exe);
     command
-        .args(["--nyx", "--owner", &std::process::id().to_string()])
+        .args([mode, "--owner", &std::process::id().to_string()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -536,6 +623,17 @@ fn spawn() -> Result<Proc, String> {
         let _ = child.kill();
         return Err("Ekran ajanı başlatılamadı.".into());
     };
+    let proc = Proc {
+        child,
+        stdin,
+        job: Some(job),
+    };
+    Ok((proc, stdout))
+}
+
+/// Starts the child with its output read on a thread.
+fn spawn() -> Result<Proc, String> {
+    let (proc, stdout) = child("--nyx")?;
     let generation = with(|s| {
         s.generation += 1;
         s.generation
@@ -543,18 +641,13 @@ fn spawn() -> Result<Proc, String> {
     let reader = thread::Builder::new()
         .name("nyx-screen".into())
         .spawn(move || read(stdout, generation));
-    let proc = Proc {
-        child,
-        stdin,
-        job: Some(job),
-    };
     reader.map_err(|_| "Ekran ajanı okunamadı.".to_owned())?;
     Ok(proc)
 }
 
 /// Reads the child's lines until it closes them or breaks a rule, and hands each to the UI
 /// thread. Lines are bounded in length and, per task, in number.
-fn read(stdout: std::process::ChildStdout, generation: u64) {
+fn read(stdout: ChildStdout, generation: u64) {
     let post = move |message: Message| {
         let _ = slint::invoke_from_event_loop(move || received(generation, message));
     };
@@ -642,7 +735,13 @@ fn received(generation: u64, message: Message) {
     }
 }
 
-fn running() -> bool {
+/// Whether the agent's process is up, so its model may already be on the GPU.
+pub fn loaded() -> bool {
+    with(|s| s.proc.is_some())
+}
+
+/// Whether a task runs or asks.
+pub fn running() -> bool {
     !with(|s| matches!(s.stage, Stage::Idle))
 }
 
@@ -816,6 +915,13 @@ fn unload() {
     drop(proc);
 }
 
+/// Gives the screen model's memory back, unless a task runs.
+pub(crate) fn rest() {
+    if !running() {
+        unload();
+    }
+}
+
 /// Ends everything at Nyx's exit.
 pub fn end() {
     TICKER.with(Timer::stop);
@@ -960,6 +1066,82 @@ mod tests {
     }
 
     #[test]
+    fn my_screen_opens_a_goal_but_not_talk_about_it() {
+        assert_eq!(
+            goal("Ekranımda Not Defteri'ni aç"),
+            Some("Not Defteri'ni aç")
+        );
+        assert_eq!(goal("ekranımdaki formu doldur"), Some("formu doldur"));
+        for order in [
+            "ekranımda ayarları bul lütfen",
+            "ekranımdaki dosyayı açsana",
+            "ekranımda ayarları açar mısın",
+            "ekranımdaki yazıyı kopyalayabilir misin",
+            "ekranımda kaydet düğmesi nerede",
+            "ekranımda hata var mı",
+            "ekranımdaki yazıyı özetle",
+            "ekranımdaki metni özetler misin",
+            "ekranımdaki grafiği açıkla",
+            "ekranımdaki yazıyı Türkçeye çevir",
+            "ekranımdaki yazıyı çevirebilir misin",
+            "ekranımdaki formu kontrol et",
+            "ekranımdaki formu kontrol etsene",
+            "ekranımdaki formu kontrol eder misin",
+            "ekranımdaki dosyayı kaydeder misin",
+            "ekranımdaki dosyayı kaydedebilir misin",
+            "ekranımda ayarlara gider misin",
+        ] {
+            assert!(goal(order).is_some(), "{order}");
+        }
+        for chatter in [
+            "ekranımda çizik oluştu",
+            "ekranımda bir leke var",
+            "ekranımdaki filmi izliyorum",
+            "ekranında çok güzel duruyor",
+            "ekranında ayarları bul",
+            "Ekranında ne varmış onun",
+            "ekranımda bir şeyler oluyor galiba",
+            "ekranında ne yazdığını okuyamadım",
+            "ekranımda çatlak oluşmuş bugün",
+            "ekranında reklam çıktı yine",
+            "ekranımda sorun olabilir",
+            "ekranımda çizik nasıl oldu",
+            "ekranımda film açıktı",
+            "ekranımda et yemeği tarifi çıktı",
+            "ekranımdaki yazı devam eder",
+            "ekranımda ne kadar toz var",
+            "ekranımda oyun açık değil",
+            "benim ekranımda sorun var",
+        ] {
+            assert_eq!(goal(chatter), None, "{chatter}");
+            assert!(!question(chatter), "{chatter}");
+        }
+    }
+
+    #[test]
+    fn a_typed_goal_needs_no_trigger_and_a_stop_word_is_none() {
+        let last = || voice::tests::shown().pop().unwrap_or_default();
+        reset();
+        voice::tests::shown();
+        // Without the island nothing could be approved, so only a question goes on.
+        typed("Not Defteri'ni aç");
+        let why = island::line_for_test(
+            "Tam ekranda ekran ajanı çalışmaz.",
+            "Onay için dinamik adayı aç.",
+        );
+        assert_eq!(last(), why);
+        typed("bu hatayı açıkla");
+        assert_ne!(last(), "Onay için dinamik adayı aç.", "it only looks");
+        run_for_test(true);
+        typed("ne var");
+        assert_eq!(last(), "Ekranda zaten bir iş sürüyor.");
+        typed("dur");
+        assert!(!running(), "without a child a stop ends the task");
+        voice::show(NyxState::Idle, "", false);
+        reset();
+    }
+
+    #[test]
     fn a_question_that_can_only_be_about_the_screen_needs_no_trigger() {
         for text in [
             "bu hata ne",
@@ -976,6 +1158,13 @@ mod tests {
             "bana şu uyarıyı açıklar mısın",
             "ekrandaki yazıyı oku",
             "ekranımı okur musun",
+            "neyi görüyorsun ekranımda",
+            "ne görüyorsun ekranda",
+            "Ekranımda ne var?",
+            "şu anda ekranımda ne var",
+            "ekranımı görebiliyor musun",
+            "ekranımdakini oku",
+            "ekranımdaki hata ne",
         ] {
             assert!(question(text), "{text}");
         }
@@ -996,6 +1185,18 @@ mod tests {
             "ekranı kapat",
             "ekranda Not Defteri'ni aç",
             "bu hata ne zaman düzelecek",
+            "ne güzel ekranımda",
+            "ekranımda çizik var",
+            "ekranımı kırdım",
+            "ekranımı değiştireceğim",
+            "ekranımı temizler misin",
+            "ekranımdakini sil",
+            "telefonun ekranında ne var",
+            "ekranında ne var",
+            "ne var ekranında",
+            "neyi görüyorsun",
+            "film ekranda ne güzel",
+            "ekranımda",
             "",
         ] {
             assert!(!question(text), "{text}");
@@ -1321,6 +1522,35 @@ mod tests {
         assert_eq!(voice::tests::shown(), ["", "Bitti. Sonra."]);
         voice::show(NyxState::Idle, "", false);
         reset();
+    }
+
+    #[test]
+    fn a_task_s_failure_is_its_own_whatever_was_asked_meanwhile() {
+        use voice::why::{self, Why};
+        let fails = |before: Why| {
+            reset();
+            voice::tests::reset();
+            why::begin();
+            of_this_request();
+            with(|s| s.stage = Stage::Running { stopping: None });
+            why::begin();
+            why::note(before);
+            on_event(Event::End {
+                ok: false,
+                text: "Düğmeyi bulamadım.".into(),
+            });
+            voice::show(NyxState::Idle, "", false);
+            voice::tests::shown();
+            voice::typed("neden yapmadın", false).unwrap();
+            let said = voice::tests::shown().concat();
+            voice::show(NyxState::Idle, "", false);
+            reset();
+            said
+        };
+        // The newer one is done: the task's failure is not lost.
+        assert_eq!(fails(Why::Done), "Çünkü olmadı: Düğmeyi bulamadım.");
+        // It is still under way: the failure is not its reason.
+        assert!(fails(Why::Open).contains("henüz bilmiyorum"));
     }
 
     #[test]

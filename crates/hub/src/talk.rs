@@ -24,7 +24,7 @@ use nyx_voice::{
 
 use crate::{
     cloud::{self, Turns},
-    document, guess, island, paths, plan, speech, system,
+    document, guess, island, paths, plan, selected, speech, system,
 };
 
 /// The model that talks.
@@ -86,6 +86,8 @@ pub(crate) enum Said {
     /// She cannot talk now, for this reason.
     NotReady(&'static str),
     Failed(String),
+    /// What the model read out of an answer of the welcome; none if it came to no whole reading.
+    Extracted(Option<String>),
 }
 
 /// Why the model gave no whole answer outside the conversation.
@@ -101,6 +103,7 @@ struct Facts {
     playing: String,
     system: String,
     notes: Vec<String>,
+    profile: Vec<String>,
 }
 
 struct Turn {
@@ -119,6 +122,10 @@ enum Job {
     Translate(Box<Turn>, Language),
     /// A file is to be told, outside the conversation; without the model for this reason.
     Read(Box<Turn>, document::Ask, Option<&'static str>),
+    /// The same for a text that is selected.
+    Selected(Box<Turn>, selected::Ask, Option<&'static str>),
+    /// The turn's text is a whole request, outside the conversation.
+    Extract(Box<Turn>),
     Remember(String, String),
     Note {
         user: String,
@@ -128,6 +135,9 @@ enum Job {
     Forget,
     /// The GPU is needed elsewhere.
     Rest,
+    /// A line of a song's words into that language; the answer goes to the function given, not
+    /// into the conversation.
+    Lyric(Box<Turn>, Language, Box<dyn FnOnce(Option<String>) + Send>),
 }
 
 /// Posts a request to the model and hands on each piece of its reply, as [`Llm::stream`] does.
@@ -173,13 +183,19 @@ pub(crate) fn ensure() -> Result<(), VoiceError> {
 /// Has the model answer `text`, with the memory's `notes` in view. What comes of it goes to
 /// [`crate::voice::talked`] with `ticket`, the end always and last; `false` when no thread can
 /// start, and nothing comes.
-pub(crate) fn ask(text: &str, notes: Vec<String>, gpu: bool, ticket: u64) -> bool {
+pub(crate) fn ask(
+    text: &str,
+    profile: Vec<String>,
+    notes: Vec<String>,
+    gpu: bool,
+    ticket: u64,
+) -> bool {
     cancel();
     let flag = Arc::new(AtomicBool::new(false));
     CANCEL.set(Some(flag.clone()));
     put(Job::Turn(Box::new(Turn {
         text: text.to_owned(),
-        facts: facts(notes),
+        facts: facts(profile, notes),
         gpu,
         ticket,
         cancel: flag,
@@ -192,6 +208,32 @@ pub(crate) fn translate(text: &str, to: Language, gpu: bool, ticket: u64) -> boo
     put(Job::Translate(alone(text, gpu, ticket), to))
 }
 
+/// Translates one line of a song's words without touching the conversation or what is being
+/// said; `done` gets the translation on the model's thread, `None` when there is none.
+pub(crate) fn lyric(
+    text: &str,
+    to: Language,
+    gpu: bool,
+    done: Box<dyn FnOnce(Option<String>) + Send>,
+) -> bool {
+    let turn = Turn {
+        text: text.to_owned(),
+        facts: Facts {
+            now: String::new(),
+            playing: String::new(),
+            system: String::new(),
+            notes: Vec::new(),
+            profile: Vec::new(),
+        },
+        gpu,
+        // No command has this ticket, so a "loading" from the model is not shown.
+        ticket: u64::MAX - 1,
+        cancel: Arc::new(AtomicBool::new(false)),
+        room: Box::new(guess::room()),
+    };
+    put(Job::Lyric(Box::new(turn), to, done))
+}
+
 /// [`translate`] for what a file says; why the model `cannot` tell it is said once it is needed.
 pub(crate) fn read(
     ask: document::Ask,
@@ -200,6 +242,22 @@ pub(crate) fn read(
     ticket: u64,
 ) -> bool {
     put(Job::Read(alone("", gpu, ticket), ask, cannot))
+}
+
+/// [`read`] for what is selected in the program in front.
+pub(crate) fn selected(
+    ask: selected::Ask,
+    cannot: Option<&'static str>,
+    gpu: bool,
+    ticket: u64,
+) -> bool {
+    put(Job::Selected(alone("", gpu, ticket), ask, cannot))
+}
+
+/// Has the model answer the request `body` once, outside the conversation; what comes of it goes
+/// to [`crate::voice::talked`] with `ticket`.
+pub(crate) fn extract(body: &str, gpu: bool, ticket: u64) -> bool {
+    put(Job::Extract(alone(body, gpu, ticket)))
 }
 
 /// A turn outside the conversation; the one before it is stopped.
@@ -212,6 +270,7 @@ fn alone(text: &str, gpu: bool, ticket: u64) -> Box<Turn> {
         playing: String::new(),
         system: String::new(),
         notes: Vec::new(),
+        profile: Vec::new(),
     };
     Box::new(Turn {
         text: text.to_owned(),
@@ -274,7 +333,7 @@ pub(crate) fn stop() {
     }
 }
 
-fn facts(notes: Vec<String>) -> Facts {
+fn facts(profile: Vec<String>, notes: Vec<String>) -> Facts {
     let (playing, volume) = island::with_island(|island| {
         let playing = if island.get_playing() {
             format!("{}, {}", island.get_artist(), island.get_title())
@@ -304,6 +363,7 @@ fn facts(notes: Vec<String>) -> Facts {
         playing,
         system: state.join(", "),
         notes,
+        profile,
     }
 }
 
@@ -418,9 +478,32 @@ fn run(talk: &mut Talk, job: Job, model: &mut Model) {
             let said = if turn.cancel.load(Ordering::Acquire) {
                 Said::Cancelled
             } else {
-                document::tell(ask, cannot, &mut |body, half| {
+                document::tell(ask, cannot, &turn.cancel, &mut |body, half| {
                     whole(&turn, body, half, model)
                 })
+            };
+            hand(&turn, said);
+        }
+        Job::Selected(turn, ask, cannot) => {
+            let said = if turn.cancel.load(Ordering::Acquire) {
+                Said::Cancelled
+            } else {
+                selected::tell(&ask, cannot, &turn.cancel, &mut |body, half| {
+                    whole(&turn, body, half, model)
+                })
+            };
+            hand(&turn, said);
+        }
+        Job::Extract(turn) => {
+            let said = if turn.cancel.load(Ordering::Acquire) {
+                Said::Cancelled
+            } else {
+                match whole(&turn, &turn.text, HALF, model) {
+                    Ok(reply) => Said::Extracted(Some(reply)),
+                    Err(Trouble::Cancelled) => Said::Cancelled,
+                    Err(Trouble::Failed(HALF, _)) => Said::Extracted(None),
+                    Err(Trouble::Failed(why, _)) => Said::NotReady(why),
+                }
             };
             hand(&turn, said);
         }
@@ -433,6 +516,10 @@ fn run(talk: &mut Talk, job: Job, model: &mut Model) {
         Job::Forget => talk.forget(),
         // The thread's own matter.
         Job::Rest => {}
+        Job::Lyric(turn, to, done) => done(match translated(&turn, to, model) {
+            Said::Translated(line) => Some(line),
+            _ => None,
+        }),
     }
 }
 
@@ -477,6 +564,7 @@ fn answer(talk: &mut Talk, turn: &Turn, now: Instant, model: &mut Model) -> Said
         system: &turn.facts.system,
         notes: &turn.facts.notes,
     };
+    talk.set_profile(turn.facts.profile.clone());
     let outcome = talk.turn(
         &turn.text,
         &facts,
@@ -499,6 +587,12 @@ fn answer(talk: &mut Talk, turn: &Turn, now: Instant, model: &mut Model) -> Said
 /// Hands `said` to the main thread. Of an answer cancelled by then only the end arrives, as such.
 fn hand(turn: &Turn, said: Said) {
     let (ticket, cancel) = (turn.ticket, turn.cancel.clone());
+    if matches!(said, Said::Done(_) | Said::Cloud(_)) {
+        crate::usage::talk();
+    }
+    if matches!(said, Said::Done(_) | Said::Command { .. } | Said::Cloud(_)) {
+        crate::usage::model(false);
+    }
     deliver(move || {
         let said = match (cancel.load(Ordering::Acquire), said) {
             (true, Said::Sentence(_) | Said::Loading) => return,
@@ -686,7 +780,11 @@ pub(crate) mod tests {
         while let Some(job) = JOBS.with_borrow_mut(|jobs| jobs.as_mut()?.pop_front()) {
             turns += usize::from(matches!(
                 job,
-                Job::Turn(_) | Job::Translate(..) | Job::Read(..)
+                Job::Turn(_)
+                    | Job::Translate(..)
+                    | Job::Read(..)
+                    | Job::Selected(..)
+                    | Job::Extract(_)
             ));
             let mut talk = TALK.take().expect("a fake model");
             let mut model = FAKE.take().expect("a fake model");

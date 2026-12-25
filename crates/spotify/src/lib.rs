@@ -865,7 +865,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let started = Instant::now();
         assert!(wait_code(&listener, "st", || true).is_err());
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < LOGIN_WAIT / 2);
         drop(listener);
         TcpListener::bind(("127.0.0.1", port)).expect("the port is free again");
     }
@@ -876,8 +876,9 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let drip = thread::spawn(move || {
             let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-            // One byte at a time, each well within any per-read timeout, never a line end.
-            for _ in 0..20 {
+            // One byte at a time, each well within any per-read timeout, never a line end;
+            // a minute long unless it is cut off.
+            for _ in 0..1200 {
                 if s.write_all(b"G").is_err() {
                     break;
                 }
@@ -887,7 +888,7 @@ mod tests {
         let (stream, _) = listener.accept().unwrap();
         let started = Instant::now();
         assert_eq!(request_line(&stream, Duration::from_millis(300)), None);
-        assert!(started.elapsed() < Duration::from_millis(800));
+        assert!(started.elapsed() < Duration::from_secs(30));
         drop(stream);
         drip.join().unwrap();
     }

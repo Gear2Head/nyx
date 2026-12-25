@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::mem;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, SyncSender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -22,6 +22,12 @@ const SAMPLES_PER_SEC: f64 = 16_000.0;
 const PREROLL: usize = 15;
 const MAX_UTTERANCE: usize = 8_000 * SAMPLES_PER_MS;
 pub(crate) const WAIT_FOR_COMMAND: Duration = Duration::from_secs(4);
+const GREETING_WAIT: Duration = Duration::from_millis(1800);
+/// A microphone sends a frame every 20 ms, silent or not; after this long without one a command
+/// waits for nothing.
+const MIC_GONE: Duration = Duration::from_secs(3);
+/// How often a command looks for that.
+const MIC_LOOK: Duration = Duration::from_millis(200);
 /// Audio kept from before a listen's speech is noticed, so its first syllable is not lost.
 const LEAD: usize = 1_000 * SAMPLES_PER_MS;
 /// Speech left after the wake word beyond the gate's hangover means the command was said in the same breath.
@@ -351,7 +357,7 @@ impl Transcriber {
     fn new(config: CommandAsr) -> Self {
         Self {
             decoders: Arc::new(Mutex::new(Decoders {
-                server: Server::new(config.whisper.clone(), config.gpu),
+                server: Server::new(config.whisper.clone(), config.gpu, config.hint.clone()),
                 warned: false,
                 seda: SedaState::Off,
                 seda_paths: config.seda.clone(),
@@ -600,6 +606,15 @@ fn window(by: Trigger, short: bool, listen_wait: Duration) -> (Duration, usize) 
     (wait, most)
 }
 
+/// The wait for a command after a wake word the hub wants to greet is short.
+fn greeting_wait(by: Trigger, tap: &crate::Tap, wait: Duration) -> Duration {
+    if by == Trigger::Wake && tap.hurries() {
+        GREETING_WAIT.min(wait)
+    } else {
+        wait
+    }
+}
+
 /// Whether a command's speech is over: Silero heard it end, or the energy gate did, so a command
 /// too quiet or short for Silero finishes on Vosk instead of waiting to be cancelled. The gate
 /// also ends any speech after 8 s, which must not cut a listen Silero still hears.
@@ -680,11 +695,16 @@ struct Engine {
     /// When the wake word of the command now heard was said, if that was over her voice.
     called_over: Option<Instant>,
     mode: Mode,
+    /// When the last frame came.
+    framed: Option<Instant>,
+    /// [`VoiceError::MicSilent`] was told; the next frame takes it back.
+    mic_gone: bool,
     pending_phrases: Option<Vec<String>>,
     /// How long the last `Input::Listen` waits for speech to begin.
     listen_wait: Duration,
     /// Tells a whole command from half a sentence; without it silence alone ends a command.
     complete: Option<Complete>,
+    tap: crate::Tap,
     transcriber: Option<Transcriber>,
     /// Set by `Voice::cancel`; read between inputs and once a transcription returns, so a cancel
     /// is never lost to a full input ring.
@@ -722,8 +742,34 @@ pub fn run(
         }
     };
     engine.emit(Event::State(State::Idle));
-    for input in inputs {
+    hear(&mut engine, &inputs);
+    // A stopped engine hears nothing; the bars must not keep its last loudness.
+    crate::set_mic_level(0.0);
+    crate::forget_frames();
+    if let Some((stop, thread)) = capture {
+        stop.set();
+        let _ = thread.join();
+    }
+}
+
+/// Takes what comes in until it is told to stop.
+fn hear(engine: &mut Engine, inputs: &Receiver<Input>) {
+    loop {
+        // Only a command waits for something the microphone may never send.
+        let input = if let Mode::Command { .. } = engine.mode {
+            inputs.recv_timeout(MIC_LOOK)
+        } else {
+            inputs.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
         engine.take_cancel();
+        let input = match input {
+            Ok(input) => input,
+            Err(RecvTimeoutError::Timeout) => {
+                engine.look_for_mic();
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
         match input {
             Input::Frame(frame) => engine.frame(&frame),
             Input::HotkeyDown => engine.hotkey_down(),
@@ -745,12 +791,6 @@ pub fn run(
             }
             Input::Stop => break,
         }
-    }
-    // A stopped engine hears nothing; the bars must not keep its last loudness.
-    crate::set_mic_level(0.0);
-    if let Some((stop, thread)) = capture {
-        stop.set();
-        let _ = thread.join();
     }
 }
 
@@ -776,9 +816,12 @@ impl Engine {
             over: None,
             called_over: None,
             mode: Mode::Wake,
+            framed: None,
+            mic_gone: false,
             pending_phrases: None,
             listen_wait: WAIT_FOR_COMMAND,
             complete: config.complete.clone(),
+            tap: config.tap.clone(),
             transcriber: config.command.clone().map(Transcriber::new),
             cancelled: Arc::default(),
         }
@@ -793,6 +836,33 @@ impl Engine {
         }
     }
 
+    /// Ends a command once the microphone has sent nothing for [`MIC_GONE`]: with what was said until
+    /// then, else with a word about it. A held key is the user's to let go.
+    fn look_for_mic(&mut self) {
+        let Mode::Command {
+            by,
+            since,
+            heard,
+            voiced,
+            ..
+        } = self.mode
+        else {
+            return;
+        };
+        let last = self.framed.map_or(since, |at| at.max(since));
+        if by == Trigger::Hotkey || last.elapsed() < MIC_GONE {
+            return;
+        }
+        // No frame comes to take the bars down.
+        crate::set_mic_level(0.0);
+        if heard || voiced {
+            return self.finish();
+        }
+        self.cancel();
+        self.mic_gone = true;
+        self.emit(Event::Error(VoiceError::MicSilent));
+    }
+
     fn emit(&self, event: Event) {
         // The hub dropping its receiver only means nobody listens any more.
         let _ = self.events.send(event);
@@ -800,6 +870,11 @@ impl Engine {
 
     fn frame(&mut self, frame: &[i16; FRAME]) {
         self.heard += frame.len() as u64;
+        crate::note_frame(frame);
+        self.framed = Some(Instant::now());
+        if mem::take(&mut self.mic_gone) {
+            self.emit(Event::Microphone);
+        }
         let vad = self.gate.push(frame);
         let hearing = matches!(self.mode, Mode::Command { .. });
         crate::set_mic_level(if hearing {
@@ -922,7 +997,9 @@ impl Engine {
                 match by {
                     Trigger::Hotkey if full => self.finish(),
                     Trigger::Wake | Trigger::Listen if ended || full => self.finish(),
-                    Trigger::Wake | Trigger::Listen if waiting && since.elapsed() > wait => {
+                    Trigger::Wake | Trigger::Listen
+                        if waiting && since.elapsed() > greeting_wait(*by, &self.tap, wait) =>
+                    {
                         self.cancel()
                     }
                     _ => {}
@@ -1075,6 +1152,7 @@ impl Engine {
         let end = ((hit.end * 1000.0) as usize).saturating_sub(CUT_GUARD_MS) * SAMPLES_PER_MS;
         let cut = end.saturating_sub(clip.base).min(clip.audio.len());
         let tail = &clip.audio[cut..];
+        self.tap.set(&clip.audio[..cut]);
         let mut parts = Vec::new();
         if asr.accept(Which::Command, tail, &self.events) {
             parts.push(asr.command.result());
@@ -1176,6 +1254,10 @@ impl Engine {
         else {
             return;
         };
+        match by {
+            Trigger::Wake => self.tap.add(&audio),
+            _ => self.tap.set(&audio),
+        }
         self.emit(Event::State(State::Processing));
         let called_over = self.called_over.take();
         let Ok(asr) = &mut self.asr else { return };
@@ -1204,9 +1286,12 @@ impl Engine {
             Some(transcript) => transcript,
             None => self.transcribe(&audio, voiced),
         };
-        let (text, confidence) = match transcript {
-            Some(transcript) => (transcript.text, transcript.confidence),
-            None => (whole.text.clone(), whole.confidence()),
+        let (text, also, confidence) = match transcript {
+            Some(transcript) => {
+                let also = second_hearing(&whole.text, &transcript.text);
+                (transcript.text, also, transcript.confidence)
+            }
+            None => (whole.text.clone(), String::new(), whole.confidence()),
         };
         // Cancelled while whisper was busy: the words are dropped.
         if self.cancelled.swap(false, Ordering::AcqRel) {
@@ -1219,8 +1304,10 @@ impl Engine {
         {
             return self.begin(Trigger::Wake, false);
         }
+        self.lend_audio();
         self.emit(Event::Utterance {
             text,
+            also,
             by,
             confidence,
             audio_ms: u32::try_from(fed / SAMPLES_PER_MS).unwrap_or(u32::MAX),
@@ -1245,7 +1332,15 @@ impl Engine {
             asr.command.finish();
         }
         self.mode = Mode::Wake;
+        self.lend_audio();
         self.idle();
+    }
+
+    /// Ahead of what it belongs to, on the same channel, so the two cannot be mismatched.
+    fn lend_audio(&mut self) {
+        if self.tap.armed() {
+            self.emit(Event::Audio(self.tap.take()));
+        }
     }
 
     fn idle(&mut self) {
@@ -1269,8 +1364,40 @@ impl Engine {
     }
 }
 
+/// What Vosk heard of the words another model wrote as `text`, for the hub to guess from; empty
+/// when it adds nothing.
+fn second_hearing(vosk: &str, text: &str) -> String {
+    let plain = |s: &str| {
+        s.replace('I', "ı")
+            .replace('İ', "i")
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let heard: Vec<&str> = vosk.split_whitespace().filter(|w| *w != "[unk]").collect();
+    let heard = heard.join(" ");
+    if text.is_empty() || plain(&heard) == plain(text) {
+        String::new()
+    } else {
+        heard
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_second_hearing_that_differs_is_passed_on() {
+        assert_eq!(super::second_hearing("ışıkları aç", "Işıkları aç."), "");
+        assert_eq!(
+            super::second_hearing("[unk] ışık aç [unk]", "Zırva"),
+            "ışık aç"
+        );
+        assert_eq!(super::second_hearing("[unk]", "Zırva"), "");
+        assert_eq!(super::second_hearing("ışık aç", ""), "");
+    }
+
     use std::sync::mpsc;
 
     use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
@@ -1430,6 +1557,82 @@ mod tests {
             received.try_iter().collect::<Vec<_>>().as_slice(),
             [Event::State(State::Idle)]
         ));
+    }
+
+    /// What the engine tells of a command by `by` whose microphone sent its last frame `quiet` ago,
+    /// followed by one more frame when `back`.
+    fn without_frames(by: Trigger, heard: bool, quiet: Duration, back: bool) -> Vec<Event> {
+        let (events, received) = mpsc::channel();
+        let config = Config {
+            model_dir: "nowhere/model".into(),
+            library: "nowhere/libvosk.dll".into(),
+            command: None,
+            ..Config::new().expect("config")
+        };
+        let mut engine = Engine::new(&config, events);
+        received.try_iter().for_each(drop);
+        engine.mode = Mode::Command {
+            by,
+            short: false,
+            since: Instant::now()
+                .checked_sub(MIC_GONE * 2)
+                .expect("up for seconds"),
+            heard,
+            fed: 0,
+            parts: Vec::new(),
+            audio: Vec::new(),
+            voiced: false,
+            early: Early::default(),
+        };
+        engine.framed = Instant::now().checked_sub(quiet);
+        let (sender, inputs) = mpsc::sync_channel(8);
+        let later = thread::spawn(move || {
+            thread::sleep(MIC_LOOK * 3);
+            if back {
+                sender.send(Input::Frame([0; FRAME])).expect("queued");
+            }
+            sender.send(Input::Stop).expect("queued");
+        });
+        hear(&mut engine, &inputs);
+        later.join().expect("ends");
+        received.try_iter().collect()
+    }
+
+    #[test]
+    fn a_listen_without_a_microphone_ends_and_says_why() {
+        let told = without_frames(Trigger::Listen, false, MIC_GONE, true);
+        assert!(
+            matches!(
+                told.as_slice(),
+                [
+                    Event::State(State::Idle),
+                    Event::Error(VoiceError::MicSilent),
+                    Event::Microphone
+                ]
+            ),
+            "{told:?}"
+        );
+        assert_eq!(
+            VoiceError::MicSilent.to_string(),
+            "mikrofondan ses gelmiyor"
+        );
+    }
+
+    #[test]
+    fn what_was_said_before_the_microphone_went_is_kept() {
+        let told = without_frames(Trigger::Wake, true, MIC_GONE, false);
+        assert!(
+            matches!(told.as_slice(), [Event::State(State::Processing)]),
+            "{told:?}"
+        );
+    }
+
+    #[test]
+    fn a_held_key_and_a_short_gap_wait_for_the_microphone() {
+        let told = without_frames(Trigger::Hotkey, false, MIC_GONE, false);
+        assert!(told.is_empty(), "{told:?}");
+        let told = without_frames(Trigger::Listen, false, MIC_GONE / 3, false);
+        assert!(told.is_empty(), "{told:?}");
     }
 
     #[test]
@@ -2366,7 +2569,11 @@ mod tests {
                     Event::Wake { .. } => wakes += 1,
                     Event::Utterance { text, .. } => texts.push(text),
                     Event::Error(error) => panic!("round {round}: {error}"),
-                    Event::State(_) | Event::Hush => {}
+                    Event::State(_)
+                    | Event::Hush
+                    | Event::Audio(_)
+                    | Event::Microphone
+                    | Event::Echo => {}
                 }
             }
         }

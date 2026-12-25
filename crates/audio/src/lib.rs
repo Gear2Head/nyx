@@ -8,6 +8,8 @@ mod pcm;
 mod reactive;
 mod tempo;
 
+use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -17,7 +19,7 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_RESOURCES_INVALIDATED, AUDCLNT_E_UNSUPPORTED_FORMAT,
 };
 
-pub use analyzer::{AudioAnalyzer, AudioFrame};
+pub use analyzer::{AudioAnalyzer, AudioFrame, fft};
 pub use beat::Beat;
 pub use reactive::{AudioConfig, MOODS, Reaction, ReactiveMapper, Source};
 
@@ -85,6 +87,53 @@ impl Shared {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Hands what the PC plays to `sink` as mono blocks with their sample rate, until it breaks.
+/// `sink` also gets empty blocks, at least every [`QUIET_PAUSE`], because nothing arrives while
+/// nothing plays; it must not block. Blocks the thread itself, which must not be a UI thread.
+/// It follows the default output, so the rate can change on the way.
+pub fn listen(mut sink: impl FnMut(&[f32], f32) -> ControlFlow<()>) -> Result<(), Status> {
+    let mut run = || {
+        let _com = Com::init()?;
+        let moved = Arc::new(AtomicBool::new(false));
+        let notice = Arc::clone(&moved);
+        let devices = Devices::new(Box::new(move |source| {
+            if source == Source::System {
+                notice.store(true, Relaxed);
+            }
+        }))?;
+        let mut flow = sink(&[], 0.0);
+        while flow.is_continue() {
+            moved.store(false, Relaxed);
+            let heard = Capture::open(&devices, Source::System).and_then(|mut capture| {
+                while flow.is_continue() && !moved.load(Relaxed) {
+                    wait(&[&capture.ready], QUIET_PAUSE)?;
+                    capture.drain(|samples, rate| {
+                        if flow.is_continue() {
+                            flow = sink(samples, rate);
+                        }
+                    })?;
+                    if flow.is_continue() {
+                        flow = sink(&[], 0.0);
+                    }
+                }
+                Ok(())
+            });
+            if let Err(error) = heard {
+                // An unplugged device usually leaves another one as the default.
+                if classify(&error, Source::System) != Status::Starting {
+                    return Err(error);
+                }
+                std::thread::sleep(QUIET_PAUSE);
+                if flow.is_continue() {
+                    flow = sink(&[], 0.0);
+                }
+            }
+        }
+        Ok(())
+    };
+    run().map_err(|error| classify(&error, Source::System))
 }
 
 /// Captures and analyzes audio on its own thread until dropped.
@@ -492,15 +541,18 @@ mod tests {
     #[test]
     fn a_silent_wait_counts_the_pause_before_it() {
         let (wake, ready) = (Event::new().unwrap(), Event::new().unwrap());
-        let [pause, patience] = [60, 40].map(Duration::from_millis);
+        let [pause, patience] = [600, 40].map(Duration::from_millis);
         let rested = rest(&wake, &ready, pause, patience).unwrap().unwrap();
         // Timers of Windows may fire a few milliseconds early.
         assert!(
-            rested.passed >= Duration::from_millis(85),
+            rested.passed >= pause + patience - Duration::from_millis(15),
             "{:?}",
             rested.passed
         );
-        assert!(rested.waited < Duration::from_millis(80) && rested.woken.is_none());
+        // What was not waited for the data is the pause; a busy PC may wake the thread late.
+        assert!(rested.passed >= rested.waited + pause / 2);
+        assert!(rested.waited < pause, "{:?}", rested.waited);
+        assert!(rested.woken.is_none());
         wake.set();
         assert!(rest(&wake, &ready, pause, patience).unwrap().is_none());
     }

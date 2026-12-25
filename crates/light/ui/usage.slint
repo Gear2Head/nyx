@@ -1,0 +1,193 @@
+import { Theme, Body, Note, Title, Section } from "theme.slint";
+import { Btn, Toggle, Choice, Page } from "controls.slint";
+
+// The Kullanım page: counts only. Rust fills the properties and handles the callbacks.
+export global Usage {
+    in property <[{name: string, value: string}]> tiles;
+    in property <string> today;
+    // 0 to 1, the oldest day first.
+    in property <[float]> trend;
+    // Week by week from Monday: 0 none to 4, -1 still to come.
+    in property <[int]> heat;
+    in property <[{name: string, count: string, share: float}]> features;
+    in property <string> level;
+    in property <string> level-text;
+    in property <float> level-share;
+    in property <int> full;
+    in property <int> joy;
+    in property <int> treats;
+    in property <[string]> looks;
+    in property <int> look;
+    in property <bool> counting;
+    in property <bool> stays;
+    in property <bool> girl;
+    in property <string> note;
+    // 0 feed, 1 play.
+    callback care(int);
+    callback set-counting(bool);
+    callback set-stays(bool);
+    callback set-look(int);
+    callback clear();
+}
+
+component Meter inherits Rectangle {
+    in property <float> share;
+    height: 6px;
+    border-radius: 3px;
+    background: Theme.line;
+    Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.share, 0, 1);
+        height: 100%;
+        border-radius: 3px;
+        background: Theme.text;
+    }
+}
+
+component Need inherits HorizontalLayout {
+    in property <string> name;
+    in property <int> value;
+    spacing: 12px;
+    accessible-role: text;
+    accessible-label: root.name + ": " + root.value + " / 100";
+    Body { text: root.name; width: 80px; color: Theme.quiet; }
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        Meter { share: root.value / 100; }
+    }
+    Body { text: root.value; width: 32px; horizontal-alignment: right; }
+}
+
+export component UsagePage inherits Page {
+    // "Sil" asks once more before anything goes.
+    property <bool> sure;
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    Title { text: "Kullanım"; }
+    Note { text: "Yalnızca sayılar bu bilgisayarda tutulur; cümle ve ses tutulmaz."; }
+    for row in 2: HorizontalLayout {
+        spacing: 8px;
+        for i in 4: tile := Rectangle {
+            property <int> at: row * 4 + i;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: Theme.radius;
+            height: 64px;
+            horizontal-stretch: 1;
+            if tile.at < Usage.tiles.length: VerticalLayout {
+                padding: 10px;
+                spacing: 4px;
+                accessible-role: text;
+                accessible-label: Usage.tiles[tile.at].name + ": " + Usage.tiles[tile.at].value;
+                Note { text: Usage.tiles[tile.at].name; }
+                Body { text: Usage.tiles[tile.at].value; font-size: Theme.title-size; font-weight: 600; }
+            }
+        }
+    }
+    Section {
+        title: "Son 30 gün";
+        VerticalLayout {
+            spacing: 6px;
+            Rectangle {
+                height: 72px;
+                HorizontalLayout {
+                    spacing: 3px;
+                    for share in Usage.trend: Rectangle {
+                        horizontal-stretch: 1;
+                        Rectangle {
+                            y: parent.height - self.height;
+                            height: max(2px, parent.height * share);
+                            background: share > 0 ? Theme.text : Theme.line;
+                        }
+                    }
+                }
+            }
+            Note { text: Usage.today; }
+        }
+    }
+    Section {
+        title: "Bir yıl";
+        Rectangle {
+            height: 7 * 13px;
+            for level[i] in Usage.heat: Rectangle {
+                x: floor(i / 7) * 13px;
+                y: mod(i, 7) * 13px;
+                width: 11px;
+                height: 11px;
+                border-radius: 2px;
+                visible: level >= 0;
+                background: level == 0 ? Theme.line : Theme.text.with-alpha(level / 4);
+            }
+        }
+    }
+    Section {
+        title: "En çok kullanılanlar";
+        if Usage.features.length == 0: Note { text: "Henüz bir komut sayılmadı."; }
+        for f in Usage.features: HorizontalLayout {
+            spacing: 12px;
+            accessible-role: text;
+            accessible-label: f.name + ": " + f.count;
+            Body { text: f.name; width: 160px; color: Theme.quiet; }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Meter { share: f.share; }
+            }
+            Body { text: f.count; width: 48px; horizontal-alignment: right; }
+        }
+    }
+    Section {
+        title: "Maskot: " + Usage.level;
+        VerticalLayout {
+            spacing: 10px;
+            Meter { share: Usage.level-share; }
+            Note { text: Usage.level-text; }
+            Need { name: "Tokluk"; value: Usage.full; }
+            Need { name: "Neşe"; value: Usage.joy; }
+            HorizontalLayout {
+                spacing: 8px;
+                Btn { text: "Besle"; clicked => { Usage.care(0); } }
+                Btn { text: "Oyna"; clicked => { Usage.care(1); } }
+                Body { text: Usage.treats + " ödül"; color: Theme.quiet; }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                Body { text: "Görünüm"; }
+                Choice {
+                    label: "Maskot görünümü";
+                    options: Usage.looks;
+                    index: Usage.look;
+                    selected(i) => { Usage.set-look(i); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            HorizontalLayout {
+                Toggle { text: "Maskot masaüstünde kalsın"; checked: Usage.stays; enabled: Usage.girl; toggled(on) => { Usage.set-stays(on); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            Note { text: Usage.girl ? "Gezinir, el sallar, müzikte dans eder; tutup fırlatabilirsin. Tam ekranda gizlenir." : "Önce Ayarlar'dan maskotu \"Nyx kız\" yap."; }
+        }
+    }
+    if Usage.note != "": Body { text: Usage.note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    Section {
+        title: "Veri";
+        VerticalLayout {
+            spacing: 10px;
+            HorizontalLayout {
+                Toggle { text: "Kullanımı say"; checked: Usage.counting; toggled(on) => { Usage.set-counting(on); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                if !root.sure: Btn { text: "Kullanım verisini sil"; clicked => { root.sure = true; } }
+                if root.sure: Btn { primary: true; text: "Eminim, sil"; clicked => { root.sure = false; Usage.clear(); } }
+                if root.sure: Btn { plain: true; text: "Vazgeç"; clicked => { root.sure = false; } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+    }
+}

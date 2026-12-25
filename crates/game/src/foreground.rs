@@ -17,6 +17,7 @@ use windows::core::{PWSTR, w};
 
 use crate::config::Profile;
 use crate::games;
+use crate::process::{self, Process};
 use crate::vision::Region;
 use crate::watcher::GameInfo;
 
@@ -81,7 +82,7 @@ const NOT_GAMES: &[&str] = &[
     "photos.exe",
 ];
 
-const NOT_GAME_CLASSES: &[&str] = &[
+pub(crate) const NOT_GAME_CLASSES: &[&str] = &[
     "Progman",
     "WorkerW",
     "Shell_TrayWnd",
@@ -94,6 +95,7 @@ pub struct Window {
     pub monitor: HMONITOR,
     /// Executable file name.
     pub exe: String,
+    pub process: Process,
     pub title: String,
     pub covers_monitor: bool,
 }
@@ -165,7 +167,7 @@ pub(crate) fn describe(hwnd: HWND) -> Option<Window> {
             FindWindowExW(Some(hwnd), None, w!("Windows.UI.Core.CoreWindow"), None).unwrap_or(hwnd);
         let mut pid = 0;
         GetWindowThreadProcessId(owner, Some(&mut pid));
-        let exe = exe_name(pid)?;
+        let (exe, process) = program(pid)?;
 
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let mut rect = RECT::default();
@@ -177,13 +179,14 @@ pub(crate) fn describe(hwnd: HWND) -> Option<Window> {
             hwnd,
             monitor,
             exe,
+            process,
             title,
             covers_monitor,
         })
     }
 }
 
-fn text(buf: &[u16], len: i32) -> String {
+pub(crate) fn text(buf: &[u16], len: i32) -> String {
     String::from_utf16_lossy(&buf[..(len.max(0) as usize).min(buf.len())])
 }
 
@@ -201,11 +204,12 @@ fn covers(window: &RECT, monitor: &RECT) -> bool {
         && window.bottom >= monitor.bottom
 }
 
-fn exe_name(pid: u32) -> Option<String> {
+/// The executable file name of the process `pid`, and which run of it this is.
+fn program(pid: u32) -> Option<(String, Process)> {
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     // SAFETY: the handle is closed on every path, and `len` is the size of `buf`.
-    unsafe {
+    let started = unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let result = QueryFullProcessImageNameW(
             process,
@@ -213,11 +217,14 @@ fn exe_name(pid: u32) -> Option<String> {
             PWSTR(buf.as_mut_ptr()),
             &mut len,
         );
+        let started = process::started(process);
         let _ = CloseHandle(process);
         result.ok()?;
-    }
+        started.ok()?
+    };
     let path = String::from_utf16_lossy(&buf[..len as usize]);
-    path.rsplit('\\').next().map(str::to_owned)
+    let exe = path.rsplit('\\').next()?.to_owned();
+    Some((exe, Process::new(pid, started)))
 }
 
 /// The window's drawing area in physical screen pixels.
@@ -279,30 +286,35 @@ pub(crate) fn find_running(
 /// Whether the window is a game by name and not only because it covers the monitor.
 pub(crate) fn is_listed(window: &Window, profiles: &[Profile]) -> bool {
     games::find(&window.exe, &window.title).is_some()
-        || find_profile(profiles, &window.exe)
-            .is_some_and(|_| !games::is_shared(&window.exe.to_lowercase()))
+        || own_profile(profiles, &window.exe).is_some()
+}
+
+pub(crate) fn excludes(excluded: &[String], exe: &str) -> bool {
+    let exe = exe.to_lowercase();
+    excluded.iter().any(|e| e.to_lowercase() == exe)
 }
 
 /// An exclusion wins, then a user profile, then the table of known games, then any unlisted window that covers
 /// its monitor.
 pub fn classify(window: &Window, profiles: &[Profile], excluded: &[String]) -> Option<GameInfo> {
-    let exe = window.exe.to_lowercase();
-    if excluded.iter().any(|e| e.to_lowercase() == exe) {
+    if excludes(excluded, &window.exe) {
         return None;
     }
+    let known = games::find(&window.exe, &window.title);
     let info = |name: &str| GameInfo {
         exe: window.exe.to_lowercase(),
         name: name.to_owned(),
+        process: window.process,
+        known: known.is_some(),
     };
-    // A profile names only the executable, which says nothing about a shared one.
-    if let Some(p) = find_profile(profiles, &window.exe).filter(|_| !games::is_shared(&exe)) {
+    if let Some(p) = own_profile(profiles, &window.exe) {
         return Some(info(if p.name.is_empty() {
             &window.exe
         } else {
             &p.name
         }));
     }
-    if let Some(game) = games::find(&window.exe, &window.title) {
+    if let Some(game) = known {
         return Some(info(game.name));
     }
     let listed = NOT_GAMES.contains(&window.exe.to_lowercase().as_str());
@@ -313,6 +325,12 @@ pub fn classify(window: &Window, profiles: &[Profile], excluded: &[String]) -> O
             &window.title
         })
     })
+}
+
+/// The profile that makes `exe` a game. It names only the executable, which says nothing about a
+/// shared one.
+pub(crate) fn own_profile<'a>(profiles: &'a [Profile], exe: &str) -> Option<&'a Profile> {
+    find_profile(profiles, exe).filter(|_| !games::is_shared(&exe.to_lowercase()))
 }
 
 pub(crate) fn find_profile<'a>(profiles: &'a [Profile], exe: &str) -> Option<&'a Profile> {
@@ -329,12 +347,14 @@ pub(crate) mod tests {
     };
 
     use super::*;
+    use crate::GameConfig;
 
     pub(crate) fn window(exe: &str, title: &str, covers_monitor: bool) -> Window {
         Window {
             hwnd: HWND::default(),
             monitor: HMONITOR::default(),
             exe: exe.into(),
+            process: Process::default(),
             title: title.into(),
             covers_monitor,
         }
@@ -372,8 +392,25 @@ pub(crate) mod tests {
         }];
         assert_eq!(name(&window("javaw.exe", "IDE", false), &java), None);
         assert!(name(&window("javaw.exe", "Minecraft 1.21", false), &java).is_some());
-        let excluded = ["CS2.exe".to_string()];
-        assert_eq!(classify(&window("cs2.exe", "", true), &[], &excluded), None);
+        let mut config = GameConfig {
+            excluded: vec!["CS2.exe".into()],
+            ..GameConfig::default()
+        };
+        let cs2 = window("cs2.exe", "", true);
+        assert_eq!(classify(&cs2, &[], &config.excluded), None);
+        assert!(config.excludes("cs2.exe") && !config.excludes("indie.exe"));
+        // By name, or only as it fills the screen.
+        assert!(config.lists(&classify(&cs2, &[], &[]).unwrap()));
+        let indie = classify(&window("Indie.exe", "", true), &[], &[]).unwrap();
+        let java = classify(&window("javaw.exe", "IDE", true), &[], &[]).unwrap();
+        assert!(!config.lists(&indie));
+        config.profiles = ["Indie.exe", "javaw.exe"]
+            .map(|exe| Profile {
+                exe: exe.into(),
+                ..Profile::default()
+            })
+            .into();
+        assert!(config.lists(&indie) && !config.lists(&java));
     }
 
     /// A real window far outside every monitor, so nothing shows up on the desktop.

@@ -11,31 +11,42 @@ mod hotkey;
 pub mod job;
 pub mod llm;
 pub mod model;
+mod names;
 mod resample;
 mod seda;
 mod silero;
+mod speaker;
+mod tap;
 mod vosk;
 mod wake;
 mod whisper;
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, LazyLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 
+pub use capture::{Echo, cancel_echo, echo};
 pub use endpoint::Complete;
 pub use hotkey::{Hotkey, HotkeyError};
 pub use model::{MODEL_URL, ensure_library, ensure_model};
+pub use names::{NameHint, Names, name_hint};
 pub use seda::Paths as SedaPaths;
 pub use silero::Paths as VadPaths;
+pub use silero::ensure as ensure_sherpa;
+pub use speaker::Voiceprint;
+pub use tap::Tap;
 pub use wake::{Thresholds, WakeWord};
-pub use whisper::{Paths as WhisperPaths, free_vram};
+pub use whisper::{
+    Paths as WhisperPaths, VRAM_NEEDED as WHISPER_VRAM, failed as whisper_failed, free_vram,
+    loaded as whisper_loaded,
+};
 
 /// 2.56 s of 20 ms frames between capture and recognition.
 const RING: usize = 128;
@@ -66,14 +77,23 @@ pub enum Event {
     },
     /// "Dur" said alone over Nyx's own voice.
     Hush,
+    /// The audio of the sentence that follows, or of a wake word nothing followed. Sent only
+    /// while [`Tap`] is armed.
+    Audio(Vec<i16>),
     Utterance {
         text: String,
+        /// What Vosk heard when `text` is another model's and they differ; else empty.
+        also: String,
         by: Trigger,
         confidence: f32,
         audio_ms: u32,
     },
     State(State),
     Error(VoiceError),
+    /// The microphone hears again after a [`VoiceError::Audio`] or [`VoiceError::MicSilent`].
+    Microphone,
+    /// [`echo`] changed.
+    Echo,
 }
 
 #[derive(Debug, Clone)]
@@ -85,6 +105,8 @@ pub enum VoiceError {
     WakeWordUnknown(WakeWord),
     Grammar,
     Audio(windows::core::Error),
+    /// Nothing came from the microphone while a command was to be heard; the command is dropped.
+    MicSilent,
     Hotkey(HotkeyError),
     Download(String),
     Thread(String),
@@ -115,6 +137,7 @@ impl fmt::Display for VoiceError {
             }
             Self::Grammar => f.write_str("tanıyıcı kurulamadı"),
             Self::Audio(error) => write!(f, "mikrofon: {error}"),
+            Self::MicSilent => f.write_str("mikrofondan ses gelmiyor"),
             Self::Hotkey(error) => write!(f, "kısayol: {error}"),
             Self::Download(error) => write!(f, "model indirilemedi: {error}"),
             Self::Thread(error) => write!(f, "iş parçacığı başlatılamadı: {error}"),
@@ -147,6 +170,8 @@ pub struct Config {
     /// Ends a command that is whole at a short pause and gives any other a longer one; `None`
     /// ends every command at the short pause.
     pub complete: Option<Complete>,
+    /// Audio for telling who spoke; unarmed, nothing is held.
+    pub tap: Tap,
 }
 
 /// Silero VAD ends a command and a `whisper-server` child transcribes it.
@@ -161,6 +186,9 @@ pub struct CommandAsr {
     pub gpu: bool,
     /// The server and VAD are unloaded after this long without a command.
     pub idle_unload: Duration,
+    /// The user's own names, read for each command. The hub keeps a clone, sets it at any time and
+    /// clears it while Kübra's code is spoken.
+    pub hint: NameHint,
 }
 
 impl CommandAsr {
@@ -171,6 +199,7 @@ impl CommandAsr {
             seda: seda::Paths::under(models),
             gpu: true,
             idle_unload: Duration::from_secs(10 * 60),
+            hint: NameHint::default(),
         }
     }
 
@@ -193,9 +222,24 @@ impl Config {
             thresholds: Thresholds::default(),
             command: Some(CommandAsr::under(&models)),
             complete: None,
+            tap: Tap::default(),
         })
     }
 }
+
+/// The screen agent's models, as the weights and the projector under the models folder: the one it
+/// loads, and the smaller one it takes when that does not fit. nyxfall.exe loads them and the hub
+/// looks whether they are there.
+pub const SCREEN_MODEL: [&str; 2] = [
+    r"nyxfall\UI-TARS-1.5-7B.Q4_K_M.gguf",
+    r"nyxfall\UI-TARS-1.5-7B.mmproj-Q8_0.gguf",
+];
+pub const SCREEN_MODEL_SMALL: [&str; 2] = [
+    r"nyxfall\Holo2-4B.Q4_K_M.gguf",
+    r"nyxfall\Holo2-4B.mmproj-Q8_0.gguf",
+];
+/// VRAM their context and image encoder need on top of the files.
+pub const SCREEN_VRAM_MARGIN: u64 = 1 << 30;
 
 /// The bytes "Modelleri indir" fetches for spoken commands when none of it is there yet.
 pub fn download_size() -> u64 {
@@ -251,6 +295,37 @@ static MIC: AtomicU32 = AtomicU32::new(0);
 
 fn set_mic_level(level: f32) {
     MIC.store(level.to_bits(), Ordering::Relaxed);
+}
+
+/// When the engine last took a frame of the microphone, and when one last held any sound, in
+/// milliseconds since [`BEGAN`]; 0 is never.
+static FRAME_AT: AtomicU64 = AtomicU64::new(0);
+static SOUND_AT: AtomicU64 = AtomicU64::new(0);
+static BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+/// Notes that a frame came. A muted or blocked microphone sends zeros, a quiet room does not.
+fn note_frame(frame: &[i16]) {
+    let now = BEGAN.elapsed().as_millis() as u64 + 1;
+    FRAME_AT.store(now, Ordering::Relaxed);
+    if frame.iter().any(|sample| sample.unsigned_abs() > 1) {
+        SOUND_AT.store(now, Ordering::Relaxed);
+    }
+}
+
+/// A stopped engine hears nothing, so what it heard is no news of the next one.
+fn forget_frames() {
+    FRAME_AT.store(0, Ordering::Relaxed);
+    SOUND_AT.store(0, Ordering::Relaxed);
+}
+
+/// How long ago the running engine got a frame of the microphone, and one with any sound in it;
+/// `None` while it got none.
+pub fn mic_heard() -> (Option<Duration>, Option<Duration>) {
+    let ago = |at: &AtomicU64| match at.load(Ordering::Relaxed) {
+        0 => None,
+        at => Some(BEGAN.elapsed().saturating_sub(Duration::from_millis(at))),
+    };
+    (ago(&FRAME_AT), ago(&SOUND_AT))
 }
 
 /// How loud the microphone hears, 0 to 1, while a command is heard; 0 otherwise. The engine

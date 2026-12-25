@@ -90,6 +90,9 @@ pub fn url(name: &str, aliases: &BTreeMap<String, String>) -> Option<String> {
 /// The URL a whole transcript asks for when it only names a site: "youtube'a geç",
 /// "lutheus.fun adresini aç", "lutheus nokta fun", "sitemi aç". `None` for anything more.
 pub fn heard(text: &str, aliases: &BTreeMap<String, String>) -> Option<String> {
+    if nyx_intent::glued(text) {
+        return None;
+    }
     let fillers: Vec<String> = FILLERS.iter().map(|f| key(f)).collect();
     let mut site_word = false;
     let mut words = Vec::new();
@@ -292,6 +295,9 @@ mod tests {
             "javascript:alert(1)",
             "Spotify'dan",
             "YouTube’da.",
+            "Spotify'açi.",
+            "YouTube'daç.",
+            "Google’ıç",
         ] {
             assert_eq!(heard(said, &mine()), None, "{said}");
         }

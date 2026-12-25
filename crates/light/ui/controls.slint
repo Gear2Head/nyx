@@ -1,6 +1,6 @@
 import { Theme, FocusTrail, Drag, Body, Note } from "theme.slint";
 
-component FocusRing {
+export component FocusRing {
     in property <bool> shown;
     Rectangle {
         x: -3px;
@@ -13,7 +13,7 @@ component FocusRing {
     }
 }
 
-component Focusable inherits FocusScope {
+export component Focusable inherits FocusScope {
     in property <bool> scrolls: true;
     // Only for people who move with the keyboard; a click also takes the focus, so that a text
     // field next to it gives up its text.
@@ -31,7 +31,7 @@ component Focusable inherits FocusScope {
 }
 
 // Takes clicks and, with the press, the focus.
-component Press inherits TouchArea {
+export component Press inherits TouchArea {
     callback taken();
     pointer-event(event) => {
         if (event.kind == PointerEventKind.down) {
@@ -286,6 +286,8 @@ export component Field {
     // Shown and told as dots only.
     in property <bool> secret;
     in property <bool> enabled: true;
+    // Only Enter reports the text: left half typed, it waits for its button.
+    in property <bool> waits;
     // Also reports while typing, for fields that a button reads.
     in-out property <string> draft: "";
     callback accepted(string);
@@ -355,7 +357,7 @@ export component Field {
                     FocusTrail.y = root.absolute-position.y;
                     FocusTrail.height = root.height;
                     FocusTrail.moves += 1;
-                } else {
+                } else if (!root.waits) {
                     root.take();
                     if (root.value != "") { self.text = root.value; }
                 }

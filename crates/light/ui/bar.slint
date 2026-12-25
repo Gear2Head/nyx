@@ -1,0 +1,459 @@
+import { Theme, Body, Note } from "theme.slint";
+
+// What the bar says about the sentence at hand; each has a shape of its own.
+export enum BarMark { idle, listening, working, asking, done, failed }
+
+export component Glyph inherits Path {
+    in property <color> ink: Theme.text;
+    viewbox-width: 20;
+    viewbox-height: 20;
+    width: 20px;
+    height: 20px;
+    stroke: self.ink;
+    stroke-width: 1.5px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+}
+
+component Mark {
+    in property <BarMark> mark;
+    width: 20px;
+    height: 20px;
+    accessible-role: image;
+    accessible-label: root.mark == BarMark.listening ? "Dinliyor" : root.mark == BarMark.working ? "Çalışıyor"
+        : root.mark == BarMark.asking ? "Yanıt bekliyor" : root.mark == BarMark.done ? "Bitti"
+        : root.mark == BarMark.failed ? "Olmadı" : "Hazır";
+    if root.mark == BarMark.idle: Glyph {
+        commands: "M4 10 A6 6 0 1 1 16 10 A6 6 0 1 1 4 10";
+        ink: Theme.edge;
+    }
+    if root.mark == BarMark.listening: Rectangle {
+        for i in 4: Rectangle {
+            property <float> wave: Theme.calm ? [0.5, 1, 0.7, 0.4][i] : 0.35 + 0.65 * abs(sin(animation-tick() / 1100ms * 360deg + i * 70deg));
+            x: 2px + i * 4.5px;
+            y: 10px - self.height / 2;
+            width: 2.5px;
+            height: 4px + 12px * self.wave;
+            border-radius: 1.25px;
+            background: Theme.text;
+        }
+    }
+    // The arc is drawn anew at every angle, as the renderer turns no paths.
+    if root.mark == BarMark.working: Glyph {
+        property <angle> from: Theme.calm ? 0deg : mod(animation-tick(), 1100ms) / 1100ms * 360deg;
+        commands: "M\{10 + 7 * cos(self.from)} \{10 + 7 * sin(self.from)} A7 7 0 1 1 \{10 + 7 * cos(self.from + 250deg)} \{10 + 7 * sin(self.from + 250deg)}";
+        stroke-width: 2px;
+    }
+    if root.mark == BarMark.asking: Glyph {
+        commands: "M7 7.4 A3.1 3.1 0 1 1 11.4 10.3 Q10 11 10 12.6 M10 16 L10 16.1";
+        stroke-width: 2px;
+    }
+    if root.mark == BarMark.done: Glyph {
+        commands: "M4 10.5 L8.2 14.7 L16 6";
+        stroke-width: 2px;
+    }
+    if root.mark == BarMark.failed: Glyph {
+        commands: "M10 3 L18 16.8 L2 16.8 Z M10 8 L10 11.8 M10 14.3 L10 14.4";
+    }
+}
+
+// Something to press, reached by Tab.
+component Tap {
+    in property <string> label;
+    in property <length> corner: 8px;
+    in property <bool> on;
+    in property <bool> outlined;
+    callback clicked();
+    height: 32px;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        border-radius: root.corner;
+        border-width: root.outlined && !root.on ? 1px : 0px;
+        border-color: Theme.edge;
+        background: root.on ? Theme.text : touch.pressed ? Theme.line : touch.has-hover ? Theme.hover : transparent;
+        animate background { duration: Theme.calm ? 0ms : 120ms; easing: ease-out; }
+    }
+    Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-radius: root.corner + 3px;
+        border-width: keys.has-focus ? 2px : 0px;
+        border-color: Theme.text;
+    }
+    @children
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+component Chip inherits Tap {
+    in property <string> text;
+    width: words.preferred-width + 24px;
+    words := Text {
+        x: 12px;
+        height: 100%;
+        vertical-alignment: center;
+        text: root.text;
+        font-size: 13px;
+        color: root.on ? Theme.window : Theme.text;
+    }
+}
+
+component IconTap inherits Tap {
+    in property <string> glyph;
+    in property <bool> solid;
+    width: 32px;
+    Glyph {
+        x: 6px;
+        y: 6px;
+        commands: root.glyph;
+        fill: root.solid ? Theme.text : transparent;
+    }
+}
+
+// The command bar: type or say anything Nyx can do, see how it goes in one line, stop it. The field
+// stands at the bottom and what there is to read grows above it, so the field never moves.
+export component BarWindow inherits Window {
+    in property <BarMark> mark;
+    // How it goes, or the answer; empty while there is nothing to say.
+    in property <string> line;
+    // The sentence that line is about.
+    in property <string> said;
+    // How far the screen task is, 0 to 1; below 0 there is none.
+    in property <float> share: -1;
+    // The bar has the keyboard.
+    in property <bool> focused: true;
+    // Something runs that can be stopped.
+    in property <bool> busy;
+    // The sentence is a goal for the screen agent.
+    in-out property <bool> screen;
+    // The field holds a text that Enter writes where the cursor was; Rust sets it.
+    in property <bool> dictating;
+    out property <string> typed: field.text;
+    // The cursor in it, in bytes.
+    out property <int> cursor: field.cursor-position-byte-offset;
+    // The height the bar needs; Rust sets it together with the place, as it grows upwards.
+    out property <length> wanted: row.height + (root.line != "" ? answer.height : 44px);
+    // What Nyx still lacks to work, instead of the examples.
+    in property <string> lacks;
+    callback submit(string, bool);
+    callback stop();
+    callback mic();
+    // Begins a dictation, or ends it with nothing written.
+    callback dictate(bool);
+    callback dismiss();
+    // An older sentence (-1) or a newer one (1).
+    callback recall(int);
+    // What is left of a text too long to be a sentence.
+    pure callback cut(string) -> string;
+    callback resized();
+
+    // One thing to do next, where the line itself does not say it. A sentence that was refused
+    // before it ran was never told as said, and its line says why already.
+    out property <string> advice: root.dictating ? (root.mark == BarMark.failed ? "Enter yeniden dener  ·  Esc siler" : "Enter imlece yazar  ·  \"dur\" dinlemeyi bitirir  ·  Esc siler")
+        : root.mark == BarMark.failed && field.text != "" && root.said != "" ? (root.screen ? "Düzeltip Enter'a bas." : "Düzeltip Enter'a bas ya da Ctrl+Enter ile ekranda yaptır.")
+        : root.mark == BarMark.asking && !root.focused ? "Yanıtlamak için Win+Alt+Boşluk'a bas." : "";
+    private property <[string]> examples: ["Spotify'ı aç", "Ekranımda ne var?", "Yarın hava nasıl?", "Bu şarkı ne?"];
+
+    public function start() {
+        field.focus();
+        field.select-all();
+    }
+    // With the cursor at the end, which no sentence is long enough to pass.
+    public function write(sentence: string) {
+        field.text = sentence;
+        field.set-selection-offsets(9999, 9999);
+    }
+    // The same with the cursor left where it is.
+    public function put(sentence: string, at: int) {
+        field.text = sentence;
+        field.set-selection-offsets(at, at);
+    }
+    function escape() {
+        if (root.dictating) { root.dictate(false); } else if (root.busy) { root.stop(); } else { root.dismiss(); }
+    }
+    changed wanted => { root.resized(); }
+    changed line => { scroll.content-y = 0px; }
+    // How far a long answer is scrolled.
+    out property <length> scrolled: -scroll.content-y;
+
+    title: "Nyx'e yaz";
+    no-frame: true;
+    always-on-top: true;
+    min-width: 560px;
+    max-width: 560px;
+    preferred-width: 560px;
+    min-height: 100px;
+    max-height: 260px;
+    preferred-height: 100px;
+    background: Theme.pane;
+    default-font-family: "Segoe UI Variable";
+    default-font-size: Theme.body-size;
+
+    FocusScope {
+        // Esc from any control in it; it is none itself.
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.escape();
+                return accept;
+            }
+            // Alt Gr is Ctrl+Alt and writes a letter.
+            if (event.modifiers.control && !event.modifiers.alt && (event.text == "d" || event.text == "D")) {
+                if (!event.repeat) { root.dictate(!root.dictating); field.focus(); }
+                return accept;
+            }
+            reject
+        }
+
+        if root.line == "": tips := Rectangle {
+            y: root.height - row.height - 44px;
+            height: 44px;
+            if field.text == "" && !root.screen && !root.dictating && root.lacks == "": HorizontalLayout {
+                x: 14px;
+                y: 8px;
+                height: 28px;
+                spacing: 8px;
+                alignment: LayoutAlignment.start;
+                for example in root.examples: Chip {
+                    height: 28px;
+                    outlined: true;
+                    text: example;
+                    label: "Örnek: " + example;
+                    clicked => { root.submit(example, false); }
+                }
+            }
+            if field.text != "" || root.screen || root.dictating || root.lacks != "": Note {
+                x: 16px;
+                y: 6px;
+                width: parent.width - 32px;
+                height: 32px;
+                vertical-alignment: center;
+                wrap: no-wrap;
+                overflow: elide;
+                text: root.dictating ? (field.text == "" ? "Mikrofona basıp konuş; Enter söylediğini imlecin olduğu yere yazar."
+                        : "Enter imlece yazar  ·  Mikrofon devam ettirir  ·  Esc siler")
+                    : root.screen ? "Öndeki pencerede adım adım yapar, önemli adımda sana sorar."
+                    : field.text == "" ? root.lacks
+                    : "Enter çalıştırır  ·  Ctrl+Enter ekranda yaptırır  ·  Ctrl+D imlece yazdırır  ·  Esc kapatır";
+                accessible-role: text;
+                accessible-label: self.text;
+            }
+        }
+
+        answer := Rectangle {
+            property <length> shown: min(204px - 28px - about.height - next.height, words.preferred-height);
+            property <length> slide: root.line != "" ? 0px : 4px;
+            y: root.height - row.height - self.height + self.slide;
+            height: self.shown + about.height + next.height + 28px;
+            visible: root.line != "";
+            opacity: root.line != "" ? 1 : 0;
+            animate opacity, slide { duration: Theme.calm ? 0ms : 150ms; easing: ease-out; }
+            about := Rectangle {
+                x: 16px;
+                y: 14px;
+                width: parent.width - 32px;
+                // Still in the field, it need not be told twice.
+                height: root.said != "" && root.said != field.text ? 20px : 0px;
+                clip: true;
+                Note {
+                    x: 0;
+                    y: 0;
+                    width: 100%;
+                    height: 16px;
+                    text: root.said;
+                    wrap: no-wrap;
+                    overflow: elide;
+                    accessible-role: text;
+                    accessible-label: "Dediğin: " + root.said;
+                }
+            }
+            scroll := Flickable {
+                x: 16px;
+                y: 14px + about.height;
+                width: parent.width - 32px;
+                height: answer.shown;
+                content-height: words.preferred-height;
+                words := Text {
+                    width: parent.width;
+                    height: self.preferred-height;
+                    text: root.line;
+                    color: Theme.text;
+                    font-size: Theme.body-size;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                }
+            }
+            next := Rectangle {
+                x: 16px;
+                y: scroll.y + scroll.height;
+                width: parent.width - 32px;
+                height: root.advice != "" ? 22px : 0px;
+                clip: true;
+                Note {
+                    x: 0;
+                    y: 6px;
+                    width: 100%;
+                    height: 16px;
+                    text: root.advice;
+                    wrap: no-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                }
+            }
+            // More to read below or above than fits.
+            if words.preferred-height > answer.shown: Rectangle {
+                x: parent.width - 8px;
+                y: scroll.y + (-scroll.content-y / words.preferred-height) * scroll.height;
+                width: 3px;
+                height: scroll.height * scroll.height / words.preferred-height;
+                border-radius: 1.5px;
+                background: Theme.edge;
+            }
+        }
+
+        row := Rectangle {
+            y: root.height - self.height;
+            height: 56px;
+            Rectangle {
+                y: 0;
+                height: 1px;
+                background: Theme.line;
+            }
+            if root.share >= 0: Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width * clamp(root.share, 0, 1);
+                height: 2px;
+                background: Theme.text;
+                animate width { duration: Theme.calm ? 0ms : 180ms; easing: ease-out; }
+            }
+            Mark {
+                x: 16px;
+                y: 18px;
+                mark: root.mark;
+            }
+            box := Rectangle {
+                x: 48px;
+                y: 8px;
+                width: controls.x - self.x - 12px;
+                height: 40px;
+                clip: true;
+                accessible-role: text-input;
+                accessible-label: root.dictating ? "İmlece yazılacak metin" : root.screen ? "Ekranda yapılacak iş" : "Nyx'e komut";
+                accessible-value: field.text;
+                accessible-placeholder-text: hint.text;
+                hint := Text {
+                    x: 3px;
+                    width: parent.width - 3px;
+                    height: 100%;
+                    vertical-alignment: center;
+                    text: root.dictating ? "Söylediğin buraya gelir" : root.mark == BarMark.asking ? "Yanıtını yaz" : root.screen ? "Ekranda ne yapayım?" : "Ne yapayım?";
+                    color: Theme.quiet;
+                    font-size: 16px;
+                    overflow: elide;
+                    visible: field.text == "";
+                }
+                field := TextInput {
+                    accessible-role: none;
+                    x: 0;
+                    width: max(parent.width, self.preferred-width + 2px);
+                    height: 100%;
+                    vertical-alignment: center;
+                    single-line: true;
+                    color: Theme.text;
+                    font-size: 16px;
+                    selection-background-color: Theme.text;
+                    selection-foreground-color: Theme.window;
+                    // Keeps the cursor in sight in a sentence longer than the field.
+                    cursor-position-changed(at) => {
+                        // A shorter text than the one before leaves no gap behind it.
+                        self.x = min(0px, max(self.x, parent.width - self.width));
+                        if (at.x + self.x < 0) {
+                            self.x = -at.x;
+                        } else if (at.x + self.x > parent.width - 2px) {
+                            self.x = parent.width - 2px - at.x;
+                        }
+                    }
+                    edited => {
+                        if (self.text.character-count > (root.dictating ? 1000 : 300)) { self.text = root.cut(self.text); }
+                        if (self.text == "") { self.x = 0; }
+                    }
+                    key-pressed(event) => {
+                        if (event.text == Key.Return) {
+                            // A held key is one Enter.
+                            if (!event.repeat) { root.submit(self.text, root.screen || event.modifiers.control); }
+                            return accept;
+                        }
+                        if (event.text == Key.PageUp || event.text == Key.PageDown) {
+                            scroll.content-y = clamp(scroll.content-y + (event.text == Key.PageUp ? 1 : -1) * (scroll.height - 19px),
+                                min(0px, scroll.height - scroll.content-height), 0px);
+                            return accept;
+                        }
+                        if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                            root.recall(event.text == Key.UpArrow ? -1 : 1);
+                            return accept;
+                        }
+                        reject
+                    }
+                }
+            }
+            controls := HorizontalLayout {
+                x: parent.width - self.width - 12px;
+                y: 12px;
+                width: self.preferred-width;
+                height: 32px;
+                spacing: 6px;
+                if !root.screen: Chip {
+                    outlined: true;
+                    accessible-role: switch;
+                    accessible-checkable: true;
+                    accessible-checked: root.dictating;
+                    on: root.dictating;
+                    text: "İmlece yaz";
+                    label: "İmlece yaz";
+                    clicked => { root.dictate(!root.dictating); field.focus(); }
+                }
+                if !root.dictating: Chip {
+                    outlined: true;
+                    accessible-role: switch;
+                    accessible-checkable: true;
+                    accessible-checked: root.screen;
+                    on: root.screen;
+                    text: "Ekranda yap";
+                    label: "Ekranda yap";
+                    clicked => { root.screen = !root.screen; field.focus(); }
+                }
+                IconTap {
+                    label: root.mark == BarMark.listening ? "Dinlemeyi bırak" : "Konuş";
+                    glyph: "M10 3 A2.5 2.5 0 0 1 12.5 5.5 L12.5 9.5 A2.5 2.5 0 0 1 7.5 9.5 L7.5 5.5 A2.5 2.5 0 0 1 10 3 Z M4.8 9.5 A5.2 5.2 0 0 0 15.2 9.5 M10 14.7 L10 17.2";
+                    clicked => { root.mic(); }
+                }
+                if root.busy: IconTap {
+                    label: "Durdur";
+                    solid: true;
+                    glyph: "M6 6 L14 6 L14 14 L6 14 Z";
+                    clicked => { root.stop(); }
+                }
+                if !root.busy: IconTap {
+                    label: "Kapat";
+                    glyph: "M5.5 5.5 L14.5 14.5 M14.5 5.5 L5.5 14.5";
+                    clicked => { root.dismiss(); }
+                }
+            }
+        }
+    }
+}

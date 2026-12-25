@@ -6,6 +6,9 @@
 //! nyxfall.exe "<hedef>" [--model holo2|uitars|qwen]
 //! nyxfall.exe --unload          (ya da: nyxfall.exe kapan)
 //! nyxfall.exe --nyx [--owner PID]   (Nyx'ın alt süreci; bkz. nyx.rs)
+//! nyxfall.exe --dictate [--owner PID]   (Nyx yazdırır; bkz. dictate.rs)
+//! nyxfall.exe --select [--owner PID]    (Nyx seçili metni sorar; bkz. select.rs)
+//! nyxfall.exe --marks [--owner PID]     (Nyx numaralar ya da bir çerçeve koyar; bkz. marks.rs)
 //! nyxfall.exe --bench [model...]
 //! nyxfall.exe --download [model]
 //! ```
@@ -14,11 +17,15 @@ mod action;
 mod apps;
 mod bench;
 mod daemon;
+mod dictate;
 mod guard;
+mod instant;
+mod marks;
 mod nyx;
 mod overlay;
 mod run;
 mod screen;
+mod select;
 mod server;
 mod settle;
 mod token;
@@ -68,6 +75,10 @@ fn cli(args: &[String]) -> Result<bool, String> {
             nyx::serve(owner).inspect_err(|why| nyx::fail(why))?;
             Ok(true)
         }
+        // How it went is in its line; Nyx reads only that.
+        ["--dictate"] => Ok(dictate::serve(owner)),
+        ["--marks"] => Ok(marks::serve(owner)),
+        ["--select"] => Ok(select::serve(owner)),
         ["--serve"] => {
             daemon::serve(model.as_deref().unwrap_or(server::DEFAULT))?;
             Ok(true)

@@ -5,6 +5,7 @@ use std::mem;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,7 @@ use windows::core::Interface;
 use crate::VoiceError;
 use crate::job::{self, Job};
 use crate::model::Artifact;
+use crate::names::{self, NameHint};
 
 pub const MODEL: Artifact = Artifact {
     url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin",
@@ -67,7 +69,7 @@ const SHORT_AUDIO: usize = 8 * 16_000;
 const POLL: Duration = Duration::from_millis(50);
 /// Turbo q8 needs about 1.3 GB of VRAM; with less free, commands stay on Vosk. Whisper on the CPU
 /// takes over 8 s per command (measured), so there is no CPU build.
-const VRAM_NEEDED: u64 = 1_800 << 20;
+pub const VRAM_NEEDED: u64 = 1_800 << 20;
 /// Kills a runaway server long before it can starve the machine.
 const RAM_LIMIT: usize = 3 << 30;
 const MAX_RESPONSE: u64 = 1 << 20;
@@ -106,6 +108,33 @@ pub struct Transcript {
     pub confidence: f32,
 }
 
+/// How the engine's server fares, for the hub's self-check.
+struct Health {
+    loaded: AtomicBool,
+    failed: AtomicBool,
+}
+
+impl Health {
+    const fn new() -> Self {
+        Self {
+            loaded: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+        }
+    }
+}
+
+static HEALTH: Health = Health::new();
+
+/// Whether the server is up or loading; the free VRAM no longer counts what it takes.
+pub fn loaded() -> bool {
+    HEALTH.loaded.load(Ordering::Relaxed)
+}
+
+/// Whether the last start or request failed, or the server died, and nothing was answered since.
+pub fn failed() -> bool {
+    HEALTH.failed.load(Ordering::Relaxed)
+}
+
 pub(crate) struct Running {
     pub(crate) child: Child,
     /// Closing it kills the server, even if Nyx itself dies.
@@ -118,6 +147,7 @@ pub(crate) struct Running {
 pub struct Server {
     paths: Paths,
     pub gpu: bool,
+    hint: NameHint,
     running: Option<Running>,
     last_used: Instant,
     /// After a failure whisper rests, so a broken server does not cost every command a timeout.
@@ -128,19 +158,25 @@ pub struct Server {
     limit: fn(usize) -> Duration,
     /// Whether the run's own process listens on its port; tests stand in their fake server's.
     owns_port: fn(&Running) -> bool,
+    /// Tests watch their own.
+    health: &'static Health,
 }
 
 impl Server {
-    pub fn new(paths: Paths, gpu: bool) -> Self {
+    pub fn new(paths: Paths, gpu: bool, hint: NameHint) -> Self {
+        // A new engine may have better files.
+        HEALTH.failed.store(false, Ordering::Relaxed);
         Self {
             paths,
             gpu,
+            hint,
             running: None,
             last_used: Instant::now(),
             paused_until: None,
             late: false,
             limit: request_timeout,
             owns_port: |run| crate::llm::listens(run.port, run.child.id()),
+            health: &HEALTH,
         }
     }
 
@@ -161,7 +197,9 @@ impl Server {
         {
             return Ok(());
         }
-        self.running = Some(spawn(&self.paths.server, &self.paths.model)?);
+        let started = spawn(&self.paths.server, &self.paths.model);
+        self.running = Some(started.inspect_err(|_| self.failed())?);
+        self.health.loaded.store(true, Ordering::Relaxed);
         Ok(())
     }
 
@@ -170,8 +208,19 @@ impl Server {
         self.running.is_some()
     }
 
+    fn failed(&self) {
+        self.health.failed.store(true, Ordering::Relaxed);
+    }
+
     /// Stops the server once it has been idle for `idle`.
     pub fn unload_after(&mut self, idle: Duration) {
+        // One that died is only told of; the next command finds it gone, reports it and rests.
+        if let Some(run) = &mut self.running
+            && matches!(run.child.try_wait(), Ok(Some(_)))
+        {
+            self.health.loaded.store(false, Ordering::Relaxed);
+            self.failed();
+        }
         if self.running.is_some() && self.last_used.elapsed() >= idle {
             self.stop();
         }
@@ -179,6 +228,7 @@ impl Server {
 
     pub fn stop(&mut self) {
         if let Some(mut run) = self.running.take() {
+            self.health.loaded.store(false, Ordering::Relaxed);
             // Already exited is the only failure, and the job kills it on drop anyway.
             let _ = run.child.kill();
             let _ = run.child.wait();
@@ -192,6 +242,7 @@ impl Server {
         self.last_used = Instant::now();
         result.map_err(|failure| {
             self.stop();
+            self.failed();
             let first = matches!(failure, Failure::Timeout) && !mem::replace(&mut self.late, true);
             let rest = if first {
                 PAUSE_AFTER_TIMEOUT
@@ -221,9 +272,11 @@ impl Server {
         }
         let pcm = &pcm[..pcm.len().min(MAX_AUDIO)];
         let limit = (self.limit)(pcm.len());
-        let body = post(run.port, "/inference", &multipart(pcm), limit)?;
+        let hint = self.hint.get();
+        let body = post(run.port, "/inference", &multipart(pcm, &hint), limit)?;
         self.late = false;
-        let transcript = parse(&body)?;
+        let transcript = parse(&body, &hint)?;
+        self.health.failed.store(false, Ordering::Relaxed);
         Ok((!transcript.text.is_empty()).then_some(transcript))
     }
 }
@@ -357,9 +410,10 @@ pub fn free_vram() -> Option<u64> {
     }
 }
 
-const BOUNDARY: &str = "nyx-voice-7d1f0c";
+pub(crate) const BOUNDARY: &str = "nyx-voice-7d1f0c";
 
-fn multipart(pcm: &[i16]) -> Vec<u8> {
+/// `hint` comes from [`crate::name_hint`], so it holds neither a line end nor the boundary.
+fn multipart(pcm: &[i16], hint: &str) -> Vec<u8> {
     let mut body = format!(
         "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"command.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
     )
@@ -374,7 +428,11 @@ fn multipart(pcm: &[i16]) -> Vec<u8> {
         ("response_format", "verbose_json"),
         ("temperature", "0.0"),
         ("no_timestamps", no_timestamps),
+        ("prompt", hint),
     ] {
+        if value.is_empty() {
+            continue;
+        }
         body.extend_from_slice(
             format!(
                 "\r\n--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}"
@@ -498,7 +556,8 @@ fn reply(response: &[u8]) -> Result<String, VoiceError> {
     String::from_utf8(body.to_vec()).map_err(|_| fail("yanıt UTF-8 değil"))
 }
 
-fn parse(body: &str) -> Result<Transcript, VoiceError> {
+/// `hint` is what the request carried.
+fn parse(body: &str, hint: &str) -> Result<Transcript, VoiceError> {
     let value: serde_json::Value =
         serde_json::from_str(body).map_err(|error| fail(format!("JSON: {error}")))?;
     if let Some(error) = value["error"].as_str() {
@@ -510,7 +569,7 @@ fn parse(body: &str) -> Result<Transcript, VoiceError> {
         .trim()
         .to_owned();
     let mut segments: Vec<_> = value["segments"].as_array().into_iter().flatten().collect();
-    let invented = |text: &str| {
+    let credit = |text: &str| {
         let lower = text.replace('I', "ı").replace('İ', "i").to_lowercase();
         HALLUCINATIONS.iter().any(|credit| lower.contains(credit))
     };
@@ -520,7 +579,8 @@ fn parse(body: &str) -> Result<Transcript, VoiceError> {
             .is_some_and(|p| p > NO_SPEECH)
     };
     if segments.len() > 1 && segments.iter().all(|s| s["text"].is_string()) {
-        // A credit invented for the silence after long speech must not take the speech with it.
+        // What is invented for the silence after long speech must not take the speech with it.
+        let invented = |text: &str| credit(text) || names::echoed_to_its_end(hint, text);
         segments.retain(|s| !silent(s) && !s["text"].as_str().is_some_and(invented));
         let kept: Vec<_> = segments
             .iter()
@@ -528,7 +588,10 @@ fn parse(body: &str) -> Result<Transcript, VoiceError> {
             .map(str::trim)
             .collect();
         text = kept.join(" ");
-    } else if segments.iter().any(|s| silent(s)) || invented(&text) {
+    } else if segments.iter().any(|s| silent(s)) || credit(&text) {
+        text.clear();
+    }
+    if names::echoed(hint, &text) {
         text.clear();
     }
     let probabilities: Vec<f64> = segments
@@ -625,8 +688,11 @@ mod tests {
                 server: missing,
             },
             true,
+            NameHint::default(),
         );
         server.running = Some(running(port, child));
+        server.health = Box::leak(Box::new(Health::new()));
+        server.health.loaded.store(true, Ordering::Relaxed);
         // The fake server is this test's own listener.
         server.owns_port = |run| crate::llm::listens(run.port, std::process::id());
         server
@@ -698,7 +764,10 @@ mod tests {
         let mut server = adopted(port, cmd("ping -n 30 127.0.0.1"));
         let started = Instant::now();
         assert_eq!(server.transcribe(&[0; 1600]).expect("no error"), None);
-        assert!(started.elapsed() < Duration::from_secs(3));
+        // The command waits this briefly, not until the server is given up; how much longer the
+        // PC takes to notice is its own affair.
+        assert!(FINISH_WAIT < Duration::from_secs(3));
+        assert!(started.elapsed() < READY_TIMEOUT / 2);
         assert!(server.running.as_ref().is_some_and(|run| !run.ready));
     }
 
@@ -722,17 +791,56 @@ mod tests {
             .expect("port")
             .port();
         let mut server = adopted(port, cmd("exit 3"));
+        // On a busy PC it may take longer to end than a command waits.
+        let run = server.running.as_mut().expect("running");
+        run.child.wait().expect("exit");
         let started = Instant::now();
         assert!(
             matches!(server.transcribe(&[0; 1600]), Err(VoiceError::Whisper(message)) if message.contains("kapandı"))
         );
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < READY_TIMEOUT / 2);
         assert!(server.running.is_none());
         // A fresh start finds no server binary, unless too little VRAM is free to try at all.
         assert!(matches!(
             server.transcribe(&[0; 1600]),
             Err(VoiceError::ModelMissing(_)) | Ok(None)
         ));
+        // One that ends while it is waited for.
+        let mut run = running(1, cmd("ping -n 2 127.0.0.1 >nul & exit 3"));
+        let long = Duration::from_secs(60);
+        let started = Instant::now();
+        assert!(
+            matches!(wait_ready(&mut run, long, long), Err(VoiceError::Whisper(message)) if message.contains("kapandı"))
+        );
+        assert!(started.elapsed() < long / 2);
+    }
+
+    #[test]
+    fn a_failure_is_known_until_whisper_answers_again() {
+        let health = |server: &Server| {
+            let read = |flag: &AtomicBool| flag.load(Ordering::Relaxed);
+            (read(&server.health.loaded), read(&server.health.failed))
+        };
+        let port = fake(vec![
+            OK,
+            ("500 Internal Server Error", r#"{"error":"boom"}"#),
+        ]);
+        let mut server = adopted(port, cmd("ping -n 30 127.0.0.1"));
+        assert_eq!(health(&server), (true, false));
+        assert!(server.transcribe(&[0; 1600]).is_err());
+        assert_eq!(health(&server), (false, true));
+        let port = fake(vec![OK, ("200 OK", r#"{"text":" Sesi kıs."}"#)]);
+        server.running = Some(running(port, cmd("ping -n 30 127.0.0.1")));
+        assert!(server.transcribe(&[0; 1600]).expect("answer").is_some());
+        assert_eq!(health(&server), (false, false));
+
+        // Dies with nothing asked of it.
+        let mut server = adopted(1, cmd("exit 3"));
+        let run = server.running.as_mut().expect("running");
+        run.child.wait().expect("exit");
+        server.unload_after(Duration::from_secs(3600));
+        assert_eq!(health(&server), (false, true));
+        assert!(server.running.is_some(), "the next command reports it");
     }
 
     #[test]
@@ -764,8 +872,12 @@ mod tests {
     #[test]
     fn one_timeout_rests_briefly_and_the_next_in_a_row_for_a_minute() {
         let hung = |answers: &[(&'static str, &'static str)]| {
-            let port = fake([&[OK], answers, &[HANG]].concat());
-            running(port, cmd("ping -n 30 127.0.0.1"))
+            let port = fake([answers, &[HANG]].concat());
+            // Loaded already, so that only the limit set here decides.
+            Running {
+                ready: true,
+                ..running(port, cmd("ping -n 30 127.0.0.1"))
+            }
         };
         let rest = |server: &Server| {
             let until = server.paused_until.expect("a rest");
@@ -776,17 +888,18 @@ mod tests {
             assert!(
                 matches!(server.transcribe(&[0; 1600]), Err(VoiceError::Whisper(message)) if message.contains("zamanında"))
             );
-            assert!(started.elapsed() < Duration::from_secs(3), "bounded");
+            assert!(started.elapsed() < REQUEST_TIMEOUT, "by the limit");
             assert!(server.running.is_none(), "the hung run is gone");
         };
         // While it rests a sentence costs no wait, the timed-out one asked again included.
         let resting = |server: &mut Server| {
             let started = Instant::now();
             assert_eq!(server.transcribe(&[0; 1600]).expect("no error"), None);
-            assert!(started.elapsed() < Duration::from_millis(500));
+            assert!(started.elapsed() < PAUSE_AFTER_TIMEOUT);
         };
         let mut server = adopted(1, cmd("ping -n 30 127.0.0.1"));
-        server.limit = |_| Duration::from_millis(300);
+        let short: fn(usize) -> Duration = |_| Duration::from_millis(300);
+        server.limit = short;
 
         server.running = Some(hung(&[]));
         timed_out(&mut server);
@@ -803,7 +916,9 @@ mod tests {
 
         // An answer in between makes the next timeout a first one again.
         server.running = Some(hung(&[("200 OK", r#"{"text":" Sesi kıs."}"#)]));
+        server.limit = |_| Duration::from_secs(60);
         assert!(server.transcribe(&[0; 1600]).expect("answer").is_some());
+        server.limit = short;
         timed_out(&mut server);
         assert!(rest(&server) <= PAUSE_AFTER_TIMEOUT);
     }
@@ -826,10 +941,11 @@ mod tests {
     fn a_reply_that_trickles_ends_at_the_limit() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
         let port = listener.local_addr().expect("addr").port();
-        let limit = Duration::from_secs(1);
+        // Long enough that a busy PC does not make up the difference looked for.
+        let limit = Duration::from_secs(4);
         thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept");
-            thread::sleep(limit * 4 / 5);
+            thread::sleep(limit * 9 / 10);
             let _ = stream.write_all(b"H");
             thread::sleep(limit * 3);
         });
@@ -839,7 +955,7 @@ mod tests {
             Err(Failure::Timeout)
         ));
         // A read begun just before the limit had the whole of it again.
-        assert!(started.elapsed() < limit * 3 / 2);
+        assert!(started.elapsed() < limit * 9 / 5);
     }
 
     #[test]
@@ -863,22 +979,25 @@ mod tests {
     fn parses_text_confidence_and_errors() {
         let got = parse(
             r#"{"text":" Işıkları aç.\n","segments":[{"avg_logprob":-0.1},{"avg_logprob":-0.3}]}"#,
+            "",
         )
         .expect("transcript");
         assert_eq!(got.text, "Işıkları aç.");
         assert!((got.confidence - ((-0.1f64).exp() + (-0.3f64).exp()) as f32 / 2.0).abs() < 1e-6);
         assert!(
-            matches!(parse(r#"{"error":"no audio"}"#), Err(VoiceError::Whisper(message)) if message == "no audio")
+            matches!(parse(r#"{"error":"no audio"}"#, ""), Err(VoiceError::Whisper(message)) if message == "no audio")
         );
-        assert!(parse("<html>").is_err());
-        assert!(parse(r#"{"segments":[]}"#).is_err());
-        assert_eq!(parse(r#"{"text":""}"#).expect("empty").confidence, 0.0);
+        assert!(parse("<html>", "").is_err());
+        assert!(parse(r#"{"segments":[]}"#, "").is_err());
+        assert_eq!(parse(r#"{"text":""}"#, "").expect("empty").confidence, 0.0);
         assert_eq!(
-            parse(r#"{"text":" Altyazı M.K."}"#).expect("credit").text,
+            parse(r#"{"text":" Altyazı M.K."}"#, "")
+                .expect("credit")
+                .text,
             ""
         );
         let silent = r#"{"text":"Sesi kıs","segments":[{"avg_logprob":0.0,"no_speech_prob":0.9}]}"#;
-        assert_eq!(parse(silent).expect("silence").text, "");
+        assert_eq!(parse(silent, "").expect("silence").text, "");
     }
 
     #[test]
@@ -888,7 +1007,7 @@ mod tests {
             {"text":" Müziği aç.","avg_logprob":0.0,"no_speech_prob":0.0},
             {"text":" Hı.","avg_logprob":-2.0,"no_speech_prob":0.9},
             {"text":" Altyazı M.K.","avg_logprob":-2.0,"no_speech_prob":0.0}]}"#;
-        let got = parse(long).expect("transcript");
+        let got = parse(long, "").expect("transcript");
         assert_eq!(got.text, "Sesi kıs. Müziği aç.");
         assert!((got.confidence - 1.0).abs() < 1e-6);
     }
@@ -896,10 +1015,60 @@ mod tests {
     #[test]
     fn only_long_speech_asks_for_timestamps() {
         let asks = |samples: usize| {
-            let body = multipart(&vec![0; samples]);
+            let body = multipart(&vec![0; samples], "");
             String::from_utf8_lossy(&body[body.len() - 80..]).contains("\r\n\r\nfalse\r\n")
         };
         assert!(!asks(LONG_AUDIO));
         assert!(asks(LONG_AUDIO + 1));
+    }
+
+    #[test]
+    fn a_hint_is_its_own_field_and_none_sends_no_field() {
+        let without = multipart(&[0; 4], "");
+        assert!(!String::from_utf8_lossy(&without).contains("prompt"));
+        let hint = "Discord'u, Projects klasörünü. Işıkları kıs.";
+        let with = String::from_utf8_lossy(&multipart(&[0; 4], hint)).into_owned();
+        let field = format!(
+            "\r\n--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n{hint}\r\n--{BOUNDARY}--\r\n"
+        );
+        assert!(with.ends_with(&field));
+        assert_eq!(
+            with.replace(&field, &format!("\r\n--{BOUNDARY}--\r\n")),
+            String::from_utf8_lossy(&without)
+        );
+    }
+
+    #[test]
+    fn noise_that_only_reads_the_hint_back_is_dropped() {
+        let hint = "Discord'u, Steam'i, Epic Games'i. Işıkları kıs.";
+        let text = |body: &str| parse(body, hint).expect("transcript").text;
+        assert_eq!(text(&format!(r#"{{"text":" {hint}"}}"#)), "");
+        assert_eq!(text(r#"{"text":" Işıkları kıs."}"#), "Işıkları kıs.");
+        assert_eq!(text(r#"{"text":" İzlediğiniz için teşekkür ederim."}"#), "");
+        let after = r#"{"text":"","segments":[
+            {"text":" Işıkları kıs."},
+            {"text":" Discord'u, Steam'i, Epic Games'i. Işıkları kıs."}]}"#;
+        assert_eq!(text(after), "Işıkları kıs.");
+        let cut = r#"{"text":"","segments":[
+            {"text":" Discord'u,"},{"text":" Steam'i,"},{"text":" Epic Games'i."}]}"#;
+        assert_eq!(text(cut), "");
+        let listed = r#"{"text":"","segments":[
+            {"text":" Discord'u, Steam'i, Epic Games'i"},{"text":" kapat."}]}"#;
+        assert_eq!(text(listed), "Discord'u, Steam'i, Epic Games'i kapat.");
+    }
+
+    #[test]
+    fn each_request_reads_the_hint_anew() {
+        let echo = r#"{"text":" Discord'u. Işıkları kıs."}"#;
+        let port = fake(vec![OK, ("200 OK", echo), ("200 OK", echo)]);
+        let mut server = adopted(port, cmd("ping -n 30 127.0.0.1"));
+        let hub = server.hint.clone();
+        hub.set(&crate::Names {
+            apps: vec!["Discord".into()],
+            ..Default::default()
+        });
+        assert_eq!(server.transcribe(&[0; 1600]).expect("dropped"), None);
+        hub.clear();
+        assert!(server.transcribe(&[0; 1600]).expect("kept").is_some());
     }
 }

@@ -26,14 +26,13 @@ use slint::{
 };
 
 use crate::{
-    app::{self, App},
+    app::{self, App, HUB_LIGHT_PAGE},
     fake::{LAMP, TempDir},
     ui::{AppWindow, Device, Hub, Shell, StripState, Theme},
     view,
 };
 
 /// The Işık entry of the hub navigation.
-const HUB_LIGHT_PAGE: i32 = 1;
 /// The hub navigation and its line, left of the light pages.
 const NAV: f32 = 161.0;
 
@@ -393,6 +392,7 @@ fn every_page_is_drawn() {
     }
     hub.global::<Hub>().set_page(HUB_LIGHT_PAGE);
     the_mouse_and_the_keyboard_work(&camera);
+    the_desk_keys_work_after_a_click(&hub, &camera);
     app::with(App::detach);
     drop(hub);
     assert_eq!(app::with(App::page), Some(None));
@@ -403,7 +403,7 @@ fn every_page_is_drawn() {
 fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
     use slint::{ModelRc, SharedString, VecModel};
 
-    use crate::ui::{LogRow, RoutineRow};
+    use crate::ui::{LogRow, RoutineRow, TwinRow};
 
     let h = hub.global::<Hub>();
     let fill = |full: bool| {
@@ -439,7 +439,18 @@ fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
         h.set_voice_status(if full { "Hazır." } else { "Kapalı." }.into());
         h.set_recognizer("Whisper, ekran kartında".into());
         h.set_local_model(full);
+        h.set_duck(full);
+        h.set_echo(full);
+        h.set_echo_status(
+            if full {
+                "Çalışıyor: Windows yankı gidermenin açık olduğunu bildiriyor."
+            } else {
+                ""
+            }
+            .into(),
+        );
         h.set_command_log(full);
+        h.set_song(full);
         let rows: Vec<LogRow> = if full {
             [
                 ("ışığı mavi yap", "az önce · Kural · Color"),
@@ -478,11 +489,50 @@ fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
             Vec::new()
         };
         h.set_routines(ModelRc::new(VecModel::from(routines)));
+        if full {
+            h.set_habit_commands("ışığı kapat, müziği durdur, spotify'ı kapat".into());
+            h.set_habit_note("Son 30 günde 7 kez birlikte söyledin.".into());
+        }
         h.set_routines_note(
             if full {
                 "«çıkıyorum» için bir rutin zaten var."
             } else {
                 ""
+            }
+            .into(),
+        );
+        let folders: Vec<SharedString> = if full {
+            vec![r"C:\Users\ben\Downloads".into(), r"C:\Projects".into()]
+        } else {
+            Vec::new()
+        };
+        h.set_folders(ModelRc::new(VecModel::from(folders)));
+        let twins: Vec<TwinRow> = if full {
+            [
+                (
+                    "2 kopya, her biri 1,4 GB",
+                    r"Downloads\Tatil 2025\Kapadokya balon videosu, uzun ve kesilmemiş hali (yedek kopyanın kopyası).mp4",
+                ),
+                ("", r"Projects\video\balon.mp4"),
+                ("3 kopya, her biri 12 MB", r"Downloads\fatura.pdf"),
+                ("", r"Downloads\fatura (1).pdf"),
+                ("", r"Downloads\fatura (2).pdf"),
+            ]
+            .map(|(head, path)| TwinRow {
+                head: head.into(),
+                path: path.into(),
+            })
+            .to_vec()
+        } else {
+            Vec::new()
+        };
+        h.set_twins(ModelRc::new(VecModel::from(twins)));
+        h.set_twins_busy(!full);
+        h.set_twins_note(
+            if full {
+                "2 grup kopya buldum, birer tane kalsa en çok 1,4 GB yer açılır; en büyük payı 2 kopyayla «balon.mp4» alıyor. 1 MB'tan küçüklere bakmadım."
+            } else {
+                "Kopya dosyaları arıyorum, bitince söylerim."
             }
             .into(),
         );
@@ -500,14 +550,44 @@ fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
         h.set_quiet_from(8);
         h.set_quiet_to(8);
         h.set_alerts_per_day(4);
+        h.set_breaks(full);
+        h.set_breaks_every(1);
+        h.set_saves_after_game(full);
+        h.set_ludusavi(
+            if full {
+                r"C:\Programlar\Ludusavi\ludusavi.exe"
+            } else {
+                ""
+            }
+            .into(),
+        );
+        h.set_saves_note(
+            if full {
+                "12 oyunun kaydı yedeklendi, toplam 1,2 GB."
+            } else {
+                "Ludusavi'yi bulamadım: kurmak için «Ludusavi'nin sayfasını aç» de, kuruluysa yolunu Ayarlar'a yaz."
+            }
+            .into(),
+        );
     };
     camera.size(1080, 1400);
     for (state, full) in [("bos", false), ("dolu", true)] {
         fill(full);
-        for (page, name) in [(0, "hub"), (2, "asistan"), (3, "medya"), (6, "ayarlar")] {
+        for (page, name) in [
+            (0, "hub"),
+            (2, "asistan"),
+            (3, "medya"),
+            (6, "ayarlar"),
+            (7, "kullanim"),
+        ] {
             h.set_page(page);
             camera.save(&format!("{name}-{state}-{theme}"));
         }
+        // The folders and what was found in them lie further down.
+        h.set_page(2);
+        camera.size(1080, 3200);
+        camera.save(&format!("asistan-uzun-{state}-{theme}"));
+        camera.size(1080, 1400);
     }
 }
 
@@ -614,4 +694,75 @@ fn the_mouse_and_the_keyboard_work(camera: &Camera) {
         "the keyboard focus is not visible"
     );
     camera.shoot("klavye-odak");
+}
+
+/// A click on a control of the desk gives it the keyboard; the desk's own keys still work, and a
+/// field being typed into keeps them.
+fn the_desk_keys_work_after_a_click(hub: &AppWindow, camera: &Camera) {
+    use std::cell::Cell;
+
+    use slint::{
+        LogicalPosition,
+        platform::{Key, PointerEventButton, WindowEvent},
+    };
+    let send = |event| camera.window.dispatch_event(event);
+    let press = |text: slint::SharedString| {
+        send(WindowEvent::KeyPressed { text: text.clone() });
+        send(WindowEvent::KeyReleased { text });
+    };
+    let h = hub.global::<Hub>();
+    let (voice, media, volume) = (
+        Rc::new(Cell::new(0)),
+        Rc::new(Cell::new(0)),
+        Rc::new(Cell::new(0)),
+    );
+    let count = voice.clone();
+    h.on_set_voice(move |_| count.set(count.get() + 1));
+    let count = media.clone();
+    h.on_media_toggle(move || count.set(count.get() + 1));
+    let count = volume.clone();
+    h.on_set_volume(move |_| count.set(count.get() + 1));
+    h.set_look(4);
+    h.set_page(0);
+    h.set_volume(50);
+    h.set_speak(true);
+    camera.window.set_size(PhysicalSize::new(1440, 900));
+    camera.draw();
+
+    // The first switch, "Sesli komut".
+    let position = LogicalPosition::new(1440.0 * 0.733 + 40.0, 382.0);
+    let button = PointerEventButton::Left;
+    send(WindowEvent::PointerMoved { position });
+    send(WindowEvent::PointerPressed { position, button });
+    send(WindowEvent::PointerReleased { position, button });
+    assert_eq!(voice.get(), 1, "the switch was not hit");
+    press("k".into());
+    assert_eq!(media.get(), 1, "a desk key is dead after a click");
+
+    // The voice's faders stop where the voice does.
+    for (number, low, high) in [("8", 70.0, 150.0), ("9", 80.0, 125.0)] {
+        let value = || match number {
+            "8" => h.get_speak_speed(),
+            _ => h.get_speak_pitch(),
+        };
+        press(number.into());
+        for (key, end) in [(Key::DownArrow, low), (Key::UpArrow, high)] {
+            for _ in 0..8 {
+                press(char::from(key).into());
+                camera.draw();
+            }
+            assert_eq!(value(), end, "fader {number}");
+        }
+    }
+
+    // What is typed into the field is no command of the desk.
+    press("4".into());
+    let position = LogicalPosition::new(1440.0 * 0.546 + 60.0, 205.0);
+    send(WindowEvent::PointerMoved { position });
+    send(WindowEvent::PointerPressed { position, button });
+    send(WindowEvent::PointerReleased { position, button });
+    press("k".into());
+    press(char::from(Key::UpArrow).into());
+    press(char::from(Key::DownArrow).into());
+    assert_eq!((media.get(), volume.get()), (1, 0));
 }

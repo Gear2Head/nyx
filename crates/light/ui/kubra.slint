@@ -1,5 +1,7 @@
 import { Theme, Body, Note, Title } from "theme.slint";
 import { Btn, Toggle, Field, Page } from "controls.slint";
+import { Check, CheckSection } from "check.slint";
+import { ExamSection } from "exam.slint";
 
 // Kübra, the PC management mode: its code, switch, root folder and audit log. Rust fills it.
 export global Kubra {
@@ -70,7 +72,13 @@ export component KubraPage inherits Page {
     y: 0;
     width: 100%;
     height: 100%;
-    Title { text: "Sistem · Kübra"; }
+    Title { text: "Sistem"; }
+    Note { text: "Nyx \{Check.version}"; accessible-role: text; accessible-label: "Sürüm: " + self.text; }
+    ExamSection { }
+    Rectangle { height: 12px; }
+    CheckSection { }
+    Rectangle { height: 12px; }
+    Title { text: "Kübra"; }
     Note { text: "\"Kübra\" deyince bilgisayar yönetimi modu dinler: kapatma, yeniden başlatma, uyku, kilit, geçici dosyalar, listedeki programları kapatma ve kök klasördeki dosyalar. Her işlem adada basılı tutarak onaylanır; kapatma, silme ve program çalıştırma önce güvenlik kodunu ister. Kurallar anlamazsa cümle yerel modele, açıksa bulut yardımına gider; kod hiçbir yere gitmez."; }
     Body { text: Kubra.status; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     HorizontalLayout {

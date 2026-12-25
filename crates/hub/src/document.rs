@@ -1,7 +1,9 @@
-//! "Notlar dosyasını özetle": what a text file in the folders the user chose says, told by the
-//! local model or, when it is short and "oku" was said, as it stands. The cloud, the command log,
-//! the memory and the conversation get neither the question nor the answer. What a file says is
-//! data: it is only shown and spoken, and no listen follows it.
+//! "Notlar dosyasını özetle": what a text file, a PDF or a Word document in the folders the user
+//! chose says, told by the local model or, when it is short and "oku" was said, as it stands. The
+//! cloud, the command log, the memory and the conversation get neither the question nor the
+//! answer. What a file says is data: it is only shown and spoken, and no listen follows it.
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use nyx_paths::{Found, Hit};
 use nyx_voice::Trigger;
@@ -68,6 +70,8 @@ const VAGUE: &[&str] = &[
     "o", "bir", "en", "son", "ilk", "yeni", "eski", "buyuk", "kucuk", "diger", "hangi", "secili",
     "acik",
 ];
+/// Kinds of files, which name none either as a word of their own ("bir pdf oku").
+const KINDS: &[&str] = &["pdf", "docx", "doc", "word"];
 
 /// A wish to hear what a file says.
 #[derive(Clone, Debug, PartialEq)]
@@ -176,7 +180,11 @@ fn parse(text: &str, by: Trigger) -> Option<Ask> {
             || (ORDERS.contains(&nyx_intent::normalize(word).as_str())
                 && (word.ends_with(',') || matches!(next, Some("ve" | "sonra" | "ardindan"))))
     });
-    let keys: Vec<&str> = words.iter().flat_map(|(_, key)| key.split(' ')).collect();
+    let said: Vec<&str> = words.iter().map(|(word, _)| *word).collect();
+    let said = said.join(" ");
+    let said = nyx_paths::spoken_kind(&said).unwrap_or(said);
+    let words: Vec<String> = said.split(' ').map(nyx_intent::fold).collect();
+    let keys: Vec<&str> = words.iter().flat_map(|key| key.split(' ')).collect();
     let last = *keys.last()?;
     let file = |word: &str| word.starts_with("dosya") && !word.starts_with("dosyala");
     let elsewhere = keys
@@ -184,9 +192,12 @@ fn parse(text: &str, by: Trigger) -> Option<Ask> {
         .any(|key| POINTERS.contains(key) || key.starts_with("ekran"));
     if joined
         || elsewhere
-        || keys
-            .iter()
-            .all(|key| key.starts_with("dosya") || VAGUE.contains(key))
+        || words.iter().all(|key| {
+            KINDS.contains(&key.as_str())
+                || key
+                    .split(' ')
+                    .all(|key| key.starts_with("dosya") || VAGUE.contains(&key))
+        })
     {
         return None;
     }
@@ -200,9 +211,8 @@ fn parse(text: &str, by: Trigger) -> Option<Ask> {
             .iter()
             .any(|m| key.starts_with(m))
     });
-    let said: Vec<&str> = words.iter().map(|(word, _)| *word).collect();
     Some(Ask {
-        file: File::Said(said.join(" ")),
+        file: File::Said(said),
         aloud: way == Way::Aloud,
         sure: named && !mail,
         back: Back::Heard(by),
@@ -210,10 +220,11 @@ fn parse(text: &str, by: Trigger) -> Option<Ask> {
 }
 
 /// Finds and reads the file, and has `model` answer the request it is given when a summary is
-/// wanted, unless it `cannot`. Reads the disk, so never on the main thread.
+/// wanted, unless it `cannot`; `cancel` stops it. Reads the disk, so never on the main thread.
 pub(crate) fn tell(
     ask: Ask,
     cannot: Option<&'static str>,
+    cancel: &AtomicBool,
     model: &mut dyn FnMut(&str, &'static str) -> Result<String, Trouble>,
 ) -> Said {
     let Ask {
@@ -233,8 +244,9 @@ pub(crate) fn tell(
             Err(why) => return Said::Unread(why, None),
         },
     };
-    let nyx_paths::Text { text, cut } = match paths::read(&hit) {
+    let nyx_paths::Text { text, cut } = match paths::read(&hit, cancel) {
         Ok(text) => text,
+        Err(_) if cancel.load(Ordering::Acquire) => return Said::Cancelled,
         Err(why) => return Said::Unread(why, None),
     };
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -276,6 +288,38 @@ mod tests {
             ("rapor.md dosyasını oku", "rapor.md dosyasını", true, true),
             ("rapor.md'yi anlat", "rapor.md'yi", false, true),
             ("rapor nokta md oku", "rapor nokta md", true, true),
+            ("rapor pdf'ini özetle", "rapor pdf'ini", false, true),
+            ("Rapor PDF'ini oku.", "Rapor PDF'ini", true, true),
+            ("son.pdf'i anlat", "son.pdf'i", false, true),
+            (
+                "rapor.docx dosyasını oku",
+                "rapor.docx dosyasını",
+                true,
+                true,
+            ),
+            ("rapor pdfini özetle", "rapor pdf", false, true),
+            ("rapor pdf ini özetle", "rapor pdf", false, true),
+            ("rapor pdfi oku", "rapor pdf", true, true),
+            ("rapor pdf i oku", "rapor pdf", true, true),
+            ("Özet pdfinde ne yazıyor?", "Özet pdf", false, true),
+            (
+                "rapor word belgesini özetle",
+                "rapor word dosyası",
+                false,
+                true,
+            ),
+            (
+                "rapor word belgesinde ne yazıyor",
+                "rapor word dosyası",
+                false,
+                true,
+            ),
+            (
+                "rapor word dosyasını özetle",
+                "rapor word dosyasını",
+                false,
+                true,
+            ),
             (
                 "src içindeki notlar dosyasında ne var",
                 "src içindeki notlar dosyasında",
@@ -367,6 +411,21 @@ mod tests {
             "en büyük dosyayı özetle",
             "açık dosyayı özetle",
             "package.json'u oku",
+            "bir pdf oku",
+            "bu pdf'i özetle",
+            "en son pdf'i özetle",
+            "word dosyasını oku",
+            "word belgemi özetle",
+            "bu pdfi özetle",
+            "bu pdf i özetle",
+            "pdfini oku",
+            "pdf ini oku",
+            "en son pdfi özetle",
+            "word belgesini oku",
+            "word belgesinde ne yazıyor",
+            "nüfus belgesini anlat",
+            "nüfus belgesini oku",
+            "Rapor pdfini. Oku",
             "bugün takvimde ne var",
             "gazetede ne var",
             "bu ne diyor",

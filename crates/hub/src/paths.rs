@@ -7,14 +7,17 @@ use std::{
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{Mutex, MutexGuard, PoisonError, atomic::AtomicBool},
 };
 
 use nyx_paths::{Finder, Found, Hit, MAX_ROOTS, New, Opened, Want};
 
-use crate::command::Action;
+use crate::{command::Action, extract};
 
-const NO_ROOTS: &str = "Dosya komutları için Ayarlar'dan bir klasör ekle.";
+pub(crate) const NO_ROOTS: &str = "Dosya komutları için Ayarlar'dan bir klasör ekle.";
+/// The longest path Explorer opens, with its end mark.
+const MAX_PATH: usize = 260;
+const NOT_CHOSEN: &str = "Bu klasör artık ekli değil.";
 /// Said when nothing was found in folders too big to read whole.
 const PARTLY: &str = "Klasör çok büyük, yalnızca bir kısmını arayabildim; bulamadım.";
 /// What a task hears instead of the question.
@@ -60,6 +63,8 @@ pub enum Then {
     Read {
         aloud: bool,
     },
+    /// Tell where the work on it stands; [`crate::resume`] does it.
+    Resume,
 }
 
 /// Candidates to ask the user about.
@@ -67,6 +72,8 @@ pub enum Then {
 pub struct Choice {
     hits: Vec<Hit>,
     then: Then,
+    /// Installed programs asked about in place of files.
+    programs: Vec<nyx_apps::App>,
 }
 
 impl Choice {
@@ -79,6 +86,7 @@ impl Choice {
         Self {
             hits: vec![hit("a.css"), hit("b.css")],
             then: Then::Open,
+            programs: Vec::new(),
         }
     }
 
@@ -87,6 +95,25 @@ impl Choice {
         Self {
             hits,
             then: Then::Read { aloud },
+            programs: Vec::new(),
+        }
+    }
+
+    /// The question which of `hits`, all projects, is meant.
+    pub fn resuming(hits: Vec<Hit>) -> Self {
+        Self {
+            hits,
+            then: Then::Resume,
+            programs: Vec::new(),
+        }
+    }
+
+    /// The question which of `programs` is to be opened.
+    pub fn programs(programs: Vec<nyx_apps::App>) -> Self {
+        Self {
+            hits: Vec::new(),
+            then: Then::Open,
+            programs,
         }
     }
 
@@ -94,7 +121,9 @@ impl Choice {
         let names: Vec<String> = self
             .hits
             .iter()
-            .map(|hit| format!("«{}»", hit.label()))
+            .map(Hit::label)
+            .chain(self.programs.iter().map(|app| app.name().to_owned()))
+            .map(|name| format!("«{name}»"))
             .collect();
         match names.as_slice() {
             [one] => format!("Bunu mu dedin: {one}?"),
@@ -106,6 +135,11 @@ impl Choice {
     pub fn pick(&self, answer: &str) -> Option<Wish> {
         let hit = &self.hits[nyx_paths::pick(answer, &self.hits)?];
         Some(Wish::Picked(hit.clone(), self.then.clone()))
+    }
+
+    /// The program the `answer` names, when programs were asked about.
+    pub fn program(&self, answer: &str) -> Option<nyx_apps::App> {
+        nyx_apps::pick(answer, &self.programs).map(|at| self.programs[at].clone())
     }
 }
 
@@ -322,10 +356,15 @@ pub fn run(wish: Wish, ticket: u64) -> Result<String, String> {
         if step {
             return Err(UNSURE_STEP.into());
         }
-        let choice = Choice { hits, then };
-        let question = choice.question();
-        *lock(&ASKED) = Some((ticket, choice));
-        Err(question)
+        let programs = Vec::new();
+        Err(ask(
+            ticket,
+            Choice {
+                hits,
+                then,
+                programs,
+            },
+        ))
     };
     match wish {
         Wish::Open(said, want) => {
@@ -375,7 +414,7 @@ fn still_chosen(hit: &Hit) -> Result<(), String> {
     if with_finder(|f| f.has(&hit.root))? {
         Ok(())
     } else {
-        Err("Bu klasör artık ekli değil.".into())
+        Err(NOT_CHOSEN.into())
     }
 }
 
@@ -397,10 +436,44 @@ pub fn text_file(said: &str, sure: bool) -> Result<Found, String> {
     }
 }
 
-/// What `hit` says, or why it cannot be read. Reads the disk, so never on the main thread.
-pub fn read(hit: &Hit) -> Result<nyx_paths::Text, String> {
+/// What `hit` says, or why it cannot be read; `cancel` gives a document up. Reads the disk, so
+/// never on the main thread.
+pub fn read(hit: &Hit, cancel: &AtomicBool) -> Result<nyx_paths::Text, String> {
     still_chosen(hit)?;
-    nyx_paths::read(hit)
+    nyx_paths::read(hit, |kind, bytes| extract::text(kind, bytes, cancel))
+}
+
+/// Opens the folder `hit` lies in, if its chosen folder still is one. Reads the disk, so never on
+/// the main thread.
+pub fn show_folder(hit: &Hit) -> Result<(), String> {
+    if !roots()
+        .iter()
+        .any(|root| nyx_kubra::root::inside(root, &hit.root))
+    {
+        return Err(NOT_CHOSEN.into());
+    }
+    // The folder alone, as the file's own path may be longer than Windows takes here.
+    let folder = Hit {
+        root: hit.root.clone(),
+        rel: hit
+            .rel
+            .rsplit_once('\\')
+            .map_or("", |(folder, _)| folder)
+            .to_owned(),
+    };
+    let long = folder.root.join(&folder.rel);
+    if long.to_string_lossy().encode_utf16().count() >= MAX_PATH {
+        return Err("Bu klasörün yolu Gezgin için çok uzun; açamadım.".into());
+    }
+    let (Opened::Entry(path) | Opened::Folder(path)) = nyx_paths::open(&folder)?;
+    explore(&path)
+}
+
+/// Keeps `choice` for the end of the command of `ticket`, whose failure is the question.
+pub fn ask(ticket: u64, choice: Choice) -> String {
+    let question = choice.question();
+    *lock(&ASKED) = Some((ticket, choice));
+    question
 }
 
 /// The candidates the command of `ticket` ended with, once.
@@ -454,7 +527,7 @@ fn finish(hit: &Hit, then: Then, label: &str) -> Result<String, String> {
             remember(&hit.root, &path);
             Ok(format!("«{label}\\{name}» oluşturuldu."))
         }
-        Then::Read { .. } => Err("Bu dosyayı okuyamadım.".into()),
+        Then::Read { .. } | Then::Resume => Err("Bu dosyayı okuyamadım.".into()),
     }
 }
 
@@ -604,12 +677,34 @@ mod tests {
         assert_eq!(heard("odadaki ışığı aç"), None);
         assert_eq!(heard("src içindeki dashboard css'i sil"), None);
 
+        let folder_of = |name: &str| Hit {
+            root: roots()[0].clone(),
+            rel: format!(r"src\{name}"),
+        };
+        assert_eq!(show_folder(&folder_of("dashboard.css")), Ok(()));
+        let mut top = folder_of("");
+        top.rel = "kökte.bin".into();
+        assert_eq!(show_folder(&top), Ok(()));
+        // Only the file's path is too long, then its folder's as well.
+        assert_eq!(show_folder(&folder_of(&"u".repeat(255))), Ok(()));
+        let deep = format!(r"{}\a.bin", vec!["u".repeat(60); 5].join(r"\"));
+        assert!(
+            show_folder(&folder_of(&deep))
+                .unwrap_err()
+                .contains("çok uzun")
+        );
+        let gone = Hit {
+            root: r"C:\yok".into(),
+            rel: "a.bin".into(),
+        };
+        assert_eq!(show_folder(&gone), Err(NOT_CHOSEN.into()));
+
         reported_commands(&dir);
         read_aloud(&dir);
 
         assert!(lock(&FINDER).is_some());
         set_roots(Vec::new());
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while lock(&FINDER).is_some() {
             assert!(std::time::Instant::now() < until, "the index was kept");
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -736,9 +831,12 @@ mod tests {
             (r"eski\plan.md", "Dün taşındık."),
             ("tablo.xlsx", "x"),
             ("boş.txt", ""),
+            ("sözleşme.txt", "Eski sözleşme."),
+            ("bozuk.pdf", "x"),
         ] {
             std::fs::write(root.join(name), text).unwrap();
         }
+        std::fs::write(root.join("sözleşme.pdf"), extract::tests::PDF).unwrap();
         std::fs::write(root.join("dev.log"), "satır satır kayıt\n".repeat(9000)).unwrap();
         set_roots(vec![
             nyx_paths::check_root(&root.to_string_lossy()).unwrap(),

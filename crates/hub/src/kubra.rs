@@ -205,6 +205,7 @@ fn log(step: Step, action: &str, detail: &str) {
 }
 
 fn say(state: NyxState, line: &str) {
+    voice::small::secret(line);
     voice::show(state, line, true);
 }
 
@@ -237,7 +238,7 @@ pub fn request(text: &str) {
     } else if cloud.is_some_and(|provider| cloud::ask_kubra(provider, text, ticket)) {
         false
     } else {
-        return unknown();
+        return unknown(cloud.is_some() && cloud::held_back(text));
     };
     let text = if cloud_next {
         text.to_owned()
@@ -256,9 +257,15 @@ pub fn request(text: &str) {
     ticking();
 }
 
-fn unknown() {
+/// With `held` the sentence could have gone to the cloud but for a password in it.
+fn unknown(held: bool) {
     log(Step::Request, "bilinmiyor", "");
-    say(NyxState::Error, "Kübra bunu yapamaz.");
+    let line = if held {
+        voice::CLOUD_SECRET
+    } else {
+        "Kübra bunu yapamaz."
+    };
+    say(NyxState::Error, line);
 }
 
 /// The sentence of `ticket` if it is still the one being asked about; the stage goes idle.
@@ -298,7 +305,7 @@ pub fn guessed(ticket: u64, result: Result<Option<Action>, String>) {
         });
         return ticking();
     }
-    unknown();
+    unknown(provider.is_some() && cloud::held_back(&text));
 }
 
 /// The cloud's answer for the sentence of `ticket`.
@@ -308,7 +315,7 @@ pub fn helped(ticket: u64, result: Result<Option<Action>, String>) {
     }
     match result {
         Ok(Some(action)) => proceed(action, "bulut"),
-        _ => unknown(),
+        _ => unknown(false),
     }
 }
 
@@ -353,6 +360,17 @@ pub fn spoken(text: String) {
         }
         return;
     };
+    // Nothing but a cancel is no code, and must not count as a wrong one.
+    if only_cancel(&text) {
+        code::wipe(text);
+        with(|s| {
+            s.stage = Stage::Code {
+                plan,
+                since: Instant::now(),
+            }
+        });
+        return cancel("ses");
+    }
     let ticket = ticket();
     let hashed = with(|s| s.config.code.clone());
     let name = plan.action.name();
@@ -381,6 +399,16 @@ fn is_cancel(text: &str) -> bool {
     nyx_intent::fold(text)
         .split_whitespace()
         .any(|word| CANCEL.iter().any(|c| word.starts_with(c)))
+}
+
+/// Whether every word of `text` cancels: "iptal", "hayır vazgeç", "iptal et".
+fn only_cancel(text: &str) -> bool {
+    let folded = nyx_intent::fold(text);
+    let mut words = folded
+        .split_whitespace()
+        .filter(|w| !["et", "lutfen"].contains(w))
+        .peekable();
+    words.peek().is_some() && words.all(is_cancel)
 }
 
 /// The code check of `ticket` came back.

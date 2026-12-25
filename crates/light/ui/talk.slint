@@ -1,0 +1,266 @@
+import { Theme, Body, Note, Line } from "theme.slint";
+import { Btn, FocusRing, Focusable, Press } from "controls.slint";
+import { Shell, StripState } from "state.slint";
+import { Hub } from "hubstate.slint";
+import { Home, Turn, Word, Say } from "homestate.slint";
+import { NyxState } from "island.slint";
+import { Icon, Mono, IconBtn, Cells, Row, Face, Ask, Told, Sheet, Try, Link } from "kit.slint";
+
+// Sohbet: the hub as a talk. Nyx tells how things stand, and the words that can change do so
+// where they stand in the sentence.
+
+component Live {
+    in property <Word> word;
+    in property <length> size;
+    private property <bool> live: root.word.kind == 1 || root.word.kind == 2 || root.word.kind == 6;
+    private property <bool> dashed: root.word.kind == 2 || root.word.kind == 6;
+    private property <int> steps;
+    function step(by: int) { if (by != 0) { Home.turn(root.word.act, by); } }
+    width: words.preferred-width + (root.word.tail == "" ? 0px : tail.preferred-width);
+    height: root.size * 1.35;
+    horizontal-stretch: 0;
+    if !root.live: Rectangle { accessible-role: text; accessible-label: root.word.text + root.word.tail; }
+    if root.word.kind == 1 || root.word.kind == 6: Rectangle {
+        accessible-role: button;
+        accessible-label: root.word.text;
+        accessible-action-default => { Home.act(root.word.act); }
+    }
+    if root.word.kind == 2: Rectangle {
+        accessible-role: slider;
+        accessible-label: "Değer";
+        accessible-value: root.word.text;
+        accessible-action-increment => { root.step(1); }
+        accessible-action-decrement => { root.step(-1); }
+    }
+    words := Text {
+        x: 0;
+        height: 100%;
+        text: root.word.text;
+        font-size: root.size;
+        font-weight: 500;
+        letter-spacing: root.size * -0.022;
+        vertical-alignment: center;
+        color: root.word.kind == 3 ? Icon.care : root.word.kind == 4 ? Icon.broken : root.word.kind == 5 ? Theme.quiet : Theme.text;
+    }
+    tail := Text {
+        x: words.preferred-width;
+        height: 100%;
+        text: root.word.tail;
+        font-size: root.size;
+        font-weight: 500;
+        vertical-alignment: center;
+        color: Theme.text;
+    }
+    if root.word.kind == 1: Rectangle {
+        x: 0;
+        y: parent.height - 3px;
+        width: words.preferred-width;
+        height: 2px;
+        background: touch.has-hover ? Theme.text : Theme.edge;
+    }
+    if root.dashed: Rectangle {
+        x: 0;
+        y: parent.height - 4px;
+        width: words.preferred-width;
+        height: 3px;
+        private property <int> count: max(1, round((self.width + 3px) / 10px));
+        private property <bool> glows: Shell.strip == StripState.lit && Shell.trail.length > 0 && root.word.act.starts-with("light");
+        for i in self.count: Rectangle {
+            x: i * (parent.width + 3px) / parent.count;
+            width: (parent.width + 3px) / parent.count - 3px;
+            border-radius: 1px;
+            background: parent.glows ? Shell.trail[mod(i * 3, Shell.trail.length)] : touch.has-hover ? Theme.text : Theme.edge;
+        }
+    }
+    if root.live: FocusRing { width: words.preferred-width; height: root.height; shown: focus.ring; }
+    touch := TouchArea {
+        enabled: root.live;
+        width: max(words.preferred-width, 24px);
+        mouse-cursor: root.word.kind == 2 ? MouseCursor.ew-resize : MouseCursor.pointer;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) { root.steps = 0; focus.focus(); }
+        }
+        clicked => { if (root.word.kind != 2) { Home.act(root.word.act); } }
+        moved => {
+            if (self.pressed && root.word.kind == 2) {
+                root.step(round((self.mouse-x - self.pressed-x) / 5px) - root.steps);
+                root.steps = round((self.mouse-x - self.pressed-x) / 5px);
+            }
+        }
+        scroll-event(event) => {
+            if (root.word.kind == 2 && event.delta-y != 0) {
+                root.step(event.delta-y > 0 ? 1 : -1);
+                return accept;
+            }
+            reject
+        }
+    }
+    focus := Focusable {
+        enabled: root.live;
+        key-pressed(event) => {
+            if (root.word.kind == 2) {
+                if (event.text == Key.LeftArrow || event.text == Key.DownArrow) { root.step(-1); return accept; }
+                if (event.text == Key.RightArrow || event.text == Key.UpArrow) { root.step(1); return accept; }
+                if (event.text == Key.PageUp) { root.step(10); return accept; }
+                if (event.text == Key.PageDown) { root.step(-10); return accept; }
+                return reject;
+            }
+            if (event.text == Key.Return || event.text == " ") { Home.act(root.word.act); return accept; }
+            reject
+        }
+    }
+}
+
+component Sentence {
+    in property <Say> say;
+    in property <length> size;
+    VerticalLayout {
+        FlexboxLayout {
+            spacing-horizontal: root.size * 0.24;
+            spacing-vertical: root.size * 0.12;
+            for word in root.say.words: Live { word: word; size: root.size; }
+            Rectangle {
+                width: 28px;
+                height: root.size * 1.35;
+                IconBtn {
+                    y: (parent.height - self.height) / 2;
+                    size: 28px;
+                    icon: Icon.pin;
+                    filled: root.say.pinned;
+                    ink: root.say.pinned ? Theme.text : Theme.quiet;
+                    label: root.say.pinned ? "İğneyi çıkar" : "Bu cümleyi iğnele";
+                    clicked => { Home.pin(root.say.id); }
+                }
+            }
+        }
+    }
+}
+
+component Told-turn {
+    in property <Turn> turn;
+    in property <bool> now;
+    private property <length> size: root.now ? 28px : 18px;
+    accessible-role: list-item;
+    accessible-label: root.turn.time + ", sen: " + root.turn.said + ". Nyx: " + root.turn.answer;
+    VerticalLayout {
+        padding-bottom: 24px;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 12px;
+            Rectangle { horizontal-stretch: 1; }
+            Text { text: root.turn.said; color: Theme.quiet; font-size: 16px; wrap: word-wrap; horizontal-alignment: right; max-width: root.width * 0.8; }
+            Mono { text: root.turn.time; color: Theme.quiet; font-size: 12px; }
+        }
+        Text {
+            text: root.turn.state == 2 ? (root.now && Home.line != "" ? Home.line : "Düşünüyorum") : root.turn.answer == "" ? "Tamam." : root.turn.answer;
+            color: root.turn.state == 1 ? Icon.broken : root.turn.state == 2 ? Theme.quiet : Theme.text;
+            font-size: root.size;
+            font-weight: root.now ? 500 : 400;
+            letter-spacing: root.size * -0.02;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component TalkView {
+    private property <length> side: root.width > 1100px ? 336px : 248px;
+    private property <[string]> topics: ["Işık", "Müzik", "Sesler", "Kontrol", "Zamanlama", "Asistan", "Pano", "Ayarlar"];
+    private property <bool> fresh: Home.turns.length == 0 && Home.topic < 0;
+    function close() { Hub.page = 0; Hub.page-changed(); }
+    thread := Flickable {
+        x: 0;
+        y: 24px;
+        width: root.width - root.side;
+        height: root.height - 24px - 144px;
+        interactive: false;
+        content-width: self.width;
+        content-height: max(self.height, content.preferred-height);
+        // The newest stands at the bottom, as in any talk.
+        function down() { self.content-y = min(0px, self.height - self.content-height); }
+        changed content-height => { self.down(); }
+        changed height => { self.down(); }
+        content := VerticalLayout {
+            width: thread.width;
+            padding-left: 128px;
+            padding-right: 40px;
+            padding-bottom: 24px;
+            alignment: end;
+            VerticalLayout {
+                accessible-role: list;
+                accessible-label: "Konuşma";
+                for turn[i] in Home.turns: Told-turn { turn: turn; now: i == Home.turns.length - 1 && Home.says.length == 0; }
+            }
+            if Home.topic >= 0: Text { text: root.topics[Home.topic]; color: Theme.quiet; font-size: 16px; horizontal-alignment: right; height: 32px; }
+            VerticalLayout {
+                spacing: 16px;
+                for say in Home.says: Sentence { say: say; size: Home.says.length > 3 ? 20px : Home.says.length > 2 || root.height < 640px ? 24px : 30px; }
+            }
+            if root.fresh: VerticalLayout {
+                padding-top: 28px;
+                spacing: 8px;
+                Text { text: "Bunları da söyleyebilirsin:"; color: Theme.quiet; font-size: 16px; }
+                HorizontalLayout {
+                    spacing: 20px;
+                    alignment: start;
+                    for text in ["Işığı mavi yap", "Işığı yüzde 40 yap", "10 dakika sonra müziği durdur"]: Try { text: text; chosen => { Home.say(text); } }
+                }
+            }
+        }
+    }
+    // What scrolls away goes under this.
+    Rectangle { x: 0; y: 0; width: thread.width; height: 48px; background: @linear-gradient(180deg, Theme.window 50%, Theme.window.with-alpha(0) 100%); }
+    Face { x: 40px; y: root.height - 144px - 24px - self.height; size: 56px; back: Theme.window; }
+    VerticalLayout {
+        x: 128px;
+        y: root.height - 136px;
+        width: thread.width - 168px;
+        height: 136px;
+        HorizontalLayout {
+            height: 48px;
+            spacing: 12px;
+            ask := Ask { horizontal-stretch: 1; size: 48px; font: 24px; framed: false; placeholder: "Nyx'e yaz"; listen-text: "Konuş"; }
+        }
+        Rectangle { height: 6px; }
+        Row { height: 6px; }
+        if Home.refused != "": Note { text: Home.refused; color: Icon.broken; }
+        HorizontalLayout {
+            height: 48px;
+            spacing: 18px;
+            alignment: start;
+            for name[i] in root.topics: VerticalLayout {
+                alignment: center;
+                Try { text: name; on: Home.topic == i; chosen => { Home.set-topic(Home.topic == i ? -1 : i); } }
+            }
+        }
+    }
+    Rectangle {
+        x: root.width - root.side;
+        width: root.side;
+        background: Theme.pane;
+        Rectangle { x: 0; width: 1px; background: Theme.line; }
+        VerticalLayout {
+            padding: 28px;
+            padding-top: 20px;
+            spacing: 24px;
+            Body { text: "İğnelenenler"; font-weight: 600; }
+            if Home.pinned.length == 0: Body { text: "Bir cümleyi iğnelersen burada durur ve çalışmayı sürdürür."; color: Theme.quiet; wrap: word-wrap; }
+            for say in Home.pinned: Sentence { say: say; size: 16px; }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                spacing: 16px;
+                alignment: start;
+                Try { text: "Tüm ayarlar"; chosen => { Hub.page = 2; Hub.page-changed(); } }
+                Try { text: "Görünüm"; chosen => { Hub.page = 6; Hub.page-changed(); } }
+            }
+            HorizontalLayout {
+                spacing: 16px;
+                alignment: start;
+                Try { text: "Kullanım"; chosen => { Hub.page = 7; Hub.page-changed(); } }
+                Try { text: "Hafıza"; chosen => { Hub.page = 8; Hub.page-changed(); } }
+                Try { text: "Gizlilik"; chosen => { Hub.page = 9; Hub.page-changed(); } }
+            }
+        }
+    }
+    Told { x: 128px; width: thread.width - 168px; y: 16px; }
+    Sheet { x: 0; y: 0; width: 100%; height: 100%; closed => { root.close(); } }
+}

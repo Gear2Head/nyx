@@ -26,7 +26,7 @@ const APP_LIMIT: Duration = Duration::from_millis(4000);
 /// A step chosen this often in a row without any effect ends the run.
 const STUCK: u32 = 3;
 /// Points this close are the same target.
-const SAME_POINT: i32 = 6;
+pub const SAME_POINT: i32 = 6;
 
 /// A screenshot, small enough to keep.
 #[derive(Clone)]

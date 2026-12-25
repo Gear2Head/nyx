@@ -12,6 +12,7 @@ Last updated: 2026-12-20. `main` passes all checks: fmt, clippy `-D warnings`, `
   - whisper large-v3-turbo q8 on the GPU with Silero VAD; seda-v0.1 on the CPU while a game or full-screen app has the GPU; Vosk last;
   - a Nyx wake needs a free-decoding check; a wake sentence nothing maps is dropped quietly (logged as "Yok sayıldı") instead of "Anlamadım".
 - Voice commands: light (on/off, colour, level, steps up and down; an off light comes on at a step up or a set level), modes, scenes, apps, YouTube and Spotify search, media, volume (steps and a level), screen brightness (WMI panel and DDC/CI monitors, shown in the HUD), Wi-Fi and Bluetooth on/off (Bluetooth off asks again when the microphone is on Bluetooth; a timer only asks, never confirms), delays ("20 saniye sonra", "1 saat 30 dakika sonra", "10 dakika ve 30 saniye sonra", at most 8 waiting, up to 24 h) and "zamanlayıcıyı iptal et", the time, "dur".
+- Waits (`crates/hub/src/wait.rs`): "Discord kapanınca ışığı kıs", "Blender açılınca …", "oyun kapanınca …", "indirme bitince haber ver", "şarkı bitince müziği durdur"; at most 5, each up to 6 h, in memory only; "neyi bekliyorsun", "beklemeyi bırak". Only the user's own words start one.
 - Local model and cloud: Qwen with a grammar of allowed commands, then agy or Claude. Neither can turn a radio off; a timed sentence never goes to them.
 - Speech (`crates/tts`): audio.cpp voices (Nyx Doğal VoxCPM2, Pocket voices), Windows SAPI, modes, the Turkish text pipeline; voices live in `models\tts`. The old `tts-bench` folder is cleaned up.
 - Island: notch, panel, music bar, peek pill, HUD (volume, light and screen brightness), per-app volume mixer with icons, listening bars that follow the microphone, monitor/DPI and speaker changes, progress seeking. The island and the desktop mate stay out of screen capture while a screen task runs.
@@ -24,13 +25,17 @@ Last updated: 2026-12-20. `main` passes all checks: fmt, clippy `-D warnings`, `
 - Lantern: no strobe prompt (the user's choice); the flash limiter still applies to the software strobes.
 
 ## Open
+- [ ] **Coding agents** (`crates/bridge`, tray "Ajanlar"): live test with Claude Code on Windows (connect, approve, deny, a question, Nyx closed, the status line quota, disconnect); needs a Claude Code new enough for hook `args`. Multi-select questions and plans stay in the terminal.
+- [ ] **Live tests** of the everyday commands (`crates/handy`): listing and joining saved Wi-Fi networks (also with location access off), connecting a paired Bluetooth headset and speaker, screen time over a day with a lock and a film, the rain warning on a rainy day, a screenshot on a second monitor.
 - [ ] **Live tests** on the real desktop:
   - a real "Nyx" still wakes her and chatter does not; Vosk sometimes hears Kubra for Nyx;
   - the microphone bars, TTS mouth sync, mate drag;
   - the Kübra and screen approval sheets with a real click and key; the island and mate out of Nyxfall's screenshots;
   - Nyxfall end to end ("ekranda Not Defteri'ni aç"), "dur", "kapan", the 5 min unload;
   - Wi-Fi and Bluetooth on/off (and the Bluetooth microphone warning on a real headset), screen brightness on the laptop panel and a DDC/CI monitor, a timer that fires during a conversation;
+  - waits: Discord and Steam closed to the clock and quit, a game that loads, a Chrome and a Firefox download, the end of a Spotify song with and without crossfade;
   - Spotify sign-in, playlists and playback.
+- [ ] **Owner identity, on the real PC** (needs microphone and camera): download and enroll from Ayarlar; "hey nyx" greets; another voice is asked and recorded; the red sign, the island's count, watch and delete; measure the thresholds in `crates/identity/src/decide.rs`.
 - [ ] **VRAM:** Nyxfall's default UI-TARS does not fit with the hub's models loaded and falls back to Holo2; measure and pick a default.
 - [ ] **Clean install voices:** VoxCPM2 q4, the Turkish Pocket gguf and the cloned reference voices have no public download; a fresh machine gets only the downloadable ones.
 - [ ] **LoRA fine-tune** of a 1.5B model on the command log and its corrections (idea, nothing started).
@@ -41,6 +46,11 @@ Last updated: 2026-12-20. `main` passes all checks: fmt, clippy `-D warnings`, `
   - a timer's result is spoken even while Nyx listens;
   - the Bluetooth "yeniden söyle" warning is logged as a rule command that ran;
   - Nyxfall's Start menu shortcuts may point at shell launchers (MSYS2, ssh, git); the approval shows the shortcut name, not its target.
+- [ ] **Live tests of the island extras** (never run): wheel and middle click on the closed island; the activity pill with a timer, an Explorer copy and a browser download; microphone/camera dots; a Bluetooth headset's battery on connect; the model list's RAM/VRAM and "Boşalt"; the weather scene.
+- [ ] **Live tests of the media band** (never run): a real LRCLIB answer for a Spotify song, word highlighting, the local translation, picking among two players, switching the output device (it goes through the undocumented `IPolicyConfig`).
+- [ ] **Live tests of the file band** (never run): dragging files onto the closed and open island and the drop zones; shelf, image conversion, zip, copy path; finding text on the screen; reading a QR code; LocalSend to a phone (discovery, PIN, progress; Windows Firewall may ask once).
+- [ ] **Live tests of the screen marks** (never run): "numaraları göster" and "4'e tıkla" in a browser, Explorer and Settings, on two monitors with different scaling; a moved, closed or covered window, an elevated one and a password field; "bana göster: … nerede?"; the break reminder over a long sitting; the text of a copied and a dropped picture file.
+- [ ] **Live tests of the action wheel** (never run): Win+Alt+X on the desktop and over a borderless game; each slot; Esc and keys 1-8; focus going back to the game; exclusive full screen will minimise.
 - [ ] Benchmarks.
 
 ## Waiting for the user

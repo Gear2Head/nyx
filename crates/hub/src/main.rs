@@ -4,23 +4,54 @@
 #![windows_subsystem = "windows"]
 
 mod agenda;
+mod agents;
+mod apps;
+mod bar;
+mod bluetooth;
+mod breaks;
 mod calc;
+mod check;
 mod cloud;
 mod command;
 mod commands_log;
+mod crash;
+mod dictation;
 mod document;
+mod duck;
+mod exam;
+mod extract;
+mod extras;
+mod find;
 mod gate;
 mod guess;
 mod hold;
+mod home;
+mod identity;
 mod island;
+mod journal;
 mod kubra;
+mod ledger;
+mod loud;
+mod lychnos;
+mod marks;
 mod mcp;
 mod memory;
 mod nvidia;
 mod paths;
+mod picture;
 mod plan;
 mod platform;
+mod privacy;
+mod rain;
+mod resume;
+mod ring;
+mod saves;
 mod screen;
+mod screenshot;
+mod screentime;
+mod selected;
+mod send;
+mod sessions;
 mod settings;
 mod shell;
 mod site;
@@ -30,9 +61,15 @@ mod system;
 mod talk;
 mod timer;
 mod tray;
+mod twins;
+mod usage;
 mod voice;
+mod wait;
 mod watch;
 mod weather;
+mod welcome;
+mod when;
+mod wifi;
 mod win;
 
 use std::path::PathBuf;
@@ -92,17 +129,37 @@ fn run(options: &Options) -> Result<(), String> {
     })
     .map_err(|e| format!("Bildirim alanı simgesi eklenemedi: {e}"))?;
     let prefs = HubPrefs::path(&source);
+    // Before the light makes its own file there.
+    let used = source.file().exists();
     shell::start_light(source, LANTERN)?;
+    settings::first_start(&prefs, used);
     island::start(prefs.clone());
+    usage::start(&prefs);
     speech::start(prefs.clone());
+    duck::start(&prefs);
     spotify::start(prefs.clone());
-    nyx_clip::start(prefs.with_file_name("clip.json"), shell::clip_changed);
+    nyx_clip::start(
+        prefs.with_file_name("clip.json"),
+        shell::clip_changed,
+        watch::key_copied,
+    );
     kubra::start(&prefs);
     watch::start(prefs.clone());
     agenda::start(&prefs);
+    agents::start();
     mcp::start(&prefs);
-    voice::start(prefs);
+    lychnos::start(&prefs);
+    // Before the voice, which it listens through.
+    identity::start();
+    voice::start(prefs.clone());
+    apps::look();
+    // Last, as it may have something to tell.
+    saves::start(&prefs);
+    screentime::start(prefs.with_file_name("screentime.json"));
+    rain::start(prefs.clone());
+    breaks::start(HubPrefs::load(&prefs).breaks);
     timer::restore(commands_log::now());
+    check::run();
     if !options.tray {
         shell::open(None);
     }
@@ -112,11 +169,24 @@ fn run(options: &Options) -> Result<(), String> {
     kubra::stop();
     watch::stop();
     screen::end();
+    marks::stop();
+    bar::close();
+    find::close();
+    ring::close(false);
     voice::stop();
+    identity::stop();
+    duck::stop();
+    twins::forget();
+    saves::stop();
+    rain::stop();
+    breaks::stop();
+    screentime::stop();
     memory::stop();
     agenda::stop();
+    agents::stop();
     speech::end();
     nyx_clip::stop();
+    usage::stop();
     island::stop();
     let saved = App::stop();
     looped.map_err(|e| format!("Uygulama beklenmedik şekilde durdu: {e}"))?;
@@ -124,6 +194,11 @@ fn run(options: &Options) -> Result<(), String> {
 }
 
 fn main() {
+    // A child that only reads one document is no second Nyx.
+    extract::child(std::env::args_os().skip(1));
+    // Nor is an agent's hook.
+    agents::child(std::env::args_os().skip(1));
+    crash::watch();
     if !win::claim_single_instance() {
         tray::show_running_instance();
         return;

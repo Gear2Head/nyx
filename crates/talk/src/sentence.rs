@@ -116,7 +116,7 @@ fn spoken(c: char) -> bool {
 }
 
 /// Whether the sentence in `pending` is over now that `next` follows it.
-fn ends(pending: &str, next: char) -> bool {
+pub(crate) fn ends(pending: &str, next: char) -> bool {
     let Some(text) = pending.strip_suffix(' ') else {
         return false;
     };
@@ -203,6 +203,21 @@ mod tests {
             (
                 "2. Dünya Savaşı uzun sürdü.",
                 vec!["2. Dünya Savaşı uzun sürdü."],
+            ),
+            (
+                "Osmanlı 15. yüzyılda büyüdü. Sonra durdu.",
+                vec!["Osmanlı 15. yüzyılda büyüdü.", "Sonra durdu."],
+            ),
+            (
+                "Yarışta 3. Ali oldu (2. Murat değil). 1990. yılında bitti.",
+                vec![
+                    "Yarışta 3. Ali oldu (2. Murat değil).",
+                    "1990. yılında bitti.",
+                ],
+            ),
+            (
+                "Yıl 1990. Sonra taşındı.",
+                vec!["Yıl 1990.", "Sonra taşındı."],
             ),
             (
                 "Şey… bilemedim. Hmm... Belki.",

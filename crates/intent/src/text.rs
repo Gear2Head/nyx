@@ -124,6 +124,40 @@ const NEG_WORDS: &[&str] = &[
     "sakin", "degil", "asla", "hayir", "etme", "etmeyin", "etmesene",
 ];
 
+/// Endings a name takes besides [`CASE`]: whose it is, what it is like, a question and "is".
+const MORE: &[&str] = &[
+    "m", "im", "ım", "um", "üm", "n", "miz", "mız", "muz", "müz", "imiz", "ımız", "umuz", "ümüz",
+    "niz", "nız", "nuz", "nüz", "iniz", "ınız", "unuz", "ünüz", "li", "lı", "lu", "lü", "siz",
+    "sız", "suz", "süz", "lik", "lık", "luk", "lük", "ca", "ce", "mi", "mı", "mu", "mü", "dir",
+    "dır", "dur", "dür", "tir", "tır", "tur", "tür", "ydi", "ydı", "ydu", "ydü",
+];
+/// The longest run of endings looked at, in bytes: "'larımızdakilerden".
+const MAX_TAIL: usize = 24;
+
+/// Whether `word`, a raw one of [`split`], ends as a name does: bare or with endings after its
+/// apostrophe, unlike "youtube'daç".
+pub fn is_cased(word: &str) -> bool {
+    word.split_once('\'')
+        .is_none_or(|(name, tail)| name.is_empty() || tail.len() <= MAX_TAIL && endings(tail))
+}
+
+/// Whether `tail` is nothing but endings, one after another: "daki", "umdan".
+fn endings(tail: &str) -> bool {
+    // Every place an ending may stop, so a long tail is walked once.
+    let mut stops = vec![false; tail.len() + 1];
+    stops[0] = true;
+    for at in 0..tail.len() {
+        if stops[at] {
+            for end in CASE.iter().chain(MORE) {
+                if tail[at..].starts_with(end) {
+                    stops[at + end.len()] = true;
+                }
+            }
+        }
+    }
+    stops[tail.len()]
+}
+
 /// Words as (raw, command form). Raw keeps apostrophes (for query text); the command form drops
 /// Turkish case suffixes after an apostrophe ("youtube'da" -> "youtube") and removes other apostrophes.
 pub fn split(s: &str, placeholders: bool) -> Vec<(String, String)> {
@@ -314,9 +348,84 @@ pub fn collapse(s: &str) -> String {
     o
 }
 
+/// The word that forbids whatever follows: "sakın modu kapat". Folded it would be "sakin", which
+/// is only calm.
+pub fn forbids(word: &str) -> bool {
+    word == "sakın"
+}
+
+/// Turns the whole order down when the sentence ends in it: "daha yüksek ses istemiyorum".
+pub fn refuses(folded: &str) -> bool {
+    ["istemiyorum", "istemiyoruz", "istemem"].contains(&folded)
+}
+
+/// Whether the folded words after such a verb make it a time: "(kalkacağım) zaman …", "(misafirim
+/// var) saat yedide …". "Saat kaç" is a question of its own and "saat geç oldu" a remark.
+pub fn when(after: &[String]) -> bool {
+    let asks = ["kac", "ne", "gec", "cok", "epey", "su", "erken"];
+    let joins = ["zaman", "vakit", "saatte", "gun", "sirada"];
+    after.first().is_some_and(|w| joins.contains(&w.as_str()))
+        || after.iter().enumerate().any(|(at, w)| {
+            let next = after.get(at + 1);
+            w == "saat" && next.is_some_and(|w| !asks.contains(&w.as_str()))
+        })
+}
+
+/// The verb of a folded word that tells what is or will be: "kalkacagim" is "kalk". "var" and "yok"
+/// are such verbs themselves.
+pub fn tells(folded: &str) -> Option<&str> {
+    if ["var", "yok"].contains(&folded) {
+        return Some(folded);
+    }
+    [
+        "acak", "acagim", "acagiz", "ecek", "ecegim", "ecegiz", "yor", "yorum", "yoruz", "riz",
+        "ruz", "icam", "icem", "ucam", "ucem",
+    ]
+    .iter()
+    .find_map(|end| folded.strip_suffix(end))
+    .map(|verb| verb.trim_end_matches(['a', 'e', 'i', 'u', 'y']))
+    .filter(|verb| verb.len() > 1)
+}
+
+/// The verb of a folded word that says what one has to do, before `next`: "kalkmam lazim" is
+/// "kalk".
+pub fn must<'a>(folded: &'a str, next: &str) -> Option<&'a str> {
+    if !["lazim", "gerek", "gerekiyor", "gerekecek"].contains(&next) {
+        return None;
+    }
+    ["mam", "mem", "mamiz", "memiz"]
+        .iter()
+        .find_map(|end| folded.strip_suffix(end))
+        .filter(|verb| verb.len() > 1)
+}
+
+/// The verb of a folded word that tells or asks what took place: "kapattin" is "kapat".
+pub fn past(folded: &str) -> Option<&str> {
+    // Six, seven and "own" only look like one.
+    if ["alti", "yedi", "kendi"].contains(&folded) {
+        return None;
+    }
+    ["", "m", "n", "k", "niz", "nuz", "lar", "ler"]
+        .iter()
+        .find_map(|who| {
+            let did = folded.strip_suffix(who)?;
+            ["di", "du", "ti", "tu"]
+                .iter()
+                .find_map(|end| did.strip_suffix(end))
+        })
+        .filter(|verb| verb.len() > 1)
+}
+
 /// Matching key of one raw word; empty for filler words.
 pub fn key_token(raw: &str) -> String {
     let f = fold_str(raw);
+    // The stem would make "yarı" of "tomorrow", and take "sana" off the numbers as off "açsana".
+    match f.as_str() {
+        "yarin" => return f,
+        "seksene" => return "seksen".into(),
+        "doksana" => return "doksan".into(),
+        _ => {}
+    }
     if STOP.contains(&collapse(&f).as_str()) {
         return String::new();
     }

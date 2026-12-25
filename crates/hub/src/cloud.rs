@@ -6,6 +6,8 @@
 //! answer is untrusted JSON, and every command in it
 //! is checked through [`guess::checked`] like a rule match. Nothing is logged.
 
+mod open;
+
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, HashSet},
@@ -352,9 +354,26 @@ fn login_args(provider: Provider) -> Option<&'static [&'static str]> {
     }
 }
 
+/// Whether `text` seems to hold a password, a key or a code. Notes and earlier turns like that go to
+/// no model outside; for the sentence itself see [`held_back`].
+pub(crate) fn secret(text: &str) -> bool {
+    nyx_memory::looks_secret(text) || nyx_clip::holds_key(text)
+}
+
+/// Whether the sentence `text` stays here, even with the user's yes: it is [`secret`] and not surely
+/// just a question about passwords or a title.
+pub(crate) fn held_back(text: &str) -> bool {
+    secret(text) && (nyx_clip::holds_key(text) || !open::open(text))
+}
+
+/// As much of `text` as is sent; `None` when it may not leave. Every sentence passes here.
+fn fit(text: &str) -> Option<String> {
+    (!held_back(text)).then(|| text.chars().take(MAX_TEXT).collect())
+}
+
 /// Hands `text` to the cloud thread, replacing a sentence it has not started and stopping one
 /// under way; the answer comes back through [`crate::voice::helped`] with `ticket`. `false` when
-/// no thread can start.
+/// no thread can start or the text is [`held_back`], as with the three below.
 pub fn ask(
     provider: Provider,
     text: &str,
@@ -363,9 +382,12 @@ pub fn ask(
     may_ask: bool,
     memory: Vec<String>,
 ) -> bool {
+    let Some(text) = fit(text) else {
+        return false;
+    };
     put(Job {
         provider,
-        text: text.chars().take(MAX_TEXT).collect(),
+        text,
         aliases,
         ticket,
         kubra: false,
@@ -385,25 +407,36 @@ pub fn ask_in_talk(
     ticket: u64,
     turns: Turns,
 ) -> bool {
+    let Some(text) = fit(text) else {
+        return false;
+    };
     put(Job {
         provider,
-        text: text.chars().take(MAX_TEXT).collect(),
+        text,
         aliases,
         ticket,
         kubra: false,
         may_ask: false,
         memory: Vec::new(),
         plan: false,
-        talk: Some(turns),
+        talk: Some(
+            turns
+                .into_iter()
+                .filter(|(said, answer)| !secret(said) && !secret(answer))
+                .collect(),
+        ),
     })
 }
 
 /// Runs the request `text` step by step on the cloud thread, replacing or stopping what it does
 /// as [`ask`] does; the end comes back through [`crate::voice::planned`] with `ticket`.
 pub fn plan(provider: Provider, text: &str, ticket: u64, may_ask: bool) -> bool {
+    let Some(text) = fit(text) else {
+        return false;
+    };
     put(Job {
         provider,
-        text: text.chars().take(MAX_TEXT).collect(),
+        text,
         aliases: BTreeMap::new(),
         ticket,
         kubra: false,
@@ -417,9 +450,12 @@ pub fn plan(provider: Provider, text: &str, ticket: u64, may_ask: bool) -> bool 
 /// The same for a sentence said to Kübra; only it and her action list leave the machine, and
 /// the answer comes back through [`crate::kubra::helped`].
 pub fn ask_kubra(provider: Provider, text: &str, ticket: u64) -> bool {
+    let Some(text) = fit(text) else {
+        return false;
+    };
     put(Job {
         provider,
-        text: text.chars().take(MAX_TEXT).collect(),
+        text,
         aliases: BTreeMap::new(),
         ticket,
         kubra: true,
@@ -605,8 +641,19 @@ pub(crate) fn call(
     let dir = Scratch::new()?;
     let mut command = Command::new(exe);
     command.args(args).current_dir(&dir.0);
-    let output = run(&mut command, Some(&stdin), limit, cancel)?;
+    let output = spend(&mut command, &stdin, limit, cancel)?;
     settle(&output, &prompt)
+}
+
+/// [`run`] of a CLI that calls a cloud model, counted as one call; answers and plans come here.
+fn spend(
+    command: &mut Command,
+    stdin: &str,
+    limit: Duration,
+    cancel: impl Fn() -> bool,
+) -> Result<Output, String> {
+    crate::usage::model(true);
+    run(command, Some(stdin), limit, cancel)
 }
 
 /// The schema's answer of a finished run. Without one, why: an error exit, a run that says it
@@ -1457,12 +1504,25 @@ mod tests {
     }
 
     #[test]
+    fn each_cloud_call_is_counted() {
+        let dir = std::env::temp_dir().join(format!("nyx-cloud-count-{}", std::process::id()));
+        let _guard = crate::usage::fresh(&dir.join("usage.json"));
+        let mut cli = Command::new("cmd.exe");
+        cli.args(["/c", "exit 0"]);
+        spend(&mut cli, "x", Duration::from_secs(10), || false).unwrap();
+        assert_eq!(crate::usage::cloud_calls(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_slow_cli_is_killed_on_timeout_or_cancel() {
         let mut slow = Command::new("cmd.exe");
+        // The child lives 19 s; on a busy PC only starting and killing it takes seconds.
+        let killed = Duration::from_secs(10);
         slow.args(["/c", "ping -n 20 127.0.0.1 >nul"]);
         let started = Instant::now();
         assert!(run(&mut slow, None, Duration::from_millis(300), || false).is_err());
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < killed);
         let mut slow = Command::new("cmd.exe");
         slow.args(["/c", "ping -n 20 127.0.0.1 >nul"]);
         let started = Instant::now();
@@ -1476,7 +1536,7 @@ mod tests {
         let started = Instant::now();
         let long = "x".repeat(1 << 20);
         assert!(run(&mut deaf, Some(&long), Duration::from_millis(300), || false).is_err());
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < killed);
         let mut echo = Command::new("cmd.exe");
         echo.args(["/c", "findstr x & echo oops 1>&2 & exit 3"]);
         let output = run(&mut echo, Some("x\r\n"), TIMEOUT, || false).unwrap();

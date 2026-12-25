@@ -40,7 +40,7 @@ const HIDE: u32 = WM_APP + 2;
 const REDRAW: u32 = WM_APP + 3;
 const REMARK: u32 = WM_APP + 4;
 /// Nyx's accent, #3B82F6.
-const ACCENT: [u8; 3] = [0x3B, 0x82, 0xF6];
+pub const ACCENT: [u8; 3] = [0x3B, 0x82, 0xF6];
 /// The glow while the user has the screen.
 const AMBER: [u8; 3] = [0xF5, 0x9E, 0x0B];
 /// The glow's strongest opacity, at the very edge, out of 255.
@@ -57,6 +57,8 @@ const LABEL: i32 = 36;
 /// A mark fades out over this long; one that points something out is gone after the second.
 const FADE_MS: u64 = 400;
 const POINT_MS: u64 = 4000;
+/// Longer than any question waits for its answer.
+const ASK_MS: u64 = 90_000;
 const FADE_TICK_MS: u64 = 40;
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -131,6 +133,15 @@ impl Overlay {
         mark(x, y, "", crate::guard::GLIDE.as_millis() as u64);
     }
 
+    /// Rings what a question is about until [`Overlay::unmark`].
+    pub fn ask_about(&self, x: i32, y: i32) {
+        mark(x, y, "", ASK_MS);
+    }
+
+    pub fn unmark(&self) {
+        set_mark(None);
+    }
+
     /// Points something out to the user, with `text` unless it is empty.
     pub fn point(&self, x: i32, y: i32, text: &str) {
         mark(x, y, text, POINT_MS - FADE_MS);
@@ -139,6 +150,18 @@ impl Overlay {
     /// Whether the user stopped the run.
     pub fn stopped(&self) -> bool {
         STOP.load(Ordering::SeqCst)
+    }
+
+    /// Waits until the user's stop is listened for, for a step that comes right after
+    /// [`Overlay::begin`]; false when it is not.
+    pub fn watched(&self) -> bool {
+        for _ in 0..50 {
+            if WATCHING.load(Ordering::SeqCst) {
+                return !self.stopped();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
     }
 
     /// Whether the user has the screen. It stays so until [`Overlay::resume`], so no touch between
@@ -252,8 +275,17 @@ fn post(hwnd: HWND, message: u32) {
 /// Makes the glow's window and the ring's; the first is returned.
 fn create() -> Result<HWND, String> {
     let (w, h) = crate::screen::primary_size();
-    // SAFETY: class registered on this thread, which then pumps its windows' messages.
-    let instance = unsafe {
+    let instance = register()?;
+    let glow = window(instance, w as i32, h as i32)?;
+    let ring = window(instance, 1, 1)?;
+    MARK_WINDOW.store(ring.0 as isize, Ordering::SeqCst);
+    Ok(glow)
+}
+
+/// Registers the class of [`window`] for the calling thread, which pumps its windows' messages.
+pub fn register() -> Result<HINSTANCE, String> {
+    // SAFETY: a class with this module's own procedure.
+    unsafe {
         let instance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
         let class = WNDCLASSW {
             lpfnWndProc: Some(window_proc),
@@ -262,16 +294,12 @@ fn create() -> Result<HWND, String> {
             ..Default::default()
         };
         RegisterClassW(&class);
-        instance
-    };
-    let glow = window(instance.into(), w as i32, h as i32)?;
-    let ring = window(instance.into(), 1, 1)?;
-    MARK_WINDOW.store(ring.0 as isize, Ordering::SeqCst);
-    Ok(glow)
+        Ok(instance.into())
+    }
 }
 
 /// A hidden window that clicks pass through and that no screenshot shows.
-fn window(instance: HINSTANCE, w: i32, h: i32) -> Result<HWND, String> {
+pub fn window(instance: HINSTANCE, w: i32, h: i32) -> Result<HWND, String> {
     // SAFETY: made on the overlay thread from its registered class.
     unsafe {
         let hwnd = CreateWindowExW(
@@ -450,7 +478,7 @@ fn glow_pixels(w: u32, h: u32, color: [u8; 3]) -> Vec<u8> {
 }
 
 /// An RGB colour at opacity `a` as a premultiplied BGRA pixel.
-fn tint(color: [u8; 3], a: u8) -> [u8; 4] {
+pub fn tint(color: [u8; 3], a: u8) -> [u8; 4] {
     let [r, g, b] = color.map(|c| (u16::from(c) * u16::from(a) / 255) as u8);
     [b, g, r, a]
 }
@@ -535,8 +563,8 @@ fn draw_mark() {
     let (w, h) = crate::screen::primary_size();
     let laid = layout(mark.at, mark.text.chars().count(), w as i32, h as i32);
     let pixels = ring_pixels(laid.size.0, laid.size.1, laid.centre);
-    let text = (!mark.text.is_empty()).then_some((laid.label, mark.text.as_str()));
-    upload(hwnd, laid.at, laid.size, &pixels, text, alpha);
+    let tag = (!mark.text.is_empty()).then(|| Tag::line(laid.label, &mark.text));
+    upload(hwnd, laid.at, laid.size, &pixels, tag.as_slice(), alpha);
     let next = mark.stays.saturating_sub(age).max(FADE_TICK_MS);
     // SAFETY: this thread's own window; a timer set again only starts over.
     unsafe {
@@ -565,17 +593,41 @@ fn paint(hwnd: HWND) {
         bottom: 14 + LABEL,
     };
     let text = (!text.is_empty()).then(|| format!("{text}  ·  Esc ile durdur"));
-    let text = text.as_deref().map(|text| (top, text));
-    upload(hwnd, (0, 0), (w, h), &pixels, text, 255);
+    let tag = text.map(|text| Tag::line(top, &text));
+    upload(hwnd, (0, 0), (w, h), &pixels, tag.as_slice(), 255);
 }
 
-/// Shows premultiplied BGRA `pixels`, with `text` in its box, in the layered window `hwnd` at `at`.
-fn upload(
+/// A line of text in an opaque box of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tag {
+    pub rect: RECT,
+    pub text: String,
+    /// The height of the text and the room left and right of it, in pixels.
+    pub font: i32,
+    pub inset: i32,
+    pub fill: [u8; 3],
+}
+
+impl Tag {
+    /// The dark box of a line for the user.
+    fn line(rect: RECT, text: &str) -> Self {
+        Self {
+            rect,
+            text: text.to_owned(),
+            font: 20,
+            inset: 16,
+            fill: [0x12, 0x14, 0x18],
+        }
+    }
+}
+
+/// Shows premultiplied BGRA `pixels`, with `tags` on them, in the layered window `hwnd` at `at`.
+pub fn upload(
     hwnd: HWND,
     at: (i32, i32),
     size: (i32, i32),
     pixels: &[u8],
-    text: Option<(RECT, &str)>,
+    tags: &[Tag],
     alpha: u8,
 ) {
     let (w, h) = size;
@@ -594,8 +646,8 @@ fn upload(
         let dib = std::slice::from_raw_parts_mut(bits.cast::<u8>(), pixels.len());
         dib.copy_from_slice(pixels);
         let old = SelectObject(memory, bitmap.into());
-        if let Some((rect, text)) = text {
-            label(memory, dib, w, rect, text);
+        for tag in tags {
+            label(memory, dib, w, tag);
         }
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
@@ -621,18 +673,20 @@ fn upload(
     }
 }
 
-/// A dark, opaque box at `rect` with a line of text.
+/// Draws `tag`.
 ///
 /// # Safety
 /// `dc` has the DIB of `dib` selected, `w` pixels wide.
-unsafe fn label(dc: HDC, dib: &mut [u8], w: i32, rect: RECT, text: &str) {
+unsafe fn label(dc: HDC, dib: &mut [u8], w: i32, tag: &Tag) {
+    let rect = tag.rect;
+    let [r, g, b] = tag.fill.map(u32::from);
     // SAFETY: as the caller promises; the brush and font are deleted here.
     unsafe {
-        let brush = CreateSolidBrush(COLORREF(0x0018_1412));
+        let brush = CreateSolidBrush(COLORREF(b << 16 | g << 8 | r));
         FillRect(dc, &rect, brush);
         let _ = DeleteObject(brush.into());
         let font: HFONT = CreateFontW(
-            20,
+            tag.font,
             0,
             0,
             0,
@@ -650,10 +704,10 @@ unsafe fn label(dc: HDC, dib: &mut [u8], w: i32, rect: RECT, text: &str) {
         let old = SelectObject(dc, font.into());
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, COLORREF(0x00F0_F0F0));
-        let mut wide: Vec<u16> = text.encode_utf16().collect();
+        let mut wide: Vec<u16> = tag.text.encode_utf16().collect();
         let mut inner = RECT {
-            left: rect.left + 16,
-            right: rect.right - 16,
+            left: rect.left + tag.inset,
+            right: rect.right - tag.inset,
             ..rect
         };
         DrawTextW(

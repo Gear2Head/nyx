@@ -31,7 +31,8 @@ const MAX_SAID: usize = 500;
 const MAX_KEPT: usize = 2 * MAX_WAITING;
 /// Above [`MAX_KEPT`] sentences of [`MAX_SAID`], however escaped; a larger file is not Nyx's.
 const MAX_FILE: u64 = 64 * 1024;
-/// A command whose moment came at most this many seconds before the start still runs.
+/// A command whose moment came at most this many seconds before the start, or before the computer
+/// woke, still runs.
 const LATE: u64 = 10 * 60;
 /// Nothing kept runs or is told sooner after the start: the strip, the player and her voice each
 /// come up on their own, and Windows itself may still be signing in.
@@ -179,7 +180,8 @@ fn number(word: &str) -> Option<Part> {
 }
 
 /// The whole number the parts say: digits alone or number words; `None` for a half, which
-/// [`split`] reads itself, or for digits mixed with words.
+/// [`split`] reads itself, or for digits mixed with words. "İki üç" and "beş on" say a range, of
+/// which the longer end is taken.
 fn amount(parts: &[Part]) -> Option<u64> {
     match parts {
         [] => None,
@@ -191,18 +193,35 @@ fn amount(parts: &[Part]) -> Option<u64> {
             None
         }
         _ => {
-            let (mut total, mut current) = (0, 0);
+            let mut said: Vec<u64> = Vec::new();
+            // What the number under way still takes: a hundred, tens or ones.
+            let (mut hundred, mut below) = (false, 0);
             for part in parts {
-                match part {
-                    Part::Hundred => {
-                        total += current.max(1) * 100;
-                        current = 0;
+                match (part, said.last_mut()) {
+                    (Part::Hundred, Some(last)) if hundred => {
+                        *last *= 100;
+                        (hundred, below) = (false, 100);
                     }
-                    Part::Word(n) => current += n,
-                    Part::Digits(_) | Part::Half => {}
+                    (Part::Hundred, _) => {
+                        said.push(100);
+                        (hundred, below) = (false, 100);
+                    }
+                    (Part::Word(n), Some(last)) if *n < below => {
+                        *last += n;
+                        (hundred, below) = (false, if *n < 10 { 0 } else { 10 });
+                    }
+                    (Part::Word(n), _) => {
+                        said.push(*n);
+                        (hundred, below) = ((2..10).contains(n), if *n < 10 { 0 } else { 10 });
+                    }
+                    (Part::Digits(_) | Part::Half, _) => {}
                 }
             }
-            Some(total + current)
+            match said[..] {
+                [one] => Some(one),
+                [from, to] if from < to => Some(to),
+                _ => None,
+            }
         }
     }
 }
@@ -210,10 +229,12 @@ fn amount(parts: &[Part]) -> Option<u64> {
 pub const CANNOT_WAIT: &str = "Bunu sonraya kuramam.";
 
 pub fn can_wait(action: &Action) -> bool {
-    !matches!(
-        action,
-        Action::Stop | Action::Time | Action::Later(..) | Action::CancelTimers
-    )
+    match action {
+        Action::Stop | Action::Time | Action::Later(..) | Action::CancelTimers => false,
+        // Which one is meant is asked at once or never.
+        Action::App(apps) => apps.len() == 1,
+        _ => true,
+    }
 }
 
 /// `action`, to run after `seconds`; refused when it cannot wait or the delay is out of bounds.
@@ -261,18 +282,22 @@ fn keepable(said: &str) -> bool {
 fn add(after: Duration, entry: Entry, kept: bool) {
     let id = LAST_ID.get() + 1;
     LAST_ID.set(id);
-    let timer = slint::Timer::default();
-    timer.start(slint::TimerMode::SingleShot, after, move || {
-        fire(id, voice::run_timed);
-    });
     WAITING.with_borrow_mut(|all| {
         all.push(Waiting {
             id,
             entry,
             kept,
-            _timer: timer,
+            _timer: countdown(id, after),
         });
     });
+}
+
+fn countdown(id: u64, after: Duration) -> slint::Timer {
+    let timer = slint::Timer::default();
+    timer.start(slint::TimerMode::SingleShot, after, move || {
+        fire(id, voice::run_timed);
+    });
+    timer
 }
 
 /// Hands the sentence of `id` to `run` once it is out of the file, so no crash can bring it twice.
@@ -289,9 +314,38 @@ fn fire(id: u64, run: impl FnOnce(&str)) {
             "«{}» komutunu yapmadım, çünkü kaydını silemedim. Nyx yeniden açılınca çalışabilir.",
             entry.said
         );
-        return timed_result(NyxState::Error, line);
+        return voice::quoted_failure(
+            "Zamanlı komutun kaydını silemedim, o yüzden yapmadım.",
+            line,
+        );
+    }
+    // The timer runs on while the computer sleeps, and it may wake hours later.
+    if now().saturating_sub(entry.due) > LATE {
+        let line = format!(
+            "«{}» komutunu yapmadım, zamanı geldiğinde bilgisayar uykudaydı.",
+            entry.said
+        );
+        let reason = "Zamanlı komutun zamanı geldiğinde bilgisayar uykudaydı.";
+        return voice::quoted_failure(reason, line);
     }
     run(&entry.said);
+}
+
+/// The command that runs soonest: its moment in Unix seconds and its sentence, a stand-in for one
+/// that must not be shown. Main thread only.
+pub fn next() -> Option<(u64, String)> {
+    let (due, said) = list().into_iter().min()?;
+    Some((due, said.unwrap_or_else(|| "kurduğun komut".into())))
+}
+
+/// The commands that wait: their moments in Unix seconds and what was said, or `None` for one that
+/// must not be shown. Main thread only.
+pub fn list() -> Vec<(u64, Option<String>)> {
+    WAITING.with_borrow(|all| {
+        let all = all.iter();
+        all.map(|one| (one.entry.due, one.kept.then(|| one.entry.said.clone())))
+            .collect()
+    })
 }
 
 /// How many commands wait. Main thread only.
@@ -305,6 +359,77 @@ pub fn cancel() -> (usize, bool) {
     MISSED.take();
     let waiting = WAITING.take().len();
     (waiting, rewrite().is_ok())
+}
+
+/// A command that waits, for the user to hear of.
+#[derive(Debug, PartialEq)]
+pub struct Left {
+    pub id: u64,
+    pub time: Duration,
+    /// `None` when it must stay private; see [`keepable`].
+    pub said: Option<String>,
+}
+
+/// What waits, the soonest first. Main thread only.
+pub fn left() -> Vec<Left> {
+    let now = now();
+    let mut all: Vec<Left> = WAITING.with_borrow(|all| {
+        let one = |one: &Waiting| Left {
+            id: one.id,
+            time: Duration::from_secs(one.entry.due.saturating_sub(now)),
+            said: one.kept.then(|| one.entry.said.clone()),
+        };
+        all.iter().map(one).collect()
+    });
+    all.sort_by_key(|one| one.time);
+    all
+}
+
+/// Lets the command `id` wait `by` seconds longer, or less when below 0, and answers how long it
+/// waits now, or why nothing changed. Main thread only.
+pub fn shift(id: u64, by: i64) -> Result<Duration, String> {
+    let now = now();
+    let found = WAITING.with_borrow(|all| {
+        let one = all.iter().find(|one| one.id == id)?;
+        Some((one.entry.due, one.kept))
+    });
+    let (old, kept) = found.ok_or("Bu zamanlayıcı az önce bitti.")?;
+    let left = old.saturating_sub(now);
+    let time = left
+        .checked_add_signed(by)
+        .filter(|time| *time > 0)
+        .ok_or_else(|| match left {
+            0 => "Bu zamanlayıcı bitmek üzere.".to_owned(),
+            _ => format!(
+                "O kadar kalmadı, {} var.",
+                spoken(Duration::from_secs(left))
+            ),
+        })?;
+    if time > MAX_DELAY {
+        return Err("Bir zamanlayıcı en fazla 24 saat bekler.".into());
+    }
+    set_due(id, now + time);
+    if kept && rewrite().is_err() {
+        // Its old moment is still in the file, and it could not run at the new one.
+        set_due(id, old);
+        return Err("Zamanlayıcının kaydını değiştiremedim, eski süresi geçerli.".into());
+    }
+    let time = Duration::from_secs(time);
+    let timer = countdown(id, time);
+    WAITING.with_borrow_mut(|all| {
+        if let Some(one) = all.iter_mut().find(|one| one.id == id) {
+            one._timer = timer;
+        }
+    });
+    Ok(time)
+}
+
+fn set_due(id: u64, due: u64) {
+    WAITING.with_borrow_mut(|all| {
+        if let Some(one) = all.iter_mut().find(|one| one.id == id) {
+            one.entry.due = due;
+        }
+    });
 }
 
 /// Takes up what waited when Nyx closed, at `now` in Unix seconds, and tells what was missed or
@@ -382,8 +507,11 @@ fn tell(mut lines: Vec<String>) {
             all.len()
         )),
     }
-    if !lines.is_empty() {
-        timed_result(NyxState::Error, lines.join(" "));
+    if !missed.is_empty() {
+        let reason = "Zamanlı komutun zamanı geldiğinde Nyx kapalıydı.";
+        voice::quoted_failure(reason, lines.join(" "));
+    } else if !lines.is_empty() {
+        voice::timed_failure(lines.join(" "));
     }
 }
 
@@ -453,9 +581,11 @@ fn file() -> io::Result<PathBuf> {
 
 #[cfg(test)]
 use tests::file;
+#[cfg(test)]
+pub(crate) use tests::keep_at;
 
 /// "1 saat 30 dakika", "20 saniye".
-fn spoken(after: Duration) -> String {
+pub fn spoken(after: Duration) -> String {
     let s = after.as_secs();
     let parts = [
         (s / 3600, "saat"),
@@ -514,6 +644,18 @@ mod tests {
                 255,
                 "ışıkları aç",
             ),
+            // A range: the longer end.
+            ("iki üç dakika sonra ışıkları kapat", 180, "ışıkları kapat"),
+            ("beş on dakika sonra ışıkları kapat", 600, "ışıkları kapat"),
+            ("üç beş dakika sonra sesi kıs", 300, "sesi kıs"),
+            ("bir iki saat sonra müziği durdur", 7200, "müziği durdur"),
+            (
+                "yirmi beş otuz dakika sonra müziği durdur",
+                1800,
+                "müziği durdur",
+            ),
+            ("on on beş dakika sonra sesi kıs", 900, "sesi kıs"),
+            ("yüz yüz elli saniye sonra sesi kıs", 150, "sesi kıs"),
         ] {
             assert_eq!(split(said), Some((seconds, rest.to_owned())), "{said:?}");
         }
@@ -532,6 +674,8 @@ mod tests {
             "10 dakika önce ışıkları kapattım",
             "on dakika şarkısını çal",
             "20 yarım saniye sonra kapat",
+            "beş üç dakika sonra ışıkları kapat",
+            "iki üç dört dakika sonra ışıkları kapat",
         ] {
             assert_eq!(split(said), None, "{said:?}");
         }
@@ -563,6 +707,11 @@ mod tests {
         /// The file of the running test; without one nothing can be kept, and no test ever meets
         /// the user's own.
         static FILE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    }
+
+    /// Keeps the running test's timers at `path`.
+    pub(crate) fn keep_at(path: PathBuf) {
+        FILE.set(Some(path));
     }
 
     pub(super) fn file() -> io::Result<PathBuf> {
@@ -632,6 +781,17 @@ mod tests {
         WAITING.with_borrow(|all| all[0].id)
     }
 
+    /// What the user hears after a timer failed: `why`, and never the `word` of the request.
+    fn reason(why: &str, word: &str) {
+        voice::show(NyxState::Idle, "", false);
+        voice::tests::shown();
+        voice::typed("neden yapmadın", false).unwrap();
+        let said = voice::tests::shown().concat();
+        assert!(said.contains(why) && !said.contains(word), "{said}");
+        voice::show(NyxState::Idle, "", false);
+        voice::tests::shown();
+    }
+
     const MINUTE: Duration = Duration::from_secs(60);
     const NOW: u64 = 1_800_000_000;
 
@@ -646,6 +806,52 @@ mod tests {
         assert_eq!(cancel(), (MAX_WAITING, true));
         assert!(start(MINUTE, "ışığı kapat".into()).is_ok());
         assert_eq!(cancel(), (1, true));
+    }
+
+    #[test]
+    fn a_waiting_command_is_moved_in_the_file_too_and_only_within_its_bounds() {
+        let kept = Kept::new("moved");
+        start(MINUTE * 10, "sesi kıs".into()).unwrap();
+        start(MINUTE * 2, "ışığı kapat".into()).unwrap();
+        let soonest = &left()[0];
+        assert_eq!(soonest.said.as_deref(), Some("ışığı kapat"));
+        assert!((118..=120).contains(&soonest.time.as_secs()));
+        let id = soonest.id;
+        let time = shift(id, 300).unwrap();
+        assert!((418..=420).contains(&time.as_secs()));
+        let moved = WAITING.with_borrow(|all| {
+            let one = all.iter().find(|one| one.id == id).unwrap();
+            (one._timer.interval(), one._timer.running())
+        });
+        assert_eq!(moved, (time, true), "it runs then");
+        assert_eq!(on_disk(), entries());
+        let due = on_disk();
+        // Neither at once nor a day later.
+        assert!(shift(id, -600).unwrap_err().contains("O kadar kalmadı"));
+        assert!(shift(id, MAX_DELAY as i64).unwrap_err().contains("24 saat"));
+        assert!(shift(id, i64::MAX).is_err());
+        assert!(shift(u64::MAX, 60).is_err());
+        assert_eq!(on_disk(), due);
+        assert_eq!(kept.restart(now()), (sorted(due), false));
+        // The file can neither be written nor go, so its moment holds.
+        let path = file().unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let before = entries();
+        assert!(shift(left()[0].id, 60).unwrap_err().contains("eski süresi"));
+        assert_eq!(entries(), before);
+    }
+
+    fn sorted(mut entries: Vec<Entry>) -> Vec<Entry> {
+        entries.sort_by_key(|entry| entry.due);
+        entries
+    }
+
+    #[test]
+    fn what_must_stay_private_is_not_told_either() {
+        start(MINUTE, "youtube'da şifrem kedi1234 ara".into()).unwrap();
+        assert_eq!(left()[0].said, None);
+        forget();
     }
 
     #[test]
@@ -710,6 +916,7 @@ mod tests {
         tell(Vec::new());
         assert!(!file().unwrap().exists());
         assert!(voice::tests::shown()[0].contains("«sesi kıs» komutunu yapamadım"));
+        reason("Nyx kapalıydı", "sesi");
         // A cancel takes it as well, and then it is not told.
         kept.write(&[(old.due, &old.said)]);
         kept.restart(NOW);
@@ -758,6 +965,25 @@ mod tests {
         fire(first(), voice::run_timed);
         assert_eq!(crate::gate::ran(), [Action::Volume(-10)]);
         assert!(!file().unwrap().exists());
+    }
+
+    #[test]
+    fn a_command_the_computer_slept_past_is_told_and_not_run() {
+        let _kept = Kept::new("slept");
+        for (late, runs) in [(LATE + 60, false), (60, true)] {
+            start(MINUTE, "müziği aç".into()).unwrap();
+            WAITING.with_borrow_mut(|all| all[0].entry.due = now() - late);
+            let mut ran = false;
+            fire(first(), |_| ran = true);
+            assert_eq!(ran, runs, "{late}");
+            assert_eq!(waiting(), 0);
+            assert!(!file().unwrap().exists());
+            let told = voice::tests::shown().concat();
+            assert_eq!(told.contains("«müziği aç» komutunu yapmadım"), !runs);
+            if !runs {
+                reason("uykudaydı", "müziği");
+            }
+        }
     }
 
     #[test]
@@ -821,6 +1047,11 @@ mod tests {
             assert!(start(MINUTE, said.into()).unwrap().ends_with(UNKEPT));
         }
         assert_eq!(waiting(), 2, "it still runs in this session");
+        assert_eq!(
+            next().unwrap().1,
+            "kurduğun komut",
+            "nor shown on the island"
+        );
         assert!(!file().unwrap().exists());
     }
 
@@ -844,6 +1075,7 @@ mod tests {
         fire(first(), |_| panic!("it could run again after a restart"));
         let line = voice::tests::shown().join("|");
         assert!(line.contains("Nyx yeniden açılınca çalışabilir"), "{line}");
+        reason("kaydını silemedim", "sesi");
         assert_eq!(cancel(), (0, false));
         // Unreadable is not broken: it stays where it is.
         restore(NOW);

@@ -1,5 +1,6 @@
-//! What a plain text file holds, for reading it to the user. It is read through the handle that
-//! was checked, never by its name again, and only its first [`MAX_BYTES`].
+//! What a text file, a PDF or a Word document holds, for reading it to the user. It is read
+//! through the handle that was checked, never by its name again, and only its first [`MAX_BYTES`]
+//! of text. No PDF or Word document is parsed here; the caller of [`read`] brings what does.
 
 use std::{io::Read, os::windows::fs::MetadataExt, path::Path};
 
@@ -12,12 +13,19 @@ use crate::{
 };
 
 /// Files that are written for people; what holds settings or keys is not among them.
-const READABLE: &[&str] = &["txt", "md", "csv", "log"];
-/// The most of a file that is read.
-const MAX_BYTES: usize = 64 << 10;
+const READABLE: &[&str] = &["txt", "md", "csv", "log", "pdf", "docx", "doc"];
+/// Those of them whose text has to be taken out of them first.
+pub(crate) const DOCUMENTS: &[&str] = &["pdf", "docx", "doc"];
+/// The most of a file's text that is read.
+pub const MAX_BYTES: usize = 64 << 10;
+/// The largest document; of one, no part can be read alone.
+const MAX_DOCUMENT: usize = 32 << 20;
 /// Offline, or fetched by its cloud drive once it is opened or read.
-const AWAY: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
-const NOT_TEXT: &str = "Yalnızca düz metin dosyalarını okuyabilirim: txt, md, csv ve log.";
+pub(crate) const AWAY: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
+const NOT_TEXT: &str = "Yalnızca metin, PDF ve Word dosyalarını okuyabilirim: txt, md, csv, log, \
+pdf, docx ve doc.";
+const TOO_BIG: &str =
+    "Bu dosya çok büyük; en çok 32 MB'lık bir PDF ya da Word dosyasını okuyabilirim.";
 /// Windows-1254 from 0x80 to 0x9F; the five it leaves empty stay control characters.
 const HIGH: &str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}\u{8e}\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}\u{9e}Ÿ";
 
@@ -38,8 +46,12 @@ pub(crate) fn readable(path: &Path) -> bool {
     listed(path, READABLE)
 }
 
-/// The text of `hit`, or why it cannot be read.
-pub fn read(hit: &Hit) -> Result<Text, String> {
+/// The text of `hit`, or why it cannot be read. `extract` gets the kind and the bytes of a
+/// document and answers its text in UTF-8, of which more than [`MAX_BYTES`] is not looked at.
+pub fn read(
+    hit: &Hit,
+    extract: impl FnOnce(&'static str, Vec<u8>) -> Result<Vec<u8>, String>,
+) -> Result<Text, String> {
     unmoved(&hit.root)?;
     // Links are resolved here, so the real file's extension counts, not the link's.
     let path = confine(&hit.root, &hit.rel)?;
@@ -55,10 +67,18 @@ pub fn read(hit: &Hit) -> Result<Text, String> {
     if meta.file_attributes() & AWAY != 0 {
         return Err("Bu dosya yalnızca bulutta duruyor; önce bilgisayara indir.".into());
     }
+    let document = DOCUMENTS.iter().find(|kind| listed(&path, &[**kind]));
+    let most = document.map_or(MAX_BYTES, |_| MAX_DOCUMENT);
     let mut bytes = Vec::new();
-    file.take(MAX_BYTES as u64 + 1)
+    file.take(most as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(failed)?;
+    if let Some(kind) = document {
+        if bytes.len() > MAX_DOCUMENT {
+            return Err(TOO_BIG.into());
+        }
+        bytes = extract(kind, bytes)?;
+    }
     let cut = bytes.len() > MAX_BYTES;
     bytes.truncate(MAX_BYTES);
     let text = decode(&bytes, cut).ok_or("Bu dosyanın içi düz metin değil, okuyamam.")?;
@@ -121,6 +141,10 @@ mod tests {
 
     use super::*;
     use crate::{Finder, Found, Temp, Want, junction};
+
+    fn read(hit: &Hit) -> Result<Text, String> {
+        super::read(hit, |kind, _| panic!("{kind} is no text"))
+    }
 
     fn hit(root: &Path, rel: &str) -> Hit {
         Hit {
@@ -186,6 +210,32 @@ mod tests {
     }
 
     #[test]
+    fn a_document_is_handed_over_whole_and_its_text_cut_as_a_files_is() {
+        let temp = Temp::new("read-document");
+        let root = temp.root("kök", &["a.PDF", "b.docx", "c.doc"]);
+        for (name, kind) in [("a.PDF", "pdf"), ("b.docx", "docx"), ("c.doc", "doc")] {
+            fs::write(root.join(name), [7; MAX_BYTES + 9]).unwrap();
+            let read = |text: String| {
+                super::read(&hit(&root, name), |got, bytes| {
+                    assert_eq!((got, bytes.len()), (kind, MAX_BYTES + 9));
+                    Ok(text.into_bytes())
+                })
+            };
+            let text = "Yağmur çok.\nSon".to_owned();
+            assert_eq!(read(text.clone()), Ok(Text { text, cut: false }));
+            let long = read(format!("a{}", "ş".repeat(MAX_BYTES))).unwrap();
+            assert!(long.cut && long.text.len() == MAX_BYTES - 1);
+            assert_eq!(read(" \n".into()), Err("Bu dosya boş.".into()));
+        }
+        let why = super::read(&hit(&root, "a.PDF"), |_, _| Err("bozuk".into()));
+        assert_eq!(why, Err("bozuk".into()));
+        // One byte too many.
+        let big = fs::File::create(root.join("a.PDF")).unwrap();
+        big.set_len(MAX_DOCUMENT as u64 + 1).unwrap();
+        assert_eq!(read(&hit(&root, "a.PDF")), Err(TOO_BIG.into()));
+    }
+
+    #[test]
     fn what_is_no_text_empty_or_only_in_the_cloud_is_refused_with_a_reason() {
         let temp = Temp::new("read-refused");
         let root = temp.root(
@@ -197,9 +247,11 @@ mod tests {
                 "a.ini",
                 "a.yaml",
                 "anahtar.pem",
-                "a.pdf",
+                "a.xlsx",
+                "a.docm",
                 "kod.rs",
                 "klasör.txt/",
+                "klasör.pdf/",
             ],
         );
         for name in [
@@ -209,12 +261,14 @@ mod tests {
             "a.ini",
             "a.yaml",
             "anahtar.pem",
-            "a.pdf",
+            "a.xlsx",
+            "a.docm",
             "kod.rs",
         ] {
             assert_eq!(read(&hit(&root, name)), Err(NOT_TEXT.into()), "{name}");
         }
         assert!(read(&hit(&root, "klasör.txt")).is_err());
+        assert!(read(&hit(&root, "klasör.pdf")).is_err());
         assert!(read(&hit(&root, "yok.txt")).is_err());
         for (name, bytes) in [
             ("sifirli.md", &b"a\0b"[..]),
@@ -286,13 +340,28 @@ mod tests {
     }
 
     #[test]
+    fn a_document_is_found_by_its_name_and_its_kind() {
+        let temp = Temp::new("find-document");
+        let root = temp.root(
+            "kök",
+            &["notlar.txt", "notlar.pdf", "rapor.txt", "rapor.docx"],
+        );
+        let finder = Finder::new(std::slice::from_ref(&root));
+        let find = |said: &str| finder.find_text(said, true);
+        let one = |rel: &str| Found::One(hit(&root, rel));
+        assert!(matches!(find("notlar dosyasını"), Found::Unsure(hits) if hits.len() == 2));
+        assert_eq!(find("notlar pdf'ini"), one("notlar.pdf"));
+        assert_eq!(find("notlar pdf dosyasını"), one("notlar.pdf"));
+        assert_eq!(find("rapor.docx dosyasını"), one("rapor.docx"));
+    }
+
+    #[test]
     fn a_text_file_is_found_before_others_of_its_name() {
         let temp = Temp::new("find-text");
         let root = temp.root(
             "kök",
             &[
-                "notlar.docx",
-                "notlar.pdf",
+                "notlar.xlsx",
                 "notlar.png",
                 "notlar.txt",
                 "toplantı-notları.md",

@@ -6,13 +6,16 @@ use std::{cell::RefCell, collections::BTreeMap, time::Duration};
 use lantern_core::engine::LinkState;
 use nyx_light::{
     app::{self, App},
-    ui::{AppWindow, Hub, Kubra, LogRow, RoutineRow, SiteRow, ToolRow, VoiceRow},
+    ui::{
+        AppWindow, Check, CheckRow, Exam, Hub, Identity, Kubra, LogRow, Requests, RoutineRow,
+        SiteRow, ToolRow, VoiceRow, Welcome,
+    },
 };
 use slint::{CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, Timer, VecModel};
 
 use crate::{
-    cloud, commands_log, island, mcp,
-    settings::{self, Skin, Source},
+    breaks, check, cloud, commands_log, home, island, ledger, mcp,
+    settings::{self, Look, Skin, Source},
     site, speech, spotify,
     tray::{Checks, Command},
     voice, watch, weather, win,
@@ -20,8 +23,15 @@ use crate::{
 
 pub const LIGHT_PAGE: i32 = 1;
 const HUB_PAGE: i32 = 0;
-const ASSISTANT_PAGE: i32 = 2;
-const MEDIA_PAGE: i32 = 3;
+pub const ASSISTANT_PAGE: i32 = 2;
+pub const MEDIA_PAGE: i32 = 3;
+pub const SYSTEM_PAGE: i32 = 4;
+pub const CLIP_PAGE: i32 = 5;
+pub const SETTINGS_PAGE: i32 = 6;
+const USAGE_PAGE: i32 = 7;
+pub const MEMORY_PAGE: i32 = 8;
+const PRIVACY_PAGE: i32 = 9;
+pub const LEDGER_PAGE: i32 = 10;
 
 /// How often Nyx looks whether Lantern has given the light back.
 const LANTERN_CHECK: Duration = Duration::from_secs(3);
@@ -30,7 +40,7 @@ thread_local! {
     static WINDOW: RefCell<Option<AppWindow>> = const { RefCell::new(None) };
 }
 
-fn window() -> Option<AppWindow> {
+pub(crate) fn window() -> Option<AppWindow> {
     WINDOW.with_borrow(|w| w.as_ref().map(ComponentHandle::clone_strong))
 }
 
@@ -53,6 +63,7 @@ fn begin(source: &Source) -> Result<(), String> {
     if let Some(window) = window() {
         window.global::<Hub>().set_light_busy(false);
         app::with(|app| app.attach(&window));
+        home::attach(&window);
         show_page(&window);
     }
     Ok(())
@@ -88,9 +99,11 @@ pub fn open(page: Option<i32>) {
         }
         WINDOW.set(Some(window.clone_strong()));
         app::with(|app| app.attach(&window));
+        home::attach(&window);
         show_page(&window);
         window.show()?;
         nyx_light::bring_to_front(&window);
+        voice::welcome::window_opened();
         Ok(())
     });
     if let Err(e) = shown {
@@ -105,8 +118,10 @@ pub fn open(page: Option<i32>) {
 pub fn close() {
     let Some(window) = WINDOW.take() else { return };
     island::watch_apps(false);
+    home::detach();
     // Nothing is left to hide if this fails, because the window is dropped next.
     let _ = window.hide();
+    voice::welcome::closed();
     app::with(App::detach);
     drop(window);
     nyx_light::win::trim_memory();
@@ -147,6 +162,27 @@ fn bind(window: &AppWindow) {
         hub.set_mascot(i32::from(island::girl()));
         hub.set_island_note(result.err().unwrap_or_else(island::note).into());
     });
+    let welcome = window.global::<Welcome>();
+    welcome.on_start(voice::welcome::begin);
+    welcome.on_answer(|text| voice::welcome::typed(&text));
+    welcome.on_listen(voice::welcome::listen);
+    welcome.on_skip(voice::welcome::skip);
+    welcome.on_discard(voice::welcome::skip);
+    welcome.on_confirm(voice::welcome::confirm);
+    welcome.on_remove(voice::welcome::remove);
+    hub.set_look(home::look() as i32);
+    let weak = window.as_weak();
+    hub.on_set_look(move |index| {
+        let Some(&look) = usize::try_from(index).ok().and_then(|i| Look::ALL.get(i)) else {
+            return;
+        };
+        let result = home::set_look(look);
+        let Some(window) = weak.upgrade() else { return };
+        window
+            .global::<Hub>()
+            .set_look_note(result.err().unwrap_or_default().into());
+        show_page(&window);
+    });
     show_voice(&hub);
     let weak = window.as_weak();
     hub.on_set_voice(move |on| {
@@ -157,8 +193,20 @@ fn bind(window: &AppWindow) {
     });
     hub.on_download_voice(voice::download);
     crate::kubra::bind(&window.global::<Kubra>());
+    crate::identity::bind(&window.global::<Identity>());
+    let page = window.global::<Check>();
+    page.set_version(check::VERSION.into());
+    page.on_again(check::run);
+    page.on_act(check::act);
+    show_check(window);
+    hub.on_set_duck(crate::duck::set_on);
+    crate::exam::bind(&window.global::<Exam>());
+    ledger::bind(&window.global::<Requests>());
     hub.on_set_memory(voice::set_memory);
     hub.on_set_talk(voice::set_talk);
+    hub.on_set_song(voice::song::set_on);
+    hub.on_set_follow_up(voice::more::set_on);
+    hub.on_set_echo(voice::set_echo);
     hub.on_clear_memory(voice::forget_memory);
     let weak = window.as_weak();
     let alerts = move |edit: &dyn Fn(&mut watch::Alerts)| {
@@ -179,6 +227,20 @@ fn bind(window: &AppWindow) {
             a.to = to.clamp(0, 23) as u8;
             a.per_day = per_day.clamp(1, i32::from(watch::MAX_PER_DAY)) as u8;
         });
+    });
+    let weak = window.as_weak();
+    hub.on_set_breaks(move |on, every| {
+        let Some(&minutes) = usize::try_from(every)
+            .ok()
+            .and_then(|i| breaks::CHOICES.get(i))
+        else {
+            return;
+        };
+        let result = breaks::choose(breaks::Breaks { on, minutes });
+        let Some(window) = weak.upgrade() else { return };
+        let hub = window.global::<Hub>();
+        show_breaks(&hub);
+        hub.set_breaks_note(result.err().unwrap_or_default().into());
     });
     hub.on_set_command_log(voice::set_command_log);
     hub.on_clear_command_log(|| {
@@ -207,6 +269,10 @@ fn bind(window: &AppWindow) {
     hub.on_media_previous(press(|i| i.invoke_previous()));
     hub.on_media_toggle(press(|i| i.invoke_play_pause()));
     hub.on_media_next(press(|i| i.invoke_next()));
+    hub.on_seek(|share| {
+        island::with_island(|i| i.invoke_seek(share));
+        media_changed();
+    });
     // The island shows the change at once; the page copies it from there.
     hub.on_set_volume(|percent| {
         island::with_island(|i| i.invoke_set_volume(percent));
@@ -274,12 +340,12 @@ fn bind(window: &AppWindow) {
             show_folders(&window.global::<Hub>(), &note);
         }
     });
+    crate::twins::bind(&hub);
+    crate::saves::bind(&hub);
     show_routines(&hub, "");
     let weak = window.as_weak();
     hub.on_add_routine(move |phrase, commands| {
-        let mut routines = voice::routines::all();
-        let note = voice::routines::add(&mut routines, &phrase, &commands)
-            .and_then(|()| keep_routines(routines));
+        let note = add_routine(&phrase, &commands);
         if let Some(window) = weak.upgrade() {
             show_routines(
                 &window.global::<Hub>(),
@@ -297,6 +363,10 @@ fn bind(window: &AppWindow) {
             show_routines(&window.global::<Hub>(), &note);
         }
     });
+    hub.on_decline_habit(|commands| {
+        voice::habit::declined(&commands);
+        habit_changed();
+    });
     let weak = window.as_weak();
     hub.on_set_city(move |text| {
         let note = keep_city(&text).err().unwrap_or_default();
@@ -309,6 +379,8 @@ fn bind(window: &AppWindow) {
     // Reports back through voice_changed.
     hub.on_set_calendar(|text| crate::agenda::set_calendar(&text));
     show_sites(&hub, "");
+    // The talk look counts the tools before the Assistant page was ever opened.
+    show_tools(&hub);
     let weak = window.as_weak();
     hub.on_add_site(move |name, link| {
         let mut sites = voice::sites();
@@ -341,6 +413,9 @@ fn bind(window: &AppWindow) {
     });
     hub.on_spotify_connect(|text| spotify::connect(&text));
     hub.on_spotify_disconnect(spotify::disconnect);
+    crate::usage::bind(window);
+    crate::memory::page::bind(window);
+    crate::privacy::bind(window);
     let weak = window.as_weak();
     hub.on_page_changed(move || {
         if let Some(window) = weak.upgrade() {
@@ -363,13 +438,33 @@ fn bind(window: &AppWindow) {
     });
 }
 
+/// Whether the window is on `page`.
+pub(crate) fn on_page(window: &AppWindow, page: i32) -> bool {
+    window.global::<Hub>().get_page() == page
+}
+
+/// Opens another page of the window that shows one already.
+pub(crate) fn go(window: &AppWindow, page: i32) {
+    let hub = window.global::<Hub>();
+    hub.set_page(page);
+    hub.invoke_page_changed();
+}
+
+/// Who may speak to Nyx changed; the Ayarlar page shows it.
+pub fn identity_changed() {
+    if let Some(window) = window() {
+        crate::identity::fill_settings(&window.global::<Identity>());
+    }
+}
+
 /// What plays, the volume or the mixer changed; the Hub and Medya pages show it.
 pub fn media_changed() {
     if let Some(window) = window() {
         let hub = window.global::<Hub>();
-        if matches!(hub.get_page(), HUB_PAGE | MEDIA_PAGE) {
+        if whole() || matches!(hub.get_page(), HUB_PAGE | MEDIA_PAGE) {
             show_media(&hub);
         }
+        home::changed();
     }
 }
 
@@ -377,9 +472,10 @@ pub fn media_changed() {
 pub fn light_changed() {
     if let Some(window) = window() {
         let hub = window.global::<Hub>();
-        if hub.get_page() == HUB_PAGE {
+        if whole() || hub.get_page() == HUB_PAGE {
             show_light(&hub);
         }
+        home::changed();
     }
 }
 
@@ -493,19 +589,45 @@ fn show_media(hub: &Hub) {
         hub.set_can_next(i.get_can_next());
         hub.set_volume(i.get_volume());
         hub.set_apps(i.get_apps());
+        hub.set_accent(i.get_accent());
+        hub.set_can_seek(i.get_can_seek());
     });
     if known.is_none() {
         hub.set_media(false);
         hub.set_media_failed(false);
         hub.set_volume(-1);
         hub.set_apps(ModelRc::default());
+        hub.set_can_seek(false);
     }
+    show_time(hub);
+}
+
+/// How far the track is; only the other looks show it.
+pub fn show_time(hub: &Hub) {
+    let (elapsed, total, progress) =
+        island::track_time().unwrap_or_else(|| ("00:00".into(), "—".into(), 0.0));
+    hub.set_elapsed(elapsed.into());
+    hub.set_total(total.into());
+    hub.set_progress(progress);
+}
+
+/// Whether the hub's look shows the light and what plays beside every page.
+fn whole() -> bool {
+    home::look() != Look::Classic
 }
 
 /// The voice engine's state changed; the settings page shows it if the window is open.
 pub fn voice_changed() {
     if let Some(window) = window() {
         show_voice(&window.global::<Hub>());
+        home::changed();
+    }
+}
+
+/// The routines changed outside the settings page, which shows them if the window is open.
+pub fn routines_changed() {
+    if let Some(window) = window() {
+        show_routines(&window.global::<Hub>(), "");
     }
 }
 
@@ -516,10 +638,75 @@ pub fn kubra_changed() {
     }
 }
 
+/// The exam moved on; the Sistem page shows it if the window is open.
+pub fn exam_changed() {
+    if let Some(window) = window() {
+        crate::exam::fill(&window.global::<Exam>());
+    }
+}
+
+/// The request ledger changed; its page shows it if the window is open.
+pub fn ledger_changed() {
+    if let Some(window) = window() {
+        ledger::fill(&window.global::<Requests>());
+    }
+}
+
+/// The self-check began or ended; the Sistem page shows it if the window is open.
+pub fn check_changed() {
+    if let Some(window) = window() {
+        show_check(&window);
+        home::changed();
+    }
+}
+
+fn show_check(window: &AppWindow) {
+    let page = window.global::<Check>();
+    let shown = check::shown();
+    page.set_busy(shown.busy);
+    page.set_line(shown.line.into());
+    page.set_report(shown.report.into());
+    let rows: Vec<CheckRow> = shown
+        .rows
+        .iter()
+        .map(|row| CheckRow {
+            name: row.name.into(),
+            state: row.state as i32,
+            word: row.state.word().into(),
+            line: row.line.clone().into(),
+            action: row.fix.map_or("", check::Fix::label).into(),
+        })
+        .collect();
+    // New rows would take the keyboard from the button in one.
+    if !page.get_rows().iter().eq(rows.iter().cloned()) {
+        page.set_rows(ModelRc::new(VecModel::from(rows)));
+    }
+    let worst = check::worst(&shown.rows);
+    let place = |at: usize| worst.get(at).map_or(-1, |&at| at as i32);
+    page.set_wrong(worst.len() as i32);
+    page.set_first(place(0));
+    page.set_second(place(1));
+}
+
+/// The search for copies began, ended or was forgotten; the Asistan page shows it.
+pub fn twins_changed() {
+    if let Some(window) = window() {
+        crate::twins::fill(&window.global::<Hub>());
+    }
+}
+
+/// A backup of saves ended or its settings changed; the Ayarlar page shows it.
+pub fn saves_changed() {
+    if let Some(window) = window() {
+        crate::saves::fill(&window.global::<Hub>());
+    }
+}
+
 /// The clipboard's state changed; the Pano page shows it if the window is open.
 pub fn clip_changed() {
     if let Some(window) = window() {
         show_clip(&window.global::<Hub>());
+        home::changed();
     }
 }
 
@@ -552,8 +739,15 @@ fn show_alerts(hub: &Hub) {
     hub.set_alerts_per_day(alerts.per_day.into());
 }
 
+fn show_breaks(hub: &Hub) {
+    let breaks = breaks::chosen();
+    hub.set_breaks(breaks.on);
+    hub.set_breaks_every(breaks.choice() as i32);
+}
+
 fn show_voice(hub: &Hub) {
     show_alerts(hub);
+    show_breaks(hub);
     let (calendar, calendar_note) = crate::agenda::calendar();
     hub.set_calendar(calendar.into());
     hub.set_calendar_note(calendar_note.into());
@@ -563,9 +757,14 @@ fn show_voice(hub: &Hub) {
     hub.set_voice_note(voice::save_error().into());
     hub.set_voice_downloading(voice::downloading());
     hub.set_voice_download_size(voice::download_size().into());
+    hub.set_duck(crate::duck::on());
     hub.set_command_log(voice::command_log());
     hub.set_memory(voice::memory());
     hub.set_talk(voice::talk_on());
+    hub.set_song(voice::song::on());
+    hub.set_follow_up(voice::more::on());
+    hub.set_echo(voice::echo());
+    hub.set_echo_status(voice::echo_status().into());
     hub.set_talk_missing(!voice::talk_model());
     let (voices, chosen, speed, pitch) = speech::voices();
     let rows: Vec<VoiceRow> = voices
@@ -661,6 +860,7 @@ fn keep_folders(folders: Vec<std::path::PathBuf>) -> Result<(), String> {
     island::write(|prefs| prefs.folders = folders.clone())
         .map_err(|e| format!("Klasörler kaydedilemedi ({e}), değişiklik yapılmadı."))?;
     crate::paths::set_roots(folders);
+    crate::twins::forget();
     Ok(())
 }
 
@@ -674,13 +874,51 @@ fn show_routines(hub: &Hub, note: &str) {
         .collect();
     hub.set_routines(ModelRc::new(VecModel::from(rows)));
     hub.set_routines_note(note.into());
+    if hub.get_page() == ASSISTANT_PAGE {
+        show_habit(hub);
+    }
+}
+
+/// The routine Nyx offers, on its card.
+fn show_habit(hub: &Hub) {
+    let (commands, note) = voice::habit::found().map_or_else(Default::default, |found| {
+        let note = format!("Son 30 günde {} kez birlikte söyledin.", found.times);
+        (found.list(), note)
+    });
+    hub.set_habit_commands(commands.into());
+    hub.set_habit_note(note.into());
+}
+
+/// What Nyx offers a routine for may have changed; the Asistan page shows it.
+pub fn habit_changed() {
+    if let Some(window) = window() {
+        let hub = window.global::<Hub>();
+        if hub.get_page() == ASSISTANT_PAGE {
+            show_habit(&hub);
+        }
+    }
+}
+
+/// Adds a routine and keeps it, or says why not.
+pub fn add_routine(phrase: &str, commands: &str) -> Result<(), String> {
+    let mut routines = voice::routines::all();
+    voice::routines::add(&mut routines, phrase, commands)?;
+    keep_routines(routines)?;
+    if let Some(window) = window() {
+        show_routines(&window.global::<Hub>(), "");
+    }
+    Ok(())
 }
 
 /// Keeps the routines for the next start, then uses them, as [`keep_sites`].
-fn keep_routines(routines: Vec<voice::routines::Routine>) -> Result<(), String> {
+pub fn keep_routines(routines: Vec<voice::routines::Routine>) -> Result<(), String> {
     island::write(|prefs| prefs.routines = routines.clone())
         .map_err(|e| format!("Rutinler kaydedilemedi ({e}), değişiklik yapılmadı."))?;
     voice::routines::set(routines);
+    // Those taught by voice show at once too.
+    if let Some(window) = window() {
+        show_routines(&window.global::<Hub>(), "");
+    }
     Ok(())
 }
 
@@ -709,8 +947,12 @@ fn keep_sites(sites: BTreeMap<String, String>) -> Result<(), String> {
 fn show_page(window: &AppWindow) {
     let hub = window.global::<Hub>();
     let page = hub.get_page();
-    app::with(|app| app.show(page == LIGHT_PAGE));
-    island::watch_apps(page == MEDIA_PAGE);
+    app::with(|app| app.show(whole() || page == LIGHT_PAGE));
+    island::watch_apps(whole() || page == MEDIA_PAGE);
+    if whole() && page != HUB_PAGE {
+        show_light(&hub);
+        show_media(&hub);
+    }
     match page {
         HUB_PAGE => {
             show_light(&hub);
@@ -720,9 +962,15 @@ fn show_page(window: &AppWindow) {
             // The page was made anew, and an open correction with it is gone.
             hub.set_log_edit("".into());
             commands_log::load();
+            voice::habit::look();
             show_tools(&hub);
         }
         MEDIA_PAGE => show_media(&hub),
+        SYSTEM_PAGE => check::run(),
+        USAGE_PAGE => crate::usage::show(window, ""),
+        MEMORY_PAGE => crate::memory::page::show(window),
+        PRIVACY_PAGE => crate::privacy::show(window),
+        LEDGER_PAGE => ledger::fill(&window.global::<Requests>()),
         _ => {}
     }
 }
@@ -748,6 +996,7 @@ pub fn tray_command(command: Command) {
             let _ = slint::quit_event_loop();
         }
         Command::Open => open(None),
+        Command::Agents => crate::agents::show(),
         Command::Light | Command::Game | Command::Music => {
             let unseen = app::with(|app| match command {
                 Command::Light => {
@@ -831,6 +1080,127 @@ mod tests {
         assert!(!nyx.exists(), "refused before the copy");
     }
 
+    /// What is half typed in the welcome goes nowhere until Enter or "Gönder", and the pages behind
+    /// it cannot be reached with Tab.
+    #[test]
+    fn the_welcome_takes_only_what_is_sent_to_it() {
+        use slint::platform::{Key, WindowEvent};
+
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Offscreen(screen.clone()))).unwrap();
+        let window = AppWindow::new().unwrap();
+        let welcome = window.global::<Welcome>();
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let answers = sent.clone();
+        welcome.on_answer(move |text| {
+            answers.borrow_mut().push(text.to_string());
+            true
+        });
+        let pages = Rc::new(std::cell::Cell::new(0));
+        let changed = pages.clone();
+        window
+            .global::<Hub>()
+            .on_page_changed(move || changed.set(changed.get() + 1));
+        welcome.set_open(true);
+        window.show().unwrap();
+        screen.set_size(slint::PhysicalSize::new(1240, 720));
+        slint::platform::update_timers_and_animations();
+        let press = |text: slint::SharedString| {
+            let window = window.window();
+            window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            window.dispatch_event(WindowEvent::KeyReleased { text });
+        };
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        press("a".into());
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(false));
+        assert!(sent.borrow().is_empty(), "another window came in front");
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        press(Key::Tab.into());
+        assert!(sent.borrow().is_empty(), "the keyboard moved on");
+        press(" ".into());
+        assert_eq!(sent.take(), ["a"], "\"Gönder\" sends it");
+        for _ in 0..12 {
+            press(Key::Tab.into());
+            press(" ".into());
+        }
+        assert_eq!(pages.get(), 0);
+        window.hide().unwrap();
+    }
+
+    /// The welcome stands in place of every look, takes the keyboard there, and gives it back.
+    #[test]
+    fn the_welcome_opens_and_closes_in_every_look() {
+        use slint::platform::WindowEvent;
+
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Offscreen(screen.clone()))).unwrap();
+        let window = AppWindow::new().unwrap();
+        window.show().unwrap();
+        screen.set_size(slint::PhysicalSize::new(1240, 720));
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let (hub, welcome) = (window.global::<Hub>(), window.global::<Welcome>());
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let answers = sent.clone();
+        welcome.on_answer(move |text| {
+            answers.borrow_mut().push(text.to_string());
+            true
+        });
+        let switched = Rc::new(std::cell::Cell::new(0));
+        let switches = switched.clone();
+        hub.on_set_voice(move |_| switches.set(switches.get() + 1));
+        let mut buffer = vec![slint::Rgb8Pixel::default(); 1240 * 720];
+        let mut draw = || {
+            slint::platform::update_timers_and_animations();
+            window.window().request_redraw();
+            screen.draw_if_needed(|renderer| {
+                renderer.render(&mut buffer, 1240);
+            });
+            buffer.clone()
+        };
+        let press = |text: &str| {
+            let text = slint::SharedString::from(text);
+            let window = window.window();
+            window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            window.dispatch_event(WindowEvent::KeyReleased { text });
+        };
+        let press_shifted = |text: &str| {
+            let (window, shift) = (window.window(), slint::platform::Key::Shift);
+            window.dispatch_event(WindowEvent::KeyPressed { text: shift.into() });
+            press(text);
+            window.dispatch_event(WindowEvent::KeyReleased { text: shift.into() });
+        };
+        let mut pages = Vec::new();
+        for look in 0..Look::ALL.len() as i32 {
+            hub.set_look(look);
+            let before = draw();
+            welcome.set_open(true);
+            let during = draw();
+            assert!(during != before, "look {look} is still there");
+            press_shifted("Q");
+            press("\n");
+            assert_eq!(sent.take(), ["Q"], "look {look}");
+            assert_eq!(switched.get(), 0, "a key of look {look} was behind it");
+            welcome.set_open(false);
+            assert!(draw() == before, "look {look} is not back");
+            // The desk is the one that works by keys.
+            press_shifted("Q");
+            assert!(sent.borrow().is_empty());
+            assert_eq!(switched.take(), i32::from(look == Look::Desk as i32));
+            pages.push(during);
+        }
+        // The same page over all of them, but for the typeface.
+        assert!(pages[1..].windows(2).all(|two| two[0] == two[1]));
+        window.hide().unwrap();
+    }
+
     /// Runs on the fake light, with a Lantern that quits while the window is closed.
     #[test]
     fn the_window_comes_and_goes_while_the_light_stays() {
@@ -886,6 +1256,242 @@ mod tests {
         go(LIGHT_PAGE);
         assert_eq!(light_page(), Some(0));
         close();
+        App::stop().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_memory_page_searches_edits_pins_and_deletes_one_entry() {
+        use crate::memory::{self, Command};
+        use nyx_light::ui::{Memories, MemoryRow};
+
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Offscreen(screen))).unwrap();
+        open(None);
+        let window = window().unwrap();
+        super::go(&window, MEMORY_PAGE);
+        let page = window.global::<Memories>();
+        let rows = || page.get_rows().iter().collect::<Vec<MemoryRow>>();
+        let texts = || {
+            let all = rows().into_iter().map(|row| row.text.to_string());
+            all.collect::<Vec<_>>()
+        };
+        assert_eq!((page.get_state(), rows().len()), (1, 0), "read, and empty");
+        memory::set_on(true);
+        let remember = |text: &str| memory::run(Command::Remember(text.into()), |_| {});
+        remember("kedim Pamuk");
+        remember("favori rengim mavi");
+        memory::episode(nyx_memory::Role::User, "balkonda hava nasıl");
+        page.invoke_load();
+        assert_eq!(rows().len(), 3, "told ones show at once");
+        page.invoke_look("RENG".into());
+        assert_eq!(texts(), ["favori rengim mavi"]);
+        let row = rows().remove(0);
+        // While one is written no answer takes the row away; a refusal leaves it open.
+        page.set_edit(row.key.clone());
+        page.invoke_look("".into());
+        assert_eq!(texts(), ["favori rengim mavi"]);
+        let key = format!("(ghp_{})", "a1B2".repeat(9));
+        for secret in ["wifi şifresi kedi1234", key.as_str()] {
+            page.set_note("".into());
+            page.invoke_keep(row.key.clone(), row.text.clone(), secret.into());
+            assert_eq!(page.get_edit(), row.key);
+            assert!(page.get_note().contains("saklamam"), "{}", page.get_note());
+        }
+        page.invoke_keep(row.key.clone(), row.text, "favori rengim yeşil".into());
+        assert_eq!(page.get_edit(), "");
+        assert!(
+            texts().contains(&"favori rengim yeşil".into()),
+            "{:?} {}",
+            texts(),
+            page.get_note()
+        );
+        // The row of a text that changed meanwhile names nothing any more.
+        page.invoke_remove(row.key, "favori rengim mavi".into());
+        assert!(page.get_note().contains("değişmiş"));
+        assert_eq!(rows().len(), 3);
+        let talk = rows().into_iter().find(|row| row.talk).unwrap();
+        page.invoke_pin(talk.key.clone(), talk.text.clone(), true);
+        assert!(rows()[0].pinned && rows()[0].key == talk.key, "on top");
+        // An answer under way when it goes is not kept, and another row being written stays open.
+        crate::voice::tests::reset();
+        memory::pause();
+        page.invoke_remove(talk.key, talk.text);
+        assert!(crate::voice::wiped(), "before the job runs");
+        let other = rows().into_iter().find(|row| !row.talk).unwrap().key;
+        page.set_edit(other.clone());
+        memory::resume();
+        assert_eq!(page.get_edit(), other);
+        page.set_edit("".into());
+        page.invoke_load();
+        assert_eq!(rows().len(), 2);
+        memory::pause();
+        page.invoke_look("ked".into());
+        page.invoke_look("yeşil".into());
+        memory::resume();
+        assert_eq!(texts(), ["favori rengim yeşil"], "of the last search");
+        page.invoke_look("".into());
+        memory::forget_all();
+        assert_eq!((page.get_state(), rows().len()), (1, 0));
+        memory::set_on(false);
+        close();
+    }
+
+    /// Every look is filled by the app and drawn, and leaves nothing running behind.
+    #[test]
+    fn every_look_is_filled_and_drawn() {
+        use nyx_light::ui::{Home, NyxState, Plan, Shell, StripState};
+
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Offscreen(screen.clone()))).unwrap();
+        let dir = std::env::temp_dir().join(format!("nyx-looks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        start_light(Source::File(dir.join("settings.json")), || false).unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while !app::with(|app| {
+            let devices = &app.light.snapshot().devices;
+            devices.iter().any(|d| d.state == LinkState::Ready)
+        })
+        .unwrap()
+        {
+            assert!(std::time::Instant::now() < end, "no fake light");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let picture = |name: &str, width: u32, height: u32| {
+            screen.set_size(slint::PhysicalSize::new(width, height));
+            let mut pixels = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(width, height);
+            for _ in 0..4 {
+                slint::platform::update_timers_and_animations();
+                app::with(App::refresh);
+                light_changed();
+                screen.request_redraw();
+                screen.draw_if_needed(|renderer| {
+                    renderer.render(pixels.make_mut_slice(), width as usize);
+                });
+                std::thread::sleep(Duration::from_millis(160));
+            }
+            let first = pixels.as_slice()[0];
+            assert!(pixels.as_slice().iter().any(|p| *p != first), "{name}");
+            if let Some(folder) = std::env::var_os("LANTERN_SHOTS") {
+                let mut file = format!("P6 {width} {height} 255\n").into_bytes();
+                file.extend_from_slice(pixels.as_bytes());
+                let path = std::path::Path::new(&folder).join(format!("{name}.ppm"));
+                std::fs::write(path, file).unwrap();
+            }
+        };
+        open(None);
+        let window = window().unwrap();
+        window.global::<Shell>().invoke_set_power(true);
+        window.global::<Shell>().invoke_set_brightness(70.0);
+        window
+            .global::<nyx_light::ui::Light>()
+            .invoke_set_hex("#0000FF".into());
+        let (hub, home) = (window.global::<Hub>(), window.global::<Home>());
+        crate::memory::set_on(true);
+        for text in ["favori rengim mavi", "her zaman kısa yanıt ver"] {
+            let told = crate::memory::Command::Remember(text.into());
+            crate::memory::run(told, |done| assert!(done.is_ok()));
+        }
+        for (index, look) in Look::ALL.into_iter().enumerate() {
+            hub.invoke_set_look(index as i32);
+            assert_eq!((hub.get_look(), home::look()), (index as i32, look));
+            let whole = look != Look::Classic;
+            assert_eq!(app::with(App::whole), Some(whole));
+            assert_eq!(light_page().is_some(), whole);
+            island::said("ışığı mavi yap");
+            island::voice(NyxState::Happy, "Işık mavi.");
+            picture(&format!("{look:?}"), 1240, 720);
+            // Dark, and with a light that moves.
+            let theme = window.global::<nyx_light::ui::Theme>();
+            theme.set_dark(true);
+            let light = window.global::<nyx_light::ui::Light>();
+            light.invoke_start_animation();
+            picture(&format!("{look:?}-kucuk"), 981, 560);
+            theme.set_dark(false);
+            light.invoke_set_hex("#0000FF".into());
+            for (page, name) in [(MEMORY_PAGE, "hafiza"), (PRIVACY_PAGE, "gizlilik")] {
+                super::go(&window, page);
+                picture(&format!("{look:?}-{name}"), 981, 560);
+            }
+            super::go(&window, HUB_PAGE);
+            // The request ledger opens in each, empty, filled and with a file it cannot read.
+            let requests = window.global::<Requests>();
+            hub.set_page(LEDGER_PAGE);
+            for (state, fill) in ledger::tests::STATES {
+                let folder = fill();
+                hub.invoke_page_changed();
+                assert_eq!(requests.get_rows().row_count() > 0, state == "dolu");
+                assert_eq!(!requests.get_note().is_empty(), state == "hata");
+                picture(&format!("{look:?}-defter-{state}"), 1240, 900);
+                std::fs::remove_dir_all(folder).unwrap();
+            }
+            hub.set_page(HUB_PAGE);
+            hub.invoke_page_changed();
+            if !whole {
+                continue;
+            }
+            assert_eq!(window.global::<Shell>().get_strip(), StripState::Lit);
+            assert_eq!(window.global::<Shell>().get_trail().row_count(), 48);
+            assert!(!home.get_date().is_empty());
+            let told = home.get_turns();
+            let last = told.row_data(told.row_count() - 1).unwrap();
+            assert_eq!((last.answer.as_str(), last.state), ("Işık mavi.", 0));
+            island::voice(NyxState::Idle, "");
+            // Its pages open over it.
+            hub.set_page(SETTINGS_PAGE);
+            hub.invoke_page_changed();
+            picture(&format!("{look:?}-ayarlar"), 1240, 720);
+            hub.set_page(HUB_PAGE);
+            hub.invoke_page_changed();
+        }
+
+        // The words of Sohbet do what they say.
+        assert_eq!(home::look(), Look::Talk);
+        let word = |act: &str| {
+            let says = home.get_says();
+            let mut words = says
+                .iter()
+                .flat_map(|say| say.words.iter().collect::<Vec<_>>());
+            words
+                .find(|word| word.act == act)
+                .map(|word| word.text.to_string())
+        };
+        // The light answers from its own thread.
+        let becomes = |act: &str, text: &str| {
+            let end = std::time::Instant::now() + Duration::from_secs(5);
+            while word(act).as_deref() != Some(text) {
+                assert!(std::time::Instant::now() < end, "{act}: {:?}", word(act));
+                std::thread::sleep(Duration::from_millis(5));
+                app::with(App::refresh);
+                light_changed();
+            }
+        };
+        home.invoke_set_topic(0);
+        becomes("light:bright", "yüzde 70");
+        home.invoke_turn("light:bright".into(), -20);
+        becomes("light:bright", "yüzde 50");
+        home.invoke_act("light:power".into());
+        becomes("light:power", "kapalı");
+        home.invoke_act("light:power".into());
+        becomes("light:power", "yanıyor");
+        home.invoke_pin("light".into());
+        assert_eq!(home.get_pinned().row_count(), 1);
+        home.invoke_pin("light".into());
+        assert_eq!(home.get_pinned().row_count(), 0);
+        for topic in 0..8 {
+            home.invoke_set_topic(topic);
+            assert!(home.get_says().row_count() > 0, "{topic}");
+            picture(&format!("Talk-{topic}"), 1240, 720);
+        }
+        home.invoke_set_topic(4);
+        home.invoke_act("plan-add".into());
+        assert_eq!(hub.get_page(), LIGHT_PAGE);
+        assert!(window.global::<Plan>().get_editing());
+
+        drop(window);
+        close();
+        assert_eq!(light_page(), None);
+        home::set_look(Look::Classic).unwrap();
         App::stop().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }

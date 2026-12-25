@@ -1205,8 +1205,12 @@ fn tell() {
         held.input = input.filter(|_| !acts);
         held.busy = occupied.then(|| held.busy.unwrap_or_else(Instant::now));
         let waits = held.wait.is_some_and(|until| Instant::now() < until);
-        let busy =
-            waits || voice::approving() || held.busy.is_some_and(|at| at.elapsed() < BUSY_MAX);
+        let busy = waits
+            || voice::approving()
+            // However long it takes, or the reminder would be written down.
+            || voice::dictating()
+            || voice::song::searching()
+            || held.busy.is_some_and(|at| at.elapsed() < BUSY_MAX);
         // The computer may have slept, or she was busy, since the store gave them.
         for one in &mut held.due {
             one.missed |= now - one.reminder.moment > LATE;
@@ -1256,7 +1260,7 @@ fn give(aloud: bool, read: bool, now: i64, zone: &Zone) {
     }));
     let line = sentence(&nyx_agenda::alert(&due, now, zone));
     let (line, wait) = if aloud {
-        voice::show(NyxState::Happy, &line, true);
+        voice::why::aside(|| voice::show(NyxState::Happy, &line, true));
         (speech::line(), None)
     } else {
         (None, Some(Instant::now() + watch::show_silently(&line)))

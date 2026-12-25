@@ -2,6 +2,8 @@
 //! the entry, the rest its name; Turkish endings, a missing extension and dropped letters are
 //! forgiven, in that order of trust. Entries that fit equally well are all answered.
 
+use std::cmp::Ordering;
+
 use nucleo_matcher::{
     Config, Matcher, Utf32Str,
     pattern::{AtomKind, CaseMatching, Normalization, Pattern},
@@ -80,6 +82,16 @@ const ENDINGS: &[&str] = &[
     "de", "da", "te", "ta", "nde", "nda", "deki", "daki", "teki", "taki", "ndeki", "ndaki", "den",
     "dan", "ten", "tan", "im", "um", "imi", "umu", "imde", "umde", "imdeki", "umdeki",
 ];
+
+/// Whether `ending` is a case ending, also after a possessive one: "ini" is "i" and "ni".
+pub(crate) fn ends(ending: &str) -> bool {
+    let owned = ["si", "su", "i", "u"]
+        .iter()
+        .find_map(|own| ending.strip_prefix(own));
+    ending.is_empty()
+        || ENDINGS.contains(&ending)
+        || owned.is_some_and(|rest| rest.is_empty() || ENDINGS.contains(&rest))
+}
 
 /// What `said` asks for without the words that only say its kind, for telling it was not found.
 pub fn subject(said: &str) -> String {
@@ -168,21 +180,64 @@ impl Finder {
     /// [`crate::read`] refuses with the reason. One that only fits loosely is asked about. Unless
     /// it is `sure` that a file is meant, only a text file really called so is found.
     pub fn find_text(&self, said: &str, sure: bool) -> Found {
+        let (tier, found) = self.named_text(said, sure);
+        // "rapor word dosyasını", where no name really has the word in it.
+        let words = words(said);
+        let word = words
+            .windows(2)
+            .rposition(|pair| pair[0] == "word" && pair[1].starts_with("dosya"));
+        let Some(at) = word.filter(|_| tier <= FUZZY) else {
+            return found;
+        };
+        let of = |kind: &str| {
+            let mut words = words.clone();
+            words[at] = kind.to_owned();
+            self.named_text(&words.join(" "), sure)
+        };
+        let ((new_tier, new), (old_tier, old)) = (of("docx"), of("doc"));
+        if new_tier.max(old_tier) <= tier {
+            return found;
+        }
+        match new_tier.cmp(&old_tier) {
+            Ordering::Greater => new,
+            Ordering::Less => old,
+            Ordering::Equal => {
+                let hits = |found| match found {
+                    Found::Nothing => Vec::new(),
+                    Found::One(hit) => vec![hit],
+                    Found::Unsure(hits) => hits,
+                };
+                let mut both = hits(new);
+                for hit in hits(old) {
+                    if !both.contains(&hit) {
+                        both.push(hit);
+                    }
+                }
+                both.truncate(MAX_CHOICES);
+                Found::Unsure(both)
+            }
+        }
+    }
+
+    /// The file for [`Finder::find_text`] with `said` as it is, and how well it fits.
+    fn named_text(&self, said: &str, sure: bool) -> (u8, Found) {
         let (tier, found) = self.ranked(said, Want::Text);
         if !sure {
             return if tier >= STEM_LOOSE {
-                found
+                (tier, found)
             } else {
-                Found::Nothing
+                (0, Found::Nothing)
             };
         }
         let (best, other) = self.ranked(said, Want::File);
-        match (best, if best > tier { other } else { found }) {
+        let found = match (best, if best > tier { other } else { found }) {
             (FUZZY, _) if tier == 0 => Found::Nothing,
             (FUZZY, Found::One(hit)) => Found::Unsure(vec![hit]),
             (_, Found::Unsure(mut hits)) if best > tier => Found::One(hits.swap_remove(0)),
             (_, found) => found,
-        }
+        };
+        let none = found == Found::Nothing;
+        (if none { 0 } else { best }, found)
     }
 
     /// [`Finder::find`] and how well its answer fits, 0 for none.
@@ -558,6 +613,97 @@ mod tests {
             assert_eq!(any(none), ["-"], "{none:?}");
         }
         assert_eq!(found(&finder, "dashboard css", Want::Folder), ["-"]);
+    }
+
+    #[test]
+    fn a_word_file_is_found_by_that_word_unless_a_name_has_it() {
+        let temp = Temp::new("word");
+        let root = temp.root(
+            "kök",
+            &[
+                "rapor.txt",
+                "rapor.docx",
+                "eski.doc",
+                "iki.doc",
+                "iki.docx",
+                "bütçe.txt",
+                "word dersi.txt",
+                "eski word.txt",
+            ],
+        );
+        let finder = Finder::new(std::slice::from_ref(&root));
+        let hit = |rel: &str| Hit {
+            root: root.clone(),
+            rel: rel.into(),
+        };
+        for (said, found) in [
+            ("rapor word dosyasını", Found::One(hit("rapor.docx"))),
+            (
+                "iki word dosyasını",
+                Found::Unsure(vec![hit("iki.docx"), hit("iki.doc")]),
+            ),
+            ("bütçe word dosyasını", Found::Nothing),
+            ("word dersi dosyasını", Found::One(hit("word dersi.txt"))),
+            ("eski word dosyasını", Found::One(hit("eski word.txt"))),
+        ] {
+            assert_eq!(finder.find_text(said, true), found, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_word_file_really_called_so_wins_over_a_loose_one() {
+        for (n, files) in [
+            ["rapor.doc", "rapor taslak.docx"],
+            ["rapor.docx", "rapor taslak.doc"],
+            ["rapor.docx", "rapor world.txt"],
+        ]
+        .iter()
+        .enumerate()
+        {
+            let temp = Temp::new(&format!("word-loose-{n}"));
+            let root = temp.root("kök", files);
+            let finder = Finder::new(std::slice::from_ref(&root));
+            let hit = |rel: &str| Hit {
+                root: root.clone(),
+                rel: rel.into(),
+            };
+            let find = |said| finder.find_text(said, true);
+            assert_eq!(
+                find("rapor word dosyasını"),
+                Found::One(hit(files[0])),
+                "{files:?}"
+            );
+        }
+        // Only loose ones are asked about, also one alone.
+        let temp = Temp::new("word-only-loose");
+        let root = temp.root("kök", &["rapor taslak.docx"]);
+        let finder = Finder::new(&[root]);
+        let found = finder.find_text("rapor word dosyasını", true);
+        assert!(matches!(found, Found::Unsure(hits) if hits.len() == 1));
+    }
+
+    #[test]
+    fn a_document_is_found_however_speech_recognition_ends_its_kind() {
+        let temp = Temp::new("spoken-kind");
+        let root = temp.root("kök", &["rapor.txt", "rapor.pdf", "rapor.docx"]);
+        let finder = Finder::new(std::slice::from_ref(&root));
+        for (said, rel) in [
+            ("rapor pdfini", "rapor.pdf"),
+            ("rapor pdf ini", "rapor.pdf"),
+            ("rapor pdfi", "rapor.pdf"),
+            ("rapor pdf i", "rapor.pdf"),
+            ("rapor pdfinde", "rapor.pdf"),
+            ("rapor docxini", "rapor.docx"),
+            ("rapor word belgesini", "rapor.docx"),
+            ("rapor word belgesinde", "rapor.docx"),
+        ] {
+            let mended = crate::spoken_kind(said).unwrap();
+            let hit = Hit {
+                root: root.clone(),
+                rel: rel.into(),
+            };
+            assert_eq!(finder.find_text(&mended, true), Found::One(hit), "{said}");
+        }
     }
 
     #[test]

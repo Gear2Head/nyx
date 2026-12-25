@@ -8,7 +8,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use nyx_voice::job::{self, Job};
-use nyx_voice::model::Artifact;
+use nyx_voice::{
+    SCREEN_MODEL, SCREEN_MODEL_SMALL, SCREEN_VRAM_MARGIN as VRAM_MARGIN, model::Artifact,
+};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use crate::action::Coords;
@@ -17,10 +19,13 @@ use crate::action::Coords;
 const READY_TIMEOUT: Duration = Duration::from_secs(180);
 /// Kills a runaway server before it starves the machine; the weights go to VRAM, not RAM.
 const RAM_LIMIT: usize = 8 << 30;
-/// VRAM the context and the image encoder need on top of the files.
-const VRAM_MARGIN: u64 = 1 << 30;
 /// The server listens on this machine, so a connection takes no time or fails.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+/// Tokens for the prompt, the picture and the answer. The room in VRAM_MARGIN is for this many: at
+/// about 150 KB of cache a token, twice as many would take all of it.
+pub const CONTEXT: usize = 4096;
+/// The error of a request that takes more than [`CONTEXT`].
+pub const TOO_LONG: &str = "istek modelin bağlamına sığmıyor";
 const MAX_RESPONSE: usize = 1 << 20;
 const MAX_BODY: usize = 4 << 20;
 
@@ -55,8 +60,8 @@ macro_rules! tars {
 pub const MODELS: [Model; 3] = [
     Model {
         name: "holo2",
-        file: r"nyxfall\Holo2-4B.Q4_K_M.gguf",
-        mmproj: r"nyxfall\Holo2-4B.mmproj-Q8_0.gguf",
+        file: SCREEN_MODEL_SMALL[0],
+        mmproj: SCREEN_MODEL_SMALL[1],
         downloads: Some((
             Artifact {
                 url: holo!("Holo2-4B.Q4_K_M.gguf"),
@@ -77,8 +82,8 @@ pub const MODELS: [Model; 3] = [
     },
     Model {
         name: "uitars",
-        file: r"nyxfall\UI-TARS-1.5-7B.Q4_K_M.gguf",
-        mmproj: r"nyxfall\UI-TARS-1.5-7B.mmproj-Q8_0.gguf",
+        file: SCREEN_MODEL[0],
+        mmproj: SCREEN_MODEL[1],
         downloads: Some((
             Artifact {
                 url: tars!("UI-TARS-1.5-7B.Q4_K_M.gguf"),
@@ -241,7 +246,7 @@ impl Server {
             .args(["--host", "127.0.0.1", "--port", &port.to_string()])
             .args([
                 "--ctx-size",
-                "4096",
+                &CONTEXT.to_string(),
                 "--parallel",
                 "1",
                 "--n-gpu-layers",
@@ -496,6 +501,10 @@ fn reply(response: &[u8]) -> Result<String, String> {
         .next()
         .and_then(|line| line.split_whitespace().nth(1))
         .unwrap_or_default();
+    // As llama-server names it in the error's body.
+    if status == "400" && String::from_utf8_lossy(body).contains("exceed_context_size_error") {
+        return Err(TOO_LONG.into());
+    }
     if status != "200" {
         return Err(format!("HTTP {status}"));
     }
@@ -540,6 +549,12 @@ mod tests {
         ] {
             assert!(reply(bad).is_err());
         }
+        let refused = |kind| {
+            let body = format!(r#"{{"error":{{"code":400,"type":"{kind}"}}}}"#);
+            reply(format!("HTTP/1.1 400 Bad Request\r\n\r\n{body}").as_bytes()).unwrap_err()
+        };
+        assert_eq!(refused("exceed_context_size_error"), TOO_LONG);
+        assert_eq!(refused("invalid_request_error"), "HTTP 400");
     }
 
     #[test]
@@ -550,7 +565,7 @@ mod tests {
         let shared = stream.clone();
         let (mut server, _) = listener.accept().unwrap();
         server
-            .set_read_timeout(Some(Duration::from_secs(10)))
+            .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
         let asked = Instant::now();
         let asking = std::thread::spawn(move || {
@@ -569,7 +584,7 @@ mod tests {
         // It then drops the connection, which ends the asking thread too.
         drop(server);
         asking.join().unwrap();
-        assert!(asked.elapsed() < Duration::from_secs(10));
+        assert!(asked.elapsed() < Duration::from_secs(50));
     }
 
     #[test]

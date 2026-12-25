@@ -1,0 +1,493 @@
+// The island's small extras: the activity pill, the privacy dots, the weather scene and the list
+// of loaded models. Their data is handed in, so this file knows nothing of the Island global.
+
+// A share as a ring, or a turning arc while nothing tells how far it is.
+export component ProgressRing inherits Path {
+    in property <float> share: -1;
+    in property <int> tick;
+    in property <color> ink: #EDEDED;
+    property <float> from: root.share >= 0 ? 0 : mod(root.tick * 0.06, 1);
+    property <float> sweep: root.share >= 0 ? clamp(root.share, 0.001, 0.999) : 0.25;
+    width: 14px;
+    height: 14px;
+    viewbox-width: 20;
+    viewbox-height: 20;
+    fill: transparent;
+    stroke: root.ink;
+    stroke-width: 2px;
+    stroke-line-cap: round;
+    commands: "M \{10 + 8 * sin(root.from * 360deg)} \{10 - 8 * cos(root.from * 360deg)} A 8 8 0 \{root.sweep > 0.5 ? 1 : 0} 1 \{10 + 8 * sin((root.from + root.sweep) * 360deg)} \{10 - 8 * cos((root.from + root.sweep) * 360deg)}";
+}
+
+// A microphone's orange and a camera's green dot.
+export component PrivacyDots inherits Rectangle {
+    in property <bool> microphone;
+    in property <bool> camera;
+    width: 14px;
+    height: 5px;
+    if root.microphone: Rectangle {
+        x: 0;
+        width: 5px;
+        height: 5px;
+        border-radius: 2.5px;
+        background: #FB923C;
+        accessible-role: text;
+        accessible-label: "Mikrofon kullanımda";
+    }
+    if root.camera: Rectangle {
+        x: 8px;
+        width: 5px;
+        height: 5px;
+        border-radius: 2.5px;
+        background: #4ADE80;
+        accessible-role: text;
+        accessible-label: "Kamera kullanımda";
+    }
+}
+
+// The sky outside, drawn quietly: 0 clear, 1 cloudy, 2 fog, 3 rain, 4 snow, 5 storm.
+export component WeatherScene inherits Rectangle {
+    in property <int> sky: -1;
+    in property <int> tick;
+    clip: true;
+    accessible-role: none;
+    if root.sky == 0: Path {
+        x: root.width - 30px;
+        y: 2px;
+        width: 24px;
+        height: 24px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: #EAB30880;
+        stroke-width: 1.5px;
+        commands: "M12 8 A4 4 0 1 1 11.99 8 M12 2v3 M12 19v3 M2 12h3 M19 12h3 M5 5l2 2 M17 17l2 2 M5 19l2-2 M17 7l2-2";
+    }
+    if root.sky == 1 || root.sky >= 3: Rectangle {
+        for cloud[i] in [{ y: 4px, w: 30px, speed: 0.6 }, { y: 14px, w: 22px, speed: 0.35 }]: Rectangle {
+            x: mod(root.tick * cloud.speed + i * 60, (root.width + cloud.w) / 1px) * 1px - cloud.w;
+            y: cloud.y;
+            width: cloud.w;
+            height: 9px;
+            border-radius: 4.5px;
+            background: #FFFFFF1C;
+        }
+    }
+    if root.sky == 2: Rectangle {
+        for i in 4: Rectangle {
+            x: 10px + 8px * sin(root.tick * 4deg + i * 90deg);
+            y: 8px + i * 14px;
+            width: root.width - 30px;
+            height: 2px;
+            background: #FFFFFF1A;
+        }
+    }
+    if root.sky == 3 || root.sky == 5: Rectangle {
+        for i in 10: Rectangle {
+            x: mod(i * 37, 100) / 100 * root.width;
+            y: mod(root.tick * 5 + i * 23, root.height / 1px) * 1px;
+            width: 1px;
+            height: 6px;
+            background: #60A5FA70;
+        }
+    }
+    if root.sky == 4: Rectangle {
+        for i in 10: Rectangle {
+            x: mod(i * 37, 100) / 100 * root.width + 3px * sin(root.tick * 8deg + i * 50deg);
+            y: mod(root.tick * 1.4 + i * 23, root.height / 1px) * 1px;
+            width: 2px;
+            height: 2px;
+            border-radius: 1px;
+            background: #FFFFFF70;
+        }
+    }
+    if root.sky == 5 && mod(root.tick, 40) < 2: Path {
+        x: 14px;
+        y: 10px;
+        width: 16px;
+        height: 24px;
+        viewbox-width: 16;
+        viewbox-height: 24;
+        fill: #EAB308A0;
+        commands: "M9 0 2 13h5l-2 11 9-15H9z";
+    }
+}
+
+export struct ModelRow {
+    name: string,
+    // "1,2 GB · VRAM 800 MB"
+    memory: string,
+}
+
+// The models in memory, in the panel's lower band.
+export component ModelList inherits Rectangle {
+    in property <[ModelRow]> models;
+    callback unload();
+    width: 800px;
+    height: 60px;
+    if root.models.length == 0: Text {
+        x: 0;
+        y: 20px;
+        text: "Bellekte model yok";
+        color: #8B8B93;
+        font-size: 11px;
+    }
+    for model[i] in root.models: Rectangle {
+        x: Math.mod(i, 3) * 230px;
+        y: floor(i / 3) * 28px;
+        width: 220px;
+        height: 28px;
+        accessible-role: text;
+        accessible-label: model.name + " " + model.memory;
+        Text {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            text: model.name;
+            color: #EDEDED;
+            font-size: 11px;
+            font-weight: 500;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Text {
+            x: 0;
+            y: 13px;
+            text: model.memory;
+            color: #8B8B93;
+            font-size: 10px;
+            accessible-role: none;
+        }
+    }
+    if root.models.length > 0: Rectangle {
+        x: 700px;
+        y: 12px;
+        width: 100px;
+        height: 26px;
+        border-radius: 8px;
+        background: touch.pressed ? #FFFFFF24 : touch.has-hover ? #FFFFFF1A : #FFFFFF0F;
+        accessible-role: button;
+        accessible-label: "Modelleri boşalt";
+        accessible-action-default => { root.unload(); }
+        Text {
+            text: "Boşalt";
+            color: #EDEDED;
+            font-size: 11px;
+            font-weight: 600;
+            accessible-role: none;
+        }
+        touch := TouchArea {
+            clicked => { root.unload(); }
+        }
+    }
+}
+
+export struct LyricWord {
+    text: string,
+    // Already sung, so it is lit.
+    sung: bool,
+}
+
+export struct Choice {
+    name: string,
+    picked: bool,
+}
+
+component ChoiceList inherits Rectangle {
+    in property <string> title;
+    in property <[Choice]> choices;
+    callback pick(int);
+    width: 150px;
+    Text {
+        x: 0;
+        y: 0;
+        text: root.title;
+        color: #8B8B93;
+        font-size: 10px;
+        font-weight: 500;
+    }
+    Flickable {
+        x: 0;
+        y: 14px;
+        width: root.width;
+        height: 52px;
+        content-height: max(self.height, root.choices.length * 17px);
+        for choice[i] in root.choices: Rectangle {
+            x: 0;
+            y: i * 17px;
+            width: root.width;
+            height: 16px;
+            border-radius: 4px;
+            background: choice.picked ? #FFFFFF1A : touch.has-hover ? #FFFFFF0F : transparent;
+            accessible-role: button;
+            accessible-label: choice.name + (choice.picked ? ", seçili" : "");
+            accessible-action-default => { root.pick(i); }
+            Text {
+                x: 4px;
+                width: parent.width - 8px;
+                text: choice.name;
+                color: #EDEDED;
+                font-size: 10px;
+                overflow: elide;
+                accessible-role: none;
+            }
+            touch := TouchArea {
+                clicked => { root.pick(i); }
+            }
+        }
+    }
+}
+
+component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> lit;
+    callback clicked();
+    width: 52px;
+    height: 18px;
+    border-radius: 9px;
+    background: root.lit ? #FFFFFF24 : touch.has-hover ? #FFFFFF1A : #FFFFFF0F;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Text {
+        text: root.label;
+        color: #EDEDED;
+        font-size: 10px;
+        accessible-role: none;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// The song's words on the left, the players and the output devices on the right.
+export component MediaBand inherits Rectangle {
+    in property <bool> on;
+    in property <bool> translating;
+    in property <[LyricWord]> words;
+    // A line with no words of its own, or why there are none.
+    in property <string> line;
+    in property <string> next;
+    in property <string> roman;
+    in property <string> translation;
+    in property <color> accent;
+    in property <[Choice]> players;
+    in property <[Choice]> outputs;
+    callback set-on(bool);
+    callback translate();
+    callback pick-player(int);
+    callback pick-output(int);
+    width: 800px;
+    height: 66px;
+    if !root.on: Rectangle {
+        x: 0;
+        width: 460px;
+        Text {
+            x: 0;
+            y: 2px;
+            width: 450px;
+            text: "Şarkı sözleri kapalı. Açınca çalan şarkının adı ve sanatçısı lrclib.net'e gönderilir.";
+            color: #8B8B93;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+        Chip {
+            x: 0;
+            y: 40px;
+            label: "Aç";
+            clicked => { root.set-on(true); }
+        }
+    }
+    if root.on: Rectangle {
+        x: 0;
+        width: 400px;
+        clip: true;
+        HorizontalLayout {
+            x: 0;
+            y: 0;
+            height: 18px;
+            alignment: start;
+            spacing: 4px;
+            for word in root.words: Text {
+                text: word.text;
+                color: word.sung ? root.accent : #EDEDED;
+                font-size: 13px;
+                font-weight: 600;
+            }
+        }
+        Text {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: 18px;
+            text: root.line;
+            color: #EDEDED;
+            font-size: 12px;
+            overflow: elide;
+        }
+        for row[i] in [root.roman, root.translation, root.next]: Text {
+            x: 0;
+            y: 18px + i * 16px;
+            width: parent.width;
+            height: 15px;
+            text: row;
+            color: i == 2 ? #8B8B93 : #C9C9D0;
+            font-size: 11px;
+            overflow: elide;
+        }
+    }
+    if root.on: Chip {
+        x: 408px;
+        y: 2px;
+        label: "Çevir";
+        lit: root.translating;
+        clicked => { root.translate(); }
+    }
+    if root.on: Chip {
+        x: 408px;
+        y: 24px;
+        label: "Kapat";
+        clicked => { root.set-on(false); }
+    }
+    ChoiceList {
+        x: 478px;
+        title: "Oynatıcı";
+        choices: root.players;
+        pick(i) => { root.pick-player(i); }
+    }
+    ChoiceList {
+        x: 646px;
+        title: "Ses çıkışı";
+        choices: root.outputs;
+        pick(i) => { root.pick-output(i); }
+    }
+}
+
+component Wide inherits Rectangle {
+    in property <string> label;
+    in property <bool> lit;
+    callback clicked();
+    height: 22px;
+    border-radius: 8px;
+    background: root.lit ? #FFFFFF2E : touch.has-hover ? #FFFFFF1A : #FFFFFF0F;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Text {
+        width: parent.width - 6px;
+        horizontal-alignment: center;
+        text: root.label;
+        color: #EDEDED;
+        font-size: 10px;
+        overflow: elide;
+        accessible-role: none;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// The file shelf, what can be done with files, and the screen's tools. A drag over the island
+// shows the zones; `zones` then names them in equal columns across the band.
+export component ShareBand inherits Rectangle {
+    in property <bool> dragging;
+    in property <[string]> zones;
+    in property <[string]> files;
+    // The buttons under the status line: what may be done with the shelf or with what was found.
+    in property <[string]> actions;
+    in property <[Choice]> peers;
+    in property <string> status;
+    in property <bool> send-on;
+    callback act(int);
+    callback remove(int);
+    callback pick-peer(int);
+    callback find-text();
+    callback read-qr();
+    callback set-send(bool);
+    width: 800px;
+    height: 70px;
+    if root.dragging: Rectangle {
+        for zone[i] in root.zones: Rectangle {
+            x: i * (800px / root.zones.length) + 3px;
+            y: 2px;
+            width: 800px / root.zones.length - 6px;
+            height: 62px;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: #FFFFFF2E;
+            background: #FFFFFF0A;
+            Text {
+                text: zone;
+                color: #EDEDED;
+                font-size: 12px;
+                font-weight: 600;
+            }
+        }
+    }
+    if !root.dragging: Rectangle {
+        for file[i] in root.files: Wide {
+            x: Math.mod(i, 5) * 118px;
+            y: floor(i / 5) * 24px;
+            width: 112px;
+            label: file + "  ×";
+            clicked => { root.remove(i); }
+        }
+        if root.files.length == 0 && root.peers.length == 0: Text {
+            x: 0;
+            y: 4px;
+            text: "Raf boş. Dosyaları adanın üstüne sürükle.";
+            color: #8B8B93;
+            font-size: 11px;
+        }
+        if root.peers.length > 0: Rectangle {
+            x: 0;
+            width: 590px;
+            height: 46px;
+            background: #0E0E11;
+            for peer[i] in root.peers: Wide {
+                x: Math.mod(i, 4) * 147px;
+                y: floor(i / 4) * 24px;
+                width: 141px;
+                label: peer.name;
+                lit: peer.picked;
+                clicked => { root.pick-peer(i); }
+            }
+        }
+        Wide {
+            x: 600px;
+            width: 62px;
+            label: "Yazı bul";
+            clicked => { root.find-text(); }
+        }
+        Wide {
+            x: 668px;
+            width: 56px;
+            label: "QR oku";
+            clicked => { root.read-qr(); }
+        }
+        Wide {
+            x: 730px;
+            width: 70px;
+            label: root.send-on ? "Gönderme açık" : "Gönderme kapalı";
+            lit: root.send-on;
+            clicked => { root.set-send(!root.send-on); }
+        }
+        Text {
+            x: 600px;
+            y: 26px;
+            width: 200px;
+            height: 44px;
+            text: root.status;
+            color: #C9C9D0;
+            font-size: 10px;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+        for action[i] in root.actions: Wide {
+            x: i * 98px;
+            y: 48px;
+            width: 92px;
+            label: action;
+            clicked => { root.act(i); }
+        }
+    }
+}
