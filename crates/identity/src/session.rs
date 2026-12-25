@@ -8,7 +8,7 @@ pub const OWNER_GRACE: u64 = 5 * 60_000;
 const FREE_TRIES: u32 = 3;
 const FIRST_WAIT: u64 = 30_000;
 pub const MAX_WAIT: u64 = 5 * 60_000;
-/// How long a typed code stands in for an unclear voice.
+/// How long a typed code opens the harmless commands for a voice that is not clearly the owner's.
 pub const CODE_COVERS: u64 = 2 * 60_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -89,9 +89,8 @@ impl Session {
         }
         let typed = self.code_until.is_some_and(|until| now < until);
         match verdict {
-            Verdict::Unsure if typed => Admit::Owner { greet: false },
-            // Too little like the owner's to open more, code or not.
-            Verdict::Unknown if typed => Admit::Grace,
+            // Only the owner's own voice opens more, code or not.
+            Verdict::Unsure | Verdict::Unknown if typed => Admit::Grace,
             Verdict::Unsure if self.owner(now) => Admit::Grace,
             Verdict::Unsure | Verdict::Unknown => {
                 self.pending = Some(Level::Guest);
@@ -191,13 +190,14 @@ mod tests {
     }
 
     #[test]
-    fn a_typed_code_covers_an_unclear_voice_but_opens_nothing_more_for_an_unknown_one() {
+    fn a_typed_code_opens_only_the_harmless_for_an_unclear_or_unknown_voice() {
         let mut s = Session::default();
         assert_eq!(s.heard(Verdict::Unknown, false, 0), Admit::AskCode);
         s.code(true, 10);
-        let full = Admit::Owner { greet: false };
         assert_eq!(s.heard(Verdict::Unknown, false, 11), Admit::Grace);
-        assert_eq!(s.heard(Verdict::Unsure, false, 12), full);
+        assert_eq!(s.heard(Verdict::Unsure, false, 12), Admit::Grace);
+        let full = Admit::Owner { greet: false };
+        assert_eq!(s.heard(Verdict::Owner, false, 13), full);
         let later = 10 + CODE_COVERS;
         assert_eq!(s.heard(Verdict::Unsure, false, later), Admit::Grace);
         assert_eq!(s.heard(Verdict::Unknown, false, later), Admit::AskCode);
