@@ -1385,6 +1385,23 @@ mod tests {
         }
     }
 
+    /// As `look`, a few times again while the search's own seconds ran out, as they do on a busy
+    /// PC: it then tells the files or the repository as unseen.
+    fn look(dir: &Path, git: &Git) -> Result<State, String> {
+        for _ in 0..4 {
+            let began = Instant::now();
+            let told = super::look(dir, git);
+            let doubtful = match &told {
+                Ok(state) => state.unseen.is_some(),
+                Err(why) => why == SLOW,
+            };
+            if !doubtful || began.elapsed() < SEARCH {
+                return told;
+            }
+        }
+        super::look(dir, git)
+    }
+
     /// Git as the user runs it, with nothing switched off.
     fn plain(dir: &Path, args: &[&str]) -> bool {
         Command::new(git().program)
@@ -1952,7 +1969,8 @@ mod tests {
         {
             let made = Command::new("cmd")
                 .args(["/c", "mklink", "/J"])
-                .args([at, to])
+                // To `cmd` a `/` begins a switch.
+                .args([at, to].map(|path| path.components().collect::<PathBuf>()))
                 .stdout(Stdio::null())
                 .status();
             assert!(made.unwrap().success());
@@ -2186,15 +2204,16 @@ mod tests {
         let calls = std::cell::Cell::new(0);
         let slowly = |command: &mut Command| {
             calls.set(calls.get() + 1);
-            thread::sleep(Duration::from_millis(400));
+            // Long beside what Git itself takes on a busy PC.
+            thread::sleep(Duration::from_secs(2));
             start(command)
         };
         let late = Git {
             start: &slowly,
-            limit: limit(1),
+            limit: limit(5),
             ..git()
         };
-        assert_eq!(look(&dir, &late), Err(SLOW.into()));
+        assert_eq!(super::look(&dir, &late), Err(SLOW.into()));
         assert!((2..=3).contains(&calls.get()), "{}", calls.get());
 
         // Nobody waits any more after the first call.
