@@ -3,8 +3,8 @@
 //!
 //! Windows keeps a program's volume beyond its end, so one left low would stay low. What is lowered
 //! is therefore first written to `ducked.json` beside the choices and leaves it only once it is
-//! back: a crash, or a program closed meanwhile, is made good at the next start or listen. Only what
-//! is still as low as Nyx set it goes back, as the user may have moved it.
+//! back: a crash, or a program closed meanwhile, is made good at the next start or listen, or within
+//! [`LONGEST`]. Only what is still as low as Nyx set it goes back, as the user may have moved it.
 
 use std::{
     cell::{Cell, RefCell},
@@ -34,7 +34,8 @@ const STEP: Duration = Duration::from_millis(25);
 const NEAR: f32 = 0.004;
 /// Quieter than this there is nothing to lower.
 const SILENT: f32 = 0.02;
-/// Longer than any listen: one whose end never came is over.
+/// Longer than any listen: one whose end never came is over. What could not be brought back is
+/// tried again as often.
 const LONGEST: Duration = Duration::from_secs(30);
 /// How long the end of Nyx, or an order for a program's volume, waits for the levels to be back.
 const SETTLE: Duration = Duration::from_secs(1);
@@ -209,13 +210,15 @@ impl<S: Sessions> Ducker<S> {
                 |level: Option<f32>| level.is_some_and(|l| !matches!(one.step(l), Some(1..)));
             now.peek().is_some() && now.all(raised)
         };
-        let left = self.lowered.iter().enumerate();
-        self.lowered = left
+        let left: Vec<_> = (self.lowered.iter().enumerate())
             .filter(|(i, one)| !back(*i, one))
             .map(|(_, one)| one.clone())
             .collect();
-        // Left behind, it brings nothing back that is not still low.
-        let _ = self.save();
+        if left.len() < self.lowered.len() {
+            self.lowered = left;
+            // Left behind, it brings nothing back that is not still low.
+            let _ = self.save();
+        }
     }
 
     /// Takes each of `sessions` step by step down, or `up`, as long as it is where Nyx put it.
@@ -329,7 +332,8 @@ fn begin() {
 fn serve<S: Sessions>(inbox: &Receiver<Job>, mut ducker: Ducker<S>, longest: Duration) {
     ducker.restore();
     loop {
-        let job = if ducker.down {
+        // What is still low waits for its program or the audio to be back; without it nothing looks.
+        let job = if ducker.down || !ducker.lowered.is_empty() {
             match inbox.recv_timeout(longest) {
                 Err(RecvTimeoutError::Timeout) => {
                     ducker.raise();
@@ -388,6 +392,11 @@ pub fn stop() {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    };
+
     use super::*;
     use crate::sessions::tests::{Fake, plays};
 
@@ -704,6 +713,48 @@ pub(crate) mod tests {
         let jobs = vec![listen(), Job::Settle(done), listen()];
         assert_eq!(served("settle", long, jobs).len(), 4 * STEPS);
         assert_eq!(settled.try_recv(), Ok(()));
+    }
+
+    #[test]
+    fn what_could_not_be_brought_back_is_tried_again_without_a_listen() {
+        struct Later(Fake, Arc<AtomicU32>);
+        impl Sessions for Later {
+            fn list(&mut self) -> Result<Vec<Session>, String> {
+                let looks = self.1.fetch_add(1, Ordering::SeqCst) + 1;
+                self.0.broken = (2..5).contains(&looks);
+                self.0.list()
+            }
+            fn callers(&mut self) -> Vec<String> {
+                self.0.callers()
+            }
+            fn level(&self, id: &str) -> Option<f32> {
+                self.0.level(id)
+            }
+            fn set(&mut self, id: &str, to: Option<f32>, mute: Option<bool>) -> Result<(), String> {
+                self.0.set(id, to, mute)
+            }
+        }
+        let folder = Folder::new("later");
+        let file = folder.file();
+        let looks = Arc::new(AtomicU32::new(0));
+        let looked = looks.clone();
+        let (tx, rx) = channel();
+        let jobs = thread::spawn(move || {
+            tx.send(Job::Listen(true)).unwrap();
+            tx.send(Job::Listen(false)).unwrap();
+            // The end of the thread tries once more, so it must be back before.
+            for _ in 0..100 {
+                thread::sleep(Duration::from_millis(20));
+                if looked.load(Ordering::SeqCst) >= 5 && !file.exists() {
+                    return true;
+                }
+            }
+            false
+        });
+        let audio = Later(Fake::of(vec![plays("a", "vlc", 100)]), looks);
+        let ducker = Ducker::new(audio, folder.file(), |_| {});
+        serve(&rx, ducker, Duration::from_millis(20));
+        assert!(jobs.join().unwrap(), "nothing came back by itself");
     }
 
     #[test]
