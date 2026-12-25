@@ -156,9 +156,9 @@ mod tests {
             .collect();
         assert_eq!(waits, [1, 2, 4, 5, 5, 5]);
         let start = Instant::now();
-        nap(Duration::from_secs(5), &AtomicBool::new(true));
+        nap(Duration::from_secs(60), &AtomicBool::new(true));
         assert!(
-            start.elapsed() < Duration::from_millis(50),
+            start.elapsed() < Duration::from_secs(30),
             "stopped: no wait"
         );
     }

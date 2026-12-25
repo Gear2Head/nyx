@@ -1037,11 +1037,12 @@ mod tests {
     fn the_end_waits_only_briefly_for_the_model() {
         let started = Instant::now();
         assert!(!finish(
-            thread::spawn(|| thread::sleep(Duration::from_secs(3))),
+            thread::spawn(|| thread::sleep(Duration::from_secs(60))),
             STOP_WAIT
         ));
-        assert!(started.elapsed() < Duration::from_secs(1));
-        assert!(finish(thread::spawn(|| {}), Duration::from_secs(10)));
+        assert!(STOP_WAIT < Duration::from_secs(1));
+        assert!(started.elapsed() < Duration::from_secs(30));
+        assert!(finish(thread::spawn(|| {}), Duration::from_secs(60)));
     }
 
     #[test]

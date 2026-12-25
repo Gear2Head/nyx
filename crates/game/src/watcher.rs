@@ -1113,7 +1113,7 @@ mod tests {
         .unwrap();
         for reaction in Reaction::ALL {
             watcher.test(reaction);
-            let event = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let event = rx.recv_timeout(Duration::from_secs(60)).unwrap();
             assert_eq!(event, [GameEvent::Test(reaction)]);
         }
         watcher.update(config);

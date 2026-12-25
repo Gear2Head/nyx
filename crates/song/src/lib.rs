@@ -338,7 +338,7 @@ mod tests {
         let (sent, asked) = mpsc::channel();
         let slow = move || {
             sent.send(()).unwrap();
-            thread::sleep(Duration::from_secs(5));
+            thread::sleep(ANSWER_LIMIT);
             Ok(None)
         };
         let started = Instant::now();
@@ -348,7 +348,7 @@ mod tests {
             stop.store(true, Relaxed);
             assert_eq!(result.join().unwrap(), Err(Error::Cancelled));
         });
-        assert!(started.elapsed() < Duration::from_secs(4));
+        assert!(started.elapsed() < ANSWER_LIMIT / 2);
         assert_eq!(answer(&GO, || Ok(Some(song()))), Ok(Some(song())));
     }
 
