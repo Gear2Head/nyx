@@ -18,6 +18,7 @@ const HELD: &str = "Ctrl, Alt, Shift ya da Windows tuşu basılı kaldı; bırak
 const KEEP: &str = "Panondakini bozmadan seçileni alamıyorum; önce başka bir şey kopyala.";
 const BUSY: &str = "Pano başka bir programda açık, yeniden dene.";
 const PRIVATE: &str = "Bu program seçili metni gizli tutuyor, almadım.";
+const LOST: &str = "Seçileni alamadım ve panondaki eski içeriği geri koyamadım.";
 
 /// What Ctrl+C brought.
 #[derive(Debug, PartialEq)]
@@ -100,10 +101,13 @@ fn copy<D: Desk>(desk: &mut D) -> Result<Taken, &'static str> {
         |(read, number)| (Ok(read), number),
     );
     let restored = desk.restore(kept, number);
-    let text = match read? {
-        Copied::Text(text) => Some(text).filter(|text| !text.trim().is_empty()),
-        Copied::Nothing => None,
-        Copied::Private => return Err(PRIVATE),
+    let text = match read {
+        Ok(Copied::Text(text)) => Some(text).filter(|text| !text.trim().is_empty()),
+        Ok(Copied::Nothing) => None,
+        // The selection may be all that is on the clipboard now.
+        _ if !restored => return Err(LOST),
+        Ok(Copied::Private) => return Err(PRIVATE),
+        Err(why) => return Err(why),
     };
     Ok(Taken { text, restored })
 }
@@ -170,6 +174,8 @@ mod tests {
         looks: u32,
         /// The front window changes while the clipboard is kept.
         leaves: bool,
+        /// What was kept cannot be put back.
+        stuck: bool,
     }
 
     fn old() -> Copied {
@@ -190,6 +196,7 @@ mod tests {
             other: None,
             looks: 0,
             leaves: false,
+            stuck: false,
         }
     }
 
@@ -224,6 +231,9 @@ mod tests {
             read
         }
         fn restore(&mut self, kept: Copied, number: u32) -> bool {
+            if self.stuck {
+                return false;
+            }
             if self.number == number {
                 self.board = kept;
                 self.number += 1;
@@ -311,5 +321,18 @@ mod tests {
         desk.opens = false;
         assert_eq!(copy(&mut desk), Err(BUSY));
         assert_eq!(desk.board, old());
+    }
+
+    #[test]
+    fn a_clipboard_that_did_not_come_back_is_told_also_without_a_text() {
+        let mut desk = fake(Some(Copied::Private));
+        desk.stuck = true;
+        assert_eq!(copy(&mut desk), Err(LOST));
+        let mut desk = fake(text("seçili"));
+        (desk.stuck, desk.opens) = (true, false);
+        assert_eq!(copy(&mut desk), Err(LOST));
+        let mut desk = fake(text("seçili"));
+        desk.stuck = true;
+        assert!(!copy(&mut desk).unwrap().restored);
     }
 }
