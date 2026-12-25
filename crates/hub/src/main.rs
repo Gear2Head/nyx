@@ -115,7 +115,10 @@ fn run(options: &Options) -> Result<(), String> {
     })
     .map_err(|e| format!("Bildirim alanı simgesi eklenemedi: {e}"))?;
     let prefs = HubPrefs::path(&source);
+    // Before the light makes its own file there.
+    let used = source.file().exists();
     shell::start_light(source, LANTERN)?;
+    settings::first_start(&prefs, used);
     island::start(prefs.clone());
     usage::start(&prefs);
     speech::start(prefs.clone());

@@ -580,6 +580,13 @@ pub fn voice_changed() {
     }
 }
 
+/// The routines changed outside the settings page, which shows them if the window is open.
+pub fn routines_changed() {
+    if let Some(window) = window() {
+        show_routines(&window.global::<Hub>(), "");
+    }
+}
+
 /// Kübra's settings or log changed; the Sistem page shows them if the window is open.
 pub fn kubra_changed() {
     if let Some(window) = window() {
@@ -995,6 +1002,59 @@ mod tests {
         let _ = std::fs::remove_dir_all(&lantern);
         assert!(refused.unwrap_err().contains("--settings"));
         assert!(!nyx.exists(), "refused before the copy");
+    }
+
+    /// What is half typed in the welcome goes nowhere until Enter or "Gönder", and the pages behind
+    /// it cannot be reached with Tab.
+    #[test]
+    fn the_welcome_takes_only_what_is_sent_to_it() {
+        use slint::platform::{Key, WindowEvent};
+
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Offscreen(screen.clone()))).unwrap();
+        let window = AppWindow::new().unwrap();
+        let welcome = window.global::<Welcome>();
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let answers = sent.clone();
+        welcome.on_answer(move |text| {
+            answers.borrow_mut().push(text.to_string());
+            true
+        });
+        let pages = Rc::new(std::cell::Cell::new(0));
+        let changed = pages.clone();
+        window
+            .global::<Hub>()
+            .on_page_changed(move || changed.set(changed.get() + 1));
+        welcome.set_open(true);
+        window.show().unwrap();
+        screen.set_size(slint::PhysicalSize::new(1240, 720));
+        slint::platform::update_timers_and_animations();
+        let press = |text: slint::SharedString| {
+            let window = window.window();
+            window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            window.dispatch_event(WindowEvent::KeyReleased { text });
+        };
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        press("a".into());
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(false));
+        assert!(sent.borrow().is_empty(), "another window came in front");
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        press(Key::Tab.into());
+        assert!(sent.borrow().is_empty(), "the keyboard moved on");
+        press(" ".into());
+        assert_eq!(sent.take(), ["a"], "\"Gönder\" sends it");
+        for _ in 0..12 {
+            press(Key::Tab.into());
+            press(" ".into());
+        }
+        assert_eq!(pages.get(), 0);
+        window.hide().unwrap();
     }
 
     /// Runs on the fake light, with a Lantern that quits while the window is closed.

@@ -163,8 +163,8 @@ fn offers(tags: &[Tag], tag: &str) -> bool {
     tags.iter().any(|(id, ..)| *id == tag)
 }
 
-/// The most characters of one line about the user.
-const MAX_PROFILE_LINE: usize = 160;
+/// The most characters of one line about the user: all of what the memory keeps in one.
+const MAX_PROFILE_LINE: usize = 300;
 
 /// The system message.
 fn prompt(address: &str, tags: &[Tag], profile: &[String]) -> String {

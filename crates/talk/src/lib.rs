@@ -892,6 +892,7 @@ demek için. Öbürü kapattım demek için.";
             system: &long,
             notes: &notes,
         };
+        rig.talk.set_profile(vec!["istek ".repeat(100); 5]);
         let mut body = String::new();
         let text = "Bak şimdi ".repeat(500);
         rig.talk
