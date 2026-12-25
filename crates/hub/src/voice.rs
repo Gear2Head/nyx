@@ -1678,6 +1678,7 @@ pub(crate) fn mic_or_answer() {
 fn cut_off() {
     song::cancel();
     talk::cancel();
+    crate::marks::cancel();
     crate::speech::stop();
     with(|s| {
         if s.cut.len() == MAX_CUT {
@@ -1897,6 +1898,8 @@ pub(crate) fn errands(text: &str) -> bool {
         || crate::loud::asked(text)
         || selected::asked(text)
         || crate::exam::asked(text)
+        || crate::marks::asked(text)
+        || crate::breaks::asked(text)
         || crate::lychnos::wanted(text).is_some()
         || why::asked(text)
 }
@@ -1918,7 +1921,22 @@ fn errand(text: &str) -> bool {
         }
         return true;
     }
-    let Some(answer) = crate::twins::heard(text).or_else(|| crate::saves::heard(text)) else {
+    if let Some(wish) = crate::marks::wish(text) {
+        outdate();
+        let ticket = with(|s| s.ticket);
+        show(NyxState::Thinking, "Pencereye bakıyorum…", false);
+        crate::marks::run(wish, move |result| {
+            // A newer sentence is on the island by now.
+            if with(|s| s.ticket) == ticket {
+                ended(ticket, result);
+            }
+        });
+        return true;
+    }
+    let Some(answer) = crate::twins::heard(text)
+        .or_else(|| crate::saves::heard(text))
+        .or_else(|| crate::breaks::heard(text))
+    else {
         return false;
     };
     outdate();
@@ -3917,6 +3935,8 @@ fn follow_up(text: &str) {
     if (crate::extras::taken(text)
         || crate::loud::asked(text)
         || crate::exam::asked(text)
+        || crate::marks::asked(text)
+        || crate::breaks::asked(text)
         || crate::lychnos::wanted(text).is_some())
         && !with(|s| s.typed)
     {
@@ -4530,6 +4550,7 @@ pub fn mic() {
         Click::Unavailable(why) => show(NyxState::Error, why, true),
         Click::Cancel => {
             why::or(why::Why::Stopped);
+            crate::marks::cancel();
             show(NyxState::Idle, "", false);
         }
         Click::Listen => {}
@@ -7527,6 +7548,10 @@ pub(crate) mod tests {
         "oyun kayıtlarımı yedekle",
         "kayıtları geri yükle",
         "sınav modu",
+        "numaraları göster",
+        "numaraları gizle",
+        "4'e tıkla",
+        "bana göster: kaydet düğmesi nerede?",
         "4321 numaralı süreci durdur",
         "hangi portlar kullanımda",
     ];

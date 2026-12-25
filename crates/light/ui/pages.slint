@@ -888,6 +888,20 @@ export component SettingsPage inherits Page {
         moved(v) => { Hub.alerts-per-day = round(v); }
         released => { Hub.set-alert-limits(Hub.quiet-from, Hub.quiet-to, Hub.alerts-per-day); }
     }
+    HorizontalLayout {
+        padding-top: 12px;
+        spacing: 12px;
+        Toggle { text: "Mola hatırlatıcısı"; checked: Hub.breaks; toggled(on) => { Hub.set-breaks(on, Hub.breaks-every); } }
+        if Hub.breaks: Choice {
+            label: "Mola aralığı";
+            options: ["30 dk", "45 dk", "60 dk", "90 dk"];
+            index: Hub.breaks-every;
+            selected(i) => { Hub.set-breaks(Hub.breaks, i); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "Bu kadar süre ara vermezsen adada sessizce yazar; 5 dakika dokunmazsan süre baştan başlar. Oyunda, tam ekranda, sınavda ve dinlerken bekler. \"molayı ertele\" dersen 10 dakika sonraya kalır."; }
+    if Hub.breaks-note != "": Body { text: Hub.breaks-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     Title { text: "Oyun kayıtları"; }
     Note { text: "\"oyun kayıtlarımı yedekle\" deyince kayıtları senin kurduğun Ludusavi yedekler; Nyx onu indirmez, kurmaz. Geri yükleme yalnızca Ludusavi'nin kendi penceresinden yapılır."; }
     HorizontalLayout {

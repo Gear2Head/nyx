@@ -95,6 +95,9 @@ pub struct HubPrefs {
     /// The last day with a warning and how many it had.
     #[serde(deserialize_with = "lenient")]
     pub alerted: Option<crate::watch::Count>,
+    /// The reminder of a break, and how often.
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub breaks: crate::breaks::Breaks,
     /// The user went through the welcome or put it off; until then it is offered. Only
     /// [`first_start`] says no: a file that does not tell is older than the welcome.
     pub welcomed: bool,
@@ -135,6 +138,7 @@ impl Default for HubPrefs {
             ludusavi: String::new(),
             alerts: crate::watch::Alerts::default(),
             alerted: None,
+            breaks: crate::breaks::Breaks::default(),
             welcomed: true,
             unread: None,
         }
