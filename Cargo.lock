@@ -3081,6 +3081,7 @@ dependencies = [
  "nyx-agent",
  "nyx-calc",
  "nyx-clip",
+ "nyx-handy",
  "nyx-http",
  "nyx-intent",
  "nyx-kubra",
@@ -3139,6 +3140,15 @@ dependencies = [
  "slint",
  "slint-build",
  "windows 0.101.0",
+]
+
+[[package]]
+name = "nyx-handy"
+version = "0.1.0"
+dependencies = [
+ "nyx-intent",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

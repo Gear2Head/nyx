@@ -199,6 +199,7 @@ fn step(piece: &str) -> Result<(Action, String), String> {
         || nyx_talk::translation(piece).is_some()
         || crate::watch::parse(piece).is_some()
         || crate::check::parse(piece).is_some()
+        || crate::extras::taken(piece)
         || agenda::parse(piece).is_some_and(|wish| wish.sure() || !does(piece))
     {
         return no("bu komut rutinde çalışmaz.");

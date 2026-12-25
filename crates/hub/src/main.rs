@@ -5,6 +5,7 @@
 
 mod agenda;
 mod bar;
+mod bluetooth;
 mod calc;
 mod check;
 mod cloud;
@@ -13,6 +14,7 @@ mod commands_log;
 mod dictation;
 mod document;
 mod extract;
+mod extras;
 mod gate;
 mod guess;
 mod hold;
@@ -24,8 +26,11 @@ mod nvidia;
 mod paths;
 mod plan;
 mod platform;
+mod rain;
 mod saves;
 mod screen;
+mod screenshot;
+mod screentime;
 mod settings;
 mod shell;
 mod site;
@@ -39,6 +44,7 @@ mod twins;
 mod voice;
 mod watch;
 mod weather;
+mod wifi;
 mod win;
 
 use std::path::PathBuf;
@@ -110,6 +116,8 @@ fn run(options: &Options) -> Result<(), String> {
     voice::start(prefs.clone());
     // Last, as it may have something to tell.
     saves::start(&prefs);
+    screentime::start(prefs.with_file_name("screentime.json"));
+    rain::start(prefs.clone());
     timer::restore(commands_log::now());
     check::run();
     if !options.tray {
@@ -125,6 +133,8 @@ fn run(options: &Options) -> Result<(), String> {
     voice::stop();
     twins::forget();
     saves::stop();
+    rain::stop();
+    screentime::stop();
     memory::stop();
     agenda::stop();
     speech::end();

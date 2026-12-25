@@ -31,6 +31,7 @@ use windows::Win32::{
 };
 
 pub use history::{MAX_ENTRIES, MAX_TEXT};
+pub use ocr::{Shot, capture};
 pub use prefs::DEFAULT_EXCLUDE;
 
 use history::History;
