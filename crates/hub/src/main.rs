@@ -10,6 +10,7 @@ mod check;
 mod cloud;
 mod command;
 mod commands_log;
+mod crash;
 mod dictation;
 mod document;
 mod extract;
@@ -139,6 +140,7 @@ fn run(options: &Options) -> Result<(), String> {
 fn main() {
     // A child that only reads one document is no second Nyx.
     extract::child(std::env::args_os().skip(1));
+    crash::watch();
     if !win::claim_single_instance() {
         tray::show_running_instance();
         return;
