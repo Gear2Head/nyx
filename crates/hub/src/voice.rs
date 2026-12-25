@@ -36,6 +36,7 @@ use crate::{
 };
 
 pub(crate) mod routines;
+pub(crate) mod small;
 pub(crate) mod song;
 
 /// How long an answer or a failure stays in the pill at least; a long one stays until it was read.
@@ -573,6 +574,7 @@ fn end_talk() {
 /// Deletes everything remembered; what the latest sentence still brings is not kept after it.
 pub fn forget_memory() {
     with(|s| s.wiped = Some(s.ticket));
+    small::forget();
     talk::forget();
     memory::forget_all();
 }
@@ -1453,7 +1455,9 @@ fn wake(echo: bool) {
 /// Runs what was said and shows the answer. A sentence the wake word brought that nothing maps
 /// was most likely talk to someone else, so it is dropped quietly instead of answered.
 fn respond(text: &str, by: Trigger) {
-    take(text, by, false);
+    if !small::heard(text) {
+        take(text, by, false);
+    }
 }
 
 /// [`respond`], also for what was heard after her answer in a talk (`chat`), with no wake word.
@@ -1942,7 +1946,10 @@ pub(crate) fn talked(ticket: u64, said: Said) {
             missed(&text, line);
         }
         // No listen follows, as a question in the file would be taken for hers.
-        Said::Read(line) => show(NyxState::Happy, &line, true),
+        Said::Read(line) => {
+            small::secret(&line);
+            show(NyxState::Happy, &line, true);
+        }
         Said::Unread(line, error) => {
             if let Some(error) = error {
                 noted(format!("Dosya: {error}"));
@@ -2073,6 +2080,9 @@ fn listen_on(text: &str, answer: &str) {
 /// What was heard after her answer in a talk, without the wake word: a closing ends it without a
 /// word, and what is not for her is neither answered, kept nor logged.
 fn go_on(text: &str) {
+    if small::in_talk(text) {
+        return;
+    }
     end_dialog();
     let question = with(|s| std::mem::take(&mut s.question));
     let text = text.trim();
@@ -2454,6 +2464,7 @@ fn whole(text: &str) -> bool {
     (several && (ends || said.trim_end().ends_with('?')))
         || rules.match_text(&said).is_some()
         || rules.match_sound(&said).is_some()
+        || small::whole(text)
         || ["evet", "hayır"].contains(&nyx_intent::normalize(text).as_str())
         || nyx_weather::ask(text).is_some()
         || crate::watch::parse(text).is_some()
@@ -3159,6 +3170,7 @@ fn show_question(question: &str) {
     } else {
         NyxState::Listening
     };
+    small::questioned(question);
     show(state, question, false);
 }
 
@@ -3268,6 +3280,9 @@ fn orders(text: &str) -> bool {
 fn follow_up(text: &str) {
     if with(|s| s.dialog.as_ref().is_some_and(|d| d.chat)) {
         return go_on(text);
+    }
+    if small::again(text) {
+        return;
     }
     FOLLOW.with(Timer::stop);
     // Only the sentence being confirmed is still logged as it was heard; an answer is its own.
@@ -3790,6 +3805,7 @@ pub(crate) fn show(state: NyxState, line: &str, timed: bool) {
 
 /// [`show`] without a voice.
 fn put(state: NyxState, line: &str, timed: bool) {
+    small::answered(state, line);
     #[cfg(test)]
     tests::SHOWN.with_borrow_mut(|shown| shown.push(line.to_owned()));
     with(|s| {
