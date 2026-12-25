@@ -239,7 +239,7 @@ fn noted(ticket: u64, running: usize) {
 }
 
 /// Whether `text` changes something that is no command of the table: a note, a reminder, the
-/// to-do list, the warnings, a program's volume, a routine, what is copied from a selection.
+/// to-do list, the warnings, a program's volume, a click, a routine, what is copied from a selection.
 fn changes(text: &str) -> bool {
     use crate::{agenda, memory, watch};
     !matches!(memory::parse(text), None | Some(memory::Command::Status))
@@ -249,6 +249,7 @@ fn changes(text: &str) -> bool {
         )
         || crate::saves::asked(text)
         || crate::loud::asked(text)
+        || matches!(crate::marks::wish(text), Some(crate::marks::Wish::Click(_)))
         || crate::voice::teach::changes(text)
         || nyx_talk::selected::wish(text).is_some_and(|wish| wish.copy)
         || agenda::parse(text)

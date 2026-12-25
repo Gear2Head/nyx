@@ -19,12 +19,17 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use windows::Win32::Foundation::POINT;
 
 use super::{Band, Live, hover::Input, hover::IslandState};
-use crate::send;
+use crate::{picture, send};
+
+/// The most characters of a picture's text that are shown; copying takes all of it.
+const MAX_GLIMPSE: usize = 160;
 
 /// What the buttons under the status line do, in their order.
 #[derive(Clone, Debug, PartialEq)]
 enum Action {
     Zone(Zone),
+    /// Reads the text in a picture file.
+    Read,
     ClearShelf,
     /// Opens the link a QR code held, after the user saw its host.
     Open(String),
@@ -40,6 +45,7 @@ fn label(action: &Action) -> &'static str {
         Action::Zone(Zone::Zip) => "Zip yap",
         Action::Zone(Zone::CopyPath) => "Yolu kopyala",
         Action::Zone(Zone::Send) => "LocalSend",
+        Action::Read => "Yazıyı oku",
         Action::ClearShelf => "Rafı boşalt",
         Action::Open(_) => "Bağlantıyı aç",
         Action::Copy(_) => "Kopyala",
@@ -53,7 +59,7 @@ pub struct State {
     shelf: RefCell<Shelf>,
     /// The files under the pointer while a drag runs.
     dragged: RefCell<Vec<PathBuf>>,
-    zones: RefCell<Vec<Zone>>,
+    zones: RefCell<Vec<Action>>,
     actions: RefCell<Vec<Action>>,
     peers: RefCell<Vec<send::Receiver>>,
     picked: Cell<Option<usize>>,
@@ -142,6 +148,23 @@ fn set_actions(live: &Live, actions: Vec<Action>) {
     live.share.actions.replace(actions);
 }
 
+/// What can be done with `files`, in the order it is offered.
+fn offers(files: &[PathBuf], send_on: bool) -> Vec<Action> {
+    let mut offers: Vec<Action> = zones_for(files, send_on)
+        .into_iter()
+        .map(Action::Zone)
+        .collect();
+    if let [file] = files
+        && !offers.is_empty()
+        && picture::picture(file)
+        && file.is_file()
+    {
+        // Beside what else is about the picture itself.
+        offers.insert(1, Action::Read);
+    }
+    offers
+}
+
 /// The shelf's files and the buttons that act on them.
 fn show_shelf(live: &Live) {
     let names: Vec<SharedString> = live
@@ -156,15 +179,8 @@ fn show_shelf(live: &Live) {
         .global::<Island>()
         .set_shelf(ModelRc::new(VecModel::from(names)));
     let files = live.share.shelf.borrow().list().to_vec();
-    let mut actions: Vec<Action> = if files.is_empty() {
-        Vec::new()
-    } else {
-        zones_for(&files, live.share.send_on.get())
-            .into_iter()
-            .filter(|z| *z != Zone::Keep)
-            .map(Action::Zone)
-            .collect()
-    };
+    let mut actions = offers(&files, live.share.send_on.get());
+    actions.retain(|action| *action != Action::Zone(Zone::Keep));
     if !files.is_empty() {
         actions.push(Action::ClearShelf);
     }
@@ -207,14 +223,11 @@ pub fn entered(files: Vec<PathBuf>) -> bool {
     if files.is_empty() || super::view(&live) == IslandState::Sheet {
         return false;
     }
-    let zones = zones_for(&files, live.share.send_on.get());
+    let zones = offers(&files, live.share.send_on.get());
     live.share.dragged.replace(files);
     live.share.zones.replace(zones.clone());
     open_band(&live);
-    let labels: Vec<SharedString> = zones
-        .iter()
-        .map(|z| label(&Action::Zone(*z)).into())
-        .collect();
+    let labels: Vec<SharedString> = zones.iter().map(|zone| label(zone).into()).collect();
     let island = live.window.global::<Island>();
     island.set_drop_zones(ModelRc::new(VecModel::from(labels)));
     island.set_dragging(true);
@@ -260,8 +273,46 @@ pub fn dropped(at: POINT) {
             return;
         }
         keep(live, &files);
-        run(live, *zone, files);
+        match zone {
+            Action::Zone(zone) => run(live, *zone, files),
+            _ => read_picture(live, &files),
+        }
     });
+}
+
+/// Shows the text in the one picture of `files`, which stays on this computer; only a click copies
+/// it.
+fn read_picture(live: &Live, files: &[PathBuf]) {
+    let [file] = files else { return };
+    status(live, "Resme bakıyorum…");
+    let file = file.clone();
+    let spawned = std::thread::Builder::new()
+        .name("island-picture".into())
+        .spawn(move || {
+            let read = picture::of_file(&file);
+            let _ = slint::invoke_from_event_loop(move || {
+                super::with_live(|live| match read {
+                    Ok(text) => {
+                        forget_peers(live);
+                        status(live, &glimpse(&text));
+                        set_actions(live, vec![Action::Copy(text), Action::Cancel]);
+                    }
+                    Err(e) => status(live, &e),
+                });
+            });
+        });
+    if spawned.is_err() {
+        status(live, "Resim okunamadı.");
+    }
+}
+
+/// The beginning of `text` on one line.
+fn glimpse(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(MAX_GLIMPSE) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    }
 }
 
 fn run(live: &Live, zone: Zone, files: Vec<PathBuf>) {
@@ -331,6 +382,10 @@ pub fn act(live: &Live, index: i32) {
         Some(Action::Zone(zone)) => {
             let files = live.share.shelf.borrow().list().to_vec();
             run(live, zone, files);
+        }
+        Some(Action::Read) => {
+            let files = live.share.shelf.borrow().list().to_vec();
+            read_picture(live, &files);
         }
         Some(Action::ClearShelf) => {
             live.share.shelf.borrow_mut().clear();
@@ -610,7 +665,7 @@ mod tests {
 
     use nyx_share::localsend::{DeviceInfo, Protocol};
 
-    use super::{Offer, column, named};
+    use super::{Action, MAX_GLIMPSE, Offer, Zone, column, glimpse, named, offers};
     use crate::send::Receiver;
 
     fn receiver(last: u8) -> Receiver {
@@ -665,6 +720,32 @@ mod tests {
         assert_eq!(named(&files[..1]), "tatil.jpg");
         assert_eq!(named(&files), "tatil.jpg ve 2 dosya daha");
         assert_eq!(named(&[PathBuf::from("ş".repeat(60))]).chars().count(), 41);
+    }
+
+    #[test]
+    fn the_text_is_offered_for_one_picture_file_alone() {
+        let folder = std::env::temp_dir().join(format!("nyx-offers-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = |name: &str| {
+            let path = folder.join(name);
+            std::fs::write(&path, b"").unwrap();
+            path
+        };
+        let (png, jpg, txt) = (file("a.PNG"), file("b.jpg"), file("c.txt"));
+        let reads = |files: &[PathBuf]| offers(files, false).contains(&Action::Read);
+        assert!(reads(std::slice::from_ref(&png)) && reads(std::slice::from_ref(&jpg)));
+        assert!(!reads(std::slice::from_ref(&txt)) && !reads(&[png.clone(), jpg]));
+        assert!(!reads(&[folder.join("yok.png")]) && !reads(&[]));
+        assert_eq!(offers(&[png], false)[0], Action::Zone(Zone::Keep));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_long_text_is_only_shown_in_part() {
+        assert_eq!(glimpse(" Toplam\r\n 42 TL "), "Toplam 42 TL");
+        let long = glimpse(&"ş".repeat(500));
+        assert_eq!(long.chars().count(), MAX_GLIMPSE + 1);
+        assert!(long.ends_with('…'));
     }
 
     #[test]

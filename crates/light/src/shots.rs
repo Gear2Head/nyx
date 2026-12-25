@@ -541,6 +541,8 @@ fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
         h.set_quiet_from(8);
         h.set_quiet_to(8);
         h.set_alerts_per_day(4);
+        h.set_breaks(full);
+        h.set_breaks_every(1);
         h.set_saves_after_game(full);
         h.set_ludusavi(
             if full {

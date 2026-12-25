@@ -65,4 +65,9 @@ pub const ITEMS: &[Item] = &[
     item("oyun-yedegi", "Ludusavi kuruluyken gerçek bir oyunu kapat (yedekleme anahtarı açık).", "Oyun kapanınca kayıtlar yedeklenir."),
     item("isik-acilis", "Bilgisayarı yeniden başlat, uyutup uyandır ve ışık şeridine bak.", "Işık kayıtlı rengiyle yanar."),
     item("isik-film-oyun-muzik", "Işık şeridiyle bir film, bir oyun ve müzik aç.", "Işık ekrana, oyuna ve müziğe uyar."),
+    item("ekran-numaralari", "Bir tarayıcıda, Explorer'da ve Ayarlar'da \"numaraları göster\", sonra \"4'e tıkla\" de; %150 ölçekli ikinci ekranda da dene.", "Numaralar öğelerin köşesinde durur ve doğru öğeye tıklar."),
+    item("ekran-numaralari-red", "Numaralar açıkken pencereyi oynat ve \"4'e tıkla\" de; Esc'yi, yönetici penceresini ve parola alanını da dene.", "Hiçbir şeye tıklamaz ve nedenini söyler; Esc numaraları kaldırır."),
+    item("yer-gosterme", "\"bana göster: kaydet düğmesi nerede?\" de; bir de olmayan bir ad söyle.", "Öğenin çevresine çerçeve çizer, tıklamaz; bulamazsa söyler."),
+    item("mola", "Mola hatırlatıcısını aç, seçtiğin süre ara verme, sonra \"molayı ertele\" de.", "Adada sessizce yazar; oyunda ve tam ekranda bekler; 10 dakika sonra yine yazar."),
+    item("resim-dosyasi", "Bir resim dosyasını kopyalayıp \"panodaki resimdeki yazıyı oku\" de; aynı dosyayı adada \"Yazıyı oku\"ya bırak.", "İkisinde de resimdeki yazı görünür."),
 ];

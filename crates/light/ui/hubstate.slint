@@ -86,6 +86,11 @@ export global Hub {
     callback set-quiet(bool);
     // From, to and the daily cap, once a slider is let go.
     callback set-alert-limits(int, int, int);
+    // The reminder of a break: whether it is on and the place of its interval in the list.
+    in property <bool> breaks;
+    in property <int> breaks-every;
+    in property <string> breaks-note;
+    callback set-breaks(bool, int);
     // Ludusavi, which backs up the saves of games: where it is, empty to look for it, whether the
     // end of a game starts it, and how the last backup went.
     in property <bool> saves-after-game;

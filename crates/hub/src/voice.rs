@@ -1791,6 +1791,8 @@ pub(crate) fn errands(text: &str) -> bool {
         || crate::loud::asked(text)
         || selected::asked(text)
         || crate::exam::asked(text)
+        || crate::marks::asked(text)
+        || crate::breaks::asked(text)
 }
 
 /// Does what [`errands`] knows, but for a selected text, which [`look`] takes. Neither the sentence
@@ -1805,7 +1807,22 @@ fn errand(text: &str) -> bool {
         }
         return true;
     }
-    let Some(answer) = crate::twins::heard(text).or_else(|| crate::saves::heard(text)) else {
+    if let Some(wish) = crate::marks::wish(text) {
+        outdate();
+        let ticket = with(|s| s.ticket);
+        show(NyxState::Thinking, "Pencereye bakıyorum…", false);
+        crate::marks::run(wish, move |result| {
+            // A newer sentence is on the island by now.
+            if with(|s| s.ticket) == ticket {
+                ended(ticket, result);
+            }
+        });
+        return true;
+    }
+    let Some(answer) = crate::twins::heard(text)
+        .or_else(|| crate::saves::heard(text))
+        .or_else(|| crate::breaks::heard(text))
+    else {
         return false;
     };
     outdate();
@@ -3759,7 +3776,11 @@ fn follow_up(text: &str) {
         return render(text, text.to_owned(), to);
     }
     // A TV may have said it into the open question.
-    if (crate::extras::taken(text) || crate::loud::asked(text) || crate::exam::asked(text))
+    if (crate::extras::taken(text)
+        || crate::loud::asked(text)
+        || crate::exam::asked(text)
+        || crate::marks::asked(text)
+        || crate::breaks::asked(text))
         && !with(|s| s.typed)
     {
         end_dialog();
@@ -7266,6 +7287,10 @@ pub(crate) mod tests {
         "oyun kayıtlarımı yedekle",
         "kayıtları geri yükle",
         "sınav modu",
+        "numaraları göster",
+        "numaraları gizle",
+        "4'e tıkla",
+        "bana göster: kaydet düğmesi nerede?",
     ];
 
     #[test]
