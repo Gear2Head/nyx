@@ -1239,6 +1239,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_stranger_neither_asks_lychnos_nor_has_a_process_stopped() {
+        voice::tests::reset();
+        gate::held();
+        // What `admits` runs for a voice it does not know.
+        for text in ["4321 numaralı süreci durdur", "hangi portlar kullanımda"] {
+            assert!(!run_harmless(text), "{text}");
+            assert!(!gate::held().contains(&"lychnos".to_owned()), "{text}");
+        }
+    }
+
+    #[test]
     fn a_cancelled_reminder_is_no_stop_word_and_dur_is_anybody_s() {
         voice::tests::reset();
         speaks(Verdict::Owner, false);

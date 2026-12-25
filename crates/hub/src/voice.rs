@@ -928,6 +928,7 @@ fn halt() {
     end_dialog();
     crate::plan::cancel();
     song::cancel();
+    crate::lychnos::cancel();
     talk::cancel();
     talk::rest();
     if let Some(voice) = voice {
@@ -1411,6 +1412,7 @@ pub(crate) fn dictate() -> Result<(), &'static str> {
     crate::plan::cancel();
     routines::stop();
     song::cancel();
+    crate::lychnos::cancel();
     crate::speech::stop();
     outdate();
     if ask_dictation() {
@@ -1658,6 +1660,7 @@ fn take(text: &str, by: Trigger, chat: bool) {
     crate::plan::cancel();
     routines::stop();
     song::cancel();
+    crate::lychnos::cancel();
     island::said(text);
     journal::said(text);
     with(|s| s.refused = Default::default());
@@ -1801,11 +1804,17 @@ pub(crate) fn errands(text: &str) -> bool {
         || crate::loud::asked(text)
         || selected::asked(text)
         || crate::exam::asked(text)
+        || crate::lychnos::wanted(text).is_some()
 }
 
 /// Does what [`errands`] knows, but for a selected text, which [`look`] takes. Neither the sentence
 /// nor what comes of it is logged, remembered or handed to a model.
 fn errand(text: &str) -> bool {
+    if let Some(wish) = crate::lychnos::wanted(text) {
+        outdate();
+        crate::lychnos::run(wish);
+        return true;
+    }
     if let Some(answer) = crate::exam::heard(text) {
         outdate();
         // Silent: her own voice must not say the commands the exam asks the user to try.
@@ -3780,7 +3789,10 @@ fn follow_up(text: &str) {
         return render(text, text.to_owned(), to);
     }
     // A TV may have said it into the open question.
-    if (crate::extras::taken(text) || crate::loud::asked(text) || crate::exam::asked(text))
+    if (crate::extras::taken(text)
+        || crate::loud::asked(text)
+        || crate::exam::asked(text)
+        || crate::lychnos::wanted(text).is_some())
         && !with(|s| s.typed)
     {
         end_dialog();
@@ -4325,6 +4337,7 @@ pub fn mic() {
     crate::plan::cancel();
     routines::stop();
     song::cancel();
+    crate::lychnos::cancel();
     let click = with(|s| {
         s.typed = false;
         if let Some(why) = s.deaf() {
@@ -4618,6 +4631,11 @@ pub(crate) mod tests {
 
     pub(crate) fn reset() {
         with(|s| *s = Speech::default());
+    }
+
+    /// The timed line in the pill, which leaves it by itself.
+    pub(crate) fn standing() -> Option<(NyxState, String)> {
+        with(|s| s.standing.clone())
     }
 
     pub(super) fn said(text: &str) -> Event {
@@ -7287,6 +7305,8 @@ pub(crate) mod tests {
         "oyun kayıtlarımı yedekle",
         "kayıtları geri yükle",
         "sınav modu",
+        "4321 numaralı süreci durdur",
+        "hangi portlar kullanımda",
     ];
 
     #[test]
@@ -7343,6 +7363,20 @@ pub(crate) mod tests {
         speech::end();
         gate::held();
         reset();
+    }
+
+    #[test]
+    fn lychnos_takes_nothing_said_into_an_open_question_without_her_name() {
+        reset();
+        for text in ["4321 numaralı süreci durdur", "hangi portlar kullanımda"] {
+            respond("Yarın 14:00'te hatırlat.", Trigger::Wake);
+            listening();
+            gate::held();
+            follow_up(text);
+            assert_eq!(last_line(), NEEDS_NAME, "{text}");
+            assert!(gate::held().is_empty(), "{text}");
+            reset();
+        }
     }
 
     #[test]
