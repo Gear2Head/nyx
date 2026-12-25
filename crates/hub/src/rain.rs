@@ -19,6 +19,8 @@ use crate::{island, island::clock, speech, system, voice, watch, weather};
 const EVERY: Duration = Duration::from_secs(60);
 /// How often Open-Meteo is asked.
 const ASK_EVERY: Duration = Duration::from_secs(15 * 60);
+/// The failed forecasts in a row after which it is said, once.
+const FAILURES: u32 = 4;
 
 #[derive(Default)]
 struct State {
@@ -28,6 +30,8 @@ struct State {
     asked: Option<Instant>,
     /// The last answer and when it came, for a warning that had to wait.
     ahead: Option<(Instant, Ahead)>,
+    /// Forecasts that failed in a row.
+    failed: u32,
 }
 
 thread_local! {
@@ -60,6 +64,7 @@ pub fn switch(on: bool) -> Result<String, String> {
         s.on = on;
         s.asked = None;
         s.ahead = None;
+        s.failed = 0;
         Ok::<_, String>(())
     })?;
     Ok(if on {
@@ -91,17 +96,32 @@ fn tick() {
         let _ = std::thread::Builder::new()
             .name("nyx-rain".into())
             .spawn(|| {
-                // A failure is silent: nobody asked, and the next look tries again.
-                if let Ok((falling, hours)) = weather::ahead() {
-                    let ahead = Ahead { falling, hours };
-                    let _ = slint::invoke_from_event_loop(move || {
-                        STATE.with_borrow_mut(|s| s.ahead = Some((Instant::now(), ahead)));
+                let forecast = weather::ahead();
+                let _ = slint::invoke_from_event_loop(move || match forecast {
+                    Ok((falling, hours)) => {
+                        let ahead = Ahead { falling, hours };
+                        STATE.with_borrow_mut(|s| {
+                            s.ahead = Some((Instant::now(), ahead));
+                            s.failed = 0;
+                        });
                         warn();
-                    });
-                }
+                    }
+                    // Nobody asked, so one failure is silent; the next look tries again.
+                    Err(why) => {
+                        if STATE.with_borrow_mut(|s| keeps_failing(&mut s.failed)) {
+                            voice::noted(format!("Yağmur uyarısı çalışmıyor: {why}"));
+                        }
+                    }
+                });
             });
     }
     warn();
+}
+
+/// Counts one more failed forecast; `true` when that makes enough of them to say so.
+fn keeps_failing(failed: &mut u32) -> bool {
+    *failed = failed.saturating_add(1);
+    *failed == FAILURES
 }
 
 /// Gives the warning that is owed, once Nyx may speak up.
@@ -136,5 +156,20 @@ fn warn() {
     });
     if let Some(line) = line {
         voice::show(NyxState::Happy, &line, true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_forecast_that_keeps_failing_is_said_once() {
+        let mut failed = 0;
+        let said: Vec<bool> = (0..FAILURES + 2)
+            .map(|_| keeps_failing(&mut failed))
+            .collect();
+        assert_eq!(said.iter().filter(|s| **s).count(), 1);
+        assert!(said[FAILURES as usize - 1]);
     }
 }
