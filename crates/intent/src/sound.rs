@@ -431,3 +431,40 @@ pub fn repairs(input: &str, names: &[String], known: impl Fn(&str) -> bool) -> V
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_near_what_a_turkish_speller_hears() {
+        let far = |heard: &str, name: &str| {
+            let far = Voiced::name(name).far(&Voiced::heard(heard));
+            far.unwrap_or(f32::INFINITY)
+        };
+        for (heard, name) in [
+            ("rocket league", "Rocket League"),
+            ("rokit lig", "Rocket League"),
+            ("roket league", "Rocket League"),
+            ("blendır", "Blender"),
+            ("fortnayt", "Fortnite"),
+            ("kauntır strayk", "Counter-Strike"),
+            ("dip rok galaktik", "Deep Rock Galactic"),
+            ("eldın ring", "ELDEN RING"),
+            ("saybır pank", "Cyberpunk"),
+        ] {
+            assert!(far(heard, name) <= 0.15, "{heard}: {}", far(heard, name));
+        }
+        for (heard, name) in [
+            ("kitap", "Blender"),
+            ("perde", "Blender"),
+            ("bilgisayar", "Cyberpunk"),
+            ("roket", "Rocket League"),
+            ("rocket league side swipe", "Rocket League"),
+            ("", "Blender"),
+            ("blender", ""),
+        ] {
+            assert!(far(heard, name) > 0.25, "{heard}: {}", far(heard, name));
+        }
+    }
+}
