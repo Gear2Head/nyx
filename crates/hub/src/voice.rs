@@ -1915,9 +1915,9 @@ pub(crate) fn errands(text: &str) -> bool {
         || crate::loud::asked(text)
         || selected::asked(text)
         || crate::exam::asked(text)
+        || ledger::asked(text)
         || crate::marks::asked(text)
         || crate::breaks::asked(text)
-        || ledger::asked(text)
         || crate::lychnos::wanted(text).is_some()
         || why::asked(text)
 }
@@ -1925,6 +1925,9 @@ pub(crate) fn errands(text: &str) -> bool {
 /// Does what [`errands`] knows, but for a selected text, which [`look`] takes. Neither the sentence
 /// nor what comes of it is logged, remembered or handed to a model.
 fn errand(text: &str) -> bool {
+    if errands(text) {
+        uncalled();
+    }
     if let Some(wish) = crate::lychnos::wanted(text) {
         outdate();
         crate::lychnos::run(wish);
@@ -3062,8 +3065,8 @@ fn missed(text: &str, why: &str) {
     if offered(text, why) {
         return;
     }
-    why::missed(text, why);
     unmet(text, why);
+    why::missed(text, why);
     if why.is_empty() {
         log_talk(text, Tier::Dropped);
         return show(NyxState::Idle, "", false);
@@ -3239,8 +3242,8 @@ fn failed(text: &str, why: &str) {
     if offered(text, why) {
         return;
     }
-    why::missed(text, why);
     unmet(text, why);
+    why::missed(text, why);
     commands_log::record(text, Tier::None, &[]);
     log_give_up(why);
     show(NyxState::Error, why, true);
@@ -4062,13 +4065,13 @@ fn follow_up(text: &str) {
     if small::again(text) || why::overheard(text) {
         return;
     }
+    why::begin();
     // Before every kind of answer: a TV may have said it into the open question.
     if ledger::asked(text) && !with(|s| s.typed) {
         end_dialog();
         with(|s| s.choice = None);
         return show(NyxState::Error, NEEDS_NAME, true);
     }
-    why::begin();
     FOLLOW.with(Timer::stop);
     // Only the sentence being confirmed is still logged as it was heard; an answer is its own.
     if !with(|s| s.dialog.as_ref().is_some_and(|d| d.confirm.is_some())) {
@@ -5654,21 +5657,28 @@ pub(crate) mod tests {
         assert!(routines::run("film zamanı"));
         assert_eq!(kept()[0], ("film zamanı".into(), Reason::Failed, 1));
         routines::set(Vec::new());
+        // An errand is kept nowhere, however it ends.
+        let before = kept();
+        for text in ["4'e tıkla", "bana göster: kaydet düğmesi nerede?"] {
+            called(text, Trigger::Wake, false);
+            assert!(errand(text), "{text}");
+            ended(with(|s| s.ticket), Err("Bulamadım.".into()));
+            assert_eq!(kept(), before, "{text}");
+        }
         // A command of the room's after it is not hers.
         called("ışığı aç", Trigger::Wake, false);
         in_window("bugün ne güzel");
         assert_eq!(with(|s| s.called.take()), None);
         called("sesi aç", Trigger::Wake, false);
         with(|s| s.ticket += 1);
-        finish(old + 2, Ok("Tamam.".into()));
+        finish(with(|s| s.ticket), Ok("Tamam.".into()));
         assert_eq!(with(|s| s.called.take()), None);
         assert_eq!(kept()[0].0, "film zamanı");
-        // An answer to the welcome is not agreed to yet, while a request in it is one.
+        // An answer to the welcome is not agreed to yet, while an errand is none.
         welcome::begin();
         take("adım Deniz", Trigger::Wake, false);
         assert_eq!(with(|s| s.called.take()), None);
-        take("ses hatalarını bul", Trigger::Wake, false);
-        assert_eq!(with(|s| s.called.take()), Some("ses hatalarını bul".into()));
+        assert!(!welcome::take("ses hatalarını bul"));
         welcome::closed();
         // One that waited for the code was said by an unclear voice.
         let before = kept();

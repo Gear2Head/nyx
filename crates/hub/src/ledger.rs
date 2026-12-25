@@ -103,7 +103,17 @@ struct Kept {
     /// The newest first, as all three.
     requests: Vec<Request>,
     cases: Vec<Case>,
+    #[serde(deserialize_with = "readable")]
     dropped: Vec<Dropped>,
+}
+
+/// The entries of a list that can be read: of the least important one, none is worth the file.
+fn readable<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Dropped>, D::Error> {
+    let all = <Vec<serde_json::Value> as serde::Deserialize>::deserialize(from)?;
+    Ok(all
+        .into_iter()
+        .filter_map(|entry| serde_json::from_value(entry).ok())
+        .collect())
 }
 
 /// How a case went.
@@ -267,8 +277,11 @@ fn bound(kept: &mut Kept, now: u64) {
         r.times > 0 && now.saturating_sub(r.time) <= KEEP && plain(&r.text) && !private(&r.text)
     });
     kept.requests.truncate(MAX_REQUESTS);
-    kept.cases
-        .retain(|c| [&c.heard, &c.meant].iter().all(|t| plain(t) && !private(t)));
+    kept.cases.retain(|c| {
+        [&c.heard, &c.meant]
+            .iter()
+            .all(|t| plain(t) && !sensitive(t))
+    });
     while kept.cases.len() > MAX_CASES {
         // What the user agreed to is in use, and the log keeps the others itself.
         let last = kept.cases.iter().rposition(|case| !case.accepted);
@@ -315,6 +328,11 @@ use tests::file;
 /// Whether `text` must not be kept here: a password or a code, Kübra's, an address or a phone
 /// number, or somebody's health, money or private life.
 pub fn private(text: &str) -> bool {
+    located(text) || sensitive(text)
+}
+
+/// [`private`], but for the addresses and the numbers.
+fn sensitive(text: &str) -> bool {
     // "Kapı kodunu dört sekiz yap": a code said in words looks like none.
     let code = nyx_intent::normalize(text).split_whitespace().any(|word| {
         ["kod", "şifre", "parola", "sifre", "pini", "pını", "token"]
@@ -322,34 +340,107 @@ pub fn private(text: &str) -> bool {
             .any(|code| word.starts_with(code))
             || ["pin", "pın"].contains(&word)
     });
-    code || located(text)
-        || nyx_memory::looks_secret(text)
+    code || nyx_memory::looks_secret(text)
         || crate::kubra::named(text)
         || nyx_talk::touchy(text)
         || nyx_talk::secret(text)
         || (!crate::talk::ordered(text) && nyx_talk::life(text))
 }
 
-/// Whether `text` holds an address or a number as long as a phone's, however it is grouped.
+/// Whether `text` tells where somebody is or how to reach them: an address, an e-mail address or a
+/// number as long as a phone's, in digits or in words. "Telefonu sessize al" and "sokak lambasını
+/// aç" do not.
 fn located(text: &str) -> bool {
-    let place = nyx_intent::normalize(text).split_whitespace().any(|word| {
-        [
-            "adres", "mahalle", "cadde", "sokak", "sokağ", "apartman", "telefon",
-        ]
-        .iter()
-        .any(|start| word.starts_with(start))
-            || ["mah", "cad", "apt"].contains(&word)
-    });
-    let mut digits = 0;
-    place
-        || text.chars().any(|c| {
+    text.contains('@') || dials(text) || {
+        let folded = nyx_intent::fold(text);
+        let words: Vec<&str> = folded.split_whitespace().collect();
+        places(&words) || reaches(&words)
+    }
+}
+
+/// Whether `text` has a number of seven or more digits, however it is grouped or said. A date is
+/// none.
+fn dials(text: &str) -> bool {
+    const SAID: &[&str] = &[
+        "sifir", "bir", "iki", "uc", "dort", "bes", "alti", "yedi", "sekiz", "dokuz", "on",
+        "yirmi", "otuz", "kirk", "elli", "altmis", "yetmis", "seksen", "doksan", "yuz",
+    ];
+    let mut run = 0;
+    text.split_whitespace().any(|word| {
+        // Behind the start of a number it is a part of it.
+        if run < 3 && dated(word) {
+            run = 0;
+            return false;
+        }
+        let word = word.split(['\'', '’']).next().unwrap_or_default();
+        if SAID.contains(&nyx_intent::fold(word).as_str()) {
+            run += 1;
+            return run >= 7;
+        }
+        word.chars().any(|c| {
             if c.is_numeric() {
-                digits += 1;
+                run += 1;
             } else if c.is_alphabetic() {
-                digits = 0;
+                run = 0;
             }
-            digits >= 7
+            run >= 7
         })
+    })
+}
+
+/// "25.12.2026", "25/12/26" or "2026-12-25", also with an ending.
+fn dated(word: &str) -> bool {
+    let word = word.split(['\'', '’']).next().unwrap_or_default();
+    let word = word.trim_matches(|c: char| !c.is_ascii_digit());
+    let parts: Vec<&str> = word.split(['.', '/', '-']).collect();
+    let [first, month, last] = parts[..] else {
+        return false;
+    };
+    let within = |part: &str, most: u32| {
+        part.len() <= 2 && part.parse().is_ok_and(|n: u32| (1..=most).contains(&n))
+    };
+    let year = |part: &str| part.len() == 4 && part.parse().is_ok_and(|n: u32| n >= 1900);
+    let short = last.len() == 2 && last.parse::<u32>().is_ok();
+    within(month, 12)
+        && (within(first, 31) && (year(last) || short) || year(first) && within(last, 31))
+}
+
+/// Whether the folded `words` name a street, a quarter or a building: "gül sokağı", "5. cadde".
+fn places(words: &[&str]) -> bool {
+    let named = |word: &&str| {
+        ["sokagi", "caddes", "mahalles", "apartmani"]
+            .iter()
+            .any(|start| word.starts_with(start))
+            || ["mah", "cad", "apt", "sk"].contains(word)
+    };
+    let bare = |word: &&str| {
+        ["sokak", "cadde", "mahalle", "apartman"]
+            .iter()
+            .any(|start| word.starts_with(start))
+    };
+    let numbered = |word: &&str| {
+        word.contains(|c: char| c.is_ascii_digit()) || *word == "no" || word.starts_with("numara")
+    };
+    words.iter().any(named) || (words.iter().any(bare) && words.iter().any(numbered))
+}
+
+/// Whether the folded `words` tell, send or ask for somebody's address or phone.
+fn reaches(words: &[&str]) -> bool {
+    const PASSES: &[&str] = &["gonder", "yolla", "ilet", "paylas", "soyle"];
+    const PASSES_WHOLE: &[&str] = &["ver", "verir", "yaz", "at", "sor", "oku", "nedir", "neresi"];
+    const NO_OWNER: &[&str] = &["icin", "yakin", "bugun", "dun", "yarin", "butun", "uzun"];
+    let meant = |word: &str| word.starts_with("adres") || word.starts_with("telefon");
+    let passed = words.iter().any(|word| {
+        PASSES_WHOLE.contains(word) || PASSES.iter().any(|start| word.starts_with(start))
+    });
+    // "Evimin adresi", "Ayşe'nin telefonu".
+    let owned = words.windows(2).any(|pair| {
+        meant(pair[1])
+            && !meant(pair[0])
+            && !NO_OWNER.contains(&pair[0])
+            && (pair[0].ends_with("in") || pair[0].ends_with("un"))
+    });
+    owned || words.contains(&"adresim") || (passed && words.iter().any(|word| meant(word)))
 }
 
 /// Keeps that `text` came to nothing, while the ledger is on. Only [`voice`] calls it, and only for
@@ -380,12 +471,19 @@ pub fn unmet(text: &str, reason: Reason) {
     }));
 }
 
-/// Forgets the request `text`, and that a proposal for it was dropped.
+/// Forgets the request `text`, what is proposed for it and that a proposal for it was dropped.
 fn forget(text: &str) {
     told(change(|kept| {
         kept.requests.retain(|r| r.text != text);
         kept.dropped.retain(|d| d.heard != key(text));
     }));
+    // A look under way may still bring it.
+    if with(|s| s.looking) {
+        drop_look();
+    } else {
+        with(|s| s.proposals.retain(|p| key(&p.heard) != key(text)));
+    }
+    crate::shell::ledger_changed();
 }
 
 /// Forgets every request, also those of a broken file set aside, and what was found from them.
@@ -462,6 +560,13 @@ fn keep_case(kept: &mut Kept, heard: &str, meant: &str, accepted: bool) {
     kept.cases.insert(0, case);
     // It is no longer something she cannot do.
     kept.requests.retain(|r| key(&r.text) != key(heard));
+    // How it went with what was meant before says nothing now.
+    with(|s| {
+        let runs = s.run.iter_mut().map(|run| &mut run.report);
+        for report in runs.chain(&mut s.report) {
+            report.retain(|(text, _)| key(text) != key(heard));
+        }
+    });
 }
 
 /// The command log was deleted, and with it the corrections its cases and what was dropped of its
@@ -614,28 +719,38 @@ pub fn heard(text: &str) -> Option<Result<String, String>> {
     })
 }
 
-/// Starts a look through the ledger, the cases and, while it is on, the command log. It ends in
-/// [`found`].
-fn begin() {
-    drop_look();
-    let (look, mistakes, meant) = with(|s| {
-        s.looking = true;
+/// The requests, and the cases whose correction is gone. One still in use is no mistake, and would
+/// only take the place of one.
+fn mistakes() -> Vec<Mistake> {
+    let (mut all, cases) = with(|s| {
         let asked = s.kept.requests.iter().map(|r| Mistake {
             text: r.text.clone(),
             times: r.times,
         });
-        // Those still used are passed over once the proposals are here.
-        let cases = s.kept.cases.iter().map(|case| Mistake {
-            text: case.heard.clone(),
-            times: 1,
-        });
-        let meant: Vec<(String, String)> = s
-            .kept
-            .cases
-            .iter()
-            .map(|case| (case.heard.clone(), case.meant.clone()))
-            .collect();
-        (s.look, asked.chain(cases).collect(), meant)
+        let cases = s.kept.cases.iter().filter(|case| !case.accepted);
+        let cases: Vec<String> = cases.map(|case| case.heard.clone()).collect();
+        (asked.collect::<Vec<_>>(), cases)
+    });
+    let gone = |heard: &String| commands_log::taken_for(heard).is_none();
+    all.extend(
+        cases
+            .into_iter()
+            .filter(gone)
+            .map(|text| Mistake { text, times: 1 }),
+    );
+    all
+}
+
+/// Starts a look through the ledger, the cases and, while it is on, the command log. It ends in
+/// [`found`].
+fn begin() {
+    drop_look();
+    let mistakes = mistakes();
+    let (look, meant) = with(|s| {
+        s.looking = true;
+        let cases = s.kept.cases.iter();
+        let meant = cases.map(|case| (case.heard.clone(), case.meant.clone()));
+        (s.look, meant.collect())
     });
     if !commands_log::look_for_mistakes(look, mistakes, meant) {
         with(|s| {
@@ -1007,6 +1122,14 @@ pub(crate) mod tests {
             "gül sokağına git",
             "0555 000-00.00 ara",
             "şunu ara 5 550 000",
+            "sıfır beş yüz elli beş yüz yirmi üç kırk beş altmış yedi ara",
+            "sıfır beş beş beş bir iki üç dört beş altı yedi",
+            "deniz@example.com adlı kişiye yaz",
+            "gul sokagina git",
+            "5. cadde nerede",
+            "komşunun telefonunu bul",
+            "telefon numaramı yaz",
+            "adresim merkezde",
             "param bitti",
             "annem dün çok üzgündü",
             "perdeleri\naç",
@@ -1021,6 +1144,100 @@ pub(crate) mod tests {
         with(|s| s.on = false);
         unmet("perdeleri aç", Reason::Unclear);
         assert_eq!(kept(), []);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_word_about_a_phone_or_a_street_is_no_address() {
+        let dir = fresh("places");
+        let all = [
+            "telefonu sessize al",
+            "telefonumu bul",
+            "bugün telefonumu bul",
+            "sokak lambasını aç",
+            "adresi kopyala",
+            "25.12.2026 için plan aç",
+            "25.12.2026'da perdeleri aç",
+            "2026-12-25 akşamı perdeleri aç",
+            "perdeleri yüzde yirmi beş aç",
+        ];
+        for (n, text) in all.iter().enumerate() {
+            unmet(text, Reason::Unclear);
+            assert_eq!(kept().len(), n + 1, "{text}");
+        }
+        start(true);
+        assert_eq!(kept().len(), all.len());
+        // A date behind the start of a number is a part of it.
+        assert!(located("0555 12-12-1998"));
+        // A correction made before is not lost for a word in it.
+        told(change(|kept| {
+            keep_case(kept, "gül sokağına bak", "müziği çal", false);
+        }));
+        start(true);
+        assert_eq!(heard_of_cases(), ["gül sokağına bak"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_dropped_proposal_that_cannot_be_read_costs_nothing_else() {
+        let dir = fresh("shape");
+        let now = commands_log::now();
+        let text = format!(
+            r#"{{"requests":[{{"text":"perdeleri aç","time":{now},"times":3}}],
+            "dropped":[["a","b"],{{"heard":"c","meant":"d"}},
+            {{"heard":"e","meant":"f","time":{now}}}]}}"#
+        );
+        fs::write(dir.join("requests.json"), text).unwrap();
+        start(true);
+        assert_eq!(kept().len(), 1);
+        assert_eq!(with(|s| s.kept.dropped.len()), 1);
+        assert!(!dir.join("requests.json.bad").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_deleted_request_takes_its_proposal_along() {
+        let dir = fresh("along");
+        unmet("Sesi aza", Reason::Unclear);
+        propose(&[("sesi aza", "sesi azalt"), ("ışıkları ka", "ışığı kapat")]);
+        forget("Sesi aza");
+        assert_eq!(proposed(), [("ışıkları ka".into(), "ışığı kapat".into())]);
+        decline("sesi aza", "sesi azalt");
+        assert_eq!(with(|s| s.kept.dropped.len()), 0);
+        // One the look under way may still bring.
+        unmet("Sesi aza", Reason::Unclear);
+        begin();
+        forget("Sesi aza");
+        assert!(!with(|s| s.looking));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn solved_cases_take_no_place_in_a_look() {
+        let dir = fresh("solved");
+        commands_log::teach(&[("ledleri kap", "ışığı kapat")]);
+        unmet("perdeleri aç", Reason::Unclear);
+        corrected("ledleri kap", "ışığı kapat");
+        corrected("sesi aza", "sesi azalt");
+        told(change(|kept| {
+            keep_case(kept, "ışıkları ka", "ışığı kapat", true);
+        }));
+        let texts: Vec<String> = mistakes().into_iter().map(|m| m.text).collect();
+        assert_eq!(texts, ["perdeleri aç", "sesi aza"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_case_corrected_again_has_not_been_run() {
+        let dir = fresh("again");
+        corrected("ışıkları ka", "ışığı kapat");
+        corrected("sesi aza", "sesi azalt");
+        check();
+        settle();
+        corrected("Işıkları ka", "ışığı aç");
+        let left = with(|s| s.report.clone()).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].0, "sesi aza");
         fs::remove_dir_all(dir).unwrap();
     }
 
