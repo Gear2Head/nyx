@@ -286,10 +286,10 @@ use tests::file;
 pub fn private(text: &str) -> bool {
     // "Kapı kodunu dört sekiz yap": a code said in words looks like none.
     let code = nyx_intent::normalize(text).split_whitespace().any(|word| {
-        ["kod", "şifre", "parola", "sifre", "pini", "token"]
+        ["kod", "şifre", "parola", "sifre", "pini", "pını", "token"]
             .iter()
             .any(|code| word.starts_with(code))
-            || word == "pin"
+            || ["pin", "pın"].contains(&word)
     });
     code || nyx_memory::looks_secret(text)
         || crate::kubra::named(text)
@@ -844,6 +844,7 @@ pub(crate) mod tests {
             "doğrulama kodu 482913",
             "kapı kodunu dört sekiz iki bir yap",
             "pin 48 21",
+            "PIN 48 21",
             "500 liraya bilet al",
             "tansiyonumu ölçer misin",
             "sk-abcdefghijklmnopqrstuvwx1234567890 anahtarını kaydet",

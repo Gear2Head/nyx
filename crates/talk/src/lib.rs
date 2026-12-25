@@ -76,6 +76,8 @@ pub const LIMITS: Limits = Limits {
 pub struct Config {
     /// How the user is addressed: "sen", "siz", or a title or name such as "efendim".
     pub address: String,
+    /// What the user told about themselves, a line each; the model always has it in view.
+    pub profile: Vec<String>,
     /// The commands the model may hand back.
     pub tags: &'static [Tag],
     /// Whether the model may answer questions of fact. None measured so far is good enough, so
@@ -89,6 +91,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             address: "sen".into(),
+            profile: Vec::new(),
             tags: TAGS,
             facts: false,
             history: 900,
@@ -145,6 +148,11 @@ impl Talk {
             config,
             dialogue: Dialogue::default(),
         }
+    }
+
+    /// Takes what the user told about themselves, as it is now.
+    pub fn set_profile(&mut self, profile: Vec<String>) {
+        self.config.profile = profile;
     }
 
     /// Notes a turn that was answered elsewhere, so she can refer to it: by the cloud, or by
@@ -236,6 +244,7 @@ impl Talk {
         let cloud = need == Need::Open && !told;
         let body = persona::body(
             &self.config.address,
+            &self.config.profile,
             self.config.tags,
             persona::Shape {
                 tags: &tags,
@@ -253,7 +262,12 @@ impl Talk {
             need,
             guarded: matches!(need, Need::Private | Need::Here) || !(self.config.facts || long),
             long,
-            known: route::known(sides.map(String::as_str).chain([text.as_str(), &facts])),
+            known: route::known(
+                sides
+                    .chain(&self.config.profile)
+                    .map(String::as_str)
+                    .chain([text.as_str(), &facts]),
+            ),
             before: before
                 .iter()
                 .flat_map(|(_, nyx)| Sentences::default().push(&format!("{nyx}\n")))
@@ -880,6 +894,7 @@ demek için. Öbürü kapattım demek için.";
             system: &long,
             notes: &notes,
         };
+        rig.talk.set_profile(vec!["istek ".repeat(100); 5]);
         let mut body = String::new();
         let text = "Bak şimdi ".repeat(500);
         rig.talk

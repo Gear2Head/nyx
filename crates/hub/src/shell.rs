@@ -8,7 +8,7 @@ use nyx_light::{
     app::{self, App},
     ui::{
         AppWindow, Check, CheckRow, Exam, Hub, Identity, Kubra, LogRow, Requests, RoutineRow,
-        SiteRow, ToolRow, VoiceRow,
+        SiteRow, ToolRow, VoiceRow, Welcome,
     },
 };
 use slint::{CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, Timer, VecModel};
@@ -101,6 +101,7 @@ pub fn open(page: Option<i32>) {
         show_page(&window);
         window.show()?;
         nyx_light::bring_to_front(&window);
+        voice::welcome::window_opened();
         Ok(())
     });
     if let Err(e) = shown {
@@ -118,6 +119,7 @@ pub fn close() {
     home::detach();
     // Nothing is left to hide if this fails, because the window is dropped next.
     let _ = window.hide();
+    voice::welcome::closed();
     app::with(App::detach);
     drop(window);
     nyx_light::win::trim_memory();
@@ -158,6 +160,14 @@ fn bind(window: &AppWindow) {
         hub.set_mascot(i32::from(island::girl()));
         hub.set_island_note(result.err().unwrap_or_else(island::note).into());
     });
+    let welcome = window.global::<Welcome>();
+    welcome.on_start(voice::welcome::begin);
+    welcome.on_answer(|text| voice::welcome::typed(&text));
+    welcome.on_listen(voice::welcome::listen);
+    welcome.on_skip(voice::welcome::skip);
+    welcome.on_discard(voice::welcome::skip);
+    welcome.on_confirm(voice::welcome::confirm);
+    welcome.on_remove(voice::welcome::remove);
     hub.set_look(home::look() as i32);
     let weak = window.as_weak();
     hub.on_set_look(move |index| {
@@ -580,6 +590,13 @@ pub fn voice_changed() {
     if let Some(window) = window() {
         show_voice(&window.global::<Hub>());
         home::changed();
+    }
+}
+
+/// The routines changed outside the settings page, which shows them if the window is open.
+pub fn routines_changed() {
+    if let Some(window) = window() {
+        show_routines(&window.global::<Hub>(), "");
     }
 }
 
@@ -1019,6 +1036,127 @@ mod tests {
         let _ = std::fs::remove_dir_all(&lantern);
         assert!(refused.unwrap_err().contains("--settings"));
         assert!(!nyx.exists(), "refused before the copy");
+    }
+
+    /// What is half typed in the welcome goes nowhere until Enter or "Gönder", and the pages behind
+    /// it cannot be reached with Tab.
+    #[test]
+    fn the_welcome_takes_only_what_is_sent_to_it() {
+        use slint::platform::{Key, WindowEvent};
+
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Offscreen(screen.clone()))).unwrap();
+        let window = AppWindow::new().unwrap();
+        let welcome = window.global::<Welcome>();
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let answers = sent.clone();
+        welcome.on_answer(move |text| {
+            answers.borrow_mut().push(text.to_string());
+            true
+        });
+        let pages = Rc::new(std::cell::Cell::new(0));
+        let changed = pages.clone();
+        window
+            .global::<Hub>()
+            .on_page_changed(move || changed.set(changed.get() + 1));
+        welcome.set_open(true);
+        window.show().unwrap();
+        screen.set_size(slint::PhysicalSize::new(1240, 720));
+        slint::platform::update_timers_and_animations();
+        let press = |text: slint::SharedString| {
+            let window = window.window();
+            window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            window.dispatch_event(WindowEvent::KeyReleased { text });
+        };
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        press("a".into());
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(false));
+        assert!(sent.borrow().is_empty(), "another window came in front");
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        press(Key::Tab.into());
+        assert!(sent.borrow().is_empty(), "the keyboard moved on");
+        press(" ".into());
+        assert_eq!(sent.take(), ["a"], "\"Gönder\" sends it");
+        for _ in 0..12 {
+            press(Key::Tab.into());
+            press(" ".into());
+        }
+        assert_eq!(pages.get(), 0);
+        window.hide().unwrap();
+    }
+
+    /// The welcome stands in place of every look, takes the keyboard there, and gives it back.
+    #[test]
+    fn the_welcome_opens_and_closes_in_every_look() {
+        use slint::platform::WindowEvent;
+
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Offscreen(screen.clone()))).unwrap();
+        let window = AppWindow::new().unwrap();
+        window.show().unwrap();
+        screen.set_size(slint::PhysicalSize::new(1240, 720));
+        window
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let (hub, welcome) = (window.global::<Hub>(), window.global::<Welcome>());
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let answers = sent.clone();
+        welcome.on_answer(move |text| {
+            answers.borrow_mut().push(text.to_string());
+            true
+        });
+        let switched = Rc::new(std::cell::Cell::new(0));
+        let switches = switched.clone();
+        hub.on_set_voice(move |_| switches.set(switches.get() + 1));
+        let mut buffer = vec![slint::Rgb8Pixel::default(); 1240 * 720];
+        let mut draw = || {
+            slint::platform::update_timers_and_animations();
+            window.window().request_redraw();
+            screen.draw_if_needed(|renderer| {
+                renderer.render(&mut buffer, 1240);
+            });
+            buffer.clone()
+        };
+        let press = |text: &str| {
+            let text = slint::SharedString::from(text);
+            let window = window.window();
+            window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            window.dispatch_event(WindowEvent::KeyReleased { text });
+        };
+        let press_shifted = |text: &str| {
+            let (window, shift) = (window.window(), slint::platform::Key::Shift);
+            window.dispatch_event(WindowEvent::KeyPressed { text: shift.into() });
+            press(text);
+            window.dispatch_event(WindowEvent::KeyReleased { text: shift.into() });
+        };
+        let mut pages = Vec::new();
+        for look in 0..Look::ALL.len() as i32 {
+            hub.set_look(look);
+            let before = draw();
+            welcome.set_open(true);
+            let during = draw();
+            assert!(during != before, "look {look} is still there");
+            press_shifted("Q");
+            press("\n");
+            assert_eq!(sent.take(), ["Q"], "look {look}");
+            assert_eq!(switched.get(), 0, "a key of look {look} was behind it");
+            welcome.set_open(false);
+            assert!(draw() == before, "look {look} is not back");
+            // The desk is the one that works by keys.
+            press_shifted("Q");
+            assert!(sent.borrow().is_empty());
+            assert_eq!(switched.take(), i32::from(look == Look::Desk as i32));
+            pages.push(during);
+        }
+        // The same page over all of them, but for the typeface.
+        assert!(pages[1..].windows(2).all(|two| two[0] == two[1]));
+        window.hide().unwrap();
     }
 
     /// Runs on the fake light, with a Lantern that quits while the window is closed.

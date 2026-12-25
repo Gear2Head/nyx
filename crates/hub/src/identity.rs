@@ -442,6 +442,7 @@ fn run_harmless(text: &str) -> bool {
     if voice::errands(text) {
         return false;
     }
+    voice::uncalled();
     match voice::rules(text).1 {
         Some(Ok((action, reply))) if harmless(&action) => voice::act(action, reply),
         _ => match nyx_weather::ask(text) {

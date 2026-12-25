@@ -19,10 +19,12 @@ import { TalkView } from "talk.slint";
 import { DeskView } from "desk.slint";
 import { HouseView } from "house.slint";
 import { DayView } from "day.slint";
+import { Welcome, WelcomeLine, WelcomeRow, WelcomeView } from "welcome.slint";
 
 export { Hub, VoiceRow, SiteRow, RoutineRow, TwinRow, ToolRow, LogRow }
 export { Requests, RequestRow, CaseRow, ProposalRow }
 export { Home, Turn, Word, Say, Mark, Lit }
+export { Welcome, WelcomeLine, WelcomeRow }
 export { Theme, Drag, Shell, Light, Music, Game, Plan, Device, Room, Island, IslandWindow, NyxState, MateOverlay, MateAnchors, Kubra, Check, CheckRow, Exam, BarWindow, BarMark, ToolWindow, FindMark, RingWindow, Usage, Identity, IdentityWindow, AttemptRow }
 
 export component AppWindow inherits Window {
@@ -37,10 +39,12 @@ export component AppWindow inherits Window {
     default-font-family: Hub.look == 0 ? "Segoe UI Variable" : "Geist";
     default-font-size: Theme.body-size;
 
-    if Hub.look == 0: ClassicView { x: 0; y: 0; width: 100%; height: 100%; }
-    if Hub.look == 1: PlusView { x: 0; y: 0; width: 100%; height: 100%; }
-    if Hub.look == 2: HouseView { x: 0; y: 0; width: 100%; height: 100%; }
-    if Hub.look == 3: DayView { x: 0; y: 0; width: 100%; height: 100%; }
-    if Hub.look == 4: DeskView { x: 0; y: 0; width: 100%; height: 100%; }
-    if Hub.look == 5: TalkView { x: 0; y: 0; width: 100%; height: 100%; }
+    // In place of the look, which is made anew after it and takes the keyboard back.
+    if Welcome.open: WelcomeView { x: 0; y: 0; width: 100%; height: 100%; }
+    if !Welcome.open && Hub.look == 0: ClassicView { x: 0; y: 0; width: 100%; height: 100%; }
+    if !Welcome.open && Hub.look == 1: PlusView { x: 0; y: 0; width: 100%; height: 100%; }
+    if !Welcome.open && Hub.look == 2: HouseView { x: 0; y: 0; width: 100%; height: 100%; }
+    if !Welcome.open && Hub.look == 3: DayView { x: 0; y: 0; width: 100%; height: 100%; }
+    if !Welcome.open && Hub.look == 4: DeskView { x: 0; y: 0; width: 100%; height: 100%; }
+    if !Welcome.open && Hub.look == 5: TalkView { x: 0; y: 0; width: 100%; height: 100%; }
 }

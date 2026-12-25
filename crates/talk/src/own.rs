@@ -445,9 +445,9 @@ fn sensitive(word: &str) -> bool {
 /// for what is written down, where a word too many only leaves a line out.
 pub fn touchy(text: &str) -> bool {
     const STARTS: &[&str] = &[
-        "doktor", "psikolog", "ilaç", "ilac", "ağrı", "reçete", "fatura", "ödeme", "iban", "lira",
-        "dolar", "euro", "kira", "vergi", "borsa", "bakiye", "havale", "tansiyon", "nabız", "nabz",
-        "tahlil", "muayene", "eczane", "migren", "diyabet", "alerji",
+        "doktor", "psikolog", "ilaç", "ilac", "ağrı", "reçete", "fatura", "ödeme", "iban", "ıban",
+        "lira", "lıra", "dolar", "euro", "kira", "vergi", "borsa", "bakiye", "havale", "tansiyon",
+        "nabız", "nabz", "tahlil", "muayene", "eczane", "migren", "diyabet", "alerji",
     ];
     const WHOLE: &[&str] = &[
         "para", "parası", "param", "paramı", "parayı", "paraya", "paranın", "parayla", "paralar",

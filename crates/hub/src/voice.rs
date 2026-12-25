@@ -44,6 +44,7 @@ pub(crate) mod teach;
 // What is said without the wake word or not yet to its end.
 pub(crate) mod more;
 mod pause;
+pub(crate) mod welcome;
 
 /// How long an answer or a failure stays in the pill at least; a long one stays until it was read.
 const SHOW: Duration = Duration::from_secs(3);
@@ -422,8 +423,11 @@ pub fn start(prefs: PathBuf) {
         song,
         song_told,
         follow_up,
+        welcomed,
+        unread,
         ..
     } = HubPrefs::load(&prefs);
+    welcome::set_due(!welcomed && unread.is_none());
     song::start(song, song_told);
     more::start(follow_up);
     routines::set(routines);
@@ -1630,7 +1634,9 @@ fn wake(echo: bool) {
 /// Runs what was said and shows the answer. A sentence the wake word brought that nothing maps
 /// was most likely talk to someone else, so it is dropped quietly instead of answered.
 fn respond(text: &str, by: Trigger) {
-    if !small::heard(text) {
+    // "Daha yavaş konuş" tells the welcome how she should be.
+    let answers = welcome::waits() && !small::repeats_question(text);
+    if answers || !small::heard(text) {
         take(text, by, false);
     }
 }
@@ -1654,6 +1660,11 @@ fn take(text: &str, by: Trigger, chat: bool) {
         if let Err(why) = crate::bar::dictation() {
             show(NyxState::Error, why, true);
         }
+        return;
+    }
+    // Before anything of it is logged or kept: an answer to the welcome is not yet agreed to.
+    if welcome::take(text) {
+        uncalled();
         return;
     }
     // A real sentence ends a task of several steps and a routine; noise does not.
@@ -1918,7 +1929,6 @@ fn read(ask: document::Ask, text: &str) {
 fn look(ask: selected::Ask, text: &str) {
     if ask.unknown() {
         outdate();
-        unmet(text, NO_LANGUAGE);
         return show(NyxState::Error, NO_LANGUAGE, true);
     }
     let (ticket, cannot) = with(|s| {
@@ -1943,6 +1953,7 @@ fn look(ask: selected::Ask, text: &str) {
 fn plan_ahead(wish: agenda::Wish, text: &str, by: Trigger) {
     outdate();
     let ticket = with(|s| s.ticket);
+    let called = with(|s| s.called.take());
     let text = text.to_owned();
     agenda::run(wish, move |reply| {
         // A newer sentence is on the island by now.
@@ -1955,7 +1966,10 @@ fn plan_ahead(wish: agenda::Wish, text: &str, by: Trigger) {
                 ended(ticket, result);
             }
             agenda::Reply::Ask(question) => ask_agenda(question),
-            agenda::Reply::Pass => known(&text, by),
+            agenda::Reply::Pass => {
+                with(|s| s.called = called);
+                known(&text, by);
+            }
         }
     });
 }
@@ -2166,15 +2180,19 @@ fn talk_about(text: &str, ticket: u64) {
     show(NyxState::Thinking, "Düşünüyorum…", false);
     with(|s| s.saying.clear());
     let said = text.to_owned();
-    memory::with_notes(text, move |notes| {
+    memory::with_profile(text, move |profile, notes| {
         // A newer sentence or a cancel meanwhile leaves this one unanswered.
         if with(|s| s.ticket != ticket) {
             return;
         }
         // Read before a "Hepsini sil", they are not shown after it.
-        let notes = if wiped() { Vec::new() } else { notes };
+        let (profile, notes) = if wiped() {
+            Default::default()
+        } else {
+            (profile, notes)
+        };
         let gpu = !island::covered_now() && !game_playing();
-        if !talk::ask(&said, notes, gpu, ticket) {
+        if !talk::ask(&said, profile, notes, gpu, ticket) {
             talked(ticket, Said::Failed("başlatılamadı".into()));
         }
     });
@@ -2183,6 +2201,9 @@ fn talk_about(text: &str, ticket: u64) {
 /// What the model that talks made of the sentence of `ticket`: her answer sentence by sentence and
 /// then as a whole, a command, a question for the cloud, or why there is none of it.
 pub(crate) fn talked(ticket: u64, said: Said) {
+    if welcome::talked(ticket, &said) {
+        return;
+    }
     if matches!(said, Said::Loading | Said::Sentence(_)) {
         let waits = |s: &mut Speech| s.guess.as_ref().is_some_and(|(asked, ..)| *asked == ticket);
         if !with(|s| s.ticket == ticket && waits(s)) {
@@ -2217,7 +2238,8 @@ pub(crate) fn talked(ticket: u64, said: Said) {
         end_dialog();
     }
     match said {
-        Said::Loading | Said::Sentence(_) => {}
+        // The welcome's own, taken above; one that comes late says nothing.
+        Said::Loading | Said::Sentence(_) | Said::Extracted(_) => {}
         Said::Done(answer) => {
             keep_meant(&text, &why);
             log_talk(&text, Tier::Qwen);
@@ -2277,7 +2299,6 @@ pub(crate) fn talked(ticket: u64, said: Said) {
             if let Some(error) = error {
                 noted(format!("Dosya: {error}"));
             }
-            unmet(&text, &line);
             show(NyxState::Error, &line, true);
         }
         Said::Which(choice) => ask_choice(choice),
@@ -2414,7 +2435,7 @@ pub(crate) fn listen_after(greeting: &str) {
 /// What was heard after her answer in a talk, without the wake word: a closing ends it without a
 /// word, and what is not for her is neither answered, kept nor logged.
 fn go_on(text: &str) {
-    if small::in_talk(text) {
+    if !welcome::waits() && small::in_talk(text) {
         return;
     }
     end_dialog();
@@ -2448,7 +2469,7 @@ fn go_on(text: &str) {
     }
     // Her name does what the wake word does.
     if let Some(rest) = named {
-        return respond(rest, Trigger::Wake);
+        return by_name(rest);
     }
     with(|s| {
         let (turns, loose) = s.turns;
@@ -2477,6 +2498,7 @@ fn named(text: &str) -> Option<&str> {
 /// name, without a question, as a yes from a TV would answer it.
 fn in_window(text: &str) -> bool {
     use crate::watch::Said;
+    uncalled();
     let tells = match crate::watch::parse(text) {
         Some(Said::Alerts(_) | Said::Greet(_)) => false,
         None if crate::check::parse(text).is_none() => true,
@@ -2922,6 +2944,18 @@ fn called(text: &str, by: Trigger, chat: bool) {
         s.called = (known && !chat).then(|| text.to_owned());
         s.called_at = s.ticket;
     });
+}
+
+/// What comes next is of another sentence than the latest one said by name.
+pub(crate) fn uncalled() {
+    with(|s| s.called = None);
+}
+
+/// Runs `rest`, said after her name into an open listen, as after the wake word. An unclear voice
+/// may answer there, so while an owner is known it is not hers for the [`ledger`].
+fn by_name(rest: &str) {
+    with(|s| s.overheard = crate::identity::active());
+    respond(rest, Trigger::Wake);
 }
 
 /// Has the [`ledger`] keep that `text` came to nothing, for the reason the line `why` gives. A quiet
@@ -3868,6 +3902,9 @@ fn orders(text: &str) -> bool {
 /// The words heard after a question: a cancel word or nothing ends it; anything else is joined to
 /// the sentence and the cloud asked again.
 fn follow_up(text: &str) {
+    if with(|s| s.dialog.as_ref().is_some_and(|d| d.said == welcome::ASKED)) {
+        return welcome::heard(text);
+    }
     if with(|s| s.dialog.as_ref().is_some_and(|d| d.chat)) {
         return go_on(text);
     }
@@ -4355,12 +4392,12 @@ pub fn finish(ticket: u64, result: Result<String, String>) {
         };
     }
     log_bluetooth(ticket, result.as_deref() == Ok(command::BLUETOOTH_WARNING));
-    tried(ticket, result.is_ok());
     if with(|s| s.ticket) == ticket
         && let Some(choice) = paths::choice(ticket)
     {
         return ask_choice(choice);
     }
+    tried(ticket, result.is_ok());
     ended(ticket, result);
 }
 
@@ -5351,11 +5388,22 @@ pub(crate) mod tests {
         with(|s| s.ticket += 1);
         finish(old + 1, Err("Olmadı.".into()));
         assert_eq!(kept()[0], ("müziği aç".into(), Reason::Failed, 1));
+        // A command of the room's after it is not hers.
+        called("ışığı aç", Trigger::Wake, false);
+        in_window("bugün ne güzel");
+        assert_eq!(with(|s| s.called.take()), None);
         called("sesi aç", Trigger::Wake, false);
         with(|s| s.ticket += 1);
         finish(old + 2, Ok("Tamam.".into()));
         assert_eq!(with(|s| s.called.take()), None);
         assert_eq!(kept()[0].0, "müziği aç");
+        // An answer to the welcome is not agreed to yet, while a request in it is one.
+        welcome::begin();
+        take("adım Deniz", Trigger::Wake, false);
+        assert_eq!(with(|s| s.called.take()), None);
+        take("ses hatalarını bul", Trigger::Wake, false);
+        assert_eq!(with(|s| s.called.take()), Some("ses hatalarını bul".into()));
+        welcome::closed();
         // Another sentence is not hers.
         called("perdeleri aç", Trigger::Wake, false);
         missed("perdeleri açık", GIVE_UP);

@@ -86,7 +86,7 @@ export component RequestsPage inherits Page {
     HorizontalLayout {
         spacing: 12px;
         Btn { text: "Kopyala"; label: "İstekleri metin olarak kopyala"; enabled: Requests.rows.length > 0; clicked => { Requests.copy(); } }
-        if !root.clearing: Btn { text: "Hepsini sil"; label: "Bütün istekleri sil"; enabled: Requests.rows.length > 0; clicked => { root.clearing = true; } }
+        if !root.clearing: Btn { text: "Hepsini sil"; label: "Bütün istekleri sil"; enabled: !Requests.unread; clicked => { root.clearing = true; } }
         if root.clearing: Btn {
             text: "Evet, sil";
             label: "Bütün istekleri silmeyi onayla";
