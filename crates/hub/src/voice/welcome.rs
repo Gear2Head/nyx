@@ -5,6 +5,10 @@
 
 use std::{
     cell::{Cell, RefCell},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
 };
 
@@ -28,6 +32,14 @@ struct Reading {
     ticket: u64,
     text: String,
     asked: Option<Topic>,
+    /// Set once nobody waits for it any more, which ends agy.
+    over: Arc<AtomicBool>,
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        self.over.store(true, Ordering::Release);
+    }
 }
 
 struct Live {
@@ -37,6 +49,10 @@ struct Live {
     reading: Option<Reading>,
     saving: bool,
     note: String,
+    /// The user stopped her while she read an answer: her next line is only shown.
+    hushed: bool,
+    /// The user has been through the welcome before.
+    again: bool,
     touched: Instant,
 }
 
@@ -71,12 +87,15 @@ pub fn window_opened() {
 /// Starts the welcome anew, from the settings or on the first run.
 pub fn begin() {
     DUE.set(false);
+    let again = with(|s| s.prefs.clone()).is_some_and(|path| HubPrefs::load(&path).welcomed);
     LIVE.set(Some(Live {
         session: Session::new(),
         lines: Vec::new(),
         reading: None,
         saving: false,
         note: String::new(),
+        hushed: false,
+        again,
         touched: Instant::now(),
     }));
     crate::speech::stop();
@@ -86,8 +105,17 @@ pub fn begin() {
 
 /// The window was closed in the middle: nothing is kept, and it is offered again.
 pub fn closed() {
-    if LIVE.take().is_some() {
-        leave_question();
+    if let Some(live) = LIVE.take() {
+        if live.reading.is_some() {
+            talk::cancel();
+        }
+        if asking() {
+            // Else what is said next is taken for an ordinary sentence.
+            drop_listen();
+            end_dialog();
+            crate::speech::stop();
+            show(NyxState::Idle, "", false);
+        }
         DUE.set(with(|s| s.prefs.clone()).is_some_and(|path| !HubPrefs::load(&path).welcomed));
     }
 }
@@ -112,18 +140,27 @@ pub(super) fn take(text: &str) -> bool {
     true
 }
 
-/// A sentence typed into the page itself.
-pub fn typed(text: &str) {
+/// A sentence typed into the page itself; `false` when it stays in the field.
+pub fn typed(text: &str) -> bool {
     let text = text.trim();
     if text.is_empty() || !active() {
-        return;
+        return false;
     }
-    let text: String = text.chars().take(MAX_TYPED).collect();
+    // It may be Kübra's code, which must not stand on the screen.
+    if kubra_waits() {
+        note(TYPED_WAITS);
+        return true;
+    }
+    if text.chars().count() > MAX_TYPED {
+        note(TYPED_LONG);
+        return false;
+    }
     drop_listen();
     crate::speech::stop();
     with(|s| s.typed = true);
     leave_question();
-    answer(&text);
+    answer(text);
+    true
 }
 
 /// The page's microphone button.
@@ -146,18 +183,32 @@ fn open_question() {
     with(|s| s.dialog = next_dialog(None, ASKED));
 }
 
-/// Ends the listen for an answer to the welcome, and no other question.
+fn asking() -> bool {
+    with(|s| s.dialog.as_ref().is_some_and(|d| d.said == ASKED))
+}
+
+/// Ends the question of the welcome, and no other.
 fn leave_question() {
-    if with(|s| s.dialog.as_ref().is_some_and(|d| d.said == ASKED)) {
+    if asking() {
         end_dialog();
+    }
+}
+
+/// Before a button has her speak: an open microphone would take her words for the user's.
+fn unhear() {
+    if !kubra_waits() {
+        drop_listen();
     }
 }
 
 /// Nyx's next line: on the page, on the island and aloud, and then she listens if she can.
 fn say(line: &str) {
-    let shown = live(|l| push(l, true, line));
+    let quiet = live(|l| {
+        push(l, true, line);
+        std::mem::take(&mut l.hushed)
+    });
     refresh();
-    if shown.is_none() || kubra_waits() || approving() {
+    if quiet != Some(false) || kubra_waits() || approving() {
         return;
     }
     if deaf().is_some() {
@@ -182,7 +233,9 @@ fn note(line: &str) {
 
 fn answer(text: &str) {
     // A second sentence before the model is done with the first: the rules read the first.
-    if let Some(Some(before)) = live(|l| l.reading.take()) {
+    let before = live(|l| l.reading.take()).flatten();
+    let changed = before.is_some();
+    if let Some(before) = before {
         talk::cancel();
         understood(welcome::by_rules(before.asked, &before.text));
     }
@@ -206,9 +259,10 @@ fn answer(text: &str) {
         return say(welcome::SECRET);
     }
     match welcome::input(text, card) {
-        Input::Skip => skip(),
-        Input::Discard => skip(),
-        Input::Confirm => confirm(),
+        Input::Skip | Input::Discard => put_off(),
+        // What the first one put on the card was not seen yet; it was just shown.
+        Input::Confirm if changed => {}
+        Input::Confirm => agree(),
         Input::Wrong => say(welcome::WRONG),
         Input::Features => {
             let question = live(|l| l.session.asked.map(|topic| l.session.question(topic)));
@@ -252,6 +306,7 @@ fn read(text: &str, asked: Option<Topic>) {
             ticket,
             text: text.to_owned(),
             asked,
+            over: Arc::default(),
         });
     });
     let gpu = !island::covered_now() && !game_playing();
@@ -269,8 +324,12 @@ fn ask_agy(ticket: u64) {
     let Some((asked, text)) = reading(ticket) else {
         return;
     };
+    let over = live(|l| l.reading.as_ref().map(|r| r.over.clone()))
+        .flatten()
+        .unwrap_or_default();
     let provider = with(|s| s.cloud);
-    let allowed = provider == cloud::Provider::Agy && cloud_on();
+    // Somebody's health, trouble or money stays here, as it does in any other sentence.
+    let allowed = provider == cloud::Provider::Agy && cloud_on() && !nyx_talk::secret(&text);
     let prompt = welcome::cloud_prompt(asked, &text);
     let spawned = allowed
         && crate::gate::pass("cloud").is_ok()
@@ -278,7 +337,8 @@ fn ask_agy(ticket: u64) {
             .name("nyx-welcome".into())
             .spawn(move || {
                 let schema = welcome::schema();
-                let reply = cloud::call(provider, &schema, prompt, CLOUD_LIMIT, || false);
+                let over = || over.load(Ordering::Acquire);
+                let reply = cloud::call(provider, &schema, prompt, CLOUD_LIMIT, over);
                 let _ = slint::invoke_from_event_loop(move || {
                     done(ticket, reply.ok().flatten().as_ref());
                 });
@@ -306,6 +366,16 @@ pub(super) fn talked(ticket: u64, said: &Said) -> bool {
     }
     let value = match said {
         Said::Loading | Said::Sentence(_) => return true,
+        // Stopped by the user or for a newer sentence: that is no reason to send it out.
+        Said::Cancelled => {
+            live(|l| l.hushed = true);
+            done(ticket, None);
+            let hears = with(|s| matches!(s.heard, Some(State::Listening | State::Processing)));
+            if mood() == Some(NyxState::Thinking) && !hears {
+                show(NyxState::Idle, "", false);
+            }
+            return true;
+        }
         Said::Extracted(Some(reply)) => serde_json::from_str::<serde_json::Value>(reply).ok(),
         _ => None,
     };
@@ -337,7 +407,11 @@ fn understood(learned: Learned) {
         let line = format!("{} {}", welcome::LOST, again.unwrap_or_default());
         return say(line.trim());
     }
-    live(|l| l.session.learned.merge(learned));
+    live(|l| {
+        if !l.session.learned.merge(learned) {
+            welcome::FULL.clone_into(&mut l.note);
+        }
+    });
     if card {
         say(welcome::CARD);
     } else {
@@ -358,11 +432,16 @@ pub fn remove(at: i32) {
     }
 }
 
-/// The user put the whole welcome off, or threw the card away: nothing of it is kept.
+/// The button that puts the welcome off or throws the card away.
 pub fn skip() {
-    if !active() {
-        return;
+    if active() {
+        unhear();
+        put_off();
     }
+}
+
+/// The user put the whole welcome off, or threw the card away: nothing of it is kept.
+fn put_off() {
     if let Err(e) = island::write(|prefs| prefs.welcomed = true) {
         noted(format!("Karşılama kaydedilemedi ({e})."));
     }
@@ -393,51 +472,116 @@ fn with_routines(learned: &Learned) -> (Vec<routines::Routine>, Vec<String>) {
     (all, refused)
 }
 
-/// The user agreed to the card: now, and only now, it is kept.
+/// The card's "Kaydet" button.
 pub fn confirm() {
+    if active() {
+        unhear();
+        agree();
+    }
+}
+
+/// The user agreed to the card: now, and only now, it is kept.
+fn agree() {
     let Some(learned) = live(|l| {
-        let ready = l.session.card && !l.saving && !l.session.learned.is_empty();
-        ready.then(|| {
-            l.saving = true;
-            l.session.learned.clone()
-        })
+        let ready = l.session.card && !l.saving && l.reading.is_none();
+        ready.then(|| l.session.learned.clone())
     })
     .flatten() else {
         return;
     };
+    // Every line was taken off.
+    if learned.is_empty() {
+        return put_off();
+    }
     leave_question();
+    let (all, refused) = with_routines(&learned);
     let facts = learned.facts();
-    if facts.is_empty() {
-        return kept(&learned, Ok(()));
+    if facts.is_empty() && refused.len() == learned.routines.len() {
+        return say(&refused.join(" "));
     }
-    if !memory::on() {
-        set_memory(true);
-    }
-    memory::keep_all(facts, move |result| kept(&learned, result));
-}
-
-fn kept(learned: &Learned, result: Result<(), String>) {
-    if !active() {
-        return;
-    }
-    let result = result.and_then(|()| {
-        let (all, _) = with_routines(learned);
-        island::write(|prefs| {
-            prefs.routines = all.clone();
-            prefs.welcomed = true;
-        })
-        .map_err(|e| format!("Ayarlar kaydedilemedi ({e})."))?;
-        routines::set(all);
-        Ok(())
+    let before = routines::all();
+    let again = live(|l| l.again).unwrap_or_default();
+    let turn_on = !facts.is_empty() && !memory::on();
+    // First, and in one write: if it fails, nothing is kept.
+    let written = island::write(|prefs| {
+        prefs.routines = all.clone();
+        prefs.memory |= turn_on;
+        prefs.welcomed = true;
     });
-    match result {
-        Ok(()) => finish(welcome::SAVED),
+    if let Err(e) = written {
+        return failed(&format!("Ayarlar kaydedilemedi ({e})."));
+    }
+    keep_choices(all, turn_on || memory::on());
+    let line = if refused.is_empty() {
+        welcome::SAVED.to_owned()
+    } else {
+        format!("Kaydettim, ama eksik kaldı. {}", refused.join(" "))
+    };
+    if facts.is_empty() {
+        return finish(&line);
+    }
+    live(|l| l.saving = true);
+    memory::keep_all(facts, move |result| match result {
+        // Closed meanwhile, there is nobody to tell.
+        Ok(()) if live(|l| l.saving) == Some(true) => finish(&line),
+        Ok(()) => {}
         Err(why) => {
             live(|l| l.saving = false);
-            note(&why);
-            show(NyxState::Error, &why, true);
+            let undone = island::write(|prefs| {
+                prefs.routines = before.clone();
+                prefs.memory &= !turn_on;
+                prefs.welcomed = again;
+            });
+            keep_choices(before, memory::on() && !turn_on);
+            failed(&match undone {
+                Ok(()) => why,
+                Err(e) => format!("{why} Ayarlar da geri alınamadı ({e})."),
+            });
+        }
+    });
+}
+
+/// Uses what was written for the next start.
+fn keep_choices(all: Vec<routines::Routine>, memory: bool) {
+    routines::set(all);
+    memory::set_on(memory);
+    crate::shell::routines_changed();
+    crate::shell::voice_changed();
+}
+
+/// The card stays, with why it was not kept.
+fn failed(why: &str) {
+    note(why);
+    show(NyxState::Error, why, true);
+}
+
+/// What the user should know before the card is kept.
+fn warnings(live: &Live) -> Vec<String> {
+    let learned = &live.session.learned;
+    let mut notes = with_routines(learned).1;
+    let had = routines::all();
+    for (phrase, _) in &learned.routines {
+        if had
+            .iter()
+            .any(|r| nyx_intent::normalize(&r.phrase) == nyx_intent::normalize(phrase))
+        {
+            notes.push(format!("«{phrase}» için kurduğun rutinin yerine bu geçer."));
         }
     }
+    if learned.facts().is_empty() {
+        return notes;
+    }
+    if live.again || memory::on() {
+        notes.push("Aynı başlıkta daha önce anlattıklarının yerine bunlar geçer.".into());
+    }
+    if !memory::on() {
+        notes.push(
+            "Kaydedince hafıza açılır: bundan sonra söylediklerin ve yanıtlarım da bu \
+bilgisayarda saklanır. Bulut yardımı açıksa ilgili birkaç not cümlenle birlikte gönderilir."
+                .into(),
+        );
+    }
+    notes
 }
 
 /// Puts the welcome as it is on the window, if there is one.
@@ -468,10 +612,7 @@ pub fn refresh() {
                 .collect();
             let mut notes: Vec<String> = Vec::new();
             if l.session.card {
-                notes = with_routines(&l.session.learned).1;
-                if !memory::on() && !l.session.learned.facts().is_empty() {
-                    notes.push("Kaydedince hafıza açılır.".into());
-                }
+                notes = warnings(l);
             }
             if !l.note.is_empty() {
                 notes.push(l.note.clone());
@@ -491,7 +632,7 @@ pub fn refresh() {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::tests::SHOWN, *};
 
     fn said() -> String {
         live(|l| l.lines.last().map(|(_, text)| text.clone()))
@@ -558,5 +699,180 @@ mod tests {
         assert!(live(|l| l.session.learned.is_empty()).unwrap());
         closed();
         assert!(!active());
+    }
+
+    /// An answer under way to the model of this computer, with agy chosen and signed in; how
+    /// often agy is started once `said` is what came of it.
+    fn sent_after(asked: Topic, text: &str, said: &Said) -> usize {
+        cloud::fake();
+        with(|s| s.cloud = cloud::Provider::Agy);
+        begin();
+        live(|l| {
+            l.session.asked = Some(asked);
+            l.reading = Some(Reading {
+                ticket: 7,
+                text: text.to_owned(),
+                asked: Some(asked),
+                over: Arc::default(),
+            });
+        });
+        crate::gate::held();
+        assert!(talked(7, said));
+        let held = crate::gate::held();
+        held.iter().filter(|what| *what == "cloud").count()
+    }
+
+    #[test]
+    fn only_what_was_not_understood_goes_to_agy() {
+        let text = "biraz ciddi, biraz şakacı";
+        let manner = || live(|l| l.session.learned.personality.clone()).flatten();
+        let lost = Said::Extracted(None);
+        assert_eq!(sent_after(Topic::Personality, text, &lost), 1);
+        // "Dur", the microphone button or a command stops the model: nothing goes out for that,
+        // and she says nothing more of it.
+        SHOWN.take();
+        assert_eq!(sent_after(Topic::Personality, text, &Said::Cancelled), 0);
+        assert_eq!(manner().as_deref(), Some(text));
+        assert_eq!(SHOWN.take(), [welcome::INTRO], "only that of the start");
+        // Somebody's illness stays here, as in any other sentence.
+        let text = "annem kanser, her akşam ilacını veririm";
+        assert_eq!(sent_after(Topic::Routines, text, &lost), 0);
+        let habits = live(|l| l.session.learned.habits.clone()).unwrap();
+        assert_eq!(habits, [text]);
+        LIVE.set(None);
+        with(|s| *s = Speech::default());
+    }
+
+    #[test]
+    fn a_card_nobody_has_seen_is_not_agreed_to() {
+        let pending = Said::Loading;
+        sent_after(Topic::Routines, "sabahları koşarım", &pending);
+        live(|l| {
+            l.session.finish();
+            l.session.learned.name = Some("Kadir".into());
+        });
+        // Said while the last answer is still being read.
+        assert!(take("tamam"));
+        assert!(active() && card() && !memory::on());
+        // A button does no more while the card may still change.
+        live(|l| {
+            l.reading = Some(Reading {
+                ticket: 8,
+                text: "adım Ahmet".into(),
+                asked: None,
+                over: Arc::default(),
+            });
+        });
+        confirm();
+        assert!(active() && !memory::on());
+        LIVE.set(None);
+        with(|s| *s = Speech::default());
+    }
+
+    /// Choices in a file of their own, with the island off.
+    fn with_prefs(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nyx-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hub.json");
+        let prefs = HubPrefs {
+            island: false,
+            ..HubPrefs::default()
+        };
+        prefs.save(&path).unwrap();
+        island::start(path.clone());
+        path
+    }
+
+    /// Nothing of the card is there if the choices cannot be written, and the memory stays off.
+    #[test]
+    fn a_card_that_cannot_be_written_keeps_nothing() {
+        let path = with_prefs("welcome-unwritable");
+        memory::set_on(false);
+        routines::set(Vec::new());
+        begin();
+        assert!(take("Kadir"));
+        assert!(take("bu kadar"));
+        assert!(card());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(take("kaydet"));
+        assert!(active(), "the card is still there");
+        assert!(!memory::on(), "the memory was not turned on");
+        memory::set_on(true);
+        assert!(memory::notes("Adım Kadir").is_empty());
+        memory::set_on(false);
+        LIVE.set(None);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// What the memory refuses takes the rest of the card back with it, and says so in Turkish.
+    #[test]
+    fn a_card_the_memory_refuses_keeps_nothing() {
+        let path = with_prefs("welcome-refused");
+        memory::set_on(false);
+        routines::set(Vec::new());
+        begin();
+        for text in ["Kadir", "geç", "geç", "2048", "eve geldim deyince ışığı aç"] {
+            assert!(take(text), "{text}");
+        }
+        assert!(card());
+        // Fine alone, but the two in one line look like a code.
+        live(|l| l.session.learned.hobbies.push("kod".into()));
+        confirm();
+        assert!(active() && !memory::on() && routines::all().is_empty());
+        let note = live(|l| l.note.clone()).unwrap();
+        assert_eq!(note, "Şifre ya da anahtar gibi şeyleri saklamam.");
+        let kept = HubPrefs::load(&path);
+        assert!(!kept.memory && !kept.welcomed && kept.routines.is_empty());
+        remove(2);
+        confirm();
+        assert!(!active() && memory::on());
+        let kept = HubPrefs::load(&path);
+        assert!(kept.memory && kept.welcomed && kept.routines.len() == 1);
+        memory::forget_all();
+        memory::set_on(false);
+        routines::set(Vec::new());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_long_answer_stays_in_the_field_and_a_replaced_routine_is_told() {
+        routines::set(Vec::new());
+        let mut had = Vec::new();
+        routines::add(&mut had, "eve geldim", "müziği başlat").unwrap();
+        routines::set(had);
+        begin();
+        assert!(!typed(&"kısa konuş ".repeat(40)));
+        assert_eq!(live(|l| l.note.clone()).unwrap(), TYPED_LONG);
+        assert!(typed("eve geldim deyince ışığı aç"));
+        let notes = live(|l| warnings(l)).unwrap().join(" ");
+        assert!(notes.contains("«eve geldim»"), "{notes}");
+        // An ordinary answer is not taken for a command.
+        for text in [
+            "müzik dinlemek",
+            "oyun oynamak",
+            "YouTube izlemek",
+            "film izlerim",
+        ] {
+            assert!(take(text), "{text}");
+        }
+        LIVE.set(None);
+        routines::set(Vec::new());
+    }
+
+    #[test]
+    fn a_routine_that_cannot_be_is_not_said_to_be_kept() {
+        routines::set(Vec::new());
+        begin();
+        SHOWN.take();
+        assert!(take("eve geldim deyince bilgisayarı kapat"));
+        assert!(take("bu kadar"));
+        assert!(card());
+        assert!(take("kaydet"));
+        let shown = SHOWN.take().join(" ");
+        assert!(!shown.contains(welcome::SAVED), "{shown}");
+        assert!(active() && routines::all().is_empty());
+        LIVE.set(None);
     }
 }

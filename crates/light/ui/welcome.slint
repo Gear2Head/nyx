@@ -22,10 +22,11 @@ export global Welcome {
     // A model is reading the last answer.
     in property <bool> busy;
     in property <string> note;
-    // agy may read what is not understood here.
+    // agy may read what no model reads here.
     in property <bool> cloud;
     callback start();
-    callback answer(string);
+    // `false` leaves the answer in the field, as it was not taken.
+    callback answer(string) -> bool;
     callback listen();
     callback skip();
     callback confirm();
@@ -37,7 +38,7 @@ export component WelcomeView inherits Page {
     Title { text: "Tanışalım"; }
     Note {
         text: "Yanıtların, sen kartı onaylamadan kaydedilmez."
-            + (Welcome.cloud ? " Bulut yardımı agy olduğu için, burada anlaşılamayan yanıtlar agy'ye gidebilir." : "");
+            + (Welcome.cloud ? " Bulut yardımı olarak agy'yi seçtin: bu bilgisayardaki model yoksa ya da yanıtı anlamazsa yanıtın internetteki agy hizmetine gönderilir." : "");
     }
     VerticalLayout {
         spacing: 8px;
@@ -61,7 +62,7 @@ export component WelcomeView inherits Page {
         }
         HorizontalLayout {
             spacing: 12px;
-            Btn { text: "Kaydet"; label: "Öğrenilenleri kaydet"; enabled: Welcome.rows.length > 0; clicked => { Welcome.confirm(); } }
+            Btn { text: "Kaydet"; label: "Öğrenilenleri kaydet"; enabled: Welcome.rows.length > 0 && !Welcome.busy; clicked => { Welcome.confirm(); } }
             Btn { plain: true; text: "Vazgeç"; label: "Hiçbirini kaydetme"; clicked => { Welcome.discard(); } }
             Rectangle { horizontal-stretch: 1; }
         }
@@ -74,19 +75,14 @@ export component WelcomeView inherits Page {
             label: "Yanıtın";
             placeholder: "Yaz ve Enter'a bas";
             field-width: 480px;
+            waits: true;
             init => { self.start(); }
-            accepted(text) => {
-                self.clear();
-                Welcome.answer(text);
-            }
+            accepted(text) => { if (Welcome.answer(text)) { self.clear(); } }
         }
         Btn {
             text: "Gönder";
             label: "Yanıtı gönder";
-            clicked => {
-                Welcome.answer(input.draft);
-                input.clear();
-            }
+            clicked => { if (Welcome.answer(input.draft)) { input.clear(); } }
         }
         Btn { text: "Konuş"; label: "Yanıtı sesle ver"; clicked => { Welcome.listen(); } }
         if !Welcome.card: Btn { plain: true; text: "Atla"; label: "Karşılamayı atla"; clicked => { Welcome.skip(); } }

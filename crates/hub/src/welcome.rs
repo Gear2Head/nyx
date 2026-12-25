@@ -7,7 +7,7 @@ use nyx_memory::Kind;
 use serde_json::{Value, json};
 
 /// The most of one value, in characters, and the most values of one list.
-const MAX_VALUE: usize = 80;
+const MAX_VALUE: usize = 200;
 const MAX_NAME: usize = 30;
 const MAX_ITEMS: usize = 6;
 
@@ -24,6 +24,7 @@ pub const NOTHING: &str = "Sorun değil, sonra tanışırız. İstersen Ayarlar'
 pub const SAVED: &str = "Kaydettim. Tanıştığımıza sevindim.";
 pub const WRONG: &str = "Neyi düzelteyim? Söyle ya da karttan sil.";
 pub const LOST: &str = "Bunu anlayamadım, başka türlü söyler misin?";
+pub const FULL: &str = "Hepsi sığmadı; kartta görmediklerin kaydedilmeyecek.";
 pub const SECRET: &str = "Şifre gibi şeyleri saklamam, onu yazma.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,18 +71,27 @@ impl Learned {
         }
     }
 
-    /// Adds what `new` holds: a name or a manner replaces the old one, lists grow.
-    pub fn merge(&mut self, new: Learned) {
+    /// Adds what `new` holds: a name or a manner replaces the old one, lists grow. `false` when
+    /// some of it had no room: only what the memory takes as one fact is put on the card.
+    pub fn merge(&mut self, new: Learned) -> bool {
+        let mut all = true;
         self.name = new.name.or(self.name.take());
         self.personality = new.personality.or(self.personality.take());
-        for (list, more) in [
-            (&mut self.instructions, new.instructions),
-            (&mut self.hobbies, new.hobbies),
-            (&mut self.habits, new.habits),
+        let [_, _, instructions, hobbies, habits] = HEADS;
+        for (head, list, more) in [
+            (instructions, &mut self.instructions, new.instructions),
+            (hobbies, &mut self.hobbies, new.hobbies),
+            (habits, &mut self.habits, new.habits),
         ] {
             for item in more {
-                if list.len() < MAX_ITEMS && !list.iter().any(|had| same(had, &item)) {
-                    list.push(item);
+                if list.iter().any(|had| same(had, &item)) {
+                    continue;
+                }
+                list.push(item);
+                if list.len() > MAX_ITEMS || fact(head, list).chars().count() > nyx_memory::MAX_TEXT
+                {
+                    list.pop();
+                    all = false;
                 }
             }
         }
@@ -89,8 +99,11 @@ impl Learned {
             self.routines.retain(|(had, _)| !same(had, &phrase));
             if self.routines.len() < MAX_ITEMS {
                 self.routines.push((phrase, commands));
+            } else {
+                all = false;
             }
         }
+        all
     }
 
     /// The card's lines, a label and a value each.
@@ -135,17 +148,8 @@ impl Learned {
     pub fn facts(&self) -> Vec<(Kind, String)> {
         let mut facts = Vec::new();
         let mut keep = |kind, head: &str, items: &[String]| {
-            let mut text = String::new();
-            for item in items {
-                let sep = if text.is_empty() { "" } else { "; " };
-                let length = head.chars().count() + 2 + text.chars().count() + item.chars().count();
-                if length + sep.len() > nyx_memory::MAX_TEXT {
-                    break;
-                }
-                text = format!("{text}{sep}{item}");
-            }
-            if !text.is_empty() {
-                facts.push((kind, format!("{head}: {text}")));
+            if !items.is_empty() {
+                facts.push((kind, fact(head, items)));
             }
         };
         let [name, personality, instructions, hobbies, habits] = HEADS;
@@ -156,6 +160,10 @@ impl Learned {
         keep(Kind::Fact, habits, &self.habits);
         facts
     }
+}
+
+fn fact(head: &str, items: &[String]) -> String {
+    format!("{head}: {}", items.join("; "))
 }
 
 /// How the facts of the welcome begin; the memory finds them again by these.
@@ -266,7 +274,8 @@ pub fn input(text: &str, card: bool) -> Input {
         "karşılamayı atla",
         "hepsini atla",
         "sonra tanışalım",
-    ]) {
+    ]) || !card && is(&["vazgeç", "vazgeçtim", "iptal", "iptal et"])
+    {
         Input::Skip
     } else if ["neler yapabil", "ne yapabil", "özelliklerin"]
         .iter()
@@ -292,6 +301,10 @@ pub fn input(text: &str, card: bool) -> Input {
             "boş ver",
             "gerek yok",
             "yok teşekkürler",
+            "istemiyorum",
+            "söylemek istemiyorum",
+            "söylemem",
+            "bilmem",
         ])
     {
         Input::Pass
@@ -337,10 +350,17 @@ fn capital(word: &str) -> String {
 
 /// The name a sentence gives itself: "adım Ali", "bana Ali de"; asked for, also a bare one.
 fn name(text: &str, asked: bool) -> Option<String> {
-    let words: Vec<&str> = text
-        .split(|c: char| c.is_whitespace() || ",.!?;:\"".contains(c))
-        .filter(|w| !w.is_empty())
-        .collect();
+    /// What may stand before "adım …" when it gives a name: "on bin adım atarım" does not.
+    const BEFORE: &[&str] = &[
+        "ben", "benim", "merhaba", "selam", "nyx", "evet", "hayır", "yok", "yani", "ve",
+    ];
+    let mut words: Vec<&str> = Vec::new();
+    // Where a new part of the sentence begins.
+    let mut starts = Vec::new();
+    for part in text.split([',', '.', '!', '?', ';', ':', '"']) {
+        starts.push(words.len());
+        words.extend(part.split_whitespace());
+    }
     let lower: Vec<String> = words.iter().map(|w| nyx_memory::lower(w)).collect();
     // Without the copula after an apostrophe: "Ali'yim".
     let taken = |at: usize| {
@@ -350,7 +370,8 @@ fn name(text: &str, asked: bool) -> Option<String> {
     for (at, word) in lower.iter().enumerate() {
         // "adım adım anlat" is about steps, not a name.
         let steps = word == "adım"
-            && (lower.get(at + 1) == Some(word) || (at > 0 && lower[at - 1] == *word));
+            && (lower.get(at + 1) == Some(word)
+                || !starts.contains(&at) && !BEFORE.contains(&lower[at - 1].as_str()));
         if !steps && ["adım", "ismim"].contains(&word.as_str()) && at + 1 < words.len() {
             return taken(at + 1);
         }
@@ -712,5 +733,31 @@ mod tests {
                 (Kind::Preference, "Hobilerim: satranç".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn a_name_is_not_read_out_of_steps_or_a_refusal() {
+        let steps = by_rules(Some(Topic::Routines), "günde on bin adım atarım");
+        assert_eq!(steps.name, None);
+        assert_eq!(steps.habits, ["günde on bin adım atarım"]);
+        for text in ["hayır adım Ahmet", "Yüzmeyi severim, adım Ahmet"] {
+            assert_eq!(name(text, false).as_deref(), Some("Ahmet"), "{text}");
+        }
+        assert_eq!(input("vazgeç", false), Input::Skip);
+        assert_eq!(input("söylemek istemiyorum", false), Input::Pass);
+    }
+
+    #[test]
+    fn what_is_on_the_card_is_what_is_kept() {
+        let mut learned = Learned::default();
+        for at in 0..MAX_ITEMS {
+            let wish = format!("{at} {}", "kısa ve açık yanıtlar ver ".repeat(3));
+            learned.merge(by_rules(Some(Topic::Instructions), &wish));
+        }
+        let kept = learned.facts();
+        assert!(kept[0].1.chars().count() <= nyx_memory::MAX_TEXT);
+        for wish in &learned.instructions {
+            assert!(kept[0].1.contains(wish.as_str()), "{wish}");
+        }
     }
 }

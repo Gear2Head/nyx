@@ -457,7 +457,8 @@ fn submit(text: &str, screen: bool) {
     }
     let now = moment();
     // An answer means nothing on its own, and a password is not kept.
-    let kept = !voice::asks() && !nyx_memory::looks_secret(&text);
+    let answers = voice::asks() || voice::welcome::active();
+    let kept = !answers && !nyx_memory::looks_secret(&text);
     let turn = with(|b| {
         // What the last one came to says nothing about this one.
         clear(b);
