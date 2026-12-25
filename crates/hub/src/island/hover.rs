@@ -28,6 +28,8 @@ pub enum IslandState {
     Hud,
     /// Kübra's approval sheet, over everything else.
     Sheet,
+    /// A countdown, a copy or a download.
+    Activity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
