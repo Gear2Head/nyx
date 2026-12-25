@@ -1,9 +1,14 @@
 //! A project's Git branch and the ports its programs listen on.
 
-use std::{fs::File, io::Read, path::Path, process::Command};
+use std::{
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 /// A network path would reach out to another computer.
-fn remote(path: &Path) -> bool {
+pub(crate) fn remote(path: &Path) -> bool {
     // Windows takes either slash, mixed too.
     let slash = |c: u8| c == b'\\' || c == b'/';
     path.to_str()
@@ -11,7 +16,7 @@ fn remote(path: &Path) -> bool {
 }
 
 /// The first line of a small file; `None` for anything bigger than Git would write there.
-fn line(path: &Path) -> Option<String> {
+pub(crate) fn line(path: &Path) -> Option<String> {
     let mut text = String::new();
     File::open(path)
         .ok()?
@@ -21,25 +26,32 @@ fn line(path: &Path) -> Option<String> {
     Some(text.lines().next()?.trim().to_owned())
 }
 
-/// The branch `dir` is on; `None` outside a repository. Read from Git's own files: running
-/// `git` in a folder of unknown origin could start a program its settings name.
-pub fn git(dir: &Path) -> Option<String> {
+/// The folder of the repository `dir` lies in.
+pub fn top(dir: &Path) -> Option<&Path> {
     if remote(dir) {
         return None;
     }
-    let dot = dir
-        .ancestors()
-        .map(|d| d.join(".git"))
-        .find(|d| d.exists())?;
+    // A link there is not followed: it may lead to another computer.
+    dir.ancestors()
+        .find(|d| d.join(".git").symlink_metadata().is_ok())
+}
+
+/// Where Git keeps the repository of the work tree `top`; a linked one's `.git` is a file that
+/// names it.
+pub(crate) fn folder(top: &Path) -> Option<PathBuf> {
+    let dot = top.join(".git");
     let folder = if dot.is_file() {
-        let named = line(&dot)?;
-        dot.parent()?.join(named.strip_prefix("gitdir: ")?)
+        top.join(line(&dot)?.strip_prefix("gitdir: ")?)
     } else {
         dot
     };
-    if remote(&folder) {
-        return None;
-    }
+    (!remote(&folder)).then_some(folder)
+}
+
+/// The branch `dir` is on; `None` outside a repository. Read from Git's own files: running
+/// `git` in a folder of unknown origin could start a program its settings name.
+pub fn git(dir: &Path) -> Option<String> {
+    let folder = folder(top(dir)?)?;
     let head = line(&folder.join("HEAD"))?;
     Some(match head.strip_prefix("ref: refs/heads/") {
         Some(branch) => branch.to_owned(),

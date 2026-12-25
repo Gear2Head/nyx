@@ -76,6 +76,7 @@ const EXAMPLES: &[Example] = &[
     ("yılbaşına kaç gün kaldı", always),
     ("günaydın'ı almancaya çevir", talk_ready),
     ("brifing ver", always),
+    ("nerede kalmıştım", folders),
     ("kopya dosyaları bul", folders),
     ("100 dolar kaç lira", always),
     ("daha yavaş konuş", crate::speech::enabled),
@@ -172,6 +173,12 @@ pub(super) fn keeps(line: &str) -> bool {
 /// `line`, shown next, is Kübra's or a file's: it is said once and never again.
 pub(crate) fn secret(line: &str) {
     SECRET.set((!line.is_empty()).then(|| line.to_owned()));
+}
+
+/// What she said aloud of her last answer.
+#[cfg(all(test, feature = "fake-light"))]
+pub(super) fn said_last() -> Option<String> {
+    LAST.with_borrow(|last| last.as_ref()?.aloud.clone())
 }
 
 /// What she said last, `None` when it may be kept nowhere.
@@ -472,7 +479,7 @@ pub(super) fn show_silent(state: NyxState, line: &str) {
 }
 
 /// Shows `line` and says only `aloud` of it; without a voice all is there to read.
-fn show_more(state: NyxState, line: &str, aloud: &str) {
+pub(super) fn show_more(state: NyxState, line: &str, aloud: &str) {
     if !crate::speech::able() {
         return show(state, line, true);
     }
