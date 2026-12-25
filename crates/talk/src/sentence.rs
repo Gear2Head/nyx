@@ -116,7 +116,7 @@ fn spoken(c: char) -> bool {
 }
 
 /// Whether the sentence in `pending` is over now that `next` follows it.
-fn ends(pending: &str, next: char) -> bool {
+pub(crate) fn ends(pending: &str, next: char) -> bool {
     let Some(text) = pending.strip_suffix(' ') else {
         return false;
     };
