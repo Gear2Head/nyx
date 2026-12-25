@@ -309,7 +309,6 @@ pub fn sign_in(provider: Provider) {
 fn login(provider: Provider, args: &[&str]) -> Result<(), String> {
     crate::gate::pass("cloud login")?;
     let exe = executable(provider).ok_or("kurulu değil")?;
-    crate::usage::model(true);
     let dir = Scratch::new()?;
     let mut child = Command::new(exe)
         .args(args)
@@ -606,8 +605,19 @@ pub(crate) fn call(
     let dir = Scratch::new()?;
     let mut command = Command::new(exe);
     command.args(args).current_dir(&dir.0);
-    let output = run(&mut command, Some(&stdin), limit, cancel)?;
+    let output = spend(&mut command, &stdin, limit, cancel)?;
     settle(&output, &prompt)
+}
+
+/// [`run`] of a CLI that calls a cloud model, counted as one call; answers and plans come here.
+fn spend(
+    command: &mut Command,
+    stdin: &str,
+    limit: Duration,
+    cancel: impl Fn() -> bool,
+) -> Result<Output, String> {
+    crate::usage::model(true);
+    run(command, Some(stdin), limit, cancel)
 }
 
 /// The schema's answer of a finished run. Without one, why: an error exit, a run that says it
@@ -1455,6 +1465,17 @@ mod tests {
             "relative dirs never count"
         );
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn each_cloud_call_is_counted() {
+        let dir = std::env::temp_dir().join(format!("nyx-cloud-count-{}", std::process::id()));
+        let _guard = crate::usage::fresh(&dir.join("usage.json"));
+        let mut cli = Command::new("cmd.exe");
+        cli.args(["/c", "exit 0"]);
+        spend(&mut cli, "x", Duration::from_secs(10), || false).unwrap();
+        assert_eq!(crate::usage::cloud_calls(), 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
