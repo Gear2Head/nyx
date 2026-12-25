@@ -83,7 +83,9 @@ pub(super) fn held(text: String, also: String, by: Trigger) -> Option<(String, S
     };
     let joined = format!("{} {}", kept.before, text.trim());
     // "10 dakika sonra, bir saniye. Işığı kapat." must not run now.
-    let hangs = crate::timer::split(&joined).is_some();
+    let hangs = crate::timer::split(&joined).is_some()
+        || when::tied(&kept.before).is_some()
+        || teach::begins(&kept.before);
     if kept.before.is_empty() || (whole_of_its_own(&text) && !hangs) {
         return Some((text, also, kept.by));
     }
@@ -325,6 +327,21 @@ mod tests {
             assert_eq!(gate::ran(), [], "{first}");
             says(then, Trigger::Listen);
             assert_eq!(gate::ran(), light(action), "{first} {then}");
+        }
+        fresh();
+    }
+
+    #[test]
+    fn a_condition_or_a_lesson_said_before_it_is_not_dropped() {
+        for first in [
+            "Yarın akşam, bir saniye.",
+            "Annem gelince, bir saniye.",
+            "Bundan sonra sinema deyince, bir saniye.",
+        ] {
+            fresh();
+            says(first, Trigger::Wake);
+            says("Işığı kıs.", Trigger::Listen);
+            assert_eq!(gate::ran(), [], "{first}");
         }
         fresh();
     }

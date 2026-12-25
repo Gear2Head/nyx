@@ -38,7 +38,7 @@ use crate::{
 pub(crate) mod routines;
 pub(crate) mod small;
 pub(crate) mod song;
-mod teach;
+pub(crate) mod teach;
 
 // What is said without the wake word or not yet to its end.
 pub(crate) mod more;
@@ -1702,8 +1702,8 @@ fn errands(text: &str) -> bool {
         || crate::saves::asked(text)
         || crate::wait::asked(text)
         || teach::asked(text)
-    crate::twins::asked(text) || crate::saves::asked(text) || crate::loud::asked(text)
-    crate::twins::asked(text) || crate::saves::asked(text) || selected::asked(text)
+        || crate::loud::asked(text)
+        || selected::asked(text)
 }
 
 /// Does what [`errands`] knows, but for a selected text, which [`look`] takes. Neither the sentence
@@ -1851,6 +1851,7 @@ fn upon(order: crate::wait::Order, text: &str, by: Trigger) {
     outdate();
     let ticket = with(|s| s.ticket);
     let text = text.to_owned();
+    let listing = order == crate::wait::Order::List;
     crate::wait::arrange(order, move |result| {
         // A newer sentence is on the island by now.
         if with(|s| s.ticket) != ticket {
@@ -1859,6 +1860,9 @@ fn upon(order: crate::wait::Order, text: &str, by: Trigger) {
         match result {
             Some(result) => {
                 commands_log::record(&text, Tier::Rule, &[]);
+                if result.is_ok() && !listing {
+                    journal::other();
+                }
                 ended(ticket, result);
             }
             None => others(&text, by),

@@ -298,6 +298,9 @@ pub(super) fn heard(text: &str) {
         }
         return;
     }
+    if journal::meant(text) {
+        return go_on(text);
+    }
     let word = word(text);
     if word == Some(Word::Enough) {
         return close();

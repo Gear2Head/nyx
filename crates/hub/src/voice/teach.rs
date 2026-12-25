@@ -51,6 +51,11 @@ thread_local! {
     static MISSED: RefCell<Option<(String, Instant)>> = const { RefCell::new(None) };
 }
 
+/// Whether `text` changes a routine, once it is agreed to.
+pub(crate) fn changes(text: &str) -> bool {
+    wish(text).is_some_and(|wish| !matches!(wish, Wish::List))
+}
+
 /// Whether `text` teaches, lists or deletes a routine.
 pub(super) fn asked(text: &str) -> bool {
     wish(text).is_some()

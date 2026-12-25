@@ -203,7 +203,7 @@ pub fn other() {
 }
 
 /// Whether `text` changes something that is no command of the table: a note, a reminder, the
-/// to-do list, the warnings.
+/// to-do list, the warnings, a program's volume, a routine, what is copied from a selection.
 fn changes(text: &str) -> bool {
     use crate::{agenda, memory, watch};
     !matches!(memory::parse(text), None | Some(memory::Command::Status))
@@ -212,6 +212,9 @@ fn changes(text: &str) -> bool {
             Some(watch::Said::Alerts(_) | watch::Said::Greet(_))
         )
         || crate::saves::asked(text)
+        || crate::loud::asked(text)
+        || crate::voice::teach::changes(text)
+        || nyx_talk::selected::wish(text).is_some_and(|wish| wish.copy)
         || agenda::parse(text)
             .is_some_and(|wish| wish.sure() && !matches!(wish, agenda::Wish::List(_)))
 }
@@ -1400,6 +1403,9 @@ pub(crate) mod tests {
                 "Wi-Fi ve Bluetooth'u geri alamam, açıkça söyle.",
             ),
             ("listeme süt ekle", OTHER),
+            ("Discord'u kıs", OTHER),
+            ("seçileni çevir ve kopyala", OTHER),
+            ("bundan sonra sinema deyince ışığı kıs", OTHER),
             ("hatırla: anahtar çekmecede", OTHER),
         ] {
             say(text);

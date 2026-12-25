@@ -142,7 +142,7 @@ fn parse(text: &str) -> Option<(Who, Turn)> {
         "hey", "nyx", "lutfen", "hadi", "simdi", "su", "bu", "bana", "acaba", "zahmet",
     ];
     // "5 dakika sonra Discord'un sesini kıs" names no program "5 dakika sonra Discord".
-    if crate::timer::split(text).is_some() {
+    if crate::timer::split(text).is_some() || crate::when::tied(text).is_some() {
         return None;
     }
     let mut words: Vec<Word> = text
@@ -522,6 +522,7 @@ mod tests {
     fn what_was_said_before_keeps_its_meaning() {
         for text in [
             "5 dakika sonra Discord'un sesini kıs",
+            "Discord kapanınca Spotify'ın sesini kıs",
             "ışığı kıs",
             "ışıkları kıs",
             "Işık'ı kıs",
