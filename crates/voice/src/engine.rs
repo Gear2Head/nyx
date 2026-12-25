@@ -2569,7 +2569,11 @@ mod tests {
                     Event::Wake { .. } => wakes += 1,
                     Event::Utterance { text, .. } => texts.push(text),
                     Event::Error(error) => panic!("round {round}: {error}"),
-                    Event::State(_) | Event::Hush | Event::Audio(_) | Event::Microphone => {}
+                    Event::State(_)
+                    | Event::Hush
+                    | Event::Audio(_)
+                    | Event::Microphone
+                    | Event::Echo => {}
                 }
             }
         }
