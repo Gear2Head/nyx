@@ -1,4 +1,4 @@
-use nyx_intent::{Intents, Slot, color, fold, key, level, normalize};
+use nyx_intent::{Intents, Slot, Voiced, color, fold, key, level, normalize};
 use serde::Deserialize;
 use std::time::Instant;
 
@@ -1032,4 +1032,36 @@ fn ordinary_words_do_not_open_lychnos() {
     assert_eq!(intent("lihnos gösterme"), None);
     // Only Lychnos is opened by "göster".
     assert_eq!(intent("spotify göster"), None);
+}
+
+#[test]
+fn a_name_is_near_what_a_turkish_speller_hears() {
+    let far = |heard: &str, name: &str| {
+        let far = Voiced::name(name).far(&Voiced::heard(heard));
+        far.unwrap_or(f32::INFINITY)
+    };
+    for (heard, name) in [
+        ("rocket league", "Rocket League"),
+        ("rokit lig", "Rocket League"),
+        ("roket league", "Rocket League"),
+        ("blendır", "Blender"),
+        ("fortnayt", "Fortnite"),
+        ("kauntır strayk", "Counter-Strike"),
+        ("dip rok galaktik", "Deep Rock Galactic"),
+        ("eldın ring", "ELDEN RING"),
+        ("saybır pank", "Cyberpunk"),
+    ] {
+        assert!(far(heard, name) <= 0.15, "{heard}: {}", far(heard, name));
+    }
+    for (heard, name) in [
+        ("kitap", "Blender"),
+        ("perde", "Blender"),
+        ("bilgisayar", "Cyberpunk"),
+        ("roket", "Rocket League"),
+        ("rocket league side swipe", "Rocket League"),
+        ("", "Blender"),
+        ("blender", ""),
+    ] {
+        assert!(far(heard, name) > 0.25, "{heard}: {}", far(heard, name));
+    }
 }
