@@ -1,7 +1,7 @@
 //! Orders tied to a moment or an event Nyx cannot wait for: "yarın ışıkları kapat", "7'de müziği
 //! aç", "Discord kapanınca ışığı kıs". The rules skip words they do not know, so such an order would
 //! run at once; what this finds is refused with a reason instead. "10 dakika sonra" is not among
-//! them, as [`crate::timer`] keeps it.
+//! them, as [`crate::timer`] keeps it, and what [`crate::wait`] can see happen it takes before.
 
 use nyx_intent::fold;
 
@@ -128,7 +128,7 @@ impl Tied {
 }
 
 /// How many words from `at` on say what has to happen first, if they do.
-fn event(words: &[String], at: usize) -> Option<usize> {
+pub(crate) fn event(words: &[String], at: usize) -> Option<usize> {
     const NO: &[&str] = &[
         "boyunca",
         "dusunce",

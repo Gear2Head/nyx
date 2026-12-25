@@ -1625,7 +1625,11 @@ fn take(text: &str, by: Trigger, chat: bool) {
     if let Some(ask) = document::ask(text, by) {
         return read(ask, text);
     }
-    others(text, by);
+    // "Discord kapanınca ışığı kıs", "neyi bekliyorsun": no routine, model or cloud waits so.
+    match crate::wait::parse(text) {
+        Some(order) => upon(order, text, by),
+        None => others(text, by),
+    }
 }
 
 /// Does what `text` asks of the [`journal`]: "geri al", or "hayır, mavi yap" right after a command.
@@ -1661,7 +1665,7 @@ fn taken_back(text: &str, chat: bool) -> bool {
 /// Whether `text` asks for something only the user's own words start, never a routine, a timer or
 /// a model.
 fn errands(text: &str) -> bool {
-    crate::twins::asked(text) || crate::saves::asked(text)
+    crate::twins::asked(text) || crate::saves::asked(text) || crate::wait::asked(text)
 }
 
 /// Does what [`errands`] knows. Neither the sentence nor what comes of it is logged, remembered or
@@ -1776,6 +1780,27 @@ fn plan_ahead(wish: agenda::Wish, text: &str, by: Trigger) {
             }
             agenda::Reply::Ask(question) => ask_agenda(question),
             agenda::Reply::Pass => known(&text, by),
+        }
+    });
+}
+
+/// Starts, lists or ends what waits for something to happen, which `text` asked for; a name no
+/// program has leaves the sentence to [`others`].
+fn upon(order: crate::wait::Order, text: &str, by: Trigger) {
+    outdate();
+    let ticket = with(|s| s.ticket);
+    let text = text.to_owned();
+    crate::wait::arrange(order, move |result| {
+        // A newer sentence is on the island by now.
+        if with(|s| s.ticket) != ticket {
+            return;
+        }
+        match result {
+            Some(result) => {
+                commands_log::record(&text, Tier::Rule, &[]);
+                ended(ticket, result);
+            }
+            None => others(&text, by),
         }
     });
 }
@@ -4317,7 +4342,7 @@ pub(crate) mod tests {
         with(|s| *s = Speech::default());
     }
 
-    fn reset() {
+    pub(crate) fn reset() {
         with(|s| *s = Speech::default());
     }
 

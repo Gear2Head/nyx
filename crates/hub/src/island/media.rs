@@ -175,6 +175,11 @@ impl Media {
         let _ = self.jobs.send(Job::Press(button));
     }
 
+    /// Reads the session now, without an event.
+    pub fn read(&self) {
+        let _ = self.jobs.send(Job::Read);
+    }
+
     /// Moves the track to `share` of its length, 0 to 1.
     pub fn seek(&self, share: f32) {
         let _ = self.jobs.send(Job::Seek(share));
