@@ -345,7 +345,7 @@ fn with_hold<R>(f: impl FnOnce(&mut Hold) -> R) -> Option<R> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::mpsc::Receiver;
 
     use serde_json::json;
@@ -367,6 +367,11 @@ mod tests {
             answer,
         }));
         answers
+    }
+
+    /// An agent's permission request on the sheet.
+    pub(crate) fn waits() -> Receiver<Option<Value>> {
+        asked(permission())
     }
 
     fn permission() -> Request {

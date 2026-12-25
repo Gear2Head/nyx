@@ -1075,6 +1075,8 @@ fn heard(generation: u64, event: Event) {
             match state {
                 _ if ignoring => {}
                 State::Listening => {
+                    // It would cover what is heard and what comes of it.
+                    crate::agents::yield_sheet();
                     // The hotkey while she asks or answers: as after the wake word, what follows
                     // is a new sentence, which the listen to come would cut.
                     if with(|s| s.dialog.as_ref().is_some_and(|d| !d.listening)) {
@@ -1482,6 +1484,7 @@ fn cut_off() {
 /// mascot's button do not wake this way, so they still cut her off and listen.
 fn wake(echo: bool) {
     if !echo {
+        crate::agents::yield_sheet();
         // Called while she asks: what follows is a new sentence, which the listen for the answer
         // would cut.
         if FOLLOW.with(Timer::running) {
@@ -8576,6 +8579,22 @@ pub(crate) mod tests {
         assert_eq!(gate::ran(), [Action::Volume(-10)]);
         respond(text, Trigger::Hotkey);
         assert!(!turned_down(text, &light_off()));
+        reset();
+    }
+
+    #[test]
+    fn a_listen_puts_an_agent_s_sheet_away() {
+        reset();
+        let waits = crate::agents::tests::waits();
+        wake(true);
+        assert!(waits.try_recv().is_err(), "her own echo is no listen");
+        with(|s| s.echo = false);
+        wake(false);
+        assert_eq!(waits.try_recv(), Ok(None));
+        // The engine's hotkey brings no wake word.
+        let waits = crate::agents::tests::waits();
+        heard(0, Event::State(State::Listening));
+        assert_eq!(waits.try_recv(), Ok(None));
         reset();
     }
 
