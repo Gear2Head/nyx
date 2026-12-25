@@ -1263,8 +1263,8 @@ mod tests {
             }
         }
         screen.dispatch_event(WindowEvent::WindowActiveChanged(true));
-        // Past the seven pages and "Yeniden bak".
-        for _ in 0..9 {
+        // Past the eight pages and "Yeniden bak".
+        for _ in 0..10 {
             press(&screen, Key::Tab);
         }
         press(&screen, Key::Return);
