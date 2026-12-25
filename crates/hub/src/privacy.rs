@@ -392,6 +392,8 @@ mod tests {
     /// user's tools, the backup and the downloads have a row; the others stay on this computer.
     const WITH_PROGRAMS: &[&str] = &[
         "bridge/src/cards.rs",
+        // Git, with every way to the network closed.
+        "bridge/src/repo.rs",
         "hub/src/cloud.rs",
         "hub/src/extract.rs",
         "hub/src/kubra.rs",
