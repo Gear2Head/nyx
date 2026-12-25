@@ -476,6 +476,10 @@ impl Tool for HubTool {
                 let action = action(name, input)
                     .filter(|action| crate::paths::ordered(&self.goal, action))
                     .ok_or_else(|| NOT_ALLOWED.to_owned())?;
+                // The task runs now, whatever moment or event the user tied the order to.
+                if let Some(why) = crate::when::refuses(&self.goal, &action) {
+                    return Err(why.to_owned().into());
+                }
                 execute(self.ticket, action, self.left)?
             }
             _ => return Err(NOT_ALLOWED.to_owned().into()),
@@ -810,6 +814,19 @@ mod tests {
             .unwrap();
         let answer = format!("{:?}", tool.run("notlar"));
         assert!(answer.contains(NOT_ALLOWED), "{answer}");
+    }
+
+    #[test]
+    fn a_task_changes_nothing_its_goal_puts_off() {
+        use crate::when::{LATER, UPON};
+        for (goal, why) in [
+            ("annem gelince odayı karart", UPON),
+            ("yarın odayı karart", LATER),
+        ] {
+            let mut tools = tools(0, goal);
+            let tool = tools.iter_mut().find(|t| t.name() == "light.off").unwrap();
+            assert_eq!(tool.run(""), Err(Fault::Failed(why.into())), "{goal}");
+        }
     }
 
     #[test]
