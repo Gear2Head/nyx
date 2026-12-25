@@ -149,9 +149,10 @@ const TURNS: [&str; 4] = ["cevir", "cevirir", "donustur", "cevirsene"];
 /// The unit `items` begin with and how many of them it takes.
 fn find(items: &[Item]) -> Option<(&'static Unit, usize)> {
     let one = |word: &str| {
+        // An abbreviation takes no case; "ay" is a whole word.
         let is = |name: &str| {
             word == name
-                || name.len() > 2
+                || (name.len() > 2 || name == "ay")
                     && word
                         .strip_prefix(name)
                         .is_some_and(|end| CASES.split(' ').any(|case| case == end))
@@ -389,6 +390,8 @@ mod tests {
             ("bir buçuk saat kaç dakika", "1,5 saat, 90 dakika eder."),
             ("3 gün kaç saat", "3 gün, 72 saat eder."),
             ("1 ay kaç gün", "1 ay, yaklaşık 30,42 gün eder."),
+            ("1 ayda kaç gün var", "1 ay, yaklaşık 30,42 gün eder."),
+            ("6 ayı yıla çevir", "6 ay, 0,5 yıl eder."),
             ("60 gün kaç ay", "60 gün, yaklaşık 1,97 ay eder."),
             ("2 yıl kaç ay", "2 yıl, 24 ay eder."),
             ("18 ay kaç yıl", "18 ay, 1,5 yıl eder."),

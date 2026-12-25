@@ -1,0 +1,90 @@
+import { NyxState } from "island.slint";
+
+// A sentence of the user's and what Nyx answered; `state` 0 answered, 1 failed, 2 on its way.
+export struct Turn {
+    time: string,
+    said: string,
+    answer: string,
+    state: int,
+}
+
+// A word of a sentence about something Nyx looks after. `kind` 0 plain, 1 does something when
+// clicked, 2 a number that is dragged, 3 needs care, 4 is broken, 5 quiet, 6 a value that a click
+// changes. `tail` is the punctuation after it.
+export struct Word {
+    text: string,
+    tail: string,
+    kind: int,
+    act: string,
+}
+
+export struct Say {
+    id: string,
+    words: [Word],
+    pinned: bool,
+}
+
+// Something on the day: `at` in hours from now; `lane` and `near-lane` its place among its
+// neighbours on the day and on the hour, -1 when there is none left. `kind` 0 a schedule of the light, 1 the start and
+// 2 the end of the quiet hours, 3 a command that waits, 4 what was said.
+export struct Mark {
+    at: float,
+    time: string,
+    text: string,
+    kind: int,
+    id: string,
+    on: bool,
+    lane: int,
+    near-lane: int,
+}
+
+// The light's colour in one part of the day, `at` hours from now and `long` hours; `level` 0 to 1.
+export struct Lit {
+    at: float,
+    long: float,
+    color: color,
+    level: float,
+}
+
+// What the other looks of the hub show besides the pages. Rust fills it only while one is chosen.
+export global Home {
+    in property <string> clock: "00:00";
+    in property <string> date;
+    // The time of day in hours.
+    in property <float> hour;
+    in property <NyxState> nyx;
+    in property <string> line;
+    in property <float> mic;
+    // What was said since Nyx started; kept in memory only.
+    in property <[Turn]> turns;
+    // Why the last typed sentence was refused.
+    in property <string> refused;
+    // The PC's load in percent, -1 unknown.
+    in property <int> cpu: -1;
+    in property <int> gpu: -1;
+    in property <int> ram: -1;
+    in property <int> disk: -1;
+    // The next schedule of the light, time and what it does.
+    in property <string> next;
+    in property <[Mark]> marks;
+    in property <[Lit]> day;
+    // Oda's room: the wall, the things in front of it, and between them the strip's light.
+    in property <image> wall;
+    in property <image> things;
+    in property <image> wash;
+    // Sohbet's sentences: what they are about, and the ones the user pinned.
+    in-out property <int> topic: -1;
+    in property <[Say]> says;
+    in property <[Say]> pinned;
+
+    // Answers whether the sentence was taken.
+    callback say(string) -> bool;
+    callback listen();
+    callback set-topic(int);
+    callback act(string);
+    // How many steps a dragged or scrolled number moves.
+    callback turn(string, int);
+    callback pin(string);
+    // Draws the room at this many pixels a unit.
+    callback draw-room(float);
+}

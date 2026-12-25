@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nyx, beş tasarım yönü</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  html, body { height: auto; overflow: visible; }
+  body { max-width: 1160px; margin: 0 auto; padding: 56px 32px 96px; font-size: 16px; line-height: 26px; }
+  h1 { font-size: 44px; line-height: 48px; letter-spacing: -.035em; font-weight: 600; margin: 0 0 16px; }
+  h2 { font-size: 26px; line-height: 32px; letter-spacing: -.02em; font-weight: 600; margin: 0 0 12px; }
+  p { max-width: 68ch; margin: 0 0 12px; }
+  .advice { padding: 32px 0 40px; }
+  article { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 4fr); gap: 32px; padding: 40px 0; border-top: 1px solid var(--line); align-items: start; }
+  article a.shot { display: block; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; line-height: 0; }
+  article img { width: 100%; height: auto; }
+  :root[data-theme="light"] .d, :root:not([data-theme="light"]) .l { display: none; }
+  a:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+  dl { margin: 0 0 20px; } dt { font-weight: 600; } dd { margin: 0 0 12px; color: var(--quiet); }
+  a { color: var(--text); text-underline-offset: 4px; }
+  footer { border-top: 1px solid var(--line); padding-top: 32px; color: var(--quiet); }
+  code { font: 400 14px "Geist Mono", monospace; }
+  @media (max-width: 760px) { body { padding: 32px 16px 64px; } h1 { font-size: 34px; line-height: 38px; } article { grid-template-columns: minmax(0, 1fr); gap: 20px; padding: 32px 0; } }
+</style>
+<script>document.documentElement.dataset.theme = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';</script>
+</head>
+<body>
+<h1>Nyx, beş tasarım yönü</h1>
+<p>Hepsi çalışan örnek; uygulamaya hiçbir şey eklenmedi. Şarkılar, klasörler ve ölçümler örnek veridir. Resme tıklayınca örnek açılır.</p>
+<section class="advice">
+<h2>Tavsiyem: Gelişmiş, ana sayfası Gün'den</h2>
+<p>Gelişmiş'i temel al. Yedi sayfanın hepsi yerinde, kimsenin yeniden öğrenmesi gerekmiyor ve Slint'e taşıması en kolay olan o. Hub sayfası ise en zayıf yeri: yalnızca diğer sayfaların özetini gösteriyor. Onun yerine Gün'ün zaman çizgisi gelirse uygulamayı açmak için bir sebep olur.</p>
+<p>En akılda kalan Oda, ama her gün kullanılınca kameranın yaklaşmasını beklemek yorabilir. Işık sayfasındaki Oda sekmesine yakışır. Konsol klavyeyi seven biri için en hızlısı. Sohbet ancak Nyx cümleleri neredeyse hiç yanlış anlamazsa tek başına yeter.</p>
+<p>Bu bir görüş; hiçbirini gerçek bir kullanıcı denemedi.</p>
+</section>
+
+<article>
+<a class="shot" href="1-gelismis.html" aria-label="Gelişmiş örneğini aç"><img class="d" src="ekran/1-gelismis.png" width="2480" height="1440" alt="Gelişmiş örneğinin koyu temadaki ekranı"><img class="l" src="ekran/1-gelismis-acik.png" width="2480" height="1440" alt="Gelişmiş örneğinin açık temadaki ekranı"></a>
+<div><h2>Gelişmiş</h2>
+<dl><dt>Farkı</dt><dd>Bildiğin yedi sayfa durur; ışık şeridi yukarıdan sarkar, iki ucu adaya takılır, pencere ile ada tek parça olur.</dd><dt>Bedeli</dt><dd>En az şaşırtan yön budur: hâlâ menülü bir ayar penceresidir ve işlerin çoğu sayfa değiştirmek ister.</dd></dl>
+<a href="1-gelismis.html">Gelişmiş örneğini aç</a></div>
+</article>
+<article>
+<a class="shot" href="2-oda.html" aria-label="Oda örneğini aç"><img class="d" src="ekran/2-oda.png" width="2480" height="1440" alt="Oda örneğinin koyu temadaki ekranı"><img class="l" src="ekran/2-oda-acik.png" width="2480" height="1440" alt="Oda örneğinin açık temadaki ekranı"></a>
+<div><h2>Oda</h2>
+<dl><dt>Farkı</dt><dd>Menü ve sayfa yok; her ayar, odadaki kendi eşyasının üstünde duruyor.</dd><dt>Bedeli</dt><dd>Her işten önce kamera yaklaşıyor ve bütün odanın Slint'te yeniden çizilmesi gerekiyor.</dd></dl>
+<a href="2-oda.html">Oda örneğini aç</a></div>
+</article>
+<article>
+<a class="shot" href="3-gun.html" aria-label="Gün örneğini aç"><img class="d" src="ekran/3-gun.png" width="2480" height="1440" alt="Gün örneğinin koyu temadaki ekranı"><img class="l" src="ekran/3-gun-acik.png" width="2480" height="1440" alt="Gün örneğinin açık temadaki ekranı"></a>
+<div><h2>Gün</h2>
+<dl><dt>Farkı</dt><dd>Her şey tek bir zaman çizgisinde durur; geçmiş solda, plan sağda, kumandalar şu anda.</dd><dt>Bedeli</dt><dd>Kumandalar zaman çizgisiyle yer paylaşır; dar pencerede onlara ulaşmak için kaydırmak gerekir.</dd></dl>
+<a href="3-gun.html">Gün örneğini aç</a></div>
+</article>
+<article>
+<a class="shot" href="4-konsol.html" aria-label="Konsol örneğini aç"><img class="d" src="ekran/4-konsol.png" width="2480" height="1440" alt="Konsol örneğinin koyu temadaki ekranı"><img class="l" src="ekran/4-konsol-acik.png" width="2480" height="1440" alt="Konsol örneğinin açık temadaki ekranı"></a>
+<div><h2>Konsol</h2>
+<dl><dt>Farkı</dt><dd>Sayfa yoktur; her şey tek yüzeyde durur, her denetimin tuşu üstünde yazar ve değerler değişince sürgüler kendiliğinden yürür.</dd><dt>Bedeli</dt><dd>İlk bakışta kalabalıktır, tuşları öğrenmek zaman ister ve küçük ekranda uzun bir listeye dönüşür.</dd></dl>
+<a href="4-konsol.html">Konsol örneğini aç</a></div>
+</article>
+<article>
+<a class="shot" href="5-sohbet.html" aria-label="Sohbet örneğini aç"><img class="d" src="ekran/5-sohbet.png" width="2480" height="1440" alt="Sohbet örneğinin koyu temadaki ekranı"><img class="l" src="ekran/5-sohbet-acik.png" width="2480" height="1440" alt="Sohbet örneğinin açık temadaki ekranı"></a>
+<div><h2>Sohbet</h2>
+<dl><dt>Farkı</dt><dd>Ayar sayfası yok; Nyx'in cümlelerindeki kelimeler doğrudan kumandadır.</dd><dt>Bedeli</dt><dd>Bir ayarı bulmak sayfaya göre daha yavaştır ve Slint'te kelime kelime özel metin yerleşimi yazmak gerekir.</dd></dl>
+<a href="5-sohbet.html">Sohbet örneğini aç</a></div>
+</article>
+<footer>
+<p>Resimler örneklerin kendisinden çekildi: 1240'a 720 pencere, ışık bağlı, saat 21:10. Örnekler ışık bağlı değilken başlar. Resimdeki hâli görmek için adresin sonuna <code>?saat=21:10&amp;bagli=1</code> ekle.</p>
+<p>Kararlar ve varsayımlar <a href="PLAN.md">PLAN.md</a> dosyasında.</p>
+</footer>
+</body>
+</html>

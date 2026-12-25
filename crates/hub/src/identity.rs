@@ -58,6 +58,9 @@ const RECOGNIZER: Artifact = Artifact {
 
 const GREETING: &str = "Hoş geldin, bugün ne yapıyoruz?";
 const UNSURE: &str = "Seni tanıyamadım, kodunu yaz.";
+/// The window says more than the voice does.
+const UNSURE_WINDOW: &str =
+    "Seni tanıyamadım, kodunu yaz. Sesin benzemezse kod yalnız basit komutları açar.";
 const INTRUDER: &str = "Yetkisiz erişim. Adını ve gizli kodu yaz.";
 const WAITING: &str = "Önce kodu yaz.";
 const GUEST_ONLY: &str = "Misafir modunda yalnız ışık, müzik, ses, saat ve hava durumu var.";
@@ -437,7 +440,11 @@ fn refuse() {
     let closed = with(|s| s.window.is_none());
     if closed {
         let stranger = with(|s| s.session.pending()) == Some(Level::Stranger);
-        let (mode, line) = if stranger { (1, INTRUDER) } else { (0, UNSURE) };
+        let (mode, line) = if stranger {
+            (1, INTRUDER)
+        } else {
+            (0, UNSURE_WINDOW)
+        };
         open(mode, line);
     }
     voice::show(NyxState::Error, WAITING, true);
@@ -480,7 +487,7 @@ fn ask() {
     revoke();
     forget_later();
     voice::show(NyxState::Error, UNSURE, true);
-    open(0, UNSURE);
+    open(0, UNSURE_WINDOW);
 }
 
 fn intrude() {
@@ -1146,6 +1153,24 @@ mod tests {
         assert!(with(|s| !s.resetting && s.profile.code.is_some()));
         reset_done(Ok(()));
         assert!(with(|s| s.profile.code.is_none()));
+    }
+
+    #[test]
+    fn an_action_not_listed_is_not_harmless() {
+        use crate::command::Wireless;
+        for action in [
+            Action::Stop,
+            Action::CancelTimers,
+            Action::Screen(10),
+            Action::SetScreen(10),
+            Action::Radio(Wireless::Wifi, true),
+            Action::Later(Duration::from_secs(1), Box::new(Action::Time)),
+            Action::App(Vec::new()),
+            Action::Site(String::new()),
+            Action::Playlist(String::new()),
+        ] {
+            assert!(!harmless(&action), "{action:?}");
+        }
     }
 
     #[test]

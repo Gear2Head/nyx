@@ -30,6 +30,8 @@ pub const IDLE_UNLOAD: Duration = Duration::from_secs(120);
 /// A voice whose server failed is skipped this long, so each reply does not wait on it again.
 const BROKEN_PAUSE: Duration = Duration::from_secs(60);
 const IDLE_CHECK: Duration = Duration::from_secs(5);
+/// Windows takes a moment to name another speaker once one is gone.
+const REOPEN_AFTER: Duration = Duration::from_millis(300);
 const MAX_REFERENCE_TEXT: u64 = 2048;
 /// After the last sound, the room may still carry it to the microphone this long.
 pub const ECHO_TAIL: Duration = Duration::from_millis(300);
@@ -364,6 +366,7 @@ impl Speaker {
         });
         let worker = Worker {
             paths,
+            speaker: Box::new(Output::open),
             shared: shared.clone(),
             servers: Vec::new(),
             broken: Vec::new(),
@@ -478,8 +481,38 @@ impl Drop for Speaker {
     }
 }
 
+/// Why a sentence was not said.
+enum Fault {
+    /// The voice or its server; another voice may do.
+    Voice(String),
+    /// The speaker, which no other voice can help.
+    Speaker(windows::core::Error),
+}
+
+impl From<String> for Fault {
+    fn from(why: String) -> Self {
+        Self::Voice(why)
+    }
+}
+
+impl From<&str> for Fault {
+    fn from(why: &str) -> Self {
+        Self::Voice(why.into())
+    }
+}
+
+impl From<windows::core::Error> for Fault {
+    fn from(error: windows::core::Error) -> Self {
+        Self::Speaker(error)
+    }
+}
+
+type OpenOutput = Box<dyn Fn(u32) -> windows::core::Result<Output> + Send>;
+
 struct Worker {
     paths: Paths,
+    /// [`Output::open`], but in tests.
+    speaker: OpenOutput,
     shared: Arc<Shared>,
     servers: Vec<Sidecar>,
     broken: Vec<(Key, Instant)>,
@@ -677,6 +710,7 @@ impl Worker {
         self.shared.speaking.store(true, Ordering::Relaxed);
         let order = self.plan(&prefs.voice);
         let mut output: Option<Output> = None;
+        let mut reopened = false;
         let mut at = 0;
         'reply: for sentence in &sentences {
             // The engine tells the user's words over her voice from these.
@@ -689,7 +723,21 @@ impl Worker {
                 match self.sentence(voice, route, sentence, prefs, &mut output, generation) {
                     Ok(()) => break,
                     Err(_) if stopped() => break 'reply,
-                    Err(why) => {
+                    // Unplugged, most likely: the same voice goes on through what is there now.
+                    Err(Fault::Speaker(_)) if !reopened => {
+                        reopened = true;
+                        output = None;
+                        let since = Instant::now();
+                        while since.elapsed() < REOPEN_AFTER && !stopped() {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                    }
+                    Err(Fault::Speaker(e)) => {
+                        self.tell(format!("Hoparlör: {e}"));
+                        output = None;
+                        break 'reply;
+                    }
+                    Err(Fault::Voice(why)) => {
                         if let Route::Server(key) = route {
                             self.broken.push((key, Instant::now()));
                         }
@@ -730,7 +778,7 @@ impl Worker {
         prefs: &Prefs,
         output: &mut Option<Output>,
         generation: u64,
-    ) -> Result<(), String> {
+    ) -> Result<(), Fault> {
         let shared = self.shared.clone();
         let stopped = &move || shared.generation.load(Ordering::Acquire) != generation;
         let shared = self.shared.clone();
@@ -741,22 +789,21 @@ impl Worker {
             if stopped() {
                 return Err("durduruldu".into());
             }
-            let out = open(output, rate, stopped)?;
-            out.write(&samples, heard, stopped)
-                .map_err(|e| e.to_string())?;
+            open(output, rate, &self.speaker, stopped)?.write(&samples, heard, stopped)?;
             return Ok(());
         };
         let body = self.body(VOICES[voice].kind, sentence)?;
-        let Some(sidecar) = self.server(key, generation)? else {
-            return Err("durduruldu".into());
-        };
-        let port = sidecar.port;
         let rate = key.model.rate();
         // Pitch plays the audio faster or slower; the stretch then sets the tempo back to `speed`.
         let declared = (f64::from(rate) * pitch).round() as u32;
         let tempo = speed / pitch;
         let mut stretch = ((tempo - 1.0).abs() > 0.02).then(|| Stretch::new(rate, tempo));
-        let out = open(output, declared, stopped)?;
+        // Before the server, whose model takes seconds to load only to find no speaker.
+        let out = open(output, declared, &self.speaker, stopped)?;
+        let Some(sidecar) = self.server(key, generation)? else {
+            return Err("durduruldu".into());
+        };
+        let port = sidecar.port;
         let socket = &self.shared.socket;
         let mut failed = None;
         let mut sink = |pcm: &[i16]| {
@@ -770,23 +817,22 @@ impl Worker {
             match written {
                 Ok(go_on) => go_on,
                 Err(e) => {
-                    failed = Some(format!("hoparlör: {e}"));
+                    failed = Some(e);
                     false
                 }
             }
         };
         let result = server::speak(port, &body, &mut |s| hold(socket, s, stopped), &mut sink);
         release(socket);
-        if let Some(why) = failed {
-            return Err(why);
+        if let Some(error) = failed {
+            return Err(error.into());
         }
         result?;
         if stopped() {
             return Err("durduruldu".into());
         }
         if let Some(stretch) = &mut stretch {
-            out.write(&to_i16(&stretch.finish()), heard, stopped)
-                .map_err(|e| e.to_string())?;
+            out.write(&to_i16(&stretch.finish()), heard, stopped)?;
         }
         if let Some(sidecar) = self.servers.iter_mut().find(|s| s.key == key) {
             sidecar.last_used = Instant::now();
@@ -832,8 +878,9 @@ fn audible(speaking: bool, quiet_for: Option<Duration>) -> bool {
 fn open<'a>(
     output: &'a mut Option<Output>,
     rate: u32,
+    speaker: &OpenOutput,
     stopped: &dyn Fn() -> bool,
-) -> Result<&'a mut Output, String> {
+) -> windows::core::Result<&'a mut Output> {
     if output.as_ref().is_some_and(|o| o.rate != rate) {
         if let Some(old) = output.as_mut() {
             // What is still buffered is heard before the new rate starts.
@@ -841,10 +888,10 @@ fn open<'a>(
         }
         *output = None;
     }
-    if output.is_none() {
-        *output = Some(Output::open(rate).map_err(|e| format!("hoparlör açılamadı: {e}"))?);
-    }
-    output.as_mut().ok_or_else(|| "hoparlör yok".into())
+    Ok(match output {
+        Some(output) => output,
+        None => output.insert(speaker(rate)?),
+    })
 }
 
 fn to_i16(samples: &[f32]) -> Vec<i16> {
@@ -981,6 +1028,63 @@ mod tests {
             gpu: false,
         };
         assert_eq!(ids(&pockets)[next_try(&pockets, 0, &[cpu])], "windows");
+    }
+
+    /// Says `lines` with a fast voice on disk and a speaker that never opens: how often it was asked
+    /// for, what was told and what is left of the worker.
+    fn without_a_speaker(tag: &str, lines: usize) -> (usize, Vec<String>, Worker) {
+        let root = std::env::temp_dir().join(format!("nyx-tts-{tag}-{}", std::process::id()));
+        let paths = store::models(&root);
+        for file in [
+            paths.server(),
+            paths.model(Model::Pocket),
+            paths.reference("f_v01_cut24k.wav"),
+        ] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "x").unwrap();
+        }
+        let (asked, asks) = mpsc::channel();
+        let (told, tells) = mpsc::channel();
+        let mut worker = Worker {
+            paths,
+            speaker: Box::new(move |_| {
+                let _ = asked.send(());
+                Err(windows::core::Error::empty())
+            }),
+            shared: Arc::default(),
+            servers: Vec::new(),
+            broken: Vec::new(),
+            gpu: false,
+            notice: Box::new(move |why| {
+                let _ = told.send(why);
+            }),
+            told: String::new(),
+        };
+        assert!(worker.plan(DEFAULT_VOICE).len() > 1, "voices to fall to");
+        for _ in 0..lines {
+            worker.say("Merhaba. Nasılsın?", &Prefs::default(), 0);
+        }
+        let _ = std::fs::remove_dir_all(root);
+        (asks.try_iter().count(), tells.try_iter().collect(), worker)
+    }
+
+    #[test]
+    fn a_missing_speaker_is_no_fault_of_the_voice() {
+        let (asked, told, worker) = without_a_speaker("one", 1);
+        assert_eq!(asked, 2, "tried again once, with no other voice");
+        assert!(
+            matches!(told.as_slice(), [why] if why.starts_with("Hoparlör: ")),
+            "{told:?}"
+        );
+        assert!(worker.broken.is_empty(), "the voice stays");
+        assert!(worker.servers.is_empty(), "nothing was loaded for it");
+        assert!(!worker.shared.speaking.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_speaker_still_missing_at_the_next_line_is_told_once() {
+        let (asked, told, _) = without_a_speaker("two", 2);
+        assert_eq!((asked, told.len()), (4, 1));
     }
 
     #[test]
