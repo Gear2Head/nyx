@@ -257,6 +257,15 @@ pub fn is_step(ticket: u64) -> bool {
     ticket >= FIRST_STEP && ticket != crate::voice::TIMED
 }
 
+/// The ticket a command of `ticket` counts for: that of its task when it is a step of one.
+pub fn task(ticket: u64) -> u64 {
+    if is_step(ticket) {
+        LIVE.load(Ordering::SeqCst)
+    } else {
+        ticket
+    }
+}
+
 /// The task of `ticket` ended.
 pub fn end(ticket: u64) {
     if LIVE
