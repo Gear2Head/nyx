@@ -100,19 +100,23 @@ pub(crate) fn forget() {
         };
     });
     LATER.with(Timer::stop);
-    withdraw();
+    withdraw(|_| true);
     crate::shell::habit_changed();
 }
 
 /// The routines changed, and with them what is worth offering.
 pub(super) fn routines_changed() {
     state(State::outdate);
-    withdraw();
+    let all = routines::all();
+    withdraw(|asked| all.iter().any(|routine| routine.commands == asked.list()));
 }
 
-/// Ends her question about a routine, if it is open: what it asks no longer holds.
-fn withdraw() {
-    if with(|s| s.habit.is_some()) {
+/// Ends her open question about a routine if what it asks no longer holds, as `gone` tells.
+fn withdraw(gone: impl FnOnce(&Suggestion) -> bool) {
+    let open = with(|s| s.habit.clone());
+    if let Some(Asked::Whether(asked) | Asked::Name(asked)) = open
+        && gone(&asked)
+    {
         crate::speech::stop();
         drop_question();
     }
@@ -162,7 +166,7 @@ fn decline(suggestion: &Suggestion) {
 pub(crate) fn declined(commands: &str) {
     if let Some(suggestion) = found().filter(|s| s.list() == commands) {
         decline(&suggestion);
-        withdraw();
+        withdraw(|asked| *asked == suggestion);
     }
 }
 
@@ -241,6 +245,8 @@ fn ask(suggestion: Suggestion, now: u64) {
         suggestion.list()
     );
     ask_here(&question, |s| s.habit = Some(Asked::Whether(suggestion)));
+    // The read dropped above may have been the card's.
+    crate::shell::habit_changed();
 }
 
 /// A yes or no to "… yapayım mı?", which "yap" and "yapma" answer too.
@@ -506,6 +512,11 @@ mod tests {
                 commands_log::set_on(true);
             }
         }
+        // Another routine has nothing to do with it.
+        asks();
+        crate::shell::add_routine("geldim", "ışığı aç, müziği başlat").expect("added");
+        assert!(with(|s| s.dialog.is_some() && s.habit.is_some()));
+        with(|s| *s = Speech::default());
         fresh(&[]);
     }
 
