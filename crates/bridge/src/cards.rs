@@ -1,0 +1,122 @@
+//! A project's Git branch and the ports its programs listen on.
+
+use std::{fs::File, io::Read, path::Path, process::Command};
+
+/// A network path would reach out to another computer.
+fn remote(path: &Path) -> bool {
+    path.to_str()
+        .is_none_or(|p| p.starts_with(r"\\") || p.starts_with("//"))
+}
+
+/// The first line of a small file; `None` for anything bigger than Git would write there.
+fn line(path: &Path) -> Option<String> {
+    let mut text = String::new();
+    File::open(path)
+        .ok()?
+        .take(4096)
+        .read_to_string(&mut text)
+        .ok()?;
+    Some(text.lines().next()?.trim().to_owned())
+}
+
+/// The branch `dir` is on; `None` outside a repository. Read from Git's own files: running
+/// `git` in a folder of unknown origin could start a program its settings name.
+pub fn git(dir: &Path) -> Option<String> {
+    if remote(dir) {
+        return None;
+    }
+    let dot = dir
+        .ancestors()
+        .map(|d| d.join(".git"))
+        .find(|d| d.exists())?;
+    let folder = if dot.is_file() {
+        let named = line(&dot)?;
+        dot.parent()?.join(named.strip_prefix("gitdir: ")?)
+    } else {
+        dot
+    };
+    if remote(&folder) {
+        return None;
+    }
+    let head = line(&folder.join("HEAD"))?;
+    Some(match head.strip_prefix("ref: refs/heads/") {
+        Some(branch) => branch.to_owned(),
+        None => format!("{} (dalsız)", head.get(..7)?),
+    })
+}
+
+/// The listening TCP ports and their process ids, from `netstat -ano`. A listener is told by
+/// its empty far end, as the state's name is translated.
+pub fn ports(netstat: &str) -> Vec<(u16, u32)> {
+    let mut ports: Vec<(u16, u32)> = netstat
+        .lines()
+        .filter_map(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let ["TCP", local, "0.0.0.0:0" | "[::]:0", .., pid] = words.as_slice() else {
+                return None;
+            };
+            Some((local.rsplit_once(':')?.1.parse().ok()?, pid.parse().ok()?))
+        })
+        .collect();
+    ports.sort_unstable();
+    ports.dedup();
+    ports
+}
+
+pub fn listening() -> Vec<(u16, u32)> {
+    let mut command = Command::new("netstat");
+    command.arg("-ano");
+    output(command).map_or_else(Vec::new, |text| ports(&text))
+}
+
+fn output(mut command: Command) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        /// No console window flashes up.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = command.output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_branch_is_read_without_running_git() {
+        let root = std::env::temp_dir().join(format!("nyx-cards-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/gece/temel\n").unwrap();
+        assert_eq!(git(&root.join("src")).unwrap(), "gece/temel");
+        std::fs::write(root.join(".git/HEAD"), "0123456789abcdef\n").unwrap();
+        assert_eq!(git(&root).unwrap(), "0123456 (dalsız)");
+        // A work tree's `.git` is a file that names the real folder.
+        let tree = root.join("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join(".git"), "gitdir: ../.git\n").unwrap();
+        assert_eq!(git(&tree).unwrap(), "0123456 (dalsız)");
+        std::fs::write(tree.join(".git"), "gitdir: //server/share\n").unwrap();
+        assert_eq!(git(&tree), None);
+        assert_eq!(git(Path::new(r"\\server\share")), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_listeners_are_ports() {
+        let text = "
+  TCP    0.0.0.0:3000      0.0.0.0:0        DİNLİYOR     42
+  TCP    [::]:3000         [::]:0           LISTENING    42
+  TCP    127.0.0.1:5000    127.0.0.1:6000   ESTABLISHED  7
+  UDP    0.0.0.0:53        *:*                           9
+";
+        assert_eq!(ports(text), [(3000, 42)]);
+    }
+}

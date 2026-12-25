@@ -248,6 +248,13 @@ export global Island {
     in property <bool> ask-countdown;
     in property <bool> ask-tall;
     in property <int> ask-focus;
+    // A coding agent's question: its options take the place of "Onayla", one click each.
+    in property <[string]> ask-options;
+    // What the button that says no is called.
+    in property <string> ask-no: "İptal";
+    // Down on an option, then let go on it.
+    callback ask-arm(int);
+    callback ask-pick(int);
     callback ask-press();
     callback ask-release();
     callback ask-cancel();
@@ -1680,7 +1687,7 @@ component Ask {
         x: 20px;
         y: 32px;
         width: 380px;
-        height: root.room;
+        height: Island.ask-options.length > 0 ? 34px : root.room;
         text: Island.ask-text;
         color: Ink.text;
         font-size: 12px;
@@ -1689,6 +1696,33 @@ component Ask {
         overflow: elide;
         accessible-role: text;
         accessible-label: self.text;
+    }
+    for option[i] in Island.ask-options: Rectangle {
+        x: 20px;
+        y: 70px + i * 22px;
+        width: 380px;
+        height: 20px;
+        border-radius: 6px;
+        background: pick.has-hover ? Ink.button-hover : Ink.button;
+        accessible-role: button;
+        accessible-label: option;
+        Label {
+            x: 8px;
+            width: parent.width - 16px;
+            base: 14px;
+            text: option;
+            font-size: 12px;
+            overflow: elide;
+            accessible-role: none;
+        }
+        pick := TouchArea {
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                    Island.ask-arm(i);
+                }
+            }
+            clicked => { Island.ask-pick(i); }
+        }
     }
     Rectangle {
         x: Island.ask-countdown ? 300px : 192px;
@@ -1700,13 +1734,13 @@ component Ask {
         border-width: Island.ask-focus == 0 ? 1.5px : 0;
         border-color: Ink.text;
         accessible-role: button;
-        accessible-label: "İptal";
+        accessible-label: Island.ask-no;
         accessible-action-default => { Island.ask-cancel(); }
         Label {
             width: parent.width;
             base: 18px;
             horizontal-alignment: center;
-            text: "İptal";
+            text: Island.ask-no;
             font-size: 12px;
             font-weight: 600;
             accessible-role: none;
@@ -1715,7 +1749,7 @@ component Ask {
             clicked => { Island.ask-cancel(); }
         }
     }
-    if !Island.ask-countdown: Rectangle {
+    if !Island.ask-countdown && Island.ask-options.length == 0: Rectangle {
         x: 300px;
         y: root.room + 38px;
         width: 100px;

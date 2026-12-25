@@ -24,6 +24,7 @@ Last updated: 2026-12-20. `main` passes all checks: fmt, clippy `-D warnings`, `
 - Lantern: no strobe prompt (the user's choice); the flash limiter still applies to the software strobes.
 
 ## Open
+- [ ] **Coding agents** (`crates/bridge`, tray "Ajanlar"): live test with Claude Code on Windows (connect, approve, deny, a question, Nyx closed, the status line quota, disconnect); needs a Claude Code new enough for hook `args`. Multi-select questions and plans stay in the terminal.
 - [ ] **Live tests** on the real desktop:
   - a real "Nyx" still wakes her and chatter does not; Vosk sometimes hears Kubra for Nyx;
   - the microphone bars, TTS mouth sync, mate drag;

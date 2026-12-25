@@ -577,12 +577,16 @@ fn bind(window: &IslandWindow) {
         Asker::Kubra => crate::kubra::press(),
         Asker::Screen => crate::screen::press(),
         Asker::Tools => crate::mcp::press(),
+        Asker::Agent => crate::agents::press(),
     });
     island.on_ask_release(|| match ASKER.get() {
         Asker::Kubra => crate::kubra::release(),
         Asker::Screen => crate::screen::release(),
         Asker::Tools => crate::mcp::release(),
+        Asker::Agent => crate::agents::release(),
     });
+    island.on_ask_arm(crate::agents::arm);
+    island.on_ask_pick(crate::agents::pick);
     island.on_ask_cancel(|| ask_cancel("İptal"));
 }
 
@@ -762,7 +766,7 @@ fn shape(view: IslandState, tall: bool) -> Shape {
 fn wanted(live: &Live, view: IslandState) -> Shape {
     let tall = match view {
         IslandState::Panel => live.tall.get(),
-        IslandState::Sheet => ASKER.get() == Asker::Tools,
+        IslandState::Sheet => matches!(ASKER.get(), Asker::Tools | Asker::Agent),
         _ => false,
     };
     let mut shape = shape(view, tall);
@@ -933,6 +937,7 @@ fn on_event(event: Event) -> bool {
                 Asker::Kubra => crate::kubra::key(key),
                 Asker::Screen => crate::screen::key(key),
                 Asker::Tools => crate::mcp::key(key),
+                Asker::Agent => {}
             },
             Event::Display => {
                 ask_cancel("ekran değişti");
@@ -1805,6 +1810,8 @@ pub enum Asker {
     Screen,
     /// One of the user's own tools.
     Tools,
+    /// A coding agent's permission request or question.
+    Agent,
 }
 
 thread_local! {
@@ -1816,6 +1823,7 @@ fn ask_cancel(why: &str) {
         Asker::Kubra => crate::kubra::cancel(why),
         Asker::Screen => crate::screen::cancel(why),
         Asker::Tools => crate::mcp::cancel(),
+        Asker::Agent => crate::agents::cancel(why),
     }
 }
 
@@ -1843,7 +1851,11 @@ fn ask(text: &str, countdown: bool, asker: Asker) -> bool {
     }
     // One sheet at a time: the other asker's stays until it is answered.
     if live.rest.get().view() == IslandState::Sheet && ASKER.get() != asker {
-        return false;
+        // An agent can ask in its terminal; the user's own work cannot wait for it.
+        if ASKER.get() != Asker::Agent {
+            return false;
+        }
+        crate::agents::yield_sheet();
     }
     ASKER.set(asker);
     // An open panel closes first, so the sheet is all the pointer can act on, and one about to
@@ -1856,20 +1868,51 @@ fn ask(text: &str, countdown: bool, asker: Asker) -> bool {
             Asker::Kubra => "KÜBRA · ONAY",
             Asker::Screen => "EKRAN · ONAY",
             Asker::Tools => "ARAÇ · ONAY",
+            Asker::Agent => "AJAN · ONAY",
         }
         .into(),
     );
-    island.set_ask_tall(asker == Asker::Tools);
+    island.set_ask_tall(matches!(asker, Asker::Tools | Asker::Agent));
+    island.set_ask_options(ModelRc::default());
+    island.set_ask_no(
+        if asker == Asker::Agent {
+            "Reddet"
+        } else {
+            "İptal"
+        }
+        .into(),
+    );
     island.set_ask_countdown(countdown);
     island.set_ask_held(0.0);
     island.set_ask_focus(0);
-    live.layered.take_escape(true);
-    live.layered.take_sheet_keys(true);
+    // A coding agent's sheet comes unasked, maybe while the user types: it takes no key.
+    let keys = asker != Asker::Agent;
+    live.layered.take_escape(keys);
+    live.layered.take_sheet_keys(keys);
     let mut rest = live.rest.get();
     rest.sheet(true);
     live.rest.set(rest);
     rest_changed(&live);
     crate::bar::asked();
+    true
+}
+
+/// Shows the sheet of the agent working in `project`: a permission request, or with `options` a
+/// question; `false` as for [`sheet`].
+pub fn agent_sheet(text: &str, project: &str, options: &[String]) -> bool {
+    if !ask(text, false, Asker::Agent) {
+        return false;
+    }
+    if !options.is_empty() {
+        with_live(|live| {
+            let island = live.window.global::<Island>();
+            let rows: Vec<SharedString> = options.iter().map(Into::into).collect();
+            island.set_ask_options(ModelRc::new(VecModel::from(rows)));
+            island.set_ask_title(format!("AJAN · SORU · {project}").into());
+            island.set_ask_no("Terminalde".into());
+            live.layered.changed();
+        });
+    }
     true
 }
 

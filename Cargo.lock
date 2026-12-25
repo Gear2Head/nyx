@@ -3130,6 +3130,7 @@ dependencies = [
  "nyx-agenda",
  "nyx-agent",
  "nyx-apps",
+ "nyx-bridge",
  "nyx-calc",
  "nyx-clip",
  "nyx-http",
@@ -3187,6 +3188,18 @@ dependencies = [
  "nyx-intent",
  "serde_json",
  "windows 0.101.0",
+]
+
+[[package]]
+name = "nyx-bridge"
+version = "0.1.0"
+dependencies = [
+ "getrandom",
+ "serde_json",
+ "sha2",
+ "slint",
+ "slint-build",
+ "sysinfo",
 ]
 
 [[package]]

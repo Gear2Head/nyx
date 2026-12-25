@@ -539,7 +539,7 @@ fn sheet_text(ask: &Ask) -> Option<String> {
 /// `text` broken into lines that fit the sheet as they are, by widths no smaller than those of the
 /// island's font at 12 px, so the sheet itself breaks none; `None` when they are too many. A line
 /// break in what is sent is written as an escape, so one made here is not taken for it.
-fn lay_out(text: &str) -> Option<String> {
+pub(crate) fn lay_out(text: &str) -> Option<String> {
     let width = |c: char| match c {
         'W' | 'M' | 'm' | 'w' | '@' | '%' => 12.0,
         ' '..='~' | 'ç' | 'ğ' | 'ı' | 'ö' | 'ş' | 'ü' | 'Ç' | 'Ğ' | 'İ' | 'Ö' | 'Ş' | 'Ü' => {
