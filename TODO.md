@@ -12,6 +12,7 @@ Last updated: 2026-12-20. `main` passes all checks: fmt, clippy `-D warnings`, `
   - whisper large-v3-turbo q8 on the GPU with Silero VAD; seda-v0.1 on the CPU while a game or full-screen app has the GPU; Vosk last;
   - a Nyx wake needs a free-decoding check; a wake sentence nothing maps is dropped quietly (logged as "Yok sayıldı") instead of "Anlamadım".
 - Voice commands: light (on/off, colour, level, steps up and down; an off light comes on at a step up or a set level), modes, scenes, apps, YouTube and Spotify search, media, volume (steps and a level), screen brightness (WMI panel and DDC/CI monitors, shown in the HUD), Wi-Fi and Bluetooth on/off (Bluetooth off asks again when the microphone is on Bluetooth; a timer only asks, never confirms), delays ("20 saniye sonra", "1 saat 30 dakika sonra", "10 dakika ve 30 saniye sonra", at most 8 waiting, up to 24 h) and "zamanlayıcıyı iptal et", the time, "dur".
+- Waits (`crates/hub/src/wait.rs`): "Discord kapanınca ışığı kıs", "Blender açılınca …", "oyun kapanınca …", "indirme bitince haber ver", "şarkı bitince müziği durdur"; at most 5, each up to 6 h, in memory only; "neyi bekliyorsun", "beklemeyi bırak". Only the user's own words start one.
 - Local model and cloud: Qwen with a grammar of allowed commands, then agy or Claude. Neither can turn a radio off; a timed sentence never goes to them.
 - Speech (`crates/tts`): audio.cpp voices (Nyx Doğal VoxCPM2, Pocket voices), Windows SAPI, modes, the Turkish text pipeline; voices live in `models\tts`. The old `tts-bench` folder is cleaned up.
 - Island: notch, panel, music bar, peek pill, HUD (volume, light and screen brightness), per-app volume mixer with icons, listening bars that follow the microphone, monitor/DPI and speaker changes, progress seeking. The island and the desktop mate stay out of screen capture while a screen task runs.
@@ -32,6 +33,7 @@ Last updated: 2026-12-20. `main` passes all checks: fmt, clippy `-D warnings`, `
   - the Kübra and screen approval sheets with a real click and key; the island and mate out of Nyxfall's screenshots;
   - Nyxfall end to end ("ekranda Not Defteri'ni aç"), "dur", "kapan", the 5 min unload;
   - Wi-Fi and Bluetooth on/off (and the Bluetooth microphone warning on a real headset), screen brightness on the laptop panel and a DDC/CI monitor, a timer that fires during a conversation;
+  - waits: Discord and Steam closed to the clock and quit, a game that loads, a Chrome and a Firefox download, the end of a Spotify song with and without crossfade;
   - Spotify sign-in, playlists and playback.
 - [ ] **Owner identity, on the real PC** (needs microphone and camera): download and enroll from Ayarlar; "hey nyx" greets; another voice is asked and recorded; the red sign, the island's count, watch and delete; measure the thresholds in `crates/identity/src/decide.rs`.
 - [ ] **VRAM:** Nyxfall's default UI-TARS does not fit with the hub's models loaded and falls back to Holo2; measure and pick a default.

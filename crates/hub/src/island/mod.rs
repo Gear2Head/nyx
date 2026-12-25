@@ -285,6 +285,39 @@ pub fn song() -> Option<(String, String, bool)> {
     .flatten()
 }
 
+/// What the player is at, for a command that waits for its end.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Track {
+    pub title: String,
+    pub playing: bool,
+    /// `None` when the player does not say how long it is.
+    pub left: Option<Duration>,
+}
+
+/// The song or video of the current player; `None` while there is none or the island is off.
+pub fn track() -> Option<Track> {
+    let live = live()?;
+    let island = live.window.global::<Island>();
+    let time = live.timeline.get().filter(|t| !t.length.is_zero());
+    island.get_media().then(|| Track {
+        title: island.get_title().into(),
+        playing: island.get_playing(),
+        left: time.map(|t| {
+            let moved = if t.running {
+                t.read.elapsed()
+            } else {
+                Duration::ZERO
+            };
+            t.length.saturating_sub(t.position + moved)
+        }),
+    })
+}
+
+/// Has the player read again, as Windows tells of no jump within a song.
+pub fn read_media() {
+    with_live(|live| live.media.read());
+}
+
 /// Has the apps of the mixer read while the hub's Medya page shows them.
 pub fn watch_apps(on: bool) {
     HUB_APPS.set(on);
@@ -380,6 +413,12 @@ pub(crate) fn write(change: impl FnOnce(&mut HubPrefs)) -> std::io::Result<()> {
 
 pub use mate::{cheer as mate_cheer, redress as mate_redress};
 pub use roam::keep as mate_stays;
+
+/// Has [`write`] keep the choices of this thread's test in `path`.
+#[cfg(test)]
+pub(crate) fn keep_in(path: Option<PathBuf>) {
+    PREFS.set(path);
+}
 
 /// Frees the island, at the end or when it is turned off.
 pub fn stop() {
@@ -2090,6 +2129,7 @@ fn deliver(generation: u64, update: Update) {
         if media::is_current(current, generation) {
             with_live(|live| show_media(live, update));
             crate::shell::media_changed();
+            crate::wait::song_changed();
         }
     });
 }

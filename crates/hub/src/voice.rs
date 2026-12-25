@@ -28,7 +28,7 @@ use crate::{
     agenda, cloud,
     command::{self, Action, Outcome, Wireless},
     commands_log::{self, Tier},
-    document, gate, guess, island, journal, memory, paths,
+    document, gate, guess, island, journal, memory, paths, selected,
     settings::HubPrefs,
     site,
     talk::{self, Said},
@@ -37,7 +37,13 @@ use crate::{
 
 pub(crate) mod habit;
 pub(crate) mod routines;
+pub(crate) mod small;
 pub(crate) mod song;
+pub(crate) mod teach;
+
+// What is said without the wake word or not yet to its end.
+pub(crate) mod more;
+mod pause;
 
 /// How long an answer or a failure stays in the pill at least; a long one stays until it was read.
 const SHOW: Duration = Duration::from_secs(3);
@@ -323,6 +329,8 @@ struct Speech {
     held_since: Option<Instant>,
     /// The result the pill shows for a while.
     standing: Option<(NyxState, String)>,
+    /// The open question is about a routine the user teaches or deletes.
+    lesson: Option<teach::Asked>,
     /// Her last question, to tell a password said as its answer.
     question: String,
     /// The sentence that was the latest at the last "Hepsini sil": nothing more of it is kept.
@@ -367,6 +375,10 @@ struct Speech {
     typed: bool,
     /// The latest sentence and what Vosk made of the same audio; only guesses use it.
     also: (String, String),
+    /// The last step and the listen after it.
+    more: more::More,
+    /// She waits a moment longer for what the user has yet to say.
+    pause: Option<pause::Kept>,
     /// A sentence she asked about and what the user said no to; see [`turned_down`].
     refused: (String, Vec<Action>),
 }
@@ -400,9 +412,11 @@ pub fn start(prefs: PathBuf) {
         routines,
         song,
         song_told,
+        follow_up,
         ..
     } = HubPrefs::load(&prefs);
     song::start(song, song_told);
+    more::start(follow_up);
     routines::set(routines);
     paths::set_roots(folders);
     weather::set_city(city);
@@ -591,6 +605,7 @@ fn end_talk() {
 /// Deletes everything remembered; what the latest sentence still brings is not kept after it.
 pub fn forget_memory() {
     with(|s| s.wiped = Some(s.ticket));
+    small::forget();
     talk::forget();
     memory::forget_all();
 }
@@ -727,6 +742,15 @@ pub fn local_model() -> bool {
 /// Why the last choice could not be kept, empty once a save worked.
 pub fn save_error() -> String {
     with(|s| s.save_error.clone())
+}
+
+/// Notes whether a choice made elsewhere was kept, for [`save_error`].
+pub(crate) fn kept(saved: std::io::Result<()>) {
+    let error = saved.err().map_or_else(String::new, |e| {
+        format!("Seçim kaydedilemedi ({e}), Nyx yeniden açılınca eski haline döner.")
+    });
+    with(|s| s.save_error = error);
+    crate::shell::voice_changed();
 }
 
 /// What the settings page says about the engine.
@@ -901,6 +925,8 @@ fn halt() {
     if let Some(voice) = voice {
         retire(voice);
     }
+    // Nor does its listen's end come any more.
+    crate::duck::listen(false);
     show(NyxState::Idle, "", false);
     crate::shell::voice_changed();
 }
@@ -1039,6 +1065,7 @@ fn heard(generation: u64, event: Event) {
             });
             let ignoring = with(|s| {
                 s.heard = Some(state);
+                pause::state(s, state);
                 s.transcribing = state == State::Processing;
                 if state == State::Idle {
                     s.echo = false;
@@ -1077,6 +1104,12 @@ fn heard(generation: u64, event: Event) {
             if state == State::Idle && !ignoring {
                 crate::identity::idle();
             }
+            // Not for a dictation, a code or an answer, which she listens for on her own.
+            let hers = with(|s| {
+                let answer = s.dialog.as_ref().is_some_and(|d| d.listening);
+                s.code.is_some() || s.dictating.is_some() || answer
+            });
+            crate::duck::listen(state == State::Listening && !ignoring && !hers);
             match state {
                 _ if ignoring => {}
                 State::Listening => {
@@ -1087,6 +1120,7 @@ fn heard(generation: u64, event: Event) {
                     if with(|s| s.dialog.as_ref().is_some_and(|d| !d.listening)) {
                         end_dialog();
                     }
+                    let more = more::began();
                     // The rest of a routine would run, and be told, while the user speaks.
                     routines::stop();
                     song::cancel();
@@ -1102,11 +1136,14 @@ fn heard(generation: u64, event: Event) {
                     .filter(|_| !crate::speech::enabled());
                     let line = crate::kubra::listening_line()
                         .or_else(|| with(|s| s.kubra).then_some("Kübra dinliyor…"))
+                        .or(more)
+                        .or_else(pause::line)
                         .or_else(|| dictating().then_some(DICTATING))
                         .or(question.as_deref())
                         .unwrap_or("Dinliyorum…");
                     show(NyxState::Listening, line, false);
                 }
+                State::Processing | State::Idle if more::stays() => {}
                 State::Processing if dictating() => {
                     // Asked for now, the listen begins right behind what is being transcribed, so
                     // the next words are not lost; refused, it is asked for again after them.
@@ -1152,6 +1189,13 @@ fn heard(generation: u64, event: Event) {
             if dictating() && !with(|s| s.kubra) {
                 return dictated(&text);
             }
+            // Before anything else sees it, as the room may have said it.
+            if by == Trigger::Listen && more::listening() {
+                return more::heard(&text);
+            }
+            let Some((text, also, by)) = pause::held(text, also, by) else {
+                return;
+            };
             // Meant for Kübra but not brought by her wake word: neither run, kept nor sent.
             if !with(|s| s.kubra) && crate::kubra::named(&text) {
                 end_dialog();
@@ -1181,6 +1225,8 @@ fn heard(generation: u64, event: Event) {
             crate::shell::voice_changed();
         }
         Event::Error(error) => {
+            // The end of the listen may never come.
+            crate::duck::listen(false);
             let note: String = error.to_string().chars().take(MAX_NOTE).collect();
             let fatal_voice = with(|s| {
                 match &error {
@@ -1552,7 +1598,9 @@ fn wake(echo: bool) {
 /// Runs what was said and shows the answer. A sentence the wake word brought that nothing maps
 /// was most likely talk to someone else, so it is dropped quietly instead of answered.
 fn respond(text: &str, by: Trigger) {
-    take(text, by, false);
+    if !small::heard(text) {
+        take(text, by, false);
+    }
 }
 
 /// [`respond`], also for what was heard after her answer in a talk (`chat`), with no wake word.
@@ -1585,11 +1633,18 @@ fn take(text: &str, by: Trigger, chat: bool) {
     let last = with(|s| s.last.take());
     // After the wake word alone, but any sentence ends what "çal" would mean.
     let song = song::wanted(text);
+    if more::again(text, chat) {
+        return;
+    }
     if chat {
         let learned = routines::learned(text);
         let text = learned.as_deref().unwrap_or(text);
         if routines::run(text) || taken_back(text, chat) {
             return;
+        }
+        // Before a translation, which would take "seçileni" for the text itself.
+        if selected::asked(text) {
+            return show(NyxState::Error, NEEDS_NAME, true);
         }
         if let Some(wish) = nyx_talk::translation(text) {
             return translate(text, wish, last);
@@ -1603,6 +1658,10 @@ fn take(text: &str, by: Trigger, chat: bool) {
         s.window = None;
         s.turns = (0, 0);
     });
+    // "Bundan sonra «sinema» deyince ışığı kıs": before all that would dim the light now.
+    if teach::heard(text) {
+        return;
+    }
     // A screen task's stop, its approval's cancel or a new "ekranda …" goal.
     if crate::screen::heard(text, by == Trigger::Wake) {
         return;
@@ -1646,6 +1705,9 @@ fn take(text: &str, by: Trigger, chat: bool) {
     if errand(text) {
         return;
     }
+    if let Some(ask) = selected::ask(text) {
+        return look(ask, text);
+    }
     // "… ingilizceye çevir" stays on this PC; before the rules, as what is translated may read as one.
     if let Some(wish) = nyx_talk::translation(text) {
         return translate(text, wish, last);
@@ -1654,7 +1716,11 @@ fn take(text: &str, by: Trigger, chat: bool) {
     if let Some(ask) = document::ask(text, by) {
         return read(ask, text);
     }
-    others(text, by);
+    // "Discord kapanınca ışığı kıs", "neyi bekliyorsun": no routine, model or cloud waits so.
+    match crate::wait::parse(text) {
+        Some(order) => upon(order, text, by),
+        None => others(text, by),
+    }
 }
 
 /// Does what `text` asks of the [`journal`]: "geri al", or "hayır, mavi yap" right after a command.
@@ -1697,11 +1763,16 @@ fn taken_back(text: &str, chat: bool) -> bool {
 /// Whether `text` asks for something only the user's own words start, never a routine, a timer or
 /// a model.
 fn errands(text: &str) -> bool {
-    crate::twins::asked(text) || crate::saves::asked(text)
+    crate::twins::asked(text)
+        || crate::saves::asked(text)
+        || crate::wait::asked(text)
+        || teach::asked(text)
+        || crate::loud::asked(text)
+        || selected::asked(text)
 }
 
-/// Does what [`errands`] knows. Neither the sentence nor what comes of it is logged, remembered or
-/// handed to a model.
+/// Does what [`errands`] knows, but for a selected text, which [`look`] takes. Neither the sentence
+/// nor what comes of it is logged, remembered or handed to a model.
 fn errand(text: &str) -> bool {
     let Some(answer) = crate::twins::heard(text).or_else(|| crate::saves::heard(text)) else {
         return false;
@@ -1794,6 +1865,29 @@ fn read(ask: document::Ask, text: &str) {
     }
 }
 
+/// Has the text `ask` is about told, for the sentence `text`, as [`read`] does with a file's.
+fn look(ask: selected::Ask, text: &str) {
+    if ask.unknown() {
+        outdate();
+        return show(NyxState::Error, NO_LANGUAGE, true);
+    }
+    let (ticket, cannot) = with(|s| {
+        s.ticket += 1;
+        s.guess = Some((s.ticket, String::new(), text.to_owned()));
+        let cannot = match (s.talk, s.brain) {
+            (_, false) => Some(selected::NO_MODEL),
+            (false, _) => Some(selected::TALK_OFF),
+            _ => None,
+        };
+        (s.ticket, cannot)
+    });
+    show(NyxState::Thinking, ask.line(), false);
+    let gpu = !island::covered_now() && !game_playing();
+    if !talk::selected(ask, cannot, gpu, ticket) {
+        talked(ticket, Said::Unread(talk::CANNOT.to_owned(), None));
+    }
+}
+
 /// Has the reminders or the to-do list take `wish`, which `text` said. Neither the sentence nor
 /// what comes of it is logged, remembered or handed to a model.
 fn plan_ahead(wish: agenda::Wish, text: &str, by: Trigger) {
@@ -1812,6 +1906,35 @@ fn plan_ahead(wish: agenda::Wish, text: &str, by: Trigger) {
             }
             agenda::Reply::Ask(question) => ask_agenda(question),
             agenda::Reply::Pass => known(&text, by),
+        }
+    });
+}
+
+/// Starts, lists or ends what waits for something to happen, which `text` asked for; a name no
+/// program has leaves the sentence to [`others`].
+fn upon(order: crate::wait::Order, text: &str, by: Trigger) {
+    outdate();
+    let ticket = with(|s| s.ticket);
+    let text = text.to_owned();
+    let listing = order == crate::wait::Order::List;
+    crate::wait::arrange(order, move |result| {
+        // A newer sentence is on the island by now; whether this one waits is told after it.
+        if with(|s| s.ticket) != ticket {
+            return match result {
+                Some(Ok(line)) => timed_result(NyxState::Happy, line),
+                Some(Err(why)) => timed_result(NyxState::Error, why),
+                None => {}
+            };
+        }
+        match result {
+            Some(result) => {
+                commands_log::record(&text, Tier::Rule, &[]);
+                if result.is_ok() && !listing {
+                    journal::other();
+                }
+                ended(ticket, result);
+            }
+            None => others(&text, by),
         }
     });
 }
@@ -2096,7 +2219,10 @@ pub(crate) fn talked(ticket: u64, said: Said) {
             missed(&text, line);
         }
         // No listen follows, as a question in the file would be taken for hers.
-        Said::Read(line) => show(NyxState::Happy, &line, true),
+        Said::Read(line) => {
+            small::secret(&line);
+            show(NyxState::Happy, &line, true);
+        }
         Said::Unread(line, error) => {
             if let Some(error) = error {
                 noted(format!("Dosya: {error}"));
@@ -2237,6 +2363,9 @@ pub(crate) fn listen_after(greeting: &str) {
 /// What was heard after her answer in a talk, without the wake word: a closing ends it without a
 /// word, and what is not for her is neither answered, kept nor logged.
 fn go_on(text: &str) {
+    if small::in_talk(text) {
+        return;
+    }
     end_dialog();
     let question = with(|s| std::mem::take(&mut s.question));
     let text = text.trim();
@@ -2424,8 +2553,12 @@ fn ended(ticket: u64, result: Result<String, String>) {
             listen_on(&text, &line);
         }
         None => {
+            let worked = result.is_ok();
             let (Ok(line) | Err(line)) = result;
             show(state, &line, true);
+            if worked {
+                more::listen_on(ticket);
+            }
         }
     }
 }
@@ -2438,11 +2571,13 @@ fn outdate() {
     });
 }
 
-/// Does what [`crate::watch`] and [`crate::check`] take, under a ticket of its own; `None` when it is not for it.
+/// Does what [`crate::watch`], [`crate::check`] and [`crate::loud`] take, under a ticket of its own;
+/// `None` when it is not for them.
 fn watched(text: &str) -> Option<Outcome> {
     let ticket = with(|s| s.ticket) + 1;
     let outcome = crate::watch::heard(text, ticket)
         .or_else(|| crate::check::heard(text, ticket))
+        .or_else(|| crate::loud::heard(text, ticket))
         .or_else(|| crate::extras::heard(text, ticket))?;
     with(|s| s.ticket = ticket);
     Some(outcome)
@@ -2652,6 +2787,9 @@ pub(crate) const ORDERS: &[&str] = &[
 fn whole(text: &str) -> bool {
     static VERBS: LazyLock<Vec<String>> =
         LazyLock::new(|| ORDERS.iter().map(|v| nyx_intent::key(v)).collect());
+    if teach::begins(text) {
+        return false;
+    }
     // A check must not wait for the main thread's table.
     let (rules, verbs) = (&*guess::TABLE, &*VERBS);
     let said = timer::split(text).map_or_else(|| text.to_owned(), |(_, rest)| rest);
@@ -2664,6 +2802,7 @@ fn whole(text: &str) -> bool {
     (several && (ends || said.trim_end().ends_with('?')))
         || rules.match_text(&said).is_some()
         || rules.match_sound(&said).is_some()
+        || small::whole(text)
         || ["evet", "hayır"].contains(&nyx_intent::normalize(text).as_str())
         || nyx_weather::ask(text).is_some()
         || crate::watch::parse(text).is_some()
@@ -2681,6 +2820,7 @@ const BLUETOOTH_OFF: Action = Action::Radio(Wireless::Bluetooth, false);
 /// Logs a rule's command about to run. A Bluetooth off waits for its answer, under the ticket
 /// [`act`] takes next.
 fn ran(text: &str, action: &Action) {
+    more::note(action);
     if *action == BLUETOOTH_OFF {
         with(|s| s.unlogged.push((s.ticket + 1, text.to_owned())));
     } else {
@@ -2712,7 +2852,7 @@ fn missed(text: &str, why: &str) {
     }
     log_talk(text, Tier::None);
     log_give_up(why);
-    show(NyxState::Error, why, true);
+    show(NyxState::Error, &teach::hint(text, why), true);
 }
 
 /// Asks what `text` may have been instead of saying "Anlamadım": only for that line, and never
@@ -3140,11 +3280,14 @@ fn kubra_waits() -> bool {
 fn end_dialog() {
     FOLLOW.with(Timer::stop);
     with(|s| {
+        s.lesson = None;
         s.leave = None;
         s.agenda = None;
         s.habit = None;
         s.translating = None;
         s.share = None;
+        s.more.close();
+        s.pause = None;
     });
     // A sentence asked about and not agreed to is logged too, so "Düzelt" can mend it.
     if let Some(dialog) = with(|s| s.dialog.take())
@@ -3405,6 +3548,7 @@ fn ask_here(question: &str, keep: impl FnOnce(&mut Speech)) {
     }
     let dialog = with(|s| {
         s.dialog = next_dialog(s.dialog.take(), "");
+        s.lesson = None;
         s.choice = None;
         s.agenda = None;
         s.habit = None;
@@ -3431,6 +3575,7 @@ fn show_question(question: &str) {
     } else {
         NyxState::Listening
     };
+    small::questioned(question);
     show(state, question, false);
 }
 
@@ -3468,7 +3613,7 @@ fn wait_for_question(ticks: u32, mut quiet: Option<u32>) {
         return FOLLOW.with(|t| t.start(TimerMode::SingleShot, ANSWER_CAP, no_answer));
     }
     let listening = with(|s| match &s.voice {
-        Some(voice) if s.engine == Engine::Running && voice.listen_for(FOLLOW_UP) => {
+        Some(voice) if s.engine == Engine::Running && voice.listen_for(s.more.wait()) => {
             s.ignoring = false;
             s.echo = false;
             s.kubra = false;
@@ -3481,7 +3626,8 @@ fn wait_for_question(ticks: u32, mut quiet: Option<u32>) {
         _ => false,
     });
     if listening {
-        FOLLOW.with(|t| t.start(TimerMode::SingleShot, ANSWER_CAP, no_answer));
+        let cap = with(|s| s.more.cap());
+        FOLLOW.with(|t| t.start(TimerMode::SingleShot, cap, no_answer));
     } else {
         let chat = with(|s| s.dialog.as_ref().is_some_and(|d| d.chat));
         end_dialog();
@@ -3546,6 +3692,9 @@ fn follow_up(text: &str) {
     if with(|s| s.dialog.as_ref().is_some_and(|d| d.chat)) {
         return go_on(text);
     }
+    if small::again(text) {
+        return;
+    }
     FOLLOW.with(Timer::stop);
     // Only the sentence being confirmed is still logged as it was heard; an answer is its own.
     if !with(|s| s.dialog.as_ref().is_some_and(|d| d.confirm.is_some())) {
@@ -3569,6 +3718,9 @@ fn follow_up(text: &str) {
         end_dialog();
         return show(NyxState::Idle, "", false);
     }
+    if let Some(asked) = with(|s| s.lesson.take()) {
+        return teach::answer(asked, text);
+    }
     // Whatever it says is the text, never a command.
     if let Some(to) = with(|s| s.translating.take()) {
         end_dialog();
@@ -3577,7 +3729,7 @@ fn follow_up(text: &str) {
         return render(text, text.to_owned(), to);
     }
     // A TV may have said it into the open question.
-    if crate::extras::taken(text) && !with(|s| s.typed) {
+    if (crate::extras::taken(text) || crate::loud::asked(text)) && !with(|s| s.typed) {
         end_dialog();
         with(|s| s.choice = None);
         return show(NyxState::Error, NEEDS_NAME, true);
@@ -3894,6 +4046,7 @@ fn say_held() {
 pub(crate) fn act(action: Action, reply: String) {
     if action == Action::Stop {
         talk::cancel();
+        crate::wait::stop();
         crate::speech::stop();
         with(|s| s.ticket += 1);
         return show(NyxState::Idle, "", false);
@@ -4075,6 +4228,7 @@ pub(crate) fn show(state: NyxState, line: &str, timed: bool) {
 
 /// [`show`] without a voice.
 fn put(state: NyxState, line: &str, timed: bool) {
+    small::answered(state, line);
     #[cfg(test)]
     tests::SHOWN.with_borrow_mut(|shown| shown.push(line.to_owned()));
     with(|s| {
@@ -4352,6 +4506,8 @@ pub(crate) mod tests {
 
     use super::*;
 
+    mod selection;
+
     thread_local! {
         /// What the island was given.
         pub(super) static SHOWN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -4404,7 +4560,7 @@ pub(crate) mod tests {
         with(|s| *s = Speech::default());
     }
 
-    fn reset() {
+    pub(crate) fn reset() {
         with(|s| *s = Speech::default());
     }
 
@@ -4981,7 +5137,7 @@ pub(crate) mod tests {
         reset();
     }
 
-    fn dictation_begins(generation: u64) {
+    pub(super) fn dictation_begins(generation: u64) {
         reset();
         HEARS.set(true);
         with(|s| {
@@ -5992,7 +6148,7 @@ pub(crate) mod tests {
         });
     }
 
-    fn utterance(text: &str) -> Event {
+    pub(super) fn utterance(text: &str) -> Event {
         Event::Utterance {
             text: text.into(),
             also: String::new(),
@@ -7105,6 +7261,68 @@ pub(crate) mod tests {
         }
         assert!(cloud::sent().is_empty());
         assert_eq!(talk::tests::run_jobs(), 0);
+    }
+
+    #[test]
+    fn the_other_programs_are_quieter_only_while_the_user_is_listened_to() {
+        use crate::duck::tests::{lowered, watch};
+        reset();
+        watch(true);
+        let begins = || {
+            heard(0, Event::State(State::Listening));
+            lowered()
+        };
+        // Said, cancelled, not heard, not recorded or turned off: each ends it.
+        let ends: [fn(); 5] = [
+            || heard(0, Event::State(State::Processing)),
+            || heard(0, Event::State(State::Idle)),
+            || heard(0, Event::Error(VoiceError::Decode)),
+            || heard(0, Event::Error(VoiceError::Thread("kapandı".into()))),
+            halt,
+        ];
+        for (i, end) in ends.into_iter().enumerate() {
+            assert_eq!(begins(), Some(true), "{i}");
+            end();
+            assert_eq!(lowered(), Some(false), "{i}");
+            reset();
+        }
+        // Her own listens: for an answer, for a dictation and for a code.
+        listening_dialog(1);
+        assert_eq!(begins(), Some(false));
+        reset();
+        dictation_begins(0);
+        assert_eq!(begins(), Some(false));
+        HEARS.set(false);
+        reset();
+        with(|s| s.code = Some(false));
+        assert_eq!(begins(), Some(false));
+        reset();
+        // One whose words are dropped anyway.
+        with(|s| s.echo = true);
+        assert_eq!(begins(), Some(false));
+        reset();
+        watch(false);
+        assert_ne!(begins(), Some(true), "turned off");
+        reset();
+    }
+
+    #[test]
+    fn a_program_is_turned_down_only_after_the_wake_word() {
+        reset();
+        gate::held();
+        with(|s| s.window = Some(true));
+        assert!(in_window("Discord'u kıs"));
+        assert_eq!(last_line(), NEEDS_NAME);
+        assert!(gate::held().is_empty());
+        reset();
+        heard(0, said("Discord'u kıs"));
+        assert_eq!(gate::held(), ["command"]);
+        assert!(whole("Discord'u kıs"));
+        // It answers from its own thread, as any command does.
+        let ticket = with(|s| s.ticket);
+        finish(ticket, Ok("Discord sesi %30.".into()));
+        assert_eq!(last_line(), "Discord sesi %30.");
+        reset();
     }
 
     #[test]
@@ -8237,7 +8455,11 @@ pub(crate) mod tests {
         ask();
         follow_up("Işığı kapat.");
         assert_eq!(gate::ran(), [Action::Power(false)]);
-        for text in ["Wi-Fi'yi kapat.", "hatırla: kapı kodu mavi"] {
+        for text in [
+            "Wi-Fi'yi kapat.",
+            "hatırla: kapı kodu mavi",
+            "Discord'u kıs.",
+        ] {
             ask();
             follow_up(text);
             assert_eq!(gate::ran(), [], "{text}");
@@ -8610,8 +8832,12 @@ pub(crate) mod tests {
             assert!(!asks, "{text}");
             assert_eq!(gate::ran(), [], "{text}");
         }
-        for text in ["sakın ışığı açma", "sakın ışıkları aç", "ışığı açma sakın"]
-        {
+        for text in [
+            "sakın ışığı açma",
+            "sakın ışıkları aç",
+            "ışığı açma sakın",
+            "Discord kapanınca ışığı açma",
+        ] {
             reset();
             gate::ran();
             respond(text, Trigger::Hotkey);
@@ -8709,7 +8935,11 @@ pub(crate) mod tests {
 
     #[test]
     fn an_answer_without_her_name_starts_nothing_on_the_computer() {
-        for text in ["Ekran görüntüsü al.", "Ofis ağına bağlan."] {
+        for text in [
+            "Ekran görüntüsü al.",
+            "Ofis ağına bağlan.",
+            "Discord'u kıs.",
+        ] {
             for typed in [false, true] {
                 reset();
                 ask_user("ışıkları yap", "Hangi renk?");

@@ -24,7 +24,7 @@ use nyx_voice::{
 
 use crate::{
     cloud::{self, Turns},
-    document, guess, island, paths, plan, speech, system,
+    document, guess, island, paths, plan, selected, speech, system,
 };
 
 /// The model that talks.
@@ -119,6 +119,8 @@ enum Job {
     Translate(Box<Turn>, Language),
     /// A file is to be told, outside the conversation; without the model for this reason.
     Read(Box<Turn>, document::Ask, Option<&'static str>),
+    /// The same for a text that is selected.
+    Selected(Box<Turn>, selected::Ask, Option<&'static str>),
     Remember(String, String),
     Note {
         user: String,
@@ -228,6 +230,16 @@ pub(crate) fn read(
     ticket: u64,
 ) -> bool {
     put(Job::Read(alone("", gpu, ticket), ask, cannot))
+}
+
+/// [`read`] for what is selected in the program in front.
+pub(crate) fn selected(
+    ask: selected::Ask,
+    cannot: Option<&'static str>,
+    gpu: bool,
+    ticket: u64,
+) -> bool {
+    put(Job::Selected(alone("", gpu, ticket), ask, cannot))
 }
 
 /// A turn outside the conversation; the one before it is stopped.
@@ -447,6 +459,16 @@ fn run(talk: &mut Talk, job: Job, model: &mut Model) {
                 Said::Cancelled
             } else {
                 document::tell(ask, cannot, &turn.cancel, &mut |body, half| {
+                    whole(&turn, body, half, model)
+                })
+            };
+            hand(&turn, said);
+        }
+        Job::Selected(turn, ask, cannot) => {
+            let said = if turn.cancel.load(Ordering::Acquire) {
+                Said::Cancelled
+            } else {
+                selected::tell(&ask, cannot, &turn.cancel, &mut |body, half| {
                     whole(&turn, body, half, model)
                 })
             };
@@ -724,7 +746,7 @@ pub(crate) mod tests {
         while let Some(job) = JOBS.with_borrow_mut(|jobs| jobs.as_mut()?.pop_front()) {
             turns += usize::from(matches!(
                 job,
-                Job::Turn(_) | Job::Translate(..) | Job::Read(..)
+                Job::Turn(_) | Job::Translate(..) | Job::Read(..) | Job::Selected(..)
             ));
             let mut talk = TALK.take().expect("a fake model");
             let mut model = FAKE.take().expect("a fake model");

@@ -216,6 +216,12 @@ export component SpeakPart inherits VerticalLayout {
         Rectangle { horizontal-stretch: 1; }
     }
     if Hub.speak-note != "": Body { text: Hub.speak-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    HorizontalLayout {
+        padding-top: 12px;
+        Toggle { text: "Dinlerken diğer sesleri kıs"; checked: Hub.duck; toggled(on) => { Hub.set-duck(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "\"Nyx\" deyince ya da kısayola basınca, sen konuşurken çalan programlar kısılır, sonra eski düzeyine döner. Discord, Teams ve Zoom gibi arama programlarına ve o sırada mikrofonu kullananlara dokunmaz."; }
 }
 
 export component TalkPart inherits VerticalLayout {
@@ -227,6 +233,12 @@ export component TalkPart inherits VerticalLayout {
     }
     Note { text: "Komut olmayan sözlere de bu bilgisayardaki bir yapay zekâ karşılık verir ve \"Nyx\" demeni beklemeden bir süre daha dinler. Yalnızca dünyayla ilgili sorular, o da Bulut yardımı açıksa, son birkaç bulut yanıtıyla birlikte seçtiğin hesaba gider."; }
     if Hub.talk && Hub.talk-missing: Body { text: "Sohbet modeli bu bilgisayarda yok; Modelleri indir ile gelir. O zamana kadar Nyx eskisi gibi çalışır."; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    HorizontalLayout {
+        padding-top: 12px;
+        Toggle { text: "Komuttan sonra kısa süre dinle"; checked: Hub.follow-up; toggled(on) => { Hub.set-follow-up(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "Işığı, sesi ya da ekranı kısıp açtıktan ve şarkı geçtikten sonra mikrofon yaklaşık 6 saniye açık kalır; \"Nyx\" demeden \"biraz daha\", \"yüzde otuz\" ya da \"yeter\" diyebilirsin. Duyduğu başka her söz bu bilgisayarda atılır; yanıtlanmaz, kaydedilmez, gönderilmez. Kapalıyken de \"Nyx, biraz daha\" çalışır."; }
 }
 
 export component SongPart inherits VerticalLayout {

@@ -54,12 +54,17 @@ pub struct HubPrefs {
     /// Whether Nyx remembers what is told and said, in a file on this computer; off unless the
     /// user chooses.
     pub memory: bool,
+    /// Whether the other programs play more quietly while Nyx listens; off unless the user chooses.
+    pub duck: bool,
     /// Whether Nyx talks about what is no command, with a model on this computer.
     pub talk: bool,
     /// Whether "bu şarkı ne" may have the sound of the PC recognised by Shazam.
     pub song: bool,
     /// The user was told what that sends.
     pub song_told: bool,
+    /// Whether the microphone stays open for a moment after "ışığı kıs", for "biraz daha" without
+    /// the wake word; off unless the user chooses, as it opens without being called.
+    pub follow_up: bool,
     /// The folders spoken file commands may look and make things in; none until the user adds one.
     pub folders: Vec<PathBuf>,
     /// The user's own phrases and the commands each stands for; none until the user adds one.
@@ -107,9 +112,11 @@ impl Default for HubPrefs {
             cloud: crate::cloud::Provider::Off,
             command_log: false,
             memory: false,
+            duck: false,
             talk: true,
             song: true,
             song_told: false,
+            follow_up: false,
             folders: Vec::new(),
             routines: Vec::new(),
             city: String::new(),
@@ -473,8 +480,10 @@ mod tests {
         assert!(HubPrefs::load(&path).island, "on by default");
         let old: HubPrefs = serde_json::from_str("{}").unwrap();
         assert!(old.talk && !old.saves_after_game && old.ludusavi.is_empty());
+        assert!(!old.duck);
         let girl = HubPrefs {
             island: false,
+            duck: true,
             mascot: Skin::Girl,
             mate_at: Some(MateSpot {
                 screen: "\\\\.\\DISPLAY2".into(),

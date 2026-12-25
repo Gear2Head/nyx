@@ -468,7 +468,7 @@ fn start(action: Action, reply: String, ticket: u64) -> Outcome {
 }
 
 /// Whether the Spotify Web API is used; tests never reach it.
-fn spotify_on() -> bool {
+pub(crate) fn spotify_on() -> bool {
     !cfg!(test) && nyx_spotify::connected()
 }
 

@@ -205,6 +205,7 @@ fn log(step: Step, action: &str, detail: &str) {
 }
 
 fn say(state: NyxState, line: &str) {
+    voice::small::secret(line);
     voice::show(state, line, true);
 }
 

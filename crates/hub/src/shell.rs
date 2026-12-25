@@ -186,9 +186,11 @@ fn bind(window: &AppWindow) {
     page.on_again(check::run);
     page.on_act(check::act);
     show_check(window);
+    hub.on_set_duck(crate::duck::set_on);
     hub.on_set_memory(voice::set_memory);
     hub.on_set_talk(voice::set_talk);
     hub.on_set_song(voice::song::set_on);
+    hub.on_set_follow_up(voice::more::set_on);
     hub.on_clear_memory(voice::forget_memory);
     let weak = window.as_weak();
     let alerts = move |edit: &dyn Fn(&mut watch::Alerts)| {
@@ -683,10 +685,12 @@ fn show_voice(hub: &Hub) {
     hub.set_voice_note(voice::save_error().into());
     hub.set_voice_downloading(voice::downloading());
     hub.set_voice_download_size(voice::download_size().into());
+    hub.set_duck(crate::duck::on());
     hub.set_command_log(voice::command_log());
     hub.set_memory(voice::memory());
     hub.set_talk(voice::talk_on());
     hub.set_song(voice::song::on());
+    hub.set_follow_up(voice::more::on());
     hub.set_talk_missing(!voice::talk_model());
     let (voices, chosen, speed, pitch) = speech::voices();
     let rows: Vec<VoiceRow> = voices
@@ -833,10 +837,14 @@ pub fn add_routine(phrase: &str, commands: &str) -> Result<(), String> {
 }
 
 /// Keeps the routines for the next start, then uses them, as [`keep_sites`].
-fn keep_routines(routines: Vec<voice::routines::Routine>) -> Result<(), String> {
+pub fn keep_routines(routines: Vec<voice::routines::Routine>) -> Result<(), String> {
     island::write(|prefs| prefs.routines = routines.clone())
         .map_err(|e| format!("Rutinler kaydedilemedi ({e}), değişiklik yapılmadı."))?;
     voice::routines::set(routines);
+    // Those taught by voice show at once too.
+    if let Some(window) = window() {
+        show_routines(&window.global::<Hub>(), "");
+    }
     Ok(())
 }
 
