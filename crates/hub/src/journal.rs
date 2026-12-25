@@ -724,7 +724,11 @@ pub fn undo(ticket: u64) -> Outcome {
             Err(why) => Outcome::Failed(why),
         };
     }
-    command::later(ticket, move || {
+    // Said already of all but the dials.
+    let mut left = entry.clone();
+    (left.light, left.modes, left.stays) = (None, None, None);
+    let mut told = back.clone();
+    let turning = command::later(ticket, move || {
         for (dial, result) in turn_back(entry.levels) {
             match result {
                 Ok(percent) => back.done.push(dial.again(percent)),
@@ -732,11 +736,21 @@ pub fn undo(ticket: u64) -> Outcome {
             }
         }
         back.told()
-    })
+    });
+    let Outcome::Failed(why) = turning else {
+        return turning;
+    };
+    // No dial was turned: the next "geri al" does that.
+    with(|j| j.entries.push(left));
+    told.not.push(why);
+    match told.told() {
+        Ok(line) => Outcome::Done(line),
+        Err(why) => Outcome::Failed(why),
+    }
 }
 
 /// What was taken back and what was not, in words.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Back {
     done: Vec<String>,
     not: Vec<String>,
@@ -785,11 +799,18 @@ pub fn correct(action: &Action) {
     let (kept, back) = entry.levels.into_iter().partition(|level| same(level.0));
     entry.levels = kept;
     if !back.is_empty() {
+        let mut left = entry.clone();
+        (left.light, left.modes, left.stays) = (None, None, None);
+        left.levels.clone_from(&back);
         // Under no ticket anybody waits for: only the new command is told.
-        command::later(0, move || {
+        let turning = command::later(0, move || {
             turn_back(back);
             Ok(String::new())
         });
+        // No dial was turned: "geri al" still can.
+        if matches!(turning, Outcome::Failed(_)) {
+            with(|j| j.entries.push(left));
+        }
     }
     if entry.has_values() {
         with(|j| j.wrong = Some(entry));
@@ -1165,6 +1186,8 @@ pub(crate) mod tests {
     thread_local! {
         /// The levels of dials that are no real speakers or screens; none while it is off.
         static DIALS: RefCell<Option<Vec<(Dial, i32)>>> = const { RefCell::new(None) };
+        /// Every thread for commands is taken.
+        pub(crate) static BUSY: Cell<bool> = const { Cell::new(false) };
         /// What commands would do on their threads.
         static JOBS: RefCell<Vec<(u64, Job)>> = const { RefCell::new(Vec::new()) };
     }
@@ -1461,6 +1484,42 @@ pub(crate) mod tests {
         assert_eq!(light().power, Some(false));
         assert_eq!(say("geri al"), "Geri aldım, ışık yine açık.");
         assert_eq!(color(), BLUE, "the first one stayed");
+    }
+
+    #[test]
+    fn what_a_busy_moment_kept_from_being_taken_back_can_be_the_next_time() {
+        let _lit = Lit::new("busy");
+        dials(&[(Dial::Volume, 50)]);
+        let routine = voice::routines::Routine {
+            phrase: "film zamanı".into(),
+            commands: "ışığı mavi yap, sesi yüzde yirmi yap".into(),
+        };
+        voice::routines::set(vec![routine]);
+        say("film zamanı");
+        work();
+        assert_eq!((color(), level(Dial::Volume)), (BLUE, 20));
+        BUSY.set(true);
+        let busy = "Geri aldım, ışık yine yeşil. Meşgulüm, birazdan dene.";
+        assert_eq!(say("geri al"), busy);
+        assert_eq!(say("geri al"), "Meşgulüm, birazdan dene.");
+        BUSY.set(false);
+        say("geri al");
+        work();
+        assert_eq!((color(), level(Dial::Volume)), (GREEN, 50));
+        assert_eq!(say("geri al"), NOTHING);
+
+        // A correction to another kind keeps the volume to be taken back as well.
+        say("sesi yüzde yirmi yap");
+        work();
+        BUSY.set(true);
+        say("hayır, ışığı mavi yap");
+        BUSY.set(false);
+        assert_eq!(color(), BLUE);
+        say("geri al");
+        say("geri al");
+        work();
+        assert_eq!((color(), level(Dial::Volume)), (GREEN, 50));
+        voice::routines::set(Vec::new());
     }
 
     #[test]
