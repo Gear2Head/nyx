@@ -7,6 +7,7 @@ mod agenda;
 mod agents;
 mod apps;
 mod bar;
+mod bluetooth;
 mod calc;
 mod check;
 mod cloud;
@@ -16,6 +17,7 @@ mod crash;
 mod dictation;
 mod document;
 mod extract;
+mod extras;
 mod find;
 mod gate;
 mod guess;
@@ -29,9 +31,12 @@ mod nvidia;
 mod paths;
 mod plan;
 mod platform;
+mod rain;
 mod ring;
 mod saves;
 mod screen;
+mod screenshot;
+mod screentime;
 mod send;
 mod settings;
 mod shell;
@@ -48,6 +53,7 @@ mod voice;
 mod watch;
 mod weather;
 mod when;
+mod wifi;
 mod win;
 
 use std::path::PathBuf;
@@ -122,6 +128,8 @@ fn run(options: &Options) -> Result<(), String> {
     apps::look();
     // Last, as it may have something to tell.
     saves::start(&prefs);
+    screentime::start(prefs.with_file_name("screentime.json"));
+    rain::start(prefs.clone());
     timer::restore(commands_log::now());
     check::run();
     if !options.tray {
@@ -139,6 +147,8 @@ fn run(options: &Options) -> Result<(), String> {
     voice::stop();
     twins::forget();
     saves::stop();
+    rain::stop();
+    screentime::stop();
     memory::stop();
     agenda::stop();
     agents::stop();

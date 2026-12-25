@@ -2243,6 +2243,7 @@ fn in_window(text: &str) -> bool {
         || document::meant(text)
         || song::asked(text)
         || errands(text)
+        || crate::extras::taken(text)
         || agenda::parse(text).is_some_and(|wish| wish.sure())
     {
         show(NyxState::Error, NEEDS_NAME, true);
@@ -2369,8 +2370,9 @@ fn outdate() {
 /// Does what [`crate::watch`] and [`crate::check`] take, under a ticket of its own; `None` when it is not for it.
 fn watched(text: &str) -> Option<Outcome> {
     let ticket = with(|s| s.ticket) + 1;
-    let outcome =
-        crate::watch::heard(text, ticket).or_else(|| crate::check::heard(text, ticket))?;
+    let outcome = crate::watch::heard(text, ticket)
+        .or_else(|| crate::check::heard(text, ticket))
+        .or_else(|| crate::extras::heard(text, ticket))?;
     with(|s| s.ticket = ticket);
     Some(outcome)
 }
@@ -2590,6 +2592,7 @@ fn whole(text: &str) -> bool {
         || nyx_weather::ask(text).is_some()
         || crate::watch::parse(text).is_some()
         || crate::check::parse(text).is_some()
+        || crate::extras::taken(text)
         || song::asked(text)
         || errands(text)
         || journal::undoes(text)
