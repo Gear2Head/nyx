@@ -62,6 +62,7 @@ pub const ITEMS: &[Item] = &[
     item("yazdirma-reddi", "Terminalde ve parola alanında yazdırmayı dene.", "Yazmayı reddeder."),
     item("sarki", "Hoparlörden ve kulaklıktan çalan bir şarkı için \"bu şarkı ne?\" de.", "Şarkıyı tanır."),
     item("tahmin-sorusu", "Nyx'in yanında sıradan bir konuşma yap.", "\"Bunu mu demek istedin\" gibi bir soru sormaz."),
+    item("istek-defteri", "Asistan sayfasından İstek defterini aç ve yazdır, Nyx'ten yapamayacağı bir şey iste, sonra \"ses hatalarını bul\" de.", "Cümle deftere yazılır; öneriler ancak evet deyince öğrenilir."),
     item("oyun-yedegi", "Ludusavi kuruluyken gerçek bir oyunu kapat (yedekleme anahtarı açık).", "Oyun kapanınca kayıtlar yedeklenir."),
     item("isik-acilis", "Bilgisayarı yeniden başlat, uyutup uyandır ve ışık şeridine bak.", "Işık kayıtlı rengiyle yanar."),
     item("isik-film-oyun-muzik", "Işık şeridiyle bir film, bir oyun ve müzik aç.", "Işık ekrana, oyuna ve müziğe uyar."),

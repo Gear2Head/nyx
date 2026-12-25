@@ -51,6 +51,9 @@ pub struct HubPrefs {
     pub cloud: crate::cloud::Provider,
     /// Spoken commands and how they were mapped, kept for training; off unless the user chooses.
     pub command_log: bool,
+    /// What Nyx was asked for and could not do, kept in a file on this computer; off unless the
+    /// user chooses.
+    pub requests: bool,
     /// Whether Nyx remembers what is told and said, in a file on this computer; off unless the
     /// user chooses.
     pub memory: bool,
@@ -111,6 +114,7 @@ impl Default for HubPrefs {
             speech: nyx_tts::Prefs::default(),
             cloud: crate::cloud::Provider::Off,
             command_log: false,
+            requests: false,
             memory: false,
             duck: false,
             talk: true,

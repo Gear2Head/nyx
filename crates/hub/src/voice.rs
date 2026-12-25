@@ -28,7 +28,7 @@ use crate::{
     agenda, cloud,
     command::{self, Action, Outcome, Wireless},
     commands_log::{self, Tier},
-    document, gate, guess, island, journal, memory, paths, selected,
+    document, gate, guess, island, journal, ledger, memory, paths, selected,
     settings::HubPrefs,
     site,
     talk::{self, Said},
@@ -375,6 +375,9 @@ struct Speech {
     typed: bool,
     /// The latest sentence and what Vosk made of the same audio; only guesses use it.
     also: (String, String),
+    /// The latest sentence, when it was typed or said by name by nobody unknown: only that goes into
+    /// the [`ledger`], once.
+    called: Option<String>,
     /// The last step and the listen after it.
     more: more::More,
     /// She waits a moment longer for what the user has yet to say.
@@ -405,6 +408,7 @@ pub fn start(prefs: PathBuf) {
         sites,
         cloud: provider,
         command_log,
+        requests,
         memory,
         talk,
         folders,
@@ -420,6 +424,7 @@ pub fn start(prefs: PathBuf) {
     routines::set(routines);
     paths::set_roots(folders);
     weather::set_city(city);
+    ledger::start(requests);
     commands_log::set_on(command_log);
     commands_log::learn();
     memory::set_on(memory);
@@ -1630,6 +1635,7 @@ fn take(text: &str, by: Trigger, chat: bool) {
     end_dialog();
     talk::cancel();
     let text = text.trim();
+    called(text, by, chat);
     // Only punctuation or noise marks is nothing to repeat back.
     if !text.chars().any(char::is_alphanumeric) {
         return match by {
@@ -1753,6 +1759,8 @@ fn taken_back(text: &str, chat: bool) -> bool {
         Some(journal::Wish::Leave) if chat => return false,
         Some(journal::Wish::Leave) => {
             outdate();
+            // It is about her answer, and asks for nothing.
+            with(|s| s.called = None);
             missed(text, "");
         }
         Some(journal::Wish::Instead(action, _) | journal::Wish::Besides(action, _))
@@ -1791,6 +1799,7 @@ pub(crate) fn errands(text: &str) -> bool {
         || crate::loud::asked(text)
         || selected::asked(text)
         || crate::exam::asked(text)
+        || ledger::asked(text)
 }
 
 /// Does what [`errands`] knows, but for a selected text, which [`look`] takes. Neither the sentence
@@ -1805,7 +1814,10 @@ fn errand(text: &str) -> bool {
         }
         return true;
     }
-    let Some(answer) = crate::twins::heard(text).or_else(|| crate::saves::heard(text)) else {
+    let answer = crate::twins::heard(text)
+        .or_else(|| crate::saves::heard(text))
+        .or_else(|| ledger::heard(text));
+    let Some(answer) = answer else {
         return false;
     };
     outdate();
@@ -2879,6 +2891,7 @@ fn missed(text: &str, why: &str) {
     if offered(text, why) {
         return;
     }
+    unmet(text, why);
     if why.is_empty() {
         log_talk(text, Tier::Dropped);
         return show(NyxState::Idle, "", false);
@@ -2886,6 +2899,112 @@ fn missed(text: &str, why: &str) {
     log_talk(text, Tier::None);
     log_give_up(why);
     show(NyxState::Error, &teach::hint(text, why), true);
+}
+
+/// Notes that `text` was typed or said by name, for [`unmet`]. The button's listen and the one after
+/// a question are open to the room, and nobody judged whose voice the hotkey brought.
+fn called(text: &str, by: Trigger, chat: bool) {
+    let known = with(|s| s.typed)
+        || match by {
+            Trigger::Wake => true,
+            Trigger::Hotkey => !crate::identity::active(),
+            Trigger::Listen => false,
+        };
+    with(|s| s.called = (known && !chat).then(|| text.to_owned()));
+}
+
+/// Has the [`ledger`] keep that `text` came to nothing, for the reason the line `why` gives. A quiet
+/// drop (an empty one) was most likely talk to somebody else, unless it orders or asks something.
+fn unmet(text: &str, why: &str) {
+    use ledger::Reason;
+    let text = commands_log::as_heard(text);
+    let said = with(|s| {
+        // With the answer to her question behind it, it is still the same request.
+        let same = |called: &mut String| {
+            text.strip_prefix(called.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        };
+        s.called.take_if(same)
+    });
+    let Some(said) = said else { return };
+    if why.is_empty() && !talk::ordered(&said) && !nyx_talk::meant(&said) {
+        return;
+    }
+    let reason = match why {
+        "" | GIVE_UP | command::UNCLEAR => Reason::Unclear,
+        when::LATER | when::UPON | TIMED_MISS => Reason::When,
+        NO_MODEL | CLOUD_OFF | CLOUD_OUT | CLOUD_FAILED | talk::CANNOT => Reason::Helper,
+        _ if why == unmatched(&said) => Reason::Unclear,
+        _ => Reason::Unable,
+    };
+    ledger::unmet(&said, reason);
+}
+
+/// What `text` would bring with the rules as they are: a routine, a command with what it names, or
+/// the feature that takes it; `None` when only a model could tell. Nothing runs.
+pub(crate) fn understood(text: &str) -> Option<String> {
+    fn kind(action: &Action) -> String {
+        let all = format!("{action:?}");
+        match action {
+            Action::Later(_, action) => format!("Later {}", kind(action)),
+            // What they hold changes from day to day with nothing wrong.
+            Action::App(_)
+            | Action::Site(_)
+            | Action::Path(_)
+            | Action::Weather(_)
+            | Action::Calc(_) => all.split('(').next().unwrap_or_default().to_owned(),
+            _ => all,
+        }
+    }
+    if routines::has(text) {
+        return Some("routine".to_owned());
+    }
+    if let Ok((action, _)) = routines::step(text) {
+        return Some(kind(&action));
+    }
+    // What has no place in a routine, in the order of [`take`].
+    let screen = || crate::screen::goal(text).is_some() || crate::screen::question(text);
+    let watch = || {
+        crate::watch::parse(text).is_some()
+            || crate::check::parse(text).is_some()
+            || crate::extras::taken(text)
+    };
+    let agenda = || agenda::parse(text).is_some_and(|wish| wish.sure() || !does(text));
+    let takers: [(&str, &dyn Fn() -> bool); 10] = [
+        ("small", &|| small::asks(text)),
+        ("screen", &screen),
+        ("memory", &|| memory::parse(text).is_some()),
+        ("song", &|| song::asked(text)),
+        ("errand", &|| errands(text)),
+        ("translation", &|| nyx_talk::translation(text).is_some()),
+        ("document", &|| document::meant(text)),
+        ("wait", &|| crate::wait::parse(text).is_some()),
+        ("watch", &watch),
+        ("agenda", &agenda),
+    ];
+    if let Some((name, _)) = takers.iter().find(|(_, takes)| takes()) {
+        return Some((*name).to_owned());
+    }
+    match calculated(text, rules(text).1) {
+        Some(ruled) => ruled.ok().map(|(action, _)| kind(&action)),
+        None => paths::heard(text).map(|_| "Path".to_owned()),
+    }
+}
+
+/// The command `text` is, when it is one that may be learned for other words: the light, the sound,
+/// the music, a search, the weather, a calculation or one of the few programs a model may open too.
+pub(crate) fn tame(text: &str) -> Option<Action> {
+    if routines::has(text) {
+        return None;
+    }
+    let (action, _) = routines::step(text).ok()?;
+    let tame = crate::identity::harmless(&action)
+        || match &action {
+            Action::Open(target) => guess::LLM_APPS.contains(&target.name),
+            Action::Search(..) | Action::Playlist(_) => true,
+            _ => false,
+        };
+    tame.then_some(action)
 }
 
 /// Asks what `text` may have been instead of saying "Anlamadım": only for that line, and never
@@ -2919,6 +3038,7 @@ fn failed(text: &str, why: &str) {
     if offered(text, why) {
         return;
     }
+    unmet(text, why);
     commands_log::record(text, Tier::None, &[]);
     log_give_up(why);
     show(NyxState::Error, why, true);
@@ -3326,6 +3446,7 @@ fn end_dialog() {
     if let Some(dialog) = with(|s| s.dialog.take())
         && dialog.confirm.is_some()
     {
+        unmet(&dialog.said, command::UNCLEAR);
         commands_log::record(&dialog.said, Tier::None, &[]);
     }
 }
@@ -3727,6 +3848,12 @@ fn follow_up(text: &str) {
     }
     if small::again(text) {
         return;
+    }
+    // Before every kind of answer: a TV may have said it into the open question.
+    if ledger::asked(text) && !with(|s| s.typed) {
+        end_dialog();
+        with(|s| s.choice = None);
+        return show(NyxState::Error, NEEDS_NAME, true);
     }
     FOLLOW.with(Timer::stop);
     // Only the sentence being confirmed is still logged as it was heard; an answer is its own.
@@ -5098,6 +5225,146 @@ pub(crate) mod tests {
                 ("şu niçin".into(), Tier::None),
             ]
         );
+        reset();
+    }
+
+    #[test]
+    fn only_a_request_made_by_name_or_typed_goes_into_the_ledger() {
+        use crate::ledger::{Reason, tests::kept};
+        let dir = crate::ledger::tests::fresh("voice");
+        reset();
+        with(|s| {
+            s.on = true;
+            s.generation = 9;
+        });
+        let say = |text: &str, by| {
+            heard(9, Event::State(State::Listening));
+            heard(
+                9,
+                Event::Utterance {
+                    text: text.into(),
+                    also: String::new(),
+                    by,
+                    confidence: 1.0,
+                    audio_ms: 900,
+                },
+            );
+        };
+        // Talk that woke her by mistake, and what runs.
+        for text in ["defterini dolduruyoruz.", "saat kaç", "…"] {
+            say(text, Trigger::Wake);
+        }
+        assert_eq!(kept(), []);
+        // The button's listen is open to the room.
+        say("perdeleri aç", Trigger::Listen);
+        assert_eq!(kept(), []);
+        // After her answer in a talk, without her name.
+        take("perdeleri aç", Trigger::Wake, true);
+        assert_eq!(kept(), []);
+
+        say("perdeleri aç", Trigger::Wake);
+        say("perdeleri aç", Trigger::Hotkey);
+        typed("Perdeleri aç!", false).unwrap();
+        assert_eq!(kept(), [("Perdeleri aç!".into(), Reason::Unclear, 3)]);
+        // One miss is counted once, however often it is told.
+        missed("Perdeleri aç!", GIVE_UP);
+        assert_eq!(kept()[0].2, 3);
+        with(|s| s.typed = false);
+
+        say("yarın akşam ışığı kapat", Trigger::Wake);
+        assert_eq!(kept()[0].1, Reason::When, "{:?}", kept());
+
+        // With an owner known, nobody judged whose voice the hotkey brought.
+        let before = kept();
+        let speaks = crate::identity::tests::speaks;
+        use nyx_identity::decide::Verdict;
+        speaks(Verdict::Owner, false);
+        say("kapıyı aç", Trigger::Hotkey);
+        assert_eq!(kept(), before);
+        speaks(Verdict::Stranger, true);
+        say("kapıyı aç", Trigger::Wake);
+        assert_eq!(kept(), before);
+        reset();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_question_she_got_no_yes_to_is_a_request_once() {
+        use crate::ledger::{Reason, tests::kept};
+        let dir = crate::ledger::tests::fresh("no-yes");
+        reset();
+        called("ışıkları ka", Trigger::Wake, false);
+        with(|s| {
+            s.dialog = next_dialog(None, "ışıkları ka");
+            s.dialog.as_mut().unwrap().confirm = Some((Action::Power(false), "Tamam.".into()));
+        });
+        end_dialog();
+        end_dialog();
+        assert_eq!(kept(), [("ışıkları ka".into(), Reason::Unclear, 1)]);
+        // The answer to a question of the cloud's is put behind the request.
+        called("perdeleri aç", Trigger::Wake, false);
+        failed("perdeleri aç salondakini", GIVE_UP);
+        assert_eq!(kept()[0], ("perdeleri aç".into(), Reason::Unclear, 1));
+        // Another sentence is not hers.
+        called("perdeleri aç", Trigger::Wake, false);
+        missed("perdeleri açık", GIVE_UP);
+        assert_eq!(kept()[0].2, 1);
+        reset();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_look_for_mistakes_needs_her_name() {
+        let dir = crate::ledger::tests::fresh("asked");
+        reset();
+        let ask = "ses hatalarını bul";
+        shown();
+        take(ask, Trigger::Wake, true);
+        assert_eq!(shown(), [NEEDS_NAME]);
+        // Into an open question, even one whose answer may be anything.
+        for open in [
+            |s: &mut Speech| s.translating = Some(nyx_talk::Language::English),
+            |s: &mut Speech| s.share = Some(mpsc::sync_channel(1).0),
+        ] {
+            reset();
+            with(|s| {
+                s.dialog = next_dialog(None, "x");
+                open(s);
+            });
+            shown();
+            follow_up(ask);
+            assert_eq!(shown(), [NEEDS_NAME]);
+            assert!(!with(|s| s.dialog.is_some() || s.share.is_some()));
+        }
+        reset();
+        take(ask, Trigger::Wake, false);
+        assert!(shown().concat().contains("Ses hatalarına bakıyorum"));
+        assert!(
+            routines::step(ask).is_err(),
+            "no routine or timer brings it"
+        );
+        reset();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_a_sentence_brings_is_told_without_running_it() {
+        reset();
+        shown();
+        for (text, want) in [
+            ("ışığı kapat", Some("Power(false)")),
+            ("10 dakika sonra ışığı kapat", Some("Later Power(false)")),
+            ("yarın yağmur yağacak mı", Some("Weather")),
+            ("hatırla: anahtar çekmecede", Some("memory")),
+            ("yarın 10'da toplantıyı hatırlat", Some("agenda")),
+            ("tekrar et", Some("small")),
+            ("ses hatalarını bul", Some("errand")),
+            ("şu niçin", None),
+        ] {
+            assert_eq!(understood(text).as_deref(), want, "{text}");
+        }
+        assert_ne!(understood("ışığı mavi yap"), understood("ışığı yeşil yap"));
+        assert_eq!(shown(), [""; 0]);
         reset();
     }
 

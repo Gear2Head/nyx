@@ -7,14 +7,14 @@ use lantern_core::engine::LinkState;
 use nyx_light::{
     app::{self, App},
     ui::{
-        AppWindow, Check, CheckRow, Exam, Hub, Identity, Kubra, LogRow, RoutineRow, SiteRow,
-        ToolRow, VoiceRow,
+        AppWindow, Check, CheckRow, Exam, Hub, Identity, Kubra, LogRow, Requests, RoutineRow,
+        SiteRow, ToolRow, VoiceRow,
     },
 };
 use slint::{CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, Timer, VecModel};
 
 use crate::{
-    check, cloud, commands_log, home, island, mcp,
+    check, cloud, commands_log, home, island, ledger, mcp,
     settings::{self, Look, Skin, Source},
     site, speech, spotify,
     tray::{Checks, Command},
@@ -29,6 +29,7 @@ pub const SYSTEM_PAGE: i32 = 4;
 pub const CLIP_PAGE: i32 = 5;
 pub const SETTINGS_PAGE: i32 = 6;
 const USAGE_PAGE: i32 = 7;
+pub const LEDGER_PAGE: i32 = 8;
 
 /// How often Nyx looks whether Lantern has given the light back.
 const LANTERN_CHECK: Duration = Duration::from_secs(3);
@@ -188,6 +189,7 @@ fn bind(window: &AppWindow) {
     show_check(window);
     hub.on_set_duck(crate::duck::set_on);
     crate::exam::bind(&window.global::<Exam>());
+    ledger::bind(&window.global::<Requests>());
     hub.on_set_memory(voice::set_memory);
     hub.on_set_talk(voice::set_talk);
     hub.on_set_song(voice::song::set_on);
@@ -595,6 +597,13 @@ pub fn exam_changed() {
     }
 }
 
+/// The request ledger changed; its page shows it if the window is open.
+pub fn ledger_changed() {
+    if let Some(window) = window() {
+        ledger::fill(&window.global::<Requests>());
+    }
+}
+
 /// The self-check began or ended; the Sistem page shows it if the window is open.
 pub fn check_changed() {
     if let Some(window) = window() {
@@ -902,6 +911,7 @@ fn show_page(window: &AppWindow) {
         MEDIA_PAGE => show_media(&hub),
         SYSTEM_PAGE => check::run(),
         USAGE_PAGE => crate::usage::show(window, ""),
+        LEDGER_PAGE => ledger::fill(&window.global::<Requests>()),
         _ => {}
     }
 }
@@ -1137,6 +1147,19 @@ mod tests {
             picture(&format!("{look:?}-kucuk"), 981, 560);
             theme.set_dark(false);
             light.invoke_set_hex("#0000FF".into());
+            // The request ledger opens in each, empty, filled and with a file it cannot read.
+            let requests = window.global::<Requests>();
+            hub.set_page(LEDGER_PAGE);
+            for (state, fill) in ledger::tests::STATES {
+                let folder = fill();
+                hub.invoke_page_changed();
+                assert_eq!(requests.get_rows().row_count() > 0, state == "dolu");
+                assert_eq!(!requests.get_note().is_empty(), state == "hata");
+                picture(&format!("{look:?}-defter-{state}"), 1240, 900);
+                std::fs::remove_dir_all(folder).unwrap();
+            }
+            hub.set_page(HUB_PAGE);
+            hub.invoke_page_changed();
             if !whole {
                 continue;
             }

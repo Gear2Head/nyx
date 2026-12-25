@@ -441,6 +441,21 @@ fn sensitive(word: &str) -> bool {
     SENSITIVE_WHOLE.contains(&word) || begins(word, SENSITIVE)
 }
 
+/// Whether any word of `text` is about health, money or another sensitive matter, whoever's it is:
+/// for what is written down, where a word too many only leaves a line out.
+pub fn touchy(text: &str) -> bool {
+    const STARTS: &[&str] = &[
+        "doktor", "psikolog", "ilaç", "ilac", "ağrı", "reçete", "fatura", "ödeme", "iban",
+    ];
+    const WHOLE: &[&str] = &[
+        "para", "parası", "param", "paramı", "parayı", "paraya", "öde", "ödedim", "lira", "tl",
+        "dolar", "euro",
+    ];
+    normalize(text).split_whitespace().any(|word| {
+        sensitive(word) || begins(word, MONEY) || begins(word, STARTS) || WHOLE.contains(&word)
+    })
+}
+
 /// "Mertin hastalığı": a `thing` right after what owns it.
 fn owned(words: &[&str], thing: &dyn Fn(&str) -> bool) -> bool {
     words.windows(2).any(|pair| {
@@ -797,5 +812,32 @@ mod tests {
         assert!(
             !advice("Bu akşam maç var mı?") && !advice("Selim kim?") && !advice("Dün ne yaptım?")
         );
+    }
+
+    #[test]
+    fn health_and_money_are_touchy_whoever_s_they_are() {
+        for text in [
+            "Doktora randevu al",
+            "ilaç saatini kur",
+            "başım ağrıyor",
+            "hastaneyi ara",
+            "Maaşım yattı mı",
+            "kredi kartı borcunu göster",
+            "100 dolar kaç lira",
+            "PARAYI gönder",
+            "IBAN'ımı oku",
+        ] {
+            assert!(touchy(text), "{text}");
+        }
+        for text in [
+            "ışığı kapat",
+            "parçayı değiştir",
+            "parlaklığı artır",
+            "ödevimi aç",
+            "perdeleri aç",
+            "maaşallah de",
+        ] {
+            assert!(!touchy(text), "{text}");
+        }
     }
 }

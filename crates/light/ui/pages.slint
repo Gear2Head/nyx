@@ -5,6 +5,7 @@ import { Hub } from "hubstate.slint";
 import { LightView } from "app.slint";
 import { KubraPage } from "kubra.slint";
 import { UsagePage } from "usage.slint";
+import { RequestsPage } from "requests.slint";
 
 export component Empty inherits Page {
     in property <string> title;
@@ -553,6 +554,7 @@ export component LogPart inherits VerticalLayout {
         if root.clearing: Btn { plain: true; text: "Vazgeç"; label: "Komut kaydını silme"; clicked => { root.clearing = false; } }
         Btn { text: "Yenile"; label: "Son komutları yeniden oku"; clicked => { Hub.load-command-log(); } }
         Btn { text: "Klasörü aç"; label: "Komut kaydının klasörünü aç"; clicked => { Hub.open-command-log(); } }
+        Go { to: 8; text: "İstek defteri"; label: "İstek defterini aç"; }
         Rectangle { horizontal-stretch: 1; }
     }
     if Hub.log-note != "": Body { text: Hub.log-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
@@ -908,6 +910,7 @@ export component PageBody {
     if Hub.page == 5: ClipPage { }
     if Hub.page == 6: SettingsPage { }
     if Hub.page == 7: UsagePage { }
+    if Hub.page == 8: RequestsPage { }
 }
 
 // The window as it always was: a menu and seven pages.

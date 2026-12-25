@@ -221,7 +221,7 @@ fn purge() {
     changed();
 }
 
-fn active() -> bool {
+pub(crate) fn active() -> bool {
     with(|s| s.profile.active())
 }
 
@@ -468,7 +468,7 @@ fn refuse() {
 }
 
 /// What a guest may ask for.
-fn harmless(action: &Action) -> bool {
+pub(crate) fn harmless(action: &Action) -> bool {
     matches!(
         action,
         Action::Weather(_)

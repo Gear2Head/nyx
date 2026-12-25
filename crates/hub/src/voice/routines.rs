@@ -176,8 +176,14 @@ pub(crate) fn fits(phrase: &str, commands: &str) -> Result<(), String> {
     })
 }
 
+/// Whether what `phrase` means could be taught: it is no command, no answer and nothing said in
+/// passing.
+pub(crate) fn nameable(phrase: &str) -> bool {
+    add(&mut Vec::new(), phrase, "ışığı aç").is_ok()
+}
+
 /// Whether `c` breaks a line or turns the direction of the text after it.
-pub(super) fn breaks(c: char) -> bool {
+pub(crate) fn breaks(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
