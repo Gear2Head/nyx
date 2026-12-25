@@ -1,9 +1,9 @@
 //! Small things said to Nyx about herself: "tekrar et", "daha yavaş konuş",
-//! "ne kadar kaldı", "5 dakika ekle". They are looked for only in what the user
+//! "ne kadar kaldı", "5 dakika ekle", "neler yapabilirsin". They are looked for only in what the user
 //! says or types, so no routine, timer, model or page can bring one.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     time::{Duration, Instant},
 };
 
@@ -28,6 +28,61 @@ const NTH: [&str; timer::MAX_WAITING] = [
 /// The most of them told at once.
 const TOLD: usize = 3;
 const NO_TIMER: &str = "Çalışan zamanlayıcı yok.";
+/// How many examples one answer says, and how many more the island shows beside them.
+const SPOKEN: usize = 3;
+const SHOWN: usize = 3;
+/// About as many characters as the five lines of the pill hold.
+const FITS: usize = 180;
+
+/// Whether the light can be reached at all.
+fn light() -> bool {
+    app::with(|app| !app.light.snapshot().devices.is_empty()).unwrap_or(false)
+}
+
+fn talk_ready() -> bool {
+    with(|s| s.talk && s.brain)
+}
+
+fn folders() -> bool {
+    !paths::roots().is_empty()
+}
+
+fn city() -> bool {
+    !weather::city().is_empty()
+}
+
+fn always() -> bool {
+    true
+}
+
+type Example = (&'static str, fn() -> bool);
+
+/// What can be said to her, and whether it works on this computer with the settings as they are.
+/// Neighbours are of different kinds, as they are told together.
+const EXAMPLES: &[Example] = &[
+    ("ışıkları mor yap", light),
+    ("yarın 10'da toplantıyı hatırlat", always),
+    ("bu şarkı ne", song::on),
+    ("sesi yüzde 40 yap", always),
+    ("yarın yağmur yağacak mı", city),
+    ("listeme süt ekle", always),
+    ("sistem durumu", always),
+    ("20 dakika sonra müziği durdur", always),
+    ("notlar dosyasını özetle", || talk_ready() && folders()),
+    ("250'nin yüzde 18'i kaç", always),
+    ("ışıkları kıs", light),
+    ("YouTube'da lofi ara", always),
+    ("hatırla: anahtar çekmecede", memory::on),
+    ("yılbaşına kaç gün kaldı", always),
+    ("günaydın'ı almancaya çevir", talk_ready),
+    ("brifing ver", always),
+    ("kopya dosyaları bul", folders),
+    ("100 dolar kaç lira", always),
+    ("daha yavaş konuş", crate::speech::enabled),
+    ("ekran parlaklığını artır", always),
+    ("sonraki şarkı", always),
+    ("saat kaç", always),
+];
 /// How far one "daha yavaş konuş" moves her tempo, in percent of the normal one.
 const STEP: i16 = 15;
 const PACED: &str = "Tamam, bundan sonra böyle konuşuyorum.";
@@ -42,6 +97,7 @@ enum Ask {
     Left,
     /// One of them is to wait so many seconds longer, or less.
     Shift(i64, Which),
+    Help,
 }
 
 /// The timer meant, counted from the soonest.
@@ -66,6 +122,8 @@ struct Spoken {
     state: NyxState,
     /// `None` for what is kept nowhere: Kübra's, a file's or beside a password.
     line: Option<String>,
+    /// The part of it she says, when it is not all.
+    aloud: Option<String>,
     /// It asks something.
     question: bool,
     at: Instant,
@@ -75,6 +133,8 @@ thread_local! {
     static LAST: RefCell<Option<Spoken>> = const { RefCell::new(None) };
     /// A line about to be shown that must not be repeated.
     static SECRET: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Where among the [`EXAMPLES`] that work the next answer begins.
+    static NEXT: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Notes an answer the island is given.
@@ -96,6 +156,7 @@ fn note(state: NyxState, line: &str, question: bool) {
     LAST.set(Some(Spoken {
         state,
         line,
+        aloud: None,
         question,
         at: Instant::now(),
     }));
@@ -130,6 +191,21 @@ fn asked(text: &str) -> Option<Ask> {
         .or_else(|| pace(&words).map(Ask::Pace))
         .or_else(|| left(&words).then_some(Ask::Left))
         .or_else(|| shift(&words))
+        .or_else(|| helps(&words).then_some(Ask::Help))
+}
+
+/// "Neler yapabilirsin", "yardım". "Bana yardım et" wants something of its own.
+fn helps(words: &[&str]) -> bool {
+    let words = match words {
+        ["sen" | "bana" | "baska", rest @ ..] | ["benim", "icin", rest @ ..] => rest,
+        _ => words,
+    };
+    matches!(
+        words,
+        ["yardim"]
+            | ["ne" | "neler", "yapabilirsin" | "yapabiliyorsun"]
+            | ["ne" | "neler", "yapabilirsin" | "yapabiliyorsun", "sen"]
+    )
 }
 
 /// "Ne kadar kaldı", "zamanlayıcıda kaç dakika kaldı". Named, any other thing is not a timer: the
@@ -250,7 +326,7 @@ fn repeats(words: &[&str]) -> bool {
     };
     match words {
         ["tekrarla" | "tekrarlasana"] | ["tekrarlar", "misin"] => true,
-        ["tekrar", rest @ ..] if matches!(rest, ["et" | "etsene"] | ["eder", "misin"]) => true,
+        ["tekrar", "et" | "etsene"] | ["tekrar", "eder", "misin"] => true,
         ["tekrar" | "yeniden", rest @ ..] | ["bir" | "bi", "daha", rest @ ..] => {
             matches!(rest, ["soyle" | "soylesene"] | ["soyler", "misin"])
         }
@@ -328,7 +404,54 @@ fn answer(ask: Ask) -> String {
         },
         Ask::Left => tell(Ok(remaining(&timer::left()))),
         Ask::Shift(by, which) => tell(moved(by, which)),
+        Ask::Help => {
+            let (line, aloud) = examples();
+            show_more(NyxState::Happy, &line, &aloud);
+            line
+        }
     }
+}
+
+/// The next examples: the line to show, and the beginning of it to say.
+fn examples() -> (String, String) {
+    let all: Vec<&str> = EXAMPLES
+        .iter()
+        .filter(|(_, works)| works())
+        .map(|(said, _)| *said)
+        .collect();
+    let from = NEXT.get() % all.len();
+    let mut next = (0..all.len()).map(|i| format!("«{}»", all[(from + i) % all.len()]));
+    let first: Vec<String> = next.by_ref().take(SPOKEN).collect();
+    let aloud = match first.as_slice() {
+        [others @ .., last] => format!("{} ya da {last} diyebilirsin.", others.join(", ")),
+        [] => String::new(),
+    };
+    let mut line = format!("{aloud} Şunlar da var:");
+    let mut told = first.len();
+    for more in next.take(SHOWN) {
+        if line.chars().count() + more.chars().count() + 2 > FITS {
+            break;
+        }
+        let comma = if told > SPOKEN { "," } else { "" };
+        line = format!("{line}{comma} {more}");
+        told += 1;
+    }
+    NEXT.set(from + told);
+    (line + ".", aloud)
+}
+
+/// Shows `line` and says only `aloud` of it; without a voice all is there to read.
+fn show_more(state: NyxState, line: &str, aloud: &str) {
+    if !crate::speech::able() {
+        return show(state, line, true);
+    }
+    put(state, line, true);
+    LAST.with_borrow_mut(|last| {
+        if let Some(last) = last {
+            last.aloud = Some(aloud.to_owned());
+        }
+    });
+    crate::speech::say(aloud);
 }
 
 fn tell(result: Result<String, String>) -> String {
@@ -414,14 +537,17 @@ fn set(pace: Pace) -> Result<(), &'static str> {
 
 /// Says her last words again; `None` when there are none.
 fn repeat() -> Option<String> {
-    let (state, line) = LAST.with_borrow(|last| {
+    let (state, line, aloud) = LAST.with_borrow(|last| {
         let last = last.as_ref().filter(|last| last.at.elapsed() < FRESH)?;
-        Some((last.state, last.line.clone()))
+        Some((last.state, last.line.clone(), last.aloud.clone()))
     })?;
     let Some(line) = line else {
         return Some(remark(NyxState::Error, PRIVATE));
     };
-    show(state, &line, true);
+    match aloud {
+        Some(aloud) => show_more(state, &line, &aloud),
+        None => show(state, &line, true),
+    }
     Some(line)
 }
 
@@ -845,6 +971,80 @@ mod tests {
         follow_up("ne kadar kaldı");
         assert_eq!(shown().pop().unwrap(), NO_TIMER);
         assert!(with(|s| s.dialog.is_none()));
+        fresh();
+    }
+
+    #[test]
+    fn a_question_about_what_she_can_do_is_understood() {
+        for text in [
+            "neler yapabilirsin",
+            "Ne yapabilirsin?",
+            "sen neler yapabilirsin",
+            "Nyx, neler yapabiliyorsun?",
+            "başka neler yapabilirsin",
+            "yardım",
+            "Yardım!",
+        ] {
+            assert_eq!(asked(text), Some(Ask::Help), "{text}");
+        }
+        assert!(!super::super::whole("yardım"), "more may follow it");
+    }
+
+    #[test]
+    fn every_example_is_a_sentence_she_takes() {
+        for (text, _) in EXAMPLES {
+            let taken = matches!(calculated(text, rules(text).1), Some(Ok(_)))
+                || agenda::parse(text).is_some_and(|wish| wish.sure())
+                || song::asked(text)
+                || crate::watch::parse(text).is_some()
+                || nyx_weather::ask(text).is_some()
+                || nyx_talk::translation(text).is_some_and(|wish| wish.to.is_some())
+                || document::meant(text)
+                || memory::parse(text).is_some()
+                || errands(text)
+                || asked(text).is_some();
+            assert!(taken, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_second_ask_brings_other_examples_and_only_what_works_is_named() {
+        fresh();
+        NEXT.set(0);
+        song::start(false, true);
+        let first = say("neler yapabilirsin");
+        let second = say("yardım");
+        for (text, works) in EXAMPLES {
+            let text = format!("«{text}»");
+            assert!(!(first.contains(&text) && second.contains(&text)), "{text}");
+            if !works() {
+                assert!(!first.contains(&text) && !second.contains(&text), "{text}");
+            }
+        }
+        for line in [&first, &second] {
+            assert!(line.matches('«').count() > SPOKEN, "{line}");
+            assert!(line.chars().count() <= FITS, "{line}");
+        }
+        assert!(!song::on() && !first.contains("bu şarkı ne"));
+        song::start(true, true);
+        NEXT.set(0);
+        assert!(say("ne yapabilirsin").contains("«bu şarkı ne»"));
+        fresh();
+    }
+
+    #[test]
+    fn only_a_few_examples_are_said_aloud() {
+        fresh();
+        crate::speech::tests::mute(false);
+        NEXT.set(0);
+        let (line, aloud) = examples();
+        assert_eq!(aloud.matches('«').count(), SPOKEN);
+        assert!(line.starts_with(&aloud));
+        show_more(NyxState::Happy, &line, &aloud);
+        let kept = LAST.with_borrow(|last| last.as_ref().unwrap().aloud.clone());
+        assert_eq!(kept, Some(aloud), "and as few again on a \"tekrar et\"");
+        assert_eq!(say("tekrar et"), line);
+        crate::speech::end();
         fresh();
     }
 
