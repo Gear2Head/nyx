@@ -749,14 +749,26 @@ fn decided(yes: bool, turn: u64, config: Config, planned: Planned) {
     if !live(turn) {
         return;
     }
+    let request = voice::why::current();
     if !yes {
+        voice::why::over(request, NyxState::Error, "Onaylanmadı; durdurmadım.");
         return voice::show(NyxState::Happy, "Onaylanmadı; durdurmadım.", true);
     }
     spawn(move || {
         let said = stop(&config, planned);
-        // What was done is told even if something else was said meanwhile.
-        tell_user(TURN.load(Ordering::SeqCst), said);
+        // Fails only while the app quits.
+        let _ = slint::invoke_from_event_loop(move || stopped(request, said));
     });
+}
+
+/// What was done is told even if something else was said meanwhile, but is not that one's result.
+fn stopped(request: u64, said: Result<String, String>) {
+    let (state, line) = match said {
+        Ok(line) => (NyxState::Happy, line),
+        Err(why) => (NyxState::Error, why),
+    };
+    voice::why::over(request, state, &line);
+    voice::why::aside(|| voice::show(state, &line, true));
 }
 
 fn stop(config: &Config, mut planned: Planned) -> Result<String, String> {
@@ -783,6 +795,25 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+
+    #[test]
+    fn a_process_not_stopped_is_the_reason_of_its_own_request() {
+        let why = || {
+            voice::show(NyxState::Idle, "", false);
+            voice::tests::shown();
+            voice::typed("neden yapmadın", false).unwrap();
+            voice::tests::shown().concat()
+        };
+        voice::tests::reset();
+        voice::why::begin();
+        let request = voice::why::current();
+        voice::why::begin();
+        stopped(request, Err("Lychnos durduramadı.".into()));
+        assert!(why().contains("henüz bilmiyorum"), "another is under way");
+        voice::why::note(voice::why::Why::Done);
+        stopped(request, Err("Lychnos durduramadı.".into()));
+        assert_eq!(why(), "Çünkü olmadı: Lychnos durduramadı.");
+    }
 
     /// A fake `lychnos-cli mcp`, when started as one; nothing in a test run.
     #[test]
