@@ -82,13 +82,36 @@ const RISKS_TR: &[&str] = &[
     "odemeyi tamamla",
     "satin al",
     "siparis ver",
+    "siparisi ver",
+    "siparisimi ver",
+    "siparisini ver",
+    "siparisinizi ver",
     "siparisi tamamla",
+    "siparisimi tamamla",
+    "siparisini tamamla",
+    "siparisinizi tamamla",
     "siparisi onayla",
+    "alisverisi tamamla",
+    "simdi al",
+    "hemen al",
     "abone ol",
     // Delete.
     "sil",
     "kaldir",
     "bosalt",
+    "cope at",
+    "cope tasi",
+    "cop kutusuna at",
+    "cop kutusuna tasi",
+    "cop sepetine at",
+    "cop sepetine tasi",
+    "geri donusum kutusuna at",
+    "geri donusum kutusuna tasi",
+    // An apostrophe parts the ending.
+    "cop kutusu na at",
+    "cop kutusu na tasi",
+    "geri donusum kutusu na at",
+    "geri donusum kutusu na tasi",
     "sifirla",
     "kaydetme",
     // Sign in.
@@ -124,6 +147,11 @@ const RISKS_EN: &[&str] = &[
     "checkout",
     "check out",
     "place order",
+    "place your order",
+    "place my order",
+    "complete order",
+    "complete your order",
+    "order now",
     "subscribe",
     // Delete.
     "delete",
@@ -138,6 +166,12 @@ const RISKS_EN: &[&str] = &[
     "empty the recycle bin",
     "empty trash",
     "empty the trash",
+    "move to trash",
+    "move to the trash",
+    "move to bin",
+    "move to the bin",
+    "move to recycle bin",
+    "move to the recycle bin",
     // Sign in.
     "sign in",
     "signin",
@@ -161,6 +195,21 @@ const RISKS_EN: &[&str] = &[
 ];
 /// Formats a disk only as all that a button says; in a menu it is about text.
 const RISKS_ALONE: &[&str] = &["bicimlendir", "format"];
+/// What a button begins with that says yes to a question its name does not tell. A click on one by
+/// its number is asked for again. The screen agent is not held up by these: its user agreed to the
+/// task, and most tasks go through an "OK".
+const CONFIRMS: &[&str] = &[
+    "evet",
+    "tamam",
+    "devam et",
+    "devam edin",
+    "eminim",
+    "yes",
+    "ok",
+    "okay",
+    "continue",
+    "proceed",
+];
 /// "Gönderin", "Siliniz", "Ödeyin": the endings of a polite order, folded.
 const POLITE: &[&str] = &["in", "iniz", "un", "unuz", "yin", "yiniz", "yun", "yunuz"];
 /// What a control is called whose name cannot be read, so that a click on it is asked for too.
@@ -331,6 +380,19 @@ pub fn asks_credentials(w: Win) -> bool {
         || crate::daemon::image_of(w.pid).is_none_or(|image| credentials(&class_of(w), &image))
 }
 
+/// Whether `w` belongs to one of `programs`, told by file name, or may do so because its program
+/// cannot be read.
+pub fn belongs(w: Win, programs: &[String]) -> bool {
+    crate::daemon::image_of(w.pid).is_none_or(|image| listed(&image, programs))
+}
+
+fn listed(image: &str, programs: &[String]) -> bool {
+    let image = program(image);
+    programs
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(&image))
+}
+
 fn credentials(class: &str, image: &str) -> bool {
     const PROGRAMS: [&str; 4] = [
         "consent.exe",
@@ -472,6 +534,8 @@ pub struct Item {
     kind: UIA_CONTROLTYPE_ID,
     /// [`risky`] by its whole name.
     risky: bool,
+    /// [`confirms`] by its whole name.
+    pub confirms: bool,
     /// Its part inside the area that was asked about, such as the primary monitor.
     rect: RECT,
 }
@@ -765,6 +829,7 @@ fn item(element: IUIAutomationElement, area: RECT) -> windows::core::Result<Opti
                 role,
                 kind,
                 risky: risky(&whole, kind),
+                confirms: confirms(&whole, kind),
                 rect,
             }),
             _ => None,
@@ -855,9 +920,13 @@ impl Uia {
             .unwrap_or_default()
     }
 
-    /// The first `max` controls of `window` inside `area`; `None` without an answer in time.
-    pub fn all(&self, window: Win, area: RECT, max: usize) -> Option<Vec<Item>> {
-        self.lister.find(window, area, max, &|_| true).ok()
+    /// The first `max` controls of `window` inside `area` and whether there are more; `None` without
+    /// an answer in time.
+    pub fn all(&self, window: Win, area: RECT, max: usize) -> Option<(Vec<Item>, bool)> {
+        let mut found = self.lister.find(window, area, max + 1, &|_| true).ok()?;
+        let more = found.len() > max;
+        found.truncate(max);
+        Some((found, more))
     }
 
     /// The one control of `window` called `wanted`, among all of them; `None` when there is none,
@@ -1032,6 +1101,19 @@ fn risky(name: &str, kind: UIA_CONTROLTYPE_ID) -> bool {
                     .strip_prefix(risk)
                     .is_some_and(|rest| !rest.contains(' ') && polite(rest))
             }))
+}
+
+/// Whether a button says yes to something; see [`CONFIRMS`].
+fn confirms(name: &str, kind: UIA_CONTROLTYPE_ID) -> bool {
+    let bare: String = name.chars().filter(|c| !invisible(*c)).collect();
+    let plain = crate::apps::plain(&bare);
+    // Only at the beginning: "Sağ ok" is an arrow.
+    [UIA_ButtonControlTypeId, UIA_SplitButtonControlTypeId].contains(&kind)
+        && CONFIRMS.iter().any(|yes| {
+            plain
+                .strip_prefix(yes)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        })
 }
 
 /// An element's name on one line and cut short; `None` when nothing of it is left.
@@ -1365,6 +1447,24 @@ mod tests {
             "Yükleyiniz",
             "Kurun",
             "Kapatın ve çıkın",
+            "Place your order",
+            "Place order",
+            "Complete order",
+            "Order now",
+            "Buy now",
+            "Siparişinizi verin",
+            "Siparişi ver",
+            "Siparişinizi tamamlayın",
+            "Alışverişi tamamla",
+            "Şimdi Al",
+            "Hemen alın",
+            "Çöp kutusuna taşı",
+            "Çöpe at",
+            "Çöp Kutusu'na taşı",
+            "Geri dönüşüm kutusuna at",
+            "Geri Dönüşüm Kutusu'na taşı",
+            "Move to trash",
+            "Move to Recycle Bin",
             // Taken apart by marks that do not show.
             "Go\u{308}nder",
             "Payla\u{15f}",
@@ -1392,6 +1492,16 @@ mod tests {
             "Yükleniyor",
             "Payment",
             "Postane",
+            "Siparişlerim",
+            "Siparişi verilenler",
+            "Order history",
+            "Şimdi alışveriş listesi",
+            "Çöp kutusu",
+            "Trash",
+            "Tamam",
+            "OK",
+            "Evet",
+            "Yes",
             "Closed",
             "Ara",
         ] {
@@ -1402,9 +1512,57 @@ mod tests {
             assert!(!risky(name, UIA_MenuItemControlTypeId), "{name}");
         }
         assert_eq!(clean("a\u{202e}b\u{200b}").as_deref(), Some("ab"));
-        for risk in [RISKS_TR, RISKS_EN, RISKS_ALONE].concat() {
+        for risk in [RISKS_TR, RISKS_EN, RISKS_ALONE, CONFIRMS].concat() {
             assert_eq!(crate::apps::plain(risk), risk, "written as it is compared");
         }
+    }
+
+    #[test]
+    fn a_button_that_says_yes_is_told_from_near_words() {
+        for name in [
+            "Evet",
+            "Evet, hepsi",
+            "Tamam",
+            "TAMAM",
+            "Devam et",
+            "Devam edin",
+            "Eminim",
+            "Yes",
+            "Yes, continue",
+            "OK",
+            "&OK",
+            "Okay",
+            "Continue",
+            "Proceed",
+            "O\u{200b}K",
+        ] {
+            assert!(confirms(name, UIA_ButtonControlTypeId), "{name}");
+            assert!(!confirms(name, UIA_ListItemControlTypeId), "{name}");
+        }
+        for name in [
+            "",
+            "Tamamlananlar",
+            "Tamamla",
+            "Okul",
+            "Oku",
+            "Sağ ok",
+            "Yesterday",
+            "Continued",
+            "Devam eden işler",
+            "Kaydet",
+        ] {
+            assert!(!confirms(name, UIA_ButtonControlTypeId), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_program_is_known_by_its_file_name() {
+        let programs = ["KeePass.exe".to_owned(), "Bitwarden.exe".to_owned()];
+        assert!(listed(r"C:\Araçlar\keepass.EXE", &programs));
+        assert!(listed("Bitwarden.exe", &programs));
+        assert!(!listed(r"C:\KeePass.exe\notepad.exe", &programs));
+        assert!(!listed("KeePass.exe.bak", &programs));
+        assert!(!listed("KeePass.exe", &[]));
     }
 
     #[test]

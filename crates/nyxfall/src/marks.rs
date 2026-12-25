@@ -3,19 +3,22 @@
 //! asked about. JSON lines come on stdin and go back on stdout, until the marks are gone.
 //!
 //! ```text
-//! in:  {"cmd":"numbers","window":1234,"pid":42}
-//!      {"cmd":"point","window":1234,"pid":42,"name":"kaydet düğmesi"}
+//! in:  {"cmd":"numbers","window":1234,"pid":42,"avoid":["KeePass.exe"]}
+//!      {"cmd":"point","window":1234,"pid":42,"avoid":["KeePass.exe"],"name":"kaydet düğmesi"}
 //!      {"cmd":"click","n":4}
-//! out: {"event":"shown","count":12}   {"event":"pointed","label":"\"Kaydet\" düğmesi"}
+//! out: {"event":"shown","count":12,"more":false}
+//!      {"event":"pointed","label":"\"Kaydet\" düğmesi","more":false}
 //!      {"event":"sure","label":"\"Sil\" düğmesi"}   {"event":"clicked","label":"\"Ara\" kutusu"}
 //!      {"event":"end","why":null}
 //! ```
 //!
 //! The marks belong to the window they were drawn for: once it moves, closes or loses the front they
-//! go, and every click looks again at all of that and at the control itself. `sure` is told in place
-//! of a click that sends, deletes, pays or the like, or whose control cannot be told; the same number
-//! once more clicks it. Esc, time or a closed stdin end the marks as well. Nothing of the screen
-//! leaves this process but the label of the one control that was asked for.
+//! go, and every click looks again at all of that and at the control itself. The programs in `avoid`,
+//! the password managers Nyx names, are never marked. `more` tells that the window has more than was
+//! looked at or numbered. `sure` is told in place of a click that sends, deletes, pays, says yes or
+//! the like, or whose control cannot be told; the same number once more clicks it. Esc, time or a
+//! closed stdin end the marks as well. Nothing of the screen leaves this process but the label of the
+//! one control that was asked for.
 
 use std::io::{BufRead, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -66,6 +69,7 @@ const ELSEWHERE: &str = "O öğe artık orada değil, hiçbir şeye tıklamadım
 const LOCKED: &str = "Kilit ya da izin ekranı açıkken bunu yapmam.";
 const AS_ADMIN: &str = "Yönetici olarak çalışan bir pencerede bunu yapmam.";
 const CREDENTIALS: &str = "Parola ya da izin soran bir pencerede bunu yapmam.";
+const VAULT: &str = "Parola yöneticisi penceresinde bunu yapmam, parolaların orada.";
 const NOT_HERE: &str = "Kendi penceremde ya da bir komut penceresinde bunu yapmam.";
 const FULL_SCREEN: &str = "Önde tam ekran bir pencere varken bunu yapmam.";
 const PASSWORD: &str = "Orası parola alanı olabilir, tıklamadım.";
@@ -74,6 +78,8 @@ const BLOCKED: &str = "Windows tıklamamı engelledi.";
 const NO_SUCH: &str = "Bu numara ekranda yok.";
 const NOTHING: &str = "Bu pencerede tıklanacak bir öğe göremedim.";
 const NOT_FOUND: &str = "Öndeki pencerede bu adda bir öğe göremedim.";
+const NOT_SEEN: &str =
+    "Pencerede çok fazla öğe var, hepsine bakamadım; baktıklarımın içinde bu adda bir öğe yok.";
 const MANY: &str = "Bu ada uyan birden çok öğe var, tam adını söyle.";
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -82,10 +88,12 @@ enum In {
     Numbers {
         window: isize,
         pid: u32,
+        avoid: Vec<String>,
     },
     Point {
         window: isize,
         pid: u32,
+        avoid: Vec<String>,
         name: String,
     },
     Click {
@@ -98,9 +106,11 @@ enum In {
 enum Out {
     Shown {
         count: usize,
+        more: bool,
     },
     Pointed {
         label: String,
+        more: bool,
     },
     Sure {
         label: String,
@@ -158,9 +168,14 @@ fn lines() -> Receiver<In> {
 
 fn run(owner: Option<u32>) -> Result<Out, &'static str> {
     let orders = lines();
-    let first = orders.recv().map_err(|_| FAILED)?;
-    let (window, pid) = match first {
-        In::Numbers { window, pid } | In::Point { window, pid, .. } => (window, pid),
+    let (window, pid, avoid, name) = match orders.recv().map_err(|_| FAILED)? {
+        In::Numbers { window, pid, avoid } => (window, pid, avoid, None),
+        In::Point {
+            window,
+            pid,
+            avoid,
+            name,
+        } => (window, pid, avoid, Some(name)),
         In::Click { .. } => return Err(NO_SUCH),
     };
     // SAFETY: COM for UI Automation on this thread, for the life of the process.
@@ -171,19 +186,20 @@ fn run(owner: Option<u32>) -> Result<Out, &'static str> {
         uia: Uia::new().map_err(|_| FAILED)?,
         window: guard::live(HWND(window as *mut _), pid).ok_or(CHANGED)?,
         owner,
+        avoid,
         area: RECT::default(),
         items: Vec::new(),
     };
     screen.open()?;
     let drawn = screen.place().ok_or(CHANGED)?;
     screen.area = guard::part(drawn, guard::desktop()).ok_or(NOTHING)?;
-    let found = screen.found()?;
+    let (found, cut) = screen.found()?;
     let scale = |at: (i32, i32)| dpi_at(at) as f32 / 96.0;
-    let (shown, stays) = match &first {
-        In::Point { name, .. } => {
+    let (shown, stays) = match &name {
+        Some(name) => {
             let names: Vec<(&str, &str)> =
                 found.iter().map(|i| (i.name.as_str(), i.role)).collect();
-            let item = &found[best(name, &names)?];
+            let item = &found[best(name, &names).map_err(|why| seen(why, cut))?];
             let frame = frame(item.rect(), screen.area, scale(item.centre()));
             if screen.uia.unmoved(item, screen.area).is_none() {
                 return Err(NOT_FOUND);
@@ -192,11 +208,12 @@ fn run(owner: Option<u32>) -> Result<Out, &'static str> {
             unchanged(&screen, drawn)?;
             show(frame)?;
             let label = item.label();
-            (Out::Pointed { label }, FRAME_STAYS)
+            (Out::Pointed { label, more: cut }, FRAME_STAYS)
         }
-        _ => {
+        None => {
             let rects: Vec<RECT> = found.iter().map(Item::rect).collect();
             let order = numbered(&rects);
+            let more = cut || places(&rects) > order.len();
             let mut found: Vec<Option<Item>> = found.into_iter().map(Some).collect();
             screen.items = order.iter().filter_map(|i| found[*i].take()).collect();
             let count = screen.items.len();
@@ -207,7 +224,7 @@ fn run(owner: Option<u32>) -> Result<Out, &'static str> {
             // Finding what to mark takes a moment.
             unchanged(&screen, drawn)?;
             show(Picture::clear(screen.area, tags))?;
-            (Out::Shown { count }, NUMBERS_STAY)
+            (Out::Shown { count, more }, NUMBERS_STAY)
         }
     };
     if !tell(&shown) {
@@ -349,6 +366,8 @@ struct Screen {
     uia: Uia,
     window: Win,
     owner: Option<u32>,
+    /// The programs of the user's passwords, by file name.
+    avoid: Vec<String>,
     /// The part of the window that is on a monitor.
     area: RECT,
     /// By their numbers.
@@ -356,17 +375,18 @@ struct Screen {
 }
 
 impl Screen {
-    /// What can be clicked in the window and is not behind another one.
-    fn found(&self) -> Result<Vec<Item>, &'static str> {
+    /// What can be clicked in the window and is not behind another one, and whether there is more
+    /// than was looked at.
+    fn found(&self) -> Result<(Vec<Item>, bool), &'static str> {
         let all = || self.uia.all(self.window, self.area, MAX_FOUND);
         let mut found = all();
         if guard::wakes_late(self.window) {
             std::thread::sleep(WAKES);
             found = all().or(found);
         }
-        let mut found = found.ok_or(FAILED)?;
+        let (mut found, more) = found.ok_or(FAILED)?;
         found.retain(|item| self.bare(item.centre()));
-        Ok(found)
+        Ok((found, more))
     }
 }
 
@@ -389,6 +409,10 @@ impl Place for Screen {
         guard::allowed(self.window, self.owner).map_err(|_| NOT_HERE)?;
         if guard::asks_credentials(self.window) {
             return Err(CREDENTIALS);
+        }
+        // Even the names in it are the user's secrets, and a click there may copy or show one.
+        if guard::belongs(self.window, &self.avoid) {
+            return Err(VAULT);
         }
         if lantern_game::foreground::current().is_some_and(|w| w.covers_monitor) {
             return Err(FULL_SCREEN);
@@ -433,8 +457,11 @@ impl Place for Screen {
     }
 
     fn risk(&self, n: usize, at: (i32, i32)) -> Option<String> {
-        let target = self.uia.risk(at.0, at.1, self.items.get(n))?;
-        Some(target.label.unwrap_or_else(|| self.label(n)))
+        let item = self.items.get(n);
+        match self.uia.risk(at.0, at.1, item) {
+            Some(target) => Some(target.label.unwrap_or_else(|| self.label(n))),
+            None => item.filter(|item| item.confirms).map(Item::label),
+        }
     }
 
     fn password(&self, at: (i32, i32)) -> bool {
@@ -492,6 +519,22 @@ fn numbered(rects: &[RECT]) -> Vec<usize> {
     }
     order.truncate(MAX_NUMBERS);
     order
+}
+
+/// How many places there are in `rects`, each counted once.
+fn places(rects: &[RECT]) -> usize {
+    (0..rects.len())
+        .filter(|i| !rects[..*i].contains(&rects[*i]))
+        .count()
+}
+
+/// `why` as it is told when not all of the window was looked at.
+fn seen(why: &'static str, cut: bool) -> &'static str {
+    if cut && why == NOT_FOUND {
+        NOT_SEEN
+    } else {
+        why
+    }
 }
 
 /// Role words after a name, folded, and the roles of [`guard`] they may mean; none for any.
@@ -1079,6 +1122,7 @@ mod tests {
         assert!(numbered(&[]).is_empty());
         let many: Vec<RECT> = (0..300).map(|i| rect(0, i * 20, 10, i * 20 + 10)).collect();
         assert_eq!(numbered(&many).len(), MAX_NUMBERS);
+        assert_eq!((places(&many), places(&rects)), (300, 5));
     }
 
     #[test]
@@ -1180,21 +1224,36 @@ mod tests {
             assert_eq!(best(wanted, &items), Err(MANY), "{wanted}");
         }
         assert_eq!(best("kaydet", &[]), Err(NOT_FOUND));
+        assert_eq!(seen(NOT_FOUND, true), NOT_SEEN);
+        assert_eq!(
+            (seen(NOT_FOUND, false), seen(MANY, true)),
+            (NOT_FOUND, MANY)
+        );
     }
 
     #[test]
     fn only_whole_and_known_orders_are_read() {
         let order = |line| serde_json::from_str::<In>(line).ok();
         assert_eq!(order(r#"{"cmd":"click","n":4}"#), Some(In::Click { n: 4 }));
-        let numbers = r#"{"cmd":"numbers","window":7,"pid":9}"#;
-        assert_eq!(order(numbers), Some(In::Numbers { window: 7, pid: 9 }));
+        let numbers = r#"{"cmd":"numbers","window":7,"pid":9,"avoid":["a.exe"]}"#;
+        let avoid = vec!["a.exe".to_owned()];
+        assert_eq!(
+            order(numbers),
+            Some(In::Numbers {
+                window: 7,
+                pid: 9,
+                avoid
+            })
+        );
         for bad in [
             "",
             "{}",
             r#"{"cmd":"type","text":"x"}"#,
             r#"{"cmd":"click","n":-1}"#,
             r#"{"cmd":"click","n":1,"x":2}"#,
-            r#"{"cmd":"point","window":7,"pid":9}"#,
+            r#"{"cmd":"point","window":7,"pid":9,"avoid":[]}"#,
+            // Without the list nothing is marked, rather than everything.
+            r#"{"cmd":"numbers","window":7,"pid":9}"#,
         ] {
             assert_eq!(order(bad), None, "{bad}");
         }
@@ -1204,8 +1263,11 @@ mod tests {
             r#"{"event":"end","why":null}"#
         );
         assert_eq!(
-            told(&Out::Shown { count: 3 }),
-            r#"{"event":"shown","count":3}"#
+            told(&Out::Shown {
+                count: 3,
+                more: true
+            }),
+            r#"{"event":"shown","count":3,"more":true}"#
         );
     }
 }

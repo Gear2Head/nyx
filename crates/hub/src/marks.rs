@@ -105,13 +105,17 @@ fn named(words: &[&str]) -> Option<String> {
     fits.then_some(name)
 }
 
-/// The number in "4'e", "dörde", "4 numaraya", "numara 4'e", "on ikiye"; folded.
+/// The number in "4'e", "dörde", "4 numaraya", "numara 4'e", "on ikiye"; folded. "Bir tıkla" is no
+/// number: without "numara" a word counts only as what is clicked on, "bire".
 fn number(words: &[&str]) -> Option<usize> {
     let (said, bare) = match words {
         [said @ .., "numaraya"] | ["numara", said @ ..] => (said, false),
         [said @ .., "numarali", "ogeye" | "dugmeye"] => (said, false),
         said => (said, true),
     };
+    if bare && said.last().is_some_and(|word| names(word)) {
+        return None;
+    }
     let n = match said {
         // "Ona tıkla" is about something else than a ten.
         ["ona"] if bare => return None,
@@ -131,33 +135,39 @@ fn digits(word: &str) -> Option<usize> {
     number.parse().ok().filter(|_| short)
 }
 
+const UNITS: [(&str, &str); 9] = [
+    ("bir", "bire"),
+    ("iki", "ikiye"),
+    ("uc", "uce"),
+    ("dort", "dorde"),
+    ("bes", "bese"),
+    ("alti", "altiya"),
+    ("yedi", "yediye"),
+    ("sekiz", "sekize"),
+    ("dokuz", "dokuza"),
+];
+const TENS: [(&str, &str); 9] = [
+    ("on", "ona"),
+    ("yirmi", "yirmiye"),
+    ("otuz", "otuza"),
+    ("kirk", "kirka"),
+    ("elli", "elliye"),
+    ("altmis", "altmisa"),
+    ("yetmis", "yetmise"),
+    ("seksen", "seksene"),
+    ("doksan", "doksana"),
+];
+
+/// Whether `word` is a number as it is counted, "bir", and not as it is clicked on, "bire".
+fn names(word: &str) -> bool {
+    UNITS.iter().chain(&TENS).any(|(bare, _)| word == *bare)
+}
+
 fn unit(word: &str) -> Option<usize> {
-    const UNITS: [(&str, &str); 9] = [
-        ("bir", "bire"),
-        ("iki", "ikiye"),
-        ("uc", "uce"),
-        ("dort", "dorde"),
-        ("bes", "bese"),
-        ("alti", "altiya"),
-        ("yedi", "yediye"),
-        ("sekiz", "sekize"),
-        ("dokuz", "dokuza"),
-    ];
     place(word, &UNITS)
 }
 
 fn ten(word: &str) -> Option<usize> {
-    const TENS: [(&str, &str); 9] = [
-        ("on", "ona"),
-        ("yirmi", "yirmiye"),
-        ("otuz", "otuza"),
-        ("kirk", "kirka"),
-        ("elli", "elliye"),
-        ("altmis", "altmisa"),
-        ("yetmis", "yetmise"),
-        ("seksen", "seksene"),
-        ("doksan", "doksana"),
-    ];
     place(word, &TENS).map(|n| n * 10)
 }
 
@@ -236,6 +246,8 @@ fn begin(mut order: serde_json::Value) -> Result<(), String> {
     };
     order["window"] = window.into();
     order["pid"] = pid.into();
+    // The windows of password managers are left alone, as their copies are.
+    order["avoid"] = json!(nyx_clip::DEFAULT_EXCLUDE);
     let (mut proc, stdout) = screen::child("--marks")?;
     write(&mut proc, &order)?;
     let turn = MARKS.with_borrow(|m| m.turn);
@@ -275,11 +287,24 @@ fn write(proc: &mut screen::Proc, order: &serde_json::Value) -> Result<(), Strin
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 enum Event {
-    Shown { count: usize },
-    Pointed { label: String },
-    Sure { label: String },
-    Clicked { label: String },
-    End { why: Option<String> },
+    /// `more` when the window has more than got a number, or was looked at.
+    Shown {
+        count: usize,
+        more: bool,
+    },
+    Pointed {
+        label: String,
+        more: bool,
+    },
+    Sure {
+        label: String,
+    },
+    Clicked {
+        label: String,
+    },
+    End {
+        why: Option<String>,
+    },
 }
 
 /// Hands each of the child's lines to the UI thread until one ends the marks, breaks a rule or is
@@ -307,8 +332,10 @@ fn parse(line: &str) -> Option<Event> {
         !text.is_empty() && text.chars().count() <= MAX_TEXT && !text.chars().any(char::is_control)
     };
     match &event {
-        Event::Shown { count } => (1..=MAX_NUMBER).contains(count),
-        Event::Pointed { label } | Event::Sure { label } | Event::Clicked { label } => fits(label),
+        Event::Shown { count, .. } => (1..=MAX_NUMBER).contains(count),
+        Event::Pointed { label, .. } | Event::Sure { label } | Event::Clicked { label } => {
+            fits(label)
+        }
         Event::End { why } => why.as_deref().is_none_or(fits),
     }
     .then_some(event)
@@ -319,13 +346,25 @@ fn heard(turn: u64, event: Event) {
         return;
     }
     match event {
-        Event::Shown { count } => {
+        Event::Shown { count, more } => {
             MARKS.with_borrow_mut(|m| m.count = count);
+            let rest = if more {
+                " Pencerede numara almayan başka öğeler de var."
+            } else {
+                ""
+            };
             answer(Ok(format!(
-                "{count} numara koydum. Birini söyleyip \"tıkla\" de."
+                "{count} numara koydum. Birini söyleyip \"tıkla\" de.{rest}"
             )));
         }
-        Event::Pointed { label } => answer(Ok(format!("{label} çerçevenin içinde."))),
+        Event::Pointed { label, more } => {
+            let rest = if more {
+                " Pencerenin tamamına bakamadım, aynı adda başka bir öğe daha olabilir."
+            } else {
+                ""
+            };
+            answer(Ok(format!("{label} çerçevenin içinde.{rest}")));
+        }
         Event::Sure { label } => answer(Ok(format!(
             "{label}: emin misin? Tıklamam için aynı numarayı bir daha söyle."
         ))),
@@ -380,6 +419,11 @@ mod tests {
             ("4 numaraya tıkla", 4),
             ("on numaraya tıkla", 10),
             ("numara üçe tıklar mısın", 3),
+            ("bire tıkla", 1),
+            ("bire tıklar mısın", 1),
+            ("4 tıkla", 4),
+            ("bir numaraya tıkla", 1),
+            ("numara bir tıkla", 1),
             ("4 numaralı düğmeye tıkla", 4),
             ("hey Nyx, 7'ye tıkla lütfen", 7),
         ] {
@@ -401,6 +445,12 @@ mod tests {
             "ışığı 4'e tıkla",
             "4'ü aç",
             "ona dörde tıkla",
+            "bir tıkla",
+            "bir tıklar mısın",
+            "bir tıklasana",
+            "iki tıkla",
+            "on tıkla",
+            "on iki tıkla",
         ] {
             assert_eq!(wish(text), None, "{text}");
         }
@@ -455,8 +505,11 @@ mod tests {
     #[test]
     fn the_child_is_believed_only_when_its_line_fits() {
         assert_eq!(
-            parse(r#"{"event":"shown","count":12}"#),
-            Some(Event::Shown { count: 12 })
+            parse(r#"{"event":"shown","count":12,"more":false}"#),
+            Some(Event::Shown {
+                count: 12,
+                more: false
+            })
         );
         assert_eq!(
             parse(r#"{"event":"end","why":null}"#),
@@ -466,10 +519,11 @@ mod tests {
         for bad in [
             "",
             "{",
-            r#"{"event":"shown","count":0}"#,
-            r#"{"event":"shown","count":100}"#,
-            r#"{"event":"pointed","label":""}"#,
-            r#"{"event":"pointed","label":"a\nb"}"#,
+            r#"{"event":"shown","count":5}"#,
+            r#"{"event":"shown","count":0,"more":false}"#,
+            r#"{"event":"shown","count":100,"more":false}"#,
+            r#"{"event":"pointed","label":"","more":false}"#,
+            r#"{"event":"pointed","label":"a\nb","more":false}"#,
             r#"{"event":"clicked","label":"a","x":1}"#,
             r#"{"event":"type","text":"a"}"#,
             &long,
@@ -501,7 +555,13 @@ mod tests {
     #[test]
     fn why_the_numbers_went_is_told_with_the_next_click() {
         let (told, turn) = waits(0);
-        heard(turn, Event::Shown { count: 5 });
+        heard(
+            turn,
+            Event::Shown {
+                count: 5,
+                more: false,
+            },
+        );
         assert!(told.borrow()[0].as_ref().unwrap().starts_with("5 numara"));
         let moved = "Pencere yerinden oynadı.";
         let why = Some(moved.to_owned());
@@ -552,7 +612,13 @@ mod tests {
         assert!(told.borrow().is_empty());
         assert_eq!(MARKS.with_borrow(|m| m.count), 0);
         let (_, turn) = waits(0);
-        heard(turn, Event::Shown { count: 5 });
+        heard(
+            turn,
+            Event::Shown {
+                count: 5,
+                more: false,
+            },
+        );
         cancel();
         assert_eq!(MARKS.with_borrow(|m| m.count), 5, "they stand");
     }
@@ -561,12 +627,27 @@ mod tests {
     fn a_frame_that_went_is_no_reason_for_a_later_click() {
         let (_, turn) = waits(0);
         let label = "\"Ara\" kutusu".to_owned();
-        heard(turn, Event::Pointed { label });
+        heard(turn, Event::Pointed { label, more: false });
         let why = Some("Pencere yerinden oynadı.".to_owned());
         heard(turn, Event::End { why });
         let (told, done) = ear();
         run(Wish::Click(4), done);
         assert_eq!(told.take(), [Err(NONE.to_owned())]);
+    }
+
+    #[test]
+    fn what_was_left_out_is_told() {
+        for more in [false, true] {
+            let (told, turn) = waits(0);
+            heard(turn, Event::Shown { count: 99, more });
+            let line = told.take().remove(0).unwrap();
+            assert_eq!(line.contains("numara almayan"), more, "{line}");
+            let (told, turn) = waits(0);
+            let label = "\"Ara\" kutusu".to_owned();
+            heard(turn, Event::Pointed { label, more });
+            let line = told.take().remove(0).unwrap();
+            assert_eq!(line.contains("tamamına bakamadım"), more, "{line}");
+        }
     }
 
     #[test]

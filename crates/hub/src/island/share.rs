@@ -67,6 +67,21 @@ pub struct State {
     offer: RefCell<Offer>,
     sending: Cell<bool>,
     send_on: Cell<bool>,
+    /// Counts the lines the band has told.
+    told: Cell<u64>,
+}
+
+impl State {
+    /// The band tells something new; answers which line it is.
+    fn tells(&self) -> u64 {
+        self.told.set(self.told.get().wrapping_add(1));
+        self.told.get()
+    }
+
+    /// Whether the band still tells line `told`, so nothing else began or was opened since.
+    fn still(&self, told: u64) -> bool {
+        self.told.get() == told
+    }
 }
 
 /// Which files a send is about.
@@ -138,6 +153,7 @@ pub fn set_send(live: &Live, on: bool) {
 }
 
 fn status(live: &Live, line: &str) {
+    live.share.tells();
     live.window.global::<Island>().set_share_status(line.into());
 }
 
@@ -289,6 +305,7 @@ fn read_picture(live: &Live, files: &[PathBuf]) {
         return status(live, SENDING);
     }
     status(live, "Resme bakıyorum…");
+    let told = live.share.told.get();
     let file = file.clone();
     let spawned = std::thread::Builder::new()
         .name("island-picture".into())
@@ -296,8 +313,9 @@ fn read_picture(live: &Live, files: &[PathBuf]) {
             let read = picture::of_file(&file);
             let _ = slint::invoke_from_event_loop(move || {
                 super::with_live(|live| match read {
-                    // Its buttons would take the place of those of the PIN.
-                    Ok(_) if live.share.sending.get() => status(live, SENDING),
+                    // Its buttons would take the place of what the band shows by now, such as the
+                    // devices to send to or a PIN.
+                    _ if !live.share.still(told) => {}
                     Ok(text) => {
                         forget_peers(live);
                         status(live, &glimpse(&text));
@@ -671,7 +689,7 @@ mod tests {
 
     use nyx_share::localsend::{DeviceInfo, Protocol};
 
-    use super::{Action, MAX_GLIMPSE, Offer, Zone, column, glimpse, named, offers};
+    use super::{Action, MAX_GLIMPSE, Offer, State, Zone, column, glimpse, named, offers};
     use crate::send::Receiver;
 
     fn receiver(last: u8) -> Receiver {
@@ -744,6 +762,16 @@ mod tests {
         assert!(!reads(&[folder.join("yok.png")]) && !reads(&[]));
         assert_eq!(offers(&[png], false)[0], Action::Zone(Zone::Keep));
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_late_text_is_known_by_what_the_band_told_since() {
+        let band = State::default();
+        let reads = band.tells();
+        assert!(band.still(reads));
+        // "Cihazlar aranıyor…"
+        let looks = band.tells();
+        assert!(!band.still(reads) && band.still(looks));
     }
 
     #[test]
