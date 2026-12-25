@@ -1,0 +1,247 @@
+export struct VoiceRow {
+    name: string,
+    detail: string,
+}
+
+export struct SiteRow {
+    name: string,
+    url: string,
+}
+
+// A phrase of the user's own and the commands it stands for.
+export struct RoutineRow {
+    phrase: string,
+    commands: string,
+}
+
+// A file that others hold the same as; `head` tells of its group on the first one.
+export struct TwinRow {
+    head: string,
+    path: string,
+}
+
+// A server of the user's own tools; `missing` names the variable whose secret is not kept yet.
+export struct ToolRow {
+    name: string,
+    detail: string,
+    on: bool,
+    usable: bool,
+    missing: string,
+    has-keys: bool,
+}
+
+// One logged command: what was heard, then when, who mapped it and what was done.
+export struct LogRow {
+    // Unix seconds as text; with `text` it names the entry.
+    time: string,
+    text: string,
+    detail: string,
+    // The command the user wrote in for a wrong entry.
+    fixed: string,
+}
+
+// The hub around the features. Rust fills the properties and handles the callbacks.
+export global Hub {
+    // 0 Hub, 1 Işık, 2 Asistan, 3 Medya, 4 Sistem, 5 Pano, 6 Ayarlar, 7 Kullanım
+    in-out property <int> page: 0;
+    // Lantern holds the strip, which takes only one connection.
+    in property <bool> light-busy;
+    in property <bool> autostart;
+    in property <string> autostart-note;
+    in property <bool> island;
+    in property <string> island-note;
+    // 0 the crescent, 1 the pixel girl.
+    in property <int> mascot;
+    // How this window looks: 0 as always, 1 Gelişmiş, 2 Oda, 3 Gün, 4 Konsol, 5 Sohbet.
+    in property <int> look;
+    in property <string> look-note;
+    in property <bool> voice;
+    in property <string> voice-hotkey;
+    in property <string> voice-status;
+    in property <string> voice-note;
+    in property <bool> voice-downloading;
+    // Such as "6,1 GB".
+    in property <string> voice-download-size;
+    in property <bool> clip;
+    in property <bool> clip-paused;
+    in property <bool> clip-paste;
+    in property <string> clip-exclude;
+    in property <string> clip-status;
+    in property <string> clip-note;
+    callback page-changed();
+    callback set-autostart(bool);
+    callback set-island(bool);
+    callback set-mascot(int);
+    callback set-look(int);
+    callback set-voice(bool);
+    callback download-voice();
+    // Warnings Nyx gives on her own: quiet hours by the clock and at most so many a day.
+    in property <bool> alerts;
+    in property <bool> quiet;
+    in-out property <int> quiet-from;
+    in-out property <int> quiet-to;
+    in-out property <int> alerts-per-day;
+    in property <string> alerts-note;
+    callback set-alerts(bool);
+    callback set-quiet(bool);
+    // From, to and the daily cap, once a slider is let go.
+    callback set-alert-limits(int, int, int);
+    // Ludusavi, which backs up the saves of games: where it is, empty to look for it, whether the
+    // end of a game starts it, and how the last backup went.
+    in property <bool> saves-after-game;
+    in property <string> ludusavi;
+    in property <string> saves-note;
+    callback set-saves-after-game(bool);
+    callback set-ludusavi(string);
+    callback open-ludusavi-page();
+    // The opt-in memory: what Nyx is told and what is said, kept on this computer.
+    in property <bool> memory;
+    callback set-memory(bool);
+    callback clear-memory();
+    // The other programs play more quietly while Nyx listens.
+    in property <bool> duck;
+    callback set-duck(bool);
+    // Talk about what is no command, and whether its model is not on this computer.
+    in property <bool> talk;
+    in property <bool> talk-missing;
+    callback set-talk(bool);
+    // "Bu şarkı ne?" may have the sound of the PC recognised.
+    in property <bool> song;
+    callback set-song(bool);
+    // The microphone stays open for a moment after a step, for "biraz daha".
+    in property <bool> follow-up;
+    callback set-follow-up(bool);
+    // The opt-in command log.
+    in property <bool> command-log;
+    callback set-command-log(bool);
+    callback clear-command-log();
+    callback open-command-log();
+    // Reads the newest commands again; they arrive in `log-rows`, newest first.
+    callback load-command-log();
+    // Keeps the right command for the entry (time, heard text); an empty one takes it back.
+    callback fix-command(string, string, string);
+    // The entry being corrected (time, a line break, heard text), empty for none; while it is set
+    // the rows are not read again, so the typed correction stays.
+    in-out property <string> log-edit;
+    in property <[LogRow]> log-rows;
+    in property <string> log-note;
+    // Which recognizer takes commands now, and whether the local model is there.
+    in property <string> recognizer;
+    in property <bool> local-model;
+    // The light at a glance: a strip is connected, it is on, what it does and its colour.
+    in property <bool> light-ready;
+    in property <bool> light-on;
+    in property <bool> light-connecting;
+    in property <string> light-mode;
+    in property <bool> light-lit;
+    in property <color> light-color;
+    callback toggle-light();
+    // What plays and the volume, copied from the island; nothing is known while it is off.
+    in property <bool> media;
+    in property <bool> media-failed;
+    in property <bool> playing;
+    in property <string> title;
+    in property <string> artist;
+    in property <image> art;
+    in property <bool> has-art;
+    in property <bool> can-previous;
+    in property <bool> can-toggle;
+    in property <bool> can-next;
+    // The cover's colour and how far the track is, 0 to 1; read only by the other looks.
+    in property <color> accent: #3B82F6;
+    in property <bool> can-seek;
+    in property <string> elapsed: "00:00";
+    in property <string> total: "00:00";
+    in property <float> progress;
+    // -1 while unknown.
+    in property <int> volume: -1;
+    in property <[{ muted: bool, name: string, percent: int }]> apps;
+    callback media-previous();
+    callback media-toggle();
+    callback media-next();
+    callback seek(float);
+    callback set-volume(int);
+    callback set-app-volume(int, int);
+    callback mute-app(int);
+    // Spoken replies.
+    in property <bool> speak;
+    in property <[VoiceRow]> speak-voices;
+    in property <int> speak-voice: -1;
+    in-out property <float> speak-speed: 100;
+    in-out property <float> speak-pitch: 100;
+    in property <string> speak-note;
+    callback set-speak(bool);
+    callback set-speak-voice(int);
+    callback set-speak-tune(float, float);
+    callback preview-speak();
+    // Cloud help: 0 off, 1 agy, 2 Claude; the accounts' state as text.
+    in property <int> cloud;
+    in property <string> agy-status;
+    in property <string> claude-status;
+    callback set-cloud(int);
+    callback sign-in(int);
+    // The user's site names for spoken commands, and why the last change was refused.
+    in property <[SiteRow]> sites;
+    in property <string> sites-note;
+    // Answers whether the site was added.
+    callback add-site(string, string) -> bool;
+    callback remove-site(string);
+    // The folders spoken file commands may use, and why the last change was refused.
+    in property <[string]> folders;
+    in property <string> folders-note;
+    // The files that hold the same as others, group by group, and what the search came to.
+    in property <[TwinRow]> twins;
+    in property <string> twins-note;
+    in property <bool> twins-busy;
+    // Starts the search, or ends the one under way.
+    callback find-twins();
+    // The row whose folder is opened.
+    callback show-twin(int);
+    // Answers whether the folder was added.
+    callback add-folder(string) -> bool;
+    callback remove-folder(string);
+    // The user's own phrases and what they run, and why the last change was refused.
+    in property <[RoutineRow]> routines;
+    in property <string> routines-note;
+    // Commands often said together that Nyx offers as a routine, empty without one, and how often.
+    in property <string> habit-commands;
+    in property <string> habit-note;
+    // The user does not want these commands as a routine.
+    callback decline-habit(string);
+    // Answers whether the routine was added.
+    callback add-routine(string, string) -> bool;
+    callback remove-routine(string);
+    // The user's own tools, the file that lists them, and why the last change was refused.
+    in property <[ToolRow]> tools;
+    in property <string> tools-file;
+    in property <string> tools-note;
+    callback set-tool(string, bool);
+    callback set-tool-key(string, string, string);
+    callback forget-tool-keys(string);
+    // The city whose weather is told, and why the last change was refused.
+    in property <string> city;
+    in property <string> city-note;
+    callback set-city(string);
+    // The calendar file read for "bugün ne var", and what came of reading it.
+    in property <string> calendar;
+    in property <string> calendar-note;
+    callback set-calendar(string);
+    // Spotify: the user's own app's Client ID, the address to register, and the connection.
+    in property <string> spotify-id;
+    in property <string> spotify-redirect;
+    in property <string> spotify-status;
+    callback set-spotify-id(string);
+    callback spotify-connect(string);
+    callback spotify-disconnect();
+    in property <bool> spotify-connected;
+    in property <[string]> playlists;
+    in property <bool> playlists-busy;
+    in property <string> playlist-note;
+    callback spotify-playlists();
+    callback play-playlist(int);
+    callback set-clip(bool);
+    callback set-clip-paused(bool);
+    callback set-clip-paste(bool);
+    callback set-clip-exclude(string);
+    callback clear-clip();
+}

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gelişmiş, Nyx tasarım örneği</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="1-gelismis.css">
+</head>
+<body>
+<canvas id="strip" role="img" aria-label="Işık şeridi"></canvas>
+<section id="island" aria-label="Ada">
+  <button id="notch" type="button" aria-label="Adayı aç" aria-expanded="false"></button>
+  <svg id="shape" viewBox="0 0 920 560" aria-hidden="true"><path/></svg>
+  <div id="body"></div>
+</section>
+<nav aria-label="Sayfalar">
+  <div class="brand">Nyx</div>
+  <div class="pages"></div>
+  <div class="sample"><a href="index.html">Örnekler</a></div>
+</nav>
+<main tabindex="-1"></main>
+<div class="sr" aria-live="polite" id="live"></div>
+<script src="ortak.js"></script>
+<script src="1-ada.js"></script>
+<script src="1-gelismis.js"></script>
+</body>
+</html>

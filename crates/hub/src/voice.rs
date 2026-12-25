@@ -35,6 +35,7 @@ use crate::{
     timer, weather, when,
 };
 
+pub(crate) mod habit;
 pub(crate) mod routines;
 pub(crate) mod small;
 pub(crate) mod song;
@@ -338,6 +339,8 @@ struct Speech {
     choice: Option<paths::Choice>,
     /// The open question is about a reminder or the to-do list; answered here as well.
     agenda: Option<agenda::Question>,
+    /// The open question is about a routine she offers.
+    habit: Option<habit::Asked>,
     /// The open question asks what to translate into this language.
     translating: Option<nyx_talk::Language>,
     /// What "bunu çevir" points at: the latest answer to a question, or what was just translated.
@@ -376,6 +379,8 @@ struct Speech {
     more: more::More,
     /// She waits a moment longer for what the user has yet to say.
     pause: Option<pause::Kept>,
+    /// A sentence she asked about and what the user said no to; see [`turned_down`].
+    refused: (String, Vec<Action>),
 }
 
 thread_local! {
@@ -1103,6 +1108,8 @@ fn heard(generation: u64, event: Event) {
             match state {
                 _ if ignoring => {}
                 State::Listening => {
+                    // It would cover what is heard and what comes of it.
+                    crate::agents::yield_sheet();
                     // The hotkey while she asks or answers: as after the wake word, what follows
                     // is a new sentence, which the listen to come would cut.
                     if with(|s| s.dialog.as_ref().is_some_and(|d| !d.listening)) {
@@ -1523,6 +1530,7 @@ fn cut_off() {
 /// mascot's button do not wake this way, so they still cut her off and listen.
 fn wake(echo: bool) {
     if !echo {
+        crate::agents::yield_sheet();
         // Called while she asks: what follows is a new sentence, which the listen for the answer
         // would cut.
         if FOLLOW.with(Timer::running) {
@@ -1572,6 +1580,7 @@ fn take(text: &str, by: Trigger, chat: bool) {
     song::cancel();
     island::said(text);
     journal::said(text);
+    with(|s| s.refused = Default::default());
     let last = with(|s| s.last.take());
     // After the wake word alone, but any sentence ends what "çal" would mean.
     let song = song::wanted(text);
@@ -1676,13 +1685,20 @@ fn taken_back(text: &str, chat: bool) -> bool {
             outdate();
             missed(text, "");
         }
-        Some(journal::Wish::Instead(action, _)) if !permitted(text, &action) => {
+        Some(journal::Wish::Instead(action, _) | journal::Wish::Besides(action, _))
+            if !permitted(text, &action) =>
+        {
             show(NyxState::Error, NEEDS_NAME, true);
         }
         Some(journal::Wish::Instead(action, reply)) => {
             keep(Role::User, text);
             ran(text, &action);
             journal::correct(&action);
+            act(action, reply);
+        }
+        Some(journal::Wish::Besides(action, reply)) => {
+            keep(Role::User, text);
+            ran(text, &action);
             act(action, reply);
         }
         Some(journal::Wish::Undo) => {
@@ -2115,8 +2131,8 @@ pub(crate) fn talked(ticket: u64, said: Said) {
             listen_on(&text, &answer);
         }
         Said::Command { command, remark } => {
-            let action =
-                guess::checked(&command, "", &sites()).filter(|action| guess::fits(&text, action));
+            let action = guess::checked(&command, "", &sites())
+                .filter(|action| guess::fits(&text, action) && !turned_down(&text, action));
             let Some(action) = action else {
                 let why = if why.is_empty() {
                     unmatched(&text)
@@ -2369,6 +2385,7 @@ fn in_window(text: &str) -> bool {
         || document::meant(text)
         || song::asked(text)
         || errands(text)
+        || crate::extras::taken(text)
         || agenda::parse(text).is_some_and(|wish| wish.sure())
     {
         show(NyxState::Error, NEEDS_NAME, true);
@@ -2502,7 +2519,8 @@ fn watched(text: &str) -> Option<Outcome> {
     let ticket = with(|s| s.ticket) + 1;
     let outcome = crate::watch::heard(text, ticket)
         .or_else(|| crate::check::heard(text, ticket))
-        .or_else(|| crate::loud::heard(text, ticket))?;
+        .or_else(|| crate::loud::heard(text, ticket))
+        .or_else(|| crate::extras::heard(text, ticket))?;
     with(|s| s.ticket = ticket);
     Some(outcome)
 }
@@ -2516,6 +2534,10 @@ fn perhaps(text: &str) -> Option<(Action, String, String)> {
     })?;
     let reply = found.reply.as_deref().map(command::sentence);
     let action = command::action(&found).ok()?;
+    // The question would not name the moment, and a yes would run it now.
+    if when::refuses(text, &action).is_some() {
+        return None;
+    }
     Some((
         action,
         reply.unwrap_or_else(|| "Tamam.".to_owned()),
@@ -2543,6 +2565,9 @@ fn guesses(text: &str) -> Vec<(Offer, bool)> {
         .into_iter()
         .filter_map(|guess| {
             let action = command::action(&guess.found).ok()?;
+            if when::refuses(text, &action).is_some() {
+                return None;
+            }
             let reply = guess.found.reply.as_deref().map(command::sentence);
             let offer = Offer {
                 meant: guess.text,
@@ -2702,15 +2727,13 @@ pub(crate) const ORDERS: &[&str] = &[
 /// Whether `text` is a whole order, question or bare yes or no, so the engine need not wait for
 /// more of it; on the engine's thread.
 fn whole(text: &str) -> bool {
-    /// The rules' table and the verbs' keys; a check must not wait for the main thread's table.
-    static RULES: LazyLock<(Intents, Vec<String>)> = LazyLock::new(|| {
-        let verbs = ORDERS.iter().map(|v| nyx_intent::key(v)).collect();
-        (Intents::builtin(), verbs)
-    });
+    static VERBS: LazyLock<Vec<String>> =
+        LazyLock::new(|| ORDERS.iter().map(|v| nyx_intent::key(v)).collect());
     if teach::begins(text) {
         return false;
     }
-    let (rules, verbs) = &*RULES;
+    // A check must not wait for the main thread's table.
+    let (rules, verbs) = (&*guess::TABLE, &*VERBS);
     let said = timer::split(text).map_or_else(|| text.to_owned(), |(_, rest)| rest);
     let keys = nyx_intent::key(&said);
     let several = said.split_whitespace().nth(1).is_some();
@@ -2726,6 +2749,7 @@ fn whole(text: &str) -> bool {
         || nyx_weather::ask(text).is_some()
         || crate::watch::parse(text).is_some()
         || crate::check::parse(text).is_some()
+        || crate::extras::taken(text)
         || song::asked(text)
         || errands(text)
         || journal::undoes(text)
@@ -3024,7 +3048,9 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
         }
         // A file is opened or made only when the user's own words order it.
         Ok(Some(cloud::Help::Actions(actions)))
-            if !actions.iter().all(|a| paths::ordered(&text, a)) =>
+            if !actions.iter().all(|a| {
+                paths::ordered(&text, a) && !turned_down(&text, a) && !guess::forbidden(&text, a)
+            }) =>
         {
             missed(&text, &why);
         }
@@ -3199,6 +3225,7 @@ fn end_dialog() {
         s.lesson = None;
         s.leave = None;
         s.agenda = None;
+        s.habit = None;
         s.translating = None;
         s.share = None;
         s.more.close();
@@ -3275,6 +3302,27 @@ fn hand_over() -> bool {
     let way = way(&said, GIVE_UP, false);
     try_models(&said, GIVE_UP.to_owned(), way, false, false, true);
     true
+}
+
+/// Notes what the question the user just said no to asked about.
+fn turn_down() {
+    with(|s| {
+        let Some(dialog) = &s.dialog else { return };
+        if s.refused.0 != dialog.said {
+            s.refused = (dialog.said.clone(), Vec::new());
+        }
+        let asked = dialog.offers.iter().take(1 + usize::from(dialog.either));
+        let asked = asked.map(|offer| &offer.action);
+        let confirm = dialog.confirm.iter().map(|(action, _)| action);
+        s.refused.1.extend(asked.chain(confirm).cloned());
+    });
+}
+
+/// Whether the user said no to `action` when asked what `text` meant: no model may pick it for that
+/// sentence then. A title counts whatever its case; what the user adds later makes another sentence.
+pub(crate) fn turned_down(text: &str, action: &Action) -> bool {
+    let plain = |action: &Action| nyx_intent::fold(&format!("{action:?}"));
+    with(|s| s.refused.0 == text && s.refused.1.iter().any(|a| plain(a) == plain(action)))
 }
 
 /// "Işıkları aç" mı dedin?
@@ -3445,6 +3493,7 @@ fn ask_here(question: &str, keep: impl FnOnce(&mut Speech)) {
         s.lesson = None;
         s.choice = None;
         s.agenda = None;
+        s.habit = None;
         s.translating = None;
         if s.dialog.is_some() {
             keep(s);
@@ -3537,6 +3586,11 @@ fn no_answer() {
     if with(|s| !s.dialog.as_ref().is_some_and(|d| d.listening)) {
         return;
     }
+    drop_question();
+}
+
+/// Ends the open question and the listen for its answer.
+fn drop_question() {
     end_dialog();
     with(|s| {
         if let Some(voice) = &s.voice {
@@ -3616,15 +3670,22 @@ fn follow_up(text: &str) {
         keep(Role::User, text);
         return render(text, text.to_owned(), to);
     }
-    // "uyarıları kapat" is no answer to anything she asks. A program's volume needs her name
-    // instead of a reminder's answer, as any order does there.
-    if !(with(|s| s.agenda.is_some()) && crate::loud::asked(text))
-        && let Some(outcome) = watched(text)
-    {
+    // A TV may have said it into the open question.
+    if (crate::extras::taken(text) || crate::loud::asked(text)) && !with(|s| s.typed) {
+        end_dialog();
+        with(|s| s.choice = None);
+        return show(NyxState::Error, NEEDS_NAME, true);
+    }
+    // "uyarıları kapat" is no answer to anything she asks.
+    if let Some(outcome) = watched(text) {
         end_dialog();
         with(|s| s.choice = None);
         island::said(text);
+        journal::said(text);
         return shown(outcome);
+    }
+    if let Some(asked) = with(|s| s.habit.take()) {
+        return habit::answer(asked, text);
     }
     // Neither is what a reminder still needed; a command instead of it is a new sentence.
     if let Some(question) = with(|s| s.agenda.take()) {
@@ -3705,6 +3766,9 @@ fn follow_up(text: &str) {
             island::said(text);
             ran(&dialog.said, &action);
             return act(action, reply);
+        }
+        if agreed == Some(false) {
+            turn_down();
         }
         if let Some(agreed) = agreed
             && (asks_again(agreed) || !agreed && hand_over())
@@ -3960,6 +4024,11 @@ pub fn guessed(ticket: u64, result: Result<Option<Action>, String>) {
     let Some((why, text)) = latest(ticket) else {
         return;
     };
+    let result = match result {
+        // As good as a miss: the next one may know better.
+        Ok(Some(action)) if turned_down(&text, &action) => Ok(None),
+        result => result,
+    };
     if !matches!(result, Ok(Some(_))) {
         if let Err(error) = &result {
             with(|s| s.note = error.chars().take(MAX_NOTE).collect());
@@ -4128,6 +4197,7 @@ fn put(state: NyxState, line: &str, timed: bool) {
 
 /// The mascot's listen button: listens, or cancels what it hears or does.
 pub fn mic() {
+    crate::agents::yield_sheet();
     if leave_dictation() {
         return;
     }
@@ -4396,6 +4466,11 @@ pub(crate) mod tests {
     #[cfg(feature = "fake-light")]
     pub(crate) fn hear(text: &str) {
         heard(with(|s| s.generation), said(text));
+    }
+
+    /// As if the user had said no to `action` for `text`.
+    pub(crate) fn turn_down(text: &str, action: Action) {
+        with(|s| s.refused = (text.to_owned(), vec![action]));
     }
 
     /// As if what is held had waited its longest.
@@ -8643,6 +8718,143 @@ pub(crate) mod tests {
         });
         assert!(told || shown().join("|").contains("2 komut yapılmadı"));
         routines::tests::fresh(&[]);
+    }
+
+    #[test]
+    fn an_order_put_off_or_forbidden_is_not_even_guessed() {
+        for text in [
+            "yarın ışıkları aç",
+            "yarın vışılır pembe yap",
+            "yarın ışıkları ka",
+        ] {
+            reset();
+            gate::ran();
+            respond(text, Trigger::Hotkey);
+            let asks = with(|s| s.dialog.as_ref().is_some_and(|d| d.confirm.is_some()));
+            assert!(!asks, "{text}");
+            assert_eq!(gate::ran(), [], "{text}");
+        }
+        for text in [
+            "sakın ışığı açma",
+            "sakın ışıkları aç",
+            "ışığı açma sakın",
+            "Discord kapanınca ışığı açma",
+        ] {
+            reset();
+            gate::ran();
+            respond(text, Trigger::Hotkey);
+            assert!(with(|s| s.dialog.is_none()), "{text}");
+            assert_eq!(gate::ran(), [], "{text}");
+            assert!(
+                perhaps(text).is_none() && guesses(text).is_empty(),
+                "{text}"
+            );
+            // The talk's model may tag it all the same.
+            with(|s| s.guess = Some((s.ticket, unmatched(text), text.into())));
+            let command = "light.on".to_owned();
+            let remark = None;
+            talked(with(|s| s.ticket), Said::Command { command, remark });
+            assert_eq!(gate::ran(), [], "{text}");
+            // So may the cloud.
+            with(|s| s.guess = Some((s.ticket, unmatched(text), text.into())));
+            let on = vec![Action::Power(true)];
+            helped(with(|s| s.ticket), Ok(Some(cloud::Help::Actions(on))));
+            assert_eq!(gate::ran(), [], "{text}");
+        }
+        reset();
+    }
+
+    #[test]
+    fn what_the_user_said_no_to_is_not_run_for_a_model() {
+        let light_off = || Action::Power(false);
+        let answers: [fn(u64); 4] = [
+            |t| guessed(t, Ok(Some(Action::Power(false)))),
+            |t| {
+                helped(
+                    t,
+                    Ok(Some(cloud::Help::Actions(vec![Action::Power(false)]))),
+                )
+            },
+            |t| {
+                let both = vec![Action::Time, Action::Power(false)];
+                helped(t, Ok(Some(cloud::Help::Actions(both))));
+            },
+            |t| {
+                let command = "light.off".to_owned();
+                talked(
+                    t,
+                    Said::Command {
+                        command,
+                        remark: None,
+                    },
+                );
+            },
+        ];
+        let text = "Işıkları ka";
+        for answer in answers {
+            reset();
+            with_cloud();
+            respond(text, Trigger::Hotkey);
+            follow_up("Hayır.");
+            follow_up("Hayır.");
+            assert!(
+                turned_down(text, &light_off()),
+                "one of the two asked about"
+            );
+            gate::ran();
+            answer(with(|s| s.ticket));
+            assert_eq!(gate::ran(), []);
+        }
+        // Something else may be what was meant, and the same words said again start anew.
+        reset();
+        with_cloud();
+        respond(text, Trigger::Hotkey);
+        follow_up("Hayır.");
+        follow_up("Hayır.");
+        gate::ran();
+        guessed(with(|s| s.ticket), Ok(Some(Action::Volume(-10))));
+        assert_eq!(gate::ran(), [Action::Volume(-10)]);
+        respond(text, Trigger::Hotkey);
+        assert!(!turned_down(text, &light_off()));
+        reset();
+    }
+
+    #[test]
+    fn a_listen_puts_an_agent_s_sheet_away() {
+        reset();
+        let waits = crate::agents::tests::waits();
+        wake(true);
+        assert!(waits.try_recv().is_err(), "her own echo is no listen");
+        with(|s| s.echo = false);
+        wake(false);
+        assert_eq!(waits.try_recv(), Ok(None));
+        // The engine's hotkey brings no wake word.
+        let waits = crate::agents::tests::waits();
+        heard(0, Event::State(State::Listening));
+        assert_eq!(waits.try_recv(), Ok(None));
+        reset();
+    }
+
+    #[test]
+    fn an_answer_without_her_name_starts_nothing_on_the_computer() {
+        for text in [
+            "Ekran görüntüsü al.",
+            "Ofis ağına bağlan.",
+            "Discord'u kıs.",
+        ] {
+            for typed in [false, true] {
+                reset();
+                ask_user("ışıkları yap", "Hangi renk?");
+                with(|s| s.typed = typed);
+                gate::held();
+                follow_up(text);
+                let started = !gate::held().is_empty();
+                assert_eq!(started, typed, "{text}");
+                assert_eq!(with(|s| s.pill == NEEDS_NAME), !typed, "{text}");
+                assert!(with(|s| s.dialog.is_none()), "{text}");
+            }
+        }
+        reset();
     }
 
     #[test]

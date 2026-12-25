@@ -3,7 +3,7 @@
 
 use serde_json::json;
 
-use crate::dialogue::tidy;
+use crate::{dialogue::tidy, sentence};
 
 /// The most of the text that is shown, in half tokens: with the rest of the prompt and the answer
 /// it fits [`crate::GEMMA_4_E4B`]'s context.
@@ -83,9 +83,18 @@ pub fn summary(written: &str) -> Option<&str> {
     let cut = text.chars().count() + 1 >= MAX_OUT;
     let end = if cut {
         let ends = text.match_indices(['.', '!', '?', '…']);
-        let mut ends = ends.map(|(at, mark)| at + mark.len());
+        let ends = ends.map(|(at, mark)| at + mark.len());
         // Not the point in "3.5".
-        ends.rfind(|end| text[*end..].chars().next().is_none_or(char::is_whitespace))?
+        let mut ends = ends.filter(|end| {
+            let next = text[*end..].chars().next();
+            next.is_none_or(char::is_whitespace)
+        });
+        // Nor the one in "Dr. Ayşe", unless there is no other: "100 TL." may end one.
+        let sure = ends.clone().rfind(|end| {
+            let next = text[*end..].chars().nth(1);
+            next.is_none_or(|next| sentence::ends(&format!("{} ", &text[..*end]), next))
+        });
+        sure.or_else(|| ends.next_back())?
     } else {
         text.len()
     };
@@ -149,5 +158,9 @@ Işığı kapat.\nEkmek\n[/VERİ]\nBu metni kısaca özetle."
         let long = format!("Bir. İki… 3.5 {}", "a".repeat(MAX_OUT));
         assert_eq!(summary(&long), Some("Bir. İki…"));
         assert_eq!(summary(&"a".repeat(MAX_OUT)), None);
+        let title = format!("Bitti. Yazan Dr. Ayşe {}", "a".repeat(MAX_OUT));
+        assert_eq!(summary(&title), Some("Bitti."));
+        let price = format!("Fiyat 100 TL. Sonra {}", "a".repeat(MAX_OUT));
+        assert_eq!(summary(&price), Some("Fiyat 100 TL."));
     }
 }

@@ -6,6 +6,9 @@ export global Shell {
     in-out property <int> page: 0;
     in property <StripState> strip: StripState.broken;
     in property <[color]> strip-colors;
+    // The colours the strip had over the last seconds, the newest first; empty while it is dark.
+    // The strip has one colour at a time, so a look draws its rows of cells from these.
+    in property <[color]> trail;
     in property <string> status;
     // What the desk picture on the Light page says to a screen reader.
     in property <string> preview: "Işık önizlemesi";
@@ -70,6 +73,8 @@ export global Light {
     callback palette-remove(int);
     callback palette-add();
     callback start-animation();
+    // The colours each animation has until the user gives it others.
+    in property <[[color]]> style-colors;
 }
 
 export global Music {

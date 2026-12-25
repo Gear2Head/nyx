@@ -1472,8 +1472,9 @@ mod tests {
         let uia = uia();
         let start = Instant::now();
         assert!(uia.list(window).is_empty());
+        // Without a limit of its own a question to it takes 20 s.
         assert!(
-            start.elapsed() < Duration::from_secs(6),
+            start.elapsed() < Duration::from_secs(15),
             "{:?}",
             start.elapsed()
         );

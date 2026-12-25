@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Komut, Nyx tasarım örneği</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  :root { --back: var(--window); --name: 176px; }
+  body { height: 100dvh; overflow: hidden; }
+  main { height: 100dvh; display: grid; grid-template: minmax(0, 1fr) auto minmax(0, 1fr) 48px / minmax(0, 760px); justify-content: center; padding: 0 24px; }
+  main.full { grid-template-rows: minmax(0, .28fr) auto minmax(0, 1fr) 48px; }
+  main.all { grid-template-rows: 24px auto minmax(0, 1fr) 48px; } main.all #history { display: none; }
+
+  #history { grid-row: 1; display: flex; flex-direction: column; justify-content: flex-end; min-height: 0; padding-bottom: 12px; }
+  #history li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 16px; align-items: center; min-height: 48px; padding: 6px 0; flex: none; }
+  #history p { grid-column: 1; }
+  main.full #history li:nth-last-child(n+3) { display: none; }
+  @media (max-height: 640px) { main.full #history li:nth-last-child(n+2), #history li:nth-last-child(n+5) { display: none; } }
+  #history .said { color: var(--quiet); font-size: 13px; line-height: 18px; }
+  #history .btn { grid-column: 2; grid-row: 1 / 3; }
+  #history .undone { text-decoration: line-through; color: var(--quiet); }
+
+  form { grid-row: 2; position: relative; display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: center; gap: 16px; height: 72px; background: var(--window); }
+  #field { height: 56px; border: 0; background: none; color: var(--text); font: 400 24px/32px Geist, sans-serif; letter-spacing: -.02em; width: 100%; padding: 0; }
+  #field::placeholder { color: var(--quiet); opacity: 1; }
+  #field:focus-visible { outline: none; }
+  form canvas { position: absolute; left: 0; bottom: 0; width: 100%; height: 5px; }
+  .will { color: var(--quiet); display: flex; align-items: center; gap: 8px; font-size: 13px; white-space: nowrap; }
+  kbd { font: 400 12px/20px "Geist Mono", monospace; padding: 0 6px; border: 1px solid var(--line); border-radius: 6px; }
+
+  #results { grid-row: 3; overflow-y: auto; overflow-x: hidden; min-height: 0; padding: 8px 0 24px; margin: 0 -12px; }
+  .examples { display: flex; flex-wrap: wrap; gap: 4px 20px; padding: 8px 12px 0 60px; }
+  .examples button { color: var(--quiet); height: 32px; transition: color var(--fast); }
+  .examples button:hover { color: var(--text); }
+  #results h2 { padding: 24px 12px 8px; }
+  .row { display: grid; grid-template-columns: var(--name) minmax(0, 1fr); gap: 16px; align-items: center; min-height: 52px; padding: 6px 12px; border-radius: 8px; position: relative; }
+  .row + .row::before { content: ""; position: absolute; inset: 0 12px auto; border-top: 1px solid var(--line); }
+  .row.on { background: var(--hover); } .row.on::before, .row.on + .row::before { border-color: transparent; }
+  .row > .name { font-weight: 500; display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .ctl { display: flex; align-items: center; gap: 16px; min-width: 0; justify-content: flex-end; }
+  .ctl > .fill { flex: 1; min-width: 0; } .bare { display: grid; }
+  .ctl output { width: 44px; text-align: right; font: 400 13px "Geist Mono", monospace; }
+  .set { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 -8px; flex: 1; }
+  .set button { height: 30px; padding: 0 8px; border-radius: 6px; } .set button:hover { background: var(--line); } .set .match { box-shadow: inset 0 0 0 1px var(--edge); } .set .here { background: var(--text); color: var(--window); }
+  .colors { display: flex; gap: 6px; flex: 1; flex-wrap: wrap; }
+  .colors button { width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--edge); }
+  .colors .match, .colors .here { outline: 2px solid var(--text); outline-offset: 1px; }
+  .play { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 0 12px; align-items: center; flex: 1; min-width: 0; padding: 6px 0; } .play .seek { grid-column: 1 / -1; }
+  .none { padding: 16px 12px 0 60px; color: var(--quiet); }
+
+  footer { grid-row: 4; display: flex; align-items: center; justify-content: space-between; gap: 16px; font-size: 13px; color: var(--quiet); background: var(--window); }
+  footer .btn { margin-left: -8px; } footer div { display: flex; align-items: center; gap: 12px; } footer div .btn { margin: 0 -8px 0 0; }
+
+  @media (max-width: 640px) {
+    :root { --name: 112px; } main { padding: 0 16px; } .will { display: none; } form { grid-template-columns: 28px minmax(0, 1fr); gap: 12px; } #field { font-size: 20px; }
+    .examples, .none { padding-left: 12px; } .row.wide { grid-template-columns: minmax(0, 1fr); gap: 8px; padding-block: 12px; } .row { gap: 12px; } .row > .name { gap: 8px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1 class="sr">Nyx</h1>
+  <ol id="history" aria-label="Geçmiş"></ol>
+  <form autocomplete="off">
+    <span id="nyx"></span>
+    <input id="field" type="text" aria-label="Nyx'e komut" placeholder="Ne yapayım?" maxlength="300" spellcheck="false" autocomplete="off" aria-controls="results">
+    <span class="will" hidden><span></span><kbd>Enter</kbd></span>
+    <canvas role="img" aria-label="Işık şeridi"></canvas>
+  </form>
+  <div id="results"></div>
+  <footer><button class="btn plain" type="button" id="all" aria-expanded="false">Her şeyi göster</button><div><a href="index.html">Örnekler</a></div></footer>
+  <div class="sr" aria-live="polite" id="live"></div>
+</main>
+<script src="ortak.js"></script>
+<script src="komut.js"></script>
+</body>
+</html>

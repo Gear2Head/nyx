@@ -8,10 +8,10 @@ use std::{cell::RefCell, collections::VecDeque};
 use super::*;
 
 /// The most routines, and the most characters and commands of one.
-const MAX_ROUTINES: usize = 32;
+pub(crate) const MAX_ROUTINES: usize = 32;
 const MAX_PHRASE: usize = 60;
 const MAX_COMMANDS: usize = 200;
-const MAX_ACTIONS: usize = 6;
+pub(crate) const MAX_ACTIONS: usize = 6;
 /// A phrase of one word shorter than this is said by accident too easily.
 const MIN_WORD: usize = 4;
 /// Longer ones that are said in passing all the time; no phrase is made of these alone.
@@ -80,6 +80,7 @@ pub fn all() -> Vec<Routine> {
 /// The settings page changed the routines, or they were read at the start.
 pub fn set(routines: Vec<Routine>) {
     ROUTINES.set(routines);
+    habit::routines_changed();
 }
 
 /// The routines in `hub.json`: an entry of the wrong shape or size, a second one of the same
@@ -153,7 +154,7 @@ pub fn add(routines: &mut Vec<Routine>, phrase: &str, commands: &str) -> Result<
 }
 
 /// Whether both sides are there and within their bounds.
-fn fits(phrase: &str, commands: &str) -> Result<(), String> {
+pub(crate) fn fits(phrase: &str, commands: &str) -> Result<(), String> {
     let letters = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).count();
     let pieces = pieces(commands).len();
     Err(if letters(phrase) == 0 {
@@ -199,12 +200,13 @@ fn passing(text: &str) -> bool {
         || pause::only(text)
 }
 
-/// Whether `text` stops her, takes the last command back, answers a yes or no, or tells her to be
-/// quiet.
+/// Whether `text` stops her, answers a yes or no, tells her to be quiet, or takes back or corrects
+/// what she did, which a routine of that phrase would keep from being done ever again.
 fn stops(text: &str) -> bool {
     cancels(text)
-        || journal::undoes(text)
         || agrees(text).is_some()
+        || journal::undoes(text)
+        || journal::after_no(text).is_some()
         || nyx_talk::closes(text) == Some(nyx_talk::Ending::Quiet)
         || matches!(rules(text).1, Some(Ok((Action::Stop, _))))
 }
@@ -260,6 +262,7 @@ pub(crate) fn step(piece: &str) -> Result<(Action, String), String> {
         || nyx_talk::translation(piece).is_some()
         || crate::watch::parse(piece).is_some()
         || crate::check::parse(piece).is_some()
+        || crate::extras::taken(piece)
         || agenda::parse(piece).is_some_and(|wish| wish.sure() || !does(piece))
         || errands(piece)
     {
@@ -336,7 +339,7 @@ fn find(text: &str) -> Option<String> {
     (!stops(text)).then_some(commands)
 }
 
-pub(super) fn has(text: &str) -> bool {
+pub(crate) fn has(text: &str) -> bool {
     find(text).is_some()
 }
 
@@ -520,7 +523,7 @@ impl Run {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::{super::tests::shown, *};
     use crate::command::{Media, Site};
 
@@ -595,10 +598,13 @@ pub(super) mod tests {
             ("vazgeç", good, "durdurma"),
             ("tamam", good, "durdurma"),
             ("yeter", good, "durdurma"),
+            ("geri al", good, "durdurma"),
+            ("Eski haline getir.", good, "durdurma"),
+            ("hayır, mavi yap", good, "durdurma"),
+            ("yok, kapatma", good, "durdurma"),
             ("Kübra geldim", good, "Kübra"),
             ("hey Nyx", good, "Benim adım"),
             ("peki", good, "çok geçer"),
-            ("geri al", good, "durdurma"),
             ("bunu geri al", good, "durdurma"),
             ("bilmiyorum", good, "çok geçer"),
             ("Sağ ol!", good, "çok geçer"),
@@ -886,8 +892,9 @@ pub(super) mod tests {
             ("iptal et", "sesi kıs"),
             ("evet", "sesi kıs"),
             ("mavi olsun", "sesi kıs"),
+            ("geri al", "sesi kıs"),
         ]);
-        for text in ["İptal et", "evet"] {
+        for text in ["İptal et", "evet", "Geri al."] {
             respond(text, Trigger::Listen);
             assert!(!gate::ran().contains(&Action::Volume(-10)), "{text}");
         }

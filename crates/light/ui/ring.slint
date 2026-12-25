@@ -1,0 +1,67 @@
+// The action wheel: eight actions around the middle, opened by a hotkey.
+component Slot inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    width: 92px;
+    height: 46px;
+    border-radius: 12px;
+    background: touch.has-hover ? #FFFFFF2E : #FFFFFF12;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Text {
+        width: parent.width - 8px;
+        horizontal-alignment: center;
+        text: root.label;
+        color: #EDEDED;
+        font-size: 11px;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component RingWindow inherits Window {
+    in property <string> heading;
+    in property <[string]> slots;
+    callback pick(int);
+    callback dismiss();
+    title: "Nyx eylem çarkı";
+    no-frame: true;
+    always-on-top: true;
+    width: 360px;
+    height: 360px;
+    background: #16161A;
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.dismiss();
+                return accept;
+            }
+            if event.text == "1" { root.pick(0); return accept; }
+            if event.text == "2" { root.pick(1); return accept; }
+            if event.text == "3" { root.pick(2); return accept; }
+            if event.text == "4" { root.pick(3); return accept; }
+            if event.text == "5" { root.pick(4); return accept; }
+            if event.text == "6" { root.pick(5); return accept; }
+            if event.text == "7" { root.pick(6); return accept; }
+            if event.text == "8" { root.pick(7); return accept; }
+            reject
+        }
+        Text {
+            text: root.heading + "\nEsc: kapat";
+            horizontal-alignment: center;
+            color: #8B8B93;
+            font-size: 12px;
+        }
+        for slot[i] in root.slots: Slot {
+            x: 180px - self.width / 2 + 126px * sin(i * 45deg);
+            y: 180px - self.height / 2 - 126px * cos(i * 45deg);
+            label: slot;
+            clicked => { root.pick(i); }
+        }
+    }
+}

@@ -5,15 +5,23 @@
 
 mod access;
 pub mod clock;
+mod drop;
+mod extras;
 mod front;
 mod girl;
 mod hover;
 mod layered;
+mod lyrics;
 mod mate;
 mod media;
 mod meter;
 mod mixer;
+mod models;
+mod outputs;
 mod rest;
+mod roam;
+mod sense;
+mod share;
 #[cfg(all(test, feature = "fake-light"))]
 mod shots;
 mod spring;
@@ -30,7 +38,7 @@ use std::{
 };
 
 use lantern_game::foreground;
-use nyx_light::ui::{Island, IslandWindow, NyxState, Theme};
+use nyx_light::ui::{Choice, Island, IslandWindow, NyxState, Theme};
 use slint::{
     Color, ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, SharedString, Timer,
     TimerMode, VecModel,
@@ -57,12 +65,15 @@ use meter::Meter;
 use mixer::App;
 use rest::Rest;
 use spring::{
-    COMPACT, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, SHEET,
-    SHEET_TALL, Shape, VOICE,
+    ACTIVITY, COMPACT, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK,
+    SHEET, SHEET_TALL, Shape, VOICE,
 };
 use system::Sampler;
 use typing::Typing;
 use volume::{Heard, Volume};
+
+/// The players with a session, as their id and name, and the one the user picked.
+type Players = (Vec<(String, String)>, Option<String>);
 
 /// One mixer row as the island shows it: muted, the app's name and its volume.
 type AppRow = (bool, SharedString, i32);
@@ -219,6 +230,14 @@ struct Live {
     place: (u32, (i32, i32)),
     /// The panel's pixel girl, only while the panel shows her.
     girl: RefCell<Option<Sprite>>,
+    extras: extras::Extras,
+    share: share::State,
+    /// Takes files dragged over the island.
+    _drops: Option<drop::Registered>,
+    lyrics: lyrics::State,
+    players: RefCell<Players>,
+    /// The output devices in the order the band lists them.
+    outputs: RefCell<Vec<outputs::Output>>,
     /// Her next frame while the panel shows her and reduced motion stops the pulse.
     girl_frames: Timer,
     /// Ends the full-screen hooks when dropped.
@@ -315,6 +334,7 @@ fn live() -> Option<Rc<Live>> {
 pub fn start(prefs: PathBuf) {
     let chosen = HubPrefs::load(&prefs);
     let on = chosen.island;
+    crate::home::start(chosen.look, chosen.pins);
     GIRL.set(chosen.mascot == Skin::Girl);
     mate::remember(chosen.mate_at);
     PREFS.set(Some(prefs));
@@ -369,9 +389,14 @@ pub fn set_skin(skin: Skin) -> Result<(), String> {
 }
 
 /// Keeps `change` in `hub.json`, or says that it holds only until Nyx restarts.
-fn save(change: impl FnOnce(&mut HubPrefs)) -> Result<(), String> {
+pub(crate) fn save(change: impl FnOnce(&mut HubPrefs)) -> Result<(), String> {
     write(change)
         .map_err(|e| format!("Seçim kaydedilemedi ({e}), Nyx yeniden açılınca eski haline döner."))
+}
+
+/// The choices kept in `hub.json`, once the island was started.
+fn read_prefs() -> Option<HubPrefs> {
+    PREFS.with_borrow(|path| path.as_deref().map(HubPrefs::load))
 }
 
 /// Writes `change` into `hub.json`.
@@ -383,6 +408,9 @@ pub(crate) fn write(change: impl FnOnce(&mut HubPrefs)) -> std::io::Result<()> {
         prefs.save(&path)
     })
 }
+
+pub use mate::{cheer as mate_cheer, redress as mate_redress};
+pub use roam::keep as mate_stays;
 
 /// Has [`write`] keep the choices of this thread's test in `path`.
 #[cfg(test)]
@@ -415,6 +443,7 @@ fn create() -> Result<(), String> {
     bind(&window);
     let media = Media::start(deliver).map_err(|e| failed(&e))?;
     window.show().map_err(|e| failed(&e))?;
+    let drops = layered.hwnd();
     // The island's full-screen hooks tell the desktop mate too, and take the one slot from hers.
     mate::release_watch();
     let live = Rc::new(Live {
@@ -460,6 +489,12 @@ fn create() -> Result<(), String> {
         place,
         girl: RefCell::new(None),
         girl_frames: Timer::default(),
+        extras: extras::Extras::default(),
+        share: share::State::default(),
+        _drops: drop::register(drops),
+        lyrics: lyrics::State::default(),
+        players: RefCell::default(),
+        outputs: RefCell::default(),
         // Without the hooks the island only stays over full-screen windows.
         _front: front::Watch::start(covered),
     });
@@ -468,6 +503,9 @@ fn create() -> Result<(), String> {
     island.set_app_icons(ModelRc::from(live.icons.clone()));
     LIVE.set(Some(live.clone()));
     listen_volume(&live);
+    extras::start(&live);
+    lyrics::start(&live);
+    share::start(&live);
     show_shape(&live);
     rest(&live);
     if front::covered() {
@@ -491,6 +529,7 @@ fn destroy() {
     ] {
         timer.stop();
     }
+    extras::stop(&live);
     live.volume.take();
     live.meter.take();
     live.girl.take();
@@ -521,8 +560,40 @@ fn bind(window: &IslandWindow) {
     });
     island.on_settings(|| crate::shell::open(None));
     island.on_mic(crate::voice::mic);
-    island.on_toggle_details(|| with_live(|live| toggle_sheet(live, false)));
-    island.on_toggle_mixer(|| with_live(|live| toggle_sheet(live, true)));
+    island.on_toggle_details(|| with_live(|live| toggle_sheet(live, Band::System)));
+    island.on_toggle_mixer(|| with_live(|live| toggle_sheet(live, Band::Mixer)));
+    island.on_toggle_models(|| with_live(|live| toggle_sheet(live, Band::Models)));
+    island.on_unload_models(extras::unload);
+    island.on_toggle_share_band(|| with_live(|live| toggle_sheet(live, Band::Share)));
+    island.on_share_act(|i| with_live(|live| share::act(live, i)));
+    island.on_unshelve(|i| with_live(|live| share::unshelve(live, i)));
+    island.on_pick_peer(|i| with_live(|live| share::pick_peer(live, i)));
+    island.on_find_text(|| with_live(share::find_text));
+    island.on_read_qr(|| with_live(share::read_qr));
+    island.on_set_send(|on| with_live(|live| share::set_send(live, on)));
+    island.on_toggle_media_band(|| with_live(|live| toggle_sheet(live, Band::Media)));
+    island.on_set_lyrics(|on| with_live(|live| lyrics::set_enabled(live, on)));
+    island.on_translate_lyrics(|| with_live(lyrics::translate));
+    island.on_pick_player(|row| {
+        with_live(|live| {
+            let players = live.players.borrow();
+            // The first row is Windows' own choice.
+            let id = usize::try_from(row - 1)
+                .ok()
+                .and_then(|i| players.0.get(i))
+                .map(|(id, _)| id.clone());
+            live.media.choose(id);
+        });
+    });
+    island.on_pick_output(|row| {
+        with_live(|live| {
+            let outputs = live.outputs.borrow();
+            let picked = usize::try_from(row).ok().and_then(|i| outputs.get(i));
+            if let Some(output) = picked {
+                pick_output(output.id.clone());
+            }
+        });
+    });
     island.on_set_app_volume(|row, percent| {
         with_live(|live| {
             let Some(pid) = app_at(live, row) else { return };
@@ -550,26 +621,64 @@ fn bind(window: &IslandWindow) {
         Asker::Kubra => crate::kubra::press(),
         Asker::Screen => crate::screen::press(),
         Asker::Tools => crate::mcp::press(),
+        Asker::Agent => crate::agents::press(),
     });
     island.on_ask_release(|| match ASKER.get() {
         Asker::Kubra => crate::kubra::release(),
         Asker::Screen => crate::screen::release(),
         Asker::Tools => crate::mcp::release(),
+        Asker::Agent => crate::agents::release(),
     });
+    island.on_ask_arm(crate::agents::arm);
+    island.on_ask_pick(crate::agents::pick);
     island.on_ask_cancel(|| ask_cancel("İptal"));
 }
 
-/// Opens the band under the panel with the mixer or the system details, swaps one for the other,
-/// or closes it when it already shows that one.
-fn toggle_sheet(live: &Live, mixer: bool) {
+/// What the band under the panel shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Band {
+    System,
+    Mixer,
+    Models,
+    Media,
+    Share,
+}
+
+/// Opens the band under the panel, swaps what it shows, or closes it when it already shows that.
+fn toggle_sheet(live: &Live, band: Band) {
     if view(live) != IslandState::Panel {
         return;
     }
+    let island = live.window.global::<Island>();
+    let shown = if live.mixer.get() {
+        Band::Mixer
+    } else if island.get_models_shown() {
+        Band::Models
+    } else if island.get_media_band() {
+        Band::Media
+    } else if island.get_share_band() {
+        Band::Share
+    } else {
+        Band::System
+    };
     let was_tall = live.tall.get();
-    let tall = !(was_tall && live.mixer.get() == mixer);
+    let tall = !(was_tall && shown == band);
     live.tall.set(tall);
-    show_mixer(live, tall && mixer);
-    live.window.global::<Island>().set_details(tall);
+    show_mixer(live, tall && band == Band::Mixer);
+    island.set_models_shown(tall && band == Band::Models);
+    let media = tall && band == Band::Media;
+    island.set_media_band(media);
+    if !media {
+        live.lyrics.forget_failed();
+    }
+    island.set_share_band(tall && band == Band::Share);
+    island.set_details(tall);
+    extras::read_models(live);
+    if media {
+        show_players(live);
+        read_outputs();
+        lyrics::refresh(live);
+    }
     if tall == was_tall {
         return;
     }
@@ -691,6 +800,7 @@ fn shape(view: IslandState, tall: bool) -> Shape {
         IslandState::Peek => PEEK,
         IslandState::Live => VOICE,
         IslandState::Hud => HUD,
+        IslandState::Activity => ACTIVITY,
         IslandState::Sheet if tall => SHEET_TALL,
         IslandState::Sheet => SHEET,
         IslandState::Panel if tall => PANEL_TALL,
@@ -703,7 +813,7 @@ fn shape(view: IslandState, tall: bool) -> Shape {
 fn wanted(live: &Live, view: IslandState) -> Shape {
     let tall = match view {
         IslandState::Panel => live.tall.get(),
-        IslandState::Sheet => ASKER.get() == Asker::Tools,
+        IslandState::Sheet => matches!(ASKER.get(), Asker::Tools | Asker::Agent),
         _ => false,
     };
     let mut shape = shape(view, tall);
@@ -753,6 +863,7 @@ fn index(view: IslandState) -> i32 {
         IslandState::Live => 5,
         IslandState::Hud => 6,
         IslandState::Sheet => 7,
+        IslandState::Activity => 8,
         _ => 0,
     }
 }
@@ -873,6 +984,7 @@ fn on_event(event: Event) -> bool {
                 Asker::Kubra => crate::kubra::key(key),
                 Asker::Screen => crate::screen::key(key),
                 Asker::Tools => crate::mcp::key(key),
+                Asker::Agent => {}
             },
             Event::Display => {
                 ask_cancel("ekran değişti");
@@ -885,6 +997,27 @@ fn on_event(event: Event) -> bool {
     let input = match event {
         Event::Frame => return frame(&live),
         Event::Key(_) | Event::Tell => return false,
+        Event::Wheel {
+            delta,
+            control,
+            x,
+            y,
+        } => {
+            if view(&live) == IslandState::Panel {
+                live.layered.scroll(x, y, delta);
+            } else {
+                // A pointer that scrolls is not resting: the panel stays shut until it leaves.
+                step(&live, Input::Press);
+                extras::wheel(&live, delta, control);
+            }
+            return false;
+        }
+        Event::Middle => {
+            step(&live, Input::Press);
+            // Nothing playing is nothing to say here.
+            let _ = media(Button::Toggle, None);
+            return false;
+        }
         Event::Move { x, y } => Input::Move {
             x,
             y,
@@ -1019,6 +1152,11 @@ fn fold(live: &Live, open: bool) {
     if open {
         live.tall.set(false);
         island.set_details(false);
+        island.set_models_shown(false);
+        island.set_media_band(false);
+        live.lyrics.forget_failed();
+        island.set_share_band(false);
+        island.set_dragging(false);
         show_mixer(live, false);
         live.last_input.set(Instant::now());
     } else if live.mixer.get() {
@@ -1248,6 +1386,7 @@ fn schedule(live: &Live) {
                 listen_volume(live);
             }
             blink_later(live);
+            extras::look_up_sky(live);
         } else {
             live.sampling.stop();
             live.sampler.borrow_mut().rest();
@@ -1268,9 +1407,8 @@ fn schedule(live: &Live) {
     let voiced = island.get_talking() || island.get_nyx() == NyxState::Listening;
     // The voice pill writes its line on the pulse too.
     let writing = shown == IslandState::Live && write_line(live);
-    let animate = (!live.calm || voiced || writing)
-        && (matches!(shown, IslandState::Panel | IslandState::Live)
-            || (shown == IslandState::Music && playing));
+    let animate =
+        (!live.calm || voiced || writing) && moves(shown, playing, island.get_activity_share());
     if live.pulse_on.replace(animate) != animate {
         if animate {
             live.pulse
@@ -1288,6 +1426,17 @@ fn schedule(live: &Live) {
         live.meter.replace(meter);
     }
     dress(live, shown);
+}
+
+/// Whether what `shown` draws moves by itself. The activity pill does only for the turning ring of
+/// a transfer of unknown `share`; its figures come with their own readings.
+fn moves(shown: IslandState, playing: bool, share: f32) -> bool {
+    match shown {
+        IslandState::Panel | IslandState::Live => true,
+        IslandState::Activity => share < 0.0,
+        IslandState::Music => playing,
+        _ => false,
+    }
 }
 
 /// The panel's pixel girl follows the mood while the panel shows her; closed, she is dropped
@@ -1415,6 +1564,9 @@ fn pulse(live: &Live) {
         island.set_drowsy(drowsy);
     }
     dress(live, shown);
+    if shown == IslandState::Panel {
+        lyrics::refresh(live);
+    }
 }
 
 fn sample(live: &Live) {
@@ -1443,6 +1595,76 @@ fn sample(live: &Live) {
     island.set_disk_level(system::level(disk));
     island.set_disk_share(disk.unwrap_or(0.0) / 100.0);
     island.set_disk_detail(system::disk(&drive, now.disk).into());
+    extras::read_models(live);
+    // A device plugged in or taken out shows within a second.
+    if island.get_media_band() {
+        read_outputs();
+    }
+}
+
+/// The band's list of players: Windows' own choice first.
+fn show_players(live: &Live) {
+    let players = live.players.borrow();
+    let (all, chosen) = &*players;
+    let mut rows = vec![Choice {
+        name: "Otomatik".into(),
+        picked: chosen.is_none(),
+    }];
+    rows.extend(all.iter().map(|(id, name)| Choice {
+        name: name.as_str().into(),
+        picked: chosen.as_ref() == Some(id),
+    }));
+    live.window
+        .global::<Island>()
+        .set_players(ModelRc::new(VecModel::from(rows)));
+}
+
+/// Reads the output devices on a thread of their own.
+fn read_outputs() {
+    // Without the thread the list only stays as it was.
+    let _ = std::thread::Builder::new()
+        .name("island-outputs".into())
+        .spawn(|| {
+            let found = outputs::list();
+            let _ =
+                slint::invoke_from_event_loop(move || with_live(|live| show_outputs(live, found)));
+        });
+}
+
+fn show_outputs(live: &Live, found: Result<Vec<outputs::Output>, String>) {
+    // A failed read keeps the last list.
+    let Ok(found) = found else { return };
+    if *live.outputs.borrow() == found {
+        return;
+    }
+    let rows: Vec<Choice> = found
+        .iter()
+        .map(|o| Choice {
+            name: o.name.as_str().into(),
+            picked: o.default,
+        })
+        .collect();
+    live.window
+        .global::<Island>()
+        .set_outputs(ModelRc::new(VecModel::from(rows)));
+    live.outputs.replace(found);
+}
+
+fn pick_output(id: String) {
+    let _ = std::thread::Builder::new()
+        .name("island-outputs".into())
+        .spawn(move || {
+            let set = outputs::set_default(&id);
+            let found = outputs::list();
+            let _ = slint::invoke_from_event_loop(move || {
+                with_live(|live| {
+                    if let Err(e) = set {
+                        NOTE.set(format!("Ses çıkışı değiştirilemedi: {e}"));
+                    }
+                    show_outputs(live, found);
+                });
+            });
+        });
 }
 
 /// Shows the time and the track's time, and wakes again when either changes.
@@ -1463,6 +1685,7 @@ fn tick(live: &Live) {
     }
     let running = live.timeline.get().is_some_and(|t| t.running);
     show_time(live);
+    lyrics::refresh(live);
     live.tick.start(
         TimerMode::SingleShot,
         clock::next_tick(now, running),
@@ -1472,11 +1695,20 @@ fn tick(live: &Live) {
 
 fn show_time(live: &Live) {
     let island = live.window.global::<Island>();
+    let (elapsed, total, share) = time(live);
+    island.set_elapsed(elapsed.into());
+    island.set_total(total.into());
+    island.set_progress(share);
+}
+
+/// How far the track is now, how long it is and the share of it, for the hub.
+pub fn track_time() -> Option<(String, String, f32)> {
+    live().map(|live| time(&live))
+}
+
+fn time(live: &Live) -> (String, String, f32) {
     let Some(t) = live.timeline.get() else {
-        island.set_elapsed("00:00".into());
-        island.set_total("—".into());
-        island.set_progress(0.0);
-        return;
+        return ("00:00".into(), "—".into(), 0.0);
     };
     let moved = if t.running {
         t.read.elapsed()
@@ -1484,18 +1716,11 @@ fn show_time(live: &Live) {
         Duration::ZERO
     };
     let at = (t.position + moved).min(t.length);
-    island.set_elapsed(clock::mmss(at).into());
-    island.set_total(if t.length.is_zero() {
-        "—".into()
-    } else {
-        clock::mmss(t.length).into()
-    });
-    let share = if t.length.is_zero() {
-        0.0
-    } else {
-        at.as_secs_f32() / t.length.as_secs_f32()
-    };
-    island.set_progress(share);
+    if t.length.is_zero() {
+        return (clock::mmss(at), "—".into(), 0.0);
+    }
+    let share = at.as_secs_f32() / t.length.as_secs_f32();
+    (clock::mmss(at), clock::mmss(t.length), share)
 }
 
 /// Closes the eyes after a random 2.5 to 6 seconds, for [`BLINK`], and opens them again.
@@ -1606,6 +1831,7 @@ fn volume_failed(live: &Live, why: &str) {
 pub fn voice(state: NyxState, line: &str) {
     mate::voice(state, line);
     crate::bar::voice(state, line);
+    crate::home::voice(state, line);
     with_live(|live| {
         let island = live.window.global::<Island>();
         island.set_nyx(state);
@@ -1643,6 +1869,8 @@ pub enum Asker {
     Screen,
     /// One of the user's own tools.
     Tools,
+    /// A coding agent's permission request or question.
+    Agent,
 }
 
 thread_local! {
@@ -1654,6 +1882,7 @@ fn ask_cancel(why: &str) {
         Asker::Kubra => crate::kubra::cancel(why),
         Asker::Screen => crate::screen::cancel(why),
         Asker::Tools => crate::mcp::cancel(),
+        Asker::Agent => crate::agents::cancel(why),
     }
 }
 
@@ -1681,7 +1910,11 @@ fn ask(text: &str, countdown: bool, asker: Asker) -> bool {
     }
     // One sheet at a time: the other asker's stays until it is answered.
     if live.rest.get().view() == IslandState::Sheet && ASKER.get() != asker {
-        return false;
+        // An agent can ask in its terminal; the user's own work cannot wait for it.
+        if ASKER.get() != Asker::Agent {
+            return false;
+        }
+        crate::agents::yield_sheet();
     }
     ASKER.set(asker);
     // An open panel closes first, so the sheet is all the pointer can act on, and one about to
@@ -1694,20 +1927,51 @@ fn ask(text: &str, countdown: bool, asker: Asker) -> bool {
             Asker::Kubra => "KÜBRA · ONAY",
             Asker::Screen => "EKRAN · ONAY",
             Asker::Tools => "ARAÇ · ONAY",
+            Asker::Agent => "AJAN · ONAY",
         }
         .into(),
     );
-    island.set_ask_tall(asker == Asker::Tools);
+    island.set_ask_tall(matches!(asker, Asker::Tools | Asker::Agent));
+    island.set_ask_options(ModelRc::default());
+    island.set_ask_no(
+        if asker == Asker::Agent {
+            "Reddet"
+        } else {
+            "İptal"
+        }
+        .into(),
+    );
     island.set_ask_countdown(countdown);
     island.set_ask_held(0.0);
     island.set_ask_focus(0);
-    live.layered.take_escape(true);
-    live.layered.take_sheet_keys(true);
+    // A coding agent's sheet comes unasked, maybe while the user types: it takes no key.
+    let keys = asker != Asker::Agent;
+    live.layered.take_escape(keys);
+    live.layered.take_sheet_keys(keys);
     let mut rest = live.rest.get();
     rest.sheet(true);
     live.rest.set(rest);
     rest_changed(&live);
     crate::bar::asked();
+    true
+}
+
+/// Shows the sheet of the agent working in `project`: a permission request, or with `options` a
+/// question; `false` as for [`sheet`].
+pub fn agent_sheet(text: &str, project: &str, options: &[String]) -> bool {
+    if !ask(text, false, Asker::Agent) {
+        return false;
+    }
+    if !options.is_empty() {
+        with_live(|live| {
+            let island = live.window.global::<Island>();
+            let rows: Vec<SharedString> = options.iter().map(Into::into).collect();
+            island.set_ask_options(ModelRc::new(VecModel::from(rows)));
+            island.set_ask_title(format!("AJAN · SORU · {project}").into());
+            island.set_ask_no("Terminalde".into());
+            live.layered.changed();
+        });
+    }
     true
 }
 
@@ -1760,10 +2024,11 @@ pub fn task(progress: Option<f32>) {
     });
 }
 
-/// What was heard, for the desktop mate's bubble and the command bar.
+/// What was heard, for the desktop mate's bubble, the command bar and the hub's talk.
 pub fn said(text: &str) {
     mate::said(text);
     crate::bar::said(text);
+    crate::home::said(text);
 }
 
 /// The mascot jumps as a wake word is heard.
@@ -1788,6 +2053,15 @@ pub fn covered_now() -> bool {
 /// Whether an approval sheet is up, over anything else the island has to show.
 pub fn asking() -> bool {
     live().is_some_and(|live| live.rest.get().view() == IslandState::Sheet)
+}
+
+/// The screen's tools, for the action wheel.
+pub fn find_text() {
+    with_live(share::find_text);
+}
+
+pub fn read_qr() {
+    with_live(share::read_qr);
 }
 
 /// A media key for what plays: `None` toggles, `Some(true)` plays and `Some(false)` pauses only
@@ -1846,6 +2120,10 @@ fn show_media(live: &Live, update: Update) {
     let island = live.window.global::<Island>();
     match update {
         Update::Unavailable => island.set_media_failed(true),
+        Update::Players(players, chosen) => {
+            live.players.replace((players, chosen));
+            show_players(live);
+        }
         Update::Now(now) => {
             let key = now.as_ref().map(|n| (n.title.clone(), n.artist.clone()));
             let before = live.track.replace(Some(key.clone()));
@@ -1877,6 +2155,7 @@ fn show_media(live: &Live, update: Update) {
                 live.peek.stop();
             }
             rest_changed(live);
+            extras::refresh(live);
         }
         Update::Cover(cover) => {
             let accent = cover.as_ref().and_then(media::accent);
@@ -1963,6 +2242,14 @@ mod tests {
         assert_eq!(aloud(), "Tamam");
         crate::speech::tests::fail();
         assert_eq!(aloud(), "", "nothing sounded, so the screen reader says it");
+    }
+
+    #[test]
+    fn the_activity_pill_pulses_only_for_an_unknown_share() {
+        assert!(moves(IslandState::Activity, false, -1.0));
+        assert!(!moves(IslandState::Activity, false, 1.0));
+        assert!(!moves(IslandState::Activity, false, 0.4));
+        assert!(moves(IslandState::Music, true, -1.0) && !moves(IslandState::Music, false, -1.0));
     }
 
     #[test]

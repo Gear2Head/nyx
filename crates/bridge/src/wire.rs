@@ -1,0 +1,292 @@
+//! The loopback endpoint and its caller. Both sides prove they hold the per-install token,
+//! which is never sent: a program that only took over the port learns nothing and cannot
+//! answer for Nyx. The port is part of every proof, so a relay through another port fails.
+//!
+//! One exchange, a JSON object per line: the caller's nonce; the server's nonce and proof;
+//! the caller's proof and request; the server's proof and reply.
+
+use std::{
+    fs,
+    io::{self, BufRead, BufReader, Read, Write},
+    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+const TOKEN_FILE: &str = "agent-token";
+const PORT_FILE: &str = "agent-port";
+/// The largest line either side reads.
+const MAX_LINE: u64 = 1 << 20;
+const MAX_HELLO: u64 = 256;
+const QUICK: Duration = Duration::from_secs(2);
+const MAX_CALLERS: usize = 16;
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn random() -> io::Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(hex(&bytes))
+}
+
+/// HMAC-SHA-256 (RFC 2104).
+fn hmac(key: &[u8], message: &[u8]) -> String {
+    let mut block = [0u8; 64];
+    if key.len() > block.len() {
+        block[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let pad = |x: u8| block.map(|b| b ^ x);
+    let inner = Sha256::new().chain_update(pad(0x36)).chain_update(message);
+    let outer = Sha256::new()
+        .chain_update(pad(0x5c))
+        .chain_update(inner.finalize());
+    hex(&outer.finalize())
+}
+
+/// The proof of `side` over everything it vouches for. `parts` hold no line break.
+fn proof(token: &str, side: &str, parts: &[&str]) -> String {
+    hmac(
+        token.as_bytes(),
+        format!("{side}\n{}", parts.join("\n")).as_bytes(),
+    )
+}
+
+/// Equality that takes the same time wherever the strings differ.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+fn read(reader: &mut impl BufRead, limit: u64) -> io::Result<Value> {
+    let mut line = String::new();
+    reader.take(limit).read_line(&mut line)?;
+    if !line.ends_with('\n') {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    serde_json::from_str(&line).map_err(|_| io::ErrorKind::InvalidData.into())
+}
+
+fn write(stream: &mut TcpStream, value: &Value) -> io::Result<()> {
+    stream.write_all(format!("{value}\n").as_bytes())
+}
+
+fn text<'a>(value: &'a Value, key: &str) -> io::Result<&'a str> {
+    value[key]
+        .as_str()
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
+/// This install's token in `dir`, made on the first use.
+pub fn token(dir: &Path) -> io::Result<String> {
+    let path = dir.join(TOKEN_FILE);
+    if let Ok(token) = fs::read_to_string(&path)
+        && token.len() == 64
+    {
+        return Ok(token);
+    }
+    fs::create_dir_all(dir)?;
+    let token = random()?;
+    fs::write(&path, &token)?;
+    Ok(token)
+}
+
+/// The caller's side of a connection, to see whether it still waits.
+pub struct Caller(TcpStream);
+
+impl Caller {
+    pub fn gone(&self) -> bool {
+        let mut byte = [0u8];
+        if self.0.set_nonblocking(true).is_err() {
+            return true;
+        }
+        let gone = match self.0.peek(&mut byte) {
+            // It sends nothing more, so bytes are as wrong as the end.
+            Ok(_) => true,
+            Err(e) => e.kind() != io::ErrorKind::WouldBlock,
+        };
+        gone || self.0.set_nonblocking(false).is_err()
+    }
+}
+
+/// Listens on a free loopback port and records it in `dir`. `handle` runs on a thread of its
+/// own for each caller that proved itself; `None` is "no decision".
+pub fn serve(
+    dir: &Path,
+    handle: impl Fn(Value, &Caller) -> Option<Value> + Send + Sync + 'static,
+) -> io::Result<u16> {
+    let token = token(dir)?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let port = listener.local_addr()?.port();
+    fs::write(dir.join(PORT_FILE), port.to_string())?;
+    let handle = Arc::new(handle);
+    let callers = Arc::new(AtomicUsize::new(0));
+    thread::Builder::new()
+        .name("nyx-bridge".into())
+        .spawn(move || {
+            for stream in listener.incoming().flatten() {
+                if callers.fetch_add(1, Ordering::SeqCst) >= MAX_CALLERS {
+                    callers.fetch_sub(1, Ordering::SeqCst);
+                    continue;
+                }
+                let (token, handle, done) = (token.clone(), handle.clone(), callers.clone());
+                let spawned = thread::Builder::new().spawn(move || {
+                    // A caller that fails any step is dropped without a word.
+                    let _ = answer(stream, port, &token, &*handle);
+                    done.fetch_sub(1, Ordering::SeqCst);
+                });
+                if spawned.is_err() {
+                    callers.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+        })?;
+    Ok(port)
+}
+
+/// Forgets the port, so hooks know at once that Nyx is closed.
+pub fn stop(dir: &Path) {
+    let _ = fs::remove_file(dir.join(PORT_FILE));
+}
+
+fn answer(
+    mut stream: TcpStream,
+    port: u16,
+    token: &str,
+    handle: &(impl Fn(Value, &Caller) -> Option<Value> + ?Sized),
+) -> io::Result<()> {
+    stream.set_read_timeout(Some(QUICK))?;
+    stream.set_write_timeout(Some(QUICK))?;
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let hello = read(&mut reader, MAX_HELLO)?;
+    let (theirs, ours, port) = (text(&hello, "nonce")?, random()?, port.to_string());
+    let mine = proof(token, "nyx-server", &[&port, theirs, &ours]);
+    write(&mut stream, &json!({"nonce": ours, "proof": mine}))?;
+    let request = read(&mut reader, MAX_LINE)?;
+    let body = text(&request, "body")?;
+    let expected = proof(token, "nyx-client", &[&port, &ours, theirs, body]);
+    if !same(text(&request, "proof")?, &expected) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let body = serde_json::from_str(body).map_err(|_| io::ErrorKind::InvalidData)?;
+    let reply =
+        handle(body, &Caller(stream.try_clone()?)).map_or_else(String::new, |v| v.to_string());
+    let mine = proof(token, "nyx-reply", &[&port, theirs, &ours, &reply]);
+    write(&mut stream, &json!({"reply": reply, "proof": mine}))
+}
+
+/// Sends `body` to the Nyx that recorded its port in `dir`, and waits up to `wait` for its
+/// decision. `None` for no decision and for every failure.
+pub fn call(dir: &Path, body: &Value, wait: Duration) -> Option<Value> {
+    let token = fs::read_to_string(dir.join(TOKEN_FILE)).ok()?;
+    let port: u16 = fs::read_to_string(dir.join(PORT_FILE)).ok()?.parse().ok()?;
+    exchange(port, &token, &body.to_string(), wait).ok()?
+}
+
+fn exchange(port: u16, token: &str, body: &str, wait: Duration) -> io::Result<Option<Value>> {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(500))?;
+    stream.set_read_timeout(Some(QUICK))?;
+    stream.set_write_timeout(Some(QUICK))?;
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let (ours, port) = (random()?, port.to_string());
+    write(&mut stream, &json!({"nonce": ours}))?;
+    let hello = read(&mut reader, MAX_HELLO)?;
+    let theirs = text(&hello, "nonce")?;
+    if !same(
+        text(&hello, "proof")?,
+        &proof(token, "nyx-server", &[&port, &ours, theirs]),
+    ) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let mine = proof(token, "nyx-client", &[&port, theirs, &ours, body]);
+    write(&mut stream, &json!({"proof": mine, "body": body}))?;
+    stream.set_read_timeout(Some(wait))?;
+    let answer = read(&mut reader, MAX_LINE)?;
+    let reply = text(&answer, "reply")?;
+    let expected = proof(token, "nyx-reply", &[&port, &ours, theirs, reply]);
+    if !same(text(&answer, "proof")?, &expected) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(serde_json::from_str(reply).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nyx-bridge-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn hmac_matches_rfc_4231() {
+        assert_eq!(
+            hmac(b"Jefe", b"what do ya want for nothing?"),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+    }
+
+    #[test]
+    fn a_call_reaches_the_handler_and_brings_its_reply() {
+        let dir = dir("reply");
+        serve(&dir, |body, caller| {
+            assert!(!caller.gone());
+            Some(json!({"echo": body}))
+        })
+        .unwrap();
+        assert_eq!(call(&dir, &json!(1), WAIT), Some(json!({"echo": 1})));
+        stop(&dir);
+        assert_eq!(call(&dir, &json!(1), WAIT), None, "Nyx closed");
+    }
+
+    #[test]
+    fn a_wrong_token_is_never_heard() {
+        let dir = dir("token");
+        serve(&dir, |_, _| {
+            panic!("unauthenticated caller reached the handler")
+        })
+        .unwrap();
+        fs::write(dir.join(TOKEN_FILE), "0".repeat(64)).unwrap();
+        assert_eq!(call(&dir, &json!(1), WAIT), None);
+    }
+
+    #[test]
+    fn a_squatter_without_the_token_cannot_answer_or_read_the_request() {
+        let dir = dir("squat");
+        token(&dir).unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        fs::write(dir.join(PORT_FILE), port.to_string()).unwrap();
+        let squatter = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            read(&mut reader, MAX_HELLO).unwrap();
+            write(&mut stream, &json!({"nonce": "x", "proof": "y"})).unwrap();
+            read(&mut reader, MAX_LINE).is_ok()
+        });
+        assert_eq!(call(&dir, &json!("secret"), WAIT), None);
+        assert!(!squatter.join().unwrap(), "the request was never sent");
+    }
+
+    #[test]
+    fn no_decision_is_no_reply() {
+        let dir = dir("none");
+        serve(&dir, |_, _| None).unwrap();
+        assert_eq!(call(&dir, &json!(1), WAIT), None);
+    }
+}

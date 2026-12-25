@@ -327,6 +327,23 @@ fn fire(id: u64, run: impl FnOnce(&str)) {
     run(&entry.said);
 }
 
+/// The command that runs soonest: its moment in Unix seconds and its sentence, a stand-in for one
+/// that must not be shown. Main thread only.
+pub fn next() -> Option<(u64, String)> {
+    let (due, said) = list().into_iter().min()?;
+    Some((due, said.unwrap_or_else(|| "kurduğun komut".into())))
+}
+
+/// The commands that wait: their moments in Unix seconds and what was said, or `None` for one that
+/// must not be shown. Main thread only.
+pub fn list() -> Vec<(u64, Option<String>)> {
+    WAITING.with_borrow(|all| {
+        let all = all.iter();
+        all.map(|one| (one.entry.due, one.kept.then(|| one.entry.said.clone())))
+            .collect()
+    })
+}
+
 /// How many commands wait. Main thread only.
 pub fn waiting() -> usize {
     WAITING.with_borrow(Vec::len)
@@ -557,6 +574,8 @@ fn file() -> io::Result<PathBuf> {
 
 #[cfg(test)]
 use tests::file;
+#[cfg(test)]
+pub(crate) use tests::keep_at;
 
 /// "1 saat 30 dakika", "20 saniye".
 pub fn spoken(after: Duration) -> String {
@@ -681,6 +700,11 @@ mod tests {
         /// The file of the running test; without one nothing can be kept, and no test ever meets
         /// the user's own.
         static FILE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    }
+
+    /// Keeps the running test's timers at `path`.
+    pub(crate) fn keep_at(path: PathBuf) {
+        FILE.set(Some(path));
     }
 
     pub(super) fn file() -> io::Result<PathBuf> {
@@ -1001,6 +1025,11 @@ mod tests {
             assert!(start(MINUTE, said.into()).unwrap().ends_with(UNKEPT));
         }
         assert_eq!(waiting(), 2, "it still runs in this session");
+        assert_eq!(
+            next().unwrap().1,
+            "kurduğun komut",
+            "nor shown on the island"
+        );
         assert!(!file().unwrap().exists());
     }
 

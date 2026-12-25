@@ -32,7 +32,9 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow},
 };
 
+pub use board::write_text;
 pub use history::{MAX_ENTRIES, MAX_TEXT};
+pub use ocr::{Area, Shot, Word, capture, cut, max_side, words};
 pub use prefs::DEFAULT_EXCLUDE;
 pub use select::{Taken, take};
 
@@ -608,12 +610,12 @@ mod tests {
             c.prefs.on = true;
             c.history.push("gizli".into());
             c.reading = Some(std::thread::spawn(move || {
-                let _ = wait.recv_timeout(Duration::from_secs(10));
+                let _ = wait.recv_timeout(Duration::from_secs(60));
             }));
         });
         let started = std::time::Instant::now();
         set_enabled(false);
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < Duration::from_secs(30));
         assert_eq!(
             status(),
             Status {

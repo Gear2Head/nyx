@@ -27,7 +27,7 @@ static CURRENCIES: [Currency; 13] = [
     currency("USD", "dolar", "dolar usd amerikandolar abddolar"),
     currency("EUR", "euro", "euro avro eur"),
     currency("GBP", "sterlin", "sterlin pound gbp ingilizsterlin"),
-    currency("CHF", "İsviçre frangı", "frank chf isvicrefrang"),
+    currency("CHF", "İsviçre frangı", "frank frang chf isvicrefrang"),
     currency("JPY", "yen", "yen jpy japonyen"),
     currency("RUB", "ruble", "ruble rub rusruble"),
     currency("CNY", "yuan", "yuan cny"),
@@ -251,6 +251,8 @@ mod tests {
             ("20 kanada doları kaç lira", "20 CAD TRY"),
             ("10 pound kaç lira", "10 GBP TRY"),
             ("100 doları liraya çevir", "100 USD TRY"),
+            ("100 frangı liraya çevir", "100 CHF TRY"),
+            ("100 lira kaç frank", "100 TRY CHF"),
             ("iki buçuk milyon lira kaç dolar", "2500000 TRY USD"),
         ] {
             assert_eq!(told(sentence).as_deref(), Some(asked), "{sentence}");

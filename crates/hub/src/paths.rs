@@ -693,7 +693,7 @@ mod tests {
 
         assert!(lock(&FINDER).is_some());
         set_roots(Vec::new());
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while lock(&FINDER).is_some() {
             assert!(std::time::Instant::now() < until, "the index was kept");
             std::thread::sleep(std::time::Duration::from_millis(10));

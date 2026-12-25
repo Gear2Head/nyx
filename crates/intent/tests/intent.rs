@@ -486,6 +486,9 @@ fn near_miss_nulls() {
         "kırmızı yapma ışığı",
         "sakın sus",
         "asla dur",
+        "sakın modu kapat",
+        "sakın notlar dosyası oluştur",
+        "sakın gizli klasörünü aç",
         "televizyonu aç",
         "klimayı kapat",
         "kapıyı kilitle",
@@ -1032,4 +1035,234 @@ fn ordinary_words_do_not_open_lychnos() {
     assert_eq!(intent("lihnos gösterme"), None);
     // Only Lychnos is opened by "göster".
     assert_eq!(intent("spotify göster"), None);
+}
+
+#[test]
+fn what_took_place_or_is_asked_is_no_order() {
+    let tb = t();
+    for s in [
+        "interneti kapattın mı",
+        "interneti kapattı",
+        "wifi'yi kapattılar",
+        "bluetooth'u kapattın mı",
+        "kapattın mı interneti",
+        "interneti kapatalım mı",
+        "bluetooth'u kapatsak mı",
+        "zamanlayıcıyı iptal ettin mi",
+        "zamanlayıcıyı sildin mi",
+        "ışıkları kapattın mı acaba",
+        "sesi kıstın mı",
+        "müziği başlattı",
+        "spotify'ı başlattın mı",
+        "şarkıyı geçtin mi",
+        "durdun mu",
+        // complaints about what went the same way already
+        "ses kısıldı",
+        "parlaklık azaldı",
+        "oda karardı",
+        // how something is
+        "ses açık mı",
+        "parlaklık yüzde elli mi",
+        "daha yüksek ses istemiyorum",
+        "ışıkları kapatıp açtın mı",
+        // about a song, not a wish to hear it
+        "bir sonraki şarkı ne",
+        "bir sonraki şarkı hangisi",
+        "bir sonraki şarkı ne zaman başlıyor",
+        "bir önceki şarkı neydi",
+        "bir önceki şarkı çok güzeldi",
+        "bir sonraki şarkıyı kim söylüyor",
+        "bir önceki şarkıyı beğenmedim",
+        "bir sonraki şarkı çok güzel",
+        // the order hangs on what is asked first
+        "hava karardı mı ışıkları aç",
+        "güneş doğdu mu ışıkları kapat",
+        "bebek uyudu mu sesi kıs",
+        "annem geldi mi ışıkları aç",
+    ] {
+        safe(&tb, s);
+    }
+    for (s, want) in [
+        ("saat kaçtı", "assistant.time"),
+        ("efekt modunu kapatsana gözüm yoruldu", "mode.off"),
+        ("geç oldu mu saati öğrenebilir miyim", "assistant.time"),
+        ("saat kaç oldu", "assistant.time"),
+        ("ışıkları kapatalım mı", "light.off"),
+        ("interneti kapatır mısın", "wifi.off"),
+        ("şarkıyı atlayalım mı", "media.next"),
+        ("sonraki şarkıya atlayalım mı", "media.next"),
+        ("oynatmaya başlayalım mı", "media.play"),
+        ("ışıklar mavi olsun mu", "light.color"),
+        ("bir sonraki şarkı", "media.next"),
+        ("bir sonraki şarkı gelsin", "media.next"),
+        ("bir sonraki şarkı lütfen", "media.next"),
+        ("bir sonraki şarkıya geçiversene", "media.next"),
+        ("bir sonraki şarkıya geçiniz", "media.next"),
+        ("bir sonraki şarkıya geçebilirmisin", "media.next"),
+        ("bir sonraki şarkıya geçsen", "media.next"),
+        ("bir sonraki şarkıya gidelim", "media.next"),
+        ("bir sonraki şarkıyı çalsan", "media.next"),
+        ("bir sonraki şarkı lütfen Nyx", "media.next"),
+        ("ne olur bir sonraki şarkıya geç", "media.next"),
+        ("bir sonraki şarkı ne olur", "media.next"),
+        ("sesi biraz daha kıs duydun mu", "volume.down"),
+        ("önceki şarkıya dön oldu mu", "media.prev"),
+        ("oda ışıklarını kapat çıktım", "light.off"),
+        ("oyun modunu iptal et film bitti", "mode.off"),
+        ("bir önceki şarkıyı açınız", "media.prev"),
+        ("bir önceki şarkıya dönebilirmisin", "media.prev"),
+        ("bu şarkıyı istemiyorum sonraki şarkıya geç", "media.next"),
+        ("artık istemiyorum müziği durdur", "media.pause"),
+        ("istemiyorum kapat ışıkları", "light.off"),
+        ("spotify'da gitti gideli çal", "spotify.play"),
+        ("google'da maçı kim kazandı ara", "google.search"),
+    ] {
+        assert_eq!(intent(s).as_deref(), Some(want), "{s:?}");
+    }
+}
+
+#[test]
+fn a_name_may_be_calm_or_forbid() {
+    let mut tb = t();
+    tb.set_query_values("scene.apply", &["Sakin".to_string()])
+        .unwrap();
+    for (s, want, name) in [
+        ("sakin çalma listemi çal", "spotify.playlist", "sakin"),
+        ("sakin sahnesini aç", "scene.apply", "Sakin"),
+        (
+            "sakin şarkılar spotifyda çal",
+            "spotify.play",
+            "sakin şarkılar",
+        ),
+        ("sakin klasörünü aç", "folder.open", "sakin"),
+        ("Sakın Gelme spotify'da çal", "spotify.play", "sakın gelme"),
+        (
+            "asla vazgeçme youtube'da aç",
+            "youtube.search",
+            "asla vazgeçme",
+        ),
+    ] {
+        let m = tb.match_text(s).unwrap_or_else(|| panic!("{s}"));
+        assert_eq!(m.intent, want, "{s}");
+        assert_eq!(m.slots["query"], Slot::Text(name.into()), "{s}");
+    }
+    for title in ["Seni İstemiyorum", "Para İstemem", "Sezen Aksu İstemem"] {
+        assert!(tb.song(&format!("{title} çal")).is_some(), "{title}");
+    }
+}
+
+#[test]
+fn an_order_for_tomorrow_does_not_run_now() {
+    let tb = t();
+    for s in [
+        "yarın ışıkları aç",
+        "ışıkları yarın mavi yap",
+        "yarın müziği durdur",
+        "parlaklığı yarın düşür",
+        "sesi yarın yap",
+        "yarın ışıklarım açılsın",
+        "yarın müziği çal",
+        "yarın uyanacağım zaman oda ışıklarını mavi yap",
+        "yarın uyanacağım zaman sesi yüzde elli yap",
+        "yarın kalkacağım saatte ışıkları mavi yap",
+        "yarın ışıkları kapatmam lazım",
+        "yarın kalkıcam saatte ışıkları mavi yap",
+        "yarın sabah misafirim var saat yedide oda ışıklarını yüzde elli yap",
+    ] {
+        safe(&tb, s);
+    }
+    for s in [
+        "yarın müziği çal",
+        "yarın sabah müziği çal",
+        "yarın müzik çal",
+    ] {
+        assert_eq!(tb.song(s), None, "{s:?}");
+    }
+    assert!(tb.song("yeni yarın şarkısını çal").is_some());
+    assert_eq!(tb.song("Yarın Yok çal").as_deref(), Some("yarın yok"));
+    for (s, want) in [
+        ("yarın erken kalkacağım oda ışıklarını kapat", "light.off"),
+        (
+            "yarın erken kalkmam lazım, oda ışıklarını kapat",
+            "light.off",
+        ),
+        ("yarın erken kalkıcam, oda ışıklarını kapat", "light.off"),
+        ("yarın sınavım var bir sonraki şarkıya geç", "media.next"),
+        ("yarın görüşürüz müziği durdur", "media.pause"),
+        ("yarın görüşürüz saat kaç", "assistant.time"),
+        (
+            "yarın işim var saat geç oldu oda ışıklarını kapat",
+            "light.off",
+        ),
+        (
+            "yarın işim var saat geç oldu bilgisayarın sesini kıs",
+            "volume.down",
+        ),
+        (
+            "yarın erken kalkacağım saat çok geç oda ışıklarını kapat",
+            "light.off",
+        ),
+    ] {
+        assert_eq!(intent(s).as_deref(), Some(want), "{s:?}");
+    }
+    assert_eq!(level("yarın"), None);
+    assert_eq!(level("yarıya"), Some(50));
+}
+
+#[test]
+fn every_level_is_heard_in_words_and_with_an_ending() {
+    const TENS: [(&str, &str); 10] = [
+        ("", ""),
+        ("on", "ona"),
+        ("yirmi", "yirmiye"),
+        ("otuz", "otuza"),
+        ("kırk", "kırka"),
+        ("elli", "elliye"),
+        ("altmış", "altmışa"),
+        ("yetmiş", "yetmişe"),
+        ("seksen", "seksene"),
+        ("doksan", "doksana"),
+    ];
+    const UNITS: [(&str, &str); 10] = [
+        ("", ""),
+        ("bir", "bire"),
+        ("iki", "ikiye"),
+        ("üç", "üçe"),
+        ("dört", "dörde"),
+        ("beş", "beşe"),
+        ("altı", "altıya"),
+        ("yedi", "yediye"),
+        ("sekiz", "sekize"),
+        ("dokuz", "dokuza"),
+    ];
+    let tb = t();
+    let check = |n: u8, said: &str| {
+        let m = tb.match_text(said).unwrap_or_else(|| panic!("{said}"));
+        assert_eq!(m.slots["level"], Slot::Level(n), "{said}");
+    };
+    for n in 0..=100 {
+        let (bare, to) = match (n / 10, n % 10) {
+            (0, 0) => ("sıfır".to_owned(), "sıfıra".to_owned()),
+            (10, _) => ("yüz".to_owned(), "yüze".to_owned()),
+            (tens, 0) => {
+                let (bare, to) = TENS[usize::from(tens)];
+                (bare.to_owned(), to.to_owned())
+            }
+            (tens, unit) => {
+                let (tens, unit) = (TENS[usize::from(tens)].0, UNITS[usize::from(unit)]);
+                (format!("{tens} {}", unit.0), format!("{tens} {}", unit.1))
+            }
+        };
+        check(n, &format!("sesi yüzde {bare} yap"));
+        check(n, &format!("sesi yüzde {to} getir"));
+        check(n, &format!("parlaklık yüzde {bare}"));
+        check(n, &format!("Parlaklığı %{n} yap."));
+        // Without "yüzde" a lone "bir" or "ona" is mostly no number.
+        if n > 10 {
+            check(n, &format!("sesi {bare} yap"));
+            check(n, &format!("sesi {to} getir"));
+        }
+    }
+    let m = tb.match_text("ışıkları mora çevir").unwrap();
+    assert_eq!(m.slots["color"], Slot::Color([128, 0, 255]));
 }

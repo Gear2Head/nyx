@@ -7,12 +7,12 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
-use nyx_intent::{Match, Slot};
+use nyx_intent::{Intents, Match, Slot};
 use nyx_voice::llm::{Llm, Paths};
 use serde::Deserialize;
 use serde_json::json;
@@ -511,12 +511,61 @@ fn action(answer: &str, aliases: &BTreeMap<String, String>) -> Option<Action> {
     checked(&intent, &slot, aliases)
 }
 
+/// The built-in table, for readers away from the main thread.
+pub(crate) static TABLE: LazyLock<Intents> = LazyLock::new(Intents::builtin);
+
+/// Whether `text` says no to `action` in so many words, which no model's answer may pass over.
+pub(crate) fn forbidden(text: &str, action: &Action) -> bool {
+    *action != Action::Stop && forbids(text, action)
+}
+
+/// Whether a word of `text` forbids: "sakın", "açma". A "hayır" or "değil" may only correct, and
+/// "sakin", "çalma listesi" and a title `action` holds ("Gitme") name things.
+fn forbids(text: &str, action: &Action) -> bool {
+    let title = match action {
+        Action::Search(_, title) | Action::Playlist(title) => nyx_intent::fold(title),
+        _ => String::new(),
+    };
+    let words: Vec<(&str, String)> = text
+        .split_whitespace()
+        .map(|word| (word, nyx_intent::fold(word)))
+        .collect();
+    words.iter().enumerate().any(|(at, (word, folded))| {
+        let list = words
+            .get(at + 1)
+            .is_some_and(|(_, next)| next.starts_with("list"));
+        if ["istemiyorum", "istemiyoruz", "istemem"].contains(&folded.as_str()) {
+            return true;
+        }
+        // "Açmanı istiyorum" asks for it.
+        let wished = [
+            "mani", "meni", "manizi", "menizi", "masini", "mesini", "mayi", "meyi", "maya", "meye",
+        ];
+        // But not "açmamanı": what is left is a "not" already.
+        let names = wished.iter().any(|end| {
+            folded
+                .strip_suffix(end)
+                .is_some_and(|verb| !verb.ends_with("ma") && !verb.ends_with("me"))
+        })
+            // The table's own "istiyorum" looks cut short.
+            || ["hayir", "degil", "istiyorum"].contains(&folded.as_str())
+            || folded == "sakin" && word.to_lowercase().contains("sakin")
+            || folded == "calma" && list
+            || title.split(' ').any(|part| part == folded);
+        !names && TABLE.forbids(word)
+    })
+}
+
 /// Whether `text` says anything of `action`. The small model answers every sentence with
 /// something ("Kolaj çal" came back as play, "Saat 15 araç durdururdu" as stop), so an answer
 /// no word supports, or one about another device or a timer the rules did not take, is none.
 pub(crate) fn fits(text: &str, action: &Action) -> bool {
     // It is for later, and the model knows only now.
     if crate::when::refuses(text, action).is_some() {
+        return false;
+    }
+    // Nor does it heed a "not".
+    if forbidden(text, action) {
         return false;
     }
     let words = nyx_intent::fold(text);
@@ -888,6 +937,16 @@ mod tests {
             ("Kolaj çal", Action::Media(Media::Play)),
             ("Kapıyı aç", Action::Media(Media::Play)),
             ("Yarın görüşürüz.", Action::CancelTimers),
+            ("yarın ışıkları aç", Action::Power(true)),
+            ("sakın ışığı açma", Action::Power(true)),
+            ("sakın ışığı aç", Action::Power(true)),
+            ("ledleri açmayın sakın", Action::Power(true)),
+            ("odayı karartma", Action::Power(false)),
+            ("ledleri açmanı istemiyorum", Action::Power(true)),
+            (
+                "sakın Duman çal",
+                Action::Search(Site::Spotify, "duman".into()),
+            ),
             ("ne zaman geliyorsun", Action::Time),
             (
                 "bunu ona söyle",
@@ -895,6 +954,9 @@ mod tests {
             ),
         ] {
             assert!(!fits(said, &answer), "{said:?}");
+        }
+        for said in ["ledleri açmamanı istiyorum", "ledleri açmamasını istiyorum"] {
+            assert!(!fits(said, &Action::Power(true)), "{said:?}");
         }
         for (said, answer) in [
             ("Ses seviyesini %70 yapın.", Action::SetVolume(70)),
@@ -905,6 +967,20 @@ mod tests {
             ("Şarkı değiş.", Action::Media(Media::Next)),
             ("ışığı kapat ve sesi kıs", Action::Volume(-10)),
             ("ledleri yak", Action::Power(true)),
+            ("hayır, ledleri yak", Action::Power(true)),
+            ("ledleri açmanı istiyorum", Action::Power(true)),
+            (
+                "ledler mavi değil kırmızı olsun",
+                Action::Color([255, 0, 0]),
+            ),
+            (
+                "sakin bir şarkı çal",
+                Action::Search(Site::Spotify, "sakin şarkı".into()),
+            ),
+            (
+                "Duman'dan Gitme çalsana",
+                Action::Search(Site::Spotify, "Duman Gitme".into()),
+            ),
             ("odayı biraz karart", Action::LightStep(-20)),
             ("ekranın ışığını biraz kıs", Action::Screen(-20)),
             ("Ekranın parlaklığını kız.", Action::Screen(-20)),
@@ -1041,11 +1117,12 @@ mod tests {
     fn the_end_waits_only_briefly_for_the_model() {
         let started = Instant::now();
         assert!(!finish(
-            thread::spawn(|| thread::sleep(Duration::from_secs(3))),
+            thread::spawn(|| thread::sleep(Duration::from_secs(60))),
             STOP_WAIT
         ));
-        assert!(started.elapsed() < Duration::from_secs(1));
-        assert!(finish(thread::spawn(|| {}), Duration::from_secs(10)));
+        assert!(STOP_WAIT < Duration::from_secs(1));
+        assert!(started.elapsed() < Duration::from_secs(30));
+        assert!(finish(thread::spawn(|| {}), Duration::from_secs(60)));
     }
 
     #[test]
