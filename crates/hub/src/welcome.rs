@@ -407,7 +407,19 @@ fn routine(sentence: &str) -> Option<(String, String)> {
     })?;
     let mut before = &words[..at];
     while let Some((first, rest)) = before.split_first()
-        && ["ben", "mesela", "örneğin", "bir", "de", "ve"].contains(&plain(first).as_str())
+        && [
+            "ben",
+            "mesela",
+            "örneğin",
+            "bir",
+            "de",
+            "ve",
+            "bundan",
+            "sonra",
+            "böyle",
+            "artık",
+        ]
+        .contains(&plain(first).as_str())
     {
         before = rest;
     }
@@ -644,6 +656,9 @@ mod tests {
             [("eve geldim".into(), "ışığı aç, müziği başlat".into())]
         );
         assert!(routine.hobbies.is_empty());
+        // As she teaches it elsewhere; the name is what is said later.
+        let taught = by_rules(None, "Bundan sonra sinema deyince ışığı kıs");
+        assert_eq!(taught.routines, [("sinema".into(), "ışığı kıs".into())]);
         assert!(by_rules(Some(Topic::Instructions), "şifrem kedi1234").is_empty());
     }
 
