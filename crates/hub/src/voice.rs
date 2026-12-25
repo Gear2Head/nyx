@@ -114,6 +114,7 @@ const BUSY_ENGINE: &str = "Ses motoru meşgul, birazdan dene.";
 pub(crate) const MAX_TYPED: usize = 300;
 const TYPED_LONG: &str = "Çok uzun; en çok 300 karakter yaz.";
 const TYPED_CONTROL: &str = "Bu yazıda kullanılamayan karakterler var.";
+pub(crate) const TYPED_KEY: &str = "Bu yazı bir anahtara benziyor; almadım ve bir yere yazmadım.";
 const TYPED_KUBRA: &str = "Kübra yalnız sesle çalışır; adını söyle, sonra isteğini.";
 const NO_ENGINE: &str = "Ses motoru çalışmıyor.";
 const TYPED_WAITS: &str = "Kübra yanıt bekliyor; ona yalnız sesle yanıt ver.";
@@ -1493,6 +1494,8 @@ pub(crate) fn typable(text: &str) -> Result<&str, &'static str> {
         Err(TYPED_LONG)
     } else if text.chars().any(char::is_control) {
         Err(TYPED_CONTROL)
+    } else if nyx_clip::holds_key(text) {
+        Err(TYPED_KEY)
     } else {
         Ok(text)
     }
@@ -7225,6 +7228,8 @@ pub(crate) mod tests {
             assert!(typed(text, true).is_err(), "{text}");
         }
         assert_eq!(typable(&"ş".repeat(MAX_TYPED)).map(str::len), Ok(600));
+        let key = format!("bunu sakla ghp_{}", "a1B2".repeat(9));
+        assert_eq!(typable(&key), Err(TYPED_KEY), "for no model and no log");
         // A code is on its way.
         with(|s| s.code = Some(false));
         assert_eq!(typed("4721", false), Err(TYPED_WAITS));

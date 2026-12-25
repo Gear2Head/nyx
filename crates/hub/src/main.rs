@@ -37,6 +37,7 @@ mod paths;
 mod picture;
 mod plan;
 mod platform;
+mod privacy;
 mod rain;
 mod ring;
 mod saves;
@@ -128,7 +129,11 @@ fn run(options: &Options) -> Result<(), String> {
     speech::start(prefs.clone());
     duck::start(&prefs);
     spotify::start(prefs.clone());
-    nyx_clip::start(prefs.with_file_name("clip.json"), shell::clip_changed);
+    nyx_clip::start(
+        prefs.with_file_name("clip.json"),
+        shell::clip_changed,
+        watch::key_copied,
+    );
     kubra::start(&prefs);
     watch::start(prefs.clone());
     agenda::start(&prefs);

@@ -18,6 +18,8 @@ use std::{
     time::Duration,
 };
 
+pub mod page;
+
 use nyx_memory::{Error, Kind, Memory, Role, Target};
 
 /// The most notes a cloud request carries, and their bytes in all.
@@ -121,9 +123,15 @@ pub fn run(command: Command, done: impl FnOnce(Result<String, String>) + Send + 
     if waiting() >= MAX_JOBS {
         return done(Err(BUSY.into()));
     }
+    let looks = command == Command::Status;
     queue(Box::new(move |store| {
         let reply = answer(store, command);
-        deliver(move || done(reply));
+        deliver(move || {
+            done(reply);
+            if !looks {
+                page::changed();
+            }
+        });
     }));
 }
 
@@ -150,7 +158,12 @@ fn answer(store: &mut Option<Memory>, command: Command) -> Result<String, String
                 .collect()
         }),
     };
-    done.map_err(|e| match e {
+    done.map_err(reason)
+}
+
+/// Why something was not done, as Nyx says it.
+fn reason(why: Error) -> String {
+    match why {
         Error::Empty => "Neyi hatırlayayım?".into(),
         Error::TooLong => "Bu çok uzun, kısaltıp söyle.".into(),
         Error::Secret => "Şifre ya da anahtar gibi şeyleri saklamam.".into(),
@@ -160,8 +173,10 @@ fn answer(store: &mut Option<Memory>, command: Command) -> Result<String, String
             let found: String = found.join("; ").chars().take(MAX_REPLY).collect();
             format!("Hangisi, emin olamadım: {found}. Bir şey silmedim, daha açık söyle.")
         }
+        Error::Pins => "Çok fazla konuşma iğneli; önce birinin iğnesini kaldır.".into(),
+        Error::Known => "Aynısı zaten hafızada var.".into(),
         Error::Folder(_) | Error::Db(_) => "Kaydedemedim.".into(),
-    })
+    }
 }
 
 /// A fact as it is named aloud.
@@ -214,6 +229,7 @@ pub fn forget_all() {
     queue(Box::new(|store| {
         // The command log shows its own note on the same page.
         let _ = with(store, Memory::forget_all);
+        deliver(page::changed);
     }));
 }
 
@@ -330,8 +346,21 @@ fn queue(job: Job) {
     });
     let Some(job) = job else { return };
     let mut store = STORE.take();
+    RUNNING.set(true);
     job(&mut store);
+    RUNNING.set(false);
     STORE.set(store);
+    // As the main thread would, so what is delivered may queue a job of its own.
+    for f in DELIVERED.take() {
+        f();
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static RUNNING: Cell<bool> = const { Cell::new(false) };
+    /// What the job under way delivers.
+    static DELIVERED: std::cell::RefCell<Vec<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Runs `f` on the main thread.
@@ -343,7 +372,11 @@ fn deliver(f: impl FnOnce() + Send + 'static) {
 
 #[cfg(test)]
 fn deliver(f: impl FnOnce() + Send + 'static) {
-    f();
+    if RUNNING.get() {
+        DELIVERED.with_borrow_mut(|all| all.push(Box::new(f)));
+    } else {
+        f();
+    }
 }
 
 /// Runs `f` on the open memory, opening it first. A failure is shown on the settings page and
@@ -364,13 +397,29 @@ fn with<R>(
 }
 
 #[cfg(not(test))]
+fn file() -> Result<std::path::PathBuf, Error> {
+    let dir = nyx_voice::local_app_data().map_err(|e| Error::Folder(e.to_string()))?;
+    Ok(dir.join(r"GearTech\Nyx\memory.db"))
+}
+
+/// Whether there may be anything to read; a folder that cannot be had fails when it is opened.
+#[cfg(not(test))]
+fn kept() -> bool {
+    file().map_or(true, |file| file.try_exists().unwrap_or(true))
+}
+
+#[cfg(test)]
+fn kept() -> bool {
+    true
+}
+
+#[cfg(not(test))]
 fn open() -> Result<Memory, Error> {
-    let folder = |e: &dyn std::fmt::Display| Error::Folder(e.to_string());
-    let dir = nyx_voice::local_app_data()
-        .map_err(|e| folder(&e))?
-        .join(r"GearTech\Nyx");
-    std::fs::create_dir_all(&dir).map_err(|e| folder(&e))?;
-    let memory = Memory::open(&dir.join("memory.db"))?;
+    let file = file()?;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| Error::Folder(e.to_string()))?;
+    }
+    let memory = Memory::open(&file)?;
     memory.prune(nyx_memory::EPISODE_DAYS, nyx_memory::MAX_EPISODES)?;
     Ok(memory)
 }

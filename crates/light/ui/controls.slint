@@ -288,6 +288,8 @@ export component Field {
     in property <bool> enabled: true;
     // Also reports while typing, for fields that a button reads.
     in-out property <string> draft: "";
+    // False once `accepted` comes from leaving the field, not from Enter.
+    out property <bool> writing: input.has-focus;
     callback accepted(string);
     callback edited(string);
 

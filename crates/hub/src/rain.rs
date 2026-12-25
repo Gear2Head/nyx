@@ -50,6 +50,10 @@ pub fn start(prefs: PathBuf) {
     TICK.with(|t| t.start(TimerMode::Repeated, EVERY, tick));
 }
 
+pub fn on() -> bool {
+    STATE.with_borrow(|s| s.on)
+}
+
 pub fn stop() {
     TICK.with(Timer::stop);
 }

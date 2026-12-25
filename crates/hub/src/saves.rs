@@ -704,6 +704,11 @@ fn set_auto(on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether the saves are backed up by themselves after a game.
+pub fn auto() -> bool {
+    AUTO.get()
+}
+
 pub fn bind(hub: &Hub) {
     fill(hub);
     let tell = |result: Result<(), String>| noted(&result.err().unwrap_or_default());

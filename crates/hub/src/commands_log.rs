@@ -537,8 +537,10 @@ fn entry(line: &str) -> Option<Entry> {
 fn correction(text: &str, fixed: &str) -> Option<(String, String)> {
     let (heard, meant) = (nyx_intent::normalize(text), nyx_intent::normalize(fixed));
     let odd = heard.is_empty() || meant.is_empty() || heard == meant || text == SECRET;
-    let private =
-        crate::kubra::named(text) || crate::kubra::named(fixed) || nyx_memory::looks_secret(fixed);
+    let private = crate::kubra::named(text)
+        || crate::kubra::named(fixed)
+        || nyx_memory::looks_secret(fixed)
+        || nyx_clip::holds_key(fixed);
     (!odd && !private).then(|| (heard, fixed.trim().to_owned()))
 }
 

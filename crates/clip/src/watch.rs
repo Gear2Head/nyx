@@ -32,7 +32,7 @@ use windows::{
     core::w,
 };
 
-use crate::board;
+use crate::{board, key::holds_key};
 
 const HISTORY_ID: i32 = 1;
 const OCR_ID: i32 = 2;
@@ -42,6 +42,8 @@ pub const OCR_KEY: (char, &str) = ('O', "Win+Alt+O");
 
 pub enum Event {
     Copied(String),
+    /// A text with a key or token was copied; nothing of it is told.
+    Key,
     /// The history hotkey, with the window that was in front.
     History(isize),
     Ocr,
@@ -81,6 +83,17 @@ impl Watcher {
                 Err(e)
             }
             Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Watcher {
+    /// One that hears nothing, for the tests of what follows an event.
+    pub fn idle() -> Self {
+        Self {
+            thread_id: 0,
+            thread: None,
         }
     }
 }
@@ -137,6 +150,15 @@ fn window() -> Result<HWND, String> {
     }
 }
 
+/// The news of a copy.
+fn copied(text: String) -> Event {
+    if holds_key(&text) {
+        Event::Key
+    } else {
+        Event::Copied(text)
+    }
+}
+
 fn run(shared: &Shared, events: &dyn Fn(Event), ready: &mpsc::Sender<Result<u32, String>>) {
     let hwnd = match window() {
         Ok(hwnd) => hwnd,
@@ -178,7 +200,7 @@ fn run(shared: &Shared, events: &dyn Fn(Event), ready: &mpsc::Sender<Result<u32,
                         .unwrap_or_else(|e| e.into_inner())
                         .clone();
                     if let Some(text) = board::read_text(hwnd, &exclude) {
-                        events(Event::Copied(text));
+                        events(copied(text));
                     }
                 }
                 WM_HOTKEY if msg.wParam.0 == HISTORY_ID as usize => {
@@ -200,5 +222,17 @@ fn run(shared: &Shared, events: &dyn Fn(Event), ready: &mpsc::Sender<Result<u32,
         let _ = UnregisterHotKey(Some(hwnd), OCR_ID);
         let _ = RemoveClipboardFormatListener(hwnd);
         let _ = DestroyWindow(hwnd);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copied_key_is_told_of_without_its_text() {
+        let key = format!("KEY=ghp_{}", "a1B2".repeat(9));
+        assert!(matches!(copied(key), Event::Key));
+        assert!(matches!(copied("merhaba".into()), Event::Copied(text) if text == "merhaba"));
     }
 }

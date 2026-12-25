@@ -251,7 +251,13 @@ export component TalkView {
                 alignment: start;
                 Try { text: "Tüm ayarlar"; chosen => { Hub.page = 2; Hub.page-changed(); } }
                 Try { text: "Görünüm"; chosen => { Hub.page = 6; Hub.page-changed(); } }
+            }
+            HorizontalLayout {
+                spacing: 16px;
+                alignment: start;
                 Try { text: "Kullanım"; chosen => { Hub.page = 7; Hub.page-changed(); } }
+                Try { text: "Hafıza"; chosen => { Hub.page = 8; Hub.page-changed(); } }
+                Try { text: "Gizlilik"; chosen => { Hub.page = 9; Hub.page-changed(); } }
             }
         }
     }

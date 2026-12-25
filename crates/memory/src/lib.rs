@@ -1,7 +1,7 @@
 //! Nyx's memory: what the user told her to remember and what was said, in one SQLite file on this
 //! computer. No audio and nothing from Kübra is ever given to it (the hub never hands it any), and
 //! text that looks like a credential is refused here, whoever asks. Facts are kept until the user
-//! forgets them; only the older talk (episodes) is pruned. All SQL takes its values as
+//! forgets them; only the older talk (episodes) is pruned, and never what the user pinned. All SQL takes its values as
 //! parameters; the search text is cut into plain quoted words first.
 
 use std::{
@@ -20,6 +20,10 @@ pub const MAX_FACTS: usize = 2000;
 pub const MAX_EPISODES: usize = 5000;
 /// The most items one recall returns, whatever is asked.
 pub const MAX_RECALL: usize = 10;
+/// The most episodes that may be pinned, so the talk that is not still has its room.
+pub const MAX_PINS: usize = 500;
+/// The most entries one [`Memory::list`] returns.
+pub const MAX_LISTED: usize = 200;
 /// How long an episode is kept, in days.
 pub const EPISODE_DAYS: u32 = 180;
 /// A recalled item is cut to this many characters in [`Memory::context`].
@@ -96,6 +100,51 @@ impl Role {
             Role::Nyx => "nyx",
         }
     }
+
+    fn from_name(name: &str) -> Self {
+        if name == Role::Nyx.name() {
+            Role::Nyx
+        } else {
+            Role::User
+        }
+    }
+}
+
+/// Where an entry of [`Memory::list`] came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// The user told her to remember it.
+    Told(Kind),
+    /// It was said in a talk, by whom.
+    Said(Role),
+}
+
+/// One entry as the memory page shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub id: i64,
+    pub origin: Origin,
+    pub text: String,
+    /// When it was told, changed or said, in Unix seconds.
+    pub time: i64,
+    /// No clean-up of her own takes it.
+    pub pinned: bool,
+}
+
+/// One entry the user picked from a list, with the text it had there: an id is given anew once
+/// the last entry went, so the id alone could name another one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picked {
+    pub id: i64,
+    /// An episode, not a fact.
+    pub talk: bool,
+    pub text: String,
+}
+
+impl Picked {
+    fn table(&self) -> &'static str {
+        if self.talk { "episodes" } else { "facts" }
+    }
 }
 
 /// What a recalled item was: a fact, or something said.
@@ -130,6 +179,10 @@ pub enum Error {
     /// Looks like a password, a key or a code, so it is not kept.
     Secret,
     Full,
+    /// [`MAX_PINS`] episodes are pinned.
+    Pins,
+    /// Another fact says just this.
+    Known,
     /// No single fact is surely the one to forget: the first few that may be meant.
     Unclear(Vec<String>),
     /// The folder or its path could not be had.
@@ -144,6 +197,8 @@ impl std::fmt::Display for Error {
             Error::TooLong => f.write_str("text too long"),
             Error::Secret => f.write_str("text looks like a secret"),
             Error::Full => f.write_str("memory is full"),
+            Error::Pins => f.write_str("too many pinned"),
+            Error::Known => f.write_str("already known"),
             Error::Unclear(_) => f.write_str("no single fact surely matches"),
             Error::Folder(why) => write!(f, "folder: {why}"),
             Error::Db(e) => write!(f, "database: {e}"),
@@ -192,6 +247,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(text, tokenize = 'unicod
 CREATE VIRTUAL TABLE IF NOT EXISTS episodes_fts USING fts5(text, tokenize = 'unicode61 remove_diacritics 2');
 CREATE TRIGGER IF NOT EXISTS facts_ai AFTER INSERT ON facts
     BEGIN INSERT INTO facts_fts(rowid, text) VALUES (new.id, new.text); END;
+CREATE TRIGGER IF NOT EXISTS facts_au AFTER UPDATE OF text ON facts
+    BEGIN UPDATE facts_fts SET text = new.text WHERE rowid = new.id; END;
 CREATE TRIGGER IF NOT EXISTS facts_ad AFTER DELETE ON facts
     BEGIN DELETE FROM facts_fts WHERE rowid = old.id; END;
 CREATE TRIGGER IF NOT EXISTS episodes_ai AFTER INSERT ON episodes
@@ -212,6 +269,7 @@ impl Memory {
 
     fn init(mut conn: Connection) -> Result<Self, Error> {
         conn.execute_batch(SCHEMA)?;
+        add_pins(&mut conn)?;
         resubject(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -225,7 +283,7 @@ impl Memory {
 
     /// Keeps `text` as a fact and returns its id. The same text again only renews it; a new
     /// fact on the same subject (see [`subject`]) marks the old ones superseded: they stay, but
-    /// are not recalled.
+    /// are not recalled. A pinned one is never replaced by that guess.
     pub fn remember(&self, kind: Kind, text: &str) -> Result<i64, Error> {
         let text = clean(text)?;
         if text.chars().count() > MAX_TEXT {
@@ -266,7 +324,7 @@ impl Memory {
         let id = tx.last_insert_rowid();
         tx.execute(
             "UPDATE facts SET superseded_by = ?1 \
-             WHERE kind = ?2 AND subject = ?3 AND id <> ?1",
+             WHERE kind = ?2 AND subject = ?3 AND id <> ?1 AND pinned = 0",
             params![id, kind.name(), subject],
         )?;
         tx.commit()?;
@@ -314,7 +372,7 @@ impl Memory {
     }
 
     /// Keeps one thing said. Empty text and anything that looks like a secret is not kept and is
-    /// no error: `false`. Past [`MAX_EPISODES`] the oldest go.
+    /// no error: `false`. Past [`MAX_EPISODES`] the oldest that are not pinned go.
     pub fn log_episode(&self, role: Role, text: &str, session: &str) -> Result<bool, Error> {
         let text = match clean(text) {
             Ok(text) => text.chars().take(MAX_TEXT).collect::<String>(),
@@ -333,13 +391,17 @@ impl Memory {
         Ok(true)
     }
 
-    /// Deletes episodes older than `days` and all but the newest `max_rows`; never a fact.
+    /// Deletes episodes older than `days` and all but the newest `max_rows`; never a fact and never
+    /// what is pinned.
     /// Returns how many went.
     pub fn prune(&self, days: u32, max_rows: usize) -> Result<usize, Error> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let cutoff = now().saturating_sub(i64::from(days) * 86_400);
-        let old = tx.execute("DELETE FROM episodes WHERE time < ?1", [cutoff])?;
+        let old = tx.execute(
+            "DELETE FROM episodes WHERE time < ?1 AND pinned = 0",
+            [cutoff],
+        )?;
         let over = trim_episodes(&tx, max_rows)?;
         tx.commit()?;
         Ok(old + over)
@@ -403,6 +465,133 @@ impl Memory {
             out.push(text);
         }
         Ok(out)
+    }
+
+    /// The entries that hold `query`, all without one: the pinned first, then facts before talk, the
+    /// newest first. At most `limit` (and [`MAX_LISTED`]), and how many there are in all.
+    /// shortcut: reads every row, a few thousand short ones; the index knows only whole beginnings
+    /// of words.
+    pub fn list(&self, query: &str, limit: usize) -> Result<(Vec<Entry>, usize), Error> {
+        let query = lower(query.trim());
+        let limit = limit.min(MAX_LISTED);
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT 0 AS talk, id, kind AS origin, text, updated AS time, pinned FROM facts \
+             WHERE superseded_by IS NULL \
+             UNION ALL SELECT 1, id, role, text, time, pinned FROM episodes \
+             ORDER BY pinned DESC, talk, time DESC, id DESC",
+        )?;
+        let mut rows = stmt.query([])?;
+        let (mut found, mut total) = (Vec::new(), 0);
+        while let Some(row) = rows.next()? {
+            let text: String = row.get(3)?;
+            if !query.is_empty() && !lower(&text).contains(&query) {
+                continue;
+            }
+            total += 1;
+            if found.len() < limit {
+                let origin: String = row.get(2)?;
+                found.push(Entry {
+                    id: row.get(1)?,
+                    origin: if row.get(0)? {
+                        Origin::Said(Role::from_name(&origin))
+                    } else {
+                        Origin::Told(Kind::from_name(&origin).unwrap_or(Kind::Fact))
+                    },
+                    text,
+                    time: row.get(4)?,
+                    pinned: row.get(5)?,
+                });
+            }
+        }
+        Ok((found, total))
+    }
+
+    /// Gives a fact another text; the same is refused as by [`Memory::remember`]. No other fact is
+    /// replaced by it. `false` when the entry is not there any more, or is talk, which stays as it
+    /// was said.
+    pub fn edit(&self, entry: &Picked, text: &str) -> Result<bool, Error> {
+        let text = clean(text)?;
+        if text.chars().count() > MAX_TEXT {
+            return Err(Error::TooLong);
+        }
+        if entry.talk {
+            return Ok(false);
+        }
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let kind: Option<String> = tx
+            .query_row(
+                "SELECT kind FROM facts WHERE id = ?1 AND text = ?2 AND superseded_by IS NULL",
+                params![entry.id, entry.text],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(kind) = kind.as_deref().and_then(Kind::from_name) else {
+            return Ok(false);
+        };
+        let known: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM facts \
+             WHERE text = ?1 AND id <> ?2 AND superseded_by IS NULL)",
+            params![text, entry.id],
+            |row| row.get(0),
+        )?;
+        if known {
+            return Err(Error::Known);
+        }
+        tx.execute(
+            "UPDATE facts SET text = ?1, subject = ?2, updated = ?3 WHERE id = ?4",
+            params![text, subject(kind, &text), now(), entry.id],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Pins an entry or lets it go; `false` when it is not there any more.
+    pub fn pin(&self, entry: &Picked, on: bool) -> Result<bool, Error> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if on && entry.talk {
+            let pinned: i64 = tx.query_row(
+                "SELECT count(*) FROM episodes WHERE pinned <> 0 AND id <> ?1",
+                [entry.id],
+                |row| row.get(0),
+            )?;
+            if pinned >= n(MAX_PINS) {
+                return Err(Error::Pins);
+            }
+        }
+        // A replaced fact is not listed, so it cannot be pinned either.
+        let live = if entry.talk {
+            ""
+        } else {
+            " AND superseded_by IS NULL"
+        };
+        let done = tx.execute(
+            &format!(
+                "UPDATE {} SET pinned = ?1 WHERE id = ?2 AND text = ?3{live}",
+                entry.table()
+            ),
+            params![on, entry.id, entry.text],
+        )?;
+        tx.commit()?;
+        Ok(done > 0)
+    }
+
+    /// Deletes one entry, a fact with the older ones it replaced; `false` when it is not there any
+    /// more.
+    pub fn delete(&self, entry: &Picked) -> Result<bool, Error> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let done = tx.execute(
+            &format!("DELETE FROM {} WHERE id = ?1 AND text = ?2", entry.table()),
+            params![entry.id, entry.text],
+        )?;
+        if done > 0 && !entry.talk {
+            tx.execute("DELETE FROM facts WHERE superseded_by = ?1", [entry.id])?;
+        }
+        tx.commit()?;
+        Ok(done > 0)
     }
 
     /// The newest `limit` facts, and how many facts there are.
@@ -609,12 +798,33 @@ fn item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     })
 }
 
-/// Deletes all but the newest `max_rows` episodes.
+/// Deletes all but the newest `max_rows` episodes that are not pinned.
 fn trim_episodes(conn: &Connection, max_rows: usize) -> rusqlite::Result<usize> {
     conn.execute(
-        "DELETE FROM episodes WHERE id <= (SELECT id FROM episodes ORDER BY id DESC LIMIT 1 OFFSET ?1)",
+        "DELETE FROM episodes WHERE pinned = 0 AND id <= \
+         (SELECT id FROM episodes WHERE pinned = 0 ORDER BY id DESC LIMIT 1 OFFSET ?1)",
         [n(max_rows)],
     )
+}
+
+/// Gives the tables of an older Nyx their mark for what is pinned.
+fn add_pins(conn: &mut Connection) -> Result<(), Error> {
+    // Takes the write lock before it looks, so two that open at once do not both add it.
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    for table in ["facts", "episodes"] {
+        let there: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = 'pinned')",
+            [table],
+            |row| row.get(0),
+        )?;
+        if !there {
+            tx.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0"
+            ))?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 fn now() -> i64 {
@@ -762,7 +972,7 @@ fn resubject(conn: &mut Connection) -> Result<(), Error> {
     }
     tx.execute(
         "UPDATE facts SET superseded_by = (SELECT nullif(max(o.id), facts.id) FROM facts o \
-         WHERE o.kind = facts.kind AND o.subject = facts.subject)",
+         WHERE o.kind = facts.kind AND o.subject = facts.subject) WHERE pinned = 0",
         [],
     )?;
     tx.commit()?;
@@ -1509,6 +1719,176 @@ mod tests {
         assert_eq!(m.recent_facts(5).unwrap().1, 1);
         // The index went with the rows.
         assert!(m.recall("konuşma", 5).unwrap().is_empty());
+    }
+
+    fn picked(entry: &Entry) -> Picked {
+        Picked {
+            id: entry.id,
+            talk: matches!(entry.origin, Origin::Said(_)),
+            text: entry.text.clone(),
+        }
+    }
+
+    fn listed(m: &Memory, query: &str) -> Vec<String> {
+        let (all, total) = m.list(query, MAX_LISTED).unwrap();
+        assert_eq!(all.len(), total);
+        all.into_iter().map(|e| e.text).collect()
+    }
+
+    #[test]
+    fn the_list_has_the_pinned_first_and_says_where_each_came_from() {
+        let m = memory();
+        m.remember(Kind::Fact, "kedimin adı Pamuk").unwrap();
+        m.remember(Kind::Preference, "çayı şekersiz içerim")
+            .unwrap();
+        m.log_episode(Role::User, "IŞIĞI kıs", "s1").unwrap();
+        m.log_episode(Role::Nyx, "Kıstım.", "s1").unwrap();
+        let (all, total) = m.list("", MAX_LISTED).unwrap();
+        assert_eq!(total, 4);
+        let origins: Vec<Origin> = all.iter().map(|e| e.origin).collect();
+        assert_eq!(
+            origins,
+            [
+                Origin::Told(Kind::Preference),
+                Origin::Told(Kind::Fact),
+                Origin::Said(Role::Nyx),
+                Origin::Said(Role::User)
+            ]
+        );
+        assert!(m.pin(&picked(&all[3]), true).unwrap());
+        assert_eq!(listed(&m, "")[0], "IŞIĞI kıs");
+        // Any part counts, in Turkish letters; a mark is no syntax.
+        assert_eq!(listed(&m, " ışığı "), ["IŞIĞI kıs"]);
+        assert_eq!(listed(&m, "amuk"), ["kedimin adı Pamuk"]);
+        assert!(listed(&m, "%").is_empty() && listed(&m, "\" OR").is_empty());
+        let (some, total) = m.list("", 1).unwrap();
+        assert_eq!((some.len(), total), (1, 4));
+    }
+
+    #[test]
+    fn a_clean_up_takes_nothing_that_is_pinned() {
+        let m = memory();
+        for i in 0..6 {
+            m.log_episode(Role::User, &format!("konuşma {i}"), "s1")
+                .unwrap();
+        }
+        let (all, _) = m.list("konuşma 0", 1).unwrap();
+        assert!(m.pin(&picked(&all[0]), true).unwrap());
+        assert_eq!(m.prune(EPISODE_DAYS, 2).unwrap(), 3);
+        m.conn()
+            .execute("UPDATE episodes SET time = 0", [])
+            .unwrap();
+        assert_eq!(m.prune(1, 100).unwrap(), 2);
+        assert_eq!(listed(&m, ""), ["konuşma 0"]);
+
+        // Neither does a new fact on the same subject, whatever is opened later.
+        m.remember(Kind::Fact, "doktor: Ayla").unwrap();
+        let (all, _) = m.list("doktor", 1).unwrap();
+        m.pin(&picked(&all[0]), true).unwrap();
+        m.remember(Kind::Fact, "doktor: Bora").unwrap();
+        m.remember(Kind::Fact, "doktor: Can").unwrap();
+        assert_eq!(listed(&m, "doktor"), ["doktor: Ayla", "doktor: Can"]);
+        m.conn()
+            .execute("UPDATE facts SET subject = 'x'", [])
+            .unwrap();
+        resubject(&mut m.conn()).unwrap();
+        assert_eq!(listed(&m, "doktor"), ["doktor: Ayla", "doktor: Can"]);
+        // Let go, it is as any other again.
+        let (all, _) = m.list("Ayla", 1).unwrap();
+        assert!(m.pin(&picked(&all[0]), false).unwrap());
+        m.remember(Kind::Fact, "doktor: Deniz").unwrap();
+        assert_eq!(listed(&m, "doktor"), ["doktor: Deniz"]);
+    }
+
+    #[test]
+    fn only_so_much_talk_can_be_pinned() {
+        let m = memory();
+        for i in 0..=MAX_PINS {
+            m.log_episode(Role::User, &format!("konuşma {i}"), "s1")
+                .unwrap();
+        }
+        m.conn()
+            .execute("UPDATE episodes SET pinned = 1 WHERE id > 1", [])
+            .unwrap();
+        let (last, _) = m.list("konuşma 0", 1).unwrap();
+        assert!(matches!(m.pin(&picked(&last[0]), true), Err(Error::Pins)));
+        let (first, _) = m.list("", 1).unwrap();
+        assert!(m.pin(&picked(&first[0]), true).unwrap(), "pinned already");
+        assert!(m.pin(&picked(&first[0]), false).unwrap());
+        assert!(m.pin(&picked(&last[0]), true).unwrap());
+    }
+
+    #[test]
+    fn an_edit_is_checked_and_found_by_its_new_words() {
+        let m = memory();
+        m.remember(Kind::Fact, "kedimin adı Pamuk").unwrap();
+        m.remember(Kind::Fact, "köpeğimin adı Karabaş").unwrap();
+        m.log_episode(Role::User, "saat kaç", "s1").unwrap();
+        let (all, _) = m.list("kedimin", 1).unwrap();
+        let cat = picked(&all[0]);
+        assert!(matches!(m.edit(&cat, "  "), Err(Error::Empty)));
+        assert!(matches!(
+            m.edit(&cat, "wifi şifresi kedi1234"),
+            Err(Error::Secret)
+        ));
+        assert!(matches!(
+            m.edit(&cat, &"a ".repeat(MAX_TEXT)),
+            Err(Error::TooLong)
+        ));
+        assert!(matches!(
+            m.edit(&cat, "köpeğimin adı Karabaş"),
+            Err(Error::Known)
+        ));
+        assert_eq!(listed(&m, "kedimin"), ["kedimin adı Pamuk"]);
+        assert!(m.edit(&cat, "kedimin adı\nBoncuk").unwrap());
+        assert_eq!(
+            texts(&m.recall("boncuk", 5).unwrap()),
+            ["kedimin adı Boncuk"]
+        );
+        assert!(m.recall("pamuk", 5).unwrap().is_empty());
+        // What the page still showed is gone, so nothing is changed by it.
+        assert!(!m.edit(&cat, "kedimin adı Tekir").unwrap());
+        assert!(!m.pin(&cat, true).unwrap() && !m.delete(&cat).unwrap());
+        let (talk, _) = m.list("saat", 1).unwrap();
+        assert!(!m.edit(&picked(&talk[0]), "saat üç").unwrap());
+    }
+
+    #[test]
+    fn one_delete_takes_one_entry_and_never_one_that_got_its_id() {
+        let m = memory();
+        m.remember(Kind::Fact, "doktor: Ayla").unwrap();
+        m.remember(Kind::Fact, "doktor: Bora").unwrap();
+        m.log_episode(Role::User, "doktor kim", "s1").unwrap();
+        let (all, _) = m.list("Bora", 1).unwrap();
+        let old = picked(&all[0]);
+        assert!(m.delete(&old).unwrap());
+        assert_eq!(listed(&m, ""), ["doktor kim"]);
+        let left: i64 = m
+            .conn()
+            .query_row("SELECT count(*) FROM facts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0, "what it replaced went too");
+        m.remember(Kind::Fact, "ilk").unwrap();
+        m.remember(Kind::Fact, "yeni bilgi").unwrap();
+        let (all, _) = m.list("yeni", 1).unwrap();
+        assert_eq!(all[0].id, old.id, "SQLite gave the id anew");
+        assert!(!m.delete(&old).unwrap());
+        assert_eq!(listed(&m, "yeni"), ["yeni bilgi"]);
+    }
+
+    #[test]
+    fn a_database_of_an_older_nyx_gets_its_pins() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch(
+            "INSERT INTO facts(kind, text, subject, created, updated) \
+             VALUES ('fact', 'kedim Pamuk', 'kedim pamuk', 1, 1)",
+        )
+        .unwrap();
+        add_pins(&mut conn).unwrap();
+        let m = Memory::init(conn).unwrap();
+        let (all, _) = m.list("", 5).unwrap();
+        assert!(!all[0].pinned && m.pin(&picked(&all[0]), true).unwrap());
     }
 
     #[test]

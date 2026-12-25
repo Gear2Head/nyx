@@ -39,7 +39,7 @@ component Nav {
     accessible-item-selectable: true;
     accessible-item-selected: root.here;
     accessible-item-index: root.index;
-    accessible-item-count: 8;
+    accessible-item-count: 10;
     accessible-action-default => { root.go(); }
     Rectangle {
         x: 12px;
@@ -480,7 +480,7 @@ export component PlusView {
                 HorizontalLayout { height: 52px; padding-left: 24px; Text { text: "Nyx"; color: Theme.text; font-size: 18px; font-weight: 600; vertical-alignment: center; } }
                 VerticalLayout {
                     accessible-role: tab-list;
-                    for name[i] in ["Hub", "Işık", "Asistan", "Medya", "Sistem", "Pano", "Ayarlar", "Kullanım"]: Nav {
+                    for name[i] in ["Hub", "Işık", "Asistan", "Medya", "Sistem", "Pano", "Ayarlar", "Kullanım", "Hafıza", "Gizlilik"]: Nav {
                         text: name;
                         index: i;
                         wrong: i == 4 ? Check.wrong : 0;
