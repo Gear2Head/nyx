@@ -1,6 +1,7 @@
 import { Theme, Body, Note, Title } from "theme.slint";
 import { Btn, Toggle, Field, Page } from "controls.slint";
 import { Check, CheckSection } from "check.slint";
+import { ExamSection } from "exam.slint";
 
 // Kübra, the PC management mode: its code, switch, root folder and audit log. Rust fills it.
 export global Kubra {
@@ -73,6 +74,8 @@ export component KubraPage inherits Page {
     height: 100%;
     Title { text: "Sistem"; }
     Note { text: "Nyx \{Check.version}"; accessible-role: text; accessible-label: "Sürüm: " + self.text; }
+    ExamSection { }
+    Rectangle { height: 12px; }
     CheckSection { }
     Rectangle { height: 12px; }
     Title { text: "Kübra"; }

@@ -439,6 +439,7 @@ fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
         h.set_voice_status(if full { "Hazır." } else { "Kapalı." }.into());
         h.set_recognizer("Whisper, ekran kartında".into());
         h.set_local_model(full);
+        h.set_duck(full);
         h.set_command_log(full);
         h.set_song(full);
         let rows: Vec<LogRow> = if full {

@@ -39,9 +39,9 @@ impl Query {
     fn tool(self) -> &'static str {
         match self {
             Self::Overview => "overview",
-            Self::Projects => "projects",
-            Self::Ports => "ports",
-            Self::Orphans => "orphans",
+            Self::Projects => "list_projects",
+            Self::Ports => "list_ports",
+            Self::Orphans => "find_orphans",
         }
     }
 }
@@ -92,8 +92,20 @@ const RAM_LIMIT: usize = 1 << 30;
 const VERBS: &[&str] = &["durdur", "kapat", "sonlandir", "oldur"];
 /// Without these Windows or the session ends.
 const SYSTEM: &[&str] = &[
-    "system", "registry", "smss", "csrss", "wininit", "winlogon", "services", "lsass", "svchost",
+    "system",
+    "registry",
+    "smss",
+    "csrss",
+    "wininit",
+    "winlogon",
+    "services",
+    "lsass",
+    "svchost",
     "dwm",
+    "explorer",
+    "sihost",
+    "fontdrvhost",
+    "taskhostw",
 ];
 
 static FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -106,14 +118,36 @@ pub fn start(prefs: &Path) {
         Some(prefs.with_file_name("lychnos.json"));
 }
 
-/// What `text` asks of Lychnos, if it asks for that and nothing else.
+/// Sentences that may as well be meant for something else.
+const VAGUE: &[&str] = &["neler calisiyor", "su an neler calisiyor"];
+
+/// What `text` asks of Lychnos; a sentence that may mean something else only where it is installed.
 pub fn wanted(text: &str) -> Option<Wish> {
-    let folded = nyx_intent::fold(text);
-    let words: Vec<&str> = folded
+    let wish = parse(text)?;
+    if VAGUE.contains(&said(text).as_str()) && configured().is_err() {
+        return None;
+    }
+    Some(wish)
+}
+
+fn configured() -> Result<(), String> {
+    let file = FILE.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    installed(&load(file.as_deref())?)
+}
+
+/// `text` folded, without the words that only address Nyx.
+fn said(text: &str) -> String {
+    nyx_intent::fold(text)
         .split_whitespace()
         .filter(|word| !["hey", "nyx", "lutfen"].contains(word))
-        .collect();
-    let said = words.join(" ");
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// What `text` asks of Lychnos, if it asks for that and nothing else.
+fn parse(text: &str) -> Option<Wish> {
+    let said = said(text);
+    let words: Vec<&str> = said.split_whitespace().collect();
     let asked = |query, all: &[&str]| all.contains(&said.as_str()).then_some(Wish::Ask(query));
     asked(
         Query::Overview,
@@ -285,7 +319,19 @@ fn tell(text: &str) -> String {
     } else if let Some(Value::Object(map)) = &value {
         fields(map).take(6).collect::<Vec<_>>().join("\n")
     } else {
-        plain(text)
+        let mut lines: Vec<String> = text
+            .lines()
+            .map(plain)
+            .filter(|line| !line.is_empty())
+            .collect();
+        // The first is taken for the header of a table.
+        let most = MAX_ITEMS + 1;
+        if lines.len() > most {
+            let rest = lines.len() - most;
+            lines.truncate(most);
+            lines.push(format!("… ve {rest} satır daha."));
+        }
+        lines.join("\n")
     };
     match told.char_indices().nth(MAX_TOLD) {
         Some((end, _)) => format!("{}…", &told[..end]),
@@ -403,7 +449,7 @@ fn stem(name: &str) -> String {
 fn find(config: &Config, target: &Target) -> Result<Found, String> {
     let pid = match target {
         Target::Pid(pid) => *pid,
-        Target::Port(port) => pid_on(&server(config, Query::Ports.tool())?, *port)
+        Target::Port(port) => pid_on(&ports(config)?, *port)
             .ok_or_else(|| format!("{port} portunu kullanan tek bir süreç bulamadım."))?,
         Target::Name(name) => {
             let mut named = processes();
@@ -490,6 +536,14 @@ fn exec(config: &Config, args: &[String]) -> Result<(bool, String), String> {
     Ok((status.success(), text))
 }
 
+/// The ports as JSON; the server writes them for a reader only.
+fn ports(config: &Config) -> Result<String, String> {
+    match exec(config, &["--json".to_owned(), "ports".to_owned()])? {
+        (true, out) => Ok(out),
+        (false, said) => Err(format!("Lychnos portları söylemedi: {}", tell(&said))),
+    }
+}
+
 /// The arguments that stop `pid` and the flag that skips the question, as `help`, the output of
 /// `kill --help`, names them; `None` when it does not, as nothing is guessed.
 fn kill_args(config: &Config, help: &str, pid: u32) -> Option<(Vec<String>, String)> {
@@ -503,14 +557,16 @@ fn kill_args(config: &Config, help: &str, pid: u32) -> Option<(Vec<String>, Stri
         .any(|word| word == yes)
         .then_some(())?;
     let kill = "kill".to_owned();
-    let args = if help.contains("--pid <PID") {
+    let args = if help.contains("--pid <PID") || help.contains("--pid [PID") {
         vec![kill, "--pid".to_owned(), pid]
     } else {
         help.lines()
             .any(|line| {
                 line.trim_start().starts_with("Usage:")
                     && line.split_whitespace().any(|w| w == "kill")
-                    && (line.contains("<PID>") || line.contains("<PIDS>"))
+                    && ["<PID>", "<PIDS>", "[PID]", "[PIDS]"]
+                        .iter()
+                        .any(|word| line.contains(word))
             })
             .then_some(())?;
         vec![kill, pid]
@@ -531,12 +587,22 @@ fn sheet_text(found: &Found, plan: &str) -> Option<String> {
     } else {
         &found.exe
     };
-    let mut text = format!("Durdurulacak: {} · PID {}\n{exe}", found.name, found.pid);
-    for line in plan.lines().map(plain).filter(|line| !line.is_empty()) {
-        text.push('\n');
-        text.push_str(&line);
-    }
-    crate::mcp::lay_out(&text)
+    let laid = |exe: &str| {
+        let mut text = format!("Durdurulacak: {} · PID {}\n{exe}", found.name, found.pid);
+        for line in plan.lines().map(plain).filter(|line| !line.is_empty()) {
+            text.push('\n');
+            text.push_str(&line);
+        }
+        crate::mcp::lay_out(&text)
+    };
+    // A long path loses its middle; its drive and file stay, and nothing else is cut.
+    laid(exe).or_else(|| {
+        let letters: Vec<char> = exe.chars().collect();
+        let start = letters.len().checked_sub(40)?.max(3);
+        let head: String = letters[..3].iter().collect();
+        let tail: String = letters[start..].iter().collect();
+        laid(&format!("{head}…{tail}"))
+    })
 }
 
 /// Finds the process and has Lychnos tell what stopping it would do.
@@ -630,12 +696,14 @@ mod tests {
                     if mode == "required" {
                         schema["required"] = json!(["surprise"]);
                     }
-                    json!({"tools": [{"name": "ports", "inputSchema": schema}]})
+                    json!({"tools": [{"name": "list_ports", "inputSchema": schema}]})
                 }
                 Some("tools/call") => {
                     assert_eq!(ask["params"]["arguments"], json!({}));
-                    let ports = json!({"ports": [{"port": 3000, "pid": 4321, "name": "node.exe"}]});
-                    json!({"content": [{"type": "text", "text": ports.to_string()}]})
+                    assert_eq!(ask["params"]["name"], "list_ports");
+                    // Plain text for a reader, as the server writes it; its columns are made up.
+                    let ports = "PORT   PID    NAME\n3000   4321   node.exe\n8080   99     x.exe";
+                    json!({"content": [{"type": "text", "text": ports}]})
                 }
                 _ => continue,
             };
@@ -672,10 +740,8 @@ mod tests {
     #[test]
     fn a_question_is_answered_from_the_tool_of_the_server() {
         let text = query(&fake_config("ok"), Query::Ports).unwrap();
-        assert!(
-            text.contains("3000") && text.contains("4321") && text.contains("node.exe"),
-            "{text}"
-        );
+        assert_eq!(text.lines().count(), 3, "{text}");
+        assert!(text.lines().nth(1).unwrap().contains("node.exe"), "{text}");
     }
 
     #[test]
@@ -683,7 +749,7 @@ mod tests {
         assert!(
             query(&fake_config("ok"), Query::Orphans)
                 .unwrap_err()
-                .contains("orphans")
+                .contains("find_orphans")
         );
         assert!(
             query(&fake_config("required"), Query::Ports)
@@ -726,7 +792,7 @@ mod tests {
             ("3000 portunu kullanan süreci kapat", Wish::Stop(Port(3000))),
             ("node sürecini durdur", Wish::Stop(Name("node".into()))),
         ] {
-            assert_eq!(wanted(said), Some(wish), "{said}");
+            assert_eq!(parse(said), Some(wish), "{said}");
         }
         for said in [
             "",
@@ -738,7 +804,7 @@ mod tests {
             "70000 portundaki süreci durdur",
             "süreç yönetimi nedir",
         ] {
-            assert_eq!(wanted(said), None, "{said}");
+            assert_eq!(parse(said), None, "{said}");
         }
     }
 
@@ -874,6 +940,68 @@ mod tests {
             crate::gate::held();
             crate::voice::typed(said, false).unwrap();
             assert_eq!(crate::gate::held(), ["lychnos"], "{said}");
+        }
+    }
+
+    #[test]
+    fn a_long_plain_answer_keeps_its_first_lines() {
+        let many: Vec<String> = (0..20).map(|n| format!("p{n}\u{1b}")).collect();
+        let text = tell(&many.join("\n"));
+        assert!(text.starts_with("p0\np1"), "{text}");
+        assert!(
+            text.contains("14 satır daha") && !text.contains("p9"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_pid_is_found_in_the_help_of_the_real_shape() {
+        let help = "Usage: lychnos-cli.exe kill [OPTIONS] [PID]\n\nOptions:\n      --yes  Skip";
+        assert_eq!(
+            kill_args(&Config::default(), help, 7),
+            Some((vec!["kill".into(), "7".into()], "--yes".into()))
+        );
+    }
+
+    #[test]
+    fn the_shell_and_its_hosts_are_never_stopped() {
+        for name in [
+            "explorer.exe",
+            "sihost.exe",
+            "fontdrvhost.exe",
+            "taskhostw.exe",
+        ] {
+            let mut system = target(900, 1);
+            system.name = name.into();
+            assert!(protected(&system).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_long_path_is_shortened_to_fit_the_sheet() {
+        let mut long = target(4321, 5);
+        long.exe = format!(
+            r"C:\Users\biri\{}\node.exe",
+            r"cok-uzun-bir-klasor\".repeat(12)
+        );
+        let text = sheet_text(&long, "Plan: kill 4321\nTree: 2 children\nMemory: 80 MB").unwrap();
+        let joined = text.replace('\n', "");
+        for part in ["4321", r"C:\", "…", r"\node.exe", "Memory: 80 MB"] {
+            assert!(joined.contains(part), "{part}: {text}");
+        }
+    }
+
+    #[test]
+    fn without_lychnos_only_a_sentence_that_surely_means_it_is_taken() {
+        for said in ["neler çalışıyor", "şu an neler çalışıyor"] {
+            assert!(wanted(said).is_none(), "{said}");
+        }
+        for said in [
+            "hangi portlar kullanımda",
+            "node sürecini durdur",
+            "çalışan süreçler neler",
+        ] {
+            assert!(wanted(said).is_some(), "{said}");
         }
     }
 }

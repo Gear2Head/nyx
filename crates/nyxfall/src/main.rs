@@ -7,6 +7,7 @@
 //! nyxfall.exe --unload          (ya da: nyxfall.exe kapan)
 //! nyxfall.exe --nyx [--owner PID]   (Nyx'ın alt süreci; bkz. nyx.rs)
 //! nyxfall.exe --dictate [--owner PID]   (Nyx yazdırır; bkz. dictate.rs)
+//! nyxfall.exe --select [--owner PID]    (Nyx seçili metni sorar; bkz. select.rs)
 //! nyxfall.exe --bench [model...]
 //! nyxfall.exe --download [model]
 //! ```
@@ -22,6 +23,7 @@ mod nyx;
 mod overlay;
 mod run;
 mod screen;
+mod select;
 mod server;
 mod settle;
 mod token;
@@ -73,6 +75,7 @@ fn cli(args: &[String]) -> Result<bool, String> {
         }
         // How it went is in its line; Nyx reads only that.
         ["--dictate"] => Ok(dictate::serve(owner)),
+        ["--select"] => Ok(select::serve(owner)),
         ["--serve"] => {
             daemon::serve(model.as_deref().unwrap_or(server::DEFAULT))?;
             Ok(true)

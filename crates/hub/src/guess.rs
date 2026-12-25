@@ -520,7 +520,7 @@ pub(crate) fn forbidden(text: &str, action: &Action) -> bool {
 }
 
 /// Whether a word of `text` forbids: "sakın", "açma". A "hayır" or "değil" may only correct, and
-/// "sakin", "çalma listesi" and a title `action` holds ("Gitme") name things.
+/// "sakin", "çalma listesi", "arama yap" and a title `action` holds ("Gitme") name things.
 fn forbids(text: &str, action: &Action) -> bool {
     let title = match action {
         Action::Search(_, title) | Action::Playlist(title) => nyx_intent::fold(title),
@@ -531,9 +531,12 @@ fn forbids(text: &str, action: &Action) -> bool {
         .map(|word| (word, nyx_intent::fold(word)))
         .collect();
     words.iter().enumerate().any(|(at, (word, folded))| {
-        let list = words
-            .get(at + 1)
-            .is_some_and(|(_, next)| next.starts_with("list"));
+        // "Arama yap", "dinleme listemi"; a comma after it ends what it could name.
+        let noun = (folded.ends_with("ma") || folded.ends_with("me"))
+            && !word.ends_with([',', '.', ';', '!'])
+            && words
+                .get(at + 1)
+                .is_some_and(|(next, _)| nyx_intent::names_with(&nyx_intent::key(next)));
         if ["istemiyorum", "istemiyoruz", "istemem"].contains(&folded.as_str()) {
             return true;
         }
@@ -550,7 +553,7 @@ fn forbids(text: &str, action: &Action) -> bool {
             // The table's own "istiyorum" looks cut short.
             || ["hayir", "degil", "istiyorum"].contains(&folded.as_str())
             || folded == "sakin" && word.to_lowercase().contains("sakin")
-            || folded == "calma" && list
+            || noun
             || title.split(' ').any(|part| part == folded);
         !names && TABLE.forbids(word)
     })
@@ -766,6 +769,28 @@ mod tests {
 
     fn mine() -> BTreeMap<String, String> {
         site::default_aliases()
+    }
+
+    #[test]
+    fn a_noun_before_a_list_or_yap_is_no_dont() {
+        for text in [
+            "YouTube'da kedi videosu için arama yap",
+            "oynatma listemden rock aç",
+            "dinleme listemi aç",
+            "çalma listemi aç",
+        ] {
+            assert!(!forbidden(text, &Action::Power(true)), "{text}");
+        }
+        for text in [
+            "açma",
+            "sakın açma",
+            "ledleri açmamanı istiyorum",
+            "ışığı açma, yap dediğimi",
+            "sakın yap",
+            "listeyi açma",
+        ] {
+            assert!(forbidden(text, &Action::Power(true)), "{text}");
+        }
     }
 
     #[test]

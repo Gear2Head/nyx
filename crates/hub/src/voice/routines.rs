@@ -14,6 +14,30 @@ const MAX_COMMANDS: usize = 200;
 pub(crate) const MAX_ACTIONS: usize = 6;
 /// A phrase of one word shorter than this is said by accident too easily.
 const MIN_WORD: usize = 4;
+/// Longer ones that are said in passing all the time; no phrase is made of these alone.
+const COMMON: &[&str] = &[
+    "acaba", "artik", "bana", "belki", "bence", "boyle", "bunu", "burada", "cunku", "daha",
+    "efendim", "falan", "galiba", "gibi", "hadi", "haydi", "iste", "lutfen", "nasil", "neden",
+    "nerede", "orada", "oyle", "peki", "sana", "simdi", "sonra", "sunu", "yani",
+];
+/// Whole answers in passing, which are said to her and to others all the time.
+const PASSING: &[&str] = &[
+    "anladim",
+    "anlamadim",
+    "biliyorum",
+    "bilmem",
+    "bilmiyorum",
+    "bos ver",
+    "bosver",
+    "fark etmez",
+    "istemem",
+    "isterim",
+    "istiyorum",
+    "kalsin",
+    "olmaz",
+    "olsun",
+    "rica ederim",
+];
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Routine {
@@ -93,10 +117,20 @@ pub fn add(routines: &mut Vec<Routine>, phrase: &str, commands: &str) -> Result<
     if nyx_intent::fold(phrase).split(' ').next() == Some("kubra") {
         return Err("Kübra'nın adıyla başlayan bir söz rutin olamaz.".into());
     }
+    let folded = nyx_intent::fold(phrase);
+    if folded.split(' ').all(|word| ["hey", "nyx"].contains(&word)) {
+        return Err("Benim adım rutin olamaz.".into());
+    }
+    if passing(phrase) {
+        return Err(format!(
+            "«{phrase}» konuşurken çok geçer, yanlışlıkla çalışır. Başka bir söz seç."
+        ));
+    }
     if routines.iter().any(|r| same(&r.phrase, phrase)) {
         return Err(format!("«{phrase}» için bir rutin zaten var."));
     }
     if orders(phrase)
+        || small::asks(phrase)
         || crate::watch::parse(phrase).is_some()
         || crate::check::parse(phrase).is_some()
         || agenda::parse(phrase).is_some_and(|wish| wish.sure())
@@ -149,8 +183,21 @@ pub(super) fn breaks(c: char) -> bool {
 }
 
 /// The same words, whatever their case and punctuation, as [`commands_log::learned`] has it.
-fn same(a: &str, b: &str) -> bool {
+pub(super) fn same(a: &str, b: &str) -> bool {
     nyx_intent::normalize(a) == nyx_intent::normalize(b)
+}
+
+/// Whether `text` is said in passing all the time: common words, thanks, "bilmiyorum", or what goes
+/// on after a command ("biraz daha", "bir saniye").
+fn passing(text: &str) -> bool {
+    let folded = nyx_intent::fold(text);
+    let mut words = folded.split(' ').filter(|word| *word != "nyx").peekable();
+    let said = words.clone().collect::<Vec<_>>().join(" ");
+    words.peek().is_some() && words.all(|word| COMMON.contains(&word))
+        || PASSING.contains(&said.as_str())
+        || (nyx_talk::ends(text) && nyx_talk::closes(text).is_none())
+        || more::says(text)
+        || pause::only(text)
 }
 
 /// Whether `text` stops her, answers a yes or no, tells her to be quiet, or takes back or corrects
@@ -217,6 +264,7 @@ pub(crate) fn step(piece: &str) -> Result<(Action, String), String> {
         || crate::check::parse(piece).is_some()
         || crate::extras::taken(piece)
         || agenda::parse(piece).is_some_and(|wish| wish.sure() || !does(piece))
+        || errands(piece)
     {
         return no("bu komut rutinde çalışmaz.");
     }
@@ -555,6 +603,21 @@ pub(crate) mod tests {
             ("hayır, mavi yap", good, "durdurma"),
             ("yok, kapatma", good, "durdurma"),
             ("Kübra geldim", good, "Kübra"),
+            ("hey Nyx", good, "Benim adım"),
+            ("peki", good, "çok geçer"),
+            ("bunu geri al", good, "durdurma"),
+            ("bilmiyorum", good, "çok geçer"),
+            ("Sağ ol!", good, "çok geçer"),
+            ("çok teşekkür ederim", good, "çok geçer"),
+            ("istemem", good, "çok geçer"),
+            ("kalsın", good, "çok geçer"),
+            ("fark etmez", good, "çok geçer"),
+            ("biraz daha", good, "çok geçer"),
+            ("bir saniye", good, "çok geçer"),
+            ("ne dedin", good, "zaten bir komut"),
+            ("ne kadar kaldı", good, "zaten bir komut"),
+            ("yardım", good, "zaten bir komut"),
+            ("şimdi nasıl", good, "çok geçer"),
             ("Çıkıyorum!", good, "zaten var"),
             ("ışığı aç", good, "zaten bir komut"),
             ("saat kaç", good, "zaten bir komut"),

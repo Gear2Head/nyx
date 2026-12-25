@@ -16,6 +16,7 @@ pub mod minecraft;
 mod ocr;
 mod process;
 pub mod reactor;
+pub mod running;
 mod screen;
 pub mod valorant;
 pub mod vision;

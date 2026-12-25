@@ -1,0 +1,186 @@
+import { Theme, Body, Note, Title } from "theme.slint";
+import { Btn, Toggle } from "controls.slint";
+
+// Who may speak to Nyx: the settings, the question for a code and the recorded attempts.
+export global Identity {
+    in property <bool> on;
+    in property <bool> guests;
+    in property <bool> has-code;
+    in property <bool> has-voice;
+    in property <bool> has-face;
+    in property <bool> models-ready;
+    in property <string> models-label: "Modelleri indir";
+    in property <string> status;
+    in property <bool> busy;
+    callback set-on(bool);
+    callback set-guests(bool);
+    // The typed code opens the guarded actions for a while.
+    callback unlock(string);
+    callback set-code(string);
+    callback download();
+    callback enroll-voice();
+    callback enroll-face();
+    callback show-attempts();
+    callback reset();
+}
+
+// A typed line; a code is masked.
+component Entry inherits Rectangle {
+    in property <string> label;
+    in property <bool> secret;
+    in-out property <string> text <=> input.text;
+    callback accepted();
+    public function take-focus() { input.focus(); }
+    height: Theme.control;
+    min-width: 240px;
+    accessible-role: text-input;
+    accessible-label: root.label;
+    border-radius: Theme.radius;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Theme.text : Theme.edge;
+    background: Theme.window;
+    clip: true;
+    Body {
+        x: 10px;
+        width: parent.width - 20px;
+        height: 100%;
+        text: root.label;
+        color: Theme.quiet;
+        visible: input.text == "";
+    }
+    input := TextInput {
+        accessible-role: none;
+        x: 10px;
+        width: parent.width - 20px;
+        height: 100%;
+        vertical-alignment: center;
+        color: Theme.text;
+        font-size: Theme.body-size;
+        single-line: true;
+        input-type: root.secret ? InputType.password : InputType.text;
+        accepted => { root.accepted(); }
+    }
+}
+
+export component IdentitySection inherits VerticalLayout {
+    property <bool> sure;
+    spacing: 8px;
+    Title { text: "Sahibimi tanı"; }
+    Note { text: "\"Hey Nyx\" deyince sesinden (ve istersen yüzünden) seni tanır. Tanımadığı biri için ad ve kod ister, en çok 30 sn görüntü kaydeder. Kayıtlar yalnız bu bilgisayarda, şifreli durur ve 7 gün sonra silinir. Ses ya da yüz hiçbir riskli işlemi onaylamaz."; }
+    HorizontalLayout {
+        Toggle { text: "Açık"; checked: Identity.on; toggled(on) => { Identity.set-on(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    HorizontalLayout {
+        Toggle { text: "Misafir modu"; checked: Identity.guests; toggled(on) => { Identity.set-guests(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "Misafir yalnız ışık, müzik, ses, saat ve hava durumu isteyebilir; kayıt alınmaz."; }
+    HorizontalLayout {
+        spacing: 8px;
+        code := Entry {
+            label: "Gizli kod";
+            secret: true;
+            accepted => { Identity.unlock(self.text); self.text = ""; }
+        }
+        Btn { text: "Kodu gir"; enabled: Identity.has-code; clicked => { Identity.unlock(code.text); code.text = ""; } }
+        Btn { text: Identity.has-code ? "Kodu değiştir" : "Kodu belirle"; clicked => { Identity.set-code(code.text); code.text = ""; } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        if !Identity.models-ready: Btn { text: Identity.models-label; enabled: !Identity.busy; clicked => { Identity.download(); } }
+        Btn { text: Identity.has-voice ? "Sesimi yeniden kaydet" : "Sesimi kaydet"; enabled: Identity.models-ready && !Identity.busy; clicked => { Identity.enroll-voice(); } }
+        Btn { text: Identity.has-face ? "Yüzümü yeniden kaydet" : "Yüzümü kaydet"; enabled: Identity.models-ready && !Identity.busy; clicked => { Identity.enroll-face(); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "Modeller: WeSpeaker CAM++ (ses, CC BY 4.0), YuNet (yüz bulma, MIT), SFace (yüz tanıma, Apache 2.0)."; }
+    HorizontalLayout {
+        spacing: 8px;
+        Btn { text: "Kayıtlı denemeler"; clicked => { Identity.show-attempts(); } }
+        Btn {
+            text: root.sure ? "Emin misin? Hepsi silinir" : "Her şeyi sıfırla";
+            clicked => {
+                if (root.sure) { Identity.reset(); }
+                root.sure = !root.sure;
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Identity.status != "": Body { text: Identity.status; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+}
+
+export struct AttemptRow {
+    when: string,
+    name: string,
+}
+
+export component IdentityWindow inherits Window {
+    // 0 the code, 1 name and code, 2 the attempts.
+    in property <int> mode;
+    in property <string> line;
+    in property <bool> recording;
+    in property <[AttemptRow]> rows;
+    in property <image> picture;
+    in property <bool> playing;
+    // The attempts wait for the code.
+    in property <bool> locked;
+    callback submit(string, string);
+    callback play(int);
+    callback remove(int);
+    title: "Nyx kimlik";
+    always-on-top: true;
+    preferred-width: 440px;
+    preferred-height: root.mode == 2 ? 620px : 240px;
+    background: Theme.window;
+    default-font-family: "Segoe UI Variable";
+    default-font-size: Theme.body-size;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        alignment: start;
+        if root.recording: HorizontalLayout {
+            spacing: 8px;
+            accessible-role: text;
+            accessible-label: "Kayıt yapılıyor";
+            VerticalLayout {
+                alignment: center;
+                Rectangle { width: 12px; height: 12px; border-radius: 6px; background: #E5484D; }
+            }
+            Body { text: "KAYIT YAPILIYOR"; color: #E5484D; font-weight: 600; }
+        }
+        Body { text: root.line; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+        if root.mode == 1: Entry { label: "Adın"; text <=> root.typed-name; }
+        secret := Entry {
+            visible: root.mode != 2 || root.locked;
+            label: "Gizli kod";
+            secret: true;
+            accepted => { root.send(); }
+        }
+        HorizontalLayout {
+            alignment: end;
+            visible: root.mode != 2 || root.locked;
+            Btn { text: "Gönder"; primary: true; clicked => { root.send(); } }
+        }
+        if root.mode == 2 && root.playing: Image {
+            height: 300px;
+            source: root.picture;
+            image-fit: contain;
+        }
+        if root.mode == 2: VerticalLayout {
+            spacing: 6px;
+            for row[i] in root.rows: HorizontalLayout {
+                spacing: 8px;
+                Body { text: row.when + "  " + row.name; horizontal-stretch: 1; min-width: 0px; overflow: elide; }
+                Btn { text: "İzle"; clicked => { root.play(i); } }
+                Btn { text: "Sil"; clicked => { root.remove(i); } }
+            }
+        }
+    }
+    in-out property <string> typed-name;
+    function send() {
+        root.submit(root.typed-name, secret.text);
+        secret.text = "";
+    }
+}

@@ -239,7 +239,7 @@ fn noted(ticket: u64, running: usize) {
 }
 
 /// Whether `text` changes something that is no command of the table: a note, a reminder, the
-/// to-do list, the warnings.
+/// to-do list, the warnings, a program's volume, a routine, what is copied from a selection.
 fn changes(text: &str) -> bool {
     use crate::{agenda, memory, watch};
     !matches!(memory::parse(text), None | Some(memory::Command::Status))
@@ -248,6 +248,13 @@ fn changes(text: &str) -> bool {
             Some(watch::Said::Alerts(_) | watch::Said::Greet(_))
         )
         || crate::saves::asked(text)
+        || crate::loud::asked(text)
+        || matches!(
+            crate::lychnos::wanted(text),
+            Some(crate::lychnos::Wish::Stop(_))
+        )
+        || crate::voice::teach::changes(text)
+        || nyx_talk::selected::wish(text).is_some_and(|wish| wish.copy)
         || agenda::parse(text)
             .is_some_and(|wish| wish.sure() && !matches!(wish, agenda::Wish::List(_)))
 }
@@ -1369,6 +1376,13 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_stopped_process_is_what_geri_al_would_meet_not_an_older_light() {
+        assert!(changes("4321 numaralı süreci durdur"));
+        assert!(changes("node sürecini durdur"));
+        assert!(!changes("hangi portlar kullanımda"));
+    }
+
+    #[test]
     fn a_wrong_colour_is_corrected_and_taken_back_to_the_one_before_it() {
         let _lit = Lit::new("done");
         for said in [say as fn(&str) -> String, type_in] {
@@ -1478,6 +1492,9 @@ pub(crate) mod tests {
                 "Wi-Fi ve Bluetooth'u geri alamam, açıkça söyle.",
             ),
             ("listeme süt ekle", OTHER),
+            ("Discord'u kıs", OTHER),
+            ("seçileni çevir ve kopyala", OTHER),
+            ("bundan sonra sinema deyince ışığı kıs", OTHER),
             ("hatırla: anahtar çekmecede", OTHER),
         ] {
             say(text);

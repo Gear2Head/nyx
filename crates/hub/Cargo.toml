@@ -21,6 +21,7 @@ nyx-activity = { path = "../activity" }
 nyx-agent = { version = "0.1.0", path = "../agent" }
 nyx-bridge = { version = "0.1.0", path = "../bridge" }
 nyx-http = { version = "0.1.0", path = "../http" }
+nyx-identity = { version = "0.1.0", path = "../identity" }
 nyx-intent = { version = "0.1.0", path = "../intent" }
 nyx-kubra = { version = "0.1.0", path = "../kubra" }
 nyx-light = { path = "../light" }

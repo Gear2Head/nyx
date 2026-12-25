@@ -51,8 +51,28 @@ pub fn ask(program: &str, args: &[String], tool: &str, limits: Limits) -> Result
     let result = link
         .request("tools/call", params, left, &never)
         .map_err(server::why)?;
-    match server::answer(&result, &secrets, MAX_TEXT) {
-        Some(answer) => answer,
-        None => Err("sunucunun yanıtı anlaşılamadı".to_owned()),
+    // Line by line, so a table stays one: `answer` flattens what it is given.
+    let lines: Vec<String> = result["content"]
+        .as_array()
+        .ok_or_else(|| "sunucunun yanıtı anlaşılamadı".to_owned())?
+        .iter()
+        .filter_map(|item| item["text"].as_str())
+        .flat_map(str::lines)
+        .map(crate::text::line)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let mut said = lines.join("\n");
+    if let Some((end, _)) = said.char_indices().nth(MAX_TEXT) {
+        said.truncate(end);
+    }
+    if said.is_empty() && result["structuredContent"].is_object() {
+        said = result["structuredContent"].to_string();
+    }
+    if result["isError"] == true {
+        Err(said)
+    } else if said.is_empty() {
+        Ok("Boş yanıt.".to_owned())
+    } else {
+        Ok(said)
     }
 }

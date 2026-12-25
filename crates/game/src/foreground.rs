@@ -82,7 +82,7 @@ const NOT_GAMES: &[&str] = &[
     "photos.exe",
 ];
 
-const NOT_GAME_CLASSES: &[&str] = &[
+pub(crate) const NOT_GAME_CLASSES: &[&str] = &[
     "Progman",
     "WorkerW",
     "Shell_TrayWnd",
@@ -186,7 +186,7 @@ pub(crate) fn describe(hwnd: HWND) -> Option<Window> {
     }
 }
 
-fn text(buf: &[u16], len: i32) -> String {
+pub(crate) fn text(buf: &[u16], len: i32) -> String {
     String::from_utf16_lossy(&buf[..(len.max(0) as usize).min(buf.len())])
 }
 
