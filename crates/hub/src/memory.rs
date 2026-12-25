@@ -150,7 +150,12 @@ fn answer(store: &mut Option<Memory>, command: Command) -> Result<String, String
                 .collect()
         }),
     };
-    done.map_err(|e| match e {
+    done.map_err(why)
+}
+
+/// Why something was not done, as Nyx says it.
+fn why(error: Error) -> String {
+    match error {
         Error::Empty => "Neyi hatırlayayım?".into(),
         Error::TooLong => "Bu çok uzun, kısaltıp söyle.".into(),
         Error::Secret => "Şifre ya da anahtar gibi şeyleri saklamam.".into(),
@@ -161,7 +166,7 @@ fn answer(store: &mut Option<Memory>, command: Command) -> Result<String, String
             format!("Hangisi, emin olamadım: {found}. Bir şey silmedim, daha açık söyle.")
         }
         Error::Folder(_) | Error::Db(_) => "Kaydedemedim.".into(),
-    })
+    }
 }
 
 /// A fact as it is named aloud.
@@ -188,7 +193,7 @@ pub fn busy() -> bool {
 }
 
 /// Keeps what the welcome learned, after the user confirmed it, and hands `done`, on the main
-/// thread, whether all of it is kept.
+/// thread, whether it is kept: all of it or nothing.
 pub fn keep_all(
     facts: Vec<(Kind, String)>,
     done: impl FnOnce(Result<(), String>) + Send + 'static,
@@ -200,10 +205,7 @@ pub fn keep_all(
         return done(Err(BUSY.into()));
     }
     queue(Box::new(move |store| {
-        let kept = facts
-            .iter()
-            .try_for_each(|(kind, text)| with(store, |m| m.remember(*kind, text)).map(drop));
-        let kept = kept.map_err(|e| format!("Kaydedemedim: {e}"));
+        let kept = with(store, |m| m.remember_all(&facts)).map_err(why);
         deliver(move || done(kept));
     }));
 }

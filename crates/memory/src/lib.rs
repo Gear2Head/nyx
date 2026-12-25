@@ -226,50 +226,22 @@ impl Memory {
     /// fact on the same subject (see [`subject`]) marks the old ones superseded: they stay, but
     /// are not recalled.
     pub fn remember(&self, kind: Kind, text: &str) -> Result<i64, Error> {
-        let text = clean(text)?;
-        if text.chars().count() > MAX_TEXT {
-            return Err(Error::TooLong);
-        }
-        let now = now();
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let same: Option<i64> = tx
-            .query_row(
-                "SELECT id FROM facts WHERE kind = ?1 AND text = ?2 AND superseded_by IS NULL",
-                params![kind.name(), text],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(id) = same {
-            tx.execute(
-                "UPDATE facts SET updated = ?1 WHERE id = ?2",
-                params![now, id],
-            )?;
-            tx.commit()?;
-            return Ok(id);
-        }
-        let mut total: i64 = tx.query_row("SELECT count(*) FROM facts", [], |row| row.get(0))?;
-        if total >= n(MAX_FACTS) {
-            // Replaced facts are never recalled; they go before the memory is called full.
-            tx.execute("DELETE FROM facts WHERE superseded_by IS NOT NULL", [])?;
-            total = tx.query_row("SELECT count(*) FROM facts", [], |row| row.get(0))?;
-        }
-        if total >= n(MAX_FACTS) {
-            return Err(Error::Full);
-        }
-        let subject = subject(kind, &text);
-        tx.execute(
-            "INSERT INTO facts(kind, text, subject, created, updated) VALUES (?1, ?2, ?3, ?4, ?4)",
-            params![kind.name(), text, subject, now],
-        )?;
-        let id = tx.last_insert_rowid();
-        tx.execute(
-            "UPDATE facts SET superseded_by = ?1 \
-             WHERE kind = ?2 AND subject = ?3 AND id <> ?1",
-            params![id, kind.name(), subject],
-        )?;
+        let id = keep(&tx, kind, text)?;
         tx.commit()?;
         Ok(id)
+    }
+
+    /// [`Memory::remember`] for several facts: all of them are kept, or none.
+    pub fn remember_all(&self, facts: &[(Kind, String)]) -> Result<(), Error> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        for (kind, text) in facts {
+            keep(&tx, *kind, text)?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Deletes the fact `target` names, with the older ones it replaced, and returns its text;
@@ -434,6 +406,50 @@ impl Memory {
         )?;
         Ok((items, usize::try_from(total).unwrap_or(usize::MAX)))
     }
+}
+
+/// Keeps one fact for [`Memory::remember`]; the caller commits.
+fn keep(tx: &Connection, kind: Kind, text: &str) -> Result<i64, Error> {
+    let text = clean(text)?;
+    if text.chars().count() > MAX_TEXT {
+        return Err(Error::TooLong);
+    }
+    let now = now();
+    let same: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM facts WHERE kind = ?1 AND text = ?2 AND superseded_by IS NULL",
+            params![kind.name(), text],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(id) = same {
+        tx.execute(
+            "UPDATE facts SET updated = ?1 WHERE id = ?2",
+            params![now, id],
+        )?;
+        return Ok(id);
+    }
+    let mut total: i64 = tx.query_row("SELECT count(*) FROM facts", [], |row| row.get(0))?;
+    if total >= n(MAX_FACTS) {
+        // Replaced facts are never recalled; they go before the memory is called full.
+        tx.execute("DELETE FROM facts WHERE superseded_by IS NOT NULL", [])?;
+        total = tx.query_row("SELECT count(*) FROM facts", [], |row| row.get(0))?;
+    }
+    if total >= n(MAX_FACTS) {
+        return Err(Error::Full);
+    }
+    let subject = subject(kind, &text);
+    tx.execute(
+        "INSERT INTO facts(kind, text, subject, created, updated) VALUES (?1, ?2, ?3, ?4, ?4)",
+        params![kind.name(), text, subject, now],
+    )?;
+    let id = tx.last_insert_rowid();
+    tx.execute(
+        "UPDATE facts SET superseded_by = ?1 \
+         WHERE kind = ?2 AND subject = ?3 AND id <> ?1",
+        params![id, kind.name(), subject],
+    )?;
+    Ok(id)
 }
 
 fn pair(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, String)> {
@@ -889,6 +905,20 @@ mod tests {
         );
         memory.forget(Target::Query("Adım Ali")).unwrap();
         assert!(memory.headed(&["Adım"]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn several_facts_are_kept_together_or_not_at_all() {
+        let memory = Memory::open_in_memory().unwrap();
+        memory.remember(Kind::Fact, "Adım: Ali").unwrap();
+        let secret = [
+            (Kind::Fact, "Adım: Ayşe".to_owned()),
+            (Kind::Rule, "Her zaman isteğim: şifrem kedi1234".to_owned()),
+        ];
+        assert!(matches!(memory.remember_all(&secret), Err(Error::Secret)));
+        assert_eq!(memory.headed(&["Adım"]).unwrap(), ["Adım: Ali"]);
+        memory.remember_all(&secret[..1]).unwrap();
+        assert_eq!(memory.headed(&["Adım"]).unwrap(), ["Adım: Ayşe"]);
     }
 
     #[test]
