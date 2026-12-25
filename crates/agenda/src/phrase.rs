@@ -1398,14 +1398,19 @@ impl<'a> Parser<'a> {
             let (mut end, mut last, mut minutes) = (at + num.len, num.case, 0);
             let (mut half, mut colon, mut dot) = (false, false, false);
             // "16-17 arası" is two hours, "8-30 arası" is one with its minutes.
-            let range = last == Case::Bare
-                && num.value <= 24
-                && self.number(end).is_some_and(|m| {
-                    let hours = m.value <= 24 && m.case == Case::Bare && self.dashed(end);
-                    hours && self.w(end + m.len).starts_with("aras")
-                });
-            if range && !saat {
-                if part || self.taken(i.wrapping_sub(1)) {
+            let second = self.number(end).filter(|m| {
+                let hours = m.value <= 24 && m.case == Case::Bare && self.dashed(end);
+                last == Case::Bare
+                    && num.value <= 24
+                    && hours
+                    && self.w(end + m.len).starts_with("aras")
+            });
+            let range = second.is_some();
+            if let Some(m) = second
+                && !saat
+            {
+                // "toplantımı 16-17 arası hatırlat": only the asking follows it.
+                if part || self.taken(i.wrapping_sub(1)) || self.ends(end + m.len + 1) {
                     ranged = ranged.or(Some((i, num.value, self.w(at).starts_with('0'))));
                 }
                 continue;
@@ -2741,6 +2746,7 @@ mod tests {
     fn what_may_be_another_time_is_asked_about() {
         for (text, hour) in [
             ("yarın 16-17 arası toplantıyı hatırlat", 16),
+            ("yarın toplantımı 16-17 arası hatırlat", 16),
             ("yarın 16 - 17 arası toplantıyı hatırlat", 16),
             ("yarın 16\u{2014}17 arası toplantıyı hatırlat", 16),
             ("her akşam 20-30 arası sayfa oku", 19),
