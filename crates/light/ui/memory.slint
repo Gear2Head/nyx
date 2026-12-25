@@ -105,21 +105,17 @@ export component MemoryPage inherits Page {
                     }
                 }
             }
-            if entry.editing: form := HorizontalLayout {
-                // Kept when the field is left for a button, which alone or Enter saves it.
-                property <string> written: row.text;
+            if entry.editing: HorizontalLayout {
                 spacing: 8px;
                 field := Field {
                     label: "Kaydın yeni hali";
-                    value: form.written;
+                    value: row.text;
+                    waits: true;
                     field-width: 320px;
                     horizontal-stretch: 1;
                     init => { self.start(); }
                     // The editor closes once it is kept; a refusal leaves it open.
-                    accepted(text) => {
-                        form.written = text;
-                        if (self.writing) { Memories.keep(row.key, row.text, text); }
-                    }
+                    accepted(text) => { Memories.keep(row.key, row.text, text); }
                 }
                 Btn { text: "Kaydet"; label: "Kaydın yeni halini kaydet"; clicked => { Memories.keep(row.key, row.text, field.draft); } }
                 Btn { plain: true; text: "Vazgeç"; label: "Düzeltmeden çık"; clicked => { Memories.edit = ""; Memories.load(); } }

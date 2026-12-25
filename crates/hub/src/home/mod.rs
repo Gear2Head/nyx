@@ -295,8 +295,12 @@ fn in_sight(window: &AppWindow) -> bool {
 
 // --- The talk ---------------------------------------------------------------------------
 
-/// What was heard or typed.
+/// What was heard or typed. The welcome has a page of its own, and what is said there is not kept
+/// before its card is agreed to.
 pub fn said(text: &str) {
+    if voice::welcome::active() {
+        return;
+    }
     TOLD.with_borrow_mut(|told| told.said(text, now(), clock::hhmm(clock::now())));
     with_window(|window, _| window.global::<Home>().set_topic(-1));
     changed();
@@ -304,7 +308,9 @@ pub fn said(text: &str) {
 
 /// What Nyx does and says.
 pub fn voice(state: NyxState, line: &str) {
-    TOLD.with_borrow_mut(|told| told.voice(state, line));
+    if !voice::welcome::active() {
+        TOLD.with_borrow_mut(|told| told.voice(state, line));
+    }
     NYX.set((state, line.to_owned()));
     show_nyx();
     changed();
@@ -549,6 +555,12 @@ fn paint() {
         }
         shown.washed.replace(wanted);
     });
+}
+
+/// The sentences the talk holds.
+#[cfg(test)]
+pub fn told() -> Vec<String> {
+    TOLD.with_borrow(|told| told.all.iter().map(|t| t.said.clone()).collect())
 }
 
 #[cfg(test)]

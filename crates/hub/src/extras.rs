@@ -28,6 +28,11 @@ pub fn taken(text: &str) -> bool {
     parse(text).is_some()
 }
 
+/// Whether `text` holds a network's password, which goes on to no model.
+pub fn password(text: &str) -> bool {
+    parse(text) == Some(Command::WifiPassword)
+}
+
 /// Does what `text` asks, or starts it on a thread when Windows may block; `None` when it is none
 /// of these.
 pub fn heard(text: &str, ticket: u64) -> Option<Outcome> {

@@ -152,7 +152,7 @@ fn row(entry: Entry, now: u64) -> MemoryRow {
                 Kind::Date => "tarih",
                 _ => "bilgi",
             };
-            ('f', format!("“Hatırla” dedin · {kind}"))
+            ('f', format!("Sen kaydettin · {kind}"))
         }
         Origin::Said(Role::User) => ('e', "Konuşmadan · sen söyledin".to_owned()),
         Origin::Said(_) => ('e', "Konuşmadan · Nyx söyledi".to_owned()),
@@ -225,7 +225,7 @@ fn refusal(why: Error) -> String {
     match why {
         Error::Empty => "Boş bırakılamaz; istemiyorsan sil.".into(),
         Error::TooLong => "Bu çok uzun, kısaltıp kaydet.".into(),
-        why => super::reason(why),
+        other => super::why(other),
     }
 }
 
@@ -246,7 +246,7 @@ mod tests {
     #[test]
     fn a_row_tells_where_it_came_from_and_names_its_entry() {
         let told = row(entry(Origin::Told(Kind::Preference)), 100);
-        assert_eq!(told.detail, "“Hatırla” dedin · tercih · 1 dk önce");
+        assert_eq!(told.detail, "Sen kaydettin · tercih · 1 dk önce");
         assert!(told.pinned && !told.talk);
         let found = picked(&told.key, &told.text).unwrap();
         assert_eq!((found.id, found.talk), (12, false));

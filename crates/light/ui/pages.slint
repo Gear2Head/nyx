@@ -7,6 +7,7 @@ import { KubraPage } from "kubra.slint";
 import { UsagePage } from "usage.slint";
 import { MemoryPage } from "memory.slint";
 import { PrivacyPage } from "privacy.slint";
+import { Welcome } from "welcome.slint";
 
 export component Empty inherits Page {
     in property <string> title;
@@ -806,6 +807,12 @@ export component SettingsPage inherits Page {
         Rectangle { horizontal-stretch: 1; }
     }
     Note { text: "Pencere açılmadan bildirim alanında başlar."; }
+    HorizontalLayout {
+        padding-top: 12px;
+        Btn { text: "Karşılamayı yeniden aç"; label: "Tanışma sohbetini yeniden başlat"; clicked => { Welcome.start(); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "Nyx kendini tanıtır; adını, hobilerini ve rutinlerini sorar."; }
     if Hub.autostart-note != "": Body { text: Hub.autostart-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     HorizontalLayout {
         padding-top: 12px;

@@ -977,4 +977,11 @@ mod tests {
         remove(&dir).expect("clearing twice is fine");
         fs::remove_dir_all(&dir).expect("cleanup");
     }
+
+    #[test]
+    fn a_key_is_no_correction() {
+        assert!(correction("ışığı aç", "lambayı aç").is_some());
+        let key = format!("şunu yaz (ghp_{})", "a1B2".repeat(9));
+        assert_eq!(correction("ışığı aç", &key), None);
+    }
 }

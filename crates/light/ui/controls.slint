@@ -286,10 +286,10 @@ export component Field {
     // Shown and told as dots only.
     in property <bool> secret;
     in property <bool> enabled: true;
+    // Only Enter reports the text: left half typed, it waits for its button.
+    in property <bool> waits;
     // Also reports while typing, for fields that a button reads.
     in-out property <string> draft: "";
-    // False once `accepted` comes from leaving the field, not from Enter.
-    out property <bool> writing: input.has-focus;
     callback accepted(string);
     callback edited(string);
 
@@ -357,7 +357,7 @@ export component Field {
                     FocusTrail.y = root.absolute-position.y;
                     FocusTrail.height = root.height;
                     FocusTrail.moves += 1;
-                } else {
+                } else if (!root.waits) {
                     root.take();
                     if (root.value != "") { self.text = root.value; }
                 }

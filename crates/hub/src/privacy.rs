@@ -52,7 +52,7 @@ const OUT: &[Out] = &[
         name: "Bulut yardımı",
         what: "Söylediğin veya yazdığın cümle, son konuşma, komutların ve araçların adları; hafıza açıksa ilgili birkaç kayıt. Çok adımlı görevde ayrıca bakılan sistem durumu, çalan şarkı, bulunan dosya yolları ve onay verirsen araç yanıtları. Kübra'ya söylediğin de gider. Ses gitmez; cümlende söylediğin her şey gider.",
         to: "Seçtiğin araçla Google (Agy) veya Anthropic (Claude)",
-        when: "Açıkken, bilgisayardaki modelin yetmediği cümlelerde.",
+        when: "Açıkken, bilgisayardaki modelin yetmediği cümlelerde; Agy seçiliyken karşılama sohbetinde de.",
         hosts: &[],
         switch: ASSISTANT,
         now: cloud_now,
