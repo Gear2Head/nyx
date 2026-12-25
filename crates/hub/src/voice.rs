@@ -1077,9 +1077,16 @@ fn heard(generation: u64, event: Event) {
                     crate::speech::stop();
                     crate::speech::warm();
                     gpu(!island::covered_now());
+                    // A question no voice said has just been written: it stays to be read.
+                    let question = with(|s| {
+                        let asked = s.dialog.as_ref().is_some_and(|d| !d.chat);
+                        (asked && !s.pill.is_empty()).then(|| s.pill.clone())
+                    })
+                    .filter(|_| !crate::speech::enabled());
                     let line = crate::kubra::listening_line()
                         .or_else(|| with(|s| s.kubra).then_some("Kübra dinliyor…"))
                         .or_else(|| dictating().then_some(DICTATING))
+                        .or(question.as_deref())
                         .unwrap_or("Dinliyorum…");
                     show(NyxState::Listening, line, false);
                 }
@@ -8200,5 +8207,28 @@ pub(crate) mod tests {
         });
         assert!(told || shown().join("|").contains("2 komut yapılmadı"));
         routines::tests::fresh(&[]);
+    }
+
+    #[test]
+    fn a_question_no_voice_says_stays_to_be_read_while_she_listens() {
+        reset();
+        let question = "Hangi renk olsun?";
+        let listens = |engine: u64| {
+            with(|s| {
+                s.generation = engine;
+                s.dialog = next_dialog(None, "ışığı ayarla");
+                s.dialog.iter_mut().for_each(|d| d.listening = true);
+            });
+            show(NyxState::Listening, question, false);
+            heard(engine, Event::State(State::Listening));
+            with(|s| s.pill.clone())
+        };
+        let spoken = crate::speech::enabled();
+        crate::speech::set_enabled(false);
+        assert_eq!(listens(5), question);
+        crate::speech::set_enabled(true);
+        assert_eq!(listens(5), "Dinliyorum…", "it was heard");
+        crate::speech::set_enabled(spoken);
+        reset();
     }
 }
