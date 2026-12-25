@@ -10,11 +10,13 @@ mod guess;
 mod slots;
 mod sound;
 mod text;
+mod unfinished;
 
 pub use guess::Guess;
 pub use slots::{Slot, color, level};
 pub use sound::Repair;
 pub use text::{fold, key, normalize};
+pub use unfinished::unfinished;
 
 /// Whether the last word of `input` is a name with something other than a case ending glued to it
 /// ("Spotify'açi"): it hides its verb, so naming the thing is no order to open it.
