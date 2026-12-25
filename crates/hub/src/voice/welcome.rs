@@ -777,6 +777,7 @@ mod tests {
         let path = dir.join("hub.json");
         let prefs = HubPrefs {
             island: false,
+            welcomed: false,
             ..HubPrefs::default()
         };
         prefs.save(&path).unwrap();

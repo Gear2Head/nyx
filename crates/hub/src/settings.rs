@@ -76,9 +76,8 @@ pub struct HubPrefs {
     /// The last day with a warning and how many it had.
     #[serde(deserialize_with = "lenient")]
     pub alerted: Option<crate::watch::Count>,
-    /// The user went through the welcome or put it off; until then it is offered. A file that
-    /// does not tell is older than the welcome, and its user is no new one.
-    #[serde(default = "yes")]
+    /// The user went through the welcome or put it off; until then it is offered. Only
+    /// [`first_start`] says no: a file that does not tell is older than the welcome.
     pub welcomed: bool,
     /// Why the file could not be read though it is there. These are then only the defaults, and
     /// [`HubPrefs::save`] refuses to put them in its place.
@@ -110,7 +109,7 @@ impl Default for HubPrefs {
             ludusavi: String::new(),
             alerts: crate::watch::Alerts::default(),
             alerted: None,
-            welcomed: false,
+            welcomed: true,
             unread: None,
         }
     }
@@ -145,10 +144,6 @@ impl<'de> serde::Deserialize<'de> for Skin {
     }
 }
 
-fn yes() -> bool {
-    true
-}
-
 /// A value of the wrong shape is none, so a hand-edited one never costs the other choices.
 fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
 where
@@ -180,10 +175,7 @@ impl HubPrefs {
                 if BROKEN.get().is_none() {
                     BROKEN.set(Some(true));
                 }
-                Self {
-                    welcomed: true,
-                    ..Self::default()
-                }
+                Self::default()
             }),
             Err(e) => Self {
                 unread: (e.kind() != io::ErrorKind::NotFound).then(|| e.to_string()),
@@ -352,7 +344,6 @@ mod tests {
     fn only_a_new_user_is_welcomed() {
         let dir = TempDir::new("welcomed");
         let path = dir.0.join("hub.json");
-        assert!(!HubPrefs::load(&path).welcomed, "nothing is there yet");
         first_start(&path, true);
         assert!(HubPrefs::load(&path).welcomed, "only the light's file was");
         fs::remove_file(&path).unwrap();
