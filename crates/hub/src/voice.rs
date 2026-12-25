@@ -739,6 +739,15 @@ pub fn save_error() -> String {
     with(|s| s.save_error.clone())
 }
 
+/// Notes whether a choice made elsewhere was kept, for [`save_error`].
+pub(crate) fn kept(saved: std::io::Result<()>) {
+    let error = saved.err().map_or_else(String::new, |e| {
+        format!("Seçim kaydedilemedi ({e}), Nyx yeniden açılınca eski haline döner.")
+    });
+    with(|s| s.save_error = error);
+    crate::shell::voice_changed();
+}
+
 /// What the settings page says about the engine.
 pub fn status() -> String {
     with(|s| {
@@ -910,6 +919,8 @@ fn halt() {
     if let Some(voice) = voice {
         retire(voice);
     }
+    // Nor does its listen's end come any more.
+    crate::duck::listen(false);
     show(NyxState::Idle, "", false);
     crate::shell::voice_changed();
 }
@@ -1083,6 +1094,12 @@ fn heard(generation: u64, event: Event) {
             if state == State::Listening {
                 hint_names();
             }
+            // Not for a dictation, a code or an answer, which she listens for on her own.
+            let hers = with(|s| {
+                let answer = s.dialog.as_ref().is_some_and(|d| d.listening);
+                s.code.is_some() || s.dictating.is_some() || answer
+            });
+            crate::duck::listen(state == State::Listening && !ignoring && !hers);
             match state {
                 _ if ignoring => {}
                 State::Listening => {
@@ -1191,6 +1208,8 @@ fn heard(generation: u64, event: Event) {
             crate::shell::voice_changed();
         }
         Event::Error(error) => {
+            // The end of the listen may never come.
+            crate::duck::listen(false);
             let note: String = error.to_string().chars().take(MAX_NOTE).collect();
             let fatal_voice = with(|s| {
                 match &error {
@@ -1676,6 +1695,7 @@ fn errands(text: &str) -> bool {
         || crate::saves::asked(text)
         || crate::wait::asked(text)
         || teach::asked(text)
+    crate::twins::asked(text) || crate::saves::asked(text) || crate::loud::asked(text)
 }
 
 /// Does what [`errands`] knows. Neither the sentence nor what comes of it is logged, remembered or
@@ -2437,11 +2457,13 @@ fn outdate() {
     });
 }
 
-/// Does what [`crate::watch`] and [`crate::check`] take, under a ticket of its own; `None` when it is not for it.
+/// Does what [`crate::watch`], [`crate::check`] and [`crate::loud`] take, under a ticket of its own;
+/// `None` when it is not for them.
 fn watched(text: &str) -> Option<Outcome> {
     let ticket = with(|s| s.ticket) + 1;
-    let outcome =
-        crate::watch::heard(text, ticket).or_else(|| crate::check::heard(text, ticket))?;
+    let outcome = crate::watch::heard(text, ticket)
+        .or_else(|| crate::check::heard(text, ticket))
+        .or_else(|| crate::loud::heard(text, ticket))?;
     with(|s| s.ticket = ticket);
     Some(outcome)
 }
@@ -7021,6 +7043,68 @@ pub(crate) mod tests {
         }
         assert!(cloud::sent().is_empty());
         assert_eq!(talk::tests::run_jobs(), 0);
+    }
+
+    #[test]
+    fn the_other_programs_are_quieter_only_while_the_user_is_listened_to() {
+        use crate::duck::tests::{lowered, watch};
+        reset();
+        watch(true);
+        let begins = || {
+            heard(0, Event::State(State::Listening));
+            lowered()
+        };
+        // Said, cancelled, not heard, not recorded or turned off: each ends it.
+        let ends: [fn(); 5] = [
+            || heard(0, Event::State(State::Processing)),
+            || heard(0, Event::State(State::Idle)),
+            || heard(0, Event::Error(VoiceError::Decode)),
+            || heard(0, Event::Error(VoiceError::Thread("kapandı".into()))),
+            halt,
+        ];
+        for (i, end) in ends.into_iter().enumerate() {
+            assert_eq!(begins(), Some(true), "{i}");
+            end();
+            assert_eq!(lowered(), Some(false), "{i}");
+            reset();
+        }
+        // Her own listens: for an answer, for a dictation and for a code.
+        listening_dialog(1);
+        assert_eq!(begins(), Some(false));
+        reset();
+        dictation_begins(0);
+        assert_eq!(begins(), Some(false));
+        HEARS.set(false);
+        reset();
+        with(|s| s.code = Some(false));
+        assert_eq!(begins(), Some(false));
+        reset();
+        // One whose words are dropped anyway.
+        with(|s| s.echo = true);
+        assert_eq!(begins(), Some(false));
+        reset();
+        watch(false);
+        assert_ne!(begins(), Some(true), "turned off");
+        reset();
+    }
+
+    #[test]
+    fn a_program_is_turned_down_only_after_the_wake_word() {
+        reset();
+        gate::held();
+        with(|s| s.window = Some(true));
+        assert!(in_window("Discord'u kıs"));
+        assert_eq!(last_line(), NEEDS_NAME);
+        assert!(gate::held().is_empty());
+        reset();
+        heard(0, said("Discord'u kıs"));
+        assert_eq!(gate::held(), ["command"]);
+        assert!(whole("Discord'u kıs"));
+        // It answers from its own thread, as any command does.
+        let ticket = with(|s| s.ticket);
+        finish(ticket, Ok("Discord sesi %30.".into()));
+        assert_eq!(last_line(), "Discord sesi %30.");
+        reset();
     }
 
     #[test]

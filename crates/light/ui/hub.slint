@@ -106,6 +106,9 @@ export global Hub {
     in property <bool> memory;
     callback set-memory(bool);
     callback clear-memory();
+    // The other programs play more quietly while Nyx listens.
+    in property <bool> duck;
+    callback set-duck(bool);
     // Talk about what is no command, and whether its model is not on this computer.
     in property <bool> talk;
     in property <bool> talk-missing;
@@ -451,6 +454,12 @@ component AssistantPage inherits Page {
         Rectangle { horizontal-stretch: 1; }
     }
     if Hub.speak-note != "": Body { text: Hub.speak-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    HorizontalLayout {
+        padding-top: 12px;
+        Toggle { text: "Dinlerken diğer sesleri kıs"; checked: Hub.duck; toggled(on) => { Hub.set-duck(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "\"Nyx\" deyince ya da kısayola basınca, sen konuşurken çalan programlar kısılır, sonra eski düzeyine döner. Discord, Teams ve Zoom gibi arama programlarına ve o sırada mikrofonu kullananlara dokunmaz."; }
     HorizontalLayout {
         padding-top: 12px;
         Toggle { text: "Sohbet"; checked: Hub.talk; toggled(on) => { Hub.set-talk(on); } }
