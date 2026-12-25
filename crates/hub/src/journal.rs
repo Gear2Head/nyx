@@ -250,6 +250,10 @@ fn changes(text: &str) -> bool {
         || crate::saves::asked(text)
         || crate::loud::asked(text)
         || matches!(crate::marks::wish(text), Some(crate::marks::Wish::Click(_)))
+        || matches!(
+            crate::lychnos::wanted(text),
+            Some(crate::lychnos::Wish::Stop(_))
+        )
         || crate::voice::teach::changes(text)
         || nyx_talk::selected::wish(text).is_some_and(|wish| wish.copy)
         || agenda::parse(text)
@@ -1370,6 +1374,13 @@ pub(crate) mod tests {
                 entry.at = entry.at.checked_sub(by).unwrap();
             }
         });
+    }
+
+    #[test]
+    fn a_stopped_process_is_what_geri_al_would_meet_not_an_older_light() {
+        assert!(changes("4321 numaralı süreci durdur"));
+        assert!(changes("node sürecini durdur"));
+        assert!(!changes("hangi portlar kullanımda"));
     }
 
     #[test]

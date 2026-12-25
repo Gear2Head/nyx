@@ -31,6 +31,7 @@ mod island;
 mod journal;
 mod kubra;
 mod loud;
+mod lychnos;
 mod marks;
 mod mcp;
 mod memory;
@@ -140,6 +141,7 @@ fn run(options: &Options) -> Result<(), String> {
     agenda::start(&prefs);
     agents::start();
     mcp::start(&prefs);
+    lychnos::start(&prefs);
     // Before the voice, which it listens through.
     identity::start();
     voice::start(prefs.clone());
