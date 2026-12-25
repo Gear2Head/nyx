@@ -44,6 +44,7 @@ pub(crate) mod teach;
 // What is said without the wake word or not yet to its end.
 pub(crate) mod more;
 mod pause;
+pub(crate) mod welcome;
 
 /// How long an answer or a failure stays in the pill at least; a long one stays until it was read.
 const SHOW: Duration = Duration::from_secs(3);
@@ -413,8 +414,11 @@ pub fn start(prefs: PathBuf) {
         song,
         song_told,
         follow_up,
+        welcomed,
+        unread,
         ..
     } = HubPrefs::load(&prefs);
+    welcome::set_due(!welcomed && unread.is_none());
     song::start(song, song_told);
     more::start(follow_up);
     routines::set(routines);
@@ -1621,7 +1625,9 @@ fn wake(echo: bool) {
 /// Runs what was said and shows the answer. A sentence the wake word brought that nothing maps
 /// was most likely talk to someone else, so it is dropped quietly instead of answered.
 fn respond(text: &str, by: Trigger) {
-    if !small::heard(text) {
+    // "Daha yavaş konuş" tells the welcome how she should be.
+    let answers = welcome::waits() && !small::repeats_question(text);
+    if answers || !small::heard(text) {
         take(text, by, false);
     }
 }
@@ -1644,6 +1650,10 @@ fn take(text: &str, by: Trigger, chat: bool) {
         if let Err(why) = crate::bar::dictation() {
             show(NyxState::Error, why, true);
         }
+        return;
+    }
+    // Before anything of it is logged or kept: an answer to the welcome is not yet agreed to.
+    if welcome::take(text) {
         return;
     }
     // A real sentence ends a task of several steps and a routine; noise does not.
@@ -2156,15 +2166,19 @@ fn talk_about(text: &str, ticket: u64) {
     show(NyxState::Thinking, "Düşünüyorum…", false);
     with(|s| s.saying.clear());
     let said = text.to_owned();
-    memory::with_notes(text, move |notes| {
+    memory::with_profile(text, move |profile, notes| {
         // A newer sentence or a cancel meanwhile leaves this one unanswered.
         if with(|s| s.ticket != ticket) {
             return;
         }
         // Read before a "Hepsini sil", they are not shown after it.
-        let notes = if wiped() { Vec::new() } else { notes };
+        let (profile, notes) = if wiped() {
+            Default::default()
+        } else {
+            (profile, notes)
+        };
         let gpu = !island::covered_now() && !game_playing();
-        if !talk::ask(&said, notes, gpu, ticket) {
+        if !talk::ask(&said, profile, notes, gpu, ticket) {
             talked(ticket, Said::Failed("başlatılamadı".into()));
         }
     });
@@ -2173,6 +2187,9 @@ fn talk_about(text: &str, ticket: u64) {
 /// What the model that talks made of the sentence of `ticket`: her answer sentence by sentence and
 /// then as a whole, a command, a question for the cloud, or why there is none of it.
 pub(crate) fn talked(ticket: u64, said: Said) {
+    if welcome::talked(ticket, &said) {
+        return;
+    }
     if matches!(said, Said::Loading | Said::Sentence(_)) {
         let waits = |s: &mut Speech| s.guess.as_ref().is_some_and(|(asked, ..)| *asked == ticket);
         if !with(|s| s.ticket == ticket && waits(s)) {
@@ -2207,7 +2224,8 @@ pub(crate) fn talked(ticket: u64, said: Said) {
         end_dialog();
     }
     match said {
-        Said::Loading | Said::Sentence(_) => {}
+        // The welcome's own, taken above; one that comes late says nothing.
+        Said::Loading | Said::Sentence(_) | Said::Extracted(_) => {}
         Said::Done(answer) => {
             keep_meant(&text, &why);
             log_talk(&text, Tier::Qwen);
@@ -2403,7 +2421,7 @@ pub(crate) fn listen_after(greeting: &str) {
 /// What was heard after her answer in a talk, without the wake word: a closing ends it without a
 /// word, and what is not for her is neither answered, kept nor logged.
 fn go_on(text: &str) {
-    if small::in_talk(text) {
+    if !welcome::waits() && small::in_talk(text) {
         return;
     }
     end_dialog();
@@ -3731,6 +3749,9 @@ fn orders(text: &str) -> bool {
 /// The words heard after a question: a cancel word or nothing ends it; anything else is joined to
 /// the sentence and the cloud asked again.
 fn follow_up(text: &str) {
+    if with(|s| s.dialog.as_ref().is_some_and(|d| d.said == welcome::ASKED)) {
+        return welcome::heard(text);
+    }
     if with(|s| s.dialog.as_ref().is_some_and(|d| d.chat)) {
         return go_on(text);
     }
