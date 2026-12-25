@@ -30,6 +30,7 @@ mod identity;
 mod island;
 mod journal;
 mod kubra;
+mod ledger;
 mod loud;
 mod lychnos;
 mod marks;

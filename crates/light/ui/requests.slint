@@ -1,0 +1,172 @@
+import { Theme, Body, Note, Title, Section } from "theme.slint";
+import { Btn, Toggle, Page } from "controls.slint";
+
+// Something Nyx was asked for and could not do.
+export struct RequestRow {
+    text: string,
+    // Why, how often and when last.
+    detail: string,
+}
+
+// A sentence the user corrected, and how it went when the cases were last run.
+export struct CaseRow {
+    heard: string,
+    meant: string,
+    line: string,
+    failed: bool,
+}
+
+// A correction Nyx proposes.
+export struct ProposalRow {
+    heard: string,
+    meant: string,
+    times: string,
+}
+
+// The request ledger, the cases made of corrections and the look for mistakes. Rust fills it.
+export global Requests {
+    in property <bool> on;
+    // Why the last change was not made, or why the file could not be read.
+    in property <string> note;
+    // It could not be read: what it holds is not known.
+    in property <bool> unread;
+    // The newest first.
+    in property <[RequestRow]> rows;
+    in property <[CaseRow]> cases;
+    // What the last run of the cases came to; empty before one.
+    in property <string> report;
+    in property <bool> checking;
+    in property <bool> looking;
+    // What the last look for mistakes came to.
+    in property <string> line;
+    in property <[ProposalRow]> proposals;
+    callback set-on(bool);
+    callback forget(string);
+    callback forget-all();
+    callback copy();
+    // By what was heard.
+    callback forget-case(string);
+    callback check();
+    callback look();
+    // Heard and meant of the proposal.
+    callback accept(string, string);
+    callback decline(string, string);
+}
+
+// Two lines about a sentence, with its buttons beside them.
+component Entry inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> detail;
+    in property <bool> strong;
+    spacing: 12px;
+    accessible-role: list-item;
+    accessible-label: root.text + ", " + root.detail;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 2px;
+        Body { text: root.text; min-width: 0px; wrap: word-wrap; }
+        Note { text: root.detail; font-weight: root.strong ? 600 : 400; }
+    }
+    @children
+}
+
+export component RequestsPage inherits Page {
+    // "Hepsini sil" asks once before it deletes.
+    private property <bool> clearing;
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    Title { text: "İstek defteri"; }
+    HorizontalLayout {
+        Toggle { text: "Yapılamayan istekleri yaz"; checked: Requests.on; toggled(on) => { Requests.set-on(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "\"Nyx\" diyerek ya da yazarak istediğin bir şey yapılamayınca cümleyi, nedenini ve kaç kez olduğunu bu bilgisayarda tutar; hiçbir yere gönderilmez. En çok 200 istek, 90 gün. Tanınmayan sesler, şifre ve kod gibi şeyler, adres ve telefon, sağlık ve para konuşmaları yazılmaz."; }
+    if Requests.note != "": Body { text: Requests.note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    HorizontalLayout {
+        spacing: 12px;
+        Btn { text: "Kopyala"; label: "İstekleri metin olarak kopyala"; enabled: Requests.rows.length > 0; clicked => { Requests.copy(); } }
+        if !root.clearing: Btn { text: "Hepsini sil"; label: "Bütün istekleri sil"; enabled: !Requests.unread; clicked => { root.clearing = true; } }
+        if root.clearing: Btn {
+            text: "Evet, sil";
+            label: "Bütün istekleri silmeyi onayla";
+            clicked => {
+                root.clearing = false;
+                Requests.forget-all();
+            }
+        }
+        if root.clearing: Btn { plain: true; text: "Vazgeç"; label: "İstekleri silme"; clicked => { root.clearing = false; } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Requests.rows.length == 0 && !Requests.unread: Note { text: Requests.on ? "Defter boş. Nyx bir isteğini yapamayınca burada görünür." : "Defter kapalı ve boş."; }
+    VerticalLayout {
+        spacing: 8px;
+        accessible-role: list;
+        accessible-label: "Yapılamayan istekler";
+        for row in Requests.rows: Entry {
+            text: row.text;
+            detail: row.detail;
+            VerticalLayout {
+                alignment: center;
+                Btn { plain: true; text: "Sil"; label: "İsteği sil: " + row.text; clicked => { Requests.forget(row.text); } }
+            }
+        }
+    }
+    Section {
+        title: "Ses hataları";
+        Note { text: "\"ses hatalarını bul\" deyince ya da düğmeye basınca defterdeki isteklere, düzeltmelere ve açıksa komut kaydına bakar. Her öneri için sana sorar; evet demeden hiçbir şey öğrenmez. Yalnız ışık, ses, müzik, arama gibi zararsız işler önerilir."; }
+        HorizontalLayout {
+            spacing: 12px;
+            Btn {
+                text: Requests.looking ? "Bakıyor…" : "Ses hatalarını bul";
+                enabled: !Requests.looking;
+                clicked => { Requests.look(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if Requests.line != "": Body { text: Requests.line; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+        VerticalLayout {
+            spacing: 8px;
+            accessible-role: list;
+            accessible-label: "Önerilen düzeltmeler";
+            for row in Requests.proposals: Entry {
+                text: "«" + row.heard + "» derken «" + row.meant + "» mi demek istedin?";
+                detail: row.times;
+                VerticalLayout {
+                    alignment: center;
+                    Btn { text: "Evet, öğren"; label: "Öğren: " + row.heard + ", doğrusu " + row.meant; clicked => { Requests.accept(row.heard, row.meant); } }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Btn { plain: true; text: "Hayır"; label: "Öneriyi bırak: " + row.heard; clicked => { Requests.decline(row.heard, row.meant); } }
+                }
+            }
+        }
+    }
+    Section {
+        title: "Düzeltme denemeleri";
+        Note { text: "Komut kaydında \"Düzelt\" ile yazdıkların ve kabul ettiğin öneriler; defter kapalıyken de tutulur, en çok 100. Deneme yalnız cümlenin nasıl anlaşıldığına bakar, hiçbir komutu çalıştırmaz. Kabul ettiğin bir öneriyi silersen Nyx onu unutur; komut kaydını silmek \"Düzelt\"ten gelenleri de siler."; }
+        HorizontalLayout {
+            spacing: 12px;
+            Btn { text: Requests.checking ? "Deniyor…" : "Hepsini dene"; label: "Bütün düzeltmeleri dene"; enabled: Requests.cases.length > 0 && !Requests.checking; clicked => { Requests.check(); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if Requests.report != "": Body { text: Requests.report; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+        if Requests.cases.length == 0 && !Requests.unread: Note { text: "Henüz düzeltme yok."; }
+        VerticalLayout {
+            spacing: 8px;
+            accessible-role: list;
+            accessible-label: "Düzeltmeler";
+            for row in Requests.cases: Entry {
+                text: "«" + row.heard + "» → «" + row.meant + "»";
+                detail: row.line;
+                strong: row.failed;
+                VerticalLayout {
+                    alignment: center;
+                    Btn { plain: true; text: "Sil"; label: "Düzeltmeyi listeden sil: " + row.heard; clicked => { Requests.forget-case(row.heard); } }
+                }
+            }
+        }
+    }
+}

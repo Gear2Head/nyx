@@ -27,6 +27,7 @@ use route::Need;
 use sentence::Sentences;
 
 pub use dialogue::Facts;
+pub use own::touchy;
 pub use persona::{CHARACTER, TAGS, Tag};
 pub use route::{about_pc, deed, follows, life, meant, plans, secret, simple, states, worldly};
 pub use small::{Ending, Reactions, closes, command_reply, ends};

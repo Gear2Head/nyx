@@ -267,7 +267,7 @@ fn purge() {
     changed();
 }
 
-fn active() -> bool {
+pub(crate) fn active() -> bool {
     with(|s| s.profile.active())
 }
 
@@ -503,6 +503,7 @@ fn run_harmless(text: &str) -> bool {
     if voice::errands(text) {
         return false;
     }
+    voice::uncalled();
     match voice::rules(text).1 {
         Some(Ok((action, reply))) if harmless(&action) => {
             why::begin();
@@ -535,7 +536,7 @@ fn refuse() {
 }
 
 /// What a guest may ask for.
-fn harmless(action: &Action) -> bool {
+pub(crate) fn harmless(action: &Action) -> bool {
     matches!(
         action,
         Action::Weather(_)
