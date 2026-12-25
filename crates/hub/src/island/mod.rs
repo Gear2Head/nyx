@@ -515,6 +515,7 @@ fn bind(window: &IslandWindow) {
         Asker::Tools => crate::mcp::release(),
         Asker::Agent => crate::agents::release(),
     });
+    island.on_ask_arm(crate::agents::arm);
     island.on_ask_pick(crate::agents::pick);
     island.on_ask_cancel(|| ask_cancel("İptal"));
 }
@@ -770,7 +771,7 @@ fn on_event(event: Event) -> bool {
                 Asker::Kubra => crate::kubra::key(key),
                 Asker::Screen => crate::screen::key(key),
                 Asker::Tools => crate::mcp::key(key),
-                Asker::Agent => crate::agents::key(key),
+                Asker::Agent => {}
             },
             Event::Display => {
                 ask_cancel("ekran değişti");
@@ -1582,7 +1583,11 @@ fn ask(text: &str, countdown: bool, asker: Asker) -> bool {
     }
     // One sheet at a time: the other asker's stays until it is answered.
     if live.rest.get().view() == IslandState::Sheet && ASKER.get() != asker {
-        return false;
+        // An agent can ask in its terminal; the user's own work cannot wait for it.
+        if ASKER.get() != Asker::Agent {
+            return false;
+        }
+        crate::agents::yield_sheet();
     }
     ASKER.set(asker);
     // An open panel closes first, so the sheet is all the pointer can act on.
@@ -1613,8 +1618,10 @@ fn ask(text: &str, countdown: bool, asker: Asker) -> bool {
     island.set_ask_countdown(countdown);
     island.set_ask_held(0.0);
     island.set_ask_focus(0);
-    live.layered.take_escape(true);
-    live.layered.take_sheet_keys(true);
+    // A coding agent's sheet comes unasked, maybe while the user types: it takes no key.
+    let keys = asker != Asker::Agent;
+    live.layered.take_escape(keys);
+    live.layered.take_sheet_keys(keys);
     let mut rest = live.rest.get();
     rest.sheet(true);
     live.rest.set(rest);

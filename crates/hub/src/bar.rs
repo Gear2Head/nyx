@@ -231,7 +231,14 @@ pub fn from_tray() {
     open(desk::behind());
 }
 
+/// Whether the bar is up and not stepped aside: the user may be typing into it.
+pub fn in_use() -> bool {
+    with(|b| b.window.is_some() && !b.aside)
+}
+
 fn open(front: isize) {
+    // The user's own key comes before a coding agent's sheet.
+    crate::agents::yield_sheet();
     // The sheet has the keys, and Kübra's code is never typed.
     if voice::approving() || voice::typable("").is_err() {
         return;

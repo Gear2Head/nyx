@@ -189,6 +189,8 @@ export global Island {
     in property <[string]> ask-options;
     // What the button that says no is called.
     in property <string> ask-no: "İptal";
+    // Down on an option, then let go on it.
+    callback ask-arm(int);
     callback ask-pick(int);
     callback ask-press();
     callback ask-release();
@@ -1529,9 +1531,10 @@ component Ask {
         pick := TouchArea {
             pointer-event(event) => {
                 if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                    Island.ask-pick(i);
+                    Island.ask-arm(i);
                 }
             }
+            clicked => { Island.ask-pick(i); }
         }
     }
     Rectangle {

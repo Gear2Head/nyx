@@ -1,46 +1,48 @@
-//! A project's Git state and the ports its programs listen on.
+//! A project's Git branch and the ports its programs listen on.
 
-use std::{path::Path, process::Command};
+use std::{fs::File, io::Read, path::Path, process::Command};
 
-/// The branch and how many files changed, from `git status --porcelain=v2 --branch`.
-pub fn git_line(status: &str) -> Option<String> {
-    let branch = status
-        .lines()
-        .find_map(|l| l.strip_prefix("# branch.head "))?;
-    let changed = status
-        .lines()
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .count();
-    let mut line = if changed == 0 {
-        format!("{branch} · temiz")
-    } else {
-        format!("{branch} · {changed} değişiklik")
-    };
-    if let Some(ab) = status.lines().find_map(|l| l.strip_prefix("# branch.ab ")) {
-        for (part, arrow) in ab.split(' ').zip(["↑", "↓"]) {
-            let count = part.trim_start_matches(['+', '-']);
-            if count != "0" {
-                line += &format!(" {arrow}{count}");
-            }
-        }
-    }
-    Some(line)
+/// A network path would reach out to another computer.
+fn remote(path: &Path) -> bool {
+    path.to_str()
+        .is_none_or(|p| p.starts_with(r"\\") || p.starts_with("//"))
 }
 
-/// The Git state of `dir`; `None` outside a repository.
+/// The first line of a small file; `None` for anything bigger than Git would write there.
+fn line(path: &Path) -> Option<String> {
+    let mut text = String::new();
+    File::open(path)
+        .ok()?
+        .take(4096)
+        .read_to_string(&mut text)
+        .ok()?;
+    Some(text.lines().next()?.trim().to_owned())
+}
+
+/// The branch `dir` is on; `None` outside a repository. Read from Git's own files: running
+/// `git` in a folder of unknown origin could start a program its settings name.
 pub fn git(dir: &Path) -> Option<String> {
-    let text = dir.to_str()?;
-    // A network path would reach out to another computer.
-    if text.starts_with(r"\\") || text.starts_with("//") {
+    if remote(dir) {
         return None;
     }
-    let mut command = Command::new("git");
-    // A repository's own settings must not start a program here.
-    command
-        .args(["-c", "core.fsmonitor=false", "--no-optional-locks", "-C"])
-        .arg(dir)
-        .args(["status", "--porcelain=v2", "--branch"]);
-    git_line(&output(command)?)
+    let dot = dir
+        .ancestors()
+        .map(|d| d.join(".git"))
+        .find(|d| d.exists())?;
+    let folder = if dot.is_file() {
+        let named = line(&dot)?;
+        dot.parent()?.join(named.strip_prefix("gitdir: ")?)
+    } else {
+        dot
+    };
+    if remote(&folder) {
+        return None;
+    }
+    let head = line(&folder.join("HEAD"))?;
+    Some(match head.strip_prefix("ref: refs/heads/") {
+        Some(branch) => branch.to_owned(),
+        None => format!("{} (dalsız)", head.get(..7)?),
+    })
 }
 
 /// The listening TCP ports and their process ids, from `netstat -ano`. A listener is told by
@@ -87,12 +89,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_git_line_tells_branch_and_changes() {
-        let status = "# branch.oid x\n# branch.head main\n# branch.ab +2 -0\n1 .M a\n? b\n";
-        assert_eq!(git_line(status).unwrap(), "main · 2 değişiklik ↑2");
-        assert_eq!(git_line("# branch.head x\n").unwrap(), "x · temiz");
-        assert_eq!(git_line(""), None);
+    fn the_branch_is_read_without_running_git() {
+        let root = std::env::temp_dir().join(format!("nyx-cards-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/gece/temel\n").unwrap();
+        assert_eq!(git(&root.join("src")).unwrap(), "gece/temel");
+        std::fs::write(root.join(".git/HEAD"), "0123456789abcdef\n").unwrap();
+        assert_eq!(git(&root).unwrap(), "0123456 (dalsız)");
+        // A work tree's `.git` is a file that names the real folder.
+        let tree = root.join("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join(".git"), "gitdir: ../.git\n").unwrap();
+        assert_eq!(git(&tree).unwrap(), "0123456 (dalsız)");
+        std::fs::write(tree.join(".git"), "gitdir: //server/share\n").unwrap();
+        assert_eq!(git(&tree), None);
         assert_eq!(git(Path::new(r"\\server\share")), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

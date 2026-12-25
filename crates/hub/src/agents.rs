@@ -23,11 +23,16 @@ use nyx_kubra::approval::Verdict;
 use serde_json::Value;
 use slint::{Timer, TimerMode};
 
-use crate::{hold, hold::Hold, island, mcp, settings};
+use crate::{bar, hold, hold::Hold, island, kubra, mcp, screen, settings, voice};
 
 const TICK: Duration = Duration::from_millis(50);
 /// The most a request waits, all its sheets together; shorter than the hook's own wait.
 const WAIT: Duration = Duration::from_secs(115);
+/// A new sheet takes no click this long: one already on its way, or the second of a double
+/// click, was not meant for it. Longer than Windows' double-click time.
+const ARM: Duration = Duration::from_millis(700);
+/// How long a question waits on the island: its terminal asks nothing meanwhile.
+const QUESTION: Duration = Duration::from_secs(20);
 const CALL_WAIT: Duration = Duration::from_secs(120);
 /// The most of a hook's input that is read.
 const MAX_INPUT: u64 = 1 << 19;
@@ -42,6 +47,10 @@ struct Asking {
     request: Request,
     picks: Vec<usize>,
     hold: Hold,
+    /// When the sheet on show came up.
+    shown: Instant,
+    /// The option the user's own press went down on.
+    armed: Option<i32>,
     /// The caller no longer waits.
     gone: Arc<AtomicBool>,
     answer: Answer,
@@ -84,6 +93,26 @@ pub fn child(mut args: impl Iterator<Item = std::ffi::OsString>) {
         }
     }
     std::process::exit(0);
+}
+
+impl Asking {
+    fn takes_clicks(&self) -> bool {
+        self.shown.elapsed() >= ARM
+    }
+
+    fn question(&self) -> bool {
+        matches!(self.request, Request::Questions(_))
+    }
+}
+
+/// Whether the user is at something of Nyx's that a sheet would push aside.
+fn busy() -> bool {
+    voice::busy() || bar::in_use() || screen::running() || kubra::waits()
+}
+
+/// The user or another asker comes first: the sheet goes and the agent asks in its terminal.
+pub fn yield_sheet() {
+    close(None);
 }
 
 /// Opens the endpoint for this run; without it the agents ask in their terminals.
@@ -171,7 +200,7 @@ fn fits(project: &str, request: &Request) -> bool {
 fn open(input: Value, request: Request, gone: Arc<AtomicBool>, answer: Answer) {
     let project = sessions::project(input["cwd"].as_str().unwrap_or_default()).to_owned();
     // One at a time; a dropped `answer` leaves the other to its terminal.
-    if ASKING.with_borrow(Option::is_some) || !fits(&project, &request) {
+    if ASKING.with_borrow(Option::is_some) || busy() || !fits(&project, &request) {
         return;
     }
     let asking = Asking {
@@ -180,6 +209,8 @@ fn open(input: Value, request: Request, gone: Arc<AtomicBool>, answer: Answer) {
         request,
         picks: Vec::new(),
         hold: Hold::new(Instant::now()),
+        shown: Instant::now(),
+        armed: None,
         gone,
         answer,
     };
@@ -207,14 +238,22 @@ fn tick() {
     let next = ASKING.with_borrow_mut(|asking| {
         asking.as_mut().map(|a| {
             let gone = a.gone.load(Ordering::SeqCst);
-            (gone, a.hold.at(now), a.hold.focus)
+            let left = a
+                .question()
+                .then(|| QUESTION.saturating_sub(a.shown.elapsed()));
+            (gone, a.hold.at(now), left)
         })
     });
     match next {
         None => TICKER.with(Timer::stop),
         Some((true, ..)) => close(None),
         Some(_) if covered => close(None),
-        Some((_, Verdict::Waiting { held, left }, focus)) => island::sheet_shows(held, left, focus),
+        Some((.., Some(Duration::ZERO))) => close(None),
+        // No button has the keyboard's mark, as the sheet takes no key.
+        Some((_, Verdict::Waiting { held, left }, own)) => {
+            let left = own.map_or(left, |d| left.min(d.as_secs_f32().ceil() as u64));
+            island::sheet_shows(held, left, -1);
+        }
         Some((_, Verdict::Approved, _)) => close(Some(hook::decision(true))),
         Some((_, Verdict::TimedOut, _)) => close(None),
     }
@@ -229,43 +268,48 @@ fn close(out: Option<Value>) {
     let _ = asking.answer.try_send(out);
 }
 
-/// "İptal" on a permission request says no; Esc or a new display only puts the sheet away.
+/// "İptal" on a permission request says no; a new display only puts the sheet away.
 pub fn cancel(why: &str) {
-    let permission = ASKING.with_borrow(|a| {
-        a.as_ref()
-            .is_some_and(|a| matches!(a.request, Request::Permission { .. }))
-    });
-    close((why == "İptal" && permission).then(|| hook::decision(false)));
+    let Some((question, armed)) =
+        ASKING.with_borrow(|a| a.as_ref().map(|a| (a.question(), a.takes_clicks())))
+    else {
+        return;
+    };
+    if why != "İptal" {
+        return close(None);
+    }
+    if armed {
+        close((!question).then(|| hook::decision(false)));
+    }
 }
 
 pub fn press() {
-    with_hold(|hold| hold.press(Instant::now()));
+    ASKING.with_borrow_mut(|asking| {
+        if let Some(a) = asking.as_mut().filter(|a| a.takes_clicks()) {
+            a.hold.press(Instant::now());
+        }
+    });
 }
 
 pub fn release() {
     with_hold(Hold::release);
 }
 
-/// A key on the sheet. It may be one typed at a terminal as the sheet came up, so Enter on the
-/// first button only puts the sheet away; a question has no other button.
-pub fn key(key: u16) {
-    let question = ASKING.with_borrow(|a| {
-        a.as_ref()
-            .is_some_and(|a| matches!(a.request, Request::Questions(_)))
+/// The button went down on option `row`; only the user's own click on a sheet that has been
+/// up a while counts.
+pub fn arm(row: i32) {
+    let real = hold::clicked();
+    ASKING.with_borrow_mut(|asking| {
+        if let Some(a) = asking {
+            a.armed = (real && a.takes_clicks()).then_some(row);
+        }
     });
-    let away = if question {
-        key != u16::from(b'\t')
-    } else {
-        with_hold(|hold| hold.key(key, Instant::now())) == Some(true)
-    };
-    if away {
-        close(None);
-    }
 }
 
-/// A press on option `row`; it counts only for the user's own click.
+/// The button was let go on option `row`: picked if it also went down there.
 pub fn pick(row: i32) {
-    if hold::clicked() {
+    let armed = ASKING.with_borrow_mut(|asking| asking.as_mut().and_then(|a| a.armed.take()));
+    if armed == Some(row) {
         picked(row);
     }
 }
@@ -283,6 +327,7 @@ fn picked(row: i32) {
     asking.picks.push(row);
     if asking.picks.len() < list.len() {
         asking.hold = Hold::new(Instant::now());
+        asking.shown = Instant::now();
         let shown = sheet(&asking);
         ASKING.set(Some(asking));
         if !shown {
@@ -316,6 +361,8 @@ mod tests {
             request,
             picks: Vec::new(),
             hold: Hold::new(Instant::now()),
+            shown: Instant::now(),
+            armed: None,
             gone: Arc::default(),
             answer,
         }));
@@ -329,6 +376,22 @@ mod tests {
         }
     }
 
+    /// The sheet has been up long enough to take clicks.
+    fn settle() {
+        ASKING.with_borrow_mut(|a| {
+            if let Some(a) = a {
+                a.shown -= ARM;
+            }
+        });
+    }
+
+    fn question() -> Request {
+        Request::Questions(vec![Question {
+            text: "?".into(),
+            options: vec![("A".into(), String::new())],
+        }])
+    }
+
     #[test]
     fn only_iptal_denies_and_nothing_else_allows() {
         for why in ["Esc", "ekran değişti"] {
@@ -338,19 +401,20 @@ mod tests {
         }
         let answers = asked(permission());
         cancel("İptal");
+        assert!(
+            answers.try_recv().is_err(),
+            "a click in flight denies nothing"
+        );
+        settle();
+        cancel("İptal");
         assert_eq!(answers.recv(), Ok(Some(hook::decision(false))));
-        // Enter on İptal only puts it away.
-        let answers = asked(permission());
-        key(13);
-        assert_eq!(answers.recv(), Ok(None));
     }
 
     #[test]
     fn a_click_that_is_not_the_users_own_picks_nothing() {
-        let answers = asked(Request::Questions(vec![Question {
-            text: "?".into(),
-            options: vec![("A".into(), String::new())],
-        }]));
+        let answers = asked(question());
+        settle();
+        arm(0);
         pick(0);
         assert!(answers.try_recv().is_err());
         picked(0);

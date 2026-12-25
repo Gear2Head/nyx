@@ -3816,6 +3816,7 @@ fn put(state: NyxState, line: &str, timed: bool) {
 
 /// The mascot's listen button: listens, or cancels what it hears or does.
 pub fn mic() {
+    crate::agents::yield_sheet();
     if leave_dictation() {
         return;
     }
