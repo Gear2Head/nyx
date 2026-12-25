@@ -18,6 +18,7 @@ mod gate;
 mod guess;
 mod hold;
 mod island;
+mod journal;
 mod kubra;
 mod mcp;
 mod memory;

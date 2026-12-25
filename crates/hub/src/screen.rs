@@ -524,6 +524,9 @@ fn start(goal: &str, look: bool) {
         s.looking = look;
         s.last = Some(Instant::now());
     });
+    if !look {
+        crate::journal::other();
+    }
     ticking();
     let line = if look {
         "Ekrana bakıyorum…"
