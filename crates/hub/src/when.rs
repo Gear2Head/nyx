@@ -137,11 +137,51 @@ fn event(words: &[String], at: usize) -> Option<usize> {
         "olursa",
         "olmazsa",
     ];
-    /// "kapanınca", "kapandığında", "kapanırsa", "kapandıysa".
+    /// "kapanınca", "kapandığında", "kapattığımda", "kapanırsa", "kapandıysa".
     const ENDS: &[&str] = &[
-        "inca", "ince", "unca", "unce", "diginda", "diginde", "dugunda", "dugunde", "tiginda",
-        "tiginde", "tugunda", "tugunde", "irsa", "irse", "ursa", "urse", "arsa", "erse", "mazsa",
-        "mezse", "yorsa", "diysa", "diyse", "duysa", "duyse", "tiysa", "tiyse",
+        "inca",
+        "ince",
+        "unca",
+        "unce",
+        "diginda",
+        "diginde",
+        "dugunda",
+        "dugunde",
+        "tiginda",
+        "tiginde",
+        "tugunda",
+        "tugunde",
+        "digimda",
+        "digimde",
+        "dugumda",
+        "dugumde",
+        "tigimda",
+        "tigimde",
+        "tugumda",
+        "tugumde",
+        "digimizda",
+        "digimizde",
+        "dugumuzda",
+        "dugumuzde",
+        "tigimizda",
+        "tigimizde",
+        "tugumuzda",
+        "tugumuzde",
+        "irsa",
+        "irse",
+        "ursa",
+        "urse",
+        "arsa",
+        "erse",
+        "mazsa",
+        "mezse",
+        "yorsa",
+        "diysa",
+        "diyse",
+        "duysa",
+        "duyse",
+        "tiysa",
+        "tiyse",
     ];
     const AFTER: &[&str] = &[
         "diktan", "dikten", "duktan", "dukten", "tiktan", "tikten", "tuktan", "tukten",
@@ -276,7 +316,7 @@ fn clock(words: &[&str], folded: &[String], at: usize) -> Option<usize> {
     let before = |n: usize| at.checked_sub(n).map_or("", |i| folded[i].as_str());
     let word = folded[at].as_str();
     let from = |from: usize| from - usize::from(from > 0 && folded[from - 1] == "saat");
-    if before(1) == "yuzde" {
+    if before(1) == "yuzde" || kept_level(folded, at) {
         return None;
     }
     let lower = words[at].to_lowercase();
@@ -305,6 +345,18 @@ fn clock(words: &[&str], folded: &[String], at: usize) -> Option<usize> {
         return Some(from(at - 2));
     }
     None
+}
+
+/// "sesi 10'da bırak", "parlaklığı 20'de tut": a level, while "müziği 10'da bırak" is a time.
+fn kept_level(folded: &[String], at: usize) -> bool {
+    let kept = ["birak", "tut", "sabitle", "kalsin"];
+    let levels = ["ses", "volum", "parlak", "isig", "isik"];
+    let after = folded.get(at + 1);
+    after.is_some_and(|word| kept.contains(&word.as_str()))
+        && !folded[..at].iter().any(|word| word == "saat")
+        && folded[..at]
+            .iter()
+            .any(|word| levels.iter().any(|level| word.starts_with(level)))
 }
 
 /// "7", "22.30", "07:05".
@@ -384,6 +436,9 @@ mod tests {
             ("ışıkları akşam kapat", "ışıkları kapat"),
             ("haftaya wifi'yi aç", "wifi'yi aç"),
             ("her sabah ışıkları aç", "ışıkları aç"),
+            ("müziği 10'da bırak", "müziği bırak"),
+            ("sesi saat 10'da bırak", "sesi bırak"),
+            ("akşam sesi 10'da tut", "sesi 10'da tut"),
             ("pazar günü müziği aç", "müziği aç"),
             ("yemekten sonra müziği aç", "müziği aç"),
             ("yatmadan önce ışığı kapat", "ışığı kapat"),
@@ -409,6 +464,8 @@ mod tests {
             ("annem gelirse müziği kapat", "müziği kapat"),
             ("oyun kapanır kapanmaz ışığı aç", "ışığı aç"),
             ("ışığı kıs Discord kapanınca", "ışığı kıs Discord"),
+            ("kapıyı kapattığımda ışığı aç", "ışığı aç"),
+            ("eve döndüğümüzde müziği aç", "müziği aç"),
         ] {
             let found = tied(text).unwrap_or_else(|| panic!("{text}"));
             assert_eq!(
@@ -430,6 +487,9 @@ mod tests {
             "iyi akşamlar",
             "sesi 10'a getir",
             "sesi yüzde 10'da bırak",
+            "sesi 10'da bırak",
+            "parlaklığı 20'de tut",
+            "ışığın parlaklığı 20 de kalsın",
             "müziği durdur sonra ışığı kapat",
             "bundan sonra sesi kıs",
             "ondan sonraki şarkıyı çal",

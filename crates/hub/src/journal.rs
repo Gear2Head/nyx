@@ -47,6 +47,8 @@ pub enum Wish {
     Leave,
     /// This command and its reply instead of the last one.
     Instead(Action, String),
+    /// This command and its reply besides the last one, which stays: "yok ya, ışığı da kapat".
+    Besides(Action, String),
 }
 
 /// A level that is turned up and down on a thread of its own.
@@ -112,19 +114,38 @@ thread_local! {
 }
 
 /// Until when a bare "hayır" may be the beginning of a correction; for the engine's thread.
+#[cfg(not(test))]
 static AWAITS: Mutex<Option<Instant>> = Mutex::new(None);
+// Tests run beside each other on threads of their own.
+#[cfg(test)]
+thread_local! {
+    static AWAITS: Mutex<Option<Instant>> = const { Mutex::new(None) };
+}
+
+fn awaited<R>(f: impl FnOnce(&mut Option<Instant>) -> R) -> R {
+    let locked = |awaits: &Mutex<_>| f(&mut awaits.lock().unwrap_or_else(|e| e.into_inner()));
+    #[cfg(not(test))]
+    return locked(&AWAITS);
+    #[cfg(test)]
+    AWAITS.with(locked)
+}
 
 fn with<R>(f: impl FnOnce(&mut Journal) -> R) -> R {
     JOURNAL.with_borrow_mut(f)
 }
 
 fn await_no(until: Option<Instant>) {
-    *AWAITS.lock().unwrap_or_else(|e| e.into_inner()) = until;
+    awaited(|awaits| *awaits = until);
+}
+
+/// She asks something now, so a "hayır" is the answer to that and waits for nothing more.
+pub fn asked() {
+    await_no(None);
 }
 
 /// Whether `text` is a no that may go on: "hayır …, mavi yap" must not end at its comma.
 pub fn awaits(text: &str) -> bool {
-    let until = *AWAITS.lock().unwrap_or_else(|e| e.into_inner());
+    let until = awaited(|awaits| *awaits);
     until.is_some_and(|until| Instant::now() < until) && bare_no(text)
 }
 
@@ -193,10 +214,25 @@ pub fn said(text: &str) {
 
 /// Something was done that no value brings back.
 pub fn other() {
+    noted(0, 0);
+}
+
+/// [`other`] for what `outcome` tells of, under `ticket`: what failed did nothing, and what runs on
+/// a thread counts until [`ended`] says that it did.
+pub fn other_by(outcome: &Outcome, ticket: u64) {
+    match outcome {
+        Outcome::Done(_) => other(),
+        Outcome::Running => noted(ticket, 1),
+        Outcome::Failed(_) => {}
+    }
+}
+
+fn noted(ticket: u64, running: usize) {
     with(|j| {
-        let mut entry = Entry::new(Action::Stop, 0, j.said);
+        let mut entry = Entry::new(Action::Stop, ticket, j.said);
         entry.stays = Some(OTHER);
         entry.said = None;
+        entry.running = running;
         j.entries.push(entry);
         j.prune();
     });
@@ -226,6 +262,10 @@ pub fn undoes(text: &str) -> bool {
         "geri alabilir misin",
         "bunu geri al",
         "onu geri al",
+        "geri al bunu",
+        "geri al onu",
+        "geri aliver",
+        "geri aliversene",
         "son komutu geri al",
         "yaptigini geri al",
         "son yaptigini geri al",
@@ -233,6 +273,8 @@ pub fn undoes(text: &str) -> bool {
         "eski haline getirir misin",
         "eski haline dondur",
         "eski haline al",
+        "eskisi gibi yap",
+        "eskisi gibi olsun",
     ];
     let text = after_no(text).unwrap_or(text);
     let folded = nyx_intent::fold(text);
@@ -271,11 +313,25 @@ pub fn heard(text: &str, chat: bool) -> Option<Wish> {
     if declines(rest) {
         return Some(Wish::Leave);
     }
-    instead(rest, &last).map(|(action, reply)| Wish::Instead(action, reply))
+    instead(rest, &last).map(|(action, reply)| {
+        if adds(rest) {
+            Wish::Besides(action, reply)
+        } else {
+            Wish::Instead(action, reply)
+        }
+    })
+}
+
+/// Whether `rest` orders one thing more: "ışığı da kapat", "bir de sesi kıs".
+fn adds(rest: &str) -> bool {
+    let folded = nyx_intent::fold(rest);
+    folded
+        .split(' ')
+        .any(|word| ["da", "de", "ayrica"].contains(&word))
 }
 
 /// What follows the no at the beginning of `text`: "hayır öyle değil, mavi yap" leaves "mavi yap".
-fn after_no(text: &str) -> Option<&str> {
+pub fn after_no(text: &str) -> Option<&str> {
     const NO: &[&str] = &["hayir", "yok", "yanlis", "yo", "yoo"];
     const AROUND: &[&str] = &["oyle", "o", "onu", "bunu", "degil", "ya", "be", "nyx"];
     let mut rest = text.trim();
@@ -324,7 +380,7 @@ fn forbids(rest: &str) -> bool {
 }
 
 /// Whether nothing follows the no, or only thanks or words that let things be.
-fn declines(rest: &str) -> bool {
+pub fn declines(rest: &str) -> bool {
     const ENOUGH: &[&str] = &[
         "gerek yok",
         "gerekmez",
@@ -360,12 +416,11 @@ fn declines(rest: &str) -> bool {
 /// elli", "kıs") or name is taken for the kind of thing the last command was about.
 fn instead(rest: &str, last: &Action) -> Option<(Action, String)> {
     let ruled = |said: &str, fits: &dyn Fn(&Action) -> bool| match voice::rules(said).1 {
-        Some(Ok((action, reply))) if action != Action::Stop && fits(&action) => {
-            Some((action, reply))
-        }
+        Some(Ok((action, reply))) if fits(&action) => Some((action, reply)),
         _ => None,
     };
-    let any = |_: &Action| true;
+    // "Yok, saat kaç" asks something and says nothing against the last command.
+    let any = |a: &Action| Kind::of(a) != Kind::Nothing;
     if let Some(value) = bare_value(rest) {
         let found = match Kind::of(last) {
             Kind::Light => ruled(&format!("{value} yap"), &|a| matches!(a, Action::Color(_)))
@@ -703,7 +758,11 @@ pub fn undo(ticket: u64) -> Outcome {
             Err(why) => Outcome::Failed(why),
         };
     }
-    command::later(ticket, move || {
+    // Said already of all but the dials.
+    let mut left = entry.clone();
+    (left.light, left.modes, left.stays) = (None, None, None);
+    let mut told = back.clone();
+    let turning = command::later(ticket, move || {
         for (dial, result) in turn_back(entry.levels) {
             match result {
                 Ok(percent) => back.done.push(dial.again(percent)),
@@ -711,11 +770,21 @@ pub fn undo(ticket: u64) -> Outcome {
             }
         }
         back.told()
-    })
+    });
+    let Outcome::Failed(why) = turning else {
+        return turning;
+    };
+    // No dial was turned: the next "geri al" does that.
+    with(|j| j.entries.push(left));
+    told.not.push(why);
+    match told.told() {
+        Ok(line) => Outcome::Done(line),
+        Err(why) => Outcome::Failed(why),
+    }
 }
 
 /// What was taken back and what was not, in words.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Back {
     done: Vec<String>,
     not: Vec<String>,
@@ -764,11 +833,18 @@ pub fn correct(action: &Action) {
     let (kept, back) = entry.levels.into_iter().partition(|level| same(level.0));
     entry.levels = kept;
     if !back.is_empty() {
+        let mut left = entry.clone();
+        (left.light, left.modes, left.stays) = (None, None, None);
+        left.levels.clone_from(&back);
         // Under no ticket anybody waits for: only the new command is told.
-        command::later(0, move || {
+        let turning = command::later(0, move || {
             turn_back(back);
             Ok(String::new())
         });
+        // No dial was turned: "geri al" still can.
+        if matches!(turning, Outcome::Failed(_)) {
+            with(|j| j.entries.push(left));
+        }
     }
     if entry.has_values() {
         with(|j| j.wrong = Some(entry));
@@ -1144,6 +1220,8 @@ pub(crate) mod tests {
     thread_local! {
         /// The levels of dials that are no real speakers or screens; none while it is off.
         static DIALS: RefCell<Option<Vec<(Dial, i32)>>> = const { RefCell::new(None) };
+        /// Every thread for commands is taken.
+        pub(crate) static BUSY: Cell<bool> = const { Cell::new(false) };
         /// What commands would do on their threads.
         static JOBS: RefCell<Vec<(u64, Job)>> = const { RefCell::new(Vec::new()) };
     }
@@ -1425,6 +1503,93 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_question_or_one_thing_more_takes_nothing_back() {
+        let _lit = Lit::new("besides");
+        for text in ["yok, saat kaç", "hayır, saat kaç", "yok ya, sesi de kıs"] {
+            say("ışığı mavi yap");
+            say(text);
+            assert_eq!(color(), BLUE, "{text}");
+            say("ışığı yeşil yap");
+        }
+        say("ışığı mavi yap");
+        gate::ran();
+        say("yok ya, ışığı da kapat");
+        assert_eq!(gate::ran(), [Action::Power(false)]);
+        assert_eq!(light().power, Some(false));
+        assert_eq!(say("geri al"), "Geri aldım, ışık yine açık.");
+        assert_eq!(color(), BLUE, "the first one stayed");
+    }
+
+    #[test]
+    fn a_command_of_the_extras_is_not_passed_over_for_an_older_one() {
+        let lit = Lit::new("extras");
+        crate::rain::start(lit.0.join("hub.json"));
+        for text in [
+            "yağmur uyarısını kapat",
+            "ekran görüntüsü al",
+            "ofis ağına bağlan",
+            "kulaklığıma bağlan",
+        ] {
+            say("ışığı mavi yap");
+            say(text);
+            assert_eq!(say("geri al"), format!("{OTHER} {BEFORE_IT}"), "{text}");
+            assert_eq!(color(), BLUE, "{text}");
+            assert_eq!(say("geri al"), "Geri aldım, ışık yine yeşil.", "{text}");
+        }
+        crate::rain::stop();
+        // One that failed did nothing, at once or on its thread, and one that tells changes nothing.
+        dials(&[]);
+        for text in [
+            "ekran süresini aç",
+            "ekran görüntüsü al",
+            "ekran sürem ne kadar",
+        ] {
+            say("ışığı mavi yap");
+            say(text);
+            for (ticket, _) in JOBS.take() {
+                ended(ticket, &Err("olmadı".into()));
+            }
+            assert_eq!(say("geri al"), "Geri aldım, ışık yine yeşil.", "{text}");
+        }
+    }
+
+    #[test]
+    fn what_a_busy_moment_kept_from_being_taken_back_can_be_the_next_time() {
+        let _lit = Lit::new("busy");
+        dials(&[(Dial::Volume, 50)]);
+        let routine = voice::routines::Routine {
+            phrase: "film zamanı".into(),
+            commands: "ışığı mavi yap, sesi yüzde yirmi yap".into(),
+        };
+        voice::routines::set(vec![routine]);
+        say("film zamanı");
+        work();
+        assert_eq!((color(), level(Dial::Volume)), (BLUE, 20));
+        BUSY.set(true);
+        let busy = "Geri aldım, ışık yine yeşil. Meşgulüm, birazdan dene.";
+        assert_eq!(say("geri al"), busy);
+        assert_eq!(say("geri al"), "Meşgulüm, birazdan dene.");
+        BUSY.set(false);
+        say("geri al");
+        work();
+        assert_eq!((color(), level(Dial::Volume)), (GREEN, 50));
+        assert_eq!(say("geri al"), NOTHING);
+
+        // A correction to another kind keeps the volume to be taken back as well.
+        say("sesi yüzde yirmi yap");
+        work();
+        BUSY.set(true);
+        say("hayır, ışığı mavi yap");
+        BUSY.set(false);
+        assert_eq!(color(), BLUE);
+        say("geri al");
+        say("geri al");
+        work();
+        assert_eq!((color(), level(Dial::Volume)), (GREEN, 50));
+        voice::routines::set(Vec::new());
+    }
+
+    #[test]
     fn a_light_changed_by_hand_since_is_not_touched() {
         let _lit = Lit::new("hand");
         let yellow = [255, 255, 0];
@@ -1505,6 +1670,7 @@ pub(crate) mod tests {
             "geri git",
             "10 saniye geri sar",
             "önceki şarkı",
+            "eskisi gibi değil",
             "önceki şarkıya geri al",
             "şarkıyı geri al",
             "geri aldım",
@@ -1523,6 +1689,19 @@ pub(crate) mod tests {
         // And no rule, so neither a timer, a routine nor a model's answer brings one.
         for text in ["geri al", "eski haline getir", "hayır, mavi yap"] {
             assert_eq!(voice::rules(text), (false, None), "{text}");
+        }
+    }
+
+    #[test]
+    fn undo_is_said_in_many_ways() {
+        for text in [
+            "geri al onu",
+            "Geri alıver.",
+            "eskisi gibi yap",
+            "hayır, eskisi gibi yap",
+            "lütfen geri al",
+        ] {
+            assert!(undoes(text), "{text}");
         }
     }
 

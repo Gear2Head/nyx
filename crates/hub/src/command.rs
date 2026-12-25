@@ -661,9 +661,13 @@ pub(crate) fn later(
             RUNNING.fetch_sub(1, Ordering::AcqRel);
         }
     }
+    #[cfg(all(test, feature = "fake-light"))]
+    if journal::tests::BUSY.get() {
+        return Outcome::Failed(BUSY.into());
+    }
     if RUNNING.fetch_add(1, Ordering::AcqRel) >= MAX_RUNNING {
         drop(Place);
-        return Outcome::Failed("Meşgulüm, birazdan dene.".into());
+        return Outcome::Failed(BUSY.into());
     }
     let place = Place;
     #[cfg(all(test, feature = "fake-light"))]
@@ -700,6 +704,7 @@ pub fn open_url(url: &str) -> Result<(), String> {
 /// Commands running on their own threads; a hung shell call cannot pile up more than this.
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
 const MAX_RUNNING: usize = 4;
+const BUSY: &str = "Meşgulüm, birazdan dene.";
 /// How long an opened program gets to show its window before Nyx stops looking for it.
 const FRONT_WAIT: Duration = Duration::from_secs(3);
 const FRONT_POLL: Duration = Duration::from_millis(100);
