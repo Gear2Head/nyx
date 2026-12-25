@@ -453,6 +453,14 @@ pub fn set_cloud(index: i32) {
     });
     if provider != cloud::Provider::Off {
         cloud::refresh();
+    } else if crate::plan::running() {
+        // Its steps are the cloud's.
+        drop_listen();
+        end_dialog();
+        crate::plan::cancel();
+        outdate();
+        crate::speech::stop();
+        show(NyxState::Idle, "", false);
     }
     let saved = path.map_or(Ok(()), |path| {
         let mut prefs = HubPrefs::load(&path);
@@ -875,6 +883,7 @@ fn halt() {
     });
     GPU_LATER.with(Timer::stop);
     end_dialog();
+    crate::plan::cancel();
     song::cancel();
     talk::cancel();
     talk::rest();
@@ -1254,6 +1263,8 @@ pub(crate) fn dictate() -> Result<(), &'static str> {
     if ask_dictation() {
         Ok(())
     } else {
+        // What was under way is dropped, so nothing else would take its line away.
+        show(NyxState::Idle, "", false);
         Err(BUSY_ENGINE)
     }
 }

@@ -376,7 +376,8 @@ fn focus(on: bool) {
 /// The user went on elsewhere: a bar with nothing under way and nothing left to do in it goes.
 fn blurred() {
     let Some(window) = window() else { return };
-    let idle = with(|b| !b.focused && !b.aside && !b.nyx && b.mark != BarMark::Failed);
+    // `waits`: the microphone button gave the keyboard back, and the engine may take a while to begin.
+    let idle = with(|b| !b.focused && !b.aside && !b.nyx && !b.waits && b.mark != BarMark::Failed);
     if idle && window.get_typed().is_empty() && !busy() {
         close();
     }
