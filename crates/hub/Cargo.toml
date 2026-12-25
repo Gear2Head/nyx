@@ -16,6 +16,7 @@ nyx-calc = { version = "0.1.0", path = "../calc" }
 nyx-clip = { version = "0.1.0", path = "../clip" }
 nyx-agenda = { version = "0.1.0", path = "../agenda" }
 nyx-agent = { version = "0.1.0", path = "../agent" }
+nyx-bridge = { version = "0.1.0", path = "../bridge" }
 nyx-http = { version = "0.1.0", path = "../http" }
 nyx-intent = { version = "0.1.0", path = "../intent" }
 nyx-kubra = { version = "0.1.0", path = "../kubra" }

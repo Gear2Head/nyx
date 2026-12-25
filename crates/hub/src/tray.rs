@@ -41,6 +41,8 @@ const BAR_KEY: i32 = 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Open,
+    /// The window of the coding agents.
+    Agents,
     Light,
     Game,
     Music,
@@ -179,6 +181,7 @@ fn show_menu(hwnd: HWND, handlers: &Handlers) -> Option<Command> {
     let items = [
         (Some(Command::Open), "Aç", false),
         (None, "Nyx'e yaz", false),
+        (Some(Command::Agents), "Ajanlar", false),
         (Some(Command::Light), "Işık açık", checks.light),
         (Some(Command::Game), "Oyun tepkileri", checks.game),
         (Some(Command::Music), "Müzik ritmi", checks.music),

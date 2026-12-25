@@ -4,6 +4,7 @@
 #![windows_subsystem = "windows"]
 
 mod agenda;
+mod agents;
 mod bar;
 mod calc;
 mod check;
@@ -106,6 +107,7 @@ fn run(options: &Options) -> Result<(), String> {
     kubra::start(&prefs);
     watch::start(prefs.clone());
     agenda::start(&prefs);
+    agents::start();
     mcp::start(&prefs);
     voice::start(prefs.clone());
     // Last, as it may have something to tell.
@@ -127,6 +129,7 @@ fn run(options: &Options) -> Result<(), String> {
     saves::stop();
     memory::stop();
     agenda::stop();
+    agents::stop();
     speech::end();
     nyx_clip::stop();
     island::stop();
@@ -138,6 +141,8 @@ fn run(options: &Options) -> Result<(), String> {
 fn main() {
     // A child that only reads one document is no second Nyx.
     extract::child(std::env::args_os().skip(1));
+    // Nor is an agent's hook.
+    agents::child(std::env::args_os().skip(1));
     if !win::claim_single_instance() {
         tray::show_running_instance();
         return;

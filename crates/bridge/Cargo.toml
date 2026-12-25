@@ -1,0 +1,21 @@
+[package]
+name = "nyx-bridge"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+getrandom = "0.4"
+serde_json = "1.0.157"
+sha2 = "0.10"
+
+# The window is Windows only; everything else is plain Rust and tested anywhere.
+[target.'cfg(windows)'.dependencies]
+slint = { version = "1.19.1", default-features = false, features = ["compat-1-2", "std", "backend-winit", "renderer-software", "accessibility", "raw-window-handle-06", "unstable-winit-030"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+
+[build-dependencies]
+slint-build = "1.19.1"
+
+[lints]
+workspace = true

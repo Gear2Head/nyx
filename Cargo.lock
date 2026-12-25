@@ -3079,6 +3079,7 @@ dependencies = [
  "nvml-wrapper",
  "nyx-agenda",
  "nyx-agent",
+ "nyx-bridge",
  "nyx-calc",
  "nyx-clip",
  "nyx-http",
@@ -3120,6 +3121,18 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "nyx-bridge"
+version = "0.1.0"
+dependencies = [
+ "getrandom",
+ "serde_json",
+ "sha2",
+ "slint",
+ "slint-build",
+ "sysinfo",
 ]
 
 [[package]]
