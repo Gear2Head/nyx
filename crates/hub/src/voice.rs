@@ -1586,6 +1586,7 @@ pub(crate) fn mic_or_answer() {
 fn cut_off() {
     song::cancel();
     talk::cancel();
+    crate::marks::cancel();
     crate::speech::stop();
     with(|s| {
         if s.cut.len() == MAX_CUT {
@@ -4352,7 +4353,10 @@ pub fn mic() {
     });
     match click {
         Click::Unavailable(why) => show(NyxState::Error, why, true),
-        Click::Cancel => show(NyxState::Idle, "", false),
+        Click::Cancel => {
+            crate::marks::cancel();
+            show(NyxState::Idle, "", false);
+        }
         Click::Listen => {}
     }
 }

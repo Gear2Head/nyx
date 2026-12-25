@@ -23,6 +23,7 @@ use crate::{picture, send};
 
 /// The most characters of a picture's text that are shown; copying takes all of it.
 const MAX_GLIMPSE: usize = 160;
+const SENDING: &str = "Gönderme sürüyor; yazıyı sonra oku.";
 
 /// What the buttons under the status line do, in their order.
 #[derive(Clone, Debug, PartialEq)]
@@ -284,6 +285,9 @@ pub fn dropped(at: POINT) {
 /// it.
 fn read_picture(live: &Live, files: &[PathBuf]) {
     let [file] = files else { return };
+    if live.share.sending.get() {
+        return status(live, SENDING);
+    }
     status(live, "Resme bakıyorum…");
     let file = file.clone();
     let spawned = std::thread::Builder::new()
@@ -292,6 +296,8 @@ fn read_picture(live: &Live, files: &[PathBuf]) {
             let read = picture::of_file(&file);
             let _ = slint::invoke_from_event_loop(move || {
                 super::with_live(|live| match read {
+                    // Its buttons would take the place of those of the PIN.
+                    Ok(_) if live.share.sending.get() => status(live, SENDING),
                     Ok(text) => {
                         forget_peers(live);
                         status(live, &glimpse(&text));

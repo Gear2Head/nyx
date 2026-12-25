@@ -9,7 +9,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     process::ChildStdout,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde::Deserialize;
@@ -25,6 +25,8 @@ const MAX_NUMBER: usize = 99;
 const MAX_NAME: (usize, usize) = (8, 60);
 /// Another program that hangs may hold an answer until then.
 const LIMIT: Duration = Duration::from_secs(10);
+/// So long the next click still hears why the numbers went.
+const FRESH: Duration = Duration::from_secs(60);
 /// The longest line read from the child, and the longest text in it.
 const MAX_LINE: u64 = 4 << 10;
 const MAX_TEXT: usize = 200;
@@ -32,6 +34,7 @@ const MAX_TEXT: usize = 200;
 const FAILED: &str = "Pencereye bakamadım.";
 const NONE: &str = "Ekranda numara yok; önce \"numaraları göster\" de.";
 const WAITING: &str = "Önce ekrandaki onayı cevapla.";
+const CLICKING: &str = "Önceki tıklama bitmedi, birazdan yeniden söyle.";
 const AT_WORK: &str = "Ekranda bir iş sürüyor, önce o bitsin.";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -54,8 +57,8 @@ struct Marks {
     count: usize,
     /// Hears the answer to what was asked last.
     done: Option<Done>,
-    /// Why the last numbers went by themselves.
-    gone: Option<String>,
+    /// When and why the last numbers went by themselves.
+    gone: Option<(Instant, String)>,
 }
 
 thread_local! {
@@ -213,6 +216,14 @@ pub(crate) fn stop() {
     drop(old);
 }
 
+/// The user cut Nyx off: what was asked for and is not done yet is not done any more. Numbers that
+/// stand stay, as the next words may be about them.
+pub(crate) fn cancel() {
+    if MARKS.with_borrow(|m| m.done.is_some()) {
+        stop();
+    }
+}
+
 /// Has the window in front marked as `order` says.
 fn begin(mut order: serde_json::Value) -> Result<(), String> {
     stop();
@@ -238,9 +249,13 @@ fn begin(mut order: serde_json::Value) -> Result<(), String> {
 
 fn click(n: usize) -> Result<(), String> {
     MARKS.with_borrow_mut(|m| {
+        if m.done.is_some() {
+            return Err(CLICKING.to_owned());
+        }
         let count = m.count;
         let Some(proc) = m.proc.as_mut().filter(|_| count > 0) else {
-            return Err(m.gone.clone().unwrap_or_else(|| NONE.to_owned()));
+            let gone = m.gone.as_ref().filter(|(at, _)| at.elapsed() < FRESH);
+            return Err(gone.map_or(NONE, |(_, why)| why).to_owned());
         };
         if n > count {
             return Err(format!("{n} numara yok; en büyüğü {count}."));
@@ -334,11 +349,14 @@ fn answer(result: Result<String, String>) {
 
 /// The marks went by themselves: who waits for an answer hears `why`, else the next click does.
 fn end(why: Option<String>) {
-    let done = MARKS.with_borrow_mut(|m| m.done.take());
+    let (done, stood) = MARKS.with_borrow_mut(|m| (m.done.take(), m.count > 0));
     stop();
     match done {
         Some(done) => done(Err(why.unwrap_or_else(|| NONE.to_owned()))),
-        None => MARKS.with_borrow_mut(|m| m.gone = why),
+        None if stood => {
+            MARKS.with_borrow_mut(|m| m.gone = why.map(|why| (Instant::now(), why)));
+        }
+        None => {}
     }
 }
 
@@ -519,6 +537,36 @@ mod tests {
             [Ok("Tıkladım: \"Kaydet\" düğmesi.".to_owned())]
         );
         assert_eq!(MARKS.with_borrow(|m| m.count), 0, "the numbers are gone");
+    }
+
+    #[test]
+    fn cutting_her_off_ends_only_what_is_not_done_yet() {
+        let (told, turn) = waits(5);
+        // A second click waits for the first.
+        let (second, done) = ear();
+        run(Wish::Click(4), done);
+        assert_eq!(second.take(), [Err(CLICKING.to_owned())]);
+        cancel();
+        let label = "\"Kaydet\" düğmesi".to_owned();
+        heard(turn, Event::Clicked { label });
+        assert!(told.borrow().is_empty());
+        assert_eq!(MARKS.with_borrow(|m| m.count), 0);
+        let (_, turn) = waits(0);
+        heard(turn, Event::Shown { count: 5 });
+        cancel();
+        assert_eq!(MARKS.with_borrow(|m| m.count), 5, "they stand");
+    }
+
+    #[test]
+    fn a_frame_that_went_is_no_reason_for_a_later_click() {
+        let (_, turn) = waits(0);
+        let label = "\"Ara\" kutusu".to_owned();
+        heard(turn, Event::Pointed { label });
+        let why = Some("Pencere yerinden oynadı.".to_owned());
+        heard(turn, Event::End { why });
+        let (told, done) = ear();
+        run(Wish::Click(4), done);
+        assert_eq!(told.take(), [Err(NONE.to_owned())]);
     }
 
     #[test]

@@ -317,6 +317,15 @@ fn press(
     }
     let label = place.label(i);
     // The questions above take a moment, in which all of it may have changed.
+    if place.hands() {
+        return Err(BUSY);
+    }
+    if place.aim(i) != Some(at) {
+        return Err(ELSEWHERE);
+    }
+    if place.password(at) {
+        return Err(PASSWORD);
+    }
     unchanged(place, drawn)?;
     if !place.bare(at) {
         return Err(ELSEWHERE);
@@ -788,6 +797,15 @@ mod tests {
         password: bool,
         bare: bool,
         clicks: Vec<(i32, i32)>,
+        /// What goes wrong only after the control was looked at once.
+        late: Option<&'static str>,
+        aimed: std::cell::Cell<usize>,
+    }
+
+    impl Fake {
+        fn late(&self, why: &str) -> bool {
+            self.aimed.get() > 0 && self.late == Some(why)
+        }
     }
 
     impl Default for Fake {
@@ -804,6 +822,8 @@ mod tests {
                 password: false,
                 bare: true,
                 clicks: Vec::new(),
+                late: None,
+                aimed: std::cell::Cell::new(0),
             }
         }
     }
@@ -823,19 +843,21 @@ mod tests {
             self.escaped
         }
         fn hands(&self) -> bool {
-            self.hands
+            self.hands || self.late(BUSY)
         }
         fn count(&self) -> usize {
             5
         }
         fn aim(&self, n: usize) -> Option<(i32, i32)> {
-            self.aim.map(|(x, y)| (x + n as i32, y))
+            let drift = i32::from(self.late(ELSEWHERE));
+            self.aimed.set(self.aimed.get() + 1);
+            self.aim.map(|(x, y)| (x + n as i32, y + drift))
         }
         fn risk(&self, _: usize, _: (i32, i32)) -> Option<String> {
             self.risk.then(|| "\"Sil\" düğmesi".into())
         }
         fn password(&self, _: (i32, i32)) -> bool {
-            self.password
+            self.password || self.aimed.get() > 1 && self.late(PASSWORD)
         }
         fn bare(&self, _: (i32, i32)) -> bool {
             self.bare
@@ -939,6 +961,18 @@ mod tests {
         };
         assert_eq!(press(&mut place, 1, DRAWN, None), Ok(Pressed::Escaped));
         assert!(place.clicks.is_empty());
+    }
+
+    #[test]
+    fn a_control_that_changes_while_it_is_looked_at_is_not_clicked() {
+        for why in [BUSY, ELSEWHERE, PASSWORD] {
+            let mut place = Fake {
+                late: Some(why),
+                ..Fake::default()
+            };
+            assert_eq!(press(&mut place, 1, DRAWN, None), Err(why));
+            assert!(place.clicks.is_empty(), "{why}");
+        }
     }
 
     #[test]

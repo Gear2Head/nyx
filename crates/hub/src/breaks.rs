@@ -185,6 +185,8 @@ pub fn choose(breaks: Breaks) -> Result<(), String> {
 fn tick() {
     let quiet = !island::enabled()
         || island::covered_now()
+        // The island only knows of its own monitor.
+        || lantern_game::foreground::current().is_some_and(|w| w.covers_monitor)
         || voice::game_playing()
         || exam::running()
         || voice::occupied();
