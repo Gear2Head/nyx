@@ -1773,11 +1773,21 @@ fn errands(text: &str) -> bool {
         || teach::asked(text)
         || crate::loud::asked(text)
         || selected::asked(text)
+        || crate::exam::asked(text)
 }
 
 /// Does what [`errands`] knows, but for a selected text, which [`look`] takes. Neither the sentence
 /// nor what comes of it is logged, remembered or handed to a model.
 fn errand(text: &str) -> bool {
+    if let Some(answer) = crate::exam::heard(text) {
+        outdate();
+        // Silent: her own voice must not say the commands the exam asks the user to try.
+        match answer {
+            Ok(line) => put(NyxState::Happy, &line, true),
+            Err(why) => put(NyxState::Error, &why, true),
+        }
+        return true;
+    }
     let Some(answer) = crate::twins::heard(text).or_else(|| crate::saves::heard(text)) else {
         return false;
     };
@@ -3733,7 +3743,9 @@ fn follow_up(text: &str) {
         return render(text, text.to_owned(), to);
     }
     // A TV may have said it into the open question.
-    if (crate::extras::taken(text) || crate::loud::asked(text)) && !with(|s| s.typed) {
+    if (crate::extras::taken(text) || crate::loud::asked(text) || crate::exam::asked(text))
+        && !with(|s| s.typed)
+    {
         end_dialog();
         with(|s| s.choice = None);
         return show(NyxState::Error, NEEDS_NAME, true);
@@ -7234,6 +7246,7 @@ pub(crate) mod tests {
         "aynı dosyaları bul",
         "oyun kayıtlarımı yedekle",
         "kayıtları geri yükle",
+        "sınav modu",
     ];
 
     #[test]
@@ -8463,6 +8476,7 @@ pub(crate) mod tests {
             "Wi-Fi'yi kapat.",
             "hatırla: kapı kodu mavi",
             "Discord'u kıs.",
+            "sınav modu",
         ] {
             ask();
             follow_up(text);
