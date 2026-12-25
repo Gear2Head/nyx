@@ -84,11 +84,34 @@ const SHAPES: &[(&str, usize, usize, Rest)] = &[
 ];
 const ANY: usize = usize::MAX;
 
+/// The words before "KEY" that make it one.
+const KEY_KINDS: &[&str] = &[
+    "API",
+    "ENCRYPTION",
+    "PRIVATE",
+    "SECRET",
+    "ACCESS",
+    "SIGNING",
+    "MASTER",
+];
+/// How a value begins that code reads from somewhere.
+const CODE: &[&str] = &[
+    "process.",
+    "os.",
+    "env.",
+    "config.",
+    "settings.",
+    "self.",
+    "this.",
+];
+/// The most of a value that is looked at.
+const MOST_VALUE: usize = 400;
 /// The words of a name that make its value a secret, and the last ones that make it none.
 const SECRET_NAMES: &[&str] = &["SECRET", "TOKEN", "PASSWORD", "PASSWD", "APIKEY"];
 const PLAIN_NAMES: &[&str] = &[
     "URL", "URI", "FILE", "PATH", "DIR", "NAME", "ID", "TYPE", "LENGTH", "LIMIT", "SIZE", "COUNT",
-    "TTL", "AGE", "EXPIRY", "EXPIRES", "TIMEOUT", "ENABLED",
+    "TTL", "AGE", "EXPIRY", "EXPIRES", "TIMEOUT", "HEADER", "PREFIX", "FIELD", "PARAM", "HASH",
+    "HINT", "ENABLED",
 ];
 /// The least a password in a line or a link has.
 const LEAST_VALUE: usize = 6;
@@ -110,7 +133,9 @@ pub fn holds_key(text: &str) -> bool {
         .filter(|&at| at == 0 || !Rest::Marks.holds(bytes[at - 1]) || escaped(&bytes[..at]))
         .any(|at| shaped(&bytes[at..]) || signed(&bytes[at..]) || discord(&bytes[at..]))
         || text.match_indices(':').any(|(at, _)| telegram(bytes, at))
-        || text.match_indices('=').any(|(at, _)| named(text, at))
+        || text
+            .match_indices(['=', ':'])
+            .any(|(at, _)| named(text, at))
         || text.match_indices("://").any(|(at, _)| login(text, at))
 }
 
@@ -151,6 +176,18 @@ fn stands_in(value: &str) -> bool {
         "todo",
         "...",
         "…",
+        "change-this",
+        "change_this",
+        "changethis",
+        "replace",
+        "buraya",
+        "anahtar",
+        "insert",
+        "api-key",
+        "api_key",
+        "apikey",
+        "-here",
+        "_here",
     ];
     let lower = value.to_lowercase();
     let mut chars = value.chars();
@@ -160,34 +197,62 @@ fn stands_in(value: &str) -> bool {
         || PARTS.iter().any(|part| lower.contains(part))
 }
 
-/// "NAME=value" around the "=" at `at`, with a name as settings files have it. Around spaces only
-/// a quoted value counts, and code is none.
+/// The words of a name in capitals: "db_password", "api-key" and "apiKey" have two.
+fn name_words(name: &str) -> Vec<String> {
+    let mut words = vec![String::new()];
+    let mut small = false;
+    for c in name.chars() {
+        let mark = !c.is_ascii_alphanumeric();
+        if mark || (small && c.is_ascii_uppercase()) {
+            words.push(String::new());
+        }
+        if let (false, Some(word)) = (mark, words.last_mut()) {
+            word.push(c.to_ascii_uppercase());
+        }
+        small = c.is_ascii_lowercase();
+    }
+    words
+}
+
+/// Whether a setting of this name is a secret.
+fn secret_name(name: &str) -> bool {
+    let words = name_words(name);
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let secret = words.iter().any(|w| SECRET_NAMES.contains(w))
+        || words
+            .windows(2)
+            .any(|two| two[1] == "PASS" || (two[1] == "KEY" && KEY_KINDS.contains(&two[0])));
+    secret && words.last().is_some_and(|w| !PLAIN_NAMES.contains(w))
+}
+
+/// "NAME=value", "name: value" and "\"name\": \"value\"" around the mark at `at`. Around a spaced
+/// "=" only a quoted value counts, and code is none. Unless the name is as settings files have it,
+/// the value needs letters and digits, as "password: string" is code or plain words.
 fn named(text: &str, at: usize) -> bool {
+    let colon = text.as_bytes()[at] == b':';
     let (before, after) = (&text[..at], &text[at + 1..]);
     let (name, value) = (before.trim_end_matches(' '), after.trim_start_matches(' '));
-    let spaced = name.len() < before.len() || value.len() < after.len();
+    let spaced = !colon && (name.len() < before.len() || value.len() < after.len());
+    let name = name.strip_suffix(['"', '\'']).unwrap_or(name);
     let start = name
-        .rfind(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+        .rfind(|c: char| !(c.is_ascii_alphanumeric() || "_-".contains(c)))
         .map_or(0, |i| {
             i + name[i..].chars().next().map_or(0, char::len_utf8)
         });
-    // "myTOKEN" is no such name.
+    // "öğe_token" is no such name.
     if name[..start].ends_with(char::is_alphanumeric) {
         return false;
     }
-    let defined = name[..start]
-        .ends_with('-')
-        .then(|| name[start..].strip_prefix('D'));
-    let words: Vec<&str> = defined
-        .flatten()
-        .unwrap_or(&name[start..])
-        .split('_')
-        .collect();
-    let secret = words.iter().any(|w| SECRET_NAMES.contains(w))
-        || words.windows(2).any(|two| two == ["API", "KEY"]);
-    if !secret || words.last().is_some_and(|w| PLAIN_NAMES.contains(w)) {
+    let name = &name[start..];
+    let name = name.strip_prefix("-D").unwrap_or(name);
+    if !secret_name(name) {
         return false;
     }
+    let settings = !colon && !name.contains(|c: char| c.is_ascii_lowercase());
+    let value = value
+        .char_indices()
+        .nth(MOST_VALUE)
+        .map_or(value, |(end, _)| &value[..end]);
     let quoted = value.chars().next().filter(|c| "\"'`".contains(*c));
     let value = match quoted {
         Some(quote) => value[1..].split([quote, '\n']).next(),
@@ -195,21 +260,24 @@ fn named(text: &str, at: usize) -> bool {
         None => value.split(char::is_whitespace).next(),
     };
     let Some(value) = value else { return false };
+    let bare = value.trim_end_matches([';', ',']);
     let code = quoted.is_none()
         && (value.starts_with('=')
-            || value.trim_end_matches([';', ',']).ends_with([')', ']'])
-            || [
-                "process.",
-                "os.",
-                "env.",
-                "config.",
-                "settings.",
-                "self.",
-                "this.",
-            ]
-            .iter()
-            .any(|start| value.starts_with(start)));
-    value.chars().count() >= LEAST_VALUE && !code && !stands_in(value)
+            || bare.ends_with([')', ']'])
+            || CODE.iter().any(|start| value.starts_with(start))
+            || (!settings && (bare.contains(|c| "<>()[]{}|.".contains(c)) || kind(bare))));
+    let path = ["/", "./", "~/"]
+        .iter()
+        .any(|start| value.starts_with(start));
+    let strong = settings
+        || (value.contains(|c: char| c.is_ascii_digit()) && value.contains(char::is_alphabetic));
+    value.chars().count() >= LEAST_VALUE && strong && !code && !path && !stands_in(value)
+}
+
+/// "sha256" and "uint64" name a kind of value.
+fn kind(value: &str) -> bool {
+    let name = value.trim_end_matches(|c: char| c.is_ascii_digit());
+    ["sha", "base", "int", "uint", "float", "utf", "utf-", "sha-"].contains(&name)
 }
 
 /// A link that signs in, "scheme://user:password@host", around the "://" at `at`. The same word
@@ -343,6 +411,15 @@ mod tests {
             format!("cmake -DAPI_KEY={word}"),
             format!("SECRET_KEY='iki söz {word}'"),
             format!("postgres://ali:{word}@db.ornek.com:5432/a"),
+            format!("DB_PASS={word}"),
+            format!("ENCRYPTION_KEY={word}"),
+            format!("PRIVATE_KEY={word}"),
+            format!("db_password={word}"),
+            format!("api_key = '{word}'"),
+            format!("password: {word}"),
+            format!("x-api-key: {word}"),
+            format!("{{\"user\": \"ali\", \"password\": \"{word}\"}}"),
+            format!("{{\"accessToken\":\"{word}\"}}"),
             format!("DATABASE_URL=redis://:{word}@localhost"),
         ] {
             assert!(holds_key(&text), "{text}");
@@ -380,10 +457,25 @@ mod tests {
             "postgres://user:password@localhost/db",
             "postgres://postgres:postgres@localhost/db",
             "postgres://ali:${DB_PASS}@localhost/db",
+            "API_KEY_HEADER=x-api-key",
+            "CSRF_TOKEN_HEADER=X-CSRF-Token-v2",
+            "API_KEY=change-this",
+            "API_KEY=replace_me_please",
+            "API_KEY=buraya-anahtar",
+            "password: string",
+            "password: Option<String>,",
+            "let token: Vec<u8>;",
+            "token: sha256",
+            "\"password\": \"Parolanız en az sekiz harf\"",
+            "f(token=token, api_key=settings.API_KEY_2)",
+            "password_hash: a1B2c3D4e5",
+            "max_tokens: 4096",
+            "private_key: /etc/ssl/anahtar1",
+            "boarding pass: A12B34",
+            "şifre: yok",
             "12:45:30 AA",
             "1234567890:AAkisa",
             "MyLongModuleNameInTheCode.handle.withAVeryLongFunctionNameThere",
-            &format!("myTOKEN={word}"),
             &format!("COMMIT={word}"),
             &format!(
                 "https://hooks.slack.com/services/T00000000/B00000000/{}",

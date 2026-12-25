@@ -238,7 +238,7 @@ pub fn request(text: &str) {
     } else if cloud.is_some_and(|provider| cloud::ask_kubra(provider, text, ticket)) {
         false
     } else {
-        return unknown(cloud.is_some() && cloud::secret(text));
+        return unknown(cloud.is_some() && cloud::held_back(text));
     };
     let text = if cloud_next {
         text.to_owned()
@@ -305,7 +305,7 @@ pub fn guessed(ticket: u64, result: Result<Option<Action>, String>) {
         });
         return ticking();
     }
-    unknown(provider.is_some() && cloud::secret(&text));
+    unknown(provider.is_some() && cloud::held_back(&text));
 }
 
 /// The cloud's answer for the sentence of `ticket`.

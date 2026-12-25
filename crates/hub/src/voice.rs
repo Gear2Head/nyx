@@ -2239,7 +2239,7 @@ fn try_models(text: &str, why: String, way: Way, delayed: bool, refused: bool, n
     });
     let gpu = !island::covered_now() && !game_playing();
     let local = with(|s| s.llm)
-        && !(cloud_on() && cloud::complex(text) && !cloud::secret(text))
+        && !(cloud_on() && cloud::complex(text) && !cloud::held_back(text))
         && !delayed
         && !tool
         && (!talks || guess::possible(text));
@@ -2256,7 +2256,7 @@ fn try_models(text: &str, why: String, way: Way, delayed: bool, refused: bool, n
     if asked {
         show(NyxState::Thinking, "Düşünüyorum…", false);
     } else {
-        missed(text, held(text).unwrap_or(&why));
+        missed(text, unsent(text, &why));
     }
 }
 
@@ -2474,7 +2474,7 @@ fn cannot_talk(ticket: u64, text: &str, why: &str, line: &str) {
     why::or(why::told(line));
     let told = with(|s| std::mem::replace(&mut s.unready, true));
     let line = if told { why } else { line };
-    missed(text, held(text).unwrap_or(line));
+    missed(text, unsent(text, line));
 }
 
 /// A question of a talk only the cloud can answer: asks the one the user chose, with the `turns` it
@@ -2486,7 +2486,7 @@ fn look_up(ticket: u64, text: &str, why: &str, turns: cloud::Turns) {
     }
     let line = if talk::stays(text) {
         nyx_talk::UNKNOWN
-    } else if cloud::secret(text) {
+    } else if cloud::held_back(text) {
         CLOUD_SECRET
     } else if with(|s| s.cloud) == cloud::Provider::Off {
         CLOUD_OFF
@@ -3148,7 +3148,16 @@ fn ask_cloud(text: &str, aliases: BTreeMap<String, String>, ticket: u64, may_ask
 
 /// What to say when the cloud would have got `text` but for a password or a key in it.
 fn held(text: &str) -> Option<&'static str> {
-    (cloud_on() && cloud::secret(text)).then_some(CLOUD_SECRET)
+    (cloud_on() && cloud::held_back(text)).then_some(CLOUD_SECRET)
+}
+
+/// The line for a sentence nothing mapped: [`held`] or `why`. An empty `why` stays, as talk that
+/// woke her by mistake gets no word; only a question does.
+fn unsent<'a>(text: &str, why: &'a str) -> &'a str {
+    if why.is_empty() && !cloud::asks(text) {
+        return why;
+    }
+    held(text).unwrap_or(why)
 }
 
 /// Asks whether the order `text`, which carries something private, may go to the cloud, or a
@@ -3157,7 +3166,8 @@ fn held(text: &str) -> Option<&'static str> {
 fn may_leave(text: &str, why: &str) -> bool {
     let private = talk::ordered(text) && nyx_talk::secret(text)
         || crate::mcp::named(text) && talk::stays(text);
-    if !private || !cloud_on() || cloud::secret(text) || with(|s| !s.talk || s.window.is_some()) {
+    if !private || !cloud_on() || cloud::held_back(text) || with(|s| !s.talk || s.window.is_some())
+    {
         return false;
     }
     keep_meant(text, why);
@@ -3186,7 +3196,7 @@ fn leaves(text: &str, why: String) {
         return show(NyxState::Thinking, "Düşünüyorum…", false);
     }
     with(|s| s.guess = None);
-    missed(text, held(text).unwrap_or(&why));
+    missed(text, unsent(text, &why));
 }
 
 /// Asks whether the cloud may read what the tools of `server` answer in the running task; only a
@@ -3235,7 +3245,8 @@ fn talks() -> bool {
 
 /// [`ask_cloud`] for a sentence that was found fit to leave.
 fn send_cloud(text: &str, aliases: BTreeMap<String, String>, ticket: u64, may_ask: bool) -> bool {
-    if !cloud_on() {
+    // Before the notes are read, so the user hears why.
+    if !cloud_on() || cloud::held_back(text) {
         return false;
     }
     if !memory::on() {
@@ -4358,8 +4369,8 @@ pub fn guessed(ticket: u64, result: Result<Option<Action>, String>) {
             return;
         }
         with(|s| s.guess = None);
-        if let Some(line) = held(&text) {
-            return missed(&text, line);
+        if held(&text).is_some() {
+            return missed(&text, unsent(&text, &why));
         }
     }
     match result {
@@ -8621,10 +8632,10 @@ pub(crate) mod tests {
     #[test]
     fn no_way_to_the_cloud_takes_a_password() {
         let key = format!("ghp_{} bu anahtar ne işe yarar?", "a1B2".repeat(9));
-        let begin = |text: &str| {
+        let begin = |text: &str, remembers: bool| {
             talking("Olur.");
             with_cloud();
-            memory::set_on(false);
+            memory::set_on(remembers);
             with(|s| {
                 s.ticket = 7;
                 s.guess = Some((7, "Olmadı.".into(), text.into()));
@@ -8660,20 +8671,33 @@ pub(crate) mod tests {
                 answer_cloud("ikincisi");
             }),
         ];
-        for (name, way) in ways {
+        for ((name, way), remembers) in ways.iter().flat_map(|way| [(way, false), (way, true)]) {
             for (text, sent) in [
                 ("Japonya'nın başkenti neresi?", 1),
+                ("Güçlü bir şifre nasıl oluşturulur?", 1),
                 ("kedi1234 iyi bir parola mı?", 0),
                 (key.as_str(), 0),
             ] {
-                begin(text);
+                // Beside a question of hers any word may be the password, so there it stays.
+                let sent = if name.starts_with("an answer") && cloud::secret(text) {
+                    0
+                } else {
+                    sent
+                };
+                begin(text, remembers);
                 way(text);
                 assert_eq!(cloud::sent().len(), sent, "{name}: {text}");
                 if sent == 0 {
                     assert_eq!(last_line(), CLOUD_SECRET, "{name}: {text}");
+                    assert_eq!(with(|s| s.note.clone()), "", "{name}: {text}");
                 }
             }
         }
+        memory::set_on(false);
+        // Talk that woke her by mistake still gets no word.
+        assert_eq!(unsent("şifrem mavi kedi", ""), "");
+        assert_eq!(unsent("şifrem mavi kedi", "Olmadı."), CLOUD_SECRET);
+        assert_eq!(unsent("şifrem mavi kedi mi?", ""), CLOUD_SECRET);
         // An order that would be asked about is not, as a yes would not send it.
         assert!(!may_leave("wifi şifresi kedi1234 bunu anneme gönder", ""));
         for (text, goes) in [("ekranı kilitle", true), ("şifrem kedi1234", false)] {

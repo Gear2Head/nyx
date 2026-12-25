@@ -609,7 +609,6 @@ impl Memory {
 /// deleted before this are cleared once.
 fn wipe_deleted_words(conn: &mut Connection) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
-    let mut old = false;
     for table in ["facts_fts", "episodes_fts"] {
         let set: bool = tx.query_row(
             &format!("SELECT EXISTS(SELECT 1 FROM {table}_config WHERE k = 'secure-delete')"),
@@ -621,13 +620,11 @@ fn wipe_deleted_words(conn: &mut Connection) -> rusqlite::Result<()> {
                 "INSERT INTO {table}({table}, rank) VALUES ('secure-delete', 1); \
                  INSERT INTO {table}({table}) VALUES ('rebuild');"
             ))?;
-            old = true;
         }
     }
     tx.commit()?;
-    if old {
-        empty_log(conn);
-    }
+    // At every start, as a crash may have come between a delete and this.
+    empty_log(conn);
     Ok(())
 }
 
@@ -2184,6 +2181,26 @@ mod tests {
             // The search still finds what is left.
             assert_eq!(m.recall("konu7", 5).unwrap().len(), 1, "{way}");
             drop(m);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_crash_after_a_delete_leaves_no_trace_once_it_is_opened_again() {
+        let (dir, crashed) = (folder("live"), folder("crashed"));
+        let m = Memory::open(&dir.join("memory.db")).unwrap();
+        m.remember(Kind::Fact, "kedimin adı Zeytinburnu").unwrap();
+        // The delete without what empties the log after it.
+        m.conn().execute_batch("DELETE FROM facts;").unwrap();
+        for file in std::fs::read_dir(&dir).unwrap() {
+            let file = file.unwrap();
+            std::fs::copy(file.path(), crashed.join(file.file_name())).unwrap();
+        }
+        assert!(traced(&crashed));
+        let again = Memory::open(&crashed.join("memory.db")).unwrap();
+        assert!(!traced(&crashed));
+        drop((m, again));
+        for dir in [dir, crashed] {
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
