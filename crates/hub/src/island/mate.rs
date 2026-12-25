@@ -791,8 +791,9 @@ fn start(mate: &Mate, motion: Move) {
 
 fn leave() {
     let Some(mate) = current() else { return };
-    // The voice may take longer than the reading; she stays until it is done.
-    if crate::speech::speaking() {
+    // The voice may take longer than the reading; she stays until it is done, and in the user's
+    // hand until she is let go.
+    if crate::speech::speaking() || mate.grab.get().is_some() {
         return mate.stay.start(TimerMode::SingleShot, SPEAKING, leave);
     }
     if mate.calm {

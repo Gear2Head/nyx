@@ -576,7 +576,18 @@ fn show_apps(live: &Live, mut apps: Vec<App>) {
         .iter()
         .map(|app| (app.muted, app.name.as_str().into(), app.percent))
         .collect();
-    live.rows.set_vec(rows);
+    // Row by row while the apps are the same: a reset would make the rows anew, and the one being
+    // dragged would lose the pointer.
+    let pids = |list: &[App]| list.iter().map(|app| app.pid).collect::<Vec<_>>();
+    if pids(&apps) == pids(&live.apps.borrow()) && live.rows.row_count() == rows.len() {
+        for (at, row) in rows.into_iter().enumerate() {
+            if live.rows.row_data(at).as_ref() != Some(&row) {
+                live.rows.set_row_data(at, row);
+            }
+        }
+    } else {
+        live.rows.set_vec(rows);
+    }
     // A drag changes only the volumes; the icons are made again only when they change.
     let icons = |list: &[App]| list.iter().map(|app| app.icon.clone()).collect::<Vec<_>>();
     if icons(&apps) != icons(&live.apps.borrow()) {
@@ -1578,10 +1589,9 @@ fn ask(text: &str, countdown: bool, asker: Asker) -> bool {
         return false;
     }
     ASKER.set(asker);
-    // An open panel closes first, so the sheet is all the pointer can act on.
-    if live.hover.get().state() == IslandState::Panel {
-        step(&live, Input::Hide);
-    }
+    // An open panel closes first, so the sheet is all the pointer can act on, and one about to
+    // open under a resting pointer stays shut.
+    step(&live, Input::Hide);
     let island = live.window.global::<Island>();
     island.set_ask_text(text.into());
     island.set_ask_title(
