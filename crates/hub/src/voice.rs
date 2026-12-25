@@ -113,6 +113,7 @@ const DICTATING: &str = "Dinliyorum, söylediğini yazıya döküyorum.";
 const BUSY_ENGINE: &str = "Ses motoru meşgul, birazdan dene.";
 /// The longest sentence that may be typed; the screen agent takes no longer goal either.
 pub(crate) const MAX_TYPED: usize = 300;
+const NEEDS_KUBRA: &str = "Kübra için önce adını söyle, bekle.";
 const TYPED_LONG: &str = "Çok uzun; en çok 300 karakter yaz.";
 const TYPED_CONTROL: &str = "Bu yazıda kullanılamayan karakterler var.";
 const TYPED_KUBRA: &str = "Kübra yalnız sesle çalışır; adını söyle, sonra isteğini.";
@@ -1208,7 +1209,7 @@ fn heard(generation: u64, event: Event) {
             // Meant for Kübra but not brought by her wake word: neither run, kept nor sent.
             if !with(|s| s.kubra) && crate::kubra::named(&text) {
                 end_dialog();
-                return show(NyxState::Error, "Kübra için önce adını söyle, bekle.", true);
+                return show(NyxState::Error, NEEDS_KUBRA, true);
             }
             if by == Trigger::Listen && with(|s| s.dialog.as_ref().is_some_and(|d| d.listening)) {
                 with(|s| s.also = (text.trim().to_owned(), also));
@@ -1298,6 +1299,38 @@ fn heard(generation: u64, event: Event) {
     }
 }
 
+/// Whether the sentence heard now is for Kübra.
+pub(crate) fn to_kubra() -> bool {
+    with(|s| s.kubra)
+}
+
+/// Runs `text`, which waited for the owner's code, as what follows the wake word, or Kübra's.
+pub(crate) fn resume(text: &str, kubra: bool) {
+    // Her code or a cancel comes first; nothing may run into it.
+    if kubra_waits() {
+        return put(NyxState::Error, TYPED_WAITS, true);
+    }
+    drop_listen();
+    end_dialog();
+    talk::cancel();
+    routines::stop();
+    song::cancel();
+    crate::speech::stop();
+    with(|s| {
+        s.typed = false;
+        s.also = Default::default();
+    });
+    if kubra {
+        island::said(text);
+        song::forget();
+        crate::kubra::request(text);
+    } else if crate::kubra::named(text) {
+        show(NyxState::Error, NEEDS_KUBRA, true);
+    } else {
+        respond(text, Trigger::Wake);
+    }
+}
+
 /// Whether the next sentence goes into the bar's field and runs nothing.
 pub(crate) fn takes_dictation() -> bool {
     dictating() && !with(|s| s.kubra)
@@ -1356,6 +1389,7 @@ pub(crate) fn stop_said(word: &str) {
 
 /// "Dur": cuts her off and does what the word does, but is no code for Kübra.
 fn hush(by: Trigger) {
+    crate::identity::let_go();
     cut_off();
     if !crate::kubra::wants_speech() {
         respond("dur", by);
@@ -4593,6 +4627,45 @@ pub(crate) mod tests {
     #[cfg(feature = "fake-light")]
     pub(crate) fn hear(text: &str) {
         heard(with(|s| s.generation), said(text));
+    }
+
+    /// "Dur" was said over her voice.
+    #[cfg(feature = "fake-light")]
+    pub(crate) fn hush_now() {
+        heard(with(|s| s.generation), Event::Hush);
+    }
+
+    /// `text`, said after Kübra's name.
+    #[cfg(feature = "fake-light")]
+    pub(crate) fn hear_kubra(text: &str) {
+        with(|s| s.kubra = true);
+        hear(text);
+    }
+
+    /// She asks whether `text` meant `action`, and the microphone is open for the answer.
+    #[cfg(feature = "fake-light")]
+    pub(crate) fn asks_whether(text: &str, action: Action) {
+        let dialog = next_dialog(None, text).map(|dialog| Dialog {
+            confirm: Some((action, "Tamam.".into())),
+            listening: true,
+            ..dialog
+        });
+        with(|s| s.dialog = dialog);
+    }
+
+    /// `text`, heard with no wake word.
+    #[cfg(feature = "fake-light")]
+    pub(crate) fn answer(text: &str) {
+        heard(
+            with(|s| s.generation),
+            Event::Utterance {
+                text: text.into(),
+                also: String::new(),
+                by: Trigger::Listen,
+                confidence: 1.0,
+                audio_ms: 900,
+            },
+        );
     }
 
     /// As if the user had said no to `action` for `text`.
