@@ -27,6 +27,8 @@ enum Found {
     Asked,
     Words(Lyrics),
     None(String),
+    /// Not answered, so it is asked again once the band was closed.
+    Failed(String),
 }
 
 #[derive(Default)]
@@ -40,6 +42,14 @@ pub struct State {
     waiting: Cell<bool>,
     /// What the band shows, so it is set only when it changes.
     shown: RefCell<Option<(Song, usize, usize)>>,
+}
+
+impl State {
+    pub(super) fn forget_failed(&self) {
+        self.songs
+            .borrow_mut()
+            .retain(|(_, found)| !matches!(found, Found::Failed(_)));
+    }
 }
 
 /// Takes up the user's choice.
@@ -134,7 +144,7 @@ pub fn refresh(live: &Live) {
     };
     let words = match found {
         Found::Asked => return say(live, "Sözler aranıyor…"),
-        Found::None(why) => return say(live, why),
+        Found::None(why) | Found::Failed(why) => return say(live, why),
         Found::Words(words) => words,
     };
     // Words without times are shown from the top.
@@ -220,7 +230,7 @@ fn ask(song: Song, length: Option<Duration>) {
             let found = match fetch(&song, length) {
                 Ok(Some(words)) => Found::Words(words),
                 Ok(None) => Found::None("Bu şarkının sözü bulunamadı".into()),
-                Err(why) => Found::None(why),
+                Err(why) => Found::Failed(why),
             };
             let _ = slint::invoke_from_event_loop(move || {
                 super::with_live(|live| {
@@ -255,4 +265,26 @@ fn fetch(song: &Song, length: Option<Duration>) -> Result<Option<Lyrics>, String
         return Err(format!("LRCLIB yanıt vermedi ({})", answer.status));
     }
     nyx_lyrics::parse_search(&answer.body, length)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_search_is_forgotten_and_an_answered_one_kept() {
+        let song = |title: &str| Song {
+            title: title.into(),
+            artist: "a".into(),
+        };
+        let state = State::default();
+        state.songs.borrow_mut().extend([
+            (song("yok"), Found::None("bulunamadı".into())),
+            (song("ağ"), Found::Failed("ulaşılamadı".into())),
+        ]);
+        state.forget_failed();
+        let songs = state.songs.borrow();
+        assert_eq!(songs.len(), 1);
+        assert_eq!(songs[0].0, song("yok"));
+    }
 }

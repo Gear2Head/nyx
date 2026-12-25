@@ -57,8 +57,49 @@ pub struct State {
     actions: RefCell<Vec<Action>>,
     peers: RefCell<Vec<send::Receiver>>,
     picked: Cell<Option<usize>>,
+    offer: RefCell<Offer>,
     sending: Cell<bool>,
     send_on: Cell<bool>,
+}
+
+/// Which files a send is about.
+#[derive(Default)]
+struct Offer {
+    /// The files of a drop meant for sending; `None` when the shelf itself is sent.
+    dropped: Option<Vec<PathBuf>>,
+    /// Exactly what the confirmation named; nothing else goes, also after a PIN.
+    confirmed: Vec<PathBuf>,
+    /// Grows when a confirmation dies, so a PIN typed late sends nothing.
+    round: u64,
+}
+
+impl Offer {
+    fn confirm(&mut self, shelf: &[PathBuf]) -> &[PathBuf] {
+        self.forget();
+        self.confirmed = self.dropped.clone().unwrap_or_else(|| shelf.to_vec());
+        &self.confirmed
+    }
+
+    fn forget(&mut self) {
+        self.confirmed.clear();
+        self.round = self.round.wrapping_add(1);
+    }
+}
+
+/// The first name, and how many more go with it.
+fn named(files: &[PathBuf]) -> String {
+    let Some(first) = files.first() else {
+        return String::new();
+    };
+    let mut first = name(first);
+    if let Some((end, _)) = first.char_indices().nth(40) {
+        first.truncate(end);
+        first.push('…');
+    }
+    match files.len() - 1 {
+        0 => first,
+        more => format!("{first} ve {more} dosya daha"),
+    }
 }
 
 pub fn start(live: &Live) {
@@ -178,7 +219,9 @@ pub fn entered(files: Vec<PathBuf>) -> bool {
 }
 
 pub fn dragging() -> bool {
-    super::live().is_some_and(|live| !live.share.dragged.borrow().is_empty())
+    super::live().is_some_and(|live| {
+        !live.share.dragged.borrow().is_empty() && super::view(&live) != IslandState::Sheet
+    })
 }
 
 pub fn left() {
@@ -199,6 +242,10 @@ pub fn dropped(at: POINT) {
     super::with_live(|live| {
         let files = live.share.dragged.take();
         live.window.global::<Island>().set_dragging(false);
+        // A sheet may have opened since the drag came in: it takes no file.
+        if super::view(live) == IslandState::Sheet {
+            return;
+        }
         let zones = live.share.zones.borrow().clone();
         let x = (at.x - live.layered.origin().0) as f32 / live.layered.scale();
         // The band starts 20 into the panel, which is 840 wide and centred.
@@ -236,7 +283,7 @@ fn run(live: &Live, zone: Zone, files: Vec<PathBuf>) {
                     .collect()
             });
         }
-        Zone::Send => look_for_peers(live),
+        Zone::Send => look_for_peers(live, Some(files)),
     }
 }
 
@@ -277,6 +324,7 @@ pub fn act(live: &Live, index: i32) {
         .and_then(|i| live.share.actions.borrow().get(i).cloned());
     match action {
         None => {}
+        Some(Action::Zone(Zone::Send)) => look_for_peers(live, None),
         Some(Action::Zone(zone)) => {
             let files = live.share.shelf.borrow().list().to_vec();
             run(live, zone, files);
@@ -315,6 +363,7 @@ pub fn unshelve(live: &Live, index: i32) {
 fn forget_peers(live: &Live) {
     live.share.peers.borrow_mut().clear();
     live.share.picked.set(None);
+    live.share.offer.borrow_mut().forget();
     live.window
         .global::<Island>()
         .set_send_peers(ModelRc::default());
@@ -337,11 +386,13 @@ fn show_peers(live: &Live) {
         .set_send_peers(ModelRc::new(VecModel::from(rows)));
 }
 
-fn look_for_peers(live: &Live) {
+/// Looks for devices to send to: the files of a drop, or with `None` the shelf.
+fn look_for_peers(live: &Live, dropped: Option<Vec<PathBuf>>) {
     if !live.share.send_on.get() || live.share.sending.get() {
         return;
     }
     forget_peers(live);
+    live.share.offer.borrow_mut().dropped = dropped;
     status(live, "Cihazlar aranıyor…");
     let spawned = std::thread::Builder::new()
         .name("island-discover".into())
@@ -370,13 +421,21 @@ fn look_for_peers(live: &Live) {
 
 /// A device was chosen; nothing goes until "Gönder" confirms it.
 pub fn pick_peer(live: &Live, index: i32) {
+    // A running send keeps its own list for the PIN.
+    if live.share.sending.get() {
+        return;
+    }
     let index = usize::try_from(index).ok();
     let Some(receiver) = index.and_then(|i| live.share.peers.borrow().get(i).cloned()) else {
         return;
     };
     live.share.picked.set(index);
     show_peers(live);
-    let files = live.share.shelf.borrow().list().to_vec();
+    let shelf = live.share.shelf.borrow().list().to_vec();
+    let files = live.share.offer.borrow_mut().confirm(&shelf).to_vec();
+    if files.is_empty() {
+        return status(live, "Gönderilecek dosya yok.");
+    }
     let bytes: u64 = files
         .iter()
         .filter_map(|f| f.metadata().ok())
@@ -390,10 +449,11 @@ pub fn pick_peer(live: &Live, index: i32) {
     status(
         live,
         &format!(
-            "{} dosya ({:.1} MB) «{}» cihazına gönderilsin mi?{secure}",
-            files.len(),
+            "{} ({:.1} MB) «{}» ({}) cihazına gönderilsin mi?{secure}",
+            named(&files),
             bytes as f64 / 1_048_576.0,
-            receiver.info.alias
+            receiver.info.alias,
+            receiver.addr
         ),
     );
     set_actions(live, vec![Action::Send, Action::Cancel]);
@@ -406,10 +466,10 @@ fn send_now(live: &Live, pin: Option<String>) {
         .get()
         .and_then(|i| live.share.peers.borrow().get(i).cloned());
     let Some(receiver) = receiver else { return };
-    if !live.share.send_on.get() || live.share.sending.replace(true) {
+    let files = live.share.offer.borrow().confirmed.clone();
+    if files.is_empty() || !live.share.send_on.get() || live.share.sending.replace(true) {
         return;
     }
-    let files = live.share.shelf.borrow().list().to_vec();
     status(live, "Diğer cihazın onayı bekleniyor…");
     set_actions(live, Vec::new());
     let spawned = std::thread::Builder::new()
@@ -442,8 +502,13 @@ fn sent_done(live: &Live, name: &str, sent: Result<usize, send::Failed>) {
         Err(send::Failed::Pin) => {
             status(live, "PIN gerekli.");
             set_actions(live, vec![Action::Cancel]);
-            let asked = crate::find::pin(name, |pin| {
-                super::with_live(|live| send_now(live, Some(pin)));
+            let round = live.share.offer.borrow().round;
+            let asked = crate::find::pin(name, move |pin| {
+                super::with_live(|live| {
+                    if live.share.offer.borrow().round == round {
+                        send_now(live, Some(pin));
+                    }
+                });
             });
             if let Err(e) = asked {
                 status(live, &e);
@@ -495,7 +560,7 @@ pub fn read_qr(live: &Live) {
         let spawned = std::thread::Builder::new()
             .name("island-qr".into())
             .spawn(move || {
-                let found = shot.map(|(gray, w, h)| qr::decode_luma(&gray, w as usize, h as usize));
+                let found = shot.and_then(|(gray, w, h)| crate::extract::qr(&gray, w, h));
                 let _ = slint::invoke_from_event_loop(move || {
                     super::with_live(|live| show_qr(live, found));
                 });
@@ -535,7 +600,35 @@ fn show_qr(live: &Live, found: Result<Vec<String>, String>) {
 
 #[cfg(test)]
 mod tests {
-    use super::column;
+    use std::path::PathBuf;
+
+    use super::{Offer, column, named};
+
+    #[test]
+    fn only_what_was_dropped_and_confirmed_goes() {
+        let files = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let shelf = files(&["eski.txt", "tatil.jpg"]);
+        let mut offer = Offer {
+            dropped: Some(files(&["yeni.jpg"])),
+            ..Offer::default()
+        };
+        assert_eq!(offer.confirm(&shelf), files(&["yeni.jpg"]));
+        offer.dropped = None;
+        assert_eq!(offer.confirm(&shelf), shelf);
+        // What reaches the shelf later is not in the list a PIN sends again.
+        let round = offer.round;
+        assert_eq!(offer.confirmed, shelf);
+        offer.forget();
+        assert!(offer.confirmed.is_empty() && offer.round != round);
+    }
+
+    #[test]
+    fn the_confirmation_names_the_files() {
+        let files = ["C:/a/tatil.jpg", "b", "c"].map(PathBuf::from);
+        assert_eq!(named(&files[..1]), "tatil.jpg");
+        assert_eq!(named(&files), "tatil.jpg ve 2 dosya daha");
+        assert_eq!(named(&[PathBuf::from("ş".repeat(60))]).chars().count(), 41);
+    }
 
     #[test]
     fn a_drop_falls_into_the_column_under_it() {

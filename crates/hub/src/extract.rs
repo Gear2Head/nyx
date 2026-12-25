@@ -130,6 +130,28 @@ fn command(kind: &str) -> io::Result<Command> {
 #[cfg(test)]
 use tests::command;
 
+/// The texts of the QR codes in a greyscale picture of the screen. The decoder panics on some
+/// pictures, which would end Nyx in a release build, so the child reads them.
+pub(crate) fn qr(gray: &[u8], w: u32, h: u32) -> Result<Vec<String>, String> {
+    let mut bytes = [w.to_le_bytes(), h.to_le_bytes()].concat();
+    bytes.extend_from_slice(gray);
+    let found = run("qr", bytes, LIMIT, &AtomicBool::new(false))
+        .map_err(|_| "Ekrandaki QR kod okunamadı.".to_owned())?;
+    Ok(String::from_utf8_lossy(&found)
+        .split_terminator('\0')
+        .map(str::to_owned)
+        .collect())
+}
+
+/// The child's side of [`qr`]: each text ends with a NUL, which none of them holds.
+fn decoded(bytes: &[u8]) -> Result<String, i32> {
+    let (w, rest) = bytes.split_first_chunk().ok_or(BROKEN)?;
+    let (h, gray) = rest.split_first_chunk().ok_or(BROKEN)?;
+    let (w, h) = (u32::from_le_bytes(*w), u32::from_le_bytes(*h));
+    let found = nyx_share::qr::decode_luma(gray, w as usize, h as usize);
+    Ok(found.iter().map(|text| format!("{text}\0")).collect())
+}
+
 /// Has the child do its work on `bytes`, for at most `limit` or until `cancel`.
 fn run(
     kind: &str,
@@ -196,7 +218,12 @@ fn serve(kind: &str) -> i32 {
     if io::stdin().read_to_end(&mut bytes).is_err() {
         return BROKEN;
     }
-    match filtered(kind, &bytes) {
+    let found = if kind == "qr" {
+        decoded(&bytes)
+    } else {
+        filtered(kind, &bytes)
+    };
+    match found {
         Ok(text) => {
             // One byte more tells that there was more.
             let text = &text.as_bytes()[..text.len().min(MAX_BYTES + 1)];
@@ -372,6 +399,13 @@ pub(crate) mod tests {
                 assert_eq!(take(kind, bytes).unwrap().trim(), word, "{kind}");
             }
         }
+    }
+
+    #[test]
+    fn the_child_reads_the_screens_qr_codes() {
+        assert_eq!(qr(&[255; 16], 4, 4), Ok(Vec::new()));
+        let short = run("qr", vec![1], LIMIT, &AtomicBool::new(false));
+        assert!(short.is_err());
     }
 
     #[test]

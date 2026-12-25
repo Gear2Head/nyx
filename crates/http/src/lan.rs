@@ -1,22 +1,24 @@
 //! One request to a device on the local network, such as a LocalSend receiver. Such a device
 //! signs its own certificate, so the usual checks are replaced by its certificate's SHA-256,
-//! which it announced; nothing of the body goes out before that matches. No proxy, no redirect,
-//! and only private addresses.
+//! which it announced; nothing of the request, not the path with its PIN or token either, goes out
+//! before that matches. No proxy, no redirect, and only private addresses.
 
-use std::{io::Read, net::Ipv4Addr, ptr::null_mut};
+use std::{cell::RefCell, ffi::c_void, io::Read, net::Ipv4Addr, ptr::null_mut};
 
 use windows::{
     Win32::{
         Networking::WinHttp::{
             SECURITY_FLAG_IGNORE_CERT_CN_INVALID, SECURITY_FLAG_IGNORE_CERT_DATE_INVALID,
             SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE, SECURITY_FLAG_IGNORE_UNKNOWN_CA,
-            WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
-            WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
-            WINHTTP_OPTION_SECURITY_FLAGS, WINHTTP_OPTION_SERVER_CERT_CONTEXT,
-            WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpConnect, WinHttpOpen,
+            WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_CALLBACK_STATUS_REQUEST_SENT,
+            WINHTTP_CALLBACK_STATUS_SENDING_REQUEST, WINHTTP_FLAG_SECURE,
+            WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_REDIRECT_POLICY,
+            WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_OPTION_SECURITY_FLAGS,
+            WINHTTP_OPTION_SERVER_CERT_CONTEXT, WINHTTP_QUERY_FLAG_NUMBER,
+            WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen,
             WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpQueryOption,
             WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
-            WinHttpSetTimeouts, WinHttpWriteData,
+            WinHttpSetStatusCallback, WinHttpSetTimeouts, WinHttpWriteData,
         },
         Security::Cryptography::{
             BCRYPT_SHA256_ALG_HANDLE, BCryptHash, CERT_CONTEXT, CertFreeCertificateContext,
@@ -55,6 +57,66 @@ fn matches(der: &[u8], fingerprint: &str) -> bool {
     hashed.is_ok() && hex.eq_ignore_ascii_case(fingerprint)
 }
 
+/// Whether the certificate of the connection `request` is on has this fingerprint.
+///
+/// # Safety
+/// `request` is a WinHTTP request handle whose TLS handshake is done.
+unsafe fn certificate(request: *mut c_void, fingerprint: &str) -> Result<(), String> {
+    let mut context: *mut CERT_CONTEXT = null_mut();
+    let mut size = size_of::<*mut CERT_CONTEXT>() as u32;
+    // SAFETY: the option writes one pointer, to a context that is read and then freed once.
+    unsafe {
+        WinHttpQueryOption(
+            request,
+            WINHTTP_OPTION_SERVER_CERT_CONTEXT,
+            Some((&raw mut context).cast()),
+            &mut size,
+        )
+        .map_err(|e| e.message())?;
+        if context.is_null() {
+            return Err("cihazın sertifikası okunamadı".into());
+        }
+        let der =
+            std::slice::from_raw_parts((*context).pbCertEncoded, (*context).cbCertEncoded as usize);
+        let same = matches(der, fingerprint);
+        let _ = CertFreeCertificateContext(Some(context));
+        if !same {
+            return Err("cihazın kimliği duyurduğuyla uyuşmuyor, gönderilmedi".into());
+        }
+    }
+    Ok(())
+}
+
+/// What [`sending`] is to check, and what it found once it ran.
+struct Check<'a> {
+    fingerprint: &'a str,
+    found: RefCell<Option<Result<(), String>>>,
+}
+
+/// WinHTTP calls this after the TLS handshake and before the first byte of the request. A device
+/// that is not the announced one gets the request's handle closed, which cancels the send.
+unsafe extern "system" fn sending(
+    request: *mut c_void,
+    context: usize,
+    status: u32,
+    _: *mut c_void,
+    _: u32,
+) {
+    if status != WINHTTP_CALLBACK_STATUS_SENDING_REQUEST || context == 0 {
+        return;
+    }
+    // SAFETY: the context is the `Check` of the `post` that waits for this very call.
+    let check = unsafe { &*(context as *const Check<'_>) };
+    // SAFETY: the handshake is done by now.
+    let found = unsafe { certificate(request, check.fingerprint) };
+    let refused = found.is_err();
+    check.found.replace(Some(found));
+    if refused {
+        // SAFETY: `post` forgets the handle then, so it is closed here alone.
+        let _ = unsafe { WinHttpCloseHandle(request) };
+    }
+}
+
 /// POSTs `length` bytes of `body` to `path` and answers the status and at most `max_body` bytes.
 /// `sent` hears how many bytes went and may stop the send by answering `false`. Blocks.
 pub fn post(
@@ -72,7 +134,13 @@ pub fn post(
     let total = u32::try_from(length).map_err(|_| "dosya 4 GB'den büyük")?;
     let secure = peer.fingerprint.is_some();
     let failed = |e: windows::core::Error| e.message();
-    // SAFETY: every pointer handed on lives through its call; the handles close on drop.
+    let check = peer.fingerprint.map(|fingerprint| Check {
+        fingerprint,
+        found: RefCell::new(None),
+    });
+    let context = check.as_ref().map_or(0, |c| &raw const *c as usize);
+    // SAFETY: every pointer handed on lives through its call, `check` longer than the request
+    // that knows it; the handles close on drop.
     unsafe {
         let session = Handle::new(WinHttpOpen(
             w!("Nyx"),
@@ -118,35 +186,33 @@ pub fn post(
                 Some(&ignore.to_ne_bytes()),
             )
             .map_err(failed)?;
+            WinHttpSetStatusCallback(
+                request.0,
+                Some(sending),
+                WINHTTP_CALLBACK_STATUS_SENDING_REQUEST | WINHTTP_CALLBACK_STATUS_REQUEST_SENT,
+                0,
+            );
         }
         let headers: Vec<u16> = format!("Content-Type: {content_type}")
             .encode_utf16()
             .collect();
-        // Only the headers go here, so the certificate is checked before the body.
-        WinHttpSendRequest(request.0, Some(&headers), None, 0, total, 0).map_err(failed)?;
-        if let Some(fingerprint) = peer.fingerprint {
-            let mut context: *mut CERT_CONTEXT = null_mut();
-            let mut size = size_of::<*mut CERT_CONTEXT>() as u32;
-            WinHttpQueryOption(
-                request.0,
-                WINHTTP_OPTION_SERVER_CERT_CONTEXT,
-                Some((&raw mut context).cast()),
-                &mut size,
-            )
-            .map_err(failed)?;
-            if context.is_null() {
-                return Err("cihazın sertifikası okunamadı".into());
-            }
-            let der = std::slice::from_raw_parts(
-                (*context).pbCertEncoded,
-                (*context).cbCertEncoded as usize,
-            );
-            let same = matches(der, fingerprint);
-            let _ = CertFreeCertificateContext(Some(context));
-            if !same {
-                return Err("cihazın kimliği duyurduğuyla uyuşmuyor, gönderilmedi".into());
+        // Only the headers go here, after `sending` saw the certificate.
+        let went = WinHttpSendRequest(request.0, Some(&headers), None, 0, total, context);
+        if let Some(check) = &check {
+            match check.found.take() {
+                Some(Ok(())) => {}
+                Some(Err(why)) => {
+                    std::mem::forget(request);
+                    return Err(why);
+                }
+                // Not looked at: an error before the handshake, or else nothing more is sent.
+                None => {
+                    went.map_err(failed)?;
+                    return Err("cihazın sertifikası okunamadı".into());
+                }
             }
         }
+        went.map_err(failed)?;
         let mut chunk = vec![0; CHUNK];
         let mut done = 0u64;
         while done < length {

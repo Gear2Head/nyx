@@ -121,6 +121,12 @@ fn status(code: u16) -> Result<(), Failed> {
     }
 }
 
+/// What the receiver took of `files`. One that takes none, also with a 204, is no success.
+fn accepted(code: u16, answer: &[u8], files: &[FileMeta]) -> Result<localsend::Session, Failed> {
+    status(code)?;
+    localsend::parse_prepare_response(answer, files).map_err(Failed::Other)
+}
+
 /// Sends `paths` to `receiver` and answers how many went. `progress` hears the share sent, 0 to
 /// 1. Blocks, for as long as the other side takes to accept.
 pub fn send(
@@ -150,12 +156,7 @@ pub fn send(
         &mut request.as_bytes(),
         &mut |_| true,
     )?;
-    // Nothing to send: the other side has these already.
-    if code == 204 {
-        return Ok(0);
-    }
-    status(code)?;
-    let session = localsend::parse_prepare_response(&answer, &files).map_err(Failed::Other)?;
+    let session = accepted(code, &answer, &files)?;
     let total: u64 = files.iter().map(|f| f.size).sum::<u64>().max(1);
     let mut before = 0u64;
     let mut count = 0;
@@ -182,4 +183,15 @@ pub fn send(
         count += 1;
     }
     Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_receiver_that_takes_nothing_is_no_success() {
+        assert!(matches!(accepted(204, b"", &[]), Err(Failed::Other(_))));
+        assert!(matches!(accepted(401, b"", &[]), Err(Failed::Pin)));
+    }
 }
