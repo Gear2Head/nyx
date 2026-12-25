@@ -16,6 +16,7 @@ mod extract;
 mod gate;
 mod guess;
 mod hold;
+mod identity;
 mod island;
 mod kubra;
 mod mcp;
@@ -107,6 +108,8 @@ fn run(options: &Options) -> Result<(), String> {
     watch::start(prefs.clone());
     agenda::start(&prefs);
     mcp::start(&prefs);
+    // Before the voice, which it listens through.
+    identity::start();
     voice::start(prefs.clone());
     // Last, as it may have something to tell.
     saves::start(&prefs);
@@ -123,6 +126,7 @@ fn run(options: &Options) -> Result<(), String> {
     screen::end();
     bar::close();
     voice::stop();
+    identity::stop();
     twins::forget();
     saves::stop();
     memory::stop();

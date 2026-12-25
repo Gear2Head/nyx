@@ -6,7 +6,10 @@ use std::{cell::RefCell, collections::BTreeMap, time::Duration};
 use lantern_core::engine::LinkState;
 use nyx_light::{
     app::{self, App},
-    ui::{AppWindow, Check, CheckRow, Hub, Kubra, LogRow, RoutineRow, SiteRow, ToolRow, VoiceRow},
+    ui::{
+        AppWindow, Check, CheckRow, Hub, Identity, Kubra, LogRow, RoutineRow, SiteRow, ToolRow,
+        VoiceRow,
+    },
 };
 use slint::{CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, Timer, VecModel};
 
@@ -159,6 +162,7 @@ fn bind(window: &AppWindow) {
     });
     hub.on_download_voice(voice::download);
     crate::kubra::bind(&window.global::<Kubra>());
+    crate::identity::bind(&window.global::<Identity>());
     let page = window.global::<Check>();
     page.set_version(check::VERSION.into());
     page.on_again(check::run);
@@ -371,6 +375,13 @@ fn bind(window: &AppWindow) {
             .into(),
         });
     });
+}
+
+/// Who may speak to Nyx changed; the Ayarlar page shows it.
+pub fn identity_changed() {
+    if let Some(window) = window() {
+        crate::identity::fill_settings(&window.global::<Identity>());
+    }
 }
 
 /// What plays, the volume or the mixer changed; the Hub and Medya pages show it.

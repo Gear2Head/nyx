@@ -229,6 +229,8 @@ thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     /// The girl skin is chosen.
     static GIRL: Cell<bool> = const { Cell::new(false) };
+    static INTRUDERS: Cell<i32> = const { Cell::new(0) };
+    static RECORDING: Cell<bool> = const { Cell::new(false) };
     /// Something the island could not do that the settings page should say.
     static NOTE: RefCell<String> = const { RefCell::new(String::new()) };
     /// The volume's failure is told once per run, not at every opening.
@@ -478,6 +480,9 @@ fn bind(window: &IslandWindow) {
     });
     island.on_settings(|| crate::shell::open(None));
     island.on_mic(crate::voice::mic);
+    island.on_show_intruders(crate::identity::show_attempts);
+    island.set_intruders(INTRUDERS.get());
+    island.set_recording(RECORDING.get());
     island.on_toggle_details(|| with_live(|live| toggle_sheet(live, false)));
     island.on_toggle_mixer(|| with_live(|live| toggle_sheet(live, true)));
     island.on_set_app_volume(|row, percent| {
@@ -1653,6 +1658,19 @@ pub fn task(progress: Option<f32>) {
         let share = progress.map_or(-1.0, |p| p.clamp(0.0, 1.0));
         live.window.global::<Island>().set_task(share);
     });
+}
+
+/// The recorded attempts of strangers, shown in the panel.
+pub fn identity_attempts(count: usize) {
+    let count = i32::try_from(count).unwrap_or(i32::MAX);
+    INTRUDERS.set(count);
+    with_live(|live| live.window.global::<Island>().set_intruders(count));
+}
+
+/// The red dot while the camera records a stranger.
+pub fn identity_recording(on: bool) {
+    RECORDING.set(on);
+    with_live(|live| live.window.global::<Island>().set_recording(on));
 }
 
 /// What was heard, for the desktop mate's bubble and the command bar.

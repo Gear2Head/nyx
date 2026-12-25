@@ -22,6 +22,7 @@ const SAMPLES_PER_SEC: f64 = 16_000.0;
 const PREROLL: usize = 15;
 const MAX_UTTERANCE: usize = 8_000 * SAMPLES_PER_MS;
 pub(crate) const WAIT_FOR_COMMAND: Duration = Duration::from_secs(4);
+const GREETING_WAIT: Duration = Duration::from_millis(1800);
 /// Audio kept from before a listen's speech is noticed, so its first syllable is not lost.
 const LEAD: usize = 1_000 * SAMPLES_PER_MS;
 /// Speech left after the wake word beyond the gate's hangover means the command was said in the same breath.
@@ -600,6 +601,15 @@ fn window(by: Trigger, short: bool, listen_wait: Duration) -> (Duration, usize) 
     (wait, most)
 }
 
+/// The wait for a command after a wake word the hub wants to greet is short.
+fn greeting_wait(by: Trigger, tap: &crate::Tap, wait: Duration) -> Duration {
+    if by == Trigger::Wake && tap.hurries() {
+        GREETING_WAIT.min(wait)
+    } else {
+        wait
+    }
+}
+
 /// Whether a command's speech is over: Silero heard it end, or the energy gate did, so a command
 /// too quiet or short for Silero finishes on Vosk instead of waiting to be cancelled. The gate
 /// also ends any speech after 8 s, which must not cut a listen Silero still hears.
@@ -685,6 +695,7 @@ struct Engine {
     listen_wait: Duration,
     /// Tells a whole command from half a sentence; without it silence alone ends a command.
     complete: Option<Complete>,
+    tap: crate::Tap,
     transcriber: Option<Transcriber>,
     /// Set by `Voice::cancel`; read between inputs and once a transcription returns, so a cancel
     /// is never lost to a full input ring.
@@ -780,6 +791,7 @@ impl Engine {
             pending_phrases: None,
             listen_wait: WAIT_FOR_COMMAND,
             complete: config.complete.clone(),
+            tap: config.tap.clone(),
             transcriber: config.command.clone().map(Transcriber::new),
             cancelled: Arc::default(),
         }
@@ -924,7 +936,9 @@ impl Engine {
                 match by {
                     Trigger::Hotkey if full => self.finish(),
                     Trigger::Wake | Trigger::Listen if ended || full => self.finish(),
-                    Trigger::Wake | Trigger::Listen if waiting && since.elapsed() > wait => {
+                    Trigger::Wake | Trigger::Listen
+                        if waiting && since.elapsed() > greeting_wait(*by, &self.tap, wait) =>
+                    {
                         self.cancel()
                     }
                     _ => {}
@@ -1077,6 +1091,7 @@ impl Engine {
         let end = ((hit.end * 1000.0) as usize).saturating_sub(CUT_GUARD_MS) * SAMPLES_PER_MS;
         let cut = end.saturating_sub(clip.base).min(clip.audio.len());
         let tail = &clip.audio[cut..];
+        self.tap.set(&clip.audio[..cut]);
         let mut parts = Vec::new();
         if asr.accept(Which::Command, tail, &self.events) {
             parts.push(asr.command.result());
@@ -1178,6 +1193,10 @@ impl Engine {
         else {
             return;
         };
+        match by {
+            Trigger::Wake => self.tap.add(&audio),
+            _ => self.tap.set(&audio),
+        }
         self.emit(Event::State(State::Processing));
         let called_over = self.called_over.take();
         let Ok(asr) = &mut self.asr else { return };

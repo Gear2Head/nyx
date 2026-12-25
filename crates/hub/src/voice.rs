@@ -749,6 +749,7 @@ fn launch() {
         // What Kübra waits for, such as her code, is not looked at.
         !crate::kubra::waits() && whole(text)
     }));
+    config.tap = crate::identity::tap();
     if let Some(asr) = &mut config.command {
         asr.hint = with(|s| s.hint.clone());
     }
@@ -989,6 +990,7 @@ fn heard(generation: u64, event: Event) {
             );
         }
         Event::Wake { word, over, .. } => {
+            crate::identity::woke(word == WakeWord::Nyx);
             if over {
                 cut_off();
             }
@@ -1053,6 +1055,9 @@ fn heard(generation: u64, event: Event) {
             if state == State::Listening {
                 hint_names();
             }
+            if state == State::Idle && !ignoring {
+                crate::identity::idle();
+            }
             match state {
                 _ if ignoring => {}
                 State::Listening => {
@@ -1110,6 +1115,10 @@ fn heard(generation: u64, event: Event) {
             }
             if with(|s| s.ignoring || (s.echo && by == Trigger::Wake)) {
                 return;
+            }
+            if by != Trigger::Hotkey && !crate::identity::admits(&text) {
+                with(|s| s.kubra = false);
+                return nyx_kubra::code::wipe(also);
             }
             if dictating() && !with(|s| s.kubra) {
                 return dictated(&text);
@@ -1189,6 +1198,12 @@ fn heard(generation: u64, event: Event) {
             }
         }
     }
+}
+
+/// The stop or cancel word someone not yet known said: the word itself runs, not their sentence.
+pub(crate) fn stop_said(word: &str) {
+    cut_off();
+    respond(word, Trigger::Wake);
 }
 
 /// "Dur": cuts her off and does what the word does, but is no code for Kübra.
@@ -2070,6 +2085,15 @@ fn listen_on(text: &str, answer: &str) {
     wait_for_question(0, None);
 }
 
+/// Listens for the answer to `greeting`, without the wake word.
+pub(crate) fn listen_after(greeting: &str) {
+    with(|s| {
+        s.typed = false;
+        s.turns = (0, 0);
+    });
+    listen_on("", greeting);
+}
+
 /// What was heard after her answer in a talk, without the wake word: a closing ends it without a
 /// word, and what is not for her is neither answered, kept nor logged.
 fn go_on(text: &str) {
@@ -2887,7 +2911,7 @@ fn joined(said: &str, answer: &str) -> String {
 
 /// A short utterance with a cancel word ends the dialog: "dur" itself, not "durum"; a long
 /// answer that happens to hold one is an answer.
-fn cancels(text: &str) -> bool {
+pub(crate) fn cancels(text: &str) -> bool {
     let folded = nyx_intent::fold(text);
     let mut words = folded.split_whitespace();
     let short = words.clone().count() <= 3;
@@ -3611,7 +3635,7 @@ fn say_held() {
 }
 
 /// Runs a command that was understood and shows how it went.
-fn act(action: Action, reply: String) {
+pub(crate) fn act(action: Action, reply: String) {
     if action == Action::Stop {
         talk::cancel();
         crate::speech::stop();

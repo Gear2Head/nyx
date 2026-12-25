@@ -188,6 +188,10 @@ export global Island {
     callback ask-press();
     callback ask-release();
     callback ask-cancel();
+    // Recorded attempts of strangers, and whether the camera records one now.
+    in property <int> intruders;
+    in property <bool> recording;
+    callback show-intruders();
 }
 
 // Text placed by its baseline, as the mockups measure it; Geist's ascent is 1.005 em.
@@ -1683,5 +1687,26 @@ export component IslandWindow inherits Window {
         if Island.view == 5: Live { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; tall: root.pill-height; line-width: root.pill-line-width; line-height: pill-one.preferred-height; }
         if Island.view == 6: Hud { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 7: Ask { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
+        if Island.view == 3 && Island.intruders > 0: Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: 4px;
+            width: 132px;
+            height: 16px;
+            border-radius: 8px;
+            background: #E5484D;
+            accessible-role: button;
+            accessible-label: "Yetkisiz denemeleri aç";
+            accessible-action-default => { Island.show-intruders(); }
+            Label { x: 0; width: 100%; base: 11.5px; horizontal-alignment: center; font-size: 10px; text: Island.intruders + " yetkisiz deneme"; }
+            TouchArea { clicked => { Island.show-intruders(); } }
+        }
+        if Island.recording: Rectangle {
+            x: 6px;
+            y: 2px;
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: #E5484D;
+        }
     }
 }

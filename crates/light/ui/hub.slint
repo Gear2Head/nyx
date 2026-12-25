@@ -7,8 +7,9 @@ import { Island, IslandWindow, NyxState, MateOverlay, MateAnchors } from "island
 import { Kubra, KubraPage } from "kubra.slint";
 import { Check, CheckRow } from "check.slint";
 import { BarWindow, BarMark } from "bar.slint";
+import { Identity, IdentitySection, IdentityWindow, AttemptRow } from "identity.slint";
 
-export { Theme, Drag, Shell, Light, Music, Game, Plan, Device, Room, Island, IslandWindow, NyxState, MateOverlay, MateAnchors, Kubra, Check, CheckRow, BarWindow, BarMark }
+export { Theme, Drag, Shell, Light, Music, Game, Plan, Device, Room, Island, IslandWindow, NyxState, MateOverlay, MateAnchors, Kubra, Check, CheckRow, BarWindow, BarMark, Identity, IdentityWindow, AttemptRow }
 
 export struct VoiceRow {
     name: string,
@@ -1018,6 +1019,7 @@ export component AppWindow inherits Window {
                     moved(v) => { Hub.alerts-per-day = round(v); }
                     released => { Hub.set-alert-limits(Hub.quiet-from, Hub.quiet-to, Hub.alerts-per-day); }
                 }
+                IdentitySection { }
                 Title { text: "Oyun kayıtları"; }
                 Note { text: "\"oyun kayıtlarımı yedekle\" deyince kayıtları senin kurduğun Ludusavi yedekler; Nyx onu indirmez, kurmaz. Geri yükleme yalnızca Ludusavi'nin kendi penceresinden yapılır."; }
                 HorizontalLayout {

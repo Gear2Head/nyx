@@ -15,6 +15,8 @@ mod names;
 mod resample;
 mod seda;
 mod silero;
+mod speaker;
+mod tap;
 mod vosk;
 mod wake;
 mod whisper;
@@ -36,6 +38,9 @@ pub use model::{MODEL_URL, ensure_library, ensure_model};
 pub use names::{NameHint, Names, name_hint};
 pub use seda::Paths as SedaPaths;
 pub use silero::Paths as VadPaths;
+pub use silero::ensure as ensure_sherpa;
+pub use speaker::Voiceprint;
+pub use tap::Tap;
 pub use wake::{Thresholds, WakeWord};
 pub use whisper::{
     Paths as WhisperPaths, VRAM_NEEDED as WHISPER_VRAM, failed as whisper_failed, free_vram,
@@ -154,6 +159,8 @@ pub struct Config {
     /// Ends a command that is whole at a short pause and gives any other a longer one; `None`
     /// ends every command at the short pause.
     pub complete: Option<Complete>,
+    /// Audio for telling who spoke; unarmed, nothing is held.
+    pub tap: Tap,
 }
 
 /// Silero VAD ends a command and a `whisper-server` child transcribes it.
@@ -204,6 +211,7 @@ impl Config {
             thresholds: Thresholds::default(),
             command: Some(CommandAsr::under(&models)),
             complete: None,
+            tap: Tap::default(),
         })
     }
 }

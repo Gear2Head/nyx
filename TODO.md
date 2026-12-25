@@ -31,6 +31,7 @@ Last updated: 2026-12-20. `main` passes all checks: fmt, clippy `-D warnings`, `
   - Nyxfall end to end ("ekranda Not Defteri'ni aç"), "dur", "kapan", the 5 min unload;
   - Wi-Fi and Bluetooth on/off (and the Bluetooth microphone warning on a real headset), screen brightness on the laptop panel and a DDC/CI monitor, a timer that fires during a conversation;
   - Spotify sign-in, playlists and playback.
+- [ ] **Owner identity, on the real PC** (needs microphone and camera): download and enroll from Ayarlar; "hey nyx" greets; another voice is asked and recorded; the red sign, the island's count, watch and delete; measure the thresholds in `crates/identity/src/decide.rs`.
 - [ ] **VRAM:** Nyxfall's default UI-TARS does not fit with the hub's models loaded and falls back to Holo2; measure and pick a default.
 - [ ] **Clean install voices:** VoxCPM2 q4, the Turkish Pocket gguf and the cloned reference voices have no public download; a fresh machine gets only the downloadable ones.
 - [ ] **LoRA fine-tune** of a 1.5B model on the command log and its corrections (idea, nothing started).
