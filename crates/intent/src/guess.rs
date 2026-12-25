@@ -415,7 +415,7 @@ impl Intents {
     }
 
     /// A "not" in `input`, also one cut short ("kapatm").
-    fn forbids(&self, input: &str) -> bool {
+    pub fn forbids(&self, input: &str) -> bool {
         if input.len() > MAX_INPUT {
             return true;
         }

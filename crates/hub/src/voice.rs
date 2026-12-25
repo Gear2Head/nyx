@@ -2393,6 +2393,10 @@ fn perhaps(text: &str) -> Option<(Action, String, String)> {
     })?;
     let reply = found.reply.as_deref().map(command::sentence);
     let action = command::action(&found).ok()?;
+    // The question would not name the moment, and a yes would run it now.
+    if when::refuses(text, &action).is_some() {
+        return None;
+    }
     Some((
         action,
         reply.unwrap_or_else(|| "Tamam.".to_owned()),
@@ -2420,6 +2424,9 @@ fn guesses(text: &str) -> Vec<(Offer, bool)> {
         .into_iter()
         .filter_map(|guess| {
             let action = command::action(&guess.found).ok()?;
+            if when::refuses(text, &action).is_some() {
+                return None;
+            }
             let reply = guess.found.reply.as_deref().map(command::sentence);
             let offer = Offer {
                 meant: guess.text,
@@ -2579,12 +2586,10 @@ pub(crate) const ORDERS: &[&str] = &[
 /// Whether `text` is a whole order, question or bare yes or no, so the engine need not wait for
 /// more of it; on the engine's thread.
 fn whole(text: &str) -> bool {
-    /// The rules' table and the verbs' keys; a check must not wait for the main thread's table.
-    static RULES: LazyLock<(Intents, Vec<String>)> = LazyLock::new(|| {
-        let verbs = ORDERS.iter().map(|v| nyx_intent::key(v)).collect();
-        (Intents::builtin(), verbs)
-    });
-    let (rules, verbs) = &*RULES;
+    static VERBS: LazyLock<Vec<String>> =
+        LazyLock::new(|| ORDERS.iter().map(|v| nyx_intent::key(v)).collect());
+    // A check must not wait for the main thread's table.
+    let (rules, verbs) = (&*guess::TABLE, &*VERBS);
     let said = timer::split(text).map_or_else(|| text.to_owned(), |(_, rest)| rest);
     let keys = nyx_intent::key(&said);
     let several = said.split_whitespace().nth(1).is_some();
@@ -8443,6 +8448,41 @@ pub(crate) mod tests {
         });
         assert!(told || shown().join("|").contains("2 komut yapılmadı"));
         routines::tests::fresh(&[]);
+    }
+
+    #[test]
+    fn an_order_put_off_or_forbidden_is_not_even_guessed() {
+        for text in [
+            "yarın ışıkları aç",
+            "yarın vışılır pembe yap",
+            "yarın ışıkları ka",
+        ] {
+            reset();
+            gate::ran();
+            respond(text, Trigger::Hotkey);
+            let asks = with(|s| s.dialog.as_ref().is_some_and(|d| d.confirm.is_some()));
+            assert!(!asks, "{text}");
+            assert_eq!(gate::ran(), [], "{text}");
+        }
+        for text in ["sakın ışığı açma", "sakın ışıkları aç", "ışığı açma sakın"]
+        {
+            reset();
+            gate::ran();
+            respond(text, Trigger::Hotkey);
+            assert!(with(|s| s.dialog.is_none()), "{text}");
+            assert_eq!(gate::ran(), [], "{text}");
+            assert!(
+                perhaps(text).is_none() && guesses(text).is_empty(),
+                "{text}"
+            );
+            // The talk's model may tag it all the same.
+            with(|s| s.guess = Some((s.ticket, unmatched(text), text.into())));
+            let command = "light.on".to_owned();
+            let remark = None;
+            talked(with(|s| s.ticket), Said::Command { command, remark });
+            assert_eq!(gate::ran(), [], "{text}");
+        }
+        reset();
     }
 
     #[test]
