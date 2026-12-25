@@ -153,10 +153,13 @@ fn same(a: &str, b: &str) -> bool {
     nyx_intent::normalize(a) == nyx_intent::normalize(b)
 }
 
-/// Whether `text` stops her, answers a yes or no, or tells her to be quiet.
+/// Whether `text` stops her, answers a yes or no, tells her to be quiet, or takes back or corrects
+/// what she did, which a routine of that phrase would keep from being done ever again.
 fn stops(text: &str) -> bool {
     cancels(text)
         || agrees(text).is_some()
+        || journal::undoes(text)
+        || journal::after_no(text).is_some()
         || nyx_talk::closes(text) == Some(nyx_talk::Ending::Quiet)
         || matches!(rules(text).1, Some(Ok((Action::Stop, _))))
 }
@@ -547,6 +550,10 @@ pub(crate) mod tests {
             ("vazgeç", good, "durdurma"),
             ("tamam", good, "durdurma"),
             ("yeter", good, "durdurma"),
+            ("geri al", good, "durdurma"),
+            ("Eski haline getir.", good, "durdurma"),
+            ("hayır, mavi yap", good, "durdurma"),
+            ("yok, kapatma", good, "durdurma"),
             ("Kübra geldim", good, "Kübra"),
             ("Çıkıyorum!", good, "zaten var"),
             ("ışığı aç", good, "zaten bir komut"),
@@ -822,8 +829,9 @@ pub(crate) mod tests {
             ("iptal et", "sesi kıs"),
             ("evet", "sesi kıs"),
             ("mavi olsun", "sesi kıs"),
+            ("geri al", "sesi kıs"),
         ]);
-        for text in ["İptal et", "evet"] {
+        for text in ["İptal et", "evet", "Geri al."] {
             respond(text, Trigger::Listen);
             assert!(!gate::ran().contains(&Action::Volume(-10)), "{text}");
         }

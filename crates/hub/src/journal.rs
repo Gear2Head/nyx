@@ -114,19 +114,38 @@ thread_local! {
 }
 
 /// Until when a bare "hayır" may be the beginning of a correction; for the engine's thread.
+#[cfg(not(test))]
 static AWAITS: Mutex<Option<Instant>> = Mutex::new(None);
+// Tests run beside each other on threads of their own.
+#[cfg(test)]
+thread_local! {
+    static AWAITS: Mutex<Option<Instant>> = const { Mutex::new(None) };
+}
+
+fn awaited<R>(f: impl FnOnce(&mut Option<Instant>) -> R) -> R {
+    let locked = |awaits: &Mutex<_>| f(&mut awaits.lock().unwrap_or_else(|e| e.into_inner()));
+    #[cfg(not(test))]
+    return locked(&AWAITS);
+    #[cfg(test)]
+    AWAITS.with(locked)
+}
 
 fn with<R>(f: impl FnOnce(&mut Journal) -> R) -> R {
     JOURNAL.with_borrow_mut(f)
 }
 
 fn await_no(until: Option<Instant>) {
-    *AWAITS.lock().unwrap_or_else(|e| e.into_inner()) = until;
+    awaited(|awaits| *awaits = until);
+}
+
+/// She asks something now, so a "hayır" is the answer to that and waits for nothing more.
+pub fn asked() {
+    await_no(None);
 }
 
 /// Whether `text` is a no that may go on: "hayır …, mavi yap" must not end at its comma.
 pub fn awaits(text: &str) -> bool {
-    let until = *AWAITS.lock().unwrap_or_else(|e| e.into_inner());
+    let until = awaited(|awaits| *awaits);
     until.is_some_and(|until| Instant::now() < until) && bare_no(text)
 }
 
@@ -312,7 +331,7 @@ fn adds(rest: &str) -> bool {
 }
 
 /// What follows the no at the beginning of `text`: "hayır öyle değil, mavi yap" leaves "mavi yap".
-fn after_no(text: &str) -> Option<&str> {
+pub fn after_no(text: &str) -> Option<&str> {
     const NO: &[&str] = &["hayir", "yok", "yanlis", "yo", "yoo"];
     const AROUND: &[&str] = &["oyle", "o", "onu", "bunu", "degil", "ya", "be", "nyx"];
     let mut rest = text.trim();
@@ -361,7 +380,7 @@ fn forbids(rest: &str) -> bool {
 }
 
 /// Whether nothing follows the no, or only thanks or words that let things be.
-fn declines(rest: &str) -> bool {
+pub fn declines(rest: &str) -> bool {
     const ENOUGH: &[&str] = &[
         "gerek yok",
         "gerekmez",

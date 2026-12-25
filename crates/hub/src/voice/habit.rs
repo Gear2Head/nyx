@@ -240,6 +240,7 @@ fn ask(suggestion: Suggestion, now: u64) {
             habits::asked(past, &suggestion, now);
         }
     });
+    journal::asked();
     let question = format!(
         "Bunları sık sık birlikte söylüyorsun: {}. Tek sözle yapayım mı?",
         suggestion.list()
@@ -255,12 +256,57 @@ fn wants(text: &str) -> Option<bool> {
     let words: Vec<&str> = folded
         .split(' ')
         .map(|word| match word {
-            "yap" | "kur" | "isterim" | "yapabilirsin" => "evet",
-            "yapma" | "kurma" | "gerek" | "istemem" | "olmaz" => "hayir",
+            "yap" | "kur" | "isterim" | "yapabilirsin" | "yapalim" | "kuralim" | "istiyorum"
+            | "peki" | "olsun" => "evet",
+            "yapma" | "kurma" | "yapmayalim" | "gerek" | "istemem" | "olmaz" => "hayir",
+            "hadi" | "haydi" | "bakalim" => "lutfen",
             word => word,
         })
         .collect();
     agrees(&words.join(" "))
+}
+
+/// Whether `text` names no phrase but lets the question for one be: "bilmiyorum", "şimdi değil".
+fn gives_up(text: &str) -> bool {
+    /// Any of these does; no phrase has one.
+    const ENDS: &[&str] = &[
+        "bilmiyorum",
+        "bilmem",
+        "neyse",
+        "bosver",
+        "istemem",
+        "istemiyorum",
+    ];
+    /// These do when nothing else is said.
+    const LATER: &[&str] = &["simdi", "degil", "sonra", "daha", "belki", "baska", "zaman"];
+    let folded = nyx_intent::fold(text);
+    let mut words = folded.split(' ');
+    agrees(text) == Some(false)
+        || journal::undoes(text)
+        || journal::after_no(text).is_some()
+        || journal::declines(text)
+        || words.clone().any(|word| ENDS.contains(&word))
+        || words.all(|word| LATER.contains(&word))
+}
+
+/// Takes back or corrects the last command when `text` does that in place of an answer; the
+/// suggestion is not declined by it.
+fn takes_back(text: &str) -> bool {
+    if !journal::meant(text) {
+        return false;
+    }
+    end_dialog();
+    // Without her name no more than in a talk.
+    let chat = with(|s| {
+        s.window = (!s.typed).then_some(true);
+        !s.typed
+    });
+    island::said(text);
+    journal::said(text);
+    if !taken_back(text, chat) {
+        show(NyxState::Idle, "", false);
+    }
+    true
 }
 
 /// The phrase in "çıkıyorum deyince" or "çıkıyorum olsun".
@@ -280,6 +326,8 @@ fn phrase(text: &str) -> &str {
 /// Takes `text` as the answer to `asked`.
 pub(super) fn answer(asked: Asked, text: &str) {
     match asked {
+        // Said right after a command, "geri al" and "hayır, mavi yap" are about that.
+        Asked::Whether(_) if takes_back(text) => {}
         Asked::Whether(suggestion) => match wants(text) {
             Some(true) => {
                 island::said(text);
@@ -306,7 +354,7 @@ pub(super) fn answer(asked: Asked, text: &str) {
         },
         Asked::Name(suggestion) => {
             end_dialog();
-            if agrees(text) == Some(false) {
+            if gives_up(text) {
                 return show(NyxState::Idle, "", false);
             }
             island::said(text);
@@ -388,7 +436,14 @@ mod tests {
             ("Evet.", "Çıkıyorum.", "Çıkıyorum"),
             ("Yap.", "Ben gidiyorum deyince.", "Ben gidiyorum"),
             ("Olur, kur.", "hoşça kal ev olsun", "hoşça kal ev"),
+            ("Evet, yapalım.", "Çıkıyorum.", "Çıkıyorum"),
+            ("Yapalım.", "Çıkıyorum.", "Çıkıyorum"),
+            ("Hadi yap.", "Çıkıyorum.", "Çıkıyorum"),
+            ("Peki.", "Çıkıyorum.", "Çıkıyorum"),
+            ("Kur bakalım.", "Çıkıyorum.", "Çıkıyorum"),
+            ("İstiyorum.", "Çıkıyorum.", "Çıkıyorum"),
         ] {
+            fresh(&[]);
             asks();
             follow_up(yes);
             assert_eq!(line(), NAME);
@@ -434,11 +489,73 @@ mod tests {
         follow_up("Evet.");
         follow_up("Işığı kapat.");
         assert!(line().contains("zaten bir komut"), "{}", line());
-        asks();
-        follow_up("Evet.");
+        for no in [
+            "Hayır.",
+            "Bilmiyorum.",
+            "Bilmiyorum ki, sonra söylerim.",
+            "Sağ ol.",
+            "Teşekkürler.",
+            "Neyse.",
+            "Kalsın.",
+            "İstemem.",
+            "Şimdi değil.",
+            "Sonra.",
+            "Geri al.",
+            "Hayır, kapatma.",
+            "Hayır, mavi yap.",
+        ] {
+            asks();
+            follow_up("Evet.");
+            follow_up(no);
+            assert_eq!(line(), "", "{no}");
+            assert!(routines::all().is_empty(), "{no}");
+            assert!(with(|s| s.dialog.is_none() && s.habit.is_none()), "{no}");
+        }
+    }
+
+    #[cfg(feature = "fake-light")]
+    #[test]
+    fn the_last_command_is_taken_back_or_corrected_over_her_question() {
+        use super::super::tests::hear;
+        use journal::tests::{Lit, light};
+        let _lit = Lit::new("habit");
+        let green = light().look;
+        // A new Speech counts its tickets from the start, and the journal knows the old ones.
+        let mut ticket = 0;
+        let mut blue_said = || {
+            known();
+            ticket += 100;
+            with(|s| s.ticket = ticket);
+            hear("ışığı mavi yap");
+        };
+        for typed in [false, true] {
+            for (answer, takes) in [("Geri al.", true), ("Hayır, kırmızı yap.", false)] {
+                blue_said();
+                let blue = light().look;
+                assert!(journal::awaits("Hayır."));
+                ask(found().expect("a habit"), commands_log::now());
+                assert!(!journal::awaits("Hayır."), "it answers her question");
+                with(|s| {
+                    s.dialog.as_mut().expect("a question").listening = true;
+                    s.typed = typed;
+                });
+                commands_log::written();
+                follow_up(answer);
+                let now = light().look;
+                assert_eq!(now == green, takes, "{answer}");
+                assert_ne!(now, blue, "{answer}: {}", line());
+                assert!(with(|s| s.dialog.is_none() && s.habit.is_none()));
+                assert!(found().is_some(), "not declined: {answer}");
+                assert!(!commands_log::written().concat().contains("declined"));
+                hear("ışığı yeşil yap");
+            }
+        }
+        // A bare no is still the answer.
+        blue_said();
+        let blue = light().look;
+        ask(found().expect("a habit"), commands_log::now());
         follow_up("Hayır.");
-        assert_eq!(line(), "");
-        assert!(routines::all().is_empty());
+        assert_eq!((line().as_str(), light().look), (NEVER, blue));
     }
 
     #[test]
