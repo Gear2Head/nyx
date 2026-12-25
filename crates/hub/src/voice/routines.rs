@@ -14,6 +14,12 @@ const MAX_COMMANDS: usize = 200;
 const MAX_ACTIONS: usize = 6;
 /// A phrase of one word shorter than this is said by accident too easily.
 const MIN_WORD: usize = 4;
+/// Longer ones that are said in passing all the time; no phrase is made of these alone.
+const COMMON: &[&str] = &[
+    "acaba", "artik", "bana", "belki", "bence", "boyle", "bunu", "burada", "cunku", "daha",
+    "efendim", "falan", "galiba", "gibi", "hadi", "haydi", "iste", "lutfen", "nasil", "neden",
+    "nerede", "orada", "oyle", "peki", "sana", "simdi", "sonra", "sunu", "yani",
+];
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Routine {
@@ -79,6 +85,15 @@ pub fn add(routines: &mut Vec<Routine>, phrase: &str, commands: &str) -> Result<
     }
     if nyx_intent::fold(phrase).split(' ').next() == Some("kubra") {
         return Err("Kübra'nın adıyla başlayan bir söz rutin olamaz.".into());
+    }
+    let folded = nyx_intent::fold(phrase);
+    if folded.split(' ').all(|word| ["hey", "nyx"].contains(&word)) {
+        return Err("Benim adım rutin olamaz.".into());
+    }
+    if folded.split(' ').all(|word| COMMON.contains(&word)) {
+        return Err(format!(
+            "«{phrase}» konuşurken çok geçer, yanlışlıkla çalışır. Başka bir söz seç."
+        ));
     }
     if routines.iter().any(|r| same(&r.phrase, phrase)) {
         return Err(format!("«{phrase}» için bir rutin zaten var."));
@@ -445,6 +460,9 @@ pub(super) mod tests {
             ("tamam", good, "durdurma"),
             ("yeter", good, "durdurma"),
             ("Kübra geldim", good, "Kübra"),
+            ("hey Nyx", good, "Benim adım"),
+            ("peki", good, "çok geçer"),
+            ("şimdi nasıl", good, "çok geçer"),
             ("Çıkıyorum!", good, "zaten var"),
             ("ışığı aç", good, "zaten bir komut"),
             ("saat kaç", good, "zaten bir komut"),
