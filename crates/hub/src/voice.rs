@@ -2824,6 +2824,8 @@ fn whole(text: &str) -> bool {
         || crate::extras::taken(text)
         || song::asked(text)
         || errands(text)
+        // `errands` knows the exam's answers on the main thread only.
+        || crate::exam::answers(text)
         || journal::undoes(text)
         || agenda::whole(text)
 }
@@ -7248,6 +7250,31 @@ pub(crate) mod tests {
         "kayıtları geri yükle",
         "sınav modu",
     ];
+
+    #[test]
+    fn the_exam_takes_no_answer_said_into_an_open_question_without_her_name() {
+        use crate::exam::tests::{answered, under_way};
+        reset();
+        let (_one, dir) = under_way("voice");
+        for text in ["Geçti.", "kaldı", "atla", "sınavı bitir"] {
+            respond("Yarın 14:00'te hatırlat.", Trigger::Wake);
+            listening();
+            follow_up(text);
+            assert_eq!(last_line(), NEEDS_NAME, "{text}");
+            with(|s| s.window = Some(true));
+            assert!(in_window(text), "{text}");
+            assert_eq!(last_line(), NEEDS_NAME, "{text}");
+            assert_eq!(answered(), 0, "{text}");
+            reset();
+        }
+        // The engine asks on its own thread.
+        assert!(std::thread::spawn(|| whole("kaldı")).join().unwrap());
+        assert!(typed("geçti", false).is_ok());
+        assert_eq!(answered(), 1);
+        assert!(typed("sınavı bitir", false).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+        gate::held();
+    }
 
     #[test]
     fn only_the_users_own_sentence_starts_an_errand() {

@@ -9,11 +9,12 @@ use std::{
     collections::BTreeMap,
     fs, io,
     path::PathBuf,
+    sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
 use nyx_light::ui::Exam;
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 use items::{ITEMS, Item};
 
@@ -23,7 +24,9 @@ type Answers = BTreeMap<String, bool>;
 thread_local! {
     /// Until when it runs: a forgotten exam must not take a "geçti" said hours later.
     static RUNNING: Cell<Option<Instant>> = const { Cell::new(None) };
-    /// The answer that can be taken back.
+    /// Redraws the page when the time is over.
+    static END: Timer = Timer::default();
+    /// The item whose answer or skip can be taken back.
     static LAST: Cell<Option<&'static str>> = const { Cell::new(None) };
     /// Passed over until the next start.
     static SKIPPED: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
@@ -31,11 +34,35 @@ thread_local! {
     static NOTE: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
-/// How long it waits for the next answer.
+/// [`RUNNING`] once more, for the engine's thread.
+static UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// How long it waits for the next answer. As long again, a late one is still taken for the
+/// exam's and told that it is over, so that no rule or model gets it.
 const IDLE: Duration = Duration::from_secs(30 * 60);
+
+/// Starts or ends the exam's time.
+fn run_until(until: Option<Instant>) {
+    RUNNING.set(until);
+    *UNTIL.lock().unwrap_or_else(PoisonError::into_inner) = until;
+    END.with(|end| match until {
+        // A second over, so that it surely is when the page is filled.
+        Some(_) => end.start(
+            TimerMode::SingleShot,
+            IDLE + Duration::from_secs(1),
+            crate::shell::exam_changed,
+        ),
+        None => end.stop(),
+    });
+}
 
 fn running() -> bool {
     RUNNING.get().is_some_and(|until| Instant::now() < until)
+}
+
+/// Whether the answers are still the exam's at `now`.
+fn heeded(now: Instant) -> bool {
+    RUNNING.get().is_some_and(|until| now < until + IDLE)
 }
 
 const NOT_RUNNING: &str = "Sınav açık değil; \"sınav modu\" de.";
@@ -51,8 +78,13 @@ enum Ask {
     Stop,
 }
 
-/// Only whole sentences, as their words are common ones; the answers only while the exam runs.
+/// Only whole sentences, as their words are common ones; the answers only while the exam runs
+/// or has just run out of time.
 fn parse(text: &str) -> Option<Ask> {
+    read(text, || heeded(Instant::now()))
+}
+
+fn read(text: &str, answers: impl Fn() -> bool) -> Option<Ask> {
     let words: Vec<String> = text
         .split_whitespace()
         .take(8)
@@ -69,12 +101,9 @@ fn parse(text: &str) -> Option<Ask> {
         "sinavda neler kaldi" | "sinavdan kalanlar neler" | "sinavda kalanlar" => Ask::Failed,
         "sinavi bitir" | "sinavi durdur" | "sinav modunu kapat" | "sinavdan cik" => Ask::Stop,
         "sinavda geri al" | "sinav cevabini geri al" => Ask::Undo,
-        answer if running() => match answer {
-            "gecti" | "bu gecti" => Ask::Pass,
-            "kaldi" | "bu kaldi" => Ask::Fail,
-            "atla" | "bunu atla" => Ask::Skip,
-            _ => return None,
-        },
+        "gecti" | "bu gecti" if answers() => Ask::Pass,
+        "kaldi" | "bu kaldi" if answers() => Ask::Fail,
+        "atla" | "bunu atla" if answers() => Ask::Skip,
         _ => return None,
     };
     Some(ask)
@@ -83,6 +112,14 @@ fn parse(text: &str) -> Option<Ask> {
 /// Whether `text` is for the exam.
 pub fn asked(text: &str) -> bool {
     parse(text).is_some()
+}
+
+/// Whether `text` is an answer to the running exam, so the engine need not wait for more of it;
+/// on any thread.
+pub fn answers(text: &str) -> bool {
+    let until = *UNTIL.lock().unwrap_or_else(PoisonError::into_inner);
+    let runs = until.is_some_and(|until| Instant::now() < until);
+    matches!(read(text, || runs), Some(Ask::Pass | Ask::Fail | Ask::Skip))
 }
 
 /// Does what `text` asks and answers with the line for the island; `None` when it asks for
@@ -103,7 +140,7 @@ fn act(ask: Ask) -> Result<String, String> {
     NOTE.take();
     if ask == Ask::Stop {
         let was = running();
-        RUNNING.set(None);
+        run_until(None);
         return if was {
             Ok("Sınavı kapattım; cevapların kayıtlı.".into())
         } else {
@@ -114,21 +151,25 @@ fn act(ask: Ask) -> Result<String, String> {
     match ask {
         Ask::Start => {
             if !running() {
-                SKIPPED.take();
+                // A skip forgotten here is nothing to take back.
+                let skipped = SKIPPED.take();
+                if LAST.get().is_some_and(|last| skipped.contains(&last)) {
+                    LAST.set(None);
+                }
             }
-            RUNNING.set(Some(Instant::now() + IDLE));
+            run_until(Some(Instant::now() + IDLE));
         }
         Ask::Failed => return Ok(failed_line(&answers)),
         Ask::Pass | Ask::Fail | Ask::Skip => {
             let item = current(&answers).filter(|_| running()).ok_or(NOT_RUNNING)?;
-            RUNNING.set(Some(Instant::now() + IDLE));
+            run_until(Some(Instant::now() + IDLE));
             if ask == Ask::Skip {
                 SKIPPED.with_borrow_mut(|s| s.push(item.id));
             } else {
                 answers.insert(item.id.to_owned(), ask == Ask::Pass);
                 save(&answers)?;
-                LAST.set(Some(item.id));
             }
+            LAST.set(Some(item.id));
         }
         Ask::Undo => {
             let id = LAST.get().ok_or("Geri alınacak cevap yok.")?;
@@ -150,7 +191,7 @@ fn act(ask: Ask) -> Result<String, String> {
             item.expect
         ),
         None => {
-            RUNNING.set(None);
+            run_until(None);
             format!("Sınavda sorulacak madde kalmadı. {}", summary(&answers))
         }
     })
@@ -200,7 +241,11 @@ fn retry(index: usize) -> Result<(), String> {
     };
     answers.remove(item.id);
     SKIPPED.with_borrow_mut(|s| s.retain(|id| *id != item.id));
-    save(&answers)
+    save(&answers)?;
+    if LAST.get() == Some(item.id) {
+        LAST.set(None);
+    }
+    Ok(())
 }
 
 /// The answers so far. A file that is not such a record is set aside, never written over.
@@ -288,7 +333,9 @@ pub fn fill(page: &Exam<'_>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::sync::MutexGuard;
+
     use super::*;
 
     thread_local! {
@@ -301,14 +348,30 @@ mod tests {
             .ok_or_else(|| io::Error::other("no file in this test"))
     }
 
-    fn folder(name: &str) -> PathBuf {
+    /// A fresh record, and no other test's exam meanwhile: [`UNTIL`] is one for all of them.
+    fn folder(name: &str) -> (MutexGuard<'static, ()>, PathBuf) {
+        static ONE: Mutex<()> = Mutex::new(());
+        let one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
         let dir = std::env::temp_dir().join(format!("nyx-exam-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         FILE.set(Some(dir.join("exam.json")));
-        RUNNING.set(None);
+        run_until(None);
+        SKIPPED.take();
         LAST.set(None);
-        dir
+        (one, dir)
+    }
+
+    /// An exam under way, for the tests of the voice.
+    pub(crate) fn under_way(name: &str) -> (MutexGuard<'static, ()>, PathBuf) {
+        let exam = folder(name);
+        act(Ask::Start).unwrap();
+        exam
+    }
+
+    /// How many answers the record holds.
+    pub(crate) fn answered() -> usize {
+        load().unwrap().len()
     }
 
     #[test]
@@ -324,7 +387,7 @@ mod tests {
 
     #[test]
     fn answers_are_words_of_the_exam_only_while_it_runs() {
-        RUNNING.set(None);
+        let (_one, dir) = folder("words");
         for text in ["geçti", "kaldı", "atla"] {
             assert_eq!(parse(text), None, "{text}");
         }
@@ -332,20 +395,79 @@ mod tests {
         assert_eq!(parse("neleri hiç denemedim?"), Some(Ask::Start));
         assert_eq!(parse("sınavda kopya var mı"), None);
         assert_eq!(parse("sınav modu nedir"), None);
-        RUNNING.set(Some(Instant::now() + IDLE));
+        run_until(Some(Instant::now() + IDLE));
         assert_eq!(parse("Geçti."), Some(Ask::Pass));
         assert_eq!(parse("kaldı"), Some(Ask::Fail));
         assert_eq!(parse("atla"), Some(Ask::Skip));
         assert_eq!(parse("maç kaç kaç kaldı"), None);
+        run_until(None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_engines_thread_knows_the_answers_of_a_running_exam() {
+        let (_one, dir) = folder("thread");
+        let there = || std::thread::spawn(|| answers("Kaldı.")).join().unwrap();
+        assert!(!there());
+        act(Ask::Start).unwrap();
+        assert!(there());
+        assert!(!answers("sınav modu"));
+        act(Ask::Stop).unwrap();
+        assert!(!there());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_late_answer_is_told_the_exam_is_over_and_later_is_no_answer() {
+        let (_one, dir) = folder("late");
+        act(Ask::Start).unwrap();
+        assert!(END.with(Timer::running));
         // Left alone too long, it is over.
-        RUNNING.set(Some(Instant::now()));
+        run_until(Some(Instant::now()));
+        assert!(!running() && !answers("geçti"));
+        assert_eq!(parse("geçti"), Some(Ask::Pass));
+        assert_eq!(act(Ask::Pass), Err(NOT_RUNNING.into()));
+        assert!(load().unwrap().is_empty());
+        assert!(!heeded(Instant::now() + IDLE));
+        act(Ask::Stop).unwrap_err();
         assert_eq!(parse("geçti"), None);
-        RUNNING.set(None);
+        assert!(!END.with(Timer::running));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn taking_back_a_skip_leaves_the_answer_before_it() {
+        let (_one, dir) = folder("skip");
+        act(Ask::Start).unwrap();
+        act(Ask::Pass).unwrap();
+        act(Ask::Skip).unwrap();
+        assert!(act(Ask::Undo).unwrap().contains(ITEMS[1].task));
+        assert_eq!(load().unwrap().get(ITEMS[0].id), Some(&true));
+        assert!(act(Ask::Undo).is_err());
+        // A new run asks a skipped one anyway.
+        act(Ask::Skip).unwrap();
+        act(Ask::Stop).unwrap();
+        act(Ask::Start).unwrap();
+        assert!(act(Ask::Undo).is_err());
+        assert_eq!(load().unwrap().len(), 1);
+        run_until(None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_answer_asked_again_is_no_longer_there_to_take_back() {
+        let (_one, dir) = folder("retry");
+        act(Ask::Start).unwrap();
+        act(Ask::Fail).unwrap();
+        retry(0).unwrap();
+        assert!(act(Ask::Undo).is_err());
+        run_until(None);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn answers_stay_and_the_next_run_asks_only_the_open_ones() {
-        let dir = folder("run");
+        let (_one, dir) = folder("run");
         assert!(act(Ask::Start).unwrap().contains(ITEMS[0].task));
         assert!(act(Ask::Pass).unwrap().contains(ITEMS[1].task));
         assert!(act(Ask::Fail).unwrap().contains(ITEMS[2].task));
@@ -367,7 +489,7 @@ mod tests {
 
     #[test]
     fn a_broken_record_is_set_aside_and_a_failed_write_is_told() {
-        let dir = folder("broken");
+        let (_one, dir) = folder("broken");
         fs::write(dir.join("exam.json"), "{half").unwrap();
         assert!(act(Ask::Start).is_err());
         assert!(dir.join("exam.json.bad").exists());
@@ -375,13 +497,13 @@ mod tests {
         // A folder in the file's place cannot be read or written.
         fs::create_dir(dir.join("exam.json")).unwrap();
         assert!(act(Ask::Pass).is_err());
-        RUNNING.set(None);
+        run_until(None);
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn the_last_answer_can_be_taken_back_once() {
-        let dir = folder("undo");
+        let (_one, dir) = folder("undo");
         act(Ask::Start).unwrap();
         act(Ask::Pass).unwrap();
         assert!(act(Ask::Undo).unwrap().contains(ITEMS[0].task));
