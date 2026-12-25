@@ -242,7 +242,8 @@ fn near(base: &Path, path: &str) -> Option<PathBuf> {
         return None;
     }
     let whole = base.join(path);
-    if cards::remote(&whole) {
+    // Another name Windows has for a folder would hide which one it is.
+    if cards::remote(&whole) || path.split(['/', '\\']).any(short) {
         return None;
     }
     let mut at = PathBuf::new();
@@ -446,7 +447,9 @@ impl Search<'_> {
     /// elsewhere. What Git does not go into by the `guard`'s settings is not looked through.
     fn files(&mut self, dir: &Path, guard: &[String]) -> Result<(), &'static str> {
         let tracked = self.tracked(dir, guard)?;
-        let (own, _) = place(dir).map_err(|_| NESTED)?;
+        let own = place(dir).ok().and_then(|(own, _)| own.canonicalize().ok());
+        let own = own.ok_or(NESTED)?;
+        let other = |at: &Path| at.canonicalize().is_ok_and(|at| !same(&at, &own));
         let (mut big, mut links) = (Vec::new(), Vec::new());
         let (mut nested, mut asked) = (0, 0);
         let mut open = vec![dir.to_owned()];
@@ -459,7 +462,7 @@ impl Search<'_> {
                     }
                     let (at, common, _) = self.repository(&folder).map_err(|_| NESTED)?;
                     // Git goes into another repository only for a file that this one tracks there.
-                    if whole(&at, &common) && !same(&at, &own) && !tracks(&tracked, dir, &folder) {
+                    if whole(&at, &common) && other(&at) && !tracks(&tracked, dir, &folder) {
                         continue;
                     }
                 }
@@ -652,13 +655,15 @@ impl Search<'_> {
     }
 }
 
+/// Whether `part` of a path may be the short name Windows has for a longer one, "LONGFO~1".
+fn short(part: &str) -> bool {
+    let mut parts = part.split('~').skip(1);
+    parts.any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+}
+
 /// Whether the file `name` in Git's list is one inside the project, and written as it is there:
 /// "NODE_M~1" and "x." are other names Windows has for a folder.
 fn inner(name: &str) -> bool {
-    let short = |part: &str| {
-        let mut parts = part.split('~').skip(1);
-        parts.any(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
-    };
     !name.contains(['\\', ':'])
         && name
             .split('/')
@@ -679,13 +684,17 @@ fn tracks(tracked: &[String], dir: &Path, path: &Path) -> bool {
     })
 }
 
-/// Whether Git surely takes what is in `folder` and `common` for a repository.
+/// Whether Git surely takes what is in `folder` and `common` for a repository: only what it writes
+/// itself, to the letter, as it goes into the folder around one that it does not take for one.
 fn whole(folder: &Path, common: &Path) -> bool {
-    let head = cards::line(&folder.join("HEAD")).is_some_and(|head| {
-        let id = matches!(head.len(), 40 | 64) && head.bytes().all(|b| b.is_ascii_hexdigit());
-        id || head.starts_with("ref: refs/heads/")
-    });
-    head && common.join("objects").is_dir() && common.join("refs").is_dir()
+    let mut head = Vec::new();
+    let read = File::open(folder.join("HEAD")).and_then(|f| f.take(4096).read_to_end(&mut head));
+    let id = |line: &[u8]| matches!(line.len(), 40 | 64) && line.iter().all(u8::is_ascii_hexdigit);
+    let line = head.strip_suffix(b"\n").unwrap_or(&head);
+    read.is_ok()
+        && (id(line) || line.starts_with(b"ref: refs/heads/"))
+        && common.join("objects").is_dir()
+        && common.join("refs").is_dir()
 }
 
 /// Whether Git may go through a link in a project as if it were the folder: on Windows one kind
@@ -818,8 +827,9 @@ fn guard(dir: &Path, search: &mut Search) -> Result<Vec<String>, String> {
 /// The path after `start` in one of Git's files that hold nothing else; refused when Git could read
 /// another one there than Nyx does, or when the file is a link.
 fn named(file: &Path, start: &str) -> Result<String, String> {
+    // Git would read on where a longer one is cut.
     fs::symlink_metadata(file)
-        .is_ok_and(|m| m.is_file())
+        .is_ok_and(|m| m.is_file() && m.len() < MAX_TODO)
         .then(|| text(file, MAX_TODO))
         .flatten()
         .and_then(|text| {
@@ -1972,8 +1982,19 @@ mod tests {
         assert_eq!(unseen(), None);
         let head = inner.join(".git/HEAD");
         let before = fs::read(&head).unwrap();
-        fs::write(&head, "x\n").unwrap();
-        assert_eq!(unseen(), Some(NESTED));
+        // The last ones only look like what Git takes.
+        let id = "0123456789012345678901234567890123456789";
+        for odd in [
+            "x\n",
+            " ref: refs/heads/ana\n",
+            "\tref: refs/heads/ana\n",
+            &format!(" {id}\n"),
+        ] {
+            fs::write(&head, odd).unwrap();
+            assert_eq!(unseen(), Some(NESTED), "{odd:?}");
+        }
+        fs::write(&head, format!("{id}\n")).unwrap();
+        assert_eq!(unseen(), None);
         fs::write(&head, before).unwrap();
         assert_eq!(unseen(), None);
 
@@ -1985,6 +2006,26 @@ mod tests {
         fs::remove_file(far.join(".git")).unwrap();
         fs::write(dir.join(".gitignore"), "cikti/\n").unwrap();
         assert_eq!(unseen(), Some(NESTED), "not passed over");
+    }
+
+    #[test]
+    fn the_folder_with_the_project_s_own_repository_is_looked_through() {
+        let temp = Temp::new("own");
+        let dir = repo(&temp, "p");
+        commit(&dir, "a", "Bir");
+        // Git goes into the folder that holds it, as that is no other repository.
+        let holds = dir.join("uzunklasor");
+        fs::create_dir_all(holds.join("y")).unwrap();
+        fs::rename(dir.join(".git"), holds.join(".git")).unwrap();
+        fs::write(holds.join("y/.git"), "gitdir: //host/share/x\n").unwrap();
+        fs::write(dir.join(".git"), "gitdir: uzunklasor/.git\n").unwrap();
+        assert_eq!(look(&dir, &git()).unwrap().unseen, Some(NESTED));
+        fs::write(dir.join(".git"), "gitdir: UZUNKL~1/.git\n").unwrap();
+        assert_eq!(look(&dir, &git()), Err(UNSAFE.into()));
+        // One too long to be read whole is not read at all.
+        let long = "uzunklasor/../".repeat(MAX_TODO as usize / 14 + 1);
+        fs::write(dir.join(".git"), format!("gitdir: {long}uzunklasor/.git\n")).unwrap();
+        assert_eq!(look(&dir, &git()), Err(UNSAFE.into()));
     }
 
     #[test]
@@ -2039,6 +2080,8 @@ mod tests {
             "C:x",
             "a:b",
             "a/b:c",
+            "LONGFO~1/.git",
+            r"..\LONGFO~12\.git",
         ] {
             assert_eq!(near(&base, path), None, "{path}");
         }
