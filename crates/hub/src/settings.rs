@@ -76,7 +76,9 @@ pub struct HubPrefs {
     /// The last day with a warning and how many it had.
     #[serde(deserialize_with = "lenient")]
     pub alerted: Option<crate::watch::Count>,
-    /// The user went through the welcome or put it off; until then it is offered.
+    /// The user went through the welcome or put it off; until then it is offered. A file that
+    /// does not tell is older than the welcome, and its user is no new one.
+    #[serde(default = "yes")]
     pub welcomed: bool,
     /// Why the file could not be read though it is there. These are then only the defaults, and
     /// [`HubPrefs::save`] refuses to put them in its place.
@@ -143,6 +145,10 @@ impl<'de> serde::Deserialize<'de> for Skin {
     }
 }
 
+fn yes() -> bool {
+    true
+}
+
 /// A value of the wrong shape is none, so a hand-edited one never costs the other choices.
 fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
 where
@@ -174,7 +180,10 @@ impl HubPrefs {
                 if BROKEN.get().is_none() {
                     BROKEN.set(Some(true));
                 }
-                Self::default()
+                Self {
+                    welcomed: true,
+                    ..Self::default()
+                }
             }),
             Err(e) => Self {
                 unread: (e.kind() != io::ErrorKind::NotFound).then(|| e.to_string()),
@@ -222,6 +231,19 @@ pub fn take_broken() -> bool {
         BROKEN.set(Some(false));
     }
     untold
+}
+
+/// Makes `hub.json` at the very first start, so a later one can tell a new user, who may not have
+/// been through the welcome, from one who `used` Nyx before there was any and never changed a
+/// choice. One that cannot be made is no reason to stop.
+pub fn first_start(path: &Path, used: bool) {
+    if path.try_exists().is_ok_and(|there| !there) {
+        let _ = HubPrefs {
+            welcomed: used,
+            ..HubPrefs::default()
+        }
+        .save(path);
+    }
 }
 
 /// What the light starts with.
@@ -323,6 +345,29 @@ mod tests {
 
     fn read(path: PathBuf) -> String {
         fs::read_to_string(path).unwrap()
+    }
+
+    /// The welcome is for a new user: one who updates has a file that never told of it.
+    #[test]
+    fn only_a_new_user_is_welcomed() {
+        let dir = TempDir::new("welcomed");
+        let path = dir.0.join("hub.json");
+        assert!(!HubPrefs::load(&path).welcomed, "nothing is there yet");
+        first_start(&path, true);
+        assert!(HubPrefs::load(&path).welcomed, "only the light's file was");
+        fs::remove_file(&path).unwrap();
+        first_start(&path, false);
+        assert!(!HubPrefs::load(&path).welcomed, "a new user");
+        first_start(&path, true);
+        assert!(!HubPrefs::load(&path).welcomed, "closed in the middle");
+        fs::write(&path, r#"{"island": true, "city": "Ankara"}"#).unwrap();
+        let old = HubPrefs::load(&path);
+        assert!(old.welcomed && old.city == "Ankara");
+        fs::write(&path, "{").unwrap();
+        assert!(
+            HubPrefs::load(&path).welcomed,
+            "a broken file is no new one"
+        );
     }
 
     #[test]
