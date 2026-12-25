@@ -9,6 +9,7 @@ mod board;
 mod history;
 mod ocr;
 mod prefs;
+mod select;
 #[cfg(test)]
 mod shots;
 mod watch;
@@ -32,6 +33,7 @@ use windows::Win32::{
 
 pub use history::{MAX_ENTRIES, MAX_TEXT};
 pub use prefs::DEFAULT_EXCLUDE;
+pub use select::{Taken, take};
 
 use history::History;
 use prefs::Prefs;
@@ -192,6 +194,11 @@ pub fn clear() {
     });
     refresh_popup("");
     tell("Pano geçmişi temizlendi.".into());
+}
+
+/// Puts `text` on the clipboard, as the user asked for it.
+pub fn copy(text: &str) -> Result<(), String> {
+    board::write_text(text).map_err(|e| format!("Panoya yazamadım: {e}"))
 }
 
 /// Applies `edit` and saves; returns false when nothing changed.

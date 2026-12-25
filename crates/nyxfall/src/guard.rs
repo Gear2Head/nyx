@@ -11,16 +11,17 @@ use windows::Win32::System::StationsAndDesktops::{
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
-    IUIAutomationCondition, IUIAutomationElement, IUIAutomationTreeWalker, TreeScope_Descendants,
-    UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID,
-    UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId,
-    UIA_DataItemControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
-    UIA_HelpTextPropertyId, UIA_HyperlinkControlTypeId, UIA_IsEnabledPropertyId,
-    UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_IsTextEditPatternAvailablePropertyId,
+    IUIAutomationCondition, IUIAutomationElement, IUIAutomationTextPattern,
+    IUIAutomationTreeWalker, TreeScope_Descendants, UIA_BoundingRectanglePropertyId,
+    UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID, UIA_CheckBoxControlTypeId,
+    UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId, UIA_DataItemControlTypeId,
+    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_HelpTextPropertyId,
+    UIA_HyperlinkControlTypeId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
+    UIA_IsPasswordPropertyId, UIA_IsTextEditPatternAvailablePropertyId,
     UIA_IsValuePatternAvailablePropertyId, UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId,
     UIA_NamePropertyId, UIA_RadioButtonControlTypeId, UIA_SplitButtonControlTypeId,
-    UIA_TabItemControlTypeId, UIA_TreeItemControlTypeId, UIA_ValueIsReadOnlyPropertyId,
-    UIA_WindowControlTypeId,
+    UIA_TabItemControlTypeId, UIA_TextPatternId, UIA_TreeItemControlTypeId,
+    UIA_ValueIsReadOnlyPropertyId, UIA_WindowControlTypeId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
@@ -771,6 +772,20 @@ impl Uia {
         self.lister.in_terminal(target.element.as_ref()?).ok()
     }
 
+    /// The text selected in `target` or in what it is in, at most `max` characters of each part;
+    /// `None` when none is or the program does not tell.
+    pub fn selected(&self, target: &Target, max: i32) -> Option<String> {
+        let mut element = target.element.clone()?;
+        for _ in 0..MAX_PARENTS {
+            if let Some(text) = selection(&element, max) {
+                return Some(text);
+            }
+            // SAFETY: COM call on a live object.
+            element = unsafe { self.lister.walker.GetParentElement(&element) }.ok()?;
+        }
+        None
+    }
+
     /// Whether a step still acts on what it was decided on or approved for.
     pub fn same(&self, before: Option<&Target>, now: Option<&Target>) -> bool {
         match (before, now) {
@@ -897,6 +912,31 @@ fn label(name: &str, kind: UIA_CONTROLTYPE_ID) -> Option<String> {
         _ => "",
     };
     Some(format!("\"{name}\"{noun}"))
+}
+
+/// More parts than anybody selects at once, as a column of a table may be.
+const MAX_RANGES: i32 = 200;
+
+fn selection(element: &IUIAutomationElement, max: i32) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut left = max;
+    // SAFETY: COM calls on live objects.
+    unsafe {
+        let pattern: IUIAutomationTextPattern =
+            element.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
+        let ranges = pattern.GetSelection().ok()?;
+        for n in 0..ranges.Length().ok()?.min(MAX_RANGES) {
+            let part = ranges.GetElement(n).ok()?.GetText(left).ok()?;
+            let part = String::from_utf16_lossy(&part);
+            left -= i32::try_from(part.chars().count()).ok()?;
+            parts.push(part);
+            if left <= 0 {
+                break;
+            }
+        }
+    }
+    let text = parts.join("\n");
+    (!text.trim().is_empty()).then_some(text)
 }
 
 fn not_password(element: windows::core::Result<IUIAutomationElement>) -> Result<(), String> {
