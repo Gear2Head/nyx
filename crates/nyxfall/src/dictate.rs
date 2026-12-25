@@ -34,7 +34,7 @@ const PAUSE: Duration = Duration::from_millis(5);
 /// How many looks a held modifier key is waited for: about two seconds.
 const HELD_LOOKS: u32 = 400;
 /// `SECURITY_MANDATORY_HIGH_RID`: a program run as administrator.
-const ADMIN: u32 = 0x3000;
+pub const ADMIN: u32 = 0x3000;
 
 const STOPPED: &str = "Yazma durduruldu.";
 const HELD: &str = "Enter, Ctrl, Alt, Shift ya da Windows tuşu basılı kaldı; bırakıp yeniden dene.";
