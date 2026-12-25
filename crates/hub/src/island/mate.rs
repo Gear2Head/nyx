@@ -78,6 +78,9 @@ struct Mate {
     window: MateWindow,
     layered: Rc<Layered>,
     sprite: RefCell<Sprite>,
+    /// What Nyx does, and whether her voice sounds meanwhile, which shows instead.
+    mood: Cell<NyxState>,
+    talking: Cell<bool>,
     /// Her next animation frame.
     frames: Timer,
     /// What was heard and the answer, as they are written.
@@ -316,11 +319,8 @@ pub fn voice(state: NyxState, line: &str) {
     }
     mate.window.set_thinking(state == NyxState::Thinking);
     write_in(&mate, Duration::ZERO);
-    let shown = mate
-        .sprite
-        .borrow_mut()
-        .show(girl::clip(state), Instant::now());
-    animate(&mate, shown);
+    mate.mood.set(state);
+    pose(&mate);
     let (leaving, back) = turn(mate.leaving.get(), state);
     mate.leaving.set(leaving);
     let left = mate
@@ -338,6 +338,22 @@ pub fn voice(state: NyxState, line: &str) {
     if back {
         start(&mate, Move::Fall);
     }
+}
+
+/// Nyx's voice sounds or fell silent.
+pub fn talking(on: bool) {
+    if let Some(mate) = current()
+        && mate.talking.replace(on) != on
+    {
+        pose(&mate);
+    }
+}
+
+/// Plays the clip for what Nyx does now.
+fn pose(mate: &Mate) {
+    let state = girl::clip(girl::face(mate.mood.get(), mate.talking.get()));
+    let shown = mate.sprite.borrow_mut().show(state, Instant::now());
+    animate(mate, shown);
 }
 
 /// What was heard, in her upper bubble.
@@ -682,6 +698,8 @@ fn summon() -> Result<Rc<Mate>, String> {
         window,
         layered,
         sprite: RefCell::new(sprite),
+        mood: Cell::new(NyxState::Listening),
+        talking: Cell::new(false),
         frames: Timer::default(),
         said: RefCell::new(nothing.clone()),
         reply: RefCell::new(nothing),

@@ -90,6 +90,8 @@ const FREE_AFTER: Duration = Duration::from_secs(10);
 const SAMPLE_EVERY: Duration = Duration::from_secs(1);
 /// The eyes close for this long, and open as long again.
 const BLINK: Duration = Duration::from_millis(110);
+/// How long a line handed to Nyx's voice may take to sound before no face waits for it any more.
+const UNHEARD: Duration = Duration::from_secs(60);
 /// The height the panel gives the pixel girl's frame, in DIP.
 const GIRL_SLOT: f32 = 100.0;
 /// The tallest frame the slot may pick at any scale, in DIP. Her feet stand at 110 in the panel,
@@ -237,6 +239,8 @@ thread_local! {
     static HUB_APPS: Cell<bool> = const { Cell::new(false) };
     /// What Nyx's voice says for the pill's line, see [`aloud`].
     static ALOUD: RefCell<String> = const { RefCell::new(String::new()) };
+    /// Looks whether Nyx's voice sounds, from a line handed to it until it is silent.
+    static VOICE_ON: Timer = Timer::default();
 }
 
 /// Lets the hub read what the island knows and press its buttons; `None` while it is off.
@@ -754,6 +758,58 @@ pub fn aloud(line: &str, after: bool) {
         }
         aloud.push_str(&access::bare(line));
     });
+    // From the timer: the voice only begins once this returned.
+    VOICE_ON.with(|timer| {
+        timer.start(TimerMode::SingleShot, PULSE, || {
+            follow_voice(Instant::now(), false);
+        });
+    });
+}
+
+/// Lets the faces speak while Nyx's voice sounds, and looks again until it is silent. `begun` is
+/// whether it sounded `since` a line was handed to it.
+fn follow_voice(since: Instant, begun: bool) {
+    let speaking = crate::speech::speaking();
+    let heard = crate::speech::line().is_some_and(crate::speech::heard);
+    let sounds = sounds(speaking, crate::speech::level(), heard);
+    // An open microphone is what the user must see, even should she speak into it.
+    show_talking(sounds && !crate::voice::hears());
+    let begun = begun || sounds;
+    if followed(begun, speaking, since.elapsed()) {
+        VOICE_ON.with(|timer| {
+            timer.start(TimerMode::SingleShot, PULSE, move || {
+                follow_voice(since, begun);
+            });
+        });
+    }
+}
+
+/// Whether Nyx's voice is heard now: she also counts as `speaking` while a voice loads, which can
+/// take seconds. A line that was `heard` goes on sounding through its pauses.
+fn sounds(speaking: bool, level: f32, heard: bool) -> bool {
+    speaking && (heard || level > 0.0)
+}
+
+/// Whether the voice is still to be looked at: until it is silent after it `begun`, or, when
+/// nothing sounds, for [`UNHEARD`].
+fn followed(begun: bool, speaking: bool, since: Duration) -> bool {
+    if begun { speaking } else { since < UNHEARD }
+}
+
+/// Opens the faces' mouths for Nyx's voice, or gives them back what they showed.
+fn show_talking(on: bool) {
+    mate::talking(on);
+    with_live(|live| {
+        let island = live.window.global::<Island>();
+        if island.get_talking() == on {
+            return;
+        }
+        island.set_talking(on);
+        if !on {
+            island.set_voice(0.0);
+        }
+        schedule(live);
+    });
 }
 
 /// What was handed to her voice never sounded, so the screen reader is to say it after all.
@@ -1170,7 +1226,7 @@ fn schedule(live: &Live) {
     let playing = live.rest.get().playing();
     // Reduced motion stops the pulse, except for the mouths that follow Nyx's voice and the bars
     // that follow the microphone.
-    let voiced = matches!(island.get_nyx(), NyxState::Speaking | NyxState::Listening);
+    let voiced = island.get_talking() || island.get_nyx() == NyxState::Listening;
     // The voice pill writes its line on the pulse too.
     let writing = shown == IslandState::Live && write_line(live);
     let animate = (!live.calm || voiced || writing)
@@ -1210,7 +1266,7 @@ fn dress(live: &Live, shown: IslandState) {
         island.get_listening(),
         island.get_drowsy(),
     );
-    let state = girl::clip(mood);
+    let state = girl::clip(girl::face(mood, island.get_talking()));
     let now = Instant::now();
     let mut slot = live.girl.borrow_mut();
     let sheet = match slot.as_mut() {
@@ -1299,7 +1355,7 @@ fn pulse(live: &Live) {
         ));
     }
     // The mouths follow the voice only while Nyx speaks; silent, they shut once.
-    let voice = if island.get_nyx() == NyxState::Speaking {
+    let voice = if island.get_talking() {
         crate::speech::level()
     } else {
         0.0
@@ -1867,6 +1923,27 @@ mod tests {
         assert_eq!(aloud(), "Tamam");
         crate::speech::tests::fail();
         assert_eq!(aloud(), "", "nothing sounded, so the screen reader says it");
+    }
+
+    #[test]
+    fn a_face_speaks_only_while_her_voice_sounds_and_then_shows_her_mood_again() {
+        assert!(!sounds(true, 0.0, false), "her voice still loads");
+        assert!(sounds(true, 0.4, false));
+        assert!(sounds(true, 0.0, true), "a pause between two words");
+        assert!(!sounds(false, 0.0, true), "said, and silent since");
+        for mood in [NyxState::Happy, NyxState::Error, NyxState::Listening] {
+            assert_eq!(girl::face(mood, true), NyxState::Speaking);
+            assert_eq!(girl::face(mood, false), mood);
+        }
+    }
+
+    #[test]
+    fn the_voice_is_followed_until_it_is_silent_or_never_came() {
+        let moment = Duration::from_secs(1);
+        assert!(followed(false, false, moment), "handed over, not heard yet");
+        assert!(followed(true, true, UNHEARD * 2), "a long answer");
+        assert!(!followed(true, false, moment));
+        assert!(!followed(false, true, UNHEARD), "it never sounded");
     }
 
     #[test]
