@@ -1886,6 +1886,15 @@ pub fn asking() -> bool {
     live().is_some_and(|live| live.rest.get().view() == IslandState::Sheet)
 }
 
+/// The screen's tools, for the action wheel.
+pub fn find_text() {
+    with_live(share::find_text);
+}
+
+pub fn read_qr() {
+    with_live(share::read_qr);
+}
+
 /// A media key for what plays: `None` toggles, `Some(true)` plays and `Some(false)` pauses only
 /// when needed. Fails while nothing plays or the island, which reads the media, is off.
 pub fn media(button: Button, play: Option<bool>) -> Result<(), String> {

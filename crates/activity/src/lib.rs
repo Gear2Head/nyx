@@ -2,6 +2,8 @@
 //! shows, how far a copy is, which files are downloads under way, whether a microphone or camera
 //! is in use, which device just connected and what sky the weather scene draws.
 
+pub mod ring;
+
 use std::time::Duration;
 
 /// One thing going on that the closed island can show.

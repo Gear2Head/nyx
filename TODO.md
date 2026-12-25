@@ -44,6 +44,7 @@ Last updated: 2026-12-20. `main` passes all checks: fmt, clippy `-D warnings`, `
 - [ ] **Live tests of the island extras** (never run): wheel and middle click on the closed island; the activity pill with a timer, an Explorer copy and a browser download; microphone/camera dots; a Bluetooth headset's battery on connect; the model list's RAM/VRAM and "Boşalt"; the weather scene.
 - [ ] **Live tests of the media band** (never run): a real LRCLIB answer for a Spotify song, word highlighting, the local translation, picking among two players, switching the output device (it goes through the undocumented `IPolicyConfig`).
 - [ ] **Live tests of the file band** (never run): dragging files onto the closed and open island and the drop zones; shelf, image conversion, zip, copy path; finding text on the screen; reading a QR code; LocalSend to a phone (discovery, PIN, progress; Windows Firewall may ask once).
+- [ ] **Live tests of the action wheel** (never run): Win+Alt+X on the desktop and over a borderless game; each slot; Esc and keys 1-8; focus going back to the game; exclusive full screen will minimise.
 - [ ] Benchmarks.
 
 ## Waiting for the user
