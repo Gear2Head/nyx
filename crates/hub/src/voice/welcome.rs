@@ -120,13 +120,18 @@ pub fn closed() {
     }
 }
 
+/// Whether what is said or typed now is first of all an answer of the welcome.
+pub(super) fn waits() -> bool {
+    live(|l| l.touched.elapsed() < QUIET) == Some(true) && !approving()
+}
+
 /// Takes a sentence said or typed while the welcome is on; `false` for one that is none of its
 /// business, such as a plain command.
 pub(super) fn take(text: &str) -> bool {
-    let Some((card, fresh)) = live(|l| (l.session.card, l.touched.elapsed() < QUIET)) else {
+    let Some(card) = live(|l| l.session.card) else {
         return false;
     };
-    if !fresh || approving() || memory::parse(text).is_some() {
+    if !waits() || memory::parse(text).is_some() {
         return false;
     }
     let command = welcome::input(text, card) == Input::Answer
@@ -138,6 +143,34 @@ pub(super) fn take(text: &str) -> bool {
     island::said(text);
     answer(text);
     true
+}
+
+/// What was heard or typed as the answer to her question. A TV may have said it, so what is no
+/// answer does only what needs no wake word.
+pub(super) fn heard(text: &str) {
+    if small::repeats_question(text) && small::again(text) {
+        return;
+    }
+    let text = text.trim();
+    if with(|s| s.typed) {
+        return respond(text, Trigger::Hotkey);
+    }
+    // Her name does what the wake word does.
+    if let Some(rest) = named(text) {
+        return respond(rest, Trigger::Wake);
+    }
+    end_dialog();
+    talk::cancel();
+    if !text.chars().any(char::is_alphanumeric) {
+        return show(NyxState::Error, "Seni duyamadım.", true);
+    }
+    if take(text) {
+        return;
+    }
+    with(|s| s.window = Some(true));
+    if !in_window(text) {
+        show(NyxState::Error, NEEDS_NAME, true);
+    }
 }
 
 /// A sentence typed into the page itself; `false` when it stays in the field.
@@ -179,8 +212,14 @@ pub fn listen() {
     wait_for_question(SPEECH_CAP, None);
 }
 
+/// Whatever else was listened for would take the answer.
 fn open_question() {
-    with(|s| s.dialog = next_dialog(None, ASKED));
+    end_dictation();
+    end_dialog();
+    with(|s| {
+        s.choice = None;
+        s.dialog = next_dialog(None, ASKED);
+    });
 }
 
 fn asking() -> bool {
@@ -629,7 +668,10 @@ pub fn refresh() {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::tests::SHOWN, *};
+    use super::{
+        super::tests::{HEARS, SHOWN},
+        *,
+    };
 
     fn said() -> String {
         live(|l| l.lines.last().map(|(_, text)| text.clone()))
@@ -886,5 +928,172 @@ mod tests {
         assert!(!shown.contains(welcome::SAVED), "{shown}");
         assert!(active() && routines::all().is_empty());
         LIVE.set(None);
+    }
+
+    /// The welcome begun with an engine that hears, and nothing left of an earlier test.
+    fn fresh() {
+        HEARS.set(true);
+        with(|s| *s = Speech::default());
+        commands_log::recorded();
+        crate::gate::ran();
+        memory::set_on(false);
+        routines::set(Vec::new());
+        begin();
+        listens();
+        SHOWN.take();
+    }
+
+    /// Her question was said, and she listens for its answer.
+    fn listens() {
+        assert!(asking(), "a question of the welcome is open");
+        FOLLOW.with(Timer::stop);
+        with(|s| s.dialog.as_mut().unwrap().listening = true);
+    }
+
+    /// `text`, heard without the wake word.
+    fn overheard(text: &str) {
+        heard_by(text, Trigger::Listen);
+    }
+
+    fn heard_by(text: &str, by: Trigger) {
+        super::super::heard(
+            0,
+            Event::Utterance {
+                text: text.into(),
+                also: String::new(),
+                by,
+                confidence: 1.0,
+                audio_ms: 900,
+            },
+        );
+    }
+
+    fn over() {
+        LIVE.set(None);
+        HEARS.set(false);
+        with(|s| *s = Speech::default());
+    }
+
+    fn last_line() -> String {
+        SHOWN.with_borrow(|shown| shown.last().cloned().unwrap_or_default())
+    }
+
+    /// "Daha yavaş konuş" says how she should be, and "neler yapabilirsin" is told by the welcome.
+    #[test]
+    fn the_small_things_take_no_answer_of_the_welcome() {
+        for by in [Trigger::Wake, Trigger::Listen] {
+            fresh();
+            live(|l| l.session.asked = Some(Topic::Personality));
+            heard_by("Daha yavaş konuş.", by);
+            let manner = live(|l| l.session.learned.personality.clone()).flatten();
+            assert_eq!(manner.as_deref(), Some("Daha yavaş konuş"), "{by:?}");
+            listens();
+            heard_by("Neler yapabilirsin?", by);
+            assert!(said().starts_with(welcome::FEATURES), "{by:?}");
+            assert!(commands_log::recorded().is_empty(), "{by:?}");
+            over();
+        }
+    }
+
+    #[test]
+    fn a_question_of_the_welcome_is_said_again_and_stays_open() {
+        fresh();
+        overheard("Tekrar et.");
+        assert_eq!(last_line(), welcome::INTRO);
+        assert!(asking(), "she still waits for the answer");
+        // With the wake word it is no wish for how she should be either.
+        live(|l| l.session.asked = Some(Topic::Personality));
+        heard_by("Tekrar et.", Trigger::Wake);
+        assert_eq!(last_line(), welcome::INTRO);
+        assert!(live(|l| l.session.learned.is_empty()).unwrap());
+        over();
+    }
+
+    /// A TV may say it into her question: only what needs no wake word runs.
+    #[test]
+    fn a_command_said_into_a_question_of_the_welcome_needs_her_name() {
+        for text in ["Wifi'yi kapat.", "YouTube'u aç.", "Unut adım."] {
+            fresh();
+            overheard(text);
+            assert_eq!(last_line(), NEEDS_NAME, "{text}");
+            assert!(crate::gate::ran().is_empty(), "{text}");
+            over();
+        }
+        fresh();
+        overheard("Işığı kapat.");
+        assert_eq!(crate::gate::ran(), [Action::Power(false)]);
+        over();
+        fresh();
+        overheard("Nyx, ekran parlaklığını azalt.");
+        assert_eq!(crate::gate::ran(), [Action::Screen(-20)], "with her name");
+        assert!(active());
+        over();
+    }
+
+    /// The listen after a step hears a few words only, and would drop an answer as the room's.
+    #[test]
+    fn the_listen_after_a_step_takes_no_answer_of_the_welcome() {
+        let step = || {
+            heard_by("Işığı kıs.", Trigger::Wake);
+            assert_eq!(crate::gate::ran(), [Action::LightStep(-20)]);
+            super::super::finish(with(|s| s.ticket), Ok("Tamam.".into()));
+        };
+        fresh();
+        more::start(true);
+        step();
+        assert!(!more::stays(), "none begins while the welcome is on");
+        LIVE.set(None);
+        step();
+        assert!(more::stays());
+        begin();
+        assert!(!more::stays(), "one under way ends as the welcome begins");
+        listens();
+        overheard("Adım Deniz");
+        let name = live(|l| l.session.learned.name.clone()).flatten();
+        assert_eq!(name.as_deref(), Some("Deniz"));
+        over();
+    }
+
+    /// A dictation would take the answer into the bar.
+    #[test]
+    fn a_dictation_ends_as_the_welcome_begins() {
+        fresh();
+        LIVE.set(None);
+        with(|s| s.dictating = Some(Dictating::Open));
+        begin();
+        assert!(!dictating());
+        over();
+    }
+
+    /// The welcome can be opened again by the owner; nobody else's voice answers it.
+    #[test]
+    fn a_strangers_voice_does_not_answer_the_welcome() {
+        use crate::identity::tests::speaks;
+        use nyx_identity::decide::Verdict;
+        let name = || live(|l| l.session.learned.name.clone()).flatten();
+        for verdict in [Verdict::Stranger, Verdict::Unknown, Verdict::Unsure] {
+            for by in [Trigger::Listen, Trigger::Wake] {
+                fresh();
+                speaks(verdict, false);
+                heard_by("Adım Deniz", by);
+                assert_eq!(name(), None, "{verdict:?} {by:?}");
+                // Nor does it agree to the card.
+                live(|l| {
+                    l.session.learned.name = Some("Ali".into());
+                    l.session.finish();
+                    l.session.advance();
+                });
+                open_question();
+                listens();
+                heard_by("Kaydet", by);
+                assert!(active() && card() && !memory::on(), "{verdict:?} {by:?}");
+                over();
+            }
+        }
+        fresh();
+        speaks(Verdict::Owner, false);
+        overheard("Adım Deniz");
+        assert_eq!(name().as_deref(), Some("Deniz"));
+        over();
     }
 }

@@ -1623,7 +1623,9 @@ fn wake(echo: bool) {
 /// Runs what was said and shows the answer. A sentence the wake word brought that nothing maps
 /// was most likely talk to someone else, so it is dropped quietly instead of answered.
 fn respond(text: &str, by: Trigger) {
-    if !small::heard(text) {
+    // "Daha yavaş konuş" tells the welcome how she should be.
+    let answers = welcome::waits() && !small::repeats_question(text);
+    if answers || !small::heard(text) {
         take(text, by, false);
     }
 }
@@ -2410,7 +2412,7 @@ pub(crate) fn listen_after(greeting: &str) {
 /// What was heard after her answer in a talk, without the wake word: a closing ends it without a
 /// word, and what is not for her is neither answered, kept nor logged.
 fn go_on(text: &str) {
-    if small::in_talk(text) {
+    if !welcome::waits() && small::in_talk(text) {
         return;
     }
     end_dialog();
@@ -3739,7 +3741,7 @@ fn orders(text: &str) -> bool {
 /// the sentence and the cloud asked again.
 fn follow_up(text: &str) {
     if with(|s| s.dialog.as_ref().is_some_and(|d| d.said == welcome::ASKED)) {
-        return respond(text.trim(), Trigger::Listen);
+        return welcome::heard(text);
     }
     if with(|s| s.dialog.as_ref().is_some_and(|d| d.chat)) {
         return go_on(text);
