@@ -351,6 +351,60 @@ fn terminal(class: &str, image: &str) -> bool {
     CLASSES.iter().any(|c| c.eq_ignore_ascii_case(class)) || PROGRAMS.contains(&program.as_str())
 }
 
+/// Whether `w`, with `focus` in it, may hide a terminal that UI Automation does not tell of: another
+/// computer's screen, a terminal program that draws itself, a Java window, or an editor that keeps
+/// quiet about its controls.
+pub fn hides_terminal(w: Win, uia: &Uia, focus: &Target) -> bool {
+    crate::daemon::image_of(w.pid)
+        .is_none_or(|image| veiled(&class_of(w), &image, uia.class(focus).as_deref()))
+}
+
+/// [`hides_terminal`] by the window's class, its program and the class of the focused control.
+fn veiled(class: &str, image: &str, focus: Option<&str>) -> bool {
+    const PROGRAMS: [&str; 24] = [
+        // Screens of other computers.
+        "anydesk.exe",
+        "msrdc.exe",
+        "mstsc.exe",
+        "parsecd.exe",
+        "rustdesk.exe",
+        "teamviewer.exe",
+        "tvnviewer.exe",
+        "virtualboxvm.exe",
+        "vmconnect.exe",
+        "vmplayer.exe",
+        "vmware.exe",
+        "vncviewer.exe",
+        // Terminals.
+        "hyper.exe",
+        "kitty.exe",
+        "mobaxterm.exe",
+        "rio.exe",
+        "securecrt.exe",
+        "tabby.exe",
+        "termius.exe",
+        "ttermpro.exe",
+        "warp.exe",
+        "wezterm.exe",
+        "windterm.exe",
+        "xshell.exe",
+    ];
+    const EDITORS: [&str; 6] = [
+        "code.exe",
+        "code - insiders.exe",
+        "cursor.exe",
+        "vscodium.exe",
+        "windsurf.exe",
+        "antigravity.exe",
+    ];
+    let program = program(image);
+    // A Chromium program tells of the page alone until it was asked for its controls once.
+    let bare = focus.is_none_or(|focus| focus.is_empty() || focus.starts_with("Chrome_"));
+    PROGRAMS.contains(&program.as_str())
+        || class.starts_with("SunAwt")
+        || EDITORS.contains(&program.as_str()) && bare
+}
+
 /// Whether a control of this class is a terminal: xterm.js in editors and web pages ("xterm",
 /// "integrated-terminal"), or the one of Windows Terminal and Visual Studio.
 fn terminal_control(class: &str) -> bool {
@@ -770,6 +824,13 @@ impl Uia {
     /// Whether `target` is in a terminal inside another program; `None` when that cannot be told.
     pub fn in_terminal(&self, target: &Target) -> Option<bool> {
         self.lister.in_terminal(target.element.as_ref()?).ok()
+    }
+
+    /// The class of `target`; `None` when it cannot be read.
+    fn class(&self, target: &Target) -> Option<String> {
+        // SAFETY: COM call on a live object.
+        let class = unsafe { target.element.as_ref()?.CurrentClassName() }.ok()?;
+        Some(String::from_utf16_lossy(&class))
     }
 
     /// The text selected in `target` or in what it is in, at most `max` characters of each part;
@@ -1488,6 +1549,46 @@ mod tests {
             ),
         ] {
             assert_eq!(terminal(class, image), expected, "{class} {image}");
+        }
+    }
+
+    #[test]
+    fn a_window_whose_terminal_cannot_be_seen_is_known() {
+        let code = r"C:\Users\x\AppData\Local\Programs\Microsoft VS Code\Code.exe";
+        let chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        let page = Some("Chrome_RenderWidgetHostHWND");
+        for (class, image, focus, expected) in [
+            (
+                "TscShellContainerClass",
+                r"C:\Windows\System32\mstsc.exe",
+                Some("x"),
+                true,
+            ),
+            ("KiTTY", r"C:\kitty\kitty.exe", Some("KiTTY"), true),
+            (
+                "SunAwtFrame",
+                r"C:\JetBrains\bin\idea64.exe",
+                Some("SunAwtFrame"),
+                true,
+            ),
+            ("Chrome_WidgetWin_1", code, page, true),
+            ("Chrome_WidgetWin_1", code, Some(""), true),
+            ("Chrome_WidgetWin_1", code, None, true),
+            (
+                "Chrome_WidgetWin_1",
+                code,
+                Some("native-edit-context"),
+                false,
+            ),
+            ("Chrome_WidgetWin_1", chrome, page, false),
+            (
+                "Notepad",
+                r"C:\Windows\System32\notepad.exe",
+                Some("Edit"),
+                false,
+            ),
+        ] {
+            assert_eq!(veiled(class, image, focus), expected, "{image} {focus:?}");
         }
     }
 }

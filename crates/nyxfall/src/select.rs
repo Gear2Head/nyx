@@ -150,8 +150,10 @@ impl Place for Screen {
     }
 
     fn terminal(&self) -> bool {
+        let focus = self.uia.focus();
         guard::allowed(self.window, self.owner).is_err()
-            || self.uia.in_terminal(&self.uia.focus()).unwrap_or(true)
+            || self.uia.in_terminal(&focus).unwrap_or(true)
+            || guard::hides_terminal(self.window, &self.uia, &focus)
     }
 
     fn full_screen(&self) -> bool {
