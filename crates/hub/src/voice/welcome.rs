@@ -175,7 +175,7 @@ fn stays(text: &str) -> bool {
 /// What was heard or typed as the answer to her question. A TV may have said it, so what is no
 /// answer does only what needs no wake word.
 pub(super) fn heard(text: &str) {
-    if small::repeats_question(text) && small::again(text) {
+    if small::repeats_question(text) && small::again(text) || why::overheard(text) {
         return;
     }
     let text = text.trim();
@@ -219,7 +219,9 @@ pub fn typed(text: &str) -> bool {
     crate::speech::stop();
     with(|s| s.typed = true);
     leave_question();
-    answer(text);
+    if !why::heard(text) {
+        why::aside(|| answer(text));
+    }
     true
 }
 
@@ -278,7 +280,7 @@ fn say(line: &str) {
         return;
     }
     if deaf().is_some() {
-        return show(NyxState::Happy, line, true);
+        return why::aside(|| show(NyxState::Happy, line, true));
     }
     open_question();
     show_question(line);
@@ -290,6 +292,12 @@ fn push(live: &mut Live, nyx: bool, line: &str) {
     live.lines.push((nyx, line.to_owned()));
     let extra = live.lines.len().saturating_sub(SHOWN_LINES);
     live.lines.drain(..extra);
+}
+
+/// How many answers of the user the page shows.
+#[cfg(test)]
+pub(super) fn heard_lines() -> usize {
+    live(|l| l.lines.iter().filter(|(nyx, _)| !nyx).count()).unwrap_or_default()
 }
 
 fn note(line: &str) {

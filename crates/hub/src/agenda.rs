@@ -1260,7 +1260,7 @@ fn give(aloud: bool, read: bool, now: i64, zone: &Zone) {
     }));
     let line = sentence(&nyx_agenda::alert(&due, now, zone));
     let (line, wait) = if aloud {
-        voice::show(NyxState::Happy, &line, true);
+        voice::why::aside(|| voice::show(NyxState::Happy, &line, true));
         (speech::line(), None)
     } else {
         (None, Some(Instant::now() + watch::show_silently(&line)))

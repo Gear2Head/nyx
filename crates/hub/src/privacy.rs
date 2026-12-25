@@ -359,7 +359,12 @@ mod tests {
     use super::*;
 
     /// Addresses in the code that nothing is ever sent to.
-    const EXAMPLES: &[&str] = &["127.0.0.1", "ornek-magaza.com"];
+    const EXAMPLES: &[&str] = &[
+        "127.0.0.1",
+        "ornek-magaza.com",
+        "hooks.slack.com",
+        "discord.com",
+    ];
     /// Endings by which a text is taken for a host.
     const ENDINGS: &[&str] = &[
         "com", "org", "net", "io", "co", "tr", "tv", "fun", "dev", "app", "ai", "cloud", "me",

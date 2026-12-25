@@ -8,6 +8,7 @@ mod agents;
 mod apps;
 mod bar;
 mod bluetooth;
+mod breaks;
 mod calc;
 mod check;
 mod cloud;
@@ -31,6 +32,7 @@ mod journal;
 mod kubra;
 mod loud;
 mod lychnos;
+mod marks;
 mod mcp;
 mod memory;
 mod nvidia;
@@ -153,6 +155,7 @@ fn run(options: &Options) -> Result<(), String> {
     saves::start(&prefs);
     screentime::start(prefs.with_file_name("screentime.json"));
     rain::start(prefs.clone());
+    breaks::start(HubPrefs::load(&prefs).breaks);
     timer::restore(commands_log::now());
     check::run();
     if !options.tray {
@@ -164,6 +167,7 @@ fn run(options: &Options) -> Result<(), String> {
     kubra::stop();
     watch::stop();
     screen::end();
+    marks::stop();
     bar::close();
     find::close();
     ring::close(false);
@@ -173,6 +177,7 @@ fn run(options: &Options) -> Result<(), String> {
     twins::forget();
     saves::stop();
     rain::stop();
+    breaks::stop();
     screentime::stop();
     memory::stop();
     agenda::stop();

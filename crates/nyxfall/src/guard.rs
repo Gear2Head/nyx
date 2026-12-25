@@ -26,13 +26,17 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
     KEYEVENTF_UNICODE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VIRTUAL_KEY,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    SendInput, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GUITHREADINFO, GWL_STYLE, GetAncestor, GetClassNameW, GetCursorPos,
-    GetForegroundWindow, GetGUIThreadInfo, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
-    IsWindow, SetForegroundWindow, WindowFromPoint,
+    FindWindowExW, GA_ROOT, GUITHREADINFO, GWL_STYLE, GetAncestor, GetClassNameW, GetCursorPos,
+    GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowLongW, GetWindowRect,
+    GetWindowThreadProcessId, IsWindow, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SetForegroundWindow, WindowFromPoint,
 };
+
+use windows::core::w;
 
 use crate::action::{Combo, absolute};
 
@@ -78,13 +82,36 @@ const RISKS_TR: &[&str] = &[
     "odemeyi tamamla",
     "satin al",
     "siparis ver",
+    "siparisi ver",
+    "siparisimi ver",
+    "siparisini ver",
+    "siparisinizi ver",
     "siparisi tamamla",
+    "siparisimi tamamla",
+    "siparisini tamamla",
+    "siparisinizi tamamla",
     "siparisi onayla",
+    "alisverisi tamamla",
+    "simdi al",
+    "hemen al",
     "abone ol",
     // Delete.
     "sil",
     "kaldir",
     "bosalt",
+    "cope at",
+    "cope tasi",
+    "cop kutusuna at",
+    "cop kutusuna tasi",
+    "cop sepetine at",
+    "cop sepetine tasi",
+    "geri donusum kutusuna at",
+    "geri donusum kutusuna tasi",
+    // An apostrophe parts the ending.
+    "cop kutusu na at",
+    "cop kutusu na tasi",
+    "geri donusum kutusu na at",
+    "geri donusum kutusu na tasi",
     "sifirla",
     "kaydetme",
     // Sign in.
@@ -120,6 +147,11 @@ const RISKS_EN: &[&str] = &[
     "checkout",
     "check out",
     "place order",
+    "place your order",
+    "place my order",
+    "complete order",
+    "complete your order",
+    "order now",
     "subscribe",
     // Delete.
     "delete",
@@ -134,6 +166,12 @@ const RISKS_EN: &[&str] = &[
     "empty the recycle bin",
     "empty trash",
     "empty the trash",
+    "move to trash",
+    "move to the trash",
+    "move to bin",
+    "move to the bin",
+    "move to recycle bin",
+    "move to the recycle bin",
     // Sign in.
     "sign in",
     "signin",
@@ -157,6 +195,21 @@ const RISKS_EN: &[&str] = &[
 ];
 /// Formats a disk only as all that a button says; in a menu it is about text.
 const RISKS_ALONE: &[&str] = &["bicimlendir", "format"];
+/// What a button begins with that says yes to a question its name does not tell. A click on one by
+/// its number is asked for again. The screen agent is not held up by these: its user agreed to the
+/// task, and most tasks go through an "OK".
+const CONFIRMS: &[&str] = &[
+    "evet",
+    "tamam",
+    "devam et",
+    "devam edin",
+    "eminim",
+    "yes",
+    "ok",
+    "okay",
+    "continue",
+    "proceed",
+];
 /// "Gönderin", "Siliniz", "Ödeyin": the endings of a polite order, folded.
 const POLITE: &[&str] = &["in", "iniz", "un", "unuz", "yin", "yiniz", "yun", "yunuz"];
 /// What a control is called whose name cannot be read, so that a click on it is asked for too.
@@ -263,10 +316,7 @@ pub fn is_live(w: Win) -> bool {
 
 /// The middle of what `w` shows on the primary monitor, unless another window is there.
 pub fn middle(w: Win) -> Option<(i32, i32)> {
-    let mut rect = RECT::default();
-    // SAFETY: a live local; a stale handle only fails.
-    unsafe { GetWindowRect(w.hwnd, &mut rect) }.ok()?;
-    let (x, y) = centre(on_screen(rect, crate::screen::primary_size())?);
+    let (x, y) = centre(on_screen(place(w)?, crate::screen::primary_size())?);
     (root_at(x, y) == Some(w)).then_some((x, y))
 }
 
@@ -319,6 +369,44 @@ pub fn allowed(w: Win, owner: Option<u32>) -> Result<(), String> {
         return Err("komut penceresine yazılmaz ya da tıklanmaz".into());
     }
     Ok(())
+}
+
+/// Whether `w` asks for a password, a PIN or the rights of an administrator, or may do so because
+/// its program cannot be read.
+pub fn asks_credentials(w: Win) -> bool {
+    // SAFETY: plain query for a child of that class.
+    let old = unsafe { FindWindowExW(Some(w.hwnd), None, w!("SysCredential"), None) };
+    old.is_ok_and(|child| !child.is_invalid())
+        || crate::daemon::image_of(w.pid).is_none_or(|image| credentials(&class_of(w), &image))
+}
+
+/// Whether `w` belongs to one of `programs`, told by file name, or may do so because its program
+/// cannot be read.
+pub fn belongs(w: Win, programs: &[String]) -> bool {
+    crate::daemon::image_of(w.pid).is_none_or(|image| listed(&image, programs))
+}
+
+fn listed(image: &str, programs: &[String]) -> bool {
+    let image = program(image);
+    programs
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(&image))
+}
+
+fn credentials(class: &str, image: &str) -> bool {
+    const PROGRAMS: [&str; 4] = [
+        "consent.exe",
+        "credentialuibroker.exe",
+        "lockapp.exe",
+        "logonui.exe",
+    ];
+    class.eq_ignore_ascii_case("Credential Dialog Xaml Host")
+        || PROGRAMS.contains(&program(image).as_str())
+}
+
+/// Whether `w` is a Chromium program's, which tells of its page only once it was asked.
+pub fn wakes_late(w: Win) -> bool {
+    class_of(w).starts_with("Chrome_WidgetWin")
 }
 
 /// Whether a window of `class` from the program at `image` is a console or terminal.
@@ -446,7 +534,9 @@ pub struct Item {
     kind: UIA_CONTROLTYPE_ID,
     /// [`risky`] by its whole name.
     risky: bool,
-    /// Its part on the primary monitor.
+    /// [`confirms`] by its whole name.
+    pub confirms: bool,
+    /// Its part inside the area that was asked about, such as the primary monitor.
     rect: RECT,
 }
 
@@ -473,6 +563,15 @@ impl Target {
 impl Item {
     pub fn centre(&self) -> (i32, i32) {
         centre(self.rect)
+    }
+
+    pub fn rect(&self) -> RECT {
+        self.rect
+    }
+
+    /// As shown to the user, `"Kaydet" düğmesi`.
+    pub fn label(&self) -> String {
+        label(&self.name, self.kind).unwrap_or_else(|| self.name.clone())
     }
 }
 
@@ -520,14 +619,14 @@ impl Lister {
         }
     }
 
-    /// The first `max` controls of `window` whose name passes `keep`.
+    /// The first `max` controls of `window` inside `area` whose name passes `keep`.
     fn find(
         &self,
         window: Win,
+        area: RECT,
         max: usize,
         keep: &dyn Fn(&str) -> bool,
     ) -> windows::core::Result<Vec<Item>> {
-        let screen = crate::screen::primary_size();
         let mut items: Vec<Item> = Vec::new();
         // SAFETY: COM calls on live objects; the index stays below the array's length.
         unsafe {
@@ -539,7 +638,7 @@ impl Lister {
                 if items.len() == max {
                     break;
                 }
-                let Ok(Some(item)) = item(found.GetElement(i)?, screen) else {
+                let Ok(Some(item)) = item(found.GetElement(i)?, area) else {
                     continue;
                 };
                 // Some apps tell a control twice, once inside itself.
@@ -676,13 +775,13 @@ impl Lister {
         Ok(false)
     }
 
-    /// The middle of `item` now; `None` when it is gone, is called otherwise or something else
-    /// would take the click.
-    fn again(&self, item: &Item) -> windows::core::Result<Option<(i32, i32)>> {
+    /// `item` as it is now in `area`; `None` when it is gone, is called otherwise or something else
+    /// would take a click on its middle.
+    fn again(&self, item: &Item, area: RECT) -> windows::core::Result<Option<Item>> {
         // SAFETY: COM calls on live objects.
         unsafe {
             let now = item.element.BuildUpdatedCache(&self.asked)?;
-            let Some(now) = self::item(now, crate::screen::primary_size())? else {
+            let Some(now) = self::item(now, area)? else {
                 return Ok(None);
             };
             if now.name != item.name || now.role != item.role {
@@ -696,7 +795,7 @@ impl Lister {
                     .CompareElements(&hit, &now.element)?
                     .as_bool()
                 {
-                    return Ok(Some((x, y)));
+                    return Ok(Some(now));
                 }
                 hit = self.walker.GetParentElement(&hit)?;
             }
@@ -706,7 +805,7 @@ impl Lister {
 }
 
 /// The control in `element`'s cache; `None` for one that is not to be listed.
-fn item(element: IUIAutomationElement, screen: (u32, u32)) -> windows::core::Result<Option<Item>> {
+fn item(element: IUIAutomationElement, area: RECT) -> windows::core::Result<Option<Item>> {
     // SAFETY: reads of cached properties, all of them asked for.
     unsafe {
         // A condition is only as good as the program that answers it.
@@ -722,7 +821,7 @@ fn item(element: IUIAutomationElement, screen: (u32, u32)) -> windows::core::Res
             .find(|(k, _)| *k == kind)
             .map(|(_, role)| *role);
         let whole = String::from_utf16_lossy(&element.CachedName()?);
-        let rect = on_screen(element.CachedBoundingRectangle()?, screen);
+        let rect = part(element.CachedBoundingRectangle()?, area);
         Ok(match (role, clean(&whole), rect) {
             (Some(role), Some(name), Some(rect)) => Some(Item {
                 element,
@@ -730,6 +829,7 @@ fn item(element: IUIAutomationElement, screen: (u32, u32)) -> windows::core::Res
                 role,
                 kind,
                 risky: risky(&whole, kind),
+                confirms: confirms(&whole, kind),
                 rect,
             }),
             _ => None,
@@ -746,13 +846,59 @@ fn centre(rect: RECT) -> (i32, i32) {
 
 /// The part of `rect` on the primary monitor of size `screen`, if there is any.
 fn on_screen(rect: RECT, screen: (u32, u32)) -> Option<RECT> {
+    part(rect, monitor(screen))
+}
+
+/// The primary monitor of size `screen`: it begins at the origin.
+fn monitor(screen: (u32, u32)) -> RECT {
+    RECT {
+        right: screen.0 as i32,
+        bottom: screen.1 as i32,
+        ..RECT::default()
+    }
+}
+
+/// The part of `rect` inside `area`, if there is any.
+pub fn part(rect: RECT, area: RECT) -> Option<RECT> {
     let cut = RECT {
-        left: rect.left.max(0),
-        top: rect.top.max(0),
-        right: rect.right.min(screen.0 as i32),
-        bottom: rect.bottom.min(screen.1 as i32),
+        left: rect.left.max(area.left),
+        top: rect.top.max(area.top),
+        right: rect.right.min(area.right),
+        bottom: rect.bottom.min(area.bottom),
     };
     (cut.left < cut.right && cut.top < cut.bottom).then_some(cut)
+}
+
+fn primary() -> RECT {
+    monitor(crate::screen::primary_size())
+}
+
+/// All monitors together. It may begin left of or above the primary one.
+pub fn desktop() -> RECT {
+    // SAFETY: plain queries.
+    let [left, top, w, h] = unsafe {
+        [
+            SM_XVIRTUALSCREEN,
+            SM_YVIRTUALSCREEN,
+            SM_CXVIRTUALSCREEN,
+            SM_CYVIRTUALSCREEN,
+        ]
+        .map(|metric| GetSystemMetrics(metric))
+    };
+    RECT {
+        left,
+        top,
+        right: left + w,
+        bottom: top + h,
+    }
+}
+
+/// Where `w` is, over all monitors.
+pub fn place(w: Win) -> Option<RECT> {
+    let mut rect = RECT::default();
+    // SAFETY: a live local; a stale handle only fails.
+    unsafe { GetWindowRect(w.hwnd, &mut rect) }.ok()?;
+    Some(rect)
 }
 
 impl Uia {
@@ -770,8 +916,17 @@ impl Uia {
     /// its program does not answer in time, as the screenshot still shows them.
     pub fn list(&self, window: Win) -> Vec<Item> {
         self.lister
-            .find(window, MAX_ITEMS, &|_| true)
+            .find(window, primary(), MAX_ITEMS, &|_| true)
             .unwrap_or_default()
+    }
+
+    /// The first `max` controls of `window` inside `area` and whether there are more; `None` without
+    /// an answer in time.
+    pub fn all(&self, window: Win, area: RECT, max: usize) -> Option<(Vec<Item>, bool)> {
+        let mut found = self.lister.find(window, area, max + 1, &|_| true).ok()?;
+        let more = found.len() > max;
+        found.truncate(max);
+        Some((found, more))
     }
 
     /// The one control of `window` called `wanted`, among all of them; `None` when there is none,
@@ -780,7 +935,7 @@ impl Uia {
         // One name is enough to tell "two" from "one", so the search ends with the second.
         let mut found = self
             .lister
-            .find(window, 2, &|name| {
+            .find(window, primary(), 2, &|name| {
                 name.chars().count() < MAX_NAME && crate::apps::plain(name) == wanted
             })
             .ok()?;
@@ -790,7 +945,14 @@ impl Uia {
 
     /// Reads `item` again: its middle now, or `None` when a click there would not reach it.
     pub fn again(&self, item: &Item) -> Option<(i32, i32)> {
-        self.lister.again(item).ok().flatten()
+        let now = self.lister.again(item, primary()).ok().flatten()?;
+        Some(now.centre())
+    }
+
+    /// The middle of `item` when it is still where it was read in `area` and would take a click.
+    pub fn unmoved(&self, item: &Item, area: RECT) -> Option<(i32, i32)> {
+        let now = self.lister.again(item, area).ok().flatten()?;
+        (now.rect == item.rect).then(|| now.centre())
     }
 
     /// The control a click at a point, meant for `item` if it was listed, would press, when its
@@ -939,6 +1101,19 @@ fn risky(name: &str, kind: UIA_CONTROLTYPE_ID) -> bool {
                     .strip_prefix(risk)
                     .is_some_and(|rest| !rest.contains(' ') && polite(rest))
             }))
+}
+
+/// Whether a button says yes to something; see [`CONFIRMS`].
+fn confirms(name: &str, kind: UIA_CONTROLTYPE_ID) -> bool {
+    let bare: String = name.chars().filter(|c| !invisible(*c)).collect();
+    let plain = crate::apps::plain(&bare);
+    // Only at the beginning: "Sağ ok" is an arrow.
+    [UIA_ButtonControlTypeId, UIA_SplitButtonControlTypeId].contains(&kind)
+        && CONFIRMS.iter().any(|yes| {
+            plain
+                .strip_prefix(yes)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        })
 }
 
 /// An element's name on one line and cut short; `None` when nothing of it is left.
@@ -1100,6 +1275,20 @@ pub fn click(x: i32, y: i32, screen: (u32, u32)) -> Result<(), String> {
     ])
 }
 
+/// A left click on any monitor.
+pub fn click_anywhere(x: i32, y: i32) -> Result<(), String> {
+    let all = desktop();
+    let size = (
+        (all.right - all.left).max(0) as u32,
+        (all.bottom - all.top).max(0) as u32,
+    );
+    let (x, y) = (x - all.left, y - all.top);
+    send(
+        &[MOUSEEVENTF_MOVE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP]
+            .map(|flags| mouse(flags | MOUSEEVENTF_VIRTUALDESK, x, y, 0, size)),
+    )
+}
+
 pub fn scroll(x: i32, y: i32, notches: i32, screen: (u32, u32)) -> Result<(), String> {
     send(&[
         mouse(MOUSEEVENTF_MOVE, x, y, 0, screen),
@@ -1157,6 +1346,32 @@ mod tests {
         ] {
             assert!(!terminal_control(class), "{class}");
         }
+    }
+
+    #[test]
+    fn a_window_that_asks_for_credentials_is_known() {
+        let image = r"C:\Windows\System32\CredentialUIBroker.exe";
+        assert!(credentials("anything", image));
+        assert!(credentials(
+            "$$$Secure UAP",
+            r"C:\Windows\System32\consent.exe"
+        ));
+        assert!(credentials("Credential Dialog Xaml Host", "x.exe"));
+        assert!(!credentials("Notepad", r"C:\Windows\notepad.exe"));
+    }
+
+    #[test]
+    fn a_part_may_lie_on_a_monitor_left_of_the_primary_one() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let all = rect(-2560, -300, 1920, 1140);
+        let button = rect(-2600, -310, -2400, -250);
+        assert_eq!(part(button, all), Some(rect(-2560, -300, -2400, -250)));
+        assert_eq!(part(rect(-3000, 0, -2560, 10), all), None);
     }
 
     #[test]
@@ -1232,6 +1447,24 @@ mod tests {
             "Yükleyiniz",
             "Kurun",
             "Kapatın ve çıkın",
+            "Place your order",
+            "Place order",
+            "Complete order",
+            "Order now",
+            "Buy now",
+            "Siparişinizi verin",
+            "Siparişi ver",
+            "Siparişinizi tamamlayın",
+            "Alışverişi tamamla",
+            "Şimdi Al",
+            "Hemen alın",
+            "Çöp kutusuna taşı",
+            "Çöpe at",
+            "Çöp Kutusu'na taşı",
+            "Geri dönüşüm kutusuna at",
+            "Geri Dönüşüm Kutusu'na taşı",
+            "Move to trash",
+            "Move to Recycle Bin",
             // Taken apart by marks that do not show.
             "Go\u{308}nder",
             "Payla\u{15f}",
@@ -1259,6 +1492,16 @@ mod tests {
             "Yükleniyor",
             "Payment",
             "Postane",
+            "Siparişlerim",
+            "Siparişi verilenler",
+            "Order history",
+            "Şimdi alışveriş listesi",
+            "Çöp kutusu",
+            "Trash",
+            "Tamam",
+            "OK",
+            "Evet",
+            "Yes",
             "Closed",
             "Ara",
         ] {
@@ -1269,9 +1512,57 @@ mod tests {
             assert!(!risky(name, UIA_MenuItemControlTypeId), "{name}");
         }
         assert_eq!(clean("a\u{202e}b\u{200b}").as_deref(), Some("ab"));
-        for risk in [RISKS_TR, RISKS_EN, RISKS_ALONE].concat() {
+        for risk in [RISKS_TR, RISKS_EN, RISKS_ALONE, CONFIRMS].concat() {
             assert_eq!(crate::apps::plain(risk), risk, "written as it is compared");
         }
+    }
+
+    #[test]
+    fn a_button_that_says_yes_is_told_from_near_words() {
+        for name in [
+            "Evet",
+            "Evet, hepsi",
+            "Tamam",
+            "TAMAM",
+            "Devam et",
+            "Devam edin",
+            "Eminim",
+            "Yes",
+            "Yes, continue",
+            "OK",
+            "&OK",
+            "Okay",
+            "Continue",
+            "Proceed",
+            "O\u{200b}K",
+        ] {
+            assert!(confirms(name, UIA_ButtonControlTypeId), "{name}");
+            assert!(!confirms(name, UIA_ListItemControlTypeId), "{name}");
+        }
+        for name in [
+            "",
+            "Tamamlananlar",
+            "Tamamla",
+            "Okul",
+            "Oku",
+            "Sağ ok",
+            "Yesterday",
+            "Continued",
+            "Devam eden işler",
+            "Kaydet",
+        ] {
+            assert!(!confirms(name, UIA_ButtonControlTypeId), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_program_is_known_by_its_file_name() {
+        let programs = ["KeePass.exe".to_owned(), "Bitwarden.exe".to_owned()];
+        assert!(listed(r"C:\Araçlar\keepass.EXE", &programs));
+        assert!(listed("Bitwarden.exe", &programs));
+        assert!(!listed(r"C:\KeePass.exe\notepad.exe", &programs));
+        assert!(!listed("KeePass.exe.bak", &programs));
+        assert!(!listed("KeePass.exe", &[]));
     }
 
     #[test]

@@ -106,6 +106,7 @@ pub(super) fn answer(asked: Asked, text: &str) {
             told(kept.map(|()| format!("Tamam, «{phrase}» rutinini sildim.")));
         }
         (Some(false), _) => {
+            why::note(why::Why::Declined);
             crate::speech::stop();
             show(NyxState::Idle, "", false);
         }

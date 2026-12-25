@@ -481,12 +481,10 @@ fn seen(last: u64, mut step: impl FnMut(&mut On) -> Option<End>) {
         match (then, end) {
             (Then::Tell, End::Came(line)) => timed_result(NyxState::Happy, line),
             (Then::Run(order), End::Came(_)) => voice::run_timed(&order),
-            (Then::Tell, End::Cut(why)) => timed_result(NyxState::Error, why.to_owned()),
+            (Then::Tell, End::Cut(why)) => voice::timed_failure(why.to_owned()),
             (Then::Run(order), End::Cut(why)) => {
-                timed_result(
-                    NyxState::Error,
-                    format!("{why} «{order}» komutunu yapmadım."),
-                );
+                let line = format!("{why} «{order}» komutunu yapmadım.");
+                voice::quoted_failure(why, line);
             }
         }
     }
@@ -1279,6 +1277,36 @@ mod tests {
         says("Telegram'ı beklemeyi bırak");
         back();
         assert_eq!(waiting(), 1);
+        fresh();
+    }
+
+    #[test]
+    fn what_was_waited_for_in_vain_is_the_reason_without_the_words_of_the_request() {
+        fresh();
+        for then in [Then::Tell, Then::Run("ışığı kapat".into())] {
+            voice::tests::reset();
+            voice::why::note(voice::why::Why::Done);
+            WAITING.with_borrow_mut(|all| {
+                all.push(Waiting {
+                    id: 1,
+                    on: On::Opens {
+                        who: Who::AnyGame,
+                        name: String::new(),
+                    },
+                    then,
+                    said: String::new(),
+                    until: u64::MAX,
+                });
+            });
+            seen(u64::MAX, |_| Some(End::Cut("İndirme yarıda kaldı.")));
+            voice::show(NyxState::Idle, "", false);
+            voice::tests::shown();
+            voice::typed("neden yapmadın", false).unwrap();
+            assert_eq!(
+                voice::tests::shown(),
+                ["Çünkü olmadı: İndirme yarıda kaldı."]
+            );
+        }
         fresh();
     }
 

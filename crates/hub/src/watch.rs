@@ -509,7 +509,7 @@ fn tick() {
     if broken {
         let line = "Ayar dosyası bozuk, varsayılanlar kullanılıyor; eskisi hub.json.bad olarak \
 saklanır.";
-        voice::show(NyxState::Error, line, true);
+        voice::why::aside(|| voice::show(NyxState::Error, line, true));
     }
     let free = free && !broken;
     let line = STATE.with_borrow_mut(|state| {
@@ -539,7 +539,7 @@ saklanır.";
             let line = briefing(now, timer::waiting(), reading);
             // Reminders are private, so only once the lock screen is surely gone.
             if !agenda::used() || system::locked() != Some(false) {
-                return voice::show(NyxState::Happy, &line, true);
+                return voice::why::aside(|| voice::show(NyxState::Happy, &line, true));
             }
             agenda::with_today(move |today| {
                 // The user may have asked something meanwhile; it waits for that.
@@ -550,8 +550,10 @@ saklanır.";
         Line::Silent => {
             show_silently(&invitation(now.hour, voice::enabled()));
         }
-        Line::Warning(line) if line == ONLINE_AGAIN => voice::show(NyxState::Happy, &line, true),
-        Line::Warning(line) => voice::show(NyxState::Error, &line, true),
+        Line::Warning(line) if line == ONLINE_AGAIN => {
+            voice::why::aside(|| voice::show(NyxState::Happy, &line, true))
+        }
+        Line::Warning(line) => voice::why::aside(|| voice::show(NyxState::Error, &line, true)),
     }
 }
 

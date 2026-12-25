@@ -436,7 +436,7 @@ fn go_on_with(mut run: Run) {
         ask_choice(choice);
         // Told once the question is answered.
         if run.failed {
-            timed_result(NyxState::Error, line);
+            timed_failure(line);
         }
         return;
     }
@@ -480,7 +480,13 @@ pub(super) fn finished(
         } else {
             String::new()
         };
-        timed_result(NyxState::Error, format!("{line} {rest}").trim().to_owned());
+        let line = format!("{line} {rest}").trim().to_owned();
+        if with(|s| s.ticket) == run.ticket {
+            why::or(why::told(&line));
+        } else {
+            why::late(why::told(&line));
+        }
+        timed_result(NyxState::Error, line);
     }
     None
 }

@@ -229,6 +229,11 @@ pub fn copied_picture_text() -> Option<Result<String, String>> {
     board::picture().map(|shot| ocr::read_all(&shot))
 }
 
+/// The one file on the clipboard, as copied in Explorer.
+pub fn copied_file() -> Option<PathBuf> {
+    board::file()
+}
+
 /// Applies `edit` and saves; returns false when nothing changed.
 fn change(edit: impl FnOnce(&mut Prefs)) -> bool {
     let (path, prefs) = with(|c| {

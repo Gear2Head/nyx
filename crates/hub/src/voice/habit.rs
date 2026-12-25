@@ -245,7 +245,8 @@ fn ask(suggestion: Suggestion, now: u64) {
         "Bunları sık sık birlikte söylüyorsun: {}. Tek sözle yapayım mı?",
         suggestion.list()
     );
-    ask_here(&question, |s| s.habit = Some(Asked::Whether(suggestion)));
+    // She asks unasked, so it is not about the last request.
+    why::aside(|| ask_here(&question, |s| s.habit = Some(Asked::Whether(suggestion))));
     // The read dropped above may have been the card's.
     crate::shell::habit_changed();
 }
@@ -359,6 +360,7 @@ pub(super) fn answer(asked: Asked, text: &str) {
         Asked::Name(suggestion) => {
             end_dialog();
             if gives_up(text) {
+                why::note(why::Why::Declined);
                 return show(NyxState::Idle, "", false);
             }
             island::said(text);
