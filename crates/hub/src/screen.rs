@@ -566,6 +566,7 @@ fn goes_on(line: String) {
 /// cut by it.
 fn ended(state: NyxState, line: &str) {
     if voice::telling() || voice::holding() {
+        voice::why::answered(state, Some(line));
         voice::timed_result(state, line.to_owned());
     } else {
         voice::show(state, line, true);

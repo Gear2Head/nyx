@@ -430,7 +430,8 @@ fn done(result: Result<String, String>, quiet: bool) {
             }
         }
         Ok(line) => voice::timed_result(NyxState::Happy, line),
-        Err(why) => voice::timed_result(NyxState::Error, why),
+        Err(why) if quiet => voice::timed_result(NyxState::Error, why),
+        Err(why) => voice::timed_failure(why),
     }
 }
 

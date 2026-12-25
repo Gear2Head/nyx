@@ -237,6 +237,9 @@ fn done(id: u64, asked: usize, report: Report) {
         (NyxState::Error, line)
     };
     show(line.clone(), report.groups);
+    if state == NyxState::Error {
+        return voice::timed_failure(line);
+    }
     voice::timed_result(state, line);
 }
 

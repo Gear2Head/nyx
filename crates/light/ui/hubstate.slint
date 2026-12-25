@@ -111,6 +111,10 @@ export global Hub {
     // The microphone stays open for a moment after a step, for "biraz daha".
     in property <bool> follow-up;
     callback set-follow-up(bool);
+    // Windows takes the echo of the speakers out of the microphone, and whether it really does.
+    in property <bool> echo;
+    in property <string> echo-status;
+    callback set-echo(bool);
     // The opt-in command log.
     in property <bool> command-log;
     callback set-command-log(bool);

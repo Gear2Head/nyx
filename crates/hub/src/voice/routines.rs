@@ -480,7 +480,11 @@ pub(super) fn finished(
         } else {
             String::new()
         };
-        timed_result(NyxState::Error, format!("{line} {rest}").trim().to_owned());
+        let line = format!("{line} {rest}").trim().to_owned();
+        if with(|s| s.ticket) == run.ticket {
+            why::or(why::told(&line));
+        }
+        timed_result(NyxState::Error, line);
     }
     None
 }

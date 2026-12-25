@@ -440,6 +440,15 @@ fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
         h.set_recognizer("Whisper, ekran kartında".into());
         h.set_local_model(full);
         h.set_duck(full);
+        h.set_echo(full);
+        h.set_echo_status(
+            if full {
+                "Çalışıyor: Windows yankı gidermenin açık olduğunu bildiriyor."
+            } else {
+                ""
+            }
+            .into(),
+        );
         h.set_command_log(full);
         h.set_song(full);
         let rows: Vec<LogRow> = if full {

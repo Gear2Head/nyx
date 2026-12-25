@@ -214,6 +214,7 @@ pub(super) fn again(text: &str, chat: bool) -> bool {
 
 /// Runs `action`, which `text` made of `step`.
 fn repeat(text: &str, mut step: Step, action: Action) {
+    why::begin();
     island::said(text);
     // Without the action, as the words alone order nothing that could be learned from them.
     commands_log::record(text, Tier::Rule, &[]);

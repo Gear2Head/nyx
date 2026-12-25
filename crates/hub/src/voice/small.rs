@@ -82,6 +82,7 @@ const EXAMPLES: &[Example] = &[
     ("ekran parlaklığını artır", always),
     ("sonraki şarkı", always),
     ("saat kaç", always),
+    ("neden yapmadın", always),
 ];
 /// How far one "daha yavaş konuş" moves her tempo, in percent of the normal one.
 const STEP: i16 = 15;
@@ -162,9 +163,20 @@ fn note(state: NyxState, line: &str, question: bool) {
     }));
 }
 
+/// Whether `line`, shown only later, may be kept.
+pub(super) fn keeps(line: &str) -> bool {
+    let secret = SECRET.with_borrow(|s| s.as_ref().is_some_and(|s| line.contains(s.as_str())));
+    !secret && !nyx_memory::looks_secret(line)
+}
+
 /// `line`, shown next, is Kübra's or a file's: it is said once and never again.
 pub(crate) fn secret(line: &str) {
     SECRET.set((!line.is_empty()).then(|| line.to_owned()));
+}
+
+/// What she said last, `None` when it may be kept nowhere.
+pub(super) fn kept() -> Option<String> {
+    LAST.with_borrow(|last| last.as_ref()?.line.clone())
 }
 
 /// Forgets what she said.
@@ -174,7 +186,7 @@ pub(super) fn forget() {
 
 /// The words of `text` in small letters and without Turkish ones, marks, her name and what only
 /// makes it polite.
-fn words(text: &str) -> Vec<String> {
+pub(super) fn words(text: &str) -> Vec<String> {
     const IDLE: &[&str] = &["hey", "nyx", "lutfen", "hadi", "peki", "acaba"];
     text.split_whitespace()
         .take(16)
@@ -380,6 +392,10 @@ fn take(text: &str, chat: bool) -> bool {
     routines::stop();
     song::cancel();
     outdate();
+    // To hear it again, or slower, asks for nothing new.
+    if !matches!(ask, Ask::Repeat | Ask::Pace(_)) {
+        why::begin();
+    }
     with(|s| {
         let turns = s.turns.0 + 1;
         s.window = chat.then_some(true);
@@ -568,7 +584,7 @@ fn repeat() -> Option<String> {
 }
 
 /// Says `line`, which is about her words and does not take the place of the last ones.
-fn remark(state: NyxState, line: &str) -> String {
+pub(super) fn remark(state: NyxState, line: &str) -> String {
     let last = LAST.take();
     show(state, line, true);
     LAST.set(last);
