@@ -205,6 +205,21 @@ mod tests {
                 vec!["2. Dünya Savaşı uzun sürdü."],
             ),
             (
+                "Osmanlı 15. yüzyılda büyüdü. Sonra durdu.",
+                vec!["Osmanlı 15. yüzyılda büyüdü.", "Sonra durdu."],
+            ),
+            (
+                "Yarışta 3. Ali oldu (2. Murat değil). 1990. yılında bitti.",
+                vec![
+                    "Yarışta 3. Ali oldu (2. Murat değil).",
+                    "1990. yılında bitti.",
+                ],
+            ),
+            (
+                "Yıl 1990. Sonra taşındı.",
+                vec!["Yıl 1990.", "Sonra taşındı."],
+            ),
+            (
                 "Şey… bilemedim. Hmm... Belki.",
                 vec!["Şey… bilemedim.", "Hmm...", "Belki."],
             ),
