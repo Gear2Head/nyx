@@ -28,6 +28,7 @@ mod nvidia;
 mod paths;
 mod plan;
 mod platform;
+mod ring;
 mod saves;
 mod screen;
 mod send;
@@ -130,6 +131,7 @@ fn run(options: &Options) -> Result<(), String> {
     screen::end();
     bar::close();
     find::close();
+    ring::close(false);
     voice::stop();
     twins::forget();
     saves::stop();
