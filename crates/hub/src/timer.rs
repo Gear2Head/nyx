@@ -282,18 +282,22 @@ fn keepable(said: &str) -> bool {
 fn add(after: Duration, entry: Entry, kept: bool) {
     let id = LAST_ID.get() + 1;
     LAST_ID.set(id);
-    let timer = slint::Timer::default();
-    timer.start(slint::TimerMode::SingleShot, after, move || {
-        fire(id, voice::run_timed);
-    });
     WAITING.with_borrow_mut(|all| {
         all.push(Waiting {
             id,
             entry,
             kept,
-            _timer: timer,
+            _timer: countdown(id, after),
         });
     });
+}
+
+fn countdown(id: u64, after: Duration) -> slint::Timer {
+    let timer = slint::Timer::default();
+    timer.start(slint::TimerMode::SingleShot, after, move || {
+        fire(id, voice::run_timed);
+    });
+    timer
 }
 
 /// Hands the sentence of `id` to `run` once it is out of the file, so no crash can bring it twice.
@@ -334,6 +338,77 @@ pub fn cancel() -> (usize, bool) {
     MISSED.take();
     let waiting = WAITING.take().len();
     (waiting, rewrite().is_ok())
+}
+
+/// A command that waits, for the user to hear of.
+#[derive(Debug, PartialEq)]
+pub struct Left {
+    pub id: u64,
+    pub time: Duration,
+    /// `None` when it must stay private; see [`keepable`].
+    pub said: Option<String>,
+}
+
+/// What waits, the soonest first. Main thread only.
+pub fn left() -> Vec<Left> {
+    let now = now();
+    let mut all: Vec<Left> = WAITING.with_borrow(|all| {
+        let one = |one: &Waiting| Left {
+            id: one.id,
+            time: Duration::from_secs(one.entry.due.saturating_sub(now)),
+            said: one.kept.then(|| one.entry.said.clone()),
+        };
+        all.iter().map(one).collect()
+    });
+    all.sort_by_key(|one| one.time);
+    all
+}
+
+/// Lets the command `id` wait `by` seconds longer, or less when below 0, and answers how long it
+/// waits now, or why nothing changed. Main thread only.
+pub fn shift(id: u64, by: i64) -> Result<Duration, String> {
+    let now = now();
+    let found = WAITING.with_borrow(|all| {
+        let one = all.iter().find(|one| one.id == id)?;
+        Some((one.entry.due, one.kept))
+    });
+    let (old, kept) = found.ok_or("Bu zamanlayıcı az önce bitti.")?;
+    let left = old.saturating_sub(now);
+    let time = left
+        .checked_add_signed(by)
+        .filter(|time| *time > 0)
+        .ok_or_else(|| match left {
+            0 => "Bu zamanlayıcı bitmek üzere.".to_owned(),
+            _ => format!(
+                "O kadar kalmadı, {} var.",
+                spoken(Duration::from_secs(left))
+            ),
+        })?;
+    if time > MAX_DELAY {
+        return Err("Bir zamanlayıcı en fazla 24 saat bekler.".into());
+    }
+    set_due(id, now + time);
+    if kept && rewrite().is_err() {
+        // Its old moment is still in the file, and it could not run at the new one.
+        set_due(id, old);
+        return Err("Zamanlayıcının kaydını değiştiremedim, eski süresi geçerli.".into());
+    }
+    let time = Duration::from_secs(time);
+    let timer = countdown(id, time);
+    WAITING.with_borrow_mut(|all| {
+        if let Some(one) = all.iter_mut().find(|one| one.id == id) {
+            one._timer = timer;
+        }
+    });
+    Ok(time)
+}
+
+fn set_due(id: u64, due: u64) {
+    WAITING.with_borrow_mut(|all| {
+        if let Some(one) = all.iter_mut().find(|one| one.id == id) {
+            one.entry.due = due;
+        }
+    });
 }
 
 /// Takes up what waited when Nyx closed, at `now` in Unix seconds, and tells what was missed or
@@ -484,7 +559,7 @@ fn file() -> io::Result<PathBuf> {
 use tests::file;
 
 /// "1 saat 30 dakika", "20 saniye".
-fn spoken(after: Duration) -> String {
+pub fn spoken(after: Duration) -> String {
     let s = after.as_secs();
     let parts = [
         (s / 3600, "saat"),
@@ -689,6 +764,52 @@ mod tests {
         assert_eq!(cancel(), (MAX_WAITING, true));
         assert!(start(MINUTE, "ışığı kapat".into()).is_ok());
         assert_eq!(cancel(), (1, true));
+    }
+
+    #[test]
+    fn a_waiting_command_is_moved_in_the_file_too_and_only_within_its_bounds() {
+        let kept = Kept::new("moved");
+        start(MINUTE * 10, "sesi kıs".into()).unwrap();
+        start(MINUTE * 2, "ışığı kapat".into()).unwrap();
+        let soonest = &left()[0];
+        assert_eq!(soonest.said.as_deref(), Some("ışığı kapat"));
+        assert!((118..=120).contains(&soonest.time.as_secs()));
+        let id = soonest.id;
+        let time = shift(id, 300).unwrap();
+        assert!((418..=420).contains(&time.as_secs()));
+        let moved = WAITING.with_borrow(|all| {
+            let one = all.iter().find(|one| one.id == id).unwrap();
+            (one._timer.interval(), one._timer.running())
+        });
+        assert_eq!(moved, (time, true), "it runs then");
+        assert_eq!(on_disk(), entries());
+        let due = on_disk();
+        // Neither at once nor a day later.
+        assert!(shift(id, -600).unwrap_err().contains("O kadar kalmadı"));
+        assert!(shift(id, MAX_DELAY as i64).unwrap_err().contains("24 saat"));
+        assert!(shift(id, i64::MAX).is_err());
+        assert!(shift(u64::MAX, 60).is_err());
+        assert_eq!(on_disk(), due);
+        assert_eq!(kept.restart(now()), (sorted(due), false));
+        // The file can neither be written nor go, so its moment holds.
+        let path = file().unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let before = entries();
+        assert!(shift(left()[0].id, 60).unwrap_err().contains("eski süresi"));
+        assert_eq!(entries(), before);
+    }
+
+    fn sorted(mut entries: Vec<Entry>) -> Vec<Entry> {
+        entries.sort_by_key(|entry| entry.due);
+        entries
+    }
+
+    #[test]
+    fn what_must_stay_private_is_not_told_either() {
+        start(MINUTE, "youtube'da şifrem kedi1234 ara".into()).unwrap();
+        assert_eq!(left()[0].said, None);
+        forget();
     }
 
     #[test]
