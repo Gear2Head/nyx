@@ -596,6 +596,7 @@ pub(crate) mod tests {
         assert_eq!(levels(&ducker), [100, 90, 100]);
         assert!(!folder.file().exists());
         // The end of any listen looks for it too, also of one that lowers nothing.
+        ducker.audio.one("a2").active = true;
         ducker.lower();
         ducker.audio.all.pop();
         ducker.raise();
