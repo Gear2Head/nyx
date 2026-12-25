@@ -2070,6 +2070,13 @@ pub fn covered_now() -> bool {
     }
 }
 
+/// The line a test expects where a full-screen window, the real one in front of this PC, has
+/// `full` said before `line` is reached.
+#[cfg(test)]
+pub(crate) fn line_for_test(full: &'static str, line: &'static str) -> &'static str {
+    if covered_now() { full } else { line }
+}
+
 /// Whether an approval sheet is up, over anything else the island has to show.
 pub fn asking() -> bool {
     live().is_some_and(|live| live.rest.get().view() == IslandState::Sheet)
