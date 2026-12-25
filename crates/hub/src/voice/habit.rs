@@ -276,9 +276,13 @@ fn gives_up(text: &str) -> bool {
         "bosver",
         "istemem",
         "istemiyorum",
+        "dusuneyim",
+        "dusunelim",
     ];
     /// These do when nothing else is said.
-    const LATER: &[&str] = &["simdi", "degil", "sonra", "daha", "belki", "baska", "zaman"];
+    const LATER: &[&str] = &[
+        "simdi", "degil", "sonra", "daha", "belki", "baska", "zaman", "soylerim", "bir", "dakika",
+    ];
     let folded = nyx_intent::fold(text);
     let mut words = folded.split(' ');
     agrees(text) == Some(false)
@@ -327,7 +331,7 @@ fn phrase(text: &str) -> &str {
 pub(super) fn answer(asked: Asked, text: &str) {
     match asked {
         // Said right after a command, "geri al" and "hayır, mavi yap" are about that.
-        Asked::Whether(_) if takes_back(text) => {}
+        Asked::Whether(_) | Asked::Name(_) if takes_back(text) => {}
         Asked::Whether(suggestion) => match wants(text) {
             Some(true) => {
                 island::said(text);
@@ -500,6 +504,9 @@ mod tests {
             "İstemem.",
             "Şimdi değil.",
             "Sonra.",
+            "Sonra söylerim.",
+            "Düşüneyim.",
+            "Bir dakika.",
             "Geri al.",
             "Hayır, kapatma.",
             "Hayır, mavi yap.",
@@ -550,6 +557,17 @@ mod tests {
                 hear("ışığı yeşil yap");
             }
         }
+        // So it is after the yes, at the question for the phrase.
+        blue_said();
+        let blue = light().look;
+        ask(found().expect("a habit"), commands_log::now());
+        with(|s| s.dialog.as_mut().expect("a question").listening = true);
+        follow_up("Evet.");
+        assert_eq!(line(), NAME);
+        with(|s| s.dialog.as_mut().expect("a question").listening = true);
+        follow_up("Geri al.");
+        assert_ne!(light().look, blue, "{}", line());
+        assert!(routines::all().is_empty());
         // A bare no is still the answer.
         blue_said();
         let blue = light().look;
