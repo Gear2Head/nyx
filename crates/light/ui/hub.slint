@@ -113,6 +113,9 @@ export global Hub {
     // "Bu şarkı ne?" may have the sound of the PC recognised.
     in property <bool> song;
     callback set-song(bool);
+    // The microphone stays open for a moment after a step, for "biraz daha".
+    in property <bool> follow-up;
+    callback set-follow-up(bool);
     // The opt-in command log.
     in property <bool> command-log;
     callback set-command-log(bool);
@@ -461,6 +464,12 @@ component AssistantPage inherits Page {
         Rectangle { horizontal-stretch: 1; }
     }
     Note { text: "\"Bu şarkı ne?\" dersen bilgisayarda çalanı birkaç saniye dinler. Ses gitmez; ondan çıkarılan kısa bir iz Shazam'ın sunucularına gider. Yalnızca sen sorunca çalışır."; }
+    HorizontalLayout {
+        padding-top: 12px;
+        Toggle { text: "Komuttan sonra kısa süre dinle"; checked: Hub.follow-up; toggled(on) => { Hub.set-follow-up(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "Işığı, sesi ya da ekranı kısıp açtıktan ve şarkı geçtikten sonra mikrofon yaklaşık 6 saniye açık kalır; \"Nyx\" demeden \"biraz daha\", \"yüzde otuz\" ya da \"yeter\" diyebilirsin. Duyduğu başka her söz bu bilgisayarda atılır; yanıtlanmaz, kaydedilmez, gönderilmez. Kapalıyken de \"Nyx, biraz daha\" çalışır."; }
     HorizontalLayout {
         padding-top: 12px;
         spacing: 12px;
