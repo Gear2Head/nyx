@@ -67,21 +67,24 @@ pub struct State {
 struct Offer {
     /// The files of a drop meant for sending; `None` when the shelf itself is sent.
     dropped: Option<Vec<PathBuf>>,
-    /// Exactly what the confirmation named; nothing else goes, also after a PIN.
-    confirmed: Vec<PathBuf>,
+    /// The device and the files the confirmation named; nothing else goes, and nowhere else,
+    /// also after a PIN.
+    confirmed: Option<(send::Receiver, Vec<PathBuf>)>,
     /// Grows when a confirmation dies, so a PIN typed late sends nothing.
     round: u64,
 }
 
 impl Offer {
-    fn confirm(&mut self, shelf: &[PathBuf]) -> &[PathBuf] {
+    /// Answers the files to name; with none there is nothing to send.
+    fn confirm(&mut self, to: send::Receiver, shelf: &[PathBuf]) -> Vec<PathBuf> {
         self.forget();
-        self.confirmed = self.dropped.clone().unwrap_or_else(|| shelf.to_vec());
-        &self.confirmed
+        let files = self.dropped.clone().unwrap_or_else(|| shelf.to_vec());
+        self.confirmed = (!files.is_empty()).then(|| (to, files.clone()));
+        files
     }
 
     fn forget(&mut self) {
-        self.confirmed.clear();
+        self.confirmed = None;
         self.round = self.round.wrapping_add(1);
     }
 }
@@ -406,6 +409,8 @@ fn look_for_peers(live: &Live, dropped: Option<Vec<PathBuf>>) {
                     ),
                     Ok(found) => {
                         live.share.peers.replace(found);
+                        // A mark from an earlier search would sit on another device.
+                        live.share.picked.set(None);
                         show_peers(live);
                         set_actions(live, vec![Action::Cancel]);
                         status(live, "Cihazı seç.");
@@ -432,7 +437,11 @@ pub fn pick_peer(live: &Live, index: i32) {
     live.share.picked.set(index);
     show_peers(live);
     let shelf = live.share.shelf.borrow().list().to_vec();
-    let files = live.share.offer.borrow_mut().confirm(&shelf).to_vec();
+    let files = live
+        .share
+        .offer
+        .borrow_mut()
+        .confirm(receiver.clone(), &shelf);
     if files.is_empty() {
         return status(live, "Gönderilecek dosya yok.");
     }
@@ -460,14 +469,11 @@ pub fn pick_peer(live: &Live, index: i32) {
 }
 
 fn send_now(live: &Live, pin: Option<String>) {
-    let receiver = live
-        .share
-        .picked
-        .get()
-        .and_then(|i| live.share.peers.borrow().get(i).cloned());
-    let Some(receiver) = receiver else { return };
-    let files = live.share.offer.borrow().confirmed.clone();
-    if files.is_empty() || !live.share.send_on.get() || live.share.sending.replace(true) {
+    let confirmed = live.share.offer.borrow().confirmed.clone();
+    let Some((receiver, files)) = confirmed else {
+        return;
+    };
+    if !live.share.send_on.get() || live.share.sending.replace(true) {
         return;
     }
     status(live, "Diğer cihazın onayı bekleniyor…");
@@ -602,7 +608,26 @@ fn show_qr(live: &Live, found: Result<Vec<String>, String>) {
 mod tests {
     use std::path::PathBuf;
 
+    use nyx_share::localsend::{DeviceInfo, Protocol};
+
     use super::{Offer, column, named};
+    use crate::send::Receiver;
+
+    fn receiver(last: u8) -> Receiver {
+        Receiver {
+            addr: [192, 168, 1, last].into(),
+            info: DeviceInfo {
+                alias: "Telefon".into(),
+                version: "2.1".into(),
+                device_model: None,
+                device_type: None,
+                fingerprint: "f".into(),
+                port: 53317,
+                protocol: Protocol::Https,
+                download: false,
+            },
+        }
+    }
 
     #[test]
     fn only_what_was_dropped_and_confirmed_goes() {
@@ -612,14 +637,26 @@ mod tests {
             dropped: Some(files(&["yeni.jpg"])),
             ..Offer::default()
         };
-        assert_eq!(offer.confirm(&shelf), files(&["yeni.jpg"]));
+        assert_eq!(offer.confirm(receiver(2), &shelf), files(&["yeni.jpg"]));
         offer.dropped = None;
-        assert_eq!(offer.confirm(&shelf), shelf);
-        // What reaches the shelf later is not in the list a PIN sends again.
-        let round = offer.round;
-        assert_eq!(offer.confirmed, shelf);
+        assert_eq!(offer.confirm(receiver(2), &shelf), shelf);
         offer.forget();
-        assert!(offer.confirmed.is_empty() && offer.round != round);
+        assert!(offer.confirmed.is_none());
+        assert!(offer.confirm(receiver(2), &[]).is_empty() && offer.confirmed.is_none());
+    }
+
+    #[test]
+    fn a_pin_sends_to_the_confirmed_device_alone() {
+        let shelf = [PathBuf::from("a.txt")];
+        let mut offer = Offer::default();
+        offer.confirm(receiver(2), &shelf);
+        let round = offer.round;
+        // Nothing but another confirmation changes where it goes, not the list of devices.
+        let (to, files) = offer.confirmed.clone().unwrap();
+        assert_eq!((to.addr, files.as_slice()), (receiver(2).addr, &shelf[..]));
+        offer.confirm(receiver(3), &shelf);
+        assert_ne!(offer.round, round);
+        assert_eq!(offer.confirmed.unwrap().0.addr, receiver(3).addr);
     }
 
     #[test]
