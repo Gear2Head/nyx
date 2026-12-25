@@ -38,6 +38,7 @@ mod timer;
 mod tray;
 mod twins;
 mod voice;
+mod wait;
 mod watch;
 mod weather;
 mod when;
