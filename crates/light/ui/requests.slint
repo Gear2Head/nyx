@@ -82,7 +82,7 @@ export component RequestsPage inherits Page {
         Toggle { text: "Yapılamayan istekleri yaz"; checked: Requests.on; toggled(on) => { Requests.set-on(on); } }
         Rectangle { horizontal-stretch: 1; }
     }
-    Note { text: "\"Nyx\" diyerek ya da yazarak istediğin bir şey yapılamayınca cümleyi, nedenini ve kaç kez olduğunu bu bilgisayarda tutar; hiçbir yere gönderilmez. En çok 200 istek, 90 gün. Tanınmayan sesler, şifre ve kod gibi şeyler, adres ve telefon, sağlık ve para konuşmaları yazılmaz."; }
+    Note { text: "\"Nyx\" diyerek ya da yazarak istediğin bir şey yapılamayınca cümleyi, nedenini ve kaç kez olduğunu bu bilgisayarda tutar; hiçbir yere gönderilmez. En çok 200 istek, 90 gün. Tanınmayan sesler yazılmaz. Şifre, kod, adres, telefon, sağlık ve para geçen cümleleri ayıklamaya çalışır ama hepsini yakalayamayabilir."; }
     if Requests.note != "": Body { text: Requests.note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     HorizontalLayout {
         spacing: 12px;

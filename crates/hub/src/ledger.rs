@@ -352,7 +352,8 @@ fn sensitive(text: &str) -> bool {
 /// aç" do not.
 fn located(text: &str) -> bool {
     text.contains('@') || dials(text) || {
-        let folded = nyx_intent::fold(text);
+        // Folding would drop the ending behind an apostrophe, which tells whose it is.
+        let folded = nyx_intent::fold(&text.replace(['\'', '’'], ""));
         let words: Vec<&str> = folded.split_whitespace().collect();
         places(&words) || reaches(&words)
     }
@@ -365,16 +366,26 @@ fn dials(text: &str) -> bool {
         "sifir", "bir", "iki", "uc", "dort", "bes", "alti", "yedi", "sekiz", "dokuz", "on",
         "yirmi", "otuz", "kirk", "elli", "altmis", "yetmis", "seksen", "doksan", "yuz",
     ];
+    // How many number words `word` is made of, "besyuz" two; none if anything else is in it.
+    let said = |mut word: &str| {
+        let mut count = 0;
+        while let Some(rest) = SAID.iter().find_map(|part| word.strip_prefix(part)) {
+            word = rest;
+            count += 1;
+        }
+        if word.is_empty() { count } else { 0 }
+    };
     let mut run = 0;
     text.split_whitespace().any(|word| {
         // Behind the start of a number it is a part of it.
-        if run < 3 && dated(word) {
+        if run < 3 && (dated(word) || timed(word)) {
             run = 0;
             return false;
         }
         let word = word.split(['\'', '’']).next().unwrap_or_default();
-        if SAID.contains(&nyx_intent::fold(word).as_str()) {
-            run += 1;
+        let spoken = said(&nyx_intent::fold(word));
+        if spoken > 0 {
+            run += spoken;
             return run >= 7;
         }
         word.chars().any(|c| {
@@ -405,30 +416,47 @@ fn dated(word: &str) -> bool {
         && (within(first, 31) && (year(last) || short) || year(first) && within(last, 31))
 }
 
+/// "08:00-17:30", also with an ending.
+fn timed(word: &str) -> bool {
+    let word = word.split(['\'', '’']).next().unwrap_or_default();
+    let word = word.trim_matches(|c: char| !c.is_ascii_digit());
+    let within =
+        |part: &str, most: u32| part.len() <= 2 && part.parse().is_ok_and(|n: u32| n < most);
+    word.split(['-', '–']).all(|time| {
+        time.split_once(':')
+            .is_some_and(|(hour, minute)| within(hour, 25) && within(minute, 60))
+    })
+}
+
 /// Whether the folded `words` name a street, a quarter or a building: "gül sokağı", "5. cadde".
 fn places(words: &[&str]) -> bool {
     let named = |word: &&str| {
-        ["sokagi", "caddes", "mahalles", "apartmani"]
+        ["sokagi", "caddes", "mahalles", "apartmani", "bulvari"]
             .iter()
             .any(|start| word.starts_with(start))
             || ["mah", "cad", "apt", "sk"].contains(word)
     };
     let bare = |word: &&str| {
-        ["sokak", "cadde", "mahalle", "apartman"]
+        ["sokak", "cadde", "mahalle", "apartman", "bulvar", "daire"]
             .iter()
             .any(|start| word.starts_with(start))
+            || *word == "sok"
     };
     let numbered = |word: &&str| {
         word.contains(|c: char| c.is_ascii_digit()) || *word == "no" || word.starts_with("numara")
     };
-    words.iter().any(named) || (words.iter().any(bare) && words.iter().any(numbered))
+    // "Saat 5'te sokak lambasını aç" goes nowhere.
+    let lamp = words.iter().any(|word| word.starts_with("lamba"));
+    words.iter().any(named) || (!lamp && words.iter().any(bare) && words.iter().any(numbered))
 }
 
 /// Whether the folded `words` tell, send or ask for somebody's address or phone.
 fn reaches(words: &[&str]) -> bool {
     const PASSES: &[&str] = &["gonder", "yolla", "ilet", "paylas", "soyle"];
     const PASSES_WHOLE: &[&str] = &["ver", "verir", "yaz", "at", "sor", "oku", "nedir", "neresi"];
-    const NO_OWNER: &[&str] = &["icin", "yakin", "bugun", "dun", "yarin", "butun", "uzun"];
+    const NO_OWNER: &[&str] = &[
+        "icin", "yakin", "bugun", "dun", "yarin", "butun", "uzun", "sayfanin", "sitenin",
+    ];
     let meant = |word: &str| word.starts_with("adres") || word.starts_with("telefon");
     let passed = words.iter().any(|word| {
         PASSES_WHOLE.contains(word) || PASSES.iter().any(|start| word.starts_with(start))
@@ -440,7 +468,10 @@ fn reaches(words: &[&str]) -> bool {
             && !NO_OWNER.contains(&pair[0])
             && (pair[0].ends_with("in") || pair[0].ends_with("un"))
     });
-    owned || words.contains(&"adresim") || (passed && words.iter().any(|word| meant(word)))
+    let mine = words.iter().any(|word| word.starts_with("adresim")) && !words.contains(&"ip");
+    // "Telefonun şarjını söyle" is about the thing.
+    let asked = |word: &&str| meant(word) && *word != "telefonun";
+    owned || mine || (passed && words.iter().any(asked))
 }
 
 /// Keeps that `text` came to nothing, while the ledger is on. Only [`voice`] calls it, and only for
@@ -1130,6 +1161,13 @@ pub(crate) mod tests {
             "komşunun telefonunu bul",
             "telefon numaramı yaz",
             "adresim merkezde",
+            "Ayşe'nin telefonunu bul",
+            "ayşe’nin adresini aç",
+            "ev adresimi kaydet",
+            "gül bulvarına git",
+            "sok. 5'e git",
+            "daire 12'ye git",
+            "sıfır beşyüz ellibeş yüzyirmiüç kırkbeş ara",
             "param bitti",
             "annem dün çok üzgündü",
             "perdeleri\naç",
@@ -1160,6 +1198,9 @@ pub(crate) mod tests {
             "25.12.2026'da perdeleri aç",
             "2026-12-25 akşamı perdeleri aç",
             "perdeleri yüzde yirmi beş aç",
+            "sayfanın adresini kopyala",
+            "saat 5'te sokak lambasını aç",
+            "08:00-17:30 arası perdeleri aç",
         ];
         for (n, text) in all.iter().enumerate() {
             unmet(text, Reason::Unclear);
@@ -1167,6 +1208,9 @@ pub(crate) mod tests {
         }
         start(true);
         assert_eq!(kept().len(), all.len());
+        for text in ["ip adresim ne", "telefonun şarjını söyle"] {
+            assert!(!located(text), "{text}");
+        }
         // A date behind the start of a number is a part of it.
         assert!(located("0555 12-12-1998"));
         // A correction made before is not lost for a word in it.

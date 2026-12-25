@@ -1925,7 +1925,8 @@ pub(crate) fn errands(text: &str) -> bool {
 /// Does what [`errands`] knows, but for a selected text, which [`look`] takes. Neither the sentence
 /// nor what comes of it is logged, remembered or handed to a model.
 fn errand(text: &str) -> bool {
-    if errands(text) {
+    // One that waits for something is run elsewhere, and may still come to nothing.
+    if errands(text) && crate::wait::parse(text).is_none() {
         uncalled();
     }
     if let Some(wish) = crate::lychnos::wanted(text) {
@@ -5657,6 +5658,10 @@ pub(crate) mod tests {
         assert!(routines::run("film zamanı"));
         assert_eq!(kept()[0], ("film zamanı".into(), Reason::Failed, 1));
         routines::set(Vec::new());
+        // What waits for something she cannot tell is no errand.
+        called("oyun kapanınca perdeleri aç", Trigger::Wake, false);
+        assert!(!errand("oyun kapanınca perdeleri aç"));
+        assert!(with(|s| s.called.take()).is_some());
         // An errand is kept nowhere, however it ends.
         let before = kept();
         for text in ["4'e tıkla", "bana göster: kaydet düğmesi nerede?"] {
