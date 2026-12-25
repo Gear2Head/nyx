@@ -37,6 +37,7 @@ use crate::{
 
 pub(crate) mod routines;
 pub(crate) mod song;
+pub(crate) mod welcome;
 
 /// How long an answer or a failure stays in the pill at least; a long one stays until it was read.
 const SHOW: Duration = Duration::from_secs(3);
@@ -390,8 +391,11 @@ pub fn start(prefs: PathBuf) {
         routines,
         song,
         song_told,
+        welcomed,
+        unread,
         ..
     } = HubPrefs::load(&prefs);
+    welcome::set_due(!welcomed && unread.is_none());
     song::start(song, song_told);
     routines::set(routines);
     paths::set_roots(folders);
@@ -1476,6 +1480,10 @@ fn take(text: &str, by: Trigger, chat: bool) {
         }
         return;
     }
+    // Before anything of it is logged or kept: an answer to the welcome is not yet agreed to.
+    if welcome::take(text) {
+        return;
+    }
     // A real sentence ends a task of several steps and a routine; noise does not.
     crate::plan::cancel();
     routines::stop();
@@ -1839,15 +1847,19 @@ fn talk_about(text: &str, ticket: u64) {
     show(NyxState::Thinking, "Düşünüyorum…", false);
     with(|s| s.saying.clear());
     let said = text.to_owned();
-    memory::with_notes(text, move |notes| {
+    memory::with_profile(text, move |profile, notes| {
         // A newer sentence or a cancel meanwhile leaves this one unanswered.
         if with(|s| s.ticket != ticket) {
             return;
         }
         // Read before a "Hepsini sil", they are not shown after it.
-        let notes = if wiped() { Vec::new() } else { notes };
+        let (profile, notes) = if wiped() {
+            Default::default()
+        } else {
+            (profile, notes)
+        };
         let gpu = !island::covered_now() && !game_playing();
-        if !talk::ask(&said, notes, gpu, ticket) {
+        if !talk::ask(&said, profile, notes, gpu, ticket) {
             talked(ticket, Said::Failed("başlatılamadı".into()));
         }
     });
@@ -1856,6 +1868,9 @@ fn talk_about(text: &str, ticket: u64) {
 /// What the model that talks made of the sentence of `ticket`: her answer sentence by sentence and
 /// then as a whole, a command, a question for the cloud, or why there is none of it.
 pub(crate) fn talked(ticket: u64, said: Said) {
+    if welcome::talked(ticket, &said) {
+        return;
+    }
     if matches!(said, Said::Loading | Said::Sentence(_)) {
         let waits = |s: &mut Speech| s.guess.as_ref().is_some_and(|(asked, ..)| *asked == ticket);
         if !with(|s| s.ticket == ticket && waits(s)) {
@@ -1890,7 +1905,8 @@ pub(crate) fn talked(ticket: u64, said: Said) {
         end_dialog();
     }
     match said {
-        Said::Loading | Said::Sentence(_) => {}
+        // The welcome's own, taken above; one that comes late says nothing.
+        Said::Loading | Said::Sentence(_) | Said::Extracted(_) => {}
         Said::Done(answer) => {
             keep_meant(&text, &why);
             log_talk(&text, Tier::Qwen);
@@ -3266,6 +3282,9 @@ fn orders(text: &str) -> bool {
 /// The words heard after a question: a cancel word or nothing ends it; anything else is joined to
 /// the sentence and the cloud asked again.
 fn follow_up(text: &str) {
+    if with(|s| s.dialog.as_ref().is_some_and(|d| d.said == welcome::ASKED)) {
+        return respond(text.trim(), Trigger::Listen);
+    }
     if with(|s| s.dialog.as_ref().is_some_and(|d| d.chat)) {
         return go_on(text);
     }

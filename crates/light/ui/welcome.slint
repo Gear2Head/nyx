@@ -1,0 +1,95 @@
+import { Theme, Body, Note, Title, Section } from "theme.slint";
+import { Btn, Field, Page } from "controls.slint";
+
+// A line of the conversation; `nyx` tells whose it is.
+export struct WelcomeLine {
+    nyx: bool,
+    text: string,
+}
+
+// A line of the confirmation card.
+export struct WelcomeRow {
+    label: string,
+    value: string,
+}
+
+// The welcome of a first run. Rust fills the properties and handles the callbacks.
+export global Welcome {
+    in property <bool> open;
+    in property <[WelcomeLine]> lines;
+    in property <[WelcomeRow]> rows;
+    in property <bool> card;
+    // A model is reading the last answer.
+    in property <bool> busy;
+    in property <string> note;
+    // agy may read what is not understood here.
+    in property <bool> cloud;
+    callback start();
+    callback answer(string);
+    callback listen();
+    callback skip();
+    callback confirm();
+    callback discard();
+    callback remove(int);
+}
+
+export component WelcomeView inherits Page {
+    Title { text: "Tanışalım"; }
+    Note {
+        text: "Yanıtların, sen kartı onaylamadan kaydedilmez."
+            + (Welcome.cloud ? " Bulut yardımı agy olduğu için, burada anlaşılamayan yanıtlar agy'ye gidebilir." : "");
+    }
+    VerticalLayout {
+        spacing: 8px;
+        accessible-role: list;
+        accessible-label: "Konuşma";
+        for line in Welcome.lines: Body {
+            text: (line.nyx ? "Nyx: " : "Sen: ") + line.text;
+            color: line.nyx ? Theme.text : Theme.quiet;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+    }
+    if Welcome.busy: Note { text: "Düşünüyorum…"; }
+    if Welcome.card: Section {
+        title: "Öğrendiklerim";
+        for row[index] in Welcome.rows: HorizontalLayout {
+            spacing: 8px;
+            Body { text: row.label + ": " + row.value; wrap: word-wrap; horizontal-stretch: 1; }
+            Btn { plain: true; text: "Sil"; label: "\{row.label}: \{row.value} satırını sil"; clicked => { Welcome.remove(index); } }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Btn { text: "Kaydet"; label: "Öğrenilenleri kaydet"; enabled: Welcome.rows.length > 0; clicked => { Welcome.confirm(); } }
+            Btn { plain: true; text: "Vazgeç"; label: "Hiçbirini kaydetme"; clicked => { Welcome.discard(); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+    if Welcome.note != "": Body { text: Welcome.note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    HorizontalLayout {
+        spacing: 12px;
+        padding-top: 12px;
+        input := Field {
+            label: "Yanıtın";
+            placeholder: "Yaz ve Enter'a bas";
+            field-width: 480px;
+            init => { self.start(); }
+            accepted(text) => {
+                self.clear();
+                Welcome.answer(text);
+            }
+        }
+        Btn {
+            text: "Gönder";
+            label: "Yanıtı gönder";
+            clicked => {
+                Welcome.answer(input.draft);
+                input.clear();
+            }
+        }
+        Btn { text: "Konuş"; label: "Yanıtı sesle ver"; clicked => { Welcome.listen(); } }
+        if !Welcome.card: Btn { plain: true; text: "Atla"; label: "Karşılamayı atla"; clicked => { Welcome.skip(); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}

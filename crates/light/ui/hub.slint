@@ -7,8 +7,9 @@ import { Island, IslandWindow, NyxState, MateOverlay, MateAnchors } from "island
 import { Kubra, KubraPage } from "kubra.slint";
 import { Check, CheckRow } from "check.slint";
 import { BarWindow, BarMark } from "bar.slint";
+import { Welcome, WelcomeLine, WelcomeRow, WelcomeView } from "welcome.slint";
 
-export { Theme, Drag, Shell, Light, Music, Game, Plan, Device, Room, Island, IslandWindow, NyxState, MateOverlay, MateAnchors, Kubra, Check, CheckRow, BarWindow, BarMark }
+export { Theme, Drag, Shell, Light, Music, Game, Plan, Device, Room, Island, IslandWindow, NyxState, MateOverlay, MateAnchors, Kubra, Check, CheckRow, BarWindow, BarMark, Welcome, WelcomeLine, WelcomeRow }
 
 export struct VoiceRow {
     name: string,
@@ -875,7 +876,10 @@ export component AppWindow inherits Window {
     default-font-family: "Segoe UI Variable";
     default-font-size: Theme.body-size;
 
+    // In place of the pages, so nothing behind it can be reached.
+    if Welcome.open: WelcomeView { x: 0; y: 0; width: 100%; height: 100%; }
     HorizontalLayout {
+        visible: !Welcome.open;
         VerticalLayout {
             width: 160px;
             padding-top: 12px;
@@ -961,6 +965,12 @@ export component AppWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                 }
                 Note { text: "Pencere açılmadan bildirim alanında başlar."; }
+                HorizontalLayout {
+                    padding-top: 12px;
+                    Btn { text: "Karşılamayı yeniden aç"; label: "Tanışma sohbetini yeniden başlat"; clicked => { Welcome.start(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Note { text: "Nyx kendini tanıtır; adını, hobilerini ve rutinlerini sorar."; }
                 if Hub.autostart-note != "": Body { text: Hub.autostart-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
                 HorizontalLayout {
                     padding-top: 12px;

@@ -401,6 +401,23 @@ impl Memory {
         Ok(out)
     }
 
+    /// The facts that begin with one of `heads` and a colon, in the order of `heads`.
+    pub fn headed(&self, heads: &[&str]) -> Result<Vec<String>, Error> {
+        let conn = self.conn();
+        let mut out = Vec::new();
+        for head in heads {
+            let start = format!("{head}: ");
+            let items = collect(
+                &conn,
+                "SELECT id, kind, text FROM facts WHERE superseded_by IS NULL \
+                 AND substr(text, 1, length(?1)) = ?1 ORDER BY updated DESC, id DESC LIMIT 1",
+                [start],
+            )?;
+            out.extend(items.into_iter().map(|item| item.text));
+        }
+        Ok(out)
+    }
+
     /// The newest `limit` facts, and how many facts there are.
     pub fn recent_facts(&self, limit: usize) -> Result<(Vec<Item>, usize), Error> {
         let conn = self.conn();
@@ -852,6 +869,26 @@ mod tests {
 
     fn texts(items: &[Item]) -> Vec<&str> {
         items.iter().map(|i| i.text.as_str()).collect()
+    }
+
+    #[test]
+    fn a_fact_is_found_again_by_its_head() {
+        let memory = Memory::open_in_memory().unwrap();
+        memory.remember(Kind::Fact, "Adım: Ali").unwrap();
+        memory
+            .remember(Kind::Preference, "Hobilerim: yüzme")
+            .unwrap();
+        memory
+            .remember(Kind::Preference, "Hobilerim: satranç")
+            .unwrap();
+        memory.remember(Kind::Fact, "adımlarım: uzun").unwrap();
+        assert_eq!(
+            memory.headed(&["Hobilerim", "Adım", "Yok"]).unwrap(),
+            ["Hobilerim: satranç", "Adım: Ali"],
+            "the newer replaced the older"
+        );
+        memory.forget(Target::Query("Adım Ali")).unwrap();
+        assert!(memory.headed(&["Adım"]).unwrap().is_empty());
     }
 
     #[test]

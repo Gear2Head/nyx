@@ -6,7 +6,10 @@ use std::{cell::RefCell, collections::BTreeMap, time::Duration};
 use lantern_core::engine::LinkState;
 use nyx_light::{
     app::{self, App},
-    ui::{AppWindow, Check, CheckRow, Hub, Kubra, LogRow, RoutineRow, SiteRow, ToolRow, VoiceRow},
+    ui::{
+        AppWindow, Check, CheckRow, Hub, Kubra, LogRow, RoutineRow, SiteRow, ToolRow, VoiceRow,
+        Welcome,
+    },
 };
 use slint::{CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, Timer, VecModel};
 
@@ -93,6 +96,7 @@ pub fn open(page: Option<i32>) {
         show_page(&window);
         window.show()?;
         nyx_light::bring_to_front(&window);
+        voice::welcome::window_opened();
         Ok(())
     });
     if let Err(e) = shown {
@@ -109,6 +113,7 @@ pub fn close() {
     island::watch_apps(false);
     // Nothing is left to hide if this fails, because the window is dropped next.
     let _ = window.hide();
+    voice::welcome::closed();
     app::with(App::detach);
     drop(window);
     nyx_light::win::trim_memory();
@@ -149,6 +154,14 @@ fn bind(window: &AppWindow) {
         hub.set_mascot(i32::from(island::girl()));
         hub.set_island_note(result.err().unwrap_or_else(island::note).into());
     });
+    let welcome = window.global::<Welcome>();
+    welcome.on_start(voice::welcome::begin);
+    welcome.on_answer(|text| voice::welcome::typed(&text));
+    welcome.on_listen(voice::welcome::listen);
+    welcome.on_skip(voice::welcome::skip);
+    welcome.on_discard(voice::welcome::skip);
+    welcome.on_confirm(voice::welcome::confirm);
+    welcome.on_remove(voice::welcome::remove);
     show_voice(&hub);
     let weak = window.as_weak();
     hub.on_set_voice(move |on| {

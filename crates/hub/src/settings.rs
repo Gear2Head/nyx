@@ -76,6 +76,8 @@ pub struct HubPrefs {
     /// The last day with a warning and how many it had.
     #[serde(deserialize_with = "lenient")]
     pub alerted: Option<crate::watch::Count>,
+    /// The user went through the welcome or put it off; until then it is offered.
+    pub welcomed: bool,
     /// Why the file could not be read though it is there. These are then only the defaults, and
     /// [`HubPrefs::save`] refuses to put them in its place.
     #[serde(skip)]
@@ -106,6 +108,7 @@ impl Default for HubPrefs {
             ludusavi: String::new(),
             alerts: crate::watch::Alerts::default(),
             alerted: None,
+            welcomed: false,
             unread: None,
         }
     }

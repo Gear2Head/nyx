@@ -187,6 +187,41 @@ pub fn busy() -> bool {
     waiting() >= MAX_JOBS
 }
 
+/// Keeps what the welcome learned, after the user confirmed it, and hands `done`, on the main
+/// thread, whether all of it is kept.
+pub fn keep_all(
+    facts: Vec<(Kind, String)>,
+    done: impl FnOnce(Result<(), String>) + Send + 'static,
+) {
+    if !on() {
+        return done(Err(OFF.to_owned()));
+    }
+    if busy() {
+        return done(Err(BUSY.into()));
+    }
+    queue(Box::new(move |store| {
+        let kept = facts
+            .iter()
+            .try_for_each(|(kind, text)| with(store, |m| m.remember(*kind, text)).map(drop));
+        let kept = kept.map_err(|e| format!("Kaydedemedim: {e}"));
+        deliver(move || done(kept));
+    }));
+}
+
+/// [`with_notes`], with the facts of the welcome, which the talk model has in view at every turn.
+/// Nothing while the memory is off, and only for the model on this computer.
+pub fn with_profile(text: &str, done: impl FnOnce(Vec<String>, Vec<String>) + Send + 'static) {
+    if !on() || busy() {
+        return done(Vec::new(), Vec::new());
+    }
+    let text = text.to_owned();
+    queue(Box::new(move |store| {
+        let profile = with(store, |m| m.headed(&crate::welcome::HEADS));
+        let notes = with(store, |m| m.context(&text, NOTES, NOTE_BYTES));
+        deliver(move || done(profile.unwrap_or_default(), notes.unwrap_or_default()));
+    }));
+}
+
 /// Hands `done`, on the main thread, the notes to send with a cloud request for `text`: few,
 /// short, and nothing while the memory is off.
 pub fn with_notes(text: &str, done: impl FnOnce(Vec<String>) + Send + 'static) {
