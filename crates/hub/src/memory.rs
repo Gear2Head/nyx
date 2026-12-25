@@ -238,7 +238,7 @@ pub fn with_profile(text: &str, done: impl FnOnce(Vec<String>, Vec<String>) + Se
 }
 
 /// Hands `done`, on the main thread, the notes to send with a cloud request for `text`: few,
-/// short, and nothing while the memory is off.
+/// short, none that looks like a password, and nothing while the memory is off.
 pub fn with_notes(text: &str, done: impl FnOnce(Vec<String>) + Send + 'static) {
     // A caller that would say there is no note asks `busy` first.
     if !on() || busy() {
@@ -247,7 +247,9 @@ pub fn with_notes(text: &str, done: impl FnOnce(Vec<String>) + Send + 'static) {
     let text = text.to_owned();
     queue(Box::new(move |store| {
         let found = with(store, |m| m.context(&text, NOTES, NOTE_BYTES));
-        deliver(move || done(found.unwrap_or_default()));
+        let mut found = found.unwrap_or_default();
+        found.retain(|note| !crate::cloud::secret(note));
+        deliver(move || done(found));
     }));
 }
 

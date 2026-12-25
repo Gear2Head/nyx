@@ -120,7 +120,7 @@ pub(crate) const TYPED_KEY: &str = "Bu yazı bir anahtara benziyor; almadım ve 
 const TYPED_KUBRA: &str = "Kübra yalnız sesle çalışır; adını söyle, sonra isteğini.";
 const NO_ENGINE: &str = "Ses motoru çalışmıyor.";
 const TYPED_WAITS: &str = "Kübra yanıt bekliyor; ona yalnız sesle yanıt ver.";
-const CLOUD_SECRET: &str = "Şifre gibi şeyleri buluta göndermem.";
+pub(crate) const CLOUD_SECRET: &str = "Şifre gibi şeyleri buluta göndermem.";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 enum Engine {
@@ -610,14 +610,20 @@ fn end_talk() {
 
 /// Deletes everything remembered; what the latest sentence still brings is not kept after it.
 pub fn forget_memory() {
-    with(|s| s.wiped = Some(s.ticket));
-    small::forget();
-    talk::forget();
+    forget_talk();
     memory::forget_all();
 }
 
-/// The memory was emptied since the latest sentence was said.
-fn wiped() -> bool {
+/// Before something is deleted from the memory: the conversation goes, and what the latest sentence
+/// still brings, which may tell the same again, is not kept.
+pub(crate) fn forget_talk() {
+    with(|s| s.wiped = Some(s.ticket));
+    small::forget();
+    talk::forget();
+}
+
+/// Something of the memory was deleted since the latest sentence was said.
+pub(crate) fn wiped() -> bool {
     with(|s| s.wiped == Some(s.ticket))
 }
 
@@ -1530,12 +1536,12 @@ pub(crate) fn typable(text: &str) -> Result<&str, &'static str> {
     let text = text.trim();
     if let Some(why) = hers(text) {
         Err(why)
+    } else if nyx_clip::holds_key(text) {
+        Err(TYPED_KEY)
     } else if text.chars().count() > MAX_TYPED {
         Err(TYPED_LONG)
     } else if text.chars().any(char::is_control) {
         Err(TYPED_CONTROL)
-    } else if nyx_clip::holds_key(text) {
-        Err(TYPED_KEY)
     } else {
         Ok(text)
     }
@@ -2153,7 +2159,7 @@ fn try_models(text: &str, why: String, way: Way, delayed: bool, refused: bool, n
     });
     let gpu = !island::covered_now() && !game_playing();
     let local = with(|s| s.llm)
-        && !(cloud_on() && cloud::complex(text))
+        && !(cloud_on() && cloud::complex(text) && !cloud::secret(text))
         && !delayed
         && !tool
         && (!talks || guess::possible(text));
@@ -2170,7 +2176,7 @@ fn try_models(text: &str, why: String, way: Way, delayed: bool, refused: bool, n
     if asked {
         show(NyxState::Thinking, "Düşünüyorum…", false);
     } else {
-        missed(text, &why);
+        missed(text, held(text).unwrap_or(&why));
     }
 }
 
@@ -2371,7 +2377,8 @@ fn cannot_talk(ticket: u64, text: &str, why: &str, line: &str) {
         with(|s| s.guess = None);
     }
     let told = with(|s| std::mem::replace(&mut s.unready, true));
-    missed(text, if told { why } else { line });
+    let line = if told { why } else { line };
+    missed(text, held(text).unwrap_or(line));
 }
 
 /// A question of a talk only the cloud can answer: asks the one the user chose, with the `turns` it
@@ -2383,7 +2390,7 @@ fn look_up(ticket: u64, text: &str, why: &str, turns: cloud::Turns) {
     }
     let line = if talk::stays(text) {
         nyx_talk::UNKNOWN
-    } else if nyx_memory::looks_secret(text) {
+    } else if cloud::secret(text) {
         CLOUD_SECRET
     } else if with(|s| s.cloud) == cloud::Provider::Off {
         CLOUD_OFF
@@ -3040,13 +3047,18 @@ fn ask_cloud(text: &str, aliases: BTreeMap<String, String>, ticket: u64, may_ask
     !stays && send_cloud(text, aliases, ticket, may_ask)
 }
 
+/// What to say when the cloud would have got `text` but for a password or a key in it.
+fn held(text: &str) -> Option<&'static str> {
+    (cloud_on() && cloud::secret(text)).then_some(CLOUD_SECRET)
+}
+
 /// Asks whether the order `text`, which carries something private, may go to the cloud, or a
 /// sentence of the user's own life that names one of their tools; `false` when there is nothing to
 /// ask.
 fn may_leave(text: &str, why: &str) -> bool {
     let private = talk::ordered(text) && nyx_talk::secret(text)
         || crate::mcp::named(text) && talk::stays(text);
-    if !private || !cloud_on() || with(|s| !s.talk || s.window.is_some()) {
+    if !private || !cloud_on() || cloud::secret(text) || with(|s| !s.talk || s.window.is_some()) {
         return false;
     }
     keep_meant(text, why);
@@ -3075,7 +3087,7 @@ fn leaves(text: &str, why: String) {
         return show(NyxState::Thinking, "Düşünüyorum…", false);
     }
     with(|s| s.guess = None);
-    missed(text, &why);
+    missed(text, held(text).unwrap_or(&why));
 }
 
 /// Asks whether the cloud may read what the tools of `server` answer in the running task; only a
@@ -3257,7 +3269,7 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
                 crate::plan::end(ticket);
                 end_dialog();
                 with(|s| s.guess = None);
-                failed(&text, GIVE_UP);
+                failed(&text, held(&text).unwrap_or(GIVE_UP));
             }
         }
         // A Kübra action never comes back for a Nyx sentence; it is taken as nothing mapped.
@@ -3974,7 +3986,7 @@ fn follow_up(text: &str) {
 fn answer_cloud(text: &str) {
     // "kedi1234" is a password only beside "Şifre nedir?": not kept, logged or sent.
     let question = with(|s| s.question.clone());
-    if nyx_memory::looks_secret(&format!("{question} {text}")) {
+    if cloud::secret(&format!("{question} {text}")) {
         end_dialog();
         return show(NyxState::Error, CLOUD_SECRET, true);
     }
@@ -4025,7 +4037,7 @@ fn answer_cloud(text: &str) {
     } else {
         end_dialog();
         with(|s| s.guess = None);
-        failed(&said, GIVE_UP);
+        failed(&said, held(&said).unwrap_or(GIVE_UP));
     }
 }
 
@@ -4211,6 +4223,9 @@ pub fn guessed(ticket: u64, result: Result<Option<Action>, String>) {
             return;
         }
         with(|s| s.guess = None);
+        if let Some(line) = held(&text) {
+            return missed(&text, line);
+        }
     }
     match result {
         Ok(Some(action)) if !permitted(&text, &action) => {
@@ -7342,6 +7357,8 @@ pub(crate) mod tests {
         assert_eq!(typable(&"ş".repeat(MAX_TYPED)).map(str::len), Ok(600));
         let key = format!("bunu sakla ghp_{}", "a1B2".repeat(9));
         assert_eq!(typable(&key), Err(TYPED_KEY), "for no model and no log");
+        let long = format!("{key} {}", "a ".repeat(MAX_TYPED));
+        assert_eq!(typable(&long), Err(TYPED_KEY), "it leaves the field too");
         // A code is on its way.
         with(|s| s.code = Some(false));
         assert_eq!(typed("4721", false), Err(TYPED_WAITS));
@@ -8422,6 +8439,84 @@ pub(crate) mod tests {
             assert_ne!(last_line(), MAY_LEAVE, "{text}");
             assert!(cloud::sent().is_empty() && cloud::sent_turns().is_empty());
         }
+        reset();
+    }
+
+    /// Neither a password nor a key goes to the cloud on any way there, not even with a yes, and the
+    /// user is told; the same way takes an open sentence.
+    #[test]
+    fn no_way_to_the_cloud_takes_a_password() {
+        let key = format!("ghp_{} bu anahtar ne işe yarar?", "a1B2".repeat(9));
+        let begin = |text: &str| {
+            talking("Olur.");
+            with_cloud();
+            memory::set_on(false);
+            with(|s| {
+                s.ticket = 7;
+                s.guess = Some((7, "Olmadı.".into(), text.into()));
+            });
+        };
+        type Step = fn(&str);
+        let ways: [(&str, Step); 8] = [
+            ("without the talk", |text| {
+                with(|s| s.talk = false);
+                respond(text, Trigger::Hotkey);
+            }),
+            ("the talk cannot", |text| {
+                cannot_talk(7, text, "Olmadı.", "Sohbet yok.");
+            }),
+            ("a question of a talk", |text| {
+                look_up(7, text, "Olmadı.", Vec::new());
+            }),
+            ("the local model missed", |_| {
+                with(|s| (s.talk, s.way) = (false, Way::Models));
+                guessed(7, Ok(None));
+            }),
+            ("a yes", |text| leaves(text, "Olmadı.".into())),
+            ("a plan", |_| helped(7, Ok(Some(cloud::Help::Plan)))),
+            ("an answer", |text| {
+                with(|s| s.talk = false);
+                listening_dialog(1);
+                answer_cloud(text);
+            }),
+            ("an answer to a request with one", |text| {
+                with(|s| s.talk = false);
+                listening_dialog(1);
+                with(|s| s.dialog.as_mut().unwrap().said = text.into());
+                answer_cloud("ikincisi");
+            }),
+        ];
+        for (name, way) in ways {
+            for (text, sent) in [
+                ("Japonya'nın başkenti neresi?", 1),
+                ("wifi şifresi kedi1234 güçlü mü?", 0),
+                (key.as_str(), 0),
+            ] {
+                begin(text);
+                way(text);
+                assert_eq!(cloud::sent().len(), sent, "{name}: {text}");
+                if sent == 0 {
+                    assert_eq!(last_line(), CLOUD_SECRET, "{name}: {text}");
+                }
+            }
+        }
+        // An order that would be asked about is not, as a yes would not send it.
+        assert!(!may_leave("wifi şifresi kedi1234 bunu anneme gönder", ""));
+        for (text, goes) in [("ekranı kilitle", true), ("şifrem kedi1234", false)] {
+            assert_eq!(cloud::ask_kubra(cloud::Provider::Agy, text, 7), goes);
+            assert_eq!(cloud::sent().len(), usize::from(goes), "{text}");
+        }
+        // What was said before goes along only without one.
+        let turn = |said: &str| (said.to_owned(), "Tamam.".to_owned());
+        let turns = vec![turn("şifrem kedi1234"), turn("merhaba")];
+        assert!(cloud::ask_in_talk(
+            cloud::Provider::Agy,
+            "Bu ne demek?",
+            sites(),
+            7,
+            turns
+        ));
+        assert_eq!(cloud::sent_turns().pop(), Some(vec![turn("merhaba")]));
         reset();
     }
 

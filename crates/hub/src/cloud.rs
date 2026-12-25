@@ -352,9 +352,20 @@ fn login_args(provider: Provider) -> Option<&'static [&'static str]> {
     }
 }
 
+/// Whether `text` seems to hold a password, a key or a code: no model outside gets it, not even with
+/// the user's yes.
+pub(crate) fn secret(text: &str) -> bool {
+    nyx_memory::looks_secret(text) || nyx_clip::holds_key(text)
+}
+
+/// As much of `text` as is sent; `None` when it may not leave. Every sentence passes here.
+fn fit(text: &str) -> Option<String> {
+    (!secret(text)).then(|| text.chars().take(MAX_TEXT).collect())
+}
+
 /// Hands `text` to the cloud thread, replacing a sentence it has not started and stopping one
 /// under way; the answer comes back through [`crate::voice::helped`] with `ticket`. `false` when
-/// no thread can start.
+/// no thread can start or the text is [`secret`], as with the three below.
 pub fn ask(
     provider: Provider,
     text: &str,
@@ -363,9 +374,12 @@ pub fn ask(
     may_ask: bool,
     memory: Vec<String>,
 ) -> bool {
+    let Some(text) = fit(text) else {
+        return false;
+    };
     put(Job {
         provider,
-        text: text.chars().take(MAX_TEXT).collect(),
+        text,
         aliases,
         ticket,
         kubra: false,
@@ -385,25 +399,36 @@ pub fn ask_in_talk(
     ticket: u64,
     turns: Turns,
 ) -> bool {
+    let Some(text) = fit(text) else {
+        return false;
+    };
     put(Job {
         provider,
-        text: text.chars().take(MAX_TEXT).collect(),
+        text,
         aliases,
         ticket,
         kubra: false,
         may_ask: false,
         memory: Vec::new(),
         plan: false,
-        talk: Some(turns),
+        talk: Some(
+            turns
+                .into_iter()
+                .filter(|(said, answer)| !secret(said) && !secret(answer))
+                .collect(),
+        ),
     })
 }
 
 /// Runs the request `text` step by step on the cloud thread, replacing or stopping what it does
 /// as [`ask`] does; the end comes back through [`crate::voice::planned`] with `ticket`.
 pub fn plan(provider: Provider, text: &str, ticket: u64, may_ask: bool) -> bool {
+    let Some(text) = fit(text) else {
+        return false;
+    };
     put(Job {
         provider,
-        text: text.chars().take(MAX_TEXT).collect(),
+        text,
         aliases: BTreeMap::new(),
         ticket,
         kubra: false,
@@ -417,9 +442,12 @@ pub fn plan(provider: Provider, text: &str, ticket: u64, may_ask: bool) -> bool 
 /// The same for a sentence said to Kübra; only it and her action list leave the machine, and
 /// the answer comes back through [`crate::kubra::helped`].
 pub fn ask_kubra(provider: Provider, text: &str, ticket: u64) -> bool {
+    let Some(text) = fit(text) else {
+        return false;
+    };
     put(Job {
         provider,
-        text: text.chars().take(MAX_TEXT).collect(),
+        text,
         aliases: BTreeMap::new(),
         ticket,
         kubra: true,

@@ -1279,7 +1279,20 @@ mod tests {
         let talk = rows().into_iter().find(|row| row.talk).unwrap();
         page.invoke_pin(talk.key.clone(), talk.text.clone(), true);
         assert!(rows()[0].pinned && rows()[0].key == talk.key, "on top");
+        // An answer under way when it goes is not kept, and another row being written stays open.
+        assert!(
+            !crate::voice::wiped(),
+            "a refused one and a pin forget nothing"
+        );
+        memory::pause();
         page.invoke_remove(talk.key, talk.text);
+        assert!(crate::voice::wiped(), "before the job runs");
+        let other = rows().into_iter().find(|row| !row.talk).unwrap().key;
+        page.set_edit(other.clone());
+        memory::resume();
+        assert_eq!(page.get_edit(), other);
+        page.set_edit("".into());
+        page.invoke_load();
         assert_eq!(rows().len(), 2);
         memory::pause();
         page.invoke_look("ked".into());

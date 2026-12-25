@@ -271,6 +271,7 @@ impl Memory {
         conn.execute_batch(SCHEMA)?;
         add_pins(&mut conn)?;
         resubject(&mut conn)?;
+        wipe_deleted_words(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -330,6 +331,7 @@ impl Memory {
             [id],
         )?;
         tx.commit()?;
+        empty_log(&conn);
         Ok(Some(text))
     }
 
@@ -516,6 +518,7 @@ impl Memory {
             params![text, subject(kind, &text), now(), entry.id],
         )?;
         tx.commit()?;
+        empty_log(&conn);
         Ok(true)
     }
 
@@ -563,6 +566,7 @@ impl Memory {
             tx.execute("DELETE FROM facts WHERE superseded_by = ?1", [entry.id])?;
         }
         tx.commit()?;
+        empty_log(&conn);
         Ok(done > 0)
     }
 
@@ -599,6 +603,38 @@ impl Memory {
         )?;
         Ok((items, usize::try_from(total).unwrap_or(usize::MAX)))
     }
+}
+
+/// The search tables keep the words of what is deleted unless told otherwise; those of what was
+/// deleted before this are cleared once.
+fn wipe_deleted_words(conn: &mut Connection) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    let mut old = false;
+    for table in ["facts_fts", "episodes_fts"] {
+        let set: bool = tx.query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM {table}_config WHERE k = 'secure-delete')"),
+            [],
+            |row| row.get(0),
+        )?;
+        if !set {
+            tx.execute_batch(&format!(
+                "INSERT INTO {table}({table}, rank) VALUES ('secure-delete', 1); \
+                 INSERT INTO {table}({table}) VALUES ('rebuild');"
+            ))?;
+            old = true;
+        }
+    }
+    tx.commit()?;
+    if old {
+        empty_log(conn);
+    }
+    Ok(())
+}
+
+/// Takes what was just deleted or replaced out of the write-ahead log too. What was asked for is
+/// done by then, so a failure is no error; the next call or the close empties it.
+fn empty_log(conn: &Connection) {
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
 }
 
 /// Keeps one fact for [`Memory::remember`]; the caller commits.
@@ -2095,6 +2131,80 @@ mod tests {
             let bytes = std::fs::read(entry.unwrap().path()).unwrap();
             assert!(!bytes.windows(10).any(|w| w == b"Zeytinburn"));
         }
+        drop(m);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whether a file of `dir` holds the word every test here deletes.
+    fn traced(dir: &Path) -> bool {
+        std::fs::read_dir(dir).unwrap().any(|entry| {
+            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+            // The search tables have it in small letters.
+            bytes
+                .to_ascii_lowercase()
+                .windows(10)
+                .any(|w| w == b"zeytinburn")
+        })
+    }
+
+    /// An empty folder for the files of one test.
+    fn folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("nyx-memory-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn one_deleted_or_edited_entry_leaves_no_trace_in_the_files() {
+        for way in ["delete", "talk", "edit", "forget"] {
+            let dir = folder(way);
+            let m = Memory::open(&dir.join("memory.db")).unwrap();
+            for i in 0..30 {
+                m.remember(Kind::Fact, &format!("konu{i} değer")).unwrap();
+                m.log_episode(Role::User, &format!("söz {i}"), "s1")
+                    .unwrap();
+            }
+            let text = "kedimin adı Zeytinburnu";
+            let talk = way == "talk";
+            if talk {
+                m.log_episode(Role::User, text, "s1").unwrap();
+            } else {
+                m.remember(Kind::Fact, text).unwrap();
+            }
+            let id = m.conn().last_insert_rowid();
+            assert!(traced(&dir));
+            let text = text.to_owned();
+            let entry = Picked { id, talk, text };
+            assert!(match way {
+                "edit" => m.edit(&entry, "kedimin adı Pamuk").unwrap(),
+                "forget" => m.forget(Target::Id(id)).unwrap().is_some(),
+                _ => m.delete(&entry).unwrap(),
+            });
+            assert!(!traced(&dir), "{way}");
+            // The search still finds what is left.
+            assert_eq!(m.recall("konu7", 5).unwrap().len(), 1, "{way}");
+            drop(m);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn what_was_deleted_before_is_cleared_once() {
+        let dir = folder("old");
+        let path = dir.join("memory.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(SCHEMA).unwrap();
+        old.execute_batch(
+            "INSERT INTO facts(kind, text, subject, created, updated) VALUES \
+             ('fact', 'kedimin adı Zeytinburnu', 'kedi', 1, 1), ('fact', 'konu7 değer', 'konu', 1, 1);
+             DELETE FROM facts WHERE id = 1;",
+        )
+        .unwrap();
+        drop(old);
+        assert!(traced(&dir));
+        let m = Memory::open(&path).unwrap();
+        assert!(!traced(&dir));
+        assert_eq!(m.recall("konu7", 5).unwrap().len(), 1);
         drop(m);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -368,7 +368,7 @@ fn line(
         return None;
     }
     // What the memory refuses as a credential is not written here either.
-    let secret = nyx_memory::looks_secret(text);
+    let secret = crate::cloud::secret(text);
     let text: String = if secret { SECRET } else { text.trim() }
         .chars()
         .take(MAX_TEXT)

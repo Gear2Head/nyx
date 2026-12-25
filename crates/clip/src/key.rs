@@ -11,8 +11,8 @@ enum Rest {
     Marks,
     /// Capital letters and digits.
     Capitals,
-    /// Also "+", "/" and "=".
-    Base64,
+    /// What a path or a coded value has.
+    Web,
 }
 
 impl Rest {
@@ -21,7 +21,7 @@ impl Rest {
             Rest::Plain => b.is_ascii_alphanumeric(),
             Rest::Marks => b.is_ascii_alphanumeric() || b"_-".contains(&b),
             Rest::Capitals => b.is_ascii_uppercase() || b.is_ascii_digit(),
-            Rest::Base64 => b.is_ascii_alphanumeric() || b"+/=".contains(&b),
+            Rest::Web => b.is_ascii_alphanumeric() || b"_-+/=%".contains(&b),
         }
     }
 }
@@ -65,12 +65,17 @@ const SHAPES: &[(&str, usize, usize, Rest)] = &[
     ("xoxa-", 20, ANY, Rest::Marks),
     ("xoxr-", 20, ANY, Rest::Marks),
     ("xoxs-", 20, ANY, Rest::Marks),
+    ("xoxc-", 20, ANY, Rest::Marks),
+    ("xoxd-", 20, ANY, Rest::Web),
+    // A link that anybody may post through.
+    ("hooks.slack.com/services/T", 36, ANY, Rest::Web),
+    ("discord.com/api/webhooks/", 60, ANY, Rest::Web),
     ("xapp-", 20, ANY, Rest::Marks),
     ("sk_live_", 16, ANY, Rest::Plain),
     ("sk_test_", 16, ANY, Rest::Plain),
     ("rk_live_", 16, ANY, Rest::Plain),
     ("rk_test_", 16, ANY, Rest::Plain),
-    ("whsec_", 24, ANY, Rest::Base64),
+    ("whsec_", 24, ANY, Rest::Web),
     ("SG.", 20, 24, Rest::Marks),
     ("shpat_", 32, ANY, Rest::Plain),
     ("dop_v1_", 40, ANY, Rest::Plain),
@@ -79,7 +84,18 @@ const SHAPES: &[(&str, usize, usize, Rest)] = &[
 ];
 const ANY: usize = usize::MAX;
 
-/// Whether `text` holds a key or a token of a known service, a signed token or a private key.
+/// The words of a name that make its value a secret, and the last ones that make it none.
+const SECRET_NAMES: &[&str] = &["SECRET", "TOKEN", "PASSWORD", "PASSWD", "APIKEY"];
+const PLAIN_NAMES: &[&str] = &[
+    "URL", "URI", "FILE", "PATH", "DIR", "NAME", "ID", "TYPE", "LENGTH", "LIMIT", "SIZE", "COUNT",
+    "TTL", "AGE", "EXPIRY", "EXPIRES", "TIMEOUT", "ENABLED",
+];
+/// The least a password in a line or a link has.
+const LEAST_VALUE: usize = 6;
+const LEAST_PASSWORD: usize = 4;
+
+/// Whether `text` holds a key or a token of a known service, a signed token, a private key, a
+/// secret of a settings file or a link with a password.
 pub fn holds_key(text: &str) -> bool {
     if text.split("-----BEGIN ").skip(1).any(|rest| {
         rest.lines()
@@ -91,8 +107,149 @@ pub fn holds_key(text: &str) -> bool {
     let bytes = text.as_bytes();
     // A key begins a word: "task-…" and "disk-…" hold no "sk-".
     (0..bytes.len())
-        .filter(|&at| at == 0 || !Rest::Marks.holds(bytes[at - 1]))
-        .any(|at| shaped(&bytes[at..]) || signed(&bytes[at..]))
+        .filter(|&at| at == 0 || !Rest::Marks.holds(bytes[at - 1]) || escaped(&bytes[..at]))
+        .any(|at| shaped(&bytes[at..]) || signed(&bytes[at..]) || discord(&bytes[at..]))
+        || text.match_indices(':').any(|(at, _)| telegram(bytes, at))
+        || text.match_indices('=').any(|(at, _)| named(text, at))
+        || text.match_indices("://").any(|(at, _)| login(text, at))
+}
+
+/// Whether `before` ends with a written escape, as "\\n" or "%22", and no word goes on after it.
+fn escaped(before: &[u8]) -> bool {
+    matches!(before, [.., b'\\', b'n' | b'r' | b't'])
+        || matches!(before, [.., b'%', a, b] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit())
+}
+
+/// What stands for a secret in an example or is filled in later.
+fn stands_in(value: &str) -> bool {
+    const WHOLE: &[&str] = &[
+        "none",
+        "null",
+        "undefined",
+        "true",
+        "false",
+        "pass",
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "parola",
+        "şifre",
+        "sifre",
+    ];
+    const PARTS: &[&str] = &[
+        "your",
+        "example",
+        "changeme",
+        "change_me",
+        "change-me",
+        "placeholder",
+        "dummy",
+        "xxxx",
+        "örnek",
+        "ornek",
+        "todo",
+        "...",
+        "…",
+    ];
+    let lower = value.to_lowercase();
+    let mut chars = value.chars();
+    let first = chars.next();
+    first.is_none_or(|first| "$<{[%*".contains(first) || chars.all(|c| c == first))
+        || WHOLE.contains(&&*lower)
+        || PARTS.iter().any(|part| lower.contains(part))
+}
+
+/// "NAME=value" around the "=" at `at`, with a name as settings files have it. Around spaces only
+/// a quoted value counts, and code is none.
+fn named(text: &str, at: usize) -> bool {
+    let (before, after) = (&text[..at], &text[at + 1..]);
+    let (name, value) = (before.trim_end_matches(' '), after.trim_start_matches(' '));
+    let spaced = name.len() < before.len() || value.len() < after.len();
+    let start = name
+        .rfind(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+        .map_or(0, |i| {
+            i + name[i..].chars().next().map_or(0, char::len_utf8)
+        });
+    // "myTOKEN" is no such name.
+    if name[..start].ends_with(char::is_alphanumeric) {
+        return false;
+    }
+    let defined = name[..start]
+        .ends_with('-')
+        .then(|| name[start..].strip_prefix('D'));
+    let words: Vec<&str> = defined
+        .flatten()
+        .unwrap_or(&name[start..])
+        .split('_')
+        .collect();
+    let secret = words.iter().any(|w| SECRET_NAMES.contains(w))
+        || words.windows(2).any(|two| two == ["API", "KEY"]);
+    if !secret || words.last().is_some_and(|w| PLAIN_NAMES.contains(w)) {
+        return false;
+    }
+    let quoted = value.chars().next().filter(|c| "\"'`".contains(*c));
+    let value = match quoted {
+        Some(quote) => value[1..].split([quote, '\n']).next(),
+        None if spaced => None,
+        None => value.split(char::is_whitespace).next(),
+    };
+    let Some(value) = value else { return false };
+    let code = quoted.is_none()
+        && (value.starts_with('=')
+            || value.trim_end_matches([';', ',']).ends_with([')', ']'])
+            || [
+                "process.",
+                "os.",
+                "env.",
+                "config.",
+                "settings.",
+                "self.",
+                "this.",
+            ]
+            .iter()
+            .any(|start| value.starts_with(start)));
+    value.chars().count() >= LEAST_VALUE && !code && !stands_in(value)
+}
+
+/// A link that signs in, "scheme://user:password@host", around the "://" at `at`. The same word
+/// twice is what a new database comes with.
+fn login(text: &str, at: usize) -> bool {
+    let rest = &text[at + 3..];
+    let end = |c: char| c.is_whitespace() || "/?#\"'`<>\\".contains(c);
+    let place = rest.split(end).next().unwrap_or_default();
+    let Some((user, password)) = place.rsplit_once('@').and_then(|(who, host)| {
+        let named = host.starts_with(|c: char| c.is_alphanumeric() || c == '[');
+        who.split_once(':').filter(|_| named)
+    }) else {
+        return false;
+    };
+    text[..at].ends_with(|c: char| c.is_ascii_alphanumeric())
+        && password.chars().count() >= LEAST_PASSWORD
+        && user != password
+        && !stands_in(password)
+}
+
+/// A bot's token of Telegram around the ":" at `at`: its number, then 35 characters from "AA".
+fn telegram(text: &[u8], at: usize) -> bool {
+    let digits = text[..at].iter().rev().take_while(|b| b.is_ascii_digit());
+    let key = &text[at + 1..];
+    (8..=10).contains(&digits.count()) && key.starts_with(b"AA") && run(key, Rest::Marks) == 35
+}
+
+/// A bot's token of Discord: its number in Base64, six characters and the signature.
+fn discord(word: &[u8]) -> bool {
+    let id = run(word, Rest::Plain);
+    // Every three digits of the number begin with one of these.
+    let number =
+        (23..=28).contains(&id) && word[..id].iter().step_by(4).all(|b| b"MNO".contains(b));
+    let Some(rest) = word[id..].strip_prefix(b".").filter(|_| number) else {
+        return false;
+    };
+    run(rest, Rest::Marks) == 6
+        && rest[6..]
+            .strip_prefix(b".")
+            .is_some_and(|sign| (27..=40).contains(&run(sign, Rest::Marks)))
 }
 
 /// How many bytes at the start of `text` are of `rest`.
@@ -110,6 +267,8 @@ fn shaped(word: &[u8]) -> bool {
             (least..=most).contains(&long)
                 && key.get(long).is_none_or(|b| !Rest::Marks.holds(*b))
                 && (has(u8::is_ascii_digit) || has(u8::is_ascii_uppercase))
+                // "XXXXXXXX" stands for one in an example.
+                && !key[..long].windows(8).any(|w| w.iter().all(|b| *b == w[0]))
         })
     })
 }
@@ -150,6 +309,8 @@ mod tests {
                 format!("{{\"key\": \"{key}\"}}"),
                 format!("https://ornek.com/v1?key={key}&x=1"),
                 format!("anahtarım şu: {key}, sakla"),
+                format!(r"satır\n{key}\n"),
+                format!("q=%22{key}"),
             ] {
                 assert!(holds_key(&around), "{start}");
             }
@@ -162,6 +323,74 @@ mod tests {
             assert!(holds_key(&format!(
                 "-----BEGIN {kind}PRIVATE KEY-----\nabc"
             )));
+        }
+    }
+
+    #[test]
+    fn keys_of_bots_settings_and_links_are_found() {
+        let word = rest(12);
+        let bot = format!("{}:AA{}", "1234567890", rest(33));
+        let discord = format!("{}.{}.{}", "MTIz".repeat(6), rest(6), rest(38));
+        for text in [
+            bot.clone(),
+            format!("https://api.telegram.org/bot{bot}/getMe"),
+            discord.clone(),
+            format!("token: \"{discord}\""),
+            format!("DB_PASSWORD={word}"),
+            format!("PORT=80\nexport GITHUB_TOKEN={word} # benim\nA=b"),
+            format!("- OPENAI_API_KEY={word}"),
+            format!("const CLIENT_SECRET = \"{word}\";"),
+            format!("cmake -DAPI_KEY={word}"),
+            format!("SECRET_KEY='iki söz {word}'"),
+            format!("postgres://ali:{word}@db.ornek.com:5432/a"),
+            format!("DATABASE_URL=redis://:{word}@localhost"),
+        ] {
+            assert!(holds_key(&text), "{text}");
+        }
+    }
+
+    #[test]
+    fn settings_code_and_links_without_a_secret_are_no_key() {
+        let word = rest(12);
+        for text in [
+            "API_KEY=",
+            "API_KEY=\nPORT=8080",
+            "API_KEY=\"\"",
+            "API_KEY=${API_KEY}",
+            "API_KEY=$OTHER_KEY",
+            "API_KEY=<anahtarın>",
+            "API_KEY=your-api-key-here",
+            "DB_PASSWORD=changeme",
+            "DB_PASSWORD=********",
+            "TOKEN=xxxxxxxxxxxx",
+            "TOKEN = get_token(user)",
+            "TOKEN=read_token()",
+            "TOKEN=process.env.TOKEN;",
+            "if TOKEN == \"deneme-metni\":",
+            "MAX_TOKENS=4096000",
+            "TOKENIZER=sentencepiece",
+            "TOKEN_URL=https://ornek.com/token",
+            "PASSWORD_MIN_LENGTH=1200000",
+            "SECRET = compute_value",
+            "şifre=ÖĞE_TOKEN",
+            "https://ornek.com/a:b@c",
+            "https://ornek.com:8080/yol?x=1",
+            "git@github.com:ali/depo.git",
+            "ssh://git@github.com:22/ali",
+            "postgres://user:password@localhost/db",
+            "postgres://postgres:postgres@localhost/db",
+            "postgres://ali:${DB_PASS}@localhost/db",
+            "12:45:30 AA",
+            "1234567890:AAkisa",
+            "MyLongModuleNameInTheCode.handle.withAVeryLongFunctionNameThere",
+            &format!("myTOKEN={word}"),
+            &format!("COMMIT={word}"),
+            &format!(
+                "https://hooks.slack.com/services/T00000000/B00000000/{}",
+                "X".repeat(24)
+            ),
+        ] {
+            assert!(!holds_key(text), "{text}");
         }
     }
 

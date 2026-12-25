@@ -182,7 +182,8 @@ fn picked(key: &str, text: &str) -> Option<Picked> {
 }
 
 /// Does `job` with the entry of a row and reads the list again; a refusal leaves the row as it is.
-/// With `forgets` the conversation goes too, so she does not tell the old text from there.
+/// With `forgets` the conversation goes first, so she neither tells nor keeps the old text from
+/// there.
 fn act(
     key: &str,
     text: &str,
@@ -191,32 +192,36 @@ fn act(
     job: impl FnOnce(&Memory, &Picked) -> Result<bool, Error> + Send + 'static,
 ) {
     let Some(entry) = picked(key, text) else {
-        return acted(Ok(false), done, false);
+        return acted(key, Ok(false), done);
     };
     if waiting() >= super::MAX_JOBS {
         return with_page(|page| page.set_note(BUSY.into()));
     }
+    if forgets {
+        crate::voice::forget_talk();
+    }
+    let key = key.to_owned();
     queue(Box::new(move |store| {
         let result = with(store, |m| job(m, &entry));
-        deliver(move || acted(result, done, forgets));
+        deliver(move || acted(&key, result, done));
     }));
 }
 
-fn acted(result: Result<bool, Error>, done: &'static str, forgets: bool) {
+fn acted(key: &str, result: Result<bool, Error>, done: &'static str) {
     let note = match result {
-        Ok(true) => {
-            if forgets {
-                crate::talk::forget();
-            }
-            done.to_owned()
-        }
+        Ok(true) => done.to_owned(),
         Ok(false) => CHANGED.to_owned(),
         Err(why) => return with_page(|page| page.set_note(refusal(why).into())),
     };
     with_page(|page| {
         page.set_note(note.into());
-        page.set_edit("".into());
-        page.set_sure("".into());
+        // Another row may be open by now.
+        if page.get_edit() == key {
+            page.set_edit("".into());
+        }
+        if page.get_sure() == key {
+            page.set_sure("".into());
+        }
     });
     load();
 }

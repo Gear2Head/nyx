@@ -50,9 +50,9 @@ const ASSISTANT: Switch = Switch::Page(shell::ASSISTANT_PAGE, "Asistan");
 const OUT: &[Out] = &[
     Out {
         name: "Bulut yardımı",
-        what: "Söylediğin veya yazdığın cümle, son konuşma, komutların ve araçların adları; hafıza açıksa ilgili birkaç kayıt. Çok adımlı görevde ayrıca bakılan sistem durumu, çalan şarkı, bulunan dosya yolları ve onay verirsen araç yanıtları. Kübra'ya söylediğin de gider. Ses gitmez; cümlende söylediğin her şey gider.",
+        what: "Söylediğin veya yazdığın cümle, son konuşma, komutların ve araçların adları; hafıza açıksa ilgili birkaç kayıt. Çok adımlı görevde ayrıca bakılan sistem durumu, çalan şarkı, bulunan dosya yolları ve onay verirsen araç yanıtları. Kübra'ya söylediğin de gider. Ses gitmez; şifreye veya anahtara benzeyen cümle ve kayıt da gitmez.",
         to: "Seçtiğin araçla Google (Agy) veya Anthropic (Claude)",
-        when: "Açıkken, bilgisayardaki modelin yetmediği cümlelerde; Agy seçiliyken karşılama sohbetinde de.",
+        when: "Açıkken, bilgisayardaki modelin yetmediği cümlelerde. Birkaç işi birden isteyen cümle doğrudan gider; sohbet kapalıysa veya modeli yoksa sorular da. Agy seçiliyken karşılama sohbetinde de.",
         hosts: &[],
         switch: ASSISTANT,
         now: cloud_now,
@@ -122,9 +122,9 @@ const OUT: &[Out] = &[
     },
     Out {
         name: "Spotify",
-        what: "Çalma komutları, aradığın şarkı ve listelerin adı, Spotify girişin.",
+        what: "Çalma ve ses düzeyi komutları, aradığın şarkı ve listelerin adı, Spotify girişin.",
         to: "Spotify",
-        when: "Bağlıyken, müzik komutu verince.",
+        when: "Bağlıyken, müzik veya ses düzeyi komutu verince ve Medya'da listeleri getirince.",
         hosts: &["accounts.spotify.com", "api.spotify.com"],
         switch: Switch::Page(shell::MEDIA_PAGE, "Medya"),
         now: spotify_now,
@@ -158,6 +158,15 @@ const OUT: &[Out] = &[
             "huggingface.co",
             "alphacephei.com",
         ],
+        switch: Switch::None,
+        now: asked,
+    },
+    Out {
+        name: "Oyun ve uygulama açma",
+        what: "Nyx bir şey göndermez; oyunu Steam veya Epic'e açtırır. Açılan program kendi hesabınla internete bağlanabilir.",
+        to: "Açtığın programın kendi sunucusu",
+        when: "Bir oyunu veya uygulamayı aç deyince.",
+        hosts: &[],
         switch: Switch::None,
         now: asked,
     },
@@ -374,6 +383,39 @@ mod tests {
         "weather/src/lib.rs",
     ];
 
+    /// The only files that start a program, which could reach out on its own. Those of the cloud, the
+    /// user's tools, the backup and the downloads have a row; the others stay on this computer.
+    const WITH_PROGRAMS: &[&str] = &[
+        "bridge/src/cards.rs",
+        "hub/src/cloud.rs",
+        "hub/src/extract.rs",
+        "hub/src/kubra.rs",
+        "hub/src/lychnos.rs",
+        "hub/src/paths.rs",
+        "hub/src/saves.rs",
+        "hub/src/screen.rs",
+        "hub/src/voice.rs",
+        "kubra/src/run.rs",
+        "mcp/src/link.rs",
+        "nyxfall/src/bench.rs",
+        "nyxfall/src/daemon.rs",
+        "nyxfall/src/server.rs",
+        "paths/src/lib.rs",
+        "tts/src/server.rs",
+        "voice/src/llm.rs",
+        "voice/src/model.rs",
+        "voice/src/whisper.rs",
+    ];
+    /// The only files that open a connection themselves, all of them to this computer.
+    const WITH_LOCAL: &[&str] = &[
+        "bridge/src/wire.rs",
+        "game/src/cs2.rs",
+        "nyxfall/src/server.rs",
+        "tts/src/server.rs",
+        "voice/src/llm.rs",
+        "voice/src/whisper.rs",
+    ];
+
     fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
@@ -462,19 +504,27 @@ mod tests {
         }
     }
 
+    /// Fails when another file gets a way out: see whether it needs a row before it is listed.
     #[test]
     fn only_known_files_reach_other_computers() {
-        let mut found: Vec<String> = code()
-            .into_iter()
-            .filter(|(file, code)| {
-                !file.starts_with("http/")
-                    && file != "hub/src/privacy.rs"
-                    && WAYS.iter().any(|way| code.contains(way))
-            })
-            .map(|(file, _)| file)
-            .collect();
-        found.sort();
-        assert_eq!(found, WITH_WAYS);
+        let code = code();
+        for (ways, known) in [
+            (WAYS, WITH_WAYS),
+            (&["Command::new("], WITH_PROGRAMS),
+            (&["TcpStream::connect"], WITH_LOCAL),
+        ] {
+            let mut found: Vec<&str> = code
+                .iter()
+                .filter(|(file, code)| {
+                    !file.starts_with("http/")
+                        && file != "hub/src/privacy.rs"
+                        && ways.iter().any(|way| code.contains(way))
+                })
+                .map(|(file, _)| file.as_str())
+                .collect();
+            found.sort_unstable();
+            assert_eq!(found, known, "{ways:?}");
+        }
     }
 
     #[test]
