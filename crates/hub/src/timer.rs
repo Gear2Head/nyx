@@ -31,7 +31,8 @@ const MAX_SAID: usize = 500;
 const MAX_KEPT: usize = 2 * MAX_WAITING;
 /// Above [`MAX_KEPT`] sentences of [`MAX_SAID`], however escaped; a larger file is not Nyx's.
 const MAX_FILE: u64 = 64 * 1024;
-/// A command whose moment came at most this many seconds before the start still runs.
+/// A command whose moment came at most this many seconds before the start, or before the computer
+/// woke, still runs.
 const LATE: u64 = 10 * 60;
 /// Nothing kept runs or is told sooner after the start: the strip, the player and her voice each
 /// come up on their own, and Windows itself may still be signing in.
@@ -179,7 +180,8 @@ fn number(word: &str) -> Option<Part> {
 }
 
 /// The whole number the parts say: digits alone or number words; `None` for a half, which
-/// [`split`] reads itself, or for digits mixed with words.
+/// [`split`] reads itself, or for digits mixed with words. "İki üç" and "beş on" say a range, of
+/// which the longer end is taken.
 fn amount(parts: &[Part]) -> Option<u64> {
     match parts {
         [] => None,
@@ -191,18 +193,35 @@ fn amount(parts: &[Part]) -> Option<u64> {
             None
         }
         _ => {
-            let (mut total, mut current) = (0, 0);
+            let mut said: Vec<u64> = Vec::new();
+            // What the number under way still takes: a hundred, tens or ones.
+            let (mut hundred, mut below) = (false, 0);
             for part in parts {
-                match part {
-                    Part::Hundred => {
-                        total += current.max(1) * 100;
-                        current = 0;
+                match (part, said.last_mut()) {
+                    (Part::Hundred, Some(last)) if hundred => {
+                        *last *= 100;
+                        (hundred, below) = (false, 100);
                     }
-                    Part::Word(n) => current += n,
-                    Part::Digits(_) | Part::Half => {}
+                    (Part::Hundred, _) => {
+                        said.push(100);
+                        (hundred, below) = (false, 100);
+                    }
+                    (Part::Word(n), Some(last)) if *n < below => {
+                        *last += n;
+                        (hundred, below) = (false, if *n < 10 { 0 } else { 10 });
+                    }
+                    (Part::Word(n), _) => {
+                        said.push(*n);
+                        (hundred, below) = ((2..10).contains(n), if *n < 10 { 0 } else { 10 });
+                    }
+                    (Part::Digits(_) | Part::Half, _) => {}
                 }
             }
-            Some(total + current)
+            match said[..] {
+                [one] => Some(one),
+                [from, to] if from < to => Some(to),
+                _ => None,
+            }
         }
     }
 }
@@ -287,6 +306,14 @@ fn fire(id: u64, run: impl FnOnce(&str)) {
     if kept && rewrite().is_err() {
         let line = format!(
             "«{}» komutunu yapmadım, çünkü kaydını silemedim. Nyx yeniden açılınca çalışabilir.",
+            entry.said
+        );
+        return timed_result(NyxState::Error, line);
+    }
+    // The timer runs on while the computer sleeps, and it may wake hours later.
+    if now().saturating_sub(entry.due) > LATE {
+        let line = format!(
+            "«{}» komutunu yapmadım, zamanı geldiğinde bilgisayar uykudaydı.",
             entry.said
         );
         return timed_result(NyxState::Error, line);
@@ -514,6 +541,18 @@ mod tests {
                 255,
                 "ışıkları aç",
             ),
+            // A range: the longer end.
+            ("iki üç dakika sonra ışıkları kapat", 180, "ışıkları kapat"),
+            ("beş on dakika sonra ışıkları kapat", 600, "ışıkları kapat"),
+            ("üç beş dakika sonra sesi kıs", 300, "sesi kıs"),
+            ("bir iki saat sonra müziği durdur", 7200, "müziği durdur"),
+            (
+                "yirmi beş otuz dakika sonra müziği durdur",
+                1800,
+                "müziği durdur",
+            ),
+            ("on on beş dakika sonra sesi kıs", 900, "sesi kıs"),
+            ("yüz yüz elli saniye sonra sesi kıs", 150, "sesi kıs"),
         ] {
             assert_eq!(split(said), Some((seconds, rest.to_owned())), "{said:?}");
         }
@@ -532,6 +571,8 @@ mod tests {
             "10 dakika önce ışıkları kapattım",
             "on dakika şarkısını çal",
             "20 yarım saniye sonra kapat",
+            "beş üç dakika sonra ışıkları kapat",
+            "iki üç dört dakika sonra ışıkları kapat",
         ] {
             assert_eq!(split(said), None, "{said:?}");
         }
@@ -758,6 +799,22 @@ mod tests {
         fire(first(), voice::run_timed);
         assert_eq!(crate::gate::ran(), [Action::Volume(-10)]);
         assert!(!file().unwrap().exists());
+    }
+
+    #[test]
+    fn a_command_the_computer_slept_past_is_told_and_not_run() {
+        let _kept = Kept::new("slept");
+        for (late, runs) in [(LATE + 60, false), (60, true)] {
+            start(MINUTE, "müziği aç".into()).unwrap();
+            WAITING.with_borrow_mut(|all| all[0].entry.due = now() - late);
+            let mut ran = false;
+            fire(first(), |_| ran = true);
+            assert_eq!(ran, runs, "{late}");
+            assert_eq!(waiting(), 0);
+            assert!(!file().unwrap().exists());
+            let told = voice::tests::shown().concat();
+            assert_eq!(told.contains("«müziği aç» komutunu yapmadım"), !runs);
+        }
     }
 
     #[test]
