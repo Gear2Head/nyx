@@ -240,8 +240,12 @@ fn day(words: &[Word]) -> When {
     {
         return When::NextWeek(day as u8);
     }
+    // "öbür cuma" is the one after the next, never within the forecast.
+    let after_next = said.windows(2).any(|w| {
+        w[0] == "obur" && (weekday(w[1]).is_some() || listed("haftasonu haftasonunda", w[1]))
+    });
     let weeks_on = said.windows(2).any(|w| w == ["hafta", "sonra"]);
-    if has(OUT_OF_REACH) || has("obur") && has("hafta") || weeks_on {
+    if has(OUT_OF_REACH) || has("obur") && has("hafta") || after_next || weeks_on {
         return When::Other;
     }
     // "3 gün sonra"
@@ -483,7 +487,8 @@ fn words(sentence: &str) -> Vec<Word<'_>> {
             }
         }
         let capital = !called && !begins(sentence, raw) && raw.starts_with(char::is_uppercase);
-        let word = word(raw, capital);
+        let reckoned = raws.get(at).is_some_and(|next| fold(next) == "sonra");
+        let word = word(raw, capital, reckoned);
         // What follows her name begins the sentence.
         called = matches!(&word, Word::Known(w) if listed("hey nyx", w));
         titled |= capital && !called && matches!(word, Word::Known(_));
@@ -499,9 +504,20 @@ fn words(sentence: &str) -> Vec<Word<'_>> {
     words
 }
 
-fn word(raw: &str, capital: bool) -> Word<'_> {
+/// `reckoned`: "sonra" follows, so a day "from" which it is said is not the one asked about.
+fn word(raw: &str, capital: bool, reckoned: bool) -> Word<'_> {
     if let Some((text, suffix)) = raw.rsplit_once(APOSTROPHES) {
         let folded = fold(text);
+        // "Yarın'dan sonra" is the day after it, "Cuma'dan sonra" one not told.
+        if reckoned && listed("dan den tan ten ndan nden", &fold(suffix)) {
+            let joined = format!("{folded}{}", fold(suffix));
+            if known(&joined) {
+                return Word::Known(joined);
+            }
+            if folded == "bugun" || listed(OTHER_DAYS, &folded) {
+                return Word::Date(None);
+            }
+        }
         if known(&folded) {
             return Word::Known(folded);
         }
@@ -666,6 +682,15 @@ fn suffix(low: &str) -> &'static str {
         "önü",
         "kapısı",
         "dağı",
+        "düzü",
+        "şehri",
+        "ereğlisi",
+        "akdağmadeni",
+        "pazaryeri",
+        "sultanhanı",
+        "osmaneli",
+        "oğuzeli",
+        "yavuzeli",
     ];
     let back = low
         .chars()
@@ -976,6 +1001,26 @@ mod tests {
             ("haftaya cuma hava nasıl", NextWeek(4), ""),
             ("yarın cuma, hava nasıl", Tomorrow, ""),
             ("2 hafta sonra hava nasıl", Other, ""),
+            ("öbür cuma hava nasıl", Other, ""),
+            ("öbür salı günü hava nasıl", Other, ""),
+            ("öbür haftasonu hava nasıl", Other, ""),
+            ("öbür gün cuma, hava nasıl", In(2), ""),
+            ("Cuma'dan sonra hava nasıl", Other, ""),
+            ("Pazartesi'nden sonra yağmur var mı", Other, ""),
+            ("Bugün'den sonra hava nasıl", Other, ""),
+            ("Yarın'dan sonra hava nasıl", In(2), ""),
+            ("Akşam'dan sonra yağmur var mı", Today, ""),
+            ("Cuma'ya kadar yağmur var mı", Week, ""),
+            ("Cuma'dan Pazar'a kadar hava nasıl", Week, ""),
+            ("Cuma'dan pazara kadar yağmur var mı", Week, ""),
+            ("Pazartesi'den Cuma'ya kadar hava nasıl", Week, ""),
+            ("Pazartesi'den Cuma'ya hava nasıl", Week, ""),
+            ("Bugün'den Cuma'ya kadar yağmur var mı", Week, ""),
+            ("yarın hava Bugün'den sıcak mı", Tomorrow, ""),
+            ("yarın Bugün'den soğuk mu", Tomorrow, ""),
+            ("Cumartesi hava Cuma'dan sıcak mı", Week, ""),
+            ("bugün hava Yarın'dan sıcak mı", Tomorrow, ""),
+            ("Yarın'dan hava nasıl", Tomorrow, ""),
             ("bir hafta sonra yağmur var mı", Other, ""),
             ("hafta sonunda yağmur var mı", Weekend, ""),
             ("haftasonunda hava nasıl", Weekend, ""),
@@ -1232,6 +1277,17 @@ mod tests {
             "Zeytinburnu'nda",
             "Eminönü'nde",
             "Develi'de",
+            "Beylikdüzü'nde",
+            "Beşikdüzü'nde",
+            "Suşehri'nde",
+            "Marmaraereğlisi'nde",
+            "Akdağmadeni'nde",
+            "Pazaryeri'nde",
+            "Sultanhanı'nda",
+            "Osmaneli'nde",
+            "Oğuzeli'nde",
+            "Yavuzeli'nde",
+            "Karadeniz Ereğli'de",
             "Ağrı'da",
             "New York'ta",
             "Londra'da",

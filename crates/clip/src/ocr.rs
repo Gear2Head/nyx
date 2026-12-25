@@ -4,7 +4,7 @@ use slint::{Rgba8Pixel, SharedPixelBuffer};
 use windows::{
     Globalization::Language,
     Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
-    Media::Ocr::OcrEngine,
+    Media::Ocr::{OcrEngine, OcrLine},
     Security::Cryptography::CryptographicBuffer,
     Win32::{
         Foundation::POINT,
@@ -208,8 +208,35 @@ pub fn max_side() -> u32 {
     OcrEngine::MaxImageDimension().unwrap_or(2600)
 }
 
+/// One word of a picture: its line's number, the text and its box as x, y, width and height.
+pub type Word = (usize, String, [f32; 4]);
+
+/// The words of a gray picture with their places, line by line. Blocks, as [`read`] does.
+pub fn words(gray: &[u8], width: u32, height: u32) -> Result<Vec<Word>, String> {
+    let mut words = Vec::new();
+    for (number, line) in recognise(gray, width, height)?.into_iter().enumerate() {
+        let Ok(parts) = line.Words() else { continue };
+        for word in parts {
+            if let (Ok(text), Ok(area)) = (word.Text(), word.BoundingRect()) {
+                let area = [area.X, area.Y, area.Width, area.Height];
+                words.push((number, text.to_string_lossy(), area));
+            }
+        }
+    }
+    Ok(words)
+}
+
 /// Reads the text of a gray picture. Blocks, so it runs off the main thread.
 pub fn read(gray: &[u8], width: u32, height: u32) -> Result<String, String> {
+    let text: Vec<String> = recognise(gray, width, height)?
+        .into_iter()
+        .filter_map(|line| line.Text().ok())
+        .map(|t| t.to_string_lossy())
+        .collect();
+    Ok(text.join("\n"))
+}
+
+fn recognise(gray: &[u8], width: u32, height: u32) -> Result<Vec<OcrLine>, String> {
     // SAFETY: joins this thread to the multithreaded apartment; joining twice only fails.
     let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
     let failed = |e: windows::core::Error| format!("Metin okunamadı: {}", e.message());
@@ -231,12 +258,7 @@ pub fn read(gray: &[u8], width: u32, height: u32) -> Result<String, String> {
         .and_then(|result| result.Lines())
         .map_err(failed)?;
     let _ = bitmap.Close();
-    let text: Vec<String> = lines
-        .into_iter()
-        .filter_map(|line| line.Text().ok())
-        .map(|t| t.to_string_lossy())
-        .collect();
-    Ok(text.join("\n"))
+    Ok(lines.into_iter().collect())
 }
 
 #[cfg(test)]

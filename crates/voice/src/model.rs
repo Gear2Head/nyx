@@ -1,12 +1,13 @@
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use sha2::{Digest, Sha256};
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
-use crate::VoiceError;
+use crate::{VoiceError, job};
 
 pub const MODEL_URL: &str = "https://alphacephei.com/vosk/models/vosk-model-small-tr-0.3.zip";
 
@@ -205,11 +206,7 @@ pub fn fetch(artifact: &Artifact, file: &Path) -> Result<(), VoiceError> {
 /// is anything but a plain file or folder: a link could point the next entry anywhere.
 fn check_entries(archive: &Path) -> Result<(), VoiceError> {
     let list = |flag: &str| {
-        let output = Command::new(system_tool("tar.exe"))
-            .arg(flag)
-            .arg(archive)
-            .output()
-            .map_err(|error| VoiceError::Download(error.to_string()))?;
+        let output = output(Command::new(system_tool("tar.exe")).arg(flag).arg(archive))?;
         if output.status.success() {
             Ok(String::from_utf8_lossy(&output.stdout).into_owned())
         } else {
@@ -252,10 +249,25 @@ pub fn system_tool(name: &str) -> PathBuf {
     PathBuf::from(root).join("System32").join(name)
 }
 
+/// The most memory curl or tar may commit; both take far less.
+const RAM_LIMIT: usize = 1 << 30;
+
+/// Runs `command` to its end, without the console window Windows would give it, whose close would
+/// break a download. It ends with Nyx.
+fn output(command: &mut Command) -> Result<Output, VoiceError> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let (child, _job) =
+        job::spawn(command, CREATE_NO_WINDOW, RAM_LIMIT).map_err(VoiceError::Download)?;
+    child
+        .wait_with_output()
+        .map_err(|error| VoiceError::Download(error.to_string()))
+}
+
 pub fn run(command: &mut Command) -> Result<(), VoiceError> {
-    let output = command
-        .output()
-        .map_err(|error| VoiceError::Download(error.to_string()))?;
+    let output = output(command)?;
     if output.status.success() {
         Ok(())
     } else {

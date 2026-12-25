@@ -19,6 +19,10 @@ export global Check {
     // What is wrong in a sentence, or that nothing is.
     in property <string> line;
     in property <[CheckRow]> rows;
+    // How many rows are wrong and the places of the worst two; -1 without one.
+    in property <int> wrong;
+    in property <int> first: -1;
+    in property <int> second: -1;
     in property <bool> busy;
     // The rows as plain text.
     in property <string> report;
@@ -27,7 +31,7 @@ export global Check {
     callback act(int);
 }
 
-component Sign inherits Rectangle {
+export component Sign inherits Rectangle {
     in property <int> state;
     width: 20px;
     if root.state == 0: Glyph { commands: "M4 10.5 L8.2 14.7 L16 6"; stroke-width: 2px; }

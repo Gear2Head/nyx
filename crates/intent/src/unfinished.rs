@@ -97,6 +97,8 @@ mod tests {
             "saat kaç",
             "veda şarkısını çal",
             "ışığı kapatsana ya",
+            // A no that may go on has its own wait; this one must not add to it.
+            "hayır,",
         ] {
             assert!(!unfinished(text), "{text}");
         }

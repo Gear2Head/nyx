@@ -1,6 +1,13 @@
 use crate::gate::FRAME;
 
 const TARGET_RATE: f64 = 16_000.0;
+/// Halfway down the filter's slope, which runs 1 kHz to each side: speech stays below it and what
+/// would fold into speech, above it.
+const CUTOFF: f64 = 7_600.0;
+/// Seconds of sound one output sample is made of; half of it is the filter's delay.
+const SPAN: f64 = 1.0 / 600.0;
+/// In how many places between two input samples an output sample may fall.
+const PHASES: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Format {
@@ -28,27 +35,99 @@ impl Format {
     }
 }
 
-/// Downmixes device packets to mono and box-filters them to 16 kHz `FRAME`s.
+/// Keeps what 16 kHz can hold. Without it a hiss or whistle above 8 kHz comes back as a tone in the
+/// middle of the speech.
+struct LowPass {
+    /// `taps` weights for each of the `PHASES + 1` places.
+    weights: Vec<f32>,
+    /// The newest `taps` samples, each written twice so they always lie in one piece.
+    recent: Vec<f32>,
+    taps: usize,
+    at: usize,
+    /// Samples to come until the first one is in the middle; what rings before it is no sound.
+    early: usize,
+}
+
+impl LowPass {
+    /// `None` for a rate that has nothing above what 16 kHz holds.
+    fn new(rate: f64) -> Option<Self> {
+        if rate <= TARGET_RATE {
+            return None;
+        }
+        // An unlikely rate must not cost unlikely memory.
+        let half = ((rate * SPAN / 2.0).ceil() as usize).clamp(4, 512);
+        let taps = 2 * half;
+        let mut weights = Vec::with_capacity(taps * (PHASES + 1));
+        for phase in 0..=PHASES {
+            let late = phase as f64 / PHASES as f64;
+            // The oldest sample comes first.
+            let row: Vec<f64> = (0..taps)
+                .rev()
+                .map(|age| weight(age as f64 - late - (half - 1) as f64, half as f64, rate))
+                .collect();
+            let sum: f64 = row.iter().sum();
+            weights.extend(row.iter().map(|weight| (weight / sum) as f32));
+        }
+        Some(Self {
+            weights,
+            recent: vec![0.0; 2 * taps],
+            taps,
+            at: 0,
+            early: half,
+        })
+    }
+
+    fn push(&mut self, sample: f32) {
+        self.recent[self.at] = sample;
+        self.recent[self.at + self.taps] = sample;
+        self.at = (self.at + 1) % self.taps;
+        self.early = self.early.saturating_sub(1);
+    }
+
+    /// The sound `late` (0 to 1) of a sample before the newest one, less the filter's delay.
+    fn output(&self, late: f64) -> f32 {
+        if self.early > 0 {
+            return 0.0;
+        }
+        let phase = ((late * PHASES as f64).round() as usize).min(PHASES);
+        let weights = &self.weights[phase * self.taps..][..self.taps];
+        self.recent[self.at..][..self.taps]
+            .iter()
+            .zip(weights)
+            .map(|(sample, weight)| sample * weight)
+            .sum()
+    }
+}
+
+/// A windowed sinc `x` samples from its middle, zero from `half` on.
+fn weight(x: f64, half: f64, rate: f64) -> f64 {
+    use std::f64::consts::{PI, TAU};
+    if x.abs() >= half {
+        return 0.0;
+    }
+    let turn = TAU * CUTOFF / rate * x;
+    let sinc = if turn == 0.0 { 1.0 } else { turn.sin() / turn };
+    sinc * (0.54 + 0.46 * (PI * x / half).cos())
+}
+
+/// Downmixes device packets to mono and filters them to 16 kHz `FRAME`s.
 pub struct Resampler {
     format: Format,
     step: f64,
     position: f64,
-    sum: f32,
-    summed: u32,
-    last: f32,
+    filter: Option<LowPass>,
     frame: [i16; FRAME],
     filled: usize,
 }
 
 impl Resampler {
     pub fn new(format: Format) -> Self {
+        let rate = f64::from(format.rate);
         Self {
             format,
-            step: f64::from(format.rate) / TARGET_RATE,
+            step: rate / TARGET_RATE,
             position: 0.0,
-            sum: 0.0,
-            summed: 0,
-            last: 0.0,
+            filter: LowPass::new(rate),
             frame: [0; FRAME],
             filled: 0,
         }
@@ -81,17 +160,18 @@ impl Resampler {
     }
 
     fn input(&mut self, sample: f32, emit: &mut impl FnMut(&[i16; FRAME])) {
-        self.sum += sample;
-        self.summed += 1;
+        if let Some(filter) = &mut self.filter {
+            filter.push(sample);
+        }
         self.position += 1.0;
         while self.position >= self.step {
             self.position -= self.step;
-            // Upsampling leaves windows empty; holding the last value is enough for speech.
-            if self.summed > 0 {
-                self.last = self.sum / self.summed as f32;
-                (self.sum, self.summed) = (0.0, 0);
-            }
-            self.frame[self.filled] = self.last.clamp(-32_768.0, 32_767.0) as i16;
+            // Upsampling gives a sample out more than once, which is enough for speech.
+            let value = match &self.filter {
+                Some(filter) => filter.output(self.position),
+                None => sample,
+            };
+            self.frame[self.filled] = value.clamp(-32_768.0, 32_767.0) as i16;
             self.filled += 1;
             if self.filled == FRAME {
                 emit(&self.frame);
@@ -169,6 +249,31 @@ mod tests {
             .flat_map(|i: i32| ((i % 100) as i16 * 100).to_le_bytes())
             .collect();
         assert_eq!(resample(phone, &bytes).len(), 16_000);
+    }
+
+    /// How loud a tone of `hz` comes out against how loud it went in, in decibels.
+    fn through(rate: u32, hz: f32) -> f32 {
+        let Some(format) = Format::new(true, 32, 2, 8, rate) else {
+            panic!("valid format");
+        };
+        let out = resample(format, &sine_f32_stereo(rate, hz, 1.0));
+        // The first frame holds the start of the tone, which is no steady tone.
+        let level = crate::gate::rms(&out[FRAME..]);
+        20.0 * (level / (0.5 * 32_767.0 / 2f32.sqrt())).log10()
+    }
+
+    #[test]
+    fn sound_above_the_speech_band_does_not_fold_into_it() {
+        for rate in [44_100, 48_000, 96_000] {
+            for hz in [9_000.0, 10_000.0, 11_000.0, 12_500.0, 13_000.0, 15_000.0] {
+                let leak = through(rate, hz);
+                assert!(leak < -40.0, "{rate} Hz, {hz} Hz tone: {leak:.1} dB");
+            }
+            for hz in [100.0, 1_000.0, 4_000.0, 6_000.0] {
+                let kept = through(rate, hz);
+                assert!(kept.abs() < 1.0, "{rate} Hz, {hz} Hz tone: {kept:.1} dB");
+            }
+        }
     }
 
     #[test]

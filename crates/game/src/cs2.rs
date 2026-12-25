@@ -87,7 +87,8 @@ pub fn locate_cfg_dir() -> Option<PathBuf> {
     locate_cfg_dir_in(&steam_root()?)
 }
 
-fn steam_root() -> Option<PathBuf> {
+/// The folder Steam is installed in, as Steam itself noted it for this user.
+pub fn steam_root() -> Option<PathBuf> {
     let mut buf = [0u16; 1024];
     let mut bytes = size_of_val(&buf) as u32;
     // SAFETY: `bytes` is the size of `buf`, and the call null-terminates the string.

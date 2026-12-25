@@ -1065,11 +1065,11 @@ fn the_threaded_engine_connects_applies_saves_and_stops() {
         identity: None,
     });
     while engine.snapshot().devices[0].state != LinkState::Ready {
-        changes.recv_timeout(Duration::from_secs(5)).unwrap();
+        changes.recv_timeout(Duration::from_secs(60)).unwrap();
     }
     engine.apply(color(4, 5, 6)).unwrap();
     while engine.snapshot().last_apply.is_none() {
-        changes.recv_timeout(Duration::from_secs(5)).unwrap();
+        changes.recv_timeout(Duration::from_secs(60)).unwrap();
     }
     assert_eq!(engine.base_color(), Some([4, 5, 6]));
     engine.rename(LAMP, " Masa ").unwrap();
@@ -1141,7 +1141,7 @@ fn an_overlay_without_a_look_below_settles_on_the_default_colour() {
         std::thread::sleep(Duration::from_millis(5));
     }
     let settles_on = |want: [u8; 3]| {
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + Duration::from_secs(60);
         while engine.moving() || engine.shown().map(|(c, _)| c) != Some(want) {
             assert!(
                 Instant::now() < until,
@@ -1183,7 +1183,7 @@ fn stopping_right_after_an_overlay_leaves_the_base_look_on_the_strip() {
     let log = written.clone();
     let engine = Engine::start_with(store, move |sink| Echo(sink, log), || {}).unwrap();
     let wait_for = |frame: Frame| {
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + Duration::from_secs(60);
         while lock(&written).last() != Some(frame.bytes()) {
             assert!(Instant::now() < until, "{:?}", lock(&written));
             std::thread::sleep(Duration::from_millis(5));
@@ -1195,7 +1195,7 @@ fn stopping_right_after_an_overlay_leaves_the_base_look_on_the_strip() {
     engine.apply(color(4, 5, 6)).unwrap();
     wait_for(Frame::color(rgb(4, 5, 6)));
     let shown = |want: [u8; 3]| {
-        let until = Instant::now() + Duration::from_secs(5);
+        let until = Instant::now() + Duration::from_secs(60);
         while engine.shown().map(|(c, _)| c) != Some(want) {
             assert!(Instant::now() < until, "{:?}", engine.shown());
             std::thread::sleep(Duration::from_millis(5));

@@ -5,6 +5,7 @@
 //! [`forecast`] block, so run them off the UI thread; [`ask`] and [`say`] are pure text.
 //! Open-Meteo's data is CC BY 4.0: a page that shows it names Open-Meteo.
 
+mod soon;
 mod tr;
 
 use std::{
@@ -14,6 +15,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+pub use soon::ahead;
 pub use tr::{Ask, TOO_FAR, When, ask, locative, names, say};
 
 const GEOCODING: &str = "https://geocoding-api.open-meteo.com/v1/search";
@@ -112,9 +114,11 @@ fn search_url(name: &str) -> Option<String> {
     })
 }
 
+/// The answers held, one for each place.
+static CACHE: Mutex<Vec<Cached>> = Mutex::new(Vec::new());
+
 /// The weather at `place`, from the cache when it is younger than ten minutes.
 pub fn forecast(place: &Place) -> Result<Forecast, String> {
-    static CACHE: Mutex<Vec<Cached>> = Mutex::new(Vec::new());
     let unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);

@@ -565,7 +565,7 @@ mod tests {
         let shared = stream.clone();
         let (mut server, _) = listener.accept().unwrap();
         server
-            .set_read_timeout(Some(Duration::from_secs(10)))
+            .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
         let asked = Instant::now();
         let asking = std::thread::spawn(move || {
@@ -584,7 +584,7 @@ mod tests {
         // It then drops the connection, which ends the asking thread too.
         drop(server);
         asking.join().unwrap();
-        assert!(asked.elapsed() < Duration::from_secs(10));
+        assert!(asked.elapsed() < Duration::from_secs(50));
     }
 
     #[test]

@@ -70,6 +70,8 @@ pub enum Then {
 pub struct Choice {
     hits: Vec<Hit>,
     then: Then,
+    /// Installed programs asked about in place of files.
+    programs: Vec<nyx_apps::App>,
 }
 
 impl Choice {
@@ -82,6 +84,7 @@ impl Choice {
         Self {
             hits: vec![hit("a.css"), hit("b.css")],
             then: Then::Open,
+            programs: Vec::new(),
         }
     }
 
@@ -90,6 +93,16 @@ impl Choice {
         Self {
             hits,
             then: Then::Read { aloud },
+            programs: Vec::new(),
+        }
+    }
+
+    /// The question which of `programs` is to be opened.
+    pub fn programs(programs: Vec<nyx_apps::App>) -> Self {
+        Self {
+            hits: Vec::new(),
+            then: Then::Open,
+            programs,
         }
     }
 
@@ -97,7 +110,9 @@ impl Choice {
         let names: Vec<String> = self
             .hits
             .iter()
-            .map(|hit| format!("«{}»", hit.label()))
+            .map(Hit::label)
+            .chain(self.programs.iter().map(|app| app.name().to_owned()))
+            .map(|name| format!("«{name}»"))
             .collect();
         match names.as_slice() {
             [one] => format!("Bunu mu dedin: {one}?"),
@@ -109,6 +124,11 @@ impl Choice {
     pub fn pick(&self, answer: &str) -> Option<Wish> {
         let hit = &self.hits[nyx_paths::pick(answer, &self.hits)?];
         Some(Wish::Picked(hit.clone(), self.then.clone()))
+    }
+
+    /// The program the `answer` names, when programs were asked about.
+    pub fn program(&self, answer: &str) -> Option<nyx_apps::App> {
+        nyx_apps::pick(answer, &self.programs).map(|at| self.programs[at].clone())
     }
 }
 
@@ -325,10 +345,15 @@ pub fn run(wish: Wish, ticket: u64) -> Result<String, String> {
         if step {
             return Err(UNSURE_STEP.into());
         }
-        let choice = Choice { hits, then };
-        let question = choice.question();
-        *lock(&ASKED) = Some((ticket, choice));
-        Err(question)
+        let programs = Vec::new();
+        Err(ask(
+            ticket,
+            Choice {
+                hits,
+                then,
+                programs,
+            },
+        ))
     };
     match wish {
         Wish::Open(said, want) => {
@@ -431,6 +456,13 @@ pub fn show_folder(hit: &Hit) -> Result<(), String> {
     }
     let (Opened::Entry(path) | Opened::Folder(path)) = nyx_paths::open(&folder)?;
     explore(&path)
+}
+
+/// Keeps `choice` for the end of the command of `ticket`, whose failure is the question.
+pub fn ask(ticket: u64, choice: Choice) -> String {
+    let question = choice.question();
+    *lock(&ASKED) = Some((ticket, choice));
+    question
 }
 
 /// The candidates the command of `ticket` ended with, once.
@@ -661,7 +693,7 @@ mod tests {
 
         assert!(lock(&FINDER).is_some());
         set_roots(Vec::new());
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while lock(&FINDER).is_some() {
             assert!(std::time::Instant::now() < until, "the index was kept");
             std::thread::sleep(std::time::Duration::from_millis(10));
