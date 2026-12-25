@@ -287,9 +287,7 @@ fn bind(window: &AppWindow) {
     show_routines(&hub, "");
     let weak = window.as_weak();
     hub.on_add_routine(move |phrase, commands| {
-        let mut routines = voice::routines::all();
-        let note = voice::routines::add(&mut routines, &phrase, &commands)
-            .and_then(|()| keep_routines(routines));
+        let note = add_routine(&phrase, &commands);
         if let Some(window) = weak.upgrade() {
             show_routines(
                 &window.global::<Hub>(),
@@ -306,6 +304,10 @@ fn bind(window: &AppWindow) {
         if let Some(window) = weak.upgrade() {
             show_routines(&window.global::<Hub>(), &note);
         }
+    });
+    hub.on_decline_habit(|commands| {
+        voice::habit::declined(&commands);
+        habit_changed();
     });
     let weak = window.as_weak();
     hub.on_set_city(move |text| {
@@ -730,6 +732,40 @@ fn show_routines(hub: &Hub, note: &str) {
         .collect();
     hub.set_routines(ModelRc::new(VecModel::from(rows)));
     hub.set_routines_note(note.into());
+    if hub.get_page() == ASSISTANT_PAGE {
+        show_habit(hub);
+    }
+}
+
+/// The routine Nyx offers, on its card.
+fn show_habit(hub: &Hub) {
+    let (commands, note) = voice::habit::found().map_or_else(Default::default, |found| {
+        let note = format!("Son 30 günde {} kez birlikte söyledin.", found.times);
+        (found.list(), note)
+    });
+    hub.set_habit_commands(commands.into());
+    hub.set_habit_note(note.into());
+}
+
+/// What Nyx offers a routine for may have changed; the Asistan page shows it.
+pub fn habit_changed() {
+    if let Some(window) = window() {
+        let hub = window.global::<Hub>();
+        if hub.get_page() == ASSISTANT_PAGE {
+            show_habit(&hub);
+        }
+    }
+}
+
+/// Adds a routine and keeps it, or says why not.
+pub fn add_routine(phrase: &str, commands: &str) -> Result<(), String> {
+    let mut routines = voice::routines::all();
+    voice::routines::add(&mut routines, phrase, commands)?;
+    keep_routines(routines)?;
+    if let Some(window) = window() {
+        show_routines(&window.global::<Hub>(), "");
+    }
+    Ok(())
 }
 
 /// Keeps the routines for the next start, then uses them, as [`keep_sites`].
@@ -776,6 +812,7 @@ fn show_page(window: &AppWindow) {
             // The page was made anew, and an open correction with it is gone.
             hub.set_log_edit("".into());
             commands_log::load();
+            voice::habit::look();
             show_tools(&hub);
         }
         MEDIA_PAGE => show_media(&hub),

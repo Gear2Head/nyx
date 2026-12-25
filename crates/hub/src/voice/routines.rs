@@ -44,6 +44,7 @@ pub fn all() -> Vec<Routine> {
 /// The settings page changed the routines, or they were read at the start.
 pub fn set(routines: Vec<Routine>) {
     ROUTINES.set(routines);
+    habit::routines_changed();
 }
 
 /// The routines in `hub.json`: an entry of the wrong shape or size, a second one of the same
