@@ -330,7 +330,10 @@ pub fn voice(state: NyxState, line: &str) {
     if state != NyxState::Idle {
         mate.busy.set(true);
     }
-    pose(&mate);
+    // On her own she wears what roaming gave her, which a new picture would undo unseen.
+    if mate.busy.get() {
+        pose(&mate);
+    }
     let (leaving, back) = turn(mate.leaving.get(), state);
     mate.leaving.set(leaving);
     let left = mate
