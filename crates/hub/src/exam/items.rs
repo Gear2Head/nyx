@@ -51,7 +51,7 @@ pub const ITEMS: &[Item] = &[
     item("ekran-hatasi", "Ekranda gerçek bir hata varken \"bu hata ne?\" de.", "Yalnız bakıp açıklar; tıklamaz ve yazmaz."),
     item("ceviri", "Bir cümleyi başka dile çevirt ve dinle.", "Çeviri anlamlıdır, Türkçe ses onu anlaşılır okur."),
     item("hava-liste", "\"cuma hava nasıl\" ve \"listeme süt, ekmek ve yumurta ekle\" de.", "Cumanın havasını söyler, üç şeyi ayrı ayrı ekler."),
-    item("hava-tarih", "\"29 aralıkta hava nasıl\" ve \"kurban bayramına kaç gün var\" de.", "O günün havasını ve doğru gün sayısını söyler."),
+    item("hava-tarih", "Birkaç gün sonrasını tarihiyle söyleyip hava sor; bir de \"kurban bayramına kaç gün var\" de.", "O günün havasını ve doğru gün sayısını söyler."),
     item("hava-sehri", "Asistan sayfasında hava şehrini yaz ve hava durumunu sor.", "Yazdığın şehrin güncel havasını söyler."),
     item("ekran-okuyucu", "Anlatıcı ya da NVDA açıkken adayı ve bir onay sayfasını dinle.", "Yazıları okunur."),
     item("dosya-ozeti", "\"… dosyasını özetle\" de; buluttaki, bilgisayarda olmayan bir dosyayla da dene.", "Yaklaşık 15 saniyede iyi bir özet verir ya da okuyamadığını söyler."),

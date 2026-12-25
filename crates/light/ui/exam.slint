@@ -12,7 +12,9 @@ export global Exam {
     // Why the last button did nothing.
     in property <string> note;
     in property <[string]> failed;
-    callback toggle();
+    callback start();
+    callback stop();
+    callback undo();
     callback pass();
     callback fail();
     callback skip();
@@ -33,11 +35,12 @@ export component ExamSection inherits Section {
         Btn {
             text: Exam.running ? "Bitir" : "Sınava başla";
             label: Exam.running ? "Sınavı bitir" : "Sınava başla";
-            clicked => { Exam.toggle(); }
+            clicked => { if Exam.running { Exam.stop(); } else { Exam.start(); } }
         }
         if Exam.running: Btn { text: "Geçti"; clicked => { Exam.pass(); } }
         if Exam.running: Btn { text: "Kaldı"; clicked => { Exam.fail(); } }
         if Exam.running: Btn { text: "Atla"; label: "Bu maddeyi atla"; clicked => { Exam.skip(); } }
+        if Exam.running: Btn { text: "Geri al"; label: "Son cevabı geri al"; clicked => { Exam.undo(); } }
         Rectangle { horizontal-stretch: 1; }
     }
     if Exam.failed.length > 0: Note { text: "Kalanlar"; accessible-role: text; accessible-label: self.text; }

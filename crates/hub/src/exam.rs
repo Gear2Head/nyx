@@ -9,6 +9,7 @@ use std::{
     collections::BTreeMap,
     fs, io,
     path::PathBuf,
+    time::{Duration, Instant},
 };
 
 use nyx_light::ui::Exam;
@@ -20,11 +21,21 @@ use items::{ITEMS, Item};
 type Answers = BTreeMap<String, bool>;
 
 thread_local! {
-    static RUNNING: Cell<bool> = const { Cell::new(false) };
+    /// Until when it runs: a forgotten exam must not take a "geçti" said hours later.
+    static RUNNING: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// The answer that can be taken back.
+    static LAST: Cell<Option<&'static str>> = const { Cell::new(None) };
     /// Passed over until the next start.
     static SKIPPED: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
     /// Why the last button did nothing, for the page.
     static NOTE: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// How long it waits for the next answer.
+const IDLE: Duration = Duration::from_secs(30 * 60);
+
+fn running() -> bool {
+    RUNNING.get().is_some_and(|until| Instant::now() < until)
 }
 
 const NOT_RUNNING: &str = "Sınav açık değil; \"sınav modu\" de.";
@@ -36,6 +47,7 @@ enum Ask {
     Pass,
     Fail,
     Skip,
+    Undo,
     Stop,
 }
 
@@ -56,7 +68,8 @@ fn parse(text: &str) -> Option<Ask> {
         | "neleri denemedim" => Ask::Start,
         "sinavda neler kaldi" | "sinavdan kalanlar neler" | "sinavda kalanlar" => Ask::Failed,
         "sinavi bitir" | "sinavi durdur" | "sinav modunu kapat" | "sinavdan cik" => Ask::Stop,
-        answer if RUNNING.get() => match answer {
+        "sinavda geri al" | "sinav cevabini geri al" => Ask::Undo,
+        answer if running() => match answer {
             "gecti" | "bu gecti" => Ask::Pass,
             "kaldi" | "bu kaldi" => Ask::Fail,
             "atla" | "bunu atla" => Ask::Skip,
@@ -89,7 +102,9 @@ pub fn heard(text: &str) -> Option<Result<String, String>> {
 fn act(ask: Ask) -> Result<String, String> {
     NOTE.take();
     if ask == Ask::Stop {
-        return if RUNNING.replace(false) {
+        let was = running();
+        RUNNING.set(None);
+        return if was {
             Ok("Sınavı kapattım; cevapların kayıtlı.".into())
         } else {
             Err(NOT_RUNNING.into())
@@ -98,20 +113,31 @@ fn act(ask: Ask) -> Result<String, String> {
     let mut answers = load()?;
     match ask {
         Ask::Start => {
-            if !RUNNING.replace(true) {
+            if !running() {
                 SKIPPED.take();
             }
+            RUNNING.set(Some(Instant::now() + IDLE));
         }
         Ask::Failed => return Ok(failed_line(&answers)),
         Ask::Pass | Ask::Fail | Ask::Skip => {
-            let item = current(&answers)
-                .filter(|_| RUNNING.get())
-                .ok_or(NOT_RUNNING)?;
+            let item = current(&answers).filter(|_| running()).ok_or(NOT_RUNNING)?;
+            RUNNING.set(Some(Instant::now() + IDLE));
             if ask == Ask::Skip {
                 SKIPPED.with_borrow_mut(|s| s.push(item.id));
             } else {
                 answers.insert(item.id.to_owned(), ask == Ask::Pass);
                 save(&answers)?;
+                LAST.set(Some(item.id));
+            }
+        }
+        Ask::Undo => {
+            let id = LAST.get().ok_or("Geri alınacak cevap yok.")?;
+            answers.remove(id);
+            save(&answers)?;
+            LAST.set(None);
+            SKIPPED.with_borrow_mut(|s| s.retain(|skipped| *skipped != id));
+            if !running() {
+                return Ok(format!("Son cevabı geri aldım. {}", summary(&answers)));
             }
         }
         Ask::Stop => unreachable!("answered above"),
@@ -124,7 +150,7 @@ fn act(ask: Ask) -> Result<String, String> {
             item.expect
         ),
         None => {
-            RUNNING.set(false);
+            RUNNING.set(None);
             format!("Sınavda sorulacak madde kalmadı. {}", summary(&answers))
         }
     })
@@ -221,7 +247,9 @@ pub fn bind(page: &Exam<'_>) {
         }
     };
     let (start, stop) = (button(Ask::Start), button(Ask::Stop));
-    page.on_toggle(move || if RUNNING.get() { stop() } else { start() });
+    page.on_start(start);
+    page.on_stop(stop);
+    page.on_undo(button(Ask::Undo));
     page.on_pass(button(Ask::Pass));
     page.on_fail(button(Ask::Fail));
     page.on_skip(button(Ask::Skip));
@@ -243,7 +271,7 @@ pub fn fill(page: &Exam<'_>) {
         note = why;
         Answers::new()
     });
-    let item = current(&answers).filter(|_| RUNNING.get());
+    let item = current(&answers).filter(|_| running());
     page.set_running(item.is_some());
     page.set_line(
         match item {
@@ -278,7 +306,8 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         FILE.set(Some(dir.join("exam.json")));
-        RUNNING.set(false);
+        RUNNING.set(None);
+        LAST.set(None);
         dir
     }
 
@@ -295,7 +324,7 @@ mod tests {
 
     #[test]
     fn answers_are_words_of_the_exam_only_while_it_runs() {
-        RUNNING.set(false);
+        RUNNING.set(None);
         for text in ["geçti", "kaldı", "atla"] {
             assert_eq!(parse(text), None, "{text}");
         }
@@ -303,12 +332,15 @@ mod tests {
         assert_eq!(parse("neleri hiç denemedim?"), Some(Ask::Start));
         assert_eq!(parse("sınavda kopya var mı"), None);
         assert_eq!(parse("sınav modu nedir"), None);
-        RUNNING.set(true);
+        RUNNING.set(Some(Instant::now() + IDLE));
         assert_eq!(parse("Geçti."), Some(Ask::Pass));
         assert_eq!(parse("kaldı"), Some(Ask::Fail));
         assert_eq!(parse("atla"), Some(Ask::Skip));
         assert_eq!(parse("maç kaç kaç kaldı"), None);
-        RUNNING.set(false);
+        // Left alone too long, it is over.
+        RUNNING.set(Some(Instant::now()));
+        assert_eq!(parse("geçti"), None);
+        RUNNING.set(None);
     }
 
     #[test]
@@ -328,7 +360,7 @@ mod tests {
         for _ in 1..ITEMS.len() {
             act(Ask::Pass).unwrap();
         }
-        assert!(!RUNNING.get());
+        assert!(!running());
         assert_eq!(current(&load().unwrap()).map(|i| i.id), None);
         fs::remove_dir_all(dir).unwrap();
     }
@@ -343,7 +375,18 @@ mod tests {
         // A folder in the file's place cannot be read or written.
         fs::create_dir(dir.join("exam.json")).unwrap();
         assert!(act(Ask::Pass).is_err());
-        RUNNING.set(false);
+        RUNNING.set(None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_last_answer_can_be_taken_back_once() {
+        let dir = folder("undo");
+        act(Ask::Start).unwrap();
+        act(Ask::Pass).unwrap();
+        assert!(act(Ask::Undo).unwrap().contains(ITEMS[0].task));
+        assert!(load().unwrap().is_empty());
+        assert!(act(Ask::Undo).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 }
