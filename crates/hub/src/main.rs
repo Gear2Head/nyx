@@ -39,6 +39,7 @@ mod twins;
 mod voice;
 mod watch;
 mod weather;
+mod when;
 mod win;
 
 use std::path::PathBuf;

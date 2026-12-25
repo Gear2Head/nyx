@@ -32,7 +32,7 @@ use crate::{
     settings::HubPrefs,
     site,
     talk::{self, Said},
-    timer, weather,
+    timer, weather, when,
 };
 
 pub(crate) mod routines;
@@ -1718,6 +1718,12 @@ fn known(text: &str, by: Trigger) {
             outdate();
             return ask_user(text, command::WHICH_LIST);
         }
+        // No model can wait either.
+        Some(Err(why @ (when::LATER | when::UPON))) => {
+            memory::episode(Role::User, text);
+            outdate();
+            return missed(text, why);
+        }
         // An empty answer is the quiet drop; see [`missed`].
         Some(Err(command::UNCLEAR)) | None if by == Trigger::Wake => String::new(),
         Some(Err(why)) => why.to_owned(),
@@ -2348,11 +2354,47 @@ pub(crate) type Ruled = Option<Result<(Action, String), &'static str>>;
 pub(crate) fn rules(text: &str) -> (bool, Ruled) {
     // "ışıkları 20 saniye sonra kapat": the table sees the command without its delay.
     let Some((delay, said)) = timer::split(text) else {
-        return (false, undelayed(text));
+        return (false, untied(text));
     };
-    let ruled = undelayed(&said)
+    // "Discord kapanınca 10 dakika sonra …" counts from what Nyx does not see.
+    let ruled = untied(&said)
         .map(|ruled| ruled.and_then(|(action, _)| Ok((timer::delayed(delay, action)?, said))));
     (true, ruled)
+}
+
+/// [`undelayed`], but an order for a moment or an event Nyx does not wait for is refused: the table
+/// skips words it does not know, and would run it now.
+fn untied(text: &str) -> Ruled {
+    let ruled = undelayed(text);
+    let Some(tied) = when::tied(text) else {
+        return ruled;
+    };
+    let scenes = scenes();
+    let named = |action: &Action| {
+        let scene = match action {
+            Action::Scene(id) => scenes.iter().find_map(|s| s.strip_suffix(id.as_str())),
+            _ => None,
+        };
+        tied.named_by(action, scene.unwrap_or_default())
+    };
+    match &ruled {
+        // Not an order, or one whose name holds the word.
+        Some(Err(_)) => return ruled,
+        Some(Ok((action, _))) if !when::waits(action) || named(action) => return ruled,
+        // What has to happen first may have been taken for a part of the order.
+        Some(Ok(_)) if tied.tie == when::Tie::Event => return Some(Err(when::UPON)),
+        _ => {}
+    }
+    let order = match undelayed(&tied.rest) {
+        Some(Ok((action, _))) => when::waits(&action),
+        Some(Err(_)) => true,
+        None => site::heard(&tied.rest, &sites()).is_some() || paths::heard(&tied.rest).is_some(),
+    };
+    if order {
+        Some(Err(tied.tie.refusal()))
+    } else {
+        ruled
+    }
 }
 
 /// What the rules make of `said`, in which no delay is looked for.
@@ -2770,6 +2812,9 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
             missed(&text, &why);
         }
         Ok(Some(cloud::Help::Actions(actions))) => {
+            if let Some(why) = actions.iter().find_map(|a| when::refuses(&text, a)) {
+                return missed(&text, why);
+            }
             keep_meant(&text, &why);
             commands_log::record(&text, tier, &actions);
             act_all(actions);
@@ -8062,6 +8107,71 @@ pub(crate) mod tests {
             assert_eq!(talk::tests::run_jobs(), 1, "{text}");
             assert!(cloud::sent().is_empty(), "{text}");
         }
+        reset();
+    }
+
+    #[test]
+    fn an_order_for_later_or_after_an_event_is_refused_and_not_run() {
+        reset();
+        with_cloud();
+        gate::ran();
+        for (text, why) in [
+            ("Birazdan müziği durdur.", when::LATER),
+            ("Birazdan ışıkları kapat.", when::LATER),
+            ("Sabah 7'de müziği aç.", when::LATER),
+            ("Gece 12'de müziği durdur.", when::LATER),
+            ("10'da ışıkları kapat.", when::LATER),
+            ("Yarın ışıkları kapat.", when::LATER),
+            ("Biraz sonra ekranı karart.", when::LATER),
+            ("Birkaç dakika sonra oyun modunu aç.", when::LATER),
+            ("Akşam bluetooth'u aç.", when::LATER),
+            ("Haftaya wifi'yi aç.", when::LATER),
+            ("10'da ekran parlaklığını artır.", when::LATER),
+            ("Yarın ekran parlaklığını artır.", when::LATER),
+            ("Uyuyunca müziği durdur.", when::UPON),
+            ("Discord kapanınca ışığı kıs.", when::UPON),
+            ("Oyun kapandığında ışıkları aç.", when::UPON),
+            (
+                "Discord kapandıktan 10 dakika sonra ışığı kapat.",
+                when::UPON,
+            ),
+        ] {
+            for by in [Trigger::Wake, Trigger::Hotkey] {
+                respond(text, by);
+                assert_eq!(gate::ran(), [], "{text}");
+                assert_eq!(with(|s| s.pill.clone()), why, "{text}");
+                assert!(cloud::sent().is_empty(), "{text}: nobody else can wait");
+            }
+        }
+        for (text, action) in [
+            ("Gece modunu kapat.", None),
+            ("Müziği durdur.", Some(Action::Media(command::Media::Pause))),
+            (
+                "Akşama kadar müziği aç.",
+                Some(Action::Media(command::Media::Play)),
+            ),
+        ] {
+            gate::ran();
+            respond(text, Trigger::Hotkey);
+            assert_ne!(with(|s| s.pill.clone()), when::LATER, "{text}");
+            if let Some(action) = action {
+                assert_eq!(gate::ran(), [action], "{text}");
+            }
+        }
+        // Neither does the cloud's answer to one the rules did not know.
+        for (text, why) in [
+            ("yarın odayı karart", when::LATER),
+            ("annem gelince odayı karart", when::UPON),
+        ] {
+            with(|s| s.guess = Some((s.ticket, unmatched(text), text.into())));
+            let ticket = with(|s| s.ticket);
+            gate::ran();
+            let dark = cloud::Help::Actions(vec![Action::Power(false)]);
+            helped(ticket, Ok(Some(dark)));
+            assert_eq!(gate::ran(), [], "{text}");
+            assert_eq!(with(|s| s.pill.clone()), why, "{text}");
+        }
+        crate::timer::cancel();
         reset();
     }
 }
