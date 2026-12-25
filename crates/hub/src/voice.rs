@@ -1559,12 +1559,21 @@ fn take(text: &str, by: Trigger, chat: bool) {
 /// Whether `text` asks for something only the user's own words start, never a routine, a timer or
 /// a model.
 fn errands(text: &str) -> bool {
-    crate::twins::asked(text) || crate::saves::asked(text)
+    crate::twins::asked(text) || crate::saves::asked(text) || crate::exam::asked(text)
 }
 
 /// Does what [`errands`] knows. Neither the sentence nor what comes of it is logged, remembered or
 /// handed to a model.
 fn errand(text: &str) -> bool {
+    if let Some(answer) = crate::exam::heard(text) {
+        outdate();
+        // Silent: her own voice must not say the commands the exam asks the user to try.
+        match answer {
+            Ok(line) => put(NyxState::Happy, &line, true),
+            Err(why) => put(NyxState::Error, &why, true),
+        }
+        return true;
+    }
     let Some(answer) = crate::twins::heard(text).or_else(|| crate::saves::heard(text)) else {
         return false;
     };
@@ -6666,6 +6675,7 @@ pub(crate) mod tests {
         "aynı dosyaları bul",
         "oyun kayıtlarımı yedekle",
         "kayıtları geri yükle",
+        "sınav modu",
     ];
 
     #[test]

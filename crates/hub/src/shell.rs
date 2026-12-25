@@ -6,7 +6,10 @@ use std::{cell::RefCell, collections::BTreeMap, time::Duration};
 use lantern_core::engine::LinkState;
 use nyx_light::{
     app::{self, App},
-    ui::{AppWindow, Check, CheckRow, Hub, Kubra, LogRow, RoutineRow, SiteRow, ToolRow, VoiceRow},
+    ui::{
+        AppWindow, Check, CheckRow, Exam, Hub, Kubra, LogRow, RoutineRow, SiteRow, ToolRow,
+        VoiceRow,
+    },
 };
 use slint::{CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, Timer, VecModel};
 
@@ -164,6 +167,7 @@ fn bind(window: &AppWindow) {
     page.on_again(check::run);
     page.on_act(check::act);
     show_check(window);
+    crate::exam::bind(&window.global::<Exam>());
     hub.on_set_memory(voice::set_memory);
     hub.on_set_talk(voice::set_talk);
     hub.on_set_song(voice::song::set_on);
@@ -523,6 +527,13 @@ pub fn voice_changed() {
 pub fn kubra_changed() {
     if let Some(window) = window() {
         crate::kubra::fill(&window.global::<Kubra>());
+    }
+}
+
+/// The exam moved on; the Sistem page shows it if the window is open.
+pub fn exam_changed() {
+    if let Some(window) = window() {
+        crate::exam::fill(&window.global::<Exam>());
     }
 }
 

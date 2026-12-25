@@ -12,6 +12,7 @@ mod command;
 mod commands_log;
 mod dictation;
 mod document;
+mod exam;
 mod extract;
 mod gate;
 mod guess;
