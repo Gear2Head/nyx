@@ -81,10 +81,13 @@ pub(super) fn held(text: String, also: String, by: Trigger) -> Option<(String, S
     let Some(kept) = kept else {
         return Some((text, also, by));
     };
-    if kept.before.is_empty() || whole_of_its_own(&text) {
+    let joined = format!("{} {}", kept.before, text.trim());
+    // "10 dakika sonra, bir saniye. Işığı kapat." must not run now.
+    let hangs = crate::timer::split(&joined).is_some();
+    if kept.before.is_empty() || (whole_of_its_own(&text) && !hangs) {
         return Some((text, also, kept.by));
     }
-    let text = format!("{} {}", kept.before, text.trim());
+    let text = joined;
     Some((text, String::new(), kept.by))
 }
 
@@ -323,6 +326,21 @@ mod tests {
             says(then, Trigger::Listen);
             assert_eq!(gate::ran(), light(action), "{first} {then}");
         }
+        fresh();
+    }
+
+    #[test]
+    fn a_delay_said_before_it_still_holds() {
+        fresh();
+        says("On dakika sonra, bir saniye.", Trigger::Wake);
+        says("Işığı kapat.", Trigger::Listen);
+        assert_eq!(
+            gate::ran(),
+            [Action::Later(
+                std::time::Duration::from_secs(600),
+                Box::new(Action::Power(false))
+            )]
+        );
         fresh();
     }
 
