@@ -589,7 +589,7 @@ fn answered(answers: &Receiver<bool>, limit: Duration, live: impl Fn() -> bool) 
 }
 
 fn open(ticket: u64, text: &str, answer: SyncSender<bool>) {
-    confirm(
+    let shown = confirm(
         text,
         move || plan::live(ticket),
         // Fails only when the task no longer waits.
@@ -597,13 +597,27 @@ fn open(ticket: u64, text: &str, answer: SyncSender<bool>) {
             let _ = answer.try_send(yes);
         },
     );
+    if !shown {
+        // The task goes on and tells its end over this.
+        voice::show(
+            NyxState::Error,
+            "Onay gösterilemedi; aracı çalıştırmadım.",
+            false,
+        );
+    }
 }
 
-/// Shows `text` on the sheet and hands `answer` what the user did, unless `live` ends first; main
-/// thread. A sheet that cannot show, or one already open, is a no, and `answer` is dropped.
-pub fn confirm(text: &str, live: impl Fn() -> bool + 'static, answer: impl FnOnce(bool) + 'static) {
+/// Shows `text` on the sheet and hands `answer` what the user did, a no when `live` ends first;
+/// main thread. `false` when it cannot show or one is already open: then `answer` is dropped and
+/// nothing is said.
+#[must_use]
+pub fn confirm(
+    text: &str,
+    live: impl Fn() -> bool + 'static,
+    answer: impl FnOnce(bool) + 'static,
+) -> bool {
     if ASKING.with_borrow(Option::is_some) || !island::tool_sheet(text) {
-        return voice::show(NyxState::Error, "Onay gösterilemedi; çalıştırmadım.", false);
+        return false;
     }
     ASKING.set(Some(Asking {
         live: Box::new(live),
@@ -612,6 +626,7 @@ pub fn confirm(text: &str, live: impl Fn() -> bool + 'static, answer: impl FnOnc
     }));
     voice::show(NyxState::Idle, "", false);
     TICKER.with(|timer| timer.start(TimerMode::Repeated, TICK, tick));
+    true
 }
 
 fn tick() {

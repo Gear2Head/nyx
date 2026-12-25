@@ -89,6 +89,8 @@ const MAX_ITEMS: usize = 5;
 const MAX_OUTPUT: u64 = 64 << 10;
 const LIMIT: Duration = Duration::from_secs(20);
 const RAM_LIMIT: usize = 1 << 30;
+/// How `kill` ends when it only told what it would do.
+const NOT_CONFIRMED: i32 = 4;
 const VERBS: &[&str] = &["durdur", "kapat", "sonlandir", "oldur"];
 /// Without these Windows or the session ends.
 const SYSTEM: &[&str] = &[
@@ -121,13 +123,41 @@ pub fn start(prefs: &Path) {
 /// Sentences that may as well be meant for something else.
 const VAGUE: &[&str] = &["neler calisiyor", "su an neler calisiyor"];
 
-/// What `text` asks of Lychnos; a sentence that may mean something else only where it is installed.
+/// What `text` asks of Lychnos; a sentence that may mean something else only where it is installed,
+/// or where a process of that name runs.
 pub fn wanted(text: &str) -> Option<Wish> {
     let wish = parse(text)?;
+    if let Wish::Stop(Target::Name(name)) = &wish
+        && !names_program(text)
+        && !runs(name)
+    {
+        return None;
+    }
     if VAGUE.contains(&said(text).as_str()) && configured().is_err() {
         return None;
     }
     Some(wish)
+}
+
+/// Whether `text` itself says that its name is a program's: "node.exe sürecini", "node adlı süreci".
+/// "Yükleme sürecini durdur" does not.
+fn names_program(text: &str) -> bool {
+    said(text)
+        .split_whitespace()
+        .any(|word| ["exe", "adli"].contains(&word))
+}
+
+#[cfg(not(test))]
+fn runs(name: &str) -> bool {
+    running(ProcessRefreshKind::nothing())
+        .iter()
+        .any(|p| stem(&p.name) == stem(name))
+}
+
+/// In a test only "node" runs, whatever this computer does.
+#[cfg(test)]
+fn runs(name: &str) -> bool {
+    name == "node"
 }
 
 fn configured() -> Result<(), String> {
@@ -209,6 +239,9 @@ fn stop_wish(words: &[&str]) -> Option<Target> {
         [n, "portundaki", "sureci" | "islemi"] => port(n),
         [n, "portunu", "kullanan", "sureci" | "islemi"] => port(n),
         [name, "surecini"] if !["bu", "su", "o"].contains(name) => {
+            Some(Target::Name((*name).to_owned()))
+        }
+        [name, "exe", "surecini"] | [name, "adli", "sureci" | "islemi"] => {
             Some(Target::Name((*name).to_owned()))
         }
         _ => None,
@@ -296,7 +329,41 @@ fn server(config: &Config, tool: &str) -> Result<String, String> {
 }
 
 fn query(config: &Config, query: Query) -> Result<String, String> {
-    server(config, query.tool()).map(|text| tell(&text))
+    server(config, query.tool()).map(|text| match query {
+        Query::Overview => overview(&text),
+        _ => tell(&text),
+    })
+}
+
+/// The totals of `text` and its busiest processes; its projects have a question of their own.
+fn overview(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let at = |start: &str| lines.iter().position(|line| line.starts_with(start));
+    match (at("Busiest projects:"), at("Busiest processes:")) {
+        (Some(projects), Some(processes)) if projects < processes => tell(
+            &[&lines[..projects], &lines[processes..]]
+                .concat()
+                .join("\n"),
+        ),
+        _ => tell(text),
+    }
+}
+
+/// At most `most` of `lines` and no more than can be told, then how many are left with the `more`
+/// that were never there.
+fn fit(mut lines: Vec<String>, most: usize, mut more: usize, unit: &str) -> String {
+    // Room for the line that counts the rest.
+    let room = MAX_TOLD - 40;
+    while lines.len() > most
+        || lines.len() > 1 && lines.iter().map(|l| l.chars().count() + 1).sum::<usize>() > room
+    {
+        lines.pop();
+        more += 1;
+    }
+    if more > 0 {
+        lines.push(format!("… ve {more} {unit} daha."));
+    }
+    lines.join("\n")
 }
 
 /// `text` short enough to be told: a list's first entries, a record's fields, or its start.
@@ -308,14 +375,11 @@ fn tell(text: &str) -> String {
         _ => None,
     });
     let told = if let Some(list) = list {
-        let mut lines: Vec<String> = list.iter().take(MAX_ITEMS).map(entry).collect();
-        if list.len() > MAX_ITEMS {
-            lines.push(format!("… ve {} tane daha.", list.len() - MAX_ITEMS));
+        if list.is_empty() {
+            "Hiçbir şey yok.".to_owned()
+        } else {
+            fit(list.iter().map(entry).collect(), MAX_ITEMS, 0, "tane")
         }
-        if lines.is_empty() {
-            lines.push("Hiçbir şey yok.".to_owned());
-        }
-        lines.join("\n")
     } else if let Some(Value::Object(map)) = &value {
         fields(map).take(6).collect::<Vec<_>>().join("\n")
     } else {
@@ -324,14 +388,15 @@ fn tell(text: &str) -> String {
             .map(plain)
             .filter(|line| !line.is_empty())
             .collect();
-        // The first is taken for the header of a table.
-        let most = MAX_ITEMS + 1;
-        if lines.len() > most {
-            let rest = lines.len() - most;
-            lines.truncate(most);
-            lines.push(format!("… ve {rest} satır daha."));
+        // The server's own count of what it left out: "38 more; use query or limit".
+        let left = lines
+            .last()
+            .and_then(|line| line.split_once(" more;")?.0.parse().ok());
+        if left.is_some() {
+            lines.pop();
         }
-        lines.join("\n")
+        // The first is taken for the header of a table.
+        fit(lines, MAX_ITEMS + 1, left.unwrap_or(0), "satır")
     };
     match told.char_indices().nth(MAX_TOLD) {
         Some((end, _)) => format!("{}…", &told[..end]),
@@ -418,14 +483,14 @@ fn pid_on(text: &str, port: u16) -> Option<u32> {
 
 /// The running processes.
 fn processes() -> Vec<Found> {
+    running(ProcessRefreshKind::nothing().with_exe(UpdateKind::Always))
+}
+
+fn running(what: ProcessRefreshKind) -> Vec<Found> {
     let Ok(mut system) = System::new() else {
         return Vec::new();
     };
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
-    );
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, what);
     system
         .processes()
         .values()
@@ -492,13 +557,15 @@ fn same(shown: &Found, now: Option<Found>) -> bool {
     })
 }
 
-/// Runs `lychnos-cli` with `args` and no input, so a question of it gets no yes; whether it ended
-/// well, and what it wrote.
-fn exec(config: &Config, args: &[String]) -> Result<(bool, String), String> {
+/// Runs `lychnos-cli` with `args` and no input, so a question of it gets no yes; its exit
+/// code, and what it wrote.
+fn exec(config: &Config, args: &[String]) -> Result<(Option<i32>, String), String> {
     let failed = |why: String| format!("Lychnos çalıştırılamadı: {why}.");
     let mut command = Command::new(&config.path);
     command
         .args(args)
+        .env_clear()
+        .envs(nyx_mcp::environment())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -533,14 +600,14 @@ fn exec(config: &Config, args: &[String]) -> Result<(bool, String), String> {
     if text.trim().is_empty() {
         text = errors.join().unwrap_or_default();
     }
-    Ok((status.success(), text))
+    Ok((status.code(), text))
 }
 
 /// The ports as JSON; the server writes them for a reader only.
 fn ports(config: &Config) -> Result<String, String> {
     match exec(config, &["--json".to_owned(), "ports".to_owned()])? {
-        (true, out) => Ok(out),
-        (false, said) => Err(format!("Lychnos portları söylemedi: {}", tell(&said))),
+        (Some(0), out) => Ok(out),
+        (_, said) => Err(format!("Lychnos portları söylemedi: {}", tell(&said))),
     }
 }
 
@@ -581,7 +648,31 @@ struct Planned {
     sheet: String,
 }
 
-fn sheet_text(found: &Found, plan: &str) -> Option<String> {
+/// The processes that `plan`, what `kill` wrote without the flag, says would end, a line each;
+/// `None` when it does not look like that or `pid` is not among them.
+fn ending(plan: &str, pid: u32) -> Option<Vec<String>> {
+    let mut lines = plan.lines();
+    if lines.next()?.trim_end() != "Will end:" {
+        return None;
+    }
+    let (named, rest): (Vec<&str>, Vec<&str>) = lines
+        .filter(|line| !line.trim().is_empty())
+        .partition(|line| line.starts_with("  "));
+    // After them only that it was not confirmed.
+    if rest.len() != 1 {
+        return None;
+    }
+    let pids: Option<Vec<u32>> = named
+        .iter()
+        .map(|line| line.split_whitespace().next()?.parse().ok())
+        .collect();
+    pids?
+        .contains(&pid)
+        .then(|| named.into_iter().map(plain).collect())
+}
+
+/// What the sheet asks; `None` when it does not fit whole.
+fn sheet_text(found: &Found, ending: &[String]) -> Option<String> {
     let exe = if found.exe.is_empty() {
         "(yolu okunamadı)"
     } else {
@@ -589,9 +680,12 @@ fn sheet_text(found: &Found, plan: &str) -> Option<String> {
     };
     let laid = |exe: &str| {
         let mut text = format!("Durdurulacak: {} · PID {}\n{exe}", found.name, found.pid);
-        for line in plan.lines().map(plain).filter(|line| !line.is_empty()) {
+        if ending.len() > 1 {
+            text.push_str(&format!("\nToplam {} süreç kapanacak:", ending.len()));
+        }
+        for line in ending {
             text.push('\n');
-            text.push_str(&line);
+            text.push_str(line);
         }
         crate::mcp::lay_out(&text)
     };
@@ -617,11 +711,12 @@ fn plan(config: &Config, target: &Target) -> Result<Planned, String> {
         "lychnos-cli kill'in kullanımını tanıyamadım; lychnos.json'a \"kill\" ve \"yes\" yaz.",
     )?;
     // Without the flag it only says what it would do and asks, which no input answers.
-    let (_, said) = exec(config, &args)?;
-    if said.trim().is_empty() {
-        return Err("Lychnos ne yapacağını söylemedi; durdurmadım.".to_owned());
+    let (code, said) = exec(config, &args)?;
+    if code != Some(NOT_CONFIRMED) {
+        return Err(format!("Lychnos planını söylemedi: {}", tell(&said)));
     }
-    let sheet = sheet_text(&found, &said)
+    let ending = ending(&said, found.pid).ok_or("Lychnos'un planını tanıyamadım; durdurmadım.")?;
+    let sheet = sheet_text(&found, &ending)
         .ok_or("Lychnos'un planı onay ekranına sığmıyor; Lychnos'tan durdur.")?;
     Ok(Planned {
         found,
@@ -634,23 +729,33 @@ fn plan(config: &Config, target: &Target) -> Result<Planned, String> {
 fn ask(turn: u64, config: Config, planned: Planned) {
     // Fails only while the app quits.
     let _ = slint::invoke_from_event_loop(move || {
-        if !live(turn) {
-            return;
+        if live(turn) {
+            show_sheet(turn, config, planned);
         }
-        let text = planned.sheet.clone();
-        crate::mcp::confirm(
-            &text,
-            move || live(turn),
-            move |yes| {
-                if yes && live(turn) {
-                    spawn(move || {
-                        let said = stop(&config, planned);
-                        // What was done is told even if something else was said meanwhile.
-                        tell_user(TURN.load(Ordering::SeqCst), said);
-                    });
-                }
-            },
-        );
+    });
+}
+
+/// Main thread.
+fn show_sheet(turn: u64, config: Config, planned: Planned) {
+    let text = planned.sheet.clone();
+    let answered = move |yes| decided(yes, turn, config, planned);
+    if !crate::mcp::confirm(&text, move || live(turn), answered) {
+        voice::show(NyxState::Error, "Onay gösterilemedi; durdurmadım.", true);
+    }
+}
+
+/// The sheet is gone, with a yes or not. No task goes on after a no, so its end is told here.
+fn decided(yes: bool, turn: u64, config: Config, planned: Planned) {
+    if !live(turn) {
+        return;
+    }
+    if !yes {
+        return voice::show(NyxState::Happy, "Onaylanmadı; durdurmadım.", true);
+    }
+    spawn(move || {
+        let said = stop(&config, planned);
+        // What was done is told even if something else was said meanwhile.
+        tell_user(TURN.load(Ordering::SeqCst), said);
     });
 }
 
@@ -662,10 +767,12 @@ fn stop(config: &Config, mut planned: Planned) -> Result<String, String> {
             "{name} (PID {pid}) artık o süreç değil; durdurmadım."
         ));
     }
+    // shortcut: `kill` takes no start time, so the number could pass to another process between here
+    // and its own look; hand it the start time once it takes one.
     planned.args.push(planned.yes);
     match exec(config, &planned.args)? {
-        (true, _) => Ok(format!("{name} (PID {pid}) durduruldu.")),
-        (false, said) => Err(format!("Lychnos durduramadı: {}", tell(&said))),
+        (Some(0), _) => Ok(format!("{name} (PID {pid}) durduruldu.")),
+        (_, said) => Err(format!("Lychnos durduramadı: {}", tell(&said))),
     }
 }
 
@@ -791,6 +898,8 @@ mod tests {
             ("3000 portundaki süreci durdur", Wish::Stop(Port(3000))),
             ("3000 portunu kullanan süreci kapat", Wish::Stop(Port(3000))),
             ("node sürecini durdur", Wish::Stop(Name("node".into()))),
+            ("node.exe sürecini durdur", Wish::Stop(Name("node".into()))),
+            ("node adlı süreci kapat", Wish::Stop(Name("node".into()))),
         ] {
             assert_eq!(parse(said), Some(wish), "{said}");
         }
@@ -903,12 +1012,17 @@ mod tests {
 
     #[test]
     fn the_sheet_shows_exactly_which_process() {
-        let text = sheet_text(&target(4321, 5), "Plan: kill 4321").unwrap();
-        for part in ["4321", "node.exe", r"C:\node\node.exe", "Plan: kill 4321"] {
+        let plan = ["4321 node.exe [site (main)]".to_owned()];
+        let text = sheet_text(&target(4321, 5), &plan).unwrap();
+        for part in [
+            "PID 4321",
+            r"C:\node\node.exe",
+            "4321 node.exe [site (main)]",
+        ] {
             assert!(text.replace('\n', "").contains(part), "{part}: {text}");
         }
         assert!(
-            sheet_text(&target(4321, 5), &"satır\n".repeat(20)).is_none(),
+            sheet_text(&target(4321, 5), &vec!["1 a.exe".to_owned(); 20]).is_none(),
             "never half shown"
         );
     }
@@ -984,9 +1098,16 @@ mod tests {
             r"C:\Users\biri\{}\node.exe",
             r"cok-uzun-bir-klasor\".repeat(12)
         );
-        let text = sheet_text(&long, "Plan: kill 4321\nTree: 2 children\nMemory: 80 MB").unwrap();
+        let plan = plan_text("  4321 node.exe [site/@site/client (duzelt/uzun-bir-dal-adi)]\n");
+        let text = sheet_text(&long, &ending(&plan, 4321).unwrap()).unwrap();
         let joined = text.replace('\n', "");
-        for part in ["4321", r"C:\", "…", r"\node.exe", "Memory: 80 MB"] {
+        for part in [
+            "4321",
+            r"C:\",
+            "…",
+            r"\node.exe",
+            "(duzelt/uzun-bir-dal-adi)]",
+        ] {
             assert!(joined.contains(part), "{part}: {text}");
         }
     }
@@ -1000,6 +1121,105 @@ mod tests {
             "hangi portlar kullanımda",
             "node sürecini durdur",
             "çalışan süreçler neler",
+        ] {
+            assert!(wanted(said).is_some(), "{said}");
+        }
+    }
+
+    /// What the real `kill` writes without its flag, about `processes`.
+    fn plan_text(processes: &str) -> String {
+        format!(
+            "Will end:\n{processes}No terminal to ask on. Nothing was ended; pass --yes to confirm.\n"
+        )
+    }
+
+    #[test]
+    fn only_a_plan_of_the_known_shape_is_shown_and_all_it_ends_is_counted() {
+        let plan = plan_text("  4321 node.exe [site (main)]\r\n  77 esbuild.exe\r\n");
+        let both = ending(&plan, 4321).unwrap();
+        assert_eq!(both, ["4321 node.exe [site (main)]", "77 esbuild.exe"]);
+        let text = sheet_text(&target(4321, 5), &both).unwrap();
+        assert!(text.contains("Toplam 2 süreç") && text.contains("77 esbuild.exe"));
+        for unknown in [
+            "",
+            "No process with pid 4321.\n",
+            "Will end:\n  4321 node.exe\n",
+            &plan_text(""),
+            &plan_text("  99 other.exe\n"),
+            &plan_text("  4321 node.exe\nand 3 others\n"),
+            &plan_text("  4321 node.exe\n  others\n"),
+        ] {
+            assert_eq!(ending(unknown, 4321), None, "{unknown}");
+        }
+    }
+
+    #[test]
+    fn a_sheet_without_a_yes_ends_in_a_line_that_leaves_by_itself() {
+        let planned = || Planned {
+            found: target(4321, 5),
+            args: Vec::new(),
+            yes: String::new(),
+            sheet: "x".into(),
+        };
+        crate::voice::tests::reset();
+        let turn = TURN.load(Ordering::SeqCst);
+        // Without an island no sheet can show.
+        show_sheet(turn, Config::default(), planned());
+        let (state, line) = crate::voice::tests::standing().unwrap();
+        assert!(state == NyxState::Error && line.contains("gösterilemedi"));
+        // Other tests start sentences of their own, which end this turn.
+        let told = (0..100).any(|_| {
+            crate::voice::tests::reset();
+            let turn = TURN.load(Ordering::SeqCst);
+            decided(false, turn, Config::default(), planned());
+            crate::voice::tests::standing().is_some_and(|(_, line)| line.contains("durdurmadım"))
+        });
+        assert!(told);
+        crate::voice::tests::reset();
+        decided(false, u64::MAX, Config::default(), planned());
+        assert_eq!(crate::voice::tests::standing(), None, "a newer sentence's");
+    }
+
+    #[test]
+    fn the_rows_the_server_left_out_are_counted_too() {
+        let row = |n: usize| format!("udp {n} | program.exe pid {n} | 127.0.0.1");
+        let mut lines = vec!["53 open ports, those of projects first".to_owned()];
+        lines.extend((0..15).map(row));
+        lines.push("38 more; use query or limit".to_owned());
+        let text = tell(&lines.join("\n"));
+        assert!(text.ends_with("… ve 48 satır daha."), "{text}");
+        assert!(text.contains(&row(4)) && !text.contains(&row(5)), "{text}");
+    }
+
+    #[test]
+    fn the_overview_reaches_the_busiest_processes_whole() {
+        let root = r"C:\kod\uzun-bir-klasor\site";
+        let project = format!("site (main) | CPU 3.1 % | 3.5 GB | 6 processes | {root}");
+        let process = "derleyici.exe pid 19812 | CPU 3.1 % | 3.4 GB | site (duzelt/bir-dal)";
+        let head = "279 processes, CPU 8.7 %, memory 13.9 GB of 31.7 GB\n\
+            3 projects, 80 open ports, 0 suspected orphans";
+        let text = overview(&format!(
+            "{head}\nBusiest projects:\n{project}\n{project}\n{project}\n\
+            Busiest processes:\n{process}\n{process}\n{process}\n{process}\n{process}"
+        ));
+        assert_eq!(
+            text,
+            format!(
+                "{head}\nBusiest processes:\n{process}\n{process}\n{process}\n… ve 2 satır daha."
+            )
+        );
+        assert!(text.chars().count() <= MAX_TOLD);
+    }
+
+    #[test]
+    fn a_process_that_is_no_program_is_left_to_the_rest() {
+        for said in ["yükleme sürecini durdur", "boşanma sürecini durdur"] {
+            assert!(wanted(said).is_none(), "{said}");
+        }
+        for said in [
+            "node sürecini durdur",
+            "yok.exe sürecini durdur",
+            "yok adlı süreci kapat",
         ] {
             assert!(wanted(said).is_some(), "{said}");
         }

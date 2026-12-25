@@ -4612,6 +4612,11 @@ pub(crate) mod tests {
         with(|s| *s = Speech::default());
     }
 
+    /// The timed line in the pill, which leaves it by itself.
+    pub(crate) fn standing() -> Option<(NyxState, String)> {
+        with(|s| s.standing.clone())
+    }
+
     pub(super) fn said(text: &str) -> Event {
         Event::Utterance {
             text: text.into(),

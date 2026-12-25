@@ -19,5 +19,5 @@ mod text;
 
 pub use config::{Entry, MAX_SERVERS, Secrets, Slot, check};
 pub use direct::ask;
-pub use link::Limits;
+pub use link::{Limits, environment};
 pub use server::{Ask, Listed, MAX_TOOLS, Round, Server, Use};
