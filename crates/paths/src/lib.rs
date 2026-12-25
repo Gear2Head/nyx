@@ -55,7 +55,7 @@ pub fn check_root(text: &str) -> Result<PathBuf, String> {
 
 /// The chosen folder `root` by its plain path, refused once a link took its place and leads
 /// somewhere the user did not choose.
-pub(crate) fn unmoved(root: &Path) -> Result<PathBuf, String> {
+pub fn unmoved(root: &Path) -> Result<PathBuf, String> {
     use nyx_kubra::root::inside;
     let real = check_root(&root.to_string_lossy())?;
     if inside(&real, root) && inside(root, &real) {

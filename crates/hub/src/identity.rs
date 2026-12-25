@@ -1234,6 +1234,9 @@ pub(crate) mod tests {
         gate::ran();
         assert!(!admits("sınav modunu kapat", false));
         assert_eq!(gate::ran(), []);
+        gate::held();
+        assert!(!admits("nerede kalmıştım", false));
+        assert!(gate::held().is_empty(), "the work is the owner's");
         assert!(!admits("modu kapat", false));
         assert_eq!(gate::ran().len(), 1, "the light's mode is anybody's");
     }

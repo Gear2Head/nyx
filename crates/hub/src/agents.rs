@@ -156,6 +156,12 @@ pub fn stop() {
     }
 }
 
+/// The open agent sessions, the newest heard of last.
+pub(crate) fn sessions() -> Vec<sessions::Session> {
+    let sessions = SESSIONS.lock().unwrap_or_else(PoisonError::into_inner);
+    sessions.list.clone()
+}
+
 /// The "Ajanlar" window.
 pub fn show() {
     if let Err(e) = nyx_bridge::window::show(&SESSIONS) {

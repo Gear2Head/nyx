@@ -28,7 +28,7 @@ use crate::{
     agenda, cloud,
     command::{self, Action, Outcome, Wireless},
     commands_log::{self, Tier},
-    document, gate, guess, island, journal, memory, paths, selected,
+    document, gate, guess, island, journal, memory, paths, resume, selected,
     settings::HubPrefs,
     site,
     talk::{self, Said},
@@ -1791,6 +1791,7 @@ pub(crate) fn errands(text: &str) -> bool {
         || crate::loud::asked(text)
         || selected::asked(text)
         || crate::exam::asked(text)
+        || resume::asked(text)
 }
 
 /// Does what [`errands`] knows, but for a selected text, which [`look`] takes. Neither the sentence
@@ -1805,6 +1806,10 @@ fn errand(text: &str) -> bool {
         }
         return true;
     }
+    if let Some(ask) = resume::ask(text) {
+        stand(ask);
+        return true;
+    }
     let Some(answer) = crate::twins::heard(text).or_else(|| crate::saves::heard(text)) else {
         return false;
     };
@@ -1814,6 +1819,13 @@ fn errand(text: &str) -> bool {
         Err(why) => show(NyxState::Error, &why, true),
     }
     true
+}
+
+/// Has a thread tell where the project of `ask` stands.
+fn stand(ask: resume::Ask) {
+    outdate();
+    let ticket = with(|s| s.ticket);
+    shown(command::later(ticket, move || resume::run(&ask, ticket)));
 }
 
 /// [`take`] for a sentence that asks for no translation and no file's text.
@@ -3759,7 +3771,10 @@ fn follow_up(text: &str) {
         return render(text, text.to_owned(), to);
     }
     // A TV may have said it into the open question.
-    if (crate::extras::taken(text) || crate::loud::asked(text) || crate::exam::asked(text))
+    if (crate::extras::taken(text)
+        || crate::loud::asked(text)
+        || crate::exam::asked(text)
+        || resume::asked(text))
         && !with(|s| s.typed)
     {
         end_dialog();
@@ -3824,6 +3839,10 @@ fn follow_up(text: &str) {
             Some(paths::Wish::Picked(hit, paths::Then::Read { aloud })) => {
                 end_dialog();
                 read(document::Ask::picked(hit, aloud), text);
+            }
+            Some(paths::Wish::Picked(hit, paths::Then::Resume)) => {
+                end_dialog();
+                stand(resume::Ask::picked(&hit));
             }
             Some(wish) => {
                 end_dialog();
@@ -4206,6 +4225,13 @@ pub fn finish(ticket: u64, result: Result<String, String>) {
         && let Some(choice) = paths::choice(ticket)
     {
         return ask_choice(choice);
+    }
+    // Only the short of it is said; nothing of it is kept or handed to a model.
+    if let Some(aloud) = resume::aloud(ticket)
+        && let Ok(line) = &result
+        && with(|s| s.ticket) == ticket
+    {
+        return small::show_more(NyxState::Happy, line, &aloud);
     }
     ended(ticket, result);
 }
@@ -7266,7 +7292,76 @@ pub(crate) mod tests {
         "oyun kayıtlarımı yedekle",
         "kayıtları geri yükle",
         "sınav modu",
+        "nerede kalmıştım",
+        "lutheus'ta nerede kalmıştım",
     ];
+
+    #[cfg(feature = "fake-light")]
+    #[test]
+    fn where_the_work_stands_is_shown_whole_and_said_short() {
+        talking("Olmaz.");
+        with_cloud();
+        crate::speech::tests::mute(false);
+        gate::held();
+        respond("Nerede kalmıştım?", Trigger::Wake);
+        assert_eq!(gate::held(), ["command"], "on a thread");
+        let ticket = with(|s| s.ticket);
+        crate::resume::tests::answer(ticket, "nyx, ana dalında.");
+        finish(ticket, Ok("nyx · ana\nSon: gizli iş".into()));
+        assert_eq!(last_line(), "nyx · ana\nSon: gizli iş");
+        assert_eq!(small::said_last().as_deref(), Some("nyx, ana dalında."));
+        // Neither the talk nor the cloud hears of it.
+        assert_eq!(talk::tests::run_jobs(), 0);
+        assert!(cloud::sent().is_empty() && cloud::sent_turns().is_empty());
+        assert!(commands_log::recorded().is_empty());
+        assert!(with(|s| s.dialog.is_none()), "no listen follows");
+        // An answer that came too late is not shown over a newer one.
+        respond("Nerede kalmıştım?", Trigger::Wake);
+        let late = with(|s| s.ticket);
+        respond("saat kaç", Trigger::Wake);
+        let line = last_line();
+        crate::resume::tests::answer(late, "eski");
+        finish(late, Ok("eski".into()));
+        assert_eq!(last_line(), line);
+        crate::speech::end();
+        gate::ran();
+        reset();
+    }
+
+    #[test]
+    fn a_project_is_picked_from_those_asked_about_and_nothing_else() {
+        reset();
+        let ask = || {
+            respond("Lantern'de nerede kalmıştım?", Trigger::Wake);
+            let ticket = with(|s| s.ticket);
+            let hit = |rel: &str| nyx_paths::Hit {
+                root: r"C:\Projects".into(),
+                rel: rel.into(),
+            };
+            let hits = vec![hit("lantern-core"), hit("lantern-web")];
+            let question = paths::ask(ticket, paths::Choice::resuming(hits));
+            finish(ticket, Err(question));
+            assert_eq!(
+                last_line(),
+                r"Hangisi: «Projects\lantern-core», «Projects\lantern-web»?"
+            );
+            listening();
+            gate::held();
+        };
+        ask();
+        follow_up("İkincisi.");
+        assert_eq!(gate::held(), ["command"]);
+        assert!(with(|s| s.dialog.is_none() && s.choice.is_none()));
+        ask();
+        follow_up("Hayır.");
+        assert!(gate::held().is_empty() && with(|s| s.dialog.is_none()));
+        // The question itself needs her name there, as a TV may ask it.
+        ask();
+        follow_up("Nyx'te nerede kalmıştım?");
+        assert_eq!(last_line(), NEEDS_NAME);
+        assert!(gate::held().is_empty());
+        reset();
+    }
 
     #[test]
     fn the_exam_takes_no_answer_said_into_an_open_question_without_her_name() {
@@ -8552,6 +8647,7 @@ pub(crate) mod tests {
             "hatırla: kapı kodu mavi",
             "Discord'u kıs.",
             "sınav modu",
+            "Nerede kalmıştım?",
         ] {
             ask();
             follow_up(text);
