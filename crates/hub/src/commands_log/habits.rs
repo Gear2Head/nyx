@@ -1,7 +1,7 @@
 //! Finds commands the user often says together ("ışığı kapat", then "müziği durdur") in the
 //! command log, to suggest one routine for them. It only counts what the opt-in log on this
 //! computer holds: no model, nothing sent, nothing kept or suggested while the log is off. A declined
-//! suggestion is a line of the same log, so it is forgotten when the log is cleared or its older
+//! suggestion, or one she asked about, is a line of the same log, so it is forgotten when the log is cleared or its older
 //! half, with the commands it came from, is dropped.
 
 use std::collections::HashSet;
@@ -14,6 +14,8 @@ use crate::{
 
 /// Commands said within this many seconds of each other are said together.
 const TOGETHER: u64 = 2 * 60;
+/// She asks about a habit at most once in this many seconds.
+const ASK_EVERY: u64 = 24 * 60 * 60;
 /// Times nearer than this many seconds are one time: trying something out over and over is no habit.
 const APART: u64 = 60 * 60;
 /// Seen together this often at least before a routine is suggested.
@@ -29,7 +31,7 @@ const MAX_WORDINGS: usize = 3;
 /// The most wordings no routine takes that are tried in all, so the UI thread never works on them
 /// for long.
 const MAX_REFUSED: usize = 200;
-/// The most declined suggestions remembered, the newest ones.
+/// The most suggestions remembered as declined, and as asked about, the newest ones.
 const MAX_DECLINED: usize = 256;
 
 /// One command that ran.
@@ -48,6 +50,8 @@ pub struct Past {
     said: Vec<Said>,
     /// The actions of each declined suggestion.
     declined: Vec<Vec<String>>,
+    /// The actions of each suggestion she asked about aloud, and when.
+    asked: Vec<(u64, Vec<String>)>,
 }
 
 /// A routine worth offering.
@@ -59,6 +63,21 @@ pub struct Suggestion {
     /// How many times they were said together.
     pub times: u32,
     does: Vec<String>,
+}
+
+impl Suggestion {
+    /// The commands as [`routines::add`] takes them.
+    pub fn list(&self) -> String {
+        self.commands.join(", ")
+    }
+
+    /// Whether `just`, what commands did and when, holds all of it within [`TOGETHER`] of `now`.
+    pub fn just_said(&self, just: &[(u64, String)], now: u64) -> bool {
+        self.does.iter().all(|does| {
+            just.iter()
+                .any(|(time, did)| did == does && now.saturating_sub(*time) <= TOGETHER)
+        })
+    }
 }
 
 /// Reads the log in `dir` for [`suggest`]; not for the UI thread. What ran no command, holds
@@ -77,7 +96,11 @@ pub fn read(dir: &Path, now: u64) -> io::Result<Past> {
         for line in String::from_utf8_lossy(&bytes).lines().rev() {
             let Some(entry) = entry(line) else {
                 if past.declined.len() < MAX_DECLINED {
-                    past.declined.extend(declined(line));
+                    past.declined
+                        .extend(marked(line, DECLINED).map(|(_, does)| does));
+                }
+                if past.asked.len() < MAX_DECLINED {
+                    past.asked.extend(marked(line, ASKED));
                 }
                 continue;
             };
@@ -115,25 +138,27 @@ fn said(entry: Entry, now: u64) -> Option<Said> {
     })
 }
 
-/// The actions of a line [`decline`] wrote.
-fn declined(line: &str) -> Option<Vec<String>> {
+const DECLINED: &str = "declined";
+const ASKED: &str = "asked";
+
+/// The time and the actions of a line [`mark`] wrote as `what`.
+fn marked(line: &str, what: &str) -> Option<(u64, Vec<String>)> {
     let value: serde_json::Value = serde_json::from_str(line).ok()?;
-    let all: Vec<String> = value["declined"]
+    let all: Vec<String> = value[what]
         .as_array()?
         .iter()
         .filter_map(|does| does.as_str().map(str::to_owned))
         .collect();
-    (2..=MAX_ACTIONS).contains(&all.len()).then_some(all)
+    let time = value["time"].as_u64().unwrap_or_default();
+    (2..=MAX_ACTIONS)
+        .contains(&all.len())
+        .then_some((time, all))
 }
 
-/// The user does not want `suggestion`: neither it nor one with more or fewer of the same commands
-/// comes again, from `past` or from the log as long as it holds this.
-pub fn decline(past: &mut Past, suggestion: &Suggestion) {
-    past.declined.push(suggestion.does.clone());
-    if past.declined.len() > MAX_DECLINED {
-        past.declined.remove(0);
-    }
-    let line = declined_line(on(), suggestion, now());
+/// Writes that `suggestion` was `what`. It has no `text`, so the Asistan page and its corrections
+/// pass over it.
+fn mark(suggestion: &Suggestion, what: &str, time: u64) {
+    let line = on().then(|| mark_line(suggestion, what, time));
     #[cfg(test)]
     WRITTEN.with_borrow_mut(|lines| lines.extend(line.clone()));
     if let Some(line) = line {
@@ -141,9 +166,44 @@ pub fn decline(past: &mut Past, suggestion: &Suggestion) {
     }
 }
 
-/// It has no `text`, so the Asistan page and its corrections pass over it.
-fn declined_line(on: bool, suggestion: &Suggestion, time: u64) -> Option<String> {
-    on.then(|| serde_json::json!({"time": time, "declined": suggestion.does}).to_string())
+fn mark_line(suggestion: &Suggestion, what: &str, time: u64) -> String {
+    serde_json::json!({"time": time, what: suggestion.does}).to_string()
+}
+
+/// Keeps `one` as the newest of `all`.
+fn push<T>(all: &mut Vec<T>, one: T) {
+    all.push(one);
+    if all.len() > MAX_DECLINED {
+        all.remove(0);
+    }
+}
+
+/// The user does not want `suggestion`: neither it nor one with more or fewer of the same commands
+/// comes again, from `past` or from the log as long as it holds this.
+pub fn decline(past: &mut Past, suggestion: &Suggestion) {
+    push(&mut past.declined, suggestion.does.clone());
+    mark(suggestion, DECLINED, now());
+}
+
+/// She asks about `suggestion` aloud at `now`.
+pub fn asked(past: &mut Past, suggestion: &Suggestion, now: u64) {
+    push(&mut past.asked, (now, suggestion.does.clone()));
+    mark(suggestion, ASKED, now);
+}
+
+/// The routine to ask about aloud at `now`: never twice about the same commands, or more or fewer
+/// of them, and none within [`ASK_EVERY`] of the last.
+pub fn to_ask(past: &mut Past, now: u64) -> Option<Suggestion> {
+    let recent = |time: u64| time <= now && now - time < ASK_EVERY;
+    if past.asked.iter().any(|(time, _)| recent(*time)) {
+        return None;
+    }
+    let declined = past.declined.len();
+    let asked = past.asked.iter().map(|(_, does)| does.clone());
+    past.declined.extend(asked);
+    let found = suggest(past);
+    past.declined.truncate(declined);
+    found
 }
 
 /// The one routine most worth offering, or `None`. Every command in it is one [`routines::add`]
@@ -447,7 +507,7 @@ fn undoes(a: &Action, b: &Action) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::voice::routines::tests::fresh;
 
@@ -772,12 +832,12 @@ mod tests {
         }
         let (commands, _) = log.found().expect("another pair");
         assert_eq!(commands.len(), 2, "{commands:?}");
-        log.write(&declined_line(true, &log.suggest().expect("one"), NOW).expect("on"));
+        log.write(&mark_line(&log.suggest().expect("one"), DECLINED, NOW));
         let entries = recent(&log.0, 100).expect("read");
         assert_eq!(entries.len(), 18, "the page does not show it");
         // It stays with the older half of the log.
         let log = Log::new("rotated");
-        log.write(&declined_line(true, &no, NOW).expect("on"));
+        log.write(&mark_line(&no, DECLINED, NOW));
         fs::rename(log.0.join(FILE), log.0.join(OLD)).expect("rotate");
         log.daily(6, &["ışığı kapat", "müziği durdur"]);
         assert_eq!(log.found(), None);
@@ -818,6 +878,62 @@ mod tests {
         fresh(&all);
         assert_eq!(suggest(&past), None);
         fresh(&[]);
+    }
+
+    /// What the log says once `texts` were said together on each of the last five days.
+    pub(crate) fn past(texts: &[&str]) -> Past {
+        // Tests on other threads read theirs at the same time.
+        let log = Log::new(&format!("past-{:?}", std::thread::current().id()));
+        log.daily(5, texts);
+        read(&log.0, NOW).expect("read")
+    }
+
+    #[test]
+    fn she_asks_once_about_a_habit_and_once_a_day() {
+        let log = Log::new("asked");
+        log.daily(6, &["ışığı kapat", "müziği durdur"]);
+        let mut past = read(&log.0, NOW).expect("read");
+        let one = to_ask(&mut past, NOW).expect("a habit");
+        asked(&mut past, &one, NOW);
+        assert_eq!(to_ask(&mut past, NOW + 90 * DAY), None, "never twice");
+        assert_eq!(suggest(&past), Some(one.clone()), "the card still has it");
+        assert!(past.declined.is_empty());
+        // The log keeps it, and the page and the counting pass over the line.
+        log.write(&mark_line(&one, ASKED, NOW));
+        let mut again = read(&log.0, NOW).expect("read");
+        assert_eq!((again.said.len(), again.asked.len()), (12, 1));
+        assert_eq!(to_ask(&mut again, NOW + 90 * DAY), None);
+        let rows = recent(&log.0, 50).expect("read");
+        assert!(!rows.iter().any(|e| e.text.is_empty()));
+    }
+
+    #[test]
+    fn one_left_unanswered_does_not_keep_her_from_asking_about_the_next() {
+        let log = Log::new("next");
+        for day in (1..=5).rev() {
+            log.say(day * DAY, "ışığı kapat");
+            log.say(day * DAY - 10, "müziği durdur");
+            log.say(day * DAY - 6 * 3600, "saat kaç");
+            log.say(day * DAY - 6 * 3600 - 10, "sesi aç");
+        }
+        let mut past = read(&log.0, NOW).expect("read");
+        let first = to_ask(&mut past, NOW).expect("a habit");
+        asked(&mut past, &first, NOW);
+        assert_eq!(to_ask(&mut past, NOW + DAY - 1), None);
+        let next = to_ask(&mut past, NOW + DAY).expect("the other");
+        assert!(!within(&first.does, &next.does));
+        assert_eq!(suggest(&past), Some(first));
+    }
+
+    #[test]
+    fn a_habit_ends_with_the_last_of_its_commands() {
+        let log = Log::new("ends");
+        log.daily(5, &["ışığı kapat", "müziği durdur"]);
+        let one = log.suggest().expect("a habit");
+        let does = |n: usize, ago: u64| (NOW - ago, one.does[n].clone());
+        assert!(!one.just_said(&[does(0, 5)], NOW));
+        assert!(one.just_said(&[does(1, 60), does(0, 5)], NOW));
+        assert!(!one.just_said(&[does(0, TOGETHER + 1), does(1, 5)], NOW));
     }
 
     #[test]

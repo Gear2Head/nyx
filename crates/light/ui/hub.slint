@@ -201,6 +201,11 @@ export global Hub {
     // Answers whether the routine was added.
     callback add-routine(string, string) -> bool;
     callback remove-routine(string);
+    // Commands often said together that Nyx offers as a routine, empty without one, and how often.
+    in property <string> habit-commands;
+    in property <string> habit-note;
+    // The user does not want these commands as a routine.
+    callback decline-habit(string);
     // The user's own tools, the file that lists them, and why the last change was refused.
     in property <[ToolRow]> tools;
     in property <string> tools-file;
@@ -573,6 +578,36 @@ component AssistantPage inherits Page {
     }
     Title { text: "Rutinler"; }
     Note { text: "Kendi sözün, yazdığın komutları sırayla yapar. Yalnızca söz aynen söylenince çalışır. Komutları virgülle ya da \"ve\" ile ayır; en çok 6 komut."; }
+    if Hub.habit-commands != "": Rectangle {
+        // A phrase typed for other commands is not theirs.
+        property <string> shown: Hub.habit-commands;
+        changed shown => { habit-phrase.clear(); }
+        border-width: 1px;
+        border-color: Theme.line;
+        border-radius: Theme.radius;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            Body { text: "Öneri: \{Hub.habit-commands}"; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+            Note { text: "\{Hub.habit-note} Bir söz yaz, hepsini o yapsın."; accessible-role: text; accessible-label: self.text; }
+            HorizontalLayout {
+                spacing: 12px;
+                habit-phrase := Field { label: "Önerilen rutinin sözü"; placeholder: "çıkıyorum"; field-width: 160px; }
+                Btn {
+                    text: "Kur";
+                    label: "Önerilen rutini kur";
+                    primary: true;
+                    clicked => {
+                        if (Hub.add-routine(habit-phrase.draft, Hub.habit-commands)) {
+                            habit-phrase.clear();
+                        }
+                    }
+                }
+                Btn { text: "İstemiyorum"; label: "Bu rutini bir daha önerme"; clicked => { Hub.decline-habit(Hub.habit-commands); } }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+    }
     if Hub.routines.length == 0: Note { text: "Henüz rutin yok. Örneğin \"çıkıyorum\" deyince \"ışığı kapat, müziği durdur\"."; }
     VerticalLayout {
         spacing: 4px;

@@ -35,6 +35,7 @@ use crate::{
     timer, weather,
 };
 
+pub(crate) mod habit;
 pub(crate) mod routines;
 pub(crate) mod song;
 
@@ -326,6 +327,8 @@ struct Speech {
     choice: Option<paths::Choice>,
     /// The open question is about a reminder or the to-do list; answered here as well.
     agenda: Option<agenda::Question>,
+    /// The open question is about a routine she offers.
+    habit: Option<habit::Asked>,
     /// The open question asks what to translate into this language.
     translating: Option<nyx_talk::Language>,
     /// What "bunu çevir" points at: the latest answer to a question, or what was just translated.
@@ -2924,6 +2927,7 @@ fn end_dialog() {
     with(|s| {
         s.leave = None;
         s.agenda = None;
+        s.habit = None;
         s.translating = None;
         s.share = None;
     });
@@ -3136,6 +3140,7 @@ fn ask_here(question: &str, keep: impl FnOnce(&mut Speech)) {
         s.dialog = next_dialog(s.dialog.take(), "");
         s.choice = None;
         s.agenda = None;
+        s.habit = None;
         s.translating = None;
         if s.dialog.is_some() {
             keep(s);
@@ -3226,6 +3231,11 @@ fn no_answer() {
     if with(|s| !s.dialog.as_ref().is_some_and(|d| d.listening)) {
         return;
     }
+    drop_question();
+}
+
+/// Ends the open question and the listen for its answer.
+fn drop_question() {
     end_dialog();
     with(|s| {
         if let Some(voice) = &s.voice {
@@ -3305,6 +3315,9 @@ fn follow_up(text: &str) {
         with(|s| s.choice = None);
         island::said(text);
         return shown(outcome);
+    }
+    if let Some(asked) = with(|s| s.habit.take()) {
+        return habit::answer(asked, text);
     }
     // Neither is what a reminder still needed; a command instead of it is a new sentence.
     if let Some(question) = with(|s| s.agenda.take()) {

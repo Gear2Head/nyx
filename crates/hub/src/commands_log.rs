@@ -15,8 +15,6 @@ use std::{
 
 use crate::command::Action;
 
-// Nothing asks for a suggestion yet: when and how Nyx offers one is still to be decided.
-#[cfg_attr(not(test), expect(dead_code, reason = "not offered anywhere yet"))]
 pub mod habits;
 
 /// Past this the file becomes `commands.1.jsonl`, replacing the one before.
@@ -89,6 +87,8 @@ enum Job {
     Learn,
     /// Reads the newest commands in order with the writes, so a clear or a new line is seen.
     Read,
+    /// Reads the habits for the look with this number.
+    Habits(u64),
 }
 
 /// One logged command, as the Asistan page shows it.
@@ -173,6 +173,7 @@ pub fn set_on(on: bool) {
     if !on {
         LEARNED.take();
         HISTORY.take();
+        crate::voice::habit::forget();
     }
 }
 
@@ -181,6 +182,11 @@ pub fn learn() {
     if on() {
         send(Job::Learn);
     }
+}
+
+/// Reads what [`crate::voice::habit`] offers a routine for off the UI thread.
+pub fn look_for_habits(look: u64) {
+    send(Job::Habits(look));
 }
 
 /// The corrections were read, or are gone after a clear.
@@ -271,6 +277,9 @@ pub fn record(text: &str, tier: Tier, actions: &[Action]) {
     // A talk's answer or a translation is logged with no action and ran nothing.
     if ran_a_command(tier.name()) && !actions.is_empty() {
         remember(text);
+        if let [action] = actions {
+            crate::voice::habit::said(action, now());
+        }
     }
     let line = line(on(), false, text, tier, actions, now());
     #[cfg(test)]
@@ -299,6 +308,7 @@ fn fault_line(on: bool, tier: Tier, why: &str, time: u64) -> Option<String> {
 pub fn clear() {
     LEARNED.take();
     HISTORY.take();
+    crate::voice::habit::forget();
     send(Job::Clear);
 }
 
@@ -404,6 +414,11 @@ fn send(job: Job) -> bool {
                                 keep_history(past);
                             });
                             Ok(())
+                        }),
+                        Job::Habits(look) => habits::read(&dir, now()).map(|past| {
+                            let _ = slint::invoke_from_event_loop(move || {
+                                crate::voice::habit::looked(look, past);
+                            });
                         }),
                         Job::Fix { time, text, fixed } => {
                             // Shown on the log page itself, not as a disk failure elsewhere.

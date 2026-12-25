@@ -479,6 +479,10 @@ fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
             Vec::new()
         };
         h.set_routines(ModelRc::new(VecModel::from(routines)));
+        if full {
+            h.set_habit_commands("ışığı kapat, müziği durdur, spotify'ı kapat".into());
+            h.set_habit_note("Son 30 günde 7 kez birlikte söyledin.".into());
+        }
         h.set_routines_note(
             if full {
                 "«çıkıyorum» için bir rutin zaten var."
