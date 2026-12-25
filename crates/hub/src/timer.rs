@@ -499,6 +499,8 @@ fn file() -> io::Result<PathBuf> {
 
 #[cfg(test)]
 use tests::file;
+#[cfg(test)]
+pub(crate) use tests::keep_at;
 
 /// "1 saat 30 dakika", "20 saniye".
 fn spoken(after: Duration) -> String {
@@ -623,6 +625,11 @@ mod tests {
         /// The file of the running test; without one nothing can be kept, and no test ever meets
         /// the user's own.
         static FILE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    }
+
+    /// Keeps the running test's timers at `path`.
+    pub(crate) fn keep_at(path: PathBuf) {
+        FILE.set(Some(path));
     }
 
     pub(super) fn file() -> io::Result<PathBuf> {
