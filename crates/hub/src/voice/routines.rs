@@ -252,6 +252,7 @@ fn refused(action: &Action) -> Option<&'static str> {
         Action::Path(_) => Some(NO_FILES),
         Action::Stop => Some("durdurma sözü rutinde çalışmaz."),
         Action::Later(_, action) => refused(action),
+        Action::App(apps) if apps.len() > 1 => Some("birden çok program uyuyor, adını tam yaz."),
         Action::Power(_)
         | Action::Color(_)
         | Action::Brightness(_)
@@ -266,6 +267,7 @@ fn refused(action: &Action) -> Option<&'static str> {
         | Action::Volume(_)
         | Action::SetVolume(_)
         | Action::Open(_)
+        | Action::App(_)
         | Action::Site(_)
         | Action::Search(..)
         | Action::Playlist(_)
@@ -508,6 +510,20 @@ pub(super) mod tests {
             assert_eq!(add(&mut routines, phrase, commands), Ok(()), "{phrase}");
         }
         assert_eq!(routines[1].phrase, "uyuyorum", "heard without her name");
+    }
+
+    #[test]
+    fn a_routine_opens_an_installed_program_by_its_whole_name() {
+        fresh(&[("oyun zamanı", "ışığı kapat, Rocket League'i aç")]);
+        let apps = crate::apps::install(&["Rocket League", "Blender 4.2", "Blender 3.6"]);
+        let mut routines = Vec::new();
+        let commands = "ışığı kapat, Rocket League'i aç";
+        assert_eq!(add(&mut routines, "maç başlıyor", commands), Ok(()));
+        let why = refusal("çizim yapacağım", "Blender'ı aç");
+        assert!(why.contains("birden çok program"), "{why}");
+        assert!(run("oyun zamanı"));
+        let game = Action::App(vec![apps[0].clone()]);
+        assert_eq!(gate::ran(), [Action::Power(false), game]);
     }
 
     #[test]

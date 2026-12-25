@@ -54,6 +54,8 @@ pub enum Action {
     /// To this percent.
     SetVolume(u8),
     Open(Target),
+    /// An installed program by its name, or the few it may be; see [`crate::apps`].
+    App(Vec<nyx_apps::App>),
     /// A checked `http(s)` URL from [`crate::site`].
     Site(String),
     Search(Site, String),
@@ -317,7 +319,11 @@ fn start(action: Action, reply: String, ticket: u64) -> Outcome {
     // Synthetic input never goes to a full-screen game.
     let nudge = matches!(
         action,
-        Action::Open(_) | Action::Site(_) | Action::Search(..) | Action::Playlist(_)
+        Action::Open(_)
+            | Action::App(_)
+            | Action::Site(_)
+            | Action::Search(..)
+            | Action::Playlist(_)
     ) && !island::covered_now();
     match action {
         Action::Power(on) => done(light(|app| {
@@ -405,6 +411,9 @@ fn start(action: Action, reply: String, ticket: u64) -> Outcome {
             shell_open(target.open, nudge)
                 .map(|()| reply)
                 .map_err(|why| format!("Açılamadı: {why}"))
+        }),
+        Action::App(apps) => later(ticket, move || {
+            crate::apps::run(apps, ticket, |target| shell_open(target, nudge))
         }),
         Action::Site(url) => later(ticket, move || {
             shell_open(&url, nudge)

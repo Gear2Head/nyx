@@ -233,6 +233,105 @@ impl Heard {
     }
 }
 
+/// A name or what was heard for one, as sounds, to tell how far they are apart.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Voiced(Vec<Vec<char>>);
+
+impl Voiced {
+    /// What speech to text wrote.
+    pub fn heard(text: &str) -> Self {
+        Self(vec![sounds(text)])
+    }
+
+    /// A name, which a Turkish speller may write as it stands or as English says it ("rokit lig").
+    pub fn name(text: &str) -> Self {
+        let written = sounds(text);
+        let folded = text::fold(text);
+        let spoken: String = folded.split(' ').map(spoken).collect();
+        let spoken = sounds(&spoken);
+        if spoken == written {
+            Self(vec![written])
+        } else {
+            Self(vec![written, spoken])
+        }
+    }
+
+    /// The sounds of it as it is written.
+    pub fn len(&self) -> usize {
+        self.0.first().map_or(0, Vec::len)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// How far `heard` is from this name, a sound of the name; `None` when it is much too short or
+    /// long for it, which costs no comparison.
+    pub fn far(&self, heard: &Self) -> Option<f32> {
+        let heard = heard.0.first()?;
+        self.0
+            .iter()
+            .filter(|name| !name.is_empty() && name.len().abs_diff(heard.len()) * 3 <= name.len())
+            .filter_map(|name| Some(costs(name, heard, false).last()? / name.len() as f32))
+            .min_by(f32::total_cmp)
+    }
+}
+
+/// A folded English word as a Turkish speller writes it by ear, by its commonest spellings:
+/// "league" is "lig" and "strike" "strayk". Another word only gets a form nobody says.
+fn spoken(word: &str) -> String {
+    let mut s = word.to_owned();
+    for (end, by) in [("gue", "g"), ("que", "k")] {
+        if let Some(stem) = s.strip_suffix(end) {
+            s = format!("{stem}{by}");
+        }
+    }
+    s = s.replace("igh", "ay");
+    // "game", "strike", "code": the last "e" is silent and tells how the vowel before it sounds.
+    if let [
+        start @ ..,
+        vowel @ (b'a' | b'i' | b'o' | b'u'),
+        consonant,
+        b'e',
+    ] = s.as_bytes()
+        && !start.is_empty()
+        && consonant.is_ascii_alphabetic()
+        && !b"aeiouwy".contains(consonant)
+    {
+        let long = match vowel {
+            b'a' => "ey",
+            b'i' => "ay",
+            b'o' => "o",
+            _ => "u",
+        };
+        s = format!(
+            "{}{long}{}",
+            &s[..s.len() - 3],
+            &s[s.len() - 2..s.len() - 1]
+        );
+    }
+    for (from, to) in [
+        ("ee", "i"),
+        ("ea", "i"),
+        ("oo", "u"),
+        ("ou", "au"),
+        ("ai", "ey"),
+        ("qu", "kv"),
+        ("th", "t"),
+        ("wh", "v"),
+        ("ce", "se"),
+        ("ci", "si"),
+        ("cy", "say"),
+        ("ch", "ç"),
+        ("c", "k"),
+        // Last, as a Turkish "c" is the sound of an English "j".
+        ("j", "c"),
+    ] {
+        s = s.replace(from, to);
+    }
+    s
+}
+
 /// What is left of a stretch after the name: a case ending and a run-on "aç"; `None` for more.
 fn ending(rest: &[char]) -> Option<(&'static str, bool)> {
     let rest: String = rest.iter().collect();
@@ -363,4 +462,41 @@ pub fn repairs(input: &str, names: &[String], known: impl Fn(&str) -> bool) -> V
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_near_what_a_turkish_speller_hears() {
+        let far = |heard: &str, name: &str| {
+            let far = Voiced::name(name).far(&Voiced::heard(heard));
+            far.unwrap_or(f32::INFINITY)
+        };
+        for (heard, name) in [
+            ("rocket league", "Rocket League"),
+            ("rokit lig", "Rocket League"),
+            ("roket league", "Rocket League"),
+            ("blendır", "Blender"),
+            ("fortnayt", "Fortnite"),
+            ("kauntır strayk", "Counter-Strike"),
+            ("dip rok galaktik", "Deep Rock Galactic"),
+            ("eldın ring", "ELDEN RING"),
+            ("saybır pank", "Cyberpunk"),
+        ] {
+            assert!(far(heard, name) <= 0.15, "{heard}: {}", far(heard, name));
+        }
+        for (heard, name) in [
+            ("kitap", "Blender"),
+            ("perde", "Blender"),
+            ("bilgisayar", "Cyberpunk"),
+            ("roket", "Rocket League"),
+            ("rocket league side swipe", "Rocket League"),
+            ("", "Blender"),
+            ("blender", ""),
+        ] {
+            assert!(far(heard, name) > 0.25, "{heard}: {}", far(heard, name));
+        }
+    }
 }

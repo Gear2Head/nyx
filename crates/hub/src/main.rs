@@ -4,6 +4,7 @@
 #![windows_subsystem = "windows"]
 
 mod agenda;
+mod apps;
 mod bar;
 mod calc;
 mod check;
@@ -111,6 +112,7 @@ fn run(options: &Options) -> Result<(), String> {
     agenda::start(&prefs);
     mcp::start(&prefs);
     voice::start(prefs.clone());
+    apps::look();
     // Last, as it may have something to tell.
     saves::start(&prefs);
     timer::restore(commands_log::now());

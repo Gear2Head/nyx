@@ -14,6 +14,7 @@ lantern-core = { version = "0.1.0", path = "../core" }
 lantern-game = { version = "0.1.0", path = "../game" }
 nyx-calc = { version = "0.1.0", path = "../calc" }
 nyx-clip = { version = "0.1.0", path = "../clip" }
+nyx-apps = { version = "0.1.0", path = "../apps" }
 nyx-agenda = { version = "0.1.0", path = "../agenda" }
 nyx-agent = { version = "0.1.0", path = "../agent" }
 nyx-http = { version = "0.1.0", path = "../http" }
