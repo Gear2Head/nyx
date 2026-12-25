@@ -386,14 +386,6 @@ impl App {
         }
     }
 
-    /// Ends the wire test and the strip questions, whose colours nothing out of sight explains.
-    fn end_checks(&self) {
-        if self.draft.borrow_mut().wire_test.take().is_some() {
-            self.with_game(|g| g.hold(None));
-        }
-        self.end_tuning();
-    }
-
     /// Frees the light pages. The engine, the music and the games go on.
     pub fn detach(&self) {
         self.shown.set(false);
@@ -408,6 +400,14 @@ impl App {
             draft.notice.clear();
         }
         self.refresh();
+    }
+
+    /// Ends the wire test and the strip questions, whose colours nothing out of sight explains.
+    fn end_checks(&self) {
+        if self.draft.borrow_mut().wire_test.take().is_some() {
+            self.with_game(|g| g.hold(None));
+        }
+        self.end_tuning();
     }
 
     /// The light page in sight, if any.
