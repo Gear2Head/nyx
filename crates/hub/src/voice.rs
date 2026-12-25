@@ -3616,8 +3616,11 @@ fn follow_up(text: &str) {
         keep(Role::User, text);
         return render(text, text.to_owned(), to);
     }
-    // "uyarıları kapat" is no answer to anything she asks.
-    if let Some(outcome) = watched(text) {
+    // "uyarıları kapat" is no answer to anything she asks. A program's volume needs her name
+    // instead of a reminder's answer, as any order does there.
+    if !(with(|s| s.agenda.is_some()) && crate::loud::asked(text))
+        && let Some(outcome) = watched(text)
+    {
         end_dialog();
         with(|s| s.choice = None);
         island::said(text);
@@ -8279,7 +8282,11 @@ pub(crate) mod tests {
         ask();
         follow_up("Işığı kapat.");
         assert_eq!(gate::ran(), [Action::Power(false)]);
-        for text in ["Wi-Fi'yi kapat.", "hatırla: kapı kodu mavi"] {
+        for text in [
+            "Wi-Fi'yi kapat.",
+            "hatırla: kapı kodu mavi",
+            "Discord'u kıs.",
+        ] {
             ask();
             follow_up(text);
             assert_eq!(gate::ran(), [], "{text}");
