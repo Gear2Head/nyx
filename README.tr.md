@@ -1,0 +1,73 @@
+<p align="center"><img src=".github/assets/hero.svg" alt="Nyx: Windows için Türkçe sesli asistan" width="100%"></p>
+
+<p align="center"><a href="README.md">English</a> · <b>Türkçe</b> · <a href="README.de.md">Deutsch</a></p>
+
+Nyx, Windows için **Türkçe** sesli asistan. LED şeridini, müziği, sesi, uygulamaları ve ekranı yönetir. Konuşma tanıma ve sohbet bilgisayarında çalışır. Rust ile yazıldı.
+
+## Özellikler
+
+- "Nyx" uyandırma sözü ya da bas-konuş, çevrimdışı yazıya döküm
+- Türkçe sesli yanıt ve yerel modelle sohbet
+- Müziğe, ekrana ve oyuna tepki veren BLE LED şerit (Lotus Lantern / ELK-BLEDOM)
+- Ekranın üstünde müzik, şarkı sözü, ses ve indirmeler için ada
+- Masaüstünde piksel maskot
+- Senin yerine tıklayıp yazan ekran ajanı
+- Hatırlatıcı, hesap, hava durumu, pano geçmişi, Spotify
+- Claude Code izin isteklerini adadan yanıtlama
+- MCP ile kendi araçların
+
+## Komutlar
+
+Örnekler:
+
+| Söyle | Ne yapar |
+|---|---|
+| `ışıkları aç` | Işıkları açar |
+| `ışığı mavi yap` | Işığı maviye çevirir |
+| `sesi yüzde 40 yap` | Sesi %40 yapar |
+| `ekran parlaklığını azalt` | Ekranı karartır |
+| `20 saniye sonra ışığı kapat` | Işığı 20 saniye sonra kapatır |
+| `saat kaç` | Saati söyler |
+
+[Tüm sabit komutlar](crates/intent/data/phrases.tr.json)
+
+## Nasıl çalışır
+
+<p align="center"><img src=".github/assets/akis.svg" alt="Sesli bir komutun yolu" width="100%"></p>
+
+Önce sabit kurallar, sonra yerel model, açtıysan en son bulut yardımı denenir. Modeller yalnız izin verilen komutları çalıştırabilir.
+
+## Gizlilik ve güvenlik
+
+Riskli işler onay kartında senin tıklamanı ister. Modeller, hafıza ve komut günlüğü bilgisayarında kalır. İnternet; model indirme, hava durumu, şarkı sözü, şarkı tanıma, döviz kuru, takvim bağlantın, Spotify ve isteğe bağlı bulut yardımı için kullanılır.
+
+## Kurulum
+
+Gerekenler: Windows 11, [Rust](https://rustup.rs) ve GCC (`x86_64-pc-windows-gnu`). NVIDIA ekran kartı önerilir.
+
+```powershell
+git clone https://github.com/Gear2Head/nyx.git
+```
+
+```powershell
+cargo build --release --manifest-path nyx/Cargo.toml
+```
+
+```powershell
+.\nyx\target\release\nyx.exe
+```
+
+Sesli komut için **Ayarlar → Modelleri indir**. İndirme birkaç GB.
+
+| Kısayol | İş |
+|---|---|
+| `Win+Alt+N` | Basılı tutup konuş |
+| `Win+Alt+Boşluk` | Komut yaz |
+| `Win+Alt+I` | Ada |
+| `Win+Alt+X` | Eylem çarkı |
+| `Win+Alt+V` | Pano geçmişi |
+| `Win+Alt+O` | Ekrandan yazı kopyala |
+
+## Durum
+
+Erken sürüm. Bazı özellikler gerçek donanımda henüz denenmedi: [TODO.md](TODO.md).

@@ -1,0 +1,73 @@
+<p align="center"><img src=".github/assets/hero.svg" alt="Nyx: ein türkischer Sprachassistent für Windows" width="100%"></p>
+
+<p align="center"><a href="README.md">English</a> · <a href="README.tr.md">Türkçe</a> · <b>Deutsch</b></p>
+
+Nyx ist ein Sprachassistent für Windows, der **Türkisch** versteht. Er steuert LED-Streifen, Musik, Lautstärke, Programme und Bildschirm. Spracherkennung und Chat laufen auf deinem PC. In Rust geschrieben.
+
+## Funktionen
+
+- Aktivierungswort "Nyx" oder Push-to-Talk, Spracherkennung offline
+- Gesprochene türkische Antworten und Chat mit einem lokalen Modell
+- BLE-LED-Streifen (Lotus Lantern / ELK-BLEDOM), die auf Musik, Bildschirm und Spiele reagieren
+- Eine Insel am oberen Bildschirmrand für Musik, Liedtexte, Lautstärke und Downloads
+- Ein Pixel-Maskottchen auf dem Desktop
+- Ein Bildschirmagent, der für dich klickt und tippt
+- Erinnerungen, Rechner, Wetter, Zwischenablage-Verlauf, Spotify
+- Beantwortet Berechtigungsanfragen von Claude Code in der Insel
+- Eigene Werkzeuge über MCP
+
+## Befehle
+
+Befehle gibt es nur auf Türkisch.
+
+| Sage | Bedeutung |
+|---|---|
+| `ışıkları aç` | Licht einschalten |
+| `ışığı mavi yap` | Licht blau machen |
+| `sesi yüzde 40 yap` | Lautstärke auf 40 % |
+| `ekran parlaklığını azalt` | Bildschirm dunkler |
+| `20 saniye sonra ışığı kapat` | Licht in 20 Sekunden ausschalten |
+| `saat kaç` | Wie spät ist es |
+
+[Alle festen Befehle](crates/intent/data/phrases.tr.json)
+
+## So funktioniert es
+
+<p align="center"><img src=".github/assets/akis.svg" alt="Weg eines Sprachbefehls" width="100%"></p>
+
+Zuerst feste Regeln, dann das lokale Modell, zuletzt die Cloud, falls aktiviert. Ein Modell kann nur erlaubte Befehle ausführen.
+
+## Datenschutz und Sicherheit
+
+Riskante Aktionen brauchen deinen Klick auf einer Bestätigungskarte. Modelle, Gedächtnis und Befehlsprotokoll bleiben auf deinem PC. Das Internet wird für Modell-Downloads, Wetter, Liedtexte, Liederkennung, Wechselkurse, deinen Kalenderlink, Spotify und die optionale Cloud-Hilfe genutzt.
+
+## Installation
+
+Du brauchst Windows 11, [Rust](https://rustup.rs) und GCC (`x86_64-pc-windows-gnu`). Eine NVIDIA-Grafikkarte wird empfohlen.
+
+```powershell
+git clone https://github.com/Gear2Head/nyx.git
+```
+
+```powershell
+cargo build --release --manifest-path nyx/Cargo.toml
+```
+
+```powershell
+.\nyx\target\release\nyx.exe
+```
+
+Für Sprachbefehle **Ayarlar** (Einstellungen) öffnen und **Modelleri indir** (Modelle herunterladen) drücken. Der Download ist mehrere GB groß. Die Oberfläche ist Türkisch.
+
+| Tastenkürzel | Aktion |
+|---|---|
+| `Win+Alt+N` | Zum Sprechen halten |
+| `Win+Alt+Boşluk` | Befehl tippen |
+| `Win+Alt+I` | Insel |
+| `Win+Alt+X` | Aktionsrad |
+| `Win+Alt+V` | Zwischenablage-Verlauf |
+| `Win+Alt+O` | Text vom Bildschirm kopieren |
+
+## Stand
+
+Frühe Version. Manche Funktionen sind noch nicht auf echter Hardware getestet: siehe [TODO.md](TODO.md).
