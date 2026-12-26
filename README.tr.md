@@ -71,3 +71,7 @@ Sesli komut için **Ayarlar → Modelleri indir**. İndirme birkaç GB.
 ## Durum
 
 Erken sürüm. Bazı özellikler gerçek donanımda henüz denenmedi: [TODO.md](TODO.md).
+
+## Lisans
+
+[MIT](LICENSE)

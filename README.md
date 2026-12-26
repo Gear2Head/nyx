@@ -71,3 +71,7 @@ For voice commands open **Ayarlar** (Settings) and press **Modelleri indir** (Do
 ## Status
 
 Early version. Some features are not yet tested on real hardware: see [TODO.md](TODO.md).
+
+## License
+
+[MIT](LICENSE)
