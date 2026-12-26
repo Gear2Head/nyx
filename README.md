@@ -18,7 +18,7 @@ Nyx is a voice assistant for Windows that understands **Turkish**. It controls y
 
 ## Commands
 
-Commands are Turkish only.
+Commands are in Turkish; English names and words inside them are understood too.
 
 | Say | Meaning |
 |---|---|
