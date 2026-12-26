@@ -86,6 +86,14 @@ impl Hover {
         self.state
     }
 
+    pub fn inside(&self) -> bool {
+        self.inside
+    }
+
+    pub fn last_at(&self) -> Option<Duration> {
+        self.last.map(|(_, _, at)| at)
+    }
+
     pub fn step(&mut self, input: Input) -> Do {
         let open = self.state == IslandState::Panel;
         match input {
@@ -109,9 +117,13 @@ impl Hover {
                 }
             }
             Input::Press if !open => {
+                self.inside = true;
                 self.blocked = true;
-                self.dwelling = false;
-                Do::StopDwell
+                if std::mem::replace(&mut self.dwelling, false) {
+                    Do::StopDwell
+                } else {
+                    Do::Nothing
+                }
             }
             Input::Press => Do::Nothing,
             Input::Leave => {
@@ -228,6 +240,12 @@ mod tests {
         assert_eq!(done, [Dwell, StopDwell, Nothing, Nothing]);
         assert_eq!(hover.state(), IslandState::Notch);
         let (hover, _) = run(&[at(10.0, 0), Press, Leave, at(10.0, 500), Dwelled]);
+        assert_eq!(hover.state(), IslandState::Panel);
+        let (hover, done) = run(&[Press, at(10.0, 50), Dwelled]);
+        assert_eq!(done, [Nothing, Nothing, Nothing]);
+        assert!(hover.inside());
+        assert_eq!(hover.state(), IslandState::Notch);
+        let (hover, _) = run(&[Press, Leave, at(10.0, 100), Dwelled]);
         assert_eq!(hover.state(), IslandState::Panel);
     }
 
