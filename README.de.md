@@ -71,3 +71,7 @@ Für Sprachbefehle **Ayarlar** (Einstellungen) öffnen und **Modelleri indir** (
 ## Stand
 
 Frühe Version. Manche Funktionen sind noch nicht auf echter Hardware getestet: siehe [TODO.md](TODO.md).
+
+## Lizenz
+
+[MIT](LICENSE)
