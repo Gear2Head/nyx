@@ -48,6 +48,7 @@ use windows::Win32::{
     Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTONULL, MonitorFromWindow},
     UI::{
         HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+        Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON},
         WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, IsZoomed},
     },
 };
@@ -80,6 +81,7 @@ type AppRow = (bool, SharedString, i32);
 
 /// The invisible strip under the notch that catches the pointer, in DIP.
 const STRIP: (f32, f32) = (240.0, 10.0);
+const STRIP_POLL: Duration = Duration::from_millis(25);
 /// How far outside the panel the pointer may wander before it closes, in DIP.
 const MARGIN: f32 = 12.0;
 /// Room for the drop shadow beside and under the box, in DIP.
@@ -190,8 +192,10 @@ struct Live {
     blink: Timer,
     /// The mascot's and the level bars' frames.
     pulse: Timer,
+    strip_watch: Timer,
     sampling_on: Cell<bool>,
     pulse_on: Cell<bool>,
+    strip_on: Cell<bool>,
     sampler: RefCell<Sampler>,
     /// Runs only while the music notch shows something that plays.
     meter: RefCell<Option<Meter>>,
@@ -491,8 +495,10 @@ fn create() -> Result<(), String> {
         tick: Timer::default(),
         blink: Timer::default(),
         pulse: Timer::default(),
+        strip_watch: Timer::default(),
         sampling_on: Cell::new(false),
         pulse_on: Cell::new(false),
+        strip_on: Cell::new(false),
         sampler: RefCell::new(sampler),
         meter: RefCell::new(None),
         level: Cell::new(0.0),
@@ -534,6 +540,7 @@ fn create() -> Result<(), String> {
     lyrics::start(&live);
     share::start(&live);
     show_shape(&live);
+    schedule(&live);
     rest(&live);
     if front::covered() {
         covered(true);
@@ -552,6 +559,7 @@ fn destroy() {
         &live.tick,
         &live.blink,
         &live.pulse,
+        &live.strip_watch,
         &live.girl_frames,
     ] {
         timer.stop();
@@ -1048,12 +1056,35 @@ fn on_event(event: Event) -> bool {
             let _ = media(Button::Toggle, None);
             return false;
         }
-        Event::Move { x, y } => Input::Move {
-            x,
-            y,
-            at: live.born.elapsed(),
-        },
+        Event::Move { x, y } => {
+            if view(&live) != IslandState::Panel {
+                if layered::is_unseen() {
+                    return false;
+                }
+                if !in_closed(x, y, live.layered.width(), wanted(&live, view(&live))) {
+                    if !live.hover.get().inside() {
+                        return false;
+                    }
+                    Input::Leave
+                } else {
+                    Input::Move {
+                        x,
+                        y,
+                        at: live.born.elapsed(),
+                    }
+                }
+            } else {
+                Input::Move {
+                    x,
+                    y,
+                    at: live.born.elapsed(),
+                }
+            }
+        }
         Event::Press => Input::Press,
+        Event::Leave if view(&live) != IslandState::Panel && cursor_at_closed(&live).is_some() => {
+            return false;
+        }
         Event::Leave => Input::Leave,
         // Hidden for a full-screen app, the panel would open unseen and take its Esc.
         Event::Toggle if front::covered() => return false,
@@ -1079,7 +1110,15 @@ fn step(live: &Live, input: Input) {
         Do::Nothing => {}
         Do::Dwell => {
             live.dwell.start(TimerMode::SingleShot, dwell_time(), || {
-                with_live(|live| step(live, Input::Dwelled));
+                with_live(|live| {
+                    if mouse_down() {
+                        step(live, Input::Press);
+                    } else if cursor_at_closed(live).is_none() {
+                        step(live, Input::Leave);
+                    } else {
+                        step(live, Input::Dwelled);
+                    }
+                });
             });
             lean(live, true);
         }
@@ -1206,7 +1245,6 @@ fn fold(live: &Live, open: bool) {
     if live.calm && open {
         island.set_fade(0.0);
     }
-    island.set_strip(!open);
     live.layered.take_escape(open);
     let mut motion = live.motion.get();
     motion.aim(wanted(live, target), open);
@@ -1351,23 +1389,81 @@ fn rest(live: &Live) {
 fn show_shape(live: &Live) {
     let shape = live.motion.get().shape();
     let island = live.window.global::<Island>();
-    island.set_box_width(shape.width);
-    island.set_box_height(shape.height);
-    island.set_shoulder(shape.shoulder);
-    island.set_radius(shape.radius);
-    let (width, height) = outline(shape, island.get_strip());
+    if island.get_box_width() != shape.width {
+        island.set_box_width(shape.width);
+    }
+    if island.get_box_height() != shape.height {
+        island.set_box_height(shape.height);
+    }
+    if island.get_shoulder() != shape.shoulder {
+        island.set_shoulder(shape.shoulder);
+    }
+    if island.get_radius() != shape.radius {
+        island.set_radius(shape.radius);
+    }
+    let (width, height) = outline(shape);
     live.layered.show_box(width, height);
 }
 
-/// The box on screen: the shape with its shoulders and shadow, and the strip while it catches the
-/// pointer.
-fn outline(shape: Shape, strip: bool) -> (f32, f32) {
-    let width = shape.width + 2.0 * (shape.shoulder + SHADOW.0);
-    let height = shape.height + SHADOW.1;
-    if strip {
-        (width.max(STRIP.0), height.max(STRIP.1))
-    } else {
-        (width, height)
+fn outline(shape: Shape) -> (f32, f32) {
+    (
+        shape.width + 2.0 * (shape.shoulder + SHADOW.0),
+        shape.height + SHADOW.1,
+    )
+}
+
+fn in_strip(x: f32, y: f32, width: f32) -> bool {
+    let half = STRIP.0 / 2.0;
+    let centre = width / 2.0;
+    (centre - half..=centre + half).contains(&x) && (0.0..=STRIP.1).contains(&y)
+}
+
+fn in_closed(x: f32, y: f32, width: f32, shape: Shape) -> bool {
+    let half = shape.width / 2.0 + shape.shoulder;
+    let centre = width / 2.0;
+    in_strip(x, y, width)
+        || ((centre - half..=centre + half).contains(&x) && (0.0..=shape.height).contains(&y))
+}
+
+fn cursor_at_closed(live: &Live) -> Option<(f32, f32)> {
+    let (x, y) = live.layered.cursor()?;
+    in_closed(x, y, live.layered.width(), wanted(live, view(live))).then_some((x, y))
+}
+
+fn mouse_down() -> bool {
+    // SAFETY: plain key-state queries testing the current down bit only.
+    unsafe {
+        [VK_LBUTTON.0, VK_RBUTTON.0, VK_MBUTTON.0]
+            .into_iter()
+            .any(|k| GetAsyncKeyState(i32::from(k)) as u16 & 0x8000 != 0)
+    }
+}
+
+fn poll_strip(live: &Live) {
+    if front::covered()
+        || layered::is_unseen()
+        || matches!(view(live), IslandState::Panel | IslandState::Sheet)
+    {
+        return;
+    }
+    match cursor_at_closed(live) {
+        Some((x, y)) => {
+            if mouse_down() {
+                step(live, Input::Press);
+            } else {
+                let now = live.born.elapsed();
+                let fresh = live
+                    .hover
+                    .get()
+                    .last_at()
+                    .is_some_and(|at| now.saturating_sub(at) < STRIP_POLL);
+                if !fresh {
+                    step(live, Input::Move { x, y, at: now });
+                }
+            }
+        }
+        None if live.hover.get().inside() => step(live, Input::Leave),
+        None => {}
     }
 }
 
@@ -1454,6 +1550,19 @@ fn schedule(live: &Live) {
         live.level.set(0.0);
         island.set_level(-1.0);
         live.meter.replace(meter);
+    }
+    let unseen = layered::is_unseen();
+    if unseen && !open && live.hover.get().inside() {
+        step(live, Input::Leave);
+    }
+    let watching = !covered && !unseen && !matches!(shown, IslandState::Panel | IslandState::Sheet);
+    if live.strip_on.replace(watching) != watching {
+        if watching {
+            live.strip_watch
+                .start(TimerMode::Repeated, STRIP_POLL, || with_live(poll_strip));
+        } else {
+            live.strip_watch.stop();
+        }
     }
     dress(live, shown);
 }
@@ -2047,7 +2156,10 @@ pub fn sheet_closed() {
 pub fn task(progress: Option<f32>) {
     if layered::unseen(progress.is_some()) {
         mate::follow_unseen();
-        with_live(|live| live.layered.follow_unseen());
+        with_live(|live| {
+            live.layered.follow_unseen();
+            schedule(live);
+        });
     }
     crate::bar::task(progress);
     with_live(|live| {
@@ -2327,16 +2439,24 @@ mod tests {
 
     #[test]
     fn the_strip_widens_the_notch_but_not_the_panel() {
-        assert_eq!(outline(NOTCH, true), (240.0, 32.0));
-        assert_eq!(outline(NOTCH, false), (166.0, 32.0));
-        assert_eq!(outline(PANEL, false), (904.0, 162.0));
-        assert_eq!(outline(PANEL, true), (904.0, 162.0));
-        assert_eq!(outline(COMPACT, true), (458.0, 68.0));
+        assert_eq!(outline(NOTCH), (166.0, 32.0));
+        assert_eq!(outline(PANEL), (904.0, 162.0));
+        assert_eq!(outline(COMPACT), (458.0, 68.0));
         assert_eq!(
-            outline(PANEL_TALL, false),
+            outline(PANEL_TALL),
             layered::MAX_BOX,
             "the tall panel fills the bitmap"
         );
+        let width = layered::MAX_BOX.0;
+        assert!(in_strip(332.0, 9.5, width));
+        assert!(in_strip(572.0, 0.0, width));
+        assert!(!in_strip(331.5, 5.0, width));
+        assert!(!in_strip(452.0, -0.5, width));
+        assert!(!in_strip(452.0, 10.5, width));
+        assert!(in_closed(350.0, 8.0, width, NOTCH));
+        assert!(!in_closed(350.0, 15.0, width, NOTCH));
+        assert!(in_closed(260.0, 35.0, width, COMPACT));
+        assert!(!in_closed(260.0, 50.0, width, COMPACT));
     }
 
     #[test]

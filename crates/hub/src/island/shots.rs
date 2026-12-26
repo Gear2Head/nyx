@@ -44,7 +44,7 @@ impl Platform for Offscreen {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Px {
     r: u8,
     g: u8,
@@ -55,7 +55,7 @@ struct Px {
 impl TargetPixel for Px {
     fn blend(&mut self, c: PremultipliedRgbaColor) {
         let keep = u16::from(255 - c.alpha);
-        let mix = |old: u8, new: u8| (u16::from(old) * keep / 255) as u8 + new;
+        let mix = |old: u8, new: u8| ((u16::from(old) * keep / 255) as u8).saturating_add(new);
         self.r = mix(self.r, c.red);
         self.g = mix(self.g, c.green);
         self.b = mix(self.b, c.blue);
@@ -76,7 +76,7 @@ struct Rig {
 }
 
 fn outline(s: Shape) -> (f32, f32) {
-    super::outline(s, false)
+    super::outline(s)
 }
 
 impl Rig {
@@ -99,7 +99,6 @@ impl Rig {
 
     fn shape(&self, s: Shape, view: i32) {
         let i = self.island();
-        i.set_strip(false);
         i.set_view(view);
         i.set_box_width(s.width);
         i.set_box_height(s.height);
@@ -285,6 +284,138 @@ fn her_voice_shows_on_the_face_over_any_mood_and_the_mood_comes_back() {
             assert!(face(mood, false) == before, "{view} {mood:?} again");
         }
     }
+}
+
+#[test]
+fn reused_buffer_repaints_only_the_changed_shape_and_keeps_the_strip_clear() {
+    std::thread::spawn(|| {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+        slint::platform::set_platform(Box::new(Offscreen(screen.clone()))).unwrap();
+        let window = IslandWindow::new().unwrap();
+        window.global::<Theme>().set_calm(true);
+        window.show().unwrap();
+        let (pw, ph) = (
+            super::layered::MAX_BOX.0 as u32,
+            super::layered::MAX_BOX.1 as u32,
+        );
+        screen
+            .window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
+        screen.set_size(PhysicalSize::new(pw, ph));
+
+        let set_shape = |s: Shape, view: i32| {
+            let i = window.global::<Island>();
+            i.set_view(view);
+            i.set_box_width(s.width);
+            i.set_box_height(s.height);
+            i.set_shoulder(s.shoulder);
+            i.set_radius(s.radius);
+        };
+        let mut buf = vec![Px::default(); (pw * ph) as usize];
+        let draw = |buf: &mut [Px], stride: u32| {
+            slint::platform::update_timers_and_animations();
+            let mut size = PhysicalSize::default();
+            screen.draw_if_needed(|r| {
+                let region = r.render(buf, stride as usize);
+                size = region.bounding_box_size();
+            });
+            size
+        };
+
+        set_shape(NOTCH, 0);
+        screen.request_redraw();
+        let first = draw(&mut buf, pw);
+        assert!(first.width > 0 && first.height > 0);
+        for (x, y) in [(393, 2), (510, 2), (452, 4)] {
+            assert_eq!(
+                buf[(y * pw + x) as usize].a,
+                255,
+                "notch interior opaque at ({x}, {y})"
+            );
+        }
+        for (x, y) in [(392, 2), (511, 2), (452, 5)] {
+            let a = buf[(y * pw + x) as usize].a;
+            assert!((128..255).contains(&a), "notch edge at ({x}, {y}): {a}");
+        }
+        assert_eq!(buf[(4 * pw + 391) as usize].a, 0);
+        assert_eq!(buf[(4 * pw + 512) as usize].a, 0);
+        assert_eq!(buf[(6 * pw + 452) as usize].a, 0);
+        for x in 332..386 {
+            for y in 0..10 {
+                assert_eq!(buf[(y * pw + x) as usize].a, 0, "strip clear at ({x}, {y})");
+            }
+        }
+        for x in 392..512 {
+            for y in 7..10 {
+                assert_eq!(
+                    buf[(y * pw + x) as usize].a,
+                    0,
+                    "below notch clear at ({x}, {y})"
+                );
+            }
+        }
+
+        screen.request_redraw();
+        let idle = draw(&mut buf, pw);
+        assert_eq!((idle.width, idle.height), (0, 0));
+
+        set_shape(NOTCH_LEAN, 0);
+        let lean = draw(&mut buf, pw);
+        assert!(
+            lean.width > 0 && lean.width < 200 && lean.height > 0 && lean.height < 20,
+            "{lean:?}"
+        );
+
+        fill(&window.global::<Island>(), true);
+        set_shape(COMPACT, 1);
+        let compact = draw(&mut buf, pw);
+        assert!(compact.width >= 400 && compact.height >= 42, "{compact:?}");
+        assert_eq!(buf[(15 * pw + 253) as usize].a, 255);
+        assert_eq!(buf[(15 * pw + 650) as usize].a, 255);
+        assert!(buf[(15 * pw + 252) as usize].r > 0x0E);
+        assert!(buf[(15 * pw + 651) as usize].r > 0x0E);
+        assert!(buf[(15 * pw + 251) as usize].a < 128);
+        assert!(buf[(15 * pw + 652) as usize].a < 128);
+
+        set_shape(PANEL, 3);
+        let opened = draw(&mut buf, pw);
+        assert!(opened.width >= 840 && opened.height >= 136, "{opened:?}");
+
+        set_shape(NOTCH, 0);
+        let closed = draw(&mut buf, pw);
+        assert!(closed.width >= 840, "{closed:?}");
+        for y in 10..ph {
+            for x in 0..pw {
+                assert_eq!(
+                    buf[(y * pw + x) as usize].a,
+                    0,
+                    "stale panel pixel at ({x}, {y})"
+                );
+            }
+        }
+
+        let (sw, sh) = super::layered::bitmap_size(1.5);
+        screen
+            .window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.5 });
+        screen.set_size(PhysicalSize::new(sw, sh));
+        let mut scaled = vec![Px::default(); (sw * sh) as usize];
+        set_shape(COMPACT, 1);
+        screen.request_redraw();
+        let _ = draw(&mut scaled, sw);
+        assert_eq!(scaled[(22 * sw + 380) as usize].a, 255);
+        assert_eq!(scaled[(22 * sw + 975) as usize].a, 255);
+        assert_eq!(scaled[(22 * sw + 376) as usize].r, 0);
+        assert_eq!(scaled[(22 * sw + 979) as usize].r, 0);
+        assert!(scaled[(22 * sw + 376) as usize].a < 128);
+        assert!(scaled[(22 * sw + 979) as usize].a < 128);
+        assert!(scaled[368].r > 0);
+        assert!(scaled[987].r > 0);
+        assert_eq!(scaled[345].a, 0);
+        assert_eq!(scaled[1010].a, 0);
+    })
+    .join()
+    .unwrap();
 }
 
 #[test]

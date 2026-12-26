@@ -63,8 +63,6 @@ export global Island {
     // 0 notch, 1 music bar, 2 peek, 3 panel, 4 music notch, 5 voice pill, 6 volume or brightness,
     // 7 Kübra's approval sheet, 8 the activity pill.
     in property <int> view;
-    // The invisible strip under the notch that catches the pointer.
-    in property <bool> strip: true;
     // The shape: a box hanging from the top edge with round bottom corners and concave shoulders.
     in property <length> box-width: 120px;
     in property <length> box-height: 6px;
@@ -1850,27 +1848,23 @@ export component IslandWindow inherits Window {
         : 34px + max(0px, min(pill-text.preferred-height, 5 * pill-one.preferred-height) - pill-one.preferred-height);
     pill-text := PillText { visible: false; width: root.pill-line-width; }
     pill-one := PillText { visible: false; width: root.pill-line-width; text: "A"; }
-    // Alpha 1 is invisible but still takes the pointer; alpha 0 lets clicks through.
-    if Island.strip: Rectangle {
-        x: (root.width - 240px) / 2;
-        y: 0;
-        width: 240px;
-        height: 10px;
-        background: #00000001;
-    }
     // The shadow lifts the box off the desktop; none at the shoulders, and none for the thin notches.
-    for layer in [{ alpha: 0.35, blur: 18px, dy: 6px }, { alpha: 0.2, blur: 4px, dy: 1px }]: Rectangle {
-        property <float> depth: clamp((Island.box-height / 1px - 12) / 24, 0, 1) * Island.fade;
+    if Island.box-height > 12px && Island.fade > 0: Rectangle {
         x: (root.width - Island.box-width) / 2;
         y: Island.shoulder;
         width: Island.box-width;
         height: max(0, Island.box-height - Island.shoulder);
-        border-bottom-left-radius: Island.radius;
-        border-bottom-right-radius: Island.radius;
-        background: self.depth > 0 ? Ink.surface : transparent;
-        drop-shadow-color: #000000.with-alpha(layer.alpha * self.depth);
-        drop-shadow-blur: layer.blur;
-        drop-shadow-offset-y: layer.dy;
+        for layer in [{ alpha: 0.35, blur: 18px, dy: 6px }, { alpha: 0.2, blur: 4px, dy: 1px }]: Rectangle {
+            property <float> depth: clamp((Island.box-height / 1px - 12) / 24, 0, 1) * Island.fade;
+            width: 100%;
+            height: 100%;
+            border-bottom-left-radius: Island.radius;
+            border-bottom-right-radius: Island.radius;
+            background: Ink.surface;
+            drop-shadow-color: #000000.with-alpha(layer.alpha * self.depth);
+            drop-shadow-blur: layer.blur;
+            drop-shadow-offset-y: layer.dy;
+        }
     }
     // The outline: the box with its concave shoulders, inset half a pixel so the edge stays inside.
     Path {
@@ -1878,14 +1872,14 @@ export component IslandWindow inherits Window {
         property <float> h: Island.box-height / 1px - 0.5;
         property <float> s: Island.shoulder / 1px;
         property <float> r: Island.radius / 1px;
-        property <float> left: (root.width - Island.box-width) / 2 / 1px + 0.5;
+        property <length> pad: max(0phx, floor(((root.width - Island.box-width) / 2 - Island.shoulder) / 1phx) * 1phx - 2phx);
+        property <float> left: (self.width - Island.box-width) / 2 / 1px + 0.5;
         property <float> right: self.left + self.w - 1;
-        x: 0;
+        x: self.pad;
         y: 0;
-        width: root.width;
-        height: root.height;
-        viewbox-width: root.width / 1px;
-        viewbox-height: root.height / 1px;
+        width: max(1phx, root.width - 2 * self.pad);
+        height: max(1phx, ceil(Island.box-height / 1phx) * 1phx + 2phx);
+        fit: preserve;
         opacity: Island.fade;
         fill: Ink.surface;
         stroke: Ink.edge;

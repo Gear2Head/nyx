@@ -77,6 +77,10 @@ pub fn unseen(on: bool) -> bool {
     UNSEEN.replace(on) != on
 }
 
+pub fn is_unseen() -> bool {
+    UNSEEN.get()
+}
+
 /// From Win32_UI_Controls, a whole feature for one number.
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_DISPLAYCHANGE: u32 = 0x007E;
@@ -159,7 +163,7 @@ struct Bgra {
 impl TargetPixel for Bgra {
     fn blend(&mut self, c: PremultipliedRgbaColor) {
         let keep = u16::from(u8::MAX - c.alpha);
-        let mix = |old: u8, new: u8| (u16::from(old) * keep / 255) as u8 + new;
+        let mix = |old: u8, new: u8| ((u16::from(old) * keep / 255) as u8).saturating_add(new);
         self.b = mix(self.b, c.blue);
         self.g = mix(self.g, c.green);
         self.r = mix(self.r, c.red);
@@ -350,6 +354,8 @@ pub struct Layered {
     shown: Cell<Option<(i32, i32, i32, i32)>>,
     wanted: Cell<(i32, i32, i32, i32)>,
     paint_posted: Cell<bool>,
+    ticked: Cell<bool>,
+    covered: Cell<bool>,
     tracking: Cell<bool>,
     /// The window holds the pointer for a press, so a drag goes on outside it.
     captured: Cell<bool>,
@@ -460,6 +466,8 @@ impl Layered {
             shown: Cell::new(None),
             wanted: Cell::new((0, 0, 0, 0)),
             paint_posted: Cell::new(false),
+            ticked: Cell::new(false),
+            covered: Cell::new(true),
             tracking: Cell::new(false),
             captured: Cell::new(false),
             toggle_key,
@@ -593,9 +601,17 @@ impl Layered {
             // SAFETY: posting to this thread's own window.
             let _ = unsafe { PostMessageW(Some(self.hwnd), WM_APP_EXIT, WPARAM(0), LPARAM(0)) };
         }
+        let changed = self.covered.replace(covered) != covered;
+        if covered {
+            self.pump.set(false);
+        }
         // SAFETY: the window belongs to this thread.
         unsafe {
             let _ = ShowWindow(self.hwnd, if covered { SW_HIDE } else { SW_SHOWNOACTIVATE });
+        }
+        if changed && !covered {
+            self.shown.set(None);
+            self.request_redraw();
         }
     }
 
@@ -645,7 +661,7 @@ impl Layered {
 
     /// Runs frames while something moves, and stops them.
     pub fn frames(&self, run: bool) {
-        self.pump.set(run);
+        self.pump.set(run && !self.covered.get());
     }
 
     /// Frees the bitmap; the screen keeps its last picture. The next paint makes a new one.
@@ -672,7 +688,17 @@ impl Layered {
 
     fn paint(&self) {
         self.paint_posted.set(false);
-        slint::platform::update_timers_and_animations();
+        let ticked = self.ticked.replace(false);
+        if self.covered.get() {
+            return;
+        }
+        let (_, _, width, height) = self.wanted.get();
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        if !ticked {
+            slint::platform::update_timers_and_animations();
+        }
         let mut dib = self.dib.borrow_mut();
         if dib.is_none() {
             match Dib::new(self.size.0, self.size.1) {
@@ -704,7 +730,7 @@ impl Layered {
             }
         };
         let nothing = dirty.right <= dirty.left || dirty.bottom <= dirty.top;
-        if width == 0 || height == 0 || (same && nothing) {
+        if width <= 0 || height <= 0 || (same && nothing) {
             return;
         }
         let origin = self.origin.get();
@@ -762,12 +788,17 @@ impl Layered {
             }
             WM_APP_FRAME => {
                 self.pump.pending.store(false, Ordering::Release);
-                slint::platform::update_timers_and_animations();
-                let moving = (self.events)(Event::Frame);
-                if self.window.has_active_animations() {
-                    self.request_redraw();
-                } else if !moving {
+                if self.covered.get() {
                     self.pump.set(false);
+                } else {
+                    slint::platform::update_timers_and_animations();
+                    let moving = (self.events)(Event::Frame);
+                    if self.window.has_active_animations() {
+                        self.request_redraw();
+                    } else if !moving {
+                        self.pump.set(false);
+                    }
+                    self.ticked.set(self.paint_posted.get());
                 }
             }
             WM_MOUSEMOVE => {
@@ -920,7 +951,7 @@ impl WindowAdapter for Layered {
     }
 
     fn request_redraw(&self) {
-        if self.paint_posted.replace(true) {
+        if self.covered.get() || self.paint_posted.replace(true) {
             return;
         }
         // SAFETY: posting to this thread's own window.
@@ -1024,6 +1055,76 @@ mod tests {
         });
         assert_eq!(pixel.a, 255);
         assert_eq!(pixel.r, 104, "10 kept at 127/255, plus 100");
+        let mut bright = Bgra::from_rgb(255, 255, 255);
+        bright.blend(PremultipliedRgbaColor {
+            red: 200,
+            green: 255,
+            blue: 180,
+            alpha: 128,
+        });
+        assert_eq!(
+            (bright.r, bright.g, bright.b, bright.a),
+            (255, 255, 255, 255)
+        );
+    }
+
+    #[test]
+    fn frames_deduplicate_animation_ticks_and_stop_when_idle() {
+        thread_local! {
+            static MOVING: Cell<bool> = const { Cell::new(false) };
+            static BOX: Cell<Option<(f32, f32)>> = const { Cell::new(None) };
+            static WINDOW: RefCell<Option<Rc<Layered>>> = const { RefCell::new(None) };
+        }
+        fn step(event: Event) -> bool {
+            if event == Event::Frame {
+                if let Some((w, h)) = BOX.take() {
+                    WINDOW.with_borrow(|win| {
+                        if let Some(win) = win {
+                            win.show_box(w, h);
+                        }
+                    });
+                }
+                return MOVING.get();
+            }
+            false
+        }
+
+        let window = Layered::mate(1.0, (-4000, -4000), (32.0, 32.0), step).unwrap();
+        WINDOW.set(Some(window.clone()));
+        assert!(window.dib.borrow().is_none());
+        window.show_box(16.0, 8.0);
+        assert!(!window.paint_posted.get());
+
+        window.cover(false);
+        assert!(window.paint_posted.get());
+        window.handle(WM_APP_PAINT, WPARAM(0), LPARAM(0));
+        assert!(window.dib.borrow().is_some());
+        assert_eq!(window.shown.get(), Some((8, 0, 16, 8)));
+
+        window.frames(true);
+        MOVING.set(true);
+        BOX.set(Some((20.0, 10.0)));
+        window.handle(WM_APP_FRAME, WPARAM(0), LPARAM(0));
+        assert!(window.paint_posted.get());
+        assert!(window.ticked.get());
+        window.handle(WM_APP_PAINT, WPARAM(0), LPARAM(0));
+        assert!(!window.ticked.get());
+        assert_eq!(window.shown.get(), Some((6, 0, 20, 10)));
+
+        MOVING.set(false);
+        window.handle(WM_APP_FRAME, WPARAM(0), LPARAM(0));
+        assert!(!window.paint_posted.get());
+        assert!(!window.ticked.get());
+        let running = window
+            .pump
+            .shared
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .run;
+        assert!(!running);
+
+        WINDOW.set(None);
     }
 
     #[test]
