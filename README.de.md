@@ -18,7 +18,7 @@ Nyx ist ein Sprachassistent für Windows, der **Türkisch** versteht. Er steuert
 
 ## Befehle
 
-Befehle gibt es nur auf Türkisch.
+Die Befehle sind Türkisch; englische Namen und Wörter darin werden auch verstanden.
 
 | Sage | Bedeutung |
 |---|---|

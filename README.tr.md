@@ -18,7 +18,7 @@ Nyx, Windows için **Türkçe** sesli asistan. LED şeridini, müziği, sesi, uy
 
 ## Komutlar
 
-Örnekler:
+Komutlar Türkçe; içlerindeki İngilizce ad ve sözcükler de anlaşılır.
 
 | Söyle | Ne yapar |
 |---|---|
