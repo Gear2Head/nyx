@@ -22,6 +22,11 @@ pub enum Activity {
         share: Option<f32>,
         mb: Option<u64>,
     },
+    /// A meeting is written down: for how long now, and whether the microphone is away.
+    Meeting {
+        time: Duration,
+        deaf: bool,
+    },
 }
 
 impl Activity {
@@ -31,6 +36,7 @@ impl Activity {
             Self::Music => (0, ""),
             Self::Countdown { label, .. } => (1, label),
             Self::Transfer { label, .. } => (2, label),
+            Self::Meeting { .. } => (3, ""),
         }
     }
 }
@@ -47,6 +53,8 @@ impl Board {
     /// the one now in its place, and a new one is shown at once.
     pub fn set(&mut self, mut all: Vec<Activity>) {
         all.sort_by_key(|a| a.key().0);
+        // A meeting that is listened to stays in sight until the user turns away from it.
+        let meets = matches!(self.shown(), Some((_, Activity::Meeting { .. })));
         let fresh = all
             .iter()
             .position(|a| *a != Activity::Music && !self.all.iter().any(|b| b.key() == a.key()));
@@ -54,9 +62,12 @@ impl Board {
             .all
             .get(self.chosen)
             .and_then(|c| all.iter().position(|a| a.key() == c.key()));
-        self.chosen = fresh
-            .or(kept)
-            .unwrap_or_else(|| self.chosen.min(all.len().saturating_sub(1)));
+        let first = if meets {
+            kept.or(fresh)
+        } else {
+            fresh.or(kept)
+        };
+        self.chosen = first.unwrap_or_else(|| self.chosen.min(all.len().saturating_sub(1)));
         self.all = all;
     }
 
@@ -251,6 +262,24 @@ mod tests {
         board.set(vec![timer("a"), download(1)]);
         board.set(vec![timer("a"), download(2)]);
         assert_eq!(board.shown(), Some((0, &timer("a"))));
+    }
+
+    #[test]
+    fn a_meeting_stays_in_sight_until_the_user_turns_away() {
+        let meeting = |secs| Activity::Meeting {
+            time: Duration::from_secs(secs),
+            deaf: false,
+        };
+        let mut board = Board::default();
+        board.set(vec![Activity::Music, meeting(1)]);
+        assert_eq!(board.shown(), Some((1, &meeting(1))));
+        board.set(vec![Activity::Music, timer("a"), meeting(2)]);
+        assert_eq!(board.shown(), Some((2, &meeting(2))), "a timer began");
+        board.turn(-1);
+        board.set(vec![Activity::Music, timer("a"), meeting(3)]);
+        assert_eq!(board.shown(), Some((1, &timer("a"))));
+        board.set(vec![Activity::Music]);
+        assert!(!board.wants_pill());
     }
 
     #[test]

@@ -225,6 +225,25 @@ pub fn connected(path: &Path) -> bool {
     })
 }
 
+/// How Nyx stands in Claude Code's settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    Off,
+    /// The hooks are there but not the status line, which alone tells the quota.
+    NoStatus,
+    On,
+    Unreadable,
+}
+
+pub fn link(path: &Path) -> Link {
+    match read(path) {
+        Err(_) => Link::Unreadable,
+        Ok((_, settings)) if settings.get("statusLine").is_some_and(our_status) => Link::On,
+        Ok(_) if connected(path) => Link::NoStatus,
+        Ok(_) => Link::Off,
+    }
+}
+
 /// A change to the settings that is not written yet.
 pub struct Plan {
     path: PathBuf,
@@ -510,6 +529,20 @@ mod tests {
 
     fn json_of(path: &Path) -> Value {
         serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_link_tells_whether_the_quota_can_come() {
+        let path = file("link", None);
+        assert_eq!(link(&path), Link::Off);
+        connect(&path, r"C:\nyx.exe").unwrap();
+        assert_eq!(link(&path), Link::On);
+        disconnect(&path).unwrap();
+        assert_eq!(link(&path), Link::Off);
+        let path = file("link-static", Some(r#"{"statusLine":{"type":"x"}}"#));
+        connect(&path, r"C:\nyx.exe").unwrap();
+        assert_eq!(link(&path), Link::NoStatus);
+        assert_eq!(link(&file("link-bad", Some("{"))), Link::Unreadable);
     }
 
     #[test]

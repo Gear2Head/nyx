@@ -33,6 +33,7 @@ const IDLE_CHECK: Duration = Duration::from_secs(5);
 /// Windows takes a moment to name another speaker once one is gone.
 const REOPEN_AFTER: Duration = Duration::from_millis(300);
 const MAX_REFERENCE_TEXT: u64 = 2048;
+const NO_TURKISH: &str = "Windows'ta Türkçe ses yok, başka dilin sesi okuyor. Windows Ayarları > Zaman ve dil > Konuşma'dan Türkçe sesi ekle.";
 /// After the last sound, the room may still carry it to the microphone this long.
 pub const ECHO_TAIL: Duration = Duration::from_millis(300);
 
@@ -63,6 +64,10 @@ pub struct VoiceSpec {
 }
 
 pub const DEFAULT_VOICE: &str = "nyx";
+/// Nyx's own recording; the one that a public stand-in may replace.
+const NYX: &str = "designB_ref";
+/// What is said in the stand-in, as its publisher writes it.
+const STAND_IN_TEXT: &str = "Merhaba, ben bir Türkçe konuşma sentezleme modeliyim. Metinleri bilgisayarınızda, internet bağlantısı olmadan seslendirebilirim.";
 const WINDOWS: &str = "windows";
 
 /// Every voice, in the order the picker shows them.
@@ -73,7 +78,7 @@ pub const VOICES: [VoiceSpec; 8] = [
         detail: "En doğal ses; ekran kartında çalışır",
         kind: Kind::Vox {
             model: Model::VoxQ8,
-            reference: "designB_ref",
+            reference: NYX,
         },
     },
     VoiceSpec {
@@ -82,7 +87,7 @@ pub const VOICES: [VoiceSpec; 8] = [
         detail: "Daha az ekran kartı belleği",
         kind: Kind::Vox {
             model: Model::VoxQ4,
-            reference: "designB_ref",
+            reference: NYX,
         },
     },
     VoiceSpec {
@@ -243,9 +248,20 @@ impl Paths {
         Ok(store::choose(&local))
     }
 
+    /// What a VoxCPM voice clones: its own recording with the file of its transcript, or for Nyx
+    /// the stand-in, whose transcript is [`STAND_IN_TEXT`].
+    fn recording(&self, reference: &str) -> Option<(PathBuf, Option<PathBuf>)> {
+        let [wav, text] = ["wav", "txt"].map(|end| self.reference(&format!("{reference}.{end}")));
+        if wav.is_file() && text.is_file() {
+            return Some((wav, Some(text)));
+        }
+        let stand_in = self.stand_in();
+        (reference == NYX && stand_in.is_file()).then_some((stand_in, None))
+    }
+
     fn reference_wav(&self, kind: Kind) -> Option<PathBuf> {
         match kind {
-            Kind::Vox { reference, .. } => Some(self.reference(&format!("{reference}.wav"))),
+            Kind::Vox { reference, .. } => self.recording(reference).map(|(wav, _)| wav),
             Kind::Pocket { reference } => Some(self.reference(reference)),
             Kind::PocketBuiltin { file } => self.pocket_voice(file),
             Kind::Windows => None,
@@ -255,12 +271,7 @@ impl Paths {
     /// Whether every file `voice` needs is on disk.
     fn present(&self, voice: &VoiceSpec) -> bool {
         let model = match voice.kind {
-            Kind::Vox { model, reference } => {
-                if !self.reference(&format!("{reference}.txt")).is_file() {
-                    return false;
-                }
-                model
-            }
+            Kind::Vox { model, .. } => model,
             Kind::Pocket { .. } | Kind::PocketBuiltin { .. } => Model::Pocket,
             Kind::Windows => return true,
         };
@@ -289,6 +300,37 @@ pub use store::download_size;
 /// The voices whose files are there, for the picker.
 pub fn voices(paths: &Paths) -> Vec<&'static VoiceSpec> {
     VOICES.iter().filter(|v| paths.present(v)).collect()
+}
+
+/// Why the chosen voice does not speak on this computer and which one does instead; `None` while
+/// nothing is in its way.
+pub fn explain(paths: &Paths, chosen: &str) -> Option<String> {
+    explained(paths, chosen, cuda())
+}
+
+fn explained(paths: &Paths, chosen: &str, cuda: bool) -> Option<String> {
+    let find = |id: &str| VOICES.iter().find(|v| v.id == id);
+    let voice = find(chosen).or_else(|| find(DEFAULT_VOICE))?;
+    let why = if matches!(voice.kind, Kind::Vox { .. }) && !cuda {
+        "NVIDIA ekran kartı ve sürücüsü ister"
+    } else if paths.present(voice) {
+        return None;
+    } else if store::downloadable(paths, voice) {
+        "henüz inmedi; Modelleri indir"
+    } else {
+        "bu bilgisayarda yok ve açık bir indirme adresi de yok"
+    };
+    let present: Vec<bool> = VOICES.iter().map(|v| paths.present(v)).collect();
+    let (next, _) = *plan(voice.id, &present, cuda, None, &[], &[]).first()?;
+    Some(format!(
+        "{} {why}. Yerine {} konuşur.",
+        voice.name, VOICES[next].name
+    ))
+}
+
+/// Whether NVIDIA's driver is there, without which the servers have no graphics card.
+fn cuda() -> bool {
+    nyx_voice::model::system_tool("nvcuda.dll").is_file()
 }
 
 enum Job {
@@ -583,12 +625,9 @@ impl Worker {
         let present: Vec<bool> = VOICES.iter().map(|v| self.paths.present(v)).collect();
         let loaded: Vec<Key> = self.servers.iter().map(|s| s.key).collect();
         let broken: Vec<Key> = self.broken.iter().map(|(k, _)| *k).collect();
-        let vram = if self.gpu {
-            nyx_voice::free_vram()
-        } else {
-            None
-        };
-        plan(chosen, &present, self.gpu, vram, &loaded, &broken)
+        let gpu = self.gpu && cuda();
+        let vram = if gpu { nyx_voice::free_vram() } else { None };
+        plan(chosen, &present, gpu, vram, &loaded, &broken)
     }
 
     /// The running server for `key`, started and awaited if needed; `None` once interrupted.
@@ -635,16 +674,20 @@ impl Worker {
         let wav = self.paths.reference_wav(kind).ok_or("referans ses yok")?;
         let value = match kind {
             Kind::Vox { reference, .. } => {
-                let file = self.paths.reference(&format!("{reference}.txt"));
+                let (_, file) = self.paths.recording(reference).ok_or("referans ses yok")?;
                 let mut transcript = String::new();
-                std::io::Read::read_to_string(
-                    &mut std::io::Read::take(
-                        std::fs::File::open(&file).map_err(|e| e.to_string())?,
-                        MAX_REFERENCE_TEXT,
-                    ),
-                    &mut transcript,
-                )
-                .map_err(|e| e.to_string())?;
+                if let Some(file) = file {
+                    std::io::Read::read_to_string(
+                        &mut std::io::Read::take(
+                            std::fs::File::open(&file).map_err(|e| e.to_string())?,
+                            MAX_REFERENCE_TEXT,
+                        ),
+                        &mut transcript,
+                    )
+                    .map_err(|e| e.to_string())?;
+                } else {
+                    transcript.push_str(STAND_IN_TEXT);
+                }
                 serde_json::json!({
                     "model": "m",
                     "input": sentence,
@@ -786,6 +829,9 @@ impl Worker {
         let (speed, pitch) = (prefs.speed(), prefs.pitch());
         let Route::Server(key) = route else {
             let (samples, rate) = sapi::synthesize(sentence, speed, pitch, stopped)?;
+            if !sapi::turkish() {
+                self.tell(NO_TURKISH.into());
+            }
             if stopped() {
                 return Err("durduruldu".into());
             }
@@ -1028,6 +1074,78 @@ mod tests {
             gpu: false,
         };
         assert_eq!(ids(&pockets)[next_try(&pockets, 0, &[cpu])], "windows");
+    }
+
+    #[test]
+    fn a_voice_that_cannot_speak_is_explained_with_the_one_that_does() {
+        let root = std::env::temp_dir().join(format!("nyx-tts-why-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = store::models(&root);
+        let why = |chosen: &str, cuda: bool| explained(&paths, chosen, cuda);
+        let put = |file: PathBuf| {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "x").unwrap();
+        };
+        assert_eq!(
+            why("nyx", true).unwrap(),
+            "Nyx Doğal henüz inmedi; Modelleri indir. Yerine Windows sesi konuşur."
+        );
+        assert_eq!(why("emel", true), why("nyx", true), "an unknown one is she");
+        for lost in ["nyx-light", "ahenk", "nyx-fast", "pocket-1"] {
+            let said = why(lost, true).unwrap();
+            assert!(said.contains("indirme adresi de yok"), "{said}");
+        }
+        assert_eq!(why("windows", false), None);
+        for file in [paths.server(), paths.model(Model::VoxQ8), paths.stand_in()] {
+            put(file);
+        }
+        assert_eq!(why("nyx", true), None);
+        assert!(why("nyx-fast", true).unwrap().contains("Yerine Nyx Doğal"));
+        // Her files are of no use without the card.
+        let said = why("nyx", false).unwrap();
+        assert!(
+            said.contains("NVIDIA") && said.contains("Windows sesi"),
+            "{said}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn nyx_clones_the_stand_in_with_its_own_words() {
+        let root = std::env::temp_dir().join(format!("nyx-tts-body-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = store::models(&root);
+        let refs = paths.reference("");
+        std::fs::create_dir_all(&refs).unwrap();
+        std::fs::write(paths.stand_in(), "x").unwrap();
+        let worker = Worker {
+            paths,
+            speaker: Box::new(|_| Err(windows::core::Error::empty())),
+            shared: Arc::default(),
+            servers: Vec::new(),
+            broken: Vec::new(),
+            gpu: false,
+            notice: Box::new(|_| {}),
+            told: String::new(),
+        };
+        let asked = || -> serde_json::Value {
+            serde_json::from_slice(&worker.body(VOICES[0].kind, "Merhaba.").unwrap()).unwrap()
+        };
+        let stand_in = asked();
+        assert_eq!(stand_in["reference_text"], STAND_IN_TEXT);
+        let wav = stand_in["voice_ref"].as_str().unwrap();
+        assert!(wav.ends_with("/refs/nyx_stand_in.wav"), "{wav}");
+        std::fs::write(refs.join("designB_ref.wav"), "x").unwrap();
+        std::fs::write(refs.join("designB_ref.txt"), "Kendi sözüm.\n").unwrap();
+        let own = asked();
+        assert_eq!(own["reference_text"], "Kendi sözüm.");
+        assert!(
+            own["voice_ref"]
+                .as_str()
+                .unwrap()
+                .ends_with("/refs/designB_ref.wav")
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Says `lines` with a fast voice on disk and a speaker that never opens: how often it was asked

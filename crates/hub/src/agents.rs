@@ -5,29 +5,34 @@
 //! See [`nyx_bridge`].
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
+    fs,
     io::Write,
+    path::PathBuf,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError, SyncSender},
     },
+    thread,
     time::{Duration, Instant},
 };
 
 use nyx_bridge::{
     agent,
     hook::{self, Question, Request},
+    limits::{self, Asked, Provider},
     pages::Pages,
     queue::Queue,
     sessions::{self, Sessions},
-    setup, wire,
+    setup::{self, Link},
+    wire,
 };
 use nyx_kubra::approval::Verdict;
 use serde_json::Value;
 use slint::{Timer, TimerMode};
 
-use crate::{bar, hold, hold::Hold, island, kubra, mcp, screen, settings, voice};
+use crate::{bar, cloud, hold, hold::Hold, island, kubra, mcp, screen, settings, voice};
 
 const TICK: Duration = Duration::from_millis(50);
 /// The most a request waits, all its sheets together; shorter than the hook's own wait.
@@ -38,6 +43,14 @@ const ARM: Duration = Duration::from_millis(700);
 /// How long a question waits on the island: its terminal asks nothing meanwhile.
 const QUESTION: Duration = Duration::from_secs(20);
 const CALL_WAIT: Duration = Duration::from_secs(120);
+/// How long an asked quota is believed before the CLIs are asked again, and the least between two
+/// asks the user wants.
+const QUOTA_EVERY: Duration = Duration::from_secs(5 * 60);
+const QUOTA_AGAIN: Duration = Duration::from_secs(20);
+/// How long Claude Code's settings are taken to be as last read.
+const LINK_EVERY: Duration = Duration::from_secs(5);
+/// How often a quota that only got older is written again.
+const SAVE_EVERY: Duration = Duration::from_secs(60);
 /// The most lines of a permission request; a longer one is read in the terminal.
 const MAX_LINES: usize = 400;
 /// Lines of a question above its options, as `island.slint` lays them out.
@@ -79,8 +92,12 @@ thread_local! {
     static ASKING: RefCell<Option<Asking>> = const { RefCell::new(None) };
     static QUEUE: RefCell<Queue<Waiting>> = const { RefCell::new(Queue::new()) };
     static TICKER: Timer = Timer::default();
+    /// When the CLIs were last asked for the quota.
+    static ASKED: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
+/// Where the quotas are kept; not set in a test.
+static QUOTA_FILE: OnceLock<PathBuf> = OnceLock::new();
 static SESSIONS: std::sync::LazyLock<Arc<Mutex<Sessions>>> = std::sync::LazyLock::new(Arc::default);
 
 /// Run as an agent's hook or status line when the arguments say so, and exit. Such a run is no
@@ -113,10 +130,13 @@ pub fn child(mut args: impl Iterator<Item = std::ffi::OsString>) {
             wire::tell(&dir, slim);
         }
         let own = setup::settings_path().and_then(|path| setup::own_status_line(&path, &raw));
-        Some(status_line(
-            own,
-            &sessions::quota_line(sessions::quota(&input), 0),
-        ))
+        let used = sessions::quota_line(sessions::quota(&input), 0);
+        let used = if used.is_empty() {
+            used
+        } else {
+            format!("kullanılan {used}")
+        };
+        Some(status_line(own, &used))
     } else {
         sent.and_then(|(dir, slim)| {
             // Nothing but a request is ever answered.
@@ -258,13 +278,25 @@ pub fn start() {
     let Ok(dir) = settings::app_folder("Nyx") else {
         return;
     };
+    let file = dir.join("quota.json");
+    match fs::read_to_string(&file) {
+        Ok(text) => {
+            if let Err(e) = known().restore(&text, limits::now()) {
+                // Only a copy of what is told again soon, so the next one takes its place.
+                eprintln!("quota: {} is not readable: {e}", file.display());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => eprintln!("quota: {} is not readable: {e}", file.display()),
+    }
+    let _ = QUOTA_FILE.set(file);
     let _ = wire::serve(&dir, |input, caller| {
-        let changed = SESSIONS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .hear_changed(&input);
+        let changed = known().hear_at(&input, limits::now());
         if changed {
-            let _ = slint::invoke_from_event_loop(island::agents_changed);
+            let _ = slint::invoke_from_event_loop(changed_quota);
+        }
+        if input.get("rate_limits").is_some() {
+            save(false);
         }
         let request = hook::request(&input)?;
         let gone = Arc::new(AtomicBool::new(false));
@@ -289,6 +321,7 @@ pub fn start() {
 
 pub fn stop() {
     yield_sheet();
+    save(true);
     if let Ok(dir) = settings::app_folder("Nyx") {
         wire::stop(&dir);
     }
@@ -296,18 +329,118 @@ pub fn stop() {
 
 /// The open agent sessions, the newest heard of last.
 pub(crate) fn sessions() -> Vec<sessions::Session> {
-    let sessions = SESSIONS.lock().unwrap_or_else(PoisonError::into_inner);
-    sessions.list.clone()
+    known().list.clone()
 }
 
-pub(crate) fn snapshot() -> (Vec<sessions::Session>, sessions::Quota) {
-    let sessions = SESSIONS.lock().unwrap_or_else(PoisonError::into_inner);
-    (sessions.list.clone(), sessions.quota)
+fn known() -> MutexGuard<'static, Sessions> {
+    SESSIONS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The sessions, Claude's two windows, and every provider's quota in words.
+pub(crate) fn snapshot() -> (Vec<sessions::Session>, sessions::Quota, Vec<limits::Card>) {
+    let (link, now) = (link(), limits::now());
+    let mut known = known();
+    known.drop_over(now);
+    let cards = limits::cards(&known, link, now);
+    (known.list.clone(), known.quota, cards)
+}
+
+/// How Nyx stands in Claude Code's settings, read again only once in a while.
+pub(crate) fn link() -> Link {
+    static LINK: Mutex<Option<(Instant, Link)>> = Mutex::new(None);
+    let mut last = LINK.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((at, link)) = *last
+        && at.elapsed() < LINK_EVERY
+    {
+        return link;
+    }
+    let link = setup::settings_path().map_or(Link::Off, |path| setup::link(&path));
+    *last = Some((Instant::now(), link));
+    link
+}
+
+/// Asks the installed CLIs what is left, each on a thread of its own, unless they were asked a
+/// moment ago; `again` when the user wants it now. Runs on the UI thread.
+pub(crate) fn ask_quota(again: bool) {
+    let every = if again { QUOTA_AGAIN } else { QUOTA_EVERY };
+    if ASKED.get().is_some_and(|at| at.elapsed() < every) || crate::gate::pass("quota").is_err() {
+        return;
+    }
+    ASKED.set(Some(Instant::now()));
+    for provider in Provider::ALL {
+        known().note(provider, Asked::Asking);
+        let spawned = thread::Builder::new()
+            .name("nyx-quota".into())
+            .spawn(move || {
+                ask(provider);
+                let _ = slint::invoke_from_event_loop(changed_quota);
+            });
+        if let Err(e) = spawned {
+            known().note(provider, Asked::Failed(e.to_string()));
+        }
+    }
+    changed_quota();
+}
+
+fn ask(provider: Provider) {
+    let said = cloud::quota(match provider {
+        Provider::Claude => cloud::Provider::Claude,
+        Provider::Agy => cloud::Provider::Agy,
+    });
+    let now = limits::now();
+    let asked = match said {
+        None => Asked::Missing,
+        Some(Err(why)) => Asked::Failed(why),
+        Some(Ok(out)) => {
+            let told = match provider {
+                Provider::Claude => limits::claude(&out),
+                Provider::Agy => limits::agy(&out, now),
+            };
+            // Without one, what the status line told stays.
+            match told {
+                Some(told) => {
+                    known().told(provider, told, now);
+                    save(true);
+                    Asked::Told
+                }
+                None => Asked::Nothing,
+            }
+        }
+    };
+    known().note(provider, asked);
+}
+
+/// Writes what is known of the quotas when it is not what the file holds; what only got older
+/// waits for a while, unless `now`.
+fn save(now: bool) {
+    static SAVED: Mutex<(Option<Instant>, String)> = Mutex::new((None, String::new()));
+    let Some(file) = QUOTA_FILE.get() else { return };
+    // Held until it is written, so an older state never lands on a newer one.
+    let mut saved = SAVED.lock().unwrap_or_else(PoisonError::into_inner);
+    if !now && saved.0.is_some_and(|at| at.elapsed() < SAVE_EVERY) {
+        return;
+    }
+    let text = known().saved();
+    if text == saved.1 {
+        return;
+    }
+    let new = file.with_extension("tmp");
+    match fs::write(&new, &text).and_then(|()| fs::rename(&new, file)) {
+        Ok(()) => *saved = (Some(Instant::now()), text),
+        Err(e) => eprintln!("quota: {} is not written: {e}", file.display()),
+    }
+}
+
+/// The quota or the sessions changed; whatever shows them follows.
+fn changed_quota() {
+    island::agents_changed();
+    nyx_bridge::window::changed(&SESSIONS);
+    crate::usage::limits_changed();
 }
 
 /// The "Ajanlar" window.
 pub fn show() {
-    if let Err(e) = nyx_bridge::window::show(&SESSIONS) {
+    if let Err(e) = nyx_bridge::window::show(&SESSIONS, ask_quota) {
         nyx_light::win::error_box(&format!("Ajanlar penceresi açılamadı: {e}"));
     }
 }

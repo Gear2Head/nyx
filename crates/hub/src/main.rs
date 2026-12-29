@@ -31,11 +31,13 @@ mod identity;
 mod island;
 mod journal;
 mod kubra;
+mod language;
 mod ledger;
 mod loud;
 mod lychnos;
 mod marks;
 mod mcp;
+mod meeting;
 mod memory;
 mod nvidia;
 mod paths;
@@ -135,7 +137,9 @@ fn run(options: &Options) -> Result<(), String> {
     // Before the light makes its own file there.
     let used = source.file().exists();
     shell::start_light(source, LANTERN)?;
-    settings::first_start(&prefs, used);
+    settings::first_start(&prefs, used, win::display_language());
+    // Before whatever shows, says or reads words.
+    language::start(&prefs);
     island::start(prefs.clone());
     usage::start(&prefs);
     speech::start(prefs.clone());
@@ -151,6 +155,7 @@ fn run(options: &Options) -> Result<(), String> {
     agenda::start(&prefs);
     agents::start();
     mcp::start(&prefs);
+    meeting::start(&prefs);
     chat::start(&prefs);
     lychnos::start(&prefs);
     // Before the voice, which it listens through.
@@ -178,6 +183,7 @@ fn run(options: &Options) -> Result<(), String> {
     bar::close();
     find::close();
     ring::close(false);
+    meeting::stop();
     voice::stop();
     identity::stop();
     duck::stop();

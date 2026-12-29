@@ -52,7 +52,7 @@ const OUT: &[Out] = &[
         name: "Bulut yardımı",
         what: "Söylediğin veya yazdığın cümle, son konuşma, komutların ve araçların adları; hafıza açıksa ilgili birkaç kayıt. Çok adımlı görevde ayrıca bakılan sistem durumu, çalan şarkı, bulunan dosya yolları ve onay verirsen araç yanıtları. Kübra'ya söylediğin de gider. Ses gitmez; şifreye veya anahtara benzeyen cümle ve kayıt da gitmez.",
         to: "Seçtiğin araçla Google (Agy) veya Anthropic (Claude)",
-        when: "Açıkken, bilgisayardaki modelin yetmediği cümlelerde. Birkaç işi birden isteyen cümle ve bilgisayarınla ilgili soru doğrudan gider; sohbet kapalıysa veya modeli yoksa öteki sorular da. Agy seçiliyken karşılama sohbetinde de.",
+        when: "Açıkken, bilgisayardaki modelin yetmediği cümlelerde. Birkaç işi birden isteyen cümle ve bilgisayarınla ilgili soru doğrudan gider; sohbet kapalıysa veya modeli yoksa öteki sorular da. “Önce buluta sor” açıksa kendi hayatını anlatmayan her soru ve söz bilgisayardaki modele sorulmadan gider. Agy seçiliyken karşılama sohbetinde de.",
         hosts: &[],
         switch: ASSISTANT,
         now: cloud_now,
@@ -61,7 +61,7 @@ const OUT: &[Out] = &[
         name: "Yazılı sohbet",
         what: "Komut çubuğundaki sohbete yazdığın ileti ve o sohbette önce konuşulanlar; servise bir de kaydettiğin API anahtarı. Şifreye veya anahtara benzeyen ileti ve onu içeren eski konuşma gitmez.",
         to: "Sohbette seçtiğin: Google (Agy, Google AI), Anthropic (Claude), OpenAI, OpenRouter, Ollama'nın bulut modelleri veya yazdığın sunucu",
-        when: "Sohbette böyle birini seçip ileti gönderince; listesi için de seçince. Yerel modelle, Ollama'nın yerel modelleriyle ve LM Studio'yla bilgisayarda kalır.",
+        when: "Sohbette böyle birini seçip ileti gönderince; listesi için de seçince. “Önce buluta sor” açıksa ve sohbette kimseyi seçmediysen bulut yardımındaki araca, özel görünenler dışında. Yerel modelle, Ollama'nın yerel modelleriyle ve LM Studio'yla bilgisayarda kalır.",
         hosts: &[
             "api.openai.com",
             "generativelanguage.googleapis.com",
@@ -71,6 +71,15 @@ const OUT: &[Out] = &[
         now: chat_now,
     },
     Out {
+        name: "Toplantı özeti",
+        what: "Yalnız o toplantının dökümü; ses hiç gitmez. Şifreye veya anahtara benzeyen bir şey varsa döküm de gitmez.",
+        to: "Asistan'da seçtiğin: Google (Agy) veya Anthropic (Claude)",
+        when: "Toplantı notları penceresinde o not için “Bulutta özetle”ye basıp onaylayınca. Döküm ve “Özetle” bilgisayarda kalır.",
+        hosts: &[],
+        switch: Switch::None,
+        now: asked,
+    },
+    Out {
         name: "Bulut hesabı denetimi",
         what: "Cümle gitmez. Nyx kurulu bulut araçlarına yalnız giriş yapılmış mı diye sorar; araç bunun için kendi sunucusuna bağlanabilir.",
         to: "Kurulu araç: Google (Agy), Anthropic (Claude)",
@@ -78,6 +87,15 @@ const OUT: &[Out] = &[
         hosts: &[],
         switch: Switch::None,
         now: account_now,
+    },
+    Out {
+        name: "Kalan model kotası",
+        what: "Cümle gitmez ve modele soru sorulmaz. Nyx kurulu bulut araçlarına kendi kullanım komutlarıyla kalan kotayı sorar; araç bunun için kendi sunucusuna bağlanır.",
+        to: "Kurulu araç: Google (Agy), Anthropic (Claude)",
+        when: "Ajanlar penceresi, adadaki ajan bölümü veya Kullanım sayfası açılınca, en çok beş dakikada bir; bir de Yenile'ye basınca.",
+        hosts: &[],
+        switch: Switch::None,
+        now: quota_now,
     },
     Out {
         name: "Kendi araçların",
@@ -234,7 +252,12 @@ fn cloud_now() -> (State, String) {
         || on(false),
         |slot| {
             let name = ["Agy", "Claude"][slot];
-            (State::On, format!("{name}: {}", cloud::status(slot)))
+            let first = if voice::cloud_first() {
+                " Önce ona soruluyor."
+            } else {
+                ""
+            };
+            (State::On, format!("{name}: {}{first}", cloud::status(slot)))
         },
     )
 }
@@ -259,6 +282,13 @@ fn account_now() -> (State, String) {
             State::On,
             "Anahtarı yok; araç kurulu değilse bir şey sorulmaz.".into(),
         )
+    }
+}
+
+fn quota_now() -> (State, String) {
+    match account_now() {
+        (State::On, note) => (State::Asked, note),
+        off => off,
     }
 }
 
