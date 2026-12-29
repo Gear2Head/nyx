@@ -298,6 +298,8 @@ struct Speech {
     dictating: Option<Dictating>,
     /// What is heard while Ctrl+Win is held, or was just let go, is pasted and is no command.
     pressed: Option<held::Held>,
+    /// Whether the engine hears a dictation by those keys that nobody waits for any more.
+    stray: held::Stray,
     /// A dictation ended before the listen it had asked for began: that one is cancelled as it does.
     unwanted: bool,
     /// Kübra's name came while Nyx spoke: that command is Nyx's own echo, so its states and wake
@@ -1002,6 +1004,7 @@ fn halt() {
         s.code = None;
         s.dictating = None;
         s.pressed = None;
+        s.stray = held::Stray::default();
         s.unwanted = false;
         s.ticket += 1;
         s.engine = Engine::Off;
@@ -1150,6 +1153,9 @@ fn heard(generation: u64, event: Event) {
             hush(Trigger::Wake);
         }
         Event::State(state) => {
+            if with(|s| held::stray(s, state)) {
+                return;
+            }
             let unanswered = with(|s| {
                 let Some(dialog) = s.dialog.as_mut().filter(|d| d.listening) else {
                     return false;
@@ -1339,7 +1345,7 @@ fn heard(generation: u64, event: Event) {
         }
         Event::Echo => crate::shell::voice_changed(),
         Event::Hold(hold) => held::key(hold),
-        Event::Dictating => held::opened(),
+        Event::Dictating(turn) => held::opened(turn),
         Event::Error(error) => {
             // The end of the listen may never come.
             crate::duck::listen(false);
@@ -1522,7 +1528,7 @@ pub(crate) fn quiet() {
 fn drop_listen() {
     end_dictation();
     with(|s| {
-        s.pressed = None;
+        held::give_up(s);
         let asked = !s.typed && s.dialog.as_ref().is_some_and(|d| d.listening);
         if (asked || matches!(s.heard, Some(State::Listening | State::Processing)))
             && let Some(voice) = &s.voice
@@ -4873,11 +4879,13 @@ pub fn mic() {
         if let Some(why) = s.deaf() {
             return Click::Unavailable(why);
         }
+        let busy = matches!(s.heard, Some(State::Listening | State::Processing));
+        // A dictation about to begin: her listen would take its place, and its words as a command.
+        let waits = held::give_up(s);
         let Some(voice) = &s.voice else {
             return Click::Unavailable(NO_ENGINE);
         };
-        let busy = matches!(s.heard, Some(State::Listening | State::Processing));
-        if busy || matches!(s.mood, Some(NyxState::Thinking)) {
+        if busy || waits || matches!(s.mood, Some(NyxState::Thinking)) {
             voice.cancel();
             // A command being transcribed still sends its words; they are dropped.
             s.ignoring = busy;

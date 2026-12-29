@@ -2,16 +2,19 @@
 //! user had comes back. Pasting this way is adapted from Coucou's Flow dictation, MIT,
 //! Copyright (c) 2026 Louis Raillé; see THIRD-PARTY-NOTICES.md.
 
-use crate::board::{self, Kept};
+use crate::board::{self, Kept, Lost};
 
 /// What the user had on the clipboard while Nyx's text is there.
 pub struct Lent(Kept);
 
 /// Puts `text` on the clipboard, out of its history and the cloud. `None`, with the clipboard as it
-/// was, when what is there is marked private or could not be put back whole.
-pub fn lend(text: &str) -> Option<Lent> {
-    let (kept, before) = board::keep()?;
-    board::lend(text, kept, before).map(Lent)
+/// was, when what is there is marked private or could not be put back whole. Fails when that was
+/// only found out once it was gone.
+pub fn lend(text: &str) -> Result<Option<Lent>, Lost> {
+    let Some((kept, before)) = board::keep() else {
+        return Ok(None);
+    };
+    Ok(board::lend(text, kept, before)?.map(Lent))
 }
 
 impl Lent {

@@ -207,6 +207,10 @@ pub fn read_text(owner: HWND, exclude: &[String]) -> Option<String> {
     text((MAX_TEXT + 1) * 2)
 }
 
+/// What the user had on the clipboard could not be put back whole.
+#[derive(Debug)]
+pub struct Lost;
+
 /// All of the clipboard, to be put back with [`restore`].
 #[derive(Default)]
 pub struct Kept(Vec<Part>);
@@ -447,22 +451,22 @@ pub fn give_back(kept: Kept) -> bool {
 
 impl Kept {
     /// Makes this all there is on the open clipboard. Whether all of it is there.
-    fn fill(self) -> bool {
+    fn fill(&self) -> bool {
         // SAFETY: the clipboard is open.
         let mut whole = unsafe { EmptyClipboard() }.is_ok();
         if whole {
-            for part in self.0 {
+            for part in &self.0 {
                 whole &= part.put().is_ok();
             }
         }
         whole
     }
 
-    /// [`Kept::fill`], told to the history as nothing new.
-    fn fill_marked(self) -> bool {
-        let empty = self.0.is_empty();
-        let whole = self.fill();
-        if !empty {
+    /// [`Kept::fill`], told to the history as nothing new. Tried twice, as nobody else has it any
+    /// more.
+    fn fill_marked(&self) -> bool {
+        let whole = self.fill() || self.fill();
+        if !self.0.is_empty() {
             // Without it the history only gets the same text once more.
             let _ = put(put_back(), &[1]);
         }
@@ -472,7 +476,7 @@ impl Kept {
 
 impl Part {
     /// Puts it on the open clipboard.
-    fn put(self) -> windows::core::Result<()> {
+    fn put(&self) -> windows::core::Result<()> {
         if self.format != CF_ENHMETAFILE {
             return put(self.format, &self.bytes);
         }
@@ -547,7 +551,8 @@ fn utf16(text: &str) -> Vec<u8> {
 /// Puts `text` on the clipboard in place of `kept`, marked so that neither its history, the cloud nor
 /// another program keeps it. Gives `kept` back for [`give_back`]; `None`, with the clipboard as it
 /// was, when it could not be opened, is no longer the one numbered `before` or did not take it all.
-pub fn lend(text: &str, kept: Kept, before: u32) -> Option<Kept> {
+/// Fails when it did not even take `kept` again.
+pub fn lend(text: &str, kept: Kept, before: u32) -> Result<Option<Kept>, Lost> {
     // SAFETY: the names are static strings.
     let marks = unsafe {
         [
@@ -558,23 +563,26 @@ pub fn lend(text: &str, kept: Kept, before: u32) -> Option<Kept> {
         ]
     };
     if marks.contains(&0) {
-        return None;
+        return Ok(None);
     }
-    let _open = Open::new(None)?;
+    let Some(_open) = Open::new(None) else {
+        return Ok(None);
+    };
     if number() != before {
-        return None;
+        return Ok(None);
     }
     // SAFETY: the clipboard is open.
-    unsafe { EmptyClipboard() }.ok()?;
+    if unsafe { EmptyClipboard() }.is_err() {
+        return Ok(None);
+    }
     let no = 0u32.to_ne_bytes();
     // The marks first: the text never stands there without them.
     let marked = marks.into_iter().all(|mark| put(mark, &no).is_ok());
     if marked && put(CF_UNICODETEXT, &utf16(text)).is_ok() {
-        return Some(kept);
+        return Ok(Some(kept));
     }
     // Before anyone else can open it, as half of the text is nothing to get.
-    kept.fill_marked();
-    None
+    kept.fill_marked().then_some(None).ok_or(Lost)
 }
 
 /// Puts `text` on the clipboard.
@@ -795,7 +803,7 @@ mod tests {
         assert_eq!(news().as_deref(), Some("yeni"));
         // Lent, it holds Nyx's text for a paste, and neither that nor the way back is news.
         let (kept, read) = keep().unwrap();
-        let kept = lend("dikte", kept, read).unwrap();
+        let kept = lend("dikte", kept, read).unwrap().unwrap();
         assert!(lent());
         assert!(there(CF_UNICODETEXT).unwrap().starts_with(&utf16("dikte")));
         assert_eq!(news(), None);
@@ -806,7 +814,7 @@ mod tests {
         assert_eq!(news(), None);
         // What the user copies meanwhile stays, and is news.
         let (kept, read) = keep().unwrap();
-        let kept = lend("dikte", kept, read).unwrap();
+        let kept = lend("dikte", kept, read).unwrap().unwrap();
         write_text("araya giren").unwrap();
         assert!(!lent());
         assert!(give_back(kept));
@@ -814,7 +822,7 @@ mod tests {
         // Nothing is lent once something newer than what was kept is there.
         let (kept, read) = keep().unwrap();
         write_text("yeni").unwrap();
-        assert!(lend("dikte", kept, read).is_none());
+        assert!(lend("dikte", kept, read).unwrap().is_none());
         assert_eq!(news().as_deref(), Some("yeni"));
         // A picture comes back as it was copied, and is read top row first.
         let (width, height) = (3i32, 2i32);

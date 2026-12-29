@@ -1222,6 +1222,10 @@ impl Engine {
                 return self.emit(Event::Error(error));
             }
         };
+        // Before the other models, whose errors do not end it.
+        if by == Trigger::Dictate {
+            let _ = self.events.send(Event::Dictating(self.turn));
+        }
         if let Mode::Command { .. } = self.mode {
             asr.command.finish();
         }
@@ -1244,9 +1248,6 @@ impl Engine {
             voiced: false,
             early: Early::default(),
         };
-        if by == Trigger::Dictate {
-            self.emit(Event::Dictating);
-        }
         self.emit(Event::State(State::Listening));
     }
 
@@ -2651,7 +2652,7 @@ mod tests {
                     Event::State(_)
                     | Event::Hush
                     | Event::Hold(_)
-                    | Event::Dictating
+                    | Event::Dictating(_)
                     | Event::Audio(_)
                     | Event::Microphone
                     | Event::Echo => {}

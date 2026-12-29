@@ -26,21 +26,63 @@ thread_local! {
 pub(super) struct Held {
     /// The window that was in front, and its process.
     place: (isize, u32),
+    /// Its number at the engine, by which its words are told from those of an earlier one.
+    turn: u32,
     /// The engine has begun to hear it.
     open: bool,
+}
+
+/// A dictation the engine still hears although it was given up here, or another one came.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Stray {
+    #[default]
+    No,
+    /// The next listen is its.
+    Next,
+    Now,
 }
 
 pub(super) fn on() -> bool {
     with(|s| s.pressed.is_some())
 }
 
-/// The engine begins to hear it. A command may have come in between, whose states are not its.
-pub(super) fn opened() {
+/// The engine begins to hear the one numbered `turn`. A command may have come before it, whose
+/// states are not its.
+pub(super) fn opened(turn: u32) {
     with(|s| {
-        if let Some(held) = &mut s.pressed {
-            held.open = true;
-        }
+        s.stray = match &mut s.pressed {
+            Some(held) if held.turn == turn => {
+                held.open = true;
+                Stray::No
+            }
+            _ => Stray::Next,
+        };
     });
+}
+
+/// Whether the engine's `state` is that of a stray dictation, to be passed over. Its idle is not, as
+/// it may have cut something else short.
+pub(super) fn stray(s: &mut Speech, state: State) -> bool {
+    match (s.stray, state) {
+        (Stray::Next, State::Listening) => s.stray = Stray::Now,
+        (Stray::Now, State::Processing) => {}
+        (Stray::Now, _) => {
+            s.stray = Stray::No;
+            return false;
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Gives the dictation up; whether the engine had not begun it yet. It then ends as it begins, as a
+/// cancel could come too early for it.
+pub(super) fn give_up(s: &mut Speech) -> bool {
+    let waits = s.pressed.take().is_some_and(|held| !held.open);
+    if waits && let Some(voice) = &s.voice {
+        voice.let_go(false);
+    }
+    waits
 }
 
 /// Notes the engine's `state`: idle again after it began, nothing more comes of it.
@@ -87,11 +129,15 @@ fn begin() -> Result<(), &'static str> {
     let place = dictation::front().ok_or(NO_WINDOW)?;
     clear_the_way();
     let asked = with(|s| {
-        let asked = s.voice.as_ref().is_some_and(Voice::hold);
+        let turn = s.voice.as_ref().and_then(Voice::hold);
         #[cfg(test)]
-        let asked = asked || super::tests::HEARS.get();
-        s.pressed = asked.then_some(Held { place, open: false });
-        asked
+        let turn = turn.or_else(|| super::tests::HEARS.get().then_some(1));
+        s.pressed = turn.map(|turn| Held {
+            place,
+            turn,
+            open: false,
+        });
+        turn.is_some()
     });
     asked.then_some(()).ok_or(BUSY_ENGINE)
 }
@@ -114,7 +160,7 @@ fn end(keep: bool) {
 
 /// The words that were said while the keys were held.
 pub(super) fn said(text: String, audio_ms: u32) {
-    let held = with(|s| s.pressed.take().filter(|_| !s.ignoring));
+    let held = with(|s| s.pressed.take_if(|held| held.open).filter(|_| !s.ignoring));
     let Some(held) = held else {
         return nyx_kubra::code::wipe(text);
     };
@@ -185,7 +231,7 @@ mod tests {
         shown();
         heard(3, Event::Hold(Hold::Began));
         assert!(on());
-        heard(3, Event::Dictating);
+        heard(3, Event::Dictating(1));
         heard(3, Event::State(State::Listening));
         assert_eq!(mood(), Some(NyxState::Listening));
     }
@@ -285,6 +331,63 @@ mod tests {
     }
 
     #[test]
+    fn the_words_of_an_earlier_press_do_not_go_where_a_later_one_was() {
+        holding();
+        // Pressed, let go and pressed again while the engine was still busy.
+        with(|s| {
+            s.pressed = Some(Held {
+                place: (6, 8),
+                turn: 2,
+                open: false,
+            });
+            s.mood = None;
+        });
+        heard(3, Event::Dictating(1));
+        for state in [State::Listening, State::Processing] {
+            heard(3, Event::State(state));
+            assert_eq!(mood(), None, "{state:?}");
+        }
+        heard(3, words("ilk"));
+        heard(3, Event::State(State::Idle));
+        assert!(crate::gate::held().is_empty());
+        assert!(on());
+        heard(3, Event::Dictating(2));
+        heard(3, Event::State(State::Listening));
+        assert_eq!(mood(), Some(NyxState::Listening));
+        let_go("ikinci");
+        assert_eq!(crate::gate::held(), ["nyxfall"]);
+        done();
+    }
+
+    #[test]
+    fn one_given_up_before_it_began_is_not_seen_and_hides_no_command() {
+        reset();
+        HEARS.set(true);
+        with(|s| {
+            s.on = true;
+            s.generation = 3;
+        });
+        heard(3, Event::Hold(Hold::Began));
+        assert!(with(give_up));
+        assert!(!on());
+        heard(3, Event::Dictating(1));
+        heard(3, Event::State(State::Listening));
+        assert_eq!(mood(), None);
+        // The hotkey took its place without an idle in between.
+        heard(3, Event::State(State::Listening));
+        assert_eq!(mood(), Some(NyxState::Listening));
+        done();
+    }
+
+    #[test]
+    fn a_model_that_fails_as_it_begins_does_not_end_it() {
+        holding();
+        heard(3, Event::Error(VoiceError::Grammar));
+        assert!(on());
+        done();
+    }
+
+    #[test]
     fn words_without_held_keys_go_nowhere() {
         reset();
         with(|s| s.generation = 3);
@@ -319,7 +422,7 @@ mod tests {
         heard(3, Event::State(State::Listening));
         heard(3, Event::State(State::Idle));
         assert!(on());
-        heard(3, Event::Dictating);
+        heard(3, Event::Dictating(1));
         heard(3, Event::State(State::Listening));
         heard(3, Event::State(State::Idle));
         assert!(!on());

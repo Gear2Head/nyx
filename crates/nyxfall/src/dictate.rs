@@ -109,7 +109,12 @@ fn run(owner: Option<u32>) -> Result<Out, String> {
         .map_err(|_| "Yazı alanı denetlenemedi.")?;
     let window = guard::live(HWND(input.window as *mut _), input.pid).ok_or(CHANGED)?;
     let mut place = Screen {
-        uia: Uia::new().map_err(|_| "Yazı alanı denetlenemedi.")?,
+        uia: if input.paste {
+            Uia::impatient()
+        } else {
+            Uia::new()
+        }
+        .map_err(|_| "Yazı alanı denetlenemedi.")?,
         window,
         owner,
         field: None,
@@ -150,8 +155,9 @@ trait Place {
     fn stopped(&self) -> bool;
     fn send(&mut self, text: &str) -> Result<(), String>;
     fn pause(&mut self);
-    /// Puts the text on the clipboard; `false` when that would lose what the user has there.
-    fn lend(&mut self, text: &str) -> bool;
+    /// Puts the text on the clipboard; `false` when that would lose what the user has there. Fails
+    /// when it is lost.
+    fn lend(&mut self, text: &str) -> Result<bool, nyx_clip::Lost>;
     /// Presses Ctrl+V and leaves the program time to take the text.
     fn press(&mut self) -> Result<(), String>;
     /// The lent text still is what Ctrl+V would paste.
@@ -188,8 +194,16 @@ fn paste(text: &str, place: &mut impl Place) -> Out {
             ..Out::default()
         };
     }
-    if !place.lend(text) {
-        return write(text, place);
+    match place.lend(text) {
+        Ok(true) => {}
+        Ok(false) => return write(text, place),
+        Err(nyx_clip::Lost) => {
+            let out = write(text, place);
+            return Out {
+                why: out.why.or_else(|| Some(NOT_BACK.into())),
+                ..out
+            };
+        }
     }
     // Lending took a moment, in which the user may have gone elsewhere or copied something.
     let pressed = match ready(place) {
@@ -307,12 +321,12 @@ impl Place for Screen {
         std::thread::sleep(PAUSE);
     }
 
-    fn lend(&mut self, text: &str) -> bool {
-        self.lent = nyx_clip::lend(text);
+    fn lend(&mut self, text: &str) -> Result<bool, nyx_clip::Lost> {
+        self.lent = nyx_clip::lend(text)?;
         if self.lent.is_some() {
             std::thread::sleep(NEWS);
         }
-        self.lent.is_some()
+        Ok(self.lent.is_some())
     }
 
     fn press(&mut self) -> Result<(), String> {
@@ -367,6 +381,8 @@ mod tests {
         lends: (usize, usize),
         /// It cannot be given back.
         stuck: bool,
+        /// It took neither the text nor what was there before.
+        lost: bool,
         /// Another program copies right after the text was lent.
         copied: bool,
         pastes: usize,
@@ -394,12 +410,15 @@ mod tests {
             Ok(())
         }
         fn pause(&mut self) {}
-        fn lend(&mut self, text: &str) -> bool {
+        fn lend(&mut self, text: &str) -> Result<bool, nyx_clip::Lost> {
+            if self.lost {
+                return Err(nyx_clip::Lost);
+            }
             if !self.private {
                 self.lent = Some(text.into());
                 self.lends.0 += 1;
             }
-            !self.private
+            Ok(!self.private)
         }
         fn press(&mut self) -> Result<(), String> {
             self.pastes += 1;
@@ -521,6 +540,12 @@ mod tests {
         };
         let all = TEXT.chars().count();
         assert_eq!(paste(TEXT, &mut place), failed(all, NOT_BACK));
+        let mut place = Fake {
+            lost: true,
+            ..Fake::default()
+        };
+        assert_eq!(paste(TEXT, &mut place), failed(all, NOT_BACK), "typed");
+        assert_eq!((place.got.as_str(), place.pastes), (TEXT, 0));
     }
 
     #[test]

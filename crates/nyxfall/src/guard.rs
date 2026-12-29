@@ -36,7 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_YVIRTUALSCREEN, SetForegroundWindow, WindowFromPoint,
 };
 
-use windows::core::w;
+use windows::core::{Interface, w};
 
 use crate::action::{Combo, absolute};
 
@@ -48,6 +48,8 @@ const MAX_NAME: usize = 40;
 pub const MAX_ITEMS: usize = 50;
 /// How long another program may take to tell its controls, in ms: a hung one gives none.
 const LIST_MS: u32 = 1500;
+/// How long one question to a program may take where the time is short, in ms.
+const IMPATIENT_MS: u32 = 2000;
 /// How far up from the element at a point the control is looked for that it is a part of.
 const MAX_PARENTS: usize = 10;
 /// The kinds of control that are listed, all to be clicked or edited, and the model's word for each.
@@ -902,6 +904,26 @@ pub fn place(w: Win) -> Option<RECT> {
 }
 
 impl Uia {
+    /// [`Uia::new`] that gives up on a program that hangs well before Nyx gives up on this process,
+    /// which may still have the user's clipboard to put back.
+    pub fn impatient() -> Result<Self, String> {
+        let failed = |e: windows::core::Error| format!("UI Automation: {e}");
+        // SAFETY: plain COM calls on an object made here.
+        let automation = unsafe {
+            CoCreateInstance::<_, IUIAutomation2>(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+                .and_then(|automation| {
+                    automation.SetConnectionTimeout(IMPATIENT_MS)?;
+                    automation.SetTransactionTimeout(IMPATIENT_MS)?;
+                    automation.cast()
+                })
+                .map_err(failed)?
+        };
+        Ok(Self {
+            automation,
+            lister: Lister::new().map_err(failed)?,
+        })
+    }
+
     pub fn new() -> Result<Self, String> {
         let failed = |e: windows::core::Error| format!("UI Automation: {e}");
         Ok(Self {

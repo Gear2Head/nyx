@@ -98,8 +98,9 @@ pub enum Event {
     State(State),
     /// The user's own Ctrl+Win; nothing is heard for it until [`Voice::hold`].
     Hold(Hold),
-    /// The listen of [`Voice::hold`] begins; its [`State::Listening`] follows.
-    Dictating,
+    /// The listen that [`Voice::hold`] gave this number begins: up to the next one, a dictation's
+    /// states and words are its.
+    Dictating(u32),
     Error(VoiceError),
     /// The microphone hears again after a [`VoiceError::Audio`] or [`VoiceError::MicSilent`].
     Microphone,
@@ -436,10 +437,12 @@ impl Voice {
     }
 
     /// Hears words to be written until [`Voice::let_go`], as for the held hotkey. Never blocks:
-    /// `false` when the engine is busy transcribing or has stopped.
-    pub fn hold(&self) -> bool {
+    /// `None` when the engine is busy transcribing or has stopped, else its number for
+    /// [`Event::Dictating`].
+    pub fn hold(&self) -> Option<u32> {
         let turn = self.turn.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        self.input.try_send(Input::Dictate { turn }).is_ok()
+        let taken = self.input.try_send(Input::Dictate { turn });
+        taken.is_ok().then_some(turn)
     }
 
     /// Ends [`Voice::hold`], with an utterance if `keep`. Never blocks, and never gets lost.
