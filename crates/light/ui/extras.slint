@@ -1,6 +1,8 @@
 // The island's small extras: the activity pill, the privacy dots, the weather scene and the list
 // of loaded models. Their data is handed in, so this file knows nothing of the Island global.
 
+import { Theme } from "theme.slint";
+
 // A share as a ring, or a turning arc while nothing tells how far it is.
 export component ProgressRing inherits Path {
     in property <float> share: -1;
@@ -488,6 +490,247 @@ export component ShareBand inherits Rectangle {
             width: 92px;
             label: action;
             clicked => { root.act(i); }
+        }
+    }
+}
+
+export struct QuotaRow {
+    label: string,
+    percent: string,
+    reset: string,
+    share: float,
+    tier: int,
+}
+
+export struct AgentSessionRow {
+    project: string,
+    state: string,
+    kind: int,
+}
+
+export component AgentsBand inherits Rectangle {
+    in property <bool> has-quota;
+    in property <[QuotaRow]> quotas;
+    in property <[AgentSessionRow]> sessions;
+    in property <int> extra-sessions;
+    in property <int> tick;
+    width: 800px;
+    height: 68px;
+
+    if !root.has-quota: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 292px;
+        height: 68px;
+        accessible-role: text;
+        accessible-label: "Kota verisi bekleniyor";
+        Text {
+            x: 0px;
+            y: 2px;
+            text: "Kota verisi bekleniyor";
+            color: #A1A1AA;
+            font-size: 11px;
+            font-weight: 500;
+            accessible-role: none;
+        }
+        for label[i] in ["5 saat", "7 gün"]: Rectangle {
+            x: 0px;
+            y: 22px + i * 23px;
+            width: 292px;
+            height: 18px;
+            Text {
+                x: 0px;
+                y: 0px;
+                text: label;
+                color: #A1A1AA;
+                font-size: 10px;
+                font-weight: 500;
+                accessible-role: none;
+            }
+            Text {
+                x: 248px;
+                y: 0px;
+                width: 44px;
+                horizontal-alignment: right;
+                text: "—";
+                color: #A1A1AA;
+                font-family: "Geist Mono";
+                font-size: 10px;
+                accessible-role: none;
+            }
+            Rectangle {
+                x: 0px;
+                y: 14px;
+                width: 292px;
+                height: 4px;
+                border-radius: 2px;
+                background: #FFFFFF14;
+            }
+        }
+    }
+
+    if root.has-quota: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 292px;
+        height: 68px;
+        for q[i] in root.quotas: Rectangle {
+            x: 0px;
+            y: 6px + i * 32px;
+            width: 292px;
+            height: 24px;
+            accessible-role: text;
+            accessible-label: q.label + " " + q.percent + (q.reset != "—" && q.reset != "" ? ", " + q.reset : "");
+            Text {
+                x: 0px;
+                y: 0px;
+                width: 56px;
+                text: q.label;
+                color: #EDEDED;
+                font-size: 11px;
+                font-weight: 500;
+                accessible-role: none;
+            }
+            Text {
+                x: 60px;
+                y: 1px;
+                width: 180px;
+                horizontal-alignment: right;
+                text: q.reset;
+                color: #A1A1AA;
+                font-family: "Geist Mono";
+                font-size: 10px;
+                accessible-role: none;
+            }
+            Text {
+                x: 248px;
+                y: 0px;
+                width: 44px;
+                horizontal-alignment: right;
+                text: q.percent;
+                color: q.tier == 0 ? #34D399 : q.tier == 1 ? #F5A524 : q.tier == 2 ? #F87171 : #EDEDED;
+                font-family: "Geist Mono";
+                font-size: 11px;
+                font-weight: 600;
+                accessible-role: none;
+            }
+            Rectangle {
+                x: 0px;
+                y: 18px;
+                width: 292px;
+                height: 4px;
+                border-radius: 2px;
+                background: #FFFFFF14;
+                Rectangle {
+                    x: 0px;
+                    width: parent.width * clamp(q.share, 0, 1);
+                    height: 4px;
+                    border-radius: 2px;
+                    background: q.tier == 0 ? #34D399 : q.tier == 1 ? #F5A524 : q.tier == 2 ? #F87171 : transparent;
+                    animate width { duration: Theme.calm ? 0ms : 220ms; easing: ease-out; }
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        x: 306px;
+        y: 6px;
+        width: 1px;
+        height: 56px;
+        background: #FFFFFF12;
+    }
+
+    if root.sessions.length == 0: Text {
+        x: 320px;
+        y: 26px;
+        text: "Açık ajan oturumu yok";
+        color: #A1A1AA;
+        font-size: 11px;
+        accessible-role: text;
+        accessible-label: "Açık ajan oturumu yok";
+    }
+
+    if root.sessions.length > 0: Rectangle {
+        property <length> card-width: root.extra-sessions > 0 ? 222px : 236px;
+        x: 320px;
+        y: 0px;
+        width: 480px;
+        height: 68px;
+        for session[i] in root.sessions: Rectangle {
+            x: Math.mod(i, 2) * (parent.card-width + 8px);
+            y: 4px + floor(i / 2) * 32px;
+            width: parent.card-width;
+            height: 28px;
+            border-radius: 8px;
+            background: #FFFFFF0A;
+            border-width: 1px;
+            border-color: #FFFFFF14;
+            accessible-role: text;
+            accessible-label: session.project + ", " + session.state;
+            Rectangle {
+                x: 10px;
+                y: 11px;
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: session.kind == 2 ? #F5A524 : session.kind == 1 ? #34D399 : #8B8B93;
+                opacity: session.kind == 2 && !Theme.calm ? 0.55 + 0.45 * (0.5 + 0.5 * sin(root.tick * 15deg)) : 1;
+            }
+            HorizontalLayout {
+                x: 22px;
+                y: 0px;
+                width: parent.width - 32px;
+                height: 28px;
+                spacing: 8px;
+                Text {
+                    text: session.project;
+                    color: #EDEDED;
+                    font-size: 11px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    overflow: elide;
+                    wrap: no-wrap;
+                    accessible-role: none;
+                }
+                Text {
+                    text: session.state;
+                    color: session.kind == 2 ? #F5A524 : session.kind == 1 ? #34D399 : #A1A1AA;
+                    font-size: 10px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    horizontal-alignment: right;
+                    horizontal-stretch: 0;
+                    wrap: no-wrap;
+                    accessible-role: none;
+                }
+            }
+        }
+        if root.extra-sessions > 0: Rectangle {
+            x: 456px;
+            y: 20px;
+            width: 24px;
+            height: 28px;
+            border-radius: 8px;
+            background: #FFFFFF0F;
+            border-width: 1px;
+            border-color: #FFFFFF1A;
+            accessible-role: text;
+            accessible-label: "\{root.extra-sessions} oturum daha";
+            Text {
+                width: parent.width;
+                height: parent.height;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                text: "+\{root.extra-sessions}";
+                color: #EDEDED;
+                font-family: "Geist Mono";
+                font-size: 10px;
+                font-weight: 600;
+                accessible-role: none;
+            }
         }
     }
 }
