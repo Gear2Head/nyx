@@ -987,6 +987,7 @@ pub fn tray_checks() -> Checks {
     Checks {
         sounds: island::chimes(),
         greet: island::can_greet(),
+        meeting: crate::meeting::running().is_some(),
         ..light
     }
 }
@@ -1004,6 +1005,7 @@ pub fn tray_command(command: Command) {
         }
         Command::Open => open(None),
         Command::Agents => crate::agents::show(),
+        Command::Meetings => crate::meeting::show(),
         Command::Update => crate::update::show(),
         Command::Greet => island::greet(),
         Command::Sounds => {

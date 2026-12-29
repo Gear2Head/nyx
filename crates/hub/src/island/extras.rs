@@ -106,6 +106,9 @@ pub fn refresh(live: &Live) {
         let left = Duration::from_secs(due.saturating_sub(crate::commands_log::now()));
         all.push(Activity::Countdown { left, label: said });
     }
+    if let Some((time, deaf)) = crate::meeting::running() {
+        all.push(Activity::Meeting { time, deaf });
+    }
     if island.get_media() {
         all.push(Activity::Music);
     }
@@ -165,6 +168,15 @@ fn describe(activity: &Activity) -> (String, String, f32) {
                 None => mb.map_or_else(String::new, models::size),
             };
             (label.clone(), value, share.unwrap_or(-1.0))
+        }
+        Activity::Meeting { time, deaf } => {
+            let label = if *deaf {
+                "Toplantı · mikrofon yok"
+            } else {
+                "Toplantı dinleniyor"
+            };
+            let value = crate::meeting::clock_time(time.as_secs());
+            (label.into(), value, 1.0)
         }
     }
 }

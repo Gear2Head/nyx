@@ -13,6 +13,7 @@ Nyx ist ein Sprachassistent für Windows, der **Türkisch** versteht. Er steuert
 - Ein Pixel-Maskottchen auf dem Desktop
 - Ein Bildschirmagent, der für dich klickt und tippt
 - Erinnerungen, Rechner, Wetter, Zwischenablage-Verlauf, Spotify
+- Besprechungsnotizen: schreibt auf deinem Computer mit, was das Mikrofon hört, und fasst es zusammen
 - Beantwortet Berechtigungsanfragen von Claude Code in der Insel
 - Eigene Werkzeuge über MCP
 
