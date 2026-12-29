@@ -715,6 +715,7 @@ fn bind(window: &IslandWindow) {
     island.on_toggle_models(|| with_live(|live| toggle_sheet(live, Band::Models)));
     island.on_unload_models(extras::unload);
     island.on_toggle_agents(|| with_live(|live| toggle_sheet(live, Band::Agents)));
+    island.on_open_agents(crate::agents::show);
     island.on_toggle_share_band(|| with_live(|live| toggle_sheet(live, Band::Share)));
     island.on_share_act(|i| with_live(|live| share::act(live, i)));
     island.on_unshelve(|i| with_live(|live| share::unshelve(live, i)));
@@ -834,6 +835,7 @@ fn toggle_sheet(live: &Live, band: Band) {
     extras::read_models(live);
     if agents {
         extras::read_agents(live);
+        crate::agents::ask_quota(false);
     }
     if media {
         show_players(live);
@@ -2507,6 +2509,11 @@ pub fn identity_attempts(count: usize) {
 pub fn identity_recording(on: bool) {
     RECORDING.set(on);
     with_live(|live| live.window.global::<Island>().set_recording(on));
+}
+
+/// The folder downloads go to.
+pub fn downloads() -> Option<PathBuf> {
+    sense::downloads()
 }
 
 /// What was heard, for the desktop mate's bubble, the command bar and the hub's talk.

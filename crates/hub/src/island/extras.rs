@@ -3,11 +3,11 @@
 
 use std::{
     cell::{Cell, RefCell},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use nyx_activity::{Activity, Board, Sky, Wheel};
-use nyx_bridge::sessions;
+use nyx_bridge::{limits, sessions};
 use nyx_light::ui::{AgentSessionRow, Island, ModelRow, QuotaRow};
 use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
 
@@ -52,6 +52,10 @@ struct SessionView {
 #[derive(Clone, Debug, PartialEq)]
 struct AgentsShown {
     has_quota: bool,
+    /// Why Claude's quota is not there, and the other providers and its age in one line.
+    quota_state: String,
+    quota_line: String,
+    can_connect: bool,
     quotas: [QuotaView; 2],
     sessions: Vec<SessionView>,
     extra_sessions: i32,
@@ -105,6 +109,9 @@ pub fn refresh(live: &Live) {
     if let Some((due, said)) = crate::timer::next() {
         let left = Duration::from_secs(due.saturating_sub(crate::commands_log::now()));
         all.push(Activity::Countdown { left, label: said });
+    }
+    if let Some((time, deaf)) = crate::meeting::running() {
+        all.push(Activity::Meeting { time, deaf });
     }
     if island.get_media() {
         all.push(Activity::Music);
@@ -165,6 +172,15 @@ fn describe(activity: &Activity) -> (String, String, f32) {
                 None => mb.map_or_else(String::new, models::size),
             };
             (label.clone(), value, share.unwrap_or(-1.0))
+        }
+        Activity::Meeting { time, deaf } => {
+            let label = if *deaf {
+                "Toplantı · mikrofon yok"
+            } else {
+                "Toplantı dinleniyor"
+            };
+            let value = crate::meeting::clock_time(time.as_secs());
+            (label.into(), value, 1.0)
         }
     }
 }
@@ -280,10 +296,10 @@ fn quota_view(label: &'static str, window: Option<sessions::Window>, now: u64) -
     let active = sessions::active_percent(window, now);
     let tier = sessions::quota_tier(active);
     let (percent, share) = match active {
-        Some(used) => (format!("%{used:.0}"), (used / 100.0) as f32),
+        Some(used) => (limits::left(used), ((100.0 - used) / 100.0) as f32),
         None => ("—".into(), 0.0),
     };
-    let reset = window.map_or_else(|| "—".into(), |w| sessions::reset_text(w.resets_at, now));
+    let reset = window.map_or_else(|| "—".into(), |w| limits::resets(w.resets_at, now));
     QuotaView {
         label,
         percent,
@@ -319,11 +335,14 @@ fn build_agents(list: &[sessions::Session], quota: sessions::Quota, now: u64) ->
             }
         })
         .collect();
-    let (summary, dot_tone) = sessions::summary_pill(list, quota, now);
+    let (summary, dot_tone) = sessions::left_pill(list, quota, now);
     // The most pressing one is the first.
     let kind = sessions.first().map_or(0, |s| s.kind);
     AgentsShown {
         has_quota,
+        quota_state: String::new(),
+        quota_line: String::new(),
+        can_connect: false,
         quotas,
         sessions,
         extra_sessions,
@@ -333,8 +352,27 @@ fn build_agents(list: &[sessions::Session], quota: sessions::Quota, now: u64) ->
     }
 }
 
+/// Why there is no quota of Claude's, and in one line what the two bars do not show: how old they
+/// are, and the other providers.
+fn quota_words(cards: &[limits::Card], has_quota: bool) -> (String, String) {
+    let Some((claude, others)) = cards.split_first() else {
+        return Default::default();
+    };
+    let age = claude.rows.first().filter(|_| has_quota);
+    let age = age.and_then(|row| row.detail.rsplit(" · ").next());
+    let line: Vec<String> = age
+        .map(|age| format!("{} {age}", claude.name))
+        .into_iter()
+        .chain(others.iter().map(limits::brief))
+        .collect();
+    (claude.state.clone(), line.join(" · "))
+}
+
 fn apply_agents(island: &Island<'_>, shown: &AgentsShown) {
     island.set_has_quota(shown.has_quota);
+    island.set_quota_state(shown.quota_state.as_str().into());
+    island.set_can_connect(shown.can_connect);
+    island.set_quota_line(shown.quota_line.as_str().into());
     let quotas: Vec<QuotaRow> = shown
         .quotas
         .iter()
@@ -375,14 +413,61 @@ pub(crate) fn show_agents(
 }
 
 pub fn read_agents(live: &Live) {
-    let (list, quota) = crate::agents::snapshot();
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let shown = build_agents(&list, quota, now);
+    let (list, quota, cards) = crate::agents::snapshot();
+    let mut shown = build_agents(&list, quota, limits::now());
+    (shown.quota_state, shown.quota_line) = quota_words(&cards, shown.has_quota);
+    shown.can_connect = crate::agents::link() == nyx_bridge::setup::Link::Off;
     if live.extras.agents.borrow().as_ref() == Some(&shown) {
         return;
     }
     apply_agents(&live.window.global::<Island>(), &shown);
     live.extras.agents.replace(Some(shown));
+}
+
+#[cfg(test)]
+mod tests {
+    use nyx_bridge::{
+        limits::{Asked, Provider, Told},
+        sessions::{Quota, Sessions, Window},
+        setup::Link,
+    };
+
+    use super::*;
+
+    #[test]
+    fn the_band_tells_what_is_left_or_why_nothing_is_known() {
+        const NOW: u64 = 1_800_000_000;
+        let mut known = Sessions::default();
+        known.note(Provider::Agy, Asked::Nothing);
+        let (state, line) = quota_words(&limits::cards(&known, Link::Off, NOW), false);
+        assert!(state.contains("bağlı değil"), "{state}");
+        assert_eq!(line, "Agy bilgi vermiyor");
+
+        let quota = Quota {
+            five_hour: Some(Window {
+                used: 23.0,
+                resets_at: NOW + 3600,
+            }),
+            seven_day: None,
+        };
+        known.told(
+            Provider::Claude,
+            Told {
+                quota,
+                more: Vec::new(),
+            },
+            NOW - 180,
+        );
+        let (state, line) = quota_words(&limits::cards(&known, Link::On, NOW), true);
+        assert_eq!(
+            (state.as_str(), line.as_str()),
+            ("", "Claude 3 dk önce · Agy bilgi vermiyor")
+        );
+        let shown = build_agents(&[], known.quota, NOW);
+        assert_eq!(shown.quotas[0].percent, "%77 kaldı");
+        assert_eq!(shown.quotas[0].reset, "1 sa sonra yenilenir");
+        assert!((shown.quotas[0].share - 0.77).abs() < 1e-6);
+        assert_eq!(shown.quotas[1].percent, "—");
+        assert_eq!(shown.summary, "%77 kaldı");
+    }
 }

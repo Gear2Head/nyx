@@ -169,12 +169,37 @@ impl Llm {
         self.running.is_some()
     }
 
+    /// Whether the server holds room on the GPU.
+    pub fn on_gpu(&self) -> bool {
+        self.running.as_ref().is_some_and(|(_, gpu, _)| *gpu)
+    }
+
     /// Whether the next request on the GPU loads the model: it does not run, nor rest after a failure.
     pub fn loads(&self) -> bool {
         self.running.is_none()
             && self
                 .paused_until
                 .is_none_or(|until| Instant::now() >= until)
+    }
+
+    /// Starts loading the model for a request to come. What goes wrong is left to that request, which
+    /// tries again: nothing rests for it.
+    pub fn warm(&mut self, gpu: bool) {
+        if self.start(gpu).is_ok_and(|on| on.is_some()) {
+            self.last_used = Instant::now();
+        }
+    }
+
+    /// Whether the server runs but its model is not loaded yet, as after [`Llm::warm`]. One that ended
+    /// meanwhile is cleared away, so the next request starts it anew.
+    pub fn loading(&mut self) -> bool {
+        match self.ready(Duration::ZERO) {
+            Ok(ready) => ready.is_none() && self.running.is_some(),
+            Err(_) => {
+                self.stop();
+                false
+            }
+        }
     }
 
     /// How long ago the server last answered or started.
@@ -1001,6 +1026,27 @@ mod tests {
         assert_eq!(end.unwrap(), End::Cut);
         let (port, _served) = serve(Vec::new(), Duration::from_secs(60));
         assert!(read_stream(port, "k", "{}", QUICK, &live, &mut |_| true).is_err());
+    }
+
+    #[test]
+    fn a_warm_up_that_fails_leaves_nothing_behind() {
+        let dir = std::env::temp_dir().join(format!("nyx-llm-warm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("cudart64_12.dll"), b"").unwrap();
+        let mut paths = Paths::under(Path::new(r"C:\nowhere"));
+        paths.cuda.clone_from(&dir);
+        let setup = Setup {
+            vram: 0,
+            cpu: false,
+            ..Setup::default()
+        };
+        let mut llm = Llm::with(paths, setup);
+        for gpu in [true, false] {
+            llm.warm(gpu);
+            assert!(!llm.loaded() && !llm.loading());
+            assert!(llm.loads(), "the request to come tries again at once");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

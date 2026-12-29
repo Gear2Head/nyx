@@ -102,7 +102,7 @@ pub fn start(deliver: fn(Sensed)) -> io::Result<Watch> {
     Ok(Watch { _stop: stop })
 }
 
-fn downloads() -> Option<PathBuf> {
+pub fn downloads() -> Option<PathBuf> {
     // SAFETY: the returned string is read once and freed with the allocator that made it.
     unsafe {
         let raw = SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None).ok()?;

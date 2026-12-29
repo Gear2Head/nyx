@@ -26,7 +26,25 @@ export struct UsageShare {
     told: string,
 }
 
+// One limit of a model's provider: what is left of it, in words and from 0 to 1.
+export struct LimitRow {
+    name: string,
+    left: string,
+    detail: string,
+    share: float,
+}
+
+export struct LimitCard {
+    name: string,
+    // Why there is no limit, or what else to know; may be empty.
+    state: string,
+    rows: [LimitRow],
+}
+
 export global Usage {
+    in property <[LimitCard]> limits;
+    // Claude Code is not connected, so the Ajanlar window can connect it.
+    in property <bool> connect;
     // 0 this week, 1 this month, 2 all; the page asks for another with `set-period`.
     in-out property <int> period: 1;
     in property <[UsageCard]> cards;
@@ -61,6 +79,10 @@ export global Usage {
     callback set-stays(bool);
     callback set-look(int);
     callback clear();
+    callback look-limits();
+    // Has the CLIs asked again, now when true.
+    callback ask-limits(bool);
+    callback open-agents();
 }
 
 component Card inherits Rectangle {
@@ -303,6 +325,37 @@ component Shares inherits Card {
     }
 }
 
+// What is left of the models' quotas; the bars are full while nothing is used.
+component Limits inherits Card {
+    title: "Kalan model kotası";
+    aside: "Çubuk kalanı gösterir";
+    // Told with its age, so it is filled again while it shows.
+    Timer { interval: 30s; running: true; triggered => { Usage.look-limits(); } }
+    for provider in Usage.limits: VerticalLayout {
+        spacing: 8px;
+        Text { text: provider.name; color: Deck.text; font-size: 13px; font-weight: 700; accessible-role: text; accessible-label: self.text; }
+        if provider.state != "": Text { text: provider.state; color: Deck.quiet; font-size: 12px; wrap: word-wrap; accessible-role: text; accessible-label: provider.name + ": " + self.text; }
+        for limit in provider.rows: VerticalLayout {
+            spacing: 5px;
+            accessible-role: text;
+            accessible-label: provider.name + ", " + limit.name + ": " + limit.left + ", " + limit.detail;
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: limit.name; color: Deck.text; font-size: 13px; font-weight: 500; }
+                Text { horizontal-stretch: 1; min-width: 0px; text: limit.detail; color: Deck.quiet; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                Text { text: limit.left; color: Deck.text; font-size: 13px; font-weight: 500; }
+            }
+            Meter { share: limit.share; }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Btn { text: "Yenile"; label: "Kalan kotayı yenile"; clicked => { Usage.ask-limits(true); } }
+        Btn { text: Usage.connect ? "Claude Code'u bağla…" : "Ajanlar penceresi…"; clicked => { Usage.open-agents(); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}
+
 export component UsagePage inherits Page {
     // "Sil" asks once more before anything goes.
     property <bool> sure;
@@ -348,6 +401,7 @@ export component UsagePage inherits Page {
     if !root.broad && !Usage.broken: Chart { }
     if !root.broad && !Usage.broken: Shares { }
     Text { text: "Bu bilgisayarda sayılır, hiçbir yere gönderilmez. Yalnızca sayılar tutulur; cümle ve ses tutulmaz."; color: Deck.quiet; font-size: 12px; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    Limits { }
     if !Usage.broken: Card {
         title: "Bir yıl";
         aside: Usage.streak;

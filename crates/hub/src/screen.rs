@@ -516,6 +516,8 @@ fn start(goal: &str, look: bool) {
         return voice::show(NyxState::Error, "Onay için dinamik adayı aç.", true);
     }
     UNLOAD.with(Timer::stop);
+    // Its own model needs the room.
+    voice::rest_models();
     if with(|s| s.proc.is_none()) {
         match spawn() {
             Ok(proc) => with(|s| s.proc = Some(proc)),
