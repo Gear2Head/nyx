@@ -169,6 +169,11 @@ impl Llm {
         self.running.is_some()
     }
 
+    /// Whether the server holds room on the GPU.
+    pub fn on_gpu(&self) -> bool {
+        self.running.as_ref().is_some_and(|(_, gpu, _)| *gpu)
+    }
+
     /// Whether the next request on the GPU loads the model: it does not run, nor rest after a failure.
     pub fn loads(&self) -> bool {
         self.running.is_none()

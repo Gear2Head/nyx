@@ -360,7 +360,7 @@ pub fn send(typed: &str) -> Result<(), Refused> {
     let (mut source, mut model) = picked();
     let stands_in = with(|s| s.kept.source != source);
     // The account that would be asked first is not there now: Nyx's own model answers, and says so.
-    let mut told = (first().is_some() && !stands_in)
+    let mut told = (voice::cloud_first() && free() && !stands_in)
         .then(voice::no_cloud)
         .flatten()
         .map(|why| format!("{why}; yerel model yanıtlıyor."));
@@ -466,12 +466,16 @@ fn ask_source(
 /// The account that is asked first while the user picked nobody for the chat, whether or not it can
 /// answer now.
 fn first() -> Option<Source> {
-    let free = with(|s| !s.kept.picked && s.kept.source == Source::Local);
-    match voice::first_cloud().filter(|_| free)? {
+    match voice::first_cloud().filter(|_| free())? {
         cloud::Provider::Agy => Some(Source::Agy),
         cloud::Provider::Claude => Some(Source::Claude),
         cloud::Provider::Off => None,
     }
+}
+
+/// Whether the user picked nobody for the chat.
+fn free() -> bool {
+    with(|s| !s.kept.picked && s.kept.source == Source::Local)
 }
 
 fn picked() -> (Source, String) {

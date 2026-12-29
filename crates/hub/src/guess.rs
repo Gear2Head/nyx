@@ -378,7 +378,7 @@ pub(crate) fn warm() {
     put(None);
 }
 
-/// Takes the model out of memory once it is done with the sentence under way.
+/// Takes the model off the GPU once it is done with the sentence under way.
 pub(crate) fn rest() {
     room()();
 }
@@ -439,7 +439,10 @@ fn start() -> Option<Worker> {
                         continue;
                     }
                     Next::Idle => {
-                        llm.as_mut().map(Llm::stop);
+                        // On the CPU it is in nobody's way: a game would have it load for each sentence.
+                        llm.as_mut()
+                            .filter(|llm| gives_way(llm.on_gpu(), llm.idle()))
+                            .map(Llm::stop);
                         continue;
                     }
                     Next::Quit => break,
@@ -480,6 +483,12 @@ fn start() -> Option<Worker> {
 /// until the model has been idle for [`IDLE`]; zero means unload now.
 fn idle_wait(loaded: bool, idle_for: Duration) -> Option<Duration> {
     loaded.then(|| IDLE.saturating_sub(idle_for))
+}
+
+/// Whether the model unloads when its thread wakes without a sentence: it was idle for long, or it is
+/// on the GPU, whose room is needed.
+fn gives_way(on_gpu: bool, idle_for: Duration) -> bool {
+    on_gpu || idle_for >= IDLE
 }
 
 /// The chat request for `text`. The user's site names go in as a JSON list of plain words, so a
@@ -795,6 +804,21 @@ mod tests {
 
     fn mine() -> BTreeMap<String, String> {
         site::default_aliases()
+    }
+
+    #[test]
+    fn only_the_gpu_is_given_up_before_the_time_is_over() {
+        let soon = Duration::from_secs(5);
+        assert!(gives_way(true, soon) && !gives_way(false, soon));
+        assert!(gives_way(false, IDLE));
+        // Loading ahead takes no waiting sentence's place.
+        let pending = Pending::<Option<u8>>::default();
+        pending.put(Some(1));
+        pending.offer(None);
+        assert!(matches!(pending.next(None), Next::Job(Some(1))));
+        pending.offer(None);
+        pending.put(Some(2));
+        assert!(matches!(pending.next(None), Next::Job(Some(2))));
     }
 
     #[test]
