@@ -56,6 +56,12 @@ const SETTINGS: &[Setting] = &[
         "Görünüm",
         "tema klasik gelişmiş oda gün konsol sohbet pencere",
     ),
+    at(
+        SETTINGS_PAGE,
+        40,
+        "Dil · Language",
+        "türkçe ingilizce english",
+    ),
     at(SETTINGS_PAGE, 35, "Maskot", "hilal nyx kız karakter"),
     at(
         SETTINGS_PAGE,

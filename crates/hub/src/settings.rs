@@ -9,6 +9,7 @@ use std::{
 };
 
 use lantern_core::store::write_atomic;
+use nyx_lang::Language;
 
 pub enum Source {
     /// Given with `--settings`; nothing is imported.
@@ -34,6 +35,9 @@ pub struct HubPrefs {
     pub island: bool,
     /// Spoken commands: the wake word, push-to-talk and the mascot's listen button.
     pub voice: bool,
+    /// The language Nyx is spoken to in and answers in. Only [`first_start`] looks at Windows for
+    /// it: a file that does not tell is from when there was only Turkish.
+    pub language: Language,
     pub mascot: Skin,
     /// How the hub looks.
     pub look: Look,
@@ -119,6 +123,7 @@ impl Default for HubPrefs {
         Self {
             island: true,
             voice: true,
+            language: Language::Turkish,
             mascot: Skin::Crescent,
             look: Look::Classic,
             pins: Vec::new(),
@@ -308,12 +313,14 @@ pub fn take_broken() -> bool {
 
 /// Makes `hub.json` at the very first start, so a later one can tell a new user, who may not have
 /// been through the welcome, from one who `used` Nyx before there was any and never changed a
-/// choice. One that cannot be made is no reason to stop.
-pub fn first_start(path: &Path, used: bool) {
+/// choice. A new user gets the language of their Windows, `system`; one from before stays with
+/// Turkish. One that cannot be made is no reason to stop.
+pub fn first_start(path: &Path, used: bool, system: Language) {
     if path.try_exists().is_ok_and(|there| !there) {
         let _ = HubPrefs {
             welcomed: used,
             greeted: used,
+            language: if used { Language::default() } else { system },
             ..HubPrefs::default()
         }
         .save(path);
@@ -426,14 +433,14 @@ mod tests {
     fn only_a_new_user_is_welcomed() {
         let dir = TempDir::new("welcomed");
         let path = dir.0.join("hub.json");
-        first_start(&path, true);
+        first_start(&path, true, Language::English);
         let used = HubPrefs::load(&path);
         assert!(used.welcomed && used.greeted, "only the light's file was");
         fs::remove_file(&path).unwrap();
-        first_start(&path, false);
+        first_start(&path, false, Language::English);
         let new = HubPrefs::load(&path);
         assert!(!new.welcomed && !new.greeted, "a new user");
-        first_start(&path, true);
+        first_start(&path, true, Language::English);
         assert!(!HubPrefs::load(&path).welcomed, "closed in the middle");
         fs::write(&path, r#"{"island": true, "city": "Ankara"}"#).unwrap();
         let old = HubPrefs::load(&path);
@@ -443,6 +450,34 @@ mod tests {
             HubPrefs::load(&path).welcomed,
             "a broken file is no new one"
         );
+    }
+
+    #[test]
+    fn only_a_new_user_gets_the_language_of_windows() {
+        let dir = TempDir::new("language");
+        let path = dir.0.join("hub.json");
+        let first = |used, system| {
+            let _ = fs::remove_file(&path);
+            first_start(&path, used, system);
+            HubPrefs::load(&path).language
+        };
+        assert_eq!(first(false, Language::English), Language::English);
+        assert_eq!(first(false, Language::Turkish), Language::Turkish);
+        assert_eq!(first(true, Language::English), Language::Turkish);
+        for old in ["{}", r#"{"city": "Ankara"}"#, "{", r#"{"language": "xx"}"#] {
+            fs::write(&path, old).unwrap();
+            first_start(&path, false, Language::English);
+            assert_eq!(HubPrefs::load(&path).language, Language::Turkish, "{old}");
+        }
+        fs::write(&path, r#"{"language": 7, "island": false}"#).unwrap();
+        let prefs = HubPrefs::load(&path);
+        assert!(prefs.language == Language::Turkish && !prefs.island);
+        let english = HubPrefs {
+            language: Language::English,
+            ..HubPrefs::default()
+        };
+        english.save(&path).unwrap();
+        assert_eq!(HubPrefs::load(&path), english);
     }
 
     #[test]
