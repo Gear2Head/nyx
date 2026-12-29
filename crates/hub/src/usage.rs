@@ -318,6 +318,51 @@ fn cards(totals: &Totals, known: bool) -> Vec<UsageCard> {
         .collect()
 }
 
+/// The last seven days in a few sentences; empty when nothing was counted in them.
+fn week(stats: &Stats, today: i32) -> String {
+    const DAYS: [&str; 7] = [
+        "pazartesi",
+        "salı",
+        "çarşamba",
+        "perşembe",
+        "cuma",
+        "cumartesi",
+        "pazar",
+    ];
+    let (now, before, busiest) = stats.weeks(today);
+    if busiest.is_none() && now.dictations == 0 {
+        return String::new();
+    }
+    let change = match now.commands.cmp(&before.commands) {
+        _ if before.commands == 0 => String::new(),
+        std::cmp::Ordering::Equal => " (önceki haftayla aynı)".into(),
+        std::cmp::Ordering::Greater => format!(
+            " (önceki haftadan {} fazla)",
+            count(now.commands - before.commands)
+        ),
+        std::cmp::Ordering::Less => format!(
+            " (önceki haftadan {} az)",
+            count(before.commands - now.commands)
+        ),
+    };
+    let mut told = format!(
+        "{} komut{change}, {} sohbet.",
+        count(now.commands),
+        count(now.talks)
+    );
+    if now.words > 0 {
+        told += &format!(" {} sözcük dikte ettin", count(now.words));
+        if now.saved() > 0 {
+            told += &format!(", yaklaşık {} kazandın", hours(now.saved()));
+        }
+        told.push('.');
+    }
+    if let Some(day) = busiest {
+        told += &format!(" En yoğun gün {}.", DAYS[date::weekday(day)]);
+    }
+    told
+}
+
 /// How long each of the most used programs was in front, of `top`'s seconds.
 fn programs(top: &[(String, u64)]) -> Vec<UsageShare> {
     let all: u64 = top.iter().map(|(_, seconds)| seconds).sum();
@@ -428,6 +473,14 @@ pub fn show(window: &AppWindow, note: &str) {
     page.set_span(format!("Son {} gün", days.len()).into());
     page.set_bars(model_of(days));
     page.set_shares(model_of(shares(&totals)));
+    page.set_week(
+        if broken {
+            String::new()
+        } else {
+            week(&stats, day)
+        }
+        .into(),
+    );
     let days = chosen.days().map_or(i64::from(u16::MAX), i64::from);
     page.set_programs(model_of(programs(&crate::screentime::top(days))));
     let last = stats.trend(day, 1).pop().unwrap_or_default();
@@ -632,6 +685,12 @@ mod tests {
         assert_eq!(known.len(), 6);
         assert_eq!(known[4].sub, "1 dikte, dakikada 150 sözcük");
         assert_eq!(known[5].value, "7 dk");
+        let told = week(&stats, today);
+        assert_eq!(
+            told,
+            "1 komut, 2 sohbet. 450 sözcük dikte ettin, yaklaşık 7 dk kazandın. En yoğun gün pazartesi."
+        );
+        assert_eq!(week(&stats, today + 30), "");
         let top = programs(&[("Chrome".into(), 5400), ("Kod".into(), 1800)]);
         assert_eq!((top[0].percent, top[0].told.as_str()), (75, "1 sa 30 dk"));
     }

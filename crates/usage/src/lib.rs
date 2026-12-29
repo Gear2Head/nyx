@@ -233,6 +233,19 @@ impl Stats {
         }
     }
 
+    /// The seven days up to `today`, the seven before them, and the busiest day of the first, if
+    /// any was used.
+    pub fn weeks(&self, today: i32) -> (Totals, Totals, Option<i32>) {
+        let sum = |to: i32| Self::sum(self.days.range(to - 6..=to).map(|(_, d)| d));
+        let busiest = self
+            .days
+            .range(today - 6..=today)
+            .filter(|(_, d)| d.uses() > 0)
+            .max_by_key(|(_, d)| d.uses())
+            .map(|(&day, _)| day);
+        (sum(today), sum(today - 7), busiest)
+    }
+
     fn sum<'a>(days: impl Iterator<Item = &'a Day>) -> Totals {
         let mut t = Totals::default();
         let mut features = BTreeMap::new();
@@ -369,6 +382,17 @@ mod tests {
         assert_eq!(s.uses(), 0, "no command");
         let old: Day = serde_json::from_str(r#"{"commands": 2}"#).unwrap();
         assert_eq!((old.commands, old.words), (2, 0));
+    }
+
+    #[test]
+    fn a_week_is_held_against_the_one_before() {
+        let mut s = Stats::default();
+        assert_eq!(s.weeks(20).2, None);
+        for day in [7, 13, 14, 15, 15, 20] {
+            s.command(day, &[]);
+        }
+        let (now, before, busiest) = s.weeks(20);
+        assert_eq!((now.commands, before.commands, busiest), (4, 2, Some(15)));
     }
 
     #[test]

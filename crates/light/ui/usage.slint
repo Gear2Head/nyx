@@ -57,6 +57,8 @@ export global Usage {
     in property <[UsageShare]> shares;
     // The programs that were in front the longest; none while the screen time is off.
     in property <[UsageShare]> programs;
+    // The last seven days in a few sentences; may be empty.
+    in property <string> week;
     // Week by week from Monday: 0 none to 4, -1 still to come.
     in property <[int]> heat;
     in property <string> streak;
@@ -411,6 +413,11 @@ export component UsagePage inherits Page {
                 Text { text: card.sub; color: Deck.quiet; font-size: 12px; overflow: elide; }
             }
         }
+    }
+    if Usage.week != "": Card {
+        title: @tr("Haftan");
+        aside: @tr("Son yedi gün");
+        Text { text: Usage.week; color: Deck.text; font-size: 13px; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     }
     if root.broad && !Usage.broken: HorizontalLayout {
         spacing: Deck.gap;
