@@ -19,9 +19,9 @@ export global Status {
     public pure function level(tier: int) -> color {
         tier == 0 ? root.good : tier == 1 ? root.wait : tier == 2 ? root.bad : root.rest
     }
-    // A coding agent's session: 0 idle, 1 working, 2 waiting for an approval.
+    // A coding agent's session: 0 idle, 1 working, 2 waiting for an approval, 3 failed.
     public pure function session(kind: int) -> color {
-        kind == 2 ? root.wait : kind == 1 ? root.good : root.rest
+        kind == 3 ? root.bad : kind == 2 ? root.wait : kind == 1 ? root.good : root.rest
     }
 }
 
@@ -731,6 +731,8 @@ export component AgentsBand inherits Rectangle {
                     vertical-alignment: center;
                     horizontal-alignment: right;
                     horizontal-stretch: 0;
+                    max-width: 124px;
+                    overflow: elide;
                     wrap: no-wrap;
                     accessible-role: none;
                 }

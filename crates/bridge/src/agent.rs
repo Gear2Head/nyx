@@ -66,7 +66,7 @@ pub const AGENTS: [Agent; 4] = [
             ("SubagentStart", "SubagentStart"),
             ("SubagentStop", "SubagentStop"),
             ("Stop", "Stop"),
-            ("Interrupt", "Stop"),
+            ("Interrupt", "Interrupt"),
             ("SessionEnd", "SessionEnd"),
         ],
         silent: None,

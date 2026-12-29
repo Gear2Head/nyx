@@ -11,11 +11,29 @@ const MAX_INPUT_PERCENT: f64 = 200.0;
 /// Two reset times this close, in seconds, are one: the sources round them each in its way.
 const SAME_RESET: u64 = 60;
 
-#[derive(Clone, Debug, PartialEq)]
+/// A turn shorter than this, in seconds, ends without news: the user is still looking at it.
+const LONG_TURN: u64 = 20;
+/// A session silent this long, in seconds, that neither works nor waits leaves the island.
+const SILENT: u64 = 30 * 60;
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Session {
     pub id: String,
     pub cwd: String,
     pub state: &'static str,
+    /// What its agent did last in this turn, in a few words.
+    pub step: String,
+    /// When its turn began and when it was last heard of, in Unix seconds; 0 when not known.
+    pub since: u64,
+    pub heard: u64,
+}
+
+/// A turn that ended while the user was likely elsewhere.
+#[derive(Clone, Debug, PartialEq)]
+pub struct News {
+    pub id: String,
+    pub cwd: String,
+    pub failed: bool,
 }
 
 impl Session {
@@ -162,9 +180,19 @@ pub fn reset_text(resets_at: u64, now: u64) -> String {
 fn state_rank(state: &str) -> u8 {
     match state {
         "onay bekliyor" => 0,
-        "çalışıyor" => 1,
-        _ => 2,
+        "hata verdi" => 1,
+        "çalışıyor" => 2,
+        _ => 3,
     }
+}
+
+/// Those the island shows at `now`: one long silent was most likely closed without a word.
+pub fn lively(list: &[Session], now: u64) -> Vec<Session> {
+    let busy = |s: &Session| matches!(s.state, "çalışıyor" | "onay bekliyor");
+    list.iter()
+        .filter(|s| busy(s) || s.heard == 0 || now.saturating_sub(s.heard) < SILENT)
+        .cloned()
+        .collect()
 }
 
 pub fn ordered_sessions(list: &[Session]) -> Vec<Session> {
@@ -243,6 +271,8 @@ pub struct Sessions {
     pub more: Vec<Limit>,
     /// How asking each [`limits::Provider`] went.
     pub asked: [Asked; 2],
+    /// The newest turn that ended, until it is told.
+    pub news: Option<News>,
 }
 
 impl Sessions {
@@ -303,29 +333,60 @@ impl Sessions {
                 "çalışıyor"
             }
             Some("PermissionRequest") => "onay bekliyor",
-            Some("Stop" | "StopFailure" | "SessionStart") => "boşta",
+            Some("StopFailure") => "hata verdi",
+            Some("Stop" | "Interrupt" | "SessionStart") => "boşta",
             // Its end tells nothing of the session: one in the background may outlast its turn.
             Some("SubagentStop") => old_state.unwrap_or("boşta"),
             Some("Notification") => match input["notification_type"].as_str() {
                 Some("permission_prompt") => "onay bekliyor",
-                Some("idle_prompt") => "boşta",
+                Some("idle_prompt") if old_state != Some("hata verdi") => "boşta",
                 _ => old_state.unwrap_or("boşta"),
             },
             _ => old_state.unwrap_or("boşta"),
         };
-        if let Some(i) = pos {
-            let unchanged_tail =
-                i + 1 == self.list.len() && self.list[i].cwd == cwd && self.list[i].state == state;
-            if unchanged_tail {
-                return self.quota != prev_quota;
-            }
-            self.list.remove(i);
+        let busy = |state| matches!(state, "çalışıyor" | "onay bekliyor");
+        let old = pos.map(|i| &self.list[i]);
+        let was_busy = old.is_some_and(|s| busy(s.state));
+        let since = match old {
+            Some(old) if was_busy && event != Some("UserPromptSubmit") => old.since,
+            _ if busy(state) => now,
+            _ => 0,
+        };
+        let step = match (input["step"].as_str(), old) {
+            _ if !busy(state) || event == Some("UserPromptSubmit") => String::new(),
+            (Some(step), _) => step.to_owned(),
+            (None, Some(old)) => old.step.clone(),
+            (None, None) => String::new(),
+        };
+        let failed = event == Some("StopFailure");
+        let long = since > 0 && now.saturating_sub(since) >= LONG_TURN;
+        if was_busy && (failed || (event == Some("Stop") && long)) {
+            self.news = Some(News {
+                id: id.to_owned(),
+                cwd: cwd.to_owned(),
+                failed,
+            });
         }
-        self.list.push(Session {
+        let next = Session {
             id: id.to_owned(),
             cwd: cwd.to_owned(),
             state,
-        });
+            step,
+            since,
+            heard: now,
+        };
+        if let Some(i) = pos {
+            let last = i + 1 == self.list.len();
+            let old = std::mem::replace(&mut self.list[i], next);
+            let now = &self.list[i];
+            if last && (&old.cwd, old.state, &old.step) == (&now.cwd, now.state, &now.step) {
+                return self.quota != prev_quota;
+            }
+            let session = self.list.remove(i);
+            self.list.push(session);
+        } else {
+            self.list.push(next);
+        }
         if self.list.len() > MAX_SESSIONS {
             self.list.remove(0);
         }
@@ -361,8 +422,9 @@ mod tests {
             ("Notification", "permission_prompt", "onay bekliyor"),
             ("Notification", "auth_success", "onay bekliyor"),
             ("SubagentStart", "", "çalışıyor"),
-            ("StopFailure", "", "boşta"),
-            ("SubagentStop", "", "boşta"),
+            ("StopFailure", "", "hata verdi"),
+            ("SubagentStop", "", "hata verdi"),
+            ("Notification", "idle_prompt", "hata verdi"),
             ("SubagentStart", "", "çalışıyor"),
             ("SubagentStop", "", "çalışıyor"),
             ("Notification", "idle_prompt", "boşta"),
@@ -373,6 +435,61 @@ mod tests {
             );
             assert_eq!(s.list[0].state, state, "{event} {kind}");
         }
+    }
+
+    #[test]
+    fn a_long_turn_that_ends_and_any_that_fails_is_news() {
+        let mut s = Sessions::default();
+        let mut hear = |event: &str, now: u64| {
+            s.hear_at(
+                &json!({"session_id": "1", "cwd": "/p", "hook_event_name": event}),
+                now,
+            );
+            s.news.take().map(|news| news.failed)
+        };
+        hear("UserPromptSubmit", 1000);
+        hear("PostToolUse", 1015);
+        assert_eq!(hear("Stop", 1019), None, "a short one");
+        hear("UserPromptSubmit", 1100);
+        assert_eq!(hear("Stop", 1120), Some(false));
+        assert_eq!(hear("Stop", 1200), None, "told once");
+        hear("UserPromptSubmit", 1300);
+        assert_eq!(hear("Interrupt", 1400), None, "the user stopped it");
+        hear("UserPromptSubmit", 1500);
+        assert_eq!(hear("StopFailure", 1501), Some(true));
+        assert_eq!(hear("StopFailure", 1502), None);
+    }
+
+    #[test]
+    fn a_step_stays_for_its_turn() {
+        let mut s = Sessions::default();
+        let event = |name: &str, step: Option<&str>| json!({"session_id": "1", "cwd": "/p", "hook_event_name": name, "step": step});
+        s.hear(&event("UserPromptSubmit", None));
+        assert!(s.hear_changed(&event("PostToolUse", Some("okudu · a.rs"))));
+        assert!(!s.hear_changed(&event("PostToolUse", Some("okudu · a.rs"))));
+        s.hear(&event("PermissionRequest", None));
+        assert_eq!(s.list[0].step, "okudu · a.rs");
+        s.hear(&event("Stop", None));
+        assert_eq!(s.list[0].step, "");
+    }
+
+    #[test]
+    fn a_silent_session_leaves_unless_it_works_or_waits() {
+        let session = |state, heard| Session {
+            state,
+            heard,
+            ..Session::default()
+        };
+        let list = [
+            session("boşta", 100),
+            session("hata verdi", 100),
+            session("çalışıyor", 100),
+            session("onay bekliyor", 100),
+            session("boşta", 2000),
+            session("boşta", 0),
+        ];
+        assert_eq!(lively(&list, 100 + SILENT - 1).len(), 6);
+        assert_eq!(lively(&list, 100 + SILENT).len(), 4);
     }
 
     #[test]
@@ -438,6 +555,7 @@ mod tests {
             id: "1".into(),
             cwd: "nyx".into(),
             state: "boşta",
+            ..Session::default()
         }];
         assert_eq!(
             left_pill(&one, quota, 100),
@@ -625,26 +743,31 @@ mod tests {
                 id: "1".into(),
                 cwd: r"C:\work\old-idle".into(),
                 state: "boşta",
+                ..Session::default()
             },
             Session {
                 id: "2".into(),
                 cwd: r"C:\work\old-wait".into(),
                 state: "onay bekliyor",
+                ..Session::default()
             },
             Session {
                 id: "3".into(),
                 cwd: r"C:\work\run-a".into(),
                 state: "çalışıyor",
+                ..Session::default()
             },
             Session {
                 id: "4".into(),
                 cwd: r"C:\work\new-wait".into(),
                 state: "onay bekliyor",
+                ..Session::default()
             },
             Session {
                 id: "5".into(),
                 cwd: r"C:\work\new-idle".into(),
                 state: "boşta",
+                ..Session::default()
             },
         ];
         let ordered = ordered_sessions(&sessions);

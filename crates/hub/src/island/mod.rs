@@ -2204,7 +2204,20 @@ pub fn brightness(percent: u8) {
     with_live(|live| show_hud(live, 1, i32::from(percent.min(100)), false));
 }
 
-/// `kind` 0 is the volume, 1 the light's brightness.
+/// Tells for a moment that a coding agent's turn in `project` ended or failed.
+pub fn agent_news(project: &str, failed: bool) {
+    with_live(|live| {
+        let seen = live.hover.get().state() != IslandState::Panel && !front::covered();
+        if seen {
+            live.window.global::<Island>().set_hud_name(project.into());
+            show_hud(live, if failed { 4 } else { 3 }, 0, false);
+            sound(if failed { Chime::Failed } else { Chime::Done });
+        }
+    });
+}
+
+/// `kind` 0 is the volume, 1 the light's brightness, 2 a device's battery, 3 an agent's turn that
+/// ended and 4 one that failed.
 fn show_hud(live: &Live, kind: i32, percent: i32, muted: bool) {
     let quiet = live.hover.get().state() == IslandState::Panel || front::covered();
     let mut rest = live.rest.get();
@@ -2214,6 +2227,7 @@ fn show_hud(live: &Live, kind: i32, percent: i32, muted: bool) {
     island.set_hud_kind(kind);
     island.set_hud_level(percent);
     island.set_hud_muted(muted);
+    let time = if kind >= 3 { rest::NEWS } else { time };
     end_moment_later(live, time);
     rest_changed(live);
 }

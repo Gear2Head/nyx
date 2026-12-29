@@ -1667,19 +1667,49 @@ component Peek {
 component Hud {
     property <bool> light: Island.hud-kind == 1;
     property <bool> device: Island.hud-kind == 2;
+    // A coding agent's turn that ended, or failed.
+    property <bool> failed: Island.hud-kind == 4;
+    property <bool> news: Island.hud-kind == 3 || root.failed;
+    property <string> told: root.failed ? @tr("hata verdi") : @tr("bitti");
     property <bool> silent: Island.hud-kind == 0 && (Island.hud-muted || Island.hud-level == 0);
     width: 220px;
     height: 34px;
     accessible-role: text;
-    accessible-label: (root.device ? Island.hud-name + " pili " : root.light ? "Parlaklık " : "Ses ") + (root.silent && Island.hud-muted ? "kapalı" : "%\{Island.hud-level}");
+    accessible-label: root.news ? Island.hud-name + " " + root.told : (root.device ? Island.hud-name + " pili " : root.light ? "Parlaklık " : "Ses ") + (root.silent && Island.hud-muted ? "kapalı" : "%\{Island.hud-level}");
     Icon {
         x: 14px;
         y: 9px;
         width: 16px;
         height: 16px;
-        glyph: root.device ? Glyphs.battery : root.light ? Glyphs.sun : root.silent ? Glyphs.muted : Glyphs.speaker;
-        ink: root.silent ? Ink.quiet : Ink.text;
+        glyph: root.news ? Glyphs.agents : root.device ? Glyphs.battery : root.light ? Glyphs.sun : root.silent ? Glyphs.muted : Glyphs.speaker;
+        ink: root.failed ? Ink.red : root.silent ? Ink.quiet : Ink.text;
         weight: 1.6px;
+    }
+    if root.news: HorizontalLayout {
+        x: 40px;
+        width: 166px;
+        height: parent.height;
+        spacing: 8px;
+        Text {
+            text: Island.hud-name;
+            color: Ink.text;
+            font-size: 12px;
+            font-weight: 500;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Text {
+            text: root.told;
+            color: root.failed ? Ink.red : Ink.quiet;
+            font-size: 11px;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            horizontal-stretch: 0;
+            accessible-role: none;
+        }
     }
     if root.device: Label {
         x: 40px;
@@ -1690,7 +1720,7 @@ component Hud {
         overflow: elide;
         accessible-role: none;
     }
-    Bar {
+    if !root.news: Bar {
         x: root.device ? 116px : 40px;
         y: 15.5px;
         width: root.device ? 60px : 136px;
@@ -1698,7 +1728,7 @@ component Hud {
         share: root.silent && Island.hud-muted ? 0 : Island.hud-level / 100;
         ink: root.device && Island.hud-level <= 20 ? Ink.amber : Ink.text;
     }
-    Mono {
+    if !root.news: Mono {
         x: 178px;
         width: 28px;
         base: 21px;
