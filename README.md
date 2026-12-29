@@ -13,6 +13,7 @@ Nyx is a voice assistant for Windows that understands **Turkish**. It controls y
 - A pixel mascot on the desktop
 - A screen agent that clicks and types for you
 - Reminders, calculator, weather, clipboard history, Spotify
+- Meeting notes: writes down what the microphone hears, on your computer, and sums it up
 - Answers Claude Code permission requests from the island
 - Your own tools through MCP
 
@@ -60,6 +61,18 @@ cargo build --release --manifest-path nyx/Cargo.toml
 For voice commands open **Ayarlar** (Settings) and press **Modelleri indir** (Download models). The download is several GB. The app interface is Turkish.
 
 Updates: the tray menu has “Güncelleme…”. The automatic check of GitHub's releases is off until you turn it on.
+
+### Build the installer
+
+With [Inno Setup](https://jrsoftware.org/isinfo.php) 6.3 or newer (`winget install JRSoftware.InnoSetup`), and Nyx closed:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File nyx\installer\build.ps1
+```
+
+It leaves `Nyx-Setup-{version}-x64.exe` in `nyx\target\installer` and prints its SHA-256. Nothing is uploaded. The installer needs no administrator rights; uninstalling keeps your settings and models unless you say otherwise.
+
+The installer is not signed, so Windows may show “Windows protected your PC”. If you built it yourself, or its SHA-256 is the one on the release page, choose **More info**, then **Run anyway**.
 
 | Shortcut | Does |
 |---|---|

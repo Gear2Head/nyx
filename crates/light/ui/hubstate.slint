@@ -63,6 +63,9 @@ export global Hub {
     // How this window looks: 0 as always, 1 Gelişmiş, 2 Oda, 3 Gün, 4 Konsol, 5 Sohbet.
     in property <int> look;
     in property <string> look-note;
+    // The language Nyx understands and answers in: 0 Turkish, 1 English.
+    in property <int> language;
+    in property <string> language-note;
     in property <bool> voice;
     in property <string> voice-hotkey;
     in property <string> voice-status;
@@ -86,6 +89,7 @@ export global Hub {
     callback set-island(bool);
     callback set-mascot(int);
     callback set-look(int);
+    callback set-language(int);
     callback set-voice(bool);
     callback download-voice();
     // Warnings Nyx gives on her own: quiet hours by the clock and at most so many a day.

@@ -13,6 +13,7 @@ Nyx, Windows için **Türkçe** sesli asistan. LED şeridini, müziği, sesi, uy
 - Masaüstünde piksel maskot
 - Senin yerine tıklayıp yazan ekran ajanı
 - Hatırlatıcı, hesap, hava durumu, pano geçmişi, Spotify
+- Toplantı notu: mikrofonu bilgisayarda yazıya döker, sonunda özetler
 - Claude Code izin isteklerini adadan yanıtlama
 - MCP ile kendi araçların
 
@@ -60,6 +61,18 @@ cargo build --release --manifest-path nyx/Cargo.toml
 Sesli komut için **Ayarlar → Modelleri indir**. İndirme birkaç GB.
 
 Güncelleme: bildirim alanı menüsünde “Güncelleme…”. GitHub'daki sürümleri kendiliğinden denetleme, sen açana kadar kapalıdır.
+
+### Kurulum dosyasını derle
+
+[Inno Setup](https://jrsoftware.org/isinfo.php) 6.3 ya da yenisi (`winget install JRSoftware.InnoSetup`) kuruluyken ve Nyx kapalıyken:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File nyx\installer\build.ps1
+```
+
+`nyx\target\installer` klasörüne `Nyx-Setup-{sürüm}-x64.exe` dosyasını koyar ve SHA-256 özetini yazar. Hiçbir şey yüklemez. Kurulum yönetici izni istemez; kaldırırken "sil" demedikçe ayarların ve modellerin kalır.
+
+Kurulum dosyası imzalı değil, bu yüzden Windows “Windows kişisel bilgisayarınızı korudu” diyebilir. Dosyayı kendin derlediysen ya da SHA-256 özeti sürüm sayfasındakiyle aynıysa **Ek bilgi**, sonra **Yine de çalıştır** de.
 
 | Kısayol | İş |
 |---|---|

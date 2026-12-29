@@ -4,6 +4,7 @@
 use std::{cell::RefCell, collections::BTreeMap, time::Duration};
 
 use lantern_core::engine::LinkState;
+use nyx_lang::Language;
 use nyx_light::{
     app::{self, App},
     ui::{
@@ -14,7 +15,7 @@ use nyx_light::{
 use slint::{CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, Timer, VecModel};
 
 use crate::{
-    breaks, check, cloud, commands_log, home, island, ledger, mcp,
+    breaks, check, cloud, commands_log, home, island, language, ledger, mcp,
     settings::{self, Look, Skin, Source},
     site, speech, spotify,
     tray::{Checks, Command},
@@ -182,6 +183,21 @@ fn bind(window: &AppWindow) {
             .global::<Hub>()
             .set_look_note(result.err().unwrap_or_default().into());
         show_page(&window);
+    });
+    hub.set_language(language::current().index() as i32);
+    let weak = window.as_weak();
+    hub.on_set_language(move |index| {
+        let Some(&chosen) = usize::try_from(index)
+            .ok()
+            .and_then(|i| Language::ALL.get(i))
+        else {
+            return;
+        };
+        let result = language::set(chosen);
+        let Some(window) = weak.upgrade() else { return };
+        let hub = window.global::<Hub>();
+        hub.set_language(chosen.index() as i32);
+        hub.set_language_note(result.err().unwrap_or_default().into());
     });
     show_voice(&hub);
     let weak = window.as_weak();
@@ -991,6 +1007,7 @@ pub fn tray_checks() -> Checks {
     Checks {
         sounds: island::chimes(),
         greet: island::can_greet(),
+        meeting: crate::meeting::running().is_some(),
         ..light
     }
 }
@@ -1008,6 +1025,7 @@ pub fn tray_command(command: Command) {
         }
         Command::Open => open(None),
         Command::Agents => crate::agents::show(),
+        Command::Meetings => crate::meeting::show(),
         Command::Update => crate::update::show(),
         Command::Greet => island::greet(),
         Command::Sounds => {

@@ -71,6 +71,15 @@ const OUT: &[Out] = &[
         now: chat_now,
     },
     Out {
+        name: "Toplantı özeti",
+        what: "Yalnız o toplantının dökümü; ses hiç gitmez. Şifreye veya anahtara benzeyen bir şey varsa döküm de gitmez.",
+        to: "Asistan'da seçtiğin: Google (Agy) veya Anthropic (Claude)",
+        when: "Toplantı notları penceresinde o not için “Bulutta özetle”ye basıp onaylayınca. Döküm ve “Özetle” bilgisayarda kalır.",
+        hosts: &[],
+        switch: Switch::None,
+        now: asked,
+    },
+    Out {
         name: "Bulut hesabı denetimi",
         what: "Cümle gitmez. Nyx kurulu bulut araçlarına yalnız giriş yapılmış mı diye sorar; araç bunun için kendi sunucusuna bağlanabilir.",
         to: "Kurulu araç: Google (Agy), Anthropic (Claude)",

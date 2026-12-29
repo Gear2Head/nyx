@@ -13,6 +13,7 @@ Nyx ist ein Sprachassistent für Windows, der **Türkisch** versteht. Er steuert
 - Ein Pixel-Maskottchen auf dem Desktop
 - Ein Bildschirmagent, der für dich klickt und tippt
 - Erinnerungen, Rechner, Wetter, Zwischenablage-Verlauf, Spotify
+- Besprechungsnotizen: schreibt auf deinem Computer mit, was das Mikrofon hört, und fasst es zusammen
 - Beantwortet Berechtigungsanfragen von Claude Code in der Insel
 - Eigene Werkzeuge über MCP
 
@@ -60,6 +61,18 @@ cargo build --release --manifest-path nyx/Cargo.toml
 Für Sprachbefehle **Ayarlar** (Einstellungen) öffnen und **Modelleri indir** (Modelle herunterladen) drücken. Der Download ist mehrere GB groß. Die Oberfläche ist Türkisch.
 
 Updates: „Güncelleme…“ im Infobereich-Menü. Die automatische Suche nach GitHub-Releases ist aus, bis du sie einschaltest.
+
+### Installationsdatei bauen
+
+Mit [Inno Setup](https://jrsoftware.org/isinfo.php) 6.3 oder neuer (`winget install JRSoftware.InnoSetup`) und geschlossenem Nyx:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File nyx\installer\build.ps1
+```
+
+Danach liegt `Nyx-Setup-{Version}-x64.exe` in `nyx\target\installer`, und die SHA-256-Summe wird angezeigt. Nichts wird hochgeladen. Die Installation braucht keine Administratorrechte; beim Deinstallieren bleiben Einstellungen und Modelle, außer du willst sie löschen.
+
+Die Datei ist nicht signiert, deshalb kann Windows „Der Computer wurde durch Windows geschützt“ melden. Hast du sie selbst gebaut oder stimmt ihre SHA-256-Summe mit der auf der Release-Seite überein, wähle **Weitere Informationen** und dann **Trotzdem ausführen**.
 
 | Tastenkürzel | Aktion |
 |---|---|

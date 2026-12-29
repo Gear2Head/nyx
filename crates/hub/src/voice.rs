@@ -1107,7 +1107,13 @@ fn adopt(generation: u64, voice: Voice) {
         s.engine = Engine::Running;
     });
     gpu(!island::covered_now());
+    crate::meeting::resume();
     crate::shell::voice_changed();
+}
+
+/// Has the engine write a meeting down and send it to `notes`, or end that; `false` without one.
+pub(crate) fn meeting(notes: Option<std::sync::mpsc::Sender<nyx_voice::Meeting>>) -> bool {
+    with(|s| s.voice.as_ref().map(|voice| voice.meeting(notes)).is_some())
 }
 
 /// Gives whisper the user's names for the listen that began, or none when what it hears is or may
@@ -2039,6 +2045,7 @@ pub(crate) fn errands(text: &str) -> bool {
         || crate::marks::asked(text)
         || crate::breaks::asked(text)
         || crate::lychnos::wanted(text).is_some()
+        || crate::meeting::wish(text).is_some()
         || why::asked(text)
 }
 
@@ -2079,6 +2086,7 @@ fn errand(text: &str) -> bool {
         .or_else(|| crate::saves::heard(text))
         .or_else(|| crate::breaks::heard(text))
         .or_else(|| ledger::heard(text))
+        .or_else(|| crate::meeting::heard(text))
     else {
         return false;
     };

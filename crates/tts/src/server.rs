@@ -333,6 +333,11 @@ impl Paths {
         self.root.join("refs").join(name)
     }
 
+    /// The public recording that Nyx's voice clones without her own.
+    pub fn stand_in(&self) -> PathBuf {
+        self.reference("nyx_stand_in.wav")
+    }
+
     /// The voices that come with the Turkish Pocket model; in the bench folder they sit in the
     /// Hugging Face cache they came in.
     pub fn pocket_voice(&self, file: &str) -> Option<PathBuf> {
