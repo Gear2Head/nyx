@@ -13,6 +13,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 lantern-core = { version = "0.1.0", path = "../core" }
 lantern-game = { version = "0.1.0", path = "../game" }
 nyx-calc = { version = "0.1.0", path = "../calc" }
+nyx-chat = { version = "0.1.0", path = "../chat" }
 nyx-clip = { version = "0.1.0", path = "../clip" }
 nyx-apps = { version = "0.1.0", path = "../apps" }
 nyx-handy = { version = "0.1.0", path = "../handy" }

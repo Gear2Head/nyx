@@ -11,6 +11,9 @@
 //!
 //! In a dictation the field holds what [`crate::dictation`] is to write into the remembered window,
 //! and Enter alone has it written: nothing in it is a command, and nothing of it is kept.
+//!
+//! In the chat the field writes to [`crate::chat`]: nothing in it is a command either, and the bar
+//! neither steps aside for it nor closes by itself. It always opens for commands.
 
 use std::{
     cell::RefCell,
@@ -36,7 +39,7 @@ use windows::Win32::{
     },
 };
 
-use crate::{dictation, island, screen, voice};
+use crate::{chat, dictation, island, screen, voice};
 
 pub const HOTKEY: &str = "Win+Alt+Boşluk";
 /// The bar's width and its gap to the work area's end, in DIP.
@@ -155,6 +158,8 @@ struct Bar {
     sent: Option<(Instant, u32)>,
     /// The field holds a dictation for this window.
     dictation: Option<Place>,
+    /// The field writes to the chat.
+    chat: bool,
     /// When a dictation was last refused, or Enter came too soon after that.
     refused: Option<Instant>,
     /// The typed sentence at hand.
@@ -231,9 +236,10 @@ pub fn from_tray() {
     open(desk::behind());
 }
 
-/// Whether the bar is up and not stepped aside: the user may be typing into it.
+/// Whether the bar is up and not stepped aside: the user may be typing into it. An open chat stays
+/// for as long as the user likes, so only one with the keyboard counts.
 pub fn in_use() -> bool {
-    with(|b| b.window.is_some() && !b.aside)
+    with(|b| b.window.is_some() && !b.aside && (!b.chat || b.focused))
 }
 
 fn open(front: isize) {
@@ -319,6 +325,8 @@ fn bind(window: &BarWindow) {
         .set_calm(!nyx_light::win::animations_enabled());
     window.on_submit(|text, screen| submit(&text, screen));
     window.on_stop(stop);
+    window.on_talk(talk);
+    chat::bind(window);
     window.on_mic(mic);
     window.on_dictate(|on| {
         if !on {
@@ -331,7 +339,7 @@ fn bind(window: &BarWindow) {
     window.on_recall(|by| {
         let Some(window) = self::window() else { return };
         // A sentence for Nyx has no place in a text for elsewhere, nor the other way round.
-        if with(|b| b.dictation.is_some()) {
+        if with(|b| b.dictation.is_some() || b.chat) {
             return;
         }
         if let Some(text) = with(|b| b.recent.step(by, &window.get_typed())) {
@@ -339,9 +347,10 @@ fn bind(window: &BarWindow) {
         }
     });
     window.on_cut(|text| {
-        let most = match with(|b| b.dictation) {
-            Some(_) => dictation::MAX_TEXT,
-            None => voice::MAX_TYPED,
+        let most = match with(|b| (b.chat, b.dictation)) {
+            (true, _) => chat::MAX_TEXT,
+            (_, Some(_)) => dictation::MAX_TEXT,
+            (_, None) => voice::MAX_TYPED,
         };
         text.chars().take(most).collect::<String>().into()
     });
@@ -384,7 +393,9 @@ fn focus(on: bool) {
 fn blurred() {
     let Some(window) = window() else { return };
     // `waits`: the microphone button gave the keyboard back, and the engine may take a while to begin.
-    let idle = with(|b| !b.focused && !b.aside && !b.nyx && !b.waits && b.mark != BarMark::Failed);
+    let idle = with(|b| {
+        !b.focused && !b.aside && !b.nyx && !b.waits && !b.chat && b.mark != BarMark::Failed
+    });
     if idle && window.get_typed().is_empty() && !busy() {
         close();
     }
@@ -407,6 +418,9 @@ fn leave() {
 /// Frees the window, at the end or when it is done with.
 pub fn close() {
     LEAVE.with(Timer::stop);
+    if with(|b| std::mem::take(&mut b.chat)) {
+        chat::leave();
+    }
     let (window, dictated) = with(|b| {
         let dictated = b.dictation.take().is_some();
         b.pending = false;
@@ -443,6 +457,9 @@ fn clear(b: &mut Bar) {
 // --- What is typed ------------------------------------------------------------------------
 
 fn submit(text: &str, screen: bool) {
+    if with(|b| b.chat) {
+        return write_to_chat(text);
+    }
     if with(|b| b.dictation.is_some()) {
         return write_out(text);
     }
@@ -599,10 +616,75 @@ fn mic() {
 }
 
 fn stop() {
+    if with(|b| b.chat) {
+        if !chat::picked_enough() {
+            chat::stop();
+        }
+        return;
+    }
     if screen::running() {
         screen::stop();
     } else {
         voice::quiet();
+    }
+}
+
+// --- The chat -------------------------------------------------------------------------------
+
+/// Turns the field over to the chat, or back to commands.
+fn talk(on: bool) {
+    // The sentence on its way still needs the bar as it is.
+    if with(|b| b.pending || b.chat == on) {
+        return;
+    }
+    if on {
+        drop_dictation();
+        LEAVE.with(Timer::stop);
+    } else {
+        chat::leave();
+    }
+    with(|b| {
+        b.chat = on;
+        b.sentence.clear();
+        b.screen = false;
+        if !b.nyx {
+            clear(b);
+        }
+    });
+    if let Some(window) = window() {
+        window.set_screen(false);
+        window.invoke_write("".into());
+    }
+    push();
+    if on {
+        chat::push();
+        if let Some(window) = window() {
+            window.invoke_chat_end();
+        }
+    }
+    place();
+}
+
+fn write_to_chat(text: &str) {
+    let sent = chat::send(text);
+    let Some(window) = window() else { return };
+    if !matches!(sent, Err(chat::Refused { wipe: false })) {
+        window.invoke_write("".into());
+    }
+    if sent.is_ok() {
+        window.invoke_chat_end();
+    }
+}
+
+/// The window, while it shows the chat.
+pub fn chat_window() -> Option<BarWindow> {
+    window().filter(|_| with(|b| b.chat))
+}
+
+/// A message that came to nothing is back in the field, unless the user went on writing.
+pub fn chat_back(text: &str) {
+    if let Some(window) = chat_window().filter(|w| w.get_typed().is_empty()) {
+        window.invoke_write(text.into());
     }
 }
 
@@ -644,6 +726,7 @@ fn dictate() -> Result<(), &'static str> {
     if !desk::exists(front) || front == desk::shell() {
         return Err(NO_WINDOW);
     }
+    talk(false);
     with(|b| {
         clear(b);
         b.sentence.clear();
@@ -946,7 +1029,7 @@ fn dropped_now() {
     // A sentence that did run ("iptal et") is not words left there.
     let typed = window.get_typed();
     let left = !typed.is_empty() && with(|b| b.sentence != typed.as_str());
-    if with(|b| b.focused && !b.aside) || left {
+    if with(|b| b.focused && !b.aside || b.chat) || left {
         reveal();
     } else {
         close();
@@ -960,7 +1043,7 @@ fn linger(time: Duration) {
             let read =
                 with(|b| !b.focused && !b.hovered && !b.nyx && !b.aside && b.mark == BarMark::Done);
             // A result of something else must not take a dictation along.
-            if read && with(|b| b.dictation.is_none()) {
+            if read && with(|b| b.dictation.is_none() && !b.chat) {
                 close();
             } else if with(|b| b.mark == BarMark::Done) {
                 linger(Duration::from_secs(1));
@@ -1045,6 +1128,7 @@ fn push() {
     window.set_lacks(lacks.into());
     window.set_busy(busy());
     window.set_dictating(with(|b| b.dictation.is_some()));
+    window.set_chat(with(|b| b.chat));
 }
 
 /// Keeps the bar out of the screen agent's pictures while a task runs, as the island does.
@@ -1291,7 +1375,7 @@ mod tests {
     use std::{cell::Cell, path::PathBuf, rc::Rc};
 
     use slint::{
-        PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
+        Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
         platform::{
             Key, Platform, WindowAdapter,
             software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -2083,6 +2167,146 @@ mod tests {
         window.invoke_write("a".repeat(dictation::MAX_TEXT - 1).into());
         assert!(!dictated("uzun"));
         assert_eq!(window.get_typed().len(), dictation::MAX_TEXT);
+        close();
+    }
+
+    #[test]
+    fn the_chat_runs_no_command_and_stays_until_it_is_left() {
+        use nyx_chat::Source;
+        let (screen, window) = opened();
+        commands_log::recorded();
+        voice::tests::shown();
+        let height = window.get_wanted();
+        window.invoke_talk(true);
+        assert!(window.get_chat() && window.get_wanted() > height);
+        chat::tests::choose(Source::LmStudio, "gemma");
+        window.invoke_write("sesi kıs".into());
+        window.invoke_start();
+        press(&screen, Key::Return);
+        assert_eq!(window.get_typed(), "", "ready for the next");
+        assert!(window.get_chat_busy() && !with(|b| b.aside || b.pending));
+        assert_eq!(
+            chat::tests::answered("Burada komut **çalışmaz**.").0,
+            "sesi kıs"
+        );
+        assert_eq!(window.get_chat_lines().iter().count(), 3);
+        assert!(!window.get_chat_busy());
+        assert!(commands_log::recorded().is_empty() && voice::tests::shown().is_empty());
+        assert!(with(|b| b.recent.list.is_empty()));
+        // It is read beside another window, and an agent's sheet need not wait for it.
+        focus(false);
+        later();
+        assert!(self::window().is_some() && !in_use());
+        // Nyx's voice says something meanwhile.
+        voice::show(NyxState::Happy, "Yağmur başlıyor.", true);
+        voice::show(NyxState::Idle, "", false);
+        later();
+        assert!(self::window().is_some());
+        focus(true);
+        // Back to commands, and to the same conversation.
+        window.invoke_talk(false);
+        assert!(!window.get_chat());
+        window.invoke_talk(true);
+        assert_eq!(window.get_chat_lines().iter().count(), 3);
+        press(&screen, Key::Escape);
+        later();
+        assert!(self::window().is_none());
+        open(0);
+        let window = self::window().unwrap();
+        assert!(!window.get_chat(), "it opens for commands");
+        window.invoke_submit("saat kaç".into(), false);
+        assert_eq!(window.get_mark(), BarMark::Done);
+        voice::show(NyxState::Idle, "", false);
+        close();
+    }
+
+    #[test]
+    fn escape_in_the_chat_ends_the_choice_then_the_answer_then_the_bar() {
+        use nyx_chat::Source;
+        let (screen, window) = opened();
+        window.invoke_talk(true);
+        chat::tests::choose(Source::LmStudio, "gemma");
+        window.invoke_submit("Merhaba".into(), false);
+        window.invoke_chat_pick(true);
+        assert!(window.get_chat_picking());
+        press(&screen, Key::Escape);
+        assert!(!window.get_chat_picking() && window.get_chat_busy());
+        press(&screen, Key::Escape);
+        assert!(!window.get_chat_busy());
+        assert_eq!(window.get_typed(), "Merhaba", "nothing came of it");
+        press(&screen, Key::Escape);
+        later();
+        assert!(self::window().is_none());
+    }
+
+    #[test]
+    fn a_dictation_and_the_chat_take_the_field_from_each_other() {
+        let (_, window) = dictating();
+        window.invoke_talk(true);
+        assert!(window.get_chat() && !window.get_dictating() && !voice::dictating());
+        desk::FRONT.set(APP);
+        assert_eq!(dictation(), Ok(()));
+        assert!(!window.get_chat() && window.get_dictating());
+        close();
+    }
+
+    /// Draws the chat as [`bar_shots`] does.
+    #[test]
+    fn chat_shots() {
+        use nyx_chat::Source;
+        let Some(out) = std::env::var_os("BAR_SHOTS").map(PathBuf::from) else {
+            return;
+        };
+        std::fs::create_dir_all(&out).unwrap();
+        let (screen, window) = opened();
+        window.invoke_talk(true);
+        let shot = |name: &str| {
+            for (tag, dark) in [("light", false), ("dark", true)] {
+                window.global::<Theme>().set_dark(dark);
+                let (w, h) = (WIDTH as u32 * 2, (window.get_wanted() * 2.0) as u32);
+                screen.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+                    scale_factor: 2.0,
+                });
+                screen.set_size(PhysicalSize::new(w, h));
+                let mut px = vec![Rgb8Pixel::default(); (w * h) as usize];
+                // The second time what was laid out in the first has its place.
+                for _ in 0..2 {
+                    later();
+                    screen.request_redraw();
+                    screen.draw_if_needed(|r| {
+                        r.render(&mut px, w as usize);
+                    });
+                }
+                let bytes = px.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+                let image: image::RgbImage = image::ImageBuffer::from_raw(w, h, bytes).unwrap();
+                image
+                    .save(out.join(format!("chat-{name}-{tag}.png")))
+                    .unwrap();
+            }
+        };
+        shot("empty");
+        chat::tests::choose(Source::LmStudio, "gemma-4-12b-it");
+        window.invoke_submit(
+            "Rust'ta bir dosyayı satır satır nasıl okurum?".into(),
+            false,
+        );
+        chat::tests::answered(
+            "Bunun için `BufReader` kullan:\n\n```rust\nuse std::io::{BufRead, BufReader};\n\nlet file = std::fs::File::open(\"notlar.txt\")?;\nfor line in BufReader::new(file).lines() {\n    println!(\"{}\", line?);\n}\n```\n\n- **Bellek:** dosyanın tamamı yüklenmez.\n- *Hata:* her satır bir `Result` döner.",
+        );
+        window.invoke_chat_end();
+        shot("answer");
+        window.invoke_submit("Tabloyla özetle".into(), false);
+        shot("working");
+        chat::tests::answered(
+            "## Özet\n\n| Yol | Bellek |\n|---|---|\n| `lines()` | az |\n| `read_to_string` | dosya kadar |\n\n> Büyük dosyada ilkini seç.\n\n---\n\nBaşka bir şey var mı?",
+        );
+        shot("table");
+        window.invoke_chat_pick(true);
+        shot("pick");
+        chat::tests::choose(Source::Custom, "");
+        chat::push();
+        shot("pick-own");
+        window.invoke_chat_pick(false);
         close();
     }
 

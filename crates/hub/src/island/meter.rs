@@ -137,10 +137,12 @@ fn read(
 }
 
 /// The bars' level from the last one and a new peak: up at once, down slowly, and louder for the
-/// quiet part, as ears hear it.
-pub fn ease(last: f32, peak: f32) -> f32 {
+/// quiet part, as ears hear it. `beats` is the time since the last one in sixteenths of a second,
+/// so the bars move the same at any frame rate.
+pub fn ease(last: f32, peak: f32, beats: f32) -> f32 {
     let target = peak.clamp(0.0, 1.0).sqrt();
-    let rate = if target > last { 0.7 } else { 0.18 };
+    let keep: f32 = if target > last { 0.3 } else { 0.82 };
+    let rate = 1.0 - keep.powf(beats.max(0.0));
     (last + (target - last) * rate).clamp(0.0, 1.0)
 }
 
@@ -165,16 +167,21 @@ mod tests {
 
     #[test]
     fn the_level_jumps_up_and_falls_slowly() {
-        let up = ease(0.0, 0.25);
+        let up = ease(0.0, 0.25, 1.0);
         assert!((up - 0.35).abs() < 1e-6, "sqrt(0.25) × 0.7, got {up}");
-        let down = ease(0.5, 0.0);
+        let down = ease(0.5, 0.0, 1.0);
         assert!((down - 0.41).abs() < 1e-6, "0.5 − 0.5 × 0.18, got {down}");
-        assert_eq!(ease(1.0, 4.0), 1.0, "held at the top");
-        assert_eq!(ease(0.0, -1.0), 0.0);
+        assert_eq!(ease(1.0, 4.0, 1.0), 1.0, "held at the top");
+        assert_eq!(ease(0.0, -1.0, 1.0), 0.0);
         let mut level = 1.0;
         for _ in 0..40 {
-            level = ease(level, 0.0);
+            level = ease(level, 0.0, 1.0);
         }
         assert!(level < 0.001, "silence falls to zero in 2 s, got {level}");
+        let smooth = (0..4).fold(0.5, |level, _| ease(level, 0.0, 0.25));
+        assert!(
+            (smooth - down).abs() < 1e-5,
+            "four short frames are one long: {smooth}"
+        );
     }
 }

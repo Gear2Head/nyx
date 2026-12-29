@@ -3391,6 +3391,7 @@ dependencies = [
  "nyx-apps",
  "nyx-bridge",
  "nyx-calc",
+ "nyx-chat",
  "nyx-clip",
  "nyx-handy",
  "nyx-http",
@@ -3470,6 +3471,14 @@ name = "nyx-calc"
 version = "0.1.0"
 dependencies = [
  "nyx-intent",
+]
+
+[[package]]
+name = "nyx-chat"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
