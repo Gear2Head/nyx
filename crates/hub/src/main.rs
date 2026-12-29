@@ -50,6 +50,7 @@ mod saves;
 mod screen;
 mod screenshot;
 mod screentime;
+mod seek;
 mod selected;
 mod send;
 mod sessions;

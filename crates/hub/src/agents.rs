@@ -124,10 +124,13 @@ pub fn start() {
         return;
     };
     let _ = wire::serve(&dir, |input, caller| {
-        SESSIONS
+        let changed = SESSIONS
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .hear(&input);
+            .hear_changed(&input);
+        if changed {
+            let _ = slint::invoke_from_event_loop(island::agents_changed);
+        }
         let request = hook::request(&input)?;
         let gone = Arc::new(AtomicBool::new(false));
         let (answer, answers) = mpsc::sync_channel(1);
@@ -160,6 +163,11 @@ pub fn stop() {
 pub(crate) fn sessions() -> Vec<sessions::Session> {
     let sessions = SESSIONS.lock().unwrap_or_else(PoisonError::into_inner);
     sessions.list.clone()
+}
+
+pub(crate) fn snapshot() -> (Vec<sessions::Session>, sessions::Quota) {
+    let sessions = SESSIONS.lock().unwrap_or_else(PoisonError::into_inner);
+    (sessions.list.clone(), sessions.quota)
 }
 
 /// The "Ajanlar" window.

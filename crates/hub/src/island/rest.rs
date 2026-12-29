@@ -1,6 +1,6 @@
 //! What the closed island shows: the plain notch, the music notch while a track is there, the
-//! music bar for a moment when music starts, the peek pill for a moment when the track changes, or
-//! the voice pill while Nyx listens, thinks or answers.
+//! music bar for a moment when music starts, the peek pill for a moment when the track changes, the
+//! voice pill while Nyx listens, thinks or answers, or her greeting.
 
 use std::time::Duration;
 
@@ -10,6 +10,8 @@ use super::hover::IslandState;
 pub const BAR: Duration = Duration::from_millis(2400);
 /// The peek pill shows a new track this long.
 pub const PEEK: Duration = Duration::from_secs(2);
+/// The greeting stays this long before it closes.
+pub const GREET: Duration = Duration::from_millis(2500);
 /// The volume or brightness pill stays this long after the last change.
 pub const HUD: Duration = Duration::from_millis(1500);
 
@@ -25,12 +27,17 @@ pub struct Rest {
     sheet: bool,
     /// The activity pill, where the notches would be.
     activity: bool,
+    /// Nyx says hello, over all but the sheet.
+    greeting: bool,
 }
 
 impl Rest {
     pub fn view(self) -> IslandState {
         if self.sheet {
             return IslandState::Sheet;
+        }
+        if self.greeting {
+            return IslandState::Greeting;
         }
         if self.voice {
             return IslandState::Live;
@@ -94,6 +101,19 @@ impl Rest {
     /// Kübra's approval sheet comes or goes.
     pub fn sheet(&mut self, on: bool) {
         self.sheet = on;
+        // What waits for an answer ends the hello for good.
+        self.greeting &= !on;
+    }
+
+    /// Nyx begins to say hello. Answers `false` where the sheet or her voice pill shows.
+    pub fn greet(&mut self) -> bool {
+        self.greeting = !self.sheet && !self.voice;
+        self.greeting
+    }
+
+    /// The hello is over, or something came that the user must see. Answers whether it showed.
+    pub fn greeted(&mut self) -> bool {
+        std::mem::take(&mut self.greeting)
     }
 
     /// The volume or the brightness changed: its pill shows for a moment, over the music's
@@ -119,6 +139,7 @@ impl Rest {
     /// A full-screen window came: nothing pops up behind it.
     pub fn hide(&mut self) {
         self.show = None;
+        self.greeting = false;
     }
 }
 
@@ -210,6 +231,29 @@ mod tests {
         assert!(rest.showing(), "its timer still runs under the pill");
         rest.shown();
         rest.voice(false);
+        assert_eq!(rest.view(), Music);
+    }
+
+    #[test]
+    fn an_approval_ends_the_greeting_and_it_does_not_come_back() {
+        let mut rest = Rest::default();
+        assert!(rest.greet());
+        rest.media(true, true, true, false);
+        assert_eq!(rest.view(), Greeting, "music waits under it");
+        rest.voice(true);
+        assert_eq!(rest.view(), Greeting, "so does what Nyx says");
+        rest.sheet(true);
+        assert_eq!(rest.view(), Sheet);
+        assert!(!rest.greet(), "nothing greets over an approval");
+        rest.sheet(false);
+        assert_eq!(rest.view(), Live);
+        assert!(!rest.greet(), "nor over her voice pill");
+        rest.voice(false);
+        assert!(rest.greet());
+        rest.hide();
+        assert!(!rest.greeted(), "a full-screen window ended it");
+        assert!(rest.greet());
+        assert!(rest.greeted());
         assert_eq!(rest.view(), Music);
     }
 

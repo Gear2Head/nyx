@@ -1,7 +1,8 @@
-import { Theme, Drag, Body, Note, Title, Section } from "theme.slint";
+import { Theme, Deck, Drag, FocusTrail, Body, Note, Title, Section } from "theme.slint";
 import { IdentitySection } from "identity.slint";
-import { Btn, Toggle, Field, Choice, NavItem, Page, Pick, Slider } from "controls.slint";
+import { Btn, Toggle, Field, Choice, Focusable, Press, Page, Pick, Slider } from "controls.slint";
 import { Hub } from "hubstate.slint";
+import { Mascot } from "island.slint";
 import { LightView } from "app.slint";
 import { KubraPage } from "kubra.slint";
 import { UsagePage } from "usage.slint";
@@ -19,6 +20,38 @@ export component Empty inherits Page {
     height: 100%;
     Title { text: root.title; }
     Body { text: root.line; color: Theme.quiet; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+}
+
+// Marks a setting for the search. Beside or inside the heading or the row it belongs to; when the
+// search asks for it, the page scrolls there and a frame shows for a moment.
+component Spot {
+    in property <int> id;
+    private property <bool> lit;
+    Rectangle {
+        x: -root.x - 8px;
+        y: -4px;
+        width: root.x + root.width + 16px;
+        height: root.height + 8px;
+        border-width: 2px;
+        border-color: Theme.text;
+        border-radius: Theme.radius + 2px;
+        opacity: root.lit ? 1 : 0;
+        animate opacity { duration: Theme.calm ? 0ms : 300ms; easing: ease-out; }
+    }
+    // The page may only just have been made; a moment later its layout stands.
+    Timer {
+        interval: 50ms;
+        running: Hub.spot == root.id;
+        triggered => {
+            Hub.spot = 0;
+            root.lit = true;
+            FocusTrail.y = root.absolute-position.y;
+            // What follows the heading comes into view too.
+            FocusTrail.height = 320px;
+            FocusTrail.moves += 1;
+        }
+    }
+    Timer { interval: 1800ms; running: root.lit; triggered => { root.lit = false; } }
 }
 
 // Moves to another page of the hub.
@@ -155,6 +188,7 @@ export component VoicePart inherits VerticalLayout {
         padding-top: 12px;
         Toggle { text: "Sesli komut"; checked: Hub.voice; toggled(on) => { Hub.set-voice(on); } }
         Rectangle { horizontal-stretch: 1; }
+        Spot { id: 1; }
     }
     Note { text: "\"Nyx\" de, \{Hub.voice-hotkey} kısayolunu basılı tut ya da adadaki Nyx'e dokun. Ses bu bilgisayarda tanınır, kaydedilmez."; }
     Body { text: Hub.voice-status; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
@@ -174,6 +208,7 @@ export component VoicePart inherits VerticalLayout {
         padding-top: 12px;
         Toggle { text: "Yankı giderme"; checked: Hub.echo; toggled(on) => { Hub.set-echo(on); } }
         Rectangle { horizontal-stretch: 1; }
+        Spot { id: 2; }
     }
     Note { text: "Bilgisayarda müzik çalarken ya da Nyx konuşurken seni duyabilmesi için Windows'tan hoparlör sesini mikrofondan çıkarması istenir. Windows 11 ve bunu sunan bir mikrofon sürücüsü gerekir; yoksa Nyx eskisi gibi dinler."; }
     if Hub.echo-status != "": Body { text: Hub.echo-status; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
@@ -185,6 +220,7 @@ export component SpeakPart inherits VerticalLayout {
         padding-top: 12px;
         Toggle { text: "Sesli yanıt"; checked: Hub.speak; toggled(on) => { Hub.set-speak(on); } }
         Rectangle { horizontal-stretch: 1; }
+        Spot { id: 3; }
     }
     Note { text: "Nyx komutların sonucunu sesle söyler. Ses bu bilgisayarda üretilir."; }
     VerticalLayout {
@@ -231,6 +267,7 @@ export component SpeakPart inherits VerticalLayout {
         padding-top: 12px;
         Toggle { text: "Dinlerken diğer sesleri kıs"; checked: Hub.duck; toggled(on) => { Hub.set-duck(on); } }
         Rectangle { horizontal-stretch: 1; }
+        Spot { id: 4; }
     }
     Note { text: "\"Nyx\" deyince ya da kısayola basınca, sen konuşurken çalan programlar kısılır, sonra eski düzeyine döner. Discord, Teams ve Zoom gibi arama programlarına ve o sırada mikrofonu kullananlara dokunmaz."; }
 }
@@ -241,6 +278,7 @@ export component TalkPart inherits VerticalLayout {
         padding-top: 12px;
         Toggle { text: "Sohbet"; checked: Hub.talk; toggled(on) => { Hub.set-talk(on); } }
         Rectangle { horizontal-stretch: 1; }
+        Spot { id: 5; }
     }
     Note { text: "Komut olmayan sözlere de bu bilgisayardaki bir yapay zekâ karşılık verir ve \"Nyx\" demeni beklemeden bir süre daha dinler. Yalnızca dünyayla ilgili sorular, o da Bulut yardımı açıksa, son birkaç bulut yanıtıyla birlikte seçtiğin hesaba gider."; }
     if Hub.talk && Hub.talk-missing: Body { text: "Sohbet modeli bu bilgisayarda yok; Modelleri indir ile gelir. O zamana kadar Nyx eskisi gibi çalışır."; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
@@ -248,6 +286,7 @@ export component TalkPart inherits VerticalLayout {
         padding-top: 12px;
         Toggle { text: "Komuttan sonra kısa süre dinle"; checked: Hub.follow-up; toggled(on) => { Hub.set-follow-up(on); } }
         Rectangle { horizontal-stretch: 1; }
+        Spot { id: 6; }
     }
     Note { text: "Işığı, sesi ya da ekranı kısıp açtıktan ve şarkı geçtikten sonra mikrofon yaklaşık 6 saniye açık kalır; \"Nyx\" demeden \"biraz daha\", \"yüzde otuz\" ya da \"yeter\" diyebilirsin. Duyduğu başka her söz bu bilgisayarda atılır; yanıtlanmaz, kaydedilmez, gönderilmez. Kapalıyken de \"Nyx, biraz daha\" çalışır."; }
 }
@@ -258,6 +297,7 @@ export component SongPart inherits VerticalLayout {
         padding-top: 12px;
         Toggle { text: "Şarkı tanıma"; checked: Hub.song; toggled(on) => { Hub.set-song(on); } }
         Rectangle { horizontal-stretch: 1; }
+        Spot { id: 7; }
     }
     Note { text: "\"Bu şarkı ne?\" dersen bilgisayarda çalanı birkaç saniye dinler. Ses gitmez; ondan çıkarılan kısa bir iz Shazam'ın sunucularına gider. Yalnızca sen sorunca çalışır."; }
 }
@@ -275,13 +315,14 @@ export component CloudPart inherits VerticalLayout {
             selected(i) => { Hub.set-cloud(i); }
         }
         Rectangle { horizontal-stretch: 1; }
+        Spot { id: 8; }
     }
     Note { text: "Birden çok komut ya da soru içeren cümleleri giriş yaptığın hesaba gönderir. Yalnızca söylediğin cümle gider; açıkken kullanılır."; }
 }
 
 export component AccountsPart inherits VerticalLayout {
     spacing: 12px;
-    Title { text: "Hesaplar"; }
+    Title { text: "Hesaplar"; Spot { id: 9; width: parent.width; height: parent.height; } }
     HorizontalLayout {
         spacing: 12px;
         Body { text: "agy: \{Hub.agy-status}"; vertical-alignment: center; }
@@ -299,7 +340,7 @@ export component AccountsPart inherits VerticalLayout {
 
 export component SitesPart inherits VerticalLayout {
     spacing: 12px;
-    Title { text: "Siteler"; }
+    Title { text: "Siteler"; Spot { id: 10; width: parent.width; height: parent.height; } }
     Note { text: "\"sitemi aç\" gibi sesli komutlarda kullanılan kendi site adların."; }
     VerticalLayout {
         spacing: 4px;
@@ -333,7 +374,7 @@ export component SitesPart inherits VerticalLayout {
 
 export component FoldersPart inherits VerticalLayout {
     spacing: 12px;
-    Title { text: "Dosya klasörleri"; }
+    Title { text: "Dosya klasörleri"; Spot { id: 11; width: parent.width; height: parent.height; } }
     Note { text: "\"src içindeki dashboard css dosyasını aç\" ve \"masaüstünde raporlar klasörü oluştur\" gibi sesli komutlar yalnızca bu klasörlerde çalışır; hiçbir dosya silinmez ya da değiştirilmez. \"notlar dosyasını özetle\" dersen metin, PDF ya da Word dosyasını bu bilgisayardaki yapay zekâ okur; içeriği buluta gitmez, saklanmaz. Bulut yardımı açıksa, çok adımlı görevlerde bulunan dosya ve klasör adları da gönderilebilir."; }
     VerticalLayout {
         spacing: 4px;
@@ -390,7 +431,7 @@ export component FoldersPart inherits VerticalLayout {
 
 export component RoutinesPart inherits VerticalLayout {
     spacing: 12px;
-    Title { text: "Rutinler"; }
+    Title { text: "Rutinler"; Spot { id: 12; width: parent.width; height: parent.height; } }
     Note { text: "Kendi sözün, yazdığın komutları sırayla yapar. Yalnızca söz aynen söylenince çalışır. Komutları virgülle ya da \"ve\" ile ayır; en çok 6 komut."; }
     if Hub.habit-commands != "": Rectangle {
         // A phrase typed for other commands is not theirs.
@@ -455,7 +496,7 @@ export component RoutinesPart inherits VerticalLayout {
 
 export component ToolsPart inherits VerticalLayout {
     spacing: 12px;
-    Title { text: "Kendi araçların (MCP)"; }
+    Title { text: "Kendi araçların (MCP)"; Spot { id: 13; width: parent.width; height: parent.height; } }
     Note { text: "\"takvimimde yarın ne var\" gibi görevlerde bulut yardımının kullanabileceği programlar. Listeyi sen yazarsın: \{Hub.tools-file}. Her çağrı önce adada onayına sunulur; onayladığın aracın yanıtı buluta gider. Bir aracın sormadan okumasına izin vermek için aynı klasördeki mcp-tools.txt dosyasına bak."; }
     VerticalLayout {
         spacing: 4px;
@@ -490,7 +531,7 @@ export component ToolsPart inherits VerticalLayout {
 
 export component WeatherPart inherits VerticalLayout {
     spacing: 12px;
-    Title { text: "Hava durumu"; }
+    Title { text: "Hava durumu"; Spot { id: 14; width: parent.width; height: parent.height; } }
     Note { text: "Buraya yazdığın ya da sorarken söylediğin şehrin adı Open-Meteo'ya gönderilir; veriler de oradan gelir."; }
     HorizontalLayout {
         spacing: 12px;
@@ -503,7 +544,7 @@ export component WeatherPart inherits VerticalLayout {
 
 export component CalendarPart inherits VerticalLayout {
     spacing: 12px;
-    Title { text: "Takvim"; }
+    Title { text: "Takvim"; Spot { id: 15; width: parent.width; height: parent.height; } }
     Note { text: "Bu .ics dosyasındaki etkinlikler \"bugün ne var\" deyince ve brifingde söylenir; dosya yalnızca bu bilgisayarda okunur. Hatırlatıcılar ve yapılacaklar da burada kalır."; }
     HorizontalLayout {
         spacing: 12px;
@@ -522,6 +563,7 @@ export component MemoryPart inherits VerticalLayout {
         padding-top: 12px;
         Toggle { text: "Hafıza"; checked: Hub.memory; toggled(on) => { Hub.set-memory(on); } }
         Rectangle { horizontal-stretch: 1; }
+        Spot { id: 17; }
     }
     Note { text: "\"hatırla: …\", \"unut …\" ve \"ne hatırlıyorsun\" dersen; ayrıca söylediklerin ve Nyx'in yanıtları yalnızca bu bilgisayarda saklanır, ses saklanmaz. Şifre gibi şeyler ve Kübra'ya söylenenler hiç saklanmaz. Bulut yardımı açıksa ilgili birkaç not cümleyle birlikte gönderilir."; }
     HorizontalLayout {
@@ -549,6 +591,7 @@ export component LogPart inherits VerticalLayout {
         padding-top: 12px;
         Toggle { text: "Komut kaydı"; checked: Hub.command-log; toggled(on) => { Hub.set-command-log(on); } }
         Rectangle { horizontal-stretch: 1; }
+        Spot { id: 18; }
     }
     Note { text: "Duyulan cümleyi, onu neyin anladığını ve yapılanı bu bilgisayarda bir dosyaya yazar; ses ve bulutun yanıtı yazılmaz. Yerel yapay zekâyı eğitmek için."; }
     HorizontalLayout {
@@ -565,7 +608,7 @@ export component LogPart inherits VerticalLayout {
         if root.clearing: Btn { plain: true; text: "Vazgeç"; label: "Komut kaydını silme"; clicked => { root.clearing = false; } }
         Btn { text: "Yenile"; label: "Son komutları yeniden oku"; clicked => { Hub.load-command-log(); } }
         Btn { text: "Klasörü aç"; label: "Komut kaydının klasörünü aç"; clicked => { Hub.open-command-log(); } }
-        Go { to: 8; text: "İstek defteri"; label: "İstek defterini aç"; }
+        Go { to: 10; text: "İstek defteri"; label: "İstek defterini aç"; }
         Rectangle { horizontal-stretch: 1; }
     }
     if Hub.log-note != "": Body { text: Hub.log-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
@@ -639,7 +682,7 @@ export component AssistantPage inherits Page {
 
 export component SpotifyPart inherits VerticalLayout {
     spacing: 12px;
-    Body { text: "Spotify"; font-weight: 600; }
+    Body { text: "Spotify"; font-weight: 600; Spot { id: 16; width: parent.width; height: parent.height; } }
     HorizontalLayout {
         spacing: 12px;
         Body { text: "Client ID"; vertical-alignment: center; }
@@ -769,6 +812,7 @@ export component ClipPage inherits Page {
     HorizontalLayout {
         Toggle { text: "Pano geçmişi ve ekrandan metin"; checked: Hub.clip; toggled(on) => { Hub.set-clip(on); } }
         Rectangle { horizontal-stretch: 1; }
+        Spot { id: 21; }
     }
     Note { text: "Kopyaladığın son 50 metni tutar, ekrandaki yazıyı okuyup panoya koyar. Hepsi yalnız bellekte durur; diske yazılmaz, kapatınca silinir. Geçmiş açıkken anahtara benzeyen bir kopyayı almaz; uyarılar açıksa adada haber verir."; }
     Body { text: Hub.clip-status; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
@@ -783,6 +827,7 @@ export component ClipPage inherits Page {
         padding-top: 12px;
         Toggle { text: "Seçince yapıştır"; checked: Hub.clip-paste; toggled(on) => { Hub.set-clip-paste(on); } }
         Rectangle { horizontal-stretch: 1; }
+        Spot { id: 22; }
     }
     if Hub.clip: Note { text: "Geçmişten seçilen metin, önceki pencereye Ctrl+V ile yapıştırılır. Kapalıyken yalnız panoya kopyalanır."; }
     if Hub.clip: Rectangle { height: 4px; }
@@ -814,12 +859,14 @@ export component SettingsPage inherits Page {
     HorizontalLayout {
         Toggle { text: "Windows ile başlat"; checked: Hub.autostart; toggled(on) => { Hub.set-autostart(on); } }
         Rectangle { horizontal-stretch: 1; }
+        Spot { id: 31; }
     }
     Note { text: "Pencere açılmadan bildirim alanında başlar."; }
     HorizontalLayout {
         padding-top: 12px;
         Btn { text: "Karşılamayı yeniden aç"; label: "Tanışma sohbetini yeniden başlat"; clicked => { Welcome.start(); } }
         Rectangle { horizontal-stretch: 1; }
+        Spot { id: 32; }
     }
     Note { text: "Nyx kendini tanıtır; adını, hobilerini ve rutinlerini sorar."; }
     if Hub.autostart-note != "": Body { text: Hub.autostart-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
@@ -827,6 +874,7 @@ export component SettingsPage inherits Page {
         padding-top: 12px;
         Toggle { text: "Dinamik ada"; checked: Hub.island; toggled(on) => { Hub.set-island(on); } }
         Rectangle { horizontal-stretch: 1; }
+        Spot { id: 33; }
     }
     Note { text: "Ekranın üstünde medya, sistem ve ışık özeti. Tam ekran uygulamalarda gizlenir."; }
     if Hub.island-note != "": Body { text: Hub.island-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
@@ -841,6 +889,7 @@ export component SettingsPage inherits Page {
             selected(i) => { Hub.set-look(i); }
         }
         Rectangle { horizontal-stretch: 1; }
+        Spot { id: 34; }
     }
     Note { text: "Bu pencerenin görünüşü. Hepsi aynı ayarlarla çalışır; Klasik'e buradan istediğin zaman dönersin."; }
     if Hub.look-note != "": Body { text: Hub.look-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
@@ -855,12 +904,14 @@ export component SettingsPage inherits Page {
             selected(i) => { Hub.set-mascot(i); }
         }
         Rectangle { horizontal-stretch: 1; }
+        Spot { id: 35; }
     }
     Note { text: "Nyx kız seçiliyken sesli komutta ekrana iner, söylediğini ve cevabını gösterir."; }
     HorizontalLayout {
         padding-top: 12px;
         Toggle { text: "Uyarılar"; checked: Hub.alerts; toggled(on) => { Hub.set-alerts(on); } }
         Rectangle { horizontal-stretch: 1; }
+        Spot { id: 36; }
     }
     Note { text: "Disk dolunca, bellek azalınca ya da ekran kartı ısınınca Nyx söyler. Dinlerken, oyunda ve tam ekranda bekler. \"uyarıları kapat\" diyerek de kapatılır; \"günlük özet\" dersen durumu okur."; }
     if Hub.alerts-note != "": Body { text: Hub.alerts-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
@@ -904,10 +955,11 @@ export component SettingsPage inherits Page {
             selected(i) => { Hub.set-breaks(Hub.breaks, i); }
         }
         Rectangle { horizontal-stretch: 1; }
+        Spot { id: 37; }
     }
     Note { text: "Bu kadar süre ara vermezsen adada sessizce yazar; 5 dakika dokunmazsan süre baştan başlar. Oyunda, tam ekranda, sınavda ve dinlerken bekler. \"molayı ertele\" dersen 10 dakika sonraya kalır."; }
     if Hub.breaks-note != "": Body { text: Hub.breaks-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
-    Title { text: "Oyun kayıtları"; }
+    Title { text: "Oyun kayıtları"; Spot { id: 38; width: parent.width; height: parent.height; } }
     Note { text: "\"oyun kayıtlarımı yedekle\" deyince kayıtları senin kurduğun Ludusavi yedekler; Nyx onu indirmez, kurmaz. Geri yükleme yalnızca Ludusavi'nin kendi penceresinden yapılır."; }
     HorizontalLayout {
         Toggle { text: "Oyun kapanınca yedekle"; checked: Hub.saves-after-game; toggled(on) => { Hub.set-saves-after-game(on); } }
@@ -928,7 +980,10 @@ export component SettingsPage inherits Page {
         Rectangle { horizontal-stretch: 1; }
     }
     if Hub.saves-note != "": Body { text: Hub.saves-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
-    IdentitySection { }
+    HorizontalLayout {
+        IdentitySection { horizontal-stretch: 1; }
+        Spot { id: 39; }
+    }
 }
 
 // The page the hub is on, whatever stands around it; the Hub page itself is each look's own.
@@ -946,40 +1001,277 @@ export component PageBody {
     if Hub.page == 10: RequestsPage { }
 }
 
-// The window as it always was: a menu and its pages.
+// One row of the dark menu of Klasik.
+component MenuItem {
+    in property <string> text;
+    in property <int> index;
+    in property <int> to;
+    private property <bool> here: Hub.page == root.to;
+    callback go(int);
+    height: 32px;
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.here;
+    accessible-item-index: root.index;
+    accessible-item-count: 10;
+    accessible-action-default => { root.go(root.to); }
+    Rectangle {
+        border-radius: 9px;
+        background: root.here ? Deck.wash : touch.has-hover ? Deck.wash.with-alpha(0.04) : transparent;
+        border-width: focus.ring ? 2px : 0px;
+        border-color: Deck.light;
+        Body {
+            x: 10px;
+            width: parent.width - 20px;
+            height: 100%;
+            text: root.text;
+            font-size: 13px;
+            font-weight: root.here ? 600 : 500;
+            color: root.here ? Deck.light : Deck.body;
+            overflow: elide;
+        }
+    }
+    touch := Press { taken => { focus.focus(); } clicked => { root.go(root.to); } }
+    focus := Focusable {
+        scrolls: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.go(root.to);
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+component MenuGroup {
+    in property <string> name;
+    height: 26px;
+    Text {
+        x: 10px;
+        y: parent.height - self.height - 2px;
+        text: root.name;
+        color: Deck.soft;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 1.2px;
+        accessible-role: none;
+    }
+}
+
+// Finds a setting by its words. The arrows walk the rows, Enter opens one, Escape empties it.
+component Seek {
+    out property <bool> busy: input.text != "";
+    private property <int> at;
+    callback go(int);
+    function open(i: int) {
+        if (i >= 0 && i < Hub.seek-rows.length) {
+            root.go(Hub.seek-rows[i].page);
+            Hub.spot = Hub.seek-rows[i].spot;
+        }
+    }
+    function clear() {
+        input.text = "";
+        Hub.find-setting("");
+        root.at = 0;
+    }
+    VerticalLayout {
+        alignment: start;
+        spacing: 2px;
+        Rectangle {
+            height: 32px;
+            border-radius: 9px;
+            background: #18191C;
+            border-width: input.has-focus ? 2px : 1px;
+            border-color: input.has-focus ? Deck.light : Deck.edge;
+            accessible-role: text-input;
+            accessible-label: "Ayarlarda ara";
+            accessible-value: input.text;
+            accessible-placeholder-text: "Ayarlarda ara";
+            Path {
+                x: 10px;
+                y: 9px;
+                width: 14px;
+                height: 14px;
+                viewbox-width: 14;
+                viewbox-height: 14;
+                commands: "M10 6 A4.5 4.5 0 1 1 1 6 A4.5 4.5 0 1 1 10 6 M8.9 9.1 L12.8 13";
+                stroke: Deck.soft;
+                stroke-width: 1.6px;
+            }
+            Rectangle {
+                x: 32px;
+                width: parent.width - 66px;
+                clip: true;
+                Body {
+                    x: 0;
+                    width: 100%;
+                    height: 100%;
+                    visible: input.text == "";
+                    text: "Ayarlarda ara";
+                    font-size: 13px;
+                    color: Deck.soft;
+                }
+                input := TextInput {
+                    accessible-role: none;
+                    width: 100%;
+                    height: 100%;
+                    vertical-alignment: center;
+                    single-line: true;
+                    color: Deck.light;
+                    font-size: 13px;
+                    selection-background-color: Deck.light;
+                    selection-foreground-color: Deck.side;
+                    edited => {
+                        root.at = 0;
+                        Hub.find-setting(self.text);
+                    }
+                    accepted => { root.open(root.at); }
+                    key-pressed(event) => {
+                        if (event.text == Key.DownArrow) {
+                            root.at = min(root.at + 1, max(0, Hub.seek-rows.length - 1));
+                            return accept;
+                        }
+                        if (event.text == Key.UpArrow) {
+                            root.at = max(0, root.at - 1);
+                            return accept;
+                        }
+                        if (event.text == Key.Escape && self.text != "") {
+                            root.clear();
+                            return accept;
+                        }
+                        reject
+                    }
+                }
+            }
+            if root.busy: Press {
+                x: parent.width - 32px;
+                width: 32px;
+                accessible-role: button;
+                accessible-label: "Aramayı temizle";
+                accessible-action-default => { root.clear(); }
+                taken => { input.focus(); }
+                clicked => { root.clear(); }
+                Path {
+                    width: 9px;
+                    height: 9px;
+                    viewbox-width: 9;
+                    viewbox-height: 9;
+                    commands: "M1 1 L8 8 M8 1 L1 8";
+                    stroke: parent.has-hover ? Deck.light : Deck.soft;
+                    stroke-width: 1.6px;
+                }
+            }
+        }
+        Rectangle { height: 6px; }
+        if root.busy && Hub.seek-rows.length == 0: Rectangle {
+            height: 32px;
+            Text {
+                x: 10px;
+                text: "Böyle bir ayar bulunamadı.";
+                color: Deck.soft;
+                font-size: 12px;
+                accessible-role: text;
+                accessible-label: self.text;
+            }
+        }
+        if root.busy: VerticalLayout {
+            spacing: 2px;
+            accessible-role: list;
+            accessible-label: "Bulunan ayarlar";
+            for row[i] in Hub.seek-rows: Rectangle {
+                height: 44px;
+                border-radius: 9px;
+                background: i == root.at ? Deck.wash : touch.has-hover ? Deck.wash.with-alpha(0.04) : transparent;
+                border-width: focus.ring ? 2px : 0px;
+                border-color: Deck.light;
+                accessible-role: list-item;
+                accessible-label: row.title + ", " + row.place;
+                accessible-item-selectable: true;
+                accessible-item-selected: i == root.at;
+                accessible-action-default => { root.open(i); }
+                VerticalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    alignment: center;
+                    spacing: 1px;
+                    Text { text: row.title; color: Deck.light; font-size: 13px; font-weight: 500; overflow: elide; }
+                    Text { text: row.place; color: Deck.soft; font-size: 11px; overflow: elide; }
+                }
+                touch := Press {
+                    taken => { focus.focus(); }
+                    clicked => {
+                        root.at = i;
+                        root.open(i);
+                    }
+                }
+                focus := Focusable {
+                    scrolls: false;
+                    key-pressed(event) => {
+                        if (event.text == Key.Return || event.text == " ") {
+                            root.at = i;
+                            root.open(i);
+                            return accept;
+                        }
+                        reject
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The window as it always was: a menu, here in groups and always dark, and its pages.
 export component ClassicView {
     function go(page: int) {
+        // A search that led nowhere is not to scroll a page opened later.
+        Hub.spot = 0;
         Hub.page = page;
         Hub.page-changed();
     }
     HorizontalLayout {
-        VerticalLayout {
-            width: 160px;
-            padding-top: 12px;
-            alignment: start;
-            HorizontalLayout {
-                height: 36px;
-                padding-left: 18px;
-                Body { text: "Nyx"; font-weight: 600; }
-            }
+        Rectangle {
+            width: Deck.menu;
+            background: Deck.side;
+            clip: true;
             VerticalLayout {
-                accessible-role: tab-list;
-                NavItem { index: 0; count: 10; text: "Hub"; here: Hub.page == 0; go => { root.go(0); } }
-                NavItem { index: 1; count: 10; text: "Işık"; here: Hub.page == 1; go => { root.go(1); } }
-                NavItem { index: 2; count: 10; text: "Asistan"; here: Hub.page == 2; go => { root.go(2); } }
-                NavItem { index: 3; count: 10; text: "Medya"; here: Hub.page == 3; go => { root.go(3); } }
-                NavItem { index: 4; count: 10; text: "Sistem"; here: Hub.page == 4; go => { root.go(4); } }
-                NavItem { index: 5; count: 10; text: "Pano"; here: Hub.page == 5; go => { root.go(5); } }
-                NavItem { index: 6; count: 10; text: "Ayarlar"; here: Hub.page == 6; go => { root.go(6); } }
-                NavItem { index: 7; count: 10; text: "Kullanım"; here: Hub.page == 7; go => { root.go(7); } }
-                NavItem { index: 8; count: 10; text: "Hafıza"; here: Hub.page == 8; go => { root.go(8); } }
-                NavItem { index: 9; count: 10; text: "Gizlilik"; here: Hub.page == 9; go => { root.go(9); } }
+                padding: 12px;
+                padding-top: 14px;
+                alignment: start;
+                HorizontalLayout {
+                    height: 40px;
+                    padding-left: 8px;
+                    padding-bottom: 12px;
+                    spacing: 10px;
+                    Mascot { size: 28px; ink: Deck.light; back: Deck.side; accent: Deck.green; accessible-role: none; }
+                    Body { text: "Nyx"; color: Deck.light; font-size: 18px; font-weight: 700; horizontal-stretch: 1; }
+                }
+                seek := Seek { go(page) => { root.go(page); } }
+                if !seek.busy: VerticalLayout {
+                    spacing: 2px;
+                    accessible-role: tab-list;
+                    MenuGroup { name: "GENEL"; height: 18px; }
+                    MenuItem { index: 0; to: 0; text: "Hub"; go(page) => { root.go(page); } }
+                    MenuItem { index: 1; to: 7; text: "Kullanım"; go(page) => { root.go(page); } }
+                    MenuGroup { name: "KONTROL"; }
+                    MenuItem { index: 2; to: 1; text: "Işık"; go(page) => { root.go(page); } }
+                    MenuItem { index: 3; to: 3; text: "Medya"; go(page) => { root.go(page); } }
+                    MenuItem { index: 4; to: 5; text: "Pano"; go(page) => { root.go(page); } }
+                    MenuItem { index: 5; to: 4; text: "Sistem"; go(page) => { root.go(page); } }
+                    MenuGroup { name: "ASİSTAN"; }
+                    MenuItem { index: 6; to: 2; text: "Asistan"; go(page) => { root.go(page); } }
+                    MenuItem { index: 7; to: 8; text: "Hafıza"; go(page) => { root.go(page); } }
+                    MenuGroup { name: "AYARLAR"; }
+                    MenuItem { index: 8; to: 6; text: "Ayarlar"; go(page) => { root.go(page); } }
+                    MenuItem { index: 9; to: 9; text: "Gizlilik"; go(page) => { root.go(page); } }
+                }
             }
         }
         Rectangle { width: 1px; background: Theme.line; }
         Rectangle {
             horizontal-stretch: 1;
-            background: Theme.pane;
+            background: Deck.panel;
             if Hub.page == 0: HubPage { }
             if Hub.page != 0: PageBody { x: 0; y: 0; width: 100%; height: 100%; }
         }

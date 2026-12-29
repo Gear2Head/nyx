@@ -40,6 +40,14 @@ export struct LogRow {
     fixed: string,
 }
 
+// A setting the search found: its name, the page it is on and its `Spot` there, 0 for none.
+export struct SeekRow {
+    title: string,
+    place: string,
+    page: int,
+    spot: int,
+}
+
 // The hub around the features. Rust fills the properties and handles the callbacks.
 export global Hub {
     // 0 Hub, 1 Işık, 2 Asistan, 3 Medya, 4 Sistem, 5 Pano, 6 Ayarlar, 7 Kullanım, 8 Hafıza, 9 Gizlilik, 10 İstek defteri
@@ -69,6 +77,11 @@ export global Hub {
     in property <string> clip-status;
     in property <string> clip-note;
     callback page-changed();
+    // The search over the settings: `find-setting` fills the rows for the words typed.
+    in property <[SeekRow]> seek-rows;
+    callback find-setting(string);
+    // The setting to scroll to and mark; its `Spot` sets this back to 0.
+    in-out property <int> spot;
     callback set-autostart(bool);
     callback set-island(bool);
     callback set-mascot(int);
