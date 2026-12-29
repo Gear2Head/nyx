@@ -30,7 +30,7 @@ component Secret {
     min-width: 240px;
     horizontal-stretch: 0;
     accessible-role: text-input;
-    accessible-label: "Güvenlik kodu";
+    accessible-label: @tr("Güvenlik kodu");
     public function take() {
         if (input.text != "") {
             root.accepted(input.text);
@@ -47,7 +47,7 @@ component Secret {
             x: 10px;
             width: parent.width - 20px;
             height: 100%;
-            text: "Yeni kod";
+            text: @tr("Yeni kod");
             color: Theme.quiet;
             visible: input.text == "";
         }
@@ -72,62 +72,62 @@ export component KubraPage inherits Page {
     y: 0;
     width: 100%;
     height: 100%;
-    Title { text: "Sistem"; }
-    Note { text: "Nyx \{Check.version}"; accessible-role: text; accessible-label: "Sürüm: " + self.text; }
+    Title { text: @tr("Sistem"); }
+    Note { text: "Nyx \{Check.version}"; accessible-role: text; accessible-label: @tr("Sürüm: {}", self.text); }
     ExamSection { }
     Rectangle { height: 12px; }
     CheckSection { }
     Rectangle { height: 12px; }
-    Title { text: "Kübra"; }
-    Note { text: "\"Kübra\" deyince bilgisayar yönetimi modu dinler: kapatma, yeniden başlatma, uyku, kilit, geçici dosyalar, listedeki programları kapatma ve kök klasördeki dosyalar. Her işlem adada basılı tutarak onaylanır; kapatma, silme ve program çalıştırma önce güvenlik kodunu ister. Kurallar anlamazsa cümle yerel modele, açıksa bulut yardımına gider; kod hiçbir yere gitmez."; }
+    Title { text: @tr("Kübra"); }
+    Note { text: @tr("\"Kübra\" deyince bilgisayar yönetimi modu dinler: kapatma, yeniden başlatma, uyku, kilit, geçici dosyalar, listedeki programları kapatma ve kök klasördeki dosyalar. Her işlem adada basılı tutarak onaylanır; kapatma, silme ve program çalıştırma önce güvenlik kodunu ister. Kurallar anlamazsa cümle yerel modele, açıksa bulut yardımına gider; kod hiçbir yere gitmez."); }
     Body { text: Kubra.status; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     HorizontalLayout {
         spacing: 12px;
         code := Secret { accepted(text) => { Kubra.set-code(text); } }
         Btn {
-            text: Kubra.busy ? "Kaydediliyor…" : "Kodu kaydet";
-            label: "Güvenlik kodunu kaydet";
+            text: Kubra.busy ? @tr("Kaydediliyor…") : @tr("Kodu kaydet");
+            label: @tr("Güvenlik kodunu kaydet");
             enabled: !Kubra.busy;
             clicked => { code.take(); }
         }
         Rectangle { horizontal-stretch: 1; }
     }
-    Note { text: "En az 4 harf ya da rakam. Rakamları tek tek söyleyebilirsin: \"dört yedi iki bir\" ile \"4721\" aynıdır. Kod saklanmaz; yalnız tuzlu özeti tutulur. Üç yanlış kod Kübra'yı 5 dakika kilitler."; }
+    Note { text: @tr("En az 4 harf ya da rakam. Rakamları tek tek söyleyebilirsin: \"dört yedi iki bir\" ile \"4721\" aynıdır. Kod saklanmaz; yalnız tuzlu özeti tutulur. Üç yanlış kod Kübra'yı 5 dakika kilitler."); }
     HorizontalLayout {
         padding-top: 12px;
         Toggle {
-            text: "Kübra";
+            text: @tr("Kübra");
             checked: Kubra.on;
             enabled: Kubra.has-code;
             toggled(on) => { Kubra.set-on(on); }
         }
         Rectangle { horizontal-stretch: 1; }
     }
-    Note { text: Kubra.has-code ? "Kapalıyken \"Kübra\" hiçbir şey yapmaz." : "Açmak için önce bir güvenlik kodu kaydet."; }
-    Body { text: "Kök klasör"; }
+    Note { text: Kubra.has-code ? @tr("Kapalıyken \"Kübra\" hiçbir şey yapmaz.") : @tr("Açmak için önce bir güvenlik kodu kaydet."); }
+    Body { text: @tr("Kök klasör"); }
     HorizontalLayout {
         spacing: 12px;
         Field {
-            label: "Kök klasör";
-            placeholder: "C:\\Kullanıcılar\\sen\\Lutheus Manage";
+            label: @tr("Kök klasör");
+            placeholder: @tr("C:\\Kullanıcılar\\sen\\Lutheus Manage");
             value: Kubra.root;
             field-width: 480px;
             accepted(text) => { Kubra.set-root(text); }
         }
         Btn {
-            text: "Bul";
-            label: "Lutheus Manage klasörünü ara";
+            text: @tr("Bul");
+            label: @tr("Lutheus Manage klasörünü ara");
             enabled: !Kubra.busy;
             clicked => { Kubra.find-root(); }
         }
         Rectangle { horizontal-stretch: 1; }
     }
-    Note { text: "Dosya açma, listeleme, çalıştırma ve silme yalnız bu klasörün içinde çalışır; boşken bunlar reddedilir. Enter ile kaydet, boş bırakıp Enter ile kaldır."; }
+    Note { text: @tr("Dosya açma, listeleme, çalıştırma ve silme yalnız bu klasörün içinde çalışır; boşken bunlar reddedilir. Enter ile kaydet, boş bırakıp Enter ile kaldır."); }
     if Kubra.note != "": Body { text: Kubra.note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
-    Title { text: "Denetim günlüğü"; }
-    Note { text: "Her istek, karar ve sonuç burada; kod ve söylenen cümle yazılmaz."; }
+    Title { text: @tr("Denetim günlüğü"); }
+    Note { text: @tr("Her istek, karar ve sonuç burada; kod ve söylenen cümle yazılmaz."); }
     Body {
-        text: Kubra.log == "" ? "Kayıt yok." : Kubra.log;
+        text: Kubra.log == "" ? @tr("Kayıt yok.") : Kubra.log;
         font-size: Theme.small-size;
         wrap: word-wrap;
         color: Kubra.log == "" ? Theme.quiet : Theme.text;
@@ -135,7 +135,7 @@ export component KubraPage inherits Page {
         accessible-label: self.text;
     }
     HorizontalLayout {
-        Btn { text: "Günlüğü temizle"; label: "Kübra denetim günlüğünü temizle"; clicked => { Kubra.clear-log(); } }
+        Btn { text: @tr("Günlüğü temizle"); label: @tr("Kübra denetim günlüğünü temizle"); clicked => { Kubra.clear-log(); } }
         Rectangle { horizontal-stretch: 1; }
     }
 }

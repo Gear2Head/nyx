@@ -82,7 +82,7 @@ component Card {
         HorizontalLayout {
             height: 32px;
             Text { horizontal-stretch: 1; text: root.title; color: Theme.text; font-size: 18px; font-weight: 600; vertical-alignment: center; }
-            IconBtn { size: 32px; icon: Icon.close; label: "Kapat"; clicked => { root.closed(); } }
+            IconBtn { size: 32px; icon: Icon.close; label: @tr("Kapat"); clicked => { root.closed(); } }
         }
         @children
     }
@@ -98,16 +98,16 @@ export component HouseView {
     private property <bool> lit: Shell.strip == StripState.lit && Shell.trail.length > 0;
     private property <bool> talking: Home.nyx != NyxState.idle && Home.line != "";
     private property <[Thing]> all: [
-        { name: "Işık", value: Hub.light-mode, x: 1120, y: 58, to-x: 1176, to-y: 130, left: 1086, top: 122, wide: 258, tall: 22 },
-        { name: "Zamanlama", value: Home.next == "" ? "Bekleyen zaman yok" : Home.next, x: 530, y: 192, to-x: 506, to-y: 214, left: 431, top: 197, wide: 78, tall: 78 },
-        { name: "Nyx", value: Hub.voice ? "Dinlemeye açık" : "Kapalı", x: 356, y: 330, to-x: 434, to-y: 396, left: 406, top: 392, wide: 68, tall: 128 },
-        { name: "Ses", value: Hub.volume < 0 ? "Bilgi yok" : "%" + round(Hub.volume), x: 508, y: 330, to-x: 527, to-y: 400, left: 494, top: 402, wide: 66, tall: 118 },
-        { name: "Kendini kontrol", value: Check.rows.length == 0 ? "Bakılıyor" : Check.wrong == 0 ? "Her şey çalışıyor" : Check.wrong + " sorun var", x: 616, y: 250, to-x: 658, to-y: 316, left: 578, top: 318, wide: 284, tall: 200 },
-        { name: "Asistan", value: Hub.speak ? "Sesli yanıt açık" : "Sesli yanıt kapalı", x: 908, y: 290, to-x: 1000, to-y: 386, left: 958, top: 388, wide: 124, tall: 132 },
-        { name: "Şimdi çalıyor", value: !Hub.island ? "Dinamik ada kapalı" : Hub.media ? Hub.title : "Bir şey çalmıyor", x: 1372, y: 186, to-x: 1326, to-y: 222, left: 1108, top: 152, wide: 216, tall: 138 },
-        { name: "Uygulama sesleri", value: Hub.apps.length == 0 ? "Ses çıkaran yok" : Hub.apps.length + " uygulama", x: 1372, y: 322, to-x: 1326, to-y: 358, left: 1108, top: 296, wide: 216, tall: 114 },
-        { name: "Kübra", value: "Bilgisayar yönetimi", x: 726, y: 706, to-x: 962, to-y: 600, left: 958, top: 536, wide: 120, tall: 88 },
-        { name: root.linked ? "Cihaz" : "Işığı bağla", value: root.linked ? "Bağlı" : Shell.status, x: 1462, y: 684, to-x: 1436, to-y: 730, left: 1370, top: 700, wide: 86, tall: 118 },
+        { name: @tr("Işık"), value: Hub.light-mode, x: 1120, y: 58, to-x: 1176, to-y: 130, left: 1086, top: 122, wide: 258, tall: 22 },
+        { name: @tr("Zamanlama"), value: Home.next == "" ? @tr("Bekleyen zaman yok") : Home.next, x: 530, y: 192, to-x: 506, to-y: 214, left: 431, top: 197, wide: 78, tall: 78 },
+        { name: "Nyx", value: Hub.voice ? @tr("Dinlemeye açık") : @tr("Kapalı"), x: 356, y: 330, to-x: 434, to-y: 396, left: 406, top: 392, wide: 68, tall: 128 },
+        { name: @tr("Ses"), value: Hub.volume < 0 ? @tr("Bilgi yok") : @tr("%{}", round(Hub.volume)), x: 508, y: 330, to-x: 527, to-y: 400, left: 494, top: 402, wide: 66, tall: 118 },
+        { name: @tr("Kendini kontrol"), value: Check.rows.length == 0 ? @tr("Bakılıyor") : Check.wrong == 0 ? @tr("Her şey çalışıyor") : @tr("{n} sorun var" | "{n} sorun var" % Check.wrong), x: 616, y: 250, to-x: 658, to-y: 316, left: 578, top: 318, wide: 284, tall: 200 },
+        { name: @tr("Asistan"), value: Hub.speak ? @tr("Sesli yanıt açık") : @tr("Sesli yanıt kapalı"), x: 908, y: 290, to-x: 1000, to-y: 386, left: 958, top: 388, wide: 124, tall: 132 },
+        { name: @tr("Şimdi çalıyor"), value: !Hub.island ? @tr("Dinamik ada kapalı") : Hub.media ? Hub.title : @tr("Bir şey çalmıyor"), x: 1372, y: 186, to-x: 1326, to-y: 222, left: 1108, top: 152, wide: 216, tall: 138 },
+        { name: @tr("Uygulama sesleri"), value: Hub.apps.length == 0 ? @tr("Ses çıkaran yok") : @tr("{n} uygulama" | "{n} uygulama" % Hub.apps.length), x: 1372, y: 322, to-x: 1326, to-y: 358, left: 1108, top: 296, wide: 216, tall: 114 },
+        { name: @tr("Kübra"), value: @tr("Bilgisayar yönetimi"), x: 726, y: 706, to-x: 962, to-y: 600, left: 958, top: 536, wide: 120, tall: 88 },
+        { name: root.linked ? @tr("Cihaz") : @tr("Işığı bağla"), value: root.linked ? @tr("Bağlı") : Shell.status, x: 1462, y: 684, to-x: 1436, to-y: 730, left: 1370, top: 700, wide: 86, tall: 118 },
     ];
     pure function rx(x: float) -> length { root.width / 2 + (x - 806) * root.s * 1px }
     pure function ry(y: float) -> length { root.ground + (y - 820) * root.s * 1px }
@@ -172,7 +172,7 @@ export component HouseView {
             padding-left: 14px * root.s / 0.8;
             alignment: start;
             spacing: 6px * root.s / 0.8;
-            Text { text: Check.rows.length == 0 ? "Bakılıyor" : Check.wrong == 0 ? "Her şey çalışıyor" : "Çalışmayan " + Check.wrong + " parça var"; color: Theme.text; font-size: max(11px, 15px * root.s); font-weight: 600; overflow: elide; }
+            Text { text: Check.rows.length == 0 ? @tr("Bakılıyor") : Check.wrong == 0 ? @tr("Her şey çalışıyor") : @tr("Çalışmayan {n} parça var" | "Çalışmayan {n} parça var" % Check.wrong); color: Theme.text; font-size: max(11px, 15px * root.s); font-weight: 600; overflow: elide; }
             for i in [Check.first, Check.second]: HorizontalLayout {
                 private property <bool> there: i >= 0;
                 visible: self.there;
@@ -293,7 +293,7 @@ export component HouseView {
         height: 28px;
         spacing: 20px;
         alignment: start;
-        for name[i] in ["Işık sayfası", "Sistem", "Pano", "Ayarlar", "Kullanım", "Hafıza", "Gizlilik"]: Try { text: name; chosen => { root.go([1, 4, 5, 6, 7, 8, 9][i]); } }
+        for name[i] in [@tr("Işık sayfası"), @tr("Sistem"), @tr("Pano"), @tr("Ayarlar"), @tr("Kullanım"), @tr("Hafıza"), @tr("Gizlilik")]: Try { text: name; chosen => { root.go([1, 4, 5, 6, 7, 8, 9][i]); } }
     }
 
     // The controls stand on the side the thing is not on.
@@ -306,14 +306,14 @@ export component HouseView {
         lamp := Card {
             visible: root.open == 0;
             width: 100%;
-            title: "Işık";
+            title: @tr("Işık");
             closed => { root.open = -1; }
             HorizontalLayout {
                 height: Theme.control;
                 spacing: 12px;
                 Body { horizontal-stretch: 1; min-width: 0px; text: Hub.light-mode; overflow: elide; }
-                Mono { text: Shell.brightness-known ? "%" + round(Shell.brightness) : "–"; }
-                if root.linked: Toggle { label: "Işık"; checked: Shell.power-on; enabled: Shell.power-known; toggled(on) => { Shell.set-power(on); } }
+                Mono { text: Shell.brightness-known ? @tr("%{}", round(Shell.brightness)) : "–"; }
+                if root.linked: Toggle { label: @tr("Işık"); checked: Shell.power-on; enabled: Shell.power-known; toggled(on) => { Shell.set-power(on); } }
                 if !root.linked: Link { }
             }
             Cells { height: 28px; }
@@ -321,15 +321,15 @@ export component HouseView {
             Effects { columns: 4; tall: 34px; }
             FlexboxLayout {
                 spacing: 4px;
-                for scene in Light.scenes: Btn { text: scene.name; label: scene.name + " sahnesini uygula"; primary: scene.active; plain: !scene.active; clicked => { Light.apply-scene(scene.id); } }
+                for scene in Light.scenes: Btn { text: scene.name; label: @tr("{} sahnesini uygula", scene.name); primary: scene.active; plain: !scene.active; clicked => { Light.apply-scene(scene.id); } }
             }
         }
         times := Card {
             visible: root.open == 1;
             width: 100%;
-            title: "Zamanlama";
+            title: @tr("Zamanlama");
             closed => { root.open = -1; }
-            if Plan.rows.length == 0: Note { text: "Kayıtlı zaman yok."; }
+            if Plan.rows.length == 0: Note { text: @tr("Kayıtlı zaman yok."); }
             for i in min(8, Plan.rows.length): HorizontalLayout {
                 spacing: 12px;
                 height: Theme.control;
@@ -340,8 +340,8 @@ export component HouseView {
             }
             HorizontalLayout {
                 spacing: 8px;
-                Btn { text: "Zaman ekle"; clicked => { Shell.page = 3; root.go(1); Plan.add(); } }
-                Btn { plain: true; text: "Hepsi"; label: "Bütün zamanları aç"; clicked => { Shell.page = 3; root.go(1); } }
+                Btn { text: @tr("Zaman ekle"); clicked => { Shell.page = 3; root.go(1); Plan.add(); } }
+                Btn { plain: true; text: @tr("Hepsi"); label: @tr("Bütün zamanları aç"); clicked => { Shell.page = 3; root.go(1); } }
                 Rectangle { horizontal-stretch: 1; }
             }
         }
@@ -350,11 +350,11 @@ export component HouseView {
             width: 100%;
             title: "Nyx";
             closed => { root.open = -1; }
-            if Home.turns.length == 0: Note { text: "Henüz bir şey konuşmadınız. Yaz ya da Dinle'ye bas."; }
+            if Home.turns.length == 0: Note { text: @tr("Henüz bir şey konuşmadınız. Yaz ya da Dinle'ye bas."); }
             for i in min(4, Home.turns.length): said := VerticalLayout {
                 private property <Turn> turn: Home.turns[Home.turns.length - min(4, Home.turns.length) + i];
                 HorizontalLayout { spacing: 8px; Mono { text: said.turn.time; color: Theme.quiet; font-size: 12px; } Body { horizontal-stretch: 1; min-width: 0px; text: said.turn.said; color: Theme.quiet; font-size: 13px; overflow: elide; } }
-                Body { text: parent.turn.state == 2 ? "Düşünüyorum" : parent.turn.answer; color: parent.turn.state == 1 ? Icon.broken : Theme.text; wrap: word-wrap; }
+                Body { text: parent.turn.state == 2 ? @tr("Düşünüyorum") : parent.turn.answer; color: parent.turn.state == 1 ? Icon.broken : Theme.text; wrap: word-wrap; }
             }
             Ask { }
             if Home.refused != "": Note { text: Home.refused; color: Icon.broken; }
@@ -362,20 +362,20 @@ export component HouseView {
         loud := Card {
             visible: root.open == 3 || root.open == 7;
             width: 100%;
-            title: "Sesler";
+            title: @tr("Sesler");
             closed => { root.open = -1; }
-            Fill { label: "Ses düzeyi"; known: Hub.volume >= 0; value: max(0, Hub.volume); moved(v) => { Hub.set-volume(v); } }
-            if Hub.apps.length == 0: Note { text: Hub.island ? "Şu an ses çıkaran uygulama yok." : "Dinamik ada kapalıyken uygulama sesleri okunmaz."; }
+            Fill { label: @tr("Ses düzeyi"); known: Hub.volume >= 0; value: max(0, Hub.volume); moved(v) => { Hub.set-volume(v); } }
+            if Hub.apps.length == 0: Note { text: Hub.island ? @tr("Şu an ses çıkaran uygulama yok.") : @tr("Dinamik ada kapalıyken uygulama sesleri okunmaz."); }
             for i in min(6, Hub.apps.length): HorizontalLayout {
                 spacing: 8px;
                 Fill { horizontal-stretch: 1; height: 40px; label: Hub.apps[i].name; value: Hub.apps[i].percent; muted: Hub.apps[i].muted; moved(v) => { Hub.set-app-volume(i, round(v)); } }
-                IconBtn { size: 40px; icon: Hub.apps[i].muted ? Icon.muted : Icon.speaker; ink: Hub.apps[i].muted ? Theme.quiet : Theme.text; label: Hub.apps[i].muted ? Hub.apps[i].name + " sesini aç" : Hub.apps[i].name + " sesini kapat"; clicked => { Hub.mute-app(i); } }
+                IconBtn { size: 40px; icon: Hub.apps[i].muted ? Icon.muted : Icon.speaker; ink: Hub.apps[i].muted ? Theme.quiet : Theme.text; label: Hub.apps[i].muted ? @tr("{} sesini aç", Hub.apps[i].name) : @tr("{} sesini kapat", Hub.apps[i].name); clicked => { Hub.mute-app(i); } }
             }
         }
         song := Card {
             visible: root.open == 6;
             width: 100%;
-            title: "Şimdi çalıyor";
+            title: @tr("Şimdi çalıyor");
             closed => { root.open = -1; }
             HorizontalLayout {
                 spacing: 16px;
@@ -384,13 +384,13 @@ export component HouseView {
                     horizontal-stretch: 1;
                     alignment: center;
                     spacing: 4px;
-                    Text { min-width: 0px; text: !Hub.island ? "Dinamik ada kapalı" : Hub.media ? Hub.title : "Bir şey çalmıyor"; color: Theme.text; font-size: 18px; font-weight: 600; wrap: word-wrap; }
+                    Text { min-width: 0px; text: !Hub.island ? @tr("Dinamik ada kapalı") : Hub.media ? Hub.title : @tr("Bir şey çalmıyor"); color: Theme.text; font-size: 18px; font-weight: 600; wrap: word-wrap; }
                     if Hub.media: Body { text: Hub.artist; color: Theme.quiet; overflow: elide; }
                     Transport { }
                 }
             }
             if Hub.media: Seek { }
-            HorizontalLayout { Btn { text: "Medya sayfası"; clicked => { root.go(3); } } Rectangle { horizontal-stretch: 1; } }
+            HorizontalLayout { Btn { text: @tr("Medya sayfası"); clicked => { root.go(3); } } Rectangle { horizontal-stretch: 1; } }
         }
         FocusScope {
             focus-on-click: false;

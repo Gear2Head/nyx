@@ -28,6 +28,7 @@ mod guess;
 mod hold;
 mod home;
 mod identity;
+mod interface;
 mod island;
 mod journal;
 mod kubra;
@@ -125,6 +126,8 @@ fn source(options: &Options) -> Result<Source, String> {
 
 fn run(options: &Options) -> Result<(), String> {
     platform::NyxPlatform::install().map_err(|e| format!("Pencere sistemi başlatılamadı: {e}"))?;
+    // Until the language setting is there: `interface::ENGLISH` for English.
+    interface::show_language(interface::TURKISH);
     let source = source(options)?;
     let tray = Tray::new(&Handlers {
         checks: shell::tray_checks,

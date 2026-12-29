@@ -145,11 +145,11 @@ component Nothing inherits VerticalLayout {
 
 // The choice of the period, on the dark band; the arrow keys move in it.
 component Periods {
-    in property <[string]> options: ["Hafta", "Ay", "Tümü"];
+    in property <[string]> options: [@tr("Hafta"), @tr("Ay"), @tr("Tümü")];
     height: 34px;
     horizontal-stretch: 0;
     accessible-role: radio-group;
-    accessible-label: "Dönem";
+    accessible-label: @tr("Dönem");
     Rectangle {
         border-radius: 9px;
         background: #FFFFFF0F;
@@ -231,8 +231,8 @@ component Band inherits Rectangle {
         width: parent.width - 220px;
         spacing: 8px;
         alignment: start;
-        Text { text: "Kullanım"; color: Deck.light; font-size: 30px; font-weight: 700; letter-spacing: -0.6px; accessible-role: text; accessible-label: self.text; }
-        Text { text: "Nyx'e ne kadar, ne zaman ve ne için seslendiğin."; color: Deck.body; font-size: 14px; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+        Text { text: @tr("Kullanım"); color: Deck.light; font-size: 30px; font-weight: 700; letter-spacing: -0.6px; accessible-role: text; accessible-label: self.text; }
+        Text { text: @tr("Nyx'e ne kadar, ne zaman ve ne için seslendiğin."); color: Deck.body; font-size: 14px; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     }
     Periods { x: 26px; y: parent.height - self.height - 24px; width: self.min-width; }
     Rectangle { border-radius: 18px; border-width: 1px; border-color: Deck.green.with-alpha(0.16); }
@@ -241,12 +241,12 @@ component Band inherits Rectangle {
 component Chart inherits Card {
     // The day under the pointer.
     private property <int> over: -1;
-    title: "Günlük kullanım";
+    title: @tr("Günlük kullanım");
     aside: root.over >= 0 && root.over < Usage.bars.length ? Usage.bars[root.over].told : Usage.span;
     if Usage.used: Rectangle {
         height: 202px;
         accessible-role: list;
-        accessible-label: "Günlük kullanım, " + Usage.span;
+        accessible-label: @tr("Günlük kullanım, {}", Usage.span);
         Rectangle { y: 180px; height: 1px; background: Deck.bar.with-alpha(0.35); }
         HorizontalLayout {
             spacing: Usage.bars.length > 7 ? 4px : 12px;
@@ -284,20 +284,20 @@ component Chart inherits Card {
         }
     }
     if Usage.used: Text { text: Usage.today; color: Deck.quiet; font-size: 12px; accessible-role: text; accessible-label: self.text; }
-    if !Usage.used: Nothing { why: Usage.counting ? "Bu günlerde sayılan bir kullanım yok." : "Kullanım sayılmıyor; aşağıdaki Veri bölümünden açabilirsin."; }
+    if !Usage.used: Nothing { why: Usage.counting ? @tr("Bu günlerde sayılan bir kullanım yok.") : @tr("Kullanım sayılmıyor; aşağıdaki Veri bölümünden açabilirsin."); }
 }
 
 component Shares inherits Card {
-    title: "Ne için kullanıyorsun";
-    if Usage.shares.length == 0: Nothing { why: "Bir komut verince burada görünür."; }
+    title: @tr("Ne için kullanıyorsun");
+    if Usage.shares.length == 0: Nothing { why: @tr("Bir komut verince burada görünür."); }
     for share in Usage.shares: VerticalLayout {
         spacing: 5px;
         accessible-role: text;
-        accessible-label: share.name + ": yüzde " + share.percent + ", " + share.told;
+        accessible-label: @tr("{}: yüzde {}, {}", share.name, share.percent, share.told);
         HorizontalLayout {
             spacing: 8px;
             Text { horizontal-stretch: 1; min-width: 0px; text: share.name; color: Deck.text; font-size: 13px; font-weight: 500; overflow: elide; }
-            Text { text: "%" + share.percent; color: Deck.quiet; font-size: 13px; }
+            Text { text: @tr("%{}", share.percent); color: Deck.quiet; font-size: 13px; }
         }
         Meter { share: max(0.02, share.percent / 100); }
     }
@@ -347,15 +347,15 @@ export component UsagePage inherits Page {
     }
     if !root.broad && !Usage.broken: Chart { }
     if !root.broad && !Usage.broken: Shares { }
-    Text { text: "Bu bilgisayarda sayılır, hiçbir yere gönderilmez. Yalnızca sayılar tutulur; cümle ve ses tutulmaz."; color: Deck.quiet; font-size: 12px; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    Text { text: @tr("Bu bilgisayarda sayılır, hiçbir yere gönderilmez. Yalnızca sayılar tutulur; cümle ve ses tutulmaz."); color: Deck.quiet; font-size: 12px; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     if !Usage.broken: Card {
-        title: "Bir yıl";
+        title: @tr("Bir yıl");
         aside: Usage.streak;
         Rectangle {
             private property <length> step: min(20px, (root.inner - 36px) / 53);
             height: 7 * self.step;
             accessible-role: text;
-            accessible-label: "Son bir yılın günleri. " + Usage.streak;
+            accessible-label: @tr("Son bir yılın günleri. {}", Usage.streak);
             for level[i] in Usage.heat: Rectangle {
                 x: floor(i / 7) * parent.step;
                 y: mod(i, 7) * parent.step;
@@ -368,25 +368,25 @@ export component UsagePage inherits Page {
         }
     }
     if !Usage.broken: Card {
-        title: "Maskot: " + Usage.level;
+        title: @tr("Maskot: {}", Usage.level);
         aside: Usage.level-text;
         VerticalLayout {
             spacing: 10px;
             Meter { share: Usage.level-share; }
-            Need { name: "Tokluk"; value: Usage.full; }
-            Need { name: "Neşe"; value: Usage.joy; }
+            Need { name: @tr("Tokluk"); value: Usage.full; }
+            Need { name: @tr("Neşe"); value: Usage.joy; }
             HorizontalLayout {
                 spacing: 8px;
-                Btn { text: "Besle"; clicked => { Usage.care(0); } }
-                Btn { text: "Oyna"; clicked => { Usage.care(1); } }
-                Body { text: Usage.treats + " ödül"; color: Deck.quiet; }
+                Btn { text: @tr("Besle"); clicked => { Usage.care(0); } }
+                Btn { text: @tr("Oyna"); clicked => { Usage.care(1); } }
+                Body { text: @tr("{n} ödül" | "{n} ödül" % Usage.treats); color: Deck.quiet; }
                 Rectangle { horizontal-stretch: 1; }
             }
             HorizontalLayout {
                 spacing: 12px;
-                Body { text: "Görünüm"; }
+                Body { text: @tr("Görünüm"); }
                 Choice {
-                    label: "Maskot görünümü";
+                    label: @tr("Maskot görünümü");
                     options: Usage.looks;
                     index: Usage.look;
                     selected(i) => { Usage.set-look(i); }
@@ -394,25 +394,25 @@ export component UsagePage inherits Page {
                 Rectangle { horizontal-stretch: 1; }
             }
             HorizontalLayout {
-                Toggle { text: "Maskot masaüstünde kalsın"; checked: Usage.stays; enabled: Usage.girl; toggled(on) => { Usage.set-stays(on); } }
+                Toggle { text: @tr("Maskot masaüstünde kalsın"); checked: Usage.stays; enabled: Usage.girl; toggled(on) => { Usage.set-stays(on); } }
                 Rectangle { horizontal-stretch: 1; }
             }
-            Note { color: Deck.quiet; text: Usage.girl ? "Gezinir, el sallar, müzikte dans eder; tutup fırlatabilirsin. Tam ekranda gizlenir." : "Önce Ayarlar'dan maskotu \"Nyx kız\" yap."; }
+            Note { color: Deck.quiet; text: Usage.girl ? @tr("Gezinir, el sallar, müzikte dans eder; tutup fırlatabilirsin. Tam ekranda gizlenir.") : @tr("Önce Ayarlar'dan maskotu \"Nyx kız\" yap."); }
         }
     }
     Card {
-        title: "Veri";
+        title: @tr("Veri");
         VerticalLayout {
             spacing: 10px;
             HorizontalLayout {
-                Toggle { text: "Kullanımı say"; checked: Usage.counting; toggled(on) => { Usage.set-counting(on); } }
+                Toggle { text: @tr("Kullanımı say"); checked: Usage.counting; toggled(on) => { Usage.set-counting(on); } }
                 Rectangle { horizontal-stretch: 1; }
             }
             HorizontalLayout {
                 spacing: 8px;
-                if !root.sure: Btn { text: "Kullanım verisini sil"; clicked => { root.sure = true; } }
-                if root.sure: Btn { primary: true; text: "Eminim, sil"; clicked => { root.sure = false; Usage.clear(); } }
-                if root.sure: Btn { plain: true; text: "Vazgeç"; clicked => { root.sure = false; } }
+                if !root.sure: Btn { text: @tr("Kullanım verisini sil"); clicked => { root.sure = true; } }
+                if root.sure: Btn { primary: true; text: @tr("Eminim, sil"); clicked => { root.sure = false; Usage.clear(); } }
+                if root.sure: Btn { plain: true; text: @tr("Vazgeç"); clicked => { root.sure = false; } }
                 Rectangle { horizontal-stretch: 1; }
             }
         }

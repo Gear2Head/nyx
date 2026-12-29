@@ -7,7 +7,7 @@ export struct Card {
 }
 
 export component AgentsWindow inherits Window {
-    title: "Nyx · Ajanlar";
+    title: @tr("Nyx · Ajanlar");
     preferred-width: 420px;
     preferred-height: 460px;
     in property <string> quota;
@@ -24,11 +24,11 @@ export component AgentsWindow inherits Window {
 
     VerticalBox {
         Text {
-            text: "Claude Code kotası: " + (root.quota == "" ? "bilinmiyor" : root.quota);
+            text: @tr("Claude Code kotası: {}", root.quota == "" ? @tr("bilinmiyor") : root.quota);
             wrap: word-wrap;
         }
         if root.diff != "": Text {
-            text: "Claude Code'un settings.json dosyasında şunlar değişecek (önce yedeği alınır):";
+            text: @tr("Claude Code'un settings.json dosyasında şunlar değişecek (önce yedeği alınır):");
             wrap: word-wrap;
         }
         if root.diff != "": ScrollView {
@@ -41,7 +41,7 @@ export component AgentsWindow inherits Window {
             VerticalLayout {
                 alignment: start;
                 spacing: 8px;
-                if root.cards.length == 0: Text { text: "Henüz oturum yok."; }
+                if root.cards.length == 0: Text { text: @tr("Henüz oturum yok."); }
                 for card in root.cards: Rectangle {
                     border-width: 1px;
                     border-color: #8884;
@@ -59,14 +59,14 @@ export component AgentsWindow inherits Window {
         if root.note != "": Text { text: root.note; wrap: word-wrap; }
         if root.diff != "": HorizontalLayout {
             spacing: 8px;
-            Button { text: "Vazgeç"; clicked => { root.dismiss(); } }
-            Button { text: "Uygula"; clicked => { root.apply(); } }
+            Button { text: @tr("Vazgeç"); clicked => { root.dismiss(); } }
+            Button { text: @tr("Uygula"); clicked => { root.apply(); } }
         }
         if root.diff == "": HorizontalLayout {
             spacing: 8px;
-            Button { text: "Yenile"; clicked => { root.refresh(); } }
+            Button { text: @tr("Yenile"); clicked => { root.refresh(); } }
             Button {
-                text: root.connected ? "Bağlantıyı kes" : "Claude Code'a bağla";
+                text: root.connected ? @tr("Bağlantıyı kes") : @tr("Claude Code'a bağla");
                 clicked => {
                     if (root.connected) { root.disconnect(); } else { root.connect(); }
                 }

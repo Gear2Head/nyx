@@ -36,8 +36,8 @@ export component PrivacyPage inherits Page {
     width: 100%;
     height: 100%;
     Timer { interval: 2s; running: true; triggered => { Privacy.look(); } }
-    Title { text: "Gizlilik"; }
-    Note { text: "Bu bilgisayardan dışarı bir şey gönderebilen her özellik. Burada olmayanlar, örneğin çeviri, konuşma ve ekranı okuma, bilgisayarında çalışır. Güncelleme denetimi yoktur."; }
+    Title { text: @tr("Gizlilik"); }
+    Note { text: @tr("Bu bilgisayardan dışarı bir şey gönderebilen her özellik. Burada olmayanlar, örneğin çeviri, konuşma ve ekranı okuma, bilgisayarında çalışır. Güncelleme denetimi yoktur."); }
     for row[i] in Privacy.rows: Rectangle {
         border-width: 1px;
         border-color: Theme.line;
@@ -66,9 +66,9 @@ export component PrivacyPage inherits Page {
                 if row.link != "": Btn { text: row.link; label: row.name + ": " + row.link; clicked => { Privacy.go(i); } }
             }
             if row.note != "": Note { text: row.note; }
-            Line { name: "Ne"; told: row.what; }
-            Line { name: "Nereye"; told: row.to; }
-            Line { name: "Ne zaman"; told: row.when; }
+            Line { name: @tr("Ne"); told: row.what; }
+            Line { name: @tr("Nereye"); told: row.to; }
+            Line { name: @tr("Ne zaman"); told: row.when; }
         }
     }
 }

@@ -1,0 +1,48 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: nyx-bridge\n"
+"Language: en\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: crates/bridge/ui/agents.slint
+msgid "Nyx · Ajanlar"
+msgstr "Nyx · Agents"
+
+#: crates/bridge/ui/agents.slint
+msgid "Claude Code kotası: {}"
+msgstr "Claude Code quota: {}"
+
+#: crates/bridge/ui/agents.slint
+msgid "bilinmiyor"
+msgstr "unknown"
+
+#: crates/bridge/ui/agents.slint
+msgid "Claude Code'un settings.json dosyasında şunlar değişecek (önce yedeği alınır):"
+msgstr "This will change in Claude Code's settings.json (a backup is made first):"
+
+#: crates/bridge/ui/agents.slint
+msgid "Henüz oturum yok."
+msgstr "No sessions yet."
+
+#: crates/bridge/ui/agents.slint
+msgid "Vazgeç"
+msgstr "Cancel"
+
+#: crates/bridge/ui/agents.slint
+msgid "Uygula"
+msgstr "Apply"
+
+#: crates/bridge/ui/agents.slint
+msgid "Yenile"
+msgstr "Refresh"
+
+#: crates/bridge/ui/agents.slint
+msgid "Bağlantıyı kes"
+msgstr "Disconnect"
+
+#: crates/bridge/ui/agents.slint
+msgid "Claude Code'a bağla"
+msgstr "Connect to Claude Code"
