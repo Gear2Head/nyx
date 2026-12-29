@@ -707,6 +707,10 @@ fn island_shots() {
 
     // The mascot alone at 8x: panel x 356..484, y 0..116.
     let mascot = |name: &str| {
+        // The light behind it fades from one colour to the next.
+        rig.render(w, h, 1.0);
+        std::thread::sleep(Duration::from_millis(320));
+        slint::platform::update_timers_and_animations();
         rig.both(&format!("panel-mascot-{name}"), w, h);
         let (pw, _, px) = rig.render(w, h, 8.0);
         let s = 8u32;
@@ -756,6 +760,28 @@ fn island_shots() {
     i.set_listening(false);
     i.set_drowsy(false);
     i.set_voice(0.0);
+
+    for (name, agents, dizzy, gaze) in [
+        ("agent-waits", 2, false, (0.0, 0.0)),
+        ("agent-works", 1, false, (0.0, 0.0)),
+        ("dizzy", 0, true, (0.0, 0.0)),
+        ("looks-left", 0, false, (-1.0, 0.4)),
+        ("looks-right", 0, false, (1.0, 1.0)),
+    ] {
+        i.set_agents_kind(agents);
+        i.set_dizzy(dizzy);
+        i.set_gaze_x(gaze.0);
+        i.set_gaze_y(gaze.1);
+        mascot(name);
+    }
+    i.set_gaze_x(0.0);
+    i.set_gaze_y(0.0);
+    i.set_jump_at(40.0);
+    for (name, tick) in [("squeezed", 41.3), ("stretched", 43.4)] {
+        i.set_tick(tick);
+        mascot(name);
+    }
+    i.set_jump_at(-100.0);
 
     // The pointer comes onto Nyx: a blink, then it looks up; a click makes it jump.
     let centre = LogicalPosition::new((w - PANEL.width) / 2.0 + 420.0, 50.0);
@@ -1067,4 +1093,45 @@ fn agents_band_renders_quota_tiers_sessions_and_calm_pulse() {
     );
     i.set_countdown(0.0);
     assert_eq!(live_half, rig.render(tw, th, 1.0).2);
+}
+
+#[test]
+fn the_crescent_looks_reacts_and_rests_still_for_reduced_motion() {
+    let rig = Rig::new(PathBuf::new());
+    let (w, h) = outline(PANEL);
+    rig.shape(PANEL, 3);
+    let i = rig.island();
+    let shot = |tick: f32| {
+        i.set_tick(tick);
+        rig.render(w, h, 1.0).2
+    };
+    let at_rest = shot(20.0);
+    type Change = fn(&Island<'_>, bool);
+    let changes: [(&str, Change); 4] = [
+        ("look", |i, on| i.set_gaze_x(if on { 1.0 } else { 0.0 })),
+        ("dizzy", |i, on| i.set_dizzy(on)),
+        ("waiting agent", |i, on| {
+            i.set_agents_kind(if on { 2 } else { 0 })
+        }),
+        ("squeeze", |i, on| {
+            i.set_jump_at(if on { 19.0 } else { -100.0 })
+        }),
+    ];
+    for calm in [false, true] {
+        rig.window.global::<Theme>().set_calm(calm);
+        let before = shot(20.0);
+        for (name, change) in changes {
+            change(&i, true);
+            let changed = shot(20.0);
+            // Reduced motion shows every state, but squeezes nothing and moves nothing.
+            assert_eq!(changed == before, calm && name == "squeeze", "{name}");
+            if calm {
+                assert_eq!(changed, shot(27.3), "{name} rests");
+            }
+            change(&i, false);
+            assert_eq!(shot(20.0), before, "{name} leaves nothing behind");
+        }
+    }
+    rig.window.global::<Theme>().set_calm(false);
+    assert_eq!(shot(20.0), at_rest);
 }

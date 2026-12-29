@@ -12,6 +12,9 @@ export global Status {
     out property <color> rest: #8B8B93;
     // The same as text, where `rest` would be too dim.
     out property <color> note: #A1A1AA;
+    // Nyx thinks; Nyx is dizzy.
+    out property <color> think: #8B7CF6;
+    out property <color> dizzy: #F48FB1;
     // 0 good, 1 warning, 2 critical, anything else unknown.
     public pure function level(tier: int) -> color {
         tier == 0 ? root.good : tier == 1 ? root.wait : tier == 2 ? root.bad : root.rest
