@@ -1,15 +1,28 @@
 //! The language of what the windows show. The texts in the `.slint` files are Turkish; their other
 //! languages lie in `translations` and are part of the program.
 
+use std::cell::Cell;
+
 use i_slint_core::SlintContext;
 
 /// The texts as they are written in the `.slint` files.
 pub const TURKISH: &str = "";
 pub const ENGLISH: &str = "en";
 
+thread_local! {
+    static IN_ENGLISH: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The one of the two that is in the language of the windows, for the few texts that only they and
+/// the tray menu show and that are no `.slint` file's. Only on the UI thread.
+pub fn pick(turkish: &'static str, english: &'static str) -> &'static str {
+    if IN_ENGLISH.get() { english } else { turkish }
+}
+
 /// Shows every window in `language`, the open ones too. Needs the platform, not a window: Slint
 /// would else pick the language of Windows for the first one.
 pub fn show_language(language: &str) {
+    IN_ENGLISH.set(language == ENGLISH);
     let Some(slint) = SlintContext::current() else {
         return;
     };
@@ -18,4 +31,62 @@ pub fn show_language(language: &str) {
     slint.set_bundled_languages([TURKISH, ENGLISH].map(|name| (name.into(), '.')));
     // Fails only for a language that is not in the list.
     let _ = slint.select_bundled_translation(language);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{path::Path, rc::Rc};
+
+    use nyx_light::ui::{AppWindow, Shell};
+    use slint::{
+        ComponentHandle, PlatformError,
+        platform::{
+            Platform, WindowAdapter,
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+        },
+    };
+
+    use super::*;
+
+    struct Offscreen;
+
+    impl Platform for Offscreen {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+            Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+        }
+    }
+
+    #[test]
+    fn an_open_window_changes_its_language() {
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        show_language(TURKISH);
+        let window = AppWindow::new().unwrap();
+        let shell = window.global::<Shell>();
+        assert_eq!(shell.get_connect_text(), "Işık ara");
+        assert_eq!(pick("Çık", "Quit"), "Çık");
+        show_language(ENGLISH);
+        assert_eq!(shell.get_connect_text(), "Find lights");
+        assert_eq!(pick("Çık", "Quit"), "Quit");
+        show_language(TURKISH);
+        assert_eq!(shell.get_connect_text(), "Işık ara");
+    }
+
+    /// The list above is what the build put in, or a window would show another language.
+    #[test]
+    fn the_languages_are_the_folders_of_the_translations() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../translations");
+        let mut names: Vec<String> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_dir())
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, [ENGLISH]);
+        for name in ["bridge", "clip", "light", "update"] {
+            let po = format!("../../translations/en/LC_MESSAGES/nyx-{name}.po");
+            let po = Path::new(env!("CARGO_MANIFEST_DIR")).join(po);
+            assert!(po.exists(), "{}", po.display());
+        }
+    }
 }
