@@ -9,9 +9,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use nyx_light::ui::{AppWindow, Usage};
+use nyx_light::ui::{AppWindow, Usage, UsageBar, UsageCard, UsageShare};
 use nyx_mate::Look;
-use nyx_usage::{Deed, Feature, Stats, date};
+use nyx_usage::{Deed, Feature, Period, Stats, Totals, date};
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use windows::Win32::{
     System::SystemInformation::GetTickCount,
@@ -22,8 +22,9 @@ use crate::{command::Action, island};
 
 /// How often a minute of use is counted and the counts are written.
 const MINUTE: Duration = Duration::from_secs(60);
-/// The days of the trend bars.
-const TREND: usize = 30;
+/// The most features the page lists, and how many days apart the chart's axis names one.
+const FEATURES: usize = 8;
+const MARKS: usize = 5;
 
 struct Store {
     path: PathBuf,
@@ -248,6 +249,102 @@ fn model_of<T: Clone + 'static>(all: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(all))
 }
 
+/// "12.345"
+fn count(n: u64) -> String {
+    let digits = n.to_string();
+    let mut told = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            told.push('.');
+        }
+        told.push(digit);
+    }
+    told
+}
+
+fn period(index: i32) -> Period {
+    match index {
+        0 => Period::Week,
+        1 => Period::Month,
+        _ => Period::All,
+    }
+}
+
+/// The four cards on top. Without counts that could be read they tell nothing, not zero.
+fn cards(totals: &Totals, known: bool) -> Vec<UsageCard> {
+    let models = format!(
+        "{} yerel, {} bulut",
+        count(totals.local),
+        count(totals.cloud)
+    );
+    [
+        ("Komut", count(totals.commands), ""),
+        ("Sohbet", count(totals.talks), ""),
+        (
+            "Aktif süre",
+            hours(totals.minutes),
+            "Nyx açıkken bilgisayar başında",
+        ),
+        (
+            "Model çağrısı",
+            count(totals.local.saturating_add(totals.cloud)),
+            models.as_str(),
+        ),
+    ]
+    .map(|(name, value, sub)| UsageCard {
+        name: name.into(),
+        value: if known { value.into() } else { "—".into() },
+        sub: if known { sub.into() } else { "".into() },
+    })
+    .into()
+}
+
+/// A bar for each of the last days up to `today`: a week's, or like every longer period a month's.
+fn bars(stats: &Stats, today: i32, period: Period) -> Vec<UsageBar> {
+    let (days, step) = match period {
+        Period::Week => (7, 1),
+        Period::Month | Period::All => (30, MARKS),
+    };
+    let trend = stats.trend(today, days);
+    let most = trend.iter().map(|d| d.uses()).max().unwrap_or(0).max(1);
+    trend
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let (_, month, of_month) = date::date(today - (days - 1 - i) as i32);
+            UsageBar {
+                share: d.uses() as f32 / most as f32,
+                mark: if i % step == 0 || i == days - 1 {
+                    of_month.to_string().into()
+                } else {
+                    "".into()
+                },
+                told: format!(
+                    "{of_month} {}: {} kullanım",
+                    island::clock::month_name(month),
+                    count(d.uses().into())
+                )
+                .into(),
+            }
+        })
+        .collect()
+}
+
+/// What the commands were about, each as its part of all of them.
+fn shares(totals: &Totals) -> Vec<UsageShare> {
+    let all: u64 = totals.features.iter().map(|&(_, n)| n).sum();
+    totals
+        .features
+        .iter()
+        .take(FEATURES)
+        .map(|&(f, n)| UsageShare {
+            name: f.label().into(),
+            percent: (n as f64 / all.max(1) as f64 * 100.0).round() as i32,
+            told: format!("{} kez", count(n)).into(),
+        })
+        .collect()
+}
+
 /// Fills the Kullanım page; `note` is what the last button had to say.
 pub fn show(window: &AppWindow, note: &str) {
     change(|s| {
@@ -255,54 +352,31 @@ pub fn show(window: &AppWindow, note: &str) {
         true
     });
     let (page, stats, day) = (window.global::<Usage>(), stats(), today());
-    let totals = stats.totals();
     let level = nyx_usage::level(stats.xp());
     let (streak, longest) = stats.streaks(day);
-    let tiles: [(&str, String); 8] = [
-        ("Komut", totals.commands.to_string()),
-        ("Sohbet", totals.talks.to_string()),
-        ("Seri", format!("{streak} gün")),
-        ("En uzun seri", format!("{longest} gün")),
-        ("Yerel model", totals.local.to_string()),
-        ("Bulut", totals.cloud.to_string()),
-        ("Aktif süre", hours(totals.minutes)),
-        ("Deneyim", stats.xp().to_string()),
-    ];
-    page.set_tiles(model_of(
-        tiles
-            .into_iter()
-            .map(|(name, value)| (SharedString::from(name), SharedString::from(value)))
-            .collect(),
-    ));
-    let trend = stats.trend(day, TREND);
-    let most = trend.iter().map(|d| d.uses()).max().unwrap_or(0).max(1);
-    page.set_trend(model_of(
-        trend
-            .iter()
-            .map(|d| d.uses() as f32 / most as f32)
-            .collect(),
-    ));
-    let last = trend.last().cloned().unwrap_or_default();
+    let broken = BROKEN.with_borrow(Option::is_some);
+    let chosen = period(page.get_period());
+    let totals = stats.totals_of(chosen, day);
+    page.set_cards(model_of(cards(&totals, !broken)));
+    let days = bars(&stats, day, chosen);
+    page.set_used(days.iter().any(|bar| bar.share > 0.0));
+    page.set_span(format!("Son {} gün", days.len()).into());
+    page.set_bars(model_of(days));
+    page.set_shares(model_of(shares(&totals)));
+    let last = stats.trend(day, 1).pop().unwrap_or_default();
     page.set_today(format!("Bugün: {} komut, {} sohbet", last.commands, last.talks).into());
+    page.set_streak(format!("Seri: {streak} gün, en uzunu {longest} gün").into());
     page.set_heat(model_of(stats.heatmap(day)));
-    let top = totals.features.first().map_or(1, |&(_, n)| n).max(1);
-    page.set_features(model_of(
-        totals
-            .features
-            .iter()
-            .take(6)
-            .map(|&(f, n)| {
-                // Slint orders the fields of the struct by name: count, name, share.
-                (
-                    SharedString::from(n.to_string()),
-                    SharedString::from(f.label()),
-                    n as f32 / top as f32,
-                )
-            })
-            .collect(),
-    ));
     page.set_level(format!("Seviye {}", level.level).into());
-    page.set_level_text(format!("{} / {} deneyim", level.into, level.needs).into());
+    page.set_level_text(
+        format!(
+            "{} / {} deneyim, toplam {}",
+            count(level.into),
+            count(level.needs),
+            count(stats.xp())
+        )
+        .into(),
+    );
     page.set_level_share(level.into as f32 / level.needs as f32);
     page.set_full(i32::from(stats.care.full));
     page.set_joy(i32::from(stats.care.joy));
@@ -323,7 +397,6 @@ pub fn show(window: &AppWindow, note: &str) {
     page.set_counting(stats.on);
     page.set_stays(stats.stays);
     page.set_girl(island::girl());
-    let broken = BROKEN.with_borrow(Option::is_some);
     page.set_note(
         if note.is_empty() && broken {
             UNREADABLE
@@ -354,6 +427,14 @@ pub fn bind(window: &AppWindow) {
             }
             Err(why) => again(why),
         }
+    });
+    let again = redraw.clone();
+    let weak = window.as_weak();
+    page.on_set_period(move |index| {
+        if let Some(window) = weak.upgrade() {
+            window.global::<Usage>().set_period(index.clamp(0, 2));
+        }
+        again("");
     });
     let again = redraw.clone();
     page.on_set_counting(move |on| {
@@ -417,6 +498,51 @@ pub fn cloud_calls() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_are_grouped_by_thousands() {
+        assert_eq!(
+            [0, 999, 1000, 12_345, 1_234_567].map(count),
+            ["0", "999", "1.000", "12.345", "1.234.567"]
+        );
+    }
+
+    #[test]
+    fn the_chart_and_the_shares_tell_what_was_counted() {
+        let today = date::day(2026, 3, 2);
+        let mut stats = Stats::default();
+        assert!(shares(&stats.totals()).is_empty());
+        assert!(
+            bars(&stats, today, Period::All)
+                .iter()
+                .all(|b| b.share == 0.0)
+        );
+        stats.command(today, &[Feature::Light, Feature::Media, Feature::Light]);
+        stats.talk(today);
+        stats.talk(today - 2);
+        let week = bars(&stats, today, Period::Week);
+        assert_eq!(week.len(), 7);
+        assert_eq!(
+            (week[6].share, week[4].share, week[5].share),
+            (1.0, 0.5, 0.0)
+        );
+        assert_eq!(week[4].told, "28 Şubat: 1 kullanım");
+        assert_eq!((week[4].mark.as_str(), week[6].mark.as_str()), ("28", "2"));
+        let month = bars(&stats, today, Period::Month);
+        let named: Vec<usize> = (0..month.len())
+            .filter(|&i| !month[i].mark.is_empty())
+            .collect();
+        assert_eq!(named, [0, 5, 10, 15, 20, 25, 29]);
+        let of = shares(&stats.totals());
+        assert_eq!((of[0].name.as_str(), of[0].percent), ("Işık", 67));
+        assert_eq!((of[1].percent, of[1].told.as_str()), (33, "1 kez"));
+        let known = cards(&stats.totals(), true);
+        assert_eq!(
+            (known[0].value.as_str(), known[1].value.as_str()),
+            ("1", "2")
+        );
+        assert!(cards(&stats.totals(), false).iter().all(|c| c.value == "—"));
+    }
 
     #[test]
     fn sil_removes_an_unreadable_file_and_counts_anew_or_says_it_could_not() {

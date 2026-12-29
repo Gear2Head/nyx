@@ -83,6 +83,25 @@ pub struct Totals {
     pub features: Vec<(Feature, u64)>,
 }
 
+/// The days a total is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Period {
+    Week,
+    Month,
+    All,
+}
+
+impl Period {
+    /// How many days up to today it holds, or `None` for every day there is.
+    pub fn days(self) -> Option<i32> {
+        match self {
+            Period::Week => Some(7),
+            Period::Month => Some(30),
+            Period::All => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Level {
     pub level: u32,
@@ -173,9 +192,21 @@ impl Stats {
     }
 
     pub fn totals(&self) -> Totals {
+        Self::sum(self.days.values())
+    }
+
+    /// The totals of `period`, whose last day is `today`.
+    pub fn totals_of(&self, period: Period, today: i32) -> Totals {
+        match period.days() {
+            Some(n) => Self::sum(self.days.range(today - n + 1..=today).map(|(_, d)| d)),
+            None => self.totals(),
+        }
+    }
+
+    fn sum<'a>(days: impl Iterator<Item = &'a Day>) -> Totals {
         let mut t = Totals::default();
         let mut features = BTreeMap::new();
-        for d in self.days.values() {
+        for d in days {
             t.commands += u64::from(d.commands);
             t.talks += u64::from(d.talks);
             t.local += u64::from(d.local);
@@ -291,6 +322,21 @@ mod tests {
         assert_eq!(t.features[0], (Feature::Media, 2));
         assert_eq!(t.features.len(), 3);
         assert_eq!(s.xp(), 23);
+    }
+
+    #[test]
+    fn a_period_holds_its_last_days_and_no_other() {
+        let mut s = Stats::default();
+        for day in [100, 94, 93, 71, 70, 101] {
+            s.command(day, &[Feature::Light]);
+        }
+        let commands = |period| s.totals_of(period, 100).commands;
+        assert_eq!(commands(Period::Week), 2);
+        assert_eq!(commands(Period::Month), 4);
+        assert_eq!(commands(Period::All), 6);
+        let week = s.totals_of(Period::Week, 100);
+        assert_eq!(week.features, [(Feature::Light, 2)]);
+        assert_eq!(s.totals_of(Period::Week, 60), Totals::default());
     }
 
     #[test]

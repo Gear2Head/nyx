@@ -1,15 +1,45 @@
-import { Theme, Body, Note, Title, Section } from "theme.slint";
-import { Btn, Toggle, Choice, Page } from "controls.slint";
+// The Kullanım page: counts only. Rust fills the properties and handles the callbacks. Its layout
+// and measures are after insights.ts and hub.css of a project under the MIT license; the notice is
+// in THIRD_PARTY_NOTICES.md.
+import { Deck, Body, Note } from "theme.slint";
+import { Btn, Toggle, Choice, Page, Focusable, Press } from "controls.slint";
+import { Mascot, NyxState } from "island.slint";
 
-// The Kullanım page: counts only. Rust fills the properties and handles the callbacks.
+export struct UsageCard {
+    name: string,
+    value: string,
+    // Empty for none.
+    sub: string,
+}
+
+// One day of the chart: its height from 0 to 1, the day of the month where the axis names it, and
+// what it tells in words.
+export struct UsageBar {
+    share: float,
+    mark: string,
+    told: string,
+}
+
+export struct UsageShare {
+    name: string,
+    percent: int,
+    told: string,
+}
+
 export global Usage {
-    in property <[{name: string, value: string}]> tiles;
+    // 0 this week, 1 this month, 2 all; the page asks for another with `set-period`.
+    in-out property <int> period: 1;
+    in property <[UsageCard]> cards;
+    // The oldest day first.
+    in property <[UsageBar]> bars;
+    in property <string> span;
     in property <string> today;
-    // 0 to 1, the oldest day first.
-    in property <[float]> trend;
+    // Whether a day of the chart has any use.
+    in property <bool> used;
+    in property <[UsageShare]> shares;
     // Week by week from Monday: 0 none to 4, -1 still to come.
     in property <[int]> heat;
-    in property <[{name: string, count: string, share: float}]> features;
+    in property <string> streak;
     in property <string> level;
     in property <string> level-text;
     in property <float> level-share;
@@ -24,23 +54,54 @@ export global Usage {
     in property <string> note;
     // 0 feed, 1 play.
     callback care(int);
+    callback set-period(int);
     callback set-counting(bool);
     callback set-stays(bool);
     callback set-look(int);
     callback clear();
 }
 
+component Card inherits Rectangle {
+    in property <string> title;
+    // Beside the title.
+    in property <string> aside;
+    background: Deck.card;
+    border-width: 1px;
+    border-color: Deck.line;
+    border-radius: Deck.radius;
+    VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+        alignment: start;
+        HorizontalLayout {
+            spacing: 12px;
+            Text { text: root.title; color: Deck.text; font-size: 14px; font-weight: 700; accessible-role: text; accessible-label: self.text; }
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.aside;
+                color: Deck.quiet;
+                font-size: 12px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        @children
+    }
+}
+
 component Meter inherits Rectangle {
     in property <float> share;
-    height: 6px;
+    height: 5px;
     border-radius: 3px;
-    background: Theme.line;
+    background: Deck.track;
     Rectangle {
         x: 0;
         width: parent.width * clamp(root.share, 0, 1);
         height: 100%;
         border-radius: 3px;
-        background: Theme.text;
+        background: Deck.bar;
     }
 }
 
@@ -50,7 +111,7 @@ component Need inherits HorizontalLayout {
     spacing: 12px;
     accessible-role: text;
     accessible-label: root.name + ": " + root.value + " / 100";
-    Body { text: root.name; width: 80px; color: Theme.quiet; }
+    Body { text: root.name; width: 80px; color: Deck.quiet; }
     VerticalLayout {
         alignment: center;
         horizontal-stretch: 1;
@@ -59,99 +120,264 @@ component Need inherits HorizontalLayout {
     Body { text: root.value; width: 32px; horizontal-alignment: right; }
 }
 
-export component UsagePage inherits Page {
-    // "Sil" asks once more before anything goes.
-    property <bool> sure;
-    x: 0;
-    y: 0;
-    width: 100%;
-    height: 100%;
-    Title { text: "Kullanım"; }
-    Note { text: "Yalnızca sayılar bu bilgisayarda tutulur; cümle ve ses tutulmaz."; }
-    for row in 2: HorizontalLayout {
-        spacing: 8px;
-        for i in 4: tile := Rectangle {
-            property <int> at: row * 4 + i;
-            border-width: 1px;
-            border-color: Theme.line;
-            border-radius: Theme.radius;
-            height: 64px;
-            horizontal-stretch: 1;
-            if tile.at < Usage.tiles.length: VerticalLayout {
-                padding: 10px;
-                spacing: 4px;
-                accessible-role: text;
-                accessible-label: Usage.tiles[tile.at].name + ": " + Usage.tiles[tile.at].value;
-                Note { text: Usage.tiles[tile.at].name; }
-                Body { text: Usage.tiles[tile.at].value; font-size: Theme.title-size; font-weight: 600; }
+// Nothing to show yet: the crescent asleep, and why.
+component Nothing inherits VerticalLayout {
+    in property <string> why;
+    padding: 20px;
+    spacing: 10px;
+    alignment: center;
+    HorizontalLayout {
+        alignment: center;
+        Mascot { size: 52px; state: NyxState.sleeping; ink: Deck.text; back: Deck.card; accent: Deck.green; accessible-role: none; }
+    }
+    Text {
+        text: root.why;
+        color: Deck.quiet;
+        font-size: 13px;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+        accessible-role: text;
+        accessible-label: self.text;
+    }
+}
+
+// The choice of the period, on the dark band; the arrow keys move in it.
+component Periods {
+    in property <[string]> options: ["Hafta", "Ay", "Tümü"];
+    height: 34px;
+    horizontal-stretch: 0;
+    accessible-role: radio-group;
+    accessible-label: "Dönem";
+    Rectangle {
+        border-radius: 9px;
+        background: #FFFFFF0F;
+        border-width: focus.ring ? 2px : 0px;
+        border-color: Deck.light;
+    }
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        for option[i] in root.options: Rectangle {
+            border-radius: 7px;
+            background: i == Usage.period ? #FFFFFF24 : touch.has-hover ? #FFFFFF12 : transparent;
+            accessible-role: radio-button;
+            accessible-label: option;
+            accessible-checkable: true;
+            accessible-checked: i == Usage.period;
+            accessible-action-default => { Usage.set-period(i); }
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                Text {
+                    text: option;
+                    color: i == Usage.period ? Deck.light : #C7CAD0;
+                    font-size: 13px;
+                    font-weight: 500;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            touch := Press {
+                taken => { focus.focus(); }
+                clicked => { Usage.set-period(i); }
             }
         }
     }
-    Section {
-        title: "Son 30 gün";
-        VerticalLayout {
-            spacing: 6px;
-            Rectangle {
-                height: 72px;
-                HorizontalLayout {
-                    spacing: 3px;
-                    for share in Usage.trend: Rectangle {
-                        horizontal-stretch: 1;
-                        Rectangle {
-                            y: parent.height - self.height;
-                            height: max(2px, parent.height * share);
-                            background: share > 0 ? Theme.text : Theme.line;
+    focus := Focusable {
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow && Usage.period > 0) {
+                Usage.set-period(Usage.period - 1);
+                return accept;
+            }
+            if (event.text == Key.RightArrow && Usage.period < root.options.length - 1) {
+                Usage.set-period(Usage.period + 1);
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+// The band on top: near black, with a green glow from its upper right corner.
+component Band inherits Rectangle {
+    height: 170px;
+    border-radius: 18px;
+    clip: true;
+    background: Deck.band;
+    Rectangle {
+        background: @linear-gradient(195deg, Deck.green.with-alpha(0.1) 0%, Deck.green.with-alpha(0) 65%);
+    }
+    Rectangle {
+        private property <length> wide: root.width * 0.6;
+        private property <length> high: root.height * 0.9;
+        private property <length> right: root.width * 0.92;
+        private property <length> above: root.height * -0.15;
+        background: @radial-gradient(ellipse self.wide self.high at self.right self.above, Deck.green.with-alpha(0.3) 0%, Deck.green.with-alpha(0) 70%);
+    }
+    Mascot {
+        x: parent.width - self.width - 48px;
+        y: (parent.height - self.height) / 2;
+        size: 92px;
+        ink: Deck.light;
+        back: #04110D;
+        accent: Deck.green;
+        accessible-role: none;
+    }
+    VerticalLayout {
+        x: 26px;
+        y: 24px;
+        width: parent.width - 220px;
+        spacing: 8px;
+        alignment: start;
+        Text { text: "Kullanım"; color: Deck.light; font-size: 30px; font-weight: 700; letter-spacing: -0.6px; accessible-role: text; accessible-label: self.text; }
+        Text { text: "Nyx'e ne kadar, ne zaman ve ne için seslendiğin."; color: Deck.body; font-size: 14px; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    }
+    Periods { x: 26px; y: parent.height - self.height - 24px; width: self.min-width; }
+    Rectangle { border-radius: 18px; border-width: 1px; border-color: Deck.green.with-alpha(0.16); }
+}
+
+component Chart inherits Card {
+    // The day under the pointer.
+    private property <int> over: -1;
+    title: "Günlük kullanım";
+    aside: root.over >= 0 && root.over < Usage.bars.length ? Usage.bars[root.over].told : Usage.span;
+    if Usage.used: Rectangle {
+        height: 202px;
+        accessible-role: list;
+        accessible-label: "Günlük kullanım, " + Usage.span;
+        Rectangle { y: 180px; height: 1px; background: Deck.bar.with-alpha(0.35); }
+        HorizontalLayout {
+            spacing: Usage.bars.length > 7 ? 4px : 12px;
+            for bar[i] in Usage.bars: Rectangle {
+                horizontal-stretch: 1;
+                accessible-role: list-item;
+                accessible-label: bar.told;
+                Rectangle {
+                    y: 180px - self.height;
+                    height: bar.share > 0 ? max(5px, 180px * bar.share) : 0px;
+                    border-top-left-radius: 4px;
+                    border-top-right-radius: 4px;
+                    border-bottom-left-radius: 1px;
+                    border-bottom-right-radius: 1px;
+                    background: touch.has-hover ? Deck.bar.mix(Deck.text, 75%) : Deck.bar;
+                }
+                Text {
+                    x: (parent.width - self.width) / 2;
+                    y: 186px;
+                    text: bar.mark;
+                    color: Deck.quiet;
+                    font-size: 11px;
+                    accessible-role: none;
+                }
+                touch := TouchArea {
+                    changed has-hover => {
+                        if (self.has-hover) {
+                            root.over = i;
+                        } else if (root.over == i) {
+                            root.over = -1;
                         }
                     }
                 }
             }
-            Note { text: Usage.today; }
         }
     }
-    Section {
+    if Usage.used: Text { text: Usage.today; color: Deck.quiet; font-size: 12px; accessible-role: text; accessible-label: self.text; }
+    if !Usage.used: Nothing { why: Usage.counting ? "Bu günlerde sayılan bir kullanım yok." : "Kullanım sayılmıyor; aşağıdaki Veri bölümünden açabilirsin."; }
+}
+
+component Shares inherits Card {
+    title: "Ne için kullanıyorsun";
+    if Usage.shares.length == 0: Nothing { why: "Bir komut verince burada görünür."; }
+    for share in Usage.shares: VerticalLayout {
+        spacing: 5px;
+        accessible-role: text;
+        accessible-label: share.name + ": yüzde " + share.percent + ", " + share.told;
+        HorizontalLayout {
+            spacing: 8px;
+            Text { horizontal-stretch: 1; min-width: 0px; text: share.name; color: Deck.text; font-size: 13px; font-weight: 500; overflow: elide; }
+            Text { text: "%" + share.percent; color: Deck.quiet; font-size: 13px; }
+        }
+        Meter { share: max(0.02, share.percent / 100); }
+    }
+}
+
+export component UsagePage inherits Page {
+    // "Sil" asks once more before anything goes.
+    property <bool> sure;
+    private property <bool> broad: root.width > 720px;
+    private property <int> columns: root.broad ? 4 : 2;
+    private property <length> card: (root.inner - (root.columns - 1) * Deck.gap) / root.columns;
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    Band { }
+    if Usage.note != "": Body { text: Usage.note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    Rectangle {
+        height: (root.broad ? 1 : 2) * (104px + Deck.gap) - Deck.gap;
+        for card[i] in Usage.cards: Rectangle {
+            x: mod(i, root.columns) * (root.card + Deck.gap);
+            y: floor(i / root.columns) * (104px + Deck.gap);
+            width: root.card;
+            height: 104px;
+            background: Deck.card;
+            border-width: 1px;
+            border-color: Deck.line;
+            border-radius: Deck.radius;
+            accessible-role: text;
+            accessible-label: card.name + ": " + card.value + (card.sub != "" ? ", " + card.sub : "");
+            VerticalLayout {
+                padding: 14px;
+                padding-left: 18px;
+                padding-right: 18px;
+                spacing: 4px;
+                alignment: start;
+                Text { text: card.name; color: Deck.quiet; font-size: 13px; overflow: elide; }
+                Text { text: card.value; color: Deck.text; font-size: 28px; font-weight: 700; letter-spacing: -0.5px; overflow: elide; }
+                Text { text: card.sub; color: Deck.quiet; font-size: 12px; overflow: elide; }
+            }
+        }
+    }
+    if root.broad: HorizontalLayout {
+        spacing: Deck.gap;
+        VerticalLayout { width: (root.inner - Deck.gap) * 0.615; alignment: start; Chart { } }
+        VerticalLayout { width: (root.inner - Deck.gap) * 0.385; alignment: start; Shares { } }
+    }
+    if !root.broad: Chart { }
+    if !root.broad: Shares { }
+    Text { text: "Bu bilgisayarda sayılır, hiçbir yere gönderilmez. Yalnızca sayılar tutulur; cümle ve ses tutulmaz."; color: Deck.quiet; font-size: 12px; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    Card {
         title: "Bir yıl";
+        aside: Usage.streak;
         Rectangle {
-            height: 7 * 13px;
+            private property <length> step: min(20px, (root.inner - 36px) / 53);
+            height: 7 * self.step;
+            accessible-role: text;
+            accessible-label: "Son bir yılın günleri. " + Usage.streak;
             for level[i] in Usage.heat: Rectangle {
-                x: floor(i / 7) * 13px;
-                y: mod(i, 7) * 13px;
-                width: 11px;
-                height: 11px;
+                x: floor(i / 7) * parent.step;
+                y: mod(i, 7) * parent.step;
+                width: parent.step - 2px;
+                height: parent.step - 2px;
                 border-radius: 2px;
                 visible: level >= 0;
-                background: level == 0 ? Theme.line : Theme.text.with-alpha(level / 4);
+                background: level == 0 ? Deck.track : Deck.bar.with-alpha(level / 4);
             }
         }
     }
-    Section {
-        title: "En çok kullanılanlar";
-        if Usage.features.length == 0: Note { text: "Henüz bir komut sayılmadı."; }
-        for f in Usage.features: HorizontalLayout {
-            spacing: 12px;
-            accessible-role: text;
-            accessible-label: f.name + ": " + f.count;
-            Body { text: f.name; width: 160px; color: Theme.quiet; }
-            VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 1;
-                Meter { share: f.share; }
-            }
-            Body { text: f.count; width: 48px; horizontal-alignment: right; }
-        }
-    }
-    Section {
+    Card {
         title: "Maskot: " + Usage.level;
+        aside: Usage.level-text;
         VerticalLayout {
             spacing: 10px;
             Meter { share: Usage.level-share; }
-            Note { text: Usage.level-text; }
             Need { name: "Tokluk"; value: Usage.full; }
             Need { name: "Neşe"; value: Usage.joy; }
             HorizontalLayout {
                 spacing: 8px;
                 Btn { text: "Besle"; clicked => { Usage.care(0); } }
                 Btn { text: "Oyna"; clicked => { Usage.care(1); } }
-                Body { text: Usage.treats + " ödül"; color: Theme.quiet; }
+                Body { text: Usage.treats + " ödül"; color: Deck.quiet; }
                 Rectangle { horizontal-stretch: 1; }
             }
             HorizontalLayout {
@@ -169,11 +395,10 @@ export component UsagePage inherits Page {
                 Toggle { text: "Maskot masaüstünde kalsın"; checked: Usage.stays; enabled: Usage.girl; toggled(on) => { Usage.set-stays(on); } }
                 Rectangle { horizontal-stretch: 1; }
             }
-            Note { text: Usage.girl ? "Gezinir, el sallar, müzikte dans eder; tutup fırlatabilirsin. Tam ekranda gizlenir." : "Önce Ayarlar'dan maskotu \"Nyx kız\" yap."; }
+            Note { color: Deck.quiet; text: Usage.girl ? "Gezinir, el sallar, müzikte dans eder; tutup fırlatabilirsin. Tam ekranda gizlenir." : "Önce Ayarlar'dan maskotu \"Nyx kız\" yap."; }
         }
     }
-    if Usage.note != "": Body { text: Usage.note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
-    Section {
+    Card {
         title: "Veri";
         VerticalLayout {
             spacing: 10px;
