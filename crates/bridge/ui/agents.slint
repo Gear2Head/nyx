@@ -1,4 +1,4 @@
-import { VerticalBox, Button, ScrollView } from "std-widgets.slint";
+import { VerticalBox, Button, ComboBox, ScrollView } from "std-widgets.slint";
 
 export struct Card {
     title: string,
@@ -28,13 +28,19 @@ export component AgentsWindow inherits Window {
     in property <string> note;
     in property <bool> connected;
     in property <[Card]> cards;
-    // What would change in Claude Code's settings; not empty while the user is asked.
+    // The agents that can be connected, and the picked one's row.
+    in property <[string]> agents;
+    in-out property <int> agent;
+    // The file that would change.
+    in property <string> file;
+    // What would change in it; not empty while the user is asked.
     in property <string> diff;
     callback apply();
     callback dismiss();
     callback connect();
     callback disconnect();
     callback refresh();
+    callback picked();
     // The limits are told with their age, so they are filled again while the window is open.
     callback look();
     Timer { interval: 30s; running: true; triggered => { root.look(); } }
@@ -53,7 +59,7 @@ export component AgentsWindow inherits Window {
             }
         }
         if root.diff != "": Text {
-            text: "Claude Code'un settings.json dosyasında şunlar değişecek (önce yedeği alınır):";
+            text: root.file + " dosyasında şunlar değişecek (önce yedeği alınır):";
             wrap: word-wrap;
         }
         if root.diff != "": ScrollView {
@@ -90,8 +96,13 @@ export component AgentsWindow inherits Window {
         if root.diff == "": HorizontalLayout {
             spacing: 8px;
             Button { text: "Yenile"; clicked => { root.refresh(); } }
+            ComboBox {
+                model: root.agents;
+                current-index <=> root.agent;
+                selected => { root.picked(); }
+            }
             Button {
-                text: root.connected ? "Bağlantıyı kes" : "Claude Code'a bağla";
+                text: root.connected ? "Bağlantıyı kes" : "Bağla";
                 clicked => {
                     if (root.connected) { root.disconnect(); } else { root.connect(); }
                 }
