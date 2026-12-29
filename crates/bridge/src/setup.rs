@@ -17,8 +17,8 @@ use serde_json::{Map, Value, json};
 pub const HOOK_ARG: &str = "--agent-hook";
 pub const STATUS_ARG: &str = "--agent-statusline";
 /// Seconds the agent waits for a hook that asks the user.
-const ASK_TIMEOUT: u64 = 130;
-const TELL_TIMEOUT: u64 = 5;
+pub(crate) const ASK_TIMEOUT: u64 = 130;
+pub(crate) const TELL_TIMEOUT: u64 = 5;
 /// Holds the user's own status line while Nyx's stands in its place, next to the settings.
 const OWN_STATUS: &str = "nyx-statusline.json";
 const BACKUP: &str = "json.nyx-yedek-";
@@ -29,7 +29,7 @@ const STATUS_WAIT: Duration = Duration::from_secs(5);
 const MAX_STATUS: u64 = 64 << 10;
 /// Unchanged lines shown around a change.
 const AROUND: usize = 2;
-const BAD: &str = "Claude Code ayar dosyası okunamadı; dokunmadım.";
+pub(crate) const BAD: &str = "Ayar dosyası okunamadı; dokunmadım.";
 
 /// `~/.claude/settings.json`, or under `CLAUDE_CONFIG_DIR`.
 pub fn settings_path() -> Option<PathBuf> {
@@ -72,9 +72,15 @@ fn remove(settings: &mut Map<String, Value>, own: Option<Value>) {
             None => settings.remove("statusLine"),
         };
     }
+    strip(settings, ours);
+}
+
+/// Takes the hooks that are `mine` out of `settings`, and the groups and events they leave empty.
+pub(crate) fn strip(settings: &mut Map<String, Value>, mine: impl Fn(&Value) -> bool) {
     let Some(events) = settings.get_mut("hooks").and_then(Value::as_object_mut) else {
         return;
     };
+    let had_any = !events.is_empty();
     let mut emptied = Vec::new();
     for (event, groups) in events.iter_mut() {
         let Some(groups) = groups.as_array_mut() else {
@@ -82,11 +88,15 @@ fn remove(settings: &mut Map<String, Value>, own: Option<Value>) {
         };
         let had = groups.len();
         groups.retain_mut(|group| {
+            // Some agents list the hooks themselves, without groups.
+            if mine(group) {
+                return false;
+            }
             let Some(hooks) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
                 return true;
             };
             let had = hooks.len();
-            hooks.retain(|h| !ours(h));
+            hooks.retain(|h| !mine(h));
             had == hooks.len() || !hooks.is_empty()
         });
         if had != groups.len() && groups.is_empty() {
@@ -96,7 +106,7 @@ fn remove(settings: &mut Map<String, Value>, own: Option<Value>) {
     for event in emptied {
         events.remove(&event);
     }
-    if events.is_empty() {
+    if had_any && events.is_empty() {
         settings.remove("hooks");
     }
 }
@@ -223,7 +233,9 @@ pub struct Plan {
     own: Option<Value>,
     /// What changes, line by line: "+ " comes, "- " goes; empty when nothing does.
     pub diff: String,
-    done: &'static str,
+    /// The file is Claude Code's, with the kept status line next to it.
+    status: bool,
+    done: String,
 }
 
 impl Plan {
@@ -243,8 +255,28 @@ impl Plan {
             diff: diff(&pretty(before)?, &text),
             text: text + "\n",
             own: None,
-            done: "Bağlantı kaldırıldı.",
+            status: true,
+            done: "Bağlantı kaldırıldı.".into(),
         })
+    }
+
+    /// What `change` makes of another agent's file at `path`; `done` is said once written.
+    pub(crate) fn of(
+        path: &Path,
+        done: String,
+        change: impl FnOnce(&mut Map<String, Value>) -> Result<(), String>,
+    ) -> Result<Self, String> {
+        let (old, before) = read(path)?;
+        let mut after = before.clone();
+        change(&mut after)?;
+        let mut plan = Self::new(path, old, before, after)?;
+        (plan.status, plan.done) = (false, done);
+        Ok(plan)
+    }
+
+    /// The file it changes.
+    pub fn file(&self) -> String {
+        self.path.display().to_string()
     }
 
     /// Whether a status line of the user's own goes on under Nyx's.
@@ -261,7 +293,7 @@ impl Plan {
         if !self.diff.is_empty() {
             self.write().map_err(|e| format!("Ayar yazılamadı: {e}"))?;
         }
-        Ok(self.done.into())
+        Ok(self.done)
     }
 
     fn write(&self) -> io::Result<()> {
@@ -277,7 +309,7 @@ impl Plan {
             replace(&kept, &format!("{own:#}\n"))?;
         }
         replace(&self.path, &self.text)?;
-        if self.own.is_none() {
+        if self.status && self.own.is_none() {
             match fs::remove_file(kept) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
                 _ => {}
@@ -301,7 +333,8 @@ pub fn plan_connect(path: &Path, exe: &str) -> Result<Plan, String> {
             "Bağlandı. Kendi durum satırın da çalışmaya devam ediyor. Açık oturumları yeniden başlat."
         }
         (None, true) => "Bağlandı. Açık oturumları yeniden başlat.",
-    };
+    }
+    .into();
     plan.own = own;
     Ok(plan)
 }

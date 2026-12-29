@@ -16,6 +16,7 @@ use std::{
 };
 
 use nyx_bridge::{
+    agent,
     hook::{self, Question, Request},
     pages::Pages,
     queue::Queue,
@@ -94,7 +95,17 @@ pub fn child(mut args: impl Iterator<Item = std::ffi::OsString>) {
     let raw = hook::read(std::io::stdin()).unwrap_or_default();
     let input: Value = serde_json::from_slice(&raw).unwrap_or_default();
     let dir = settings::app_folder("Nyx").ok();
-    let slim = hook::slim(&input);
+    // Another agent's hook names it and the event; Claude Code's says neither.
+    let other = args.next().filter(|_| !status).map(|id| {
+        let agent = id.to_str().and_then(agent::find);
+        (agent, args.next())
+    });
+    let slim = match &other {
+        None => hook::slim(&input),
+        Some((agent, event)) => agent
+            .zip(event.as_ref().and_then(|e| e.to_str()))
+            .and_then(|(agent, event)| hook::slim(&agent.normalize(event, &input)?)),
+    };
     let sent = dir.zip(slim.as_ref());
     let line = if status {
         // Only told: the line is made here, so no reply is waited for.
@@ -115,6 +126,7 @@ pub fn child(mut args: impl Iterator<Item = std::ffi::OsString>) {
             }
             wire::call(&dir, slim, CALL_WAIT).map(|v| v.to_string())
         })
+        .or_else(|| Some(other?.0?.silent?.to_owned()))
     };
     if let Some(line) = line {
         // Nothing to do when the agent stopped listening.
@@ -337,7 +349,8 @@ fn fits(project: &str, request: &Request) -> bool {
 }
 
 fn open(input: Value, request: Request, gone: Arc<AtomicBool>, answer: Answer) {
-    let project = sessions::project(input["cwd"].as_str().unwrap_or_default()).to_owned();
+    let text = |key: &str| input[key].as_str().unwrap_or_default();
+    let project = agent::label(text("session_id"), sessions::project(text("cwd")));
     // A dropped `answer` leaves the request to its terminal.
     if !fits(&project, &request) {
         return;

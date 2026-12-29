@@ -4,6 +4,7 @@
 //! Silence is the only failure mode: whatever goes wrong, the hook prints nothing and the
 //! agent asks in its own terminal. Nothing here ever allows by itself.
 
+pub mod agent;
 pub mod cards;
 pub mod hook;
 pub mod pages;

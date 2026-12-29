@@ -1,5 +1,5 @@
 //! The "Ajanlar" window: the sessions with their project, Git state and ports, the quota, and
-//! the buttons that connect Claude Code.
+//! the buttons that connect an agent.
 
 use std::{
     cell::RefCell,
@@ -14,6 +14,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use crate::{
+    agent::{self, AGENTS, Agent},
     cards,
     sessions::{self, Sessions},
     setup,
@@ -21,9 +22,11 @@ use crate::{
 
 slint::include_modules!();
 
+const CLAUDE: &str = "Claude Code";
+
 thread_local! {
     static WINDOW: RefCell<Option<AgentsWindow>> = const { RefCell::new(None) };
-    /// The change to Claude Code's settings the window shows, until the user applies it.
+    /// The change to an agent's settings the window shows, until the user applies it.
     static PLAN: RefCell<Option<setup::Plan>> = const { RefCell::new(None) };
 }
 
@@ -40,7 +43,7 @@ pub fn show(sessions: &Arc<Mutex<Sessions>>) -> Result<(), slint::PlatformError>
         let weak = weak.clone();
         move || {
             let Some(window) = weak.upgrade() else { return };
-            match plan(connect) {
+            match plan(picked(&window), connect) {
                 Ok(plan) if plan.diff.is_empty() => {
                     window.set_note("Değişecek bir şey yok.".into())
                 }
@@ -51,6 +54,7 @@ pub fn show(sessions: &Arc<Mutex<Sessions>>) -> Result<(), slint::PlatformError>
                         ""
                     };
                     window.set_note(note.into());
+                    window.set_file(plan.file().into());
                     window.set_diff(plan.diff.as_str().into());
                     PLAN.set(Some(plan));
                 }
@@ -81,19 +85,53 @@ pub fn show(sessions: &Arc<Mutex<Sessions>>) -> Result<(), slint::PlatformError>
             refresh(&window, &shared_again);
         }
     });
+    let names = std::iter::once(CLAUDE).chain(AGENTS.iter().map(|a| a.name));
+    let names: Vec<SharedString> = names.map(Into::into).collect();
+    window.set_agents(ModelRc::new(VecModel::from(names)));
+    let weak = window.as_weak();
+    window.on_picked(move || {
+        if let Some(window) = weak.upgrade() {
+            window.set_note(SharedString::new());
+            window.set_connected(connected(picked(&window)));
+        }
+    });
     refresh(&window, sessions);
     window.show()?;
     WINDOW.set(Some(window));
     Ok(())
 }
 
-fn plan(connect: bool) -> Result<setup::Plan, String> {
-    let path = setup::settings_path().ok_or("Kullanıcı klasörü bulunamadı.")?;
+/// The agent picked in the window; `None` is Claude Code, the first.
+fn picked(window: &AgentsWindow) -> Option<&'static Agent> {
+    let row = usize::try_from(window.get_agent()).ok()?;
+    AGENTS.get(row.checked_sub(1)?)
+}
+
+fn path(agent: Option<&Agent>) -> Option<PathBuf> {
+    agent.map_or_else(setup::settings_path, Agent::path)
+}
+
+fn connected(agent: Option<&Agent>) -> bool {
+    path(agent).is_some_and(|path| match agent {
+        Some(agent) => agent.connected(&path),
+        None => setup::connected(&path),
+    })
+}
+
+fn plan(agent: Option<&Agent>, connect: bool) -> Result<setup::Plan, String> {
+    let path = path(agent).ok_or("Kullanıcı klasörü bulunamadı.")?;
     if !connect {
-        return setup::plan_disconnect(&path);
+        return match agent {
+            Some(agent) => agent.plan_disconnect(&path),
+            None => setup::plan_disconnect(&path),
+        };
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    setup::plan_connect(&path, exe.to_str().ok_or("Nyx'in yolu okunamadı.")?)
+    let exe = exe.to_str().ok_or("Nyx'in yolu okunamadı.")?;
+    match agent {
+        Some(agent) => agent.plan_connect(&path, exe),
+        None => setup::plan_connect(&path, exe),
+    }
 }
 
 /// Fills what is known at once; Git and the ports follow from a thread.
@@ -106,12 +144,12 @@ fn refresh(window: &AgentsWindow, sessions: &Arc<Mutex<Sessions>>) {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     window.set_quota(sessions::quota_line(quota, now).into());
-    window.set_connected(setup::settings_path().is_some_and(|p| setup::connected(&p)));
+    window.set_connected(connected(picked(window)));
     let titles: Vec<(String, PathBuf)> = list
         .iter()
         .rev()
         .map(|s| {
-            let title = format!("{} · {}", s.project(), s.state);
+            let title = format!("{} · {}", agent::label(&s.id, s.project()), s.state);
             (title, PathBuf::from(&s.cwd))
         })
         .collect();
