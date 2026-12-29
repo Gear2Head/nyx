@@ -39,7 +39,7 @@ Zuerst feste Regeln, dann das lokale Modell, zuletzt die Cloud, falls aktiviert.
 
 ## Datenschutz und Sicherheit
 
-Riskante Aktionen brauchen deinen Klick auf einer Bestätigungskarte. Modelle, Gedächtnis und Befehlsprotokoll bleiben auf deinem PC. Das Internet wird für Modell-Downloads, Wetter, Liedtexte, Liederkennung, Wechselkurse, deinen Kalenderlink, Spotify und die optionale Cloud-Hilfe genutzt.
+Riskante Aktionen brauchen deinen Klick auf einer Bestätigungskarte. Modelle, Gedächtnis und Befehlsprotokoll bleiben auf deinem PC. Das Internet wird für Modell-Downloads, Wetter, Liedtexte, Liederkennung, Wechselkurse, deinen Kalenderlink, Spotify, die optionale Cloud-Hilfe und den Textchat genutzt, wenn du dort ein Cloud-Modell wählst.
 
 ## Installation
 

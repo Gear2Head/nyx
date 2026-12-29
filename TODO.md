@@ -26,6 +26,7 @@ Last updated: 2026-12-20. `main` passes all checks: fmt, clippy `-D warnings`, `
 
 ## Open
 - [ ] **Coding agents** (`crates/bridge`, tray "Ajanlar"): live test with Claude Code on Windows (connect, approve, deny, a question, Nyx closed, the status line quota, disconnect); needs a Claude Code new enough for hook `args`. Multi-select questions and plans stay in the terminal.
+- [ ] **Live tests of the written chat** (never run; command bar, speech bubble or Ctrl+S): the local model with a long answer and "Durdur"; a sentence said to Nyx meanwhile; Claude (streams) and Agy (comes at once); Ollama and LM Studio with the model list; a real OpenAI, Google AI or OpenRouter key saved, used after a restart and deleted; "şifrem …" refused for a cloud; copying an answer and a code block; two monitors with different scaling. A message is one line; the CLIs answer with their fixed small models.
 - [ ] **Live tests** of the everyday commands (`crates/handy`): listing and joining saved Wi-Fi networks (also with location access off), connecting a paired Bluetooth headset and speaker, screen time over a day with a lock and a film, the rain warning on a rainy day, a screenshot on a second monitor.
 - [ ] **Live tests** on the real desktop:
   - a real "Nyx" still wakes her and chatter does not; Vosk sometimes hears Kubra for Nyx;
