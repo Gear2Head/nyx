@@ -80,7 +80,7 @@ pub fn ports(netstat: &str) -> Vec<(u16, u32)> {
 /// Opens a terminal of its own with a new Claude Code session in `dir`. Only a click starts one.
 pub fn begin(dir: &Path) -> Result<(), String> {
     // `cmd` knows no network folder.
-    if !dir.is_absolute() || dir.to_string_lossy().starts_with(r"\\") || !dir.is_dir() {
+    if !dir.is_absolute() || remote(dir) || !dir.is_dir() {
         return Err(format!("{} klasörü açılamıyor.", dir.display()));
     }
     let root = std::env::var_os("SystemRoot").ok_or("Windows klasörü bulunamadı.")?;
@@ -132,7 +132,8 @@ mod tests {
         for dir in [
             "",
             "src",
-            r"\\\\server\share",
+            r"\\server\share",
+            "//server/share",
             "/no/such/folder",
             r"C:\no\such\folder",
         ] {

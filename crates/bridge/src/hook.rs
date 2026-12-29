@@ -76,7 +76,7 @@ pub fn slim(input: &Value) -> Option<Value> {
 
 /// What the tool of `input` did, in a word and the name of the file or program: "yazdı ·
 /// main.rs". Nothing else of what it ran with leaves the hook.
-fn step(input: &Value) -> Option<String> {
+fn step(input: &Map<String, Value>) -> Option<String> {
     let tool = input.get("tool_name")?.as_str()?;
     let args = input.get("tool_input");
     let text = |key: &str| args?.get(key)?.as_str();
@@ -93,8 +93,8 @@ fn step(input: &Value) -> Option<String> {
     let program = || {
         let word = text("command")?.split_whitespace().next()?;
         let name = word.rsplit(['/', '\\']).next()?;
-        let plain = |c: char| c.is_alphanumeric() || "._-+".contains(c);
-        (!word.contains('=') && name.chars().all(plain)).then_some(name)
+        let plain = |c: char| c.is_alphanumeric() || r"._-+/\:~".contains(c);
+        word.chars().all(plain).then_some(name)
     };
     let (did, what) = match tool {
         "Read" => ("okudu", file()),
