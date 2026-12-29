@@ -62,6 +62,8 @@ struct Speech {
     voices: Vec<&'static VoiceSpec>,
     /// Why a voice was skipped, or why nothing speaks.
     note: String,
+    /// Why the chosen voice cannot speak on this computer, if it cannot.
+    missing: Option<String>,
     queue: Queue,
 }
 
@@ -80,6 +82,7 @@ pub fn start(path: PathBuf) {
     let prefs = HubPrefs::load(&path).speech;
     let started = Paths::new().and_then(|paths| {
         let voices = nyx_tts::voices(&paths);
+        let missing = nyx_tts::explain(&paths, &prefs.voice);
         let speaker = Speaker::new(paths, |reason| {
             // Fails only once the loop has ended, when nobody reads the note.
             let _ = slint::invoke_from_event_loop(move || {
@@ -88,14 +91,15 @@ pub fn start(path: PathBuf) {
             });
         })
         .map_err(|e| e.to_string())?;
-        Ok((voices, speaker))
+        Ok((voices, missing, speaker))
     });
     with(|s| {
         s.path = Some(path);
         s.prefs = prefs;
         match started {
-            Ok((voices, speaker)) => {
+            Ok((voices, missing, speaker)) => {
                 s.voices = voices;
+                s.missing = missing;
                 s.speaker = Some(speaker);
             }
             Err(why) => s.note = format!("Konuşma başlatılamadı: {why}"),
@@ -120,7 +124,10 @@ pub fn start(path: PathBuf) {
 /// Looks again which voices are there, after a download brought some.
 pub fn refresh_voices() {
     if let Ok(paths) = Paths::new() {
-        with(|s| s.voices = nyx_tts::voices(&paths));
+        with(|s| {
+            s.voices = nyx_tts::voices(&paths);
+            s.missing = nyx_tts::explain(&paths, &s.prefs.voice);
+        });
         crate::shell::voice_changed();
     }
 }
@@ -279,7 +286,10 @@ pub fn enabled() -> bool {
 }
 
 pub fn note() -> String {
-    with(|s| s.note.clone())
+    with(|s| match &s.missing {
+        Some(missing) if s.note.is_empty() => missing.clone(),
+        _ => s.note.clone(),
+    })
 }
 
 /// The id of the chosen voice, whether or not its files are there.
@@ -317,6 +327,9 @@ pub fn set_voice(index: i32) {
         return;
     };
     change(|p| p.voice = id.into());
+    if let Ok(paths) = Paths::new() {
+        with(|s| s.missing = nyx_tts::explain(&paths, id));
+    }
 }
 
 pub fn set_tune(speed: f32, pitch: f32) {
