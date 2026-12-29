@@ -114,7 +114,14 @@ static HUSHED: AtomicBool = AtomicBool::new(false);
 static PUT_BACK: AtomicU32 = AtomicU32::new(0);
 
 /// While it lives, copies are Nyx's own and stay out of the history.
+#[derive(Debug)]
 pub struct Hush;
+
+impl Default for Hush {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Hush {
     pub fn new() -> Self {
@@ -133,6 +140,11 @@ impl Drop for Hush {
 /// may come late, so the number tells it from the user's next copy.
 fn hers(number: u32) -> bool {
     HUSHED.load(Ordering::SeqCst) || (number != 0 && number == PUT_BACK.load(Ordering::SeqCst))
+}
+
+/// Notes that the clipboard numbered `number` was put back by another process of Nyx.
+pub fn put_back(number: u32) {
+    PUT_BACK.store(number, Ordering::SeqCst);
 }
 
 pub fn number() -> u32 {
@@ -490,13 +502,43 @@ fn source_exe() -> Option<String> {
     }
 }
 
-/// Puts `text` on the clipboard.
-pub fn write_text(text: &str) -> Result<(), String> {
-    let bytes: Vec<u8> = text
-        .encode_utf16()
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16()
         .chain([0])
         .flat_map(u16::to_ne_bytes)
-        .collect();
+        .collect()
+}
+
+/// Puts `text` on the clipboard, marked so that neither its history, the cloud nor another program
+/// keeps it. Whether all of it is there; `None` when the clipboard stayed as it was, as it could not
+/// be opened or is no longer the one numbered `before`.
+pub fn write_private(text: &str, before: u32) -> Option<bool> {
+    // SAFETY: the names are static strings.
+    let marks = unsafe {
+        [
+            RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")),
+            RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")),
+            RegisterClipboardFormatW(w!("CanUploadToCloudClipboard")),
+        ]
+    };
+    if marks.contains(&0) {
+        return None;
+    }
+    let _open = Open::new(None)?;
+    if number() != before {
+        return None;
+    }
+    // SAFETY: the clipboard is open.
+    unsafe { EmptyClipboard() }.ok()?;
+    let no = 0u32.to_ne_bytes();
+    // The marks first: the text never stands there without them.
+    let marked = marks.into_iter().all(|mark| put(mark, &no).is_ok());
+    Some(marked && put(CF_UNICODETEXT, &utf16(text)).is_ok())
+}
+
+/// Puts `text` on the clipboard.
+pub fn write_text(text: &str) -> Result<(), String> {
+    let bytes = utf16(text);
     let _open = Open::new(None).ok_or("Pano başka bir programda açık.")?;
     // SAFETY: the clipboard is open.
     unsafe { EmptyClipboard() }.map_err(|e| e.to_string())?;

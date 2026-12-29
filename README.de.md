@@ -62,6 +62,7 @@ Für Sprachbefehle **Ayarlar** (Einstellungen) öffnen und **Modelleri indir** (
 | Tastenkürzel | Aktion |
 |---|---|
 | `Win+Alt+N` | Zum Sprechen halten |
+| `Ctrl+Win` | Halten und diktieren, der Text landet am Cursor |
 | `Win+Alt+Boşluk` | Befehl tippen |
 | `Win+Alt+I` | Insel |
 | `Win+Alt+X` | Aktionsrad |

@@ -8,6 +8,10 @@
 //!
 //! The text goes out as Unicode key input, so the clipboard is never touched. Everything is checked
 //! again before each few characters, and the text itself is never printed or logged.
+//!
+//! With `"paste":true` it goes out at once by Ctrl+V, after the same checks: on the clipboard marked
+//! as nothing to keep, which then gets back what it held; `"clipboard"` is its number after that. A
+//! clipboard that could not be put back is not touched, and the text is typed.
 
 use std::io::{BufRead, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,6 +37,10 @@ const CHUNK: usize = 16;
 const PAUSE: Duration = Duration::from_millis(5);
 /// How many looks a held modifier key is waited for: about two seconds.
 const HELD_LOOKS: u32 = 400;
+/// For the news of the clipboard to go round before the program is asked to read it.
+const NEWS: Duration = Duration::from_millis(40);
+/// How long a program gets to read it after Ctrl+V.
+const TAKEN: Duration = Duration::from_millis(700);
 /// `SECURITY_MANDATORY_HIGH_RID`: a program run as administrator.
 pub const ADMIN: u32 = 0x3000;
 
@@ -42,6 +50,7 @@ const CHANGED: &str = "Öndeki pencere değişti.";
 const MOVED: &str = "İmleç başka bir yere geçti.";
 const AS_ADMIN: &str = "Yönetici olarak çalışan bir programa yazamam.";
 const CUT_OFF: &str = "Windows yazmayı kesti, bir kısmı yazılmış olabilir.";
+const NOT_BACK: &str = "Yazdım ama panoda önceden duranı geri koyamadım.";
 const LOCKED: &str = "Kilit ya da izin ekranı açıkken yazamam.";
 const PASSWORD: &str = "Burası parola alanı olabilir, oraya yazmam.";
 const TERMINAL: &str = "Komut satırına yazmam.";
@@ -53,13 +62,17 @@ struct In {
     window: isize,
     pid: u32,
     text: String,
+    #[serde(default)]
+    paste: bool,
 }
 
 /// How many characters were written, and why not all of them.
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Default, Serialize, PartialEq)]
 struct Out {
     written: usize,
     why: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clipboard: Option<u32>,
 }
 
 /// Nyx closed the pipe.
@@ -67,8 +80,8 @@ static STOP: AtomicBool = AtomicBool::new(false);
 
 pub fn serve(owner: Option<u32>) -> bool {
     let out = run(owner).unwrap_or_else(|why| Out {
-        written: 0,
         why: Some(why),
+        ..Out::default()
     });
     let told = serde_json::to_string(&out).is_ok_and(|line| {
         let mut stdout = std::io::stdout().lock();
@@ -102,8 +115,13 @@ fn run(owner: Option<u32>) -> Result<Out, String> {
         window,
         owner,
         field: None,
+        lent: None,
     };
-    Ok(write(&input.text, &mut place))
+    Ok(if input.paste {
+        paste(&input.text, &mut place)
+    } else {
+        write(&input.text, &mut place)
+    })
 }
 
 /// Nyx's line, checked. A control character could send or run what is written.
@@ -134,6 +152,12 @@ trait Place {
     fn stopped(&self) -> bool;
     fn send(&mut self, text: &str) -> Result<(), String>;
     fn pause(&mut self);
+    /// Puts the text on the clipboard; `false` when that would lose what the user has there.
+    fn lend(&mut self, text: &str) -> bool;
+    /// Presses Ctrl+V and leaves the program time to take the text.
+    fn press(&mut self) -> Result<(), String>;
+    /// Puts back what the user had; the clipboard's number then, `None` when that failed.
+    fn give_back(&mut self) -> Option<u32>;
 }
 
 fn write(text: &str, place: &mut impl Place) -> Out {
@@ -144,16 +168,55 @@ fn write(text: &str, place: &mut impl Place) -> Out {
             return Out {
                 written,
                 why: Some(why),
+                ..Out::default()
             };
         }
         written += chunk.len();
         place.pause();
     }
-    Out { written, why: None }
+    Out {
+        written,
+        ..Out::default()
+    }
+}
+
+/// Pastes `text` whole, or types it when the clipboard cannot be borrowed.
+fn paste(text: &str, place: &mut impl Place) -> Out {
+    // First, so that a text that goes nowhere is never on the clipboard.
+    if let Err(why) = ready(place) {
+        return Out {
+            why: Some(why),
+            ..Out::default()
+        };
+    }
+    if !place.lend(text) {
+        return write(text, place);
+    }
+    // Lending took a moment, in which the user may have gone elsewhere.
+    let pressed = ready(place).and_then(|()| place.press());
+    let clipboard = place.give_back();
+    match pressed {
+        Ok(()) => Out {
+            written: text.chars().count(),
+            why: clipboard.is_none().then(|| NOT_BACK.into()),
+            clipboard,
+        },
+        Err(why) => Out {
+            written: 0,
+            why: Some(why),
+            clipboard,
+        },
+    }
 }
 
 /// Sends a few characters once no key is held that would change them and everything still is as it must be.
 fn put(chunk: &str, place: &mut impl Place) -> Result<(), String> {
+    ready(place)?;
+    place.send(chunk)
+}
+
+/// Waits until no such key is held, and checks that everything still is as it must be.
+fn ready(place: &mut impl Place) -> Result<(), String> {
     for _ in 0..HELD_LOOKS {
         if place.stopped() {
             return Err(STOPPED.into());
@@ -162,7 +225,7 @@ fn put(chunk: &str, place: &mut impl Place) -> Result<(), String> {
             place.check()?;
             // The check takes a moment, in which a key may have gone down.
             if !place.held() {
-                return place.send(chunk);
+                return Ok(());
             }
         }
         place.pause();
@@ -177,6 +240,8 @@ struct Screen {
     owner: Option<u32>,
     /// The control the first characters went to.
     field: Option<Target>,
+    /// The user's clipboard while the text is on it.
+    lent: Option<nyx_clip::Lent>,
 }
 
 impl Place for Screen {
@@ -237,6 +302,25 @@ impl Place for Screen {
     fn pause(&mut self) {
         std::thread::sleep(PAUSE);
     }
+
+    fn lend(&mut self, text: &str) -> bool {
+        self.lent = nyx_clip::lend(text);
+        if self.lent.is_some() {
+            std::thread::sleep(NEWS);
+        }
+        self.lent.is_some()
+    }
+
+    fn press(&mut self) -> Result<(), String> {
+        let pressed = guard::press_paste().map_err(|_| CUT_OFF.into());
+        // Even cut off, it may have been taken for a paste.
+        std::thread::sleep(TAKEN);
+        pressed
+    }
+
+    fn give_back(&mut self) -> Option<u32> {
+        self.lent.take()?.give_back()
+    }
 }
 
 fn down(key: VIRTUAL_KEY) -> bool {
@@ -268,6 +352,14 @@ mod tests {
         /// How many looks the modifier stays down.
         held: std::cell::Cell<u32>,
         stop_after: Option<usize>,
+        /// The clipboard holds something that could not be put back.
+        private: bool,
+        lent: Option<String>,
+        /// How often the clipboard was borrowed and given back.
+        lends: (usize, usize),
+        /// It cannot be given back.
+        stuck: bool,
+        pastes: usize,
     }
 
     impl Place for Fake {
@@ -292,6 +384,23 @@ mod tests {
             Ok(())
         }
         fn pause(&mut self) {}
+        fn lend(&mut self, text: &str) -> bool {
+            if !self.private {
+                self.lent = Some(text.into());
+                self.lends.0 += 1;
+            }
+            !self.private
+        }
+        fn press(&mut self) -> Result<(), String> {
+            self.pastes += 1;
+            self.got.push_str(self.lent.as_deref().expect("lent"));
+            Ok(())
+        }
+        fn give_back(&mut self) -> Option<u32> {
+            self.lent.take().expect("lent");
+            self.lends.1 += 1;
+            (!self.stuck).then_some(9)
+        }
     }
 
     const TEXT: &str = "Yarın öğleden sonra İzmir'e gidiyorum, şemsiyeyi unutma 🙂.";
@@ -300,6 +409,7 @@ mod tests {
         Out {
             written,
             why: Some(why.into()),
+            clipboard: None,
         }
     }
 
@@ -311,7 +421,7 @@ mod tests {
             write(TEXT, &mut place),
             Out {
                 written: all,
-                why: None
+                ..Out::default()
             }
         );
         assert_eq!(place.got, TEXT);
@@ -348,10 +458,68 @@ mod tests {
     }
 
     #[test]
+    fn a_paste_goes_out_whole_and_gives_the_clipboard_back() {
+        let mut place = Fake::default();
+        let out = paste(TEXT, &mut place);
+        assert_eq!((out.written, out.why), (TEXT.chars().count(), None));
+        assert_eq!(out.clipboard, Some(9));
+        assert_eq!((place.got.as_str(), place.pastes), (TEXT, 1));
+        assert_eq!((place.checks, place.lends), (2, (1, 1)));
+    }
+
+    #[test]
+    fn a_refused_paste_never_touches_the_clipboard() {
+        // A password field, a terminal or another window: the first check tells.
+        for why in [PASSWORD, TERMINAL, CHANGED] {
+            let mut place = Fake {
+                fails: Some((1, why)),
+                ..Fake::default()
+            };
+            assert_eq!(paste(TEXT, &mut place), failed(0, why));
+            assert_eq!((place.lends, place.pastes), ((0, 0), 0));
+        }
+        let mut place = Fake::default();
+        place.held.set(u32::MAX);
+        assert_eq!(paste(TEXT, &mut place), failed(0, HELD));
+        assert_eq!(place.lends, (0, 0));
+    }
+
+    #[test]
+    fn a_paste_refused_at_the_last_moment_still_gives_the_clipboard_back() {
+        let mut place = Fake {
+            fails: Some((2, MOVED)),
+            ..Fake::default()
+        };
+        let out = paste(TEXT, &mut place);
+        assert_eq!((out.written, out.why.as_deref()), (0, Some(MOVED)));
+        assert_eq!((place.lends, place.pastes), ((1, 1), 0));
+        assert_eq!(place.got, "");
+    }
+
+    #[test]
+    fn a_clipboard_that_cannot_be_put_back_has_the_text_typed() {
+        let mut place = Fake {
+            private: true,
+            ..Fake::default()
+        };
+        assert_eq!(paste(TEXT, &mut place).why, None);
+        assert_eq!((place.got.as_str(), place.pastes), (TEXT, 0));
+        let mut place = Fake {
+            stuck: true,
+            ..Fake::default()
+        };
+        let all = TEXT.chars().count();
+        assert_eq!(paste(TEXT, &mut place), failed(all, NOT_BACK));
+    }
+
+    #[test]
     fn only_a_plain_short_text_is_taken() {
         let line =
             |text: &str| serde_json::json!({"window": 5, "pid": 7, "text": text}).to_string();
         assert_eq!(parse(&line(TEXT)).unwrap().text, TEXT);
+        assert!(!parse(&line(TEXT)).unwrap().paste, "typed unless asked");
+        let pasted = r#"{"window":5,"pid":7,"text":"a","paste":true}"#;
+        assert!(parse(pasted).unwrap().paste);
         assert!(parse(&line(&"ş".repeat(MAX_TEXT))).is_ok());
         for bad in [
             "",

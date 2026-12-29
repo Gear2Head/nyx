@@ -1,8 +1,10 @@
 //! Dictation: what is said lands in the command bar's field, where it is corrected, and Enter has it
 //! written where the cursor was. [`crate::voice`] hears it, [`crate::bar`] shows it, and here
 //! `nyxfall.exe --dictate` writes it, which already knows how to type and which windows never to
-//! type into. Only the user's own words or keys begin one: it is no [`crate::command::Action`], so no
-//! routine, timer, plan or model can. The text is private: nothing here or there logs or keeps it.
+//! type into. Held, Ctrl+Win does the same without the bar: [`crate::voice`] hears until it is let
+//! go, and the text is pasted where the cursor is. Only the user's own words or keys begin one: it
+//! is no [`crate::command::Action`], so no routine, timer, plan or model can. The text is private:
+//! nothing here or there logs or keeps it.
 
 use std::{
     cell::RefCell,
@@ -24,6 +26,7 @@ const LIMIT: Duration = Duration::from_secs(20);
 /// The longest answer read from it, and the longest reason in it.
 const MAX_LINE: u64 = 4096;
 const MAX_WHY: usize = 200;
+pub const PASTING: &str = "Önceki yazı hâlâ yapıştırılıyor; birazdan yeniden dene.";
 const UNKNOWN: &str = "Yazma yarıda kaldı, bir kısmı yazılmış olabilir; önce pencereye bak.";
 
 /// How many characters were written, and why not all of them.
@@ -33,6 +36,9 @@ pub struct Written {
     #[serde(rename = "written")]
     pub chars: usize,
     pub why: Option<String>,
+    /// The clipboard's number once a paste put back what the user had there.
+    #[serde(default)]
+    pub clipboard: Option<u32>,
 }
 
 impl Written {
@@ -40,6 +46,7 @@ impl Written {
         Self {
             chars: 0,
             why: Some(why.to_owned()),
+            clipboard: None,
         }
     }
 }
@@ -49,11 +56,49 @@ struct Writer {
     proc: Option<screen::Proc>,
     /// Counts the texts, so the late answer of an earlier writer is dropped.
     turn: u64,
+    /// While a paste is at work, so the history takes none of it.
+    hush: Option<nyx_clip::Hush>,
 }
 
+/// How a text goes out. Each has its own writer: ended early, a paste would not give the clipboard
+/// back.
+#[derive(Clone, Copy)]
+enum Way {
+    Type,
+    Paste,
+}
+
+/// Hears how it went.
+type Done = fn(Written);
+
 thread_local! {
-    static WRITER: RefCell<Writer> = RefCell::default();
-    static HANGS: Timer = Timer::default();
+    static WRITERS: [RefCell<Writer>; 2] = Default::default();
+    static HANGS: [Timer; 2] = Default::default();
+}
+
+fn writer<R>(way: Way, f: impl FnOnce(&mut Writer) -> R) -> R {
+    WRITERS.with(|all| f(&mut all[way as usize].borrow_mut()))
+}
+
+/// The window in front and its process, where the cursor is.
+#[cfg(not(test))]
+pub fn front() -> Option<(isize, u32)> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetShellWindow, GetWindowThreadProcessId,
+    };
+    let mut pid = 0;
+    // SAFETY: plain queries; a stale handle only leaves the 0.
+    let window = unsafe {
+        let window = GetForegroundWindow();
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        (window != GetShellWindow()).then_some(window.0 as isize)?
+    };
+    (window != 0 && pid != 0 && pid != std::process::id()).then_some((window, pid))
+}
+
+#[cfg(test)]
+pub fn front() -> Option<(isize, u32)> {
+    Some((5, 7))
 }
 
 /// Whether `text` asks for a dictation and for nothing else.
@@ -103,15 +148,38 @@ pub fn joined(text: &str, next: &str) -> (String, bool) {
 /// hears how it went.
 pub fn write(window: isize, pid: u32, text: &str) -> Result<(), String> {
     stop();
+    start(Way::Type, window, pid, text, crate::bar::written)
+}
+
+/// Whether a paste is at work, which must not be cut short.
+pub fn pasting() -> bool {
+    writer(Way::Paste, |w| w.proc.is_some())
+}
+
+/// Has `text` pasted into `window` of process `pid`, if it is still in front; `done` hears how it
+/// went. What the user has on the clipboard comes back.
+pub fn paste(window: isize, pid: u32, text: &str, done: Done) -> Result<(), String> {
+    if pasting() {
+        return Err(PASTING.into());
+    }
+    start(Way::Paste, window, pid, text, done)
+}
+
+fn start(way: Way, window: isize, pid: u32, text: &str, done: Done) -> Result<(), String> {
     let (mut proc, stdout) = screen::child("--dictate")?;
-    let mut line = serde_json::json!({"window": window, "pid": pid, "text": text}).to_string();
+    let mut line = serde_json::json!({"window": window, "pid": pid, "text": text});
+    if let Way::Paste = way {
+        line["paste"] = true.into();
+    }
+    let mut line = line.to_string();
     line.push('\n');
+    let hush = matches!(way, Way::Paste).then(nyx_clip::Hush::new);
     // It is far shorter than the pipe's buffer, so this never waits for the reader.
     proc.stdin
         .write_all(line.as_bytes())
         .and_then(|()| proc.stdin.flush())
         .map_err(|_| "Yazacak program başlamadı.")?;
-    let turn = WRITER.with_borrow_mut(|w| {
+    let turn = writer(way, |w| {
         w.turn += 1;
         w.turn
     });
@@ -120,30 +188,37 @@ pub fn write(window: isize, pid: u32, text: &str) -> Result<(), String> {
         .name("nyx-dictation".into())
         .spawn(move || {
             let how = answer(stdout, all);
-            let _ = slint::invoke_from_event_loop(move || done(turn, how));
+            let _ = slint::invoke_from_event_loop(move || told(way, turn, how, done));
         })
         .map_err(|_| "Yazacak program okunamadı.")?;
-    WRITER.with_borrow_mut(|w| w.proc = Some(proc));
+    writer(way, |w| {
+        w.proc = Some(proc);
+        w.hush = hush;
+    });
     // Ended, it closes its output, which the thread above tells.
-    HANGS.with(|t| t.start(TimerMode::SingleShot, LIMIT, end));
+    HANGS.with(|t| t[way as usize].start(TimerMode::SingleShot, LIMIT, move || end(way)));
     Ok(())
 }
 
-/// Stops the writer, if one is at work; nobody hears of it any more.
+/// Stops the writer that types, if one is at work; nobody hears of it any more.
 pub fn stop() {
-    WRITER.with_borrow_mut(|w| w.turn += 1);
-    end();
+    writer(Way::Type, |w| w.turn += 1);
+    end(Way::Type);
 }
 
-fn end() {
-    HANGS.with(Timer::stop);
-    drop(WRITER.with_borrow_mut(|w| w.proc.take()));
+fn end(way: Way) {
+    HANGS.with(|t| t[way as usize].stop());
+    drop(writer(way, |w| (w.proc.take(), w.hush.take())));
 }
 
-fn done(turn: u64, how: Written) {
-    if WRITER.with_borrow(|w| w.turn) == turn {
-        end();
-        crate::bar::written(how);
+fn told(way: Way, turn: u64, how: Written, done: Done) {
+    if writer(way, |w| w.turn) == turn {
+        // Before the hush ends, as the news of the clipboard may come later.
+        if let Some(number) = how.clipboard {
+            nyx_clip::put_back(number);
+        }
+        end(way);
+        done(how);
     }
 }
 
@@ -244,11 +319,14 @@ mod tests {
             Some(Written {
                 chars,
                 why: why.map(str::to_owned),
+                clipboard: None,
             })
         };
         assert_eq!(parse(r#"{"written":5,"why":null}"#, 5), ok(5, None));
         let half = r#"{"written":2,"why":"İmleç başka bir yere geçti."}"#;
         assert_eq!(parse(half, 5), ok(2, Some("İmleç başka bir yere geçti.")));
+        let pasted = parse(r#"{"written":5,"why":null,"clipboard":9}"#, 5);
+        assert_eq!(pasted.and_then(|how| how.clipboard), Some(9));
         for bad in [
             "",
             "{",
@@ -265,6 +343,8 @@ mod tests {
     #[test]
     fn a_test_starts_no_writer() {
         assert!(write(1, 1, "a").is_err());
-        assert_eq!(crate::gate::held(), ["nyxfall"]);
+        assert!(paste(1, 1, "a", |_| {}).is_err());
+        assert_eq!(crate::gate::held(), ["nyxfall", "nyxfall"]);
+        assert!(!pasting());
     }
 }

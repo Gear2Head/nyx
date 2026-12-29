@@ -62,6 +62,7 @@ Sesli komut için **Ayarlar → Modelleri indir**. İndirme birkaç GB.
 | Kısayol | İş |
 |---|---|
 | `Win+Alt+N` | Basılı tutup konuş |
+| `Ctrl+Win` | Basılı tutup söyle, imlecin olduğu yere yazılsın |
 | `Win+Alt+Boşluk` | Komut yaz |
 | `Win+Alt+I` | Ada |
 | `Win+Alt+X` | Eylem çarkı |

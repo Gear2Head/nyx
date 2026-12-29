@@ -1815,6 +1815,7 @@ mod tests {
         written(dictation::Written {
             chars,
             why: why.map(str::to_owned),
+            clipboard: None,
         });
     }
 

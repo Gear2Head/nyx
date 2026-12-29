@@ -27,7 +27,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
     KEYEVENTF_UNICODE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT,
-    SendInput, VIRTUAL_KEY,
+    SendInput, VIRTUAL_KEY, VK_CONTROL,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GA_ROOT, GUITHREADINFO, GWL_STYLE, GetAncestor, GetClassNameW, GetCursorPos,
@@ -1308,6 +1308,15 @@ pub fn type_text(text: &str) -> Result<(), String> {
         })
         .collect();
     send(&inputs)
+}
+
+/// Presses Ctrl+V.
+pub fn press_paste() -> Result<(), String> {
+    press(&Combo {
+        name: "ctrl+v".into(),
+        modifiers: vec![VK_CONTROL.0],
+        key: u16::from(b'V'),
+    })
 }
 
 pub fn press(combo: &Combo) -> Result<(), String> {
