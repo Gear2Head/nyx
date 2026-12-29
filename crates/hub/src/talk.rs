@@ -18,7 +18,7 @@ use nyx_light::app;
 use nyx_talk::{Brain, Config, LIMITS, Language, Outcome, Reactions, Talk};
 use nyx_voice::{
     VoiceError,
-    llm::{End, Llm, Paths},
+    llm::{End, Limits, Llm, Paths},
     model::{self, Artifact},
 };
 
@@ -45,6 +45,13 @@ const IDLE: Duration = Duration::from_secs(10 * 60);
 /// How long the smaller model gets to leave the GPU, looked at every [`ROOM_WAIT`].
 const ROOM_TRIES: u32 = 10;
 const ROOM_WAIT: Duration = Duration::from_millis(200);
+
+/// What a written answer may take: it is longer than a spoken one, and nobody waits to hear it.
+const WRITTEN: Limits = Limits {
+    load: Duration::from_secs(60),
+    first: Duration::from_secs(30),
+    total: Duration::from_secs(180),
+};
 
 const COVERED: &str = "Oyun ya da tam ekran açıkken sohbet edemiyorum.";
 const LOADING: &str = "Sohbet için henüz hazır değilim, birazdan yine dene.";
@@ -114,7 +121,18 @@ struct Turn {
     cancel: Arc<AtomicBool>,
     /// Asks the smaller model to leave the GPU.
     room: Box<dyn Fn() + Send>,
+    limits: Limits,
 }
+
+/// What comes of a request of the written chat.
+pub(crate) enum Step<'a> {
+    Text(&'a str),
+    /// The last of it: how the answer ended, or why there is none.
+    End(Result<nyx_chat::End, String>),
+}
+
+/// Takes each [`Step`] on the model's thread; `false` ends the answer.
+pub(crate) type Steps = Box<dyn FnMut(Step<'_>) -> bool + Send>;
 
 enum Job {
     Turn(Box<Turn>),
@@ -138,6 +156,8 @@ enum Job {
     /// A line of a song's words into that language; the answer goes to the function given, not
     /// into the conversation.
     Lyric(Box<Turn>, Language, Box<dyn FnOnce(Option<String>) + Send>),
+    /// The turn's text is a whole request of the written chat, which is a conversation of its own.
+    Chat(Box<Turn>, Steps),
 }
 
 /// Posts a request to the model and hands on each piece of its reply, as [`Llm::stream`] does.
@@ -153,6 +173,8 @@ thread_local! {
     static WORKER: RefCell<Option<Worker>> = const { RefCell::new(None) };
     /// Stops the latest answer.
     static CANCEL: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+    /// Stops the latest answer of the written chat.
+    static CHAT: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
     static REACTIONS: RefCell<Reactions> = RefCell::new(Reactions::new(
         u64::from(island::clock::now().millis) << 6 | u64::from(island::clock::now().second),
     ));
@@ -200,6 +222,7 @@ pub(crate) fn ask(
         ticket,
         cancel: flag,
         room: Box::new(guess::room()),
+        limits: LIMITS,
     })))
 }
 
@@ -230,8 +253,33 @@ pub(crate) fn lyric(
         ticket: u64::MAX - 1,
         cancel: Arc::new(AtomicBool::new(false)),
         room: Box::new(guess::room()),
+        limits: LIMITS,
     };
     put(Job::Lyric(Box::new(turn), to, done))
+}
+
+/// Has the model stream the answer to the request `body` of the written chat until `stop` is set; a
+/// sentence said to Nyx ends it too, as she has one model for both. `false` when no thread can start,
+/// and nothing comes.
+pub(crate) fn chat(body: String, gpu: bool, stop: Arc<AtomicBool>, steps: Steps) -> bool {
+    CHAT.set(Some(stop.clone()));
+    let turn = Turn {
+        text: body,
+        facts: Facts {
+            now: String::new(),
+            playing: String::new(),
+            system: String::new(),
+            notes: Vec::new(),
+            profile: Vec::new(),
+        },
+        gpu,
+        // As for a lyric: the chat shows by itself that it waits.
+        ticket: u64::MAX - 1,
+        cancel: stop,
+        room: Box::new(guess::room()),
+        limits: WRITTEN,
+    };
+    put(Job::Chat(Box::new(turn), steps))
 }
 
 /// [`translate`] for what a file says; why the model `cannot` tell it is said once it is needed.
@@ -279,11 +327,15 @@ fn alone(text: &str, gpu: bool, ticket: u64) -> Box<Turn> {
         ticket,
         cancel: flag,
         room: Box::new(guess::room()),
+        limits: LIMITS,
     })
 }
 
 /// Stops the answer under way, the model and the voice alike; nothing more of it is said.
 pub(crate) fn cancel() {
+    if let Some(flag) = CHAT.take() {
+        flag.store(true, Ordering::Release);
+    }
     if let Some(flag) = CANCEL.take() {
         flag.store(true, Ordering::Release);
         speech::stop();
@@ -443,7 +495,7 @@ fn stream(
         hand(turn, Said::Loading);
     }
     for tried in 0..ROOM_TRIES {
-        match llm.stream(body, turn.gpu, LIMITS, &turn.cancel, on_text) {
+        match llm.stream(body, turn.gpu, turn.limits, &turn.cancel, on_text) {
             Err(VoiceError::NoVram { .. }) => {}
             end => return end,
         }
@@ -452,7 +504,7 @@ fn stream(
         }
         thread::sleep(ROOM_WAIT);
     }
-    llm.stream(body, turn.gpu, LIMITS, &turn.cancel, on_text)
+    llm.stream(body, turn.gpu, turn.limits, &turn.cancel, on_text)
 }
 
 fn run(talk: &mut Talk, job: Job, model: &mut Model) {
@@ -520,6 +572,29 @@ fn run(talk: &mut Talk, job: Job, model: &mut Model) {
             Said::Translated(line) => Some(line),
             _ => None,
         }),
+        Job::Chat(turn, mut steps) => {
+            let end = written(&turn, &mut steps, model);
+            steps(Step::End(end));
+        }
+    }
+}
+
+/// Streams a written answer; what was written until a limit stands.
+fn written(turn: &Turn, steps: &mut Steps, model: &mut Model) -> Result<nyx_chat::End, String> {
+    use nyx_chat::End as Ended;
+    if turn.cancel.load(Ordering::Acquire) {
+        return Ok(Ended::Stopped);
+    }
+    let end = model(turn, &turn.text, &mut |piece| steps(Step::Text(piece)));
+    match end {
+        Ok(End::Done) => Ok(Ended::Done),
+        Ok(End::Cancelled) => Ok(Ended::Stopped),
+        Ok(End::NotReady) if !turn.gpu => Err(COVERED.to_owned()),
+        Ok(End::NotReady) => Err(LOADING.to_owned()),
+        Ok(_) => Ok(Ended::Cut),
+        Err(VoiceError::NoVram { .. }) => Err(NO_ROOM.to_owned()),
+        // Its own words may name files of this computer.
+        Err(_) => Err("Yerel model yanıt veremedi.".to_owned()),
     }
 }
 

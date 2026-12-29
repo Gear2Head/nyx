@@ -1,0 +1,445 @@
+import { Theme, Note, Line } from "theme.slint";
+import { Chip, Glyph, Tap } from "tap.slint";
+
+export enum ChatPart { user, text, heading, code, quote, rule, tail }
+
+// One part of the conversation; an answer has several.
+export struct ChatLine {
+    part: ChatPart,
+    // What the user wrote, the code, or how an answer ended.
+    text: string,
+    // The rest, with its emphasis, links and lists.
+    styled: styled-text,
+    // The language of the code.
+    label: string,
+    // The answer it belongs to, for copying.
+    turn: int,
+}
+
+// A line to type into, for what is chosen beside the conversation.
+component Entry {
+    in property <string> hint;
+    in property <string> label;
+    in property <bool> hidden;
+    in-out property <string> text <=> input.text;
+    callback accepted(string);
+    callback edited(string);
+    height: 32px;
+    forward-focus: input;
+    accessible-role: text-input;
+    accessible-label: root.label;
+    // A key is not read out.
+    accessible-value: root.hidden ? "" : input.text;
+    accessible-placeholder-text: root.hint;
+    Rectangle {
+        border-radius: Theme.radius;
+        border-width: input.has-focus ? 2px : 1px;
+        border-color: input.has-focus ? Theme.text : Theme.edge;
+    }
+    box := Rectangle {
+        x: 10px;
+        width: parent.width - 20px;
+        clip: true;
+        Text {
+            x: 0;
+            width: 100%;
+            height: 100%;
+            vertical-alignment: center;
+            overflow: elide;
+            visible: input.text == "";
+            text: root.hint;
+            color: Theme.quiet;
+            font-size: 13px;
+        }
+        input := TextInput {
+            accessible-role: none;
+            x: 0;
+            width: max(box.width, self.preferred-width + 2px);
+            height: 100%;
+            vertical-alignment: center;
+            single-line: true;
+            input-type: root.hidden ? InputType.password : InputType.text;
+            color: Theme.text;
+            font-size: 13px;
+            selection-background-color: Theme.text;
+            selection-foreground-color: Theme.window;
+            cursor-position-changed(at) => {
+                self.x = min(0px, max(self.x, box.width - self.width));
+                if (at.x + self.x < 0) {
+                    self.x = -at.x;
+                } else if (at.x + self.x > box.width - 2px) {
+                    self.x = box.width - 2px - at.x;
+                }
+            }
+            edited => { root.edited(self.text); }
+            accepted => { root.accepted(self.text); }
+        }
+    }
+}
+
+component Styled inherits StyledText {
+    default-color: Theme.text;
+    default-font-size: Theme.body-size;
+    link-color: Theme.text;
+}
+
+component Row inherits VerticalLayout {
+    in property <ChatLine> line;
+    callback copy();
+
+    if root.line.part == ChatPart.user: Rectangle {
+        height: bubble.height + 18px;
+        bubble := Rectangle {
+            x: parent.width - self.width;
+            y: 14px;
+            width: min(said.preferred-width + 24px, parent.width - 64px);
+            height: said.preferred-height + 16px;
+            border-radius: 10px;
+            background: Theme.hover;
+            said := Text {
+                x: 12px;
+                y: 8px;
+                width: parent.width - 24px;
+                height: self.preferred-height;
+                text: root.line.text;
+                wrap: word-wrap;
+                color: Theme.text;
+                font-size: Theme.body-size;
+                accessible-role: text;
+                accessible-label: "Yazdığın: " + self.text;
+            }
+        }
+    }
+    if root.line.part == ChatPart.text: Styled {
+        text: root.line.styled;
+    }
+    if root.line.part == ChatPart.heading: VerticalLayout {
+        padding-top: 4px;
+        Styled {
+            text: root.line.styled;
+            default-font-size: 16px;
+        }
+    }
+    if root.line.part == ChatPart.quote: HorizontalLayout {
+        spacing: 10px;
+        Rectangle {
+            width: 3px;
+            border-radius: 1.5px;
+            background: Theme.edge;
+        }
+        Styled {
+            text: root.line.styled;
+            default-color: Theme.quiet;
+        }
+    }
+    if root.line.part == ChatPart.rule: VerticalLayout {
+        padding-top: 6px;
+        padding-bottom: 6px;
+        Line { }
+    }
+    if root.line.part == ChatPart.code: Rectangle {
+        height: 34px + code.preferred-height + 12px;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: Theme.line;
+        background: Theme.hover;
+        Note {
+            x: 12px;
+            y: 0;
+            width: parent.width - 100px;
+            height: 34px;
+            vertical-alignment: center;
+            wrap: no-wrap;
+            overflow: elide;
+            text: root.line.label == "" ? "kod" : root.line.label;
+        }
+        Chip {
+            x: parent.width - self.width - 4px;
+            y: 3px;
+            height: 28px;
+            text: "Kopyala";
+            label: "Kodu kopyala";
+            clicked => { root.copy(); }
+        }
+        // A long line is reached sideways, not broken.
+        Flickable {
+            x: 12px;
+            y: 34px;
+            width: parent.width - 24px;
+            height: code.preferred-height;
+            content-width: max(self.width, code.preferred-width);
+            content-height: self.height;
+            code := Text {
+                x: 0;
+                y: 0;
+                text: root.line.text;
+                wrap: no-wrap;
+                color: Theme.text;
+                font-family: "Consolas";
+                font-size: 13px;
+                accessible-role: text;
+                accessible-label: self.text;
+            }
+        }
+    }
+    if root.line.part == ChatPart.tail: Rectangle {
+        height: 28px;
+        copy := Chip {
+            x: -8px;
+            y: 0;
+            height: 28px;
+            text: "Kopyala";
+            label: "Yanıtı kopyala";
+            clicked => { root.copy(); }
+        }
+        Note {
+            x: copy.x + copy.width + 8px;
+            width: parent.width - self.x;
+            height: 100%;
+            vertical-alignment: center;
+            text: root.line.text;
+        }
+    }
+}
+
+// The conversation, and in its place who answers while that is being chosen.
+export component ChatPane inherits Rectangle {
+    in property <[ChatLine]> lines;
+    in property <string> note;
+    in property <bool> alert;
+    // Who answers, as one line.
+    in property <string> title;
+    in property <bool> picking;
+    in property <[string]> sources;
+    in property <int> source;
+    in property <[string]> models;
+    in property <string> model;
+    // The source has models to choose from, takes a key, has one, and is at an address of the user.
+    in property <bool> many;
+    in property <bool> takes-key;
+    in property <bool> has-key;
+    in property <bool> own-address;
+    in property <string> address;
+    callback copy(int);
+    callback fresh();
+    callback pick(bool);
+    callback set-source(int);
+    callback set-model(string);
+    callback filter(string);
+    // An empty key forgets the one that is kept.
+    callback set-key(string);
+    callback set-address(string);
+
+    // The end stays in sight while an answer grows, until the user scrolls away from it.
+    private property <bool> follows: true;
+    out property <length> scrolled: -scroll.content-y;
+    public function to-end() {
+        root.follows = true;
+        scroll.content-y = min(0px, scroll.height - scroll.content-height);
+    }
+    public function page(by: int) {
+        scroll.content-y = clamp(scroll.content-y - by * (scroll.height - 40px), min(0px, scroll.height - scroll.content-height), 0px);
+        root.follows = scroll.content-y <= scroll.height - scroll.content-height + 8px;
+    }
+    clip: true;
+
+    HorizontalLayout {
+        x: 8px;
+        y: 8px;
+        width: parent.width - 16px;
+        height: 32px;
+        Tap {
+            width: who.preferred-width + 40px;
+            who := Text {
+                x: 8px;
+                height: 100%;
+                vertical-alignment: center;
+                text: root.title;
+                font-size: 13px;
+                color: Theme.text;
+            }
+            Glyph {
+                x: parent.width - 28px;
+                y: 6px;
+                commands: root.picking ? "M6 12 L10 8 L14 12" : "M6 8.5 L10 12.5 L14 8.5";
+            }
+            label: "Yanıtlayan: " + root.title;
+            accessible-expandable: true;
+            accessible-expanded: root.picking;
+            clicked => { root.pick(!root.picking); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if !root.picking && root.lines.length > 0: Chip {
+            text: "Yeni sohbet";
+            label: "Yeni sohbet";
+            clicked => { root.fresh(); }
+        }
+    }
+    Rectangle {
+        y: 47px;
+        height: 1px;
+        background: Theme.line;
+    }
+
+    if !root.picking && root.lines.length == 0: Note {
+        x: 40px;
+        y: 48px;
+        width: parent.width - 80px;
+        height: parent.height - 48px - 28px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        font-size: 13px;
+        text: "Bir şey sor. Burada yazdıkların komut olarak çalışmaz; sohbet kaydedilmez, Nyx kapanınca silinir.";
+        accessible-role: text;
+        accessible-label: self.text;
+    }
+    scroll := Flickable {
+        visible: !root.picking;
+        x: 16px;
+        y: 48px;
+        width: parent.width - 32px;
+        height: parent.height - 48px - 28px;
+        content-width: self.width;
+        content-height: list.preferred-height;
+        flicked => { root.follows = self.content-y <= self.height - self.content-height + 8px; }
+        changed content-height => {
+            if (root.follows) { self.content-y = min(0px, self.height - self.content-height); }
+        }
+        list := VerticalLayout {
+            width: scroll.width;
+            alignment: LayoutAlignment.start;
+            spacing: 8px;
+            padding-bottom: 8px;
+            for line[at] in root.lines: Row {
+                line: line;
+                copy => { root.copy(at); }
+            }
+        }
+    }
+    if !root.picking && scroll.content-height > scroll.height: Rectangle {
+        x: parent.width - 8px;
+        y: scroll.y - scroll.content-y / scroll.content-height * scroll.height;
+        width: 3px;
+        height: max(16px, scroll.height * (scroll.height / scroll.content-height));
+        border-radius: 1.5px;
+        background: Theme.edge;
+    }
+
+    if root.picking: VerticalLayout {
+        x: 16px;
+        y: 60px;
+        width: parent.width - 32px;
+        height: parent.height - 60px - 32px;
+        spacing: 10px;
+        // In two rows, as they do not fit into one.
+        for row in [[0, 1, 2, 3, 4], [5, 6, 7, 8]]: HorizontalLayout {
+            height: 32px;
+            spacing: 6px;
+            alignment: LayoutAlignment.start;
+            for at in row: Chip {
+                outlined: true;
+                accessible-role: radio-button;
+                accessible-checkable: true;
+                accessible-checked: root.source == at;
+                on: root.source == at;
+                text: root.sources[at];
+                label: root.sources[at];
+                clicked => { root.set-source(at); }
+            }
+        }
+        if root.own-address: HorizontalLayout {
+            height: 32px;
+            spacing: 8px;
+            where := Entry {
+                horizontal-stretch: 1;
+                label: "Sunucunun adresi";
+                hint: "Adres, ör. http://127.0.0.1:8080/v1";
+                text: root.address;
+                accepted(text) => { root.set-address(text); }
+            }
+            Chip {
+                outlined: true;
+                text: "Kullan";
+                label: "Adresi kullan";
+                clicked => { root.set-address(where.text); }
+            }
+        }
+        if root.takes-key: HorizontalLayout {
+            height: 32px;
+            spacing: 8px;
+            key := Entry {
+                horizontal-stretch: 1;
+                hidden: true;
+                label: "API anahtarı";
+                hint: root.has-key ? "Anahtar kayıtlı; değiştirmek için yenisini yapıştır" : "API anahtarını yapıştır";
+                accepted(text) => {
+                    self.text = "";
+                    if (text != "") { root.set-key(text); }
+                }
+            }
+            Chip {
+                outlined: true;
+                text: "Kaydet";
+                label: "Anahtarı kaydet";
+                clicked => { key.accepted(key.text); }
+            }
+            if root.has-key: Chip {
+                outlined: true;
+                text: "Sil";
+                label: "Kayıtlı anahtarı sil";
+                clicked => { root.set-key(""); }
+            }
+        }
+        if root.many: Entry {
+            label: "Model ara ya da adını yaz";
+            hint: "Model ara; listede yoksa adını yazıp Enter'a bas";
+            edited(text) => { root.filter(text); }
+            accepted(text) => { if (text != "") { root.set-model(text); } }
+        }
+        if root.many: choices := Flickable {
+            vertical-stretch: 1;
+            content-width: self.width;
+            content-height: rows.preferred-height;
+            rows := VerticalLayout {
+                width: choices.width;
+                alignment: LayoutAlignment.start;
+                for name in root.models: Tap {
+                    height: 30px;
+                    label: name;
+                    accessible-role: radio-button;
+                    accessible-checkable: true;
+                    accessible-checked: root.model == name;
+                    on: root.model == name;
+                    corner: 6px;
+                    clicked => { root.set-model(name); }
+                    Text {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: 100%;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        text: name;
+                        font-size: 13px;
+                        color: root.model == name ? Theme.window : Theme.text;
+                    }
+                }
+            }
+        }
+        if !root.many: Rectangle { vertical-stretch: 1; }
+    }
+
+    // What to know or do now; what stops the chat is in the text's own colour.
+    Note {
+        x: 16px;
+        y: parent.height - 24px;
+        width: parent.width - 32px;
+        height: 18px;
+        vertical-alignment: center;
+        wrap: no-wrap;
+        overflow: elide;
+        color: root.alert ? Theme.text : Theme.quiet;
+        text: root.note;
+        accessible-role: text;
+        accessible-label: self.text;
+    }
+}

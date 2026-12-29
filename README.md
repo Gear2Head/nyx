@@ -39,7 +39,7 @@ Fixed rules are tried first, then the local model, then cloud help if you turned
 
 ## Privacy and safety
 
-Risky actions need your click on an approval card. Models, memory and the command log stay on your PC. The internet is used for model downloads, weather, lyrics, song recognition, exchange rates, your calendar link, Spotify and optional cloud help.
+Risky actions need your click on an approval card. Models, memory and the command log stay on your PC. The internet is used for model downloads, weather, lyrics, song recognition, exchange rates, your calendar link, Spotify, optional cloud help and the written chat when you pick a cloud model there.
 
 ## Install
 

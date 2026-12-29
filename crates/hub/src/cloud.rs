@@ -17,7 +17,7 @@ use std::{
     os::windows::process::CommandExt,
     path::{Component, Path, PathBuf, Prefix},
     process::{Command, Stdio},
-    sync::Arc,
+    sync::{Arc, mpsc},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -35,6 +35,8 @@ use crate::{
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// How long an account check may take.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a written answer of the chat may take.
+const CHAT_TIMEOUT: Duration = Duration::from_secs(180);
 const POLL: Duration = Duration::from_millis(50);
 /// The most commands one sentence may run.
 const MAX_ACTIONS: usize = 5;
@@ -44,6 +46,8 @@ const MAX_ANSWER: usize = 300;
 const MAX_QUESTION: usize = 100;
 /// The most of a CLI's output read, in bytes; agy streams its steps before the result.
 const MAX_OUTPUT: u64 = 1 << 20;
+/// The same for a written answer, whose every word comes as an event of its own.
+const MAX_CHAT: u64 = 16 << 20;
 /// The most of a CLI's error output read, in bytes.
 const MAX_ERRORS: u64 = 16 << 10;
 /// What agy prints when a sign-in check meets a flaky TLS connection; it is tried once more.
@@ -785,6 +789,122 @@ fn agy_args(schema: &str, limit: Duration) -> Vec<String> {
     .to_vec()
 }
 
+/// The same without a schema, for an answer that is read as it is written.
+fn claude_chat_args() -> Vec<String> {
+    [
+        "-p",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--setting-sources",
+        "",
+        "--no-session-persistence",
+        "--model",
+        "haiku",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// Has `provider`'s CLI answer the written chat's `prompt` and hands on the text as it comes; agy
+/// tells no parts of an answer, so its comes at once. The caller made sure that nothing in `prompt`
+/// is [`secret`].
+pub(crate) fn chat(
+    provider: Provider,
+    prompt: &str,
+    cancel: &dyn Fn() -> bool,
+    on_text: &mut dyn FnMut(&str) -> bool,
+) -> Result<nyx_chat::End, String> {
+    let exe = executable(provider).ok_or("bulut aracı bulunamadı")?;
+    let dir = Scratch::new()?;
+    let mut command = Command::new(exe);
+    command.current_dir(&dir.0);
+    let (args, stdin) = match provider {
+        Provider::Off => return Err("bulut aracı seçilmedi".into()),
+        Provider::Agy => {
+            let schema = json!({
+                "type": "object",
+                "properties": {"yanit": {"type": "string"}},
+                "required": ["yanit"],
+                "additionalProperties": false,
+            });
+            let message = json!({"event": "user", "message": {"content": prompt}});
+            (
+                agy_args(&schema.to_string(), CHAT_TIMEOUT),
+                format!("{message}\n"),
+            )
+        }
+        Provider::Claude => (claude_chat_args(), prompt.to_owned()),
+    };
+    command.args(args);
+    converse(&mut command, provider, &stdin, prompt, cancel, on_text)
+}
+
+/// Runs `command` of [`chat`] and reads its answer as `provider` writes it.
+fn converse(
+    command: &mut Command,
+    provider: Provider,
+    stdin: &str,
+    prompt: &str,
+    cancel: &dyn Fn() -> bool,
+    on_text: &mut dyn FnMut(&str) -> bool,
+) -> Result<nyx_chat::End, String> {
+    use nyx_chat::relay::{Event, Lines};
+    let streams = provider == Provider::Claude;
+    let (mut lines, mut whole, mut failed, mut told) = (Lines::default(), None, false, false);
+    let mut take = |bytes: &[u8]| {
+        for event in lines.push(bytes) {
+            match event {
+                Event::Text(text) => {
+                    told = true;
+                    // Whether it is still wanted is asked through `cancel`.
+                    on_text(&text);
+                }
+                Event::Whole(text) => whole = Some(text),
+                Event::Failed => failed = true,
+            }
+        }
+    };
+    let most = if streams { MAX_CHAT } else { MAX_OUTPUT };
+    let output = tapped(
+        command,
+        Some(stdin),
+        CHAT_TIMEOUT,
+        most,
+        cancel,
+        &mut |bytes| {
+            if streams {
+                take(bytes);
+            }
+        },
+    );
+    if cancel() {
+        return Ok(nyx_chat::End::Stopped);
+    }
+    let output = output?;
+    if streams {
+        take(b"\n");
+    } else {
+        let answer = settle(&output, prompt)?;
+        whole = answer.and_then(|answer| answer["yanit"].as_str().map(str::to_owned));
+    }
+    if failed || !output.ok {
+        return Err(failure(&output.err, prompt));
+    }
+    match whole {
+        Some(text) if !told => {
+            on_text(&text);
+            Ok(nyx_chat::End::Done)
+        }
+        Some(_) => Ok(nyx_chat::End::Done),
+        None => Err("bulut aracı yanıt vermedi".into()),
+    }
+}
+
 /// Claude headless with no tools, no MCP, no settings files and no saved session; the prompt
 /// comes on stdin.
 fn claude_args(schema: &str) -> Vec<String> {
@@ -822,6 +942,18 @@ pub(crate) fn run(
     limit: Duration,
     cancel: impl Fn() -> bool,
 ) -> Result<Output, String> {
+    tapped(command, stdin, limit, MAX_OUTPUT, cancel, &mut |_| ())
+}
+
+/// [`run`] that also hands each piece of the output, `most` bytes in all, to `on_out` as it comes.
+fn tapped(
+    command: &mut Command,
+    stdin: Option<&str>,
+    limit: Duration,
+    most: u64,
+    cancel: impl Fn() -> bool,
+    on_out: &mut dyn FnMut(&[u8]),
+) -> Result<Output, String> {
     command
         .stdin(if stdin.is_some() {
             Stdio::piped()
@@ -831,17 +963,28 @@ pub(crate) fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let (mut child, job) = nyx_voice::job::spawn(command, CREATE_NO_WINDOW, RAM_LIMIT)?;
-    let read = |pipe: Option<Box<dyn Read + Send>>, limit: u64| {
+    let (pieces, heard) = mpsc::channel::<Vec<u8>>();
+    let read = |pipe: Option<Box<dyn Read + Send>>, limit: u64, tap: Option<mpsc::Sender<_>>| {
         thread::spawn(move || {
             let mut out = Vec::new();
             if let Some(pipe) = pipe {
-                let _ = pipe.take(limit).read_to_end(&mut out);
+                let mut pipe = pipe.take(limit);
+                let mut piece = [0; 8192];
+                while let Ok(size @ 1..) = pipe.read(&mut piece) {
+                    out.extend_from_slice(&piece[..size]);
+                    if let Some(tap) = &tap {
+                        // Fails only once nobody listens any more.
+                        let _ = tap.send(piece[..size].to_vec());
+                    }
+                }
             }
             String::from_utf8_lossy(&out).into_owned()
         })
     };
-    let stdout = read(child.stdout.take().map(|p| Box::new(p) as _), MAX_OUTPUT);
-    let stderr = read(child.stderr.take().map(|p| Box::new(p) as _), MAX_ERRORS);
+    let stdout = child.stdout.take().map(|p| Box::new(p) as _);
+    let stdout = read(stdout, most, Some(pieces));
+    let stderr = child.stderr.take().map(|p| Box::new(p) as _);
+    let stderr = read(stderr, MAX_ERRORS, None);
     if let (Some(text), Some(mut input)) = (stdin, child.stdin.take()) {
         let text = text.to_owned();
         // On a thread, as a CLI that never reads would hold a long text here past the limit; its
@@ -853,6 +996,7 @@ pub(crate) fn run(
     }
     let started = Instant::now();
     let outcome = loop {
+        heard.try_iter().for_each(|piece| on_out(&piece));
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status.success()),
             Ok(None) if cancel() => break Err("yeni bir komut geldi".to_owned()),
@@ -873,6 +1017,7 @@ pub(crate) fn run(
         stdout.join().unwrap_or_default(),
         stderr.join().unwrap_or_default(),
     );
+    heard.try_iter().for_each(|piece| on_out(&piece));
     Ok(Output {
         ok: outcome?,
         out,
@@ -1512,6 +1657,62 @@ mod tests {
         spend(&mut cli, "x", Duration::from_secs(10), || false).unwrap();
         assert_eq!(crate::usage::cloud_calls(), 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What [`converse`] makes of a CLI that prints `lines`, and the pieces it handed on.
+    fn conversed(
+        provider: Provider,
+        lines: &[serde_json::Value],
+    ) -> (Result<nyx_chat::End, String>, Vec<String>) {
+        let dir = std::env::temp_dir().join(format!(
+            "nyx-relay-{}-{provider:?}-{}",
+            std::process::id(),
+            lines.len()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("out.txt");
+        let text: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        std::fs::write(&file, text.join("\n")).unwrap();
+        let mut cli = Command::new("cmd.exe");
+        cli.args(["/c", "type", "out.txt"]).current_dir(&dir);
+        let mut told = Vec::new();
+        let end = converse(&mut cli, provider, "x", "x", &|| false, &mut |piece| {
+            told.push(piece.to_owned());
+            true
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+        (end, told)
+    }
+
+    #[test]
+    fn a_written_answer_comes_in_pieces_or_whole_and_a_failed_run_is_none() {
+        let piece = |text: &str| json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}});
+        let whole = json!({"type": "result", "is_error": false, "result": "Merhaba dünya"});
+        let done = Ok(nyx_chat::End::Done);
+        let (end, told) = conversed(
+            Provider::Claude,
+            &[piece("Merhaba "), piece("dünya"), whole.clone()],
+        );
+        assert_eq!((end, told.concat()), (done.clone(), "Merhaba dünya".into()));
+        let (end, told) = conversed(Provider::Claude, &[whole]);
+        assert_eq!(
+            (end, told),
+            (done.clone(), vec!["Merhaba dünya".to_owned()])
+        );
+        let failed = json!({"type": "result", "is_error": true, "result": "no"});
+        assert!(
+            conversed(Provider::Claude, &[piece("Yar"), failed])
+                .0
+                .is_err()
+        );
+        assert!(conversed(Provider::Claude, &[]).0.is_err());
+        let agy = json!({"event": "result", "result": {"status": "SUCCESS", "structured_output": {"yanit": "Selam"}}});
+        let (end, told) = conversed(Provider::Agy, &[agy]);
+        assert_eq!((end, told), (done, vec!["Selam".to_owned()]));
+        let args = claude_chat_args();
+        let tools = args.iter().position(|arg| arg == "--tools").unwrap();
+        assert_eq!(args[tools + 1], "", "no tool at all");
+        assert!(args.iter().any(|arg| arg == "--strict-mcp-config"));
     }
 
     #[test]

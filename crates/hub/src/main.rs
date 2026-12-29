@@ -10,6 +10,7 @@ mod bar;
 mod bluetooth;
 mod breaks;
 mod calc;
+mod chat;
 mod check;
 mod cloud;
 mod command;
@@ -149,6 +150,7 @@ fn run(options: &Options) -> Result<(), String> {
     agenda::start(&prefs);
     agents::start();
     mcp::start(&prefs);
+    chat::start(&prefs);
     lychnos::start(&prefs);
     // Before the voice, which it listens through.
     identity::start();
