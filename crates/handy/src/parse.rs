@@ -249,7 +249,11 @@ fn connect(words: &[&str]) -> Option<Command> {
         let name = head
             .iter()
             .take(head.len() - usize::from(kind.is_some()))
-            .filter(|w| !w.starts_with("bluetooth") && !w.starts_with("blutut"))
+            .filter(|w| {
+                !["bluetooth", "blutut", "kablosuz"]
+                    .iter()
+                    .any(|b| w.starts_with(b))
+            })
             .copied()
             .collect::<Vec<_>>()
             .join(" ");
@@ -320,6 +324,17 @@ fn screen_time(words: &[&str]) -> Option<Command> {
         "bugun", "bugunku", "dun", "dunku", "bu", "hafta", "haftaki", "haftalik", "son", "7",
         "yedi", "gun", "gunde", "gunluk", "gunlere",
     ];
+    const COMPUTER: &[&str] = &[
+        "bilgisayar",
+        "bilgisayari",
+        "bilgisayarimi",
+        "bilgisayarda",
+        "bilgisayarimda",
+        "bilgisayar basinda",
+        "bilgisayarin basinda",
+        "bilgisayarimin basinda",
+        "ekran basinda",
+    ];
     let time = words
         .windows(2)
         .position(|w| w[0] == "ekran" && w[1].starts_with("sure"));
@@ -352,7 +367,7 @@ fn screen_time(words: &[&str]) -> Option<Command> {
         // Without a name it is a question about something else.
         return app.map(|app| Command::ScreenTime {
             period: period(words),
-            app: Some(app).filter(|app| !["bilgisayari", "bilgisayar"].contains(&app.as_str())),
+            app: Some(app).filter(|app| !COMPUTER.contains(&app.as_str())),
         });
     }
     let at = time?;
@@ -373,7 +388,7 @@ fn screen_time(words: &[&str]) -> Option<Command> {
 }
 
 /// The words that name an app, once those of the question are gone; `None` when they are too many
-/// to be a name, or are an order.
+/// to be a name, are an order, or name a time that is not told.
 fn app_of(words: &[&str], asking: &[&str], when: &[&str]) -> Option<Option<String>> {
     let name: Vec<&str> = words
         .iter()
@@ -383,7 +398,11 @@ fn app_of(words: &[&str], asking: &[&str], when: &[&str]) -> Option<Option<Strin
     let order = name
         .iter()
         .any(|w| ["ac", "kapat", "sil", "temizle", "yap", "ayarla"].contains(w));
-    (name.len() <= MAX_APP && !order).then(|| (!name.is_empty()).then(|| name.join(" ")))
+    let other_time = name
+        .iter()
+        .any(|w| ["gecen", "onceki", "evvelsi", "ay", "ayki", "yil", "yilki"].contains(w));
+    (name.len() <= MAX_APP && !order && !other_time)
+        .then(|| (!name.is_empty()).then(|| name.join(" ")))
 }
 
 fn period(words: &[&str]) -> Period {
@@ -472,6 +491,43 @@ mod tests {
             ],
             None,
         );
+    }
+
+    #[test]
+    fn the_computer_and_other_times_are_no_app() {
+        let all = |period| Some(Command::ScreenTime { period, app: None });
+        check(
+            &[
+                "bugün bilgisayarda ne kadar zaman geçirdim",
+                "bugün bilgisayar başında ne kadar vakit geçirdim",
+                "ekran başında ne kadar zaman geçirdim",
+                "bilgisayarımı ne kadar kullandım",
+            ],
+            all(Period::Today),
+        );
+        // Only today, yesterday and the last week are told.
+        check(
+            &[
+                "geçen hafta ekran sürem ne kadar",
+                "bu ay ekran sürem",
+                "geçen ay ekran sürem",
+                "evvelsi gün ekran sürem",
+                "geçen hafta Discord'u ne kadar kullandım",
+            ],
+            None,
+        );
+    }
+
+    #[test]
+    fn a_wireless_headset_is_no_name() {
+        let headset = |name: &str| {
+            Some(Command::BluetoothConnect {
+                name: name.into(),
+                kind: Device::Headset,
+            })
+        };
+        check(&["kablosuz kulaklığıma bağlan"], headset(""));
+        check(&["kablosuz Sony kulaklığa bağlan"], headset("sony"));
     }
 
     #[test]

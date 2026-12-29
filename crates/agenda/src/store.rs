@@ -923,8 +923,9 @@ fn own_words(reminder: &Reminder, now: i64, zone: &Zone) -> Vec<String> {
         _ => "gece",
     };
     own.push(format!("#{part}"));
-    // "akşam 7'deki" is the one at 19:00; its minutes are named only with the hour.
-    for hour in [hour, hour % 12] {
+    // "akşam 7'deki" is the one at 19:00, "gece 12'deki" the one at 00:00; its minutes are named
+    // only with the hour.
+    for hour in [hour, (hour + 11) % 12 + 1] {
         own.push(format!("@{hour}"));
         own.push(format!("@{hour}:{minute}"));
     }
@@ -1529,6 +1530,22 @@ mod tests {
             agenda().cancel("toplantı", now, &z).unwrap(),
             Cancelled::Nothing
         );
+    }
+
+    #[test]
+    fn noon_and_midnight_are_not_taken_for_each_other() {
+        let z = istanbul();
+        let now = at(&z, 0, 9, 0);
+        let a = agenda();
+        a.add("ilaç", at(&z, 1, 12, 0), None, now).unwrap();
+        let gone = |said: &str| a.cancel(said, now, &z).unwrap();
+        assert!(
+            !matches!(gone("00:00'daki alarmı iptal et"), Cancelled::One(_)),
+            "the one at noon"
+        );
+        assert!(matches!(gone("12'deki alarmı iptal et"), Cancelled::One(_)));
+        a.add("film", at(&z, 1, 0, 0), None, now).unwrap();
+        assert!(matches!(gone("12'deki alarmı iptal et"), Cancelled::One(_)));
     }
 
     #[test]

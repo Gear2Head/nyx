@@ -130,6 +130,8 @@ impl Clock {
         if self.later >= MOST_LATER {
             return false;
         }
+        // One that is due and held back is put off from now.
+        self.used = self.used.min(interval + self.later);
         self.later += LATER;
         true
     }
@@ -275,6 +277,16 @@ mod tests {
         assert!(clock.postpone(HOUR));
         assert_eq!(told(&mut clock, 15), [15]);
         // Just told, it comes again ten minutes later.
+        assert!(clock.postpone(HOUR));
+        assert_eq!(told(&mut clock, 30), [10]);
+    }
+
+    #[test]
+    fn a_note_that_is_held_back_is_put_off_too() {
+        let mut clock = Clock::default();
+        for _ in 0..90 {
+            assert!(!clock.tick(HOUR, MINUTE, Duration::ZERO, true));
+        }
         assert!(clock.postpone(HOUR));
         assert_eq!(told(&mut clock, 30), [10]);
     }

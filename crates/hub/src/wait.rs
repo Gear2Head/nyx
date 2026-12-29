@@ -352,14 +352,22 @@ fn list() -> String {
 
 /// Ends every wait, or those whose sentence holds a word of `name`, and says so.
 fn cancel(name: &[String], shown: &str) -> String {
-    /// "Discordu", "indirmenin", "şarkıyı"
-    const ENDINGS: &[&str] = &["", "nin", "nun", "in", "un", "yi", "yu", "i", "u"];
-    let names: Vec<&str> = (name.iter())
-        .flat_map(|word| ENDINGS.iter().filter_map(|end| word.strip_suffix(end)))
-        .filter(|word| word.len() >= 3)
-        .collect();
-    let meant =
-        |said: &str| name.is_empty() || fold(said).split(' ').any(|word| names.contains(&word));
+    /// "Discordu", "indirmenin", "şarkıyı", "Discorddan"
+    const ENDINGS: &[&str] = &[
+        "", "nin", "nun", "in", "un", "yi", "yu", "i", "u", "dan", "den", "tan", "ten",
+    ];
+    fn stems(word: &str) -> impl Iterator<Item = &str> {
+        let stems = ENDINGS.iter().filter_map(move |end| word.strip_suffix(end));
+        stems.filter(|word| word.len() >= 3)
+    }
+    let names: Vec<&str> = name.iter().flat_map(|word| stems(word)).collect();
+    let meant = |said: &str| {
+        name.is_empty()
+            || fold(said)
+                .split(' ')
+                .flat_map(stems)
+                .any(|word| names.contains(&word))
+    };
     // One whose first look is still under way must not begin after this.
     let first = ASKED.with_borrow_mut(|all| all.extract_if(.., |one| meant(&one.said)).count());
     let begun = WAITING.with_borrow_mut(|all| all.extract_if(.., |one| meant(&one.said)).count());
@@ -531,6 +539,11 @@ impl Download {
             .filter(|f| !f.empty && !partial(&f.name) && !had(&f.name))
             .map(|f| f.name.as_str())
             .collect();
+        // What another one was to be called is not this one's.
+        fresh.retain(|name| {
+            let own = |part: &str| part.rsplit_once('.').is_some_and(|(own, _)| own == *name);
+            !self.parts.iter().any(|(part, _)| own(part))
+        });
         let known = |name: &str| self.before.iter().any(|f| f.name == name);
         let mut moved: Vec<&str> = (files.iter())
             .filter(|f| partial(&f.name) && !known(&f.name))
@@ -1110,6 +1123,16 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_download_is_not_counted_for_a_cancelled_one_too() {
+        fresh();
+        holds(&["a.zip.part", "b.zip.part"]);
+        says("tüm indirmeler bitince haber ver");
+        holds(&["b.zip"]);
+        assert_eq!(after(CUT), ["İndirme bitti: «b.zip»."]);
+        fresh();
+    }
+
+    #[test]
     fn a_file_name_cannot_say_more_than_a_name() {
         let long = "ş".repeat(MAX_NAME + 5);
         assert_eq!(spoken(&long).chars().count(), MAX_NAME + 1);
@@ -1253,6 +1276,26 @@ mod tests {
         runs(&[]);
         after(5);
         assert_eq!((gate::ran(), waiting()), (vec![], 0));
+        fresh();
+    }
+
+    #[test]
+    fn a_wait_is_ended_by_name_however_the_name_was_said() {
+        for set in [
+            "Discord'dan çıkınca",
+            "Discorddan çıkınca",
+            "Discord'u kapatınca",
+        ] {
+            fresh();
+            runs(&[DISCORD]);
+            says(&format!("{set} ışığı kıs"));
+            assert_eq!(waiting(), 1, "{set}");
+            assert_eq!(
+                says("Discord'u beklemeyi bırak"),
+                "Tamam, beklemeyi bıraktım.",
+                "{set}"
+            );
+        }
         fresh();
     }
 
