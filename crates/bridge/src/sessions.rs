@@ -1,11 +1,15 @@
-//! The agent sessions heard of, and the quota the newest status line reported. Kept in memory
-//! only.
+//! The agent sessions heard of, kept in memory only, and the quota the newest status line
+//! reported, which [`crate::limits`] keeps.
 
 use serde_json::Value;
+
+use crate::limits::{self, Asked, Limit};
 
 const MAX_SESSIONS: usize = 12;
 const MAX_RESET_EPOCH: u64 = 10_000_000_000;
 const MAX_INPUT_PERCENT: f64 = 200.0;
+/// Two reset times this close, in seconds, are one: the sources round them each in its way.
+const SAME_RESET: u64 = 60;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
@@ -56,15 +60,15 @@ fn merge_window(old: Option<Window>, new: Option<Window>) -> Option<Window> {
         (Some(old), None) => Some(old),
         (Some(old), Some(new)) => Some(match (old.resets_at > 0, new.resets_at > 0) {
             (true, true) => {
-                if new.resets_at < old.resets_at {
-                    old
-                } else if new.resets_at > old.resets_at {
-                    new
-                } else {
+                if new.resets_at.abs_diff(old.resets_at) <= SAME_RESET {
                     Window {
                         used: old.used.max(new.used),
                         resets_at: old.resets_at,
                     }
+                } else if new.resets_at < old.resets_at {
+                    old
+                } else {
+                    new
                 }
             }
             (true, false) => old,
@@ -201,7 +205,22 @@ pub fn summary_pill(list: &[Session], quota: Quota, now: u64) -> (String, i32) {
     (text, tone)
 }
 
-/// "5 saat %23 · 7 gün %41" of the windows that have not started over; empty when none.
+/// What the island's pill says of [`summary_pill`]'s: what is left of the tighter window, in
+/// words, beside the sessions.
+pub fn left_pill(list: &[Session], quota: Quota, now: u64) -> (String, i32) {
+    let (summary, tone) = summary_pill(list, quota, now);
+    let Some(used) = dominant_percent(quota, now) else {
+        return (summary, tone);
+    };
+    let left = limits::left(used);
+    let text = match summary.split_once(" · ") {
+        Some((_, sessions)) => format!("{left} · {sessions}"),
+        None => left,
+    };
+    (text, tone)
+}
+
+/// "5 saat %23 · 7 gün %41" used of the windows that have not started over; empty when none.
 pub fn quota_line(quota: Quota, now: u64) -> String {
     [("5 saat", quota.five_hour), ("7 gün", quota.seven_day)]
         .iter()
@@ -218,6 +237,12 @@ pub struct Sessions {
     /// The newest heard of last.
     pub list: Vec<Session>,
     pub quota: Quota,
+    /// When the two windows of `quota` were last heard of, in Unix seconds.
+    pub heard: [u64; 2],
+    /// The limits beyond them.
+    pub more: Vec<Limit>,
+    /// How asking each [`limits::Provider`] went.
+    pub asked: [Asked; 2],
 }
 
 impl Sessions {
@@ -226,9 +251,36 @@ impl Sessions {
         let _ = self.hear_changed(input);
     }
 
+    /// [`Self::hear_at`] where the time does not count.
     pub fn hear_changed(&mut self, input: &Value) -> bool {
+        self.hear_at(input, 0)
+    }
+
+    /// Takes in `input`, come at `now` in Unix seconds; says whether anything changed. A window
+    /// that has started over by then neither stays nor comes in.
+    pub fn hear_at(&mut self, input: &Value, now: u64) -> bool {
         let prev_quota = self.quota;
-        self.quota = self.quota.merge(quota(input));
+        let mut new = quota(input);
+        if now > 0 {
+            self.drop_over(now);
+            new.five_hour =
+                (new.five_hour).filter(|w| limits::runs(*w, now, limits::FIVE_HOURS, now));
+            new.seven_day =
+                (new.seven_day).filter(|w| limits::runs(*w, now, limits::SEVEN_DAYS, now));
+        }
+        self.quota = self.quota.merge(new);
+        // One that an idle session still tells is no news of what is known better.
+        for (heard, new, kept) in [
+            (0, new.five_hour, self.quota.five_hour),
+            (1, new.seven_day, self.quota.seven_day),
+        ] {
+            if let (Some(new), Some(kept)) = (new, kept)
+                && new.used >= kept.used
+                && new.resets_at.abs_diff(kept.resets_at) <= SAME_RESET
+            {
+                self.heard[heard] = now;
+            }
+        }
         let (Some(id), Some(cwd)) = (input["session_id"].as_str(), input["cwd"].as_str()) else {
             return self.quota != prev_quota;
         };
@@ -345,6 +397,55 @@ mod tests {
         s.hear(&json!({}));
         assert_eq!(quota_line(s.quota, 50), "5 saat %23");
         assert_eq!(quota_line(s.quota, 100), "");
+    }
+
+    #[test]
+    fn a_window_that_is_over_neither_stays_nor_comes_in() {
+        const NOW: u64 = 1_800_000_000;
+        let mut s = Sessions::default();
+        let told = |used: f64, resets_at: u64| json!({"rate_limits": {"five_hour": {"used_percentage": used, "resets_at": resets_at}}});
+        assert!(s.hear_at(&told(80.0, NOW + 600), NOW));
+        assert_eq!(s.heard, [NOW, 0]);
+        // The same window a second apart is one, and an idle session's old number no news.
+        assert!(!s.hear_at(&told(70.0, NOW + 601), NOW + 60));
+        assert_eq!(s.heard, [NOW, 0]);
+        assert!(!s.hear_at(&told(80.0, NOW + 599), NOW + 60));
+        assert_eq!(s.heard, [NOW + 60, 0]);
+        assert!(!s.hear_at(&told(95.0, NOW + 300), NOW + 90));
+        assert_eq!(s.heard, [NOW + 60, 0]);
+        // Over, and then told once more by a session that has not heard.
+        assert!(s.hear_at(&json!({}), NOW + 600));
+        assert!(!s.hear_at(&told(80.0, NOW + 600), NOW + 601));
+        assert_eq!(s.quota, Quota::default());
+        // No five hours end in a month.
+        assert!(!s.hear_at(&told(1.0, NOW + 30 * 86_400), NOW));
+        assert_eq!(s.quota, Quota::default());
+    }
+
+    #[test]
+    fn the_pill_tells_what_is_left() {
+        let quota = Quota {
+            five_hour: Some(Window {
+                used: 23.0,
+                resets_at: 200,
+            }),
+            seven_day: Some(Window {
+                used: 82.0,
+                resets_at: 900,
+            }),
+        };
+        let one = [Session {
+            id: "1".into(),
+            cwd: "nyx".into(),
+            state: "boşta",
+        }];
+        assert_eq!(
+            left_pill(&one, quota, 100),
+            ("%18 kaldı · 1 ajan".into(), 2)
+        );
+        assert_eq!(left_pill(&[], quota, 100), ("%18 kaldı".into(), 2));
+        assert_eq!(left_pill(&one, quota, 900), ("1 ajan".into(), -1));
+        assert_eq!(left_pill(&[], quota, 900), ("Kota —".into(), -1));
     }
 
     #[test]

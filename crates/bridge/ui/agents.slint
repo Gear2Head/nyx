@@ -6,11 +6,25 @@ export struct Card {
     ports: string,
 }
 
+export struct Limit {
+    name: string,
+    // "%77 kaldı"
+    left: string,
+    detail: string,
+}
+
+export struct Provider {
+    name: string,
+    // What the limits do not tell, or why there are none.
+    state: string,
+    rows: [Limit],
+}
+
 export component AgentsWindow inherits Window {
     title: "Nyx · Ajanlar";
     preferred-width: 420px;
-    preferred-height: 460px;
-    in property <string> quota;
+    preferred-height: 560px;
+    in property <[Provider]> limits;
     in property <string> note;
     in property <bool> connected;
     in property <[Card]> cards;
@@ -21,11 +35,22 @@ export component AgentsWindow inherits Window {
     callback connect();
     callback disconnect();
     callback refresh();
+    // The limits are told with their age, so they are filled again while the window is open.
+    callback look();
+    Timer { interval: 30s; running: true; triggered => { root.look(); } }
 
     VerticalBox {
-        Text {
-            text: "Claude Code kotası: " + (root.quota == "" ? "bilinmiyor" : root.quota);
-            wrap: word-wrap;
+        Text { text: "Kalan kota"; font-weight: 700; }
+        for provider in root.limits: VerticalLayout {
+            spacing: 2px;
+            if provider.state != "" || provider.rows.length == 0: Text {
+                text: provider.name + ": " + provider.state;
+                wrap: word-wrap;
+            }
+            for limit in provider.rows: Text {
+                text: provider.name + ", " + limit.name + ": " + limit.left + " · " + limit.detail;
+                wrap: word-wrap;
+            }
         }
         if root.diff != "": Text {
             text: "Claude Code'un settings.json dosyasında şunlar değişecek (önce yedeği alınır):";
