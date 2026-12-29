@@ -126,8 +126,13 @@ try {
         throw "The updater takes only three numbers as a version, not '$version'."
     }
 
-    & cargo build --manifest-path $manifest --release --locked -p nyx -p nyxfall
-    if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
+    # Cargo names what it built: a target set in the environment or a config moves it, and an older
+    # program in target\release must not go in instead.
+    $built = @(Read-Output 'cargo' @('build', '--manifest-path', $manifest, '--release', '--locked',
+            '-p', 'nyx', '-p', 'nyxfall', '--message-format', 'json-render-diagnostics') |
+        ForEach-Object { ConvertFrom-Json $_ } |
+        Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable } |
+        ForEach-Object { $_.executable })
 
     $target = $metadata.target_directory
     $out = Join-Path $target 'installer'
@@ -137,9 +142,9 @@ try {
     $licences = Join-Path $files 'licenses'
     [void] (New-Item -ItemType Directory -Force -Path $licences)
 
-    $release = Join-Path $target 'release'
     foreach ($name in 'nyx.exe', 'nyxfall.exe') {
-        $program = Join-Path $release $name
+        $program = $built | Where-Object { (Split-Path -Leaf $_) -eq $name } | Select-Object -First 1
+        if (-not $program) { throw "Cargo built no $name." }
         if (-not (Test-Path -LiteralPath $program -PathType Leaf)) { throw "There is no $program." }
         Test-Imports $program
         Copy-Item -LiteralPath $program -Destination $files

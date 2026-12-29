@@ -89,16 +89,22 @@ end;
 { Whether Claude Code still calls the Nyx that is being removed (crates/bridge/src/setup.rs). }
 function HooksLeft: Boolean;
 var
-  Folder, Exe: String;
+  Folder, Exe, Text: String;
   Settings: AnsiString;
 begin
   Folder := GetEnv('CLAUDE_CONFIG_DIR');
   if Folder = '' then
     Folder := AddBackslash(GetEnv('USERPROFILE')) + '.claude';
   Exe := ExpandConstant('{app}\nyx.exe');
-  StringChangeEx(Exe, '\', '\\', True);
-  Result := LoadStringFromFile(AddBackslash(Folder) + 'settings.json', Settings)
-    and (Pos(Lowercase(Exe), Lowercase(UTF8Decode(Settings))) > 0);
+  Result := False;
+  if LoadStringFromFile(AddBackslash(Folder) + 'settings.json', Settings) then
+  begin
+    { Nyx writes its path with slashes; the backslashes of an edited one are doubled in JSON. }
+    Text := UTF8Decode(Settings);
+    StringChangeEx(Text, '\\', '/', True);
+    StringChangeEx(Exe, '\', '/', True);
+    Result := Pos(Lowercase(Exe), Lowercase(Text)) > 0;
+  end;
 end;
 
 function InitializeUninstall: Boolean;

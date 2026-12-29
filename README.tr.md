@@ -66,10 +66,10 @@ Güncelleme: bildirim alanı menüsünde “Güncelleme…”. GitHub'daki sür�
 [Inno Setup](https://jrsoftware.org/isinfo.php) 6.3 ya da yenisi (`winget install JRSoftware.InnoSetup`) kuruluyken ve Nyx kapalıyken:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File installer\build.ps1
+powershell -ExecutionPolicy Bypass -File nyx\installer\build.ps1
 ```
 
-`target\installer` klasörüne `Nyx-Setup-{sürüm}-x64.exe` dosyasını koyar ve SHA-256 özetini yazar. Hiçbir şey yüklemez. Kurulum yönetici izni istemez; kaldırırken "sil" demedikçe ayarların ve modellerin kalır.
+`nyx\target\installer` klasörüne `Nyx-Setup-{sürüm}-x64.exe` dosyasını koyar ve SHA-256 özetini yazar. Hiçbir şey yüklemez. Kurulum yönetici izni istemez; kaldırırken "sil" demedikçe ayarların ve modellerin kalır.
 
 Kurulum dosyası imzalı değil, bu yüzden Windows “Windows kişisel bilgisayarınızı korudu” diyebilir. Dosyayı kendin derlediysen ya da SHA-256 özeti sürüm sayfasındakiyle aynıysa **Ek bilgi**, sonra **Yine de çalıştır** de.
 
