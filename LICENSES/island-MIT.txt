@@ -1,5 +1,5 @@
 Parts of the dynamic island's motion and mascot behaviour (crates/hub/src/island/spring.rs,
-crates/hub/src/island/hover.rs) are ported from a work under this license:
+crates/hub/src/island/hover.rs, crates/hub/src/island/mascot.rs) are ported from a work under this license:
 
 MIT License
 

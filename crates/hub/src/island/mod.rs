@@ -12,6 +12,7 @@ mod girl;
 mod hover;
 mod layered;
 mod lyrics;
+mod mascot;
 mod mate;
 mod media;
 mod meter;
@@ -60,6 +61,7 @@ use crate::{
 use girl::Sprite;
 use hover::{DWELL, DWELL_OVER_TABS, Do, Hover, Input, IslandState};
 use layered::{Event, Layered};
+use mascot::{Gaze, Poke, Pokes};
 pub use media::Button;
 use media::{Media, Player, Update};
 use meter::Meter;
@@ -200,6 +202,9 @@ struct Live {
     /// The clock and the track's time.
     tick: Timer,
     blink: Timer,
+    pokes: Cell<Pokes>,
+    /// Ends the mascot's dizziness.
+    dizzy: Timer,
     /// The last frame of the mascot and the level bars.
     pulsed: Cell<Instant>,
     /// The last time what needs no smooth pace was looked at.
@@ -510,6 +515,8 @@ fn create() -> Result<(), String> {
         peek: Timer::default(),
         tick: Timer::default(),
         blink: Timer::default(),
+        pokes: Cell::default(),
+        dizzy: Timer::default(),
         pulsed: Cell::new(Instant::now()),
         beat: Cell::new(Instant::now()),
         unsettled: Cell::new(false),
@@ -578,6 +585,7 @@ fn destroy() {
         &live.peek,
         &live.tick,
         &live.blink,
+        &live.dizzy,
         &live.strip_watch,
         &live.girl_frames,
     ] {
@@ -614,6 +622,7 @@ fn bind(window: &IslandWindow) {
     });
     island.on_settings(|| crate::shell::open(None));
     island.on_mic(crate::voice::mic);
+    island.on_poke(poke);
     island.on_show_intruders(crate::identity::show_attempts);
     island.set_intruders(INTRUDERS.get());
     island.set_recording(RECORDING.get());
@@ -1595,7 +1604,7 @@ fn schedule(live: &Live) {
             if live.volume.borrow().is_none() {
                 listen_volume(live);
             }
-            blink_later(live);
+            blink_later(live, false);
             extras::look_up_sky(live);
         } else {
             live.sampling.stop();
@@ -1789,6 +1798,7 @@ fn pulse(live: &Live, now: Instant, since: Duration) {
         // Reduced motion needs no more pulses once the line is written.
         schedule(live);
     }
+    look(live, shown, beats);
     if now.saturating_duration_since(live.beat.get()) < PULSE {
         return;
     }
@@ -1961,21 +1971,74 @@ fn time(live: &Live) -> (String, String, f32) {
     (clock::mmss(at), clock::mmss(t.length), share)
 }
 
-/// Closes the eyes after a random 2.5 to 6 seconds, for [`BLINK`], and opens them again.
-fn blink_later(live: &Live) {
-    let jitter = std::collections::hash_map::RandomState::new().hash_one(live.born.elapsed());
-    let gap = Duration::from_millis(2500 + jitter % 3500);
-    live.blink.start(TimerMode::SingleShot, gap, || {
+/// Closes the eyes after a random 2.5 to 6 seconds, for [`BLINK`], and opens them again. `just`
+/// after a first blink a second may follow at once.
+fn blink_later(live: &Live, just: bool) {
+    let seed = std::collections::hash_map::RandomState::new().hash_one(live.born.elapsed());
+    let (gap, second) = mascot::next_blink(seed, just);
+    live.blink.start(TimerMode::SingleShot, gap, move || {
         with_live(|live| {
             live.window.global::<Island>().set_blink(true);
-            live.blink.start(TimerMode::SingleShot, BLINK, || {
+            live.blink.start(TimerMode::SingleShot, BLINK, move || {
                 with_live(|live| {
                     live.window.global::<Island>().set_blink(false);
-                    blink_later(live);
+                    blink_later(live, !second);
                 });
             });
         });
     });
+}
+
+/// A click on the mascot: it listens, or gets dizzy from the third fast one. The first two of
+/// those began to listen and stopped it again.
+fn poke() {
+    let Some(live) = live() else { return };
+    // The girl has no dizzy face.
+    if GIRL.get() {
+        crate::voice::mic();
+        return;
+    }
+    let mut pokes = live.pokes.get();
+    let meant = pokes.poke(Instant::now());
+    live.pokes.set(pokes);
+    match meant {
+        Poke::Listen => crate::voice::mic(),
+        Poke::Nothing => {}
+        Poke::Dizzy => {
+            live.window.global::<Island>().set_dizzy(true);
+            live.dizzy.start(TimerMode::SingleShot, mascot::DIZZY, || {
+                with_live(|live| live.window.global::<Island>().set_dizzy(false));
+            });
+        }
+    }
+}
+
+/// Turns the crescent's eyes towards the pointer, `beats` after the last time.
+fn look(live: &Live, shown: IslandState, beats: f32) {
+    let island = live.window.global::<Island>();
+    // The face's middle, from the island's middle and from the top.
+    let face = match shown {
+        IslandState::Panel => (-4.0, 48.0),
+        IslandState::Live => (-117.0, 17.0),
+        _ => return,
+    };
+    let away = live.calm || GIRL.get() || island.get_drowsy();
+    let goal = live
+        .layered
+        .cursor()
+        .filter(|_| !away)
+        .map_or(Gaze::default(), |(x, y)| {
+            Gaze::at(x - live.layered.width() / 2.0 - face.0, y - face.1)
+        });
+    let now = Gaze {
+        x: island.get_gaze_x(),
+        y: island.get_gaze_y(),
+    };
+    let next = now.follow(goal, beats);
+    if next != now {
+        island.set_gaze_x(next.x);
+        island.set_gaze_y(next.y);
+    }
 }
 
 fn listen_volume(live: &Live) {
