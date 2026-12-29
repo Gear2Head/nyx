@@ -207,6 +207,8 @@ pub(super) fn again() {
         }
         let text = dictation::last().ok_or(NOTHING_KEPT)?;
         let (window, pid) = dictation::front().ok_or(NO_WINDOW)?;
+        // A plan or an answer still on its way could change the window in front.
+        clear_the_way();
         SPOKEN.set((0, 0));
         PASTED_AT.set(with(|s| s.ticket));
         dictation::paste(window, pid, &text, pasted)
@@ -299,6 +301,19 @@ mod tests {
             assert!(commands_log::recorded().is_empty(), "{text}");
             assert!(!shown().concat().contains(text), "{text}");
         }
+        done();
+    }
+
+    #[test]
+    fn an_english_sentence_pastes_the_last_dictation_too() {
+        reset();
+        crate::gate::held();
+        crate::language::test(nyx_lang::Language::English);
+        dictation::remember("bir iki");
+        typed("Paste my last dictation.", false).unwrap();
+        assert_eq!(crate::gate::held(), ["nyxfall"]);
+        crate::language::test(nyx_lang::Language::Turkish);
+        dictation::remember("");
         done();
     }
 

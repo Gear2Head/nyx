@@ -1849,7 +1849,7 @@ fn wake(echo: bool) {
 /// Runs what was said and shows the answer. A sentence the wake word brought that nothing maps
 /// was most likely talk to someone else, so it is dropped quietly instead of answered.
 fn respond(text: &str, by: Trigger) {
-    if crate::english::unread(text) {
+    if crate::english::unread(text) && !crate::english::pastes_again(text) {
         return puzzled(text, by);
     }
     if why::heard(text) {
@@ -4640,6 +4640,8 @@ fn follow_up(text: &str) {
         || resume::ask(text).is_some_and(|ask| ask.sure())
         || crate::marks::asked(text)
         || crate::breaks::asked(text)
+        || crate::dictation::wants_again(text)
+        || crate::english::pastes_again(text)
         || crate::lychnos::wanted(text).is_some())
         && !with(|s| s.typed)
     {

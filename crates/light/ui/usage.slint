@@ -315,18 +315,6 @@ component Chart inherits Card {
     if !Usage.used: Nothing { why: Usage.counting ? "Bu günlerde sayılan bir kullanım yok." : "Kullanım sayılmıyor; aşağıdaki Veri bölümünden açabilirsin."; }
 }
 
-component Shares inherits ShareCard {
-    title: "Ne için kullanıyorsun";
-    shares: Usage.shares;
-    if Usage.shares.length == 0: Nothing { why: "Bir komut verince burada görünür."; }
-}
-
-component Programs inherits ShareCard {
-    title: @tr("Program süreleri");
-    shares: Usage.programs;
-    times: true;
-}
-
 component ShareCard inherits Card {
     in property <[UsageShare]> shares;
     // Each tells its time and not its percent.
@@ -342,6 +330,18 @@ component ShareCard inherits Card {
         }
         Meter { share: root.grown * max(0.02, share.percent / 100); }
     }
+}
+
+component Shares inherits ShareCard {
+    title: "Ne için kullanıyorsun";
+    shares: Usage.shares;
+    if Usage.shares.length == 0: Nothing { why: "Bir komut verince burada görünür."; }
+}
+
+component Programs inherits ShareCard {
+    title: @tr("Program süreleri");
+    shares: Usage.programs;
+    times: true;
 }
 
 // What is left of the models' quotas; the bars are full while nothing is used.

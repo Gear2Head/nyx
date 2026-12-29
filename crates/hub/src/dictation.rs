@@ -110,6 +110,10 @@ pub fn add_word(heard: &str, wanted: &str) -> Result<(), String> {
     if long(&heard) || long(&wanted) {
         return Err(format!("Bir sözcük en çok {MAX_WORD} harf olabilir."));
     }
+    // What may not be typed, a key or Kübra's, is not kept either.
+    for text in [&heard, &wanted] {
+        crate::voice::typable(text)?;
+    }
     let mut words = words();
     words.retain(|old, _| spoken(old) != spoken(&heard));
     if words.len() >= MAX_WORDS {

@@ -60,7 +60,6 @@ impl Usage {
         *apps.entry(app.to_owned()).or_default() += seconds;
     }
 
-    /// The answer to a question about `period`, of one `app` or all.
     /// The most used apps of the last `days` days with their seconds, the longest first.
     pub fn top(&self, today: i64, days: i64) -> Vec<(String, u64)> {
         let mut apps: BTreeMap<&str, u64> = BTreeMap::new();
@@ -77,6 +76,7 @@ impl Usage {
         top
     }
 
+    /// The answer to a question about `period`, of one `app` or all.
     pub fn report(&self, today: i64, period: Period, app: Option<&str>) -> String {
         let (from, to, when) = match period {
             Period::Today => (today, today, "Bugün"),
