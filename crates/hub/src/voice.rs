@@ -671,6 +671,7 @@ pub(crate) fn wiped() -> bool {
 
 /// Keeps something said about the latest sentence, unless the memory was emptied since it was said.
 fn keep(role: Role, text: &str) {
+    let text = &*crate::english::reply(text);
     // What may have been said to somebody else in the room is not kept.
     if !wiped() && with(|s| s.window != Some(false)) {
         memory::episode(role, text);
@@ -5056,6 +5057,7 @@ pub(crate) fn show(state: NyxState, line: &str, timed: bool) {
 
 /// [`show`] without a voice.
 fn put(state: NyxState, line: &str, timed: bool) {
+    let line = &*crate::english::reply(line);
     small::answered(state, line);
     if !line.is_empty() {
         why::answered(state, small::kept().as_deref());

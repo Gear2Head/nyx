@@ -16,11 +16,13 @@ mod grammar;
 mod number;
 mod parts;
 mod public;
+mod replies;
 mod time;
 mod tokens;
 mod unfinished;
 
 pub use public::public;
+pub use replies::{reply, spoken};
 
 use std::sync::LazyLock;
 

@@ -378,7 +378,7 @@ pub(crate) fn ends(text: &str) -> bool {
 pub(crate) fn remember(user: &str, reply: &str) {
     put(Job::Remember {
         user: crate::english::original(user),
-        reply: reply.to_owned(),
+        reply: crate::english::reply(reply).into_owned(),
         english: crate::english::on(),
     });
 }
@@ -387,7 +387,7 @@ pub(crate) fn remember(user: &str, reply: &str) {
 pub(crate) fn note(user: &str, result: &str, worked: bool) {
     put(Job::Note {
         user: crate::english::original(user),
-        result: result.to_owned(),
+        result: crate::english::reply(result).into_owned(),
         worked,
     });
 }

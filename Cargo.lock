@@ -3697,6 +3697,7 @@ dependencies = [
 name = "nyx-tts"
 version = "0.1.0"
 dependencies = [
+ "nyx-lang",
  "nyx-voice",
  "serde",
  "serde_json",

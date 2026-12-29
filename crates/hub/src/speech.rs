@@ -141,18 +141,19 @@ pub fn end() {
 
 /// Says `line` unless spoken replies are off, instead of what is being said.
 pub fn say(line: &str) {
+    let line = crate::english::reply(line);
     let on = with(|s| {
         s.queue = Queue::default();
         if let Some(speaker) = &s.speaker
             && s.prefs.on
         {
-            speaker.say(line, &s.prefs);
+            speaker.say(&line, crate::english::spoken(&line), &s.prefs);
             return true;
         }
         false
     });
     if on {
-        crate::island::aloud(line, false);
+        crate::island::aloud(&line, false);
         watch_line();
     }
 }
@@ -180,15 +181,16 @@ fn watch(line: u64, since: Instant) {
 
 /// Says `line` after what is being said, unless spoken replies are off.
 pub fn add(line: &str) {
+    let line = crate::english::reply(line);
     let on = with(|s| {
         let on = s.prefs.on && s.speaker.is_some();
         if on {
-            s.queue.waiting.push(line.to_owned());
+            s.queue.waiting.push(line.to_string());
         }
         on
     });
     if on {
-        crate::island::aloud(line, true);
+        crate::island::aloud(&line, true);
         go_on();
     }
 }
@@ -200,7 +202,7 @@ fn go_on() {
         if let Some(speaker) = &s.speaker
             && let Some(line) = s.queue.next(speaker.speaking(), Instant::now())
         {
-            speaker.say(&line, &s.prefs);
+            speaker.say(&line, crate::english::spoken(&line), &s.prefs);
             handed = true;
         }
         (handed, s.queue.busy())
@@ -228,7 +230,7 @@ pub fn warm() {
         if let Some(speaker) = &s.speaker
             && s.prefs.on
         {
-            speaker.warm(&s.prefs);
+            speaker.warm(&s.prefs, crate::language::current());
         }
     });
 }
@@ -349,7 +351,8 @@ pub fn preview() {
     with(|s| {
         s.queue = Queue::default();
         if let Some(speaker) = &s.speaker {
-            speaker.say(SAMPLE, &s.prefs);
+            let line = crate::english::reply(SAMPLE);
+            speaker.say(&line, crate::english::spoken(&line), &s.prefs);
         }
     });
 }

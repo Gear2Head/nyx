@@ -4,6 +4,7 @@
 //! model may make a command of it, and a cloud gets it only when it surely just asks something about
 //! the world.
 
+use std::borrow::Cow;
 use std::{cell::RefCell, collections::VecDeque};
 
 use nyx_english::HELD;
@@ -157,6 +158,24 @@ pub fn original(text: &str) -> String {
     on().then(|| STATE.with_borrow(known))
         .flatten()
         .unwrap_or_else(|| text.to_owned())
+}
+
+/// `line`, a reply of hers, in the chosen language. One the English side does not know stays
+/// Turkish, whole.
+pub fn reply(line: &str) -> Cow<'_, str> {
+    match on().then(|| nyx_english::reply(line)).flatten() {
+        Some(english) => english.into(),
+        None => line.into(),
+    }
+}
+
+/// The language `line` is to be read out in.
+pub fn spoken(line: &str) -> Language {
+    if on() && nyx_english::spoken(line) {
+        Language::English
+    } else {
+        Language::Turkish
+    }
 }
 
 /// Whether nothing more has to be waited for after `text`; on the engine's thread.

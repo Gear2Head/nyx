@@ -125,7 +125,11 @@ fn a_delay_and_an_event_hold_in_english() {
     // Nobody sees the bus, so it is refused and not run now.
     hear("turn off the lights when the bus comes");
     assert!(gate::ran().is_empty());
-    assert!(last_line().contains("Bir şey olunca"), "{}", last_line());
+    assert!(
+        last_line().contains("when something happens"),
+        "{}",
+        last_line()
+    );
     reset();
 }
 
@@ -186,7 +190,7 @@ fn a_code_said_in_english_is_not_kept() {
     english();
     memory::set_on(true);
     hear("remember that my door code is 4721");
-    assert_eq!(last_line(), "Şifre ya da anahtar gibi şeyleri saklamam.");
+    assert_eq!(last_line(), "I don't keep things like passwords or keys.");
     memory::set_on(false);
     reset();
 }
@@ -235,4 +239,34 @@ fn small_talk_and_talk_are_answered_in_english() {
     talk::tests::run_jobs();
     assert_eq!(last_line(), "Oh no, take it slowly today.");
     reset();
+}
+
+/// What is shown for the English commands of the test set, in English but for a few. The lines that
+/// stay Turkish are printed, for `replies.txt`.
+#[test]
+fn most_commands_are_answered_in_english() {
+    let (mut said, mut turkish) = (0, std::collections::BTreeMap::new());
+    for (text, turkish_of) in commands() {
+        // It opens a window.
+        if crate::dictation::wanted(turkish_of) {
+            continue;
+        }
+        english();
+        println!("> {text}");
+        hear(text);
+        for line in SHOWN.take().into_iter().filter(|line| !line.is_empty()) {
+            said += 1;
+            if crate::english::spoken(&line) == Language::Turkish {
+                turkish.insert(line, text);
+            }
+        }
+        end_dialog();
+        with(|s| s.window = None);
+    }
+    reset();
+    println!(
+        "{} of {said} lines stay Turkish: {turkish:#?}",
+        turkish.len()
+    );
+    assert!(turkish.len() * 20 <= said, "{turkish:#?}");
 }

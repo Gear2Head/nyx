@@ -8,18 +8,21 @@ use windows::Media::SpeechSynthesis::SpeechSynthesizer;
 use windows::Storage::Streams::DataReader;
 use windows::core::{HSTRING, RuntimeType};
 
+use nyx_lang::Language;
+
 /// A sentence of Windows speech is far below this.
 const MAX_WAV: u64 = 16 << 20;
 
-/// Speaks `text` in the first Turkish voice, else the default one, into mono samples and their
+/// Speaks `text` in the first voice of `language`, else the default one, into mono samples and their
 /// rate. `stopped` cancels it.
 pub fn synthesize(
     text: &str,
+    language: Language,
     speed: f64,
     pitch: f64,
     stopped: &dyn Fn() -> bool,
 ) -> Result<(Vec<i16>, u32), String> {
-    run(text, speed, pitch, stopped).map_err(|e| e.message())
+    run(text, language, speed, pitch, stopped).map_err(|e| e.message())
 }
 
 /// Waits for `op`, polling so a stop cancels it instead of waiting it out.
@@ -44,17 +47,18 @@ fn wait<T: RuntimeType + 'static>(
 
 fn run(
     text: &str,
+    language: Language,
     speed: f64,
     pitch: f64,
     stopped: &dyn Fn() -> bool,
 ) -> windows::core::Result<(Vec<i16>, u32)> {
     let synth = SpeechSynthesizer::new()?;
-    let turkish = SpeechSynthesizer::AllVoices()?.into_iter().find(|voice| {
+    let native = SpeechSynthesizer::AllVoices()?.into_iter().find(|voice| {
         voice
             .Language()
-            .is_ok_and(|l| l.to_string_lossy().starts_with("tr"))
+            .is_ok_and(|l| Language::from_tag(&l.to_string_lossy()) == Some(language))
     });
-    if let Some(voice) = turkish {
+    if let Some(voice) = native {
         synth.SetVoice(&voice)?;
     }
     let options = synth.Options()?;
@@ -151,9 +155,24 @@ mod tests {
     #[test]
     #[ignore = "speaks through the Windows voice; run by hand"]
     fn windows_voice_speaks_turkish() {
-        let (samples, rate) =
-            synthesize("Tamam, ışıkları kıstım.", 1.0, 1.0, &|| false).expect("speech");
+        let (samples, rate) = synthesize(
+            "Tamam, ışıkları kıstım.",
+            Language::Turkish,
+            1.0,
+            1.0,
+            &|| false,
+        )
+        .expect("speech");
         assert!(rate >= 8000);
+        assert!(samples.len() > rate as usize / 2);
+    }
+
+    #[test]
+    #[ignore = "speaks through the Windows voice; run by hand"]
+    fn windows_voice_speaks_english() {
+        let text = "Okay, I dimmed the lights.";
+        let (samples, rate) =
+            synthesize(text, Language::English, 1.0, 1.0, &|| false).expect("speech");
         assert!(samples.len() > rate as usize / 2);
     }
 }
