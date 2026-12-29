@@ -16,6 +16,7 @@ const SAME: &[&str] = &[
     "Client ID",
     "Consolas",
     "Counter-Strike 2",
+    "English",
     "GBR",
     "GPU",
     "GRB",
@@ -34,6 +35,7 @@ const SAME: &[&str] = &[
     "RGB",
     "Segoe UI Variable",
     "Spotify",
+    "Türkçe",
     "agy",
     "light",
 ];

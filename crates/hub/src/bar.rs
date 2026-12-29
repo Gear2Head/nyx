@@ -1464,7 +1464,7 @@ mod tests {
         let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Offscreen(screen.clone()))).unwrap();
         // Not the language of the Windows it runs on.
-        crate::interface::show_language(crate::interface::TURKISH);
+        crate::language::apply(nyx_lang::Language::Turkish);
         voice::show(NyxState::Idle, "", false);
         open(0);
         settle(0);

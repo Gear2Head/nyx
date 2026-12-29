@@ -57,6 +57,12 @@ const SETTINGS: &[Setting] = &[
         "Görünüm",
         "tema klasik gelişmiş oda gün konsol sohbet pencere",
     ),
+    at(
+        SETTINGS_PAGE,
+        40,
+        "Dil · Language",
+        "türkçe ingilizce english",
+    ),
     at(SETTINGS_PAGE, 35, "Maskot", "hilal nyx kız karakter"),
     at(
         SETTINGS_PAGE,
@@ -206,6 +212,7 @@ fn english(title: &str) -> Option<(&'static str, &'static str)> {
             "Look",
             "theme classic advanced room day console chat window",
         ),
+        "Dil · Language" => ("Language · Dil", "turkish english türkçe"),
         "Maskot" => ("Mascot", "crescent nyx girl character"),
         "Uyarılar" => (
             "Alerts",
@@ -337,7 +344,10 @@ pub fn bind(window: &AppWindow) {
 
 #[cfg(test)]
 mod tests {
+    use nyx_lang::Language;
+
     use super::*;
+    use crate::language;
 
     fn titles(query: &str) -> Vec<&'static str> {
         find(query).into_iter().map(|s| s.title).collect()
@@ -366,13 +376,14 @@ mod tests {
         for s in SETTINGS {
             assert!(english(s.title).is_some(), "{}", s.title);
         }
-        crate::interface::show_language(crate::interface::ENGLISH);
+        language::apply(Language::English);
         let first = |query: &str| find(query)[0].told().0;
         assert_eq!(first("echo"), "Echo cancellation");
         assert_eq!(first("LED"), "Light");
         assert_eq!(first("backup"), "Game saves");
+        assert_eq!(first("türkçe"), "Language · Dil");
         assert!(find("yankı").is_empty());
-        crate::interface::show_language(crate::interface::TURKISH);
+        language::apply(Language::Turkish);
     }
 
     #[test]

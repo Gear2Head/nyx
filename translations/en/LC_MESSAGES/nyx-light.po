@@ -2857,6 +2857,18 @@ msgid "Ekranın üstünde medya, sistem ve ışık özeti. Tam ekran uygulamalar
 msgstr "A summary of media, system and light at the top of the screen. Hidden in full-screen apps."
 
 #: crates/light/ui/pages.slint
+msgid "Dil · Language"
+msgstr "Language · Dil"
+
+#: crates/light/ui/pages.slint
+msgid "Dil, language"
+msgstr "Language"
+
+#: crates/light/ui/pages.slint
+msgid "Nyx'in anladığı ve konuştuğu dil. The language Nyx understands and speaks."
+msgstr "The language Nyx understands and speaks, and the one of its windows. Nyx'in anladığı ve konuştuğu dil."
+
+#: crates/light/ui/pages.slint
 msgid "Görünüm"
 msgstr "Look"
 

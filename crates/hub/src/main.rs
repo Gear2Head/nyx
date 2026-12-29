@@ -32,6 +32,7 @@ mod interface;
 mod island;
 mod journal;
 mod kubra;
+mod language;
 mod ledger;
 mod loud;
 mod lychnos;
@@ -126,8 +127,6 @@ fn source(options: &Options) -> Result<Source, String> {
 
 fn run(options: &Options) -> Result<(), String> {
     platform::NyxPlatform::install().map_err(|e| format!("Pencere sistemi başlatılamadı: {e}"))?;
-    // Until the language setting is there: `interface::ENGLISH` for English.
-    interface::show_language(interface::TURKISH);
     let source = source(options)?;
     let tray = Tray::new(&Handlers {
         checks: shell::tray_checks,
@@ -138,7 +137,9 @@ fn run(options: &Options) -> Result<(), String> {
     // Before the light makes its own file there.
     let used = source.file().exists();
     shell::start_light(source, LANTERN)?;
-    settings::first_start(&prefs, used);
+    settings::first_start(&prefs, used, win::display_language());
+    // Before whatever shows, says or reads words.
+    language::start(&prefs);
     island::start(prefs.clone());
     usage::start(&prefs);
     speech::start(prefs.clone());

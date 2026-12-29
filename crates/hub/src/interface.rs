@@ -1,36 +1,39 @@
 //! The language of what the windows show. The texts in the `.slint` files are Turkish; their other
 //! languages lie in `translations` and are part of the program.
 
-use std::cell::Cell;
-
 use i_slint_core::SlintContext;
+use nyx_lang::Language;
 
-/// The texts as they are written in the `.slint` files.
-pub const TURKISH: &str = "";
-pub const ENGLISH: &str = "en";
-
-thread_local! {
-    static IN_ENGLISH: Cell<bool> = const { Cell::new(false) };
-}
+use crate::language;
 
 /// The one of the two that is in the language of the windows, for the few texts that only they and
-/// the tray menu show and that are no `.slint` file's. Only on the UI thread.
+/// the tray menu show and that are no `.slint` file's.
 pub fn pick(turkish: &'static str, english: &'static str) -> &'static str {
-    if IN_ENGLISH.get() { english } else { turkish }
+    match language::current() {
+        Language::Turkish => turkish,
+        Language::English => english,
+    }
+}
+
+/// Its name in the translations: none for the one the `.slint` files are written in.
+fn name(language: Language) -> &'static str {
+    match language {
+        Language::Turkish => "",
+        other => other.tag(),
+    }
 }
 
 /// Shows every window in `language`, the open ones too. Needs the platform, not a window: Slint
 /// would else pick the language of Windows for the first one.
-pub fn show_language(language: &str) {
-    IN_ENGLISH.set(language == ENGLISH);
+pub fn show_language(language: Language) {
     let Some(slint) = SlintContext::current() else {
         return;
     };
     // The order the build bundles them in: the source, then the folders of `translations` by name.
     // With "." for decimals in each, as the shapes drawn from numbers need it.
-    slint.set_bundled_languages([TURKISH, ENGLISH].map(|name| (name.into(), '.')));
+    slint.set_bundled_languages(Language::ALL.map(|language| (name(language).into(), '.')));
     // Fails only for a language that is not in the list.
-    let _ = slint.select_bundled_translation(language);
+    let _ = slint.select_bundled_translation(name(language));
 }
 
 #[cfg(test)]
@@ -59,15 +62,15 @@ mod tests {
     #[test]
     fn an_open_window_changes_its_language() {
         slint::platform::set_platform(Box::new(Offscreen)).unwrap();
-        show_language(TURKISH);
+        language::apply(Language::Turkish);
         let window = AppWindow::new().unwrap();
         let shell = window.global::<Shell>();
         assert_eq!(shell.get_connect_text(), "Işık ara");
         assert_eq!(pick("Çık", "Quit"), "Çık");
-        show_language(ENGLISH);
+        language::apply(Language::English);
         assert_eq!(shell.get_connect_text(), "Find lights");
         assert_eq!(pick("Çık", "Quit"), "Quit");
-        show_language(TURKISH);
+        language::apply(Language::Turkish);
         assert_eq!(shell.get_connect_text(), "Işık ara");
     }
 
@@ -81,8 +84,9 @@ mod tests {
             .filter(|path| path.is_dir())
             .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
+        names.push(String::new());
         names.sort();
-        assert_eq!(names, [ENGLISH]);
+        assert_eq!(names, Language::ALL.map(name));
         for name in ["bridge", "clip", "light", "update"] {
             let po = format!("../../translations/en/LC_MESSAGES/nyx-{name}.po");
             let po = Path::new(env!("CARGO_MANIFEST_DIR")).join(po);

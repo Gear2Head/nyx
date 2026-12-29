@@ -881,6 +881,21 @@ export component SettingsPage inherits Page {
     HorizontalLayout {
         padding-top: 12px;
         spacing: 12px;
+        Body { text: @tr("Dil · Language"); vertical-alignment: center; }
+        Choice {
+            label: @tr("Dil, language");
+            options: ["Türkçe", "English"];
+            index: Hub.language;
+            selected(i) => { Hub.set-language(i); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Spot { id: 40; }
+    }
+    Note { text: @tr("Nyx'in anladığı ve konuştuğu dil. The language Nyx understands and speaks."); }
+    if Hub.language-note != "": Body { text: Hub.language-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    HorizontalLayout {
+        padding-top: 12px;
+        spacing: 12px;
         Body { text: @tr("Görünüm"); vertical-alignment: center; }
         Choice {
             label: @tr("Görünüm");
