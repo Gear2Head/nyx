@@ -11,7 +11,7 @@ Last updated: 2026-12-20. `main` passes all checks: fmt, clippy `-D warnings`, `
   - Vosk wake words "Nyx" and "Kubra", and the push-to-talk hotkey `Win+Alt+N`;
   - whisper large-v3-turbo q8 on the GPU with Silero VAD; seda-v0.1 on the CPU while a game or full-screen app has the GPU; Vosk last;
   - a Nyx wake needs a free-decoding check; a wake sentence nothing maps is dropped quietly (logged as "Yok sayıldı") instead of "Anlamadım".
-- Voice commands: light (on/off, colour, level, steps up and down; an off light comes on at a step up or a set level), modes, scenes, apps, YouTube and Spotify search, media, volume (steps and a level), screen brightness (WMI panel and DDC/CI monitors, shown in the HUD), Wi-Fi and Bluetooth on/off (Bluetooth off asks again when the microphone is on Bluetooth; a timer only asks, never confirms), delays ("20 saniye sonra", "1 saat 30 dakika sonra", "10 dakika ve 30 saniye sonra", at most 8 waiting, up to 24 h) and "zamanlayıcıyı iptal et", the time, "dur".
+- Voice commands: light (on/off, colour, level, steps up and down, also by an amount as in "yüzde 20 kıs"; an off light comes on at a step up or a set level), modes, scenes, apps, YouTube and Spotify search, media, volume (steps and a level), screen brightness (WMI panel and DDC/CI monitors, shown in the HUD), Wi-Fi and Bluetooth on/off (Bluetooth off asks again when the microphone is on Bluetooth; a timer only asks, never confirms), delays ("20 saniye sonra", "1 saat 30 dakika sonra", "10 dakika ve 30 saniye sonra", at most 8 waiting, up to 24 h) and "zamanlayıcıyı iptal et", the time, "dur".
 - Waits (`crates/hub/src/wait.rs`): "Discord kapanınca ışığı kıs", "Blender açılınca …", "oyun kapanınca …", "indirme bitince haber ver", "şarkı bitince müziği durdur"; at most 5, each up to 6 h, in memory only; "neyi bekliyorsun", "beklemeyi bırak". Only the user's own words start one.
 - Local model and cloud: Qwen with a grammar of allowed commands, then agy or Claude. Neither can turn a radio off; a timed sentence never goes to them.
 - Speech (`crates/tts`): audio.cpp voices (Nyx Doğal VoxCPM2, Pocket voices), Windows SAPI, modes, the Turkish text pipeline; voices live in `models\tts`. The old `tts-bench` folder is cleaned up.
@@ -40,12 +40,6 @@ Last updated: 2026-12-20. `main` passes all checks: fmt, clippy `-D warnings`, `
 - [ ] **Clean install voices:** VoxCPM2 q4, the Turkish Pocket gguf and the cloned reference voices have no public download; a fresh machine gets only the downloadable ones.
 - [ ] **LoRA fine-tune** of a 1.5B model on the command log and its corrections (idea, nothing started).
 - [ ] Island: the accessibility tree; a GPU ring and temperature (no data source yet).
-- [ ] Left from the 2026-12-20 audit:
-  - a sentence with an unconfirmed wake span that straddles two sure words still backs a Nyx hit (`crates/voice/src/wake.rs` `sounds_like_nyx`); needs the Vosk fixtures to change safely;
-  - Tab on the approval sheet reads the hook's key state when the UI thread handles it, so a very quick tap may be missed (`crates/hub/src/hold.rs`);
-  - a timer's result is spoken even while Nyx listens;
-  - the Bluetooth "yeniden söyle" warning is logged as a rule command that ran;
-  - Nyxfall's Start menu shortcuts may point at shell launchers (MSYS2, ssh, git); the approval shows the shortcut name, not its target.
 - [ ] **Live tests of the island smoothness and top wake strip** (never run): clicking maximised browser tabs under the 240 × 10 DIP top wake zone passes straight through without opening the panel; resting the pointer in the wake zone still leans and opens the panel (longer dwell over maximised tabs); wheel, middle click and file drag onto the closed notch still work; 0 % CPU while the island rests idle.
 - [ ] **Live tests of the island extras** (never run): wheel and middle click on the closed island; the activity pill with a timer, an Explorer copy and a browser download; microphone/camera dots; a Bluetooth headset's battery on connect; the model list's RAM/VRAM and "Boşalt"; the weather scene.
 - [ ] **Live tests of the media band** (never run): a real LRCLIB answer for a Spotify song, word highlighting, the local translation, picking among two players, switching the output device (it goes through the undocumented `IPolicyConfig`).

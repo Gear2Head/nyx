@@ -93,10 +93,12 @@ fn remove(settings: &mut Map<String, Value>, own: Option<Value>) {
             emptied.push(event.clone());
         }
     }
+    // Hooks the user left empty are no sign of Nyx.
+    let held = !emptied.is_empty();
     for event in emptied {
         events.remove(&event);
     }
-    if events.is_empty() {
+    if held && events.is_empty() {
         settings.remove("hooks");
     }
 }
@@ -476,6 +478,17 @@ mod tests {
 
     fn json_of(path: &Path) -> Value {
         serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn hooks_the_user_left_empty_are_not_nyx() {
+        let path = file("empty", Some(r#"{"hooks":{}}"#));
+        assert!(!connected(&path));
+        assert!(plan_disconnect(&path).unwrap().diff.is_empty());
+        connect(&path, r"C:\nyx.exe").unwrap();
+        assert!(connected(&path));
+        disconnect(&path).unwrap();
+        assert!(!connected(&path));
     }
 
     #[test]

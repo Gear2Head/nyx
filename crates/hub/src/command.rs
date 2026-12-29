@@ -166,6 +166,11 @@ pub fn action(m: &Match) -> Result<Action, &'static str> {
         Some(Slot::Text(text)) => Some(text.as_str()),
         _ => None,
     };
+    // "Işığı yüzde 30 kıs" says how much; "ışığı kıs" does not.
+    let step = |usual: i32| match m.slots.get("level") {
+        Some(Slot::Level(by)) => i32::from((*by).min(100)),
+        _ => usual,
+    };
     let search = |site| {
         query(text().ok_or(UNCLEAR)?)
             .map(|q| Action::Search(site, q))
@@ -182,10 +187,10 @@ pub fn action(m: &Match) -> Result<Action, &'static str> {
             Some(Slot::Level(level)) => Action::Brightness((*level).min(100)),
             _ => return Err(UNCLEAR),
         },
-        "light.up" => Action::LightStep(BRIGHTNESS_STEP),
-        "light.down" => Action::LightStep(-BRIGHTNESS_STEP),
-        "screen.up" => Action::Screen(BRIGHTNESS_STEP),
-        "screen.down" => Action::Screen(-BRIGHTNESS_STEP),
+        "light.up" => Action::LightStep(step(BRIGHTNESS_STEP)),
+        "light.down" => Action::LightStep(-step(BRIGHTNESS_STEP)),
+        "screen.up" => Action::Screen(step(BRIGHTNESS_STEP)),
+        "screen.down" => Action::Screen(-step(BRIGHTNESS_STEP)),
         "screen.brightness" => match m.slots.get("level") {
             Some(Slot::Level(level)) => Action::SetScreen((*level).min(100)),
             _ => return Err(UNCLEAR),
@@ -204,8 +209,8 @@ pub fn action(m: &Match) -> Result<Action, &'static str> {
         "media.pause" => Action::Media(Media::Pause),
         "media.next" => Action::Media(Media::Next),
         "media.prev" => Action::Media(Media::Previous),
-        "volume.up" => Action::Volume(VOLUME_STEP),
-        "volume.down" => Action::Volume(-VOLUME_STEP),
+        "volume.up" => Action::Volume(step(VOLUME_STEP)),
+        "volume.down" => Action::Volume(-step(VOLUME_STEP)),
         "volume.set" => match m.slots.get("level") {
             Some(Slot::Level(level)) => Action::SetVolume((*level).min(100)),
             _ => return Err(UNCLEAR),
@@ -968,6 +973,8 @@ mod tests {
             Ok(Action::Radio(Wireless::Wifi, false))
         );
         assert_eq!(heard("ışıkları kıs"), Ok(Action::LightStep(-20)));
+        assert_eq!(heard("ışıkları yüzde 35 kıs"), Ok(Action::LightStep(-35)));
+        assert_eq!(heard("sesi yüzde 5 artır"), Ok(Action::Volume(5)));
         assert_eq!(
             action(&matched("screen.brightness", &[])),
             Err("Bunu anlayamadım.")

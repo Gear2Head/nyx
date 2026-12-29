@@ -183,9 +183,6 @@ fn misheard_sentences_map_to_the_right_device() {
         "caz isimli çalman gerekmiyor.",
         "kızı çağır",
         // a step up or down is not a level to set
-        "sesi yüzde on artır",
-        "sesi yüzde 10 düşür",
-        "sesi 20 artır",
         "sesi yüzde 20 çıkar",
         // words said while she listened by mistake
         "rafın üstünde ayrı bir kutuda saklayalım",
@@ -196,6 +193,44 @@ fn misheard_sentences_map_to_the_right_device() {
     ] {
         assert_eq!(intent(s), None, "{s:?}");
     }
+}
+
+#[test]
+fn an_amount_is_a_step_and_a_target_is_a_level() {
+    for (s, want, level) in [
+        ("sesi yüzde on artır", "volume.up", 10),
+        ("sesi yüzde 10 düşür", "volume.down", 10),
+        ("sesi 20 artır", "volume.up", 20),
+        ("Işığı yüzde 20 kıs.", "light.down", 20),
+        ("parlaklığı yüzde 20 düşür", "light.down", 20),
+        ("ışığı yirmi beş artır", "light.up", 25),
+        ("ekran parlaklığını %30 azalt", "screen.down", 30),
+        ("ekran parlaklığını 30 artırır mısın", "screen.up", 30),
+        ("parlaklığı yüzde 20'ye düşür", "light.brightness", 20),
+        ("parlaklığı yirmiye düşür", "light.brightness", 20),
+        (
+            "parlaklığı yüzde 20 seviyesine düşür",
+            "light.brightness",
+            20,
+        ),
+        ("ışığı 30 yap", "light.brightness", 30),
+    ] {
+        let m = t().match_text(s).expect(s);
+        assert_eq!(m.intent, want, "{s:?}");
+        assert_eq!(m.slots["level"], Slot::Level(level), "{s:?}");
+    }
+    for s in [
+        "ışığı 20 artırma",
+        "klimayı 2 artır",
+        "ışığı 20 30 artır",
+        "fiyatı yüzde 20 düşür",
+    ] {
+        assert_eq!(intent(s), None, "{s:?}");
+    }
+    assert_eq!(
+        intent("youtube'da sesi 20 artır ara").as_deref(),
+        Some("youtube.search")
+    );
 }
 
 #[test]
@@ -441,6 +476,9 @@ fn every_table_phrase_matches_its_own_intent() {
                 _ => "lofi",
             };
             let text = p
+                // A bare number before these is an amount, not a level.
+                .replace("{level} düşür", "50'ye düşür")
+                .replace("{level} artır", "50'ye artır")
                 .replace("{color}", "mavi")
                 .replace("{level}", "50")
                 .replace("{query}", q);
