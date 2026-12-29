@@ -1247,6 +1247,16 @@ pub fn looks_secret(text: &str) -> bool {
     if text.contains("-----BEGIN") {
         return true;
     }
+    // A link with a password in it: "scheme://user:password@host".
+    if text.split_whitespace().any(|word| {
+        word.split_once("://")
+            .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(rest))
+            .and_then(|host| host.rsplit_once('@'))
+            .and_then(|(user, _)| user.split_once(':'))
+            .is_some_and(|(_, password)| !password.is_empty())
+    }) {
+        return true;
+    }
     /// How many words before its keyword a value is looked for.
     const VALUE_BACK: usize = 4;
     let folded = lower(text);
@@ -2198,6 +2208,24 @@ mod tests {
             assert_eq!(m.recall("konu7", 5).unwrap().len(), 1, "{way}");
             drop(m);
             let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_link_with_a_password_is_a_secret() {
+        for text in [
+            "postgres://ali:pamuk@db.ev/liste",
+            "sunucum (ftp://ali:pamuk@10.0.0.2)",
+        ] {
+            assert!(looks_secret(text), "{text}");
+        }
+        for text in [
+            "https://site.com:8080/yol",
+            "https://site.com/@ali:1",
+            "ssh://git@site.com/depo",
+            "ali@site.com",
+        ] {
+            assert!(!looks_secret(text), "{text}");
         }
     }
 

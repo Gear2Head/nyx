@@ -412,6 +412,11 @@ fn sound(chime: Chime) {
     }
 }
 
+/// The focus timer's work or break is over.
+pub(crate) fn rang() {
+    sound(Chime::Bell);
+}
+
 /// Whether Nyx can say hello now: never for reduced motion, nor where it would not be seen or
 /// cover what the user looks at.
 pub fn can_greet() -> bool {

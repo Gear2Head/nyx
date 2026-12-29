@@ -2137,6 +2137,7 @@ pub(crate) fn errands(text: &str) -> bool {
         || ledger::asked(text)
         || crate::marks::asked(text)
         || crate::breaks::asked(text)
+        || crate::focus::asked(text)
         || crate::lychnos::wanted(text).is_some()
         || crate::meeting::wish(text).is_some()
         || why::asked(text)
@@ -2178,6 +2179,7 @@ fn errand(text: &str) -> bool {
     let Some(answer) = crate::twins::heard(text)
         .or_else(|| crate::saves::heard(text))
         .or_else(|| crate::breaks::heard(text))
+        .or_else(|| crate::focus::heard(text))
         .or_else(|| ledger::heard(text))
         .or_else(|| crate::meeting::heard(text))
     else {
@@ -4636,6 +4638,7 @@ fn follow_up(text: &str) {
         || resume::ask(text).is_some_and(|ask| ask.sure())
         || crate::marks::asked(text)
         || crate::breaks::asked(text)
+        || crate::focus::asked(text)
         || crate::lychnos::wanted(text).is_some())
         && !with(|s| s.typed)
     {
