@@ -618,11 +618,11 @@ msgstr "Back up game"
 
 #: crates/light/ui/desk.slint
 msgid "İşlemci"
-msgstr "Processor"
+msgstr "CPU"
 
 #: crates/light/ui/desk.slint
 msgid "Ekran kartı"
-msgstr "Graphics card"
+msgstr "GPU"
 
 #: crates/light/ui/desk.slint
 msgid "Bellek"
@@ -1196,7 +1196,7 @@ msgstr "Sound"
 
 #: crates/light/ui/house.slint
 msgid "Bilgi yok"
-msgstr "No information"
+msgstr "Unknown"
 
 #: crates/light/ui/house.slint
 msgid "Her şey çalışıyor"
@@ -3136,7 +3136,7 @@ msgstr "Couldn't read media"
 
 #: crates/light/ui/plus.slint
 msgid "Müziği ve sesi ada okur."
-msgstr "The island reads music and volume."
+msgstr "It reads music and volume."
 
 #: crates/light/ui/plus.slint
 msgid "Yaz, yapayım."

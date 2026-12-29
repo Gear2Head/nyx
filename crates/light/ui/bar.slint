@@ -223,6 +223,8 @@ export component BarWindow inherits Window {
                     outlined: true;
                     text: example;
                     label: @tr("Örnek: {}", example);
+                    // One that the language makes too long for the window is left out, not cut.
+                    visible: self.x + self.width <= root.width - 28px;
                     clicked => { root.submit(example, false); }
                 }
             }

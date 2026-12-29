@@ -233,12 +233,12 @@ component Start {
                 }
                 ask := Ask { }
                 if Home.refused != "": Note { text: Home.refused; color: Icon.broken; }
-                HorizontalLayout {
+                tries := HorizontalLayout {
                     height: Home.turns.length > 2 && root.low ? 0px : 28px;
                     visible: self.height > 0px;
                     spacing: 16px;
                     alignment: start;
-                    for text in [@tr("Işığı mavi yap"), @tr("Bugün ne var?"), @tr("Bu şarkı ne?")]: Try { text: text; chosen => { Home.say(text); } }
+                    for text in [@tr("Işığı mavi yap"), @tr("Bugün ne var?"), @tr("Bu şarkı ne?")]: Try { text: text; visible: self.x + self.width <= tries.width; chosen => { Home.say(text); } }
                 }
                 VerticalLayout {
                     accessible-role: list;

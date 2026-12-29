@@ -24,7 +24,8 @@ The texts in the `.slint` files are Turkish and are the source. `en/LC_MESSAGES/
 | Can göstergesi | Health display | |
 | Defter, İstek defteri | Request log | |
 | Denetim günlüğü | Audit log | |
-| Ekran kartı | Graphics card | |
+| İşlemci | CPU | |
+| Ekran kartı | GPU | "Graphics card" inside a sentence. |
 | Görünüm | Look | Klasik, Gelişmiş, Oda, Gün, Konsol, Sohbet: Classic, Advanced, Room, Day, Console, Chat |
 | Hafıza | Memory | What Nyx remembers |
 | Hub | Hub | |
