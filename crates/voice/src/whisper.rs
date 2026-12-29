@@ -222,6 +222,11 @@ impl Server {
         self.running.is_some()
     }
 
+    /// Whether the server has loaded its model, so no text from it means no words.
+    pub fn ready(&self) -> bool {
+        self.running.as_ref().is_some_and(|run| run.ready)
+    }
+
     fn failed(&self) {
         self.health.failed.store(true, Ordering::Relaxed);
     }

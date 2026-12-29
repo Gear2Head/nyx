@@ -7,7 +7,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU16, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread::{self, JoinHandle},
@@ -38,13 +38,18 @@ const SOURCE: Artifact = Artifact {
     root: None,
 };
 
-/// How long without a word before the model leaves the GPU. A load takes over ten seconds, so it stays
-/// for as long as a conversation does.
-const IDLE: Duration = Duration::from_secs(10 * 60);
+/// How many minutes without a word before the model leaves the GPU, as the settings offer them. A load
+/// takes over ten seconds, so it stays for as long as a conversation does.
+const STAYS: [u16; 3] = [10, 30, 60];
+/// The one chosen.
+static IDLE: AtomicU16 = AtomicU16::new(STAYS[0]);
 
 /// How long the smaller model gets to leave the GPU, looked at every [`ROOM_WAIT`].
 const ROOM_TRIES: u32 = 10;
 const ROOM_WAIT: Duration = Duration::from_millis(200);
+
+/// The written chat's: no sentence said has it, and the chat shows by itself that the model loads.
+pub(crate) const CHAT_TICKET: u64 = u64::MAX - 2;
 
 /// What a written answer may take: it is longer than a spoken one, and nobody waits to hear it.
 const WRITTEN: Limits = Limits {
@@ -76,6 +81,8 @@ pub(crate) enum Said {
     },
     /// Only the cloud can tell; these turns may go along.
     Cloud(Turns),
+    /// The cloud is asked first, and no model was; these turns may go along.
+    First(Turns),
     Translated(String),
     /// Why there is no translation, and the model's error if it failed. The cloud gets none of it.
     Untranslated(&'static str, Option<String>),
@@ -158,6 +165,12 @@ enum Job {
         worked: bool,
     },
     Forget,
+    /// The cloud is asked the turn's text first: only the turns before it are looked up.
+    First(Box<Turn>),
+    /// Words are about to come: the model loads meanwhile.
+    Warm,
+    /// How long the model stays was changed.
+    Stay,
     /// The GPU is needed elsewhere.
     Rest,
     /// A line of a song's words into that language; the answer goes to the function given, not
@@ -237,6 +250,42 @@ pub(crate) fn ask(
     })))
 }
 
+/// The turns the cloud may see before `text`, which it is asked first: they come back with `ticket` as
+/// [`Said::First`], and no model loads. `false` as for [`ask`].
+pub(crate) fn first(text: &str, ticket: u64) -> bool {
+    put(Job::First(alone(text, false, ticket)))
+}
+
+/// Loads the model for what is about to be said; without room for it nothing happens.
+pub(crate) fn warm() {
+    put(Job::Warm);
+}
+
+/// The minutes the model stays loaded without a word, as [`STAYS`] has them: anything else is the
+/// first.
+pub(crate) fn set_stay(minutes: u16) {
+    let known = STAYS.contains(&minutes);
+    IDLE.store(if known { minutes } else { STAYS[0] }, Ordering::Relaxed);
+    if running() {
+        put(Job::Stay);
+    }
+}
+
+/// The same by its place in [`STAYS`], the settings' list; the minutes chosen.
+pub(crate) fn pick_stay(index: i32) -> u16 {
+    let at = usize::try_from(index).unwrap_or_default();
+    set_stay(STAYS.get(at).copied().unwrap_or(STAYS[0]));
+    IDLE.load(Ordering::Relaxed)
+}
+
+pub(crate) fn stay_index() -> i32 {
+    let chosen = IDLE.load(Ordering::Relaxed);
+    (0..)
+        .zip(STAYS)
+        .find(|(_, stay)| *stay == chosen)
+        .map_or(0, |(at, _)| at)
+}
+
 /// [`ask`] for a translation of `text`, which the conversation neither sees nor keeps.
 pub(crate) fn translate(text: &str, to: Language, gpu: bool, ticket: u64) -> bool {
     put(Job::Translate(alone(text, gpu, ticket), to))
@@ -286,8 +335,7 @@ pub(crate) fn chat(body: String, gpu: bool, stop: Arc<AtomicBool>, steps: Steps)
             profile: Vec::new(),
         },
         gpu,
-        // As for a lyric: the chat shows by itself that it waits.
-        ticket: u64::MAX - 1,
+        ticket: CHAT_TICKET,
         cancel: stop,
         room: Box::new(guess::room()),
         limits: WRITTEN,
@@ -492,11 +540,10 @@ fn work(jobs: &Receiver<Job>) {
     let mut talk = Talk::new(Config::default());
     let mut llm = models().map(|models| BRAIN.llm(&models));
     loop {
-        let wait = llm
-            .as_ref()
-            .ok()
-            .filter(|llm| llm.loaded())
-            .map(|llm| IDLE.saturating_sub(llm.idle()));
+        let wait = llm.as_ref().ok().filter(|llm| llm.loaded()).map(|llm| {
+            let stay = Duration::from_secs(60 * u64::from(IDLE.load(Ordering::Relaxed)));
+            stay.saturating_sub(llm.idle())
+        });
         let next = match wait {
             None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
             Some(wait) => jobs.recv_timeout(wait),
@@ -504,6 +551,9 @@ fn work(jobs: &Receiver<Job>) {
         match next {
             Ok(Job::Rest) | Err(RecvTimeoutError::Timeout) => {
                 llm.as_mut().map(Llm::stop).ok();
+            }
+            Ok(Job::Warm) => {
+                llm.as_mut().map(|llm| llm.warm(true)).ok();
             }
             Ok(job) => run(&mut talk, job, &mut |turn, body, on_text| match &mut llm {
                 Ok(llm) => stream(llm, turn, body, on_text),
@@ -521,7 +571,7 @@ fn stream(
     body: &str,
     on_text: &mut dyn FnMut(&str) -> bool,
 ) -> Result<End, VoiceError> {
-    if turn.gpu && llm.loads() {
+    if turn.gpu && (llm.loading() || llm.loads()) {
         hand(turn, Said::Loading);
     }
     for tried in 0..ROOM_TRIES {
@@ -604,8 +654,16 @@ fn run(talk: &mut Talk, job: Job, model: &mut Model) {
             worked,
         } => talk.note_command(&user, &result, worked, now),
         Job::Forget => talk.forget(),
+        Job::First(turn) => {
+            let said = if turn.cancel.load(Ordering::Acquire) {
+                Said::Cancelled
+            } else {
+                Said::First(talk.shared(now))
+            };
+            hand(&turn, said);
+        }
         // The thread's own matter.
-        Job::Rest => {}
+        Job::Rest | Job::Warm | Job::Stay => {}
         Job::Lyric(turn, to, done) => done(match translated(&turn, to, model) {
             Said::Translated(line) => Some(line),
             _ => None,
@@ -701,7 +759,7 @@ fn answer(talk: &mut Talk, turn: &Turn, now: Instant, model: &mut Model) -> Said
 /// Hands `said` to the main thread. Of an answer cancelled by then only the end arrives, as such.
 fn hand(turn: &Turn, said: Said) {
     let (ticket, cancel) = (turn.ticket, turn.cancel.clone());
-    if matches!(said, Said::Done(_) | Said::Cloud(_)) {
+    if matches!(said, Said::Done(_) | Said::Cloud(_) | Said::First(_)) {
         crate::usage::talk();
     }
     if matches!(said, Said::Done(_) | Said::Command { .. } | Said::Cloud(_)) {
@@ -799,15 +857,24 @@ pub(crate) fn stays(text: &str) -> bool {
     if self::ordered(text) {
         return nyx_talk::secret(text);
     }
+    if private(text) {
+        return true;
+    }
     let ordered = || {
         let words = nyx_intent::normalize(text);
         words
             .split_whitespace()
             .any(|word| crate::voice::ORDERS.contains(&word))
     };
-    nyx_talk::life(text)
-        || nyx_talk::states(text)
-        || !(cloud::asks(text) || nyx_talk::worldly(text) || ordered() || guess::possible(text))
+    !(cloud::asks(text) || nyx_talk::worldly(text) || ordered() || guess::possible(text))
+}
+
+/// The part of [`stays`] that is private; the rest only asks for nothing.
+pub(crate) fn private(text: &str) -> bool {
+    if self::ordered(text) {
+        return nyx_talk::secret(text);
+    }
+    nyx_talk::life(text) || nyx_talk::states(text)
 }
 
 /// Whether `text` asks her to tell something ("bir fıkra anlat").

@@ -515,3 +515,10 @@ bugün {day:date} = today is {day}
 {day:date} gününe {n:n} gün var = {n} days until {day}
 {day:date} gününün üzerinden {n:n} gün geçti = {day} was {n} days ago
 {name} {day:date} gününe {n:n} gün var = {n} days until {name}, {day}
+
+# --- The cloud first ---
+bulut yardımı kapalı, bu bilgisayardaki modele soruyorum = cloud help is off, I'm asking the model on this computer
+bulut hesabı hazır değil, bu bilgisayardaki modele soruyorum = the cloud account isn't ready, I'm asking the model on this computer
+internet yok, bu bilgisayardaki modele soruyorum = there is no internet, I'm asking the model on this computer
+buluttan yanıt alamadım, bu bilgisayardaki modele soruyorum = I got no answer from the cloud, I'm asking the model on this computer
+bunu bilmiyorum; internet yok, o yüzden bakamıyorum = I don't know that; there is no internet, so I can't look it up

@@ -314,3 +314,36 @@ fn the_reason_of_a_failure_is_told_in_english() {
     );
     reset();
 }
+
+/// The cloud asked before the models of this computer gets no private English either, and no model
+/// makes a command of what no rule knows.
+#[test]
+fn asked_first_the_cloud_gets_no_private_english() {
+    let private = include_str!("../../../../english/testdata/private.en.txt");
+    let private = private
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'));
+    talking("Let us talk about it.");
+    first_the_cloud();
+    language::test(Language::English);
+    for (at, text) in private.enumerate() {
+        with(|s| (s.talk, s.llm) = (at % 4 > 0, true));
+        hear(text);
+        talk::tests::run_jobs();
+        end_dialog();
+        assert!(cloud::sent().is_empty(), "{text}");
+        assert!(cloud::sent_turns().is_empty(), "{text}");
+    }
+    talking("");
+    first_the_cloud();
+    language::test(Language::English);
+    with(|s| s.llm = true);
+    gate::held();
+    hear("Who wrote Hamlet?");
+    talk::tests::run_jobs();
+    assert_eq!(cloud::sent().len(), 1);
+    // It fails: the talk of this computer is next, not the model that makes commands.
+    helped(with(|s| s.ticket), Ok(None));
+    assert!(!gate::held().contains(&"small model".to_owned()));
+    reset();
+}

@@ -4,7 +4,7 @@ use std::thread;
 use std::time::Duration;
 
 use windows::Foundation::{AsyncStatus, IAsyncOperation};
-use windows::Media::SpeechSynthesis::SpeechSynthesizer;
+use windows::Media::SpeechSynthesis::{SpeechSynthesizer, VoiceInformation};
 use windows::Storage::Streams::DataReader;
 use windows::core::{HSTRING, RuntimeType};
 
@@ -45,6 +45,19 @@ fn wait<T: RuntimeType + 'static>(
     }
 }
 
+/// Whether Windows has a voice for `language`; a look that fails is no missing voice.
+pub fn has(language: Language) -> bool {
+    !matches!(voice_of(language), Ok(None))
+}
+
+fn voice_of(language: Language) -> windows::core::Result<Option<VoiceInformation>> {
+    Ok(SpeechSynthesizer::AllVoices()?.into_iter().find(|voice| {
+        voice
+            .Language()
+            .is_ok_and(|l| Language::from_tag(&l.to_string_lossy()) == Some(language))
+    }))
+}
+
 fn run(
     text: &str,
     language: Language,
@@ -53,12 +66,7 @@ fn run(
     stopped: &dyn Fn() -> bool,
 ) -> windows::core::Result<(Vec<i16>, u32)> {
     let synth = SpeechSynthesizer::new()?;
-    let native = SpeechSynthesizer::AllVoices()?.into_iter().find(|voice| {
-        voice
-            .Language()
-            .is_ok_and(|l| Language::from_tag(&l.to_string_lossy()) == Some(language))
-    });
-    if let Some(voice) = native {
+    if let Some(voice) = voice_of(language)? {
         synth.SetVoice(&voice)?;
     }
     let options = synth.Options()?;

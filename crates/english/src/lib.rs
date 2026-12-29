@@ -479,14 +479,12 @@ fn composed(part: &[Token], depth: usize) -> Option<Reading> {
         if let Some(event) = event(&part[..at])
             && let Some(r) = order_or_word(&part[at..], depth)
         {
-            let turkish = format!("{event} {}", r.turkish);
-            return wrap(r, turkish);
+            return happens(&event, r, part.len() - at);
         }
         if let Some(event) = event(&part[at..])
             && let Some(r) = order_or_word(&part[..at], depth)
         {
-            let turkish = format!("{event} {}", r.turkish);
-            return wrap(r, turkish);
+            return happens(&event, r, at);
         }
     }
     // "In 10 minutes turn off the lights", "turn off the lights at 10 pm"
@@ -571,6 +569,9 @@ fn order_or_word(part: &[Token], depth: usize) -> Option<Reading> {
     whole(part, false, depth + 1).filter(|r| r.held.is_none())
 }
 
+/// Something that Nyx cannot see happen.
+const UNSEEN: &str = "o iş olunca";
+
 /// "When Discord closes" as "Discord kapanınca"; one that Nyx cannot see is "o olunca", which she
 /// refuses with the reason instead of running the order at once.
 fn event(part: &[Token]) -> Option<String> {
@@ -649,8 +650,20 @@ fn event(part: &[Token]) -> Option<String> {
         }
     }
     // "If you can" and the like are only polite, and "after" may be a title's.
-    (*lead != "after" && line.contains(' ') && !line.starts_with("you "))
-        .then(|| "o iş olunca".to_owned())
+    (*lead != "after" && line.contains(' ') && !line.starts_with("you ")).then(|| UNSEEN.to_owned())
+}
+
+/// The order `r` of so many `words` once `event` happens. What the event was is lost when nothing
+/// knows it, so nothing after this can judge the sentence: it holds words of the user's own. "When
+/// was the last time" is no order to tell the time.
+fn happens(event: &str, r: Reading, words: usize) -> Option<Reading> {
+    let unseen = event == UNSEEN;
+    (!unseen || words > 1).then(|| Reading {
+        turkish: format!("{event} {}", r.turkish),
+        held: None,
+        repaired: r.repaired,
+        free: r.free || unseen,
+    })
 }
 
 fn app(name: &str) -> Option<String> {

@@ -231,6 +231,10 @@ export global Island {
 
     in property <bool> agents-shown;
     in property <bool> has-quota;
+    in property <string> quota-state;
+    in property <string> quota-line;
+    in property <bool> can-connect;
+    callback open-agents();
     in property <[QuotaRow]> quotas;
     in property <[AgentSessionRow]> agent-sessions;
     in property <int> extra-agent-sessions;
@@ -1368,12 +1372,12 @@ component Panel {
         accessible-label: (Island.agents-shown ? "Ajanları gizle: " : "Kota ve ajan oturumları: ") + Island.agents-summary;
         accessible-action-default => { Island.toggle-agents(); }
         HorizontalLayout {
-            x: 6px;
+            x: 4px;
             y: 0px;
-            width: parent.width - 12px;
+            width: parent.width - 8px;
             height: parent.height;
             alignment: center;
-            spacing: 5px;
+            spacing: 4px;
             VerticalLayout {
                 alignment: center;
                 Rectangle {
@@ -1387,7 +1391,8 @@ component Panel {
                 text: Island.agents-summary;
                 color: Island.agents-dot-tone < 0 && Island.agents-summary == "Kota —" ? #A1A1AA : Ink.text;
                 font-family: Ink.mono;
-                font-size: 10px;
+                // Room for "%100 kaldı · 3 ajan".
+                font-size: 9px;
                 font-weight: 500;
                 vertical-alignment: center;
                 overflow: elide;
@@ -1511,6 +1516,10 @@ component Panel {
         x: 20px;
         y: 132px;
         has-quota: Island.has-quota;
+        quota-state: Island.quota-state;
+        quota-line: Island.quota-line;
+        can-connect: Island.can-connect;
+        open-agents => { Island.open-agents(); }
         quotas: Island.quotas;
         sessions: Island.agent-sessions;
         extra-sessions: Island.extra-agent-sessions;

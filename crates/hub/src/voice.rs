@@ -96,7 +96,7 @@ const ORDER_WORDS: usize = 8;
 const MAY_LEAVE: &str = "Bu özel görünüyor. Buluta göndereyim mi?";
 pub(crate) const NEEDS_NAME: &str = "Bunun için önce adımı söyle.";
 /// Said while the model that talks loads.
-const WAKING: &str = "Sohbet modelim açılıyor, birkaç saniye bekle.";
+pub(crate) const WAKING: &str = "Sohbet modelim açılıyor, birkaç saniye bekle.";
 const NO_MODEL: &str = "Yapay zekâ yok; serbest cümleler için Modelleri indir.";
 const NO_LANGUAGE: &str = "O dile çeviremiyorum; İngilizce, Almanca, Fransızca, İspanyolca, \
 İtalyanca ve Türkçe var.";
@@ -110,6 +110,15 @@ const LOOKING: &str = "Bir bakayım.";
 const MAX_CUT: usize = 8;
 const CLOUD_OFF: &str = "Bunu bilmiyorum; bulut yardımı kapalı, o yüzden bakamıyorum.";
 const CLOUD_OUT: &str = "Bunu bilmiyorum; bulut hesabı bağlı değil, o yüzden bakamıyorum.";
+/// Why the cloud does not take a sentence it was to have first; what happens instead follows.
+const NO_CLOUD: &str = "Bulut yardımı kapalı";
+const NO_ACCOUNT: &str = "Bulut hesabı hazır değil";
+const OFFLINE: &str = "İnternet yok";
+const NO_ANSWER: &str = "Buluttan yanıt alamadım";
+/// How long the model of this computer waits before it loads for what is being said: the voice, which
+/// loads for the same sentence, gets its room on the GPU first, as it always did.
+const WARM_AFTER: Duration = Duration::from_millis(1500);
+const CLOUD_OFFLINE: &str = "Bunu bilmiyorum; internet yok, o yüzden bakamıyorum.";
 const CLOUD_FAILED: &str = "Buna bakmaya çalıştım ama bir yanıt alamadım.";
 /// How long a dictation waits for more to be said before it stops listening.
 const DICTATION_WAIT: Duration = Duration::from_secs(8);
@@ -342,6 +351,14 @@ struct Speech {
     guess: Option<(u64, String, String)>,
     /// The cloud help the user chose in the settings.
     cloud: cloud::Provider,
+    /// It is asked before any model of this computer, for what may leave.
+    direct: bool,
+    /// The sentence it was asked first, and whether the small model takes that if it fails.
+    first: Option<(u64, bool)>,
+    /// The sentence it could not take, which does not go to it again.
+    homed: Option<u64>,
+    /// She said why the cloud cannot; not said again until it could.
+    cloudless: bool,
     /// The user's site names, read with the other choices at the start.
     sites: Option<BTreeMap<String, String>>,
     /// The newest sentences whose answer the user cut, at most [`MAX_CUT`].
@@ -431,6 +448,7 @@ thread_local! {
     static HELD: Timer = Timer::default();
     static GPU_LATER: Timer = Timer::default();
     static RENEW: Timer = Timer::default();
+    static WARM: Timer = Timer::default();
 }
 
 fn with<R>(f: impl FnOnce(&mut Speech) -> R) -> R {
@@ -443,6 +461,8 @@ pub fn start(prefs: PathBuf) {
         voice: on,
         sites,
         cloud: provider,
+        cloud_first,
+        talk_stay,
         command_log,
         requests,
         memory,
@@ -459,6 +479,7 @@ pub fn start(prefs: PathBuf) {
         ..
     } = HubPrefs::load(&prefs);
     nyx_voice::cancel_echo(echo);
+    talk::set_stay(talk_stay);
     welcome::set_due(!welcomed && unread.is_none());
     song::start(song, song_told);
     more::start(follow_up);
@@ -475,6 +496,7 @@ pub fn start(prefs: PathBuf) {
         s.sites = Some(sites);
         s.echo_free = echo;
         s.cloud = provider;
+        s.direct = cloud_first;
         s.talk = talk;
         s.brain = talk::present();
     });
@@ -543,6 +565,28 @@ pub fn set_cloud(index: i32) {
     });
     with(|s| s.save_error = error);
     crate::shell::voice_changed();
+}
+
+/// Whether the cloud is asked before the models of this computer.
+pub fn cloud_first() -> bool {
+    with(|s| s.direct)
+}
+
+/// Turns that on or off and keeps the choice.
+pub fn set_cloud_first(on: bool) {
+    with(|s| s.direct = on);
+    kept(island::write(|prefs| prefs.cloud_first = on));
+}
+
+/// The cloud that is asked first, whether or not it can answer now.
+pub(crate) fn first_cloud() -> Option<cloud::Provider> {
+    with(|s| (s.direct && s.cloud != cloud::Provider::Off).then_some(s.cloud))
+}
+
+/// How long the model that talks stays loaded, by its place in the settings' list.
+pub fn set_talk_stay(index: i32) {
+    let minutes = talk::pick_stay(index);
+    kept(island::write(|prefs| prefs.talk_stay = minutes));
 }
 
 pub fn enabled() -> bool {
@@ -1088,7 +1132,13 @@ fn adopt(generation: u64, voice: Voice) {
         s.engine = Engine::Running;
     });
     gpu(!island::covered_now());
+    crate::meeting::resume();
     crate::shell::voice_changed();
+}
+
+/// Has the engine write a meeting down and send it to `notes`, or end that; `false` without one.
+pub(crate) fn meeting(notes: Option<std::sync::mpsc::Sender<nyx_voice::Meeting>>) -> bool {
+    with(|s| s.voice.as_ref().map(|voice| voice.meeting(notes)).is_some())
 }
 
 /// Gives whisper the user's names for the listen that began, or none when what it hears is or may
@@ -1259,6 +1309,9 @@ fn heard(generation: u64, event: Event) {
                     crate::speech::stop();
                     crate::speech::warm();
                     gpu(!island::covered_now());
+                    if !hers {
+                        warm();
+                    }
                     // A question no voice said has just been written: it stays to be read.
                     let question = with(|s| {
                         let asked = s.dialog.as_ref().is_some_and(|d| !d.chat);
@@ -1922,11 +1975,22 @@ fn puzzle(text: &str, woke: bool) {
     }
     let ticket = with(|s| {
         s.ticket += 1;
-        s.guess = Some((s.ticket, why, text.to_owned()));
+        s.guess = Some((s.ticket, why.clone(), text.to_owned()));
         s.way = Way::Talk;
         s.ticket
     });
-    talk_about(text, ticket);
+    if !goes_first(text) {
+        return talk_about(text, ticket);
+    }
+    // The small model only makes commands, so it is not asked when the cloud cannot be.
+    if let Some(reason) = no_cloud() {
+        return at_home(ticket, text, &why, false, reason);
+    }
+    with(|s| s.first = Some((ticket, false)));
+    show(NyxState::Thinking, "Düşünüyorum…", false);
+    if !talk::first(text, ticket) {
+        at_home(ticket, text, &why, false, NO_ANSWER);
+    }
 }
 
 /// [`respond`], also for what was heard after her answer in a talk (`chat`), with no wake word.
@@ -2123,6 +2187,7 @@ pub(crate) fn errands(text: &str) -> bool {
         || crate::marks::asked(text)
         || crate::breaks::asked(text)
         || crate::lychnos::wanted(text).is_some()
+        || crate::meeting::wish(text).is_some()
         || why::asked(text)
 }
 
@@ -2163,6 +2228,7 @@ fn errand(text: &str) -> bool {
         .or_else(|| crate::saves::heard(text))
         .or_else(|| crate::breaks::heard(text))
         .or_else(|| ledger::heard(text))
+        .or_else(|| crate::meeting::heard(text))
     else {
         return false;
     };
@@ -2518,12 +2584,27 @@ fn try_models(text: &str, why: String, way: Way, delayed: bool, refused: bool, n
         s.way = if tool { Way::Models } else { way };
         s.ticket
     });
+    let small = with(|s| s.llm) && !delayed && !tool && (!talks || guess::possible(text));
+    // A timed sentence never goes there.
+    if !tool && !delayed && goes_first(text) {
+        if let Some(reason) = no_cloud() {
+            return at_home(ticket, text, &why, small, reason);
+        }
+        with(|s| s.first = Some((ticket, small)));
+        show(NyxState::Thinking, "Düşünüyorum…", false);
+        let asked = if talks {
+            talk::first(text, ticket)
+        } else {
+            ask_cloud(text, sites(), ticket, true)
+        };
+        if !asked {
+            at_home(ticket, text, &why, small, NO_ANSWER);
+        }
+        return;
+    }
     let gpu = !island::covered_now() && !game_playing();
-    let local = with(|s| s.llm)
-        && !(cloud_on() && cloud::complex(text) && !cloud::held_back(text))
-        && !delayed
-        && !tool
-        && (!talks || guess::possible(text));
+    let stays = with(|s| s.direct) && talk::stays(text);
+    let local = small && !(cloud_on() && cloud::complex(text) && !cloud::held_back(text) && !stays);
     if talks && !local {
         return talk_about(text, ticket);
     }
@@ -2539,6 +2620,97 @@ fn try_models(text: &str, why: String, way: Way, delayed: bool, refused: bool, n
     } else {
         missed(text, unsent(text, &why));
     }
+}
+
+/// Whether the cloud gets `text` before any model of this computer: the user chose so, and nothing
+/// in it has to stay here. What was maybe said to somebody else in the room never goes.
+fn goes_first(text: &str) -> bool {
+    with(|s| s.direct && s.window != Some(false))
+        && !talk::stays(text)
+        && !nyx_talk::secret(text)
+        && !cloud::held_back(text)
+}
+
+/// Why the cloud cannot be asked now, if it cannot.
+pub(crate) fn no_cloud() -> Option<&'static str> {
+    #[cfg(not(test))]
+    let offline = crate::system::online() == Some(false);
+    #[cfg(test)]
+    let offline = tests::GONE.get();
+    if with(|s| s.cloud) == cloud::Provider::Off {
+        Some(NO_CLOUD)
+    } else if !cloud_on() {
+        Some(NO_ACCOUNT)
+    } else {
+        offline.then_some(OFFLINE)
+    }
+}
+
+/// The cloud was to take the sentence of `ticket` first and cannot, for this `reason`: that is shown,
+/// and said the first time, and a model of this computer takes it, the `small` one if it may be a
+/// command.
+fn at_home(ticket: u64, text: &str, why: &str, small: bool, reason: &str) {
+    let (talks, told) = with(|s| {
+        s.first = None;
+        s.homed = Some(ticket);
+        s.looking = None;
+        s.guess = Some((ticket, why.to_owned(), text.to_owned()));
+        (s.way == Way::Talk, s.cloudless)
+    });
+    // Talk that woke her by mistake gets no word, see [`missed`].
+    let meant = talks || !why.is_empty() || cloud::asks(text);
+    let gpu = !island::covered_now() && !game_playing();
+    if small && guess::ask(text, sites(), gpu, ticket) {
+        show(NyxState::Thinking, "Düşünüyorum…", false);
+    } else if talks {
+        talk_about(text, ticket);
+    } else {
+        with(|s| s.guess = None);
+        let line = format!("{reason}; bu bilgisayarda da yanıtlayacak model yok.");
+        return missed(text, if meant { &line } else { why });
+    }
+    // It may have failed at once, which shows already.
+    let waits = |s: &mut Speech| s.guess.as_ref().is_some_and(|(asked, ..)| *asked == ticket);
+    if meant && with(waits) {
+        let line = format!("{reason}, bu bilgisayardaki modele soruyorum.");
+        put(NyxState::Thinking, &line, false);
+        // What the talk leaves to the cloud gets a line of its own in a moment, see [`look_up`].
+        if !told && !(talks && nyx_talk::worldly(text)) {
+            with(|s| s.cloudless = true);
+            crate::speech::add(&line);
+        }
+    }
+}
+
+/// Words are about to be said or typed: the model that will answer them loads meanwhile, unless the
+/// GPU is needed elsewhere or the cloud is asked first.
+pub(crate) fn warm() {
+    let wanted = || {
+        let free = !island::covered_now() && !game_playing() && !crate::screen::running();
+        free && !(with(|s| s.direct) && no_cloud().is_none())
+    };
+    if !wanted() {
+        return;
+    }
+    WARM.with(|timer| {
+        timer.start(TimerMode::SingleShot, WARM_AFTER, move || {
+            if !wanted() {
+                return;
+            }
+            if talks() {
+                talk::warm();
+            } else if with(|s| s.llm) {
+                guess::warm();
+            }
+        });
+    });
+}
+
+/// The models of this computer leave the GPU to a game, a full screen or a task on the screen.
+pub(crate) fn rest_models() {
+    WARM.with(Timer::stop);
+    talk::rest();
+    guess::rest();
 }
 
 /// Who takes `text`, which no rule knows; see [`respond`] for an empty `why`. While the talk is off
@@ -2594,6 +2766,9 @@ pub(crate) fn talked(ticket: u64, said: Said) {
     if welcome::talked(ticket, &said) {
         return;
     }
+    if ticket == talk::CHAT_TICKET {
+        return crate::chat::waking();
+    }
     if matches!(said, Said::Loading | Said::Sentence(_)) {
         let waits = |s: &mut Speech| s.guess.as_ref().is_some_and(|(asked, ..)| *asked == ticket);
         if !with(|s| s.ticket == ticket && waits(s)) {
@@ -2619,7 +2794,7 @@ pub(crate) fn talked(ticket: u64, said: Said) {
     let so_far = with(|s| std::mem::take(&mut s.saying));
     if !matches!(
         said,
-        Said::NotReady(_) | Said::Failed(_) | Said::Cancelled | Said::Cloud(_)
+        Said::NotReady(_) | Said::Failed(_) | Said::Cancelled | Said::Cloud(_) | Said::First(_)
     ) {
         with(|s| s.unready = false);
     }
@@ -2675,7 +2850,15 @@ pub(crate) fn talked(ticket: u64, said: Said) {
             });
             act(action, "Tamam.".to_owned());
         }
-        Said::Cloud(turns) => look_up(ticket, &text, &why, turns),
+        Said::Cloud(turns) => {
+            if look_up(ticket, &text, &why, turns) {
+                crate::speech::say(LOOKING);
+            }
+        }
+        // Each sentence goes this way, so that is not said every time.
+        Said::First(turns) => {
+            look_up(ticket, &text, &why, turns);
+        }
         // Shown and spoken, never kept: the sentence may have been private.
         Said::Translated(line) => {
             log_talk(&text, Tier::Qwen);
@@ -2761,11 +2944,12 @@ fn cannot_talk(ticket: u64, text: &str, why: &str, line: &str) {
 }
 
 /// A question of a talk only the cloud can answer: asks the one the user chose, with the `turns` it
-/// may see, or says that nobody can.
-fn look_up(ticket: u64, text: &str, why: &str, turns: cloud::Turns) {
+/// may see, or says that nobody can; whether it was asked.
+fn look_up(ticket: u64, text: &str, why: &str, turns: cloud::Turns) -> bool {
     // Whoever asked it in the room: neither kept nor logged.
     if with(|s| s.window == Some(false)) {
-        return show(NyxState::Error, NEEDS_NAME, true);
+        show(NyxState::Error, NEEDS_NAME, true);
+        return false;
     }
     let line = if talk::stays(text) {
         nyx_talk::UNKNOWN
@@ -2775,6 +2959,13 @@ fn look_up(ticket: u64, text: &str, why: &str, turns: cloud::Turns) {
         CLOUD_OFF
     } else if !cloud_on() {
         CLOUD_OUT
+    } else if with(|s| s.homed == Some(ticket)) {
+        // Asked before the model of this computer, which never guesses at a fact.
+        if no_cloud() == Some(OFFLINE) {
+            CLOUD_OFFLINE
+        } else {
+            CLOUD_FAILED
+        }
     } else {
         keep_meant(text, why);
         with(|s| {
@@ -2782,15 +2973,16 @@ fn look_up(ticket: u64, text: &str, why: &str, turns: cloud::Turns) {
             s.looking = Some(ticket);
         });
         show(NyxState::Thinking, LOOKING, false);
-        crate::speech::say(LOOKING);
-        if !cloud::ask_in_talk(with(|s| s.cloud), text, sites(), ticket, turns) {
+        let asked = cloud::ask_in_talk(with(|s| s.cloud), text, sites(), ticket, turns);
+        if !asked {
             helped(ticket, Err("başlatılamadı".into()));
         }
-        return;
+        return asked;
     };
     keep_meant(text, why);
     missed(text, line);
     listen_on(text, line);
+    false
 }
 
 /// Shows and speaks `line`, the answer to `text`, which did not come from the model that talks; that
@@ -3646,8 +3838,10 @@ fn cloud_on() -> bool {
 fn ask_cloud(text: &str, aliases: BTreeMap<String, String>, ticket: u64, may_ask: bool) -> bool {
     // Before the model is there, a sentence that tells nothing of anybody goes as it always did.
     let decides = talks() || talk::ordered(text) || nyx_talk::life(text);
-    let stays = with(|s| s.talk) && decides && talk::stays(text);
-    !stays && send_cloud(text, aliases, ticket, may_ask)
+    let stays = with(|s| s.direct || s.talk && decides) && talk::stays(text);
+    // Asked first, it could not take it.
+    let failed = with(|s| s.homed == Some(ticket));
+    !stays && !failed && send_cloud(text, aliases, ticket, may_ask)
 }
 
 /// What to say when the cloud would have got `text` but for a password or a key in it.
@@ -3679,7 +3873,11 @@ fn unsent<'a>(text: &str, why: &'a str) -> &'a str {
 fn may_leave(text: &str, why: &str) -> bool {
     let private = talk::ordered(text) && nyx_talk::secret(text)
         || crate::mcp::named(text) && talk::stays(text);
-    if !private || !cloud_on() || cloud::held_back(text) || with(|s| !s.talk || s.window.is_some())
+    if !private
+        || !cloud_on()
+        || cloud::held_back(text)
+        || !guarded()
+        || with(|s| s.window.is_some())
     {
         return false;
     }
@@ -3693,6 +3891,12 @@ fn may_leave(text: &str, why: &str) -> bool {
     };
     with(|s| s.leave = s.dialog.is_some().then_some(why));
     true
+}
+
+/// Whether what is private is asked about before it leaves: only without the talk, and with no cloud
+/// asked first, does it go as it always did.
+fn guarded() -> bool {
+    with(|s| s.talk || s.direct)
 }
 
 /// The user said yes to [`may_leave`]: that one sentence goes, without the memory's notes, and the
@@ -3819,6 +4023,20 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
         cloud::Provider::Claude => Tier::Claude,
         cloud::Provider::Off => Tier::None,
     };
+    let first = with(|s| s.first.take_if(|(asked, _)| *asked == ticket));
+    match (&result, first) {
+        (Ok(Some(_)), _) => with(|s| s.cloudless = false),
+        // It was asked first, so there is still somebody to ask.
+        (result, Some((_, small))) => {
+            if let Err(error) = result {
+                with(|s| s.note = format!("Bulut: {error}").chars().take(MAX_NOTE).collect());
+                crate::shell::voice_changed();
+            }
+            end_dialog();
+            return at_home(ticket, &text, &why, small, NO_ANSWER);
+        }
+        _ => {}
+    }
     // Only a question, or a task that may ask one, keeps a dialog open; any other answer ends it.
     if !matches!(result, Ok(Some(cloud::Help::Ask(_) | cloud::Help::Plan))) {
         end_dialog();
@@ -3887,7 +4105,7 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
         Ok(Some(cloud::Help::Plan)) => {
             keep_meant(&text, &why);
             // The answer to a question about a private order would not leave, see [`follow_up`].
-            let home = with(|s| s.talk) && nyx_talk::secret(&text);
+            let home = guarded() && nyx_talk::secret(&text);
             let may_ask = with(|s| {
                 s.guess = Some((ticket, why.clone(), text.clone()));
                 !home && s.dialog.as_ref().is_none_or(|d| d.asked < MAX_QUESTIONS)
@@ -4704,7 +4922,7 @@ fn answer_cloud(text: &str) {
         s.ticket
     });
     // The request went there before the question, so only what the answer adds can keep it here.
-    let home = with(|s| s.talk) && nyx_talk::secret(&said);
+    let home = guarded() && nyx_talk::secret(&said);
     // The last allowed round may not ask again.
     if !home && send_cloud(&said, sites(), ticket, asked < MAX_QUESTIONS) {
         show(NyxState::Thinking, "Düşünüyorum…", false);
@@ -5177,7 +5395,7 @@ fn gpu(free: bool) {
     let want = free && !game_playing();
     crate::speech::gpu(want);
     if !want {
-        talk::rest();
+        rest_models();
     }
     GPU_LATER.with(Timer::stop);
     let wait = with(|s| {
@@ -5360,6 +5578,8 @@ pub(crate) mod tests {
     thread_local! {
         /// What the island was given.
         pub(super) static SHOWN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        /// The internet is gone.
+        pub(crate) static GONE: Cell<bool> = const { Cell::new(false) };
         /// There is an engine that takes every listen of a dictation.
         pub(crate) static HEARS: Cell<bool> = const { Cell::new(false) };
     }
@@ -7809,6 +8029,174 @@ pub(crate) mod tests {
         cloud::fake();
         cloud::sent_turns();
         with(|s| s.cloud = cloud::Provider::Claude);
+    }
+
+    /// Has the cloud of [`with_cloud`] asked first.
+    pub(crate) fn first_the_cloud() {
+        with_cloud();
+        with(|s| s.direct = true);
+    }
+
+    #[test]
+    fn asked_first_the_cloud_gets_questions_and_talk_and_no_model_loads() {
+        for text in [
+            "Kara delik nasıl oluşur?",
+            "Bana bir fıkra anlat.",
+            "Fransa'nın başkenti neresi?",
+        ] {
+            talking_with(|_, _| panic!("no model of this computer is asked"));
+            first_the_cloud();
+            with(|s| s.llm = true);
+            gate::held();
+            respond(text, Trigger::Wake);
+            talk::tests::run_jobs();
+            assert_eq!(cloud::sent_turns(), [vec![]], "{text}");
+            assert_eq!(cloud::sent().len(), 1, "{text}");
+            assert!(gate::held().is_empty(), "{text}: nothing was started");
+            assert_eq!(mood(), Some(NyxState::Thinking), "{text}");
+            let answer = Ok(Some(cloud::Help::Answer("Paris.".into())));
+            helped(with(|s| s.ticket), answer);
+            assert_eq!(last_line(), "Paris.", "{text}");
+        }
+        // Without the talk or its model it goes just as directly.
+        for (on, brain) in [(false, true), (true, false)] {
+            talking("");
+            first_the_cloud();
+            with(|s| (s.talk, s.brain, s.llm) = (on, brain, true));
+            gate::held();
+            respond("Fransa'nın başkenti neresi?", Trigger::Wake);
+            assert_eq!(talk::tests::run_jobs(), 0);
+            assert_eq!(cloud::sent().len(), 1);
+            assert!(gate::held().is_empty());
+        }
+        // A command the rules know asks nobody.
+        talking("");
+        first_the_cloud();
+        respond("saat kaç", Trigger::Wake);
+        assert!(cloud::sent().is_empty() && talk::tests::run_jobs() == 0);
+        reset();
+    }
+
+    #[test]
+    fn asked_first_the_cloud_still_gets_nothing_that_stays() {
+        for text in [
+            "Annem hasta, ne yapmalıyım?",
+            "Bugün çok yoruldum.",
+            "Sevgilimle kavga ettim, sence haklı mıyım?",
+            "Maaşım 40 bin lira, yeter mi?",
+            "Şifrem kedi1234, sence güçlü mü?",
+        ] {
+            for (on, brain) in [(true, true), (false, true), (true, false)] {
+                talking("<cloud>");
+                first_the_cloud();
+                with(|s| (s.talk, s.brain, s.llm) = (on, brain, true));
+                gate::held();
+                respond(text, Trigger::Hotkey);
+                let talked = talk::tests::run_jobs() > 0;
+                let small = gate::held().contains(&"small model".to_owned());
+                assert!(talked || small, "{text}: a model of this computer has it");
+                if small {
+                    guessed(with(|s| s.ticket), Ok(None));
+                    talk::tests::run_jobs();
+                }
+                assert!(cloud::sent().is_empty(), "{text}: {on} {brain}");
+                assert!(cloud::sent_turns().is_empty(), "{text}: {on} {brain}");
+            }
+        }
+        // Nor what may have been said to somebody else in the room.
+        talking("Paris.");
+        first_the_cloud();
+        with(|s| s.window = Some(false));
+        assert!(!goes_first("Fransa'nın başkenti neresi?"));
+        with(|s| s.window = Some(true));
+        assert!(goes_first("Fransa'nın başkenti neresi?"));
+        with(|s| s.direct = false);
+        assert!(!goes_first("Fransa'nın başkenti neresi?"));
+        reset();
+    }
+
+    #[test]
+    fn a_cloud_that_fails_is_told_and_the_model_here_answers() {
+        let ask = "Fransa'nın başkenti neresi?";
+        for fails in [true, false] {
+            // A fact is never guessed at here, whoever failed.
+            for (ask, end) in [("Bana bir fıkra anlat.", "Olur."), (ask, CLOUD_FAILED)] {
+                talking("Olur.");
+                first_the_cloud();
+                respond(ask, Trigger::Wake);
+                talk::tests::run_jobs();
+                assert_eq!(cloud::sent().len(), 1);
+                SHOWN.take();
+                let nothing = if fails {
+                    Err("zaman aşımı".to_owned())
+                } else {
+                    Ok(None)
+                };
+                helped(with(|s| s.ticket), nothing);
+                let told = format!("{NO_ANSWER}, bu bilgisayardaki modele soruyorum.");
+                assert_eq!(last_line(), told);
+                assert_eq!(talk::tests::run_jobs(), 1);
+                assert_eq!(last_line(), end);
+                assert!(cloud::sent().is_empty(), "it is not asked twice");
+            }
+        }
+        // The one that maps commands goes the same way.
+        talking("");
+        first_the_cloud();
+        with(|s| (s.brain, s.llm) = (false, true));
+        respond(ask, Trigger::Hotkey);
+        cloud::sent();
+        gate::held();
+        helped(with(|s| s.ticket), Err("kapandı".into()));
+        assert_eq!(gate::held(), ["small model"]);
+        guessed(with(|s| s.ticket), Ok(None));
+        assert!(cloud::sent().is_empty());
+        assert_eq!(mood(), Some(NyxState::Error));
+        // With nobody left that is said too.
+        talking("");
+        first_the_cloud();
+        with(|s| s.brain = false);
+        respond(ask, Trigger::Hotkey);
+        helped(with(|s| s.ticket), Err("kapandı".into()));
+        assert!(last_line().starts_with(NO_ANSWER) && mood() == Some(NyxState::Error));
+        reset();
+    }
+
+    #[test]
+    fn a_cloud_that_is_not_there_is_told_and_nothing_waits_for_it() {
+        let ask = || {
+            respond("Bana bir fıkra anlat.", Trigger::Wake);
+            let line = last_line();
+            assert_eq!(talk::tests::run_jobs(), 1);
+            assert_eq!(last_line(), "Paris.");
+            assert!(cloud::sent().is_empty() && cloud::sent_turns().is_empty());
+            line
+        };
+        talking("Paris.");
+        with(|s| (s.direct, s.cloud) = (true, cloud::Provider::Claude));
+        assert!(ask().starts_with(NO_ACCOUNT));
+        talking("Paris.");
+        first_the_cloud();
+        with(|s| s.cloud = cloud::Provider::Off);
+        assert!(ask().starts_with(NO_CLOUD));
+        talking("Paris.");
+        first_the_cloud();
+        GONE.set(true);
+        assert!(ask().starts_with(OFFLINE));
+        assert!(with(|s| s.cloudless), "said once, then only shown");
+        assert!(ask().starts_with(OFFLINE));
+        respond("Fransa'nın başkenti neresi?", Trigger::Wake);
+        talk::tests::run_jobs();
+        assert_eq!(last_line(), CLOUD_OFFLINE);
+        GONE.set(false);
+        respond("Fransa'nın başkenti neresi?", Trigger::Wake);
+        talk::tests::run_jobs();
+        helped(
+            with(|s| s.ticket),
+            Ok(Some(cloud::Help::Answer("Paris.".into()))),
+        );
+        assert!(!with(|s| s.cloudless));
+        reset();
     }
 
     #[test]

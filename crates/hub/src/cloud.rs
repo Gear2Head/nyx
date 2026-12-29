@@ -1303,6 +1303,59 @@ fn check(provider: Provider) -> Account {
     signed_in(provider, output.as_ref())
 }
 
+/// What `provider`'s own usage command prints, which asks no model and spends none of the quota;
+/// `None` when the CLI is not installed. The CLI reads its sign-in itself, Nyx never sees it.
+pub(crate) fn quota(provider: Provider) -> Option<Result<String, String>> {
+    const QUESTION: &str = "/usage";
+    let exe = executable(provider)?;
+    let args: &[&str] = match provider {
+        Provider::Off => return None,
+        Provider::Agy => &[
+            "-p",
+            QUESTION,
+            "--mode",
+            "plan",
+            "--sandbox",
+            "--settings",
+            AGY_DENY,
+            "--output-format",
+            "json",
+        ],
+        Provider::Claude => &[
+            "-p",
+            QUESTION,
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+            "--no-session-persistence",
+            "--model",
+            "haiku",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+        ],
+    };
+    let once = || {
+        let dir = Scratch::new()?;
+        let mut command = Command::new(&exe);
+        command.args(args).current_dir(&dir.0);
+        run(&mut command, None, CHECK_TIMEOUT, || false)
+    };
+    let mut output = once();
+    if output.as_ref().is_ok_and(retry) {
+        output = once();
+    }
+    Some(output.and_then(|output| {
+        if output.ok {
+            Ok(output.out)
+        } else {
+            Err(failure(&output.err, QUESTION))
+        }
+    }))
+}
+
 /// A failed check that met agy's flaky TLS connection.
 fn retry(output: &Output) -> bool {
     !output.ok && (output.err.contains(TLS_HICCUP) || output.out.contains(TLS_HICCUP))
