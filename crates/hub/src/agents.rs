@@ -1,11 +1,12 @@
 //! Coding agents ask through the island: a permission request on the approval sheet, where only
 //! a held "Onayla" of the user's own allows, and a question as its options, where only the
 //! user's own click picks. Whatever else happens, nothing is decided and the agent asks in its
-//! own terminal. See [`nyx_bridge`].
+//! own terminal. Requests that come meanwhile wait their turn, each no longer than its own time.
+//! See [`nyx_bridge`].
 
 use std::{
     cell::RefCell,
-    io::{Read, Write},
+    io::Write,
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -16,6 +17,8 @@ use std::{
 
 use nyx_bridge::{
     hook::{self, Question, Request},
+    pages::Pages,
+    queue::Queue,
     sessions::{self, Sessions},
     setup, wire,
 };
@@ -34,30 +37,46 @@ const ARM: Duration = Duration::from_millis(700);
 /// How long a question waits on the island: its terminal asks nothing meanwhile.
 const QUESTION: Duration = Duration::from_secs(20);
 const CALL_WAIT: Duration = Duration::from_secs(120);
-/// The most of a hook's input that is read.
-const MAX_INPUT: u64 = 1 << 19;
+/// The most lines of a permission request; a longer one is read in the terminal.
+const MAX_LINES: usize = 400;
 /// Lines of a question above its options, as `island.slint` lays them out.
 const QUESTION_LINES: usize = 2;
 
 type Answer = SyncSender<Option<Value>>;
 
-struct Asking {
+/// A request on its way to the sheet.
+struct Waiting {
     project: String,
     input: Value,
     request: Request,
-    picks: Vec<usize>,
-    hold: Hold,
-    /// When the sheet on show came up.
-    shown: Instant,
-    /// The option the user's own press went down on.
-    armed: Option<i32>,
     /// The caller no longer waits.
     gone: Arc<AtomicBool>,
     answer: Answer,
+    /// When the request came.
+    came: Instant,
+}
+
+/// The request on the sheet.
+struct Asking {
+    of: Waiting,
+    /// The options picked for each question answered so far, and for the one on show.
+    picks: Vec<Vec<usize>>,
+    picking: Vec<usize>,
+    /// A permission request's text.
+    pages: Pages,
+    hold: Hold,
+    /// When the sheet on show came up.
+    shown: Instant,
+    /// When the user last did something on it.
+    touched: Instant,
+    folded: bool,
+    /// The option the user's own press went down on.
+    armed: Option<i32>,
 }
 
 thread_local! {
     static ASKING: RefCell<Option<Asking>> = const { RefCell::new(None) };
+    static QUEUE: RefCell<Queue<Waiting>> = const { RefCell::new(Queue::new()) };
     static TICKER: Timer = Timer::default();
 }
 
@@ -72,36 +91,138 @@ pub fn child(mut args: impl Iterator<Item = std::ffi::OsString>) {
         Some(setup::STATUS_ARG) => true,
         _ => return,
     };
-    let mut text = String::new();
-    let read = std::io::stdin()
-        .take(MAX_INPUT)
-        .read_to_string(&mut text)
-        .is_ok();
-    let input = read.then(|| serde_json::from_str::<Value>(&text).ok());
-    if let (Some(input), Ok(dir)) = (input.flatten(), settings::app_folder("Nyx")) {
-        let wait = if status { TICK * 20 } else { CALL_WAIT };
-        let out = wire::call(&dir, &input, wait);
-        let line = if status {
-            let quota = sessions::quota_line(sessions::quota(&input), 0);
-            Some(format!("Nyx {quota}"))
-        } else {
-            out.map(|v| v.to_string())
-        };
-        if let Some(line) = line {
-            // Nothing to do when the agent stopped listening.
-            let _ = writeln!(std::io::stdout(), "{line}");
+    let raw = hook::read(std::io::stdin()).unwrap_or_default();
+    let input: Value = serde_json::from_slice(&raw).unwrap_or_default();
+    let dir = settings::app_folder("Nyx").ok();
+    let slim = hook::slim(&input);
+    let sent = dir.zip(slim.as_ref());
+    let line = if status {
+        // Only told: the line is made here, so no reply is waited for.
+        if let Some((dir, slim)) = sent {
+            wire::tell(&dir, slim);
         }
+        let own = setup::settings_path().and_then(|path| setup::own_status_line(&path, &raw));
+        Some(status_line(
+            own,
+            &sessions::quota_line(sessions::quota(&input), 0),
+        ))
+    } else {
+        sent.and_then(|(dir, slim)| {
+            // Nothing but a request is ever answered.
+            if hook::request(slim).is_none() {
+                wire::tell(&dir, slim);
+                return None;
+            }
+            wire::call(&dir, slim, CALL_WAIT).map(|v| v.to_string())
+        })
+    };
+    if let Some(line) = line {
+        // Nothing to do when the agent stopped listening.
+        let _ = writeln!(std::io::stdout(), "{line}");
     }
     std::process::exit(0);
 }
 
-impl Asking {
-    fn takes_clicks(&self) -> bool {
-        self.shown.elapsed() >= ARM
+/// The status line: the user's `own` as it is, and the quota on a line of its own.
+fn status_line(own: Option<String>, quota: &str) -> String {
+    match own {
+        Some(own) if quota.is_empty() => own,
+        Some(own) => format!("{own}\nNyx {quota}"),
+        None => format!("Nyx {quota}"),
     }
+}
 
+impl Waiting {
     fn question(&self) -> bool {
         matches!(self.request, Request::Questions(_))
+    }
+
+    /// Until when it may wait for its turn.
+    fn until(&self) -> Instant {
+        self.came + if self.question() { QUESTION } else { WAIT }
+    }
+
+    fn gone(&self) -> bool {
+        self.gone.load(Ordering::SeqCst)
+    }
+}
+
+impl Asking {
+    fn new(of: Waiting) -> Self {
+        let now = Instant::now();
+        let text = match &of.request {
+            Request::Permission { tool, detail } => permission_text(&of.project, tool, detail),
+            Request::Questions(_) => None,
+        };
+        Self {
+            of,
+            picks: Vec::new(),
+            picking: Vec::new(),
+            pages: Pages::new(&text.unwrap_or_default()),
+            hold: Hold::new(now),
+            shown: now,
+            touched: now,
+            folded: false,
+            armed: None,
+        }
+    }
+
+    fn takes_clicks(&self) -> bool {
+        !self.folded && self.shown.elapsed() >= ARM
+    }
+
+    /// Whether "Onayla" may be held: all of the text was on show.
+    fn holds(&self) -> bool {
+        self.takes_clicks() && !self.of.question() && self.pages.read()
+    }
+
+    /// The question on show.
+    fn asked(&self) -> Option<&Question> {
+        match &self.of.request {
+            Request::Questions(list) => list.get(self.picks.len()),
+            Request::Permission { .. } => None,
+        }
+    }
+
+    /// What the sheet shows, with `more` requests waiting behind it.
+    fn look(&self, more: usize) -> Option<island::AgentSheet> {
+        let mut title = if self.of.question() {
+            format!("AJAN · SORU · {}", self.of.project)
+        } else {
+            "AJAN · ONAY".to_owned()
+        };
+        if let Some(place) = self.pages.place() {
+            title = format!("{title} · {place}");
+        }
+        if more > 0 {
+            title = format!("{title} · +{more} sırada");
+        }
+        if !self.of.question() {
+            return Some(island::AgentSheet {
+                title,
+                text: self.pages.shown(),
+                scrolls: self.pages.scrolls(),
+                unread: !self.pages.read(),
+                options: Vec::new(),
+                multi: false,
+            });
+        }
+        let question = self.asked()?;
+        let (text, mut options) = question_text(question)?;
+        if question.multi {
+            for (i, option) in options.iter_mut().enumerate() {
+                let mark = if self.picking.contains(&i) { "x" } else { " " };
+                *option = format!("[{mark}] {option}");
+            }
+        }
+        Some(island::AgentSheet {
+            title,
+            text,
+            scrolls: false,
+            unread: false,
+            options,
+            multi: question.multi,
+        })
     }
 }
 
@@ -110,8 +231,10 @@ fn busy() -> bool {
     voice::busy() || bar::in_use() || screen::running() || kubra::waits()
 }
 
-/// The user or another asker comes first: the sheet goes and the agent asks in its terminal.
+/// The user or another asker comes first: the sheet goes and the agents, those in line too, ask
+/// in their terminals.
 pub fn yield_sheet() {
+    QUEUE.with_borrow_mut(Queue::clear);
     close(None);
 }
 
@@ -153,7 +276,7 @@ pub fn start() {
 }
 
 pub fn stop() {
-    close(None);
+    yield_sheet();
     if let Ok(dir) = settings::app_folder("Nyx") {
         wire::stop(&dir);
     }
@@ -177,10 +300,12 @@ pub fn show() {
     }
 }
 
-/// A command with its real line breaks marked, apart from those the sheet makes.
+/// A command with its real line breaks marked, apart from those the sheet makes; `None` when it
+/// is too long to be read on the sheet.
 fn permission_text(project: &str, tool: &str, detail: &str) -> Option<String> {
     let detail = detail.replace('\t', "    ").replace('\n', " ⏎\n");
-    mcp::lay_out(&format!("{project} · {tool}\n{detail}"))
+    let text = mcp::wrap(&format!("{project} · {tool}\n{detail}"));
+    (text.split('\n').count() <= MAX_LINES).then_some(text)
 }
 
 /// The question and one line per option, or `None` when the sheet cannot show them whole.
@@ -213,63 +338,80 @@ fn fits(project: &str, request: &Request) -> bool {
 
 fn open(input: Value, request: Request, gone: Arc<AtomicBool>, answer: Answer) {
     let project = sessions::project(input["cwd"].as_str().unwrap_or_default()).to_owned();
-    // One at a time; a dropped `answer` leaves the other to its terminal.
-    if ASKING.with_borrow(Option::is_some) || busy() || !fits(&project, &request) {
+    // A dropped `answer` leaves the request to its terminal.
+    if !fits(&project, &request) {
         return;
     }
-    let asking = Asking {
+    let waiting = Waiting {
         project,
         input,
         request,
-        picks: Vec::new(),
-        hold: Hold::new(Instant::now()),
-        shown: Instant::now(),
-        armed: None,
         gone,
         answer,
+        came: Instant::now(),
     };
-    if sheet(&asking) {
-        ASKING.set(Some(asking));
-        TICKER.with(|timer| timer.start(TimerMode::Repeated, TICK, tick));
+    if ASKING.with_borrow(Option::is_some) {
+        QUEUE.with_borrow_mut(|queue| queue.push(waiting.until(), waiting));
+        shows();
+    } else if !busy() {
+        put_up(waiting);
     }
 }
 
-/// Shows the sheet for where `asking` stands.
-fn sheet(asking: &Asking) -> bool {
-    match &asking.request {
-        Request::Permission { tool, detail } => permission_text(&asking.project, tool, detail)
-            .is_some_and(|text| island::agent_sheet(&text, &asking.project, &[])),
-        Request::Questions(list) => list
-            .get(asking.picks.len())
-            .and_then(question_text)
-            .is_some_and(|(text, options)| island::agent_sheet(&text, &asking.project, &options)),
+/// Puts `waiting` on the sheet; dropped when it cannot show.
+fn put_up(waiting: Waiting) -> bool {
+    if !island::agent_sheet() {
+        return false;
+    }
+    ASKING.set(Some(Asking::new(waiting)));
+    shows();
+    TICKER.with(|timer| timer.start(TimerMode::Repeated, TICK, tick));
+    true
+}
+
+/// Fills the sheet with where the request on it stands.
+fn shows() {
+    let more = QUEUE.with_borrow(Queue::len);
+    if let Some(look) = ASKING.with_borrow(|a| a.as_ref().and_then(|a| a.look(more))) {
+        island::agent_shows(look);
+    }
+}
+
+/// Drops those in line that no longer wait.
+fn expire() {
+    let fewer = QUEUE.with_borrow_mut(|queue| {
+        let were = queue.len();
+        queue.expire(Instant::now(), Waiting::gone);
+        queue.len() < were
+    });
+    if fewer {
+        shows();
     }
 }
 
 fn tick() {
     let now = Instant::now();
+    expire();
     let covered = island::covered_now();
     let next = ASKING.with_borrow_mut(|asking| {
         asking.as_mut().map(|a| {
-            let gone = a.gone.load(Ordering::SeqCst);
-            let left = a
-                .question()
-                .then(|| QUESTION.saturating_sub(a.shown.elapsed()));
-            (gone, a.hold.at(now), left)
+            let left = if a.of.question() {
+                QUESTION.saturating_sub(a.touched.elapsed())
+            } else {
+                WAIT.saturating_sub(a.of.came.elapsed())
+            };
+            (a.of.gone(), a.hold.at(now), left)
         })
     });
     match next {
         None => TICKER.with(Timer::stop),
-        Some((true, ..)) => close(None),
-        Some(_) if covered => close(None),
-        Some((.., Some(Duration::ZERO))) => close(None),
+        Some(_) if covered => yield_sheet(),
+        Some((true, ..) | (.., Duration::ZERO) | (_, Verdict::TimedOut, _)) => finish(None),
         // No button has the keyboard's mark, as the sheet takes no key.
         Some((_, Verdict::Waiting { held, left }, own)) => {
-            let left = own.map_or(left, |d| left.min(d.as_secs_f32().ceil() as u64));
-            island::sheet_shows(held, left, -1);
+            island::sheet_shows(held, left.min(own.as_secs_f32().ceil() as u64), -1);
         }
-        Some((_, Verdict::Approved, _)) => close(Some(hook::decision(true))),
-        Some((_, Verdict::TimedOut, _)) => close(None),
+        Some((_, Verdict::Approved, _)) => finish(Some(hook::decision(true))),
     }
 }
 
@@ -279,27 +421,67 @@ fn close(out: Option<Value>) {
     TICKER.with(Timer::stop);
     island::sheet_closed();
     // Fails only when the caller no longer waits.
-    let _ = asking.answer.try_send(out);
+    let _ = asking.of.answer.try_send(out);
 }
 
-/// "İptal" on a permission request says no; a new display only puts the sheet away.
+/// [`close`]s the sheet and puts the next in line on it. The next starts afresh: whatever was
+/// held or pressed was for the one before.
+fn finish(out: Option<Value>) {
+    close(out);
+    expire();
+    if let Some(next) = QUEUE.with_borrow_mut(Queue::pop)
+        && (busy() || !put_up(next))
+    {
+        QUEUE.with_borrow_mut(Queue::clear);
+    }
+}
+
+/// Folds the sheet, which answers nothing and stops no clock, or opens it again.
+pub fn fold(folded: bool) {
+    let changed = ASKING.with_borrow_mut(|asking| {
+        asking.as_mut().is_some_and(|a| {
+            let changed = a.folded != folded;
+            a.hold.release();
+            a.armed = None;
+            a.folded = folded;
+            // The click that opened it is not for what it shows.
+            a.shown = Instant::now();
+            changed
+        })
+    });
+    if changed {
+        island::agent_folds(folded);
+    }
+}
+
+/// Moves a long text by `lines`, down when positive.
+pub fn scroll(lines: i32) {
+    ASKING.with_borrow_mut(|asking| {
+        if let Some(a) = asking.as_mut().filter(|a| !a.folded && a.pages.scrolls()) {
+            a.pages.scroll(lines);
+        }
+    });
+    shows();
+}
+
+/// "İptal" on a permission request says no; a new display only puts the sheets away.
 pub fn cancel(why: &str) {
     let Some((question, armed)) =
-        ASKING.with_borrow(|a| a.as_ref().map(|a| (a.question(), a.takes_clicks())))
+        ASKING.with_borrow(|a| a.as_ref().map(|a| (a.of.question(), a.takes_clicks())))
     else {
         return;
     };
     if why != "İptal" {
-        return close(None);
+        return yield_sheet();
     }
     if armed {
-        close((!question).then(|| hook::decision(false)));
+        finish((!question).then(|| hook::decision(false)));
     }
 }
 
 pub fn press() {
     ASKING.with_borrow_mut(|asking| {
-        if let Some(a) = asking.as_mut().filter(|a| a.takes_clicks()) {
+        if let Some(a) = asking.as_mut().filter(|a| a.holds()) {
             a.hold.press(Instant::now());
         }
     });
@@ -328,30 +510,47 @@ pub fn pick(row: i32) {
     }
 }
 
+/// Takes option `row` of the question on show; where several may be picked it only marks it, and
+/// the row after the last sends those marked.
 fn picked(row: i32) {
-    let Some(mut asking) = ASKING.take() else {
-        return;
-    };
-    let Request::Questions(list) = &asking.request else {
-        return ASKING.set(Some(asking));
-    };
-    let Ok(row) = usize::try_from(row) else {
-        return ASKING.set(Some(asking));
-    };
-    asking.picks.push(row);
-    if asking.picks.len() < list.len() {
-        asking.hold = Hold::new(Instant::now());
-        asking.shown = Instant::now();
-        let shown = sheet(&asking);
-        ASKING.set(Some(asking));
-        if !shown {
-            close(None);
+    let done = ASKING.with_borrow_mut(|asking| {
+        let a = asking.as_mut()?;
+        let row = usize::try_from(row).ok()?;
+        let (count, multi) = a.asked().map(|q| (q.options.len(), q.multi))?;
+        a.touched = Instant::now();
+        if multi && row < count {
+            if let Some(at) = a.picking.iter().position(|&i| i == row) {
+                a.picking.remove(at);
+            } else {
+                a.picking.push(row);
+            }
+            return None;
         }
-        return;
+        if multi {
+            if row != count || a.picking.is_empty() {
+                return None;
+            }
+            a.picking.sort_unstable();
+        } else {
+            a.picking = vec![row];
+        }
+        a.picks.push(std::mem::take(&mut a.picking));
+        let Request::Questions(list) = &a.of.request else {
+            return None;
+        };
+        if a.picks.len() == list.len() {
+            return Some(Some(hook::answers(&a.of.input, list, &a.picks)));
+        }
+        a.hold = Hold::new(Instant::now());
+        a.shown = Instant::now();
+        Some(None)
+    });
+    match done {
+        Some(Some(out)) => finish(out),
+        // The next question has a sheet of its own.
+        Some(None) if !island::agent_sheet() => finish(None),
+        _ => shows(),
     }
-    let out = hook::answers(&asking.input, list, &asking.picks);
-    ASKING.set(Some(asking));
-    close(out);
 }
 
 fn with_hold<R>(f: impl FnOnce(&mut Hold) -> R) -> Option<R> {
@@ -366,21 +565,28 @@ pub(crate) mod tests {
 
     use super::*;
 
-    /// A request on the sheet, without the island.
-    fn asked(request: Request) -> Receiver<Option<Value>> {
+    fn waiting(request: Request) -> (Waiting, Receiver<Option<Value>>) {
         let (answer, answers) = mpsc::sync_channel(1);
-        ASKING.set(Some(Asking {
+        let waiting = Waiting {
             project: "nyx".into(),
             input: json!({"tool_input": {}}),
             request,
-            picks: Vec::new(),
-            hold: Hold::new(Instant::now()),
-            shown: Instant::now(),
-            armed: None,
             gone: Arc::default(),
             answer,
-        }));
+            came: Instant::now(),
+        };
+        (waiting, answers)
+    }
+
+    /// A request on the sheet, without the island.
+    fn asked(request: Request) -> Receiver<Option<Value>> {
+        let (waiting, answers) = waiting(request);
+        ASKING.set(Some(Asking::new(waiting)));
         answers
+    }
+
+    fn with<R>(f: impl FnOnce(&mut Asking) -> R) -> R {
+        ASKING.with_borrow_mut(|a| f(a.as_mut().unwrap()))
     }
 
     /// An agent's permission request on the sheet.
@@ -408,6 +614,7 @@ pub(crate) mod tests {
         Request::Questions(vec![Question {
             text: "?".into(),
             options: vec![("A".into(), String::new())],
+            multi: false,
         }])
     }
 
@@ -446,7 +653,7 @@ pub(crate) mod tests {
 
     #[test]
     fn what_does_not_fit_the_sheet_is_left_to_the_terminal() {
-        let long = "x".repeat(400);
+        let long = "x\n".repeat(MAX_LINES);
         assert!(permission_text("p", "Bash", &long).is_none());
         assert!(
             permission_text("p", "Bash", "a\nb")
@@ -456,7 +663,116 @@ pub(crate) mod tests {
         let question = Question {
             text: "?".into(),
             options: vec![("y".repeat(80), String::new())],
+            multi: false,
         };
         assert!(question_text(&question).is_none());
+    }
+
+    #[test]
+    fn a_long_command_is_held_only_after_its_end_was_shown() {
+        let answers = asked(Request::Permission {
+            tool: "Bash".into(),
+            detail: format!("{}; rm -rf son", "x".repeat(2000)),
+        });
+        settle();
+        let look = with(|a| a.look(0)).unwrap();
+        assert!(look.scrolls && look.unread && !look.text.contains("son"));
+        assert!(with(|a| !a.holds()), "its end was not shown");
+        while with(|a| !a.pages.read()) {
+            scroll(6);
+        }
+        let look = with(|a| a.look(2)).unwrap();
+        assert!(!look.unread && look.text.ends_with("rm -rf son"));
+        assert!(look.title.ends_with("+2 sırada"), "{}", look.title);
+        assert!(with(|a| a.holds()));
+        assert!(answers.try_recv().is_err(), "reading it answers nothing");
+    }
+
+    #[test]
+    fn folding_answers_nothing_and_takes_no_click() {
+        let answers = asked(permission());
+        settle();
+        fold(true);
+        settle();
+        assert!(with(|a| !a.holds() && !a.takes_clicks()));
+        cancel("İptal");
+        assert!(answers.try_recv().is_err());
+        fold(false);
+        assert!(
+            with(|a| !a.holds()),
+            "the click that opened it holds nothing"
+        );
+        settle();
+        assert!(with(|a| a.holds()));
+        assert!(answers.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_second_request_waits_its_turn_and_is_never_answered_by_the_first() {
+        let first = asked(permission());
+        let gone = Arc::<AtomicBool>::default();
+        let (answer, second) = mpsc::sync_channel(1);
+        open(json!({"cwd": "/p"}), permission(), gone, answer);
+        assert_eq!(QUEUE.with_borrow(Queue::len), 1);
+        assert_eq!(second.try_recv(), Err(mpsc::TryRecvError::Empty));
+        // Without an island here the second cannot show, which must leave it to its terminal.
+        finish(Some(hook::decision(true)));
+        assert_eq!(first.recv(), Ok(Some(hook::decision(true))));
+        assert!(second.recv().is_err(), "no decision");
+    }
+
+    #[test]
+    fn a_full_line_and_a_yield_leave_requests_to_their_terminals() {
+        let first = asked(permission());
+        let line: Vec<_> = (0..=nyx_bridge::queue::MAX)
+            .map(|_| {
+                let (answer, answers) = mpsc::sync_channel(1);
+                open(json!({}), permission(), Arc::default(), answer);
+                answers
+            })
+            .collect();
+        assert!(line.last().unwrap().recv().is_err(), "no room for it");
+        assert_eq!(line[0].try_recv(), Err(mpsc::TryRecvError::Empty));
+        yield_sheet();
+        assert_eq!(first.recv(), Ok(None));
+        assert!(line.iter().all(|answers| answers.recv().is_err()));
+    }
+
+    #[test]
+    fn a_question_waits_a_shorter_time_than_a_permission() {
+        let (question, _q) = waiting(question());
+        let (permission, _p) = waiting(permission());
+        assert_eq!(question.until() - question.came, QUESTION);
+        assert_eq!(permission.until() - permission.came, WAIT);
+    }
+
+    #[test]
+    fn several_options_are_marked_and_sent_together() {
+        let option = |label: &str| (label.to_owned(), String::new());
+        let answers = asked(Request::Questions(vec![Question {
+            text: "?".into(),
+            options: vec![option("A"), option("B"), option("C")],
+            multi: true,
+        }]));
+        picked(3);
+        assert!(answers.try_recv().is_err(), "nothing is marked yet");
+        for row in [2, 1, 0, 1] {
+            picked(row);
+        }
+        let look = with(|a| a.look(0)).unwrap();
+        assert_eq!(look.options, ["[x] A", "[ ] B", "[x] C"]);
+        picked(4);
+        assert!(answers.try_recv().is_err(), "no such row");
+        picked(3);
+        let out = answers.recv().unwrap().unwrap();
+        let updated = &out["hookSpecificOutput"]["updatedInput"];
+        assert_eq!(updated["answers"]["?"], "A, C");
+    }
+
+    #[test]
+    fn the_users_status_line_comes_first() {
+        assert_eq!(status_line(None, "5 saat %2"), "Nyx 5 saat %2");
+        assert_eq!(status_line(Some("a\nb".into()), "q"), "a\nb\nNyx q");
+        assert_eq!(status_line(Some("a".into()), ""), "a");
     }
 }

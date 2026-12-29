@@ -260,6 +260,17 @@ export global Island {
     in property <[string]> ask-options;
     // What the button that says no is called.
     in property <string> ask-no: "İptal";
+    // Several options may be picked; "Gönder", the row after the last, sends them.
+    in property <bool> ask-send;
+    // An agent's sheet alone: it folds to a strip, still waiting, and scrolls a long text, whose
+    // "Onayla" counts only once the end was shown.
+    in property <bool> ask-folds;
+    in property <bool> ask-folded;
+    in property <bool> ask-scrolls;
+    in property <bool> ask-unread;
+    callback ask-fold(bool);
+    // Lines, down when positive.
+    callback ask-scroll(int);
     // Down on an option, then let go on it.
     callback ask-arm(int);
     callback ask-pick(int);
@@ -1736,6 +1747,70 @@ component Live {
     }
 }
 
+// A small button of a coding agent's sheet.
+component AskKey inherits Rectangle {
+    in property <string> text;
+    in property <string> label;
+    in property <bool> lit;
+    callback down();
+    callback clicked();
+    height: 28px;
+    border-radius: 8px;
+    background: touch.pressed ? Ink.button-down : touch.has-hover ? Ink.button-hover : Ink.button;
+    border-width: root.lit ? 1.5px : 0;
+    border-color: Ink.amber;
+    accessible-role: button;
+    accessible-label: root.label;
+    Label {
+        width: parent.width;
+        base: 18px;
+        horizontal-alignment: center;
+        text: root.text;
+        font-size: 12px;
+        font-weight: 600;
+        accessible-role: none;
+    }
+    touch := TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.down();
+            }
+        }
+        clicked => { root.clicked(); }
+    }
+}
+
+// A coding agent's sheet folded: it still waits, and a click opens it again.
+component AskFolded {
+    width: 240px;
+    height: 26px;
+    accessible-role: button;
+    accessible-label: "\{Island.ask-title} bekliyor, aç";
+    accessible-action-default => { Island.ask-fold(false); }
+    Mono {
+        x: 16px;
+        width: 160px;
+        base: 17px;
+        text: "AJAN BEKLİYOR";
+        color: Ink.amber;
+        font-size: 10px;
+        font-weight: 600;
+    }
+    Mono {
+        x: 164px;
+        width: 60px;
+        base: 17px;
+        horizontal-alignment: right;
+        text: "\{Island.ask-left} sn";
+        color: Ink.quiet;
+        font-size: 10px;
+        font-weight: 500;
+    }
+    TouchArea {
+        clicked => { Island.ask-fold(false); }
+    }
+}
+
 // Kübra asks before anything runs. "İptal" is the default; "Onayla" counts only while held, and
 // voice can only cancel. In the countdown before a shutdown or restart only "İptal" is left.
 component Ask {
@@ -1829,6 +1904,40 @@ component Ask {
             clicked => { Island.ask-cancel(); }
         }
     }
+    if Island.ask-folds: AskKey {
+        x: 20px;
+        y: root.room + 38px;
+        width: 60px;
+        text: "Katla";
+        label: "Katla, istek beklemeye devam eder";
+        clicked => { Island.ask-fold(true); }
+    }
+    if Island.ask-scrolls: AskKey {
+        x: 88px;
+        y: root.room + 38px;
+        width: 40px;
+        text: "↑";
+        label: "Yukarı kaydır";
+        clicked => { Island.ask-scroll(-6); }
+    }
+    if Island.ask-scrolls: AskKey {
+        x: 132px;
+        y: root.room + 38px;
+        width: 40px;
+        text: "↓";
+        label: "Aşağı kaydır";
+        lit: Island.ask-unread;
+        clicked => { Island.ask-scroll(6); }
+    }
+    if Island.ask-send: AskKey {
+        x: 300px;
+        y: root.room + 38px;
+        width: 100px;
+        text: "Gönder";
+        label: "Seçilenleri gönder";
+        down => { Island.ask-arm(Island.ask-options.length); }
+        clicked => { Island.ask-pick(Island.ask-options.length); }
+    }
     if !Island.ask-countdown && Island.ask-options.length == 0: Rectangle {
         x: 300px;
         y: root.room + 38px;
@@ -1841,7 +1950,7 @@ component Ask {
         border-color: Ink.text;
         // No default action: a hold is never one click away.
         accessible-role: button;
-        accessible-label: "Onayla, bir virgül iki saniye basılı tut";
+        accessible-label: Island.ask-unread ? "Onaylamak için önce metnin sonuna kaydır" : "Onayla, bir virgül iki saniye basılı tut";
         Rectangle {
             x: 0;
             width: parent.width * clamp(Island.ask-held, 0, 1);
@@ -1851,7 +1960,8 @@ component Ask {
             width: parent.width;
             base: 18px;
             horizontal-alignment: center;
-            text: Island.ask-held > 0 ? "Tut…" : "Onayla";
+            text: Island.ask-unread ? "Sonuna kaydır" : Island.ask-held > 0 ? "Tut…" : "Onayla";
+            color: Island.ask-unread ? Ink.quiet : Ink.text;
             font-size: 12px;
             font-weight: 600;
             accessible-role: none;
@@ -1979,7 +2089,8 @@ export component IslandWindow inherits Window {
         if Island.view == 4: Music { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 5: Live { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; tall: root.pill-height; line-width: root.pill-line-width; line-height: pill-one.preferred-height; }
         if Island.view == 6: Hud { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
-        if Island.view == 7: Ask { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
+        if Island.view == 7 && !Island.ask-folded: Ask { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
+        if Island.view == 7 && Island.ask-folded: AskFolded { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 8: ActivityPill { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 3 && Island.intruders > 0: Rectangle {
             x: (parent.width - self.width) / 2;

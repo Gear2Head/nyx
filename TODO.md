@@ -25,7 +25,7 @@ Last updated: 2026-12-20. `main` passes all checks: fmt, clippy `-D warnings`, `
 - Lantern: no strobe prompt (the user's choice); the flash limiter still applies to the software strobes.
 
 ## Open
-- [ ] **Coding agents** (`crates/bridge`, tray "Ajanlar"): live test with Claude Code on Windows (connect, approve, deny, a question, Nyx closed, the status line quota, disconnect); needs a Claude Code new enough for hook `args`. Multi-select questions and plans stay in the terminal.
+- [ ] **Coding agents** (`crates/bridge`, tray "Ajanlar"): live test with Claude Code on Windows (connect, approve, deny, a question, Nyx closed, the status line quota, disconnect); needs a Claude Code new enough for hook `args`. Also live: a long command scrolled to its end, a second request in line, folding, a multi-select question, the user's own status line under Nyx's, the shown difference before settings are written. Plans stay in the terminal.
 - [ ] **Live tests** of the everyday commands (`crates/handy`): listing and joining saved Wi-Fi networks (also with location access off), connecting a paired Bluetooth headset and speaker, screen time over a day with a lock and a film, the rain warning on a rainy day, a screenshot on a second monitor.
 - [ ] **Live tests** on the real desktop:
   - a real "Nyx" still wakes her and chatter does not; Vosk sometimes hears Kubra for Nyx;

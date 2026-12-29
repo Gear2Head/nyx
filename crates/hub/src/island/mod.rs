@@ -671,6 +671,8 @@ fn bind(window: &IslandWindow) {
     });
     island.on_ask_arm(crate::agents::arm);
     island.on_ask_pick(crate::agents::pick);
+    island.on_ask_fold(crate::agents::fold);
+    island.on_ask_scroll(crate::agents::scroll);
     island.on_ask_cancel(|| ask_cancel("İptal"));
 }
 
@@ -864,6 +866,9 @@ fn wanted(live: &Live, view: IslandState) -> Shape {
         IslandState::Sheet => matches!(ASKER.get(), Asker::Tools | Asker::Agent),
         _ => false,
     };
+    if view == IslandState::Sheet && live.window.global::<Island>().get_ask_folded() {
+        return ACTIVITY;
+    }
     let mut shape = shape(view, tall);
     if view == IslandState::Live {
         shape.height = live.window.get_pill_height();
@@ -1034,6 +1039,11 @@ fn on_event(event: Event) -> bool {
                 Asker::Tools => crate::mcp::key(key),
                 Asker::Agent => {}
             },
+            Event::Wheel { delta, .. } if ASKER.get() == Asker::Agent => {
+                // Three lines a notch; a touchpad's smaller turns move one.
+                let lines = (delta.abs() / 40).max(1);
+                crate::agents::scroll(-delta.signum() * lines);
+            }
             Event::Display => {
                 ask_cancel("ekran değişti");
                 replace_later();
@@ -2088,6 +2098,11 @@ fn ask(text: &str, countdown: bool, asker: Asker) -> bool {
     );
     island.set_ask_tall(matches!(asker, Asker::Tools | Asker::Agent));
     island.set_ask_options(ModelRc::default());
+    island.set_ask_send(false);
+    island.set_ask_folds(asker == Asker::Agent);
+    island.set_ask_folded(false);
+    island.set_ask_scrolls(false);
+    island.set_ask_unread(false);
     island.set_ask_no(
         if asker == Asker::Agent {
             "Reddet"
@@ -2121,23 +2136,54 @@ pub fn agents_changed() {
     });
 }
 
-/// Shows the sheet of the agent working in `project`: a permission request, or with `options` a
-/// question; `false` as for [`sheet`].
-pub fn agent_sheet(text: &str, project: &str, options: &[String]) -> bool {
-    if !ask(text, false, Asker::Agent) {
-        return false;
-    }
-    if !options.is_empty() {
-        with_live(|live| {
-            let island = live.window.global::<Island>();
-            let rows: Vec<SharedString> = options.iter().map(Into::into).collect();
+/// Shows the sheet of an agent, to be filled by [`agent_shows`]; `false` as for [`sheet`].
+pub fn agent_sheet() -> bool {
+    ask("", false, Asker::Agent)
+}
+
+/// What an agent's sheet shows.
+pub struct AgentSheet {
+    pub title: String,
+    pub text: String,
+    /// The text is longer than what shows of it, and its end was not on show yet.
+    pub scrolls: bool,
+    pub unread: bool,
+    /// A question's options, and whether several may be picked.
+    pub options: Vec<String>,
+    pub multi: bool,
+}
+
+pub fn agent_shows(sheet: AgentSheet) {
+    with_live(|live| {
+        let island = live.window.global::<Island>();
+        island.set_ask_title(sheet.title.into());
+        island.set_ask_text(sheet.text.into());
+        island.set_ask_scrolls(sheet.scrolls);
+        island.set_ask_unread(sheet.unread);
+        if !sheet.options.is_empty() {
+            let rows: Vec<SharedString> = sheet.options.iter().map(Into::into).collect();
             island.set_ask_options(ModelRc::new(VecModel::from(rows)));
-            island.set_ask_title(format!("AJAN · SORU · {project}").into());
+            island.set_ask_send(sheet.multi);
             island.set_ask_no("Terminalde".into());
-            live.layered.changed();
-        });
-    }
-    true
+        }
+        live.layered.changed();
+    });
+}
+
+/// Folds an agent's sheet to a strip, or opens it again.
+pub fn agent_folds(folded: bool) {
+    with_live(|live| {
+        live.window.global::<Island>().set_ask_folded(folded);
+        live.layered.changed();
+        let wanted = wanted(live, view(live));
+        let mut motion = live.motion.get();
+        motion.aim(wanted, wanted.width > motion.shape().width);
+        if live.calm {
+            motion.snap();
+        }
+        live.motion.set(motion);
+        run_frames(live);
+    });
 }
 
 /// Said on a sheet whose "Onayla" nothing can hold, see [`crate::hold::guarded`].
