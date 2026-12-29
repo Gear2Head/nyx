@@ -1,14 +1,15 @@
-<p align="center"><img src=".github/assets/hero.svg" alt="Nyx: a Turkish voice assistant for Windows" width="100%"></p>
+<p align="center"><img src=".github/assets/hero.svg" alt="Nyx: a Turkish and English voice assistant for Windows" width="100%"></p>
 
 <p align="center"><b>English</b> · <a href="README.tr.md">Türkçe</a> · <a href="README.de.md">Deutsch</a></p>
 
-Nyx is a voice assistant for Windows that understands **Turkish**. It controls your LED strip, music, volume, apps and screen. Speech recognition and chat run on your PC. Written in Rust.
+Nyx is a voice assistant for Windows that understands **Turkish** and **English**. It controls your LED strip, music, volume, apps and screen. Speech recognition and chat run on your PC. Written in Rust.
 
 ## Features
 
 - Wake word "Nyx" or push-to-talk, with offline speech-to-text
-- Spoken Turkish replies and chat with a local model
+- Spoken replies in Turkish or English and chat with a local model
 - BLE LED strips (Lotus Lantern / ELK-BLEDOM) that react to music, screen and games
+- A Turkish and an English interface, switched while it runs
 - An island at the top of the screen for music, lyrics, volume and downloads
 - A pixel mascot on the desktop
 - A screen agent that clicks and types for you
@@ -18,7 +19,7 @@ Nyx is a voice assistant for Windows that understands **Turkish**. It controls y
 
 ## Commands
 
-Commands are in Turkish; English names and words inside them are understood too.
+Commands are in Turkish or English, whichever language you choose. These are the Turkish ones; English names and words inside them are understood too.
 
 | Say | Meaning |
 |---|---|
@@ -29,7 +30,7 @@ Commands are in Turkish; English names and words inside them are understood too.
 | `20 saniye sonra ışığı kapat` | turn the light off in 20 seconds |
 | `saat kaç` | what time is it |
 
-[All fixed commands](crates/intent/data/phrases.tr.json)
+[All fixed Turkish commands](crates/intent/data/phrases.tr.json)
 
 ## How it works
 
@@ -57,7 +58,7 @@ cargo build --release --manifest-path nyx/Cargo.toml
 .\nyx\target\release\nyx.exe
 ```
 
-For voice commands open **Ayarlar** (Settings) and press **Modelleri indir** (Download models). The download is several GB. The app interface is Turkish.
+For voice commands open **Ayarlar** (Settings) and press **Modelleri indir** (Download models). The download is several GB. In English they are **Settings** and **Download models**; the language is chosen in the settings.
 
 Updates: the tray menu has “Güncelleme…”. The automatic check of GitHub's releases is off until you turn it on.
 

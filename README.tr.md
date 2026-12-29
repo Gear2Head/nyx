@@ -1,14 +1,15 @@
-<p align="center"><img src=".github/assets/hero.svg" alt="Nyx: Windows için Türkçe sesli asistan" width="100%"></p>
+<p align="center"><img src=".github/assets/hero.svg" alt="Nyx: Windows için Türkçe ve İngilizce sesli asistan" width="100%"></p>
 
 <p align="center"><a href="README.md">English</a> · <b>Türkçe</b> · <a href="README.de.md">Deutsch</a></p>
 
-Nyx, Windows için **Türkçe** sesli asistan. LED şeridini, müziği, sesi, uygulamaları ve ekranı yönetir. Konuşma tanıma ve sohbet bilgisayarında çalışır. Rust ile yazıldı.
+Nyx, Windows için **Türkçe** ve **İngilizce** sesli asistan. LED şeridini, müziği, sesi, uygulamaları ve ekranı yönetir. Konuşma tanıma ve sohbet bilgisayarında çalışır. Rust ile yazıldı.
 
 ## Özellikler
 
 - "Nyx" uyandırma sözü ya da bas-konuş, çevrimdışı yazıya döküm
-- Türkçe sesli yanıt ve yerel modelle sohbet
+- Türkçe ya da İngilizce sesli yanıt ve yerel modelle sohbet
 - Müziğe, ekrana ve oyuna tepki veren BLE LED şerit (Lotus Lantern / ELK-BLEDOM)
+- Çalışırken değiştirilebilen Türkçe ve İngilizce arayüz
 - Ekranın üstünde müzik, şarkı sözü, ses ve indirmeler için ada
 - Masaüstünde piksel maskot
 - Senin yerine tıklayıp yazan ekran ajanı
@@ -18,7 +19,7 @@ Nyx, Windows için **Türkçe** sesli asistan. LED şeridini, müziği, sesi, uy
 
 ## Komutlar
 
-Komutlar Türkçe; içlerindeki İngilizce ad ve sözcükler de anlaşılır.
+Komutlar, seçtiğin dile göre Türkçe ya da İngilizcedir. Aşağıdakiler Türkçe olanlar; içlerindeki İngilizce ad ve sözcükler de anlaşılır.
 
 | Söyle | Ne yapar |
 |---|---|
@@ -29,7 +30,7 @@ Komutlar Türkçe; içlerindeki İngilizce ad ve sözcükler de anlaşılır.
 | `20 saniye sonra ışığı kapat` | Işığı 20 saniye sonra kapatır |
 | `saat kaç` | Saati söyler |
 
-[Tüm sabit komutlar](crates/intent/data/phrases.tr.json)
+[Tüm sabit Türkçe komutlar](crates/intent/data/phrases.tr.json)
 
 ## Nasıl çalışır
 

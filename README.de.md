@@ -1,14 +1,15 @@
-<p align="center"><img src=".github/assets/hero.svg" alt="Nyx: ein türkischer Sprachassistent für Windows" width="100%"></p>
+<p align="center"><img src=".github/assets/hero.svg" alt="Nyx: ein türkischer und englischer Sprachassistent für Windows" width="100%"></p>
 
 <p align="center"><a href="README.md">English</a> · <a href="README.tr.md">Türkçe</a> · <b>Deutsch</b></p>
 
-Nyx ist ein Sprachassistent für Windows, der **Türkisch** versteht. Er steuert LED-Streifen, Musik, Lautstärke, Programme und Bildschirm. Spracherkennung und Chat laufen auf deinem PC. In Rust geschrieben.
+Nyx ist ein Sprachassistent für Windows, der **Türkisch** und **Englisch** versteht. Er steuert LED-Streifen, Musik, Lautstärke, Programme und Bildschirm. Spracherkennung und Chat laufen auf deinem PC. In Rust geschrieben.
 
 ## Funktionen
 
 - Aktivierungswort "Nyx" oder Push-to-Talk, Spracherkennung offline
-- Gesprochene türkische Antworten und Chat mit einem lokalen Modell
+- Gesprochene Antworten auf Türkisch oder Englisch und Chat mit einem lokalen Modell
 - BLE-LED-Streifen (Lotus Lantern / ELK-BLEDOM), die auf Musik, Bildschirm und Spiele reagieren
+- Oberfläche auf Türkisch und Englisch, im laufenden Betrieb umschaltbar
 - Eine Insel am oberen Bildschirmrand für Musik, Liedtexte, Lautstärke und Downloads
 - Ein Pixel-Maskottchen auf dem Desktop
 - Ein Bildschirmagent, der für dich klickt und tippt
@@ -18,7 +19,7 @@ Nyx ist ein Sprachassistent für Windows, der **Türkisch** versteht. Er steuert
 
 ## Befehle
 
-Die Befehle sind Türkisch; englische Namen und Wörter darin werden auch verstanden.
+Befehle gehen auf Türkisch oder Englisch, je nach gewählter Sprache. Dies sind die türkischen; englische Namen und Wörter darin werden auch verstanden.
 
 | Sage | Bedeutung |
 |---|---|
@@ -29,7 +30,7 @@ Die Befehle sind Türkisch; englische Namen und Wörter darin werden auch versta
 | `20 saniye sonra ışığı kapat` | Licht in 20 Sekunden ausschalten |
 | `saat kaç` | Wie spät ist es |
 
-[Alle festen Befehle](crates/intent/data/phrases.tr.json)
+[Alle festen türkischen Befehle](crates/intent/data/phrases.tr.json)
 
 ## So funktioniert es
 
@@ -57,7 +58,7 @@ cargo build --release --manifest-path nyx/Cargo.toml
 .\nyx\target\release\nyx.exe
 ```
 
-Für Sprachbefehle **Ayarlar** (Einstellungen) öffnen und **Modelleri indir** (Modelle herunterladen) drücken. Der Download ist mehrere GB groß. Die Oberfläche ist Türkisch.
+Für Sprachbefehle **Ayarlar** (Einstellungen) öffnen und **Modelleri indir** (Modelle herunterladen) drücken. Der Download ist mehrere GB groß. Auf Englisch heißen sie **Settings** und **Download models**; die Sprache wählt man in den Einstellungen.
 
 Updates: „Güncelleme…“ im Infobereich-Menü. Die automatische Suche nach GitHub-Releases ist aus, bis du sie einschaltest.
 
