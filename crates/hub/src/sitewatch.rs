@@ -5,6 +5,7 @@
 use std::{
     cell::RefCell,
     collections::BTreeMap,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -21,12 +22,17 @@ const FAILURES: u32 = 2;
 /// The most sites that are looked at.
 const MOST: usize = 16;
 
+/// Whether sites may be opened now, for the thread that goes through them.
+static MAY: AtomicBool = AtomicBool::new(false);
+
 /// What is known of one site.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Site {
     failed: u32,
     /// Since when it does not answer.
     since: Option<Instant>,
+    /// When it answered again after that.
+    back: Option<Instant>,
     /// The user was told it is down.
     told: bool,
 }
@@ -46,6 +52,7 @@ thread_local! {
 }
 
 pub fn start(on: bool) {
+    MAY.store(false, Ordering::Release);
     STATE.with_borrow_mut(|s| {
         *s = State {
             on,
@@ -62,6 +69,7 @@ pub fn start(on: bool) {
 }
 
 pub fn stop() {
+    MAY.store(false, Ordering::Release);
     TICK.with(Timer::stop);
 }
 
@@ -78,7 +86,11 @@ pub fn switch(on: bool) -> Result<(), String> {
 
 fn tick() {
     let alerts = watch::alerts();
-    if !alerts.on || alerts.hushed(clock::now().hour) {
+    let may = alerts.on && !alerts.hushed(clock::now().hour);
+    MAY.store(may, Ordering::Release);
+    if !may {
+        // What was not told by now may be over by the time it can be.
+        STATE.with_borrow_mut(|s| s.sites.retain(|_, site| site.told));
         return;
     }
     tell();
@@ -99,7 +111,7 @@ fn tick() {
     }
     let sites: Vec<(String, String)> = voice::sites()
         .into_iter()
-        .filter(|(_, link)| link.starts_with("https://"))
+        .filter(|(_, link)| nyx_http::allowed(link))
         .take(MOST)
         .collect();
     let asks = std::thread::Builder::new()
@@ -107,10 +119,11 @@ fn tick() {
         .spawn(move || {
             let answers: Vec<(String, bool)> = sites
                 .into_iter()
+                .take_while(|_| MAY.load(Ordering::Acquire))
                 .map(|(name, link)| (name, answers(nyx_http::get(&link, BODY))))
                 .collect();
             // Lost while they were asked, the connection is what failed.
-            let sure = system::online() != Some(false);
+            let sure = MAY.load(Ordering::Acquire) && system::online() != Some(false);
             let _ = slint::invoke_from_event_loop(move || {
                 STATE.with_borrow_mut(|s| {
                     s.asking = false;
@@ -143,19 +156,22 @@ fn took(sites: &mut BTreeMap<String, Site>, answers: Vec<(String, bool)>, now: I
         let mut site = old.remove(&name).unwrap_or_default();
         if stands {
             site.failed = 0;
-            if !site.told {
+            if site.told {
+                site.back.get_or_insert(now);
+            } else {
                 site.since = None;
             }
         } else {
             site.failed = site.failed.saturating_add(1);
             site.since.get_or_insert(now);
+            site.back = None;
         }
         sites.insert(name, site);
     }
 }
 
 /// One change that is not told yet, as a line; it counts as told.
-fn owed(sites: &mut BTreeMap<String, Site>, now: Instant) -> Option<String> {
+fn owed(sites: &mut BTreeMap<String, Site>) -> Option<String> {
     sites.iter_mut().find_map(|(name, site)| {
         if site.failed >= FAILURES && !site.told {
             site.told = true;
@@ -163,7 +179,10 @@ fn owed(sites: &mut BTreeMap<String, Site>, now: Instant) -> Option<String> {
         }
         if site.failed == 0 && site.told {
             site.told = false;
-            let away = now.saturating_duration_since(site.since.take()?);
+            let away = site
+                .back
+                .take()?
+                .saturating_duration_since(site.since.take()?);
             let minutes = Duration::from_secs(away.as_secs().div_ceil(60).max(1) * 60);
             return Some(format!(
                 "«{name}» yeniden açılıyor; {} açılmadı.",
@@ -181,7 +200,7 @@ fn tell() {
         && !voice::occupied()
         && !voice::game_playing()
         && !island::covered_now();
-    if free && let Some(line) = STATE.with_borrow_mut(|s| owed(&mut s.sites, Instant::now())) {
+    if free && let Some(line) = STATE.with_borrow_mut(|s| owed(&mut s.sites)) {
         watch::show_silently(&line);
     }
 }
@@ -192,7 +211,7 @@ mod tests {
 
     fn round(sites: &mut BTreeMap<String, Site>, stands: bool, now: Instant) -> Option<String> {
         took(sites, vec![("blog".into(), stands)], now);
-        owed(sites, now)
+        owed(sites)
     }
 
     #[test]
@@ -206,7 +225,9 @@ mod tests {
         let down = round(&mut sites, false, later(20)).unwrap();
         assert_eq!(down, "«blog» sitesi açılmıyor.");
         assert_eq!(round(&mut sites, false, later(25)), None, "told once");
-        let up = round(&mut sites, true, later(30)).unwrap();
+        took(&mut sites, vec![("blog".into(), true)], later(30));
+        // Told much later, as after a game, it still counts to when it came back.
+        let up = round(&mut sites, true, later(300)).unwrap();
         assert_eq!(up, "«blog» yeniden açılıyor; 15 dakika açılmadı.");
         assert_eq!(round(&mut sites, true, later(35)), None);
         took(&mut sites, Vec::new(), now);

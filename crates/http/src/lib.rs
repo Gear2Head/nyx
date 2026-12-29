@@ -113,6 +113,11 @@ pub fn get(url: &str, max_body: usize) -> Result<Response, String> {
     https("GET", &host, &path, "", &[], max_body)
 }
 
+/// Whether [`get`] would ask for `url` at all.
+pub fn allowed(url: &str) -> bool {
+    target(url).is_ok()
+}
+
 /// The host and the path with the query.
 fn target(url: &str) -> Result<(String, String), &'static str> {
     const BAD: &str = "bağlantı geçersiz";
