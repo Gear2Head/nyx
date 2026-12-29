@@ -671,6 +671,9 @@ pub(crate) fn wiped() -> bool {
 
 /// Keeps something said about the latest sentence, unless the memory was emptied since it was said.
 fn keep(role: Role, text: &str) {
+    if nyx_memory::looks_secret(text) {
+        return;
+    }
     let text = &*crate::english::reply(text);
     // What may have been said to somebody else in the room is not kept.
     if !wiped() && with(|s| s.window != Some(false)) {
@@ -2676,6 +2679,7 @@ pub(crate) fn talked(ticket: u64, said: Said) {
         // Shown and spoken, never kept: the sentence may have been private.
         Said::Translated(line) => {
             log_talk(&text, Tier::Qwen);
+            crate::english::as_is(&line);
             show(NyxState::Happy, &line, true);
             listen_on(&text, &line);
         }
@@ -5057,11 +5061,13 @@ pub(crate) fn show(state: NyxState, line: &str, timed: bool) {
 
 /// [`show`] without a voice.
 fn put(state: NyxState, line: &str, timed: bool) {
-    let line = &*crate::english::reply(line);
+    // What is secret is told by the line as it came, before it is put into English.
+    crate::english::shown(line);
     small::answered(state, line);
     if !line.is_empty() {
-        why::answered(state, small::kept().as_deref());
+        why::answered(state, small::kept().map(|_| line));
     }
+    let line = &*crate::english::reply(line);
     #[cfg(test)]
     tests::SHOWN.with_borrow_mut(|shown| shown.push(line.to_owned()));
     with(|s| {

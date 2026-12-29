@@ -28,6 +28,8 @@ struct State {
     read: VecDeque<Read>,
     /// The latest one nothing knew, with and without her name before it.
     unread: [String; 2],
+    /// A line of hers that is not to be put into English.
+    as_is: String,
     /// What [`HELD`] stands for in the latest sentence that has it.
     held: String,
 }
@@ -160,10 +162,26 @@ pub fn original(text: &str) -> String {
         .unwrap_or_else(|| text.to_owned())
 }
 
+/// `line`, shown next, is no reply of hers but a translation, a file's text or Kübra's: it stays as
+/// it is.
+pub fn as_is(line: &str) {
+    STATE.with_borrow_mut(|s| line.clone_into(&mut s.as_is));
+}
+
+/// `line` is shown: another one than [`as_is`] was told of ends that.
+pub fn shown(line: &str) {
+    STATE.with_borrow_mut(|s| {
+        if s.as_is != line {
+            s.as_is.clear();
+        }
+    });
+}
+
 /// `line`, a reply of hers, in the chosen language. One the English side does not know stays
 /// Turkish, whole.
 pub fn reply(line: &str) -> Cow<'_, str> {
-    match on().then(|| nyx_english::reply(line)).flatten() {
+    let known = on() && !STATE.with_borrow(|s| s.as_is == line);
+    match known.then(|| nyx_english::reply(line)).flatten() {
         Some(english) => english.into(),
         None => line.into(),
     }

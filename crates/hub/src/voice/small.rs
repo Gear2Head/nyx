@@ -154,7 +154,8 @@ pub(super) fn questioned(line: &str) {
 fn note(state: NyxState, line: &str, question: bool) {
     // A timer's result may be told together with it.
     let secret = SECRET.with_borrow_mut(|s| s.take_if(|s| line.contains(s.as_str())).is_some());
-    let line = (!secret && !nyx_memory::looks_secret(line)).then(|| line.to_owned());
+    let line = (!secret && !nyx_memory::looks_secret(line))
+        .then(|| crate::english::reply(line).into_owned());
     LAST.set(Some(Spoken {
         state,
         line,
@@ -172,6 +173,7 @@ pub(super) fn keeps(line: &str) -> bool {
 
 /// `line`, shown next, is Kübra's or a file's: it is said once and never again.
 pub(crate) fn secret(line: &str) {
+    crate::english::as_is(line);
     SECRET.set((!line.is_empty()).then(|| line.to_owned()));
 }
 

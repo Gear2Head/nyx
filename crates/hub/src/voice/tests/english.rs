@@ -270,3 +270,47 @@ fn most_commands_are_answered_in_english() {
     );
     assert!(turkish.len() * 20 <= said, "{turkish:#?}");
 }
+
+/// Told by the line as it came: once put into English it would not be known for a secret.
+#[test]
+fn a_secret_line_is_not_kept_and_no_text_is_put_into_english() {
+    english();
+    small::secret("Müzik durdu.");
+    show(NyxState::Happy, "Müzik durdu.", true);
+    assert_eq!(
+        (last_line().as_str(), small::kept()),
+        ("Müzik durdu.", None)
+    );
+    show(NyxState::Happy, "Tamam.", true);
+    assert_eq!(small::kept().as_deref(), Some(last_line().as_str()));
+    assert_ne!(last_line(), "Tamam.");
+    // The next time it is hers again.
+    show(NyxState::Happy, "İptal edildi.", true);
+    assert_eq!(last_line(), "Cancelled.");
+    crate::english::as_is("İptal edildi.");
+    show(NyxState::Happy, "İptal edildi.", true);
+    assert_eq!(last_line(), "İptal edildi.");
+    reset();
+}
+
+#[test]
+fn the_reason_of_a_failure_is_told_in_english() {
+    english();
+    why::begin();
+    show(NyxState::Error, GIVE_UP, true);
+    hear("why didn't you do it");
+    assert!(
+        last_line().starts_with("I didn't understand"),
+        "{}",
+        last_line()
+    );
+    why::begin();
+    show(NyxState::Error, "Işığa ulaşılamadı.", true);
+    hear("why didn't you do it");
+    assert!(
+        last_line().starts_with("Because it didn't work: ") && !last_line().contains('ş'),
+        "{}",
+        last_line()
+    );
+    reset();
+}

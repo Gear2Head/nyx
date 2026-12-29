@@ -317,6 +317,21 @@ const PRIVATE: &[&str] = &[
     "owes",
     "paid",
     "insurance",
+    // How somebody is.
+    "worth",
+    "okay",
+    "alive",
+    "gone",
+    "single",
+    "broke",
+    "fat",
+    "ugly",
+    "tired",
+    "worried",
+    "guilty",
+    "innocent",
+    "homeless",
+    "unemployed",
     // Papers, keys and the day.
     "password",
     "passwords",
@@ -444,6 +459,8 @@ const AT_HAND: &[&str] = &[
     "lights",
     "music",
     "score",
+    "gold",
+    "ring",
     "number",
     "total",
     "machine",
@@ -563,6 +580,9 @@ pub fn public(text: &str) -> bool {
     {
         return false;
     }
+    if words.windows(2).any(|w| w == ["at", "work"]) {
+        return false;
+    }
     // "The third number" as well; "the battery of a car" is none, but nothing here can tell.
     let at_hand = |w: &[&str]| w[0] == "the" && w[1..].iter().any(|w| AT_HAND.contains(w));
     if words.windows(2).chain(words.windows(3)).any(at_hand) {
@@ -610,6 +630,12 @@ fn names(words: &[&str]) -> bool {
     }
 }
 
+/// What ties somebody to a place or a thing.
+const BETWEEN: &[&str] = &[
+    "at", "in", "on", "with", "by", "from", "to", "for", "about", "near", "behind", "under",
+    "over", "and", "or", "not", "so", "as", "than", "of",
+];
+
 /// What is asked of a thing that has a name of its own: "the meaning of serendipity".
 const FACTS: &[&str] = &[
     "meaning",
@@ -645,9 +671,12 @@ fn one_thing(rest: &[&str]) -> bool {
         return matches!(rest, [head, "of", ..] if FACTS.contains(head));
     }
     let count = rest.iter().filter(unknown).count();
-    matches!(rest[0], "a" | "an") && rest.len() <= 4
-        || count == rest.len()
-        || count <= 1 && rest.len() <= 3
+    // "Quantum entanglement" is a thing, "Selin worth" and "at Selin" tell of somebody.
+    let kind_first = count == 1
+        && rest.len() <= 3
+        && rest.last().is_some_and(|w| !PLAIN.contains(*w))
+        && !rest.iter().any(|w| BETWEEN.contains(w));
+    matches!(rest[0], "a" | "an") && rest.len() <= 4 || count == rest.len() || kind_first
 }
 
 /// Whether plain words still ask about something at hand: "where is it", "what is on", "who won".
