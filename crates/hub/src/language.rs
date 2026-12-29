@@ -36,12 +36,14 @@ pub fn current() -> Language {
 /// Changes to `language` at once and keeps the choice.
 pub fn set(language: Language) -> Result<(), String> {
     apply(language);
+    crate::voice::look_for_files();
     island::save(|prefs| prefs.language = language)
 }
 
 /// Uses `language` from now on, without keeping it.
 fn apply(language: Language) {
     CURRENT.store(language.index() as u8, Ordering::Relaxed);
+    nyx_voice::speak(language);
     #[cfg(test)]
     OF_TEST.set(language);
 }

@@ -24,11 +24,13 @@ mod whisper;
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, LazyLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+use nyx_lang::Language;
 
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
@@ -189,6 +191,20 @@ pub struct Config {
     pub tap: Tap,
 }
 
+/// The place in [`Language::ALL`] of the language commands are spoken in.
+static LANGUAGE: AtomicU8 = AtomicU8::new(0);
+
+/// Takes commands and dictation in `language` from the next one on. The wake words, and all that is
+/// said to Kübra, stay Turkish.
+pub fn speak(language: Language) {
+    LANGUAGE.store(language.index() as u8, Ordering::Relaxed);
+}
+
+pub(crate) fn language() -> Language {
+    let at = usize::from(LANGUAGE.load(Ordering::Relaxed));
+    Language::ALL.get(at).copied().unwrap_or_default()
+}
+
 /// Silero VAD ends a command and a `whisper-server` child transcribes it.
 #[derive(Debug, Clone)]
 pub struct CommandAsr {
@@ -196,6 +212,8 @@ pub struct CommandAsr {
     pub vad: silero::Paths,
     /// Decodes commands on the CPU while whisper cannot.
     pub seda: seda::Paths,
+    /// The same while English is spoken.
+    pub seda_english: seda::Paths,
     /// Whisper runs on the GPU only; while this is off or VRAM is short, commands fall back to seda.
     /// The hub turns it off while a game runs.
     pub gpu: bool,
@@ -212,17 +230,30 @@ impl CommandAsr {
             whisper: whisper::Paths::under(models),
             vad: silero::Paths::under(models),
             seda: seda::Paths::under(models),
+            seda_english: seda::Paths::english(models),
             gpu: true,
             idle_unload: Duration::from_secs(10 * 60),
             hint: NameHint::default(),
         }
     }
 
-    /// Downloads and verifies the whisper model, the CUDA server build, sherpa-onnx, Silero and seda.
-    pub fn ensure(&self) -> Result<(), VoiceError> {
+    /// Downloads and verifies the whisper model, the CUDA server build, sherpa-onnx, Silero and
+    /// what stands in for whisper in `language`; seda always, as Kübra hears only Turkish.
+    pub fn ensure(&self, language: Language) -> Result<(), VoiceError> {
         silero::ensure(&self.vad)?;
         seda::ensure(&self.seda)?;
+        if language == Language::English {
+            seda::ensure_english(&self.seda_english)?;
+        }
         whisper::ensure(&self.whisper)
+    }
+
+    /// What stands in for whisper in `language`.
+    pub fn spare(&self, language: Language) -> &seda::Paths {
+        match language {
+            Language::Turkish => &self.seda,
+            Language::English => &self.seda_english,
+        }
     }
 }
 

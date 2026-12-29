@@ -248,6 +248,7 @@ pub(crate) struct Ears {
 pub(crate) struct Files {
     pub vosk: bool,
     pub whisper: bool,
+    /// What stands in for whisper in the chosen language.
     pub seda: bool,
 }
 
@@ -259,9 +260,7 @@ impl Files {
             whisper: command.is_some_and(|c| {
                 c.whisper.model.is_file() && c.whisper.server.is_file() && c.vad.model.is_file()
             }),
-            seda: command.is_some_and(|c| {
-                c.seda.library.is_file() && c.seda.model.join("tokens.txt").is_file()
-            }),
+            seda: command.is_some_and(|c| c.spare(crate::language::current()).present()),
         }
     }
 }
@@ -779,6 +778,16 @@ pub fn recognizer() -> String {
         if !s.on || s.engine != Engine::Running {
             return "Çalışmıyor".to_owned();
         }
+        if crate::english::on() {
+            return match (s.whisper, s.gpu, s.seda) {
+                (true, Some(false), true) => {
+                    "İngilizce yedek model, işlemcide (oyun ya da tam ekran var)"
+                }
+                (true, None | Some(true), _) => "Whisper, İngilizce",
+                _ => "İngilizceyi tanıyan yok; modelleri indir",
+            }
+            .to_owned();
+        }
         match (s.whisper, s.gpu, s.seda) {
             (true, Some(false), true) => "seda, işlemcide (oyun ya da tam ekran var)".to_owned(),
             (true, Some(false), false) => "Vosk (oyun ya da tam ekran var)".to_owned(),
@@ -787,6 +796,16 @@ pub fn recognizer() -> String {
             (false, _, _) => "Vosk".to_owned(),
         }
     })
+}
+
+/// Looks again which of the files the chosen language needs are there; the engine opens them itself
+/// with the next command.
+pub fn look_for_files() {
+    if let Ok(config) = Config::new() {
+        let files = Files::of(&config);
+        with(|s| s.seda = files.seda);
+    }
+    crate::shell::voice_changed();
 }
 
 /// Whether echo cancellation is on in the settings.
@@ -1074,7 +1093,11 @@ fn adopt(generation: u64, voice: Voice) {
 /// none until the next that is not.
 fn hint_names() {
     let hint = with(|s| s.hint.clone());
-    if with(|s| !s.hinting || s.kubra || s.echo || s.ignoring) || kubra_waits() {
+    // They get Turkish endings, "Discord'u", which English speech has not.
+    if crate::english::on()
+        || with(|s| !s.hinting || s.kubra || s.echo || s.ignoring)
+        || kubra_waits()
+    {
         return hint.clear();
     }
     hint.set(&names());
@@ -5164,6 +5187,7 @@ pub fn download() {
     }
     crate::shell::voice_changed();
     let talk = talk_on();
+    let language = crate::language::current();
     let spawned = thread::Builder::new()
         .name("nyx-voice-download".into())
         .spawn(move || {
@@ -5180,7 +5204,7 @@ pub fn download() {
                 nyx_voice::ensure_model(&config.model_dir)?;
                 if let Some(command) = &config.command {
                     say("Whisper, Silero ve seda indiriliyor (3/6)…");
-                    command.ensure()?;
+                    command.ensure(language)?;
                 }
                 say("Komutları anlayan yapay zekâ indiriliyor (4/6)…");
                 nyx_voice::llm::Paths::new()?.ensure()

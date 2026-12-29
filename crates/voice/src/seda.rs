@@ -1,5 +1,6 @@
 //! seda-v0.1, a streaming Turkish zipformer transducer, through the sherpa-onnx C API on the CPU.
-//! Commands fall back to it when whisper cannot run; it beats free Vosk decoding on intents.
+//! Commands fall back to it when whisper cannot run; it beats free Vosk decoding on intents. While
+//! English is spoken, a model of the same kind for English stands in for it.
 
 use std::ffi::{CStr, CString, c_char, c_float, c_void};
 use std::mem;
@@ -62,6 +63,21 @@ pub const FILES: [(&str, Artifact); 4] = [
     ),
 ];
 
+/// Its English counterpart, by the authors of sherpa-onnx (Apache-2.0), trained on LibriSpeech; it
+/// writes capitals only. The files of the same name on Hugging Face are another export of it.
+const ENGLISH: Artifact = Artifact {
+    url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-2023-06-26.tar.bz2",
+    size: 310_414_022,
+    sha256: "639e25b578e9e997131402199419c13a941f8e4e198e2da1ce57dbf5cf401282",
+    archive: true,
+    root: Some("sherpa-onnx-streaming-zipformer-en-2023-06-26"),
+};
+
+/// Downloads the English model unless it is there.
+pub fn ensure_english(paths: &Paths) -> Result<(), VoiceError> {
+    crate::model::ensure(&ENGLISH, &paths.model, &paths.model.join(paths.files[3]))
+}
+
 /// Downloads the model files that are missing; sherpa-onnx itself comes with Silero.
 pub fn ensure(paths: &Paths) -> Result<(), VoiceError> {
     for (name, artifact) in &FILES {
@@ -75,8 +91,9 @@ pub fn ensure(paths: &Paths) -> Result<(), VoiceError> {
 pub struct Paths {
     /// The sherpa-onnx C API, shared with Silero.
     pub library: PathBuf,
-    /// Holds `encoder.int8.onnx`, `decoder.onnx`, `joiner.int8.onnx` and `tokens.txt`.
     pub model: PathBuf,
+    /// The encoder, the decoder, the joiner and the tokens in it.
+    pub files: [&'static str; 4],
 }
 
 impl Paths {
@@ -84,7 +101,30 @@ impl Paths {
         Self {
             library: models.join(r"sherpa-onnx-2.0.4\lib\sherpa-onnx-c-api.dll"),
             model: models.join("seda-v0.1"),
+            files: FILES.map(|(name, _)| name),
         }
+    }
+
+    /// The English model.
+    pub fn english(models: &Path) -> Self {
+        Self {
+            model: models.join("sherpa-onnx-streaming-zipformer-en-2023-06-26"),
+            files: [
+                "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+                "decoder-epoch-99-avg-1-chunk-16-left-128.onnx",
+                "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+                "tokens.txt",
+            ],
+            ..Self::under(models)
+        }
+    }
+
+    pub fn present(&self) -> bool {
+        self.library.is_file()
+            && self
+                .files
+                .iter()
+                .all(|name| self.model.join(name).is_file())
     }
 }
 
@@ -146,13 +186,7 @@ pub struct Seda {
 
 impl Seda {
     pub fn load(paths: &Paths) -> Result<Self, VoiceError> {
-        let file = |name: &str| paths.model.join(name);
-        let files = [
-            file("encoder.int8.onnx"),
-            file("decoder.onnx"),
-            file("joiner.int8.onnx"),
-            file("tokens.txt"),
-        ];
+        let files = paths.files.map(|name| paths.model.join(name));
         for path in files.iter().chain([&paths.library]) {
             if !path.is_absolute() || !path.is_file() {
                 return Err(VoiceError::ModelMissing(path.clone()));
