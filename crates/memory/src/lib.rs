@@ -948,6 +948,11 @@ fn label(text: &str) -> Option<&str> {
 /// same words replace it.
 /// shortcut: a word guess, not a parse; a model could name the subject if this misses often.
 fn subject(kind: Kind, text: &str) -> String {
+    // "C#" and "C++" are two things.
+    fn words(text: &str) -> impl Iterator<Item = &str> {
+        text.split(|c: char| !c.is_alphanumeric() && !matches!(c, '#' | '+'))
+            .filter(|w| w.contains(char::is_alphanumeric))
+    }
     let folded = lower(text);
     let label = label(&folded);
     if let Some(head) = label {
@@ -1501,6 +1506,15 @@ mod tests {
         let unclear = m.forget(Target::Query("rengi"));
         assert!(matches!(unclear, Err(Error::Unclear(found)) if found.len() == 2));
         assert_eq!(m.recent_facts(9).unwrap().1, 6);
+    }
+
+    #[test]
+    fn names_told_apart_by_a_sign_are_two_subjects() {
+        let m = memory();
+        for text in ["C++ öğreniyorum", "C# öğreniyorum", "C öğreniyorum"] {
+            m.remember(Kind::Fact, text).unwrap();
+        }
+        assert_eq!(m.recent_facts(9).unwrap().1, 3);
     }
 
     #[test]

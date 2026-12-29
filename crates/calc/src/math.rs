@@ -136,9 +136,12 @@ fn pair(items: &[Item]) -> Option<Result<f64, Fault>> {
         });
     } else if is("ekle", &["", "rsek", "sek", "yince", "r"]) && a_case != Case::Of {
         a + b
-    } else if is("cikar", &["", "irsak", "sak", "inca", "ir"]) || is("fark", &["i"]) {
+    } else if is("cikar", &["", "irsak", "sak", "inca", "ir"]) {
         let less = if b_case == Case::From { b - a } else { a - b };
         settled(less, a, b)
+    } else if is("fark", &["i"]) {
+        // How far apart they are, whichever is said first.
+        settled(a - b, a, b).abs()
     } else {
         return None;
     };
@@ -372,6 +375,10 @@ mod tests {
             ("10'dan 3 çıkar", "7 eder."),
             ("3'ü 10'dan çıkar", "7 eder."),
             ("3 ile 5'in toplamı kaç", "8 eder."),
+            ("3 ile 5'in farkı", "2 eder."),
+            ("5 ile 3'ün farkı kaç", "2 eder."),
+            ("5'in 3'ten farkı", "2 eder."),
+            ("5'i 3'ten çıkar", "Eksi 2 eder."),
             ("80'in yarısı", "40 eder."),
             ("30, 120'nin yüzde kaçı", "Yüzde 25 eder."),
             ("120'nin yüzde kaçı 40 eder", "Yaklaşık yüzde 33,33 eder."),

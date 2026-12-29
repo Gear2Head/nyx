@@ -162,6 +162,16 @@ const REPAIRABLE: &[&str] = &[
     "youtube.search",
 ];
 
+// what takes an amount, as its "level"; without one the hub's own step counts
+const STEPS: &[&str] = &[
+    "light.up",
+    "light.down",
+    "screen.up",
+    "screen.down",
+    "volume.up",
+    "volume.down",
+];
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Match {
     pub intent: String,
@@ -401,6 +411,30 @@ pub fn playback(input: &str) -> Option<bool> {
         let word = &words[i].1;
         playback_word(word) || placed(word) || in_room(&words, i)
     }))
+}
+
+/// "Işığı yüzde 20 azalt": the sentence without its amount, and the amount. "20'ye düşür" names a
+/// level to go to, so it has none.
+fn step(words: &[(String, String)]) -> Option<(String, u8)> {
+    const VERBS: [&str; 7] = [
+        "artir", "arttir", "yukselt", "azalt", "alcalt", "dusur", "kis",
+    ];
+    let keys: Vec<String> = words.iter().map(|w| text::key_token(&w.1)).collect();
+    let (at, len, by) = slots::find_level(&keys)?;
+    let end = at + len;
+    let verb = text::fold_str(&words.get(end)?.1);
+    if by == 0
+        || !slots::bare(&text::fold_str(&words[end - 1].0))
+        || !VERBS.iter().any(|v| verb.starts_with(v))
+    {
+        return None;
+    }
+    let rest: Vec<&str> = words[..at]
+        .iter()
+        .chain(&words[end..])
+        .map(|w| w.0.as_str())
+        .collect();
+    Some((rest.join(" "), by))
 }
 
 /// Whether word `i` says in which room: "mutfakta", "yatak odasında".
@@ -815,6 +849,15 @@ impl Intents {
             return None;
         }
         let words = text::said(input);
+        let amount = step(&words);
+        if let Some((rest, by)) = &amount
+            && let Some(mut m) = self.match_text(rest)
+            && m.slots.is_empty()
+            && STEPS.contains(&m.intent.as_str())
+        {
+            m.slots.insert("level".into(), Slot::Level(*by));
+            return Some(m);
+        }
         let mut keys_of: Vec<String> = words.iter().map(|w| text::key_token(&w.1)).collect();
         // speech to text writes "kız" for "kıs" ("sesi kız"); only after a dimmable thing is it the verb
         if let Some(ses) = keys_of
@@ -877,7 +920,9 @@ impl Intents {
         }
         let (sub, slots, mask) = slots::substitute(&keys);
         // "X ve Y", "ama", two colours or two levels: a compound request is not one command
-        let compound = toks.iter().any(|t| t.raw == "ve" || t.raw == "ama")
+        // and an amount of anything else is only words to search for
+        let compound = amount.is_some()
+            || toks.iter().any(|t| t.raw == "ve" || t.raw == "ama")
             || slots::find_color(&sub).is_some()
             || slots::find_level(&sub).is_some();
         let neg_any = toks.iter().any(|t| t.neg);

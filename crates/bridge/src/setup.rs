@@ -80,7 +80,6 @@ pub(crate) fn strip(settings: &mut Map<String, Value>, mine: impl Fn(&Value) -> 
     let Some(events) = settings.get_mut("hooks").and_then(Value::as_object_mut) else {
         return;
     };
-    let had_any = !events.is_empty();
     let mut emptied = Vec::new();
     for (event, groups) in events.iter_mut() {
         let Some(groups) = groups.as_array_mut() else {
@@ -103,10 +102,12 @@ pub(crate) fn strip(settings: &mut Map<String, Value>, mine: impl Fn(&Value) -> 
             emptied.push(event.clone());
         }
     }
+    // Hooks the user left empty are no sign of Nyx.
+    let held = !emptied.is_empty();
     for event in emptied {
         events.remove(&event);
     }
-    if had_any && events.is_empty() {
+    if held && events.is_empty() {
         settings.remove("hooks");
     }
 }
@@ -509,6 +510,17 @@ mod tests {
 
     fn json_of(path: &Path) -> Value {
         serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn hooks_the_user_left_empty_are_not_nyx() {
+        let path = file("empty", Some(r#"{"hooks":{}}"#));
+        assert!(!connected(&path));
+        assert!(plan_disconnect(&path).unwrap().diff.is_empty());
+        connect(&path, r"C:\nyx.exe").unwrap();
+        assert!(connected(&path));
+        disconnect(&path).unwrap();
+        assert!(!connected(&path));
     }
 
     #[test]
