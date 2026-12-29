@@ -1635,12 +1635,16 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether the "kadar" at `i` follows a day that is said after the clock: "cumaya kadar",
-    /// "1 Mart'a kadar", "ay sonuna kadar".
+    /// "1 Mart'a kadar", "ay sonuna kadar", "ayın 15'ine kadar".
     fn until_day(&self, i: usize) -> bool {
         let named = |at: usize| self.weekday_at(at).is_some() || self.month_at(at).is_some();
         self.clock_at.is_some_and(|clock| {
             (i.saturating_sub(2).max(clock + 1)..i).any(named)
                 || i > clock + 1 && ["sonuna", "basina"].contains(&self.w(i - 1))
+                || (clock + 1..i).any(|at| {
+                    let day = |n: Num| at + 1 + n.len == i && matches!(n.case, Case::To | Case::Of);
+                    self.w(at) == "ayin" && self.number(at + 1).is_some_and(day)
+                })
         })
     }
 
@@ -2682,6 +2686,11 @@ mod tests {
             ("3-5 saat sonra ara", Miss::NoTime),
             ("her gün 9 ve 21'de ilaç", Miss::Unsupported),
             ("her gün 16'da cumaya kadar hatırlat", Miss::Unsupported),
+            ("her gün 16'da ayın 15'ine kadar", Miss::Unsupported),
+            (
+                "her gün 16'da ayın on beşine kadar hatırlat",
+                Miss::Unsupported,
+            ),
         ] {
             assert_eq!(said(text, NOW), Err(miss), "{text:?}");
         }
@@ -2764,6 +2773,7 @@ mod tests {
             ("her gün 16'da 5 Ocak 2027'ye kadar ilaç hatırlat", 16),
             ("her gün 16'da cuma gününe kadar ilaç hatırlat", 16),
             ("her gün 16'da ay sonuna kadar ilaç hatırlat", 16),
+            ("her gün 16'da ayın 15'ine kadar ilaç hatırlat", 16),
             ("her pazartesi 16'da hazirana kadar ilaç hatırlat", 16),
             ("her gün ilacı 9 ve 21'de hatırlat", 21),
             ("her gün ilaç 9 ve 21'de ara", 21),
