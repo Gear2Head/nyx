@@ -11,7 +11,7 @@
 use std::{
     cell::RefCell,
     collections::BTreeMap,
-    fmt, fs,
+    fmt, fs, io,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -119,7 +119,7 @@ struct State {
     ticket: u64,
     /// The messages just kept from the cloud, as one: the next one may be its other half.
     held: Option<String>,
-    /// Every word of the messages kept from the cloud that may be the secret itself.
+    /// Every word of the secret messages that may be the secret itself.
     values: Vec<String>,
     note: Option<String>,
     picking: bool,
@@ -176,10 +176,33 @@ fn keys_file() -> Option<PathBuf> {
     Some(PathBuf::from(base).join(r"GearTech\Nyx\chat.bin"))
 }
 
-/// A missing, foreign or broken file holds no keys.
-fn unseal(file: &Path) -> Option<Keys> {
-    let sealed = fs::read(file).ok()?;
-    serde_json::from_slice(&nyx_spotify::win::unprotect(&sealed).ok()?).ok()
+/// Only a file that is not there holds no keys; one that cannot be read may still hold them.
+fn unseal(file: &Path) -> Result<Keys, String> {
+    let sealed = match fs::read(file) {
+        Ok(sealed) => sealed,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Keys::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let plain = nyx_spotify::win::unprotect(&sealed)?;
+    // The parser's own words may quote a key.
+    serde_json::from_slice(&plain).map_err(|_| "içeriği bozuk".to_owned())
+}
+
+/// The keys, read once. An unreadable `file` is an error, so nothing is written over it, and it
+/// is tried again the next time.
+fn keys(file: Option<&Path>) -> Result<Keys, String> {
+    if let Some(keys) = with(|s| s.keys.clone()) {
+        return Ok(keys);
+    }
+    let keys = match file {
+        Some(file) => unseal(file).map_err(|why| {
+            let file = file.display();
+            format!("Kayıtlı anahtarlar okunamadı, üzerine yazmadım ({file}): {why}")
+        })?,
+        None => Keys::new(),
+    };
+    with(|s| s.keys = Some(keys.clone()));
+    Ok(keys)
 }
 
 fn seal(file: &Path, keys: &Keys) -> Result<(), String> {
@@ -189,13 +212,8 @@ fn seal(file: &Path, keys: &Keys) -> Result<(), String> {
 }
 
 fn key(address: &Address) -> Option<Key> {
-    with(|s| {
-        s.keys
-            .get_or_insert_with(|| keys_file().and_then(|f| unseal(&f)).unwrap_or_default())
-            .get(&address.text())
-            .cloned()
-            .map(Key)
-    })
+    let keys = keys(keys_file().as_deref()).ok()?;
+    keys.get(&address.text()).cloned().map(Key)
 }
 
 /// Keeps `typed` for the source that is picked, or forgets its key when it is empty.
@@ -207,8 +225,7 @@ fn set_key(typed: &str) -> Result<(), String> {
         return Err("Anahtar geçersiz; boşluk ya da Türkçe harf içermez.".into());
     }
     // Read first, so the keys of the others are kept.
-    key(&address);
-    let mut keys = with(|s| s.keys.clone()).unwrap_or_default();
+    let mut keys = keys(keys_file().as_deref())?;
     if typed.is_empty() {
         keys.remove(&address.text());
     } else {
@@ -346,13 +363,16 @@ pub fn send(typed: &str) -> Result<(), Refused> {
     });
     let secret = halves || Gate::holds(text, turns.last()) || Gate::repeats(text, &values);
     let leaves = source.leaves(&model);
+    // Remembered whoever takes it: a cloud picked later must not get it either.
+    if secret {
+        with(|s| s.values.extend(Gate::values(text).map(str::to_owned)));
+    }
     if leaves && secret {
         with(|s| {
             s.held = Some(match s.held.take() {
                 Some(held) => format!("{held} {text}"),
                 None => text.to_owned(),
             });
-            s.values.extend(Gate::values(text).map(str::to_owned));
         });
         return refuse(SECRET, false);
     }
@@ -1167,6 +1187,10 @@ pub(crate) mod tests {
         with(|s| s.note.clone()).unwrap_or_default()
     }
 
+    fn keys_of(file: &Path) -> Result<Keys, String> {
+        super::keys(Some(file))
+    }
+
     fn turn(user: &str, answer: &str) -> Turn {
         Turn {
             user: user.into(),
@@ -1233,6 +1257,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_secret_given_to_a_local_model_stays_from_a_cloud_picked_later() {
+        choose(Source::Ollama, "gemma");
+        assert_eq!(send("şifrem hunter2024"), Ok(()));
+        answered("Tamam.");
+        assert_eq!(send("Güçlü mü?"), Ok(()));
+        answered("Pek değil.");
+        choose(Source::OpenAi, "gpt-x");
+        let again = send("hunter2024 İngilizce nasıl okunur");
+        assert_eq!(again, Err(Refused { wipe: false }));
+        assert_eq!(note(), SECRET);
+    }
+
+    #[test]
     fn a_key_goes_to_no_model_and_leaves_the_field() {
         choose(Source::Ollama, "gemma");
         let key = format!("sk-proj-{}", "a1B2".repeat(12));
@@ -1294,9 +1331,14 @@ pub(crate) mod tests {
         seal(&file, &keys).unwrap();
         let sealed = fs::read(&file).unwrap();
         assert!(!String::from_utf8_lossy(&sealed).contains("anahtar"));
-        assert_eq!(unseal(&file), Some(keys));
+        assert_eq!(unseal(&file), Ok(keys));
+        // Only a missing file is an empty one; a broken one is told and not taken for read.
+        with(|s| s.keys = None);
         fs::write(&file, b"bozuk").unwrap();
-        assert_eq!(unseal(&file), None);
+        assert!(keys_of(&file).unwrap_err().contains("chat.bin"));
+        assert!(with(|s| s.keys.is_none()));
+        fs::remove_file(&file).unwrap();
+        assert_eq!(keys_of(&file), Ok(Keys::new()));
         fs::remove_dir_all(&dir).unwrap();
     }
 
