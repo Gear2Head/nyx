@@ -339,6 +339,25 @@ mod tests {
     }
 
     #[test]
+    fn the_installer_is_made_under_the_name_that_is_looked_for() {
+        let script = include_str!("../../../installer/nyx.iss");
+        let version = Version(1, 22, 333);
+        let made = script
+            .lines()
+            .find_map(|line| line.strip_prefix("OutputBaseFilename="))
+            .map(|name| name.replace("{#AppVersion}", &version.to_string()) + ".exe");
+        assert_eq!(made, Some(file_name(version)));
+        // It waits for the very mutex that Nyx holds.
+        let mutex = script
+            .lines()
+            .find_map(|line| line.strip_prefix("AppMutex="))
+            .unwrap();
+        let hub = include_str!("../../hub/src/win.rs").replace(r"\\", r"\");
+        assert!(hub.contains(&format!("w!(\"{mutex}\")")), "{mutex}");
+        assert!(script.contains(&format!("NyxMutex = '{mutex}'")));
+    }
+
+    #[test]
     fn an_installer_without_the_right_name_place_size_or_sum_is_none() {
         let with = |key: &str, value: Value| {
             let mut asset = asset("0.3.0");
