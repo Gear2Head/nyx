@@ -27,8 +27,8 @@ use super::{
     girl::Sprite,
     mate::{self, Move},
     spring::{
-        COMPACT, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, SHEET,
-        Shape, VOICE,
+        COMPACT, GREETING, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL,
+        PEEK, SHEET, Shape, VOICE,
     },
 };
 
@@ -1134,4 +1134,35 @@ fn the_crescent_looks_reacts_and_rests_still_for_reduced_motion() {
     }
     rig.window.global::<Theme>().set_calm(false);
     assert_eq!(shot(20.0), at_rest);
+}
+
+#[test]
+fn the_greeting_wakes_lights_the_edge_and_leaves_it_dark() {
+    let out = std::env::var_os("ISLAND_SHOTS")
+        .filter(|out| !out.is_empty())
+        .map(PathBuf::from);
+    let rig = Rig::new(out.clone().unwrap_or_default());
+    let (w, h) = outline(GREETING);
+    rig.shape(GREETING, 9);
+    let i = rig.island();
+    let shot = |t: f32| {
+        i.set_hello(t);
+        if out.is_some() {
+            rig.save(&format!("greeting-{t}"), w, h, 2.0, DARK, "dark");
+        }
+        rig.render(w, h, 1.0).2
+    };
+    // Beside the box, half way down, where only the light reaches.
+    let beside = |px: &[Px]| {
+        let row = (h / 2.0) as usize * w.ceil() as usize;
+        px[row + ((w - GREETING.width) / 2.0) as usize - 4].b
+    };
+    let shots: Vec<_> = [0.0, 0.7, 1.2, 1.8, 2.5].into_iter().map(shot).collect();
+    assert!(shots.windows(2).all(|two| two[0] != two[1]), "it moves");
+    assert!(beside(&shots[2]) > beside(&shots[0]) + 20, "lit");
+    assert_eq!(
+        beside(&shots[4]),
+        beside(&shots[0]),
+        "dark before it closes"
+    );
 }

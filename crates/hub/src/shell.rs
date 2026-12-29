@@ -976,12 +976,18 @@ fn show_page(window: &AppWindow) {
 }
 
 pub fn tray_checks() -> Checks {
-    app::with(|app| Checks {
+    let light = app::with(|app| Checks {
         light: app.light.snapshot().light.power == Some(true),
         game: app.game_prefs.borrow().watch.enabled,
         music: app.audio_prefs.borrow().on,
+        ..Checks::default()
     })
-    .unwrap_or_default()
+    .unwrap_or_default();
+    Checks {
+        sounds: island::chimes(),
+        greet: island::can_greet(),
+        ..light
+    }
 }
 
 pub fn tray_command(command: Command) {
@@ -997,6 +1003,12 @@ pub fn tray_command(command: Command) {
         }
         Command::Open => open(None),
         Command::Agents => crate::agents::show(),
+        Command::Greet => island::greet(),
+        Command::Sounds => {
+            if let Err(e) = island::set_chimes(!island::chimes()) {
+                nyx_light::win::error_box(&e);
+            }
+        }
         Command::Light | Command::Game | Command::Music => {
             let unseen = app::with(|app| match command {
                 Command::Light => {

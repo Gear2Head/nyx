@@ -92,6 +92,14 @@ pub const ACTIVITY: Shape = Shape {
     radius: 13.0,
 };
 
+/// The greeting: the mascot wakes beside its hello.
+pub const GREETING: Shape = Shape {
+    width: 320.0,
+    height: 92.0,
+    shoulder: 12.0,
+    radius: 26.0,
+};
+
 pub const PANEL: Shape = Shape {
     width: 840.0,
     height: 136.0,

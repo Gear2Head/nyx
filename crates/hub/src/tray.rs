@@ -19,8 +19,8 @@ use windows::{
                 AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW,
                 DefWindowProcW, DestroyMenu, DestroyWindow, FindWindowW, GetCursorPos,
                 GetSystemMetrics, GetWindowThreadProcessId, HICON, IMAGE_ICON, LR_DEFAULTCOLOR,
-                LoadImageW, MENU_ITEM_FLAGS, MF_CHECKED, MF_SEPARATOR, MF_STRING, PostMessageW,
-                RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
+                LoadImageW, MENU_ITEM_FLAGS, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+                PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
                 SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
                 WM_APP, WM_CONTEXTMENU, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_NULL,
                 WM_RBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
@@ -45,9 +45,13 @@ pub enum Command {
     Open,
     /// The window of the coding agents.
     Agents,
+    /// Nyx says hello on the island.
+    Greet,
     Light,
     Game,
     Music,
+    /// The island's short sounds.
+    Sounds,
     Quit,
     /// Windows is shutting down or the user logs off; there is no time left after this returns.
     EndSession,
@@ -59,6 +63,9 @@ pub struct Checks {
     pub light: bool,
     pub game: bool,
     pub music: bool,
+    pub sounds: bool,
+    /// Nyx can say hello now; else its entry is grey.
+    pub greet: bool,
 }
 
 pub struct Handlers {
@@ -187,9 +194,11 @@ fn show_menu(hwnd: HWND, handlers: &Handlers) -> Option<Command> {
         (Some(Command::Open), "Aç", false),
         (None, "Nyx'e yaz", false),
         (Some(Command::Agents), "Ajanlar", false),
+        (Some(Command::Greet), "Karşılamayı göster", false),
         (Some(Command::Light), "Işık açık", checks.light),
         (Some(Command::Game), "Oyun tepkileri", checks.game),
         (Some(Command::Music), "Müzik ritmi", checks.music),
+        (Some(Command::Sounds), "Ada sesleri", checks.sounds),
         (Some(Command::Quit), "Çık", false),
     ];
     // SAFETY: the menu is destroyed on every path after creation, and the strings outlive the
@@ -202,6 +211,8 @@ fn show_menu(hwnd: HWND, handlers: &Handlers) -> Option<Command> {
             }
             let check = if *checked {
                 MF_CHECKED
+            } else if *command == Some(Command::Greet) && !checks.greet {
+                MF_GRAYED
             } else {
                 MENU_ITEM_FLAGS(0)
             };

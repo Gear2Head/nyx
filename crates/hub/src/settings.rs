@@ -104,6 +104,10 @@ pub struct HubPrefs {
     /// The user went through the welcome or put it off; until then it is offered. Only
     /// [`first_start`] says no: a file that does not tell is older than the welcome.
     pub welcomed: bool,
+    /// The island makes its short sounds.
+    pub sounds: bool,
+    /// Nyx said hello on the island once. As with `welcomed`, only [`first_start`] says no.
+    pub greeted: bool,
     /// Why the file could not be read though it is there. These are then only the defaults, and
     /// [`HubPrefs::save`] refuses to put them in its place.
     #[serde(skip)]
@@ -144,6 +148,8 @@ impl Default for HubPrefs {
             alerted: None,
             breaks: crate::breaks::Breaks::default(),
             welcomed: true,
+            sounds: true,
+            greeted: true,
             unread: None,
         }
     }
@@ -307,6 +313,7 @@ pub fn first_start(path: &Path, used: bool) {
     if path.try_exists().is_ok_and(|there| !there) {
         let _ = HubPrefs {
             welcomed: used,
+            greeted: used,
             ..HubPrefs::default()
         }
         .save(path);
@@ -420,10 +427,12 @@ mod tests {
         let dir = TempDir::new("welcomed");
         let path = dir.0.join("hub.json");
         first_start(&path, true);
-        assert!(HubPrefs::load(&path).welcomed, "only the light's file was");
+        let used = HubPrefs::load(&path);
+        assert!(used.welcomed && used.greeted, "only the light's file was");
         fs::remove_file(&path).unwrap();
         first_start(&path, false);
-        assert!(!HubPrefs::load(&path).welcomed, "a new user");
+        let new = HubPrefs::load(&path);
+        assert!(!new.welcomed && !new.greeted, "a new user");
         first_start(&path, true);
         assert!(!HubPrefs::load(&path).welcomed, "closed in the middle");
         fs::write(&path, r#"{"island": true, "city": "Ankara"}"#).unwrap();

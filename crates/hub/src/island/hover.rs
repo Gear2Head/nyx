@@ -33,6 +33,8 @@ pub enum IslandState {
     Sheet,
     /// A countdown, a copy or a download.
     Activity,
+    /// Nyx says hello, at the first launch or when asked to.
+    Greeting,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
