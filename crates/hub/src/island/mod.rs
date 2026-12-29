@@ -1256,6 +1256,8 @@ fn step(live: &Live, input: Input) {
                         near_panel(x, y, live.layered.width(), panel)
                     });
                     step(live, Input::Lingered { near });
+                    // Waiting again for a pointer still close by is no new countdown to show.
+                    count_down(live, Duration::ZERO);
                 });
             });
             count_down(live, time);
