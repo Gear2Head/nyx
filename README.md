@@ -66,10 +66,10 @@ Updates: the tray menu has “Güncelleme…”. The automatic check of GitHub's
 With [Inno Setup](https://jrsoftware.org/isinfo.php) 6.3 or newer (`winget install JRSoftware.InnoSetup`), and Nyx closed:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File installer\build.ps1
+powershell -ExecutionPolicy Bypass -File nyx\installer\build.ps1
 ```
 
-It leaves `Nyx-Setup-{version}-x64.exe` in `target\installer` and prints its SHA-256. Nothing is uploaded. The installer needs no administrator rights; uninstalling keeps your settings and models unless you say otherwise.
+It leaves `Nyx-Setup-{version}-x64.exe` in `nyx\target\installer` and prints its SHA-256. Nothing is uploaded. The installer needs no administrator rights; uninstalling keeps your settings and models unless you say otherwise.
 
 The installer is not signed, so Windows may show “Windows protected your PC”. If you built it yourself, or its SHA-256 is the one on the release page, choose **More info**, then **Run anyway**.
 
