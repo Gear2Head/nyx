@@ -2509,6 +2509,11 @@ pub fn identity_recording(on: bool) {
     with_live(|live| live.window.global::<Island>().set_recording(on));
 }
 
+/// The folder downloads go to.
+pub fn downloads() -> Option<PathBuf> {
+    sense::downloads()
+}
+
 /// What was heard, for the desktop mate's bubble, the command bar and the hub's talk.
 pub fn said(text: &str) {
     mate::said(text);

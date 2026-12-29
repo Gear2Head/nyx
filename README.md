@@ -13,6 +13,7 @@ Nyx is a voice assistant for Windows that understands **Turkish**. It controls y
 - A pixel mascot on the desktop
 - A screen agent that clicks and types for you
 - Reminders, calculator, weather, clipboard history, Spotify
+- Meeting notes: writes down what the microphone hears, on your computer, and sums it up
 - Answers Claude Code permission requests from the island
 - Your own tools through MCP
 

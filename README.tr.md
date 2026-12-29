@@ -13,6 +13,7 @@ Nyx, Windows için **Türkçe** sesli asistan. LED şeridini, müziği, sesi, uy
 - Masaüstünde piksel maskot
 - Senin yerine tıklayıp yazan ekran ajanı
 - Hatırlatıcı, hesap, hava durumu, pano geçmişi, Spotify
+- Toplantı notu: mikrofonu bilgisayarda yazıya döker, sonunda özetler
 - Claude Code izin isteklerini adadan yanıtlama
 - MCP ile kendi araçların
 
