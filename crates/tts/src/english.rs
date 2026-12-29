@@ -42,7 +42,7 @@ const SHORT: [(&str, &str); 7] = [
 /// What stands behind a number, apart or stuck to it, for one and for many.
 const UNITS: [(&str, &str, &str); 20] = [
     ("%", "percent", "percent"),
-    ("°C", "degree", "degrees"),
+    ("°C", "degree Celsius", "degrees Celsius"),
     ("°", "degree", "degrees"),
     ("km", "kilometer", "kilometers"),
     ("m", "meter", "meters"),
@@ -163,22 +163,22 @@ fn number(text: &str, before: &str) -> Option<(String, bool)> {
             return Some((ordinal(n.parse().ok().filter(|n| *n < 1_000_000)?), false));
         }
     }
+    // "1,240" is 1240.
+    let joined = |text: &str| {
+        let mut groups = text.split(',');
+        let first = groups.next().is_some_and(|g| digits(g) && g.len() <= 3);
+        let grouped = first && groups.all(|g| g.len() == 3 && digits(g));
+        (digits(text) || grouped).then(|| text.replace(',', ""))
+    };
     if let Some((n, fraction)) = text.split_once('.') {
-        return (digits(n) && digits(fraction)).then(|| {
-            (
-                format!("{} point {}", whole(n), one_by_one(fraction)),
-                false,
-            )
-        });
+        let n = joined(n).filter(|_| digits(fraction))?;
+        return Some((
+            format!("{} point {}", whole(&n), one_by_one(fraction)),
+            false,
+        ));
     }
-    let mut groups = text.split(',');
-    if let (Some(first), true) = (groups.next(), text.contains(',')) {
-        let grouped = (1..=3).contains(&first.len())
-            && digits(first)
-            && groups
-                .clone()
-                .all(|group| group.len() == 3 && digits(group));
-        return grouped.then(|| (whole(&text.replace(',', "")), false));
+    if text.contains(',') {
+        return Some((whole(&joined(text)?), false));
     }
     if !digits(text) {
         return None;
@@ -260,6 +260,19 @@ fn word(text: &str, before: &str, next: Option<&str>) -> (String, bool) {
         }
         return (format!("{sign}{words}{tail}"), false);
     }
+    // "$5m" is money, not meters.
+    if let Some(coin) = coin(false) {
+        let many = match stuck {
+            "k" | "K" => "thousand",
+            "m" | "M" => "million",
+            "b" | "B" | "bn" => "billion",
+            _ => return (text.to_owned(), false),
+        };
+        return match number(digits, before) {
+            Some((words, _)) => (format!("{sign}{words} {many} {coin}{tail}"), false),
+            None => (text.to_owned(), false),
+        };
+    }
     match (number(digits, before), unit(stuck, digits == "1")) {
         (Some((words, _)), Some(unit)) => (format!("{sign}{words} {unit}{tail}"), false),
         _ => (text.to_owned(), false),
@@ -319,7 +332,7 @@ mod tests {
             ("The volume is 30%.", "The volume is thirty percent."),
             (
                 "It is -3 °C, 1 km away.",
-                "It is minus three degrees, one kilometer away.",
+                "It is minus three degrees Celsius, one kilometer away.",
             ),
             (
                 "Run 5km in 25 min.",
@@ -333,6 +346,15 @@ mod tests {
                 "It costs five dollars or one thousand two hundred forty lira.",
             ),
             ("The 2nd one (3)", "The second one (three)"),
+            (
+                "It is 1,234.5 or 1234.5.",
+                "It is one thousand two hundred thirty-four point five or one thousand two \
+                 hundred thirty-four point five.",
+            ),
+            (
+                "The price is $5m for 5m.",
+                "The price is five million dollars for five meters.",
+            ),
             ("Call 0532", "Call zero five three two"),
             (
                 "Dr. Brown uses an i7 and v2.",

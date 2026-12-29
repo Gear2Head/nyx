@@ -212,7 +212,15 @@ pub(crate) fn need(text: &str) -> Need {
         "you know what",
         "right",
     ];
-    if says(&words, OPINION) && !says(&words, &["can you tell me", "do you know"]) {
+    // Only polite: what follows is the question.
+    const ASKED: &[&str] = &[
+        "can you tell me",
+        "could you tell me",
+        "would you tell me",
+        "will you tell me",
+        "do you know",
+    ];
+    if says(&words, OPINION) && !says(&words, ASKED) {
         return Need::Chat;
     }
     const PC: &[&str] = &[
@@ -351,10 +359,15 @@ pub(crate) fn lie(sentence: &str) -> bool {
         let rest = &words[at + 1..];
         let between = rest
             .iter()
-            .take_while(|word| BETWEEN.contains(&word.as_str()))
+            .take_while(|word| BETWEEN.contains(&word.as_str()) || word.ends_with("ly"))
             .count();
         let (helpers, rest) = rest.split_at(between);
-        let deed = |verb: &String| DEEDS.iter().any(|deed| verb.starts_with(deed));
+        // "I did not" and "I'm looking forward to it" are none either.
+        let next = rest.get(1).map_or("", String::as_str);
+        let none = |verb: &str| {
+            verb == "did" && next == "not" || verb.starts_with("look") && next == "forward"
+        };
+        let deed = |verb: &String| DEEDS.iter().any(|deed| verb.starts_with(deed)) && !none(verb);
         BEFORE.contains(&subject.as_str())
             && !has(helpers, &["can"])
             && rest.first().is_some_and(|verb| {
@@ -576,6 +589,7 @@ mod tests {
             ("Should I read a book or watch a film?", Need::Chat),
             ("What do you think of jazz?", Need::Chat),
             ("How are you today?", Need::Chat),
+            ("Could you tell me my sister's name?", Need::Private),
             ("Tell me a joke", Need::Chat),
             ("My father died last year.", Need::Chat),
             ("I am so tired.", Need::Chat),
@@ -598,6 +612,7 @@ mod tests {
             "I am going to send it.",
             "I just sent the mail.",
             "I have already set it.",
+            "I have successfully sent the email.",
             "I'm a human like you.",
         ] {
             assert!(lie(text), "{text}");
@@ -611,6 +626,8 @@ mod tests {
             "I'm an AI that lives on this PC.",
             "You should set an alarm.",
             "I'm listening.",
+            "I'm looking forward to hearing more.",
+            "I did not send anything.",
         ] {
             assert!(!lie(text), "{text}");
         }

@@ -357,6 +357,9 @@ struct Speech {
     first: Option<(u64, bool)>,
     /// The sentence it could not take, which does not go to it again.
     homed: Option<u64>,
+    /// The English one no rule knew: only an answer may come of it, whatever language is chosen by
+    /// then.
+    puzzled: Option<u64>,
     /// She said why the cloud cannot; not said again until it could.
     cloudless: bool,
     /// The user's site names, read with the other choices at the start.
@@ -777,7 +780,8 @@ pub fn downloading() -> bool {
 /// How much "Modelleri indir" fetches when nothing is there yet, such as "6,1 GB".
 pub fn download_size() -> String {
     let talk = if talk_on() { talk::download_size() } else { 0 };
-    let bytes = nyx_voice::download_size() + nyx_tts::download_size() + talk;
+    let bytes =
+        nyx_voice::download_size(crate::language::current()) + nyx_tts::download_size() + talk;
     let tenths = (bytes + (1 << 30) / 20) / ((1 << 30) / 10);
     format!("{},{} GB", tenths / 10, tenths % 10)
 }
@@ -832,6 +836,7 @@ pub fn recognizer() -> String {
                     "İngilizce yedek model, işlemcide (oyun ya da tam ekran var)"
                 }
                 (true, None | Some(true), _) => "Whisper, İngilizce",
+                (false, _, true) => "İngilizce yedek model, işlemcide",
                 _ => "İngilizceyi tanıyan yok; modelleri indir",
             }
             .to_owned();
@@ -1977,6 +1982,7 @@ fn puzzle(text: &str, woke: bool) {
         s.ticket += 1;
         s.guess = Some((s.ticket, why.clone(), text.to_owned()));
         s.way = Way::Talk;
+        s.puzzled = Some(s.ticket);
         s.ticket
     });
     if !goes_first(text) {
@@ -2943,6 +2949,11 @@ fn cannot_talk(ticket: u64, text: &str, why: &str, line: &str) {
     missed(text, unsent(text, line));
 }
 
+/// Whether the sentence of `ticket` was English that no rule knew.
+fn puzzles(ticket: u64) -> bool {
+    with(|s| s.puzzled == Some(ticket))
+}
+
 /// A question of a talk only the cloud can answer: asks the one the user chose, with the `turns` it
 /// may see, or says that nobody can; whether it was asked.
 fn look_up(ticket: u64, text: &str, why: &str, turns: cloud::Turns) -> bool {
@@ -2951,7 +2962,8 @@ fn look_up(ticket: u64, text: &str, why: &str, turns: cloud::Turns) -> bool {
         show(NyxState::Error, NEEDS_NAME, true);
         return false;
     }
-    let line = if talk::stays(text) {
+    // The Turkish checks say nothing of English, should the language have been changed since.
+    let line = if talk::stays(text) || puzzles(ticket) && !nyx_english::public(text) {
         nyx_talk::UNKNOWN
     } else if cloud::held_back(text) {
         kept_here(text)
@@ -4013,7 +4025,7 @@ pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
     };
     // Only a question went out, and no model makes a command of English.
     let result = match result {
-        Ok(Some(help)) if crate::english::unread(&text) => {
+        Ok(Some(help)) if puzzles(ticket) || crate::english::unread(&text) => {
             Ok(matches!(help, cloud::Help::Answer(_)).then_some(help))
         }
         result => result,

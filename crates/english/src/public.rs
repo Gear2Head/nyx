@@ -583,9 +583,13 @@ pub fn public(text: &str) -> bool {
     if words.windows(2).any(|w| w == ["at", "work"]) {
         return false;
     }
-    // "The third number" as well; "the battery of a car" is none, but nothing here can tell.
-    let at_hand = |w: &[&str]| w[0] == "the" && w[1..].iter().any(|w| AT_HAND.contains(w));
-    if words.windows(2).chain(words.windows(3)).any(at_hand) {
+    // "The third number" and "the small black camera" as well, but not "the speed of light"; "the
+    // battery of a car" is none, but nothing here can tell.
+    let at_hand = |at: usize| {
+        let thing = words[at + 1..].iter().take_while(|w| !BETWEEN.contains(w));
+        words[at] == "the" && thing.into_iter().any(|w| AT_HAND.contains(w))
+    };
+    if (0..words.len()).any(at_hand) {
         return false;
     }
     // "Who ate the pizza" is asked at home, "who wrote" of the world.
@@ -670,12 +674,14 @@ fn one_thing(rest: &[&str]) -> bool {
     if let ["the", rest @ ..] = rest {
         return matches!(rest, [head, "of", ..] if FACTS.contains(head));
     }
+    // "A gift for Elif" tells of somebody.
+    if rest.iter().any(|w| BETWEEN.contains(w)) {
+        return false;
+    }
     let count = rest.iter().filter(unknown).count();
-    // "Quantum entanglement" is a thing, "Selin worth" and "at Selin" tell of somebody.
-    let kind_first = count == 1
-        && rest.len() <= 3
-        && rest.last().is_some_and(|w| !PLAIN.contains(*w))
-        && !rest.iter().any(|w| BETWEEN.contains(w));
+    // "Quantum entanglement" is a thing, "Selin worth" tells of somebody.
+    let kind_first =
+        count == 1 && rest.len() <= 3 && rest.last().is_some_and(|w| !PLAIN.contains(*w));
     matches!(rest[0], "a" | "an") && rest.len() <= 4 || count == rest.len() || kind_first
 }
 

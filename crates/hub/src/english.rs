@@ -30,6 +30,8 @@ struct State {
     unread: [String; 2],
     /// A line of hers that is not to be put into English.
     as_is: String,
+    /// The latest lines that were, whatever name or file stands in them.
+    made: VecDeque<String>,
     /// What [`HELD`] stands for in the latest sentence that has it.
     held: String,
 }
@@ -168,6 +170,11 @@ pub fn as_is(line: &str) {
     STATE.with_borrow_mut(|s| line.clone_into(&mut s.as_is));
 }
 
+/// Whether `line` is the one [`as_is`] was told of.
+pub fn stays(line: &str) -> bool {
+    STATE.with_borrow(|s| !line.is_empty() && s.as_is == line)
+}
+
 /// `line` is shown: another one than [`as_is`] was told of ends that.
 pub fn shown(line: &str) {
     STATE.with_borrow_mut(|s| {
@@ -180,16 +187,25 @@ pub fn shown(line: &str) {
 /// `line`, a reply of hers, in the chosen language. One the English side does not know stays
 /// Turkish, whole.
 pub fn reply(line: &str) -> Cow<'_, str> {
-    let known = on() && !STATE.with_borrow(|s| s.as_is == line);
+    let known = on() && !stays(line);
     match known.then(|| nyx_english::reply(line)).flatten() {
-        Some(english) => english.into(),
+        Some(english) => {
+            STATE.with_borrow_mut(|s| {
+                if !s.made.contains(&english) {
+                    s.made.push_front(english.clone());
+                    s.made.truncate(MAX_READ);
+                }
+            });
+            english.into()
+        }
         None => line.into(),
     }
 }
 
 /// The language `line` is to be read out in.
 pub fn spoken(line: &str) -> Language {
-    if on() && nyx_english::spoken(line) {
+    let made = || STATE.with_borrow(|s| s.made.iter().any(|made| made == line));
+    if on() && (made() || nyx_english::spoken(line)) {
         Language::English
     } else {
         Language::Turkish

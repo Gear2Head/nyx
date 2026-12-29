@@ -65,7 +65,7 @@ pub const FILES: [(&str, Artifact); 4] = [
 
 /// Its English counterpart, by the authors of sherpa-onnx (Apache-2.0), trained on LibriSpeech; it
 /// writes capitals only. The files of the same name on Hugging Face are another export of it.
-const ENGLISH: Artifact = Artifact {
+pub(crate) const ENGLISH: Artifact = Artifact {
     url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-2023-06-26.tar.bz2",
     size: 310_414_022,
     sha256: "639e25b578e9e997131402199419c13a941f8e4e198e2da1ce57dbf5cf401282",

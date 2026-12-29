@@ -238,6 +238,19 @@ impl Talk {
         } else {
             route::need(text, !self.dialogue.is_empty(), self.config.facts)
         };
+        // "Where is Emma?" goes nowhere, but a note or what was said may answer it.
+        let near = || {
+            !nyx_english::public(text)
+                && (!english::block(facts, text, true).is_empty()
+                    || before
+                        .iter()
+                        .any(|(user, nyx)| english::told(text, user) || english::told(text, nyx)))
+        };
+        let need = if english && need == Need::Cloud && near() {
+            Need::Private
+        } else {
+            need
+        };
         if need == Need::Cloud {
             return Ok(Outcome::Cloud);
         }
@@ -1014,6 +1027,12 @@ demek için. Öbürü kapattım demek için.";
             "Anna."
         );
         assert_eq!(rig.turn("Who wrote Hamlet?", ""), Outcome::Cloud);
+        assert_eq!(rig.turn("Where is Emma?", ""), Outcome::Cloud);
+        said(rig.turn("Emma is at the library.", "Good for her."));
+        assert_eq!(
+            said(rig.turn("Where is Emma?", "At the library.")),
+            "At the library."
+        );
         // Only what may go there is shared with it.
         let now = rig.now;
         rig.talk.remember("My sister is ill.", "I'm sorry.", now);

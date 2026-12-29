@@ -347,6 +347,8 @@ pub(crate) struct Decoders {
     seda: SedaState,
     /// The language `seda` was loaded for.
     seda_language: Language,
+    /// It failed because its files were not there, so it is tried again once they are.
+    seda_missing: bool,
     config: CommandAsr,
     seda_used: Instant,
 }
@@ -368,6 +370,7 @@ impl Transcriber {
                 warned: false,
                 seda: SedaState::Off,
                 seda_language: Language::Turkish,
+                seda_missing: false,
                 config: config.clone(),
                 seda_used: Instant::now(),
             })),
@@ -527,6 +530,14 @@ impl Decoders {
 
     /// Writes a piece of a meeting, loading a model for it when none is there.
     pub(crate) fn write(&mut self, audio: &[i16], events: &Sender<Event>) -> Written {
+        // The one chosen now; a command's stays what it was as it began.
+        let command = mem::replace(&mut self.server.language, spoken(false));
+        let written = self.write_piece(audio, events);
+        self.server.language = command;
+        written
+    }
+
+    fn write_piece(&mut self, audio: &[i16], events: &Sender<Event>) -> Written {
         self.begin(events);
         match self.transcribe(audio, events) {
             Some(transcript) => Written::Text(transcript.text),
@@ -544,6 +555,12 @@ impl Decoders {
         self.seda_used = Instant::now();
         // One still loading for the other language is let finish: this command goes without.
         if self.seda_language != self.server.language && !matches!(self.seda, SedaState::Loading(_))
+        {
+            self.seda = SedaState::Off;
+        }
+        if matches!(self.seda, SedaState::Failed)
+            && self.seda_missing
+            && self.config.spare(self.seda_language).present()
         {
             self.seda = SedaState::Off;
         }
@@ -579,6 +596,7 @@ impl Decoders {
 
     fn seda_failed(&mut self, error: VoiceError, events: &Sender<Event>) {
         self.seda = SedaState::Failed;
+        self.seda_missing = !self.config.spare(self.seda_language).present();
         let _ = events.send(Event::Error(error));
     }
 

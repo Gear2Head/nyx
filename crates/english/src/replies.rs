@@ -163,7 +163,18 @@ fn sentence(text: &str) -> Option<String> {
     let inner = small(inner);
     let found = LINES.iter().find_map(|entry| {
         let mut held = Vec::new();
-        fits(&entry.turkish, &inner, &mut held).then(|| fill(&entry.english, &held))
+        if !fits(&entry.turkish, &inner, &mut held) {
+            return None;
+        }
+        // A name at the beginning is written as it was: "YouTube", not "youTube".
+        if let (Some(Part::Hole(name, _)), Some(lead)) =
+            (entry.turkish.first(), inner.chars().next())
+            && let Some((_, value)) = held.iter_mut().find(|(held, _)| held == name)
+            && inner.starts_with(value.as_str())
+        {
+            *value = format!("{first}{}", &value[lead.len_utf8()..]);
+        }
+        Some(fill(&entry.english, &held))
     })?;
     let found = if first.is_uppercase() || !first.is_alphabetic() {
         large(&found)
@@ -622,22 +633,33 @@ fn amount(text: &str) -> Option<String> {
     }
 }
 
-/// Whether `line` is to be read out as English: with her answers a Turkish one may stand beside it.
+/// Whether `line`, which is none that [`reply`] made, is to be read out as English: with her answers a Turkish one may stand beside it.
 pub fn spoken(line: &str) -> bool {
     const ENGLISH: &[&str] = &[
         "the", "a", "an", "i", "i'm", "it", "is", "are", "you", "your", "to", "of", "and", "in",
         "on", "at", "for", "not", "no", "there", "what", "that", "this", "my", "me",
     ];
+    // Those that are written without a Turkish letter.
+    const TURKISH: &[&str] = &[
+        "bir", "bu", "ve", "ama", "da", "de", "mi", "ne", "var", "yok", "bunu", "onu", "ben",
+        "sen", "senin", "benim", "daha", "sonra", "kadar", "ile", "gibi", "saat", "tamam", "evet",
+        "olarak", "yeniden", "zaten", "hangi",
+    ];
     let turkish = line.contains(['ı', 'ş', 'ğ', 'ç', 'ö', 'ü', 'İ', 'Ş', 'Ğ', 'Ç', 'Ö', 'Ü']);
     // A Turkish name may stand in an English line.
-    !turkish || {
-        let words = line.split_whitespace();
-        let words = words.map(|w| {
-            w.trim_matches(|c: char| !c.is_alphanumeric())
-                .to_lowercase()
-        });
-        let found = words.filter(|w| ENGLISH.contains(&w.as_str()));
-        found.count() >= 2
+    let words = line.split_whitespace().map(|w| {
+        w.trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    });
+    let (mut english, mut other) = (0, 0);
+    for word in words {
+        english += usize::from(ENGLISH.contains(&word.as_str()));
+        other += usize::from(TURKISH.contains(&word.as_str()) || word.ends_with("yorum"));
+    }
+    if turkish {
+        english >= 2
+    } else {
+        english >= other
     }
 }
 
@@ -649,6 +671,7 @@ mod tests {
     fn her_lines_are_said_in_english() {
         for (turkish, english) in [
             ("Işıklar açıldı.", "The lights are on."),
+            ("YouTube çalınıyor.", "Playing YouTube."),
             ("1 zamanlayıcı iptal edildi.", "Cancelled 1 timer."),
             ("3 zamanlayıcı iptal edildi.", "Cancelled 3 timers."),
             (

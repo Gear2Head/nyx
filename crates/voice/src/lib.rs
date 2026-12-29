@@ -301,8 +301,9 @@ pub const SCREEN_MODEL_SMALL: [&str; 2] = [
 /// VRAM their context and image encoder need on top of the files.
 pub const SCREEN_VRAM_MARGIN: u64 = 1 << 30;
 
-/// The bytes "Modelleri indir" fetches for spoken commands when none of it is there yet.
-pub fn download_size() -> u64 {
+/// The bytes "Modelleri indir" fetches for spoken commands in `language` when none of it is
+/// there yet.
+pub fn download_size(language: Language) -> u64 {
     let artifacts = [
         model::LIBRARY,
         model::VOSK,
@@ -316,6 +317,7 @@ pub fn download_size() -> u64 {
     artifacts
         .iter()
         .chain(seda::FILES.iter().map(|(_, artifact)| artifact))
+        .chain((language == Language::English).then_some(&seda::ENGLISH))
         .map(|artifact| artifact.size)
         .sum()
 }

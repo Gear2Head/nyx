@@ -245,7 +245,8 @@ fn small_talk_and_talk_are_answered_in_english() {
 /// stay Turkish are printed, for `replies.txt`.
 #[test]
 fn most_commands_are_answered_in_english() {
-    let (mut said, mut turkish) = (0, std::collections::BTreeMap::new());
+    let (mut said, mut missed) = (0, 0);
+    let mut turkish = std::collections::BTreeMap::new();
     for (text, turkish_of) in commands() {
         // It opens a window.
         if crate::dictation::wanted(turkish_of) {
@@ -257,6 +258,7 @@ fn most_commands_are_answered_in_english() {
         for line in SHOWN.take().into_iter().filter(|line| !line.is_empty()) {
             said += 1;
             if crate::english::spoken(&line) == Language::Turkish {
+                missed += 1;
                 turkish.insert(line, text);
             }
         }
@@ -264,11 +266,8 @@ fn most_commands_are_answered_in_english() {
         with(|s| s.window = None);
     }
     reset();
-    println!(
-        "{} of {said} lines stay Turkish: {turkish:#?}",
-        turkish.len()
-    );
-    assert!(turkish.len() * 20 <= said, "{turkish:#?}");
+    println!("{} of {said} lines stay Turkish: {turkish:#?}", missed);
+    assert!(missed * 20 <= said, "{turkish:#?}");
 }
 
 /// Told by the line as it came: once put into English it would not be known for a secret.
@@ -289,6 +288,10 @@ fn a_secret_line_is_not_kept_and_no_text_is_put_into_english() {
     assert_eq!(last_line(), "Cancelled.");
     crate::english::as_is("İptal edildi.");
     show(NyxState::Happy, "İptal edildi.", true);
+    assert_eq!(last_line(), "İptal edildi.");
+    // Also when it is said again after the island was cleared.
+    show(NyxState::Idle, "", false);
+    hear("say that again");
     assert_eq!(last_line(), "İptal edildi.");
     reset();
 }
@@ -345,5 +348,39 @@ fn asked_first_the_cloud_gets_no_private_english() {
     // It fails: the talk of this computer is next, not the model that makes commands.
     helped(with(|s| s.ticket), Ok(None));
     assert!(!gate::held().contains(&"small model".to_owned()));
+    reset();
+}
+
+/// The language may be changed while the cloud thinks.
+#[test]
+fn a_question_gets_only_an_answer_in_any_language() {
+    talking("");
+    with_cloud();
+    language::test(Language::English);
+    hear("Nyx, who wrote Hamlet?");
+    talk::tests::run_jobs();
+    assert_eq!(cloud::sent().len(), 1);
+    language::test(Language::Turkish);
+    gate::ran();
+    let off = Action::Power(false);
+    helped(
+        with(|s| s.ticket),
+        Ok(Some(cloud::Help::Actions(vec![off]))),
+    );
+    assert!(gate::ran().is_empty());
+    reset();
+}
+
+#[test]
+fn a_line_is_read_in_the_language_it_was_put_into() {
+    english();
+    let line = crate::english::reply("«Çiğdem.txt» açılıyor.");
+    assert!(line.starts_with("Opening"), "{line}");
+    assert_eq!(crate::english::spoken(&line), Language::English);
+    assert_eq!(
+        crate::english::spoken("Bunu bilmiyorum."),
+        Language::Turkish
+    );
+    assert_eq!(crate::english::spoken("Paris."), Language::English);
     reset();
 }
