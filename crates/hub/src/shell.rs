@@ -28,9 +28,9 @@ pub const MEDIA_PAGE: i32 = 3;
 pub const SYSTEM_PAGE: i32 = 4;
 pub const CLIP_PAGE: i32 = 5;
 pub const SETTINGS_PAGE: i32 = 6;
-const USAGE_PAGE: i32 = 7;
+pub const USAGE_PAGE: i32 = 7;
 pub const MEMORY_PAGE: i32 = 8;
-const PRIVACY_PAGE: i32 = 9;
+pub const PRIVACY_PAGE: i32 = 9;
 pub const LEDGER_PAGE: i32 = 10;
 
 /// How often Nyx looks whether Lantern has given the light back.
@@ -414,6 +414,7 @@ fn bind(window: &AppWindow) {
     hub.on_spotify_connect(|text| spotify::connect(&text));
     hub.on_spotify_disconnect(spotify::disconnect);
     crate::usage::bind(window);
+    crate::seek::bind(window);
     crate::memory::page::bind(window);
     crate::privacy::bind(window);
     let weak = window.as_weak();

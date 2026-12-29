@@ -21,6 +21,34 @@ export global Theme {
     out property <length> small-size: 12px;
 }
 
+// The look of the statistics page and the menu beside it. Colours and measures after hub.css of a
+// project under the MIT license; its notice is in THIRD_PARTY_NOTICES.md. Text is 4.5:1 or more
+// on what is under it.
+export global Deck {
+    // The menu and the band on top of the page stay dark in both themes.
+    out property <color> side: #000000;
+    out property <color> band: #020203;
+    out property <color> light: #F5F6F8;
+    out property <color> body: #B7BBC2;
+    out property <color> soft: #8E939C;
+    out property <color> wash: #FFFFFF14;
+    out property <color> rim: #FFFFFF1A;
+    // Outlines of fields need 3:1.
+    out property <color> edge: #6B7079;
+    out property <color> green: #34D399;
+    // The page itself follows the theme.
+    out property <color> panel: Theme.dark ? #0E0F11 : #F7F7F8;
+    out property <color> card: Theme.dark ? #18191C : #FFFFFF;
+    out property <color> line: Theme.dark ? #FFFFFF12 : #E4E4E7;
+    out property <color> text: Theme.dark ? #F5F6F8 : #171717;
+    out property <color> quiet: Theme.dark ? #8E939C : #5F636B;
+    out property <color> track: Theme.dark ? #FFFFFF14 : #ECECEE;
+    out property <color> bar: Theme.dark ? #FB923C : #C2410C;
+    out property <length> radius: 14px;
+    out property <length> gap: 14px;
+    out property <length> menu: 228px;
+}
+
 // Tells the visible page which control got the keyboard, so it can scroll there.
 export global FocusTrail {
     in-out property <length> y;

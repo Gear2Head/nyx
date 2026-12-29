@@ -34,7 +34,7 @@ use crate::{
 
 /// The Işık entry of the hub navigation.
 /// The hub navigation and its line, left of the light pages.
-const NAV: f32 = 161.0;
+const NAV: f32 = 229.0;
 
 struct Offscreen(Rc<MinimalSoftwareWindow>);
 
@@ -391,6 +391,8 @@ fn every_page_is_drawn() {
         hub_pages(&hub, &camera, theme);
     }
     hub.global::<Hub>().set_page(HUB_LIGHT_PAGE);
+    the_search_and_the_period_work(&hub, &camera);
+    hub.global::<Hub>().set_page(HUB_LIGHT_PAGE);
     the_mouse_and_the_keyboard_work(&camera);
     the_desk_keys_work_after_a_click(&hub, &camera);
     app::with(App::detach);
@@ -403,7 +405,7 @@ fn every_page_is_drawn() {
 fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
     use slint::{ModelRc, SharedString, VecModel};
 
-    use crate::ui::{LogRow, RoutineRow, TwinRow};
+    use crate::ui::{LogRow, RoutineRow, TwinRow, Usage, UsageBar, UsageCard, UsageShare};
 
     let h = hub.global::<Hub>();
     let fill = |full: bool| {
@@ -570,9 +572,62 @@ fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
             .into(),
         );
     };
+    let count = |full: bool| {
+        let usage = hub.global::<Usage>();
+        let cards = [
+            ("Komut", "1.284"),
+            ("Sohbet", "96"),
+            ("Aktif süre", "41 sa 5 dk"),
+        ]
+        .into_iter()
+        .chain([("Model çağrısı", "312")])
+        .map(|(name, value)| UsageCard {
+            name: name.into(),
+            value: if full { value } else { "0" }.into(),
+            sub: "210 yerel, 102 bulut".into(),
+        });
+        usage.set_cards(ModelRc::new(VecModel::from_iter(cards)));
+        let bars = (0..30).map(|i| UsageBar {
+            share: if full {
+                (i * 7 % 11) as f32 / 10.0
+            } else {
+                0.0
+            },
+            mark: if i % 5 == 0 || i == 29 {
+                (i + 1).to_string().into()
+            } else {
+                "".into()
+            },
+            told: format!("{} Aralık", i + 1).into(),
+        });
+        usage.set_bars(ModelRc::new(VecModel::from_iter(bars)));
+        usage.set_used(full);
+        usage.set_counting(true);
+        usage.set_span("Son 30 gün".into());
+        usage.set_today("Bugün: 12 komut, 3 sohbet".into());
+        usage.set_streak("Seri: 4 gün, en uzunu 11 gün".into());
+        usage.set_heat(ModelRc::new(VecModel::from_iter(
+            (0..371).map(|i| if full { i * 5 % 7 % 5 } else { 0 }),
+        )));
+        let shares = [
+            ("Işık", 42),
+            ("Medya", 31),
+            ("Uygulama açma", 18),
+            ("Hesap", 9),
+        ];
+        let shares = shares.into_iter().filter(|_| full);
+        usage.set_shares(ModelRc::new(VecModel::from_iter(shares.map(
+            |(name, percent)| UsageShare {
+                name: name.into(),
+                percent,
+                told: "".into(),
+            },
+        ))));
+    };
     camera.size(1080, 1400);
     for (state, full) in [("bos", false), ("dolu", true)] {
         fill(full);
+        count(full);
         for (page, name) in [
             (0, "hub"),
             (2, "asistan"),
@@ -583,6 +638,10 @@ fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
             h.set_page(page);
             camera.save(&format!("{name}-{state}-{theme}"));
         }
+        // At the least width the page has, in a look with less room beside its menu.
+        camera.size(600, 1700);
+        camera.save(&format!("kullanim-dar-{state}-{theme}"));
+        camera.size(1080, 1400);
         // The folders and what was found in them lie further down.
         h.set_page(2);
         camera.size(1080, 3200);
@@ -640,6 +699,82 @@ fn tune_the_strip(camera: &Camera, theme: &str) {
     wait_for("power on", |app| {
         app.light.snapshot().light.power == Some(true)
     });
+}
+
+/// The menu's search is walked with the arrows and opens a setting; the band's choice takes the
+/// arrows too.
+fn the_search_and_the_period_work(hub: &AppWindow, camera: &Camera) {
+    use slint::{
+        LogicalPosition, ModelRc, VecModel,
+        platform::{Key, PointerEventButton, WindowEvent},
+    };
+
+    use crate::ui::{SeekRow, Usage};
+
+    let send = |event| camera.window.dispatch_event(event);
+    let click = |x: f32, y: f32| {
+        let position = LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        send(WindowEvent::PointerMoved { position });
+        send(WindowEvent::PointerPressed { position, button });
+        send(WindowEvent::PointerReleased { position, button });
+    };
+    let press = |text: slint::SharedString| {
+        send(WindowEvent::KeyPressed { text: text.clone() });
+        send(WindowEvent::KeyReleased { text });
+    };
+    let h = hub.global::<Hub>();
+    let weak = hub.as_weak();
+    // Finds the same two, as long as the words are not "x".
+    h.on_find_setting(move |query| {
+        let row = |title: &str, spot| SeekRow {
+            title: title.into(),
+            place: "Ayarlar".into(),
+            page: 6,
+            spot,
+        };
+        let rows = [row("Uyarılar", 36), row("Oyun kayıtları", 38)];
+        let rows = if query == "x" { vec![] } else { rows.to_vec() };
+        let hub = weak.unwrap();
+        hub.global::<Hub>()
+            .set_seek_rows(ModelRc::new(VecModel::from(rows)));
+    });
+    h.set_page(0);
+    camera.size(820, 560);
+    camera.draw();
+    click(80.0, 70.0);
+    press("x".into());
+    camera.save("ara-bos");
+    press(Key::Escape.into());
+    press("o".into());
+    camera.save("ara");
+    press(Key::DownArrow.into());
+    press(Key::Return.into());
+    assert_eq!((h.get_page(), h.get_spot()), (6, 38));
+    let end = Instant::now() + Duration::from_secs(10);
+    while h.get_spot() != 0 {
+        assert!(Instant::now() < end, "the setting is not reached");
+        camera.draw();
+    }
+    std::thread::sleep(Duration::from_millis(400));
+    camera.save("ara-ayar");
+    press(Key::Escape.into());
+    camera.draw();
+    // The second row of the menu, Kullanım.
+    click(60.0, 165.0);
+    assert_eq!(h.get_page(), 7);
+
+    let usage = hub.global::<Usage>();
+    let weak = hub.as_weak();
+    usage.on_set_period(move |i| weak.unwrap().global::<Usage>().set_period(i));
+    camera.draw();
+    click(NAV + 70.0, 150.0);
+    assert_eq!(usage.get_period(), 0);
+    press(Key::RightArrow.into());
+    press(Key::RightArrow.into());
+    press(Key::RightArrow.into());
+    assert_eq!(usage.get_period(), 2);
+    camera.save("kullanim-tumu");
 }
 
 /// Runs on the window of the test above, because a process has one platform.

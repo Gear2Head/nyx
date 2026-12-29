@@ -1263,8 +1263,8 @@ mod tests {
             }
         }
         screen.dispatch_event(WindowEvent::WindowActiveChanged(true));
-        // Past the ten pages, "Sınava başla" and "Yeniden bak".
-        for _ in 0..13 {
+        // Past the search, the ten pages, "Sınava başla" and "Yeniden bak".
+        for _ in 0..14 {
             press(&screen, Key::Tab);
         }
         press(&screen, Key::Return);
