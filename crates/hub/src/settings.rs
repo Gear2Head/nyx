@@ -9,6 +9,7 @@ use std::{
 };
 
 use lantern_core::store::write_atomic;
+use nyx_lang::Language;
 
 pub enum Source {
     /// Given with `--settings`; nothing is imported.
@@ -34,6 +35,9 @@ pub struct HubPrefs {
     pub island: bool,
     /// Spoken commands: the wake word, push-to-talk and the mascot's listen button.
     pub voice: bool,
+    /// The language Nyx is spoken to in and answers in. Only [`first_start`] looks at Windows for
+    /// it: a file that does not tell is from when there was only Turkish.
+    pub language: Language,
     pub mascot: Skin,
     /// How the hub looks.
     pub look: Look,
@@ -49,6 +53,9 @@ pub struct HubPrefs {
     pub speech: nyx_tts::Prefs,
     /// Which signed-in CLI helps with sentences Nyx cannot map; off unless the user chooses.
     pub cloud: crate::cloud::Provider,
+    /// Whether that CLI is asked before any model of this computer; off unless the user chooses.
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub cloud_first: bool,
     /// Spoken commands and how they were mapped, kept for training; off unless the user chooses.
     pub command_log: bool,
     /// What Nyx was asked for and could not do, kept in a file on this computer; off unless the
@@ -61,6 +68,9 @@ pub struct HubPrefs {
     pub duck: bool,
     /// Whether Nyx talks about what is no command, with a model on this computer.
     pub talk: bool,
+    /// How many minutes without a word that model stays loaded; see [`crate::talk::set_stay`].
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub talk_stay: u16,
     /// Whether "bu şarkı ne" may have the sound of the PC recognised by Shazam.
     pub song: bool,
     /// The user was told what that sends.
@@ -119,6 +129,7 @@ impl Default for HubPrefs {
         Self {
             island: true,
             voice: true,
+            language: Language::Turkish,
             mascot: Skin::Crescent,
             look: Look::Classic,
             pins: Vec::new(),
@@ -126,11 +137,13 @@ impl Default for HubPrefs {
             sites: crate::site::default_aliases(),
             speech: nyx_tts::Prefs::default(),
             cloud: crate::cloud::Provider::Off,
+            cloud_first: false,
             command_log: false,
             requests: false,
             memory: false,
             duck: false,
             talk: true,
+            talk_stay: 10,
             song: true,
             song_told: false,
             follow_up: false,
@@ -308,12 +321,14 @@ pub fn take_broken() -> bool {
 
 /// Makes `hub.json` at the very first start, so a later one can tell a new user, who may not have
 /// been through the welcome, from one who `used` Nyx before there was any and never changed a
-/// choice. One that cannot be made is no reason to stop.
-pub fn first_start(path: &Path, used: bool) {
+/// choice. A new user gets the language of their Windows, `system`; one from before stays with
+/// Turkish. One that cannot be made is no reason to stop.
+pub fn first_start(path: &Path, used: bool, system: Language) {
     if path.try_exists().is_ok_and(|there| !there) {
         let _ = HubPrefs {
             welcomed: used,
             greeted: used,
+            language: if used { Language::default() } else { system },
             ..HubPrefs::default()
         }
         .save(path);
@@ -426,14 +441,14 @@ mod tests {
     fn only_a_new_user_is_welcomed() {
         let dir = TempDir::new("welcomed");
         let path = dir.0.join("hub.json");
-        first_start(&path, true);
+        first_start(&path, true, Language::English);
         let used = HubPrefs::load(&path);
         assert!(used.welcomed && used.greeted, "only the light's file was");
         fs::remove_file(&path).unwrap();
-        first_start(&path, false);
+        first_start(&path, false, Language::English);
         let new = HubPrefs::load(&path);
         assert!(!new.welcomed && !new.greeted, "a new user");
-        first_start(&path, true);
+        first_start(&path, true, Language::English);
         assert!(!HubPrefs::load(&path).welcomed, "closed in the middle");
         fs::write(&path, r#"{"island": true, "city": "Ankara"}"#).unwrap();
         let old = HubPrefs::load(&path);
@@ -443,6 +458,34 @@ mod tests {
             HubPrefs::load(&path).welcomed,
             "a broken file is no new one"
         );
+    }
+
+    #[test]
+    fn only_a_new_user_gets_the_language_of_windows() {
+        let dir = TempDir::new("language");
+        let path = dir.0.join("hub.json");
+        let first = |used, system| {
+            let _ = fs::remove_file(&path);
+            first_start(&path, used, system);
+            HubPrefs::load(&path).language
+        };
+        assert_eq!(first(false, Language::English), Language::English);
+        assert_eq!(first(false, Language::Turkish), Language::Turkish);
+        assert_eq!(first(true, Language::English), Language::Turkish);
+        for old in ["{}", r#"{"city": "Ankara"}"#, "{", r#"{"language": "xx"}"#] {
+            fs::write(&path, old).unwrap();
+            first_start(&path, false, Language::English);
+            assert_eq!(HubPrefs::load(&path).language, Language::Turkish, "{old}");
+        }
+        fs::write(&path, r#"{"language": 7, "island": false}"#).unwrap();
+        let prefs = HubPrefs::load(&path);
+        assert!(prefs.language == Language::Turkish && !prefs.island);
+        let english = HubPrefs {
+            language: Language::English,
+            ..HubPrefs::default()
+        };
+        english.save(&path).unwrap();
+        assert_eq!(HubPrefs::load(&path), english);
     }
 
     #[test]
@@ -566,6 +609,21 @@ mod tests {
         );
         fs::write(&path, "{broken").unwrap();
         assert!(HubPrefs::load(&path).island);
+    }
+
+    #[test]
+    fn asking_the_cloud_first_is_off_until_it_is_chosen() {
+        let read = |json: &str| {
+            let prefs: HubPrefs = serde_json::from_str(json).unwrap();
+            (prefs.cloud_first, prefs.talk_stay, prefs.talk)
+        };
+        assert_eq!(read("{}"), (false, 10, true), "a file from before it");
+        assert_eq!(
+            read(r#"{"cloud_first":true,"talk_stay":30}"#),
+            (true, 30, true)
+        );
+        let odd = r#"{"cloud_first":"evet","talk_stay":-5,"talk":false}"#;
+        assert_eq!(read(odd), (false, 0, false), "the rest is kept");
     }
 
     #[test]
