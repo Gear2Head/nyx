@@ -35,6 +35,7 @@ nyx-song = { version = "0.1.0", path = "../song" }
 nyx-spotify = { version = "0.1.0", path = "../spotify" }
 nyx-talk = { version = "0.1.0", path = "../talk" }
 nyx-tts = { version = "0.1.0", path = "../tts" }
+nyx-update = { version = "0.1.0", path = "../update" }
 nyx-usage = { version = "0.1.0", path = "../usage" }
 nyx-voice = { version = "0.1.0", path = "../voice" }
 nyx-weather = { version = "0.1.0", path = "../weather" }

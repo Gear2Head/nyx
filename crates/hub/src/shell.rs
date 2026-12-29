@@ -997,6 +997,7 @@ pub fn tray_command(command: Command) {
         }
         Command::Open => open(None),
         Command::Agents => crate::agents::show(),
+        Command::Update => crate::update::show(),
         Command::Light | Command::Game | Command::Music => {
             let unseen = app::with(|app| match command {
                 Command::Light => {

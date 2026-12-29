@@ -3408,6 +3408,7 @@ dependencies = [
  "nyx-spotify",
  "nyx-talk",
  "nyx-tts",
+ "nyx-update",
  "nyx-usage",
  "nyx-voice",
  "nyx-weather",
@@ -3652,6 +3653,16 @@ dependencies = [
  "serde_json",
  "windows 0.101.0",
  "windows-core 0.101.0",
+]
+
+[[package]]
+name = "nyx-update"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sha2",
+ "slint",
+ "slint-build",
 ]
 
 [[package]]

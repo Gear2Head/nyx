@@ -148,6 +148,15 @@ const OUT: &[Out] = &[
         now: saves_now,
     },
     Out {
+        name: "Nyx güncellemesi",
+        what: "Seninle ilgili bir şey gitmez; son sürümler sorulur, istersen kurulum dosyası indirilir.",
+        to: "GitHub",
+        when: "Açıkken 6 saatte bir ve “Şimdi denetle” deyince; indirme yalnız düğmesine basınca. Anahtarı bildirim alanı menüsündeki Güncelleme penceresinde.",
+        hosts: &["api.github.com", "github.com", "githubusercontent.com"],
+        switch: Switch::None,
+        now: update_now,
+    },
+    Out {
         name: "Model ve ses indirme",
         what: "Seninle ilgili bir şey gitmez; yalnız dosya indirilir.",
         to: "GitHub, Hugging Face, Alpha Cephei",
@@ -284,6 +293,14 @@ fn files_now() -> (State, String) {
     }
 }
 
+fn update_now() -> (State, String) {
+    if crate::update::on() {
+        on(true)
+    } else {
+        asked()
+    }
+}
+
 fn saves_now() -> (State, String) {
     if saves::auto() { on(true) } else { asked() }
 }
@@ -382,6 +399,7 @@ mod tests {
         "hub/src/calc.rs",
         "hub/src/island/lyrics.rs",
         "hub/src/send.rs",
+        "hub/src/update.rs",
         "song/src/service.rs",
         "spotify/src/lib.rs",
         "voice/src/model.rs",

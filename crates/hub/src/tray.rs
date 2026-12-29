@@ -45,6 +45,8 @@ pub enum Command {
     Open,
     /// The window of the coding agents.
     Agents,
+    /// The window of the updates.
+    Update,
     Light,
     Game,
     Music,
@@ -182,6 +184,7 @@ fn add_icon(hwnd: HWND) {
 
 fn show_menu(hwnd: HWND, handlers: &Handlers) -> Option<Command> {
     let checks = (handlers.checks)();
+    let update = crate::update::label();
     // Without a command it is the bar's, which the hub's window has no part in.
     let items = [
         (Some(Command::Open), "Aç", false),
@@ -190,6 +193,7 @@ fn show_menu(hwnd: HWND, handlers: &Handlers) -> Option<Command> {
         (Some(Command::Light), "Işık açık", checks.light),
         (Some(Command::Game), "Oyun tepkileri", checks.game),
         (Some(Command::Music), "Müzik ritmi", checks.music),
+        (Some(Command::Update), &update, false),
         (Some(Command::Quit), "Çık", false),
     ];
     // SAFETY: the menu is destroyed on every path after creation, and the strings outlive the
@@ -197,7 +201,7 @@ fn show_menu(hwnd: HWND, handlers: &Handlers) -> Option<Command> {
     unsafe {
         let menu = CreatePopupMenu().ok()?;
         for (i, (command, text, checked)) in items.iter().enumerate() {
-            if matches!(command, Some(Command::Light | Command::Quit)) {
+            if matches!(command, Some(Command::Light | Command::Update)) {
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
             }
             let check = if *checked {
