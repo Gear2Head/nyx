@@ -51,6 +51,14 @@ Last updated: 2026-12-29. All checks pass: fmt, clippy `-D warnings`, `cargo tes
 - [ ] **Live tests of the updates** (never run; tray "Güncelleme…"): needs a release with tag `v{version}` and the file `Nyx-Setup-{version}-x64.exe`; `installer\build.ps1` makes the file, and there is no release yet. On the PC first: build it, install, start from the Start menu, install once more over it, uninstall with "Hayır" and see that the settings stay. Looking, loading with "Vazgeç", installing with Nyx closing, a no at Windows' question, and the automatic look telling of a version once. Until the installer is signed, Windows warns before it runs.
 - [ ] **Live tests of the action wheel** (never run): Win+Alt+X on the desktop and over a borderless game; each slot; Esc and keys 1-8; focus going back to the game; exclusive full screen will minimise.
 
+## Taken from Coucou (in order)
+The full comparison is in [docs/coucou-karsilastirma.md](docs/coucou-karsilastirma.md).
+- [ ] Island motion: no flash when a change is cut short, speed kept when closing while opening, content that comes in one part after the other, one crescent that travels between the views, soft band changes, a slower pointer check while idle; the opening spring is to be judged on the PC.
+- [ ] Coding agents: "done" and "failed" told on the island, the live step of a session, a silent session dropped, a jump to its window, a new session, agy and Codex hooks, plans.
+- [ ] Hub and dictation: page entrance and usage bars, paste the last dictation again, own words and replacements, dictation counts and program times, hands-free dictation, choosing shortcuts, a weekly card.
+- [ ] New: a 25/5 focus timer, screenshots to the clipboard with a small picture on the island, a site watch, GitHub news, the island's screen and closing time, a clock or quota on the closed island, shuffle and repeat, no links with a password in memory.
+- [ ] The owner's decision: giving Nyx's memory to Claude Code (the notes would go to Anthropic).
+
 ## Waiting for the user
 - [ ] Lantern: the Roblox recalibration.
 - [ ] Delete the Qwen2.5-VL baseline (5.1 GB, only the Nyxfall bench uses it)?
