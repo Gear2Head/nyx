@@ -142,6 +142,13 @@ fn set_cards(window: &AgentsWindow, cards: impl Iterator<Item = (String, String,
     window.set_cards(ModelRc::new(VecModel::from(cards)));
 }
 
+/// Whether `path` is `dir` or lies in it.
+fn within(path: &Path, dir: &Path) -> bool {
+    // Windows takes "C:\Projects" and "C:\projects" for one folder.
+    let plain = |path: &Path| PathBuf::from(path.to_string_lossy().to_uppercase());
+    path.starts_with(dir) || cfg!(windows) && plain(path).starts_with(plain(dir))
+}
+
 fn look(titles: Vec<(String, PathBuf)>) -> Vec<(String, String, String)> {
     let listening = cards::listening();
     let pids: Vec<Pid> = listening.iter().map(|p| Pid::from_u32(p.1)).collect();
@@ -161,7 +168,7 @@ fn look(titles: Vec<(String, PathBuf)>) -> Vec<(String, String, String)> {
                 .iter()
                 .filter_map(|&(port, pid)| {
                     let process = system.as_ref()?.process(Pid::from_u32(pid))?;
-                    let inside = process.cwd().is_some_and(|c: &Path| c.starts_with(&dir));
+                    let inside = process.cwd().is_some_and(|c| within(c, &dir));
                     inside.then(|| format!("{port} ({})", process.name().to_string_lossy()))
                 })
                 .collect();
@@ -173,4 +180,17 @@ fn look(titles: Vec<(String, PathBuf)>) -> Vec<(String, String, String)> {
             (title, cards::git(&dir).unwrap_or_default(), ports)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_holds_what_lies_in_it() {
+        let dir = Path::new("C:/Projects/nyx");
+        assert!(within(Path::new("C:/Projects/nyx/web"), dir));
+        assert!(!within(Path::new("C:/Projects/nyxfall"), dir));
+        assert_eq!(within(Path::new("C:/projects/Nyx/web"), dir), cfg!(windows));
+    }
 }

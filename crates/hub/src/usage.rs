@@ -228,7 +228,7 @@ pub fn petted() {
 }
 
 fn act(deed: Deed) -> Result<(), &'static str> {
-    let mut done = Ok(());
+    let mut done = Err(UNREADABLE);
     change(|s| {
         let uses = s.uses();
         done = s.care.act(deed, uses, now());
@@ -457,7 +457,7 @@ pub fn bind(window: &AppWindow) {
             s.stays = on;
             true
         });
-        island::mate_stays(on);
+        island::mate_stays(stays());
         again("");
     });
     let again = redraw.clone();
@@ -569,6 +569,7 @@ mod tests {
         fs::write(&path, "{").unwrap();
         assert!(open(path.clone()).is_err());
         assert!(store().is_none() && BROKEN.with_borrow(Option::is_some));
+        assert_eq!(act(Deed::Pet), Err(UNREADABLE), "nothing was kept");
         clear().unwrap();
         assert!(BROKEN.with_borrow(Option::is_none));
         assert_eq!(Stats::load(&path).unwrap(), Stats::default());

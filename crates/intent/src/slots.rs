@@ -1,4 +1,4 @@
-use crate::text::key;
+use crate::text::{fold_str, key};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::OnceLock,
@@ -139,6 +139,14 @@ pub fn find_level(keys: &[String]) -> Option<(usize, usize, u8)> {
         let trail = usize::from(keys.get(end).is_some_and(|k| k == "yuzd"));
         Some((i, lead + n + trail, v))
     })
+}
+
+/// Whether the folded word `w` is a number without an ending: "20" and "yirmi", not "20'ye".
+pub(crate) fn bare(w: &str) -> bool {
+    !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit())
+        || NUMBERS
+            .iter()
+            .any(|&(n, kind)| !matches!(kind, W::Abs(_)) && fold_str(n) == w)
 }
 
 /// Swaps colour/level spans for `{color}`/`{level}`; returns keys, slots and a bitmask (1 colour, 2 level).

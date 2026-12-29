@@ -2584,6 +2584,10 @@ fn covered(covered: bool) {
     let Some(live) = live() else { return };
     live.layered.cover(covered);
     if covered {
+        // An unseen sheet would keep Enter, Space, Tab and Esc from the full-screen window.
+        if asking() {
+            ask_cancel("tam ekran");
+        }
         let mut rest = live.rest.get();
         rest.hide();
         live.rest.set(rest);
