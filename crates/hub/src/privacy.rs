@@ -9,7 +9,7 @@
 use nyx_light::ui::{AppWindow, OutRow, Privacy};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
-use crate::{chat, cloud, island, mcp, rain, saves, shell, voice, watch, weather};
+use crate::{chat, cloud, island, mcp, rain, saves, shell, sitewatch, voice, watch, weather};
 
 /// Whether something goes out now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +123,15 @@ const OUT: &[Out] = &[
         hosts: &["geocoding-api.open-meteo.com", "api.open-meteo.com"],
         switch: Switch::None,
         now: rain_now,
+    },
+    Out {
+        name: "Site nöbeti",
+        what: "Seninle ilgili bir şey gitmez; sitenin sayfası bir tarayıcı gibi istenir.",
+        to: "Asistan'da yazdığın kendi sitelerin",
+        when: "Açıkken beş dakikada bir; uyarılar kapalıyken ve sessiz saatlerde gitmez.",
+        hosts: &[],
+        switch: ASSISTANT,
+        now: sites_now,
     },
     Out {
         name: "Döviz kuru",
@@ -323,6 +332,13 @@ fn rain_now() -> (State, String) {
     }
 }
 
+fn sites_now() -> (State, String) {
+    match sitewatch::on() {
+        true if !watch::alerts().on => (State::Off, "Uyarılar kapalı.".into()),
+        now => on(now),
+    }
+}
+
 fn song_now() -> (State, String) {
     on(voice::song::on())
 }
@@ -452,6 +468,7 @@ mod tests {
         "hub/src/chat.rs",
         "hub/src/island/lyrics.rs",
         "hub/src/send.rs",
+        "hub/src/sitewatch.rs",
         "hub/src/update.rs",
         "song/src/service.rs",
         "spotify/src/lib.rs",

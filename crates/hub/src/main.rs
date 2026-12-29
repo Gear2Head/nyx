@@ -60,6 +60,7 @@ mod sessions;
 mod settings;
 mod shell;
 mod site;
+mod sitewatch;
 mod speech;
 mod spotify;
 mod system;
@@ -169,6 +170,7 @@ fn run(options: &Options) -> Result<(), String> {
     rain::start(prefs.clone());
     update::start(&prefs);
     breaks::start(HubPrefs::load(&prefs).breaks);
+    sitewatch::start(HubPrefs::load(&prefs).watch_sites);
     timer::restore(commands_log::now());
     check::run();
     if !options.tray {
@@ -192,6 +194,7 @@ fn run(options: &Options) -> Result<(), String> {
     saves::stop();
     rain::stop();
     breaks::stop();
+    sitewatch::stop();
     screentime::stop();
     memory::stop();
     agenda::stop();

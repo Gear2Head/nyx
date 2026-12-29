@@ -217,6 +217,9 @@ export global Hub {
     // Answers whether the site was added.
     callback add-site(string, string) -> bool;
     callback remove-site(string);
+    // The sites are opened now and then to tell when one is down.
+    in property <bool> watch-sites;
+    callback set-watch-sites(bool);
     // The folders spoken file commands may use, and why the last change was refused.
     in property <[string]> folders;
     in property <string> folders-note;
