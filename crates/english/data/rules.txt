@@ -1,0 +1,1147 @@
+# What Nyx understands in English, as the Turkish sentence her rules know. See `src/grammar.rs`.
+
+@the = the|my|this|
+@pc = computer|pc|laptop
+@little = a bit|a little|a little bit|a tad|slightly|
+@lamp = light|lights|lamp|lamps|led|leds|led light|led lights|led strip|light strip|strip|room light|room lights|desk lamp|desk light|bedroom light|bedroom lights
+@light = (the|my|all the|all my|all of the|both|) @lamp (in here|in the room|in my room|in the bedroom|)
+@lightit = @light|it
+@bright = (the|) (brightness|light level|brightness of @light|light brightness|lights brightness)
+@on = turn on|switch on|put on
+@start = open|launch|start|run|bring up|fire up|open up|start up
+@music = (the|my|this|that|) (music|song|track|playback|video|audio|tune)
+@sound = (the|my|) (volume|sound|audio|music|computer volume|system volume|sound level|volume level)
+@screen = (the|my|) (screen|monitor|display)
+@enable = turn on|switch on|enable|activate
+@disable = turn off|switch off|disable|deactivate
+@enter = turn on|switch on|enable|activate|start|enter|switch to|go to|go into|go in|put on|change to|set
+@leave = turn off|switch off|disable|deactivate|stop|exit|leave|end|quit|close
+@set = set|put|turn|change|bring|make|adjust
+@timer = timer|timers|countdown
+@list = (my|the|our|) (todo list|shopping list|grocery list|list|todos|tasks list|task list)
+@show = show me|show|list|tell me|read me|read|what are
+
+# --- the light
+
+> ışıkları aç
+(turn|switch|put) (on @light|@light on|@light back on|back on @light)
+(turn|switch) (it|them) on
+@light on
+lights up
+light up the room
+let there be light
+give me some light
+(i need|i want) (some|the) light (in here|)
+(get|have) the lights on
+
+> ışıkları kapat
+(turn|switch|shut|put) (off @light|@light off)
+(turn|switch) (it|them) off
+@light off
+(kill|cut|shut down) the lights
+lights out
+turn out @light
+(put|turn) @light out
+
+> ışığı {color} yap
+(set|turn|make|change|switch|put) @lightit (to|) <color>
+(set|change|turn|switch|make) (the|) (color|light color|color of @light|lights color) (to|) <color>
+@light (to|) <color>
+<color> (light|lights) (please|)
+(i want|i would like) @light <color>
+(give me|i want|i would like|let us have|can i have|can i get|can we have|have|show me) (a|some|) <color> (light|lights)
+(turn|switch|put) on (the|a|) <color> (light|lights)
+(turn|switch|put) (the|) <color> (light|lights) on
+go <color>
+(change|switch) to <color>
+
+> ışığı yüzde {level} yap
+@set @light (up|down|) (to|at) <level>
+(dim|lower|raise|brighten|increase|decrease|drop) @lightit (down|up|) to <level>
+@set @bright (up|down|) (to|at) <level>
+(dim|lower|raise|increase|decrease|reduce|drop) @bright (down|up|) to <level>
+(brightness|light brightness|lights brightness) (to|at|) <level>
+@light (to|at) <level>
+(i want|i would like|give me) @light (at|to) <level>
+@set it to <level> brightness
+@set @light (to|at|on) (full|full brightness|full power)
+
+> ışığı yüzde {level} artır
+(brighten|raise|increase|turn up) @light by <level>
+(raise|increase|turn up) @bright by <level>
+turn @light up (by|) <level>
+
+> ışığı yüzde {level} azalt
+(dim|lower|decrease|reduce|turn down) @light by <level>
+(dim|lower|decrease|reduce|turn down) @bright by <level>
+turn @light down (by|) <level>
+
+> ışığı artır
+@little brighter
+(brighten|brighten up|raise|increase) @light @little
+(raise|increase) @bright @little
+turn @light up @little
+turn up @light @little
+turn up @bright @little
+turn @bright up @little
+(make|get) @lightit @little (brighter|more bright)
+brightness up
+(i need|i want|) (more light|some more light|a bit more light|a little more light)
+(brighten|brighten up) (it|the room|things) (up|) @little
+@light (up|brighter)
+i want it @little brighter
+(can we|can you) go @little brighter
+
+> ışığı kıs
+@little (dimmer|darker)
+(dim|dim down|lower|decrease|reduce) @light @little
+dim (it|the room|) (down|) @little
+dim
+(lower|decrease|reduce|dim) @bright @little
+turn @light down @little
+turn down @light @little
+turn down @bright @little
+turn @bright down @little
+(make|get) @lightit @little (dimmer|darker|less bright|softer)
+brightness down
+less light
+@light (down|dimmer|lower|low)
+turn @light low
+i want it @little (dimmer|darker)
+
+# --- modes and scenes
+
+> oyun modunu aç
+(game|gaming) mode (on|)
+@enter (the|) (game|gaming) mode
+(turn|switch|put) (the|) (game|gaming) mode on
+
+> müzik modunu aç
+(music|rhythm) mode (on|)
+@enter (the|) (music|rhythm) mode
+(turn|switch|put) (the|) (music|rhythm) mode on
+(sync|match) @light (to|with) (the|my) (music|beat|rhythm|sound)
+make @light (dance|move|pulse|react) (to|with) (the|my) (music|beat|rhythm|sound)
+
+> ekran modunu aç
+(screen|ambient|ambilight) mode (on|)
+@enter (the|) (screen|ambient|ambilight) mode
+(turn|switch|put) (the|) (screen|ambient|ambilight) mode on
+(ambilight|ambilight on|turn on ambilight|turn on the ambilight)
+(sync|match) @light (to|with) @screen
+make @light (match|follow) @screen
+
+> modu kapat
+@leave (the|) (game|gaming|music|rhythm|screen|ambient|ambilight|current|) mode
+(turn|switch) (the|) (game|gaming|music|rhythm|screen|ambient|ambilight|) mode off
+(game|gaming|music|rhythm|screen|ambient|ambilight) mode off
+(normal|regular|default) mode
+(go|switch|change|) back to normal (mode|)
+(ambilight off|turn off ambilight|turn off the ambilight)
+
+> {name} sahnesini aç
+(apply|set|activate|turn on|switch on|switch to|start|use|load|go to|put on) (the|my|) <name> scene
+<name> scene
+
+# --- the screen's own brightness
+
+> ekran parlaklığını yüzde {level} yap
+@set (the|my|) (screen|monitor|display) brightness (up|down|) (to|at) <level>
+@set the brightness of @screen to <level>
+(dim|lower|raise|increase|decrease|reduce) (the|my|) (screen|monitor|display) (brightness|) to <level>
+(screen|monitor|display) brightness (to|at|) <level>
+@set @screen to <level> (brightness|)
+
+> ekran parlaklığını artır
+(raise|increase|turn up) (the|my|) (screen|monitor|display) brightness @little
+turn (the|my|) (screen|monitor|display) brightness up @little
+(brighten|brighten up) @screen @little
+make @screen @little brighter
+(screen|monitor|display) (brightness up|brighter)
+(raise|increase|turn up) the brightness of @screen
+
+> ekran parlaklığını azalt
+(lower|decrease|reduce|turn down|dim) (the|my|) (screen|monitor|display) brightness @little
+turn (the|my|) (screen|monitor|display) brightness down @little
+(dim|darken) @screen @little
+make @screen @little (dimmer|darker|less bright)
+(screen|monitor|display) (brightness down|dimmer|darker)
+(lower|decrease|reduce|turn down) the brightness of @screen
+
+# --- sound and what plays
+
+> sesi yüzde {level} yap
+@set @sound (up|down|) (to|at) <level>
+(raise|lower|increase|decrease|reduce|drop) @sound to <level>
+turn it (up|down) to <level>
+(volume|sound|volume level) (to|at|) <level>
+(full|max|maximum) volume
+
+> sesi yüzde {level} artır
+(raise|increase|turn up) @sound by <level>
+turn @sound up (by|) <level>
+turn it up (by|) <level>
+
+> sesi yüzde {level} azalt
+(lower|decrease|reduce|turn down) @sound by <level>
+turn @sound down (by|) <level>
+turn it down (by|) <level>
+
+> sesi artır
+turn it up @little
+turn (up @sound|@sound up) @little
+(raise|increase|boost) @sound @little
+(volume|sound) up @little
+@little louder
+make (it|the music) @little louder
+i can not hear (it|the music)
+crank (it|the volume|the music) up
+crank up the (volume|music)
+
+> sesi kıs
+turn it down @little
+turn (down @sound|@sound down) @little
+(lower|decrease|reduce) @sound @little
+(volume|sound) down @little
+@little (quieter|softer)
+make (it|the music) @little (quieter|softer|less loud)
+(it is|that is|the music is) too loud
+
+> sesi yüzde 0 yap
+mute (it|the sound|the volume|the audio|the @pc|my @pc|everything|)
+turn (off the sound|the sound off|off the volume|the volume off)
+(sound|volume) off
+
+> sesi aç
+unmute (it|the sound|the volume|the audio|the @pc|my @pc|)
+turn (on the sound|the sound on|the sound back on|on the volume)
+sound (on|back on)
+
+> müziği başlat
+play
+(resume|continue|unpause) (@music|playing|)
+(play|start|put on) (some|the|my|) music
+play (@music|something|a song|some songs|some tunes|anything|it)
+start (@music|playing)
+(keep|go on) playing
+let us (hear|have) some music
+carry on (with the music|playing)
+turn on (the|some) music
+turn the music (on|back on)
+
+> müziği duraklat
+pause (@music|it|playing|that|)
+stop (@music|playing|playing music|playing the music|the playlist)
+(hold|cut|kill) @music
+turn (off @music|@music off)
+music off
+stop the noise
+
+> sonraki şarkı
+(next|skip)
+(next|skip|switch to the next|skip this|skip the|skip to the next|play the next|the next|go to the next|put on the next|give me the next|jump to the next) (song|track|one|tune|video)
+skip (it|ahead|forward)
+play something else
+(a different|another) (song|one) (please|)
+change the (song|track)
+
+> önceki şarkı
+previous
+(previous|the previous|play the previous|go to the previous|back to the previous|go back to the previous|the last|go back to the last|skip back to the previous) (song|track|one|video)
+(go back|back|skip back) (a|one) (song|track)
+play (the|) (previous|last) (song|track|one) (again|)
+skip back
+last song
+
+> {q} isimli çalma listemi çal
+(play|start|put on|shuffle) my <q> playlist
+(play|start|put on|shuffle) (my|the) playlist (called|named) <q>
+
+> youtube'da {q} aç
+(play|open|watch|put on|start|show me|show) <q> on youtube
+i want to watch <q> on youtube
+
+> spotify'da {q} çal
+(play|put on|start|search for|find|look up|open|search) <q> on spotify
+play (the song|the track|the album|songs by|music by|something by|some|) <q>
+search spotify for <q>
+put on (the song|the track|the album|songs by|music by|something by|some) <q>
+(i want to|i would like to|) hear (some|) <q>
+(i want to|i would like to) listen to (some|) <q>
+(let me|let us) (hear|listen to) <q>
+listen to <q>
+
+> youtube'da {q} ara
+(search|look|search on) youtube for <q>
+(search for|search|look up|look for|find|find me) <q> on youtube
+on youtube (search for|search|find|look up) <q>
+
+> google'da {q} ara
+(search|search on|look on|ask) google for <q>
+(search for|search|look up|look for|find) <q> (on google|on the internet|on the web|online|with google)
+search (the web|the internet|online) for <q>
+(google|google for|search for|look up) <q>
+do a (google|web) search for <q>
+
+# --- apps, sites, files
+
+> {app} aç
+@start (the|my|) <app> (app|application|program|window|)
+(open|show) me (the|my|) <app>
+(go to|take me to|switch to|pull up|get me) (the|my|) <app>
+get <app> (up|open|running)
+i want to open (the|my|) <app>
+(turn|switch|put) <app> on
+<app> please
+
+> {folder} klasörünü aç
+(open|show me|show|go to|open up) (the|my|) <folder> (folder|directory)
+(open|show me|show|go to|open up) my <folder>
+
+> {q} klasörünü aç
+(open|show me|show|go to|open up) (the|my|) folder (called|named|) <q>
+(open|show me|show|go to|open up) (the|my|) <q> (folder|directory)
+
+> {q} dosyasını aç
+(open|show me|show|open up) (the|my|) file (called|named|) <q>
+(open|show me|show|open up) (the|my|) <q> (file|document)
+
+> masaüstünde {q} klasörü oluştur
+(create|make) (a|the|) (new|) folder (called|named) <q> on (the|my) desktop
+(create|make) (a|the|) (new|) folder on (the|my) desktop (called|named) <q>
+on (the|my) desktop (create|make) (a|the|) (new|) folder (called|named) <q>
+
+> {q} klasörü oluştur
+(create|make) (a|the|) (new|) folder (called|named) <q>
+(create|make) (a|the) (new|) <q> folder
+
+> masaüstünde {q} dosyası oluştur
+(create|make) (a|the|) (new|) (file|text file) (called|named) <q> on (the|my) desktop
+
+> {q} dosyası oluştur
+(create|make) (a|the|) (new|) (file|text file) (called|named) <q>
+
+> son ekran görüntüsündeki yazıyı kopyala
+copy the text (in|from|of) (the|my) (last|latest) screenshot
+
+# --- wireless
+
+> wifi'yi aç
+(turn|switch|put) (on (the|my|) wifi|(the|my|) wifi (on|back on))
+(enable|activate) (the|my|) wifi
+wifi on
+
+> wifi'yi kapat
+(turn|switch) (off (the|my|) wifi|(the|my|) wifi off)
+(disable|deactivate) (the|my|) wifi
+wifi off
+
+> bluetooth'u aç
+(turn|switch|put) (on (the|my|) bluetooth|(the|my|) bluetooth (on|back on))
+(enable|activate) (the|my|) bluetooth
+bluetooth on
+
+> bluetooth'u kapat
+(turn|switch) (off (the|my|) bluetooth|(the|my|) bluetooth off)
+(disable|deactivate) (the|my|) bluetooth
+bluetooth off
+
+> wifi ağlarını listele
+(list|show|show me|find) (the|all|) (available|nearby|) (wifi|wireless) networks
+(what|which) (wifi|wireless) networks are (there|available|nearby)
+(are there any|scan for) (wifi|wireless) networks
+
+> wifi'ye bağlan
+connect (me|) to (the|my|) (wifi|wireless network|internet|network)
+(get|put) me on (the|) wifi
+
+> {name} ağına bağlan
+connect (me|) to (the|my|) <name> (wifi|network|wifi network)
+connect (me|) to (the|) (wifi|wifi network|network) (called|named|) <name>
+
+> kulaklığıma bağlan
+connect (to|) (the|my) (headphones|headset|earbuds|earphones|airpods|bluetooth headphones|bluetooth headset)
+connect (the|my) (headphones|headset|earbuds|earphones|airpods)
+
+> hoparlöre bağlan
+connect (to|) (the|my) (speaker|speakers|bluetooth speaker|bluetooth speakers)
+
+> {name} kulaklığa bağlan
+connect (to|) (the|my|) <name> (headphones|headset|earbuds|earphones)
+
+# --- time, timers, the end of a wait
+
+> saat kaç
+what time is it (now|right now|)
+what is the time (now|right now|)
+what is the current time
+(tell me|give me|say) the time
+(do you have|have you got|got) the time
+do you know what time it is
+(can you|could you) tell me what time it is
+tell me what time it is
+(the|current) time
+time (check|)
+
+> zamanlayıcıyı iptal et
+(cancel|stop|delete|clear|remove|end|turn off|kill|reset) (the|my|all|all the|all my|all of my|) @timer
+turn (the|my|all the|all my) @timer off
+
+> ne kadar kaldı
+how much (time|longer) (is|do i have|) (left|remaining|) (on the timer|on my timer|)
+how (long|much longer) (is|) left (on the timer|on my timer|)
+how (long|much time) until the timer (ends|goes off|is done|is up|finishes)
+how much time (is left|do i have left) (on the timer|on my timer|)
+(when does|when will) the timer (end|go off)
+(check|show) (the|my) timer
+
+> kaç zamanlayıcı var
+(what|which|how many) timers (are running|are set|do i have|are there|are on)
+(list|show|show me) (my|the|all) timers
+(are there|do i have) any timers (running|set|)
+
+> zamanlayıcıya {span} ekle
+(add|give me) (another|) <span> (more|) (to|on) (the|my) timer
+(extend|lengthen) (the|my) timer by <span>
+(add|give me) (another|) <span> (more|)
+
+> zamanlayıcıdan {span} azalt
+(take|remove|subtract|cut) <span> (off|from|off of) (the|my) timer
+(shorten|reduce) (the|my) timer by <span>
+
+> neyi bekliyorsun
+what are you waiting for
+what are you waiting on
+
+> beklemeyi bırak
+(stop|cancel|quit) (waiting|the wait|all waits)
+
+# --- the calendar and the list
+
+> {span} sonra alarm kur
+(set|start|create|make|put on|give me|run) (a|an|the|another|) (timer|countdown) (for|of|to) <span>
+(set|start|create|make|give me|run) (a|an|another|) <span> (timer|countdown)
+<span> (timer|countdown)
+(timer|countdown) (for|of|) <span>
+(time|count down) <span>
+(let me know|tell me|alert me|notify me|ping me) (in|after) <span>
+
+> {when} alarm kur
+(set|create|make|put on|start) (an|a|the|my|) alarm (for|at|) <when>
+(set|create|make) (an|a|my|) alarm <when>
+alarm (for|at|) <when>
+(set|create|make) (an|a|) <when> alarm
+
+> {when} uyandır
+wake me (up|) (at|) <when>
+(i need|i want|i have) to (wake up|get up|be up) <when>
+get me up <when>
+
+> alarm kur
+(set|create|make) (an|a|the|my) alarm
+
+> {when} {held} hatırlat
+remind me <when> (to|about|that|of) <held>
+<when> remind me (to|about|that|of) <held>
+remind me (to|about|that|of) <held> <when>
+(set|create|add|make|put) (a|an|) reminder <when> (to|about|that|for|of) <held>
+(set|create|add|make) (a|an|) reminder (to|about|that|for|of) <held> <when>
+do not let me forget (to|about|that|) <held> <when>
+<when> do not let me forget (to|about|that|) <held>
+i need to remember to <held> <when>
+put <held> (on|in) my calendar (for|) <when>
+add <held> to my calendar (for|) <when>
+make sure i <held> <when>
+
+> {when} hatırlat
+remind me <when>
+(set|create|add|make) (a|an|) reminder (for|) <when>
+
+> {held} hatırlat
+remind me (to|about|that|of) <held>
+(set|create|add|make) (a|an|) reminder (to|about|that) <held>
+do not let me forget (to|about|that) <held>
+
+> hatırlatıcı kur
+(set|create|add|make) (a|an|the|) (new|) reminder
+
+> {span} sonra tekrar hatırlat
+(snooze|snooze it|snooze that|snooze this) (for|) <span>
+remind me again in <span>
+
+> hatırlatıcılarım neler
+@show (my|the|all my|) (reminders|alarms)
+what (reminders|alarms) (do i have|are set|are there)
+(do i have|are there) any (reminders|alarms) (set|)
+what is coming up
+
+> bugün takvimimde ne var
+what is on (my|the) (calendar|schedule|agenda) (for|) today
+(what do i have|do i have anything|what have i got|what am i doing) (on|to do|planned|scheduled|coming up|) today
+what is (happening|on|planned) today
+(show|read|tell) me (my|the) (calendar|schedule|agenda|plans) (for|) today
+what (does my day look like|is my day like|is my schedule today|is my day looking like)
+how (does|is) my day (look|looking) (today|)
+what are my (appointments|plans|meetings|events) (for|) today
+do i have any (appointments|plans|meetings|events) (for|) today
+
+> yarın takvimimde ne var
+what is on (my|the) (calendar|schedule|agenda) (for|) tomorrow
+(what do i have|do i have anything|what have i got|what am i doing) (on|to do|planned|scheduled|coming up|) tomorrow
+what is (happening|planned) tomorrow
+(show|read|tell) me (my|the) (calendar|schedule|agenda|plans) (for|) tomorrow
+what (does my day look like|is my day like|is my schedule) tomorrow
+what are my (appointments|plans|meetings|events) (for|) tomorrow
+do i have any (appointments|plans|meetings|events) (for|) tomorrow
+
+> bu hafta takvimimde ne var
+what is on (my|the) (calendar|schedule|agenda) (for|) this week
+(what do i have|do i have anything|what have i got) (on|to do|planned|scheduled|coming up|) this week
+(show|read|tell) me (my|the) (calendar|schedule|agenda|plans) (for|) (this|the) week
+what are my (appointments|plans|meetings|events) (for|) this week
+
+> takvimimde ne var
+what is (on|in|next on) (my|the) (calendar|schedule|agenda)
+(show|read) (me|) (my|the) (calendar|schedule|agenda|appointments)
+
+> hatırlatıcıyı iptal et
+(cancel|delete|remove|clear) (the|my|that|this|last) reminder
+
+> alarmı iptal et
+(cancel|delete|remove|clear|turn off|stop) (the|my|that|this) alarm
+turn (the|my) alarm off
+
+> {held} hatırlatıcısını iptal et
+(cancel|delete|remove|clear) (the|my) <held> (reminder|alarm)
+(cancel|delete|remove|clear) (the|my) reminder (for|about|to) <held>
+
+> listeme {held} ekle
+(add|put|write|note) <held> (to|on|onto|down on) @list
+(add|put) (to|on|onto) @list <held>
+
+> listemde ne var
+(what is|what do i have|what have i got) (on|in) @list
+(show|read|tell) (me|) @list
+what do i (have|need) to buy
+
+> {held} listeden sil
+(remove|delete|take|strike|scratch|cross) <held> (from|off|off of) @list
+
+> yapılacaklardan {held} yapıldı olarak işaretle
+mark <held> (as|) (done|complete|completed|finished) (on @list|)
+(check|tick|cross) off <held> (on @list|)
+(check|tick|cross) <held> off
+
+# --- the weather
+
+> {city:da} {day} hava nasıl
+what (is|will) (the|) weather (be|going to be|) (like|) <day> in <city>
+what (is|will) (the|) weather (be|going to be|) (like|) in <city> <day>
+what (is|will) (the|) weather (be|going to be|) (like|) (in|for) <city>
+what (is|will) (the|) weather (be|going to be|) (like|) <day>
+what (is|will) (the|) weather (be|going to be|) (like|) (outside|)
+how (is|will) the weather (be|) (outside|)
+how (is|will) the weather (be|) (looking|) <day>
+how (is|will) the weather (be|) (looking|) in <city>
+how (is|will) the weather (be|) (looking|) in <city> <day>
+how (is|will) the weather (be|) (looking|) <day> in <city>
+(what is the|give me the|tell me the|show me the|check the|the|) (weather|forecast|weather forecast)
+(what is the|give me the|tell me the|show me the|check the|the|) (weather|forecast|weather forecast) (for|) <day>
+(what is the|give me the|tell me the|show me the|check the|the|) (weather|forecast|weather forecast) (in|for) <city>
+(what is the|give me the|tell me the|show me the|check the|the|) (weather|forecast|weather forecast) (in|for) <city> <day>
+(what is the|give me the|tell me the|show me the|check the|the|) (weather|forecast|weather forecast) (for|) <day> in <city>
+<city> weather
+<city> weather <day>
+what is it like outside
+is it (nice|sunny|cloudy) (outside|out|)
+(is it|will it be) (nice|sunny|cloudy|windy) <day>
+(is it|will it be) (nice|sunny|cloudy|windy) in <city> (<day>|)
+
+> {city:da} {day} yağmur yağacak mı
+(will it|is it going to|is it gonna|does it) rain (outside|)
+(will it|is it going to|is it gonna) rain <day>
+(will it|is it going to|is it gonna) rain in <city>
+(will it|is it going to|is it gonna) rain in <city> <day>
+(will it|is it going to|is it gonna) rain <day> in <city>
+is it raining (outside|out|right now|now|)
+is it raining in <city> (<day>|)
+(will|is) there (be|) (any|) rain <day>
+(is there|any) (a|) (chance of|) rain <day>
+what is the chance of rain (<day>|)
+do i need an umbrella (<day>|)
+should i (take|bring) an umbrella (<day>|)
+
+> {city:da} {day} kar yağacak mı
+(will it|is it going to|is it gonna) snow
+(will it|is it going to|is it gonna) snow <day>
+(will it|is it going to|is it gonna) snow in <city> (<day>|)
+(will it|is it going to|is it gonna) snow <day> in <city>
+is it snowing (outside|out|)
+is it snowing in <city>
+
+> {city:da} {day} hava kaç derece
+what is the temperature (outside|out|like|)
+what is the temperature (outside|) <day>
+what is the temperature in <city> (<day>|)
+what will the temperature be <day>
+(how|) (hot|cold|warm) is it (outside|out)
+how (hot|cold|warm) (is it|will it be|will it get|is it going to be) <day>
+how (hot|cold|warm) (is it|will it be) in <city> (<day>|)
+how many degrees is it (outside|out|)
+is it (hot|cold|warm|freezing|chilly) (outside|out)
+(is it|will it be|is it going to be) (hot|cold|warm|freezing|chilly) <day>
+(is it|will it be) (hot|cold|warm|freezing|chilly) in <city> (<day>|)
+
+> yağmur uyarısını aç
+@enable (the|) rain (alert|alerts|warning|warnings|notifications)
+(turn|switch) (the|) rain (alert|alerts|warning|warnings) on
+(warn|tell) me (when|before|if) it (is going to rain|rains|will rain)
+
+> yağmur uyarısını kapat
+@disable (the|) rain (alert|alerts|warning|warnings|notifications)
+(turn|switch) (the|) rain (alert|alerts|warning|warnings) off
+(stop|do not) (warning|warn) me about (the|) rain
+
+# --- calculations
+
+> {sum} kaç eder
+(what is|how much is|calculate|work out|compute|what does|tell me|) <sum> (=|equals|equal|make|)
+
+> karekök {n} kaç
+(what is|calculate|) (the|) square root of <n>
+
+> {n}'in karesi kaç
+what is <n> squared
+
+> {n2}'in yüzde {n}'i kaç
+(what is|how much is|calculate|) <n> percent of <n2>
+
+> {n2} {money}'in yüzde {n}'i kaç
+(what is|how much is|calculate|) <n> percent of <n2> <money>
+
+> {n2}'in yüzde {n} eksiği kaç
+(what is|how much is|calculate|) (<n2> minus <n> percent|<n> percent off <n2>|<n2> with <n> percent off)
+
+> {n2}'in yüzde {n} fazlası kaç
+(what is|how much is|calculate|) (<n2> plus <n> percent)
+
+> {n}'in yarısı kaç
+(what is|how much is|) half (of|) <n>
+
+> {n} {money} kaç {money2}
+(what is|how much is|how much are|convert|change|) <n> <money> (in|to|into) <money2>
+how (many|much) <money2> (is|are|for|do i get for) <n> <money>
+
+> {n} {money} kaç lira
+(what is|how much is|how much are) <n> <money> (worth|)
+
+> {money} kaç {money2}
+(what is|how much is) (the|a|one) <money> (in|to) <money2> (today|right now|now|)
+<money> to <money2> (rate|exchange rate|)
+how (many|much) <money2> (is|for) (a|one|the) <money>
+what is the exchange rate (of|from|for) (the|) <money> (to|in) (the|) <money2>
+
+> {money} kaç lira
+(what is|how much is) the <money> (at|worth|) (today|right now|now|)
+what is the <money> (exchange rate|rate) (today|now|)
+what is the exchange rate (of|for) the <money>
+(what is|how much is) (a|one) <money> worth
+
+> {n} {unit} {n2} {unit2} kaç {unit3}
+(what is|how much is|convert|change|) <n> <unit> (and|) <n2> <unit2> (in|to|into) <unit3>
+
+> {n} {unit} kaç {unit2}
+(what is|how much is|how long is|how far is|how many is|convert|change|) <n> <unit> (in|to|into) <unit2>
+how many <unit2> (are|is|are there|are in|is in|are there in|in) <n> <unit>
+how many <unit2> (do|does) <n> <unit> (have|make)
+
+> 1 {unit} kaç {unit2}
+how many <unit2> (are|is|are there|) in (a|an|one) <unit>
+how many <unit2> (does|has) (a|an|one) <unit> (have|)
+
+> yılbaşına kaç gün kaldı
+how many days (are there|are left|is it|left|) (until|till|to|before) (the|) new year (day|)
+how (long|many days) (is it|) (until|till|to) new years (eve|day|)
+how long (is it|) (until|till|to) (the|) new year
+
+> 25 aralık'a kaç gün var
+how many (days|sleeps) (are there|are left|is it|left|) (until|till|to|before) christmas
+how long (is it|) (until|till|to|before) christmas
+
+> {date}'a kaç gün var
+how many days (are there|are left|is it|left|) (until|till|to|before) <date>
+how long (is it|) (until|till|to|before) <date>
+
+> {date} hangi gün
+(what|which) (day|weekday|day of the week) (is|was|will be|does) <date> (fall on|on|)
+(what|which) (day|weekday|day of the week) (is|was) (it on|on) <date>
+
+> {date} ile {date2} arası kaç gün
+how many days (are there|are|is it|) (between <date> and <date2>|from <date> to <date2>)
+
+> {n} gün sonra ne
+(what|which) (day|date) (is it|will it be|is) (in <n> days|<n> days from now)
+what is the date (in <n> days|<n> days from now)
+
+> {n} gün önce hangi gündü
+(what|which) (day|date) was (it|) <n> days ago
+
+# Turkish asks for no day of its own, but the calculator counts from today.
+> 0 gün sonra günlerden ne
+what day is it (today|)
+(what|which) day (of the week|) is (it|today) (today|)
+what is today
+
+> 0 gün sonra ayın kaçı
+what (is|) (the|) date (is it|) (today|)
+what is (today is|todays|the current) date
+(tell|give) me (the date|todays date)
+what date is it (today|)
+
+# --- the computer
+
+> ekran görüntüsü al
+(take|grab|capture|get|make|snap) (a|an|the|) screenshot (of the screen|of my screen|)
+screenshot (please|)
+(capture|take a picture of|take a shot of) (the|my) screen
+
+> bugünkü ekran süresi
+what is my screen time (today|for today|)
+(show|tell) me my screen time (today|for today|)
+my screen time (today|)
+how long have i been (on|using|at) (the|my|this) @pc (today|)
+how (much time|long) (did i spend|have i spent) (on|at) (the|my|this) @pc (today|)
+how much have i used (the|my|this) @pc (today|)
+
+> dün ekran sürem ne kadar
+what was my screen time yesterday
+(show|tell) me (my screen time for yesterday|yesterdays screen time)
+how (long|much) (was i on|did i use) (the|my|this) @pc yesterday
+how much time did i spend (on|at) (the|my|this) @pc yesterday
+
+> bu haftaki ekran sürem
+what is my screen time (for|) this week
+(show|tell) me my (weekly screen time|screen time for (this|the) week|screen time this week)
+how (long|much) have i (been on|used) (the|my|this) @pc this week
+
+> bugün {app:da} ne kadar zaman geçirdim
+how (long|much time) (did i spend|have i spent|have i been) (on|in) <app> (today|)
+how (long|much) (did i use|have i used) <app> (today|)
+
+> dün {app:da} ne kadar zaman geçirdim
+how (long|much time) (did i spend|was i) (on|in) <app> yesterday
+how (long|much) did i use <app> yesterday
+
+> ekran süresini aç
+@enable screen time (tracking|counting|)
+(turn|switch) screen time (tracking|) on
+
+> ekran süresini kapat
+@disable screen time (tracking|counting|)
+(turn|switch) screen time (tracking|) off
+
+> ekran süresi kayıtlarını sil
+(delete|clear|erase|remove) (my|the|all|all my) screen time (data|history|records|)
+
+> uyarıları aç
+@enable (the|your|all|) (warnings|alerts)
+(turn|switch) (the|your|) (warnings|alerts) on
+
+> uyarıları kapat
+@disable (the|your|all|) (warnings|alerts)
+(turn|switch) (the|your|) (warnings|alerts) off
+(stop|no more) (warnings|alerts)
+
+> karşılamayı aç
+@enable (the|your|) (greeting|welcome)
+
+> karşılamayı kapat
+@disable (the|your|) (greeting|welcome)
+
+> günlük özet
+(give me|read me|tell me|start|show me|) (the|my|a|) (daily|morning|) (briefing|brief)
+(give me|read me|tell me|show me|) (the|my|a|) daily summary
+brief me
+
+> sistem durumu
+(system|computer|pc) status
+(what is|show me|tell me|give me|check) (the|my|) (system|computer|pc) status
+how is (the|my|this) (system|@pc) (doing|running|)
+(is my|is the) @pc (ok|okay|alright|doing okay|doing ok)
+
+> diskte ne kadar yer var
+how much (disk space|space|storage|storage space|free space|room) (is|do i have|have i got|) (left|free|available|) (on the disk|on my disk|on my computer|on the drive|)
+(disk space|free space|disk status|storage status)
+(is the|is my) disk full
+how full is (my|the) (disk|drive)
+
+> bellek ne kadar dolu
+how (much|full is the|full is my) (memory|ram) (is used|is in use|am i using|is free|is left|do i have left|)
+(memory|ram) (usage|status)
+what is (the|my) (memory|ram) usage
+
+> ekran kartı kaç derece
+how (hot|warm) is (the|my) (graphics card|gpu|video card)
+(what is|tell me|) (the|my|) (graphics card|gpu|video card) (temperature|temp)
+what is the temperature of (the|my) (graphics card|gpu|video card)
+
+> pil durumu
+how much (battery|charge|battery life) (is|do i have|have i got|) (left|remaining|)
+(what is|tell me|show me|check|) (the|my|) battery (level|status|percentage|)
+(what is|how is) (the|my) battery (at|doing|looking|)
+is my battery (low|full|charged)
+
+> internet var mı
+(is the|is my) (internet|connection|internet connection|network) (working|up|down|on|ok|okay|connected|)
+(am i|are we) (online|connected|connected to the internet)
+(do we|do i) have (internet|a connection|an internet connection)
+(is there|have we got) (internet|an internet connection)
+(internet|connection|network) status
+(check|test) (the|my) (internet|connection|internet connection)
+
+> kendini kontrol et
+(check|test) yourself
+(run|do) (a|the|) (self check|self test|diagnostics|system check|health check)
+(are you|is everything) (ok|okay|alright|working properly|working right)
+
+> neler çalışmıyor
+what is not working
+(what is|is anything) (broken|wrong with you)
+
+> her şey çalışıyor mu
+is everything working
+does everything work
+
+> hangi sürümsün
+(what|which) version (are you|is this|do you have|are you on)
+what is your version
+
+> kopya dosyaları bul
+(find|show|list|search for|look for) (me|) (the|my|all|any|all the|all my|) (duplicate|duplicated|identical) files
+(find|show|list|look for) (me|) (the|my|all|any|) duplicates
+(do i have|are there) (any|) duplicate files
+
+> kopya aramasını durdur
+(stop|cancel) (searching|looking) for (duplicates|duplicate files)
+(stop|cancel) the duplicate search
+
+> oyun kayıtlarımı yedekle
+(back up|backup) (my|the|all my|all the) (game saves|saves|saved games|save games|save files|game save files)
+(make|take|create) a backup of (my|the) (game saves|saves|saved games|save files)
+
+> ludusavi'yi aç
+open ludusavi
+
+> molayı ertele
+(postpone|delay|snooze|skip|put off) (the|my|this) break
+not now i will take (a|the|my) break later
+
+> {app:nin} sesini yüzde {level} yap
+@set (the|) <app> (volume|sound) (to|at) <level>
+@set the (volume|sound) of <app> (to|at) <level>
+turn <app> (up|down|) to <level>
+<app> (volume|sound) (to|at|) <level>
+
+> {app:nin} sesini aç
+turn (up <app>|<app> up) @little
+turn up (the|) (volume|sound) (of|on|for|in) <app> @little
+turn up the <app> (volume|sound) @little
+make <app> @little louder
+(raise|increase) (the|) <app> (volume|sound)
+unmute <app>
+<app> louder
+
+> {app:nin} sesini kıs
+turn (down <app>|<app> down) @little
+turn down (the|) (volume|sound) (of|on|for|in) <app> @little
+turn down the <app> (volume|sound) @little
+make <app> @little (quieter|softer)
+(lower|reduce|decrease) (the|) <app> (volume|sound)
+<app> quieter
+
+> {app:nin} sesini kapat
+(mute|silence) <app>
+
+> oyunun sesini aç
+turn (up the game|the game up) @little
+turn up the game (volume|sound) @little
+make the game @little louder
+unmute the game
+
+> oyunun sesini kıs
+turn (down the game|the game down) @little
+turn down the game (volume|sound) @little
+make the game @little (quieter|softer)
+
+> oyunun sesini kapat
+(mute|silence) the game
+
+> numaraları göster
+(show|show me|put up) (the|) (numbers|marks|number labels)
+number the (buttons|screen)
+
+> numaraları gizle
+(hide|remove|clear|close|take away) (the|) (numbers|marks|number labels)
+
+> {n} numaraya tıkla
+(click|click on|press|tap|choose|select|hit) (number|the number|button|button number) <n>
+(click|click on|press|tap) <n>
+
+> bana göster: {name} düğmesi nerede
+(show me where|where is|show me) (the|) <name> button (is|) (on the screen|on screen|on my screen|)
+
+> neler çalışıyor
+what is running (on my computer|on the computer|on my pc|right now|)
+(what|which) (processes|programs|apps) are running
+(show|list|show me) (the|all|) running (processes|programs|apps)
+
+> hangi projeler çalışıyor
+(what|which) projects are running
+
+> hangi portlar kullanımda
+(what|which) ports are (in use|used|open|taken|busy)
+(show|list|show me) (the|all|) (open|used) ports
+
+> sahipsiz süreçleri göster
+(show|list|show me|find|are there any|which are the) (the|all|) orphaned processes
+(what|which) processes are orphaned
+
+> {n} numaralı süreci durdur
+(stop|kill|end|terminate) process (number|) <n>
+
+> {n} portundaki süreci durdur
+(stop|kill|end|terminate|close) (the process|whatever is|what is|whatever is running|what is running) (on|using) port <n>
+(free|free up) port <n>
+
+> {name} adlı süreci durdur
+(stop|kill|end|terminate) the <name> process
+(stop|kill|end|terminate) the process (called|named) <name>
+
+> ses hatalarını bul
+(find|look for|show me) (your|the) (voice|hearing) (mistakes|errors)
+(find|look for|show me) what you (misheard|got wrong|misunderstood)
+
+# --- what she can say of a song, a project, the screen and texts
+
+> bu şarkı ne
+(what|which) (song|track) is (this|that|playing|it|on)
+what is (this|that|the) (song|track|music) (called|)
+what is (this|that) (song|track)
+what is the name of (this|that|the) (song|track)
+what is (playing|this song|the song called|playing now|playing right now|on right now)
+(name|identify|recognize|shazam) (this|that|the) (song|track|music|tune)
+(find out|tell me) what (this|song this|song that|) (song|) is (playing|)
+what am i listening to
+
+> bunu kim söylüyor
+who (sings|is singing|made|is) (this|this song|that song|this one|playing)
+whose song is (this|that)
+who is (the|this) (artist|singer|band) (of this song|of this|)
+
+> onu çal
+play that (one|song|)
+
+> nerede kalmıştım
+where (was i|were we|did i leave off|did we leave off|did i stop) (in the project|with the project|on the project|on this project|in this project|)
+
+> {name} projesinde nerede kalmıştım
+where (was i|were we|did i leave off|did we leave off|did i stop) (in|on|with) (the|) <name> (project|)
+
+> bu hata ne demek
+what (does this error mean|is this error|does this error say|does this error message mean|is this error about)
+(explain|read) (me|) this error (message|) (to me|)
+why (am i|did i) (get|getting) this error
+
+> bu uyarı ne diyor
+what (does this warning mean|is this warning|does this warning say)
+(explain|read) this warning
+
+> ekranımda ne var
+what is on (my|the) screen
+what (do you see|can you see) (on (my|the) screen|)
+(describe|look at|read) (my|the) screen
+can you see my screen
+what am i looking at
+what does (my|the) screen say
+
+> ekrandaki yazıyı oku
+read (me|) (the text|what is|what it says) on (my|the) screen
+
+> seçileni oku
+read (me|out|out loud|) (the|this|my) (selection|selected text|highlighted text)
+read (the|this|my) (selection|selected text) (to me|out loud|aloud)
+read what i (selected|highlighted)
+
+> seçileni özetle
+summarize (the|this|my) (selection|selected text|highlighted text)
+summarize what i (selected|highlighted)
+
+> seçileni açıkla
+explain (the|this|my) (selection|selected text|highlighted text|selected code)
+explain what i (selected|highlighted)
+
+> seçileni düzelt
+(fix|correct|proofread) (the|this|my) (selection|selected text|highlighted text)
+
+> seçileni düzeltip kopyala
+(fix|correct|proofread) (the|this|my) (selection|selected text) and copy it
+
+> seçileni {tongue:ya} çevir
+translate (the|this|my) (selection|selected text|highlighted text) (to|into) <tongue>
+translate what i (selected|highlighted) (to|into) <tongue>
+
+> seçileni çevir
+translate (the|this|my) (selection|selected text|highlighted text)
+translate what i (selected|highlighted)
+
+> bunu {tongue:ya} çevir
+translate (this|that|it) (to|into) <tongue>
+
+> şunu {tongue:ya} çevir: {text}
+translate (this|the following|the sentence|the word|the phrase|) (to|into) <tongue> <text>
+translate <text> (to|into) <tongue>
+(how do|how would|how can) (you|i|we) say <text> in <tongue>
+what is <text> in <tongue>
+what is the <tongue> (word|for|word for) <text>
+
+> {q} dosyasını özetle
+(summarize|sum up|give me a summary of) (the|my) file (called|named|) <q>
+(summarize|sum up|give me a summary of) (the|my|) <q> (file|document)
+
+> {q} dosyasını oku
+read (me|) (the|my) file (called|named|) <q>
+read (me|) (the|my|) <q> (file|document) (to me|aloud|)
+
+> {q} dosyasında ne yazıyor
+what (is|does it say) in (the|my) (file|) <q> (file|document|)
+what does (the|my) <q> (file|document) say
+
+> ekranda {text}
+on (the|my) screen <text>
+
+> görevi durdur
+stop (the|your) (task|screen task)
+
+> yazıya dök
+(take|start|begin) (a|) dictation
+dictate (for me|)
+(let me dictate|i want to dictate|start dictating|take this down|write this down|write down what i say|type what i say)
+
+# --- what she remembers and what was just done
+
+> ne hatırlıyorsun
+what do you (remember|know) (about me|)
+what (things|) have you remembered
+
+> bunu unut
+forget (that|this)
+
+> unut {text}
+forget (that|about) <text>
+
+> hatırla: {text}
+remember (that|this) <text>
+(keep in mind|make a note|note|note down|take a note) (that|) <text>
+
+> geri al
+undo (that|it|this|the last one|the last thing|what you did|)
+(take|put|change) (that|it) back
+(revert|reverse) (that|it|)
+go back to how it was
+(put|change|set) it back (to how it was|to what it was|)
+
+> biraz daha
+(a bit|a little|a little bit|some|just a bit|just a little) more
+more
+even more
+keep going
+
+> bir daha
+(again|once more|one more time|do it again|do that again|same again)
+
+> tekrar et
+repeat (that|it|yourself|what you said|)
+say (that|it) (again|one more time)
+(what|pardon|come again|excuse me|what was that)
+what did you (say|just say)
+(i did not|i could not) (hear|catch|get) (that|you|it)
+can you say that again
+
+> daha yavaş konuş
+(speak|talk) (more slowly|slower|a bit slower|a little slower|slowly|a bit more slowly)
+(slow down|you are talking too fast|you talk too fast|you are speaking too fast)
+
+> daha hızlı konuş
+(speak|talk) (faster|more quickly|a bit faster|a little faster|quicker)
+(speed up|you are talking too slowly|you talk too slowly|you are speaking too slowly)
+
+> normal hızda konuş
+(speak|talk) (at normal speed|at a normal speed|normally|at your normal speed)
+normal speed
+
+> neler yapabilirsin
+what can you do (for me|)
+what can i (say|ask|ask you|tell you|say to you)
+what (do|are) you (know how to do|able to do|capable of)
+(help|help me|show me what you can do|list your commands|what are your commands)
+how (can you help me|do i use you|can you help)
+
+> neden yapmadın
+why (did not you|did you not|did it not|did not it) (do it|do that|do what i said|work|)
+why (not|did that fail|did it fail|did not that work)
+what went wrong
+
+> dur
+(stop|halt|freeze)
+(stop it|stop that|stop now|stop everything|stop right there)
+(cut it out|knock it off)
+
+> sus
+(be quiet|quiet|shut up|hush|silence|shush|stop talking|be silent|zip it)
+(that is enough|enough|that will do|that is all|stop talking now)
+
+> iptal et
+cancel (that|it|this|everything|)
+
+> vazgeç
+(never mind|nevermind|forget it|forget about it|leave it|do not bother|scratch that|drop it)
+
+> hayır, teşekkürler
+no (thanks|thank you|need|i am good|i am fine)
+no that is (fine|okay|ok|all)
+
+# --- the test of what was never tried
+
+> sınav modu
+(start|begin|open|) (the|) (exam|test) mode
+(start|begin) the (exam|test)
+what have i not tried (yet|)
+
+> sınavı bitir
+(stop|end|finish|exit|quit) (the|) (exam|test) (mode|)
+
+> sınavda geri al
+undo the (last|) (exam|test) answer
+
+> sınavda neler kaldı
+what (failed|is left) in the (exam|test)
+
+> geçti
+(passed|it passed|that passed|that one passed)
+
+> kaldı
+(failed|it failed|that failed|that one failed)
+
+> atla
+(skip|pass on) this (item|test|question)
+
+# --- last, as any name fits: a program that is installed, a site
+
+> {site} aç
+(open|go to|visit|take me to|browse to|open up) <site>
+
+> {name} sitesine git
+(open|go to|visit|take me to) (the|) <name> (website|site|page)
+
+> {program} aç
+(open|launch|start|open up|start up|fire up) (up|) <program> (app|program|)

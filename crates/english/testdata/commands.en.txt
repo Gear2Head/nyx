@@ -1,0 +1,241 @@
+# English commands and questions, as people say them, and the Turkish sentence each has to become.
+Turn the lights off, please. | ışıkları kapat
+lights off | ışıkları kapat
+could you switch the lamp on | ışıkları aç
+hey Nyx, turn on the lights in my room | ışıkları aç
+can you get the lights | -
+it's too dark in here, turn the lights on | ışıkları aç
+kill the lights | ışıkları kapat
+I'm going to bed, turn everything off | -
+lights on please | ışıkları aç
+switch off all the lights | ışıkları kapat
+put the lights on for me | ışıkları aç
+turn off the LED strip | ışıkları kapat
+could you dim it a bit | ışığı kıs
+dim the lights | ışığı kıs
+a little brighter please | ışığı artır
+make the lights brighter | ışığı artır
+set the brightness to 40% | ışığı yüzde 40 yap
+dim the lights to twenty percent | ışığı yüzde 20 yap
+lights at half | ışığı yüzde 50 yap
+set the lights to seventy five percent | ışığı yüzde 75 yap
+put the lights at full brightness | ışığı yüzde 100 yap
+turn the brightness down | ışığı kıs
+make it a tad darker | ışığı kıs
+make the lights blue | ışığı mavi yap
+set the light to warm white | ışığı sıcak beyaz yap
+can I have red lights | ışığı kırmızı yap
+change the color to purple | ışığı mor yap
+turn the lamp green | ışığı yeşil yap
+I want the lights orange | ışığı turuncu yap
+pink light please | ışığı pembe yap
+gaming mode | oyun modunu aç
+turn on game mode | oyun modunu aç
+switch to music mode | müzik modunu aç
+make the lights dance to the music | müzik modunu aç
+turn off music mode | modu kapat
+start screen mode | ekran modunu aç
+back to normal mode | modu kapat
+set the cinema scene | cinema sahnesini aç
+activate my reading scene | reading sahnesini aç
+open Chrome | Chrome aç
+launch Spotify please | Spotify aç
+can you open the calculator | Hesap Makinesi aç
+start Discord | Discord aç
+fire up Steam | Steam aç
+open file explorer | Dosya Gezgini aç
+open up VS Code | VS Code aç
+bring up the settings | Ayarlar aç
+open my downloads folder | indirilenler klasörünü aç
+show me my downloads | indirilenler klasörünü aç
+open the homework folder | homework klasörünü aç
+open the file budget | budget dosyasını aç
+create a folder called projects on the desktop | masaüstünde projects klasörü oluştur
+make a new folder named taxes | taxes klasörü oluştur
+create a text file called ideas | ideas dosyası oluştur
+play some music | müziği başlat
+pause | müziği duraklat
+pause the music | müziği duraklat
+stop the music | müziği duraklat
+resume | müziği başlat
+next song | sonraki şarkı
+skip this song | sonraki şarkı
+play the next one | sonraki şarkı
+previous track | önceki şarkı
+go back a song | önceki şarkı
+play Bohemian Rhapsody | spotify'da Bohemian Rhapsody çal
+play Blinding Lights by The Weeknd on Spotify | spotify'da Blinding Lights by The Weeknd çal
+I want to listen to Radiohead | spotify'da Radiohead çal
+put on some Daft Punk | spotify'da Daft Punk çal
+play my workout playlist | workout isimli çalma listemi çal
+search YouTube for lofi beats | youtube'da lofi beats ara
+look up pasta recipes on YouTube | youtube'da pasta recipes ara
+google the height of Mount Everest | google'da the height of Mount Everest ara
+search the web for cheap flights | google'da cheap flights ara
+search for a used bike on Google | google'da a used bike ara
+turn it up | sesi artır
+volume up | sesi artır
+louder | sesi artır
+turn the volume down a bit | sesi kıs
+make it quieter | sesi kıs
+set the volume to 30 | sesi yüzde 30 yap
+volume fifty percent | sesi yüzde 50 yap
+mute | sesi yüzde 0 yap
+mute the sound | sesi yüzde 0 yap
+unmute | sesi aç
+turn Discord down | Discord'un sesini kıs
+make Spotify louder | Spotify'nin sesini aç
+mute Chrome | Chrome'nin sesini kapat
+turn the game down | oyunun sesini kıs
+set Discord volume to 40 percent | Discord'un sesini yüzde 40 yap
+increase the screen brightness | ekran parlaklığını artır
+set my screen brightness to 60 | ekran parlaklığını yüzde 60 yap
+dim the screen | ekran parlaklığını azalt
+turn on wifi | wifi'yi aç
+turn off the Wi-Fi | wifi'yi kapat
+turn bluetooth off | bluetooth'u kapat
+switch on Bluetooth | bluetooth'u aç
+what wifi networks are available | wifi ağlarını listele
+connect to my headphones | kulaklığıma bağlan
+connect to the network Homebase | Homebase ağına bağlan
+what time is it? | saat kaç
+what's the time | saat kaç
+do you have the time | saat kaç
+what day is it today | 0 gün sonra günlerden ne
+what's the date today | 0 gün sonra ayın kaçı
+set a timer for ten minutes | 10 dakika sonra alarm kur
+set a 5 minute timer | 5 dakika sonra alarm kur
+timer for an hour and a half | 1 saat 30 dakika sonra alarm kur
+start a timer for 30 seconds | 30 saniye sonra alarm kur
+cancel the timer | zamanlayıcıyı iptal et
+how much time is left | ne kadar kaldı
+how long is left on the timer | ne kadar kaldı
+add five minutes to the timer | zamanlayıcıya 5 dakika ekle
+how many timers do I have | kaç zamanlayıcı var
+wake me up at 7 | 7'de uyandır
+wake me up at seven thirty tomorrow | yarın 7:30'da uyandır
+set an alarm for 6:45 am | sabah 6:45'te alarm kur
+remind me at half past five to call mum | 5:30'da Qxqx hatırlat
+remind me to take my pills at 9 pm | 21:00'de Qxqx hatırlat
+remind me in twenty minutes to check the oven | 20 dakika sonra Qxqx hatırlat
+remind me tomorrow morning to water the plants | yarın sabah Qxqx hatırlat
+remind me to pay the rent | Qxqx hatırlat
+don't let me forget to buy milk tomorrow | yarın Qxqx hatırlat
+remind me every Monday at 10 to take out the bins | her pazartesi 10'da Qxqx hatırlat
+what are my reminders | hatırlatıcılarım neler
+what's on today | bugün takvimimde ne var
+what do I have tomorrow | yarın takvimimde ne var
+what's on my calendar this week | bu hafta takvimimde ne var
+cancel the dentist reminder | Qxqx hatırlatıcısını iptal et
+add bread to my shopping list | listeme Qxqx ekle
+put batteries on the list | listeme Qxqx ekle
+what's on my list | listemde ne var
+remove eggs from the shopping list | Qxqx listeden sil
+mark laundry as done | yapılacaklardan Qxqx yapıldı olarak işaretle
+what's the weather like | hava nasıl
+what's the weather like in London tomorrow | London'da yarın hava nasıl
+how's the weather in New York | New York'ta hava nasıl
+will it rain today | bugün yağmur yağacak mı
+is it going to rain tomorrow | yarın yağmur yağacak mı
+do I need an umbrella | yağmur yağacak mı
+will it snow this weekend | hafta sonu kar yağacak mı
+how cold is it outside | hava kaç derece
+what's the temperature in Berlin | Berlin'de hava kaç derece
+weather for Saturday | cumartesi hava nasıl
+warn me when it's going to rain | yağmur uyarısını aç
+what's 12 times 7 | 12 çarpı 7 kaç eder
+what is 45 plus 38 | 45 artı 38 kaç eder
+144 divided by 12 | 144 bölü 12 kaç eder
+what's 18 percent of 250 | 250'in yüzde 18'i kaç
+what is 20 percent off 80 | 80'in yüzde 20 eksiği kaç
+square root of 144 | karekök 144 kaç
+half of 86 | 86'in yarısı kaç
+how much is 100 dollars in euros | 100 dolar kaç euro
+convert 50 euros to dollars | 50 euro kaç dolar
+how many liras is 20 dollars | 20 dolar kaç lira
+what's the exchange rate for the dollar | dolar kaç lira
+how many kilometers is 5 miles | 5 mil kaç kilometre
+convert 70 fahrenheit to celsius | 70 fahrenhayt kaç santigrat
+how many feet are in a mile | 1 mil kaç fit
+5 feet 11 inches in centimeters | 5 fit 11 inç kaç santimetre
+what is 3 kilos in pounds | 3 kilo kaç libre
+how many days until Christmas | 25 aralık'a kaç gün var
+how many days until March 3rd | 3 mart'a kaç gün var
+what day is March 3rd | 3 mart hangi gün
+what date is it 45 days from now | 45 gün sonra ne
+take a screenshot | ekran görüntüsü al
+what's my screen time today | bugünkü ekran süresi
+how long have I been on Chrome today | bugün Chrome'de ne kadar zaman geçirdim
+how much disk space is left | diskte ne kadar yer var
+how hot is my graphics card | ekran kartı kaç derece
+how's the battery | pil durumu
+is the internet working | internet var mı
+system status | sistem durumu
+turn off the warnings | uyarıları kapat
+give me my daily briefing | günlük özet
+check yourself | kendini kontrol et
+what version are you | hangi sürümsün
+find duplicate files | kopya dosyaları bul
+back up my game saves | oyun kayıtlarımı yedekle
+postpone the break | molayı ertele
+show me the numbers | numaraları göster
+click number 4 | 4 numaraya tıkla
+what's running on my computer | neler çalışıyor
+which ports are in use | hangi portlar kullanımda
+kill the process on port 3000 | 3000 portundaki süreci durdur
+what song is this | bu şarkı ne
+who sings this | bunu kim söylüyor
+where was I | nerede kalmıştım
+what does this error mean | bu hata ne demek
+what's on my screen | ekranımda ne var
+read the selection | seçileni oku
+summarize the selected text | seçileni özetle
+translate the selection into German | seçileni almancaya çevir
+translate good morning into French | şunu fransızcaya çevir: good morning
+how do you say thank you in Spanish | şunu ispanyolcaya çevir: thank you
+take dictation | yazıya dök
+what do you remember | ne hatırlıyorsun
+remember that my bike is blue | hatırla: my bike is blue
+forget that | bunu unut
+undo that | geri al
+put it back | geri al
+no, make it blue | hayır, ışığı mavi yap
+a bit more | biraz daha
+again | bir daha
+say that again | tekrar et
+speak more slowly | daha yavaş konuş
+what can you do | neler yapabilirsin
+why didn't you do it | neden yapmadın
+stop | dur
+be quiet | sus
+never mind | vazgeç
+turn off the lights in ten minutes | 10 dakika sonra ışıkları kapat
+in half an hour, pause the music | 30 dakika sonra müziği duraklat
+turn off the lights and pause the music | ışıkları kapat ve müziği duraklat
+when the download finishes, let me know | indirme bitince haber ver
+let me know when the download is done | indirme bitince haber ver
+turn off the lights when Discord closes | Discord kapanınca ışıkları kapat
+when the game closes turn on the lights | oyun kapanınca ışıkları aç
+from now on when I say cinema, dim the lights and pause the music | bundan sonra «cinema» deyince ışığı kıs, müziği duraklat
+turn of the lights | ışıkları kapat
+set the volume two 30 | sesi yüzde 30 yap
+what's the whether tomorrow | yarın hava nasıl
+trun off the lights | ışıkları kapat
+bluetooth on, please | bluetooth'u aç
+what are you waiting for | neyi bekliyorsun
+stop waiting | beklemeyi bırak
+open YouTube | YouTube aç
+play Adele on YouTube | youtube'da Adele aç
+is it raining | yağmur yağacak mı
+would you mind turning the lights off | ışıkları kapat
+the lights should be off | -
+I'd like the lights at thirty percent | ışığı yüzde 30 yap
+can you please lower the volume | sesi kıs
+what's next on my schedule | takvimimde ne var
+shut down the lights | ışıkları kapat
+switch to the next track | sonraki şarkı
+could you tell me the weather for tomorrow | yarın hava nasıl
+what's the weather going to be like tomorrow | yarın hava nasıl
+how do I look today | -
+set an alarm for tomorrow at eight | yarın 8'de alarm kur
+find what you misheard | ses hatalarını bul

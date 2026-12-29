@@ -19,6 +19,7 @@ mod crash;
 mod dictation;
 mod document;
 mod duck;
+mod english;
 mod exam;
 mod extract;
 mod extras;

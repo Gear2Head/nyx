@@ -76,6 +76,10 @@ impl More {
         self.window.as_ref().map_or(ANSWER_CAP, |_| CAP)
     }
 
+    pub(super) fn waits(&self) -> bool {
+        self.window.is_some()
+    }
+
     pub(super) fn close(&mut self) {
         self.window = None;
     }
