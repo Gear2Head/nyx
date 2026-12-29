@@ -1141,6 +1141,55 @@ fn agents_band_renders_quota_tiers_sessions_and_calm_pulse() {
 }
 
 #[test]
+fn the_agents_band_draws_why_there_is_no_quota_and_the_line_under_the_bars() {
+    let out = std::env::var_os("ISLAND_SHOTS").map(PathBuf::from);
+    let rig = Rig::new(out.clone().unwrap_or_default());
+    let (tw, th) = outline(PANEL_TALL);
+    rig.shape(PANEL_TALL, 3);
+    let i = rig.island();
+    i.set_details(true);
+    i.set_agents_shown(true);
+    let now = 1_700_000_000_u64;
+    let look = |name: &str| {
+        if out.is_some() {
+            rig.both(name, tw, th);
+        }
+        rig.render(tw, th, 1.0).2
+    };
+    extras::show_agents(&i, &[], Quota::default(), now);
+    let waiting = look("panel-agents-waiting");
+    i.set_quota_state(
+        "Claude Code Nyx'e bağlı değil. Bağlarsan kalan kota çalışırken kendiliğinden gelir."
+            .into(),
+    );
+    i.set_quota_line("Agy bilgi vermiyor".into());
+    let told = look("panel-agents-told");
+    assert_ne!(waiting, told);
+    i.set_can_connect(true);
+    assert_ne!(told, look("panel-agents-offline"));
+
+    let quota = Quota {
+        five_hour: Some(Window {
+            used: 23.0,
+            resets_at: now + 2 * 3600 + 14 * 60,
+        }),
+        seven_day: Some(Window {
+            used: 0.0,
+            resets_at: now + 6 * 86_400 + 23 * 3600,
+        }),
+    };
+    let session = Session {
+        id: "1".into(),
+        cwd: r"C:\Projects\nyx".into(),
+        state: "boşta",
+    };
+    extras::show_agents(&i, &[session], quota, now);
+    let bars = look("panel-agents-bars");
+    i.set_quota_line("Claude 3 dk önce · Agy: %80 kaldı (5 saat, gemini)".into());
+    assert_ne!(bars, look("panel-agents-line"));
+}
+
+#[test]
 fn the_crescent_looks_reacts_and_rests_still_for_reduced_motion() {
     let rig = Rig::new(PathBuf::new());
     let (w, h) = outline(PANEL);

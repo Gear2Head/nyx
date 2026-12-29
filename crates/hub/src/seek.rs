@@ -56,6 +56,12 @@ const SETTINGS: &[Setting] = &[
         "Görünüm",
         "tema klasik gelişmiş oda gün konsol sohbet pencere",
     ),
+    at(
+        SETTINGS_PAGE,
+        40,
+        "Dil · Language",
+        "türkçe ingilizce english",
+    ),
     at(SETTINGS_PAGE, 35, "Maskot", "hilal nyx kız karakter"),
     at(
         SETTINGS_PAGE,
@@ -118,7 +124,12 @@ const SETTINGS: &[Setting] = &[
         "Şarkı tanıma",
         "bu şarkı ne shazam müzik",
     ),
-    at(ASSISTANT_PAGE, 8, "Bulut yardımı", "agy claude internet"),
+    at(
+        ASSISTANT_PAGE,
+        8,
+        "Bulut yardımı",
+        "agy claude internet önce sor",
+    ),
     at(ASSISTANT_PAGE, 9, "Hesaplar", "giriş yap oturum agy claude"),
     at(ASSISTANT_PAGE, 10, "Siteler", "bağlantı adres web kısayol"),
     at(

@@ -280,7 +280,21 @@ export component TalkPart inherits VerticalLayout {
         Rectangle { horizontal-stretch: 1; }
         Spot { id: 5; }
     }
-    Note { text: "Komut olmayan sözlere de bu bilgisayardaki bir yapay zekâ karşılık verir ve \"Nyx\" demeni beklemeden bir süre daha dinler. Yalnızca dünyayla ilgili sorular, o da Bulut yardımı açıksa, son birkaç bulut yanıtıyla birlikte seçtiğin hesaba gider."; }
+    Note { text: "Komut olmayan sözlere de bu bilgisayardaki bir yapay zekâ karşılık verir ve \"Nyx\" demeni beklemeden bir süre daha dinler." + (Hub.cloud-first && Hub.cloud != 0
+        ? " Şimdi önce Bulut yardımı'na soruluyor; özel olan ve bulutun yanıtlayamadığı burada kalır."
+        : " Yalnızca dünyayla ilgili sorular, o da Bulut yardımı açıksa, son birkaç bulut yanıtıyla birlikte seçtiğin hesaba gider."); }
+    if Hub.talk: HorizontalLayout {
+        spacing: 12px;
+        Body { text: "Sohbet modeli açık kalsın"; vertical-alignment: center; }
+        Choice {
+            label: "Sohbet modeli açık kalsın";
+            options: ["10 dakika", "30 dakika", "1 saat"];
+            index: Hub.talk-stay;
+            selected(i) => { Hub.set-talk-stay(i); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.talk: Note { text: "Son sözden sonra model bu kadar bekler, sonra kapanır. Uzun süre daha hızlı yanıt demektir ama ekran kartında yaklaşık 4 GB yer tutar. Oyun, tam ekran ya da ekran görevi başlayınca hemen kapanır."; }
     if Hub.talk && Hub.talk-missing: Body { text: "Sohbet modeli bu bilgisayarda yok; Modelleri indir ile gelir. O zamana kadar Nyx eskisi gibi çalışır."; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     HorizontalLayout {
         padding-top: 12px;
@@ -318,6 +332,13 @@ export component CloudPart inherits VerticalLayout {
         Spot { id: 8; }
     }
     Note { text: "Birden çok komut ya da soru içeren cümleleri giriş yaptığın hesaba gönderir. Yalnızca söylediğin cümle gider; açıkken kullanılır."; }
+    HorizontalLayout {
+        padding-top: 12px;
+        Toggle { text: "Önce buluta sor"; checked: Hub.cloud-first; toggled(on) => { Hub.set-cloud-first(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: "Açıkken soruların ve sohbetin bilgisayardaki modeli beklemeden doğrudan yukarıda seçtiğin hesaba gider: söylediğin ya da yazdığın cümle, son birkaç konuşma ve hafıza açıksa ilgili birkaç kayıt. Kendi hayatını anlatan sözler ile şifre ve anahtara benzeyenler gitmez, bu bilgisayarda yanıtlanır. Basit komutlar da burada çalışır. Bulut yanıt vermezse Nyx bunu söyler ve bilgisayardaki modelle sürdürür; o model dünyayla ilgili bilgi sorularında tahmin yürütmez. Yazılı sohbet de kendin birini seçmediysen bu hesapla başlar."; }
+    if Hub.cloud-first && Hub.cloud == 0: Body { text: "Bulut yardımı kapalı; agy ya da Claude'u seçene kadar her şeye bu bilgisayardaki model yanıt verir."; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
 }
 
 export component AccountsPart inherits VerticalLayout {
@@ -878,6 +899,21 @@ export component SettingsPage inherits Page {
     }
     Note { text: "Ekranın üstünde medya, sistem ve ışık özeti. Tam ekran uygulamalarda gizlenir."; }
     if Hub.island-note != "": Body { text: Hub.island-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    HorizontalLayout {
+        padding-top: 12px;
+        spacing: 12px;
+        Body { text: "Dil · Language"; vertical-alignment: center; }
+        Choice {
+            label: "Dil, language";
+            options: ["Türkçe", "English"];
+            index: Hub.language;
+            selected(i) => { Hub.set-language(i); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Spot { id: 40; }
+    }
+    Note { text: "Nyx'in anladığı ve konuştuğu dil. The language Nyx understands and speaks."; }
+    if Hub.language-note != "": Body { text: Hub.language-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     HorizontalLayout {
         padding-top: 12px;
         spacing: 12px;

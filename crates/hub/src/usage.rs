@@ -9,7 +9,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use nyx_light::ui::{AppWindow, Usage, UsageBar, UsageCard, UsageShare};
+use nyx_light::ui::{AppWindow, LimitCard, LimitRow, Usage, UsageBar, UsageCard, UsageShare};
 use nyx_mate::Look;
 use nyx_usage::{Deed, Feature, Period, Stats, Totals, date};
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -345,6 +345,37 @@ fn shares(totals: &Totals) -> Vec<UsageShare> {
         .collect()
 }
 
+/// Fills in what is left of the models' quotas, told with its age.
+fn show_limits(window: &AppWindow) {
+    let (_, _, cards) = crate::agents::snapshot();
+    let cards = cards
+        .into_iter()
+        .map(|card| {
+            let rows = card.rows.into_iter().map(|row| LimitRow {
+                name: row.name.into(),
+                left: row.left.into(),
+                detail: row.detail.into(),
+                share: row.share,
+            });
+            LimitCard {
+                name: card.name.into(),
+                state: card.state.into(),
+                rows: model_of(rows.collect()),
+            }
+        })
+        .collect();
+    let page = window.global::<Usage>();
+    page.set_limits(model_of(cards));
+    page.set_connect(crate::agents::link() == nyx_bridge::setup::Link::Off);
+}
+
+/// The quota changed; the page shows it if the window is open.
+pub fn limits_changed() {
+    if let Some(window) = crate::shell::window() {
+        show_limits(&window);
+    }
+}
+
 /// Fills the Kullanım page; `note` is what the last button had to say.
 pub fn show(window: &AppWindow, note: &str) {
     change(|s| {
@@ -352,6 +383,7 @@ pub fn show(window: &AppWindow, note: &str) {
         true
     });
     let (page, stats, day) = (window.global::<Usage>(), stats(), today());
+    show_limits(window);
     let level = nyx_usage::level(stats.xp());
     let (streak, longest) = stats.streaks(day);
     let broken = BROKEN.with_borrow(Option::is_some);
@@ -424,6 +456,9 @@ pub fn bind(window: &AppWindow) {
             show(&window, note);
         }
     };
+    page.on_look_limits(limits_changed);
+    page.on_ask_limits(crate::agents::ask_quota);
+    page.on_open_agents(crate::agents::show);
     let again = redraw.clone();
     page.on_care(move |deed| {
         let deed = if deed == 0 { Deed::Feed } else { Deed::Play };

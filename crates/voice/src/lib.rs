@@ -11,6 +11,7 @@ mod hold;
 mod hotkey;
 pub mod job;
 pub mod llm;
+mod meeting;
 pub mod model;
 mod names;
 mod resample;
@@ -25,7 +26,7 @@ mod whisper;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, LazyLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -106,6 +107,19 @@ pub enum Event {
     Microphone,
     /// [`echo`] changed.
     Echo,
+}
+
+/// What comes of a meeting that is written down, see [`Voice::meeting`].
+#[derive(Debug, Clone)]
+pub enum Meeting {
+    /// What was said from `at` until a pause.
+    Text { at: Instant, text: String },
+    /// What was said from then until a pause could not be written.
+    Lost(Instant),
+    /// All that was heard until its end is written.
+    Over,
+    /// It could not begin.
+    Failed(VoiceError),
 }
 
 #[derive(Debug, Clone)]
@@ -311,6 +325,8 @@ pub(crate) enum Input {
     Cancel,
     Phrases(Vec<String>),
     Gpu(bool),
+    /// Where the words of a meeting go from now on; `None` ends it.
+    Meeting(Option<Sender<Meeting>>),
     Stop,
 }
 
@@ -448,15 +464,25 @@ impl Voice {
     /// Ends [`Voice::hold`], with an utterance if `keep`. Never blocks, and never gets lost.
     pub fn let_go(&self, keep: bool) {
         let turn = self.turn.load(Ordering::Relaxed);
-        let end = Input::DictateEnd { turn, keep };
-        if let Err(TrySendError::Full(end)) = self.input.try_send(end) {
+        self.surely(Input::DictateEnd { turn, keep });
+    }
+
+    /// Writes down what is said from now on as a meeting and sends it to `notes`, or ends that
+    /// with `None`. Commands go on as before. A stopped engine closes `notes` without
+    /// [`Meeting::Over`]. Never blocks, and never gets lost.
+    pub fn meeting(&self, notes: Option<Sender<Meeting>>) {
+        self.surely(Input::Meeting(notes));
+    }
+
+    fn surely(&self, input: Input) {
+        if let Err(TrySendError::Full(input)) = self.input.try_send(input) {
             // Behind the frames that wait, so the last words are heard first.
-            let input = self.input.clone();
+            let sender = self.input.clone();
             let _ = thread::Builder::new()
                 .name("nyx-voice-let-go".into())
                 .spawn(move || {
                     // Fails only once the engine has stopped.
-                    let _ = input.send(end);
+                    let _ = sender.send(input);
                 });
         }
     }

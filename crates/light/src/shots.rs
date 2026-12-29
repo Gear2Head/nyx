@@ -405,7 +405,9 @@ fn every_page_is_drawn() {
 fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
     use slint::{ModelRc, SharedString, VecModel};
 
-    use crate::ui::{LogRow, RoutineRow, TwinRow, Usage, UsageBar, UsageCard, UsageShare};
+    use crate::ui::{
+        LimitCard, LimitRow, LogRow, RoutineRow, TwinRow, Usage, UsageBar, UsageCard, UsageShare,
+    };
 
     let h = hub.global::<Hub>();
     let fill = |full: bool| {
@@ -602,6 +604,30 @@ fn hub_pages(hub: &AppWindow, camera: &Camera, theme: &str) {
         });
         usage.set_bars(ModelRc::new(VecModel::from_iter(bars)));
         usage.set_used(full);
+        let row = |name: &str, left: &str, share| LimitRow {
+            name: name.into(),
+            left: left.into(),
+            detail: "2 sa 14 dk sonra yenilenir · 3 dk önce".into(),
+            share,
+        };
+        let rows = [
+            row("5 saat", "%77 kaldı", 0.77),
+            row("7 gün, Opus", "<%1 kaldı", 0.004),
+        ];
+        let card = |name: &str, state: &str, rows| LimitCard {
+            name: name.into(),
+            state: state.into(),
+            rows: ModelRc::new(VecModel::from(rows)),
+        };
+        usage.set_connect(!full);
+        usage.set_limits(ModelRc::new(VecModel::from(vec![
+            if full {
+                card("Claude", "", rows.into())
+            } else {
+                card("Claude", "Claude Code Nyx'e bağlı değil. Bağlarsan kalan kota çalışırken kendiliğinden gelir.", vec![])
+            },
+            card("Agy", "Kota için bilgi vermiyor.", vec![]),
+        ])));
         usage.set_counting(true);
         usage.set_span("Son 30 gün".into());
         usage.set_today("Bugün: 12 komut, 3 sohbet".into());
