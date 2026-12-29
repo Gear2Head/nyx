@@ -4,6 +4,8 @@
 use serde_json::Value;
 
 const MAX_SESSIONS: usize = 12;
+const MAX_RESET_EPOCH: u64 = 10_000_000_000;
+const MAX_INPUT_PERCENT: f64 = 200.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
@@ -39,14 +41,56 @@ pub struct Quota {
     pub seven_day: Option<Window>,
 }
 
+impl Quota {
+    pub fn merge(self, incoming: Self) -> Self {
+        Self {
+            five_hour: merge_window(self.five_hour, incoming.five_hour),
+            seven_day: merge_window(self.seven_day, incoming.seven_day),
+        }
+    }
+}
+
+fn merge_window(old: Option<Window>, new: Option<Window>) -> Option<Window> {
+    match (old, new) {
+        (None, other) => other,
+        (Some(old), None) => Some(old),
+        (Some(old), Some(new)) => Some(match (old.resets_at > 0, new.resets_at > 0) {
+            (true, true) => {
+                if new.resets_at < old.resets_at {
+                    old
+                } else if new.resets_at > old.resets_at {
+                    new
+                } else {
+                    Window {
+                        used: old.used.max(new.used),
+                        resets_at: old.resets_at,
+                    }
+                }
+            }
+            (true, false) => old,
+            (false, true) => new,
+            (false, false) => Window {
+                used: old.used.max(new.used),
+                resets_at: 0,
+            },
+        }),
+    }
+}
+
 /// The windows in a status line's input; the agent leaves out what it does not know.
 pub fn quota(input: &Value) -> Quota {
     let window = |name: &str| {
-        let w = &input["rate_limits"][name];
-        Some(Window {
-            used: w["used_percentage"].as_f64()?,
-            resets_at: w["resets_at"].as_u64().unwrap_or(0),
-        })
+        let w = input.get("rate_limits")?.get(name)?;
+        let used = w
+            .get("used_percentage")?
+            .as_f64()
+            .filter(|u| u.is_finite() && (0.0..=MAX_INPUT_PERCENT).contains(u))?
+            .clamp(0.0, 100.0);
+        let resets_at = match w.get("resets_at") {
+            None | Some(Value::Null) => 0,
+            Some(v) => v.as_u64().filter(|&t| t <= MAX_RESET_EPOCH)?,
+        };
+        Some(Window { used, resets_at })
     };
     Quota {
         five_hour: window("five_hour"),
@@ -54,13 +98,118 @@ pub fn quota(input: &Value) -> Quota {
     }
 }
 
+pub fn active_percent(window: Option<Window>, now: u64) -> Option<f64> {
+    window
+        .filter(|w| w.resets_at == 0 || w.resets_at > now)
+        .map(|w| w.used.clamp(0.0, 100.0))
+}
+
+pub fn dominant_percent(quota: Quota, now: u64) -> Option<f64> {
+    match (
+        active_percent(quota.five_hour, now),
+        active_percent(quota.seven_day, now),
+    ) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+pub fn quota_tier(used: Option<f64>) -> i32 {
+    match used.filter(|u| u.is_finite()) {
+        None => -1,
+        Some(u) if u < 50.0 => 0,
+        Some(u) if u < 80.0 => 1,
+        Some(_) => 2,
+    }
+}
+
+pub fn reset_text(resets_at: u64, now: u64) -> String {
+    if resets_at == 0 {
+        return "—".into();
+    }
+    if resets_at <= now {
+        return "sıfırlanıyor".into();
+    }
+    let rem = resets_at - now;
+    if rem < 60 {
+        return "<1 dk".into();
+    }
+    if rem < 3600 {
+        return format!("{} dk", rem / 60);
+    }
+    if rem < 86_400 {
+        let h = rem / 3600;
+        let m = (rem % 3600) / 60;
+        return if m == 0 {
+            format!("{h} sa")
+        } else {
+            format!("{h} sa {m} dk")
+        };
+    }
+    let d = rem / 86_400;
+    let h = (rem % 86_400) / 3600;
+    if h == 0 {
+        format!("{d} gün")
+    } else {
+        format!("{d} gün {h} sa")
+    }
+}
+
+fn state_rank(state: &str) -> u8 {
+    match state {
+        "onay bekliyor" => 0,
+        "çalışıyor" => 1,
+        _ => 2,
+    }
+}
+
+pub fn ordered_sessions(list: &[Session]) -> Vec<Session> {
+    let mut out: Vec<Session> = list.iter().rev().cloned().collect();
+    out.sort_by_key(|s| state_rank(s.state));
+    out
+}
+
+pub fn summary_pill(list: &[Session], quota: Quota, now: u64) -> (String, i32) {
+    let waiting = list.iter().filter(|s| s.state == "onay bekliyor").count();
+    let working = list.iter().any(|s| s.state == "çalışıyor");
+    let dominant = dominant_percent(quota, now);
+    let tier = quota_tier(dominant);
+    let tone = if waiting > 0 {
+        1
+    } else if tier == 2 {
+        2
+    } else if tier == 1 {
+        1
+    } else if tier == 0 || working {
+        0
+    } else {
+        -1
+    };
+    let sessions_part = if waiting > 0 {
+        Some(format!("{waiting} onay"))
+    } else if !list.is_empty() {
+        Some(format!("{} ajan", list.len()))
+    } else {
+        None
+    };
+    let text = match (dominant, sessions_part) {
+        (Some(pct), Some(part)) => format!("%{pct:.0} · {part}"),
+        (Some(pct), None) => format!("Kota %{pct:.0}"),
+        (None, Some(part)) => part,
+        (None, None) => "Kota —".into(),
+    };
+    (text, tone)
+}
+
 /// "5 saat %23 · 7 gün %41" of the windows that have not started over; empty when none.
 pub fn quota_line(quota: Quota, now: u64) -> String {
     [("5 saat", quota.five_hour), ("7 gün", quota.seven_day)]
         .iter()
         .filter_map(|(name, window)| {
-            let w = window.filter(|w| w.resets_at == 0 || w.resets_at > now)?;
-            Some(format!("{name} %{:.0}", w.used))
+            let used = active_percent(*window, now)?;
+            Some(format!("{name} %{used:.0}"))
         })
         .collect::<Vec<_>>()
         .join(" · ")
@@ -76,23 +225,41 @@ pub struct Sessions {
 impl Sessions {
     /// Takes in a hook's or the status line's input.
     pub fn hear(&mut self, input: &Value) {
-        let quota = quota(input);
-        if quota != Quota::default() {
-            self.quota = quota;
-        }
+        let _ = self.hear_changed(input);
+    }
+
+    pub fn hear_changed(&mut self, input: &Value) -> bool {
+        let prev_quota = self.quota;
+        self.quota = self.quota.merge(quota(input));
         let (Some(id), Some(cwd)) = (input["session_id"].as_str(), input["cwd"].as_str()) else {
-            return;
+            return self.quota != prev_quota;
         };
         let event = input["hook_event_name"].as_str();
-        let old = self.list.iter().position(|s| s.id == id);
-        let old = old.map(|i| self.list.remove(i));
+        if event == Some("SessionEnd") {
+            let removed = self
+                .list
+                .iter()
+                .position(|s| s.id == id)
+                .map(|i| self.list.remove(i))
+                .is_some();
+            return removed || self.quota != prev_quota;
+        }
+        let pos = self.list.iter().position(|s| s.id == id);
+        let old_state = pos.map(|i| self.list[i].state);
         let state = match event {
-            Some("SessionEnd") => return,
             Some("UserPromptSubmit" | "PreToolUse" | "PostToolUse") => "çalışıyor",
             Some("PermissionRequest") => "onay bekliyor",
             Some("Stop" | "SessionStart") => "boşta",
-            _ => old.map_or("boşta", |s| s.state),
+            _ => old_state.unwrap_or("boşta"),
         };
+        if let Some(i) = pos {
+            let unchanged_tail =
+                i + 1 == self.list.len() && self.list[i].cwd == cwd && self.list[i].state == state;
+            if unchanged_tail {
+                return self.quota != prev_quota;
+            }
+            self.list.remove(i);
+        }
         self.list.push(Session {
             id: id.to_owned(),
             cwd: cwd.to_owned(),
@@ -101,6 +268,7 @@ impl Sessions {
         if self.list.len() > MAX_SESSIONS {
             self.list.remove(0);
         }
+        true
     }
 }
 
@@ -113,12 +281,13 @@ mod tests {
     fn a_session_is_listed_until_it_ends() {
         let mut s = Sessions::default();
         let event = |name| json!({"session_id": "1", "cwd": r"C:\x\nyx\", "hook_event_name": name});
-        s.hear(&event("UserPromptSubmit"));
+        assert!(s.hear_changed(&event("UserPromptSubmit")));
         assert_eq!((s.list[0].project(), s.list[0].state), ("nyx", "çalışıyor"));
-        s.hear(&event("Notification"));
+        assert!(!s.hear_changed(&event("Notification")));
         assert_eq!(s.list[0].state, "çalışıyor");
-        s.hear(&event("SessionEnd"));
+        assert!(s.hear_changed(&event("SessionEnd")));
         assert!(s.list.is_empty());
+        assert!(!s.hear_changed(&event("SessionEnd")));
     }
 
     #[test]
@@ -128,5 +297,221 @@ mod tests {
         s.hear(&json!({}));
         assert_eq!(quota_line(s.quota, 50), "5 saat %23");
         assert_eq!(quota_line(s.quota, 100), "");
+    }
+
+    #[test]
+    fn partial_quota_updates_preserve_the_other_window() {
+        let mut s = Sessions::default();
+        s.hear(&json!({"rate_limits": {"five_hour": {"used_percentage": 25.0, "resets_at": 200}}}));
+        s.hear(&json!({"rate_limits": {"seven_day": {"used_percentage": 60.0, "resets_at": 900}}}));
+        assert_eq!(
+            s.quota,
+            Quota {
+                five_hour: Some(Window {
+                    used: 25.0,
+                    resets_at: 200,
+                }),
+                seven_day: Some(Window {
+                    used: 60.0,
+                    resets_at: 900,
+                }),
+            }
+        );
+        s.hear(&json!({"rate_limits": {"five_hour": {"used_percentage": 31.0, "resets_at": 200}}}));
+        assert_eq!(
+            s.quota.seven_day,
+            Some(Window {
+                used: 60.0,
+                resets_at: 900,
+            })
+        );
+    }
+
+    #[test]
+    fn older_reset_epoch_is_rejected_and_same_epoch_is_monotonic() {
+        let mut s = Sessions::default();
+        s.hear(&json!({"rate_limits": {"five_hour": {"used_percentage": 45.0, "resets_at": 500}}}));
+        assert!(!s.hear_changed(
+            &json!({"rate_limits": {"five_hour": {"used_percentage": 90.0, "resets_at": 400}}})
+        ));
+        assert_eq!(
+            s.quota.five_hour,
+            Some(Window {
+                used: 45.0,
+                resets_at: 500,
+            })
+        );
+        assert!(!s.hear_changed(
+            &json!({"rate_limits": {"five_hour": {"used_percentage": 20.0, "resets_at": 500}}})
+        ));
+        assert_eq!(
+            s.quota.five_hour,
+            Some(Window {
+                used: 45.0,
+                resets_at: 500,
+            })
+        );
+        assert!(s.hear_changed(
+            &json!({"rate_limits": {"five_hour": {"used_percentage": 52.0, "resets_at": 500}}})
+        ));
+        assert_eq!(
+            s.quota.five_hour,
+            Some(Window {
+                used: 52.0,
+                resets_at: 500,
+            })
+        );
+        assert!(!s.hear_changed(&json!({"rate_limits": {"five_hour": {"used_percentage": 80.0}}})));
+        assert_eq!(
+            s.quota.five_hour,
+            Some(Window {
+                used: 52.0,
+                resets_at: 500,
+            })
+        );
+    }
+
+    #[test]
+    fn newer_reset_epoch_rolls_over_to_lower_usage_and_upgrades_untimed() {
+        let mut s = Sessions::default();
+        s.hear(&json!({"rate_limits": {"five_hour": {"used_percentage": 30.0}}}));
+        s.hear(&json!({"rate_limits": {"five_hour": {"used_percentage": 12.0}}}));
+        assert_eq!(
+            s.quota.five_hour,
+            Some(Window {
+                used: 30.0,
+                resets_at: 0,
+            })
+        );
+        s.hear(&json!({"rate_limits": {"five_hour": {"used_percentage": 88.0, "resets_at": 500}}}));
+        assert_eq!(
+            s.quota.five_hour,
+            Some(Window {
+                used: 88.0,
+                resets_at: 500,
+            })
+        );
+        s.hear(&json!({"rate_limits": {"five_hour": {"used_percentage": 4.0, "resets_at": 1000}}}));
+        assert_eq!(
+            s.quota.five_hour,
+            Some(Window {
+                used: 4.0,
+                resets_at: 1000,
+            })
+        );
+    }
+
+    #[test]
+    fn invalid_quota_inputs_are_rejected_and_overlimit_clamps_to_hundred() {
+        let parsed = serde_json::from_str::<Value>(
+            r#"{"rate_limits":{"five_hour":{"used_percentage":135.0,"resets_at":600}}}"#,
+        )
+        .ok()
+        .map(|v| quota(&v));
+        assert_eq!(
+            parsed,
+            Some(Quota {
+                five_hour: Some(Window {
+                    used: 100.0,
+                    resets_at: 600,
+                }),
+                seven_day: None,
+            })
+        );
+        for bad in [
+            json!({"rate_limits": {"five_hour": {"used_percentage": -0.1, "resets_at": 600}}}),
+            json!({"rate_limits": {"five_hour": {"used_percentage": 200.1, "resets_at": 600}}}),
+            json!({"rate_limits": {"five_hour": {"used_percentage": "40", "resets_at": 600}}}),
+            json!({"rate_limits": {"five_hour": {"used_percentage": null, "resets_at": 600}}}),
+            json!({"rate_limits": {"five_hour": {"used_percentage": 40.0, "resets_at": -5}}}),
+            json!({"rate_limits": {"five_hour": {"used_percentage": 40.0, "resets_at": 1_735_245_307_000_u64}}}),
+        ] {
+            assert_eq!(quota(&bad), Quota::default(), "{bad}");
+        }
+        assert_eq!(quota_tier(Some(f64::NAN)), -1);
+        assert_eq!(quota_tier(Some(f64::INFINITY)), -1);
+    }
+
+    #[test]
+    fn reset_countdown_tiers_and_session_ordering_match_display_rules() {
+        assert_eq!(reset_text(0, 1_000), "—");
+        assert_eq!(reset_text(1_000, 1_000), "sıfırlanıyor");
+        assert_eq!(reset_text(950, 1_000), "sıfırlanıyor");
+        assert_eq!(reset_text(1_045, 1_000), "<1 dk");
+        assert_eq!(reset_text(1_000 + 42 * 60 + 19, 1_000), "42 dk");
+        assert_eq!(reset_text(1_000 + 2 * 3600, 1_000), "2 sa");
+        assert_eq!(
+            reset_text(1_000 + 2 * 3600 + 14 * 60 + 9, 1_000),
+            "2 sa 14 dk"
+        );
+        assert_eq!(reset_text(1_000 + 3 * 86_400, 1_000), "3 gün");
+        assert_eq!(
+            reset_text(1_000 + 3 * 86_400 + 4 * 3600 + 120, 1_000),
+            "3 gün 4 sa"
+        );
+
+        assert_eq!(quota_tier(None), -1);
+        assert_eq!(quota_tier(Some(0.0)), 0);
+        assert_eq!(quota_tier(Some(49.9)), 0);
+        assert_eq!(quota_tier(Some(50.0)), 1);
+        assert_eq!(quota_tier(Some(79.9)), 1);
+        assert_eq!(quota_tier(Some(80.0)), 2);
+        assert_eq!(quota_tier(Some(100.0)), 2);
+
+        let q = Quota {
+            five_hour: Some(Window {
+                used: 35.0,
+                resets_at: 2_000,
+            }),
+            seven_day: Some(Window {
+                used: 82.0,
+                resets_at: 5_000,
+            }),
+        };
+        assert_eq!(dominant_percent(q, 1_500), Some(82.0));
+        assert_eq!(dominant_percent(q, 5_000), None);
+
+        let sessions = vec![
+            Session {
+                id: "1".into(),
+                cwd: r"C:\work\old-idle".into(),
+                state: "boşta",
+            },
+            Session {
+                id: "2".into(),
+                cwd: r"C:\work\old-wait".into(),
+                state: "onay bekliyor",
+            },
+            Session {
+                id: "3".into(),
+                cwd: r"C:\work\run-a".into(),
+                state: "çalışıyor",
+            },
+            Session {
+                id: "4".into(),
+                cwd: r"C:\work\new-wait".into(),
+                state: "onay bekliyor",
+            },
+            Session {
+                id: "5".into(),
+                cwd: r"C:\work\new-idle".into(),
+                state: "boşta",
+            },
+        ];
+        let ordered = ordered_sessions(&sessions);
+        let names: Vec<&str> = ordered.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(names, vec!["4", "2", "3", "5", "1"]);
+        assert_eq!(
+            summary_pill(&sessions, q, 1_500),
+            ("%82 · 2 onay".into(), 1)
+        );
+        assert_eq!(
+            summary_pill(&sessions[..1], q, 1_500),
+            ("%82 · 1 ajan".into(), 2)
+        );
+        assert_eq!(
+            summary_pill(&[], Quota::default(), 1_500),
+            ("Kota —".into(), -1)
+        );
     }
 }

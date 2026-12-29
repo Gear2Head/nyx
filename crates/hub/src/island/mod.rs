@@ -537,6 +537,7 @@ fn create() -> Result<(), String> {
     LIVE.set(Some(live.clone()));
     listen_volume(&live);
     extras::start(&live);
+    extras::read_agents(&live);
     lyrics::start(&live);
     share::start(&live);
     show_shape(&live);
@@ -602,6 +603,7 @@ fn bind(window: &IslandWindow) {
     island.on_toggle_mixer(|| with_live(|live| toggle_sheet(live, Band::Mixer)));
     island.on_toggle_models(|| with_live(|live| toggle_sheet(live, Band::Models)));
     island.on_unload_models(extras::unload);
+    island.on_toggle_agents(|| with_live(|live| toggle_sheet(live, Band::Agents)));
     island.on_toggle_share_band(|| with_live(|live| toggle_sheet(live, Band::Share)));
     island.on_share_act(|i| with_live(|live| share::act(live, i)));
     island.on_unshelve(|i| with_live(|live| share::unshelve(live, i)));
@@ -680,6 +682,7 @@ enum Band {
     Models,
     Media,
     Share,
+    Agents,
 }
 
 /// Opens the band under the panel, swaps what it shows, or closes it when it already shows that.
@@ -696,6 +699,8 @@ fn toggle_sheet(live: &Live, band: Band) {
         Band::Media
     } else if island.get_share_band() {
         Band::Share
+    } else if island.get_agents_shown() {
+        Band::Agents
     } else {
         Band::System
     };
@@ -710,8 +715,13 @@ fn toggle_sheet(live: &Live, band: Band) {
         live.lyrics.forget_failed();
     }
     island.set_share_band(tall && band == Band::Share);
+    let agents = tall && band == Band::Agents;
+    island.set_agents_shown(agents);
     island.set_details(tall);
     extras::read_models(live);
+    if agents {
+        extras::read_agents(live);
+    }
     if media {
         show_players(live);
         read_outputs();
@@ -1225,8 +1235,10 @@ fn fold(live: &Live, open: bool) {
         island.set_media_band(false);
         live.lyrics.forget_failed();
         island.set_share_band(false);
+        island.set_agents_shown(false);
         island.set_dragging(false);
         show_mixer(live, false);
+        extras::read_agents(live);
         live.last_input.set(Instant::now());
     } else if live.mixer.get() {
         // The mixer fades out as it was; only its reads stop, unless the hub shows them.
@@ -1735,6 +1747,7 @@ fn sample(live: &Live) {
     island.set_disk_share(disk.unwrap_or(0.0) / 100.0);
     island.set_disk_detail(system::disk(&drive, now.disk).into());
     extras::read_models(live);
+    extras::read_agents(live);
     // A device plugged in or taken out shows within a second.
     if island.get_media_band() {
         read_outputs();
@@ -1825,6 +1838,9 @@ fn tick(live: &Live) {
     let running = live.timeline.get().is_some_and(|t| t.running);
     show_time(live);
     lyrics::refresh(live);
+    if view(live) == IslandState::Panel {
+        extras::read_agents(live);
+    }
     live.tick.start(
         TimerMode::SingleShot,
         clock::next_tick(now, running),
@@ -2095,6 +2111,14 @@ fn ask(text: &str, countdown: bool, asker: Asker) -> bool {
     rest_changed(&live);
     crate::bar::asked();
     true
+}
+
+pub fn agents_changed() {
+    with_live(|live| {
+        if view(live) == IslandState::Panel || live.heading.get() == index(IslandState::Panel) {
+            extras::read_agents(live);
+        }
+    });
 }
 
 /// Shows the sheet of the agent working in `project`: a permission request, or with `options` a

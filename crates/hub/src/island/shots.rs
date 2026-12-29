@@ -8,6 +8,7 @@ use std::{
 };
 
 use image::{ImageBuffer, Rgba};
+use nyx_bridge::sessions::{Quota, Session, Window};
 use nyx_light::ui::{Island, IslandWindow, NyxState, Theme};
 use nyx_mate::{MateState, Tier, ui::MateWindow};
 use slint::{
@@ -22,7 +23,7 @@ use slint::{
 };
 
 use super::{
-    GIRL_SLOT, Reveal, girl,
+    GIRL_SLOT, Reveal, extras, girl,
     girl::Sprite,
     mate::{self, Move},
     spring::{
@@ -614,8 +615,76 @@ fn island_shots() {
         .set_apps(ModelRc::new(VecModel::from(Vec::new())));
     rig.both("panel-mixer-empty", tw, th);
     rig.island().set_mixer(false);
+
+    let base_now = 1_700_000_000_u64;
+    rig.island().set_agents_shown(true);
+    extras::show_agents(&rig.island(), &[], Quota::default(), base_now);
+    rig.both("panel-agents-empty", tw, th);
+
+    let active_sessions = vec![
+        Session {
+            id: "1".into(),
+            cwd: r"C:\Projects\handy-docs".into(),
+            state: "boşta",
+        },
+        Session {
+            id: "2".into(),
+            cwd: r"C:\Projects\nyx-bridge".into(),
+            state: "çalışıyor",
+        },
+        Session {
+            id: "3".into(),
+            cwd: r"C:\Projects\nyx".into(),
+            state: "onay bekliyor",
+        },
+        Session {
+            id: "4".into(),
+            cwd: r"C:\Projects\cok-uzun-adli-bir-ajan-projesi-worktree".into(),
+            state: "çalışıyor",
+        },
+    ];
+    let active_quota = Quota {
+        five_hour: Some(Window {
+            used: 23.0,
+            resets_at: base_now + 2 * 3600 + 14 * 60,
+        }),
+        seven_day: Some(Window {
+            used: 64.0,
+            resets_at: base_now + 3 * 86_400 + 4 * 3600,
+        }),
+    };
+    extras::show_agents(&rig.island(), &active_sessions, active_quota, base_now);
+    rig.both("panel-agents", tw, th);
+
+    let mut overflow_sessions = active_sessions.clone();
+    overflow_sessions.push(Session {
+        id: "5".into(),
+        cwd: r"C:\Projects\lantern-core".into(),
+        state: "onay bekliyor",
+    });
+    overflow_sessions.push(Session {
+        id: "6".into(),
+        cwd: r"C:\Projects\mate-sprites".into(),
+        state: "boşta",
+    });
+    let critical_quota = Quota {
+        five_hour: Some(Window {
+            used: 91.0,
+            resets_at: base_now + 42 * 60,
+        }),
+        seven_day: Some(Window {
+            used: 58.0,
+            resets_at: base_now + 86_400 + 6 * 3600,
+        }),
+    };
+    extras::show_agents(&rig.island(), &overflow_sessions, critical_quota, base_now);
+    rig.both("panel-agents-critical", tw, th);
+
+    rig.island().set_agents_shown(false);
     rig.island().set_details(false);
     rig.shape(PANEL, 3);
+    rig.both("panel-agents-pill", w, h);
+    extras::show_agents(&rig.island(), &[], Quota::default(), base_now);
 
     // The volume and the brightness for a moment after they change.
     rig.shape(HUD, 6);
@@ -882,4 +951,100 @@ fn island_shots() {
         "{tops:?}"
     );
     println!("bubble tops {tops:?}");
+}
+
+#[test]
+fn agents_band_renders_quota_tiers_sessions_and_calm_pulse() {
+    let rig = Rig::new(PathBuf::new());
+    rig.window.global::<Theme>().set_calm(true);
+    let (tw, th) = outline(PANEL_TALL);
+    let base_now = 1_700_000_000_u64;
+
+    let slice = |px: &[Px], stride: u32, area: [usize; 4]| -> Vec<[u8; 4]> {
+        let [x, y, w, h] = area;
+        let x0 = x + ((tw - PANEL_TALL.width) / 2.0) as usize;
+        (y..y + h)
+            .flat_map(|row| &px[row * stride as usize + x0..][..w])
+            .map(|p| [p.r, p.g, p.b, p.a])
+            .collect()
+    };
+
+    rig.shape(PANEL_TALL, 3);
+    let i = rig.island();
+    i.set_details(true);
+    i.set_agents_shown(true);
+    extras::show_agents(&i, &[], Quota::default(), base_now);
+    let (pw, _, empty_px) = rig.render(tw, th, 1.0);
+    let empty_left = slice(&empty_px, pw, [20, 132, 292, 68]);
+    let empty_right = slice(&empty_px, pw, [340, 132, 480, 68]);
+    let empty_pill = slice(&empty_px, pw, [664, 108, 122, 18]);
+
+    let sessions = vec![
+        Session {
+            id: "1".into(),
+            cwd: r"C:\Projects\idle-one".into(),
+            state: "boşta",
+        },
+        Session {
+            id: "2".into(),
+            cwd: r"C:\Projects\work-one".into(),
+            state: "çalışıyor",
+        },
+        Session {
+            id: "3".into(),
+            cwd: r"C:\Projects\wait-one".into(),
+            state: "onay bekliyor",
+        },
+        Session {
+            id: "4".into(),
+            cwd: r"C:\Projects\work-two".into(),
+            state: "çalışıyor",
+        },
+        Session {
+            id: "5".into(),
+            cwd: r"C:\Projects\idle-two".into(),
+            state: "boşta",
+        },
+    ];
+    let quota = Quota {
+        five_hour: Some(Window {
+            used: 28.0,
+            resets_at: base_now + 3900,
+        }),
+        seven_day: Some(Window {
+            used: 85.0,
+            resets_at: base_now + 180_000,
+        }),
+    };
+    extras::show_agents(&i, &sessions, quota, base_now);
+    i.set_tick(0);
+    let (_, _, active_t0) = rig.render(tw, th, 1.0);
+    assert_ne!(empty_left, slice(&active_t0, pw, [20, 132, 292, 68]));
+    assert_ne!(empty_right, slice(&active_t0, pw, [340, 132, 480, 68]));
+    assert_ne!(empty_pill, slice(&active_t0, pw, [664, 108, 122, 18]));
+
+    let has_green = slice(&active_t0, pw, [20, 132, 292, 30])
+        .iter()
+        .any(|&[r, g, b, _]| g > 180 && g.saturating_sub(r) > 80 && b > 100);
+    let has_red = slice(&active_t0, pw, [20, 164, 292, 34])
+        .iter()
+        .any(|&[r, g, _, _]| r > 200 && r.saturating_sub(g) > 80);
+    assert!(has_green && has_red);
+
+    i.set_tick(6);
+    let (_, _, calm_t6) = rig.render(tw, th, 1.0);
+    assert_eq!(
+        slice(&active_t0, pw, [340, 136, 24, 28]),
+        slice(&calm_t6, pw, [340, 136, 24, 28])
+    );
+
+    rig.window.global::<Theme>().set_calm(false);
+    i.set_tick(0);
+    let (_, _, live_t0) = rig.render(tw, th, 1.0);
+    i.set_tick(18);
+    let (_, _, live_t18) = rig.render(tw, th, 1.0);
+    assert_ne!(
+        slice(&live_t0, pw, [340, 136, 24, 28]),
+        slice(&live_t18, pw, [340, 136, 24, 28])
+    );
 }
