@@ -12,7 +12,7 @@ import { GamePage } from "game.slint";
 import { PlanPage } from "plan.slint";
 import { DevicePage } from "device.slint";
 import { RoomPage } from "room.slint";
-import { PageBody, Empty, VoicePart, SpeakPart, TalkPart, SongPart, CloudPart, AccountsPart, SitesPart, FoldersPart, RoutinesPart, ToolsPart, WeatherPart, CalendarPart, MemoryPart, LogPart, SpotifyPart } from "pages.slint";
+import { PageBody, Empty, VoicePart, WordsPart, SpeakPart, TalkPart, SongPart, CloudPart, AccountsPart, SitesPart, FoldersPart, RoutinesPart, ToolsPart, WeatherPart, CalendarPart, MemoryPart, LogPart, SpotifyPart } from "pages.slint";
 import { Icon, Mono, IconBtn, Transport, Cover, Seek, Fill, Cells, Row, Face, Ask, Try, Told, Effects, Styles, Link } from "kit.slint";
 
 // Gelişmiş: the hub as it was, set larger and quieter, with the light hanging from its top edge.
@@ -449,6 +449,7 @@ export component AssistantPlus {
             horizontal-stretch: 1;
             Rectangle { height: 16px; }
             if root.part == 0: VoicePart { }
+            if root.part == 0: WordsPart { }
             if root.part == 1: SpeakPart { }
             if root.part == 2: TalkPart { }
             if root.part == 3: SongPart { }

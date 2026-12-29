@@ -785,7 +785,7 @@ pub fn dictated(text: &str) -> bool {
         return true;
     }
     let old = window.get_typed();
-    let (all, fits) = dictation::joined(&old, text);
+    let (all, fits) = dictation::joined(&old, &dictation::corrected(text));
     let at = window.get_cursor();
     if usize::try_from(at).is_ok_and(|at| at < old.len()) {
         // The user is correcting something further ahead.

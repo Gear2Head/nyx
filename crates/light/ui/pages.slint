@@ -214,6 +214,40 @@ export component VoicePart inherits VerticalLayout {
     if Hub.echo-status != "": Body { text: Hub.echo-status; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
 }
 
+export component WordsPart inherits VerticalLayout {
+    spacing: 12px;
+    Title { text: @tr("Dikte sözcükleri"); }
+    Note { text: @tr("Ctrl+Win ile dikte ederken yanlış duyulan adları düzeltir. \"Son diktemi yapıştır\" dersen son metin yeniden yazılır; metin yalnız bellekte, 10 dakika durur."); }
+    VerticalLayout {
+        spacing: 4px;
+        accessible-role: list;
+        accessible-label: @tr("Dikte sözcükleri");
+        for row in Hub.words: HorizontalLayout {
+            spacing: 12px;
+            Body { text: row.name; width: 160px; overflow: elide; }
+            Body { text: row.url; color: Theme.quiet; overflow: elide; horizontal-stretch: 1; }
+            Btn { text: @tr("Kaldır"); label: @tr("{} sözcüğünü kaldır", row.name); clicked => { Hub.remove-word(row.name); } }
+        }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        heard := Field { label: @tr("Duyulan"); placeholder: "klod"; field-width: 160px; }
+        wanted := Field { label: @tr("Yazılacak"); placeholder: "Claude"; field-width: 200px; }
+        Btn {
+            text: @tr("Ekle");
+            label: @tr("Sözcüğü ekle");
+            clicked => {
+                if (Hub.add-word(heard.draft, wanted.draft)) {
+                    heard.clear();
+                    wanted.clear();
+                }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.words-note != "": Body { text: Hub.words-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+}
+
 export component SpeakPart inherits VerticalLayout {
     spacing: 12px;
     HorizontalLayout {
@@ -686,6 +720,7 @@ export component AssistantPage inherits Page {
     height: 100%;
     Title { text: "Asistan"; }
     VoicePart { }
+    WordsPart { }
     SpeakPart { }
     TalkPart { }
     SongPart { }

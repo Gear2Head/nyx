@@ -63,6 +63,10 @@ pub struct Day {
     pub cloud: u32,
     /// Minutes the computer was in use while Nyx ran.
     pub minutes: u32,
+    pub dictations: u32,
+    /// Dictated words, and the seconds they were spoken in.
+    pub words: u32,
+    pub spoken: u32,
     pub features: BTreeMap<Feature, u32>,
 }
 
@@ -79,8 +83,26 @@ pub struct Totals {
     pub local: u64,
     pub cloud: u64,
     pub minutes: u64,
+    pub dictations: u64,
+    pub words: u64,
+    pub spoken: u64,
     /// The most used first.
     pub features: Vec<(Feature, u64)>,
+}
+
+/// Words a minute that most people type; dictated ones are held against it.
+pub const TYPED: u64 = 45;
+
+impl Totals {
+    /// Dictated words a minute.
+    pub fn pace(&self) -> u64 {
+        (self.words * 60).checked_div(self.spoken).unwrap_or(0)
+    }
+
+    /// The minutes that dictating saved over typing at [`TYPED`].
+    pub fn saved(&self) -> u64 {
+        (self.words * 60 / TYPED).saturating_sub(self.spoken) / 60
+    }
 }
 
 /// The days a total is of.
@@ -179,6 +201,14 @@ impl Stats {
         })
     }
 
+    pub fn dictation(&mut self, day: i32, words: u32, ms: u32) -> bool {
+        self.day(day, |d| {
+            d.dictations = d.dictations.saturating_add(1);
+            d.words = d.words.saturating_add(words);
+            d.spoken = d.spoken.saturating_add(ms.div_ceil(1000));
+        })
+    }
+
     pub fn minute(&mut self, day: i32) -> bool {
         self.day(day, |d| {
             d.minutes = d.minutes.saturating_add(1).min(24 * 60)
@@ -212,6 +242,9 @@ impl Stats {
             t.local += u64::from(d.local);
             t.cloud += u64::from(d.cloud);
             t.minutes += u64::from(d.minutes);
+            t.dictations += u64::from(d.dictations);
+            t.words += u64::from(d.words);
+            t.spoken += u64::from(d.spoken);
             for (&f, &n) in &d.features {
                 *features.entry(f).or_insert(0) += u64::from(n);
             }
@@ -322,6 +355,20 @@ mod tests {
         assert_eq!(t.features[0], (Feature::Media, 2));
         assert_eq!(t.features.len(), 3);
         assert_eq!(s.xp(), 23);
+    }
+
+    #[test]
+    fn dictation_is_counted_by_words_and_time() {
+        let mut s = Stats::default();
+        assert_eq!((s.totals().pace(), s.totals().saved()), (0, 0));
+        s.dictation(1, 300, 119_100);
+        s.dictation(2, 60, 30_000);
+        let t = s.totals();
+        assert_eq!((t.dictations, t.words, t.spoken), (2, 360, 150));
+        assert_eq!((t.pace(), t.saved()), (144, 5));
+        assert_eq!(s.uses(), 0, "no command");
+        let old: Day = serde_json::from_str(r#"{"commands": 2}"#).unwrap();
+        assert_eq!((old.commands, old.words), (2, 0));
     }
 
     #[test]

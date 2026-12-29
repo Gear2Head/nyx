@@ -1968,6 +1968,10 @@ fn take(text: &str, by: Trigger, chat: bool) {
         }
         return;
     }
+    if crate::dictation::wants_again(text) || crate::english::pastes_again(text) {
+        why::begin();
+        return held::again();
+    }
     // Before anything of it is logged or kept: an answer to the welcome is not yet agreed to. It
     // asks for nothing either.
     if why::aside(|| welcome::take(text)) {

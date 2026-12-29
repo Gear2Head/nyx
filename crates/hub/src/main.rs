@@ -141,6 +141,7 @@ fn run(options: &Options) -> Result<(), String> {
     settings::first_start(&prefs, used, win::display_language());
     // Before whatever shows, says or reads words.
     language::start(&prefs);
+    dictation::start_words(&prefs);
     island::start(prefs.clone());
     usage::start(&prefs);
     speech::start(prefs.clone());

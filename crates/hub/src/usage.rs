@@ -11,7 +11,7 @@ use std::{
 
 use nyx_light::ui::{AppWindow, LimitCard, LimitRow, Usage, UsageBar, UsageCard, UsageShare};
 use nyx_mate::Look;
-use nyx_usage::{Deed, Feature, Period, Stats, Totals, date};
+use nyx_usage::{Deed, Feature, Period, Stats, TYPED, Totals, date};
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use windows::Win32::{
     System::SystemInformation::GetTickCount,
@@ -200,6 +200,14 @@ pub fn talk() {
     }
 }
 
+/// Counts one dictation that was pasted: `words` spoken in `ms` milliseconds, never which.
+pub fn dictation(words: u32, ms: u32) {
+    if store().is_some() {
+        let day = today();
+        change(|s| s.dictation(day, words, ms));
+    }
+}
+
 /// Counts one call of a model, on this computer or in the cloud.
 pub fn model(cloud: bool) {
     if store().is_some() {
@@ -270,14 +278,20 @@ fn period(index: i32) -> Period {
     }
 }
 
-/// The four cards on top. Without counts that could be read they tell nothing, not zero.
+/// The four cards on top, and two more once something was dictated. Without counts that could be read they tell nothing, not zero.
 fn cards(totals: &Totals, known: bool) -> Vec<UsageCard> {
     let models = format!(
         "{} yerel, {} bulut",
         count(totals.local),
         count(totals.cloud)
     );
-    [
+    let dictated = format!(
+        "{} dikte, dakikada {} sözcük",
+        count(totals.dictations),
+        count(totals.pace())
+    );
+    let typed = format!("dakikada {TYPED} sözcük yazmaya göre");
+    let mut all = vec![
         ("Komut", count(totals.commands), ""),
         ("Sohbet", count(totals.talks), ""),
         (
@@ -290,13 +304,31 @@ fn cards(totals: &Totals, known: bool) -> Vec<UsageCard> {
             count(totals.local.saturating_add(totals.cloud)),
             models.as_str(),
         ),
-    ]
-    .map(|(name, value, sub)| UsageCard {
-        name: name.into(),
-        value: if known { value.into() } else { "—".into() },
-        sub: if known { sub.into() } else { "".into() },
-    })
-    .into()
+    ];
+    if totals.dictations > 0 {
+        all.push(("Dikte edilen sözcük", count(totals.words), &dictated));
+        all.push(("Kazanılan süre", hours(totals.saved()), &typed));
+    }
+    all.into_iter()
+        .map(|(name, value, sub)| UsageCard {
+            name: name.into(),
+            value: if known { value.into() } else { "—".into() },
+            sub: if known { sub.into() } else { "".into() },
+        })
+        .collect()
+}
+
+/// How long each of the most used programs was in front, of `top`'s seconds.
+fn programs(top: &[(String, u64)]) -> Vec<UsageShare> {
+    let all: u64 = top.iter().map(|(_, seconds)| seconds).sum();
+    top.iter()
+        .take(FEATURES)
+        .map(|(name, seconds)| UsageShare {
+            name: name.as_str().into(),
+            percent: (*seconds as f64 / all.max(1) as f64 * 100.0).round() as i32,
+            told: hours(seconds / 60).into(),
+        })
+        .collect()
 }
 
 /// A bar for each of the last days up to `today`: a week's, or like every longer period a month's.
@@ -396,6 +428,8 @@ pub fn show(window: &AppWindow, note: &str) {
     page.set_span(format!("Son {} gün", days.len()).into());
     page.set_bars(model_of(days));
     page.set_shares(model_of(shares(&totals)));
+    let days = chosen.days().map_or(i64::from(u16::MAX), i64::from);
+    page.set_programs(model_of(programs(&crate::screentime::top(days))));
     let last = stats.trend(day, 1).pop().unwrap_or_default();
     // Without counts that could be read these tell nothing, not zero.
     let told = |text: String| SharedString::from(if broken { String::new() } else { text });
@@ -592,6 +626,14 @@ mod tests {
             ("1", "2")
         );
         assert!(cards(&stats.totals(), false).iter().all(|c| c.value == "—"));
+        assert_eq!(known.len(), 4);
+        stats.dictation(today, 450, 180_000);
+        let known = cards(&stats.totals(), true);
+        assert_eq!(known.len(), 6);
+        assert_eq!(known[4].sub, "1 dikte, dakikada 150 sözcük");
+        assert_eq!(known[5].value, "7 dk");
+        let top = programs(&[("Chrome".into(), 5400), ("Kod".into(), 1800)]);
+        assert_eq!((top[0].percent, top[0].told.as_str()), (75, "1 sa 30 dk"));
     }
 
     #[test]
