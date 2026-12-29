@@ -1,6 +1,6 @@
 # Nyx: what is left
 
-Last updated: 2026-12-20. `main` passes all checks: fmt, clippy `-D warnings`, `cargo test --workspace` (699 tests) and `cargo test-hub` (172).
+Last updated: 2026-12-29. All checks pass: fmt, clippy `-D warnings`, `cargo test --workspace` and `cargo test-hub` (3273 tests together).
 
 ## Done (on main)
 - Light: Lantern's light code is moved into Nyx. The screen colour fix (OKLCh hue and GPU mip in linear light) is in. A saved light is dialled with its address type, found again with a short background scan and kept up with `MaintainConnection`.
@@ -22,6 +22,9 @@ Last updated: 2026-12-20. `main` passes all checks: fmt, clippy `-D warnings`, `
 - Spotify Web API: OAuth once, playlists and playback, volume on the playing device; a disconnect during sign-in reads "Giriş iptal edildi."
 - Command log: opt-in, deletable, never audio; the Asistan page lists the newest 200 and "Düzelt" writes the right command (`fixed`); a typed correction stays while the list reloads.
 - Nyxfall inside Nyx: "ekranda …" / "bilgisayarda …" starts `nyxfall.exe --nyx` as a child in a kill-on-close job; steps and progress in the voice pill, approvals on the island's sheet ("EKRAN · ONAY"), a calm edge glow. A stop word said first ("dur", "hey nyx dur", "tamam yeter") stops a task, so "müziği durdur" still pauses the music; "kapan" unloads the model, which otherwise stays 5 min. A goal the wake word brought that reads as talk ("ekranda çok güzel bir şey var", "… oynuyorum") does not start it. The `open` action takes built-in apps and Start menu shortcuts only, shells refused, no typing into consoles.
+- Screen model, measured on 2026-12-29 (RTX 5070 Laptop, `nyxfall --bench`): UI-TARS stays the default, 10/10 with and without the list of controls, 6 GB. Holo2 has 10/10 with the list and 6/10 without, 4 GB; it takes over when UI-TARS does not fit beside the hub's models.
+- Benchmarks (`cargo bench`), measured on 2026-12-29: a command is matched in 3 to 9 µs, a guess takes 1.3 to 1.8 ms, a block of sound 9 µs, the wake word check 0.13 µs.
+- Island: a screen reader reads what it shows (`island/access.rs`); the graphics card's load and, with an NVIDIA driver, its temperature.
 - Lantern: no strobe prompt (the user's choice); the flash limiter still applies to the software strobes.
 
 ## Open
@@ -36,10 +39,8 @@ Last updated: 2026-12-20. `main` passes all checks: fmt, clippy `-D warnings`, `
   - waits: Discord and Steam closed to the clock and quit, a game that loads, a Chrome and a Firefox download, the end of a Spotify song with and without crossfade;
   - Spotify sign-in, playlists and playback.
 - [ ] **Owner identity, on the real PC** (needs microphone and camera): download and enroll from Ayarlar; "hey nyx" greets; another voice is asked and recorded; the red sign, the island's count, watch and delete; measure the thresholds in `crates/identity/src/decide.rs`.
-- [ ] **VRAM:** Nyxfall's default UI-TARS does not fit with the hub's models loaded and falls back to Holo2; measure and pick a default.
 - [ ] **Clean install voices:** VoxCPM2 q4, the Turkish Pocket gguf and the cloned reference voices have no public download; a fresh machine gets only the downloadable ones.
 - [ ] **LoRA fine-tune** of a 1.5B model on the command log and its corrections (idea, nothing started).
-- [ ] Island: the accessibility tree; a GPU ring and temperature (no data source yet).
 - [ ] **Live tests of the island smoothness and top wake strip** (never run): clicking maximised browser tabs under the 240 × 10 DIP top wake zone passes straight through without opening the panel; resting the pointer in the wake zone still leans and opens the panel (longer dwell over maximised tabs); wheel, middle click and file drag onto the closed notch still work; 0 % CPU while the island rests idle.
 - [ ] **Live tests of the island extras** (never run): wheel and middle click on the closed island; the activity pill with a timer, an Explorer copy and a browser download; microphone/camera dots; a Bluetooth headset's battery on connect; the model list's RAM/VRAM and "Boşalt"; the weather scene.
 - [ ] **Live tests of the media band** (never run): a real LRCLIB answer for a Spotify song, word highlighting, the local translation, picking among two players, switching the output device (it goes through the undocumented `IPolicyConfig`).
@@ -48,7 +49,6 @@ Last updated: 2026-12-20. `main` passes all checks: fmt, clippy `-D warnings`, `
 - [ ] **Live tests of the screen marks** (never run): "numaraları göster" and "4'e tıkla" in a browser, Explorer and Settings, on two monitors with different scaling; a moved, closed or covered window, an elevated one and a password field; "bana göster: … nerede?"; the break reminder over a long sitting; the text of a copied and a dropped picture file.
 - [ ] **Live tests of the updates** (never run; tray "Güncelleme…"): needs a release with tag `v{version}` and the file `Nyx-Setup-{version}-x64.exe`; there is neither an installer nor a release yet. Looking, loading with "Vazgeç", installing with Nyx closing, a no at Windows' question, and the automatic look telling of a version once. Until the installer is signed, Windows warns before it runs.
 - [ ] **Live tests of the action wheel** (never run): Win+Alt+X on the desktop and over a borderless game; each slot; Esc and keys 1-8; focus going back to the game; exclusive full screen will minimise.
-- [ ] Benchmarks.
 
 ## Waiting for the user
 - [ ] Lantern: the Roblox recalibration.

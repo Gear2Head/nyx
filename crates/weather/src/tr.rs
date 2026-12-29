@@ -539,7 +539,9 @@ fn word(raw: &str, capital: bool, reckoned: bool) -> Word<'_> {
     if known(&folded) && !["kâr", "su"].contains(&low.as_str()) {
         return Word::Known(folded);
     }
-    if let Some(place) = place(&folded) {
+    // Not "Muş'a" and "Kilis'e", which are written so.
+    let ordinary = ["musa", "kilise"].contains(&low.as_str());
+    if let Some(place) = place(&folded).filter(|_| !ordinary) {
         return Word::Place(place);
     }
     // Speech and quick typing leave the apostrophe out. Only the suffix the word really takes
@@ -1064,6 +1066,8 @@ mod tests {
             "evde hava nasıl",
             "nerede yağmur yağıyor",
             "abi hava nasıl",
+            "musa hava nasıl",
+            "kilise hava nasıl",
             "yazın hava nasıl",
             "genelde hava nasıl",
             "yakında hava nasıl olacak",

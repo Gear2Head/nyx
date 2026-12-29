@@ -111,8 +111,9 @@ pub const MODELS: [Model; 3] = [
     },
 ];
 
-/// The default model: 10/10 in `--bench` against Holo2-4B's 8/10, at about 8 s per step and
-/// 6 GB of VRAM (Holo2: 2.5 s, 4 GB; `--model holo2`).
+/// The default model: 10/10 in `--bench` with and without the list of controls, at 2 to 3 s per
+/// step and 6 GB of VRAM. Holo2-4B (`--model holo2`) takes 4 GB and half the time and is as good
+/// with the list, but without it gets 6/10.
 pub const DEFAULT: &str = "uitars";
 
 pub fn model(name: &str) -> Result<Model, String> {
