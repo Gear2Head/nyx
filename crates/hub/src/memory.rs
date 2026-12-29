@@ -119,6 +119,9 @@ pub fn run(command: Command, done: impl FnOnce(Result<String, String>) + Send + 
     if command == Command::Forget(None) {
         return done(Err("Neyi unutayım? Konuyu söyle.".into()));
     }
+    if matches!(&command, Command::Remember(text) if crate::english::secret(text)) {
+        return done(Err(why(nyx_memory::Error::Secret)));
+    }
     // Only the main thread queues, so the room seen here is still there.
     if waiting() >= MAX_JOBS {
         return done(Err(BUSY.into()));
@@ -187,9 +190,9 @@ fn short(text: &str) -> String {
 /// Keeps one thing said as an episode while the memory is on. Only the main thread's `respond`,
 /// `follow_up` and the cloud's answers call it, never anything for Kübra.
 pub fn episode(role: Role, text: &str) {
-    if on() && waiting() < MAX_TALK {
+    if on() && waiting() < MAX_TALK && !crate::english::secret(text) {
         let session = SESSION.with(Clone::clone);
-        let text = text.to_owned();
+        let text = crate::english::original(text);
         queue(Box::new(move |store| {
             // A refused secret is no failure; a broken file is told once per sentence.
             let _ = with(store, |m| m.log_episode(role, &text, &session));

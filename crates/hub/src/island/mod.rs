@@ -2511,6 +2511,7 @@ pub fn identity_recording(on: bool) {
 
 /// What was heard, for the desktop mate's bubble, the command bar and the hub's talk.
 pub fn said(text: &str) {
+    let text = &crate::english::original(text);
     mate::said(text);
     crate::bar::said(text);
     crate::home::said(text);

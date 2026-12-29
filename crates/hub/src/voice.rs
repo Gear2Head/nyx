@@ -125,6 +125,8 @@ const TYPED_KUBRA: &str = "Kübra yalnız sesle çalışır; adını söyle, son
 const NO_ENGINE: &str = "Ses motoru çalışmıyor.";
 const TYPED_WAITS: &str = "Kübra yanıt bekliyor; ona yalnız sesle yanıt ver.";
 pub(crate) const CLOUD_SECRET: &str = "Şifre gibi şeyleri buluta göndermem.";
+const CLOUD_ENGLISH: &str =
+    "İngilizce bir cümlede özel bir şey var mı anlayamıyorum, o yüzden buluta göndermedim.";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 enum Engine {
@@ -879,10 +881,10 @@ fn launch() {
     config.complete = Some(
         Complete::new(|text| {
             // What Kübra waits for, such as her code, is not looked at.
-            !crate::kubra::waits() && whole(text) && !journal::awaits(text)
+            !crate::kubra::waits() && whole(text) && !awaits(text)
         })
         // A sentence that breaks off ("… ve") gets longer to be finished.
-        .holding(|text| !crate::kubra::waits() && nyx_intent::unfinished(text)),
+        .holding(|text| !crate::kubra::waits() && crate::english::unfinished(text)),
     );
     config.tap = crate::identity::tap();
     if let Some(asr) = &mut config.command {
@@ -1298,6 +1300,11 @@ fn heard(generation: u64, event: Event) {
             if with(|s| s.ignoring || (s.echo && by == Trigger::Wake)) {
                 return;
             }
+            let text = if dictating() || with(|s| s.kubra) {
+                text
+            } else {
+                in_turkish(&text)
+            };
             if by != Trigger::Hotkey && !crate::identity::admits(&text, by == Trigger::Listen) {
                 with(|s| s.kubra = false);
                 return nyx_kubra::code::wipe(also);
@@ -1598,7 +1605,8 @@ fn ask_dictation() -> bool {
 /// What was heard in a dictation. It goes to the bar alone: neither shown on the island, logged,
 /// remembered nor sent anywhere, and nothing but "dur" is taken as a command.
 fn dictated(text: &str) {
-    if crate::dictation::ends(text) || !crate::bar::dictated(text) {
+    let ends = crate::dictation::ends(text) || crate::english::ends_dictation(text);
+    if ends || !crate::bar::dictated(text) {
         leave_dictation();
     } else if with(|s| s.dictating == Some(Dictating::Open)) && !ask_dictation() {
         end_dictation();
@@ -1690,9 +1698,9 @@ pub(crate) fn typed(text: &str, screen: bool) -> Result<(), &'static str> {
         island::said(text);
         crate::screen::typed(text);
     } else if asks() {
-        follow_up(text);
+        follow_up(&in_turkish(text));
     } else {
-        respond(text, Trigger::Hotkey);
+        respond(&in_turkish(text), Trigger::Hotkey);
     }
     Ok(())
 }
@@ -1788,6 +1796,9 @@ fn wake(echo: bool) {
 /// Runs what was said and shows the answer. A sentence the wake word brought that nothing maps
 /// was most likely talk to someone else, so it is dropped quietly instead of answered.
 fn respond(text: &str, by: Trigger) {
+    if crate::english::unread(text) {
+        return puzzled(text, by);
+    }
     if why::heard(text) {
         return;
     }
@@ -1796,6 +1807,88 @@ fn respond(text: &str, by: Trigger) {
     if answers || !small::heard(text) {
         take(text, by, false);
     }
+}
+
+/// `text` for the rules, which know only Turkish: an English sentence as the Turkish one that says
+/// the same. What she waits for tells whether "yes" or "at five" is an answer.
+fn in_turkish(text: &str) -> String {
+    use crate::english::Open;
+    let open = with(|s| {
+        if s.translating.is_some() || s.choice.is_some() {
+            Open::Letters
+        } else if s.agenda.as_ref().is_some_and(agenda::Question::free) {
+            Open::Words
+        } else if s.dialog.is_some() || s.more.waits() {
+            Open::Question
+        } else {
+            Open::Nothing
+        }
+    });
+    // What the user taught goes by its own words, in any language.
+    if crate::english::on() && open == Open::Nothing {
+        if routines::has(text) {
+            return text.to_owned();
+        }
+        if let Some(fixed) = routines::learned(text) {
+            return crate::english::heard(&fixed, open);
+        }
+    }
+    let heard = crate::english::heard(text, open);
+    // After a step "enough" ends the listen, as "yeter" does.
+    if crate::english::on() && heard == "sus" && with(|s| s.more.waits()) {
+        return "yeter".to_owned();
+    }
+    heard
+}
+
+/// [`take`] for an English sentence that is none the rules know. No rule sees it, as many of its
+/// words are something else in Turkish, and nothing runs for it unasked: it is a near miss to ask
+/// about, talk for the model on this PC, or nothing.
+fn puzzled(text: &str, by: Trigger) {
+    end_dialog();
+    talk::cancel();
+    let text = text.trim();
+    called(text, by, false);
+    why::begin();
+    crate::plan::cancel();
+    routines::stop();
+    song::cancel();
+    crate::lychnos::cancel();
+    island::said(text);
+    journal::said(text);
+    with(|s| {
+        s.resuming = None;
+        s.refused = Default::default();
+        s.last = None;
+        s.window = None;
+        s.turns = (0, 0);
+    });
+    let found = guesses(text);
+    if found.first().is_some_and(|(_, strong)| *strong) {
+        ask_guess(text, found.into_iter().map(|(offer, _)| offer).collect());
+        return untried();
+    }
+    puzzle(text, by == Trigger::Wake)
+}
+
+/// The rest of [`puzzled`]. After the wake word (`woke`) it may have been said to somebody else.
+fn puzzle(text: &str, woke: bool) {
+    let meant = !woke || nyx_english::meant(text);
+    let why = if meant {
+        unmatched(text)
+    } else {
+        String::new()
+    };
+    if !meant || !talks() {
+        return missed(text, &why);
+    }
+    let ticket = with(|s| {
+        s.ticket += 1;
+        s.guess = Some((s.ticket, why, text.to_owned()));
+        s.way = Way::Talk;
+        s.ticket
+    });
+    talk_about(text, ticket);
 }
 
 /// [`respond`], also for what was heard after her answer in a talk (`chat`), with no wake word.
@@ -2512,7 +2605,12 @@ pub(crate) fn talked(ticket: u64, said: Said) {
         }
         Said::Command { command, remark } => {
             let meant = guess::checked(&command, "", &sites());
-            let fits = |action: &Action| guess::fits(&text, action) && !turned_down(&text, action);
+            // What allows a command is only looked for in Turkish.
+            let fits = |action: &Action| {
+                !crate::english::unread(&text)
+                    && guess::fits(&text, action)
+                    && !turned_down(&text, action)
+            };
             let Some(action) = meant.clone().filter(fits) else {
                 if let Some(action) = meant {
                     why::note(barred(&text, &action));
@@ -2633,7 +2731,7 @@ fn look_up(ticket: u64, text: &str, why: &str, turns: cloud::Turns) {
     let line = if talk::stays(text) {
         nyx_talk::UNKNOWN
     } else if cloud::held_back(text) {
-        CLOUD_SECRET
+        kept_here(text)
     } else if with(|s| s.cloud) == cloud::Provider::Off {
         CLOUD_OFF
     } else if !cloud_on() {
@@ -2713,6 +2811,13 @@ fn go_on(text: &str) {
     end_dialog();
     let question = with(|s| std::mem::take(&mut s.question));
     let text = text.trim();
+    // Whether English that nothing knows is meant for her, only her name tells.
+    if crate::english::unread(text) {
+        return match named(text) {
+            Some(rest) => by_name(rest),
+            None => show(NyxState::Idle, "", false),
+        };
+    }
     let routine = routines::has(text);
     let ends = cancels(text) || nyx_talk::ends(text) || !text.chars().any(char::is_alphanumeric);
     if ends && !routine {
@@ -2966,6 +3071,9 @@ fn perhaps(text: &str) -> Option<(Action, String, String)> {
 /// The commands `text` may have been, heard wrongly or in part, and whether each is near enough
 /// to ask before a model is tried.
 fn guesses(text: &str) -> Vec<(Offer, bool)> {
+    if crate::english::unread(text) {
+        return english_guesses(text);
+    }
     // "Işıkları kapattım" tells something; it is no order heard in part.
     if nyx_memory::looks_secret(text) || nyx_talk::states(text) {
         return Vec::new();
@@ -2998,12 +3106,36 @@ fn guesses(text: &str) -> Vec<(Offer, bool)> {
         .collect()
 }
 
+/// [`guesses`] for an English sentence, each named in English.
+fn english_guesses(text: &str) -> Vec<(Offer, bool)> {
+    /// From here on it is asked about before the model that talks is.
+    const STRONG: f32 = 0.86;
+    nyx_english::guesses(text)
+        .into_iter()
+        .filter_map(|guess| {
+            let (_, Some(Ok((action, reply)))) = rules(&guess.turkish) else {
+                return None;
+            };
+            let offer = Offer {
+                meant: guess.said,
+                action,
+                reply,
+                score: guess.score,
+            };
+            Some((offer, guess.score >= STRONG))
+        })
+        .collect()
+}
+
 /// A rule's command and its reply, or why it is refused; `None` when no rule matches.
 pub(crate) type Ruled = Option<Result<(Action, String), &'static str>>;
 
 /// What the rules make of `text`, and whether it names a delay. The reply of an [`Action::Later`]
 /// is its sentence without the delay, which [`run_timed`] reads again when it runs.
 pub(crate) fn rules(text: &str) -> (bool, Ruled) {
+    if crate::english::unread(text) {
+        return (false, None);
+    }
     // "ışıkları 20 saniye sonra kapat": the table sees the command without its delay.
     let Some((delay, said)) = timer::split(text) else {
         return (false, untied(text));
@@ -3145,6 +3277,9 @@ pub(crate) const ORDERS: &[&str] = &[
 /// Whether `text` is a whole order, question or bare yes or no, so the engine need not wait for
 /// more of it; on the engine's thread.
 fn whole(text: &str) -> bool {
+    if crate::english::on() {
+        return crate::english::whole(text);
+    }
     static VERBS: LazyLock<Vec<String>> =
         LazyLock::new(|| ORDERS.iter().map(|v| nyx_intent::key(v)).collect());
     if teach::begins(text) {
@@ -3174,6 +3309,12 @@ fn whole(text: &str) -> bool {
         || crate::exam::answers(text)
         || journal::undoes(text)
         || agenda::whole(text)
+}
+
+/// Whether `text` is the "hayır" after which another command may follow, so it is waited for.
+fn awaits(text: &str) -> bool {
+    let no = crate::english::on() && nyx_english::answer(text).as_deref() == Some("hayır");
+    journal::awaits(if no { "hayır" } else { text })
 }
 
 /// A Bluetooth off, which may only warn; only the rules map it, never a model.
@@ -3446,7 +3587,16 @@ fn ask_cloud(text: &str, aliases: BTreeMap<String, String>, ticket: u64, may_ask
 
 /// What to say when the cloud would have got `text` but for a password or a key in it.
 fn held(text: &str) -> Option<&'static str> {
-    (cloud_on() && cloud::held_back(text)).then_some(CLOUD_SECRET)
+    (cloud_on() && cloud::held_back(text)).then(|| kept_here(text))
+}
+
+/// Why `text`, which [`cloud::held_back`] keeps here, is kept.
+fn kept_here(text: &str) -> &'static str {
+    if crate::english::unjudged(text) && !cloud::secret(text) {
+        CLOUD_ENGLISH
+    } else {
+        CLOUD_SECRET
+    }
 }
 
 /// The line for a sentence nothing mapped: [`held`] or `why`. An empty `why` stays, as talk that
@@ -3880,6 +4030,10 @@ fn hand_over() -> bool {
     end_dialog();
     why::begin();
     island::said(&said);
+    if crate::english::unread(&said) {
+        puzzle(&said, false);
+        return true;
+    }
     // She was meant, so a miss is told; and with this line for it, without another question.
     let way = way(&said, GIVE_UP, false);
     try_models(&said, GIVE_UP.to_owned(), way, false, false, true);
@@ -4230,6 +4384,12 @@ fn follow_up(text: &str) {
         end_dialog();
         with(|s| s.choice = None);
         return show(NyxState::Error, NEEDS_NAME, true);
+    }
+    // Whatever she asked, English that nothing knows is a new sentence.
+    if crate::english::unread(text) && with(|s| s.share.is_none()) {
+        end_dialog();
+        with(|s| s.choice = None);
+        return respond(text, Trigger::Listen);
     }
     FOLLOW.with(Timer::stop);
     // Only the sentence being confirmed is still logged as it was heard; an answer is its own.
@@ -5118,6 +5278,7 @@ pub(crate) mod tests {
 
     use super::*;
 
+    mod english;
     mod selection;
 
     thread_local! {

@@ -3411,6 +3411,7 @@ dependencies = [
  "nyx-calc",
  "nyx-chat",
  "nyx-clip",
+ "nyx-english",
  "nyx-handy",
  "nyx-http",
  "nyx-identity",

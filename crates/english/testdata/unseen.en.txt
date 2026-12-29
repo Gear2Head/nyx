@@ -37,7 +37,7 @@ create a folder on my desktop called holiday | masaüstünde holiday klasörü o
 disable bluetooth | bluetooth'u kapat
 turn the wifi back on | wifi'yi aç
 got the time? | saat kaç
-tell me the date | bugün ayın kaçı
+tell me the date | 0 gün sonra ayın kaçı
 set the timer for 45 minutes | 45 dakika sonra alarm kur
 give me a ten minute timer | 10 dakika sonra alarm kur
 stop the timer | zamanlayıcıyı iptal et

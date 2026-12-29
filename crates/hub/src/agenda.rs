@@ -105,6 +105,42 @@ impl Wish {
         }
     }
 
+    /// It with `text` put to each text of it, and `items` to each thing for the list.
+    pub fn with_words(
+        self,
+        text: &dyn Fn(&str) -> String,
+        items: &dyn Fn(&str) -> Vec<String>,
+    ) -> Self {
+        let said = |said: Said| Said {
+            text: text(&said.text),
+            ..said
+        };
+        match self {
+            Wish::Add(s) => Wish::Add(said(s)),
+            Wish::Again { said: s, sure } => Wish::Again {
+                said: said(s),
+                sure,
+            },
+            Wish::Cancel { words, sure } => Wish::Cancel {
+                words: text(&words),
+                sure,
+            },
+            Wish::Task { task, sure } => Wish::Task {
+                task: match task {
+                    Task::Add(things) => Task::Add(things.iter().flat_map(|t| items(t)).collect()),
+                    Task::Tick(words) => Task::Tick(text(&words)),
+                    Task::List => Task::List,
+                },
+                sure,
+            },
+            Wish::Ask(question) => Wish::Ask(Question {
+                text: text(&question.text),
+                ..question
+            }),
+            other => other,
+        }
+    }
+
     /// Whether it only looks for what to delete by words that may mean something else.
     pub fn looks(&self) -> bool {
         matches!(
@@ -620,7 +656,7 @@ fn chosen<T: Clone>(text: &str, agreed: Option<bool>, found: &[T]) -> Option<Opt
 
 /// Does `wish` and hands `done`, on the main thread, what comes of it. Main thread only.
 pub fn run(wish: Wish, done: impl FnOnce(Reply) + Send + 'static) {
-    match wish {
+    match crate::english::put_back(wish) {
         Wish::Ask(question) => done(Reply::Ask(question)),
         Wish::Refuse(why) => done(Reply::Said(Err(why.to_owned()))),
         Wish::Leave => done(Reply::Said(Ok("Tamam, bir şey yapmadım.".to_owned()))),

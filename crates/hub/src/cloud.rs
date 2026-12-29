@@ -361,13 +361,14 @@ fn login_args(provider: Provider) -> Option<&'static [&'static str]> {
 /// Whether `text` seems to hold a password, a key or a code. Notes and earlier turns like that go to
 /// no model outside; for the sentence itself see [`held_back`].
 pub(crate) fn secret(text: &str) -> bool {
-    nyx_memory::looks_secret(text) || nyx_clip::holds_key(text)
+    nyx_memory::looks_secret(text) || nyx_clip::holds_key(text) || crate::english::secret(text)
 }
 
 /// Whether the sentence `text` stays here, even with the user's yes: it is [`secret`] and not surely
 /// just a question about passwords or a title.
 pub(crate) fn held_back(text: &str) -> bool {
-    secret(text) && (nyx_clip::holds_key(text) || !open::open(text))
+    crate::english::unjudged(text)
+        || secret(text) && (nyx_clip::holds_key(text) || !open::open(text))
 }
 
 /// As much of `text` as is sent; `None` when it may not leave. Every sentence passes here.

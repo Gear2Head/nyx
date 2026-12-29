@@ -240,6 +240,62 @@ pub fn whole_sentence(text: &str) -> bool {
     ends && !unfinished(text) && (read(text).is_some_and(|r| !r.free) || answer(text).is_some())
 }
 
+/// Whether `text`, which is no command, is still said to somebody who answers: a question, a
+/// greeting, "tell me …". After a wake word heard by mistake anything else was meant for others.
+pub fn meant(text: &str) -> bool {
+    const FIRST: &[&str] = &[
+        "what",
+        "who",
+        "whose",
+        "where",
+        "when",
+        "why",
+        "how",
+        "which",
+        "is",
+        "are",
+        "am",
+        "was",
+        "were",
+        "do",
+        "does",
+        "did",
+        "can",
+        "could",
+        "would",
+        "will",
+        "should",
+        "have",
+        "has",
+        "tell",
+        "explain",
+        "describe",
+        "write",
+        "suggest",
+        "recommend",
+        "help",
+        "hello",
+        "hi",
+        "hey",
+        "good",
+        "thanks",
+        "thank",
+        "bye",
+        "goodbye",
+        "define",
+        "compare",
+        "give",
+        "let",
+    ];
+    let Some(said) = tokens(text) else {
+        return false;
+    };
+    text.trim_end().ends_with('?')
+        || said
+            .first()
+            .is_some_and(|t| FIRST.contains(&t.word.as_str()))
+}
+
 /// The separate things of "milk, eggs and bread", when each is a word or two; else `text` as one.
 pub fn items(text: &str) -> Vec<String> {
     let parts: Vec<String> = text

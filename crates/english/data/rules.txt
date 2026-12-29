@@ -207,7 +207,7 @@ turn (down @sound|@sound down) @little
 make (it|the music) @little (quieter|softer|less loud)
 (it is|that is|the music is) too loud
 
-> sesi kapat
+> sesi yüzde 0 yap
 mute (it|the sound|the volume|the audio|the @pc|my @pc|everything|)
 turn (off the sound|the sound off|off the volume|the volume off)
 (sound|volume) off
@@ -253,7 +253,7 @@ play (the|) (previous|last) (song|track|one) (again|)
 skip back
 last song
 
-> çalma listelerimden {q} listesini çal
+> {q} isimli çalma listemi çal
 (play|start|put on|shuffle) my <q> playlist
 (play|start|put on|shuffle) (my|the) playlist (called|named) <q>
 
@@ -686,12 +686,13 @@ what is the date (in <n> days|<n> days from now)
 > {n} gün önce hangi gündü
 (what|which) (day|date) was (it|) <n> days ago
 
-> bugün günlerden ne
+# Turkish asks for no day of its own, but the calculator counts from today.
+> 0 gün sonra günlerden ne
 what day is it (today|)
 (what|which) day (of the week|) is (it|today) (today|)
 what is today
 
-> bugün ayın kaçı
+> 0 gün sonra ayın kaçı
 what (is|) (the|) date (is it|) (today|)
 what is (today is|todays|the current) date
 (tell|give) me (the date|todays date)
@@ -915,6 +916,10 @@ what is running (on my computer|on the computer|on my pc|right now|)
 > {name} adlı süreci durdur
 (stop|kill|end|terminate) the <name> process
 (stop|kill|end|terminate) the process (called|named) <name>
+
+> ses hatalarını bul
+(find|look for|show me) (your|the) (voice|hearing) (mistakes|errors)
+(find|look for|show me) what you (misheard|got wrong|misunderstood)
 
 # --- what she can say of a song, a project, the screen and texts
 

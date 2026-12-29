@@ -67,7 +67,7 @@ play Bohemian Rhapsody | spotify'da Bohemian Rhapsody çal
 play Blinding Lights by The Weeknd on Spotify | spotify'da Blinding Lights by The Weeknd çal
 I want to listen to Radiohead | spotify'da Radiohead çal
 put on some Daft Punk | spotify'da Daft Punk çal
-play my workout playlist | çalma listelerimden workout listesini çal
+play my workout playlist | workout isimli çalma listemi çal
 search YouTube for lofi beats | youtube'da lofi beats ara
 look up pasta recipes on YouTube | youtube'da pasta recipes ara
 google the height of Mount Everest | google'da the height of Mount Everest ara
@@ -80,8 +80,8 @@ turn the volume down a bit | sesi kıs
 make it quieter | sesi kıs
 set the volume to 30 | sesi yüzde 30 yap
 volume fifty percent | sesi yüzde 50 yap
-mute | sesi kapat
-mute the sound | sesi kapat
+mute | sesi yüzde 0 yap
+mute the sound | sesi yüzde 0 yap
 unmute | sesi aç
 turn Discord down | Discord'un sesini kıs
 make Spotify louder | Spotify'nin sesini aç
@@ -101,8 +101,8 @@ connect to the network Homebase | Homebase ağına bağlan
 what time is it? | saat kaç
 what's the time | saat kaç
 do you have the time | saat kaç
-what day is it today | bugün günlerden ne
-what's the date today | bugün ayın kaçı
+what day is it today | 0 gün sonra günlerden ne
+what's the date today | 0 gün sonra ayın kaçı
 set a timer for ten minutes | 10 dakika sonra alarm kur
 set a 5 minute timer | 5 dakika sonra alarm kur
 timer for an hour and a half | 1 saat 30 dakika sonra alarm kur
@@ -238,3 +238,4 @@ could you tell me the weather for tomorrow | yarın hava nasıl
 what's the weather going to be like tomorrow | yarın hava nasıl
 how do I look today | -
 set an alarm for tomorrow at eight | yarın 8'de alarm kur
+find what you misheard | ses hatalarını bul
