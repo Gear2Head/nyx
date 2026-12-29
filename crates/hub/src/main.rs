@@ -31,6 +31,7 @@ mod identity;
 mod island;
 mod journal;
 mod kubra;
+mod language;
 mod ledger;
 mod loud;
 mod lychnos;
@@ -135,7 +136,9 @@ fn run(options: &Options) -> Result<(), String> {
     // Before the light makes its own file there.
     let used = source.file().exists();
     shell::start_light(source, LANTERN)?;
-    settings::first_start(&prefs, used);
+    settings::first_start(&prefs, used, win::display_language());
+    // Before whatever shows, says or reads words.
+    language::start(&prefs);
     island::start(prefs.clone());
     usage::start(&prefs);
     speech::start(prefs.clone());

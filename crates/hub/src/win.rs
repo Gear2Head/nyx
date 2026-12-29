@@ -7,6 +7,7 @@ use windows::{
         Foundation::{
             CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError, HANDLE,
         },
+        Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName},
         System::{
             Registry::{
                 HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_SZ, RRF_RT_REG_SZ,
@@ -54,6 +55,19 @@ fn seen(opened: windows::core::Result<()>) -> bool {
         Ok(()) => true,
         Err(e) => e.code() != ERROR_FILE_NOT_FOUND.to_hresult(),
     }
+}
+
+/// The language for someone new: the one Windows is shown in.
+pub fn display_language() -> nyx_lang::Language {
+    // LOCALE_NAME_MAX_LENGTH, with its zero.
+    let mut name = [0u16; 85];
+    // SAFETY: the call takes nothing and only answers a number.
+    let id = unsafe { GetUserDefaultUILanguage() };
+    // SAFETY: the buffer is alive for the call, which is told its length.
+    let len = unsafe { LCIDToLocaleName(u32::from(id), Some(&mut name), 0) };
+    // Zero when it fails, else the length with the zero at the end.
+    let len = usize::try_from(len).unwrap_or(0).saturating_sub(1);
+    nyx_lang::Language::of_system(&String::from_utf16_lossy(&name[..len]))
 }
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
