@@ -64,6 +64,7 @@ Güncelleme: bildirim alanı menüsünde “Güncelleme…”. GitHub'daki sür�
 | Kısayol | İş |
 |---|---|
 | `Win+Alt+N` | Basılı tutup konuş |
+| `Ctrl+Win` | Basılı tutup söyle, imlecin olduğu yere yazılsın |
 | `Win+Alt+Boşluk` | Komut yaz |
 | `Win+Alt+I` | Ada |
 | `Win+Alt+X` | Eylem çarkı |

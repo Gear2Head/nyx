@@ -9,6 +9,7 @@
 mod board;
 mod history;
 mod key;
+mod lend;
 mod ocr;
 mod prefs;
 mod select;
@@ -34,9 +35,10 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow},
 };
 
-pub use board::write_text;
+pub use board::{Lost, write_text};
 pub use history::{MAX_ENTRIES, MAX_TEXT};
 pub use key::holds_key;
+pub use lend::{Lent, lend};
 pub use ocr::{Area, Shot, Word, capture, cut, max_side, words};
 pub use prefs::DEFAULT_EXCLUDE;
 pub use select::{Taken, take};

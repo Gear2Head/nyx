@@ -64,6 +64,7 @@ Updates: the tray menu has “Güncelleme…”. The automatic check of GitHub's
 | Shortcut | Does |
 |---|---|
 | `Win+Alt+N` | Hold to talk |
+| `Ctrl+Win` | Hold to dictate at the cursor |
 | `Win+Alt+Boşluk` | Type a command |
 | `Win+Alt+I` | Island |
 | `Win+Alt+X` | Action wheel |

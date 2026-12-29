@@ -596,7 +596,7 @@ fn worth_decoding(audio: &[i16], silero: bool, voiced: bool) -> bool {
 fn window(by: Trigger, short: bool, listen_wait: Duration) -> (Duration, usize) {
     let wait = match by {
         Trigger::Listen => listen_wait,
-        Trigger::Wake | Trigger::Hotkey => WAIT_FOR_COMMAND,
+        Trigger::Wake | Trigger::Hotkey | Trigger::Dictate => WAIT_FOR_COMMAND,
     };
     let most = if short {
         MAX_UTTERANCE
@@ -613,6 +613,11 @@ fn greeting_wait(by: Trigger, tap: &crate::Tap, wait: Duration) -> Duration {
     } else {
         wait
     }
+}
+
+/// Whether a key is held for it, which alone ends it.
+fn held(by: Trigger) -> bool {
+    matches!(by, Trigger::Hotkey | Trigger::Dictate)
 }
 
 /// Whether a command's speech is over: Silero heard it end, or the energy gate did, so a command
@@ -695,6 +700,8 @@ struct Engine {
     /// When the wake word of the command now heard was said, if that was over her voice.
     called_over: Option<Instant>,
     mode: Mode,
+    /// The press of the last [`Input::Dictate`].
+    turn: u32,
     /// When the last frame came.
     framed: Option<Instant>,
     /// [`VoiceError::MicSilent`] was told; the next frame takes it back.
@@ -772,8 +779,18 @@ fn hear(engine: &mut Engine, inputs: &Receiver<Input>) {
         };
         match input {
             Input::Frame(frame) => engine.frame(&frame),
-            Input::HotkeyDown => engine.hotkey_down(),
-            Input::HotkeyUp => engine.hotkey_up(),
+            Input::HotkeyDown => engine.begin(Trigger::Hotkey, false),
+            Input::HotkeyUp => engine.let_go(Trigger::Hotkey, true),
+            Input::Dictate { turn } => {
+                engine.turn = turn;
+                engine.begin(Trigger::Dictate, false);
+            }
+            // The late end of an earlier press ends nothing.
+            Input::DictateEnd { turn, keep } => {
+                if turn == engine.turn {
+                    engine.let_go(Trigger::Dictate, keep);
+                }
+            }
             Input::Listen { wait, code } => {
                 engine.listen_wait = wait;
                 engine.begin(Trigger::Listen, code);
@@ -816,6 +833,7 @@ impl Engine {
             over: None,
             called_over: None,
             mode: Mode::Wake,
+            turn: 0,
             framed: None,
             mic_gone: false,
             pending_phrases: None,
@@ -850,7 +868,7 @@ impl Engine {
             return;
         };
         let last = self.framed.map_or(since, |at| at.max(since));
-        if by == Trigger::Hotkey || last.elapsed() < MIC_GONE {
+        if held(by) || last.elapsed() < MIC_GONE {
             return;
         }
         // No frame comes to take the bars down.
@@ -978,7 +996,7 @@ impl Engine {
                         let judge = self
                             .complete
                             .as_ref()
-                            .filter(|_| *voiced && !*short && *by != Trigger::Hotkey);
+                            .filter(|_| *voiced && !*short && !held(*by));
                         let ended = match (judge, &mut self.transcriber) {
                             (Some(complete), Some(transcriber)) => {
                                 early.over(speaking, complete, || {
@@ -995,6 +1013,8 @@ impl Engine {
                     trim_wait(audio, fed);
                 }
                 match by {
+                    // A dictation that is full still waits for the key: it is written where the
+                    // cursor is once that is up.
                     Trigger::Hotkey if full => self.finish(),
                     Trigger::Wake | Trigger::Listen if ended || full => self.finish(),
                     Trigger::Wake | Trigger::Listen
@@ -1192,10 +1212,6 @@ impl Engine {
         }
     }
 
-    fn hotkey_down(&mut self) {
-        self.begin(Trigger::Hotkey, false);
-    }
-
     /// A held hotkey hears until it is let go; a listen button waits for speech to start and end.
     /// `short` is a listen for Kübra's code.
     fn begin(&mut self, by: Trigger, short: bool) {
@@ -1206,6 +1222,10 @@ impl Engine {
                 return self.emit(Event::Error(error));
             }
         };
+        // Before the other models, whose errors do not end it.
+        if by == Trigger::Dictate {
+            let _ = self.events.send(Event::Dictating(self.turn));
+        }
         if let Mode::Command { .. } = self.mode {
             asr.command.finish();
         }
@@ -1221,7 +1241,7 @@ impl Engine {
             by,
             short,
             since: Instant::now(),
-            heard: by == Trigger::Hotkey,
+            heard: held(by),
             fed: 0,
             parts: Vec::new(),
             audio: Vec::new(),
@@ -1231,13 +1251,12 @@ impl Engine {
         self.emit(Event::State(State::Listening));
     }
 
-    fn hotkey_up(&mut self) {
-        if let Mode::Command {
-            by: Trigger::Hotkey,
-            ..
-        } = self.mode
-        {
-            self.finish();
+    /// The held key of `by` came up; one whose command is over already ends nothing.
+    fn let_go(&mut self, key: Trigger, keep: bool) {
+        match self.mode {
+            Mode::Command { by, .. } if by == key && keep => self.finish(),
+            Mode::Command { by, .. } if by == key => self.cancel(),
+            _ => {}
         }
     }
 
@@ -1490,8 +1509,8 @@ mod tests {
         };
         let mut engine = Engine::new(&config, events);
         engine.frame(&[0; FRAME]);
-        engine.hotkey_down();
-        engine.hotkey_up();
+        engine.begin(Trigger::Hotkey, false);
+        engine.let_go(Trigger::Hotkey, true);
         let messages: Vec<String> = received
             .try_iter()
             .map(|event| match event {
@@ -1625,6 +1644,67 @@ mod tests {
             matches!(told.as_slice(), [Event::State(State::Processing)]),
             "{told:?}"
         );
+    }
+
+    #[test]
+    fn only_its_own_key_ends_a_dictation_and_unwanted_words_are_dropped() {
+        let command = |by| Mode::Command {
+            by,
+            short: false,
+            since: Instant::now(),
+            heard: true,
+            fed: 0,
+            parts: Vec::new(),
+            audio: Vec::new(),
+            voiced: false,
+            early: Early::default(),
+        };
+        let (events, received) = mpsc::channel();
+        let config = Config {
+            model_dir: "nowhere/model".into(),
+            library: "nowhere/libvosk.dll".into(),
+            command: None,
+            ..Config::new().expect("config")
+        };
+        let mut engine = Engine::new(&config, events);
+        received.try_iter().for_each(drop);
+        for (by, key) in [
+            (Trigger::Dictate, Trigger::Hotkey),
+            (Trigger::Hotkey, Trigger::Dictate),
+            (Trigger::Wake, Trigger::Dictate),
+        ] {
+            engine.mode = command(by);
+            for keep in [true, false] {
+                engine.let_go(key, keep);
+            }
+            assert!(matches!(engine.mode, Mode::Command { .. }), "{by:?}");
+            assert!(received.try_iter().next().is_none());
+        }
+        engine.mode = command(Trigger::Dictate);
+        engine.let_go(Trigger::Dictate, false);
+        let told: Vec<Event> = received.try_iter().collect();
+        assert!(
+            matches!(told.as_slice(), [Event::State(State::Idle)]),
+            "{told:?}"
+        );
+        engine.mode = command(Trigger::Dictate);
+        engine.let_go(Trigger::Dictate, true);
+        let told: Vec<Event> = received.try_iter().collect();
+        assert!(
+            matches!(told.as_slice(), [Event::State(State::Processing), ..]),
+            "{told:?}"
+        );
+        // The end of an earlier press, held up on its way, is not that of this one.
+        engine.turn = 2;
+        for (turn, over) in [(1, false), (2, true)] {
+            engine.mode = command(Trigger::Dictate);
+            let (input, inputs) = mpsc::sync_channel(2);
+            for end in [Input::DictateEnd { turn, keep: true }, Input::Stop] {
+                assert!(input.send(end).is_ok());
+            }
+            hear(&mut engine, &inputs);
+            assert_eq!(matches!(engine.mode, Mode::Wake), over, "{turn}");
+        }
     }
 
     #[test]
@@ -1819,10 +1899,10 @@ mod tests {
             ),
         ];
         for (bytes, expected) in cases {
-            engine.hotkey_down();
+            engine.begin(Trigger::Hotkey, false);
             feed(&mut engine, &wav(bytes));
             let started = Instant::now();
-            engine.hotkey_up();
+            engine.let_go(Trigger::Hotkey, true);
             let took = started.elapsed();
             let text = received
                 .try_iter()
@@ -1973,7 +2053,7 @@ mod tests {
         config.command.as_mut().expect("command asr").gpu = false;
         let mut engine = Engine::new(&config, events);
         assert!(engine.asr.is_ok());
-        engine.hotkey_down();
+        engine.begin(Trigger::Hotkey, false);
         let transcriber = engine.transcriber.as_mut().expect("transcriber");
         assert!(
             matches!(transcriber.decoders().seda, SedaState::Loading(_)),
@@ -1990,7 +2070,7 @@ mod tests {
             &wav(include_bytes!("../testdata/cmd_ekran_modunu_ac.wav")),
         );
         let started = Instant::now();
-        engine.hotkey_up();
+        engine.let_go(Trigger::Hotkey, true);
         let took = started.elapsed();
         let text = received
             .try_iter()
@@ -2474,12 +2554,12 @@ mod tests {
             "müzik aç".into(),
         ]);
         engine.apply_phrases();
-        engine.hotkey_down();
+        engine.begin(Trigger::Hotkey, false);
         let mut held = pause[..4_000].to_vec();
         held.extend_from_slice(&speech);
         feed(&mut engine, &held);
         let started = Instant::now();
-        engine.hotkey_up();
+        engine.let_go(Trigger::Hotkey, true);
         println!("hotkey finish {:?}", started.elapsed());
         let heard: Vec<Event> = received.try_iter().collect();
         println!("{heard:#?}");
@@ -2571,6 +2651,8 @@ mod tests {
                     Event::Error(error) => panic!("round {round}: {error}"),
                     Event::State(_)
                     | Event::Hush
+                    | Event::Hold(_)
+                    | Event::Dictating(_)
                     | Event::Audio(_)
                     | Event::Microphone
                     | Event::Echo => {}

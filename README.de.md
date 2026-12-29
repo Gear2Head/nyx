@@ -64,6 +64,7 @@ Updates: „Güncelleme…“ im Infobereich-Menü. Die automatische Suche nach 
 | Tastenkürzel | Aktion |
 |---|---|
 | `Win+Alt+N` | Zum Sprechen halten |
+| `Ctrl+Win` | Halten und diktieren, der Text landet am Cursor |
 | `Win+Alt+Boşluk` | Befehl tippen |
 | `Win+Alt+I` | Insel |
 | `Win+Alt+X` | Aktionsrad |

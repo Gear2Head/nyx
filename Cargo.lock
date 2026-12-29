@@ -3712,6 +3712,7 @@ dependencies = [
  "image",
  "lantern-game",
  "nyx-apps",
+ "nyx-clip",
  "nyx-voice",
  "serde",
  "serde_json",

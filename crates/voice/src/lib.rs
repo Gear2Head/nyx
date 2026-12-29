@@ -7,6 +7,7 @@ mod endpoint;
 mod engine;
 mod gate;
 pub mod hers;
+mod hold;
 mod hotkey;
 pub mod job;
 pub mod llm;
@@ -24,7 +25,7 @@ mod whisper;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, LazyLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -34,6 +35,7 @@ use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKno
 
 pub use capture::{Echo, cancel_echo, echo};
 pub use endpoint::Complete;
+pub use hold::Hold;
 pub use hotkey::{Hotkey, HotkeyError};
 pub use model::{MODEL_URL, ensure_library, ensure_model};
 pub use names::{NameHint, Names, name_hint};
@@ -48,6 +50,9 @@ pub use whisper::{
     loaded as whisper_loaded,
 };
 
+/// The most of one command or dictation that is heard, in milliseconds.
+pub const LONGEST_MS: u32 = (whisper::MAX_AUDIO / 16) as u32;
+
 /// 2.56 s of 20 ms frames between capture and recognition.
 const RING: usize = 128;
 
@@ -57,6 +62,8 @@ pub enum Trigger {
     Hotkey,
     /// [`Voice::listen`]: like a wake word, the command ends when the speech does.
     Listen,
+    /// [`Voice::hold`]: words to be written, never a command.
+    Dictate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +96,11 @@ pub enum Event {
         audio_ms: u32,
     },
     State(State),
+    /// The user's own Ctrl+Win; nothing is heard for it until [`Voice::hold`].
+    Hold(Hold),
+    /// The listen that [`Voice::hold`] gave this number begins: up to the next one, a dictation's
+    /// states and words are its.
+    Dictating(u32),
     Error(VoiceError),
     /// The microphone hears again after a [`VoiceError::Audio`] or [`VoiceError::MicSilent`].
     Microphone,
@@ -108,6 +120,8 @@ pub enum VoiceError {
     /// Nothing came from the microphone while a command was to be heard; the command is dropped.
     MicSilent,
     Hotkey(HotkeyError),
+    /// Ctrl+Win cannot be watched; everything else still works.
+    Hold(String),
     Download(String),
     Thread(String),
     NoAppData(windows::core::Error),
@@ -139,6 +153,7 @@ impl fmt::Display for VoiceError {
             Self::Audio(error) => write!(f, "mikrofon: {error}"),
             Self::MicSilent => f.write_str("mikrofondan ses gelmiyor"),
             Self::Hotkey(error) => write!(f, "kısayol: {error}"),
+            Self::Hold(error) => write!(f, "yazdırma kısayolu (Ctrl+Win): {error}"),
             Self::Download(error) => write!(f, "model indirilemedi: {error}"),
             Self::Thread(error) => write!(f, "iş parçacığı başlatılamadı: {error}"),
             Self::NoAppData(error) => write!(f, "LocalAppData klasörü bulunamadı: {error}"),
@@ -279,6 +294,15 @@ pub(crate) enum Input {
     Frame([i16; gate::FRAME]),
     HotkeyDown,
     HotkeyUp,
+    /// `turn` counts the presses, so that the end of one never ends another.
+    Dictate {
+        turn: u32,
+    },
+    /// Whether what was said since the [`Input::Dictate`] of `turn` is wanted.
+    DictateEnd {
+        turn: u32,
+        keep: bool,
+    },
     /// How long to wait for speech to begin, and whether it is Kübra's code.
     Listen {
         wait: Duration,
@@ -339,6 +363,10 @@ pub struct Voice {
     input: SyncSender<Input>,
     engine: Option<JoinHandle<()>>,
     hotkey: hotkey::Listener,
+    /// `None` when Ctrl+Win could not be watched, which was told.
+    _hold: Option<hold::Listener>,
+    /// Counts the calls of [`Voice::hold`].
+    turn: AtomicU32,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -348,6 +376,11 @@ impl Voice {
         let (events_tx, events) = mpsc::channel();
         let (input, inputs) = mpsc::sync_channel(RING);
         let hotkey = hotkey::Listener::start(config.hotkey, input.clone(), events_tx.clone())?;
+        let hold = hold::Listener::start(events_tx.clone())
+            .inspect_err(|error| {
+                let _ = events_tx.send(Event::Error(error.clone()));
+            })
+            .ok();
         let engine_input = input.clone();
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = cancelled.clone();
@@ -360,6 +393,8 @@ impl Voice {
                 input,
                 engine: Some(engine),
                 hotkey,
+                _hold: hold,
+                turn: AtomicU32::new(0),
                 cancelled,
             },
             events,
@@ -399,6 +434,31 @@ impl Voice {
         self.input
             .try_send(Input::Listen { wait, code: true })
             .is_ok()
+    }
+
+    /// Hears words to be written until [`Voice::let_go`], as for the held hotkey. Never blocks:
+    /// `None` when the engine is busy transcribing or has stopped, else its number for
+    /// [`Event::Dictating`].
+    pub fn hold(&self) -> Option<u32> {
+        let turn = self.turn.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let taken = self.input.try_send(Input::Dictate { turn });
+        taken.is_ok().then_some(turn)
+    }
+
+    /// Ends [`Voice::hold`], with an utterance if `keep`. Never blocks, and never gets lost.
+    pub fn let_go(&self, keep: bool) {
+        let turn = self.turn.load(Ordering::Relaxed);
+        let end = Input::DictateEnd { turn, keep };
+        if let Err(TrySendError::Full(end)) = self.input.try_send(end) {
+            // Behind the frames that wait, so the last words are heard first.
+            let input = self.input.clone();
+            let _ = thread::Builder::new()
+                .name("nyx-voice-let-go".into())
+                .spawn(move || {
+                    // Fails only once the engine has stopped.
+                    let _ = input.send(end);
+                });
+        }
     }
 
     /// Drops the command being heard or transcribed, if any, without an utterance. Never blocks,
