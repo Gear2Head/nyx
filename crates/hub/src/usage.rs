@@ -357,6 +357,7 @@ pub fn show(window: &AppWindow, note: &str) {
     let broken = BROKEN.with_borrow(Option::is_some);
     let chosen = period(page.get_period());
     let totals = stats.totals_of(chosen, day);
+    page.set_broken(broken);
     page.set_cards(model_of(cards(&totals, !broken)));
     let days = bars(&stats, day, chosen);
     page.set_used(days.iter().any(|bar| bar.share > 0.0));
@@ -364,19 +365,25 @@ pub fn show(window: &AppWindow, note: &str) {
     page.set_bars(model_of(days));
     page.set_shares(model_of(shares(&totals)));
     let last = stats.trend(day, 1).pop().unwrap_or_default();
-    page.set_today(format!("Bugün: {} komut, {} sohbet", last.commands, last.talks).into());
-    page.set_streak(format!("Seri: {streak} gün, en uzunu {longest} gün").into());
-    page.set_heat(model_of(stats.heatmap(day)));
-    page.set_level(format!("Seviye {}", level.level).into());
-    page.set_level_text(
-        format!(
-            "{} / {} deneyim, toplam {}",
-            count(level.into),
-            count(level.needs),
-            count(stats.xp())
-        )
-        .into(),
-    );
+    // Without counts that could be read these tell nothing, not zero.
+    let told = |text: String| SharedString::from(if broken { String::new() } else { text });
+    page.set_today(told(format!(
+        "Bugün: {} komut, {} sohbet",
+        last.commands, last.talks
+    )));
+    page.set_streak(told(format!("Seri: {streak} gün, en uzunu {longest} gün")));
+    page.set_heat(model_of(if broken {
+        Vec::new()
+    } else {
+        stats.heatmap(day)
+    }));
+    page.set_level(told(format!("Seviye {}", level.level)));
+    page.set_level_text(told(format!(
+        "{} / {} deneyim, toplam {}",
+        count(level.into),
+        count(level.needs),
+        count(stats.xp())
+    )));
     page.set_level_share(level.into as f32 / level.needs as f32);
     page.set_full(i32::from(stats.care.full));
     page.set_joy(i32::from(stats.care.joy));
@@ -498,6 +505,14 @@ pub fn cloud_calls() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use slint::{
+        Model, PlatformError,
+        platform::{
+            Platform, WindowAdapter,
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+        },
+    };
+    use std::rc::Rc;
 
     #[test]
     fn counts_are_grouped_by_thousands() {
@@ -566,6 +581,34 @@ mod tests {
         assert!(open(path.clone()).is_err());
         assert!(clear().is_err());
         assert!(path.is_dir() && BROKEN.with_borrow(Option::is_some));
+        BROKEN.set(None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_page_of_an_unreadable_file_shows_no_zeros() {
+        struct Offscreen;
+        impl Platform for Offscreen {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("nyx-usage-broken-{}", std::process::id()));
+        let path = dir.join("usage.json");
+        fs::create_dir_all(&dir).unwrap();
+        let _guard = fresh(&path);
+        *store() = None;
+        fs::write(&path, "{").unwrap();
+        assert!(open(path).is_err());
+        slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+        let window = AppWindow::new().unwrap();
+        show(&window, "");
+        let page = window.global::<Usage>();
+        assert!(page.get_broken());
+        assert_eq!(page.get_note(), UNREADABLE);
+        let told = [page.get_today(), page.get_streak(), page.get_level()];
+        assert!(told.iter().all(|t| t.is_empty()), "{told:?}");
+        assert_eq!(page.get_heat().row_count(), 0);
         BROKEN.set(None);
         fs::remove_dir_all(dir).unwrap();
     }

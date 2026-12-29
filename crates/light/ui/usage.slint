@@ -52,6 +52,8 @@ export global Usage {
     in property <bool> stays;
     in property <bool> girl;
     in property <string> note;
+    // The counts could not be read: nothing drawn from them is shown, so no zero stands for them.
+    in property <bool> broken;
     // 0 feed, 1 play.
     callback care(int);
     callback set-period(int);
@@ -338,15 +340,15 @@ export component UsagePage inherits Page {
             }
         }
     }
-    if root.broad: HorizontalLayout {
+    if root.broad && !Usage.broken: HorizontalLayout {
         spacing: Deck.gap;
         VerticalLayout { width: (root.inner - Deck.gap) * 0.615; alignment: start; Chart { } }
         VerticalLayout { width: (root.inner - Deck.gap) * 0.385; alignment: start; Shares { } }
     }
-    if !root.broad: Chart { }
-    if !root.broad: Shares { }
+    if !root.broad && !Usage.broken: Chart { }
+    if !root.broad && !Usage.broken: Shares { }
     Text { text: "Bu bilgisayarda sayılır, hiçbir yere gönderilmez. Yalnızca sayılar tutulur; cümle ve ses tutulmaz."; color: Deck.quiet; font-size: 12px; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
-    Card {
+    if !Usage.broken: Card {
         title: "Bir yıl";
         aside: Usage.streak;
         Rectangle {
@@ -365,7 +367,7 @@ export component UsagePage inherits Page {
             }
         }
     }
-    Card {
+    if !Usage.broken: Card {
         title: "Maskot: " + Usage.level;
         aside: Usage.level-text;
         VerticalLayout {
