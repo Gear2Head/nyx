@@ -9,7 +9,7 @@
 use nyx_light::ui::{AppWindow, OutRow, Privacy};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
-use crate::{cloud, island, mcp, rain, saves, shell, voice, watch, weather};
+use crate::{chat, cloud, island, mcp, rain, saves, shell, voice, watch, weather};
 
 /// Whether something goes out now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +56,19 @@ const OUT: &[Out] = &[
         hosts: &[],
         switch: ASSISTANT,
         now: cloud_now,
+    },
+    Out {
+        name: "Yazılı sohbet",
+        what: "Komut çubuğundaki sohbete yazdığın ileti ve o sohbette önce konuşulanlar; servise bir de kaydettiğin API anahtarı. Şifreye veya anahtara benzeyen ileti ve onu içeren eski konuşma gitmez.",
+        to: "Sohbette seçtiğin: Google (Agy, Google AI), Anthropic (Claude), OpenAI, OpenRouter, Ollama'nın bulut modelleri veya yazdığın sunucu",
+        when: "Sohbette böyle birini seçip ileti gönderince; listesi için de seçince. Yerel modelle, Ollama'nın yerel modelleriyle ve LM Studio'yla bilgisayarda kalır.",
+        hosts: &[
+            "api.openai.com",
+            "generativelanguage.googleapis.com",
+            "openrouter.ai",
+        ],
+        switch: Switch::None,
+        now: chat_now,
     },
     Out {
         name: "Bulut hesabı denetimi",
@@ -224,6 +237,15 @@ fn cloud_now() -> (State, String) {
             (State::On, format!("{name}: {}", cloud::status(slot)))
         },
     )
+}
+
+fn chat_now() -> (State, String) {
+    let (name, leaves) = chat::picked_now();
+    if leaves {
+        (State::Asked, format!("Seçili: {name}."))
+    } else {
+        (State::Off, format!("Seçili: {name}; bilgisayarda kalır."))
+    }
 }
 
 fn account_now() -> (State, String) {
@@ -397,6 +419,7 @@ mod tests {
     ];
     const WITH_WAYS: &[&str] = &[
         "hub/src/calc.rs",
+        "hub/src/chat.rs",
         "hub/src/island/lyrics.rs",
         "hub/src/send.rs",
         "hub/src/update.rs",
@@ -434,6 +457,7 @@ mod tests {
     /// The only files that open a connection themselves, all of them to this computer.
     const WITH_LOCAL: &[&str] = &[
         "bridge/src/wire.rs",
+        "chat/src/local.rs",
         "game/src/cs2.rs",
         "nyxfall/src/server.rs",
         "tts/src/server.rs",

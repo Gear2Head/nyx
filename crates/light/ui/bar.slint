@@ -1,19 +1,11 @@
 import { Theme, Body, Note } from "theme.slint";
+import { Glyph, Chip, IconTap } from "tap.slint";
+import { ChatPane, ChatLine } from "chat.slint";
+
+export { Glyph }
 
 // What the bar says about the sentence at hand; each has a shape of its own.
 export enum BarMark { idle, listening, working, asking, done, failed }
-
-export component Glyph inherits Path {
-    in property <color> ink: Theme.text;
-    viewbox-width: 20;
-    viewbox-height: 20;
-    width: 20px;
-    height: 20px;
-    stroke: self.ink;
-    stroke-width: 1.5px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-}
 
 component Mark {
     in property <BarMark> mark;
@@ -57,72 +49,6 @@ component Mark {
     }
 }
 
-// Something to press, reached by Tab.
-component Tap {
-    in property <string> label;
-    in property <length> corner: 8px;
-    in property <bool> on;
-    in property <bool> outlined;
-    callback clicked();
-    height: 32px;
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-action-default => { root.clicked(); }
-    Rectangle {
-        border-radius: root.corner;
-        border-width: root.outlined && !root.on ? 1px : 0px;
-        border-color: Theme.edge;
-        background: root.on ? Theme.text : touch.pressed ? Theme.line : touch.has-hover ? Theme.hover : transparent;
-        animate background { duration: Theme.calm ? 0ms : 120ms; easing: ease-out; }
-    }
-    Rectangle {
-        x: -3px;
-        y: -3px;
-        width: root.width + 6px;
-        height: root.height + 6px;
-        border-radius: root.corner + 3px;
-        border-width: keys.has-focus ? 2px : 0px;
-        border-color: Theme.text;
-    }
-    @children
-    keys := FocusScope {
-        focus-on-click: false;
-        key-pressed(event) => {
-            if (event.text == Key.Return || event.text == " ") {
-                root.clicked();
-                return accept;
-            }
-            reject
-        }
-    }
-    touch := TouchArea { clicked => { root.clicked(); } }
-}
-
-component Chip inherits Tap {
-    in property <string> text;
-    width: words.preferred-width + 24px;
-    words := Text {
-        x: 12px;
-        height: 100%;
-        vertical-alignment: center;
-        text: root.text;
-        font-size: 13px;
-        color: root.on ? Theme.window : Theme.text;
-    }
-}
-
-component IconTap inherits Tap {
-    in property <string> glyph;
-    in property <bool> solid;
-    width: 32px;
-    Glyph {
-        x: 6px;
-        y: 6px;
-        commands: root.glyph;
-        fill: root.solid ? Theme.text : transparent;
-    }
-}
-
 // The command bar: type or say anything Nyx can do, see how it goes in one line, stop it. The field
 // stands at the bottom and what there is to read grows above it, so the field never moves.
 export component BarWindow inherits Window {
@@ -144,8 +70,39 @@ export component BarWindow inherits Window {
     out property <string> typed: field.text;
     // The cursor in it, in bytes.
     out property <int> cursor: field.cursor-position-byte-offset;
+    // The conversation stands above the field, which writes to it and runs no command.
+    in property <bool> chat;
+    in property <bool> chat-busy;
+    in property <[ChatLine]> chat-lines;
+    in property <string> chat-note;
+    in property <bool> chat-alert;
+    in property <string> chat-title;
+    in property <bool> chat-picking;
+    in property <[string]> chat-sources;
+    in property <int> chat-source;
+    in property <[string]> chat-models;
+    in property <string> chat-model;
+    in property <bool> chat-many;
+    in property <bool> chat-takes-key;
+    in property <bool> chat-has-key;
+    in property <bool> chat-own-address;
+    in property <string> chat-address;
+    // Opens the chat, or goes back to commands.
+    callback talk(bool);
+    callback chat-copy(int);
+    callback chat-fresh();
+    callback chat-pick(bool);
+    callback chat-set-source(int);
+    callback chat-set-model(string);
+    callback chat-filter(string);
+    callback chat-set-key(string);
+    callback chat-set-address(string);
+    public function chat-end() {
+        pane.to-end();
+    }
+    out property <length> chat-scrolled: pane.scrolled;
     // The height the bar needs; Rust sets it together with the place, as it grows upwards.
-    out property <length> wanted: row.height + (root.line != "" ? answer.height : 44px);
+    out property <length> wanted: row.height + (root.chat ? 420px : root.line != "" ? answer.height : 44px);
     // What Nyx still lacks to work, instead of the examples.
     in property <string> lacks;
     callback submit(string, bool);
@@ -174,7 +131,7 @@ export component BarWindow inherits Window {
     // With the cursor at the end, which no sentence is long enough to pass.
     public function write(sentence: string) {
         field.text = sentence;
-        field.set-selection-offsets(9999, 9999);
+        field.set-selection-offsets(99999, 99999);
     }
     // The same with the cursor left where it is.
     public function put(sentence: string, at: int) {
@@ -182,7 +139,7 @@ export component BarWindow inherits Window {
         field.set-selection-offsets(at, at);
     }
     function escape() {
-        if (root.dictating) { root.dictate(false); } else if (root.busy) { root.stop(); } else { root.dismiss(); }
+        if (root.chat && (root.chat-busy || root.chat-picking)) { root.stop(); } else if (root.dictating) { root.dictate(false); } else if (root.busy && !root.chat) { root.stop(); } else { root.dismiss(); }
     }
     changed wanted => { root.resized(); }
     changed line => { scroll.content-y = 0px; }
@@ -196,7 +153,7 @@ export component BarWindow inherits Window {
     max-width: 560px;
     preferred-width: 560px;
     min-height: 100px;
-    max-height: 260px;
+    max-height: 480px;
     preferred-height: 100px;
     background: Theme.pane;
     default-font-family: "Segoe UI Variable";
@@ -211,14 +168,48 @@ export component BarWindow inherits Window {
                 return accept;
             }
             // Alt Gr is Ctrl+Alt and writes a letter.
-            if (event.modifiers.control && !event.modifiers.alt && (event.text == "d" || event.text == "D")) {
+            if (event.modifiers.control && !event.modifiers.alt && (event.text == "d" || event.text == "D") && !root.chat) {
                 if (!event.repeat) { root.dictate(!root.dictating); field.focus(); }
+                return accept;
+            }
+            if (event.modifiers.control && !event.modifiers.alt && (event.text == "s" || event.text == "S")) {
+                if (!event.repeat) { root.talk(!root.chat); field.focus(); }
                 return accept;
             }
             reject
         }
 
-        if root.line == "": tips := Rectangle {
+        pane := ChatPane {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: 420px;
+            visible: root.chat;
+            lines: root.chat-lines;
+            note: root.chat-note;
+            alert: root.chat-alert;
+            title: root.chat-title;
+            picking: root.chat && root.chat-picking;
+            sources: root.chat-sources;
+            source: root.chat-source;
+            models: root.chat-models;
+            model: root.chat-model;
+            many: root.chat-many;
+            takes-key: root.chat-takes-key;
+            has-key: root.chat-has-key;
+            own-address: root.chat-own-address;
+            address: root.chat-address;
+            copy(at) => { root.chat-copy(at); }
+            fresh => { root.chat-fresh(); field.focus(); }
+            pick(open) => { root.chat-pick(open); if (!open) { field.focus(); } }
+            set-source(at) => { root.chat-set-source(at); }
+            set-model(name) => { root.chat-set-model(name); }
+            filter(text) => { root.chat-filter(text); }
+            set-key(key) => { root.chat-set-key(key); }
+            set-address(address) => { root.chat-set-address(address); }
+        }
+
+        if root.line == "" && !root.chat: tips := Rectangle {
             y: root.height - row.height - 44px;
             height: 44px;
             if field.text == "" && !root.screen && !root.dictating && root.lacks == "": HorizontalLayout {
@@ -258,7 +249,7 @@ export component BarWindow inherits Window {
             property <length> slide: root.line != "" ? 0px : 4px;
             y: root.height - row.height - self.height + self.slide;
             height: self.shown + about.height + next.height + 28px;
-            visible: root.line != "";
+            visible: root.line != "" && !root.chat;
             opacity: root.line != "" ? 1 : 0;
             animate opacity, slide { duration: Theme.calm ? 0ms : 150ms; easing: ease-out; }
             about := Rectangle {
@@ -333,7 +324,7 @@ export component BarWindow inherits Window {
                 height: 1px;
                 background: Theme.line;
             }
-            if root.share >= 0: Rectangle {
+            if root.share >= 0 && !root.chat: Rectangle {
                 x: 0;
                 y: 0;
                 width: parent.width * clamp(root.share, 0, 1);
@@ -344,7 +335,7 @@ export component BarWindow inherits Window {
             Mark {
                 x: 16px;
                 y: 18px;
-                mark: root.mark;
+                mark: !root.chat ? root.mark : root.chat-busy ? BarMark.working : BarMark.idle;
             }
             box := Rectangle {
                 x: 48px;
@@ -353,7 +344,7 @@ export component BarWindow inherits Window {
                 height: 40px;
                 clip: true;
                 accessible-role: text-input;
-                accessible-label: root.dictating ? "İmlece yazılacak metin" : root.screen ? "Ekranda yapılacak iş" : "Nyx'e komut";
+                accessible-label: root.chat ? "Sohbete yaz" : root.dictating ? "İmlece yazılacak metin" : root.screen ? "Ekranda yapılacak iş" : "Nyx'e komut";
                 accessible-value: field.text;
                 accessible-placeholder-text: hint.text;
                 hint := Text {
@@ -361,7 +352,7 @@ export component BarWindow inherits Window {
                     width: parent.width - 3px;
                     height: 100%;
                     vertical-alignment: center;
-                    text: root.dictating ? "Söylediğin buraya gelir" : root.mark == BarMark.asking ? "Yanıtını yaz" : root.screen ? "Ekranda ne yapayım?" : "Ne yapayım?";
+                    text: root.chat ? "Bir şey sor" : root.dictating ? "Söylediğin buraya gelir" : root.mark == BarMark.asking ? "Yanıtını yaz" : root.screen ? "Ekranda ne yapayım?" : "Ne yapayım?";
                     color: Theme.quiet;
                     font-size: 16px;
                     overflow: elide;
@@ -389,13 +380,17 @@ export component BarWindow inherits Window {
                         }
                     }
                     edited => {
-                        if (self.text.character-count > (root.dictating ? 1000 : 300)) { self.text = root.cut(self.text); }
+                        if (self.text.character-count > (root.chat ? 4000 : root.dictating ? 1000 : 300)) { self.text = root.cut(self.text); }
                         if (self.text == "") { self.x = 0; }
                     }
                     key-pressed(event) => {
                         if (event.text == Key.Return) {
                             // A held key is one Enter.
                             if (!event.repeat) { root.submit(self.text, root.screen || event.modifiers.control); }
+                            return accept;
+                        }
+                        if (root.chat && (event.text == Key.PageUp || event.text == Key.PageDown)) {
+                            pane.page(event.text == Key.PageUp ? -1 : 1);
                             return accept;
                         }
                         if (event.text == Key.PageUp || event.text == Key.PageDown) {
@@ -417,7 +412,7 @@ export component BarWindow inherits Window {
                 width: self.preferred-width;
                 height: 32px;
                 spacing: 6px;
-                if !root.screen: Chip {
+                if !root.screen && !root.chat: Chip {
                     outlined: true;
                     accessible-role: switch;
                     accessible-checkable: true;
@@ -427,7 +422,7 @@ export component BarWindow inherits Window {
                     label: "İmlece yaz";
                     clicked => { root.dictate(!root.dictating); field.focus(); }
                 }
-                if !root.dictating: Chip {
+                if !root.dictating && !root.chat: Chip {
                     outlined: true;
                     accessible-role: switch;
                     accessible-checkable: true;
@@ -437,18 +432,29 @@ export component BarWindow inherits Window {
                     label: "Ekranda yap";
                     clicked => { root.screen = !root.screen; field.focus(); }
                 }
-                IconTap {
+                if root.chat: Chip {
+                    outlined: true;
+                    text: "Komuta dön";
+                    label: "Komut çubuğuna dön";
+                    clicked => { root.talk(false); field.focus(); }
+                }
+                if !root.chat && !root.dictating: IconTap {
+                    label: "Sohbet";
+                    glyph: "M4 4 L16 4 A1.5 1.5 0 0 1 17.5 5.5 L17.5 12.5 A1.5 1.5 0 0 1 16 14 L9.5 14 L6 17 L6 14 L4 14 A1.5 1.5 0 0 1 2.5 12.5 L2.5 5.5 A1.5 1.5 0 0 1 4 4 Z M6.5 7.6 L13.5 7.6 M6.5 10.5 L11 10.5";
+                    clicked => { root.talk(true); field.focus(); }
+                }
+                if !root.chat: IconTap {
                     label: root.mark == BarMark.listening ? "Dinlemeyi bırak" : "Konuş";
                     glyph: "M10 3 A2.5 2.5 0 0 1 12.5 5.5 L12.5 9.5 A2.5 2.5 0 0 1 7.5 9.5 L7.5 5.5 A2.5 2.5 0 0 1 10 3 Z M4.8 9.5 A5.2 5.2 0 0 0 15.2 9.5 M10 14.7 L10 17.2";
                     clicked => { root.mic(); }
                 }
-                if root.busy: IconTap {
+                if root.chat ? root.chat-busy : root.busy: IconTap {
                     label: "Durdur";
                     solid: true;
                     glyph: "M6 6 L14 6 L14 14 L6 14 Z";
                     clicked => { root.stop(); }
                 }
-                if !root.busy: IconTap {
+                if !(root.chat ? root.chat-busy : root.busy): IconTap {
                     label: "Kapat";
                     glyph: "M5.5 5.5 L14.5 14.5 M14.5 5.5 L5.5 14.5";
                     clicked => { root.dismiss(); }
