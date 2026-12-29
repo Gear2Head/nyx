@@ -578,7 +578,7 @@ mod tests {
             let width = motion.shape().width;
             let now = width - last;
             assert!((now - speed).abs() < before * 0.45, "{speed} then {now}");
-            assert!(width >= NOTCH.width && width < PANEL.width, "{width}");
+            assert!((NOTCH.width..PANEL.width).contains(&width), "{width}");
             (last, speed) = (width, now);
         }
         assert!(time <= Duration::from_millis(340), "took {time:?}");
