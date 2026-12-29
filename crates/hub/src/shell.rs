@@ -333,6 +333,8 @@ fn bind(window: &AppWindow) {
     hub.on_preview_speak(speech::preview);
     // Both report back through voice_changed, which shows the page again.
     hub.on_set_cloud(voice::set_cloud);
+    hub.on_set_cloud_first(voice::set_cloud_first);
+    hub.on_set_talk_stay(voice::set_talk_stay);
     hub.on_sign_in(|index| cloud::sign_in(cloud::Provider::from_index(index)));
     hub.set_city(weather::city().into());
     show_folders(&hub, "");
@@ -803,6 +805,8 @@ fn show_voice(hub: &Hub) {
         cloud::refresh();
     }
     hub.set_cloud(voice::cloud_index());
+    hub.set_cloud_first(voice::cloud_first());
+    hub.set_talk_stay(crate::talk::stay_index());
     hub.set_agy_status(cloud::status(0).into());
     hub.set_claude_status(cloud::status(1).into());
     hub.set_spotify_id(spotify::client_id().into());

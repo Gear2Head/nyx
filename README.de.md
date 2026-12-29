@@ -36,7 +36,7 @@ Die Befehle sind Türkisch; englische Namen und Wörter darin werden auch versta
 
 <p align="center"><img src=".github/assets/akis.svg" alt="Weg eines Sprachbefehls" width="100%"></p>
 
-Zuerst feste Regeln, dann das lokale Modell, zuletzt die Cloud, falls aktiviert. Ein Modell kann nur erlaubte Befehle ausführen.
+Zuerst feste Regeln, dann das lokale Modell, zuletzt die Cloud, falls aktiviert. „Önce buluta sor“ in den Einstellungen fragt die Cloud vor dem lokalen Modell; private Sätze bleiben auf dem PC. Ein Modell kann nur erlaubte Befehle ausführen.
 
 ## Datenschutz und Sicherheit
 
