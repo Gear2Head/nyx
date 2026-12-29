@@ -9,7 +9,7 @@ use std::{
 
 use slint::{Timer, TimerMode};
 
-use crate::{island, timer, voice, watch};
+use crate::{breaks, island, timer, voice, watch};
 
 const WORK: Duration = Duration::from_secs(25 * 60);
 const REST: Duration = Duration::from_secs(5 * 60);
@@ -57,6 +57,7 @@ fn wish(text: &str) -> Option<Wish> {
         .split_whitespace()
         .filter(|word| !["hey", "nyx", "lutfen"].contains(word))
         .collect();
+    let named = matches!(words.get(1), Some(word) if word.starts_with("sayac"));
     let words = match words[..] {
         [
             "odak" | "pomodoro",
@@ -67,8 +68,11 @@ fn wish(text: &str) -> Option<Wish> {
         _ => return None,
     };
     match words {
-        ["baslat" | "kur" | "ac"] => Some(Wish::Start),
-        ["durdur" | "bitir" | "kapat"] | ["iptal", "et"] => Some(Wish::Stop),
+        ["baslat"] => Some(Wish::Start),
+        ["durdur" | "bitir"] | ["iptal", "et"] => Some(Wish::Stop),
+        // Without "sayacı" these are for a program of that name.
+        ["kur" | "ac"] if named => Some(Wish::Start),
+        ["kapat"] if named => Some(Wish::Stop),
         ["ne", "kadar", "kaldi"] | ["kac", "dakika", "kaldi"] => Some(Wish::Left),
         _ => None,
     }
@@ -88,6 +92,8 @@ pub(crate) fn heard(text: &str) -> Option<Result<String, String>> {
             timer::spoken(left)
         )),
         (Wish::Start, None) => {
+            // The end of the last round may still wait to be told.
+            stop();
             begin(Part::Work);
             Ok("25 dakikalık odak başladı.".to_owned())
         }
@@ -96,7 +102,11 @@ pub(crate) fn heard(text: &str) -> Option<Result<String, String>> {
             Ok("Odak sayacını durdurdum.".to_owned())
         }
         (Wish::Left, Some((name, left))) => Ok(format!("{name}: {} kaldı.", timer::spoken(left))),
-        (Wish::Stop | Wish::Left, None) => none(),
+        (Wish::Stop, None) => {
+            stop();
+            none()
+        }
+        (Wish::Left, None) => none(),
     })
 }
 
@@ -128,6 +138,9 @@ fn turn() {
         return;
     };
     let (next, line) = after(part, ends.elapsed());
+    if part == Part::Rest {
+        breaks::rested();
+    }
     if let Some(next) = next {
         begin(next);
     }
@@ -138,7 +151,9 @@ fn turn() {
 /// Tells the turn once Nyx is free: the user asked to be told, so it waits only for a sentence or
 /// a full screen.
 fn tell() {
-    if voice::occupied() || island::covered_now() {
+    // The island only knows of its own monitor.
+    let films = lantern_game::foreground::current().is_some_and(|w| w.covers_monitor);
+    if voice::occupied() || island::covered_now() || films {
         return TELL.with(|t| t.start(TimerMode::SingleShot, AGAIN, tell));
     }
     watch::show_silently(LINE.with_borrow(|line| *line));
@@ -161,6 +176,8 @@ mod tests {
             ("odak", None),
             ("odak sayacını başlatma", None),
             ("odak müziği aç", None),
+            ("pomodoro aç", None),
+            ("odak sayacını kapat", Some(Wish::Stop)),
             ("odak sayacını başlat ve ışığı kapat", None),
         ] {
             assert_eq!(wish(text), wanted, "{text}");

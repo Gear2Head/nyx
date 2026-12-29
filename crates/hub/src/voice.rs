@@ -8681,6 +8681,7 @@ pub(crate) mod tests {
         "bana göster: kaydet düğmesi nerede?",
         "4321 numaralı süreci durdur",
         "hangi portlar kullanımda",
+        "odak sayacını başlat",
     ];
 
     #[cfg(feature = "fake-light")]

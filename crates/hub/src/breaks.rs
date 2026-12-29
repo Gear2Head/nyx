@@ -172,6 +172,15 @@ pub fn stop() {
     STATE.set(None);
 }
 
+/// A break was taken, so the time starts over.
+pub(crate) fn rested() {
+    STATE.with_borrow_mut(|s| {
+        if let Some(s) = s {
+            s.clock = Clock::default();
+        }
+    });
+}
+
 pub fn chosen() -> Breaks {
     STATE.with_borrow(|s| s.as_ref().map(|s| s.breaks).unwrap_or_default())
 }
