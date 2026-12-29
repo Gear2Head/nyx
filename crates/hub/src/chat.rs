@@ -67,6 +67,10 @@ const NO_LOCAL: &str =
     "Yerel sohbet modeli kurulu değil; Asistan sayfasından indir ya da başka birini seç.";
 const NO_ACCOUNT: &str = "Bu hesaba giriş yapılmamış; Asistan sayfasından giriş yap.";
 const CHECKING: &str = "Hesaba bakıyorum; birazdan yeniden dene.";
+const PRIVATE: &str = "Bu özel görünüyor ve yerel sohbet modeli kurulu değil; buluta göndermedim. \
+Göndermek istersen sohbette o hesabı kendin seç.";
+/// Said while Nyx's own model answers though the cloud was to be asked first.
+const HOME: &str = "Bu özel görünüyor; buluta göndermedim, yerel model yanıtlıyor.";
 const NO_REPLY: &str = "Yanıt gelmedi.";
 const UNREACHED: &str = "Servise ulaşılamadı ya da bağlantı koptu.";
 const STOPPED: &str = "Durduruldu.";
@@ -90,6 +94,8 @@ type Keys = BTreeMap<String, String>;
 #[serde(default)]
 struct Kept {
     source: Source,
+    /// The user picked it; else the cloud that is asked first may stand in for Nyx's own model.
+    picked: bool,
     models: BTreeMap<Source, String>,
     /// The address of [`Source::Custom`].
     address: String,
@@ -100,6 +106,8 @@ struct Running {
     user: String,
     answer: String,
     private: bool,
+    /// Nyx's own model gets it if the cloud, which the user did not pick for the chat, fails.
+    again: bool,
     stop: Arc<AtomicBool>,
 }
 
@@ -122,6 +130,8 @@ struct State {
     /// Every word of the secret messages that may be the secret itself.
     values: Vec<String>,
     note: Option<String>,
+    /// Nyx's own model loads for the answer under way.
+    waking: bool,
     picking: bool,
     models: Vec<String>,
     filter: String,
@@ -347,7 +357,13 @@ pub fn send(typed: &str) -> Result<(), Refused> {
     if with(|s| s.running.is_some()) {
         return refuse(BUSY, false);
     }
-    let (source, model) = picked();
+    let (mut source, mut model) = picked();
+    let stands_in = with(|s| s.kept.source != source);
+    // The account that would be asked first is not there now: Nyx's own model answers, and says so.
+    let mut told = (first().is_some() && !stands_in)
+        .then(voice::no_cloud)
+        .flatten()
+        .map(|why| format!("{why}; yerel model yanıtlıyor."));
     if let Err(why) = ready(source, &model) {
         with(|s| s.picking = true);
         look();
@@ -362,6 +378,12 @@ pub fn send(typed: &str) -> Result<(), Refused> {
             .is_some_and(|held| Gate::completes(held, text))
     });
     let secret = halves || Gate::holds(text, turns.last()) || Gate::repeats(text, &values);
+    // The user picked no cloud for this chat, so what is private goes to Nyx's own model.
+    let home = stands_in && (secret || talk::private(text) || nyx_talk::secret(text));
+    if home && ready(Source::Local, "").is_ok() {
+        (source, model) = (Source::Local, String::new());
+        told = Some(HOME.to_owned());
+    }
     let leaves = source.leaves(&model);
     // Remembered whoever takes it: a cloud picked later must not get it either.
     if secret {
@@ -376,8 +398,33 @@ pub fn send(typed: &str) -> Result<(), Refused> {
         });
         return refuse(SECRET, false);
     }
-    let private = secret || !leaves && open.len() < turns.len();
+    if leaves && home {
+        return refuse(PRIVATE, false);
+    }
+    let private = secret || home || !leaves && open.len() < turns.len();
     let turns = if leaves { open } else { turns };
+    let again = leaves && stands_in;
+    ask_source(source, model, text, turns, private, again).map_err(|why| {
+        tell(&why);
+        Refused { wipe: false }
+    })?;
+    if told.is_some() {
+        with(|s| s.note = told);
+        push();
+    }
+    Ok(())
+}
+
+/// Has `source` answer `text` after `turns`; see [`Running`] for the rest.
+fn ask_source(
+    source: Source,
+    model: String,
+    text: &str,
+    turns: Vec<Turn>,
+    private: bool,
+    again: bool,
+) -> Result<(), String> {
+    let leaves = source.leaves(&model);
     let address = address(source);
     let job = Job {
         source,
@@ -397,26 +444,40 @@ pub fn send(typed: &str) -> Result<(), Refused> {
         user: text.to_owned(),
         answer: String::new(),
         private,
+        again,
         stop: job.stop.clone(),
     };
     with(|s| {
         s.held = None;
         s.note = None;
+        s.waking = false;
         s.picking = false;
         s.running = Some(running);
     });
     if let Err(why) = begin(job) {
         with(|s| s.running = None);
-        return refuse(&why, false);
+        return Err(why);
     }
     crate::usage::model(leaves);
     push();
     Ok(())
 }
 
+/// The account that is asked first while the user picked nobody for the chat, whether or not it can
+/// answer now.
+fn first() -> Option<Source> {
+    let free = with(|s| !s.kept.picked && s.kept.source == Source::Local);
+    match voice::first_cloud().filter(|_| free)? {
+        cloud::Provider::Agy => Some(Source::Agy),
+        cloud::Provider::Claude => Some(Source::Claude),
+        cloud::Provider::Off => None,
+    }
+}
+
 fn picked() -> (Source, String) {
+    let first = first().filter(|_| voice::no_cloud().is_none());
     with(|s| {
-        let source = s.kept.source;
+        let source = first.unwrap_or(s.kept.source);
         let model = s.kept.models.get(&source).cloned().unwrap_or_default();
         (source, model)
     })
@@ -424,6 +485,10 @@ fn picked() -> (Source, String) {
 
 /// The name of who would answer, and whether what is written would leave the computer.
 pub fn picked_now() -> (&'static str, bool) {
+    // One that is only not there now gets what is written once it is.
+    if let Some(source) = first() {
+        return (source.name(), true);
+    }
     let (source, model) = picked();
     (source.name(), source.leaves(&model))
 }
@@ -650,13 +715,39 @@ fn grown(ticket: u64, text: &str) {
     let ours = with(|s| match &mut s.running {
         Some(running) if s.ticket == ticket => {
             running.answer.push_str(text);
-            true
+            Some(std::mem::take(&mut s.waking))
         }
-        _ => false,
+        _ => None,
     });
-    if ours {
-        push_lines(false);
+    match ours {
+        Some(true) => push(),
+        Some(false) => push_lines(false),
+        None => {}
     }
+}
+
+/// Nyx's own model has to load before it answers.
+pub(crate) fn waking() {
+    if with(|s| std::mem::replace(&mut s.waking, s.running.is_some()) != s.waking) {
+        push();
+    }
+}
+
+/// Has Nyx's own model answer what the cloud, which the user did not pick, gave no word to.
+fn answer_here(running: &Running) -> bool {
+    if ready(Source::Local, "").is_err() {
+        return false;
+    }
+    let (turns, private) = with(|s| (s.turns.clone(), s.private.clone()));
+    let values = with(|s| s.values.clone());
+    let open = Gate::open(&turns, &private, &values).len();
+    let private = running.private || open < turns.len();
+    let model = String::new();
+    let asked = ask_source(Source::Local, model, &running.user, turns, private, false);
+    if asked.is_ok() {
+        tell("Buluttan yanıt alamadım; yerel model yanıtlıyor.");
+    }
+    asked.is_ok()
 }
 
 /// Answer `ticket` is over.
@@ -665,6 +756,10 @@ fn ended(ticket: u64, end: Result<End, String>) {
         return;
     };
     let answer = nyx_chat::shown(&running.answer).trim().to_owned();
+    let failed = matches!(end, Ok(End::Done) | Err(_)) && answer.is_empty();
+    if failed && running.again && answer_here(&running) {
+        return;
+    }
     let (told, note) = match end {
         Ok(End::Done) if answer.is_empty() => ("", Some(NO_REPLY.to_owned())),
         Ok(End::Done) => ("", None),
@@ -672,7 +767,10 @@ fn ended(ticket: u64, end: Result<End, String>) {
         Ok(End::Stopped) => (STOPPED, None),
         Err(why) => ("Yarıda kaldı.", Some(why)),
     };
-    with(|s| s.note = note);
+    with(|s| {
+        s.note = note;
+        s.waking = false;
+    });
     if answer.is_empty() {
         // Nothing came of it, so it can be sent again.
         bar::chat_back(&running.user);
@@ -859,6 +957,7 @@ fn set_source(index: i32) {
     stop();
     with(|s| {
         s.kept.source = *source;
+        s.kept.picked = true;
         s.note = None;
     });
     save();
@@ -988,7 +1087,7 @@ pub fn push() {
     } else {
         source.name().to_owned()
     };
-    let (note, models, typed, picking, looking) = with(|s| {
+    let (note, waking, models, typed, picking, looking) = with(|s| {
         let fits = |name: &&String| name.to_lowercase().contains(&s.filter);
         let models: Vec<SharedString> = s
             .models
@@ -999,6 +1098,7 @@ pub fn push() {
             .collect();
         (
             s.note.clone(),
+            s.waking,
             models,
             s.kept.address.clone(),
             s.picking,
@@ -1006,8 +1106,14 @@ pub fn push() {
         )
     });
     window.set_chat_alert(note.is_some());
+    let note = note.map(|note| match waking {
+        true => format!("{note} {}", voice::WAKING),
+        false => note,
+    });
     let note = note.unwrap_or_else(|| {
-        if looking && picking {
+        if waking {
+            voice::WAKING.into()
+        } else if looking && picking {
             "Modellere bakıyorum…".into()
         } else {
             goes(source, &model)
@@ -1196,6 +1302,96 @@ pub(crate) mod tests {
             user: user.into(),
             answer: answer.into(),
         }
+    }
+
+    /// A chat for which the user picked nobody, with the cloud asked first and Nyx's own model faked.
+    fn first_the_cloud() {
+        voice::tests::reset();
+        voice::tests::first_the_cloud();
+        with(|s| *s = State::default());
+        talk::tests::fake(|_, on_text| {
+            on_text("Buradan.");
+            Ok(nyx_voice::llm::End::Done)
+        });
+    }
+
+    fn last_turn() -> (String, bool) {
+        with(|s| {
+            (
+                s.turns.last().unwrap().answer.clone(),
+                s.private[s.turns.len() - 1],
+            )
+        })
+    }
+
+    #[test]
+    fn asked_first_the_cloud_answers_the_chat_until_somebody_is_picked() {
+        first_the_cloud();
+        assert_eq!(picked_now(), ("Claude", true));
+        assert!(send("Kara delik nedir?").is_ok());
+        assert_eq!(sent(), 1);
+        answered("Bir yıldız kalıntısı.");
+        assert_eq!(last_turn(), ("Bir yıldız kalıntısı.".to_owned(), false));
+        // The user's own choice stands, also when it is Nyx's own model.
+        set_source(0);
+        assert_eq!(picked().0, Source::Local);
+        assert!(!picked_now().1);
+        assert!(send("Kara delik nedir?").is_ok());
+        talk::tests::run_jobs();
+        assert_eq!((sent(), last_turn().0.as_str()), (0, "Buradan."));
+        // A file from before the setting still loads.
+        let old: Kept = serde_json::from_str(r#"{"source":"claude"}"#).unwrap();
+        assert!(old.source == Source::Claude && !old.picked);
+        voice::tests::reset();
+    }
+
+    #[test]
+    fn what_is_private_in_the_chat_stays_unless_a_cloud_was_picked_for_it() {
+        for text in [
+            "Annem hasta, ne yapmalıyım?",
+            "Bugün çok yoruldum.",
+            "Şifrem kedi1234, sence güçlü mü?",
+        ] {
+            first_the_cloud();
+            assert!(send(text).is_ok(), "{text}");
+            assert_eq!((sent(), note().as_str()), (0, HOME), "{text}");
+            talk::tests::run_jobs();
+            assert_eq!(last_turn(), ("Buradan.".to_owned(), true), "{text}");
+            // Nor does it go along later.
+            assert!(send("Kara delik nedir?").is_ok());
+            assert_eq!(answered("Bir yıldız.").1, [], "{text}");
+        }
+        voice::tests::reset();
+    }
+
+    #[test]
+    fn a_cloud_that_gives_the_chat_no_word_is_told_and_the_model_here_answers() {
+        for end in [Err("hata".to_owned()), Ok(End::Done)] {
+            first_the_cloud();
+            assert!(send("Kara delik nedir?").is_ok());
+            let job = JOBS.with_borrow_mut(Vec::pop).unwrap();
+            Pieces::new(&job).end(end);
+            assert!(note().starts_with("Buluttan yanıt alamadım"));
+            waking();
+            assert!(with(|s| s.waking), "the model opens");
+            talk::tests::run_jobs();
+            assert_eq!(last_turn(), ("Buradan.".to_owned(), false));
+            assert!(sent() == 0 && !busy() && !with(|s| s.waking));
+        }
+        // What was written of an answer stands, and a stopped one stays stopped.
+        first_the_cloud();
+        assert!(send("Kara delik nedir?").is_ok());
+        stop();
+        assert!(!busy());
+        JOBS.take();
+        first_the_cloud();
+        voice::tests::GONE.set(true);
+        assert!(send("Kara delik nedir?").is_ok());
+        assert!(note().starts_with("İnternet yok"));
+        voice::tests::GONE.set(false);
+        talk::tests::run_jobs();
+        assert_eq!((sent(), last_turn().0.as_str()), (0, "Buradan."));
+        voice::tests::reset();
     }
 
     #[test]

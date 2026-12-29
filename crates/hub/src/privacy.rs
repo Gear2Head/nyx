@@ -52,7 +52,7 @@ const OUT: &[Out] = &[
         name: "Bulut yardımı",
         what: "Söylediğin veya yazdığın cümle, son konuşma, komutların ve araçların adları; hafıza açıksa ilgili birkaç kayıt. Çok adımlı görevde ayrıca bakılan sistem durumu, çalan şarkı, bulunan dosya yolları ve onay verirsen araç yanıtları. Kübra'ya söylediğin de gider. Ses gitmez; şifreye veya anahtara benzeyen cümle ve kayıt da gitmez.",
         to: "Seçtiğin araçla Google (Agy) veya Anthropic (Claude)",
-        when: "Açıkken, bilgisayardaki modelin yetmediği cümlelerde. Birkaç işi birden isteyen cümle ve bilgisayarınla ilgili soru doğrudan gider; sohbet kapalıysa veya modeli yoksa öteki sorular da. Agy seçiliyken karşılama sohbetinde de.",
+        when: "Açıkken, bilgisayardaki modelin yetmediği cümlelerde. Birkaç işi birden isteyen cümle ve bilgisayarınla ilgili soru doğrudan gider; sohbet kapalıysa veya modeli yoksa öteki sorular da. “Önce buluta sor” açıksa kendi hayatını anlatmayan her soru ve söz bilgisayardaki modele sorulmadan gider. Agy seçiliyken karşılama sohbetinde de.",
         hosts: &[],
         switch: ASSISTANT,
         now: cloud_now,
@@ -61,7 +61,7 @@ const OUT: &[Out] = &[
         name: "Yazılı sohbet",
         what: "Komut çubuğundaki sohbete yazdığın ileti ve o sohbette önce konuşulanlar; servise bir de kaydettiğin API anahtarı. Şifreye veya anahtara benzeyen ileti ve onu içeren eski konuşma gitmez.",
         to: "Sohbette seçtiğin: Google (Agy, Google AI), Anthropic (Claude), OpenAI, OpenRouter, Ollama'nın bulut modelleri veya yazdığın sunucu",
-        when: "Sohbette böyle birini seçip ileti gönderince; listesi için de seçince. Yerel modelle, Ollama'nın yerel modelleriyle ve LM Studio'yla bilgisayarda kalır.",
+        when: "Sohbette böyle birini seçip ileti gönderince; listesi için de seçince. “Önce buluta sor” açıksa ve sohbette kimseyi seçmediysen bulut yardımındaki araca, özel görünenler dışında. Yerel modelle, Ollama'nın yerel modelleriyle ve LM Studio'yla bilgisayarda kalır.",
         hosts: &[
             "api.openai.com",
             "generativelanguage.googleapis.com",
@@ -234,7 +234,12 @@ fn cloud_now() -> (State, String) {
         || on(false),
         |slot| {
             let name = ["Agy", "Claude"][slot];
-            (State::On, format!("{name}: {}", cloud::status(slot)))
+            let first = if voice::cloud_first() {
+                " Önce ona soruluyor."
+            } else {
+                ""
+            };
+            (State::On, format!("{name}: {}{first}", cloud::status(slot)))
         },
     )
 }

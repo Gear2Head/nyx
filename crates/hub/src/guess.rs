@@ -253,6 +253,12 @@ impl<T> Pending<T> {
         self.wake.notify_one();
     }
 
+    /// [`Self::put`] for a job that takes no other's place.
+    fn offer(&self, job: T) {
+        self.lock().job.get_or_insert(job);
+        self.wake.notify_one();
+    }
+
     pub(crate) fn quit(&self) {
         self.lock().quit = true;
         self.wake.notify_one();
@@ -309,7 +315,7 @@ impl<T> Pending<T> {
 }
 
 struct Worker {
-    pending: Arc<Pending<Job>>,
+    pending: Arc<Pending<Option<Job>>>,
     thread: JoinHandle<()>,
 }
 
@@ -321,28 +327,29 @@ thread_local! {
 /// back through [`crate::voice::guessed`] with `ticket`. `false` when no thread can start, and
 /// nothing comes back. The caller checks that the model is downloaded.
 pub fn ask(text: &str, aliases: BTreeMap<String, String>, gpu: bool, ticket: u64) -> bool {
-    put(Job {
+    put(Some(Job {
         text: text.chars().take(MAX_TEXT).collect(),
         aliases,
         gpu,
         ticket,
         kubra: false,
-    })
+    }))
 }
 
 /// The same for a sentence said to Kübra; its answer comes back through
 /// [`crate::kubra::guessed`].
 pub fn ask_kubra(text: &str, gpu: bool, ticket: u64) -> bool {
-    put(Job {
+    put(Some(Job {
         text: text.chars().take(MAX_TEXT).collect(),
         aliases: BTreeMap::new(),
         gpu,
         ticket,
         kubra: true,
-    })
+    }))
 }
 
-fn put(job: Job) -> bool {
+/// Hands `job` to the model's thread; none only loads the model.
+fn put(job: Option<Job>) -> bool {
     if crate::gate::pass("small model").is_err() {
         return true;
     }
@@ -358,9 +365,22 @@ fn put(job: Job) -> bool {
                 None => return false,
             },
         };
-        worker.pending.put(job);
+        match job {
+            Some(job) => worker.pending.put(Some(job)),
+            None => worker.pending.offer(None),
+        }
         true
     })
+}
+
+/// Loads the model for a sentence that is about to come; without room on the GPU it loads on the CPU.
+pub(crate) fn warm() {
+    put(None);
+}
+
+/// Takes the model out of memory once it is done with the sentence under way.
+pub(crate) fn rest() {
+    room()();
 }
 
 /// Makes the model give up its memory when called, from any thread, for a bigger one that lacks it.
@@ -399,7 +419,7 @@ pub(crate) fn finish(thread: JoinHandle<()>, wait: Duration) -> bool {
 }
 
 fn start() -> Option<Worker> {
-    let pending = Arc::new(Pending::<Job>::default());
+    let pending = Arc::new(Pending::<Option<Job>>::default());
     let jobs = pending.clone();
     let thread = thread::Builder::new()
         .name("nyx-llm".into())
@@ -411,7 +431,13 @@ fn start() -> Option<Worker> {
                 let loaded = llm.as_ref().is_some_and(Llm::loaded);
                 let idle = llm.as_ref().map_or(Duration::ZERO, Llm::idle);
                 let job = match jobs.next(idle_wait(loaded, idle)) {
-                    Next::Job(job) => job,
+                    Next::Job(Some(job)) => job,
+                    Next::Job(None) => {
+                        if let Some(llm) = &mut llm {
+                            llm.warm(true);
+                        }
+                        continue;
+                    }
                     Next::Idle => {
                         llm.as_mut().map(Llm::stop);
                         continue;

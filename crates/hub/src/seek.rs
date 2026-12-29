@@ -118,7 +118,12 @@ const SETTINGS: &[Setting] = &[
         "Şarkı tanıma",
         "bu şarkı ne shazam müzik",
     ),
-    at(ASSISTANT_PAGE, 8, "Bulut yardımı", "agy claude internet"),
+    at(
+        ASSISTANT_PAGE,
+        8,
+        "Bulut yardımı",
+        "agy claude internet önce sor",
+    ),
     at(ASSISTANT_PAGE, 9, "Hesaplar", "giriş yap oturum agy claude"),
     at(ASSISTANT_PAGE, 10, "Siteler", "bağlantı adres web kısayol"),
     at(

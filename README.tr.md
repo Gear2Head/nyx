@@ -35,7 +35,7 @@ Komutlar Türkçe; içlerindeki İngilizce ad ve sözcükler de anlaşılır.
 
 <p align="center"><img src=".github/assets/akis.svg" alt="Sesli bir komutun yolu" width="100%"></p>
 
-Önce sabit kurallar, sonra yerel model, açtıysan en son bulut yardımı denenir. Modeller yalnız izin verilen komutları çalıştırabilir.
+Önce sabit kurallar, sonra yerel model, açtıysan en son bulut yardımı denenir. Ayarlardaki "Önce buluta sor" yerel modelden önce buluta sorar; özel cümleler yine bilgisayarda kalır. Modeller yalnız izin verilen komutları çalıştırabilir.
 
 ## Gizlilik ve güvenlik
 

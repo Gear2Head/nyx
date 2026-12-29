@@ -35,7 +35,7 @@ Commands are in Turkish; English names and words inside them are understood too.
 
 <p align="center"><img src=".github/assets/akis.svg" alt="Path of a spoken command" width="100%"></p>
 
-Fixed rules are tried first, then the local model, then cloud help if you turned it on. A model can only run commands from an allowed list.
+Fixed rules are tried first, then the local model, then cloud help if you turned it on. "Önce buluta sor" in the settings asks the cloud before the local model; private sentences still stay on the PC. A model can only run commands from an allowed list.
 
 ## Privacy and safety
 
