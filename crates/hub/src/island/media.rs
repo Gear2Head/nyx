@@ -358,6 +358,8 @@ fn listen(inbox: &Receiver<Job>, me: &Sender<Job>, deliver: impl Fn(Update)) {
             read = true;
         }
         if let Some(w) = &watched {
+            // A player that tells of no change is read all the same.
+            read |= !presses.is_empty();
             for button in presses {
                 press(&w.session, button);
             }
