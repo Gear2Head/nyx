@@ -1,0 +1,151 @@
+# Written after the rules were done, to see how they do on sentences they were not made for. The first
+# time 67 of the 81 commands were understood and 3 of the 66 others triggered something; then the
+# rules were mended with it, so now it only keeps them so. A new measurement needs new sentences.
+# A sentence with "-" must trigger nothing.
+Could you please turn off my lamp | ışıkları kapat
+switch the lights back on | ışıkları aç
+lights out please | ışıkları kapat
+Nyx, put the lights off | ışıkları kapat
+I need more light | ışığı artır
+make it dimmer | ışığı kıs
+lower the lights | ışığı kıs
+set lights to 10 percent | ışığı yüzde 10 yap
+change the lights to green | ışığı yeşil yap
+turn everything blue | -
+can we have some yellow light | ışığı sarı yap
+enable game mode | oyun modunu aç
+leave game mode | modu kapat
+open up Firefox | Firefox aç
+get Telegram up | Telegram aç
+could you start WhatsApp for me | WhatsApp aç
+I'd like to hear some Queen | spotify'da Queen çal
+play Yesterday by the Beatles | spotify'da Yesterday by the Beatles çal
+next track please | sonraki şarkı
+can you skip this one | sonraki şarkı
+play the previous song again | önceki şarkı
+stop playing music | müziği duraklat
+keep playing | müziği başlat
+turn up the volume | sesi artır
+turn the sound up a little | sesi artır
+lower the volume to 15 percent | sesi yüzde 15 yap
+it's too loud | sesi kıs
+silence please | sus
+find cat videos on YouTube | youtube'da cat videos ara
+google best pizza in town | google'da best pizza in town ara
+look up the capital of Peru | google'da the capital of Peru ara
+create a folder on my desktop called holiday | masaüstünde holiday klasörü oluştur
+disable bluetooth | bluetooth'u kapat
+turn the wifi back on | wifi'yi aç
+got the time? | saat kaç
+tell me the date | bugün ayın kaçı
+set the timer for 45 minutes | 45 dakika sonra alarm kur
+give me a ten minute timer | 10 dakika sonra alarm kur
+stop the timer | zamanlayıcıyı iptal et
+how long until the timer goes off | ne kadar kaldı
+set my alarm for 6 tomorrow morning | yarın sabah 6'da alarm kur
+I have to get up at six | 6'da uyandır
+remind me tonight at eight to call the bank | bu akşam 8'de Qxqx hatırlat
+remind me about the meeting at 3 pm tomorrow | yarın 15:00'te Qxqx hatırlat
+do I have any appointments today | bugün takvimimde ne var
+what are my plans for tomorrow | yarın takvimimde ne var
+add coffee and sugar to the grocery list | listeme Qxqx ekle
+read me my shopping list | listemde ne var
+is it going to be cold tomorrow | yarın hava kaç derece
+what's the forecast for Sunday | pazar hava nasıl
+will it rain in Paris tomorrow | Paris'te yarın yağmur yağacak mı
+is it snowing | kar yağacak mı
+what's 15 plus 27 minus 3 | 15 artı 27 eksi 3 kaç eder
+how much is 15 percent of 80 | 80'in yüzde 15'i kaç
+what's 200 euros in liras | 200 euro kaç lira
+how many grams in 3 ounces | 3 ons kaç gram
+how many minutes are there in 3 hours | 3 saat kaç dakika
+how long until New Year | yılbaşına kaç gün kaldı
+grab a screenshot | ekran görüntüsü al
+how much time did I spend on Discord yesterday | dün Discord'da ne kadar zaman geçirdim
+how much RAM am I using | bellek ne kadar dolu
+is my disk full | diskte ne kadar yer var
+am I online | internet var mı
+is everything working | her şey çalışıyor mu
+who's the singer of this song | bunu kim söylüyor
+name that tune | bu şarkı ne
+what am I looking at | ekranımda ne var
+explain this error to me | bu hata ne demek
+how do you say goodbye in Italian | şunu italyancaya çevir: goodbye
+translate this into English | bunu ingilizceye çevir
+what do you know about me | ne hatırlıyorsun
+take that back | geri al
+one more time | bir daha
+slow down | daha yavaş konuş
+help | neler yapabilirsin
+shut up | sus
+stop it | dur
+turn the lights on at 7 pm | 19:00'da ışıkları aç
+pause the music in 5 minutes | 5 dakika sonra müziği duraklat
+open Spotify and turn the volume up | Spotify aç ve sesi artır
+when Steam closes, turn on the lights | Steam kapanınca ışıkları aç
+turn the lihgts off | ışıkları kapat
+we should turn off the lights more often | -
+who turned off the lights | -
+I can't turn off the lights | -
+the lights turn off by themselves | -
+my sister always plays music | -
+don't open Discord | -
+he plays the drums | -
+stop the car | -
+stop laughing | -
+open up to me | -
+open your heart | -
+start the engine | -
+start walking | -
+close that | -
+play nice | -
+play along with me | -
+play me for a fool | -
+next time buy the tickets | -
+next please, said the doctor | -
+turn right after the bridge | -
+turn around | -
+turn off the tap | -
+turn on the heating | -
+turn up the heat | -
+turn down the bed | -
+put it on the shelf | -
+put on your jacket | -
+set a good example | -
+set the record straight | -
+make some coffee | -
+make him stop | -
+remind your father about dinner | -
+add some pepper | -
+remove your shoes | -
+cancel the flight | -
+delete that photo from your phone | -
+find my glasses | -
+search the drawer | -
+look up when I talk to you | -
+show me your drawing | -
+read your book | -
+write it down | -
+what is love | -
+what is wrong with him | -
+how is your mother | -
+how much is the fish | -
+how much is this jacket | -
+is it broken | -
+is it your birthday tomorrow | -
+will he come tomorrow | -
+the weather channel is on | -
+it was raining in Paris | -
+I need a new alarm clock | -
+the alarm is too loud | -
+five more minutes mum | -
+it is ten past five | -
+time to go | -
+wait a minute | -
+hold the door | -
+be careful | -
+be back in ten minutes | -
+in ten minutes we leave | -
+at five he goes home | -
+hello there | -
+thank you very much | -
