@@ -62,6 +62,18 @@ Für Sprachbefehle **Ayarlar** (Einstellungen) öffnen und **Modelleri indir** (
 
 Updates: „Güncelleme…“ im Infobereich-Menü. Die automatische Suche nach GitHub-Releases ist aus, bis du sie einschaltest.
 
+### Installationsdatei bauen
+
+Mit [Inno Setup](https://jrsoftware.org/isinfo.php) 6.3 oder neuer (`winget install JRSoftware.InnoSetup`) und geschlossenem Nyx:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer\build.ps1
+```
+
+Danach liegt `Nyx-Setup-{Version}-x64.exe` in `target\installer`, und die SHA-256-Summe wird angezeigt. Nichts wird hochgeladen. Die Installation braucht keine Administratorrechte; beim Deinstallieren bleiben Einstellungen und Modelle, außer du willst sie löschen.
+
+Die Datei ist nicht signiert, deshalb kann Windows „Der Computer wurde durch Windows geschützt“ melden. Hast du sie selbst gebaut oder stimmt ihre SHA-256-Summe mit der auf der Release-Seite überein, wähle **Weitere Informationen** und dann **Trotzdem ausführen**.
+
 | Tastenkürzel | Aktion |
 |---|---|
 | `Win+Alt+N` | Zum Sprechen halten |
