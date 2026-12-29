@@ -6,6 +6,8 @@
 
 pub mod cards;
 pub mod hook;
+pub mod pages;
+pub mod queue;
 pub mod repo;
 pub mod sessions;
 pub mod setup;

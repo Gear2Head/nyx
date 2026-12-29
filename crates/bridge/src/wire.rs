@@ -187,33 +187,69 @@ fn answer(
 /// Sends `body` to the Nyx that recorded its port in `dir`, and waits up to `wait` for its
 /// decision. `None` for no decision and for every failure.
 pub fn call(dir: &Path, body: &Value, wait: Duration) -> Option<Value> {
-    let token = fs::read_to_string(dir.join(TOKEN_FILE)).ok()?;
-    let port: u16 = fs::read_to_string(dir.join(PORT_FILE)).ok()?.parse().ok()?;
+    let (port, token) = known(dir)?;
     exchange(port, &token, &body.to_string(), wait).ok()?
 }
 
-fn exchange(port: u16, token: &str, body: &str, wait: Duration) -> io::Result<Option<Value>> {
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(500))?;
-    stream.set_read_timeout(Some(QUICK))?;
-    stream.set_write_timeout(Some(QUICK))?;
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let (ours, port) = (random()?, port.to_string());
-    write(&mut stream, &json!({"nonce": ours}))?;
-    let hello = read(&mut reader, MAX_HELLO)?;
-    let theirs = text(&hello, "nonce")?;
-    if !same(
-        text(&hello, "proof")?,
-        &proof(token, "nyx-server", &[&port, &ours, theirs]),
-    ) {
-        return Err(io::ErrorKind::PermissionDenied.into());
+/// Sends `body` as [`call`] does, but stays for no reply. Says whether it was sent.
+pub fn tell(dir: &Path, body: &Value) -> bool {
+    known(dir).is_some_and(|(port, token)| Sent::new(port, &token, &body.to_string()).is_ok())
+}
+
+fn known(dir: &Path) -> Option<(u16, String)> {
+    let token = fs::read_to_string(dir.join(TOKEN_FILE)).ok()?;
+    let port = fs::read_to_string(dir.join(PORT_FILE)).ok()?.parse().ok()?;
+    Some((port, token))
+}
+
+/// A request handed to a server that proved itself.
+struct Sent {
+    stream: TcpStream,
+    reader: BufReader<TcpStream>,
+    port: String,
+    ours: String,
+    theirs: String,
+}
+
+impl Sent {
+    fn new(port: u16, token: &str, body: &str) -> io::Result<Self> {
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(500))?;
+        stream.set_read_timeout(Some(QUICK))?;
+        stream.set_write_timeout(Some(QUICK))?;
+        let mut reader = BufReader::new(stream.try_clone()?);
+        let (ours, port) = (random()?, port.to_string());
+        write(&mut stream, &json!({"nonce": ours}))?;
+        let hello = read(&mut reader, MAX_HELLO)?;
+        let theirs = text(&hello, "nonce")?.to_owned();
+        if !same(
+            text(&hello, "proof")?,
+            &proof(token, "nyx-server", &[&port, &ours, &theirs]),
+        ) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let mine = proof(token, "nyx-client", &[&port, &theirs, &ours, body]);
+        write(&mut stream, &json!({"proof": mine, "body": body}))?;
+        Ok(Self {
+            stream,
+            reader,
+            port,
+            ours,
+            theirs,
+        })
     }
-    let mine = proof(token, "nyx-client", &[&port, theirs, &ours, body]);
-    write(&mut stream, &json!({"proof": mine, "body": body}))?;
-    stream.set_read_timeout(Some(wait))?;
-    let answer = read(&mut reader, MAX_LINE)?;
+}
+
+fn exchange(port: u16, token: &str, body: &str, wait: Duration) -> io::Result<Option<Value>> {
+    let mut sent = Sent::new(port, token, body)?;
+    sent.stream.set_read_timeout(Some(wait))?;
+    let answer = read(&mut sent.reader, MAX_LINE)?;
     let reply = text(&answer, "reply")?;
-    let expected = proof(token, "nyx-reply", &[&port, &ours, theirs, reply]);
+    let expected = proof(
+        token,
+        "nyx-reply",
+        &[&sent.port, &sent.ours, &sent.theirs, reply],
+    );
     if !same(text(&answer, "proof")?, &expected) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
@@ -288,5 +324,25 @@ mod tests {
         let dir = dir("none");
         serve(&dir, |_, _| None).unwrap();
         assert_eq!(call(&dir, &json!(1), WAIT), None);
+    }
+
+    #[test]
+    fn telling_arrives_whole_and_waits_for_no_reply() {
+        let dir = dir("tell");
+        let (heard, hears) = std::sync::mpsc::channel();
+        serve(&dir, move |body, _| {
+            heard.send(body).unwrap();
+            thread::sleep(WAIT);
+            None
+        })
+        .unwrap();
+        // Every character doubles when quoted: the largest body that is passed on still fits.
+        let body = json!("\"".repeat((1 << 18) - 1024));
+        let started = std::time::Instant::now();
+        assert!(tell(&dir, &body));
+        assert!(started.elapsed() < WAIT / 2, "it waited for the reply");
+        assert_eq!(hears.recv_timeout(WAIT).unwrap(), body);
+        stop(&dir);
+        assert!(!tell(&dir, &json!(1)), "Nyx closed");
     }
 }

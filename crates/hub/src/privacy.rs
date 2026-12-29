@@ -435,6 +435,8 @@ mod tests {
         "bridge/src/cards.rs",
         // Git, with every way to the network closed.
         "bridge/src/repo.rs",
+        // The user's own status line, which the coding agent ran itself before Nyx was connected.
+        "bridge/src/setup.rs",
         "hub/src/cloud.rs",
         "hub/src/extract.rs",
         "hub/src/kubra.rs",

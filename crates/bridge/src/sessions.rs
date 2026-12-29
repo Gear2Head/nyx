@@ -247,9 +247,18 @@ impl Sessions {
         let state = match event {
             // The agent's own question waits for the user until PostToolUse.
             Some("PreToolUse") if input["tool_name"] == "AskUserQuestion" => "onay bekliyor",
-            Some("UserPromptSubmit" | "PreToolUse" | "PostToolUse") => "çalışıyor",
+            Some("UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "SubagentStart") => {
+                "çalışıyor"
+            }
             Some("PermissionRequest") => "onay bekliyor",
-            Some("Stop" | "SessionStart") => "boşta",
+            Some("Stop" | "StopFailure" | "SessionStart") => "boşta",
+            // Its end tells nothing of the session: one in the background may outlast its turn.
+            Some("SubagentStop") => old_state.unwrap_or("boşta"),
+            Some("Notification") => match input["notification_type"].as_str() {
+                Some("permission_prompt") => "onay bekliyor",
+                Some("idle_prompt") => "boşta",
+                _ => old_state.unwrap_or("boşta"),
+            },
             _ => old_state.unwrap_or("boşta"),
         };
         if let Some(i) = pos {
@@ -288,6 +297,30 @@ mod tests {
         assert!(s.hear_changed(&event("SessionEnd")));
         assert!(s.list.is_empty());
         assert!(!s.hear_changed(&event("SessionEnd")));
+    }
+
+    #[test]
+    fn the_later_events_move_the_state() {
+        let mut s = Sessions::default();
+        for (event, kind, state) in [
+            ("UserPromptSubmit", "", "çalışıyor"),
+            ("PermissionRequest", "", "onay bekliyor"),
+            ("PostToolUse", "", "çalışıyor"),
+            ("Notification", "permission_prompt", "onay bekliyor"),
+            ("Notification", "auth_success", "onay bekliyor"),
+            ("SubagentStart", "", "çalışıyor"),
+            ("StopFailure", "", "boşta"),
+            ("SubagentStop", "", "boşta"),
+            ("SubagentStart", "", "çalışıyor"),
+            ("SubagentStop", "", "çalışıyor"),
+            ("Notification", "idle_prompt", "boşta"),
+        ] {
+            s.hear(
+                &json!({"session_id": "1", "cwd": "/p", "hook_event_name": event,
+                "notification_type": kind}),
+            );
+            assert_eq!(s.list[0].state, state, "{event} {kind}");
+        }
     }
 
     #[test]

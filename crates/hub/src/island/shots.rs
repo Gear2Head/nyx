@@ -27,8 +27,8 @@ use super::{
     girl::Sprite,
     mate::{self, Move},
     spring::{
-        COMPACT, GREETING, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL,
-        PEEK, SHEET, Shape, VOICE,
+        ACTIVITY, COMPACT, GREETING, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL,
+        PANEL_TALL, PEEK, SHEET, SHEET_TALL, Shape, VOICE,
     },
 };
 
@@ -536,6 +536,51 @@ fn island_shots() {
     i.set_ask_text("\"Adsız - Not Defteri\" penceresine tıklayıp yazsın mı? Bu pencere için bir daha sorulmaz.".into());
     i.set_ask_left(52);
     rig.both("screen-sheet", sw, sh);
+
+    // A coding agent's: a command longer than the sheet, before and after its end was shown,
+    // folded, and a question that takes several answers.
+    let (tw, th) = outline(SHEET_TALL);
+    rig.shape(SHEET_TALL, 7);
+    let i = rig.island();
+    i.set_ask_tall(true);
+    i.set_ask_folds(true);
+    i.set_ask_scrolls(true);
+    i.set_ask_unread(true);
+    i.set_ask_no("Reddet".into());
+    i.set_ask_title("AJAN · ONAY · 1–7/12 · +2 sırada".into());
+    let lines: Vec<String> = (1..=6)
+        .map(|n| format!("cargo test -p sandık-{n} ⏎"))
+        .collect();
+    i.set_ask_text(format!("nyx · Bash\n{}", lines.join("\n")).into());
+    rig.both("agent-sheet-long", tw, th);
+    i.set_ask_unread(false);
+    i.set_ask_title("AJAN · ONAY · 6–12/12 · +2 sırada".into());
+    rig.both("agent-sheet-read", tw, th);
+    i.set_ask_scrolls(false);
+    i.set_ask_send(true);
+    i.set_ask_no("Terminalde".into());
+    i.set_ask_title("AJAN · SORU · nyx".into());
+    i.set_ask_text("Hangi testler çalışsın?".into());
+    let options = [
+        "[x] Birim",
+        "[ ] Bütünleşik",
+        "[x] Arayüz — ekran görüntüleri",
+        "[ ] Hepsi",
+    ];
+    let options: Vec<SharedString> = options.iter().map(|&o| o.into()).collect();
+    i.set_ask_options(ModelRc::new(VecModel::from(options)));
+    rig.both("agent-question-multi", tw, th);
+    i.set_ask_options(ModelRc::default());
+    i.set_ask_send(false);
+    i.set_ask_folded(true);
+    let (fw, fh) = outline(ACTIVITY);
+    rig.shape(ACTIVITY, 7);
+    rig.both("agent-sheet-folded", fw, fh);
+    let i = rig.island();
+    i.set_ask_folded(false);
+    i.set_ask_folds(false);
+    i.set_ask_tall(false);
+    i.set_ask_no("İptal".into());
     i.set_ask_title("KÜBRA · ONAY".into());
     for (name, line, share) in [
         ("loading", "Model yükleniyor…", 0.0),
@@ -1134,6 +1179,30 @@ fn the_crescent_looks_reacts_and_rests_still_for_reduced_motion() {
     }
     rig.window.global::<Theme>().set_calm(false);
     assert_eq!(shot(20.0), at_rest);
+}
+
+#[test]
+fn the_last_of_seven_lines_shows_whatever_is_written_above_it() {
+    let rig = Rig::new(PathBuf::new());
+    rig.shape(SHEET_TALL, 7);
+    let i = rig.island();
+    i.set_ask_tall(true);
+    let (w, h) = outline(SHEET_TALL);
+    let shot = |line: &str, last: &str| {
+        i.set_ask_text(format!("{}{last}", format!("{line}\n").repeat(6)).into());
+        rig.render(w, h, 1.0).2
+    };
+    for line in [
+        "ls ⏎",
+        "漢字かな",
+        "한국어",
+        "🙂🙂",
+        "ไทยที่ผู้",
+        "हिन्दी",
+        "عربي",
+    ] {
+        assert!(shot(line, "rm -rf son") != shot(line, ""), "{line}");
+    }
 }
 
 #[test]
