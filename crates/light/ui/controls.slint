@@ -652,7 +652,14 @@ export component PaletteEditor {
 export component Page {
     out property <length> inner: root.width - 48px;
     out property <bool> wide: root.width > 840px;
+    // The page rises and fades in once, as it is opened.
+    private property <float> here: Theme.calm ? 1 : 0;
+    animate here { duration: Theme.calm ? 0ms : 220ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    init => { root.here = 1; }
     flick := Flickable {
+        y: (1 - root.here) * 10px;
+        height: 100%;
+        opacity: root.here;
         interactive: false;
         content-width: self.width;
         content-height: max(self.height, content.preferred-height);

@@ -1,7 +1,7 @@
 // The Kullanım page: counts only. Rust fills the properties and handles the callbacks. Its layout
 // and measures are after insights.ts and hub.css of a project under the MIT license; the notice is
 // in THIRD_PARTY_NOTICES.md.
-import { Deck, Body, Note } from "theme.slint";
+import { Theme, Deck, Body, Note } from "theme.slint";
 import { Btn, Toggle, Choice, Page, Focusable, Press } from "controls.slint";
 import { Mascot, NyxState } from "island.slint";
 
@@ -88,6 +88,10 @@ export global Usage {
 }
 
 component Card inherits Rectangle {
+    // Its bars grow from nothing once, as the page is opened.
+    out property <float> grown: Theme.calm ? 1 : 0;
+    animate grown { duration: Theme.calm ? 0ms : 500ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    init => { root.grown = 1; }
     in property <string> title;
     // Beside the title.
     in property <string> aside;
@@ -280,7 +284,7 @@ component Chart inherits Card {
                 accessible-label: bar.told;
                 Rectangle {
                     y: 180px - self.height;
-                    height: bar.share > 0 ? max(5px, 180px * bar.share) : 0px;
+                    height: bar.share > 0 ? root.grown * max(5px, 180px * bar.share) : 0px;
                     border-top-left-radius: 4px;
                     border-top-right-radius: 4px;
                     border-bottom-left-radius: 1px;
@@ -336,7 +340,7 @@ component ShareCard inherits Card {
             Text { horizontal-stretch: 1; min-width: 0px; text: share.name; color: Deck.text; font-size: 13px; font-weight: 500; overflow: elide; }
             Text { text: root.times ? share.told : "%" + share.percent; color: Deck.quiet; font-size: 13px; }
         }
-        Meter { share: max(0.02, share.percent / 100); }
+        Meter { share: root.grown * max(0.02, share.percent / 100); }
     }
 }
 
@@ -360,7 +364,7 @@ component Limits inherits Card {
                 Text { horizontal-stretch: 1; min-width: 0px; text: limit.detail; color: Deck.quiet; font-size: 12px; vertical-alignment: center; overflow: elide; }
                 Text { text: limit.left; color: Deck.text; font-size: 13px; font-weight: 500; }
             }
-            Meter { share: limit.share; }
+            Meter { share: root.grown * limit.share; }
         }
     }
     HorizontalLayout {
