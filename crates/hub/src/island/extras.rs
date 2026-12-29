@@ -3,11 +3,12 @@
 
 use std::{
     cell::{Cell, RefCell},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use nyx_activity::{Activity, Board, Sky, Wheel};
-use nyx_light::ui::{Island, ModelRow};
+use nyx_bridge::sessions;
+use nyx_light::ui::{AgentSessionRow, Island, ModelRow, QuotaRow};
 use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
 
 use super::{
@@ -29,6 +30,35 @@ pub struct Extras {
     watch: RefCell<Option<sense::Watch>>,
     monitor: RefCell<Option<models::Monitor>>,
     sky_asked: Cell<Option<Instant>>,
+    agents: RefCell<Option<AgentsShown>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct QuotaView {
+    label: &'static str,
+    percent: String,
+    reset: String,
+    share: f32,
+    tier: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SessionView {
+    project: String,
+    state: &'static str,
+    kind: i32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct AgentsShown {
+    has_quota: bool,
+    quotas: [QuotaView; 2],
+    sessions: Vec<SessionView>,
+    extra_sessions: i32,
+    summary: String,
+    dot_tone: i32,
+    /// What the mascot tells of them all: 2 one waits, 1 one works, 0 neither.
+    kind: i32,
 }
 
 /// Starts the readings; without their thread the extras only stay away.
@@ -244,4 +274,115 @@ fn show_sky(live: &Live, sky: Option<(u8, i32)>) {
     });
     island.set_sky(kind);
     island.set_temperature(temperature.into());
+}
+
+fn quota_view(label: &'static str, window: Option<sessions::Window>, now: u64) -> QuotaView {
+    let active = sessions::active_percent(window, now);
+    let tier = sessions::quota_tier(active);
+    let (percent, share) = match active {
+        Some(used) => (format!("%{used:.0}"), (used / 100.0) as f32),
+        None => ("—".into(), 0.0),
+    };
+    let reset = window.map_or_else(|| "—".into(), |w| sessions::reset_text(w.resets_at, now));
+    QuotaView {
+        label,
+        percent,
+        reset,
+        share,
+        tier,
+    }
+}
+
+fn build_agents(list: &[sessions::Session], quota: sessions::Quota, now: u64) -> AgentsShown {
+    let has_quota = quota.five_hour.is_some() || quota.seven_day.is_some();
+    let quotas = [
+        quota_view("5 saat", quota.five_hour, now),
+        quota_view("7 gün", quota.seven_day, now),
+    ];
+    let ordered = sessions::ordered_sessions(list);
+    let extra_sessions = ordered.len().saturating_sub(4) as i32;
+    let sessions: Vec<SessionView> = ordered
+        .into_iter()
+        .take(4)
+        .map(|s| {
+            let name = s.project();
+            let project = if name.is_empty() { "oturum" } else { name };
+            let kind = match s.state {
+                "onay bekliyor" => 2,
+                "çalışıyor" => 1,
+                _ => 0,
+            };
+            SessionView {
+                project: project.to_owned(),
+                state: s.state,
+                kind,
+            }
+        })
+        .collect();
+    let (summary, dot_tone) = sessions::summary_pill(list, quota, now);
+    // The most pressing one is the first.
+    let kind = sessions.first().map_or(0, |s| s.kind);
+    AgentsShown {
+        has_quota,
+        quotas,
+        sessions,
+        extra_sessions,
+        summary,
+        dot_tone,
+        kind,
+    }
+}
+
+fn apply_agents(island: &Island<'_>, shown: &AgentsShown) {
+    island.set_has_quota(shown.has_quota);
+    let quotas: Vec<QuotaRow> = shown
+        .quotas
+        .iter()
+        .map(|q| QuotaRow {
+            label: q.label.into(),
+            percent: q.percent.as_str().into(),
+            reset: q.reset.as_str().into(),
+            share: q.share,
+            tier: q.tier,
+        })
+        .collect();
+    island.set_quotas(ModelRc::new(VecModel::from(quotas)));
+    let sessions: Vec<AgentSessionRow> = shown
+        .sessions
+        .iter()
+        .map(|s| AgentSessionRow {
+            project: s.project.as_str().into(),
+            state: s.state.into(),
+            kind: s.kind,
+        })
+        .collect();
+    island.set_agent_sessions(ModelRc::new(VecModel::from(sessions)));
+    island.set_extra_agent_sessions(shown.extra_sessions);
+    island.set_agents_summary(shown.summary.as_str().into());
+    island.set_agents_dot_tone(shown.dot_tone);
+    island.set_agents_kind(shown.kind);
+}
+
+#[cfg(all(test, feature = "fake-light"))]
+pub(crate) fn show_agents(
+    island: &Island<'_>,
+    list: &[sessions::Session],
+    quota: sessions::Quota,
+    now: u64,
+) {
+    let shown = build_agents(list, quota, now);
+    apply_agents(island, &shown);
+}
+
+pub fn read_agents(live: &Live) {
+    let (list, quota) = crate::agents::snapshot();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let shown = build_agents(&list, quota, now);
+    if live.extras.agents.borrow().as_ref() == Some(&shown) {
+        return;
+    }
+    apply_agents(&live.window.global::<Island>(), &shown);
+    live.extras.agents.replace(Some(shown));
 }

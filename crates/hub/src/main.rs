@@ -10,6 +10,7 @@ mod bar;
 mod bluetooth;
 mod breaks;
 mod calc;
+mod chat;
 mod check;
 mod cloud;
 mod command;
@@ -49,6 +50,7 @@ mod saves;
 mod screen;
 mod screenshot;
 mod screentime;
+mod seek;
 mod selected;
 mod send;
 mod sessions;
@@ -62,6 +64,7 @@ mod talk;
 mod timer;
 mod tray;
 mod twins;
+mod update;
 mod usage;
 mod voice;
 mod wait;
@@ -148,6 +151,7 @@ fn run(options: &Options) -> Result<(), String> {
     agenda::start(&prefs);
     agents::start();
     mcp::start(&prefs);
+    chat::start(&prefs);
     lychnos::start(&prefs);
     // Before the voice, which it listens through.
     identity::start();
@@ -157,6 +161,7 @@ fn run(options: &Options) -> Result<(), String> {
     saves::start(&prefs);
     screentime::start(prefs.with_file_name("screentime.json"));
     rain::start(prefs.clone());
+    update::start(&prefs);
     breaks::start(HubPrefs::load(&prefs).breaks);
     timer::restore(commands_log::now());
     check::run();
@@ -184,6 +189,7 @@ fn run(options: &Options) -> Result<(), String> {
     memory::stop();
     agenda::stop();
     agents::stop();
+    update::stop();
     speech::end();
     nyx_clip::stop();
     usage::stop();

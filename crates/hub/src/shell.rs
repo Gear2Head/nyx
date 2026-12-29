@@ -28,9 +28,9 @@ pub const MEDIA_PAGE: i32 = 3;
 pub const SYSTEM_PAGE: i32 = 4;
 pub const CLIP_PAGE: i32 = 5;
 pub const SETTINGS_PAGE: i32 = 6;
-const USAGE_PAGE: i32 = 7;
+pub const USAGE_PAGE: i32 = 7;
 pub const MEMORY_PAGE: i32 = 8;
-const PRIVACY_PAGE: i32 = 9;
+pub const PRIVACY_PAGE: i32 = 9;
 pub const LEDGER_PAGE: i32 = 10;
 
 /// How often Nyx looks whether Lantern has given the light back.
@@ -414,6 +414,7 @@ fn bind(window: &AppWindow) {
     hub.on_spotify_connect(|text| spotify::connect(&text));
     hub.on_spotify_disconnect(spotify::disconnect);
     crate::usage::bind(window);
+    crate::seek::bind(window);
     crate::memory::page::bind(window);
     crate::privacy::bind(window);
     let weak = window.as_weak();
@@ -976,12 +977,18 @@ fn show_page(window: &AppWindow) {
 }
 
 pub fn tray_checks() -> Checks {
-    app::with(|app| Checks {
+    let light = app::with(|app| Checks {
         light: app.light.snapshot().light.power == Some(true),
         game: app.game_prefs.borrow().watch.enabled,
         music: app.audio_prefs.borrow().on,
+        ..Checks::default()
     })
-    .unwrap_or_default()
+    .unwrap_or_default();
+    Checks {
+        sounds: island::chimes(),
+        greet: island::can_greet(),
+        ..light
+    }
 }
 
 pub fn tray_command(command: Command) {
@@ -997,6 +1004,13 @@ pub fn tray_command(command: Command) {
         }
         Command::Open => open(None),
         Command::Agents => crate::agents::show(),
+        Command::Update => crate::update::show(),
+        Command::Greet => island::greet(),
+        Command::Sounds => {
+            if let Err(e) = island::set_chimes(!island::chimes()) {
+                nyx_light::win::error_box(&e);
+            }
+        }
         Command::Light | Command::Game | Command::Music => {
             let unseen = app::with(|app| match command {
                 Command::Light => {

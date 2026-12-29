@@ -39,7 +39,7 @@ Zuerst feste Regeln, dann das lokale Modell, zuletzt die Cloud, falls aktiviert.
 
 ## Datenschutz und Sicherheit
 
-Riskante Aktionen brauchen deinen Klick auf einer Bestätigungskarte. Modelle, Gedächtnis und Befehlsprotokoll bleiben auf deinem PC. Das Internet wird für Modell-Downloads, Wetter, Liedtexte, Liederkennung, Wechselkurse, deinen Kalenderlink, Spotify und die optionale Cloud-Hilfe genutzt.
+Riskante Aktionen brauchen deinen Klick auf einer Bestätigungskarte. Modelle, Gedächtnis und Befehlsprotokoll bleiben auf deinem PC. Das Internet wird für Modell-Downloads, Wetter, Liedtexte, Liederkennung, Wechselkurse, deinen Kalenderlink, Spotify, die optionale Cloud-Hilfe und den Textchat genutzt, wenn du dort ein Cloud-Modell wählst.
 
 ## Installation
 
@@ -58,6 +58,8 @@ cargo build --release --manifest-path nyx/Cargo.toml
 ```
 
 Für Sprachbefehle **Ayarlar** (Einstellungen) öffnen und **Modelleri indir** (Modelle herunterladen) drücken. Der Download ist mehrere GB groß. Die Oberfläche ist Türkisch.
+
+Updates: „Güncelleme…“ im Infobereich-Menü. Die automatische Suche nach GitHub-Releases ist aus, bis du sie einschaltest.
 
 | Tastenkürzel | Aktion |
 |---|---|

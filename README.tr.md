@@ -39,7 +39,7 @@ Komutlar Türkçe; içlerindeki İngilizce ad ve sözcükler de anlaşılır.
 
 ## Gizlilik ve güvenlik
 
-Riskli işler onay kartında senin tıklamanı ister. Modeller, hafıza ve komut günlüğü bilgisayarında kalır. İnternet; model indirme, hava durumu, şarkı sözü, şarkı tanıma, döviz kuru, takvim bağlantın, Spotify ve isteğe bağlı bulut yardımı için kullanılır.
+Riskli işler onay kartında senin tıklamanı ister. Modeller, hafıza ve komut günlüğü bilgisayarında kalır. İnternet; model indirme, hava durumu, şarkı sözü, şarkı tanıma, döviz kuru, takvim bağlantın, Spotify, isteğe bağlı bulut yardımı ve bulut modeli seçtiğinde yazılı sohbet için kullanılır.
 
 ## Kurulum
 
@@ -58,6 +58,8 @@ cargo build --release --manifest-path nyx/Cargo.toml
 ```
 
 Sesli komut için **Ayarlar → Modelleri indir**. İndirme birkaç GB.
+
+Güncelleme: bildirim alanı menüsünde “Güncelleme…”. GitHub'daki sürümleri kendiliğinden denetleme, sen açana kadar kapalıdır.
 
 | Kısayol | İş |
 |---|---|

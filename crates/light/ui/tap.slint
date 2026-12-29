@@ -1,0 +1,80 @@
+// What the bar and its chat are pressed on.
+import { Theme } from "theme.slint";
+
+export component Glyph inherits Path {
+    in property <color> ink: Theme.text;
+    viewbox-width: 20;
+    viewbox-height: 20;
+    width: 20px;
+    height: 20px;
+    stroke: self.ink;
+    stroke-width: 1.5px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+}
+
+// Something to press, reached by Tab.
+export component Tap {
+    in property <string> label;
+    in property <length> corner: 8px;
+    in property <bool> on;
+    in property <bool> outlined;
+    callback clicked();
+    height: 32px;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        border-radius: root.corner;
+        border-width: root.outlined && !root.on ? 1px : 0px;
+        border-color: Theme.edge;
+        background: root.on ? Theme.text : touch.pressed ? Theme.line : touch.has-hover ? Theme.hover : transparent;
+        animate background { duration: Theme.calm ? 0ms : 120ms; easing: ease-out; }
+    }
+    Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-radius: root.corner + 3px;
+        border-width: keys.has-focus ? 2px : 0px;
+        border-color: Theme.text;
+    }
+    @children
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component Chip inherits Tap {
+    in property <string> text;
+    width: words.preferred-width + 24px;
+    words := Text {
+        x: 12px;
+        height: 100%;
+        vertical-alignment: center;
+        text: root.text;
+        font-size: 13px;
+        color: root.on ? Theme.window : Theme.text;
+    }
+}
+
+export component IconTap inherits Tap {
+    in property <string> glyph;
+    in property <bool> solid;
+    width: 32px;
+    Glyph {
+        x: 6px;
+        y: 6px;
+        commands: root.glyph;
+        fill: root.solid ? Theme.text : transparent;
+    }
+}
