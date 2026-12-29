@@ -532,8 +532,12 @@ fn times(clock: Option<Clock>, part: Option<(Part, bool)>, named: bool) -> (Vec<
         };
     };
     let (hour, guessed) = match part {
+        // "bugün gece 2'de", said after midnight, is still to come today.
+        Part::Night | Part::Midnight if h <= 6 && !named => {
+            return (vec![at(h), at(h + 24)], !near);
+        }
         Part::Night | Part::Midnight => match h {
-            0..=6 => (h + 24, named),
+            0..=6 => (h + 24, true),
             7..=11 => (h + 12, false),
             12 => (24, false),
             _ => (h, false),
@@ -672,6 +676,7 @@ impl<'a> Parser<'a> {
                 last(i + 1) && !["icin", "bir"].contains(&self.w(i.wrapping_sub(1)))
             }
             "kurma" => has(ALARM),
+            "verme" | "vermeyin" => last(i + 1) && self.w(i.wrapping_sub(1)) == "haber",
             "istemiyorum" => self.w(i.wrapping_sub(1)).starts_with("hatirlatma"),
             word => REFUSALS.contains(&word),
         });
@@ -1453,8 +1458,10 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let near = self.taken(i.wrapping_sub(1));
-            // "ona" is "to her" as well.
-            let to = last == Case::To && (num.digits > 0 || num.value != 10 || minutes > 0);
+            // "ona" is "to her" as well, and "birine" "to someone".
+            let someone = self.w(at) == "birine";
+            let to =
+                last == Case::To && !someone && (num.digits > 0 || num.value != 10 || minutes > 0);
             // "yarın bir hatırlat": just remind.
             let closing = self.closing(end) && (num.digits > 0 || num.value > 1 || half);
             // "10'dan 12'ye kadar", "10 ile 12 arası"
@@ -1467,7 +1474,7 @@ impl<'a> Parser<'a> {
                 || until
                 || last == Case::In
                 || ABOUT.contains(&self.w(end))
-                || (part && (half || matches!(last, Case::To | Case::Of) || closing))
+                || (part && !someone && (half || matches!(last, Case::To | Case::Of) || closing))
                 || (near && (half || dot || to || closing))
                 || (asked && to);
             if !fits {
@@ -1908,6 +1915,63 @@ mod tests {
             });
             assert_eq!(found, Ok((*at, (*rest).to_owned())), "{text:?}");
         }
+    }
+
+    #[test]
+    fn someone_is_no_hour() {
+        for (text, at, rest) in [
+            (
+                "yarın sabah birine mesaj atmayı hatırlat",
+                (2026, 12, 23, 8, 0),
+                "birine mesaj atmayı",
+            ),
+            (
+                "yarın akşam birine yemek götürmeyi hatırlat",
+                (2026, 12, 23, 19, 0),
+                "birine yemek götürmeyi",
+            ),
+        ] {
+            check(NOW, &[(text, at, rest)]);
+            assert!(said(text, NOW).unwrap().guessed, "{text}");
+        }
+        // The hour itself keeps being one.
+        check(
+            NOW,
+            &[("yarın gece bire film", (2026, 12, 24, 1, 0), "film")],
+        );
+    }
+
+    #[test]
+    fn today_s_small_hours_are_still_to_come_after_midnight() {
+        let film = |now, at| check(now, &[("bugün gece 2'de film", at, "film")]);
+        film((2026, 12, 23, 0, 30), (2026, 12, 23, 2, 0));
+        film(NOW, (2026, 12, 23, 2, 0));
+        film((2026, 12, 23, 2, 30), (2026, 12, 24, 2, 0));
+    }
+
+    #[test]
+    fn telling_not_to_let_know_sets_nothing() {
+        for text in [
+            "yarın 10'da haber verme",
+            "yarın 10'da toplantı için haber vermeyin lütfen",
+        ] {
+            assert_eq!(said(text, NOW).err(), Some(Miss::Negative), "{text}");
+        }
+        check(
+            NOW,
+            &[
+                (
+                    "yarın 10'da Ali'ye haber vermeyi hatırlat",
+                    (2026, 12, 23, 10, 0),
+                    "Ali'ye haber vermeyi",
+                ),
+                (
+                    "yarın 10'da toplantıyı haber ver",
+                    (2026, 12, 23, 10, 0),
+                    "toplantıyı",
+                ),
+            ],
+        );
     }
 
     /// What becomes of a sentence said on Wednesday, 23 December 2026, at 14:00.

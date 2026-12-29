@@ -4,7 +4,7 @@ use std::thread;
 use std::time::Duration;
 
 use windows::Foundation::{AsyncStatus, IAsyncOperation};
-use windows::Media::SpeechSynthesis::SpeechSynthesizer;
+use windows::Media::SpeechSynthesis::{SpeechSynthesizer, VoiceInformation};
 use windows::Storage::Streams::DataReader;
 use windows::core::{HSTRING, RuntimeType};
 
@@ -42,6 +42,19 @@ fn wait<T: RuntimeType + 'static>(
     }
 }
 
+/// Whether Windows has a Turkish voice; a look that fails is no missing voice.
+pub fn turkish() -> bool {
+    !matches!(turkish_voice(), Ok(None))
+}
+
+fn turkish_voice() -> windows::core::Result<Option<VoiceInformation>> {
+    Ok(SpeechSynthesizer::AllVoices()?.into_iter().find(|voice| {
+        voice
+            .Language()
+            .is_ok_and(|l| l.to_string_lossy().starts_with("tr"))
+    }))
+}
+
 fn run(
     text: &str,
     speed: f64,
@@ -49,12 +62,7 @@ fn run(
     stopped: &dyn Fn() -> bool,
 ) -> windows::core::Result<(Vec<i16>, u32)> {
     let synth = SpeechSynthesizer::new()?;
-    let turkish = SpeechSynthesizer::AllVoices()?.into_iter().find(|voice| {
-        voice
-            .Language()
-            .is_ok_and(|l| l.to_string_lossy().starts_with("tr"))
-    });
-    if let Some(voice) = turkish {
+    if let Some(voice) = turkish_voice()? {
         synth.SetVoice(&voice)?;
     }
     let options = synth.Options()?;

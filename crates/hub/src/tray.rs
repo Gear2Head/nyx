@@ -45,6 +45,8 @@ pub enum Command {
     Open,
     /// The window of the coding agents.
     Agents,
+    /// The window of the meeting notes.
+    Meetings,
     /// The window of the updates.
     Update,
     /// Nyx says hello on the island.
@@ -66,6 +68,8 @@ pub struct Checks {
     pub game: bool,
     pub music: bool,
     pub sounds: bool,
+    /// A meeting is written down now.
+    pub meeting: bool,
     /// Nyx can say hello now; else its entry is grey.
     pub greet: bool,
 }
@@ -197,6 +201,11 @@ fn show_menu(hwnd: HWND, handlers: &Handlers) -> Option<Command> {
         (Some(Command::Open), pick("Aç", "Open"), false),
         (None, pick("Nyx'e yaz", "Type to Nyx"), false),
         (Some(Command::Agents), pick("Ajanlar", "Agents"), false),
+        (
+            Some(Command::Meetings),
+            pick("Toplantı notları", "Meeting notes"),
+            checks.meeting,
+        ),
         (
             Some(Command::Greet),
             pick("Karşılamayı göster", "Show greeting"),

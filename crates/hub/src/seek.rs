@@ -125,7 +125,12 @@ const SETTINGS: &[Setting] = &[
         "Şarkı tanıma",
         "bu şarkı ne shazam müzik",
     ),
-    at(ASSISTANT_PAGE, 8, "Bulut yardımı", "agy claude internet"),
+    at(
+        ASSISTANT_PAGE,
+        8,
+        "Bulut yardımı",
+        "agy claude internet önce sor",
+    ),
     at(ASSISTANT_PAGE, 9, "Hesaplar", "giriş yap oturum agy claude"),
     at(ASSISTANT_PAGE, 10, "Siteler", "bağlantı adres web kısayol"),
     at(
@@ -240,7 +245,7 @@ fn english(title: &str) -> Option<(&'static str, &'static str)> {
             "a bit more continue follow up",
         ),
         "Şarkı tanıma" => ("Song recognition", "what song is this shazam music"),
-        "Bulut yardımı" => ("Cloud help", "agy claude internet"),
+        "Bulut yardımı" => ("Cloud help", "agy claude internet ask first"),
         "Hesaplar" => ("Accounts", "sign in login session agy claude"),
         "Siteler" => ("Sites", "link address web shortcut"),
         "Dosya klasörleri" => ("File folders", "duplicate files document permission"),

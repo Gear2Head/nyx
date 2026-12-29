@@ -1,0 +1,50 @@
+# What answers an open question, as the Turkish answer the hub knows.
+
+> evet
+(yes|yeah|yep|yup|sure|ok|okay|correct|right|absolutely|definitely|exactly|of course|certainly)
+(yes|yeah|sure|ok|okay) (please|do it|go ahead|do that|that is right|sure|that one|of course|sounds good)
+(do it|go ahead|please do|that is right|that is correct|sounds good|go for it|yes yes|that one|make it so|run it|send it|save it|keep it)
+(why not|i do|i am sure|you can|you may)
+
+> hayır
+(no|nope|nah|wrong|neither|negative)
+(no|nope) (thanks|thank you|do not|not now|please do not|that is wrong|that is not it|not that|neither|i do not|never)
+(do not|please do not|do not do it|do not do that|not now|not that|not that one|none of them|neither of them|that is wrong|that is not it|not really|no way|do not send it|do not save it)
+
+> vazgeç
+(cancel|cancel that|cancel it|never mind|nevermind|forget it|leave it|stop|forget about it|drop it|stop it)
+
+> birinci
+(the|) (first|first one|1st)
+(number|option) (one|1)
+the top one
+
+> ikinci
+(the|) (second|second one|2nd|2th|other one)
+(number|option) (two|2)
+
+> üçüncü
+(the|) (third|third one|3th)
+(number|option) (three|3)
+
+> dördüncü
+(the|) (fourth|fourth one|4th)
+(number|option) (four|4)
+
+> sonuncu
+(the|) (last|last one|bottom one)
+
+> hepsi
+(all|all of them|everything|both|both of them)
+
+> {when}
+<when>
+(let us say|make it|say|how about|for) <when>
+
+> yüzde {level}
+<level> (please|)
+(to|at|make it) <level>
+
+> {color}
+<color> (please|)
+make it <color>

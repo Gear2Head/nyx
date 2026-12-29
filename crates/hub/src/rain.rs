@@ -128,6 +128,19 @@ fn keeps_failing(failed: &mut u32) -> bool {
     *failed == FAILURES
 }
 
+/// `ahead` as it stands `gone` minutes after it came, without the hours that are over.
+fn aged(ahead: &Ahead, gone: u32) -> Ahead {
+    let over = |i: usize| ahead.hours.get(i + 1).is_some_and(|(m, _)| *m <= gone);
+    let hours = ahead.hours.iter().enumerate();
+    Ahead {
+        falling: ahead.falling,
+        hours: hours
+            .filter(|(i, _)| !over(*i))
+            .map(|(_, &(m, c))| (m.saturating_sub(gone), c))
+            .collect(),
+    }
+}
+
 /// Gives the warning that is owed, once Nyx may speak up.
 fn warn() {
     let alerts = watch::alerts();
@@ -146,14 +159,7 @@ fn warn() {
         if came.elapsed() > ASK_EVERY {
             return None;
         }
-        let ahead = Ahead {
-            falling: ahead.falling,
-            hours: ahead
-                .hours
-                .iter()
-                .map(|&(m, c)| (m.saturating_sub(gone), c))
-                .collect(),
-        };
+        let ahead = aged(ahead, gone);
         let line = s.warned.owed(&ahead).filter(|_| free)?;
         s.warned.told();
         Some(line)
@@ -166,6 +172,17 @@ fn warn() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_hour_that_is_over_is_not_warned_of() {
+        let ahead = Ahead {
+            falling: false,
+            hours: vec![(0, 90), (5, 10), (65, 10)],
+        };
+        assert!(Warned::default().owed(&aged(&ahead, 4)).is_some());
+        assert_eq!(aged(&ahead, 10).hours, [(0, 10), (55, 10)]);
+        assert_eq!(Warned::default().owed(&aged(&ahead, 10)), None);
+    }
 
     #[test]
     fn a_forecast_that_keeps_failing_is_said_once() {

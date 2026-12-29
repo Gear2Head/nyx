@@ -981,12 +981,8 @@ msgid "Kota verisi bekleniyor"
 msgstr "Waiting for quota data"
 
 #: crates/light/ui/extras.slint
-msgid "5 saat"
-msgstr "5 hours"
-
-#: crates/light/ui/extras.slint
-msgid "7 gün"
-msgstr "7 days"
+msgid "Bağla…"
+msgstr "Connect…"
 
 #: crates/light/ui/extras.slint
 msgid "Açık ajan oturumu yok"
@@ -1925,6 +1921,124 @@ msgstr "Controller's own effects"
 msgid "Hız"
 msgstr "Speed"
 
+#: crates/light/ui/meeting.slint
+msgid "Nyx · Toplantı notları"
+msgstr "Nyx · Meeting notes"
+
+#: crates/light/ui/meeting.slint
+msgid "Toplantı notları"
+msgstr "Meeting notes"
+
+#: crates/light/ui/meeting.slint
+msgid "Son sözler yazılıyor"
+msgstr "Writing the last words"
+
+#: crates/light/ui/meeting.slint
+msgid "Mikrofon duyulmuyor, {}"
+msgstr "The microphone can't be heard, {}"
+
+#: crates/light/ui/meeting.slint
+msgid "Toplantı dinleniyor, {}"
+msgstr "Listening to the meeting, {}"
+
+#: crates/light/ui/meeting.slint
+msgid "Yazılıyor…"
+msgstr "Writing…"
+
+#: crates/light/ui/meeting.slint
+msgid "Mikrofon yok · {}"
+msgstr "No microphone · {}"
+
+#: crates/light/ui/meeting.slint
+msgid "Dinliyor · {}"
+msgstr "Listening · {}"
+
+#: crates/light/ui/meeting.slint
+msgid "Toplantı notunu bitir"
+msgstr "End the meeting note"
+
+#: crates/light/ui/meeting.slint
+msgid "Toplantı notunu başlat"
+msgstr "Start a meeting note"
+
+#: crates/light/ui/meeting.slint
+msgid "Yalnız mikrofon dinlenir; kulaklıktaki sesler yazılmaz. Ses hiçbir yere kaydedilmez, yazı sen göndermedikçe bu bilgisayarda kalır. Başlatmadan önce yanındakilere söyle."
+msgstr "Only the microphone is listened to; what plays in your headphones isn't written down. No sound is saved anywhere, and the text stays on this computer unless you send it. Tell the people around you before you start."
+
+#: crates/light/ui/meeting.slint
+msgid "Son yazılan: {}"
+msgstr "Last written: {}"
+
+#: crates/light/ui/meeting.slint
+msgid "Henüz not yok. “Toplantı notu başlat” de veya Başlat'a bas."
+msgstr "No notes yet. Press Start."
+
+#: crates/light/ui/meeting.slint
+msgid "{n} not okunamadı."
+msgid_plural "{n} not okunamadı."
+msgstr[0] "{n} note couldn't be read."
+msgstr[1] "{n} notes couldn't be read."
+
+#: crates/light/ui/meeting.slint
+msgid "Kayıtlı toplantılar"
+msgstr "Saved meetings"
+
+#: crates/light/ui/meeting.slint
+msgid "Okumak için soldan bir not seç."
+msgstr "Pick a note on the left to read it."
+
+#: crates/light/ui/meeting.slint
+msgid "Notu kopyala"
+msgstr "Copy the note"
+
+#: crates/light/ui/meeting.slint
+msgid "Notu Markdown olarak İndirilenler'e kaydet"
+msgstr "Save the note to Downloads as Markdown"
+
+#: crates/light/ui/meeting.slint
+msgid "Özetle"
+msgstr "Summarize"
+
+#: crates/light/ui/meeting.slint
+msgid "Bu bilgisayarda özetle"
+msgstr "Summarize on this computer"
+
+#: crates/light/ui/meeting.slint
+msgid "Bulutta özetle"
+msgstr "Summarize in the cloud"
+
+#: crates/light/ui/meeting.slint
+msgid "Dökümü buluta gönderip özetlet"
+msgstr "Send the transcript to the cloud for a summary"
+
+#: crates/light/ui/meeting.slint
+msgid "Özeti durdur"
+msgstr "Stop the summary"
+
+#: crates/light/ui/meeting.slint
+msgid "Notu sil"
+msgstr "Delete the note"
+
+#: crates/light/ui/meeting.slint
+msgid "Bu not kalıcı olarak silinsin mi?"
+msgstr "Delete this note for good?"
+
+#: crates/light/ui/meeting.slint
+msgid "Bütün döküm buluta, {} hesabına gönderilsin mi?"
+msgstr "Send the whole transcript to the cloud, to your {} account?"
+
+#: crates/light/ui/meeting.slint
+msgid "Eminim, sil"
+msgstr "Yes, delete"
+
+#: crates/light/ui/meeting.slint
+msgid "Eminim, gönder"
+msgstr "Yes, send"
+
+#: crates/light/ui/meeting.slint
+msgid "Notun içeriği"
+msgstr "Contents of the note"
+
 #: crates/light/ui/memory.slint
 msgid "Nyx'in hatırladıkları. Hepsi bu bilgisayarda durur; bulut yardımı açıksa ilgili birkaç kayıt cümleyle gönderilir. İğnelediğin kayıt temizlikte silinmez; yalnız sen silersin."
 msgstr "What Nyx remembers. It all stays on this computer; if cloud help is on, a few related entries are sent with your sentence. Pinned entries survive cleanup; only you can delete them."
@@ -1967,7 +2081,7 @@ msgstr "No entry matches."
 
 #: crates/light/ui/memory.slint
 msgid "Henüz bir şey hatırlamıyor. “Hatırla: …” dersen burada görünür."
-msgstr "Nothing remembered yet. Say “Remember: …” and it appears here."
+msgstr "Nothing remembered yet. Say “Remember that …” and it appears here."
 
 #: crates/light/ui/memory.slint
 msgid "Hatırlananlar"
@@ -1996,10 +2110,6 @@ msgstr "Pin"
 #: crates/light/ui/memory.slint
 msgid "Sil: {}"
 msgstr "Delete: {}"
-
-#: crates/light/ui/memory.slint
-msgid "Eminim, sil"
-msgstr "Yes, delete"
 
 #: crates/light/ui/memory.slint
 msgid "Silmeyi onayla: {}"
@@ -2330,8 +2440,32 @@ msgid "\"Nyx\" deyince ya da kısayola basınca, sen konuşurken çalan programl
 msgstr "When you say \"Nyx\" or press the shortcut, programs that are playing get quieter while you speak, then go back to their level. Call apps such as Discord, Teams and Zoom, and anything using the microphone, are left alone."
 
 #: crates/light/ui/pages.slint
+msgid "Komut olmayan sözlere de bu bilgisayardaki bir yapay zekâ karşılık verir ve \"Nyx\" demeni beklemeden bir süre daha dinler. Şimdi önce Bulut yardımı'na soruluyor; özel olan ve bulutun yanıtlayamadığı burada kalır."
+msgstr "An AI on this computer also answers what isn't a command, and keeps listening for a while without \"Nyx\". Cloud help is asked first now; what is private, and what the cloud can't answer, stays here."
+
+#: crates/light/ui/pages.slint
 msgid "Komut olmayan sözlere de bu bilgisayardaki bir yapay zekâ karşılık verir ve \"Nyx\" demeni beklemeden bir süre daha dinler. Yalnızca dünyayla ilgili sorular, o da Bulut yardımı açıksa, son birkaç bulut yanıtıyla birlikte seçtiğin hesaba gider."
 msgstr "An AI on this computer also answers what isn't a command, and keeps listening for a while without \"Nyx\". Only questions about the world go to the account you chose, with the last few cloud answers, and only if cloud help is on."
+
+#: crates/light/ui/pages.slint
+msgid "Sohbet modeli açık kalsın"
+msgstr "Keep the chat model loaded"
+
+#: crates/light/ui/pages.slint
+msgid "10 dakika"
+msgstr "10 minutes"
+
+#: crates/light/ui/pages.slint
+msgid "30 dakika"
+msgstr "30 minutes"
+
+#: crates/light/ui/pages.slint
+msgid "1 saat"
+msgstr "1 hour"
+
+#: crates/light/ui/pages.slint
+msgid "Son sözden sonra model bu kadar bekler, sonra kapanır. Uzun süre daha hızlı yanıt demektir ama ekran kartında yaklaşık 4 GB yer tutar. Oyun, tam ekran ya da ekran görevi başlayınca hemen kapanır."
+msgstr "The model waits this long after the last words, then unloads. Longer means faster replies, but it takes about 4 GB on the graphics card. It unloads at once when a game, a full-screen app or a screen task starts."
 
 #: crates/light/ui/pages.slint
 msgid "Sohbet modeli bu bilgisayarda yok; Modelleri indir ile gelir. O zamana kadar Nyx eskisi gibi çalışır."
@@ -2352,6 +2486,18 @@ msgstr "Ask \"What song is this?\" and Nyx listens to what the computer plays fo
 #: crates/light/ui/pages.slint
 msgid "Birden çok komut ya da soru içeren cümleleri giriş yaptığın hesaba gönderir. Yalnızca söylediğin cümle gider; açıkken kullanılır."
 msgstr "Sends sentences with several commands or questions to the account you signed in to. Only what you said is sent, and only while this is on."
+
+#: crates/light/ui/pages.slint
+msgid "Önce buluta sor"
+msgstr "Ask the cloud first"
+
+#: crates/light/ui/pages.slint
+msgid "Açıkken soruların ve sohbetin bilgisayardaki modeli beklemeden doğrudan yukarıda seçtiğin hesaba gider: söylediğin ya da yazdığın cümle, son birkaç konuşma ve hafıza açıksa ilgili birkaç kayıt. Kendi hayatını anlatan sözler ile şifre ve anahtara benzeyenler gitmez, bu bilgisayarda yanıtlanır. Basit komutlar da burada çalışır. Bulut yanıt vermezse Nyx bunu söyler ve bilgisayardaki modelle sürdürür; o model dünyayla ilgili bilgi sorularında tahmin yürütmez. Yazılı sohbet de kendin birini seçmediysen bu hesapla başlar."
+msgstr "When on, your questions and chat go straight to the account chosen above without waiting for the model on your computer: the sentence you say or type, the last few exchanges and, if memory is on, a few related memories. Words about your own life, and anything that looks like a password or key, aren't sent; they are answered on this computer. Simple commands run here too. If the cloud doesn't answer, Nyx says so and goes on with the model on your computer; that model doesn't guess at questions about the world. Written chat also starts with this account unless you picked one yourself."
+
+#: crates/light/ui/pages.slint
+msgid "Bulut yardımı kapalı; agy ya da Claude'u seçene kadar her şeye bu bilgisayardaki model yanıt verir."
+msgstr "Cloud help is off; until you choose agy or Claude, the model on this computer answers everything."
 
 #: crates/light/ui/pages.slint
 msgid "Hesaplar"
@@ -2379,7 +2525,7 @@ msgstr "Sites"
 
 #: crates/light/ui/pages.slint
 msgid "\"sitemi aç\" gibi sesli komutlarda kullanılan kendi site adların."
-msgstr "Your own names for sites, for voice commands like \"open my site\"."
+msgstr "Your own names for sites, for voice commands like \"open the blog site\"."
 
 #: crates/light/ui/pages.slint
 msgid "Kaldır"
@@ -2395,7 +2541,7 @@ msgstr "Site name"
 
 #: crates/light/ui/pages.slint
 msgid "sitem"
-msgstr "my site"
+msgstr "blog"
 
 #: crates/light/ui/pages.slint
 msgid "Bağlantı"
@@ -2419,7 +2565,7 @@ msgstr "File folders"
 
 #: crates/light/ui/pages.slint
 msgid "\"src içindeki dashboard css dosyasını aç\" ve \"masaüstünde raporlar klasörü oluştur\" gibi sesli komutlar yalnızca bu klasörlerde çalışır; hiçbir dosya silinmez ya da değiştirilmez. \"notlar dosyasını özetle\" dersen metin, PDF ya da Word dosyasını bu bilgisayardaki yapay zekâ okur; içeriği buluta gitmez, saklanmaz. Bulut yardımı açıksa, çok adımlı görevlerde bulunan dosya ve klasör adları da gönderilebilir."
-msgstr "Voice commands like \"open the dashboard css file in src\" and \"create a folder called reports on the desktop\" work only in these folders; no file is deleted or changed. Say \"summarize the notes file\" and the AI on this computer reads the text, PDF or Word file; its content isn't sent to the cloud or kept. If cloud help is on, names of files and folders found during multi-step tasks may be sent."
+msgstr "Voice commands like \"open the dashboard file\" and \"create a folder called reports on the desktop\" work only in these folders; no file is deleted or changed. Say \"summarize the notes file\" and the AI on this computer reads the text, PDF or Word file; its content isn't sent to the cloud or kept. If cloud help is on, names of files and folders found during multi-step tasks may be sent."
 
 #: crates/light/ui/pages.slint
 msgid "{} klasörünü listeden kaldır"
@@ -2455,7 +2601,7 @@ msgstr "Find duplicate files in these folders"
 
 #: crates/light/ui/pages.slint
 msgid "\"kopya dosyaları bul\" ya da \"indirilenlerde kopya var mı\" diyerek de aranır. İçeriği birebir aynı dosyalar yalnızca listelenir; Nyx hiçbirini silmez ya da taşımaz. 1 MB'tan küçük ve yalnızca bulutta duran dosyalara bakılmaz; oyun açılınca arama durur."
-msgstr "You can also say \"find duplicate files\" or \"are there duplicates in downloads\". Files with exactly the same content are only listed; Nyx never deletes or moves them. Files under 1 MB and files only in the cloud are skipped; the search stops when a game opens."
+msgstr "You can also say \"find duplicate files\" or \"look for duplicates\". Files with exactly the same content are only listed; Nyx never deletes or moves them. Files under 1 MB and files only in the cloud are skipped; the search stops when a game opens."
 
 #: crates/light/ui/pages.slint
 msgid "Klasörde göster"
@@ -2607,7 +2753,7 @@ msgstr "C:\\Calendar\\calendar.ics"
 
 #: crates/light/ui/pages.slint
 msgid "\"hatırla: …\", \"unut …\" ve \"ne hatırlıyorsun\" dersen; ayrıca söylediklerin ve Nyx'in yanıtları yalnızca bu bilgisayarda saklanır, ses saklanmaz. Şifre gibi şeyler ve Kübra'ya söylenenler hiç saklanmaz. Bulut yardımı açıksa ilgili birkaç not cümleyle birlikte gönderilir."
-msgstr "For \"remember: …\", \"forget …\" and \"what do you remember\". What you say and what Nyx answers is also kept, only on this computer; sound isn't. Things like passwords and anything said to Kübra are never kept. If cloud help is on, a few related notes are sent with your sentence."
+msgstr "For \"remember that …\", \"forget that …\" and \"what do you remember\". What you say and what Nyx answers is also kept, only on this computer; sound isn't. Things like passwords and anything said to Kübra are never kept. If cloud help is on, a few related notes are sent with your sentence."
 
 #: crates/light/ui/pages.slint
 msgid "Hatırladıklarını gör"
@@ -3280,7 +3426,7 @@ msgstr "Mishearings"
 
 #: crates/light/ui/requests.slint
 msgid "\"ses hatalarını bul\" deyince ya da düğmeye basınca defterdeki isteklere, düzeltmelere ve açıksa komut kaydına bakar. Her öneri için sana sorar; evet demeden hiçbir şey öğrenmez. Yalnız ışık, ses, müzik, arama gibi zararsız işler önerilir."
-msgstr "Say \"find mishearings\" or press the button, and Nyx looks at the logged requests, the corrections and, if it is on, the command log. She asks you about every suggestion and learns nothing unless you say yes. Only harmless things such as light, volume, music and search are suggested."
+msgstr "Say \"find what you misheard\" or press the button, and Nyx looks at the logged requests, the corrections and, if it is on, the command log. She asks you about every suggestion and learns nothing unless you say yes. Only harmless things such as light, volume, music and search are suggested."
 
 #: crates/light/ui/requests.slint
 msgid "Bakıyor…"
@@ -3473,6 +3619,26 @@ msgstr "Give a command and it appears here."
 #: crates/light/ui/usage.slint
 msgid "{}: yüzde {}, {}"
 msgstr "{}: {} percent, {}"
+
+#: crates/light/ui/usage.slint
+msgid "Kalan model kotası"
+msgstr "Model quota left"
+
+#: crates/light/ui/usage.slint
+msgid "Çubuk kalanı gösterir"
+msgstr "The bar shows what's left"
+
+#: crates/light/ui/usage.slint
+msgid "Kalan kotayı yenile"
+msgstr "Refresh the quota left"
+
+#: crates/light/ui/usage.slint
+msgid "Claude Code'u bağla…"
+msgstr "Connect Claude Code…"
+
+#: crates/light/ui/usage.slint
+msgid "Ajanlar penceresi…"
+msgstr "Agents window…"
 
 #: crates/light/ui/usage.slint
 msgid "Bu bilgisayarda sayılır, hiçbir yere gönderilmez. Yalnızca sayılar tutulur; cümle ve ses tutulmaz."

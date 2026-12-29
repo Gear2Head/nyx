@@ -1,25 +1,26 @@
-<p align="center"><img src=".github/assets/hero.svg" alt="Nyx: a Turkish and English voice assistant for Windows" width="100%"></p>
+<p align="center"><img src=".github/assets/hero.svg" alt="Nyx: a Turkish voice assistant for Windows" width="100%"></p>
 
 <p align="center"><b>English</b> · <a href="README.tr.md">Türkçe</a> · <a href="README.de.md">Deutsch</a></p>
 
-Nyx is a voice assistant for Windows that understands **Turkish** and **English**. It controls your LED strip, music, volume, apps and screen. Speech recognition and chat run on your PC. Written in Rust.
+Nyx is a voice assistant for Windows that understands **Turkish**, and **English** when you type it. It controls your LED strip, music, volume, apps and screen. Speech recognition and chat run on your PC. Written in Rust.
 
 ## Features
 
 - Wake word "Nyx" or push-to-talk, with offline speech-to-text
-- Spoken replies in Turkish or English and chat with a local model
+- Spoken Turkish replies and chat with a local model
 - BLE LED strips (Lotus Lantern / ELK-BLEDOM) that react to music, screen and games
 - A Turkish and an English interface, switched while it runs
 - An island at the top of the screen for music, lyrics, volume and downloads
 - A pixel mascot on the desktop
 - A screen agent that clicks and types for you
 - Reminders, calculator, weather, clipboard history, Spotify
+- Meeting notes: writes down what the microphone hears, on your computer, and sums it up
 - Answers Claude Code permission requests from the island
 - Your own tools through MCP
 
 ## Commands
 
-Commands are in Turkish or English, whichever language you choose. These are the Turkish ones; English names and words inside them are understood too.
+Spoken commands are in Turkish; English names and words inside them are understood too. When English is chosen in the settings, typed commands are English, such as `turn the lights off in ten minutes`.
 
 | Say | Meaning |
 |---|---|
@@ -36,7 +37,7 @@ Commands are in Turkish or English, whichever language you choose. These are the
 
 <p align="center"><img src=".github/assets/akis.svg" alt="Path of a spoken command" width="100%"></p>
 
-Fixed rules are tried first, then the local model, then cloud help if you turned it on. A model can only run commands from an allowed list.
+Fixed rules are tried first, then the local model, then cloud help if you turned it on. "Önce buluta sor" in the settings asks the cloud before the local model; private sentences still stay on the PC. A model can only run commands from an allowed list.
 
 ## Privacy and safety
 
@@ -67,10 +68,10 @@ Updates: the tray menu has “Güncelleme…”. The automatic check of GitHub's
 With [Inno Setup](https://jrsoftware.org/isinfo.php) 6.3 or newer (`winget install JRSoftware.InnoSetup`), and Nyx closed:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File installer\build.ps1
+powershell -ExecutionPolicy Bypass -File nyx\installer\build.ps1
 ```
 
-It leaves `Nyx-Setup-{version}-x64.exe` in `target\installer` and prints its SHA-256. Nothing is uploaded. The installer needs no administrator rights; uninstalling keeps your settings and models unless you say otherwise.
+It leaves `Nyx-Setup-{version}-x64.exe` in `nyx\target\installer` and prints its SHA-256. Nothing is uploaded. The installer needs no administrator rights; uninstalling keeps your settings and models unless you say otherwise.
 
 The installer is not signed, so Windows may show “Windows protected your PC”. If you built it yourself, or its SHA-256 is the one on the release page, choose **More info**, then **Run anyway**.
 

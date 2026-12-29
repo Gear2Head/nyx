@@ -1,4 +1,4 @@
-import { VerticalBox, Button, ScrollView } from "std-widgets.slint";
+import { VerticalBox, Button, ComboBox, ScrollView } from "std-widgets.slint";
 
 export struct Card {
     title: string,
@@ -6,29 +6,60 @@ export struct Card {
     ports: string,
 }
 
+export struct Limit {
+    name: string,
+    // "%77 kaldı"
+    left: string,
+    detail: string,
+}
+
+export struct Provider {
+    name: string,
+    // What the limits do not tell, or why there are none.
+    state: string,
+    rows: [Limit],
+}
+
 export component AgentsWindow inherits Window {
     title: @tr("Nyx · Ajanlar");
     preferred-width: 420px;
-    preferred-height: 460px;
-    in property <string> quota;
+    preferred-height: 560px;
+    in property <[Provider]> limits;
     in property <string> note;
     in property <bool> connected;
     in property <[Card]> cards;
-    // What would change in Claude Code's settings; not empty while the user is asked.
+    // The agents that can be connected, and the picked one's row.
+    in property <[string]> agents;
+    in-out property <int> agent;
+    // The file that would change.
+    in property <string> file;
+    // What would change in it; not empty while the user is asked.
     in property <string> diff;
     callback apply();
     callback dismiss();
     callback connect();
     callback disconnect();
     callback refresh();
+    callback picked();
+    // The limits are told with their age, so they are filled again while the window is open.
+    callback look();
+    Timer { interval: 30s; running: true; triggered => { root.look(); } }
 
     VerticalBox {
-        Text {
-            text: @tr("Claude Code kotası: {}", root.quota == "" ? @tr("bilinmiyor") : root.quota);
-            wrap: word-wrap;
+        Text { text: @tr("Kalan kota"); font-weight: 700; }
+        for provider in root.limits: VerticalLayout {
+            spacing: 2px;
+            if provider.state != "" || provider.rows.length == 0: Text {
+                text: provider.name + ": " + provider.state;
+                wrap: word-wrap;
+            }
+            for limit in provider.rows: Text {
+                text: provider.name + ", " + limit.name + ": " + limit.left + " · " + limit.detail;
+                wrap: word-wrap;
+            }
         }
         if root.diff != "": Text {
-            text: @tr("Claude Code'un settings.json dosyasında şunlar değişecek (önce yedeği alınır):");
+            text: @tr("{} dosyasında şunlar değişecek (önce yedeği alınır):", root.file);
             wrap: word-wrap;
         }
         if root.diff != "": ScrollView {
@@ -65,8 +96,13 @@ export component AgentsWindow inherits Window {
         if root.diff == "": HorizontalLayout {
             spacing: 8px;
             Button { text: @tr("Yenile"); clicked => { root.refresh(); } }
+            ComboBox {
+                model: root.agents;
+                current-index <=> root.agent;
+                selected => { root.picked(); }
+            }
             Button {
-                text: root.connected ? @tr("Bağlantıyı kes") : @tr("Claude Code'a bağla");
+                text: root.connected ? @tr("Bağlantıyı kes") : @tr("Bağla");
                 clicked => {
                     if (root.connected) { root.disconnect(); } else { root.connect(); }
                 }

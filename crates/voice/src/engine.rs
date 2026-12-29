@@ -10,12 +10,13 @@ use crate::capture::{self, Signal};
 use crate::endpoint::{Complete, Decoding, Early};
 use crate::gate::{self, FRAME, Gate, HANGOVER_FRAMES, Vad};
 use crate::hers::{HERS, Hers, STOP, calls_over_her, said_alone};
+use crate::meeting::{Hearing, Written};
 use crate::seda::Seda;
 use crate::silero;
 use crate::vosk::{Model, Recognition, Recognizer, Word};
 use crate::wake::{Detector, Hit, WakeWord, hears, sounds_like_nyx};
 use crate::whisper::{self, Server};
-use crate::{CommandAsr, Config, Event, Input, State, Trigger, VoiceError};
+use crate::{CommandAsr, Config, Event, Input, Meeting, State, Trigger, VoiceError};
 
 const SAMPLES_PER_MS: usize = 16;
 const SAMPLES_PER_SEC: f64 = 16_000.0;
@@ -335,7 +336,7 @@ struct Transcriber {
 }
 
 /// What turns a command's audio into text.
-struct Decoders {
+pub(crate) struct Decoders {
     server: Server,
     /// One warning per run of server failures, so a missing server does not flood the log.
     warned: bool,
@@ -458,7 +459,7 @@ impl Drop for Transcriber {
 }
 
 /// A decoder that panicked is asked again: each request starts from its own state.
-fn lock(decoders: &Mutex<Decoders>) -> MutexGuard<'_, Decoders> {
+pub(crate) fn lock(decoders: &Mutex<Decoders>) -> MutexGuard<'_, Decoders> {
     decoders.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -471,7 +472,7 @@ impl Decoders {
     }
 
     /// Off frees the VRAM right away for whatever asked for the GPU.
-    fn switch_gpu(&mut self, gpu: bool) {
+    pub(crate) fn switch_gpu(&mut self, gpu: bool) {
         self.server.gpu = gpu;
         if !gpu {
             self.server.stop();
@@ -512,6 +513,21 @@ impl Decoders {
             }
         };
         whisper.or_else(|| self.seda(audio, events))
+    }
+
+    /// Writes a piece of a meeting, loading a model for it when none is there.
+    pub(crate) fn write(&mut self, audio: &[i16], events: &Sender<Event>) -> Written {
+        self.begin(events);
+        match self.transcribe(audio, events) {
+            Some(transcript) => Written::Text(transcript.text),
+            None if self.server.ready() => Written::Nothing,
+            None => match self.seda {
+                SedaState::Ready(_) => Written::Nothing,
+                // A whisper that may still come up writes it later.
+                SedaState::Failed if !self.server.running() => Written::Never,
+                _ => Written::Later,
+            },
+        }
     }
 
     fn warm_seda(&mut self, events: &Sender<Event>) {
@@ -712,6 +728,8 @@ struct Engine {
     /// Tells a whole command from half a sentence; without it silence alone ends a command.
     complete: Option<Complete>,
     tap: crate::Tap,
+    /// The meeting now written down.
+    meeting: Option<Hearing>,
     transcriber: Option<Transcriber>,
     /// Set by `Voice::cancel`; read between inputs and once a transcription returns, so a cancel
     /// is never lost to a full input ring.
@@ -750,6 +768,9 @@ pub fn run(
     };
     engine.emit(Event::State(State::Idle));
     hear(&mut engine, &inputs);
+    if let Some(meeting) = engine.meeting.take() {
+        meeting.close();
+    }
     // A stopped engine hears nothing; the bars must not keep its last loudness.
     crate::set_mic_level(0.0);
     crate::forget_frames();
@@ -806,6 +827,7 @@ fn hear(engine: &mut Engine, inputs: &Receiver<Input>) {
                     transcriber.switch_gpu(gpu);
                 }
             }
+            Input::Meeting(notes) => engine.meet(notes),
             Input::Stop => break,
         }
     }
@@ -840,6 +862,7 @@ impl Engine {
             listen_wait: WAIT_FOR_COMMAND,
             complete: config.complete.clone(),
             tap: config.tap.clone(),
+            meeting: None,
             transcriber: config.command.clone().map(Transcriber::new),
             cancelled: Arc::default(),
         }
@@ -909,6 +932,16 @@ impl Engine {
         } else if self.over(frame) {
             return;
         }
+        if let (Some(meeting), Some(transcriber)) = (&mut self.meeting, &self.transcriber) {
+            meeting.now(hearing, transcriber.config.gpu);
+            if audible || hearing {
+                meeting.rest();
+            } else {
+                meeting.hear(frame);
+            }
+        }
+        // Whether no wake word can still be found in what was heard.
+        let mut settled = matches!(vad, Vad::Silence | Vad::End);
         let Ok(asr) = &mut self.asr else { return };
         match &mut self.mode {
             Mode::Wake => match vad {
@@ -940,6 +973,7 @@ impl Engine {
                     self.segment.extend(self.preroll.drain(..).flatten());
                     self.segment.extend_from_slice(frame);
                     if asr.accept(Which::Wake, &self.segment, &self.events) {
+                        settled = true;
                         let recognition = asr.wake.result();
                         self.wake(recognition, true);
                     }
@@ -951,6 +985,7 @@ impl Engine {
                         self.segment.extend_from_slice(frame);
                     }
                     if asr.accept(Which::Wake, frame, &self.events) {
+                        settled = true;
                         let recognition = asr.wake.result();
                         self.wake(recognition, true);
                     }
@@ -1025,6 +1060,32 @@ impl Engine {
                     _ => {}
                 }
             }
+        }
+        if let (Some(meeting), Mode::Wake) = (&mut self.meeting, &self.mode) {
+            meeting.cut(settled);
+        }
+    }
+
+    /// Begins a meeting whose words go to `notes`; the one that runs ends, with or without a next.
+    fn meet(&mut self, notes: Option<Sender<Meeting>>) {
+        if let Some(meeting) = self.meeting.take() {
+            meeting.end();
+        }
+        let Some(notes) = notes else { return };
+        let started = match (&self.asr, &self.transcriber) {
+            (Err(error), _) => Err(error.clone()),
+            (_, None) => Err(VoiceError::Library("yazıya döken model kapalı".into())),
+            (Ok(_), Some(transcriber)) => {
+                let config = &transcriber.config;
+                let decoders = &transcriber.decoders;
+                let events = self.events.clone();
+                Hearing::start(&config.vad, decoders, config.gpu, notes.clone(), events)
+            }
+        };
+        match started {
+            Ok(meeting) => self.meeting = Some(meeting),
+            // Fails only when nobody waits for the notes any more.
+            Err(error) => drop(notes.send(Meeting::Failed(error))),
         }
     }
 
@@ -1166,6 +1227,9 @@ impl Engine {
             over,
         });
         self.called_over = over.then(|| clip.at(hit.start));
+        if let Some(meeting) = &mut self.meeting {
+            meeting.called(clip.samples_since(hit.start) as usize);
+        }
         let Ok(asr) = &mut self.asr else { return };
         // The gate's speech, or a word found over her voice, is still being decoded.
         asr.wake.finish();
@@ -1234,6 +1298,9 @@ impl Engine {
         }
         self.segment.clear();
         self.called_over = None;
+        if let Some(meeting) = &mut self.meeting {
+            meeting.rest();
+        }
         if let Some(transcriber) = &mut self.transcriber {
             transcriber.begin(&self.events);
         }

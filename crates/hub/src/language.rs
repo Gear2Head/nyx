@@ -47,6 +47,12 @@ pub fn apply(language: Language) {
     interface::show_language(language);
 }
 
+/// Uses `language` in the test that runs.
+#[cfg(test)]
+pub fn test(language: Language) {
+    OF_TEST.set(language);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

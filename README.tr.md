@@ -1,25 +1,26 @@
-<p align="center"><img src=".github/assets/hero.svg" alt="Nyx: Windows için Türkçe ve İngilizce sesli asistan" width="100%"></p>
+<p align="center"><img src=".github/assets/hero.svg" alt="Nyx: Windows için Türkçe sesli asistan" width="100%"></p>
 
 <p align="center"><a href="README.md">English</a> · <b>Türkçe</b> · <a href="README.de.md">Deutsch</a></p>
 
-Nyx, Windows için **Türkçe** ve **İngilizce** sesli asistan. LED şeridini, müziği, sesi, uygulamaları ve ekranı yönetir. Konuşma tanıma ve sohbet bilgisayarında çalışır. Rust ile yazıldı.
+Nyx, Windows için **Türkçe** sesli asistan; yazılan **İngilizce** komutları da anlar. LED şeridini, müziği, sesi, uygulamaları ve ekranı yönetir. Konuşma tanıma ve sohbet bilgisayarında çalışır. Rust ile yazıldı.
 
 ## Özellikler
 
 - "Nyx" uyandırma sözü ya da bas-konuş, çevrimdışı yazıya döküm
-- Türkçe ya da İngilizce sesli yanıt ve yerel modelle sohbet
+- Türkçe sesli yanıt ve yerel modelle sohbet
 - Müziğe, ekrana ve oyuna tepki veren BLE LED şerit (Lotus Lantern / ELK-BLEDOM)
 - Çalışırken değiştirilebilen Türkçe ve İngilizce arayüz
 - Ekranın üstünde müzik, şarkı sözü, ses ve indirmeler için ada
 - Masaüstünde piksel maskot
 - Senin yerine tıklayıp yazan ekran ajanı
 - Hatırlatıcı, hesap, hava durumu, pano geçmişi, Spotify
+- Toplantı notu: mikrofonu bilgisayarda yazıya döker, sonunda özetler
 - Claude Code izin isteklerini adadan yanıtlama
 - MCP ile kendi araçların
 
 ## Komutlar
 
-Komutlar, seçtiğin dile göre Türkçe ya da İngilizcedir. Aşağıdakiler Türkçe olanlar; içlerindeki İngilizce ad ve sözcükler de anlaşılır.
+Sesli komutlar Türkçe; içlerindeki İngilizce ad ve sözcükler de anlaşılır. Ayarlardan İngilizce seçilince yazılan komutlar İngilizce olur, örneğin `turn the lights off in ten minutes`.
 
 | Söyle | Ne yapar |
 |---|---|
@@ -36,7 +37,7 @@ Komutlar, seçtiğin dile göre Türkçe ya da İngilizcedir. Aşağıdakiler T�
 
 <p align="center"><img src=".github/assets/akis.svg" alt="Sesli bir komutun yolu" width="100%"></p>
 
-Önce sabit kurallar, sonra yerel model, açtıysan en son bulut yardımı denenir. Modeller yalnız izin verilen komutları çalıştırabilir.
+Önce sabit kurallar, sonra yerel model, açtıysan en son bulut yardımı denenir. Ayarlardaki "Önce buluta sor" yerel modelden önce buluta sorar; özel cümleler yine bilgisayarda kalır. Modeller yalnız izin verilen komutları çalıştırabilir.
 
 ## Gizlilik ve güvenlik
 
@@ -67,10 +68,10 @@ Güncelleme: bildirim alanı menüsünde “Güncelleme…”. GitHub'daki sür�
 [Inno Setup](https://jrsoftware.org/isinfo.php) 6.3 ya da yenisi (`winget install JRSoftware.InnoSetup`) kuruluyken ve Nyx kapalıyken:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File installer\build.ps1
+powershell -ExecutionPolicy Bypass -File nyx\installer\build.ps1
 ```
 
-`target\installer` klasörüne `Nyx-Setup-{sürüm}-x64.exe` dosyasını koyar ve SHA-256 özetini yazar. Hiçbir şey yüklemez. Kurulum yönetici izni istemez; kaldırırken "sil" demedikçe ayarların ve modellerin kalır.
+`nyx\target\installer` klasörüne `Nyx-Setup-{sürüm}-x64.exe` dosyasını koyar ve SHA-256 özetini yazar. Hiçbir şey yüklemez. Kurulum yönetici izni istemez; kaldırırken "sil" demedikçe ayarların ve modellerin kalır.
 
 Kurulum dosyası imzalı değil, bu yüzden Windows “Windows kişisel bilgisayarınızı korudu” diyebilir. Dosyayı kendin derlediysen ya da SHA-256 özeti sürüm sayfasındakiyle aynıysa **Ek bilgi**, sonra **Yine de çalıştır** de.
 

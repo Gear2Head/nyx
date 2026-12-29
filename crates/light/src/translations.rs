@@ -28,6 +28,7 @@ const SAME: &[&str] = &[
     "KeePass.exe, Bitwarden.exe",
     "Lantern of Magic",
     "Ludusavi",
+    "Markdown",
     "Nyx",
     "Press Start 2P",
     "RAM",

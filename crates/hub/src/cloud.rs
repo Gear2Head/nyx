@@ -361,13 +361,14 @@ fn login_args(provider: Provider) -> Option<&'static [&'static str]> {
 /// Whether `text` seems to hold a password, a key or a code. Notes and earlier turns like that go to
 /// no model outside; for the sentence itself see [`held_back`].
 pub(crate) fn secret(text: &str) -> bool {
-    nyx_memory::looks_secret(text) || nyx_clip::holds_key(text)
+    nyx_memory::looks_secret(text) || nyx_clip::holds_key(text) || crate::english::secret(text)
 }
 
 /// Whether the sentence `text` stays here, even with the user's yes: it is [`secret`] and not surely
 /// just a question about passwords or a title.
 pub(crate) fn held_back(text: &str) -> bool {
-    secret(text) && (nyx_clip::holds_key(text) || !open::open(text))
+    crate::english::unjudged(text)
+        || secret(text) && (nyx_clip::holds_key(text) || !open::open(text))
 }
 
 /// As much of `text` as is sent; `None` when it may not leave. Every sentence passes here.
@@ -1289,6 +1290,59 @@ fn check(provider: Provider) -> Account {
         output = once();
     }
     signed_in(provider, output.as_ref())
+}
+
+/// What `provider`'s own usage command prints, which asks no model and spends none of the quota;
+/// `None` when the CLI is not installed. The CLI reads its sign-in itself, Nyx never sees it.
+pub(crate) fn quota(provider: Provider) -> Option<Result<String, String>> {
+    const QUESTION: &str = "/usage";
+    let exe = executable(provider)?;
+    let args: &[&str] = match provider {
+        Provider::Off => return None,
+        Provider::Agy => &[
+            "-p",
+            QUESTION,
+            "--mode",
+            "plan",
+            "--sandbox",
+            "--settings",
+            AGY_DENY,
+            "--output-format",
+            "json",
+        ],
+        Provider::Claude => &[
+            "-p",
+            QUESTION,
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+            "--no-session-persistence",
+            "--model",
+            "haiku",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+        ],
+    };
+    let once = || {
+        let dir = Scratch::new()?;
+        let mut command = Command::new(&exe);
+        command.args(args).current_dir(&dir.0);
+        run(&mut command, None, CHECK_TIMEOUT, || false)
+    };
+    let mut output = once();
+    if output.as_ref().is_ok_and(retry) {
+        output = once();
+    }
+    Some(output.and_then(|output| {
+        if output.ok {
+            Ok(output.out)
+        } else {
+            Err(failure(&output.err, QUESTION))
+        }
+    }))
 }
 
 /// A failed check that met agy's flaky TLS connection.

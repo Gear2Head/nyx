@@ -532,6 +532,11 @@ export struct AgentSessionRow {
 
 export component AgentsBand inherits Rectangle {
     in property <bool> has-quota;
+    // Why there is no quota, what the bars do not show, and whether Claude Code can be connected.
+    in property <string> quota-state;
+    in property <string> quota-line;
+    in property <bool> can-connect;
+    callback open-agents();
     in property <[QuotaRow]> quotas;
     in property <[AgentSessionRow]> sessions;
     in property <int> extra-sessions;
@@ -544,50 +549,37 @@ export component AgentsBand inherits Rectangle {
         y: 0px;
         width: 292px;
         height: 68px;
-        accessible-role: text;
-        accessible-label: @tr("Kota verisi bekleniyor");
         Text {
             x: 0px;
-            y: 2px;
-            text: @tr("Kota verisi bekleniyor");
+            y: 0px;
+            width: 292px;
+            height: 42px;
+            text: root.quota-state == "" ? @tr("Kota verisi bekleniyor") : root.quota-state;
             color: #A1A1AA;
             font-size: 11px;
             font-weight: 500;
-            accessible-role: none;
+            wrap: word-wrap;
+            overflow: elide;
+            accessible-role: text;
+            accessible-label: self.text;
         }
-        for label[i] in [@tr("5 saat"), @tr("7 gün")]: Rectangle {
+        if root.can-connect: Wide {
             x: 0px;
-            y: 22px + i * 23px;
-            width: 292px;
-            height: 18px;
-            Text {
-                x: 0px;
-                y: 0px;
-                text: label;
-                color: #A1A1AA;
-                font-size: 10px;
-                font-weight: 500;
-                accessible-role: none;
-            }
-            Text {
-                x: 248px;
-                y: 0px;
-                width: 44px;
-                horizontal-alignment: right;
-                text: "—";
-                color: #A1A1AA;
-                font-family: "Geist Mono";
-                font-size: 10px;
-                accessible-role: none;
-            }
-            Rectangle {
-                x: 0px;
-                y: 14px;
-                width: 292px;
-                height: 4px;
-                border-radius: 2px;
-                background: #FFFFFF14;
-            }
+            y: 44px;
+            width: 92px;
+            label: @tr("Bağla…");
+            clicked => { root.open-agents(); }
+        }
+        Text {
+            x: root.can-connect ? 100px : 0px;
+            y: 49px;
+            width: 292px - self.x;
+            text: root.quota-line;
+            color: #A1A1AA;
+            font-size: 10px;
+            overflow: elide;
+            accessible-role: text;
+            accessible-label: self.text;
         }
     }
 
@@ -598,15 +590,15 @@ export component AgentsBand inherits Rectangle {
         height: 68px;
         for q[i] in root.quotas: Rectangle {
             x: 0px;
-            y: 6px + i * 32px;
+            y: i * 26px;
             width: 292px;
             height: 24px;
             accessible-role: text;
-            accessible-label: q.label + " " + q.percent + (q.reset != "—" && q.reset != "" ? ", " + q.reset : "");
+            accessible-label: q.label + ": " + q.percent + (q.reset != "—" && q.reset != "" ? ", " + q.reset : "");
             Text {
                 x: 0px;
                 y: 0px;
-                width: 56px;
+                width: 42px;
                 text: q.label;
                 color: #EDEDED;
                 font-size: 11px;
@@ -614,9 +606,9 @@ export component AgentsBand inherits Rectangle {
                 accessible-role: none;
             }
             Text {
-                x: 60px;
+                x: 44px;
                 y: 1px;
-                width: 180px;
+                width: 174px;
                 horizontal-alignment: right;
                 text: q.reset;
                 color: #A1A1AA;
@@ -625,9 +617,9 @@ export component AgentsBand inherits Rectangle {
                 accessible-role: none;
             }
             Text {
-                x: 248px;
+                x: 224px;
                 y: 0px;
-                width: 44px;
+                width: 68px;
                 horizontal-alignment: right;
                 text: q.percent;
                 color: q.tier >= 0 ? Status.level(q.tier) : #EDEDED;
@@ -652,6 +644,17 @@ export component AgentsBand inherits Rectangle {
                     animate width { duration: Theme.calm ? 0ms : 220ms; easing: ease-out; }
                 }
             }
+        }
+        Text {
+            x: 0px;
+            y: 53px;
+            width: 292px;
+            text: root.quota-line;
+            color: #A1A1AA;
+            font-size: 10px;
+            overflow: elide;
+            accessible-role: text;
+            accessible-label: self.text;
         }
     }
 

@@ -311,7 +311,7 @@ pub fn on() -> bool {
 /// Only `respond`, `follow_up` and the answers to their sentences call it, never the raw utterance
 /// events, so nothing said to Kübra or as her code is written.
 pub fn record(text: &str, tier: Tier, actions: &[Action]) {
-    let heard = as_heard(text);
+    let heard = crate::english::original(&as_heard(text));
     let text = heard.as_str();
     #[cfg(test)]
     RECORDED.with_borrow_mut(|seen| seen.push((text.to_owned(), tier)));

@@ -267,6 +267,7 @@ fn open(front: isize) {
             clear(b);
         }
     });
+    voice::warm();
     let made = BarWindow::new().and_then(|window| {
         bind(&window);
         // Made where it belongs, so it is not seen anywhere else first.

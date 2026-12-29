@@ -127,6 +127,9 @@ export global Hub {
     in property <bool> talk;
     in property <bool> talk-missing;
     callback set-talk(bool);
+    // The place of the time the model stays loaded in the list of TalkPart.
+    in property <int> talk-stay;
+    callback set-talk-stay(int);
     // "Bu şarkı ne?" may have the sound of the PC recognised.
     in property <bool> song;
     callback set-song(bool);
@@ -205,6 +208,8 @@ export global Hub {
     in property <string> agy-status;
     in property <string> claude-status;
     callback set-cloud(int);
+    in property <bool> cloud-first;
+    callback set-cloud-first(bool);
     callback sign-in(int);
     // The user's site names for spoken commands, and why the last change was refused.
     in property <[SiteRow]> sites;

@@ -1,0 +1,217 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, Body, Note, Title, Line, Pulse } from "theme.slint";
+import { Btn } from "controls.slint";
+
+export struct MeetingRow {
+    when: string,
+    detail: string,
+}
+
+export struct MeetingLine {
+    // 0 a heading, 1 a paragraph, 2 what was said, 3 what is missing.
+    kind: int,
+    time: string,
+    text: string,
+}
+
+// The meeting notes: begins and ends one, and lists those that are kept.
+export component MeetingWindow inherits Window {
+    title: @tr("Nyx · Toplantı notları");
+    icon: @image-url("../assets/window.png");
+    preferred-width: 900px;
+    preferred-height: 600px;
+    min-width: 720px;
+    min-height: 420px;
+    background: Theme.window;
+    default-font-family: "Segoe UI Variable";
+    default-font-size: Theme.body-size;
+
+    in property <bool> running;
+    // It was ended and its last words are still written.
+    in property <bool> ending;
+    // The microphone is away.
+    in property <bool> deaf;
+    in property <string> time;
+    // What was written last.
+    in property <string> last;
+    in property <string> status;
+    in property <[MeetingRow]> rows;
+    in property <int> broken;
+    in property <int> chosen: -1;
+    in property <bool> shown;
+    in property <string> title-line;
+    in property <[MeetingLine]> lines;
+    in property <bool> digesting;
+    in property <string> progress;
+    // The cloud that may be asked; empty when there is none.
+    in property <string> cloud;
+    // What the user is asked about: 0 nothing, 1 to delete, 2 to send to the cloud.
+    in-out property <int> sure;
+    callback toggle();
+    callback open(int);
+    callback copy();
+    callback export();
+    callback sum-up(bool);
+    callback cancel();
+    callback remove();
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 12px;
+            Title { text: @tr("Toplantı notları"); }
+            Rectangle { horizontal-stretch: 1; }
+            if root.running: HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                accessible-role: text;
+                accessible-label: root.ending ? @tr("Son sözler yazılıyor") : root.deaf ? @tr("Mikrofon duyulmuyor, {}", root.time) : @tr("Toplantı dinleniyor, {}", root.time);
+                VerticalLayout {
+                    alignment: center;
+                    Pulse { running: !root.deaf; background: #E5484D; }
+                }
+                Body {
+                    text: root.ending ? @tr("Yazılıyor…") : root.deaf ? @tr("Mikrofon yok · {}", root.time) : @tr("Dinliyor · {}", root.time);
+                    accessible-role: none;
+                }
+            }
+            Btn {
+                text: root.running ? @tr("Bitir") : @tr("Başlat");
+                label: root.running ? @tr("Toplantı notunu bitir") : @tr("Toplantı notunu başlat");
+                primary: true;
+                enabled: !root.ending;
+                clicked => { root.toggle(); }
+            }
+        }
+        Note {
+            text: @tr("Yalnız mikrofon dinlenir; kulaklıktaki sesler yazılmaz. Ses hiçbir yere kaydedilmez, yazı sen göndermedikçe bu bilgisayarda kalır. Başlatmadan önce yanındakilere söyle.");
+        }
+        if root.running && root.last != "": Body {
+            text: root.last;
+            color: Theme.quiet;
+            overflow: elide;
+            accessible-role: text;
+            accessible-label: @tr("Son yazılan: {}", self.text);
+        }
+        if root.status != "": Body {
+            text: root.status;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+        Line { }
+        HorizontalLayout {
+            spacing: 16px;
+            vertical-stretch: 1;
+            VerticalLayout {
+                width: 220px;
+                spacing: 8px;
+                if root.rows.length == 0: Note { text: @tr("Henüz not yok. “Toplantı notu başlat” de veya Başlat'a bas."); }
+                if root.broken > 0: Note { text: @tr("{n} not okunamadı." | "{n} not okunamadı." % root.broken); }
+                ListView {
+                    vertical-stretch: 1;
+                    accessible-role: list;
+                    accessible-label: @tr("Kayıtlı toplantılar");
+                    for row[i] in root.rows: item := FocusScope {
+                        height: 48px;
+                        focus-on-click: false;
+                        accessible-role: list-item;
+                        accessible-label: row.when + ", " + row.detail;
+                        accessible-item-selectable: true;
+                        accessible-item-selected: root.chosen == i;
+                        accessible-action-default => { root.open(i); }
+                        key-pressed(event) => {
+                            if (event.text == Key.Return || event.text == " ") {
+                                root.open(i);
+                                return accept;
+                            }
+                            return reject;
+                        }
+                        Rectangle {
+                            border-radius: Theme.radius;
+                            border-width: item.has-focus ? 2px : 0px;
+                            border-color: Theme.text;
+                            background: root.chosen == i || touch.has-hover ? Theme.hover : transparent;
+                            animate background { duration: Theme.calm ? 0ms : 120ms; }
+                            VerticalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                alignment: center;
+                                Body { text: row.when; overflow: elide; font-weight: root.chosen == i ? 600 : 400; accessible-role: none; }
+                                Note { text: row.detail; wrap: no-wrap; overflow: elide; accessible-role: none; }
+                            }
+                            touch := TouchArea { clicked => { root.open(i); } }
+                        }
+                    }
+                }
+            }
+            Rectangle { width: 1px; background: Theme.line; }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 10px;
+                if !root.shown: Note { text: @tr("Okumak için soldan bir not seç."); }
+                if root.shown: Body { text: root.title-line; font-weight: 600; overflow: elide; accessible-role: text; accessible-label: self.text; }
+                if root.shown && root.sure == 0: HorizontalLayout {
+                    spacing: 6px;
+                    Btn { text: @tr("Kopyala"); label: @tr("Notu kopyala"); clicked => { root.copy(); } }
+                    Btn { text: "Markdown"; label: @tr("Notu Markdown olarak İndirilenler'e kaydet"); clicked => { root.export(); } }
+                    if !root.digesting: Btn { text: @tr("Özetle"); label: @tr("Bu bilgisayarda özetle"); clicked => { root.sum-up(false); } }
+                    if !root.digesting && root.cloud != "": Btn { text: @tr("Bulutta özetle"); label: @tr("Dökümü buluta gönderip özetlet"); clicked => { root.sure = 2; } }
+                    if root.digesting: Btn { text: @tr("Özeti durdur"); clicked => { root.cancel(); } }
+                    Btn { plain: true; text: @tr("Sil"); label: @tr("Notu sil"); clicked => { root.sure = 1; } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if root.shown && root.sure != 0: Body {
+                    text: root.sure == 1 ? @tr("Bu not kalıcı olarak silinsin mi?") : @tr("Bütün döküm buluta, {} hesabına gönderilsin mi?", root.cloud);
+                    wrap: word-wrap;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                }
+                if root.shown && root.sure != 0: HorizontalLayout {
+                    spacing: 6px;
+                    Btn {
+                        primary: true;
+                        text: root.sure == 1 ? @tr("Eminim, sil") : @tr("Eminim, gönder");
+                        clicked => {
+                            if (root.sure == 1) { root.remove(); } else { root.sum-up(true); }
+                            root.sure = 0;
+                        }
+                    }
+                    Btn { plain: true; text: @tr("Vazgeç"); clicked => { root.sure = 0; } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if root.digesting: HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout { alignment: center; Pulse { running: true; } }
+                    Note { text: root.progress; horizontal-stretch: 1; accessible-role: text; accessible-label: self.text; }
+                }
+                ListView {
+                    vertical-stretch: 1;
+                    accessible-role: list;
+                    accessible-label: @tr("Notun içeriği");
+                    for line in root.lines: HorizontalLayout {
+                        padding-top: line.kind == 0 ? 12px : 3px;
+                        padding-bottom: 3px;
+                        padding-right: 16px;
+                        spacing: 10px;
+                        accessible-role: list-item;
+                        accessible-label: line.time + " " + line.text;
+                        if line.time != "": Note { text: line.time; width: 64px; wrap: no-wrap; accessible-role: none; }
+                        Body {
+                            text: line.text;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            wrap: word-wrap;
+                            vertical-alignment: top;
+                            color: line.kind == 3 ? Theme.quiet : Theme.text;
+                            font-weight: line.kind == 0 ? 600 : 400;
+                            font-italic: line.kind == 3;
+                            accessible-role: none;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

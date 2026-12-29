@@ -1,25 +1,26 @@
-<p align="center"><img src=".github/assets/hero.svg" alt="Nyx: ein türkischer und englischer Sprachassistent für Windows" width="100%"></p>
+<p align="center"><img src=".github/assets/hero.svg" alt="Nyx: ein türkischer Sprachassistent für Windows" width="100%"></p>
 
 <p align="center"><a href="README.md">English</a> · <a href="README.tr.md">Türkçe</a> · <b>Deutsch</b></p>
 
-Nyx ist ein Sprachassistent für Windows, der **Türkisch** und **Englisch** versteht. Er steuert LED-Streifen, Musik, Lautstärke, Programme und Bildschirm. Spracherkennung und Chat laufen auf deinem PC. In Rust geschrieben.
+Nyx ist ein Sprachassistent für Windows, der **Türkisch** versteht, getippt auch **Englisch**. Er steuert LED-Streifen, Musik, Lautstärke, Programme und Bildschirm. Spracherkennung und Chat laufen auf deinem PC. In Rust geschrieben.
 
 ## Funktionen
 
 - Aktivierungswort "Nyx" oder Push-to-Talk, Spracherkennung offline
-- Gesprochene Antworten auf Türkisch oder Englisch und Chat mit einem lokalen Modell
+- Gesprochene türkische Antworten und Chat mit einem lokalen Modell
 - BLE-LED-Streifen (Lotus Lantern / ELK-BLEDOM), die auf Musik, Bildschirm und Spiele reagieren
 - Oberfläche auf Türkisch und Englisch, im laufenden Betrieb umschaltbar
 - Eine Insel am oberen Bildschirmrand für Musik, Liedtexte, Lautstärke und Downloads
 - Ein Pixel-Maskottchen auf dem Desktop
 - Ein Bildschirmagent, der für dich klickt und tippt
 - Erinnerungen, Rechner, Wetter, Zwischenablage-Verlauf, Spotify
+- Besprechungsnotizen: schreibt auf deinem Computer mit, was das Mikrofon hört, und fasst es zusammen
 - Beantwortet Berechtigungsanfragen von Claude Code in der Insel
 - Eigene Werkzeuge über MCP
 
 ## Befehle
 
-Befehle gehen auf Türkisch oder Englisch, je nach gewählter Sprache. Dies sind die türkischen; englische Namen und Wörter darin werden auch verstanden.
+Gesprochene Befehle sind Türkisch; englische Namen und Wörter darin werden auch verstanden. Ist in den Einstellungen Englisch gewählt, tippt man Befehle auf Englisch, etwa `turn the lights off in ten minutes`.
 
 | Sage | Bedeutung |
 |---|---|
@@ -36,7 +37,7 @@ Befehle gehen auf Türkisch oder Englisch, je nach gewählter Sprache. Dies sind
 
 <p align="center"><img src=".github/assets/akis.svg" alt="Weg eines Sprachbefehls" width="100%"></p>
 
-Zuerst feste Regeln, dann das lokale Modell, zuletzt die Cloud, falls aktiviert. Ein Modell kann nur erlaubte Befehle ausführen.
+Zuerst feste Regeln, dann das lokale Modell, zuletzt die Cloud, falls aktiviert. „Önce buluta sor“ in den Einstellungen fragt die Cloud vor dem lokalen Modell; private Sätze bleiben auf dem PC. Ein Modell kann nur erlaubte Befehle ausführen.
 
 ## Datenschutz und Sicherheit
 
@@ -67,10 +68,10 @@ Updates: „Güncelleme…“ im Infobereich-Menü. Die automatische Suche nach 
 Mit [Inno Setup](https://jrsoftware.org/isinfo.php) 6.3 oder neuer (`winget install JRSoftware.InnoSetup`) und geschlossenem Nyx:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File installer\build.ps1
+powershell -ExecutionPolicy Bypass -File nyx\installer\build.ps1
 ```
 
-Danach liegt `Nyx-Setup-{Version}-x64.exe` in `target\installer`, und die SHA-256-Summe wird angezeigt. Nichts wird hochgeladen. Die Installation braucht keine Administratorrechte; beim Deinstallieren bleiben Einstellungen und Modelle, außer du willst sie löschen.
+Danach liegt `Nyx-Setup-{Version}-x64.exe` in `nyx\target\installer`, und die SHA-256-Summe wird angezeigt. Nichts wird hochgeladen. Die Installation braucht keine Administratorrechte; beim Deinstallieren bleiben Einstellungen und Modelle, außer du willst sie löschen.
 
 Die Datei ist nicht signiert, deshalb kann Windows „Der Computer wurde durch Windows geschützt“ melden. Hast du sie selbst gebaut oder stimmt ihre SHA-256-Summe mit der auf der Release-Seite überein, wähle **Weitere Informationen** und dann **Trotzdem ausführen**.
 

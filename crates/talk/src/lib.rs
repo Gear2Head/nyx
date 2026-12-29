@@ -6,6 +6,7 @@
 //! sentence with a deed it did not do or a number nobody told it is not passed on.
 
 mod dialogue;
+mod minutes;
 mod own;
 mod persona;
 mod route;
@@ -27,6 +28,9 @@ use route::Need;
 use sentence::Sentences;
 
 pub use dialogue::Facts;
+pub use minutes::{
+    Minutes, PART, merge_body, merge_prompt, minutes, minutes_body, minutes_prompt, parts,
+};
 pub use own::touchy;
 pub use persona::{CHARACTER, TAGS, Tag};
 pub use route::{about_pc, deed, follows, life, meant, plans, secret, simple, states, worldly};

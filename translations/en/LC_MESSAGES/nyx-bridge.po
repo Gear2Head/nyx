@@ -12,16 +12,12 @@ msgid "Nyx · Ajanlar"
 msgstr "Nyx · Agents"
 
 #: crates/bridge/ui/agents.slint
-msgid "Claude Code kotası: {}"
-msgstr "Claude Code quota: {}"
+msgid "Kalan kota"
+msgstr "Quota left"
 
 #: crates/bridge/ui/agents.slint
-msgid "bilinmiyor"
-msgstr "unknown"
-
-#: crates/bridge/ui/agents.slint
-msgid "Claude Code'un settings.json dosyasında şunlar değişecek (önce yedeği alınır):"
-msgstr "This will change in Claude Code's settings.json (a backup is made first):"
+msgid "{} dosyasında şunlar değişecek (önce yedeği alınır):"
+msgstr "This will change in {} (a backup is made first):"
 
 #: crates/bridge/ui/agents.slint
 msgid "Henüz oturum yok."
@@ -44,5 +40,5 @@ msgid "Bağlantıyı kes"
 msgstr "Disconnect"
 
 #: crates/bridge/ui/agents.slint
-msgid "Claude Code'a bağla"
-msgstr "Connect to Claude Code"
+msgid "Bağla"
+msgstr "Connect"

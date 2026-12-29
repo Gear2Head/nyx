@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use nyx_voice::model::{Artifact, ensure, ensure_all};
 
-use crate::{Kind, Model, Paths, VOICES};
+use crate::{Kind, Model, NYX, Paths, VOICES, VoiceSpec};
 
 /// audio.cpp's CUDA 13 build and its CUDA runtime, from the project's release, unpacked together.
 const SERVER: [Artifact; 2] = [
@@ -29,8 +29,8 @@ const SERVER: [Artifact; 2] = [
     },
 ];
 
-/// VoxCPM2 Q8 as audio.cpp publishes it. The Q4 build, the Turkish Pocket model and the cloned
-/// reference recordings have no public source; they come only from the bench folder.
+/// VoxCPM2 Q8 as audio.cpp publishes it. The Q4 build, the Turkish Pocket model as a gguf and the
+/// cloned reference recordings have no public source; they come only from the bench folder.
 const VOX_Q8: Artifact = Artifact {
     url: "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/6cfb9fb92f11caa4c99665eff95f9ed44daad818/VoxCPM2-GGUF/voxcpm2-q8_0.gguf",
     size: 2_955_007_488,
@@ -73,7 +73,40 @@ const POCKET_VOICES: [(&str, Artifact); 3] = [
     ),
 ];
 
-/// The bytes [`install`] downloads when nothing is there yet.
+/// What Nyx's voice clones where her own recording is missing, as on every fresh machine: a sample
+/// of the Turkish Pocket model, a synthetic voice and no real person's (CC BY 4.0, wite-tech).
+const STAND_IN: Artifact = Artifact {
+    url: "https://huggingface.co/wite-tech/pocket-tts-turkish/resolve/fcbd37c74dc127be846face0ff36062e9a939f7b/samples/voices/female_2.wav",
+    size: 372_044,
+    sha256: "5b62e31c5a3252cba5a87b66f1a50fd0934ed68c927f04707fe9ce4fd3fc4ced",
+    archive: false,
+    root: None,
+};
+
+/// Whether `model` can be downloaded.
+fn has_source(model: Model) -> bool {
+    match model {
+        Model::VoxQ8 => true,
+        Model::VoxQ4 | Model::Pocket => false,
+    }
+}
+
+/// Whether [`install`] brings all that `voice` still lacks.
+pub fn downloadable(paths: &Paths, voice: &VoiceSpec) -> bool {
+    let model = |model| has_source(model) || paths.model(model).is_file();
+    match voice.kind {
+        Kind::Vox {
+            model: weights,
+            reference,
+        } => model(weights) && (reference == NYX || paths.recording(reference).is_some()),
+        Kind::Pocket { reference } => model(Model::Pocket) && paths.reference(reference).is_file(),
+        Kind::PocketBuiltin { .. } => model(Model::Pocket),
+        Kind::Windows => true,
+    }
+}
+
+/// The bytes [`install`] downloads when nothing is there yet, but for [`STAND_IN`], which is lost
+/// in the rounding.
 pub fn download_size() -> u64 {
     SERVER
         .iter()
@@ -91,6 +124,9 @@ pub fn install(local: &Path) -> Result<(), String> {
     copy_over(&bench(local), &to).map_err(|e| e.to_string())?;
     let fetch = |artifact: &Artifact, file: &Path| ensure(artifact, file, file);
     fetch(&VOX_Q8, &to.model(Model::VoxQ8)).map_err(|e| e.to_string())?;
+    if to.recording(NYX).is_none() {
+        fetch(&STAND_IN, &to.stand_in()).map_err(|e| e.to_string())?;
+    }
     for (name, artifact) in &POCKET_VOICES {
         if let Some(file) = to.pocket_voice(name) {
             fetch(artifact, &file).map_err(|e| e.to_string())?;
@@ -300,6 +336,56 @@ mod tests {
     fn put(path: &Path, bytes: &[u8]) {
         fs::create_dir_all(path.parent().expect("parent")).expect("folder");
         fs::write(path, bytes).expect("write");
+    }
+
+    /// What [`install`] leaves on a fresh machine.
+    fn fresh(name: &str) -> (PathBuf, Paths) {
+        let local = temp(name);
+        let to = models(&local);
+        put(&to.model(Model::VoxQ8), b"q8");
+        put(&to.stand_in(), b"wav");
+        for (voice, _) in &POCKET_VOICES {
+            put(&to.pocket_voice(voice).expect("voice"), b"wav");
+        }
+        put(&to.server(), b"server");
+        (local, to)
+    }
+
+    fn ids(voices: &[&VoiceSpec]) -> Vec<&'static str> {
+        voices.iter().map(|v| v.id).collect()
+    }
+
+    #[test]
+    fn a_fresh_machine_gets_the_default_voice_and_windows() {
+        assert!(
+            STAND_IN
+                .url
+                .starts_with("https://huggingface.co/wite-tech/")
+        );
+        assert!(STAND_IN.size > 0 && STAND_IN.sha256.len() == 64);
+        let (local, to) = fresh("fresh");
+        let offered = crate::voices(&to);
+        assert_eq!(ids(&offered), [crate::DEFAULT_VOICE, "windows"]);
+        // Nothing is offered as a download that would still be missing after it.
+        let brought: Vec<&VoiceSpec> = VOICES.iter().filter(|v| downloadable(&to, v)).collect();
+        assert_eq!(ids(&brought), ids(&offered));
+        let empty = models(&local.join("empty"));
+        let promised: Vec<&VoiceSpec> = VOICES.iter().filter(|v| downloadable(&empty, v)).collect();
+        assert_eq!(ids(&promised), ids(&offered));
+        fs::remove_dir_all(&local).expect("cleanup");
+    }
+
+    #[test]
+    fn her_own_recording_goes_before_the_stand_in() {
+        let (local, to) = fresh("own");
+        assert_eq!(to.recording(crate::NYX), Some((to.stand_in(), None)));
+        assert_eq!(to.recording("f_ahenk_ref"), None, "for Nyx alone");
+        let [wav, text] = ["designB_ref.wav", "designB_ref.txt"].map(|name| to.reference(name));
+        put(&wav, b"wav");
+        assert_eq!(to.recording(crate::NYX), Some((to.stand_in(), None)));
+        put(&text, b"text");
+        assert_eq!(to.recording(crate::NYX), Some((wav, Some(text))));
+        fs::remove_dir_all(&local).expect("cleanup");
     }
 
     /// A bench folder with the server, the Q8 model, Nyx's reference and one Pocket voice.

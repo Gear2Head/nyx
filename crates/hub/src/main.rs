@@ -19,6 +19,7 @@ mod crash;
 mod dictation;
 mod document;
 mod duck;
+mod english;
 mod exam;
 mod extract;
 mod extras;
@@ -38,6 +39,7 @@ mod loud;
 mod lychnos;
 mod marks;
 mod mcp;
+mod meeting;
 mod memory;
 mod nvidia;
 mod paths;
@@ -155,6 +157,7 @@ fn run(options: &Options) -> Result<(), String> {
     agenda::start(&prefs);
     agents::start();
     mcp::start(&prefs);
+    meeting::start(&prefs);
     chat::start(&prefs);
     lychnos::start(&prefs);
     // Before the voice, which it listens through.
@@ -182,6 +185,7 @@ fn run(options: &Options) -> Result<(), String> {
     bar::close();
     find::close();
     ring::close(false);
+    meeting::stop();
     voice::stop();
     identity::stop();
     duck::stop();

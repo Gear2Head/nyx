@@ -53,6 +53,9 @@ pub struct HubPrefs {
     pub speech: nyx_tts::Prefs,
     /// Which signed-in CLI helps with sentences Nyx cannot map; off unless the user chooses.
     pub cloud: crate::cloud::Provider,
+    /// Whether that CLI is asked before any model of this computer; off unless the user chooses.
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub cloud_first: bool,
     /// Spoken commands and how they were mapped, kept for training; off unless the user chooses.
     pub command_log: bool,
     /// What Nyx was asked for and could not do, kept in a file on this computer; off unless the
@@ -65,6 +68,9 @@ pub struct HubPrefs {
     pub duck: bool,
     /// Whether Nyx talks about what is no command, with a model on this computer.
     pub talk: bool,
+    /// How many minutes without a word that model stays loaded; see [`crate::talk::set_stay`].
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub talk_stay: u16,
     /// Whether "bu şarkı ne" may have the sound of the PC recognised by Shazam.
     pub song: bool,
     /// The user was told what that sends.
@@ -131,11 +137,13 @@ impl Default for HubPrefs {
             sites: crate::site::default_aliases(),
             speech: nyx_tts::Prefs::default(),
             cloud: crate::cloud::Provider::Off,
+            cloud_first: false,
             command_log: false,
             requests: false,
             memory: false,
             duck: false,
             talk: true,
+            talk_stay: 10,
             song: true,
             song_told: false,
             follow_up: false,
@@ -601,6 +609,21 @@ mod tests {
         );
         fs::write(&path, "{broken").unwrap();
         assert!(HubPrefs::load(&path).island);
+    }
+
+    #[test]
+    fn asking_the_cloud_first_is_off_until_it_is_chosen() {
+        let read = |json: &str| {
+            let prefs: HubPrefs = serde_json::from_str(json).unwrap();
+            (prefs.cloud_first, prefs.talk_stay, prefs.talk)
+        };
+        assert_eq!(read("{}"), (false, 10, true), "a file from before it");
+        assert_eq!(
+            read(r#"{"cloud_first":true,"talk_stay":30}"#),
+            (true, 30, true)
+        );
+        let odd = r#"{"cloud_first":"evet","talk_stay":-5,"talk":false}"#;
+        assert_eq!(read(odd), (false, 0, false), "the rest is kept");
     }
 
     #[test]

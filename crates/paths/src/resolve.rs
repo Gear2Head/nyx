@@ -283,6 +283,19 @@ impl Finder {
                 .collect()
         };
         let (above, name) = (keep(above), keep(name));
+        // "dosyalar klasörünü": every word may only say what is meant, unless something is called so.
+        if above.is_empty()
+            && name.is_empty()
+            && let Some((_, named)) = said.split_last()
+            && !named.is_empty()
+        {
+            let found = self.search(&[], named, want);
+            return if found.0 >= STEM_LOOSE {
+                found
+            } else {
+                (0, Found::Nothing)
+            };
+        }
         // "nyx src klasörü" and "src/app.css" name folders without saying so; how well the name
         // fits decides, and between equals the longer name.
         let splits = if above.is_empty() { name.len() } else { 1 };
@@ -703,6 +716,24 @@ mod tests {
                 rel: rel.into(),
             };
             assert_eq!(finder.find_text(&mended, true), Found::One(hit), "{said}");
+        }
+    }
+
+    #[test]
+    fn an_entry_called_like_the_words_for_one_is_found() {
+        let temp = Temp::new("fillers");
+        let root = temp.root("Desktop", &["Dosyalar/", "İçindekiler.txt", "rapor.txt"]);
+        let finder = Finder::new(&[root]);
+        assert_eq!(
+            found(&finder, "dosyalar klasörünü", Want::Folder),
+            ["Dosyalar"]
+        );
+        assert_eq!(
+            found(&finder, "içindekiler dosyasını", Want::File),
+            ["İçindekiler.txt"]
+        );
+        for none in ["dosyayı", "klasör dosyasını", "bu klasördeki dosyayı"] {
+            assert_eq!(found(&finder, none, Want::Any), ["-"], "{none}");
         }
     }
 
