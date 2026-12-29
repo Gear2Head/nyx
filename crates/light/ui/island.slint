@@ -98,6 +98,10 @@ export global Island {
     in property <bool> can-previous;
     in property <bool> can-toggle;
     in property <bool> can-next;
+    // -1 when the player does not let it be changed; 1 shuffled.
+    in property <int> shuffle: -1;
+    // The same; 1 the list and 2 the track begins again.
+    in property <int> repeat: -1;
     // The player lets the bar move the track.
     in property <bool> can-seek;
     in property <string> elapsed: "00:00";
@@ -247,6 +251,8 @@ export global Island {
     callback previous();
     callback play-pause();
     callback next();
+    callback shuffles();
+    callback repeats();
     callback set-volume(int);
     callback mic();
     // A click on the crescent: listens, or makes it dizzy when it is one of three fast ones.

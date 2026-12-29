@@ -17,8 +17,10 @@ use windows::{
         GlobalSystemMediaTransportControlsSession as Session,
         GlobalSystemMediaTransportControlsSessionManager as Manager,
         GlobalSystemMediaTransportControlsSessionMediaProperties as Properties,
+        GlobalSystemMediaTransportControlsSessionPlaybackInfo as Info,
         GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
     },
+    Media::MediaPlaybackAutoRepeatMode as Mode,
     Storage::Streams::DataReader,
 };
 
@@ -72,6 +74,9 @@ pub struct Playing {
     pub can_next: bool,
     /// The player lets the position be changed.
     pub can_seek: bool,
+    /// Whether the tracks are shuffled; `None` when the player does not let it be changed.
+    pub shuffle: Option<bool>,
+    pub repeat: Option<Repeat>,
     /// How far the track is, when it was read.
     pub position: Duration,
     /// Zero when the player does not say.
@@ -94,6 +99,43 @@ pub enum Button {
     Previous,
     Toggle,
     Next,
+    Shuffle,
+    /// To the next of [`Repeat`].
+    Repeat,
+}
+
+/// What begins again once it ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeat {
+    Off,
+    List,
+    Track,
+}
+
+impl Repeat {
+    fn next(self) -> Self {
+        match self {
+            Self::Off => Self::List,
+            Self::List => Self::Track,
+            Self::Track => Self::Off,
+        }
+    }
+
+    fn of(mode: Mode) -> Self {
+        match mode {
+            Mode::List => Self::List,
+            Mode::Track => Self::Track,
+            _ => Self::Off,
+        }
+    }
+
+    fn mode(self) -> Mode {
+        match self {
+            Self::Off => Mode::None,
+            Self::List => Mode::List,
+            Self::Track => Mode::Track,
+        }
+    }
 }
 
 /// The facts of one session as Windows gives them.
@@ -104,6 +146,8 @@ pub struct Facts {
     pub artist: String,
     /// Previous, play or pause, next, seek.
     pub controls: [bool; 4],
+    pub shuffle: Option<bool>,
+    pub repeat: Option<Repeat>,
     /// Position and length.
     pub timeline: (Duration, Duration),
 }
@@ -124,6 +168,8 @@ pub fn playing(facts: Option<Facts>) -> Option<Playing> {
         can_toggle,
         can_next,
         can_seek,
+        shuffle: facts.shuffle,
+        repeat: facts.repeat,
     })
 }
 
@@ -405,6 +451,8 @@ fn describe(session: Option<&Session>) -> (Option<Playing>, Option<Properties>) 
                 controls.IsNextEnabled().unwrap_or(false),
                 controls.IsPlaybackPositionEnabled().unwrap_or(false),
             ],
+            shuffle: shuffled(&info),
+            repeat: repeated(&info),
             timeline: session
                 .GetTimelineProperties()
                 .ok()
@@ -426,6 +474,24 @@ fn describe(session: Option<&Session>) -> (Option<Playing>, Option<Properties>) 
         })
     });
     (playing(facts), properties)
+}
+
+/// Whether the player shuffles, if it lets that be changed. One that does not tell is off.
+fn shuffled(info: &Info) -> Option<bool> {
+    info.Controls().ok()?.IsShuffleEnabled().ok()?.then(|| {
+        info.IsShuffleActive()
+            .and_then(|on| on.Value())
+            .unwrap_or(false)
+    })
+}
+
+/// What the player repeats, if it lets that be changed.
+fn repeated(info: &Info) -> Option<Repeat> {
+    info.Controls().ok()?.IsRepeatEnabled().ok()?.then(|| {
+        info.AutoRepeatMode()
+            .and_then(|mode| mode.Value())
+            .map_or(Repeat::Off, Repeat::of)
+    })
 }
 
 /// Position and length from the player's numbers in 100 ns ticks. A playing track moved on by
@@ -457,6 +523,14 @@ fn press(session: &Session, button: Button) {
         Button::Previous => session.TrySkipPreviousAsync(),
         Button::Toggle => session.TryTogglePlayPauseAsync(),
         Button::Next => session.TrySkipNextAsync(),
+        // From what the player says now, not from what was shown.
+        Button::Shuffle => session.GetPlaybackInfo().and_then(|info| {
+            session.TryChangeShuffleActiveAsync(!shuffled(&info).unwrap_or(false))
+        }),
+        Button::Repeat => session.GetPlaybackInfo().and_then(|info| {
+            let next = repeated(&info).unwrap_or(Repeat::Off).next();
+            session.TryChangeAutoRepeatModeAsync(next.mode())
+        }),
     };
     // The player refuses quietly when it cannot; its next event shows the real state.
     let _ = pressed.and_then(|op| op.join());
@@ -604,6 +678,8 @@ mod tests {
             title: title.into(),
             artist: " Sanatçı ".into(),
             controls: [false, true, true, true],
+            shuffle: Some(true),
+            repeat: None,
             timeline: (Duration::from_secs(41), Duration::from_secs(184)),
         })
     }
@@ -651,6 +727,16 @@ mod tests {
     }
 
     #[test]
+    fn repeat_goes_round_and_keeps_its_windows_name() {
+        let mut repeat = Repeat::Off;
+        for next in [Repeat::List, Repeat::Track, Repeat::Off] {
+            repeat = repeat.next();
+            assert_eq!(repeat, next);
+            assert_eq!(Repeat::of(repeat.mode()), repeat);
+        }
+    }
+
+    #[test]
     fn sessions_map_to_what_the_island_shows() {
         let now = playing(facts(Status::Playing, " Şarkı ")).unwrap();
         assert_eq!(
@@ -664,6 +750,8 @@ mod tests {
                 can_toggle: true,
                 can_next: true,
                 can_seek: true,
+                shuffle: Some(true),
+                repeat: None,
                 position: Duration::from_secs(41),
                 length: Duration::from_secs(184),
             }
