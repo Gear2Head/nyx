@@ -59,6 +59,8 @@ cargo build --release --manifest-path nyx/Cargo.toml
 
 Für Sprachbefehle **Ayarlar** (Einstellungen) öffnen und **Modelleri indir** (Modelle herunterladen) drücken. Der Download ist mehrere GB groß. Die Oberfläche ist Türkisch.
 
+Updates: „Güncelleme…“ im Infobereich-Menü. Die automatische Suche nach GitHub-Releases ist aus, bis du sie einschaltest.
+
 | Tastenkürzel | Aktion |
 |---|---|
 | `Win+Alt+N` | Zum Sprechen halten |

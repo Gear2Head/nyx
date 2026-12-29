@@ -1004,6 +1004,7 @@ pub fn tray_command(command: Command) {
         }
         Command::Open => open(None),
         Command::Agents => crate::agents::show(),
+        Command::Update => crate::update::show(),
         Command::Greet => island::greet(),
         Command::Sounds => {
             if let Err(e) = island::set_chimes(!island::chimes()) {

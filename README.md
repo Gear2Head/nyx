@@ -59,6 +59,8 @@ cargo build --release --manifest-path nyx/Cargo.toml
 
 For voice commands open **Ayarlar** (Settings) and press **Modelleri indir** (Download models). The download is several GB. The app interface is Turkish.
 
+Updates: the tray menu has “Güncelleme…”. The automatic check of GitHub's releases is off until you turn it on.
+
 | Shortcut | Does |
 |---|---|
 | `Win+Alt+N` | Hold to talk |

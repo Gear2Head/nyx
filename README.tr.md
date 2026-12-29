@@ -59,6 +59,8 @@ cargo build --release --manifest-path nyx/Cargo.toml
 
 Sesli komut için **Ayarlar → Modelleri indir**. İndirme birkaç GB.
 
+Güncelleme: bildirim alanı menüsünde “Güncelleme…”. GitHub'daki sürümleri kendiliğinden denetleme, sen açana kadar kapalıdır.
+
 | Kısayol | İş |
 |---|---|
 | `Win+Alt+N` | Basılı tutup konuş |
