@@ -611,12 +611,32 @@ component AppRow {
     }
 }
 
-// Covers a part of a view that is not in yet with the surface's own colour. It stays inside the
-// round corners.
-component Veil inherits Rectangle {
-    in property <int> order;
-    visible: Island.part(root.order) < 1;
-    background: Ink.surface.with-alpha(1 - Island.part(root.order));
+struct Part { x: length, y: length, w: length, h: length }
+
+// Covers the parts of a view that are not in yet with the surface's own colour, one after the other.
+// The box may still be smaller than the view, so they stay inside its round corners: the first strip
+// is over them and as wide as the box, the second between them.
+component Veils {
+    in property <[Part]> parts;
+    property <length> round: min(Island.radius, Island.box-height);
+    width: 100%;
+    height: 100%;
+    if Island.part(root.parts.length) < 1: Rectangle {
+        for strip in 2: Rectangle {
+            x: (root.width - Island.box-width) / 2 + strip * root.round;
+            y: strip * (Island.box-height - root.round);
+            width: max(0px, Island.box-width - 2 * strip * root.round);
+            height: strip == 0 ? Island.box-height - root.round : root.round;
+            clip: true;
+            for part[i] in root.parts: Rectangle {
+                x: part.x - parent.x;
+                y: part.y - parent.y;
+                width: part.w;
+                height: part.h;
+                background: Ink.surface.with-alpha(1 - Island.part(i + 1));
+            }
+        }
+    }
 }
 
 component Divider inherits Rectangle {
@@ -1562,13 +1582,7 @@ component Panel {
         accessible-label: "Ses " + self.text;
     }
     // Media first, then Nyx's line, the clock, the system and the volume.
-    for part[i] in [{ x: 327px, w: 187px }, { x: 515px, w: 139px }, { x: 655px, w: 134px }, { x: 789px, w: 34px }]: Veil {
-        x: part.x;
-        y: 4px;
-        width: part.w;
-        height: 122px;
-        order: i + 1;
-    }
+    Veils { parts: [{ x: 327px, y: 4px, w: 187px, h: 122px }, { x: 515px, y: 4px, w: 139px, h: 122px }, { x: 655px, y: 4px, w: 134px, h: 122px }, { x: 789px, y: 4px, w: 34px, h: 122px }]; }
 }
 
 // The music bar, for a moment when music starts.
@@ -1660,13 +1674,7 @@ component Compact {
         font-weight: 600;
         letter-spacing: -0.5px;
     }
-    for part[i] in [{ x: 46px, w: 170px }, { x: 216px, w: 84px }, { x: 300px, w: 90px }]: Veil {
-        x: part.x;
-        y: 6px;
-        width: part.w;
-        height: 28px;
-        order: i + 1;
-    }
+    Veils { parts: [{ x: 46px, y: 6px, w: 170px, h: 28px }, { x: 216px, y: 6px, w: 84px, h: 28px }, { x: 300px, y: 6px, w: 90px, h: 28px }]; }
 }
 
 // A new track for a moment.
@@ -1694,13 +1702,7 @@ component Peek {
         border-radius: 1.5px;
         background: Island.playing ? Island.accent : Ink.quiet;
     }
-    for part[i] in [{ x: 38px, w: 262px }, { x: 300px, w: 32px }]: Veil {
-        x: part.x;
-        y: 6px;
-        width: part.w;
-        height: 22px;
-        order: i + 1;
-    }
+    Veils { parts: [{ x: 38px, y: 6px, w: 262px, h: 22px }, { x: 300px, y: 6px, w: 32px, h: 22px }]; }
 }
 
 // The volume or the light's brightness for a moment after it changes.
@@ -2166,13 +2168,7 @@ component Ask {
         }
     }
     // The title, the text, then the buttons.
-    for part[i] in [{ y: 30px, h: root.room + 6px }, { y: root.room + 36px, h: 32px }]: Veil {
-        x: 18px;
-        y: part.y;
-        width: 384px;
-        height: part.h;
-        order: i + 1;
-    }
+    Veils { parts: [{ x: 18px, y: 30px, w: 384px, h: root.room + 6px }, { x: 18px, y: root.room + 36px, w: 384px, h: 32px }]; }
 }
 
 // The notch while a track is there: the album's dot glows on the left, three bars on the right move

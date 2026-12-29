@@ -807,7 +807,7 @@ fn island_shots() {
     let states = [
         ("idle", NyxState::Idle, false, false, false, 0.0),
         ("idle-blink", NyxState::Idle, true, false, false, 0.0),
-        ("listening", NyxState::Idle, false, true, false, 0.0),
+        ("listening", NyxState::Listening, false, true, false, 0.0),
         ("thinking", NyxState::Thinking, false, false, false, 0.0),
         ("speaking", NyxState::Speaking, false, false, false, 0.8),
         ("sleeping", NyxState::Idle, false, false, true, 0.0),

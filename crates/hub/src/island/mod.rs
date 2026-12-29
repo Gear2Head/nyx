@@ -1507,6 +1507,8 @@ fn fold(live: &Live, open: bool) {
         live.band_reveal.set(None);
         island.set_band(0);
         island.set_band_content(1.0);
+        // The pointer may have left with the last panel, which nothing told.
+        island.set_moon_hover(false);
         extras::read_agents(live);
         live.last_input.set(Instant::now());
     } else if live.mixer.get() {
@@ -1563,7 +1565,11 @@ fn rest_changed(live: &Live) {
     let island = live.window.global::<Island>();
     // The panel lands on the new rest when it closes; so does a fade that is running.
     let resting = live.hover.get().state() != IslandState::Panel && live.fade.get().is_none();
-    if !resting || live.heading.get() == index(target) {
+    // A way that a full-screen window cut short ends below, wherever it led.
+    let cut = front::covered()
+        && live.hover.get().state() != IslandState::Panel
+        && (live.fade.get().is_some() || live.unsettled.get());
+    if !cut && (!resting || live.heading.get() == index(target)) {
         schedule(live);
         return;
     }
@@ -1575,9 +1581,14 @@ fn rest_changed(live: &Live) {
         motion.aim(wanted(live, target), false);
         motion.snap();
         live.motion.set(motion);
+        live.fade.set(None);
         live.reveal.set(None);
         set_view(live, target);
+        island.set_fade(1.0);
         island.set_content(1.0);
+        live.unsettled.set(false);
+        rest(live);
+        undress(live);
         schedule(live);
         live.layered.frames(false);
         return;
