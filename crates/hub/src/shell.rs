@@ -968,7 +968,10 @@ fn show_page(window: &AppWindow) {
         }
         MEDIA_PAGE => show_media(&hub),
         SYSTEM_PAGE => check::run(),
-        USAGE_PAGE => crate::usage::show(window, ""),
+        USAGE_PAGE => {
+            crate::usage::show(window, "");
+            crate::agents::ask_quota(false);
+        }
         MEMORY_PAGE => crate::memory::page::show(window),
         PRIVACY_PAGE => crate::privacy::show(window),
         LEDGER_PAGE => ledger::fill(&window.global::<Requests>()),

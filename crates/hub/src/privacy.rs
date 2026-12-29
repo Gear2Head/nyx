@@ -80,6 +80,15 @@ const OUT: &[Out] = &[
         now: account_now,
     },
     Out {
+        name: "Kalan model kotası",
+        what: "Cümle gitmez ve modele soru sorulmaz. Nyx kurulu bulut araçlarına kendi kullanım komutlarıyla kalan kotayı sorar; araç bunun için kendi sunucusuna bağlanır.",
+        to: "Kurulu araç: Google (Agy), Anthropic (Claude)",
+        when: "Ajanlar penceresi, adadaki ajan bölümü veya Kullanım sayfası açılınca, en çok beş dakikada bir; bir de Yenile'ye basınca.",
+        hosts: &[],
+        switch: Switch::None,
+        now: quota_now,
+    },
+    Out {
         name: "Kendi araçların",
         what: "Bir görev için araca verilen bilgiler ve aracın istediği anahtar. Aracın neyi nereye gönderdiğini Nyx bilemez.",
         to: "Eklediğin aracın kendi sunucusu",
@@ -259,6 +268,13 @@ fn account_now() -> (State, String) {
             State::On,
             "Anahtarı yok; araç kurulu değilse bir şey sorulmaz.".into(),
         )
+    }
+}
+
+fn quota_now() -> (State, String) {
+    match account_now() {
+        (State::On, note) => (State::Asked, note),
+        off => off,
     }
 }
 

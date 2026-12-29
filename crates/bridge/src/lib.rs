@@ -6,6 +6,7 @@
 
 pub mod cards;
 pub mod hook;
+pub mod limits;
 pub mod pages;
 pub mod queue;
 pub mod repo;

@@ -7,17 +7,12 @@ use std::{
     rc::Rc,
     sync::{Arc, Mutex, PoisonError},
     thread,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use crate::{
-    cards,
-    sessions::{self, Sessions},
-    setup,
-};
+use crate::{cards, limits, sessions::Sessions, setup};
 
 slint::include_modules!();
 
@@ -27,9 +22,11 @@ thread_local! {
     static PLAN: RefCell<Option<setup::Plan>> = const { RefCell::new(None) };
 }
 
-/// Shows the window, on the UI thread.
-pub fn show(sessions: &Arc<Mutex<Sessions>>) -> Result<(), slint::PlatformError> {
+/// Shows the window, on the UI thread. `ask` has the CLIs asked for the quota, at once when told
+/// so, and then calls [`changed`].
+pub fn show(sessions: &Arc<Mutex<Sessions>>, ask: fn(bool)) -> Result<(), slint::PlatformError> {
     if let Some(window) = WINDOW.with_borrow(|w| w.as_ref().map(|w| w.clone_strong())) {
+        ask(false);
         refresh(&window, sessions);
         return window.show();
     }
@@ -78,9 +75,17 @@ pub fn show(sessions: &Arc<Mutex<Sessions>>) -> Result<(), slint::PlatformError>
     let (again, shared_again) = (weak.clone(), shared.clone());
     window.on_refresh(move || {
         if let Some(window) = again.upgrade() {
+            ask(true);
             refresh(&window, &shared_again);
         }
     });
+    let (older, shared_older) = (weak.clone(), shared.clone());
+    window.on_look(move || {
+        if let Some(window) = older.upgrade() {
+            show_limits(&window, &shared_older);
+        }
+    });
+    ask(false);
     refresh(&window, sessions);
     window.show()?;
     WINDOW.set(Some(window));
@@ -96,16 +101,48 @@ fn plan(connect: bool) -> Result<setup::Plan, String> {
     setup::plan_connect(&path, exe.to_str().ok_or("Nyx'in yolu okunamadı.")?)
 }
 
+/// The quota changed; the window shows it when it is open.
+pub fn changed(sessions: &Arc<Mutex<Sessions>>) {
+    if let Some(window) = WINDOW.with_borrow(|w| w.as_ref().map(|w| w.clone_strong()))
+        && window.window().is_visible()
+    {
+        show_limits(&window, sessions);
+    }
+}
+
+fn show_limits(window: &AgentsWindow, sessions: &Arc<Mutex<Sessions>>) {
+    let link = setup::settings_path().map_or(setup::Link::Off, |path| setup::link(&path));
+    let now = limits::now();
+    let cards = {
+        let mut s = sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        s.drop_over(now);
+        limits::cards(&s, link, now)
+    };
+    let limits: Vec<Provider> = cards
+        .into_iter()
+        .map(|card| {
+            let rows = card.rows.into_iter().map(|row| Limit {
+                name: row.name.into(),
+                left: row.left.into(),
+                detail: row.detail.into(),
+            });
+            Provider {
+                name: card.name.into(),
+                state: card.state.into(),
+                rows: ModelRc::new(VecModel::from_iter(rows)),
+            }
+        })
+        .collect();
+    window.set_limits(ModelRc::new(VecModel::from(limits)));
+}
+
 /// Fills what is known at once; Git and the ports follow from a thread.
 fn refresh(window: &AgentsWindow, sessions: &Arc<Mutex<Sessions>>) {
-    let (list, quota) = {
+    show_limits(window, sessions);
+    let list = {
         let s = sessions.lock().unwrap_or_else(PoisonError::into_inner);
-        (s.list.clone(), s.quota)
+        s.list.clone()
     };
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    window.set_quota(sessions::quota_line(quota, now).into());
     window.set_connected(setup::settings_path().is_some_and(|p| setup::connected(&p)));
     let titles: Vec<(String, PathBuf)> = list
         .iter()
