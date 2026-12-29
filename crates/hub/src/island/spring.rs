@@ -13,6 +13,11 @@ const REST: f32 = 0.5;
 const REST_SPEED: f32 = 12.0;
 /// How long the island takes to close.
 const CLOSE: f32 = 0.34;
+/// The speed it had when it began to close is gone after this long.
+const CARRY_ON: f32 = 0.12;
+/// Stiffness and damping of the opening: a response of 0.4 s at a damping of 0.75, about 3 % of
+/// overshoot. The one place to tune how soft the island feels.
+const OPEN: (f32, f32) = (247.0, 23.6);
 
 /// The island's outline in DIP: a box hanging from the top edge, its bottom corner radius, and
 /// the concave shoulders that join it to the edge.
@@ -188,7 +193,24 @@ impl Spring {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Curve {
     from: [f32; 4],
+    /// How fast each value moved then, a second.
+    speed: [f32; 4],
     time: f32,
+}
+
+impl Curve {
+    /// Where the value `i` is on its way to `to`, `gone` of the curve done: the curve, and what is
+    /// left of the speed it began with. It never runs past `to`.
+    fn at(&self, i: usize, to: f32, gone: f32) -> f32 {
+        let from = self.from[i];
+        let rest = (1.0 - self.time / CARRY_ON).max(0.0);
+        let value = from + (to - from) * gone + self.speed[i] * self.time * rest * rest;
+        if to < from {
+            value.max(to)
+        } else {
+            value.min(to)
+        }
+    }
 }
 
 /// The closing curve, `cubic-bezier(0.45, 0, 0.2, 1)`: how far it is after the share `x` of its
@@ -236,11 +258,12 @@ impl Motion {
         }
     }
 
-    /// Opening uses k=480, c=34 (about 2 % overshoot); closing takes [`CLOSE`] along
-    /// [`close_curve`]. Asked again for where it is closing to, it goes on as it was.
+    /// Opening springs with [`OPEN`]; closing takes [`CLOSE`] along [`close_curve`], and what was
+    /// still growing turns without a jerk. Asked again for where it is closing to, it goes on as
+    /// it was.
     pub fn aim(&mut self, shape: Shape, open: bool) {
         if open {
-            self.aim_with(shape, 480.0, 34.0);
+            self.aim_with(shape, OPEN.0, OPEN.1);
             return;
         }
         if self.curve.is_some() && self.target() == shape {
@@ -253,6 +276,7 @@ impl Motion {
         self.carry = 0.0;
         self.curve = Some(Curve {
             from: self.springs.map(|s| s.value),
+            speed: self.springs.map(|s| s.velocity),
             time: 0.0,
         });
     }
@@ -294,30 +318,18 @@ impl Motion {
 
     /// Moves on by `elapsed`; returns whether it is still moving.
     pub fn advance(&mut self, elapsed: Duration) -> bool {
-        let elapsed = elapsed.min(MAX_FRAME).as_secs_f32();
         if self.curve.is_some() {
-            return self.close(elapsed);
+            return self.close(elapsed.min(MAX_FRAME).as_secs_f32());
         }
-        self.carry += elapsed;
-        while self.carry >= STEP {
-            self.carry -= STEP;
-            self.springs.iter_mut().for_each(Spring::step);
-        }
-        let mut moving = false;
-        for spring in &mut self.springs {
-            moving |= !spring.settle();
-        }
-        if !moving {
-            self.carry = 0.0;
-        }
-        moving
+        advance(&mut self.springs, &mut self.carry, elapsed)
     }
 
     fn close(&mut self, elapsed: f32) -> bool {
-        let Some(curve) = self.curve.as_mut() else {
+        let Some(mut curve) = self.curve else {
             return false;
         };
         curve.time += elapsed;
+        self.curve = Some(curve);
         let share = curve.time / CLOSE;
         let from = curve.from;
         if share >= 1.0
@@ -331,8 +343,8 @@ impl Motion {
             return false;
         }
         let gone = close_curve(share);
-        for (spring, from) in self.springs.iter_mut().zip(from) {
-            let value = from + (spring.target - from) * gone;
+        for (i, spring) in self.springs.iter_mut().enumerate() {
+            let value = curve.at(i, spring.target, gone);
             if elapsed > 0.0 {
                 spring.velocity = (value - spring.value) / elapsed;
             }
@@ -351,6 +363,103 @@ impl Motion {
         }
         .clamped()
     }
+}
+
+/// Where Nyx's crescent is: its left edge from the island's middle, its top edge and its size in
+/// DIP, and how much of it shows in percent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub x: f32,
+    pub y: f32,
+    pub size: f32,
+    pub shown: f32,
+}
+
+/// Small and unseen at the top edge, where it comes from and goes to.
+pub const AWAY: Place = Place {
+    x: -8.0,
+    y: -4.0,
+    size: 16.0,
+    shown: 0.0,
+};
+pub const IN_VOICE: Place = Place {
+    x: -128.0,
+    y: 5.0,
+    size: 24.0,
+    shown: 100.0,
+};
+pub const IN_GREETING: Place = Place {
+    x: -122.0,
+    y: 17.0,
+    size: 58.0,
+    shown: 100.0,
+};
+pub const IN_PANEL: Place = Place {
+    x: -32.0,
+    y: 18.0,
+    size: 64.0,
+    shown: 100.0,
+};
+
+/// The one crescent all views share: it travels between their places with the box's own spring, so
+/// it never goes out and comes back where another view shows it too.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moon {
+    springs: [Spring; 4],
+    carry: f32,
+}
+
+impl Moon {
+    pub fn at(place: Place) -> Self {
+        Self {
+            springs: [place.x, place.y, place.size, place.shown].map(Spring::at),
+            carry: 0.0,
+        }
+    }
+
+    /// Going away it follows without a bounce, as the box closes over it.
+    pub fn aim(&mut self, place: Place) {
+        let (k, c) = OPEN;
+        let critical = 2.0 * f32::sqrt(k);
+        let c = if place.shown > 0.0 { c } else { critical };
+        let [x, y, size, shown] = &mut self.springs;
+        x.aim(place.x, k, c);
+        y.aim(place.y, k, c);
+        size.aim(place.size, k, c);
+        shown.aim(place.shown, k, critical);
+    }
+
+    /// Moves on by `elapsed`; returns whether it is still moving.
+    pub fn advance(&mut self, elapsed: Duration) -> bool {
+        advance(&mut self.springs, &mut self.carry, elapsed)
+    }
+
+    pub fn place(&self) -> Place {
+        let [x, y, size, shown] = self.springs.map(|s| s.value);
+        Place {
+            x,
+            y,
+            size: size.max(1.0),
+            shown: shown.clamp(0.0, 100.0),
+        }
+    }
+}
+
+/// Steps `springs` by `elapsed` and what `carry` left over; returns whether one still moves.
+fn advance(springs: &mut [Spring; 4], carry: &mut f32, elapsed: Duration) -> bool {
+    *carry += elapsed.min(MAX_FRAME).as_secs_f32();
+    while *carry >= STEP {
+        *carry -= STEP;
+        springs.iter_mut().for_each(Spring::step);
+    }
+    let mut moving = false;
+    for spring in springs {
+        moving |= !spring.settle();
+    }
+    if !moving {
+        *carry = 0.0;
+    }
+    moving
 }
 
 #[cfg(test)]
@@ -447,6 +556,65 @@ mod tests {
         assert!(after < before / 2.0, "{before} DIP a frame, then {after}");
         while motion.advance(frame) {}
         assert_eq!(motion.shape(), PANEL);
+    }
+
+    #[test]
+    fn an_island_closed_while_it_grows_turns_without_a_jerk() {
+        let frame = Duration::from_millis(5);
+        let mut motion = Motion::at(NOTCH);
+        motion.aim(PANEL, true);
+        let mut before = 0.0;
+        for _ in 0..12 {
+            let last = motion.shape().width;
+            motion.advance(frame);
+            before = motion.shape().width - last;
+        }
+        assert!(before > 15.0, "growing fast: {before}");
+        motion.aim(NOTCH, false);
+        let (mut last, mut speed) = (motion.shape().width, before);
+        let mut time = Duration::ZERO;
+        while motion.advance(frame) {
+            time += frame;
+            let width = motion.shape().width;
+            let now = width - last;
+            assert!((now - speed).abs() < before * 0.45, "{speed} then {now}");
+            assert!(width >= NOTCH.width && width < PANEL.width, "{width}");
+            (last, speed) = (width, now);
+        }
+        assert!(time <= Duration::from_millis(340), "took {time:?}");
+        assert_eq!(motion.shape(), NOTCH);
+    }
+
+    #[test]
+    fn the_crescent_travels_and_goes_away_without_a_jump() {
+        let frame = Duration::from_millis(8);
+        let mut moon = Moon::at(AWAY);
+        assert!(!moon.advance(frame), "at rest it asks for no frames");
+        moon.aim(IN_VOICE);
+        while moon.advance(frame) {}
+        assert_eq!(moon.place(), IN_VOICE);
+        // From the pill into the panel it stays in sight all the way, in small steps.
+        moon.aim(IN_PANEL);
+        let mut last = moon.place();
+        while moon.advance(frame) {
+            let now = moon.place();
+            assert_eq!(now.shown, 100.0);
+            assert!((now.x - last.x).abs() < 12.0 && (now.size - last.size).abs() < 5.0);
+            last = now;
+        }
+        assert_eq!(moon.place(), IN_PANEL);
+        // Sent away in the middle of it, it only gets smaller and fainter.
+        moon.aim(AWAY);
+        let (mut time, mut last) = (Duration::ZERO, moon.place());
+        while moon.advance(frame) {
+            time += frame;
+            let now = moon.place();
+            assert!(now.size <= last.size && now.shown <= last.shown);
+            assert!(now.size >= AWAY.size - 0.01, "{now:?}");
+            last = now;
+        }
+        assert_eq!(moon.place(), AWAY);
+        assert!(time < Duration::from_millis(900), "took {time:?}");
     }
 
     #[test]
