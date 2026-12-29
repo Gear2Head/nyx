@@ -1,5 +1,6 @@
 //! When the island opens and closes: a pointer that rests on the catch strip opens the panel, one
-//! that leaves the panel closes it a moment later, and the keyboard can do both.
+//! that leaves the panel closes it a moment later, and the keyboard can do both. That a clicked
+//! panel stays longer is ported from a work under the MIT license, see `LICENSES/island-MIT.txt`.
 
 use std::time::Duration;
 
@@ -7,8 +8,10 @@ use std::time::Duration;
 pub const DWELL: Duration = Duration::from_millis(160);
 /// The same over a maximised window that reaches the top edge, whose tabs sit under the strip.
 pub const DWELL_OVER_TABS: Duration = Duration::from_millis(450);
-/// How long the panel stays after the pointer left it.
-pub const LINGER: Duration = Duration::from_millis(350);
+/// How long a panel that only opened under the pointer stays after it left.
+const LINGER: Duration = Duration::from_millis(350);
+/// The same for a panel that was clicked in or opened with the keyboard.
+const LINGER_USED: Duration = Duration::from_secs(4);
 /// Slower than this, in DIP per millisecond, the pointer is resting.
 const STILL: f32 = 0.4;
 
@@ -79,6 +82,8 @@ pub struct Hover {
     /// until the pointer leaves.
     blocked: bool,
     inside: bool,
+    /// The panel opened under the pointer and nothing was pressed in it since.
+    passing: bool,
 }
 
 impl Hover {
@@ -88,6 +93,11 @@ impl Hover {
 
     pub fn inside(&self) -> bool {
         self.inside
+    }
+
+    /// How long the panel stays once the pointer left it.
+    pub fn linger(&self) -> Duration {
+        if self.passing { LINGER } else { LINGER_USED }
     }
 
     pub fn last_at(&self) -> Option<Duration> {
@@ -125,7 +135,10 @@ impl Hover {
                     Do::Nothing
                 }
             }
-            Input::Press => Do::Nothing,
+            Input::Press => {
+                self.passing = false;
+                Do::Nothing
+            }
             Input::Leave => {
                 self.inside = false;
                 self.last = None;
@@ -138,6 +151,7 @@ impl Hover {
             }
             Input::Dwelled if !open && self.dwelling && !self.blocked => {
                 self.dwelling = false;
+                self.passing = true;
                 self.state = IslandState::Panel;
                 Do::Open
             }
@@ -148,6 +162,7 @@ impl Hover {
             Input::Toggle if open => self.close(),
             Input::Toggle => {
                 self.dwelling = false;
+                self.passing = false;
                 self.state = IslandState::Panel;
                 Do::Open
             }
@@ -260,6 +275,19 @@ mod tests {
         assert_eq!(hover.state(), IslandState::Panel);
         let (_, done) = run(&[&open[..], &[Leave, at(5.0, 900)]].concat());
         assert_eq!(done[3], StopLinger);
+    }
+
+    #[test]
+    fn a_used_panel_stays_longer_than_one_the_pointer_only_passed() {
+        let (hover, _) = run(&[at(10.0, 0), Dwelled, Leave]);
+        assert_eq!(hover.linger(), LINGER);
+        let (hover, _) = run(&[at(10.0, 0), Dwelled, Press, Leave]);
+        assert_eq!(hover.linger(), LINGER_USED);
+        let (hover, _) = run(&[Toggle, at(10.0, 0), Leave]);
+        assert_eq!(hover.linger(), LINGER_USED);
+        // The next one that opens under the pointer is only passing again.
+        let (hover, _) = run(&[Toggle, Toggle, at(10.0, 0), Dwelled, Leave]);
+        assert_eq!(hover.linger(), LINGER);
     }
 
     #[test]

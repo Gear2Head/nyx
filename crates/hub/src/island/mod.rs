@@ -58,7 +58,7 @@ use crate::{
     settings::{HubPrefs, Skin},
 };
 use girl::Sprite;
-use hover::{DWELL, DWELL_OVER_TABS, Do, Hover, Input, IslandState, LINGER};
+use hover::{DWELL, DWELL_OVER_TABS, Do, Hover, Input, IslandState};
 use layered::{Event, Layered};
 pub use media::Button;
 use media::{Media, Player, Update};
@@ -90,8 +90,18 @@ const SHADOW: (f32, f32) = (20.0, 26.0);
 const CONTENT_OUT: Duration = Duration::from_millis(100);
 /// The new content fades in this long once the box is 60 % wide.
 const CONTENT_IN: Duration = Duration::from_millis(180);
-/// The mascot's and the level bars' frame time: 16 frames a second.
+/// How often Nyx's voice is looked at, and what needs no smoother pace.
 const PULSE: Duration = Duration::from_millis(62);
+/// `Island.tick` counts this many a second, in fractions, while the mascot or the bars show.
+const BEATS: f32 = 16.0;
+/// `Island.tick` starts over after an hour, where every loop drawn from it is whole.
+const BEATS_ROUND: f32 = 3600.0 * BEATS;
+/// The mascot and the bars are drawn at every display frame, but no closer than this.
+const PULSE_FLOOR: Duration = Duration::from_millis(8);
+/// The music notch's bars are 4 DIP high and play for hours: half the frames do.
+const BARS_FLOOR: Duration = Duration::from_millis(30);
+/// A panel that closes later than this shows the time it has left.
+const COUNTED: Duration = Duration::from_secs(1);
 /// An open panel nobody touched this long lets the mascot doze off.
 const DROWSY: Duration = Duration::from_secs(60);
 /// The accent without a coloured cover.
@@ -190,8 +200,14 @@ struct Live {
     /// The clock and the track's time.
     tick: Timer,
     blink: Timer,
-    /// The mascot's and the level bars' frames.
-    pulse: Timer,
+    /// The last frame of the mascot and the level bars.
+    pulsed: Cell<Instant>,
+    /// The last time what needs no smooth pace was looked at.
+    beat: Cell<Instant>,
+    /// The shape, the content or the fade is on its way.
+    unsettled: Cell<bool>,
+    /// Since when and for how long the pointer is away from a panel that shows its countdown.
+    leaving: Cell<Option<(Instant, Duration)>>,
     strip_watch: Timer,
     sampling_on: Cell<bool>,
     pulse_on: Cell<bool>,
@@ -494,7 +510,10 @@ fn create() -> Result<(), String> {
         peek: Timer::default(),
         tick: Timer::default(),
         blink: Timer::default(),
-        pulse: Timer::default(),
+        pulsed: Cell::new(Instant::now()),
+        beat: Cell::new(Instant::now()),
+        unsettled: Cell::new(false),
+        leaving: Cell::new(None),
         strip_watch: Timer::default(),
         sampling_on: Cell::new(false),
         pulse_on: Cell::new(false),
@@ -559,7 +578,6 @@ fn destroy() {
         &live.peek,
         &live.tick,
         &live.blink,
-        &live.pulse,
         &live.strip_watch,
         &live.girl_frames,
     ] {
@@ -731,7 +749,7 @@ fn toggle_sheet(live: &Live, band: Band) {
         return;
     }
     let mut motion = live.motion.get();
-    motion.aim(shape(IslandState::Panel, tall), true);
+    motion.aim(shape(IslandState::Panel, tall), tall);
     if live.calm {
         motion.snap();
     }
@@ -889,9 +907,7 @@ fn write_line(live: &Live) -> bool {
             motion.snap();
         }
         live.motion.set(motion);
-        show_shape(live);
-        live.last_frame.set(Instant::now());
-        live.layered.frames(true);
+        run_shape(live);
     }
     more
 }
@@ -1136,19 +1152,41 @@ fn step(live: &Live, input: Input) {
             live.dwell.stop();
             lean(live, false);
         }
-        Do::Linger => live.linger.start(TimerMode::SingleShot, LINGER, || {
-            with_live(|live| {
-                let near = live.layered.cursor().is_some_and(|(x, y)| {
-                    let panel = shape(IslandState::Panel, live.tall.get());
-                    near_panel(x, y, live.layered.width(), panel)
+        Do::Linger => {
+            let time = hover.linger();
+            live.linger.start(TimerMode::SingleShot, time, || {
+                with_live(|live| {
+                    let near = live.layered.cursor().is_some_and(|(x, y)| {
+                        let panel = shape(IslandState::Panel, live.tall.get());
+                        near_panel(x, y, live.layered.width(), panel)
+                    });
+                    step(live, Input::Lingered { near });
+                    // Waiting again for a pointer still close by is no new countdown to show.
+                    count_down(live, Duration::ZERO);
                 });
-                step(live, Input::Lingered { near });
             });
-        }),
-        Do::StopLinger => live.linger.stop(),
+            count_down(live, time);
+        }
+        Do::StopLinger => {
+            live.linger.stop();
+            count_down(live, Duration::ZERO);
+        }
         Do::Open => fold(live, true),
         Do::Close => fold(live, false),
     }
+}
+
+/// Shows how much of `time` is left before the panel closes, or no longer when it is short. For
+/// reduced motion it never shows.
+fn count_down(live: &Live, time: Duration) {
+    if live.calm || time < COUNTED {
+        if live.leaving.take().is_some() {
+            live.window.global::<Island>().set_countdown(0.0);
+        }
+        return;
+    }
+    live.leaving.set(Some((Instant::now(), time)));
+    live.layered.frames(true);
 }
 
 /// The notch leans out a little while the pointer rests on it, and back when it goes.
@@ -1225,6 +1263,7 @@ fn fold(live: &Live, open: bool) {
     live.layered.changed();
     live.dwell.stop();
     live.linger.stop();
+    count_down(live, Duration::ZERO);
     live.free.stop();
     live.leaning.set(false);
     let island = live.window.global::<Island>();
@@ -1331,15 +1370,48 @@ fn rest_changed(live: &Live) {
 }
 
 fn run_frames(live: &Live) {
-    show_shape(live);
     schedule(live);
+    run_shape(live);
+}
+
+/// Runs frames until the shape is where it is going.
+fn run_shape(live: &Live) {
+    show_shape(live);
+    live.unsettled.set(true);
     live.last_frame.set(Instant::now());
     live.layered.frames(true);
 }
 
-/// One display frame: moves the springs or the fade on and shows the shape.
+/// One display frame: what is on its way moves on, and the mascot and the bars while they show.
+/// Answers whether more frames are needed; with nothing on the move they stop.
 fn frame(live: &Live) -> bool {
     let now = Instant::now();
+    if live.unsettled.get() {
+        move_shape(live, now);
+    }
+    if live.pulse_on.get() {
+        let since = now.saturating_duration_since(live.pulsed.get());
+        let floor = if view(live) == IslandState::Music {
+            BARS_FLOOR
+        } else {
+            PULSE_FLOOR
+        };
+        if since >= floor {
+            live.pulsed.set(now);
+            pulse(live, now, since);
+        }
+    }
+    if let Some((start, time)) = live.leaving.get() {
+        let gone = now.saturating_duration_since(start).as_secs_f32() / time.as_secs_f32();
+        live.window
+            .global::<Island>()
+            .set_countdown((1.0 - gone).max(0.0));
+    }
+    live.unsettled.get() || live.pulse_on.get() || live.leaving.get().is_some()
+}
+
+/// Moves the springs, the closing curve or the fade on and shows the shape.
+fn move_shape(live: &Live, now: Instant) {
     let elapsed = now - live.last_frame.replace(now);
     let mut motion = live.motion.get();
     let mut moving = !live.calm && motion.advance(elapsed);
@@ -1380,10 +1452,10 @@ fn frame(live: &Live) -> bool {
     live.motion.set(motion);
     show_shape(live);
     if !moving {
+        live.unsettled.set(false);
         rest(live);
         undress(live);
     }
-    moving
 }
 
 /// Once the notch is still, its bitmap goes after a while; the screen keeps the picture.
@@ -1548,12 +1620,11 @@ fn schedule(live: &Live) {
     let animate =
         (!live.calm || voiced || writing) && moves(shown, playing, island.get_activity_share());
     if live.pulse_on.replace(animate) != animate {
-        if animate {
-            live.pulse
-                .start(TimerMode::Repeated, PULSE, || with_live(pulse));
-        } else {
-            live.pulse.stop();
-        }
+        live.pulsed.set(Instant::now());
+    }
+    if animate {
+        // The frames stop by themselves once nothing moves.
+        live.layered.frames(true);
     }
     let metering = animate && !live.calm && shown == IslandState::Music;
     if metering != live.meter.borrow().is_some() {
@@ -1674,14 +1745,21 @@ fn wear(island: &Island<'_>, sprite: &Sprite, sheet: Option<Image>) {
     island.set_girl(true);
 }
 
-/// One frame of the mascot and the level bars.
-fn pulse(live: &Live) {
+/// `tick` after `since`, in sixteenths of a second. A stall is not caught up on.
+fn next_beat(tick: f32, since: Duration) -> (f32, f32) {
+    let beats = since.min(Duration::from_millis(100)).as_secs_f32() * BEATS;
+    ((tick + beats) % BEATS_ROUND, beats)
+}
+
+/// One frame of the mascot and the level bars, `since` after the last.
+fn pulse(live: &Live, now: Instant, since: Duration) {
     let island = live.window.global::<Island>();
-    island.set_tick(island.get_tick().wrapping_add(1));
+    let (tick, beats) = next_beat(island.get_tick(), since);
+    island.set_tick(tick);
     if let Some(meter) = live.meter.borrow().as_ref() {
         let level = meter
             .peak()
-            .map_or(-1.0, |peak| meter::ease(live.level.get(), peak));
+            .map_or(-1.0, |peak| meter::ease(live.level.get(), peak, beats));
         live.level.set(level.max(0.0));
         island.set_level(level);
     }
@@ -1691,6 +1769,7 @@ fn pulse(live: &Live) {
         island.set_mic_level(meter::ease(
             island.get_mic_level(),
             nyx_voice::mic_level().powi(2),
+            beats,
         ));
     }
     // The mouths follow the voice only while Nyx speaks; silent, they shut once.
@@ -1710,6 +1789,10 @@ fn pulse(live: &Live) {
         // Reduced motion needs no more pulses once the line is written.
         schedule(live);
     }
+    if now.saturating_duration_since(live.beat.get()) < PULSE {
+        return;
+    }
+    live.beat.set(now);
     let drowsy = shown == IslandState::Panel && live.last_input.get().elapsed() >= DROWSY;
     if island.get_drowsy() != drowsy {
         island.set_drowsy(drowsy);
@@ -2434,6 +2517,10 @@ mod tests {
 
     #[test]
     fn the_activity_pill_pulses_only_for_an_unknown_share() {
+        let (tick, beats) = next_beat(4.0, Duration::from_micros(62_500));
+        assert_eq!((tick, beats), (5.0, 1.0));
+        assert_eq!(next_beat(0.0, Duration::from_secs(9)).1, 1.6, "a stall");
+        assert!(next_beat(BEATS_ROUND - 0.5, Duration::from_millis(62)).0 < 1.0);
         assert!(moves(IslandState::Activity, false, -1.0));
         assert!(!moves(IslandState::Activity, false, 1.0));
         assert!(!moves(IslandState::Activity, false, 0.4));

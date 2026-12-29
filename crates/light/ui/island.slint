@@ -11,7 +11,7 @@ import "fonts/GeistMono-Regular.ttf";
 import "fonts/GeistMono-Medium.ttf";
 import "fonts/GeistMono-SemiBold.ttf";
 
-import { ProgressRing, PrivacyDots, WeatherScene, ModelList, ModelRow, MediaBand, LyricWord, Choice, ShareBand, AgentsBand, QuotaRow, AgentSessionRow } from "extras.slint";
+import { ProgressRing, PrivacyDots, WeatherScene, ModelList, ModelRow, MediaBand, LyricWord, Choice, ShareBand, AgentsBand, QuotaRow, AgentSessionRow, Status } from "extras.slint";
 
 export { MateOverlay, MateAnchors, ModelRow, LyricWord, Choice, QuotaRow, AgentSessionRow }
 
@@ -75,8 +75,11 @@ export global Island {
     in property <float> content: 1;
     // The album's colour, the island's only accent.
     in property <color> accent: #3B82F6;
-    // One step per mascot frame, 16 a second, only while the mascot or the level bars show.
-    in property <int> tick;
+    // Sixteenths of a second, in fractions, only while the mascot or the level bars show. It starts
+    // over every hour, so an age counted with it may come out below 0.
+    in property <float> tick;
+    // How much of its time a panel the pointer left has before it closes, 1 to 0; 0 shows nothing.
+    in property <float> countdown;
     // How loud the speakers play, 0 to 1; below 0 when no meter can be read.
     in property <float> level: -1;
     // How loud the microphone hears while Nyx listens, 0 to 1; below 0 when no voice engine reports.
@@ -151,7 +154,7 @@ export global Island {
     // As much of the line as the voice pill has written so far.
     in property <string> typed;
     // The tick at which a wake word made Nyx jump.
-    in property <int> jump-at: -100;
+    in property <float> jump-at: -100;
     // How open the mouth is while Nyx speaks, 0 to 1, from the speech player's envelope.
     in property <float> voice;
     // The screen agent's progress, 0 to 1, under the voice pill's line with its stop hint; -1 when
@@ -617,16 +620,16 @@ component Unit inherits Path {
     stroke-line-join: round;
 }
 
-// Nyx. `frame` counts at 16 a second while it shows; every motion is a function of it, so nothing
-// runs while the panel is closed. `hover-age` and `jump-age` are frames since those began.
+// Nyx. `frame` counts sixteenths of a second while it shows; every motion is a function of it, so
+// nothing runs while the panel is closed. `hover-age` and `jump-age` count since those began.
 export component Mascot {
     in property <length> size: 64px;
     in property <NyxState> state;
     in property <bool> blink;
-    in property <int> frame;
+    in property <float> frame;
     in property <bool> hover;
-    in property <int> hover-age: 100;
-    in property <int> jump-age: 100;
+    in property <float> hover-age: 100;
+    in property <float> jump-age: 100;
     in property <float> voice;
     in property <color> ink: Ink.text;
     in property <color> back: Ink.surface;
@@ -639,8 +642,8 @@ export component Mascot {
     // Surprised for the 0.4 s jump after a click.
     property <bool> surprised: !root.still && root.jump-age < 7;
     // A hover blinks once, then looks up.
-    property <bool> looking: root.hover && root.hover-age >= 2;
-    property <bool> shut: root.blink || (root.hover && root.hover-age < 2 && !root.still);
+    property <bool> looking: root.hover && !(root.hover-age >= 0 && root.hover-age < 2);
+    property <bool> shut: root.blink || (root.hover && root.hover-age >= 0 && root.hover-age < 2 && !root.still);
     property <bool> asleep: root.state == NyxState.sleeping;
     property <length> look: root.looking ? -0.8 * root.u : root.state == NyxState.thinking ? -0.6 * root.u : 0;
     property <length> eye-height: root.shut ? root.face : root.surprised ? 3.7 * root.u : 3.1 * root.u;
@@ -653,7 +656,7 @@ export component Mascot {
     property <length> dy: root.still ? 0
         : root.state == NyxState.happy && root.happy-phase < 1 ? -6px * abs(sin(root.happy-phase * 2 * 180deg))
         : root.looking ? -2px
-        : round(sin(root.seconds / 3.2 * 360deg) * 1px / 1px) * 1px;
+        : round(sin(root.seconds / 3.2 * 360deg) * 1px / 1phx) * 1phx;
     // The thinking orbit's moon, along the tilted ellipse once in 1.6 s.
     property <angle> orbit: root.seconds / 1.6 * 360deg;
     property <float> moon-x: 12.2 + 11.4 * cos(root.orbit) * 0.94 + 2.6 * sin(root.orbit) * 0.342;
@@ -893,9 +896,9 @@ component Panel {
     width: 840px;
     height: Island.details ? 204px : 136px;
     // Frames since the pointer came onto Nyx, and since a click made it jump.
-    property <int> hover-at: -100;
-    property <int> jump-at: -100;
-    property <int> jump-age: Island.tick - max(root.jump-at, Island.jump-at);
+    property <float> hover-at: -100;
+    property <float> jump-at: -100;
+    property <float> jump-age: Island.tick - max(root.jump-at, Island.jump-at);
     property <bool> jumping: !Theme.calm && root.jump-age >= 0 && root.jump-age < 7;
     property <NyxState> mood: Island.listening ? NyxState.listening : Island.nyx == NyxState.idle && Island.drowsy ? NyxState.sleeping : Island.nyx;
 
@@ -1257,7 +1260,7 @@ component Panel {
                     width: 6px;
                     height: 6px;
                     border-radius: 3px;
-                    background: Island.agents-dot-tone == 1 ? #F5A524 : Island.agents-dot-tone == 2 ? #F87171 : Island.agents-dot-tone == 0 ? #34D399 : Ink.quiet;
+                    background: Status.level(Island.agents-dot-tone);
                 }
             }
             Text {
@@ -1636,7 +1639,7 @@ component PillText inherits Text {
 
 // Nyx listening, thinking or answering while the island is closed.
 component Live {
-    property <int> jump-age: Island.tick - Island.jump-at;
+    property <float> jump-age: Island.tick - Island.jump-at;
     property <bool> jumping: !Theme.calm && root.jump-age >= 0 && root.jump-age < 7;
     property <bool> hearing: Island.nyx == NyxState.listening;
     // The screen agent works: its step on the line, how far it is under it, and how to stop it.
@@ -1981,6 +1984,15 @@ export component IslandWindow inherits Window {
         if Island.view == 6: Hud { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 7: Ask { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 8: ActivityPill { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
+        // How long a clicked panel stays after the pointer left it.
+        if Island.view == 3 && Island.countdown > 0: Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - 4px;
+            width: 160px * clamp(Island.countdown, 0, 1);
+            height: 2px;
+            border-radius: 1px;
+            background: #FFFFFF59;
+        }
         if Island.view == 3 && Island.intruders > 0: Rectangle {
             x: (parent.width - self.width) / 2;
             y: 4px;

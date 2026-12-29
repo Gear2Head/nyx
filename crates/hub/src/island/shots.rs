@@ -442,7 +442,7 @@ fn island_shots() {
     rig.shape(MUSIC, 4);
     let (w, h) = outline(MUSIC);
     rig.island().set_level(0.8);
-    rig.island().set_tick(5);
+    rig.island().set_tick(5.0);
     rig.both("music-notch-loud", w, h);
     rig.island().set_level(-1.0);
     rig.island().set_playing(false);
@@ -483,7 +483,7 @@ fn island_shots() {
         } else {
             line.into()
         });
-        i.set_tick(40);
+        i.set_tick(40.0);
         i.set_talking(name == "talking");
         i.set_voice(if name == "talking" { 0.8 } else { 0.0 });
         rig.pill(&format!("voice-pill-{name}"));
@@ -545,7 +545,7 @@ fn island_shots() {
         i.set_nyx(NyxState::Thinking);
         i.set_line(line.into());
         i.set_task(share);
-        i.set_tick(40);
+        i.set_tick(40.0);
         rig.shape(VOICE, 5);
         rig.both(&format!("screen-pill-{name}"), vw, vh);
     }
@@ -679,6 +679,9 @@ fn island_shots() {
     };
     extras::show_agents(&rig.island(), &overflow_sessions, critical_quota, base_now);
     rig.both("panel-agents-critical", tw, th);
+    rig.island().set_countdown(0.6);
+    rig.both("panel-agents-countdown", tw, th);
+    rig.island().set_countdown(0.0);
 
     rig.island().set_agents_shown(false);
     rig.island().set_details(false);
@@ -744,7 +747,7 @@ fn island_shots() {
         i.set_listening(listening);
         i.set_drowsy(drowsy);
         i.set_voice(voice);
-        i.set_tick(40);
+        i.set_tick(40.0);
         mascot(name);
     }
     let i = rig.island();
@@ -756,12 +759,12 @@ fn island_shots() {
 
     // The pointer comes onto Nyx: a blink, then it looks up; a click makes it jump.
     let centre = LogicalPosition::new((w - PANEL.width) / 2.0 + 420.0, 50.0);
-    i.set_tick(100);
+    i.set_tick(100.0);
     rig.screen
         .window()
         .dispatch_event(WindowEvent::PointerMoved { position: centre });
     mascot("hover-blink");
-    i.set_tick(104);
+    i.set_tick(104.0);
     mascot("hover-look");
     rig.screen
         .window()
@@ -775,12 +778,12 @@ fn island_shots() {
             position: centre,
             button: slint::platform::PointerEventButton::Left,
         });
-    i.set_tick(107);
+    i.set_tick(107.0);
     mascot("surprised");
     rig.screen
         .window()
         .dispatch_event(WindowEvent::PointerExited);
-    i.set_tick(200);
+    i.set_tick(200.0);
 
     // The girl skin in the panel, at the tier each scale picks.
     for scale in [1.0, 1.25, 1.5, 2.0] {
@@ -1017,7 +1020,7 @@ fn agents_band_renders_quota_tiers_sessions_and_calm_pulse() {
         }),
     };
     extras::show_agents(&i, &sessions, quota, base_now);
-    i.set_tick(0);
+    i.set_tick(0.0);
     let (_, _, active_t0) = rig.render(tw, th, 1.0);
     assert_ne!(empty_left, slice(&active_t0, pw, [20, 132, 292, 68]));
     assert_ne!(empty_right, slice(&active_t0, pw, [340, 132, 480, 68]));
@@ -1031,7 +1034,7 @@ fn agents_band_renders_quota_tiers_sessions_and_calm_pulse() {
         .any(|&[r, g, _, _]| r > 200 && r.saturating_sub(g) > 80);
     assert!(has_green && has_red);
 
-    i.set_tick(6);
+    i.set_tick(6.0);
     let (_, _, calm_t6) = rig.render(tw, th, 1.0);
     assert_eq!(
         slice(&active_t0, pw, [340, 136, 24, 28]),
@@ -1039,12 +1042,29 @@ fn agents_band_renders_quota_tiers_sessions_and_calm_pulse() {
     );
 
     rig.window.global::<Theme>().set_calm(false);
-    i.set_tick(0);
+    i.set_tick(0.0);
     let (_, _, live_t0) = rig.render(tw, th, 1.0);
-    i.set_tick(18);
+    i.set_tick(18.0);
     let (_, _, live_t18) = rig.render(tw, th, 1.0);
     assert_ne!(
         slice(&live_t0, pw, [340, 136, 24, 28]),
         slice(&live_t18, pw, [340, 136, 24, 28])
     );
+
+    // Between two of the old whole steps the picture moves too, and the countdown ends unseen.
+    i.set_tick(3.0);
+    let (_, _, live_whole) = rig.render(tw, th, 1.0);
+    i.set_tick(3.5);
+    let (_, _, live_half) = rig.render(tw, th, 1.0);
+    assert_ne!(live_whole, live_half);
+    i.set_countdown(1.0);
+    let (_, _, counting) = rig.render(tw, th, 1.0);
+    let line = [340, PANEL_TALL.height as usize - 4, 160, 2];
+    assert!(
+        slice(&counting, pw, line)
+            .iter()
+            .all(|p| p[0] > 80 && p[3] == 255)
+    );
+    i.set_countdown(0.0);
+    assert_eq!(live_half, rig.render(tw, th, 1.0).2);
 }
