@@ -181,7 +181,7 @@ msgstr "What should I do?"
 
 #: crates/light/ui/bar.slint
 msgid "İmlece yaz"
-msgstr "Type at the cursor"
+msgstr "Dictate"
 
 #: crates/light/ui/bar.slint
 msgid "Ekranda yap"
@@ -1080,7 +1080,7 @@ msgstr "Low health limit"
 
 #: crates/light/ui/game.slint
 msgid "Geçiş yumuşaklığı"
-msgstr "Transition smoothness"
+msgstr "Smoothing"
 
 #: crates/light/ui/game.slint
 msgid "Ani parlamalar saniyede en çok 3 ile sınırlıdır. Ekran görüntüsü kaydedilmez ve bilgisayardan çıkmaz."
@@ -2127,7 +2127,7 @@ msgstr "Colors"
 
 #: crates/light/ui/music.slint
 msgid "Hazır palet"
-msgstr "Ready-made palette"
+msgstr "Presets"
 
 #: crates/light/ui/music.slint
 msgid "Lambanın rengini kullan"

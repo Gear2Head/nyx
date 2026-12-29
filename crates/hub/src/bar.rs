@@ -1463,6 +1463,8 @@ mod tests {
     fn opened() -> (Rc<MinimalSoftwareWindow>, BarWindow) {
         let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Offscreen(screen.clone()))).unwrap();
+        // Not the language of the Windows it runs on.
+        crate::interface::show_language(crate::interface::TURKISH);
         voice::show(NyxState::Idle, "", false);
         open(0);
         settle(0);
