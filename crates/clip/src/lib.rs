@@ -35,7 +35,7 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow},
 };
 
-pub use board::{Hush, put_back, write_text};
+pub use board::write_text;
 pub use history::{MAX_ENTRIES, MAX_TEXT};
 pub use key::holds_key;
 pub use lend::{Lent, lend};

@@ -2,6 +2,8 @@
 //! own keys begin it, which the hook in `nyx_voice` tells from what a program injects. The words go
 //! to [`crate::dictation`] alone: they run nothing and are neither shown, logged nor kept.
 
+use std::cell::Cell;
+
 use nyx_voice::Hold;
 
 use super::*;
@@ -13,6 +15,11 @@ const SCREEN_BUSY: &str = "Ekranda bir iş sürüyor; bitince yeniden dene.";
 const KUBRA: &str = "Kübra'nın adı geçen bir yazıyı yazmam.";
 const CUT: &str = "Yalnız ilk 30 saniyeyi yazdım; daha uzununu parça parça söyle.";
 const TOO_LONG: &str = "Bu yazı çok uzun; bir seferde en çok 1000 karakter yazarım.";
+
+thread_local! {
+    /// The ticket when the last paste began; a command begun since has a later one.
+    static PASTED_AT: Cell<u64> = const { Cell::new(0) };
+}
 
 /// A dictation by the held keys, from their press until its words came.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,13 +34,19 @@ pub(super) fn on() -> bool {
     with(|s| s.pressed.is_some())
 }
 
+/// The engine begins to hear it. A command may have come in between, whose states are not its.
+pub(super) fn opened() {
+    with(|s| {
+        if let Some(held) = &mut s.pressed {
+            held.open = true;
+        }
+    });
+}
+
 /// Notes the engine's `state`: idle again after it began, nothing more comes of it.
 pub(super) fn state(s: &mut Speech, state: State) {
-    if let Some(held) = &mut s.pressed {
-        held.open |= state == State::Listening;
-        if held.open && state == State::Idle {
-            s.pressed = None;
-        }
+    if state == State::Idle {
+        s.pressed = s.pressed.filter(|held| !held.open);
     }
 }
 
@@ -128,6 +141,7 @@ fn paste(held: Held, text: &str, audio_ms: u32) -> Result<(), String> {
     }
     let (window, pid) = held.place;
     let full = audio_ms >= nyx_voice::LONGEST_MS;
+    PASTED_AT.set(with(|s| s.ticket));
     dictation::paste(window, pid, &text, if full { cut } else { pasted })
 }
 
@@ -143,8 +157,10 @@ fn cut(how: Written) {
 fn pasted(how: Written) {
     match how.why {
         Some(why) => show(NyxState::Error, &why, true),
-        // Something else may have begun since.
-        None if mood() == Some(NyxState::Thinking) && !with(|s| s.transcribing) => {
+        // Something else may have begun since, which thinks for itself.
+        None if mood() == Some(NyxState::Thinking)
+            && with(|s| !s.transcribing && s.ticket == PASTED_AT.get()) =>
+        {
             show(NyxState::Idle, "", false);
         }
         None => {}
@@ -169,6 +185,7 @@ mod tests {
         shown();
         heard(3, Event::Hold(Hold::Began));
         assert!(on());
+        heard(3, Event::Dictating);
         heard(3, Event::State(State::Listening));
         assert_eq!(mood(), Some(NyxState::Listening));
     }
@@ -238,15 +255,32 @@ mod tests {
     fn a_dictation_that_was_cut_is_told_and_one_that_fits_is_not() {
         for (done, line) in [(pasted as fn(Written), None), (cut, Some(CUT))] {
             reset();
+            PASTED_AT.set(with(|s| s.ticket));
             show(NyxState::Thinking, "", false);
             done(Written {
                 chars: 3,
                 why: None,
-                clipboard: Some(1),
             });
             assert_eq!(mood(), line.map(|_| NyxState::Error));
         }
         assert_eq!(nyx_voice::LONGEST_MS, 30_000, "as it says");
+        reset();
+    }
+
+    #[test]
+    fn a_paste_that_ends_late_leaves_a_newer_command_thinking() {
+        reset();
+        PASTED_AT.set(with(|s| s.ticket));
+        with(|s| s.ticket += 1);
+        show(NyxState::Thinking, "", false);
+        pasted(Written {
+            chars: 3,
+            why: None,
+        });
+        assert_eq!(mood(), Some(NyxState::Thinking));
+        // What was not written is told all the same.
+        pasted(Written::failed("x"));
+        assert_eq!(mood(), Some(NyxState::Error));
         reset();
     }
 
@@ -271,7 +305,7 @@ mod tests {
     }
 
     #[test]
-    fn the_idle_of_an_earlier_command_does_not_end_it() {
+    fn a_command_that_came_in_between_does_not_end_it() {
         reset();
         HEARS.set(true);
         with(|s| {
@@ -281,6 +315,11 @@ mod tests {
         heard(3, Event::Hold(Hold::Began));
         heard(3, Event::State(State::Idle));
         assert!(on());
+        // A wake word heard before the engine got to the keys.
+        heard(3, Event::State(State::Listening));
+        heard(3, Event::State(State::Idle));
+        assert!(on());
+        heard(3, Event::Dictating);
         heard(3, Event::State(State::Listening));
         heard(3, Event::State(State::Idle));
         assert!(!on());

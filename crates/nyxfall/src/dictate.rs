@@ -10,8 +10,8 @@
 //! again before each few characters, and the text itself is never printed or logged.
 //!
 //! With `"paste":true` it goes out at once by Ctrl+V, after the same checks: on the clipboard marked
-//! as nothing to keep, which then gets back what it held; `"clipboard"` is its number after that. A
-//! clipboard that could not be put back is not touched, and the text is typed.
+//! as nothing to keep, which then gets back what it held. A clipboard that could not be put back is not
+//! touched, nor is what someone copies in between; the text is typed then.
 
 use std::io::{BufRead, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -71,8 +71,6 @@ struct In {
 struct Out {
     written: usize,
     why: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    clipboard: Option<u32>,
 }
 
 /// Nyx closed the pipe.
@@ -156,8 +154,10 @@ trait Place {
     fn lend(&mut self, text: &str) -> bool;
     /// Presses Ctrl+V and leaves the program time to take the text.
     fn press(&mut self) -> Result<(), String>;
-    /// Puts back what the user had; the clipboard's number then, `None` when that failed.
-    fn give_back(&mut self) -> Option<u32>;
+    /// The lent text still is what Ctrl+V would paste.
+    fn stands(&self) -> bool;
+    /// Puts back what the user had, unless they copied since; `false` when that failed.
+    fn give_back(&mut self) -> bool;
 }
 
 fn write(text: &str, place: &mut impl Place) -> Out {
@@ -168,7 +168,6 @@ fn write(text: &str, place: &mut impl Place) -> Out {
             return Out {
                 written,
                 why: Some(why),
-                ..Out::default()
             };
         }
         written += chunk.len();
@@ -192,19 +191,24 @@ fn paste(text: &str, place: &mut impl Place) -> Out {
     if !place.lend(text) {
         return write(text, place);
     }
-    // Lending took a moment, in which the user may have gone elsewhere.
-    let pressed = ready(place).and_then(|()| place.press());
-    let clipboard = place.give_back();
+    // Lending took a moment, in which the user may have gone elsewhere or copied something.
+    let pressed = match ready(place) {
+        Ok(()) if !place.stands() => {
+            place.give_back();
+            return write(text, place);
+        }
+        Ok(()) => place.press(),
+        Err(why) => Err(why),
+    };
+    let back = place.give_back();
     match pressed {
         Ok(()) => Out {
             written: text.chars().count(),
-            why: clipboard.is_none().then(|| NOT_BACK.into()),
-            clipboard,
+            why: (!back).then(|| NOT_BACK.into()),
         },
         Err(why) => Out {
             written: 0,
             why: Some(why),
-            clipboard,
         },
     }
 }
@@ -318,8 +322,12 @@ impl Place for Screen {
         pressed
     }
 
-    fn give_back(&mut self) -> Option<u32> {
-        self.lent.take()?.give_back()
+    fn stands(&self) -> bool {
+        self.lent.as_ref().is_some_and(nyx_clip::Lent::stands)
+    }
+
+    fn give_back(&mut self) -> bool {
+        self.lent.take().is_none_or(nyx_clip::Lent::give_back)
     }
 }
 
@@ -359,6 +367,8 @@ mod tests {
         lends: (usize, usize),
         /// It cannot be given back.
         stuck: bool,
+        /// Another program copies right after the text was lent.
+        copied: bool,
         pastes: usize,
     }
 
@@ -396,10 +406,13 @@ mod tests {
             self.got.push_str(self.lent.as_deref().expect("lent"));
             Ok(())
         }
-        fn give_back(&mut self) -> Option<u32> {
+        fn stands(&self) -> bool {
+            !self.copied
+        }
+        fn give_back(&mut self) -> bool {
             self.lent.take().expect("lent");
             self.lends.1 += 1;
-            (!self.stuck).then_some(9)
+            !self.stuck
         }
     }
 
@@ -409,7 +422,6 @@ mod tests {
         Out {
             written,
             why: Some(why.into()),
-            clipboard: None,
         }
     }
 
@@ -462,7 +474,6 @@ mod tests {
         let mut place = Fake::default();
         let out = paste(TEXT, &mut place);
         assert_eq!((out.written, out.why), (TEXT.chars().count(), None));
-        assert_eq!(out.clipboard, Some(9));
         assert_eq!((place.got.as_str(), place.pastes), (TEXT, 1));
         assert_eq!((place.checks, place.lends), (2, (1, 1)));
     }
@@ -510,6 +521,18 @@ mod tests {
         };
         let all = TEXT.chars().count();
         assert_eq!(paste(TEXT, &mut place), failed(all, NOT_BACK));
+    }
+
+    #[test]
+    fn what_someone_else_copied_meanwhile_is_not_pasted() {
+        let mut place = Fake {
+            copied: true,
+            ..Fake::default()
+        };
+        let out = paste(TEXT, &mut place);
+        assert_eq!((out.written, out.why), (TEXT.chars().count(), None));
+        assert_eq!((place.got.as_str(), place.pastes), (TEXT, 0), "typed");
+        assert_eq!(place.lends, (1, 1));
     }
 
     #[test]

@@ -700,6 +700,8 @@ struct Engine {
     /// When the wake word of the command now heard was said, if that was over her voice.
     called_over: Option<Instant>,
     mode: Mode,
+    /// The press of the last [`Input::Dictate`].
+    turn: u32,
     /// When the last frame came.
     framed: Option<Instant>,
     /// [`VoiceError::MicSilent`] was told; the next frame takes it back.
@@ -779,8 +781,16 @@ fn hear(engine: &mut Engine, inputs: &Receiver<Input>) {
             Input::Frame(frame) => engine.frame(&frame),
             Input::HotkeyDown => engine.begin(Trigger::Hotkey, false),
             Input::HotkeyUp => engine.let_go(Trigger::Hotkey, true),
-            Input::Dictate => engine.begin(Trigger::Dictate, false),
-            Input::DictateEnd { keep } => engine.let_go(Trigger::Dictate, keep),
+            Input::Dictate { turn } => {
+                engine.turn = turn;
+                engine.begin(Trigger::Dictate, false);
+            }
+            // The late end of an earlier press ends nothing.
+            Input::DictateEnd { turn, keep } => {
+                if turn == engine.turn {
+                    engine.let_go(Trigger::Dictate, keep);
+                }
+            }
             Input::Listen { wait, code } => {
                 engine.listen_wait = wait;
                 engine.begin(Trigger::Listen, code);
@@ -823,6 +833,7 @@ impl Engine {
             over: None,
             called_over: None,
             mode: Mode::Wake,
+            turn: 0,
             framed: None,
             mic_gone: false,
             pending_phrases: None,
@@ -1233,6 +1244,9 @@ impl Engine {
             voiced: false,
             early: Early::default(),
         };
+        if by == Trigger::Dictate {
+            self.emit(Event::Dictating);
+        }
         self.emit(Event::State(State::Listening));
     }
 
@@ -1679,6 +1693,17 @@ mod tests {
             matches!(told.as_slice(), [Event::State(State::Processing), ..]),
             "{told:?}"
         );
+        // The end of an earlier press, held up on its way, is not that of this one.
+        engine.turn = 2;
+        for (turn, over) in [(1, false), (2, true)] {
+            engine.mode = command(Trigger::Dictate);
+            let (input, inputs) = mpsc::sync_channel(2);
+            for end in [Input::DictateEnd { turn, keep: true }, Input::Stop] {
+                assert!(input.send(end).is_ok());
+            }
+            hear(&mut engine, &inputs);
+            assert_eq!(matches!(engine.mode, Mode::Wake), over, "{turn}");
+        }
     }
 
     #[test]
@@ -2626,6 +2651,7 @@ mod tests {
                     Event::State(_)
                     | Event::Hush
                     | Event::Hold(_)
+                    | Event::Dictating
                     | Event::Audio(_)
                     | Event::Microphone
                     | Event::Echo => {}

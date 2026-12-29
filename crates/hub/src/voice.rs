@@ -1339,6 +1339,7 @@ fn heard(generation: u64, event: Event) {
         }
         Event::Echo => crate::shell::voice_changed(),
         Event::Hold(hold) => held::key(hold),
+        Event::Dictating => held::opened(),
         Event::Error(error) => {
             // The end of the listen may never come.
             crate::duck::listen(false);

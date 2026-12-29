@@ -98,6 +98,8 @@ pub enum Event {
     State(State),
     /// The user's own Ctrl+Win; nothing is heard for it until [`Voice::hold`].
     Hold(Hold),
+    /// The listen of [`Voice::hold`] begins; its [`State::Listening`] follows.
+    Dictating,
     Error(VoiceError),
     /// The microphone hears again after a [`VoiceError::Audio`] or [`VoiceError::MicSilent`].
     Microphone,
@@ -291,9 +293,13 @@ pub(crate) enum Input {
     Frame([i16; gate::FRAME]),
     HotkeyDown,
     HotkeyUp,
-    Dictate,
-    /// Whether what was said since [`Input::Dictate`] is wanted.
+    /// `turn` counts the presses, so that the end of one never ends another.
+    Dictate {
+        turn: u32,
+    },
+    /// Whether what was said since the [`Input::Dictate`] of `turn` is wanted.
     DictateEnd {
+        turn: u32,
         keep: bool,
     },
     /// How long to wait for speech to begin, and whether it is Kübra's code.
@@ -358,6 +364,8 @@ pub struct Voice {
     hotkey: hotkey::Listener,
     /// `None` when Ctrl+Win could not be watched, which was told.
     _hold: Option<hold::Listener>,
+    /// Counts the calls of [`Voice::hold`].
+    turn: AtomicU32,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -385,6 +393,7 @@ impl Voice {
                 engine: Some(engine),
                 hotkey,
                 _hold: hold,
+                turn: AtomicU32::new(0),
                 cancelled,
             },
             events,
@@ -429,12 +438,14 @@ impl Voice {
     /// Hears words to be written until [`Voice::let_go`], as for the held hotkey. Never blocks:
     /// `false` when the engine is busy transcribing or has stopped.
     pub fn hold(&self) -> bool {
-        self.input.try_send(Input::Dictate).is_ok()
+        let turn = self.turn.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        self.input.try_send(Input::Dictate { turn }).is_ok()
     }
 
     /// Ends [`Voice::hold`], with an utterance if `keep`. Never blocks, and never gets lost.
     pub fn let_go(&self, keep: bool) {
-        let end = Input::DictateEnd { keep };
+        let turn = self.turn.load(Ordering::Relaxed);
+        let end = Input::DictateEnd { turn, keep };
         if let Err(TrySendError::Full(end)) = self.input.try_send(end) {
             // Behind the frames that wait, so the last words are heard first.
             let input = self.input.clone();

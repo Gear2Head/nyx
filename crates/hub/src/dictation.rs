@@ -36,9 +36,6 @@ pub struct Written {
     #[serde(rename = "written")]
     pub chars: usize,
     pub why: Option<String>,
-    /// The clipboard's number once a paste put back what the user had there.
-    #[serde(default)]
-    pub clipboard: Option<u32>,
 }
 
 impl Written {
@@ -46,7 +43,6 @@ impl Written {
         Self {
             chars: 0,
             why: Some(why.to_owned()),
-            clipboard: None,
         }
     }
 }
@@ -56,8 +52,6 @@ struct Writer {
     proc: Option<screen::Proc>,
     /// Counts the texts, so the late answer of an earlier writer is dropped.
     turn: u64,
-    /// While a paste is at work, so the history takes none of it.
-    hush: Option<nyx_clip::Hush>,
 }
 
 /// How a text goes out. Each has its own writer: ended early, a paste would not give the clipboard
@@ -173,7 +167,6 @@ fn start(way: Way, window: isize, pid: u32, text: &str, done: Done) -> Result<()
     }
     let mut line = line.to_string();
     line.push('\n');
-    let hush = matches!(way, Way::Paste).then(nyx_clip::Hush::new);
     // It is far shorter than the pipe's buffer, so this never waits for the reader.
     proc.stdin
         .write_all(line.as_bytes())
@@ -191,10 +184,7 @@ fn start(way: Way, window: isize, pid: u32, text: &str, done: Done) -> Result<()
             let _ = slint::invoke_from_event_loop(move || told(way, turn, how, done));
         })
         .map_err(|_| "Yazacak program okunamadı.")?;
-    writer(way, |w| {
-        w.proc = Some(proc);
-        w.hush = hush;
-    });
+    writer(way, |w| w.proc = Some(proc));
     // Ended, it closes its output, which the thread above tells.
     HANGS.with(|t| t[way as usize].start(TimerMode::SingleShot, LIMIT, move || end(way)));
     Ok(())
@@ -208,15 +198,11 @@ pub fn stop() {
 
 fn end(way: Way) {
     HANGS.with(|t| t[way as usize].stop());
-    drop(writer(way, |w| (w.proc.take(), w.hush.take())));
+    drop(writer(way, |w| w.proc.take()));
 }
 
 fn told(way: Way, turn: u64, how: Written, done: Done) {
     if writer(way, |w| w.turn) == turn {
-        // Before the hush ends, as the news of the clipboard may come later.
-        if let Some(number) = how.clipboard {
-            nyx_clip::put_back(number);
-        }
         end(way);
         done(how);
     }
@@ -319,14 +305,11 @@ mod tests {
             Some(Written {
                 chars,
                 why: why.map(str::to_owned),
-                clipboard: None,
             })
         };
         assert_eq!(parse(r#"{"written":5,"why":null}"#, 5), ok(5, None));
         let half = r#"{"written":2,"why":"İmleç başka bir yere geçti."}"#;
         assert_eq!(parse(half, 5), ok(2, Some("İmleç başka bir yere geçti.")));
-        let pasted = parse(r#"{"written":5,"why":null,"clipboard":9}"#, 5);
-        assert_eq!(pasted.and_then(|how| how.clipboard), Some(9));
         for bad in [
             "",
             "{",
