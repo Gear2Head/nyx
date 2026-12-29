@@ -1896,6 +1896,17 @@ fn puzzled(text: &str, by: Trigger) {
 
 /// The rest of [`puzzled`]. After the wake word (`woke`) it may have been said to somebody else.
 fn puzzle(text: &str, woke: bool) {
+    if talks() {
+        if nyx_talk::english::quiet(text) {
+            act(Action::Stop, String::new());
+            return why::note(why::Why::Done);
+        }
+        if let Some(line) = talk::react(text) {
+            outdate();
+            answered(text, "", &line, Tier::Qwen);
+            return listen_on(text, &line);
+        }
+    }
     let meant = !woke || nyx_english::meant(text);
     let why = if meant {
         unmatched(text)
@@ -2795,7 +2806,7 @@ fn listen_on(text: &str, answer: &str) {
     let (turns, loose) = with(|s| s.turns);
     let over = turns >= WINDOW_TURNS || loose >= LOOSE_TURNS;
     let typed = with(|s| s.typed);
-    if over || typed || !crate::speech::enabled() || nyx_talk::ends(text) || kubra_waits() {
+    if over || typed || !crate::speech::enabled() || talk::ends(text) || kubra_waits() {
         return;
     }
     with(|s| {
@@ -2834,15 +2845,14 @@ fn go_on(text: &str) {
     end_dialog();
     let question = with(|s| std::mem::take(&mut s.question));
     let text = text.trim();
-    // Whether English that nothing knows is meant for her, only her name tells.
     if crate::english::unread(text) {
         return match named(text) {
             Some(rest) => by_name(rest),
-            None => show(NyxState::Idle, "", false),
+            None => go_on_in_english(text, &question),
         };
     }
     let routine = routines::has(text);
-    let ends = cancels(text) || nyx_talk::ends(text) || !text.chars().any(char::is_alphanumeric);
+    let ends = cancels(text) || talk::ends(text) || !text.chars().any(char::is_alphanumeric);
     if ends && !routine {
         crate::speech::stop();
         return show(NyxState::Idle, "", false);
@@ -2878,6 +2888,33 @@ fn go_on(text: &str) {
         s.window = Some(clear);
     });
     take(text, Trigger::Wake, true);
+}
+
+/// [`go_on`] for an English sentence no rule knows: a closing, an answer to her `question`, or one
+/// that is plainly said to her. All else in the room is not.
+fn go_on_in_english(text: &str, question: &str) {
+    if talk::ends(text) {
+        crate::speech::stop();
+        return show(NyxState::Idle, "", false);
+    }
+    let clear = question.trim_end().ends_with('?') && text.split_whitespace().count() <= 6;
+    if !clear && !nyx_english::meant(text) {
+        return show(NyxState::Idle, "", false);
+    }
+    // "kitty1234" is a password only beside "What was your password?".
+    if cloud::secret(&format!("{question} {text}")) {
+        why::note(why::Why::Private);
+        return show(NyxState::Error, "Şifre gibi şeyleri aklımda tutmam.", true);
+    }
+    with(|s| {
+        let (turns, loose) = s.turns;
+        s.turns = (turns + 1, if clear { 0 } else { loose + 1 });
+        s.window = Some(clear);
+    });
+    talk::cancel();
+    why::begin();
+    island::said(text);
+    puzzle(text, false);
 }
 
 /// What follows her name at the beginning of `text`: "Nyx, ışığı aç".
@@ -3764,6 +3801,13 @@ fn latest(ticket: u64) -> Option<(String, String)> {
 pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
     let Some((why, text)) = latest(ticket) else {
         return;
+    };
+    // Only a question went out, and no model makes a command of English.
+    let result = match result {
+        Ok(Some(help)) if crate::english::unread(&text) => {
+            Ok(matches!(help, cloud::Help::Answer(_)).then_some(help))
+        }
+        result => result,
     };
     let tier = match with(|s| s.cloud) {
         cloud::Provider::Agy => Tier::Agy,

@@ -3687,6 +3687,7 @@ dependencies = [
 name = "nyx-talk"
 version = "0.1.0"
 dependencies = [
+ "nyx-english",
  "nyx-intent",
  "nyx-voice",
  "serde_json",

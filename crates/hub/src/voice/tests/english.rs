@@ -190,3 +190,49 @@ fn a_code_said_in_english_is_not_kept() {
     memory::set_on(false);
     reset();
 }
+
+#[test]
+fn only_a_question_about_the_world_goes_to_a_cloud() {
+    for text in [
+        "What is my sister's name?",
+        "What is Selin hiding?",
+        "My father died last year.",
+        "How do I hide a pregnancy?",
+    ] {
+        talking("Let us talk about it.");
+        with_cloud();
+        language::test(Language::English);
+        hear(text);
+        talk::tests::run_jobs();
+        assert!(cloud::sent().is_empty(), "{text}");
+        reset();
+    }
+    talking("");
+    with_cloud();
+    language::test(Language::English);
+    // Told before, and not for the cloud.
+    talk::remember("My sister is ill.", "I'm sorry.");
+    hear("Who wrote Hamlet?");
+    talk::tests::run_jobs();
+    let ticket = with(|s| s.ticket);
+    assert_eq!(cloud::sent(), [(ticket, Vec::new())]);
+    assert_eq!(cloud::sent_turns(), [Vec::new()]);
+    // What comes back is an answer or nothing, never a command.
+    let off = Action::Power(false);
+    helped(ticket, Ok(Some(cloud::Help::Actions(vec![off]))));
+    assert!(gate::ran().is_empty());
+    reset();
+}
+
+#[test]
+fn small_talk_and_talk_are_answered_in_english() {
+    talking("Oh no, take it slowly today.");
+    language::test(Language::English);
+    hear("Thank you!");
+    assert!(["You're welcome.", "Any time.", "Don't mention it."].contains(&last_line().as_str()));
+    end_dialog();
+    hear("Could you cheer me up a little?");
+    talk::tests::run_jobs();
+    assert_eq!(last_line(), "Oh no, take it slowly today.");
+    reset();
+}

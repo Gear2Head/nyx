@@ -1,8 +1,8 @@
 //! English sentences, while English is the chosen language: each is turned into the Turkish one the
 //! rules know (`nyx-english`) before anything looks at it, so all that is checked for Turkish is
 //! checked for it as well. One that is no sentence of those is only ever talk: no rule sees it, no
-//! model may make a command of it, and no cloud gets it, as nothing here can judge yet whether it
-//! says something private.
+//! model may make a command of it, and a cloud gets it only when it surely just asks something about
+//! the world.
 
 use std::{cell::RefCell, collections::VecDeque};
 
@@ -139,11 +139,13 @@ pub fn unread(text: &str) -> bool {
     on() && !text.is_empty() && STATE.with_borrow(|s| s.unread.iter().any(|said| said == text))
 }
 
-/// Whether nothing here can tell if `text` is private: English is chosen, and it is no sentence of
-/// the rules, or one with words of the user's in it.
+/// Whether nothing here can tell that `text` is not private: English is chosen, and it is no
+/// sentence of the rules, or one with words of the user's in it, and not surely a question about the
+/// world.
 pub fn unjudged(text: &str) -> bool {
     let text = text.trim();
-    on() && !STATE.with_borrow(|s| s.read.iter().any(|r| !r.free && r.turkish == text))
+    on() && !nyx_english::public(text)
+        && !STATE.with_borrow(|s| s.read.iter().any(|r| !r.free && r.turkish == text))
 }
 
 /// `text` as it was said, for what is shown, logged and remembered.

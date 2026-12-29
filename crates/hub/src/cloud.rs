@@ -618,6 +618,9 @@ fn answer(job: &Job, jobs: &Pending<Job>) -> Result<Option<Help>, String> {
     if let Some(turns) = &job.talk {
         prompt = in_talk(turns, &prompt);
     }
+    if crate::english::on() {
+        prompt = in_english(&prompt);
+    }
     let value = call(job.provider, &schema(), prompt, TIMEOUT, || jobs.waiting())?;
     Ok(value.and_then(|value| reply(value, &job.aliases, job.may_ask)))
 }
@@ -1076,6 +1079,14 @@ adımları başka bir planlayıcı yapar. Birbirinden bağımsız komutlar \"ara
 Diğer slotlar boş dize.
 {notes}Cümle: {}",
         json!(text)
+    )
+}
+
+/// `prompt` while the user speaks English.
+fn in_english(prompt: &str) -> String {
+    format!(
+        "Kullanıcı İngilizce konuşuyor: \"answer\" ve \"soru\" günlük İngilizceyle yazılır; bu, \
+aşağıda yanıtın dili için söylenenin yerine geçer.\n{prompt}"
     )
 }
 

@@ -164,7 +164,7 @@ fn offers(tags: &[Tag], tag: &str) -> bool {
 }
 
 /// The most characters of one line about the user: all of what the memory keeps in one.
-const MAX_PROFILE_LINE: usize = 300;
+pub(crate) const MAX_PROFILE_LINE: usize = 300;
 
 /// The system message.
 fn prompt(address: &str, tags: &[Tag], profile: &[String]) -> String {
@@ -287,6 +287,41 @@ pub(crate) fn body(
         messages.extend(turn(user, nyx));
     }
     messages.push(json!({"role": "user", "content": format!("{facts}{text}")}));
+    request(messages, shape)
+}
+
+/// [`body`] for an English conversation, in which no command is offered.
+pub(crate) fn english_body(
+    address: &str,
+    profile: &[String],
+    long: bool,
+    before: &[(String, String)],
+    facts: &str,
+    text: &str,
+) -> String {
+    let system = crate::english::prompt(address, profile);
+    let mut messages = vec![json!({"role": "system", "content": system})];
+    let mut turn = |user: &str, nyx: &str| {
+        messages.push(json!({"role": "user", "content": user}));
+        messages.push(json!({"role": "assistant", "content": nyx}));
+    };
+    for (user, nyx) in crate::english::shots() {
+        turn(user, nyx);
+    }
+    for (user, nyx) in before {
+        turn(user, nyx);
+    }
+    messages.push(json!({"role": "user", "content": format!("{facts}{text}")}));
+    let shape = Shape {
+        tags: &[],
+        cloud: false,
+        long,
+    };
+    request(messages, shape)
+}
+
+/// The request with `messages`, whose answer is held to `shape`.
+fn request(messages: Vec<Value>, shape: Shape) -> String {
     json!({
         "messages": messages,
         "stream": true,

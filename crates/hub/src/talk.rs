@@ -3,7 +3,7 @@
 //! [`crate::voice`] to check like any model's answer, and what needs the cloud comes back as such.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::PathBuf,
     sync::{
         Arc,
@@ -115,6 +115,8 @@ struct Facts {
 
 struct Turn {
     text: String,
+    /// The answer is to be in English.
+    english: bool,
     facts: Facts,
     gpu: bool,
     ticket: u64,
@@ -144,7 +146,12 @@ enum Job {
     Selected(Box<Turn>, selected::Ask, Option<&'static str>),
     /// The turn's text is a whole request, outside the conversation.
     Extract(Box<Turn>),
-    Remember(String, String),
+    /// An answer from elsewhere to a sentence, which was English or not.
+    Remember {
+        user: String,
+        reply: String,
+        english: bool,
+    },
     Note {
         user: String,
         result: String,
@@ -175,6 +182,8 @@ thread_local! {
     static CANCEL: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
     /// Stops the latest answer of the written chat.
     static CHAT: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+    /// Counts the English ones, whose lines come in turn.
+    static ENGLISH_REACTIONS: Cell<usize> = const { Cell::new(0) };
     static REACTIONS: RefCell<Reactions> = RefCell::new(Reactions::new(
         u64::from(island::clock::now().millis) << 6 | u64::from(island::clock::now().second),
     ));
@@ -216,7 +225,9 @@ pub(crate) fn ask(
     let flag = Arc::new(AtomicBool::new(false));
     CANCEL.set(Some(flag.clone()));
     put(Job::Turn(Box::new(Turn {
-        text: text.to_owned(),
+        // In English as it was said, not as the rules read it.
+        text: crate::english::original(text),
+        english: crate::english::on(),
         facts: facts(profile, notes),
         gpu,
         ticket,
@@ -241,6 +252,7 @@ pub(crate) fn lyric(
 ) -> bool {
     let turn = Turn {
         text: text.to_owned(),
+        english: false,
         facts: Facts {
             now: String::new(),
             playing: String::new(),
@@ -265,6 +277,7 @@ pub(crate) fn chat(body: String, gpu: bool, stop: Arc<AtomicBool>, steps: Steps)
     CHAT.set(Some(stop.clone()));
     let turn = Turn {
         text: body,
+        english: false,
         facts: Facts {
             now: String::new(),
             playing: String::new(),
@@ -322,6 +335,7 @@ fn alone(text: &str, gpu: bool, ticket: u64) -> Box<Turn> {
     };
     Box::new(Turn {
         text: text.to_owned(),
+        english: crate::english::on(),
         facts,
         gpu,
         ticket,
@@ -345,18 +359,34 @@ pub(crate) fn cancel() {
 /// Her reply to small talk, which needs no model.
 pub(crate) fn react(text: &str) -> Option<String> {
     let hour = u8::try_from(island::clock::now().hour).unwrap_or_default();
+    if crate::english::on() {
+        let turn = ENGLISH_REACTIONS.get();
+        let line = nyx_talk::english::react(&crate::english::original(text), hour, turn)?;
+        ENGLISH_REACTIONS.set(turn.wrapping_add(1));
+        return Some(line.to_owned());
+    }
     REACTIONS.with_borrow_mut(|reactions| reactions.react(text, hour, ""))
+}
+
+/// Whether `text` ends a talk under way.
+pub(crate) fn ends(text: &str) -> bool {
+    crate::english::on() && nyx_talk::english::ends(&crate::english::original(text))
+        || nyx_talk::ends(text)
 }
 
 /// Notes an answer that came from elsewhere. The cloud may see it again, so nothing private.
 pub(crate) fn remember(user: &str, reply: &str) {
-    put(Job::Remember(user.to_owned(), reply.to_owned()));
+    put(Job::Remember {
+        user: crate::english::original(user),
+        reply: reply.to_owned(),
+        english: crate::english::on(),
+    });
 }
 
 /// Notes a command of hers once it is known how it went.
 pub(crate) fn note(user: &str, result: &str, worked: bool) {
     put(Job::Note {
-        user: user.to_owned(),
+        user: crate::english::original(user),
         result: result.to_owned(),
         worked,
     });
@@ -559,7 +589,15 @@ fn run(talk: &mut Talk, job: Job, model: &mut Model) {
             };
             hand(&turn, said);
         }
-        Job::Remember(user, reply) => talk.remember(&user, &reply, now),
+        Job::Remember {
+            user,
+            reply,
+            english,
+        } => {
+            // What may be shared of it is judged in its own language.
+            talk.speak_english(english);
+            talk.remember(&user, &reply, now);
+        }
         Job::Note {
             user,
             result,
@@ -640,6 +678,7 @@ fn answer(talk: &mut Talk, turn: &Turn, now: Instant, model: &mut Model) -> Said
         notes: &turn.facts.notes,
     };
     talk.set_profile(turn.facts.profile.clone());
+    talk.speak_english(turn.english);
     let outcome = talk.turn(
         &turn.text,
         &facts,
@@ -754,6 +793,9 @@ pub(crate) fn ordered(text: &str) -> bool {
 /// asks for nothing at all; an order stays only for what is really private. While the talk is on,
 /// this decides for every way to the cloud.
 pub(crate) fn stays(text: &str) -> bool {
+    if crate::english::unread(text) {
+        return !nyx_english::public(text);
+    }
     if self::ordered(text) {
         return nyx_talk::secret(text);
     }
