@@ -86,6 +86,7 @@ fn add(settings: &mut Map<String, Value>, exe: &str) -> Result<bool, &'static st
     for (event, matcher, timeout) in [
         ("PermissionRequest", Some("*"), ASK_TIMEOUT),
         ("PreToolUse", Some("AskUserQuestion"), ASK_TIMEOUT),
+        ("PostToolUse", Some("*"), TELL_TIMEOUT),
         ("SessionStart", None, TELL_TIMEOUT),
         ("UserPromptSubmit", None, TELL_TIMEOUT),
         ("Stop", None, TELL_TIMEOUT),
@@ -208,6 +209,7 @@ mod tests {
         connect(&path, r"C:\n y x\nyx.exe").unwrap();
         let now = json_of(&path);
         assert!(connected(&path));
+        assert_eq!(now["hooks"]["PostToolUse"][0]["matcher"], "*");
         assert_eq!(
             now["hooks"]["Stop"].as_array().unwrap().len(),
             2,

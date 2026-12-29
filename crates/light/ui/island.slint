@@ -11,9 +11,9 @@ import "fonts/GeistMono-Regular.ttf";
 import "fonts/GeistMono-Medium.ttf";
 import "fonts/GeistMono-SemiBold.ttf";
 
-import { ProgressRing, PrivacyDots, WeatherScene, ModelList, ModelRow, MediaBand, LyricWord, Choice, ShareBand } from "extras.slint";
+import { ProgressRing, PrivacyDots, WeatherScene, ModelList, ModelRow, MediaBand, LyricWord, Choice, ShareBand, AgentsBand, QuotaRow, AgentSessionRow } from "extras.slint";
 
-export { MateOverlay, MateAnchors, ModelRow, LyricWord, Choice }
+export { MateOverlay, MateAnchors, ModelRow, LyricWord, Choice, QuotaRow, AgentSessionRow }
 
 // What Nyx is doing; the mascot shows it.
 export enum NyxState { idle, listening, thinking, speaking, sleeping, happy, error }
@@ -55,6 +55,7 @@ global Glyphs {
     out property <string> chip: "M5 5h10v10H5zM8 8h4v4H8zM7.5 2.5V5M12.5 2.5V5M7.5 15v2.5M12.5 15v2.5M2.5 7.5H5M2.5 12.5H5M15 7.5h2.5M15 12.5h2.5";
     out property <string> tray: "M3 11h4l1.5 2.5h3L13 11h4M3 11l2.5-6h9l2.5 6v5H3z";
     out property <string> battery: "M3 6.5h12v7H3zM17 8.5v3M5 8.5v3M8 8.5v3";
+    out property <string> agents: "M4 6l4 4-4 4M10 14h6";
 }
 
 // The island at the top of the screen: a notch, the music notch, the music bar, the peek pill, the
@@ -222,6 +223,15 @@ export global Island {
     callback find-text();
     callback read-qr();
     callback set-send(bool);
+
+    in property <bool> agents-shown;
+    in property <bool> has-quota;
+    in property <[QuotaRow]> quotas;
+    in property <[AgentSessionRow]> agent-sessions;
+    in property <int> extra-agent-sessions;
+    in property <string> agents-summary: "Kota —";
+    in property <int> agents-dot-tone: -1;
+    callback toggle-agents();
 
     callback previous();
     callback play-pause();
@@ -1169,15 +1179,16 @@ component Panel {
     Button {
         x: 664px;
         y: 82px;
-        width: 40px;
+        width: 22px;
         height: 22px;
         corner: 11px;
-        label: Island.details && !Island.mixer && !Island.models-shown && !Island.media-band && !Island.share-band ? "Ayrıntıyı gizle" : "Sistem ayrıntıları";
-        glyph: Island.details && !Island.mixer && !Island.models-shown && !Island.media-band && !Island.share-band ? Glyphs.up : Glyphs.down;
+        icon: 13px;
+        label: Island.details && !Island.mixer && !Island.models-shown && !Island.media-band && !Island.share-band && !Island.agents-shown ? "Ayrıntıyı gizle" : "Sistem ayrıntıları";
+        glyph: Island.details && !Island.mixer && !Island.models-shown && !Island.media-band && !Island.share-band && !Island.agents-shown ? Glyphs.up : Glyphs.down;
         clicked => { Island.toggle-details(); }
     }
     Button {
-        x: 708px;
+        x: 689px;
         y: 82px;
         width: 22px;
         height: 22px;
@@ -1188,7 +1199,7 @@ component Panel {
         clicked => { Island.toggle-models(); }
     }
     Button {
-        x: 735px;
+        x: 714px;
         y: 82px;
         width: 22px;
         height: 22px;
@@ -1199,7 +1210,18 @@ component Panel {
         clicked => { Island.toggle-mixer(); }
     }
     Button {
-        x: 762px;
+        x: 739px;
+        y: 82px;
+        width: 22px;
+        height: 22px;
+        corner: 11px;
+        icon: 13px;
+        glyph: Glyphs.agents;
+        label: Island.agents-shown ? "Ajanları gizle" : "Kota ve ajan oturumları";
+        clicked => { Island.toggle-agents(); }
+    }
+    Button {
+        x: 764px;
         y: 82px;
         width: 22px;
         height: 22px;
@@ -1209,6 +1231,52 @@ component Panel {
         label: "Ayarlar";
         clicked => { Island.settings(); }
     }
+    Rectangle {
+        x: 664px;
+        y: 108px;
+        width: 122px;
+        height: 18px;
+        border-radius: 9px;
+        border-width: 1px;
+        border-color: Island.agents-shown ? #FFFFFF2E : Ink.divider;
+        background: agents-pill.pressed ? Ink.button-down : agents-pill.has-hover ? Ink.button-hover : Island.agents-shown ? Ink.button : #FFFFFF08;
+        animate background { duration: Theme.calm ? 0ms : 150ms; easing: ease-out; }
+        accessible-role: button;
+        accessible-label: (Island.agents-shown ? "Ajanları gizle: " : "Kota ve ajan oturumları: ") + Island.agents-summary;
+        accessible-action-default => { Island.toggle-agents(); }
+        HorizontalLayout {
+            x: 6px;
+            y: 0px;
+            width: parent.width - 12px;
+            height: parent.height;
+            alignment: center;
+            spacing: 5px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 6px;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Island.agents-dot-tone == 1 ? #F5A524 : Island.agents-dot-tone == 2 ? #F87171 : Island.agents-dot-tone == 0 ? #34D399 : Ink.quiet;
+                }
+            }
+            Text {
+                text: Island.agents-summary;
+                color: Island.agents-dot-tone < 0 && Island.agents-summary == "Kota —" ? #A1A1AA : Ink.text;
+                font-family: Ink.mono;
+                font-size: 10px;
+                font-weight: 500;
+                vertical-alignment: center;
+                overflow: elide;
+                wrap: no-wrap;
+                accessible-role: none;
+            }
+        }
+        agents-pill := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { Island.toggle-agents(); }
+        }
+    }
     // The details run across the band under the panel, one column each, with how full it is.
     if Island.details: Rectangle {
         x: 20px;
@@ -1217,7 +1285,7 @@ component Panel {
         height: 1px;
         background: Ink.divider;
     }
-    if Island.details && !Island.mixer && !Island.models-shown && !Island.media-band && !Island.share-band: Rectangle {
+    if Island.details && !Island.mixer && !Island.models-shown && !Island.media-band && !Island.share-band && !Island.agents-shown: Rectangle {
         for row[i] in [
             { name: "İşlemci", value: Island.cpu + " · " + Island.ghz, level: Island.cpu-level, share: Island.cpu-share },
             { name: "Ekran kartı", value: Island.gpu-temp == "" ? Island.gpu : Island.gpu + " · " + Island.gpu-temp + "C", level: Island.gpu-level, share: Island.gpu-share },
@@ -1314,6 +1382,16 @@ component Panel {
         find-text => { Island.find-text(); }
         read-qr => { Island.read-qr(); }
         set-send(on) => { Island.set-send(on); }
+    }
+
+    if Island.details && Island.agents-shown: AgentsBand {
+        x: 20px;
+        y: 132px;
+        has-quota: Island.has-quota;
+        quotas: Island.quotas;
+        sessions: Island.agent-sessions;
+        extra-sessions: Island.extra-agent-sessions;
+        tick: Island.tick;
     }
 
     // Volume
