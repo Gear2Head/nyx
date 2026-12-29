@@ -4,6 +4,7 @@
 //! only while they show.
 
 mod access;
+mod chime;
 pub mod clock;
 mod drop;
 mod extras;
@@ -58,6 +59,7 @@ use crate::{
     platform,
     settings::{HubPrefs, Skin},
 };
+use chime::Chime;
 use girl::Sprite;
 use hover::{DWELL, DWELL_OVER_TABS, Do, Hover, Input, IslandState};
 use layered::{Event, Layered};
@@ -68,8 +70,8 @@ use meter::Meter;
 use mixer::App;
 use rest::Rest;
 use spring::{
-    ACTIVITY, COMPACT, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK,
-    SHEET, SHEET_TALL, Shape, VOICE,
+    ACTIVITY, COMPACT, GREETING, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL,
+    PANEL_TALL, PEEK, SHEET, SHEET_TALL, Shape, VOICE,
 };
 use system::Sampler;
 use typing::Typing;
@@ -112,6 +114,8 @@ const BLUE: Color = Color::from_rgb_u8(0x3B, 0x82, 0xF6);
 const FADE: Duration = Duration::from_millis(120);
 /// A notch that rests this long gives its bitmap back.
 const FREE_AFTER: Duration = Duration::from_secs(10);
+/// After the start, so the first greeting does not share its frames with the opening window.
+const FIRST_HELLO: Duration = Duration::from_millis(1200);
 const SAMPLE_EVERY: Duration = Duration::from_secs(1);
 /// The eyes close for this long, and open as long again.
 const BLINK: Duration = Duration::from_millis(110);
@@ -213,6 +217,10 @@ struct Live {
     unsettled: Cell<bool>,
     /// Since when and for how long the pointer is away from a panel that shows its countdown.
     leaving: Cell<Option<(Instant, Duration)>>,
+    /// Since when Nyx says hello.
+    hello: Cell<Option<Instant>>,
+    /// Ends the hello.
+    greeting: Timer,
     strip_watch: Timer,
     sampling_on: Cell<bool>,
     pulse_on: Cell<bool>,
@@ -275,6 +283,8 @@ thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     /// The girl skin is chosen.
     static GIRL: Cell<bool> = const { Cell::new(false) };
+    /// The island may make its short sounds.
+    static SOUNDS: Cell<bool> = const { Cell::new(false) };
     static INTRUDERS: Cell<i32> = const { Cell::new(0) };
     static RECORDING: Cell<bool> = const { Cell::new(false) };
     /// Something the island could not do that the settings page should say.
@@ -363,12 +373,83 @@ pub fn start(prefs: PathBuf) {
     let on = chosen.island;
     crate::home::start(chosen.look, chosen.pins);
     GIRL.set(chosen.mascot == Skin::Girl);
+    SOUNDS.set(chosen.sounds);
     mate::remember(chosen.mate_at);
     PREFS.set(Some(prefs));
     let shown = if on { create() } else { Ok(()) };
     ON.set(on && shown.is_ok());
     if let Err(e) = shown {
         nyx_light::win::error_box(&e);
+    }
+    if !chosen.greeted {
+        Timer::single_shot(FIRST_HELLO, || {
+            // One that cannot show now is tried again at the next start.
+            if can_greet() {
+                // Not kept, it only comes once more.
+                let _ = write(|prefs| prefs.greeted = true);
+                greet();
+            }
+        });
+    }
+}
+
+/// Whether the island makes its short sounds.
+pub fn chimes() -> bool {
+    SOUNDS.get()
+}
+
+/// Turns the island's short sounds on or off and keeps the choice.
+pub fn set_chimes(on: bool) -> Result<(), String> {
+    SOUNDS.set(on);
+    save(|prefs| prefs.sounds = on)
+}
+
+/// Makes a short sound, unless the user turned them off, a full-screen window is in front, or it
+/// would sound into an open microphone or over Nyx's voice.
+fn sound(chime: Chime) {
+    if SOUNDS.get() && !front::covered() && !crate::voice::hears() && !crate::speech::speaking() {
+        chime::play(chime);
+    }
+}
+
+/// Whether Nyx can say hello now: never for reduced motion, nor where it would not be seen or
+/// cover what the user looks at.
+pub fn can_greet() -> bool {
+    live().is_some_and(|live| {
+        let mut rest = live.rest.get();
+        !live.calm
+            && !front::covered()
+            && !layered::is_unseen()
+            && view(&live) != IslandState::Panel
+            && rest.greet()
+    })
+}
+
+/// Nyx wakes on the island and says hello for a moment.
+pub fn greet() {
+    if !can_greet() {
+        return;
+    }
+    with_live(|live| {
+        let mut rest = live.rest.get();
+        rest.greet();
+        live.rest.set(rest);
+        live.window.global::<Island>().set_hello(0.0);
+        live.hello.set(Some(Instant::now()));
+        live.greeting
+            .start(TimerMode::SingleShot, rest::GREET, || with_live(greeted));
+        rest_changed(live);
+    });
+    sound(Chime::Hello);
+}
+
+/// The hello is over, or gives way to what the user must see.
+fn greeted(live: &Live) {
+    let mut rest = live.rest.get();
+    let showed = rest.greeted();
+    live.rest.set(rest);
+    if showed {
+        rest_changed(live);
     }
 }
 
@@ -521,6 +602,8 @@ fn create() -> Result<(), String> {
         beat: Cell::new(Instant::now()),
         unsettled: Cell::new(false),
         leaving: Cell::new(None),
+        hello: Cell::new(None),
+        greeting: Timer::default(),
         strip_watch: Timer::default(),
         sampling_on: Cell::new(false),
         pulse_on: Cell::new(false),
@@ -586,6 +669,7 @@ fn destroy() {
         &live.tick,
         &live.blink,
         &live.dizzy,
+        &live.greeting,
         &live.strip_watch,
         &live.girl_frames,
     ] {
@@ -876,6 +960,7 @@ fn shape(view: IslandState, tall: bool) -> Shape {
         IslandState::Live => VOICE,
         IslandState::Hud => HUD,
         IslandState::Activity => ACTIVITY,
+        IslandState::Greeting => GREETING,
         IslandState::Sheet if tall => SHEET_TALL,
         IslandState::Sheet => SHEET,
         IslandState::Panel if tall => PANEL_TALL,
@@ -937,6 +1022,7 @@ fn index(view: IslandState) -> i32 {
         IslandState::Hud => 6,
         IslandState::Sheet => 7,
         IslandState::Activity => 8,
+        IslandState::Greeting => 9,
         _ => 0,
     }
 }
@@ -1275,6 +1361,10 @@ fn fold(live: &Live, open: bool) {
     live.leaning.set(false);
     let island = live.window.global::<Island>();
     if open {
+        // The panel takes the greeting's place, for good.
+        let mut rest = live.rest.get();
+        rest.greeted();
+        live.rest.set(rest);
         live.tall.set(false);
         island.set_details(false);
         island.set_models_shown(false);
@@ -1414,7 +1504,20 @@ fn frame(live: &Live) -> bool {
             .global::<Island>()
             .set_countdown((1.0 - gone).max(0.0));
     }
-    live.unsettled.get() || live.pulse_on.get() || live.leaving.get().is_some()
+    if let Some(start) = live.hello.get() {
+        // Whatever ended it, the picture stays as it was while it goes.
+        if live.rest.get().view() == IslandState::Greeting {
+            live.window
+                .global::<Island>()
+                .set_hello(now.saturating_duration_since(start).as_secs_f32());
+        } else {
+            live.hello.set(None);
+        }
+    }
+    live.unsettled.get()
+        || live.pulse_on.get()
+        || live.leaving.get().is_some()
+        || live.hello.get().is_some()
 }
 
 /// Moves the springs, the closing curve or the fade on and shows the shape.
@@ -2007,6 +2110,7 @@ fn poke() {
             live.dizzy.start(TimerMode::SingleShot, mascot::DIZZY, || {
                 with_live(|live| live.window.global::<Island>().set_dizzy(false));
             });
+            sound(Chime::Dizzy);
         }
     }
 }
@@ -2156,6 +2260,10 @@ pub fn voice(state: NyxState, line: &str) {
         }
         let mut rest = live.rest.get();
         rest.voice(state != NyxState::Idle);
+        // An open microphone is never hidden, not even by the greeting.
+        if state == NyxState::Listening {
+            rest.greeted();
+        }
         live.rest.set(rest);
         rest_changed(live);
     });
@@ -2215,6 +2323,7 @@ fn ask(text: &str, countdown: bool, asker: Asker) -> bool {
         }
         crate::agents::yield_sheet();
     }
+    let new = live.rest.get().view() != IslandState::Sheet;
     ASKER.set(asker);
     // An open panel closes first, so the sheet is all the pointer can act on, and one about to
     // open under a resting pointer stays shut.
@@ -2254,6 +2363,9 @@ fn ask(text: &str, countdown: bool, asker: Asker) -> bool {
     live.rest.set(rest);
     rest_changed(&live);
     crate::bar::asked();
+    if new && !countdown {
+        sound(Chime::Ask);
+    }
     true
 }
 

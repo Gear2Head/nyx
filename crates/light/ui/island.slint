@@ -80,6 +80,8 @@ export global Island {
     in property <float> tick;
     // How much of its time a panel the pointer left has before it closes, 1 to 0; 0 shows nothing.
     in property <float> countdown;
+    // How long ago the greeting began, in seconds.
+    in property <float> hello;
     // How loud the speakers play, 0 to 1; below 0 when no meter can be read.
     in property <float> level: -1;
     // How loud the microphone hears while Nyx listens, 0 to 1; below 0 when no voice engine reports.
@@ -2026,6 +2028,56 @@ component Music {
     }
 }
 
+// Nyx wakes, jumps for joy and says hello; `Island.hello` is how long ago it began.
+component Greeting {
+    property <float> t: Island.hello;
+    width: 320px;
+    height: 92px;
+    accessible-role: text;
+    accessible-label: "Merhaba, ben Nyx";
+    Mascot {
+        x: 38px;
+        y: 17px;
+        size: 58px;
+        // Asleep, then startled awake, then glad.
+        state: root.t < 0.6 ? NyxState.sleeping : root.t < 1.1 ? NyxState.idle : NyxState.happy;
+        frame: root.t < 1.1 ? 0 : (root.t - 1.1) * 16;
+        jump-age: root.t < 0.6 ? 100 : (root.t - 0.6) * 16;
+    }
+    for line[i] in [{ text: "Merhaba", y: 23px, size: 20px, weight: 600 }, { text: "Ben Nyx, buradayım.", y: 51px, size: 12px, weight: 400 }]: Text {
+        property <float> left: 1 - clamp((root.t - 0.75 - i * 0.14) / 0.4, 0, 1);
+        x: 122px + 10px * self.left * self.left * self.left;
+        y: line.y;
+        text: line.text;
+        font-size: line.size;
+        font-weight: line.weight;
+        color: i == 0 ? Ink.text : Ink.quiet;
+        opacity: 1 - self.left;
+        accessible-role: none;
+    }
+}
+
+// The box with its concave shoulders, inset half a pixel so the edge stays inside; `around` is
+// the room left beside it for the stroke.
+component Outline inherits Path {
+    in property <length> around;
+    // The window's width, with the box in its middle.
+    in property <length> room;
+    property <float> w: Island.box-width / 1px;
+    property <float> h: Island.box-height / 1px - 0.5;
+    property <float> s: Island.shoulder / 1px;
+    property <float> r: Island.radius / 1px;
+    property <length> pad: max(0phx, floor(((root.room - Island.box-width) / 2 - Island.shoulder) / 1phx) * 1phx - root.around);
+    property <float> left: (self.width - Island.box-width) / 2 / 1px + 0.5;
+    property <float> right: self.left + self.w - 1;
+    x: self.pad;
+    y: 0;
+    width: max(1phx, root.room - 2 * self.pad);
+    height: max(1phx, ceil(Island.box-height / 1phx) * 1phx + root.around);
+    fit: preserve;
+    commands: "M\{self.left - self.s - 0.5} 0 H\{self.right + self.s + 0.5} Q\{self.right} 0 \{self.right} \{self.s} V\{self.h - self.r} A\{self.r} \{self.r} 0 0 1 \{self.right - self.r} \{self.h} H\{self.left + self.r} A\{self.r} \{self.r} 0 0 1 \{self.left} \{self.h - self.r} V\{self.s} Q\{self.left} 0 \{self.left - self.s - 0.5} 0 Z";
+}
+
 // Rust sizes the window to the largest shape and puts only the part the shape covers on screen.
 export component IslandWindow inherits Window {
     title: "Nyx ada";
@@ -2057,25 +2109,24 @@ export component IslandWindow inherits Window {
             drop-shadow-offset-y: layer.dy;
         }
     }
-    // The outline: the box with its concave shoulders, inset half a pixel so the edge stays inside.
-    Path {
-        property <float> w: Island.box-width / 1px;
-        property <float> h: Island.box-height / 1px - 0.5;
-        property <float> s: Island.shoulder / 1px;
-        property <float> r: Island.radius / 1px;
-        property <length> pad: max(0phx, floor(((root.width - Island.box-width) / 2 - Island.shoulder) / 1phx) * 1phx - 2phx);
-        property <float> left: (self.width - Island.box-width) / 2 / 1px + 0.5;
-        property <float> right: self.left + self.w - 1;
-        x: self.pad;
-        y: 0;
-        width: max(1phx, root.width - 2 * self.pad);
-        height: max(1phx, ceil(Island.box-height / 1phx) * 1phx + 2phx);
-        fit: preserve;
+    Outline {
+        around: 2phx;
+        room: root.width;
         opacity: Island.fade;
         fill: Ink.surface;
         stroke: Ink.edge;
         stroke-width: 1px;
-        commands: "M\{self.left - self.s - 0.5} 0 H\{self.right + self.s + 0.5} Q\{self.right} 0 \{self.right} \{self.s} V\{self.h - self.r} A\{self.r} \{self.r} 0 0 1 \{self.right - self.r} \{self.h} H\{self.left + self.r} A\{self.r} \{self.r} 0 0 1 \{self.left} \{self.h - self.r} V\{self.s} Q\{self.left} 0 \{self.left - self.s - 0.5} 0 Z";
+    }
+    // The greeting lights the edge and lets it go dark by 2.5 s, when Rust closes it.
+    if Island.view == 9: Rectangle {
+        property <float> t: Island.hello;
+        property <float> glow: Island.fade * Island.content * clamp((self.t - 0.35) / 0.5, 0, 1) * clamp((2.5 - self.t) / 0.7, 0, 1) * (0.85 + 0.15 * sin((self.t - 0.35) * 300deg));
+        for line in [{ wide: 13px, alpha: 0.08 }, { wide: 8px, alpha: 0.14 }, { wide: 4px, alpha: 0.28 }, { wide: 1.5px, alpha: 0.95 }]: Outline {
+            around: 9px;
+            room: root.width;
+            stroke: Status.think.with-alpha(line.alpha * parent.glow);
+            stroke-width: line.wide;
+        }
     }
     body := Rectangle {
         property <length> slide: (1 - Island.content) * -6px;
@@ -2094,6 +2145,7 @@ export component IslandWindow inherits Window {
         if Island.view == 6: Hud { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 7: Ask { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 8: ActivityPill { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
+        if Island.view == 9: Greeting { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         // How long a clicked panel stays after the pointer left it.
         if Island.view == 3 && Island.countdown > 0: Rectangle {
             x: (parent.width - self.width) / 2;
