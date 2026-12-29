@@ -126,11 +126,9 @@ pub fn quota_tier(used: Option<f64>) -> i32 {
 }
 
 pub fn reset_text(resets_at: u64, now: u64) -> String {
-    if resets_at == 0 {
+    // Unknown, or a window that already started over: nothing to count down.
+    if resets_at == 0 || resets_at <= now {
         return "—".into();
-    }
-    if resets_at <= now {
-        return "sıfırlanıyor".into();
     }
     let rem = resets_at - now;
     if rem < 60 {
@@ -247,6 +245,8 @@ impl Sessions {
         let pos = self.list.iter().position(|s| s.id == id);
         let old_state = pos.map(|i| self.list[i].state);
         let state = match event {
+            // The agent's own question waits for the user until PostToolUse.
+            Some("PreToolUse") if input["tool_name"] == "AskUserQuestion" => "onay bekliyor",
             Some("UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "SubagentStart") => {
                 "çalışıyor"
             }
@@ -320,6 +320,21 @@ mod tests {
                 "notification_type": kind}),
             );
             assert_eq!(s.list[0].state, state, "{event} {kind}");
+        }
+    }
+
+    #[test]
+    fn a_session_waits_until_the_tool_it_asked_for_has_run() {
+        let mut s = Sessions::default();
+        let event = |name, tool| json!({"session_id": "1", "cwd": "nyx", "hook_event_name": name, "tool_name": tool});
+        for (asks, tool) in [
+            ("PreToolUse", "AskUserQuestion"),
+            ("PermissionRequest", "Bash"),
+        ] {
+            s.hear(&event(asks, tool));
+            assert_eq!(s.list[0].state, "onay bekliyor");
+            s.hear(&event("PostToolUse", tool));
+            assert_eq!(s.list[0].state, "çalışıyor");
         }
     }
 
@@ -468,8 +483,8 @@ mod tests {
     #[test]
     fn reset_countdown_tiers_and_session_ordering_match_display_rules() {
         assert_eq!(reset_text(0, 1_000), "—");
-        assert_eq!(reset_text(1_000, 1_000), "sıfırlanıyor");
-        assert_eq!(reset_text(950, 1_000), "sıfırlanıyor");
+        assert_eq!(reset_text(1_000, 1_000), "—");
+        assert_eq!(reset_text(950, 1_000), "—");
         assert_eq!(reset_text(1_045, 1_000), "<1 dk");
         assert_eq!(reset_text(1_000 + 42 * 60 + 19, 1_000), "42 dk");
         assert_eq!(reset_text(1_000 + 2 * 3600, 1_000), "2 sa");

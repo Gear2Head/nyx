@@ -4,6 +4,7 @@
 //! only while they show.
 
 mod access;
+mod chime;
 pub mod clock;
 mod drop;
 mod extras;
@@ -12,6 +13,7 @@ mod girl;
 mod hover;
 mod layered;
 mod lyrics;
+mod mascot;
 mod mate;
 mod media;
 mod meter;
@@ -57,17 +59,19 @@ use crate::{
     platform,
     settings::{HubPrefs, Skin},
 };
+use chime::Chime;
 use girl::Sprite;
-use hover::{DWELL, DWELL_OVER_TABS, Do, Hover, Input, IslandState, LINGER};
+use hover::{DWELL, DWELL_OVER_TABS, Do, Hover, Input, IslandState};
 use layered::{Event, Layered};
+use mascot::{Gaze, Poke, Pokes};
 pub use media::Button;
 use media::{Media, Player, Update};
 use meter::Meter;
 use mixer::App;
 use rest::Rest;
 use spring::{
-    ACTIVITY, COMPACT, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK,
-    SHEET, SHEET_TALL, Shape, VOICE,
+    ACTIVITY, COMPACT, GREETING, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL,
+    PANEL_TALL, PEEK, SHEET, SHEET_TALL, Shape, VOICE,
 };
 use system::Sampler;
 use typing::Typing;
@@ -90,8 +94,18 @@ const SHADOW: (f32, f32) = (20.0, 26.0);
 const CONTENT_OUT: Duration = Duration::from_millis(100);
 /// The new content fades in this long once the box is 60 % wide.
 const CONTENT_IN: Duration = Duration::from_millis(180);
-/// The mascot's and the level bars' frame time: 16 frames a second.
+/// How often Nyx's voice is looked at, and what needs no smoother pace.
 const PULSE: Duration = Duration::from_millis(62);
+/// `Island.tick` counts this many a second, in fractions, while the mascot or the bars show.
+const BEATS: f32 = 16.0;
+/// `Island.tick` starts over after an hour, where every loop drawn from it is whole.
+const BEATS_ROUND: f32 = 3600.0 * BEATS;
+/// The mascot and the bars are drawn at every display frame, but no closer than this.
+const PULSE_FLOOR: Duration = Duration::from_millis(8);
+/// The music notch's bars are 4 DIP high and play for hours: half the frames do.
+const BARS_FLOOR: Duration = Duration::from_millis(30);
+/// A panel that closes later than this shows the time it has left.
+const COUNTED: Duration = Duration::from_secs(1);
 /// An open panel nobody touched this long lets the mascot doze off.
 const DROWSY: Duration = Duration::from_secs(60);
 /// The accent without a coloured cover.
@@ -100,6 +114,8 @@ const BLUE: Color = Color::from_rgb_u8(0x3B, 0x82, 0xF6);
 const FADE: Duration = Duration::from_millis(120);
 /// A notch that rests this long gives its bitmap back.
 const FREE_AFTER: Duration = Duration::from_secs(10);
+/// After the start, so the first greeting does not share its frames with the opening window.
+const FIRST_HELLO: Duration = Duration::from_millis(1200);
 const SAMPLE_EVERY: Duration = Duration::from_secs(1);
 /// The eyes close for this long, and open as long again.
 const BLINK: Duration = Duration::from_millis(110);
@@ -190,8 +206,21 @@ struct Live {
     /// The clock and the track's time.
     tick: Timer,
     blink: Timer,
-    /// The mascot's and the level bars' frames.
-    pulse: Timer,
+    pokes: Cell<Pokes>,
+    /// Ends the mascot's dizziness.
+    dizzy: Timer,
+    /// The last frame of the mascot and the level bars.
+    pulsed: Cell<Instant>,
+    /// The last time what needs no smooth pace was looked at.
+    beat: Cell<Instant>,
+    /// The shape, the content or the fade is on its way.
+    unsettled: Cell<bool>,
+    /// Since when and for how long the pointer is away from a panel that shows its countdown.
+    leaving: Cell<Option<(Instant, Duration)>>,
+    /// Since when Nyx says hello.
+    hello: Cell<Option<Instant>>,
+    /// Ends the hello.
+    greeting: Timer,
     strip_watch: Timer,
     sampling_on: Cell<bool>,
     pulse_on: Cell<bool>,
@@ -254,6 +283,8 @@ thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     /// The girl skin is chosen.
     static GIRL: Cell<bool> = const { Cell::new(false) };
+    /// The island may make its short sounds.
+    static SOUNDS: Cell<bool> = const { Cell::new(false) };
     static INTRUDERS: Cell<i32> = const { Cell::new(0) };
     static RECORDING: Cell<bool> = const { Cell::new(false) };
     /// Something the island could not do that the settings page should say.
@@ -342,12 +373,83 @@ pub fn start(prefs: PathBuf) {
     let on = chosen.island;
     crate::home::start(chosen.look, chosen.pins);
     GIRL.set(chosen.mascot == Skin::Girl);
+    SOUNDS.set(chosen.sounds);
     mate::remember(chosen.mate_at);
     PREFS.set(Some(prefs));
     let shown = if on { create() } else { Ok(()) };
     ON.set(on && shown.is_ok());
     if let Err(e) = shown {
         nyx_light::win::error_box(&e);
+    }
+    if !chosen.greeted {
+        Timer::single_shot(FIRST_HELLO, || {
+            // One that cannot show now is tried again at the next start.
+            if can_greet() {
+                // Not kept, it only comes once more.
+                let _ = write(|prefs| prefs.greeted = true);
+                greet();
+            }
+        });
+    }
+}
+
+/// Whether the island makes its short sounds.
+pub fn chimes() -> bool {
+    SOUNDS.get()
+}
+
+/// Turns the island's short sounds on or off and keeps the choice.
+pub fn set_chimes(on: bool) -> Result<(), String> {
+    SOUNDS.set(on);
+    save(|prefs| prefs.sounds = on)
+}
+
+/// Makes a short sound, unless the user turned them off, a full-screen window is in front, or it
+/// would sound into an open microphone or over Nyx's voice.
+fn sound(chime: Chime) {
+    if SOUNDS.get() && !front::covered() && !crate::voice::hears() && !crate::speech::speaking() {
+        chime::play(chime);
+    }
+}
+
+/// Whether Nyx can say hello now: never for reduced motion, nor where it would not be seen or
+/// cover what the user looks at.
+pub fn can_greet() -> bool {
+    live().is_some_and(|live| {
+        let mut rest = live.rest.get();
+        !live.calm
+            && !front::covered()
+            && !layered::is_unseen()
+            && view(&live) != IslandState::Panel
+            && rest.greet()
+    })
+}
+
+/// Nyx wakes on the island and says hello for a moment.
+pub fn greet() {
+    if !can_greet() {
+        return;
+    }
+    with_live(|live| {
+        let mut rest = live.rest.get();
+        rest.greet();
+        live.rest.set(rest);
+        live.window.global::<Island>().set_hello(0.0);
+        live.hello.set(Some(Instant::now()));
+        live.greeting
+            .start(TimerMode::SingleShot, rest::GREET, || with_live(greeted));
+        rest_changed(live);
+    });
+    sound(Chime::Hello);
+}
+
+/// The hello is over, or gives way to what the user must see.
+fn greeted(live: &Live) {
+    let mut rest = live.rest.get();
+    let showed = rest.greeted();
+    live.rest.set(rest);
+    if showed {
+        rest_changed(live);
     }
 }
 
@@ -494,7 +596,14 @@ fn create() -> Result<(), String> {
         peek: Timer::default(),
         tick: Timer::default(),
         blink: Timer::default(),
-        pulse: Timer::default(),
+        pokes: Cell::default(),
+        dizzy: Timer::default(),
+        pulsed: Cell::new(Instant::now()),
+        beat: Cell::new(Instant::now()),
+        unsettled: Cell::new(false),
+        leaving: Cell::new(None),
+        hello: Cell::new(None),
+        greeting: Timer::default(),
         strip_watch: Timer::default(),
         sampling_on: Cell::new(false),
         pulse_on: Cell::new(false),
@@ -559,7 +668,8 @@ fn destroy() {
         &live.peek,
         &live.tick,
         &live.blink,
-        &live.pulse,
+        &live.dizzy,
+        &live.greeting,
         &live.strip_watch,
         &live.girl_frames,
     ] {
@@ -596,6 +706,7 @@ fn bind(window: &IslandWindow) {
     });
     island.on_settings(|| crate::shell::open(None));
     island.on_mic(crate::voice::mic);
+    island.on_poke(poke);
     island.on_show_intruders(crate::identity::show_attempts);
     island.set_intruders(INTRUDERS.get());
     island.set_recording(RECORDING.get());
@@ -733,7 +844,7 @@ fn toggle_sheet(live: &Live, band: Band) {
         return;
     }
     let mut motion = live.motion.get();
-    motion.aim(shape(IslandState::Panel, tall), true);
+    motion.aim(shape(IslandState::Panel, tall), tall);
     if live.calm {
         motion.snap();
     }
@@ -851,6 +962,7 @@ fn shape(view: IslandState, tall: bool) -> Shape {
         IslandState::Live => VOICE,
         IslandState::Hud => HUD,
         IslandState::Activity => ACTIVITY,
+        IslandState::Greeting => GREETING,
         IslandState::Sheet if tall => SHEET_TALL,
         IslandState::Sheet => SHEET,
         IslandState::Panel if tall => PANEL_TALL,
@@ -894,9 +1006,7 @@ fn write_line(live: &Live) -> bool {
             motion.snap();
         }
         live.motion.set(motion);
-        show_shape(live);
-        live.last_frame.set(Instant::now());
-        live.layered.frames(true);
+        run_shape(live);
     }
     more
 }
@@ -917,6 +1027,7 @@ fn index(view: IslandState) -> i32 {
         IslandState::Hud => 6,
         IslandState::Sheet => 7,
         IslandState::Activity => 8,
+        IslandState::Greeting => 9,
         _ => 0,
     }
 }
@@ -1146,19 +1257,41 @@ fn step(live: &Live, input: Input) {
             live.dwell.stop();
             lean(live, false);
         }
-        Do::Linger => live.linger.start(TimerMode::SingleShot, LINGER, || {
-            with_live(|live| {
-                let near = live.layered.cursor().is_some_and(|(x, y)| {
-                    let panel = shape(IslandState::Panel, live.tall.get());
-                    near_panel(x, y, live.layered.width(), panel)
+        Do::Linger => {
+            let time = hover.linger();
+            live.linger.start(TimerMode::SingleShot, time, || {
+                with_live(|live| {
+                    let near = live.layered.cursor().is_some_and(|(x, y)| {
+                        let panel = shape(IslandState::Panel, live.tall.get());
+                        near_panel(x, y, live.layered.width(), panel)
+                    });
+                    step(live, Input::Lingered { near });
+                    // Waiting again for a pointer still close by is no new countdown to show.
+                    count_down(live, Duration::ZERO);
                 });
-                step(live, Input::Lingered { near });
             });
-        }),
-        Do::StopLinger => live.linger.stop(),
+            count_down(live, time);
+        }
+        Do::StopLinger => {
+            live.linger.stop();
+            count_down(live, Duration::ZERO);
+        }
         Do::Open => fold(live, true),
         Do::Close => fold(live, false),
     }
+}
+
+/// Shows how much of `time` is left before the panel closes, or no longer when it is short. For
+/// reduced motion it never shows.
+fn count_down(live: &Live, time: Duration) {
+    if live.calm || time < COUNTED {
+        if live.leaving.take().is_some() {
+            live.window.global::<Island>().set_countdown(0.0);
+        }
+        return;
+    }
+    live.leaving.set(Some((Instant::now(), time)));
+    live.layered.frames(true);
 }
 
 /// The notch leans out a little while the pointer rests on it, and back when it goes.
@@ -1235,10 +1368,15 @@ fn fold(live: &Live, open: bool) {
     live.layered.changed();
     live.dwell.stop();
     live.linger.stop();
+    count_down(live, Duration::ZERO);
     live.free.stop();
     live.leaning.set(false);
     let island = live.window.global::<Island>();
     if open {
+        // The panel takes the greeting's place, for good.
+        let mut rest = live.rest.get();
+        rest.greeted();
+        live.rest.set(rest);
         live.tall.set(false);
         island.set_details(false);
         island.set_models_shown(false);
@@ -1341,15 +1479,61 @@ fn rest_changed(live: &Live) {
 }
 
 fn run_frames(live: &Live) {
-    show_shape(live);
     schedule(live);
+    run_shape(live);
+}
+
+/// Runs frames until the shape is where it is going.
+fn run_shape(live: &Live) {
+    show_shape(live);
+    live.unsettled.set(true);
     live.last_frame.set(Instant::now());
     live.layered.frames(true);
 }
 
-/// One display frame: moves the springs or the fade on and shows the shape.
+/// One display frame: what is on its way moves on, and the mascot and the bars while they show.
+/// Answers whether more frames are needed; with nothing on the move they stop.
 fn frame(live: &Live) -> bool {
     let now = Instant::now();
+    if live.unsettled.get() {
+        move_shape(live, now);
+    }
+    if live.pulse_on.get() {
+        let since = now.saturating_duration_since(live.pulsed.get());
+        let floor = if view(live) == IslandState::Music {
+            BARS_FLOOR
+        } else {
+            PULSE_FLOOR
+        };
+        if since >= floor {
+            live.pulsed.set(now);
+            pulse(live, now, since);
+        }
+    }
+    if let Some((start, time)) = live.leaving.get() {
+        let gone = now.saturating_duration_since(start).as_secs_f32() / time.as_secs_f32();
+        live.window
+            .global::<Island>()
+            .set_countdown((1.0 - gone).max(0.0));
+    }
+    if let Some(start) = live.hello.get() {
+        // Whatever ended it, the picture stays as it was while it goes.
+        if live.rest.get().view() == IslandState::Greeting {
+            live.window
+                .global::<Island>()
+                .set_hello(now.saturating_duration_since(start).as_secs_f32());
+        } else {
+            live.hello.set(None);
+        }
+    }
+    live.unsettled.get()
+        || live.pulse_on.get()
+        || live.leaving.get().is_some()
+        || live.hello.get().is_some()
+}
+
+/// Moves the springs, the closing curve or the fade on and shows the shape.
+fn move_shape(live: &Live, now: Instant) {
     let elapsed = now - live.last_frame.replace(now);
     let mut motion = live.motion.get();
     let mut moving = !live.calm && motion.advance(elapsed);
@@ -1390,10 +1574,10 @@ fn frame(live: &Live) -> bool {
     live.motion.set(motion);
     show_shape(live);
     if !moving {
+        live.unsettled.set(false);
         rest(live);
         undress(live);
     }
-    moving
 }
 
 /// Once the notch is still, its bitmap goes after a while; the screen keeps the picture.
@@ -1533,7 +1717,7 @@ fn schedule(live: &Live) {
             if live.volume.borrow().is_none() {
                 listen_volume(live);
             }
-            blink_later(live);
+            blink_later(live, false);
             extras::look_up_sky(live);
         } else {
             live.sampling.stop();
@@ -1558,12 +1742,11 @@ fn schedule(live: &Live) {
     let animate =
         (!live.calm || voiced || writing) && moves(shown, playing, island.get_activity_share());
     if live.pulse_on.replace(animate) != animate {
-        if animate {
-            live.pulse
-                .start(TimerMode::Repeated, PULSE, || with_live(pulse));
-        } else {
-            live.pulse.stop();
-        }
+        live.pulsed.set(Instant::now());
+    }
+    if animate {
+        // The frames stop by themselves once nothing moves.
+        live.layered.frames(true);
     }
     let metering = animate && !live.calm && shown == IslandState::Music;
     if metering != live.meter.borrow().is_some() {
@@ -1684,14 +1867,21 @@ fn wear(island: &Island<'_>, sprite: &Sprite, sheet: Option<Image>) {
     island.set_girl(true);
 }
 
-/// One frame of the mascot and the level bars.
-fn pulse(live: &Live) {
+/// `tick` after `since`, in sixteenths of a second. A stall is not caught up on.
+fn next_beat(tick: f32, since: Duration) -> (f32, f32) {
+    let beats = since.min(Duration::from_millis(100)).as_secs_f32() * BEATS;
+    ((tick + beats) % BEATS_ROUND, beats)
+}
+
+/// One frame of the mascot and the level bars, `since` after the last.
+fn pulse(live: &Live, now: Instant, since: Duration) {
     let island = live.window.global::<Island>();
-    island.set_tick(island.get_tick().wrapping_add(1));
+    let (tick, beats) = next_beat(island.get_tick(), since);
+    island.set_tick(tick);
     if let Some(meter) = live.meter.borrow().as_ref() {
         let level = meter
             .peak()
-            .map_or(-1.0, |peak| meter::ease(live.level.get(), peak));
+            .map_or(-1.0, |peak| meter::ease(live.level.get(), peak, beats));
         live.level.set(level.max(0.0));
         island.set_level(level);
     }
@@ -1701,6 +1891,7 @@ fn pulse(live: &Live) {
         island.set_mic_level(meter::ease(
             island.get_mic_level(),
             nyx_voice::mic_level().powi(2),
+            beats,
         ));
     }
     // The mouths follow the voice only while Nyx speaks; silent, they shut once.
@@ -1720,6 +1911,11 @@ fn pulse(live: &Live) {
         // Reduced motion needs no more pulses once the line is written.
         schedule(live);
     }
+    look(live, shown, beats);
+    if now.saturating_duration_since(live.beat.get()) < PULSE {
+        return;
+    }
+    live.beat.set(now);
     let drowsy = shown == IslandState::Panel && live.last_input.get().elapsed() >= DROWSY;
     if island.get_drowsy() != drowsy {
         island.set_drowsy(drowsy);
@@ -1888,21 +2084,75 @@ fn time(live: &Live) -> (String, String, f32) {
     (clock::mmss(at), clock::mmss(t.length), share)
 }
 
-/// Closes the eyes after a random 2.5 to 6 seconds, for [`BLINK`], and opens them again.
-fn blink_later(live: &Live) {
-    let jitter = std::collections::hash_map::RandomState::new().hash_one(live.born.elapsed());
-    let gap = Duration::from_millis(2500 + jitter % 3500);
-    live.blink.start(TimerMode::SingleShot, gap, || {
+/// Closes the eyes after a random 2.5 to 6 seconds, for [`BLINK`], and opens them again. `just`
+/// after a first blink a second may follow at once.
+fn blink_later(live: &Live, just: bool) {
+    let seed = std::collections::hash_map::RandomState::new().hash_one(live.born.elapsed());
+    let (gap, second) = mascot::next_blink(seed, just);
+    live.blink.start(TimerMode::SingleShot, gap, move || {
         with_live(|live| {
             live.window.global::<Island>().set_blink(true);
-            live.blink.start(TimerMode::SingleShot, BLINK, || {
+            live.blink.start(TimerMode::SingleShot, BLINK, move || {
                 with_live(|live| {
                     live.window.global::<Island>().set_blink(false);
-                    blink_later(live);
+                    blink_later(live, !second);
                 });
             });
         });
     });
+}
+
+/// A click on the mascot: it listens, or gets dizzy from the third fast one. The first two of
+/// those began to listen and stopped it again.
+fn poke() {
+    let Some(live) = live() else { return };
+    // The girl has no dizzy face.
+    if GIRL.get() {
+        crate::voice::mic();
+        return;
+    }
+    let mut pokes = live.pokes.get();
+    let meant = pokes.poke(Instant::now());
+    live.pokes.set(pokes);
+    match meant {
+        Poke::Listen => crate::voice::mic(),
+        Poke::Nothing => {}
+        Poke::Dizzy => {
+            live.window.global::<Island>().set_dizzy(true);
+            live.dizzy.start(TimerMode::SingleShot, mascot::DIZZY, || {
+                with_live(|live| live.window.global::<Island>().set_dizzy(false));
+            });
+            sound(Chime::Dizzy);
+        }
+    }
+}
+
+/// Turns the crescent's eyes towards the pointer, `beats` after the last time.
+fn look(live: &Live, shown: IslandState, beats: f32) {
+    let island = live.window.global::<Island>();
+    // The face's middle, from the island's middle and from the top.
+    let face = match shown {
+        IslandState::Panel => (-4.0, 48.0),
+        IslandState::Live => (-117.0, 17.0),
+        _ => return,
+    };
+    let away = live.calm || GIRL.get() || island.get_drowsy();
+    let goal = live
+        .layered
+        .cursor()
+        .filter(|_| !away)
+        .map_or(Gaze::default(), |(x, y)| {
+            Gaze::at(x - live.layered.width() / 2.0 - face.0, y - face.1)
+        });
+    let now = Gaze {
+        x: island.get_gaze_x(),
+        y: island.get_gaze_y(),
+    };
+    let next = now.follow(goal, beats);
+    if next != now {
+        island.set_gaze_x(next.x);
+        island.set_gaze_y(next.y);
+    }
 }
 
 fn listen_volume(live: &Live) {
@@ -2022,6 +2272,10 @@ pub fn voice(state: NyxState, line: &str) {
         }
         let mut rest = live.rest.get();
         rest.voice(state != NyxState::Idle);
+        // An open microphone is never hidden, not even by the greeting.
+        if state == NyxState::Listening {
+            rest.greeted();
+        }
         live.rest.set(rest);
         rest_changed(live);
     });
@@ -2081,6 +2335,7 @@ fn ask(text: &str, countdown: bool, asker: Asker) -> bool {
         }
         crate::agents::yield_sheet();
     }
+    let new = live.rest.get().view() != IslandState::Sheet;
     ASKER.set(asker);
     // An open panel closes first, so the sheet is all the pointer can act on, and one about to
     // open under a resting pointer stays shut.
@@ -2125,6 +2380,9 @@ fn ask(text: &str, countdown: bool, asker: Asker) -> bool {
     live.rest.set(rest);
     rest_changed(&live);
     crate::bar::asked();
+    if new && !countdown {
+        sound(Chime::Ask);
+    }
     true
 }
 
@@ -2480,6 +2738,10 @@ mod tests {
 
     #[test]
     fn the_activity_pill_pulses_only_for_an_unknown_share() {
+        let (tick, beats) = next_beat(4.0, Duration::from_micros(62_500));
+        assert_eq!((tick, beats), (5.0, 1.0));
+        assert_eq!(next_beat(0.0, Duration::from_secs(9)).1, 1.6, "a stall");
+        assert!(next_beat(BEATS_ROUND - 0.5, Duration::from_millis(62)).0 < 1.0);
         assert!(moves(IslandState::Activity, false, -1.0));
         assert!(!moves(IslandState::Activity, false, 1.0));
         assert!(!moves(IslandState::Activity, false, 0.4));

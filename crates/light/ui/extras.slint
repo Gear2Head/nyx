@@ -3,10 +3,32 @@
 
 import { Theme } from "theme.slint";
 
+// What a colour says anywhere on the island.
+export global Status {
+    // Works or healthy; waits for the user or half used up; failed or nearly used up; at rest.
+    out property <color> good: #34D399;
+    out property <color> wait: #F5A524;
+    out property <color> bad: #F87171;
+    out property <color> rest: #8B8B93;
+    // The same as text, where `rest` would be too dim.
+    out property <color> note: #A1A1AA;
+    // Nyx thinks; Nyx is dizzy.
+    out property <color> think: #8B7CF6;
+    out property <color> dizzy: #F48FB1;
+    // 0 good, 1 warning, 2 critical, anything else unknown.
+    public pure function level(tier: int) -> color {
+        tier == 0 ? root.good : tier == 1 ? root.wait : tier == 2 ? root.bad : root.rest
+    }
+    // A coding agent's session: 0 idle, 1 working, 2 waiting for an approval.
+    public pure function session(kind: int) -> color {
+        kind == 2 ? root.wait : kind == 1 ? root.good : root.rest
+    }
+}
+
 // A share as a ring, or a turning arc while nothing tells how far it is.
 export component ProgressRing inherits Path {
     in property <float> share: -1;
-    in property <int> tick;
+    in property <float> tick;
     in property <color> ink: #EDEDED;
     property <float> from: root.share >= 0 ? 0 : mod(root.tick * 0.06, 1);
     property <float> sweep: root.share >= 0 ? clamp(root.share, 0.001, 0.999) : 0.25;
@@ -50,7 +72,7 @@ export component PrivacyDots inherits Rectangle {
 // The sky outside, drawn quietly: 0 clear, 1 cloudy, 2 fog, 3 rain, 4 snow, 5 storm.
 export component WeatherScene inherits Rectangle {
     in property <int> sky: -1;
-    in property <int> tick;
+    in property <float> tick;
     clip: true;
     accessible-role: none;
     if root.sky == 0: Path {
@@ -513,7 +535,7 @@ export component AgentsBand inherits Rectangle {
     in property <[QuotaRow]> quotas;
     in property <[AgentSessionRow]> sessions;
     in property <int> extra-sessions;
-    in property <int> tick;
+    in property <float> tick;
     width: 800px;
     height: 68px;
 
@@ -608,7 +630,7 @@ export component AgentsBand inherits Rectangle {
                 width: 44px;
                 horizontal-alignment: right;
                 text: q.percent;
-                color: q.tier == 0 ? #34D399 : q.tier == 1 ? #F5A524 : q.tier == 2 ? #F87171 : #EDEDED;
+                color: q.tier >= 0 ? Status.level(q.tier) : #EDEDED;
                 font-family: "Geist Mono";
                 font-size: 11px;
                 font-weight: 600;
@@ -626,7 +648,7 @@ export component AgentsBand inherits Rectangle {
                     width: parent.width * clamp(q.share, 0, 1);
                     height: 4px;
                     border-radius: 2px;
-                    background: q.tier == 0 ? #34D399 : q.tier == 1 ? #F5A524 : q.tier == 2 ? #F87171 : transparent;
+                    background: q.tier >= 0 ? Status.level(q.tier) : transparent;
                     animate width { duration: Theme.calm ? 0ms : 220ms; easing: ease-out; }
                 }
             }
@@ -663,9 +685,12 @@ export component AgentsBand inherits Rectangle {
             width: parent.card-width;
             height: 28px;
             border-radius: 8px;
-            background: #FFFFFF0A;
+            // A card that waits or works glows a little in its colour.
+            background: session.kind > 0 ? Status.session(session.kind).with-alpha(0.07) : #FFFFFF0A;
             border-width: 1px;
-            border-color: #FFFFFF14;
+            border-color: session.kind > 0 ? Status.session(session.kind).with-alpha(0.28) : #FFFFFF14;
+            drop-shadow-blur: 6px;
+            drop-shadow-color: session.kind > 0 ? Status.session(session.kind).with-alpha(session.kind == 2 ? 0.3 : 0.16) : transparent;
             accessible-role: text;
             accessible-label: session.project + ", " + session.state;
             Rectangle {
@@ -674,7 +699,7 @@ export component AgentsBand inherits Rectangle {
                 width: 6px;
                 height: 6px;
                 border-radius: 3px;
-                background: session.kind == 2 ? #F5A524 : session.kind == 1 ? #34D399 : #8B8B93;
+                background: Status.session(session.kind);
                 opacity: session.kind == 2 && !Theme.calm ? 0.55 + 0.45 * (0.5 + 0.5 * sin(root.tick * 15deg)) : 1;
             }
             HorizontalLayout {
@@ -697,7 +722,7 @@ export component AgentsBand inherits Rectangle {
                 }
                 Text {
                     text: session.state;
-                    color: session.kind == 2 ? #F5A524 : session.kind == 1 ? #34D399 : #A1A1AA;
+                    color: session.kind > 0 ? Status.session(session.kind) : Status.note;
                     font-size: 10px;
                     font-weight: 500;
                     vertical-alignment: center;

@@ -3391,6 +3391,7 @@ dependencies = [
  "nyx-apps",
  "nyx-bridge",
  "nyx-calc",
+ "nyx-chat",
  "nyx-clip",
  "nyx-handy",
  "nyx-http",
@@ -3408,6 +3409,7 @@ dependencies = [
  "nyx-spotify",
  "nyx-talk",
  "nyx-tts",
+ "nyx-update",
  "nyx-usage",
  "nyx-voice",
  "nyx-weather",
@@ -3469,6 +3471,14 @@ name = "nyx-calc"
 version = "0.1.0"
 dependencies = [
  "nyx-intent",
+]
+
+[[package]]
+name = "nyx-chat"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3655,6 +3665,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nyx-update"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sha2",
+ "slint",
+ "slint-build",
+]
+
+[[package]]
 name = "nyx-usage"
 version = "0.1.0"
 dependencies = [
@@ -3692,6 +3712,7 @@ dependencies = [
  "image",
  "lantern-game",
  "nyx-apps",
+ "nyx-clip",
  "nyx-voice",
  "serde",
  "serde_json",

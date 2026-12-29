@@ -701,6 +701,11 @@ pub fn open_url(url: &str) -> Result<(), String> {
     shell_open(url, false)
 }
 
+/// Starts the program at `path`; Windows may ask the user first, and a no is an error.
+pub fn open_file(path: &std::path::Path) -> Result<(), String> {
+    shell_open(path.to_str().ok_or("yolu okunamadı")?, false)
+}
+
 /// Commands running on their own threads; a hung shell call cannot pile up more than this.
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
 const MAX_RUNNING: usize = 4;

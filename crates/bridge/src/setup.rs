@@ -112,7 +112,7 @@ fn add(settings: &mut Map<String, Value>, exe: &str) -> Result<Option<Value>, &'
     for (event, matcher, timeout) in [
         ("PermissionRequest", Some("*"), ASK_TIMEOUT),
         ("PreToolUse", Some("AskUserQuestion"), ASK_TIMEOUT),
-        ("PostToolUse", None, TELL_TIMEOUT),
+        ("PostToolUse", Some("*"), TELL_TIMEOUT),
         ("Notification", None, TELL_TIMEOUT),
         ("SubagentStart", None, TELL_TIMEOUT),
         ("SubagentStop", None, TELL_TIMEOUT),
@@ -371,22 +371,28 @@ pub fn own_status_line(path: &Path, input: &[u8]) -> Option<String> {
     run(shell(own["command"].as_str()?), input, STATUS_WAIT)
 }
 
+/// Git Bash, where the agent looks for it; `var` reads the environment.
+#[cfg(windows)]
+fn git_bash(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let var = |name| var(name).map(PathBuf::from);
+    [
+        // The program itself: joining even an empty name would make it a folder.
+        var("CLAUDE_CODE_GIT_BASH_PATH"),
+        var("ProgramFiles").map(|d| d.join(r"Git\bin\bash.exe")),
+        var("LOCALAPPDATA").map(|d| d.join(r"Programs\Git\bin\bash.exe")),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|p| p.is_file())
+}
+
 /// `command` in the shell the agent would run it in: Git Bash, or PowerShell without it.
 #[cfg(windows)]
 fn shell(command: &str) -> Command {
     use std::os::windows::process::CommandExt;
     /// No console window flashes up.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let under = |var: &str, rest: &str| std::env::var_os(var).map(|d| PathBuf::from(d).join(rest));
-    let bash = [
-        under("CLAUDE_CODE_GIT_BASH_PATH", ""),
-        under("ProgramFiles", r"Git\bin\bash.exe"),
-        under("LOCALAPPDATA", r"Programs\Git\bin\bash.exe"),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|p| p.is_file());
-    let mut shell = match bash {
+    let mut shell = match git_bash(|name| std::env::var_os(name)) {
         Some(bash) => {
             let mut shell = Command::new(bash);
             shell.arg("-c");
@@ -482,6 +488,7 @@ mod tests {
         connect(&path, r"C:\n y x\nyx.exe").unwrap();
         let now = json_of(&path);
         assert!(connected(&path));
+        assert_eq!(now["hooks"]["PostToolUse"][0]["matcher"], "*");
         assert_eq!(
             now["hooks"]["Stop"].as_array().unwrap().len(),
             2,
@@ -551,6 +558,17 @@ mod tests {
         let own = json!({"command": format!("nyx.exe {STATUS_ARG}")});
         fs::write(path.with_file_name(OWN_STATUS), own.to_string()).unwrap();
         assert_eq!(own_status(&path), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_git_bash_the_user_names_is_the_one_run() {
+        let named = std::env::current_exe().unwrap();
+        let found = git_bash(|name| {
+            (name == "CLAUDE_CODE_GIT_BASH_PATH").then(|| named.clone().into_os_string())
+        });
+        assert_eq!(found, Some(named));
+        assert_eq!(git_bash(|_| None), None);
     }
 
     #[cfg(unix)]

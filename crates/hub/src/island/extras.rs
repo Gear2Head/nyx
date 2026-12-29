@@ -57,6 +57,8 @@ struct AgentsShown {
     extra_sessions: i32,
     summary: String,
     dot_tone: i32,
+    /// What the mascot tells of them all: 2 one waits, 1 one works, 0 neither.
+    kind: i32,
 }
 
 /// Starts the readings; without their thread the extras only stay away.
@@ -299,7 +301,7 @@ fn build_agents(list: &[sessions::Session], quota: sessions::Quota, now: u64) ->
     ];
     let ordered = sessions::ordered_sessions(list);
     let extra_sessions = ordered.len().saturating_sub(4) as i32;
-    let sessions = ordered
+    let sessions: Vec<SessionView> = ordered
         .into_iter()
         .take(4)
         .map(|s| {
@@ -318,6 +320,8 @@ fn build_agents(list: &[sessions::Session], quota: sessions::Quota, now: u64) ->
         })
         .collect();
     let (summary, dot_tone) = sessions::summary_pill(list, quota, now);
+    // The most pressing one is the first.
+    let kind = sessions.first().map_or(0, |s| s.kind);
     AgentsShown {
         has_quota,
         quotas,
@@ -325,6 +329,7 @@ fn build_agents(list: &[sessions::Session], quota: sessions::Quota, now: u64) ->
         extra_sessions,
         summary,
         dot_tone,
+        kind,
     }
 }
 
@@ -355,6 +360,7 @@ fn apply_agents(island: &Island<'_>, shown: &AgentsShown) {
     island.set_extra_agent_sessions(shown.extra_sessions);
     island.set_agents_summary(shown.summary.as_str().into());
     island.set_agents_dot_tone(shown.dot_tone);
+    island.set_agents_kind(shown.kind);
 }
 
 #[cfg(all(test, feature = "fake-light"))]

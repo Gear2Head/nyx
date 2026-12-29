@@ -16,10 +16,11 @@ use windows::{
     Win32::Networking::WinHttp::{
         INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
         WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
-        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE,
-        WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
-        WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-        WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+        WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION,
+        WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
+        WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders,
+        WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
+        WinHttpSetTimeouts,
     },
     core::{HSTRING, PCWSTR, w},
 };
@@ -38,6 +39,29 @@ pub struct Response {
     /// Seconds, when the server asked to wait.
     pub retry_after: Option<u64>,
     pub body: Vec<u8>,
+}
+
+/// What stands before the body of an answer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Head {
+    pub status: u16,
+    /// Seconds, when the server asked to wait.
+    pub retry_after: Option<u64>,
+    /// The size of the body, when the server told it.
+    pub length: Option<u64>,
+    /// Where a redirect points; it is never followed here, so the caller checks it first.
+    pub location: Option<String>,
+}
+
+/// What a streamed answer may take.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// How long the server may say nothing.
+    pub silence: Duration,
+    /// The whole call.
+    pub total: Duration,
+    /// The body, in bytes.
+    pub body: u64,
 }
 
 /// A WinHTTP handle, closed once.
@@ -139,15 +163,23 @@ fn within<T: Send + 'static>(
         .unwrap_or_else(|_| Err(LATE.to_owned()))
 }
 
-fn talk(
+/// As [`https`], but the body goes to `on_data` as it arrives instead of being kept, after `on_head`
+/// got what stands before it. Either ends the call by answering `false`, which is no error. It
+/// blocks the caller for up to [`Limits::total`], so it belongs on a thread of its own.
+#[allow(clippy::too_many_arguments)]
+pub fn stream(
     method: &str,
     host: &str,
     path: &str,
     headers: &str,
     body: &[u8],
-    max_body: usize,
-) -> Result<Response, String> {
+    limits: Limits,
+    on_head: &mut dyn FnMut(&Head) -> bool,
+    on_data: &mut dyn FnMut(&[u8]) -> bool,
+) -> Result<Head, String> {
     let started = Instant::now();
+    let silence = i32::try_from(limits.silence.as_millis()).unwrap_or(i32::MAX);
+    let mut taken = 0u64;
     // SAFETY: every pointer handed on lives through its call; the handles close on drop, the
     // request before the connection before the session.
     unsafe {
@@ -158,7 +190,7 @@ fn talk(
             PCWSTR::null(),
             0,
         ))?;
-        WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS)
+        WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, silence)
             .map_err(|e| e.message())?;
         let connection = Handle::new(WinHttpConnect(
             session.0,
@@ -193,54 +225,113 @@ fn talk(
         )
         .map_err(|e| e.message())?;
         WinHttpReceiveResponse(request.0, null_mut()).map_err(|e| e.message())?;
-        let number = |query: u32| {
-            let mut value = 0u32;
-            let mut size = size_of::<u32>() as u32;
-            WinHttpQueryHeaders(
-                request.0,
-                query | WINHTTP_QUERY_FLAG_NUMBER,
-                PCWSTR::null(),
-                Some((&raw mut value).cast()),
-                &mut size,
-                null_mut(),
-            )
-            .ok()
-            .map(|()| value)
+        let head = Head {
+            status: number(&request, WINHTTP_QUERY_STATUS_CODE).ok_or("durum kodu yok")? as u16,
+            retry_after: number(&request, WINHTTP_QUERY_RETRY_AFTER).map(u64::from),
+            // As text: a number would end at 4 GB.
+            length: text(&request, WINHTTP_QUERY_CONTENT_LENGTH)
+                .and_then(|length| length.trim().parse().ok()),
+            location: text(&request, WINHTTP_QUERY_LOCATION),
         };
-        let status = number(WINHTTP_QUERY_STATUS_CODE).ok_or("durum kodu yok")? as u16;
-        let retry_after = number(WINHTTP_QUERY_RETRY_AFTER).map(u64::from);
-        let mut body = Vec::new();
+        if !on_head(&head) {
+            return Ok(head);
+        }
+        let mut chunk = Vec::new();
         loop {
-            // The caller is gone by then; this ends the thread and the connection.
-            if started.elapsed() > LIMIT {
+            // The caller may be gone by then; this ends the call and the connection.
+            if started.elapsed() > limits.total {
                 return Err(LATE.into());
             }
             let mut available = 0u32;
             WinHttpQueryDataAvailable(request.0, &mut available).map_err(|e| e.message())?;
             if available == 0 {
-                break;
+                return Ok(head);
             }
-            if body.len() + available as usize > max_body {
+            taken += u64::from(available);
+            if taken > limits.body {
                 return Err(TOO_BIG.into());
             }
-            let start = body.len();
-            body.resize(start + available as usize, 0);
+            chunk.resize(available as usize, 0);
             let mut read = 0u32;
-            WinHttpReadData(
-                request.0,
-                body[start..].as_mut_ptr().cast(),
-                available,
-                &mut read,
-            )
-            .map_err(|e| e.message())?;
-            body.truncate(start + read as usize);
+            WinHttpReadData(request.0, chunk.as_mut_ptr().cast(), available, &mut read)
+                .map_err(|e| e.message())?;
+            if !on_data(&chunk[..read as usize]) {
+                return Ok(head);
+            }
         }
-        Ok(Response {
-            status,
-            retry_after,
-            body,
-        })
     }
+}
+
+/// A header of the answer to `request` that is a number.
+fn number(request: &Handle, query: u32) -> Option<u32> {
+    let mut value = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: the value is a live local of the size given.
+    unsafe {
+        WinHttpQueryHeaders(
+            request.0,
+            query | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some((&raw mut value).cast()),
+            &mut size,
+            null_mut(),
+        )
+    }
+    .ok()
+    .map(|()| value)
+}
+
+/// A header of the answer to `request` as text; one longer than any URL Nyx takes is none.
+fn text(request: &Handle, query: u32) -> Option<String> {
+    let mut value = vec![0u16; MAX_URL];
+    let mut size = size_of_val(value.as_slice()) as u32;
+    // SAFETY: the buffer is live and `size` is its length in bytes.
+    unsafe {
+        WinHttpQueryHeaders(
+            request.0,
+            query,
+            PCWSTR::null(),
+            Some(value.as_mut_ptr().cast()),
+            &mut size,
+            null_mut(),
+        )
+    }
+    .ok()?;
+    String::from_utf16(value.get(..size as usize / 2)?).ok()
+}
+
+fn talk(
+    method: &str,
+    host: &str,
+    path: &str,
+    headers: &str,
+    body: &[u8],
+    max_body: usize,
+) -> Result<Response, String> {
+    let limits = Limits {
+        silence: Duration::from_millis(TIMEOUT_MS as u64),
+        total: LIMIT,
+        body: max_body as u64,
+    };
+    let mut answer = Vec::new();
+    let head = stream(
+        method,
+        host,
+        path,
+        headers,
+        body,
+        limits,
+        &mut |_| true,
+        &mut |data| {
+            answer.extend_from_slice(data);
+            true
+        },
+    )?;
+    Ok(Response {
+        status: head.status,
+        retry_after: head.retry_after,
+        body: answer,
+    })
 }
 
 /// RFC 3986 percent-encoding: only unreserved characters stay.

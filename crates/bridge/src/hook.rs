@@ -81,6 +81,11 @@ pub fn request(input: &Value) -> Option<Request> {
     let tool = input["tool_name"].as_str()?;
     // Without it there is nothing to show, so nothing to allow.
     let args = input.get("tool_input").filter(|args| args.is_object())?;
+    // The folder and the tool stand above the text, so they may not disguise it either.
+    let folder = input["cwd"].as_str().unwrap_or_default();
+    if (tool.chars().chain(folder.chars())).any(|c| hidden(c) || matches!(c, '\n' | '\t')) {
+        return None;
+    }
     match input["hook_event_name"].as_str()? {
         "PreToolUse" if tool == QUESTION_TOOL => questions(args).map(Request::Questions),
         // Questions come through PreToolUse, and a plan is read in the terminal.
@@ -289,6 +294,17 @@ mod tests {
         let huge = slim(&huge).unwrap();
         assert_eq!(huge["hook_event_name"], "PermissionRequest");
         assert_eq!(request(&huge), None, "the terminal asks");
+    }
+
+    #[test]
+    fn a_folder_or_tool_name_that_could_disguise_the_text_is_never_shown() {
+        for bad in ["nyx\nBash", "nyx\u{202e}", "a\tb"] {
+            let mut input = permission("Bash", json!({"command": "ls"}));
+            assert!(request(&input).is_some());
+            input["cwd"] = json!(bad);
+            assert_eq!(request(&input), None, "{bad:?}");
+            assert_eq!(request(&permission(bad, json!({"command": "ls"}))), None);
+        }
     }
 
     #[test]

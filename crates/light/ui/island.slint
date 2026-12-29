@@ -11,7 +11,7 @@ import "fonts/GeistMono-Regular.ttf";
 import "fonts/GeistMono-Medium.ttf";
 import "fonts/GeistMono-SemiBold.ttf";
 
-import { ProgressRing, PrivacyDots, WeatherScene, ModelList, ModelRow, MediaBand, LyricWord, Choice, ShareBand, AgentsBand, QuotaRow, AgentSessionRow } from "extras.slint";
+import { ProgressRing, PrivacyDots, WeatherScene, ModelList, ModelRow, MediaBand, LyricWord, Choice, ShareBand, AgentsBand, QuotaRow, AgentSessionRow, Status } from "extras.slint";
 
 export { MateOverlay, MateAnchors, ModelRow, LyricWord, Choice, QuotaRow, AgentSessionRow }
 
@@ -75,8 +75,13 @@ export global Island {
     in property <float> content: 1;
     // The album's colour, the island's only accent.
     in property <color> accent: #3B82F6;
-    // One step per mascot frame, 16 a second, only while the mascot or the level bars show.
-    in property <int> tick;
+    // Sixteenths of a second, in fractions, only while the mascot or the level bars show. It starts
+    // over every hour, so an age counted with it may come out below 0.
+    in property <float> tick;
+    // How much of its time a panel the pointer left has before it closes, 1 to 0; 0 shows nothing.
+    in property <float> countdown;
+    // How long ago the greeting began, in seconds.
+    in property <float> hello;
     // How loud the speakers play, 0 to 1; below 0 when no meter can be read.
     in property <float> level: -1;
     // How loud the microphone hears while Nyx listens, 0 to 1; below 0 when no voice engine reports.
@@ -151,7 +156,7 @@ export global Island {
     // As much of the line as the voice pill has written so far.
     in property <string> typed;
     // The tick at which a wake word made Nyx jump.
-    in property <int> jump-at: -100;
+    in property <float> jump-at: -100;
     // How open the mouth is while Nyx speaks, 0 to 1, from the speech player's envelope.
     in property <float> voice;
     // The screen agent's progress, 0 to 1, under the voice pill's line with its stop hint; -1 when
@@ -231,6 +236,8 @@ export global Island {
     in property <int> extra-agent-sessions;
     in property <string> agents-summary: "Kota —";
     in property <int> agents-dot-tone: -1;
+    // The most pressing of the sessions, for the mascot: 0 none, 1 one works, 2 one waits.
+    in property <int> agents-kind;
     callback toggle-agents();
 
     callback previous();
@@ -238,6 +245,12 @@ export global Island {
     callback next();
     callback set-volume(int);
     callback mic();
+    // A click on the crescent: listens, or makes it dizzy when it is one of three fast ones.
+    callback poke();
+    in property <bool> dizzy;
+    // Where the crescent looks, each way from -1 to 1: after the pointer.
+    in property <float> gaze-x;
+    in property <float> gaze-y;
     callback settings();
     callback toggle-details();
     callback toggle-mixer();
@@ -621,6 +634,8 @@ component TrackLine inherits HorizontalLayout {
 component Unit inherits Path {
     width: 100%;
     height: 100%;
+    // Squeezed with the body.
+    fit: fill;
     viewbox-x: -8;
     viewbox-width: 40;
     viewbox-height: 24;
@@ -628,17 +643,25 @@ component Unit inherits Path {
     stroke-line-join: round;
 }
 
-// Nyx. `frame` counts at 16 a second while it shows; every motion is a function of it, so nothing
-// runs while the panel is closed. `hover-age` and `jump-age` are frames since those began.
+// Nyx. `frame` counts sixteenths of a second while it shows; every motion is a function of it, so
+// nothing runs while the panel is closed. `hover-age` and `jump-age` count since those began.
 export component Mascot {
     in property <length> size: 64px;
     in property <NyxState> state;
     in property <bool> blink;
-    in property <int> frame;
+    in property <float> frame;
     in property <bool> hover;
-    in property <int> hover-age: 100;
-    in property <int> jump-age: 100;
+    in property <float> hover-age: 100;
+    in property <float> jump-age: 100;
     in property <float> voice;
+    // Where it looks, each way from -1 to 1.
+    in property <float> gaze-x;
+    in property <float> gaze-y;
+    in property <bool> dizzy;
+    // The coding agents' most pressing session: 0 none, 1 one works, 2 one waits for an approval.
+    in property <int> agents;
+    // A soft light in the colour of the state behind the body.
+    in property <bool> halo;
     in property <color> ink: Ink.text;
     in property <color> back: Ink.surface;
     in property <color> accent: Island.accent;
@@ -650,21 +673,42 @@ export component Mascot {
     // Surprised for the 0.4 s jump after a click.
     property <bool> surprised: !root.still && root.jump-age < 7;
     // A hover blinks once, then looks up.
-    property <bool> looking: root.hover && root.hover-age >= 2;
-    property <bool> shut: root.blink || (root.hover && root.hover-age < 2 && !root.still);
-    property <bool> asleep: root.state == NyxState.sleeping;
-    property <length> look: root.looking ? -0.8 * root.u : root.state == NyxState.thinking ? -0.6 * root.u : 0;
-    property <length> eye-height: root.shut ? root.face : root.surprised ? 3.7 * root.u : 3.1 * root.u;
-    property <length> eye-width: root.surprised ? 2.3 * root.u : 1.9 * root.u;
+    property <bool> looking: root.hover && !(root.hover-age >= 0 && root.hover-age < 2);
+    property <bool> shut: root.blink || (root.hover && root.hover-age >= 0 && root.hover-age < 2 && !root.still);
+    property <bool> asleep: root.state == NyxState.sleeping && !root.dizzy;
+    // At rest it tells of the agents: wide eyes for one that waits, narrow ones for one at work.
+    property <bool> resting: root.state == NyxState.idle && !root.dizzy;
+    property <int> told: root.resting || root.asleep ? root.agents : 0;
+    // The eyes as two plain ovals, which most states have.
+    property <bool> plain: !root.dizzy && root.state != NyxState.happy && root.state != NyxState.error;
+    property <bool> known: root.dizzy || root.told > 0 || (root.state != NyxState.idle && root.state != NyxState.sleeping);
+    property <color> tone: root.dizzy ? Status.dizzy
+        : root.state == NyxState.error ? Status.bad
+        : root.state == NyxState.happy ? Status.good
+        : root.state == NyxState.thinking ? Status.think
+        : root.state == NyxState.listening || root.state == NyxState.speaking ? root.accent
+        : Status.session(root.told);
+    // A click squeezes the body: flat, then tall, then as it was, in 0.43 s.
+    property <float> flat: root.still || root.jump-age < 0 || root.jump-age >= 6.9 ? 0
+        : root.jump-age < 1.3 ? root.ease(root.jump-age / 1.3)
+        : root.jump-age < 3.4 ? 1 - 1.6 * root.ease((root.jump-age - 1.3) / 2.1)
+        : -0.6 * (1 - root.ease((root.jump-age - 3.4) / 3.5));
+    pure function ease(t: float) -> float {
+        1 - (1 - t) * (1 - t) * (1 - t)
+    }
+    property <length> aside: root.asleep || root.state == NyxState.thinking ? 0 : root.gaze-x * 1.3 * root.u;
+    property <length> look: root.looking ? -0.8 * root.u : root.state == NyxState.thinking ? -0.6 * root.u : root.asleep ? 0 : root.gaze-y * 0.9 * root.u;
+    property <length> eye-height: root.shut ? root.face : root.surprised || root.told == 2 ? 3.7 * root.u : root.told == 1 ? 2.3 * root.u : 3.1 * root.u;
+    property <length> eye-width: root.surprised || root.told == 2 ? 2.3 * root.u : 1.9 * root.u;
     property <float> happy-phase: mod(root.frame, 29) / 9.6;
     property <float> error-phase: mod(root.frame, 32) / 4.8;
     property <float> breath: root.state == NyxState.sleeping ? 1 + 0.015 * (1 - cos(root.seconds / 4 * 360deg)) : 1;
     // Where the body sits for this frame.
-    property <length> dx: root.still ? 0 : root.state == NyxState.error && root.error-phase < 1 ? 3px * sin(root.error-phase * 3 * 360deg) : 0;
+    property <length> dx: root.still ? 0 : root.dizzy ? 2px * sin(root.seconds / 0.72 * 360deg) : root.state == NyxState.error && root.error-phase < 1 ? 3px * sin(root.error-phase * 3 * 360deg) : 0;
     property <length> dy: root.still ? 0
         : root.state == NyxState.happy && root.happy-phase < 1 ? -6px * abs(sin(root.happy-phase * 2 * 180deg))
         : root.looking ? -2px
-        : round(sin(root.seconds / 3.2 * 360deg) * 1px / 1px) * 1px;
+        : round(sin(root.seconds / 3.2 * 360deg) * 1px / 1phx) * 1phx;
     // The thinking orbit's moon, along the tilted ellipse once in 1.6 s.
     property <angle> orbit: root.seconds / 1.6 * 360deg;
     property <float> moon-x: 12.2 + 11.4 * cos(root.orbit) * 0.94 + 2.6 * sin(root.orbit) * 0.342;
@@ -675,16 +719,33 @@ export component Mascot {
     width: root.size;
     height: root.size;
     accessible-role: image;
-    accessible-label: root.state == NyxState.listening ? "Nyx dinliyor" : root.state == NyxState.speaking ? "Nyx konuşuyor" : root.state == NyxState.thinking ? "Nyx düşünüyor" : root.asleep ? "Nyx uyuyor" : "Nyx";
-    animate look { duration: Theme.calm ? 0ms : 150ms; easing: ease-out; }
+    accessible-label: root.dizzy ? "Nyx'in başı döndü" : root.state == NyxState.listening ? "Nyx dinliyor" : root.state == NyxState.speaking ? "Nyx konuşuyor" : root.state == NyxState.thinking ? "Nyx düşünüyor" : root.asleep ? "Nyx uyuyor" : "Nyx";
 
     property <string> front: "M22.84 9.16 L22.97 9.57 L22.89 10.05 L22.62 10.59 L22.17 11.18 L21.53 11.80 L20.72 12.45 L19.75 13.11 L18.65 13.77 L17.43 14.43 L16.11 15.06 L14.73 15.65 L13.29 16.21 L11.84 16.70 L10.40 17.14 L8.98 17.50 L7.63 17.78 L6.36 17.98 L5.19 18.10 L4.16 18.12 L3.26 18.06 L2.54 17.90 L1.98 17.66 L1.62 17.34 L1.45 16.94";
+    // The status as a light behind the body; it breathes slowly.
+    if root.halo: Rectangle {
+        property <float> glow: root.known ? (root.still ? 0.3 : 0.26 + 0.06 * sin(root.seconds / 2.4 * 360deg)) : 0;
+        property <color> tone: root.known ? root.tone : Status.rest;
+        x: 10.6 * root.u - self.width / 2;
+        y: 11.8 * root.u - self.height / 2;
+        width: 36 * root.u;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: @radial-gradient(circle, self.tone.with-alpha(self.glow) 0%, self.tone.with-alpha(self.glow) 34%, self.tone.with-alpha(self.glow * 0.3) 52%, self.tone.with-alpha(0) 70%);
+        // The gradient reaches the corners, so the circle's edge lies at 71 %.
+        visible: root.known;
+        animate tone { duration: Theme.calm ? 0ms : 300ms; easing: ease-out; }
+    }
     Rectangle {
-        x: root.dx + (1 - root.breath) * root.size / 2;
-        y: root.dy + (1 - root.breath) * root.size;
-        width: root.size * root.breath;
-        height: root.size * root.breath;
-        property <length> u: root.u * root.breath;
+        property <float> wide: root.breath * (1 + 0.16 * root.flat);
+        property <float> high: root.breath * (1 - 0.15 * root.flat);
+        property <length> u: root.u * self.wide;
+        property <length> v: root.u * self.high;
+        // It stands on its feet while it is squeezed.
+        x: root.dx + (1 - self.wide) * root.size / 2;
+        y: root.dy + (1 - self.high) * root.size;
+        width: root.size * self.wide;
+        height: root.size * self.high;
         Rectangle {
             x: -8 * parent.u;
             width: 40 * parent.u;
@@ -736,30 +797,39 @@ export component Mascot {
                 stroke-width: root.line;
             }
             // Happy eyes curve up; an error crosses them out.
-            if root.state == NyxState.happy: Unit {
+            if root.state == NyxState.happy && !root.dizzy: Unit {
                 commands: "M12.3 11.2 Q13.3 9.3 14.3 11.2 M15.1 11.2 Q16.1 9.3 17.1 11.2";
                 stroke: root.ink;
                 stroke-width: root.face;
             }
-            if root.state == NyxState.error: Unit {
+            if root.state == NyxState.error && !root.dizzy: Unit {
                 commands: "M12.5 9.5 L14.1 11.3 M14.1 9.5 L12.5 11.3 M15.3 9.5 L16.9 11.3 M16.9 9.5 L15.3 11.3";
                 stroke: Ink.red;
                 stroke-width: root.face;
             }
+            // Dizzy eyes: two spirals of three half circles that turn against each other.
+            for eye[i] in root.dizzy ? [12.8, 16.6] : []: Unit {
+                property <angle> turn: root.still ? 0deg : (i == 0 ? 1 : -1) * root.seconds / 1.2 * 360deg;
+                property <float> c: cos(self.turn);
+                property <float> s: sin(self.turn);
+                commands: "M\{eye} 10.4 A0.3 0.3 0 0 1 \{eye + 0.6 * self.c} \{10.4 + 0.6 * self.s} A0.75 0.75 0 0 1 \{eye - 0.9 * self.c} \{10.4 - 0.9 * self.s} A1.2 1.2 0 0 1 \{eye + 1.5 * self.c} \{10.4 + 1.5 * self.s}";
+                stroke: root.ink;
+                stroke-width: 0.7 * root.u;
+            }
         }
         // The eyes, unless happy or in error.
         for side in [12.35, 15.15]: Rectangle {
-            visible: root.state != NyxState.happy && root.state != NyxState.error;
-            x: (side + (root.state == NyxState.thinking ? 0.5 : 0)) * parent.u + (1.9 * root.u - self.width) / 2;
-            y: (root.asleep ? 11 : 10.4) * parent.u + root.look - self.height / 2;
+            visible: root.plain;
+            x: root.aside + (side + (root.state == NyxState.thinking ? 0.5 : 0)) * parent.u + (1.9 * root.u - self.width) / 2;
+            y: (root.asleep ? 11 : 10.4) * parent.v + root.look - self.height / 2;
             width: root.asleep ? 1.8 * root.u : root.eye-width;
             height: root.asleep ? root.face : root.eye-height;
             border-radius: min(self.width, self.height) / 2;
             background: root.ink;
         }
-        if root.state == NyxState.speaking: Rectangle {
-            x: 14.7 * parent.u - self.width / 2;
-            y: 13.6 * parent.u - self.height / 2;
+        if root.state == NyxState.speaking && !root.dizzy: Rectangle {
+            x: root.aside + 14.7 * parent.u - self.width / 2;
+            y: 13.6 * parent.v - self.height / 2;
             width: 1.6 * root.u;
             height: (0.5 + root.mouth * 0.6) * root.u;
             border-radius: min(self.width, self.height) / 2;
@@ -768,7 +838,7 @@ export component Mascot {
         // Thinking: the orbit's moon goes round and three dots light in turn every 1.2 s.
         if root.state == NyxState.thinking && root.moon-front: Rectangle {
             x: root.moon-x * parent.u - self.width / 2;
-            y: root.moon-y * parent.u - self.height / 2;
+            y: root.moon-y * parent.v - self.height / 2;
             width: 1.8 * root.u;
             height: self.width;
             border-radius: self.width / 2;
@@ -778,7 +848,7 @@ export component Mascot {
             property <float> phase: mod(root.seconds, 1.2) - i * 0.2;
             visible: root.state == NyxState.thinking;
             x: dot.x * parent.u - self.width / 2;
-            y: dot.y * parent.u - self.height / 2;
+            y: dot.y * parent.v - self.height / 2;
             width: (0.9 + i * 0.25) * root.u;
             height: self.width;
             border-radius: self.width / 2;
@@ -789,13 +859,49 @@ export component Mascot {
         if root.asleep: Text {
             property <float> rise: root.still ? 0.3 : mod(root.seconds, 2) / 2;
             x: (19.5 + 2 * self.rise) * parent.u;
-            y: (5 - 5 * self.rise) * parent.u - self.height / 2;
+            y: (5 - 5 * self.rise) * parent.v - self.height / 2;
             text: "z";
             color: Ink.quiet;
             font-size: max(9px, round(root.size * 0.18 / 1px) * 1px);
             font-weight: 600;
             opacity: 1 - self.rise * 0.8;
             accessible-role: none;
+        }
+    }
+    // The badge: an agent waits for an approval, one works, or something failed.
+    if root.halo && !root.dizzy && (root.told > 0 || root.state == NyxState.error): Rectangle {
+        x: 20 * root.u - self.width / 2;
+        y: 19.4 * root.u - self.height / 2;
+        width: root.told == 1 ? 8 * root.u : 6 * root.u;
+        height: root.told == 1 ? 4.6 * root.u : 6 * root.u;
+        border-radius: self.height / 2;
+        background: root.tone;
+        border-width: 0.8 * root.u;
+        border-color: root.back;
+        if root.told != 1: Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: 1.45 * root.u;
+            width: 0.8 * root.u;
+            height: 1.9 * root.u;
+            border-radius: self.width / 2;
+            background: root.back;
+        }
+        if root.told != 1: Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: 3.75 * root.u;
+            width: 0.8 * root.u;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: root.back;
+        }
+        for i in root.told == 1 ? 3 : 0: Rectangle {
+            x: (2.2 + i * 1.4) * root.u;
+            y: (parent.height - self.height) / 2;
+            width: 0.8 * root.u;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: root.back;
+            opacity: root.still ? 1 : 0.65 + 0.35 * sin(root.seconds / 1.2 * 360deg - i * 60deg);
         }
     }
 }
@@ -904,9 +1010,9 @@ component Panel {
     width: 840px;
     height: Island.details ? 204px : 136px;
     // Frames since the pointer came onto Nyx, and since a click made it jump.
-    property <int> hover-at: -100;
-    property <int> jump-at: -100;
-    property <int> jump-age: Island.tick - max(root.jump-at, Island.jump-at);
+    property <float> hover-at: -100;
+    property <float> jump-at: -100;
+    property <float> jump-age: Island.tick - max(root.jump-at, Island.jump-at);
     property <bool> jumping: !Theme.calm && root.jump-age >= 0 && root.jump-age < 7;
     property <NyxState> mood: Island.listening ? NyxState.listening : Island.nyx == NyxState.idle && Island.drowsy ? NyxState.sleeping : Island.nyx;
 
@@ -1051,6 +1157,11 @@ component Panel {
         hover-age: Island.tick - root.hover-at;
         jump-age: root.jumping ? root.jump-age : 100;
         voice: Island.voice;
+        gaze-x: Island.gaze-x;
+        gaze-y: Island.gaze-y;
+        dizzy: Island.dizzy;
+        agents: Island.agents-kind;
+        halo: true;
     }
     nyx-touch := TouchArea {
         x: 372px;
@@ -1064,7 +1175,7 @@ component Panel {
         changed has-hover => { root.hover-at = Island.tick; }
         clicked => {
             root.jump-at = Island.tick;
-            Island.mic();
+            Island.poke();
         }
     }
     Label {
@@ -1073,7 +1184,8 @@ component Panel {
         // Under the girl, who stands lower for what floats over her head.
         base: Island.girl ? 123px : 106px;
         horizontal-alignment: center;
-        text: Island.line != "" ? Island.line
+        text: Island.dizzy && !Island.girl ? "Başım döndü…"
+            : Island.line != "" ? Island.line
             : root.mood == NyxState.listening ? "Dinliyorum…"
             : root.mood == NyxState.thinking ? "Düşünüyorum…"
             : root.mood == NyxState.error ? "Bir sorun oldu"
@@ -1268,7 +1380,7 @@ component Panel {
                     width: 6px;
                     height: 6px;
                     border-radius: 3px;
-                    background: Island.agents-dot-tone == 1 ? #F5A524 : Island.agents-dot-tone == 2 ? #F87171 : Island.agents-dot-tone == 0 ? #34D399 : Ink.quiet;
+                    background: Status.level(Island.agents-dot-tone);
                 }
             }
             Text {
@@ -1647,7 +1759,7 @@ component PillText inherits Text {
 
 // Nyx listening, thinking or answering while the island is closed.
 component Live {
-    property <int> jump-age: Island.tick - Island.jump-at;
+    property <float> jump-age: Island.tick - Island.jump-at;
     property <bool> jumping: !Theme.calm && root.jump-age >= 0 && root.jump-age < 7;
     property <bool> hearing: Island.nyx == NyxState.listening;
     // The screen agent works: its step on the line, how far it is under it, and how to stop it.
@@ -1669,6 +1781,9 @@ component Live {
         frame: Island.tick;
         jump-age: root.jumping ? root.jump-age : 100;
         voice: Island.voice;
+        gaze-x: Island.gaze-x;
+        gaze-y: Island.gaze-y;
+        dizzy: Island.dizzy;
     }
     if root.task: Label {
         x: 46px;
@@ -2023,6 +2138,56 @@ component Music {
     }
 }
 
+// Nyx wakes, jumps for joy and says hello; `Island.hello` is how long ago it began.
+component Greeting {
+    property <float> t: Island.hello;
+    width: 320px;
+    height: 92px;
+    accessible-role: text;
+    accessible-label: "Merhaba, ben Nyx";
+    Mascot {
+        x: 38px;
+        y: 17px;
+        size: 58px;
+        // Asleep, then startled awake, then glad.
+        state: root.t < 0.6 ? NyxState.sleeping : root.t < 1.1 ? NyxState.idle : NyxState.happy;
+        frame: root.t < 1.1 ? 0 : (root.t - 1.1) * 16;
+        jump-age: root.t < 0.6 ? 100 : (root.t - 0.6) * 16;
+    }
+    for line[i] in [{ text: "Merhaba", y: 23px, size: 20px, weight: 600 }, { text: "Ben Nyx, buradayım.", y: 51px, size: 12px, weight: 400 }]: Text {
+        property <float> left: 1 - clamp((root.t - 0.75 - i * 0.14) / 0.4, 0, 1);
+        x: 122px + 10px * self.left * self.left * self.left;
+        y: line.y;
+        text: line.text;
+        font-size: line.size;
+        font-weight: line.weight;
+        color: i == 0 ? Ink.text : Ink.quiet;
+        opacity: 1 - self.left;
+        accessible-role: none;
+    }
+}
+
+// The box with its concave shoulders, inset half a pixel so the edge stays inside; `around` is
+// the room left beside it for the stroke.
+component Outline inherits Path {
+    in property <length> around;
+    // The window's width, with the box in its middle.
+    in property <length> room;
+    property <float> w: Island.box-width / 1px;
+    property <float> h: Island.box-height / 1px - 0.5;
+    property <float> s: Island.shoulder / 1px;
+    property <float> r: Island.radius / 1px;
+    property <length> pad: max(0phx, floor(((root.room - Island.box-width) / 2 - Island.shoulder) / 1phx) * 1phx - root.around);
+    property <float> left: (self.width - Island.box-width) / 2 / 1px + 0.5;
+    property <float> right: self.left + self.w - 1;
+    x: self.pad;
+    y: 0;
+    width: max(1phx, root.room - 2 * self.pad);
+    height: max(1phx, ceil(Island.box-height / 1phx) * 1phx + root.around);
+    fit: preserve;
+    commands: "M\{self.left - self.s - 0.5} 0 H\{self.right + self.s + 0.5} Q\{self.right} 0 \{self.right} \{self.s} V\{self.h - self.r} A\{self.r} \{self.r} 0 0 1 \{self.right - self.r} \{self.h} H\{self.left + self.r} A\{self.r} \{self.r} 0 0 1 \{self.left} \{self.h - self.r} V\{self.s} Q\{self.left} 0 \{self.left - self.s - 0.5} 0 Z";
+}
+
 // Rust sizes the window to the largest shape and puts only the part the shape covers on screen.
 export component IslandWindow inherits Window {
     title: "Nyx ada";
@@ -2054,25 +2219,24 @@ export component IslandWindow inherits Window {
             drop-shadow-offset-y: layer.dy;
         }
     }
-    // The outline: the box with its concave shoulders, inset half a pixel so the edge stays inside.
-    Path {
-        property <float> w: Island.box-width / 1px;
-        property <float> h: Island.box-height / 1px - 0.5;
-        property <float> s: Island.shoulder / 1px;
-        property <float> r: Island.radius / 1px;
-        property <length> pad: max(0phx, floor(((root.width - Island.box-width) / 2 - Island.shoulder) / 1phx) * 1phx - 2phx);
-        property <float> left: (self.width - Island.box-width) / 2 / 1px + 0.5;
-        property <float> right: self.left + self.w - 1;
-        x: self.pad;
-        y: 0;
-        width: max(1phx, root.width - 2 * self.pad);
-        height: max(1phx, ceil(Island.box-height / 1phx) * 1phx + 2phx);
-        fit: preserve;
+    Outline {
+        around: 2phx;
+        room: root.width;
         opacity: Island.fade;
         fill: Ink.surface;
         stroke: Ink.edge;
         stroke-width: 1px;
-        commands: "M\{self.left - self.s - 0.5} 0 H\{self.right + self.s + 0.5} Q\{self.right} 0 \{self.right} \{self.s} V\{self.h - self.r} A\{self.r} \{self.r} 0 0 1 \{self.right - self.r} \{self.h} H\{self.left + self.r} A\{self.r} \{self.r} 0 0 1 \{self.left} \{self.h - self.r} V\{self.s} Q\{self.left} 0 \{self.left - self.s - 0.5} 0 Z";
+    }
+    // The greeting lights the edge and lets it go dark by 2.5 s, when Rust closes it.
+    if Island.view == 9: Rectangle {
+        property <float> t: Island.hello;
+        property <float> glow: Island.fade * Island.content * clamp((self.t - 0.35) / 0.5, 0, 1) * clamp((2.5 - self.t) / 0.7, 0, 1) * (0.85 + 0.15 * sin((self.t - 0.35) * 300deg));
+        for line in [{ wide: 13px, alpha: 0.08 }, { wide: 8px, alpha: 0.14 }, { wide: 4px, alpha: 0.28 }, { wide: 1.5px, alpha: 0.95 }]: Outline {
+            around: 9px;
+            room: root.width;
+            stroke: Status.think.with-alpha(line.alpha * parent.glow);
+            stroke-width: line.wide;
+        }
     }
     body := Rectangle {
         property <length> slide: (1 - Island.content) * -6px;
@@ -2092,6 +2256,16 @@ export component IslandWindow inherits Window {
         if Island.view == 7 && !Island.ask-folded: Ask { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 7 && Island.ask-folded: AskFolded { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 8: ActivityPill { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
+        if Island.view == 9: Greeting { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
+        // How long a clicked panel stays after the pointer left it.
+        if Island.view == 3 && Island.countdown > 0: Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - 4px;
+            width: 160px * clamp(Island.countdown, 0, 1);
+            height: 2px;
+            border-radius: 1px;
+            background: #FFFFFF59;
+        }
         if Island.view == 3 && Island.intruders > 0: Rectangle {
             x: (parent.width - self.width) / 2;
             y: 4px;

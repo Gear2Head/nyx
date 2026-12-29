@@ -27,8 +27,8 @@ use super::{
     girl::Sprite,
     mate::{self, Move},
     spring::{
-        ACTIVITY, COMPACT, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL,
-        PEEK, SHEET, SHEET_TALL, Shape, VOICE,
+        ACTIVITY, COMPACT, GREETING, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL,
+        PANEL_TALL, PEEK, SHEET, SHEET_TALL, Shape, VOICE,
     },
 };
 
@@ -442,7 +442,7 @@ fn island_shots() {
     rig.shape(MUSIC, 4);
     let (w, h) = outline(MUSIC);
     rig.island().set_level(0.8);
-    rig.island().set_tick(5);
+    rig.island().set_tick(5.0);
     rig.both("music-notch-loud", w, h);
     rig.island().set_level(-1.0);
     rig.island().set_playing(false);
@@ -483,7 +483,7 @@ fn island_shots() {
         } else {
             line.into()
         });
-        i.set_tick(40);
+        i.set_tick(40.0);
         i.set_talking(name == "talking");
         i.set_voice(if name == "talking" { 0.8 } else { 0.0 });
         rig.pill(&format!("voice-pill-{name}"));
@@ -590,7 +590,7 @@ fn island_shots() {
         i.set_nyx(NyxState::Thinking);
         i.set_line(line.into());
         i.set_task(share);
-        i.set_tick(40);
+        i.set_tick(40.0);
         rig.shape(VOICE, 5);
         rig.both(&format!("screen-pill-{name}"), vw, vh);
     }
@@ -724,6 +724,9 @@ fn island_shots() {
     };
     extras::show_agents(&rig.island(), &overflow_sessions, critical_quota, base_now);
     rig.both("panel-agents-critical", tw, th);
+    rig.island().set_countdown(0.6);
+    rig.both("panel-agents-countdown", tw, th);
+    rig.island().set_countdown(0.0);
 
     rig.island().set_agents_shown(false);
     rig.island().set_details(false);
@@ -749,6 +752,10 @@ fn island_shots() {
 
     // The mascot alone at 8x: panel x 356..484, y 0..116.
     let mascot = |name: &str| {
+        // The light behind it fades from one colour to the next.
+        rig.render(w, h, 1.0);
+        std::thread::sleep(Duration::from_millis(320));
+        slint::platform::update_timers_and_animations();
         rig.both(&format!("panel-mascot-{name}"), w, h);
         let (pw, _, px) = rig.render(w, h, 8.0);
         let s = 8u32;
@@ -789,7 +796,7 @@ fn island_shots() {
         i.set_listening(listening);
         i.set_drowsy(drowsy);
         i.set_voice(voice);
-        i.set_tick(40);
+        i.set_tick(40.0);
         mascot(name);
     }
     let i = rig.island();
@@ -799,14 +806,36 @@ fn island_shots() {
     i.set_drowsy(false);
     i.set_voice(0.0);
 
+    for (name, agents, dizzy, gaze) in [
+        ("agent-waits", 2, false, (0.0, 0.0)),
+        ("agent-works", 1, false, (0.0, 0.0)),
+        ("dizzy", 0, true, (0.0, 0.0)),
+        ("looks-left", 0, false, (-1.0, 0.4)),
+        ("looks-right", 0, false, (1.0, 1.0)),
+    ] {
+        i.set_agents_kind(agents);
+        i.set_dizzy(dizzy);
+        i.set_gaze_x(gaze.0);
+        i.set_gaze_y(gaze.1);
+        mascot(name);
+    }
+    i.set_gaze_x(0.0);
+    i.set_gaze_y(0.0);
+    i.set_jump_at(40.0);
+    for (name, tick) in [("squeezed", 41.3), ("stretched", 43.4)] {
+        i.set_tick(tick);
+        mascot(name);
+    }
+    i.set_jump_at(-100.0);
+
     // The pointer comes onto Nyx: a blink, then it looks up; a click makes it jump.
     let centre = LogicalPosition::new((w - PANEL.width) / 2.0 + 420.0, 50.0);
-    i.set_tick(100);
+    i.set_tick(100.0);
     rig.screen
         .window()
         .dispatch_event(WindowEvent::PointerMoved { position: centre });
     mascot("hover-blink");
-    i.set_tick(104);
+    i.set_tick(104.0);
     mascot("hover-look");
     rig.screen
         .window()
@@ -820,12 +849,12 @@ fn island_shots() {
             position: centre,
             button: slint::platform::PointerEventButton::Left,
         });
-    i.set_tick(107);
+    i.set_tick(107.0);
     mascot("surprised");
     rig.screen
         .window()
         .dispatch_event(WindowEvent::PointerExited);
-    i.set_tick(200);
+    i.set_tick(200.0);
 
     // The girl skin in the panel, at the tier each scale picks.
     for scale in [1.0, 1.25, 1.5, 2.0] {
@@ -1062,7 +1091,7 @@ fn agents_band_renders_quota_tiers_sessions_and_calm_pulse() {
         }),
     };
     extras::show_agents(&i, &sessions, quota, base_now);
-    i.set_tick(0);
+    i.set_tick(0.0);
     let (_, _, active_t0) = rig.render(tw, th, 1.0);
     assert_ne!(empty_left, slice(&active_t0, pw, [20, 132, 292, 68]));
     assert_ne!(empty_right, slice(&active_t0, pw, [340, 132, 480, 68]));
@@ -1070,13 +1099,13 @@ fn agents_band_renders_quota_tiers_sessions_and_calm_pulse() {
 
     let has_green = slice(&active_t0, pw, [20, 132, 292, 30])
         .iter()
-        .any(|&[r, g, b, _]| g > 180 && g > r + 80 && b > 100);
+        .any(|&[r, g, b, _]| g > 180 && g.saturating_sub(r) > 80 && b > 100);
     let has_red = slice(&active_t0, pw, [20, 164, 292, 34])
         .iter()
-        .any(|&[r, g, _, _]| r > 200 && r > g + 80);
+        .any(|&[r, g, _, _]| r > 200 && r.saturating_sub(g) > 80);
     assert!(has_green && has_red);
 
-    i.set_tick(6);
+    i.set_tick(6.0);
     let (_, _, calm_t6) = rig.render(tw, th, 1.0);
     assert_eq!(
         slice(&active_t0, pw, [340, 136, 24, 28]),
@@ -1084,12 +1113,125 @@ fn agents_band_renders_quota_tiers_sessions_and_calm_pulse() {
     );
 
     rig.window.global::<Theme>().set_calm(false);
-    i.set_tick(0);
+    i.set_tick(0.0);
     let (_, _, live_t0) = rig.render(tw, th, 1.0);
-    i.set_tick(18);
+    i.set_tick(18.0);
     let (_, _, live_t18) = rig.render(tw, th, 1.0);
     assert_ne!(
         slice(&live_t0, pw, [340, 136, 24, 28]),
         slice(&live_t18, pw, [340, 136, 24, 28])
+    );
+
+    // Between two of the old whole steps the picture moves too, and the countdown ends unseen.
+    i.set_tick(3.0);
+    let (_, _, live_whole) = rig.render(tw, th, 1.0);
+    i.set_tick(3.5);
+    let (_, _, live_half) = rig.render(tw, th, 1.0);
+    assert_ne!(live_whole, live_half);
+    i.set_countdown(1.0);
+    let (_, _, counting) = rig.render(tw, th, 1.0);
+    let line = [340, PANEL_TALL.height as usize - 4, 160, 2];
+    assert!(
+        slice(&counting, pw, line)
+            .iter()
+            .all(|p| p[0] > 80 && p[3] == 255)
+    );
+    i.set_countdown(0.0);
+    assert_eq!(live_half, rig.render(tw, th, 1.0).2);
+}
+
+#[test]
+fn the_crescent_looks_reacts_and_rests_still_for_reduced_motion() {
+    let rig = Rig::new(PathBuf::new());
+    let (w, h) = outline(PANEL);
+    rig.shape(PANEL, 3);
+    let i = rig.island();
+    let shot = |tick: f32| {
+        i.set_tick(tick);
+        rig.render(w, h, 1.0).2
+    };
+    let at_rest = shot(20.0);
+    type Change = fn(&Island<'_>, bool);
+    let changes: [(&str, Change); 4] = [
+        ("look", |i, on| i.set_gaze_x(if on { 1.0 } else { 0.0 })),
+        ("dizzy", |i, on| i.set_dizzy(on)),
+        ("waiting agent", |i, on| {
+            i.set_agents_kind(if on { 2 } else { 0 })
+        }),
+        ("squeeze", |i, on| {
+            i.set_jump_at(if on { 19.0 } else { -100.0 })
+        }),
+    ];
+    for calm in [false, true] {
+        rig.window.global::<Theme>().set_calm(calm);
+        let before = shot(20.0);
+        for (name, change) in changes {
+            change(&i, true);
+            let changed = shot(20.0);
+            // Reduced motion shows every state, but squeezes nothing and moves nothing.
+            assert_eq!(changed == before, calm && name == "squeeze", "{name}");
+            if calm {
+                assert_eq!(changed, shot(27.3), "{name} rests");
+            }
+            change(&i, false);
+            assert_eq!(shot(20.0), before, "{name} leaves nothing behind");
+        }
+    }
+    rig.window.global::<Theme>().set_calm(false);
+    assert_eq!(shot(20.0), at_rest);
+}
+
+#[test]
+fn the_last_of_seven_lines_shows_whatever_is_written_above_it() {
+    let rig = Rig::new(PathBuf::new());
+    rig.shape(SHEET_TALL, 7);
+    let i = rig.island();
+    i.set_ask_tall(true);
+    let (w, h) = outline(SHEET_TALL);
+    let shot = |line: &str, last: &str| {
+        i.set_ask_text(format!("{}{last}", format!("{line}\n").repeat(6)).into());
+        rig.render(w, h, 1.0).2
+    };
+    for line in [
+        "ls ⏎",
+        "漢字かな",
+        "한국어",
+        "🙂🙂",
+        "ไทยที่ผู้",
+        "हिन्दी",
+        "عربي",
+    ] {
+        assert!(shot(line, "rm -rf son") != shot(line, ""), "{line}");
+    }
+}
+
+#[test]
+fn the_greeting_wakes_lights_the_edge_and_leaves_it_dark() {
+    let out = std::env::var_os("ISLAND_SHOTS")
+        .filter(|out| !out.is_empty())
+        .map(PathBuf::from);
+    let rig = Rig::new(out.clone().unwrap_or_default());
+    let (w, h) = outline(GREETING);
+    rig.shape(GREETING, 9);
+    let i = rig.island();
+    let shot = |t: f32| {
+        i.set_hello(t);
+        if out.is_some() {
+            rig.save(&format!("greeting-{t}"), w, h, 2.0, DARK, "dark");
+        }
+        rig.render(w, h, 1.0).2
+    };
+    // Beside the box, half way down, where only the light reaches.
+    let beside = |px: &[Px]| {
+        let row = (h / 2.0) as usize * w.ceil() as usize;
+        px[row + ((w - GREETING.width) / 2.0) as usize - 4].b
+    };
+    let shots: Vec<_> = [0.0, 0.7, 1.2, 1.8, 2.5].into_iter().map(shot).collect();
+    assert!(shots.windows(2).all(|two| two[0] != two[1]), "it moves");
+    assert!(beside(&shots[2]) > beside(&shots[0]) + 20, "lit");
+    assert_eq!(
+        beside(&shots[4]),
+        beside(&shots[0]),
+        "dark before it closes"
     );
 }
