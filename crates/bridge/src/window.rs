@@ -23,6 +23,8 @@ slint::include_modules!();
 
 thread_local! {
     static WINDOW: RefCell<Option<AgentsWindow>> = const { RefCell::new(None) };
+    /// The change to Claude Code's settings the window shows, until the user applies it.
+    static PLAN: RefCell<Option<setup::Plan>> = const { RefCell::new(None) };
 }
 
 /// Shows the window, on the UI thread.
@@ -35,16 +37,44 @@ pub fn show(sessions: &Arc<Mutex<Sessions>>) -> Result<(), slint::PlatformError>
     let weak = window.as_weak();
     let shared = Rc::new(sessions.clone());
     let change = |connect: bool| {
-        let (weak, shared) = (weak.clone(), shared.clone());
+        let weak = weak.clone();
         move || {
             let Some(window) = weak.upgrade() else { return };
-            let note = change_settings(connect).unwrap_or_else(|e| e);
-            window.set_note(note.into());
-            refresh(&window, &shared);
+            match plan(connect) {
+                Ok(plan) if plan.diff.is_empty() => {
+                    window.set_note("Değişecek bir şey yok.".into())
+                }
+                Ok(plan) => {
+                    let note = if plan.keeps_status() {
+                        "Kendi durum satırın saklanır; Nyx onu çalıştırıp altına kotayı ekler."
+                    } else {
+                        ""
+                    };
+                    window.set_note(note.into());
+                    window.set_diff(plan.diff.as_str().into());
+                    PLAN.set(Some(plan));
+                }
+                Err(e) => window.set_note(e.into()),
+            }
         }
     };
     window.on_connect(change(true));
     window.on_disconnect(change(false));
+    let settle = |apply: bool| {
+        let (weak, shared) = (weak.clone(), shared.clone());
+        move || {
+            let Some(window) = weak.upgrade() else { return };
+            window.set_diff(SharedString::new());
+            let note = PLAN
+                .take()
+                .filter(|_| apply)
+                .map(|plan| plan.apply().unwrap_or_else(|e| e));
+            window.set_note(note.unwrap_or_default().into());
+            refresh(&window, &shared);
+        }
+    };
+    window.on_apply(settle(true));
+    window.on_dismiss(settle(false));
     let (again, shared_again) = (weak.clone(), shared.clone());
     window.on_refresh(move || {
         if let Some(window) = again.upgrade() {
@@ -57,13 +87,13 @@ pub fn show(sessions: &Arc<Mutex<Sessions>>) -> Result<(), slint::PlatformError>
     Ok(())
 }
 
-fn change_settings(connect: bool) -> Result<String, String> {
+fn plan(connect: bool) -> Result<setup::Plan, String> {
     let path = setup::settings_path().ok_or("Kullanıcı klasörü bulunamadı.")?;
     if !connect {
-        return setup::disconnect(&path);
+        return setup::plan_disconnect(&path);
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    setup::connect(&path, exe.to_str().ok_or("Nyx'in yolu okunamadı.")?)
+    setup::plan_connect(&path, exe.to_str().ok_or("Nyx'in yolu okunamadı.")?)
 }
 
 /// Fills what is known at once; Git and the ports follow from a thread.

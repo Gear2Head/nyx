@@ -14,6 +14,10 @@ export component AgentsWindow inherits Window {
     in property <string> note;
     in property <bool> connected;
     in property <[Card]> cards;
+    // What would change in Claude Code's settings; not empty while the user is asked.
+    in property <string> diff;
+    callback apply();
+    callback dismiss();
     callback connect();
     callback disconnect();
     callback refresh();
@@ -23,7 +27,17 @@ export component AgentsWindow inherits Window {
             text: "Claude Code kotası: " + (root.quota == "" ? "bilinmiyor" : root.quota);
             wrap: word-wrap;
         }
-        ScrollView {
+        if root.diff != "": Text {
+            text: "Claude Code'un settings.json dosyasında şunlar değişecek (önce yedeği alınır):";
+            wrap: word-wrap;
+        }
+        if root.diff != "": ScrollView {
+            VerticalLayout {
+                alignment: start;
+                Text { text: root.diff; font-family: "Consolas"; wrap: no-wrap; }
+            }
+        }
+        if root.diff == "": ScrollView {
             VerticalLayout {
                 alignment: start;
                 spacing: 8px;
@@ -43,7 +57,12 @@ export component AgentsWindow inherits Window {
             }
         }
         if root.note != "": Text { text: root.note; wrap: word-wrap; }
-        HorizontalLayout {
+        if root.diff != "": HorizontalLayout {
+            spacing: 8px;
+            Button { text: "Vazgeç"; clicked => { root.dismiss(); } }
+            Button { text: "Uygula"; clicked => { root.apply(); } }
+        }
+        if root.diff == "": HorizontalLayout {
             spacing: 8px;
             Button { text: "Yenile"; clicked => { root.refresh(); } }
             Button {

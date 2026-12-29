@@ -1,11 +1,27 @@
 //! What Claude Code sends to its hooks, and the only two things Nyx ever answers: a decision
 //! on a permission request, and the answers to the agent's own questions.
 
+use std::io::Read;
+
 use serde_json::{Map, Value, json};
 
 const DENIED: &str = "Kullanıcı bunu Nyx adasında reddetti.";
 const QUESTION_TOOL: &str = "AskUserQuestion";
 pub const MAX_OPTIONS: usize = 4;
+/// The most of a hook's input that is read: a tool's output can be many megabytes.
+const MAX_READ: u64 = 64 << 20;
+/// The most that is passed on. Quoted into a line it at most doubles, which [`crate::wire`]
+/// still takes.
+const MAX_BODY: usize = (1 << 19) - 1024;
+/// All that is passed on of any event; `tool_input` only when the event may ask something.
+const KEPT: [&str; 6] = [
+    "session_id",
+    "cwd",
+    "hook_event_name",
+    "tool_name",
+    "notification_type",
+    "rate_limits",
+];
 
 #[derive(Debug, PartialEq)]
 pub enum Request {
@@ -20,6 +36,37 @@ pub struct Question {
     pub text: String,
     /// Label and description.
     pub options: Vec<(String, String)>,
+    /// Several options may be picked.
+    pub multi: bool,
+}
+
+/// A hook's whole input, as it came.
+pub fn read(from: impl Read) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    from.take(MAX_READ).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// The part of a hook's `input` Nyx uses: tool outputs, transcripts and prompts are left out. A
+/// `tool_input` too big to pass on is left out whole, never cut, so the terminal asks about it.
+pub fn slim(input: &Value) -> Option<Value> {
+    let input = input.as_object()?;
+    let event = input.get("hook_event_name").and_then(Value::as_str);
+    let asks = matches!(event, Some("PermissionRequest" | "PreToolUse"));
+    let mut slim: Map<String, Value> = KEPT
+        .iter()
+        .filter_map(|&key| Some((key.to_owned(), input.get(key)?.clone())))
+        .collect();
+    let fits = |slim: &Map<String, Value>| {
+        serde_json::to_string(slim).is_ok_and(|text| text.len() <= MAX_BODY)
+    };
+    if let Some(args) = input.get("tool_input").filter(|_| asks) {
+        slim.insert("tool_input".into(), args.clone());
+        if !fits(&slim) {
+            slim.remove("tool_input");
+        }
+    }
+    fits(&slim).then_some(Value::Object(slim))
 }
 
 /// Characters that could make the sheet show something other than what runs.
@@ -32,7 +79,8 @@ fn hidden(c: char) -> bool {
 /// What `input`, a hook's JSON, asks the user; `None` leaves it to the terminal.
 pub fn request(input: &Value) -> Option<Request> {
     let tool = input["tool_name"].as_str()?;
-    let args = &input["tool_input"];
+    // Without it there is nothing to show, so nothing to allow.
+    let args = input.get("tool_input").filter(|args| args.is_object())?;
     match input["hook_event_name"].as_str()? {
         "PreToolUse" if tool == QUESTION_TOOL => questions(args).map(Request::Questions),
         // Questions come through PreToolUse, and a plan is read in the terminal.
@@ -74,10 +122,7 @@ fn questions(args: &Value) -> Option<Vec<Question>> {
     let questions: Option<Vec<Question>> = list
         .iter()
         .map(|q| {
-            // Several choices at once are answered in the terminal.
-            if q["multiSelect"].as_bool() == Some(true) {
-                return None;
-            }
+            let multi = q["multiSelect"].as_bool() == Some(true);
             let options: Option<Vec<(String, String)>> = q["options"]
                 .as_array()?
                 .iter()
@@ -91,8 +136,15 @@ fn questions(args: &Value) -> Option<Vec<Question>> {
             let text = q["question"].as_str()?.to_owned();
             let shown = std::iter::once(&text).chain(options.iter().flat_map(|o| [&o.0, &o.1]));
             let clean = !shown.flat_map(|s| s.chars()).any(hidden);
-            (clean && (1..=MAX_OPTIONS).contains(&options.len()))
-                .then_some(Question { text, options })
+            // Several labels are answered joined by commas, so none may hold one.
+            let told_apart = !multi || options.iter().all(|o| !o.0.contains(','));
+            (clean && told_apart && (1..=MAX_OPTIONS).contains(&options.len())).then_some(
+                Question {
+                    text,
+                    options,
+                    multi,
+                },
+            )
         })
         .collect();
     questions.filter(|q| (1..=MAX_OPTIONS).contains(&q.len()))
@@ -108,15 +160,25 @@ pub fn decision(allow: bool) -> Value {
     json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}})
 }
 
-/// The hook's output that answers the questions of `input` with the chosen `labels`.
-pub fn answers(input: &Value, questions: &[Question], picks: &[usize]) -> Option<Value> {
+/// The hook's output that answers the questions of `input` with the labels picked for each: one,
+/// or at least one where several may be.
+pub fn answers(input: &Value, questions: &[Question], picks: &[Vec<usize>]) -> Option<Value> {
     if questions.len() != picks.len() {
         return None;
     }
     let chosen: Option<Map<String, Value>> = questions
         .iter()
         .zip(picks)
-        .map(|(q, &i)| Some((q.text.clone(), json!(q.options.get(i)?.0))))
+        .map(|(q, picks)| {
+            if picks.is_empty() || (!q.multi && picks.len() > 1) {
+                return None;
+            }
+            let labels: Option<Vec<&str>> = picks
+                .iter()
+                .map(|&i| q.options.get(i).map(|o| o.0.as_str()))
+                .collect();
+            Some((q.text.clone(), json!(labels?.join(", "))))
+        })
         .collect();
     let mut updated = input["tool_input"].as_object()?.clone();
     updated.insert("answers".into(), Value::Object(chosen?));
@@ -171,15 +233,71 @@ mod tests {
         let Some(Request::Questions(asked)) = request(&input) else {
             panic!()
         };
-        let out = answers(&input, &asked, &[1]).unwrap();
+        let out = answers(&input, &asked, &[vec![1]]).unwrap();
         let updated = &out["hookSpecificOutput"]["updatedInput"];
         assert_eq!(updated["answers"], json!({"Which?": "B"}));
         assert_eq!(updated["questions"], input["tool_input"]["questions"]);
-        assert_eq!(answers(&input, &asked, &[2]), None);
+        assert_eq!(answers(&input, &asked, &[vec![2]]), None);
         assert_eq!(answers(&input, &asked, &[]), None);
-        let mut many = input.clone();
-        many["tool_input"]["questions"][0]["multiSelect"] = json!(true);
-        assert_eq!(request(&many), None);
+        assert_eq!(answers(&input, &asked, &[vec![]]), None);
+        assert_eq!(answers(&input, &asked, &[vec![0, 1]]), None, "one only");
+    }
+
+    #[test]
+    fn several_picks_are_joined_and_need_at_least_one() {
+        let mut input = json!({"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
+            "tool_input": {"questions": [{"question": "Which?", "multiSelect": true,
+                "options": [{"label": "A"}, {"label": "B"}, {"label": "C"}]}]}});
+        let Some(Request::Questions(asked)) = request(&input) else {
+            panic!()
+        };
+        assert!(asked[0].multi);
+        let out = answers(&input, &asked, &[vec![0, 2]]).unwrap();
+        assert_eq!(
+            out["hookSpecificOutput"]["updatedInput"]["answers"],
+            json!({"Which?": "A, C"})
+        );
+        assert_eq!(answers(&input, &asked, &[vec![]]), None);
+        input["tool_input"]["questions"][0]["options"][0]["label"] = json!("A, C");
+        assert_eq!(request(&input), None, "could be read as two labels");
+    }
+
+    #[test]
+    fn a_huge_output_is_left_out_and_the_event_still_arrives() {
+        let big = "x".repeat(3 << 20);
+        let input = json!({"session_id": "1", "cwd": "/p", "hook_event_name": "PostToolUse",
+            "tool_name": "Read", "tool_input": {"content": big}, "tool_response": big,
+            "tool_output": big, "transcript": big, "prompt": big});
+        let bytes = read(input.to_string().as_bytes()).unwrap();
+        let slim = slim(&serde_json::from_slice(&bytes).unwrap()).unwrap();
+        assert_eq!(
+            slim,
+            json!({"session_id": "1", "cwd": "/p", "hook_event_name": "PostToolUse",
+                "tool_name": "Read"})
+        );
+    }
+
+    #[test]
+    fn what_is_asked_about_is_passed_whole_or_not_at_all() {
+        let command = "echo \"a\"\n".repeat(1000);
+        let mut input = permission("Bash", json!({"command": command}));
+        input["tool_response"] = json!("x".repeat(2 << 20));
+        let small = slim(&input).unwrap();
+        assert_eq!(small["tool_input"], input["tool_input"]);
+        assert_eq!(request(&small), request(&input));
+        let huge = permission("Bash", json!({"command": "x".repeat(MAX_BODY)}));
+        let huge = slim(&huge).unwrap();
+        assert_eq!(huge["hook_event_name"], "PermissionRequest");
+        assert_eq!(request(&huge), None, "the terminal asks");
+    }
+
+    #[test]
+    fn a_request_without_its_input_is_never_shown() {
+        for args in [json!(null), json!("ls"), json!(["ls"])] {
+            assert_eq!(request(&permission("Bash", args)), None);
+        }
+        let none = json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash"});
+        assert_eq!(request(&none), None);
     }
 
     #[test]
