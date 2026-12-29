@@ -77,6 +77,31 @@ pub fn ports(netstat: &str) -> Vec<(u16, u32)> {
     ports
 }
 
+/// Opens a terminal of its own with a new Claude Code session in `dir`. Only a click starts one.
+pub fn begin(dir: &Path) -> Result<(), String> {
+    // `cmd` knows no network folder.
+    if !dir.is_absolute() || dir.to_string_lossy().starts_with(r"\\") || !dir.is_dir() {
+        return Err(format!("{} klasörü açılamıyor.", dir.display()));
+    }
+    let root = std::env::var_os("SystemRoot").ok_or("Windows klasörü bulunamadı.")?;
+    let mut command = Command::new(Path::new(&root).join("System32").join("cmd.exe"));
+    command
+        .args(["/k", "claude"])
+        .current_dir(dir)
+        // A program of that name in the project is not the one that is meant.
+        .env("NoDefaultCurrentDirectoryInExePath", "1");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x10;
+        command.creation_flags(CREATE_NEW_CONSOLE);
+    }
+    command
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("Yeni oturum açılamadı: {e}"))
+}
+
 pub fn listening() -> Vec<(u16, u32)> {
     let mut command = Command::new("netstat");
     command.arg("-ano");
@@ -101,6 +126,19 @@ fn output(mut command: Command) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_begins_only_in_a_folder_that_is_there() {
+        for dir in [
+            "",
+            "src",
+            r"\\\\server\share",
+            "/no/such/folder",
+            r"C:\no\such\folder",
+        ] {
+            assert!(begin(Path::new(dir)).is_err(), "{dir}");
+        }
+    }
 
     #[test]
     fn the_branch_is_read_without_running_git() {
