@@ -1040,6 +1040,7 @@ fn tell(live: &Live) {
     let (title, artist) = (island.get_title(), island.get_artist());
     let (ask_title, ask_text) = (island.get_ask_title(), island.get_ask_text());
     let line = mate::cut(&island.get_line(), mate::MAX_REPLY);
+    let hud_name = island.get_hud_name();
     let parts = access::Parts::of(&access::State {
         // Hidden for a full-screen app, it shows nothing.
         view: if front::covered() {
@@ -1054,6 +1055,7 @@ fn tell(live: &Live) {
         artist: &artist,
         playing: island.get_playing(),
         hud_kind: island.get_hud_kind(),
+        hud_name: &hud_name,
         hud_level: island.get_hud_level(),
         hud_muted: island.get_hud_muted(),
         ask_title: &ask_title,
@@ -2207,7 +2209,8 @@ pub fn brightness(percent: u8) {
 /// Tells for a moment that a coding agent's turn in `project` ended or failed.
 pub fn agent_news(project: &str, failed: bool) {
     with_live(|live| {
-        let seen = live.hover.get().state() != IslandState::Panel && !front::covered();
+        let seen =
+            !matches!(view(live), IslandState::Panel | IslandState::Sheet) && !front::covered();
         if seen {
             live.window.global::<Island>().set_hud_name(project.into());
             show_hud(live, if failed { 4 } else { 3 }, 0, false);

@@ -15,6 +15,8 @@ const SAME_RESET: u64 = 60;
 const LONG_TURN: u64 = 20;
 /// A session silent this long, in seconds, that neither works nor waits leaves the island.
 const SILENT: u64 = 30 * 60;
+/// The same for one that works: a single tool may take long and say nothing meanwhile.
+const LOST: u64 = 2 * 60 * 60;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Session {
@@ -188,9 +190,13 @@ fn state_rank(state: &str) -> u8 {
 
 /// Those the island shows at `now`: one long silent was most likely closed without a word.
 pub fn lively(list: &[Session], now: u64) -> Vec<Session> {
-    let busy = |s: &Session| matches!(s.state, "çalışıyor" | "onay bekliyor");
+    let gone = |s: &Session| match s.state {
+        "onay bekliyor" => false,
+        "çalışıyor" => now.saturating_sub(s.heard) >= LOST,
+        _ => now.saturating_sub(s.heard) >= SILENT,
+    };
     list.iter()
-        .filter(|s| busy(s) || s.heard == 0 || now.saturating_sub(s.heard) < SILENT)
+        .filter(|s| s.heard == 0 || !gone(s))
         .cloned()
         .collect()
 }
@@ -348,7 +354,13 @@ impl Sessions {
         let old = pos.map(|i| &self.list[i]);
         let was_busy = old.is_some_and(|s| busy(s.state));
         let since = match old {
-            Some(old) if was_busy && event != Some("UserPromptSubmit") => old.since,
+            // Antigravity tells of each call of its model, not of the turn alone.
+            Some(old)
+                if was_busy
+                    && (event != Some("UserPromptSubmit") || id.starts_with("antigravity:")) =>
+            {
+                old.since
+            }
             _ if busy(state) => now,
             _ => 0,
         };
@@ -490,6 +502,8 @@ mod tests {
         ];
         assert_eq!(lively(&list, 100 + SILENT - 1).len(), 6);
         assert_eq!(lively(&list, 100 + SILENT).len(), 4);
+        // One that works may be busy with a single long tool, but not for ever.
+        assert_eq!(lively(&list, 100 + LOST).len(), 2);
     }
 
     #[test]

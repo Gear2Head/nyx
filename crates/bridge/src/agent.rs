@@ -152,6 +152,12 @@ impl Agent {
             keys.iter()
                 .find_map(|&k| input.get(k)?.as_str().filter(|s| !s.is_empty()))
         };
+        // Cursor tells in one event how a turn ended.
+        let event = match (event, input.get("status").and_then(Value::as_str)) {
+            ("Stop", Some("aborted")) => "Interrupt",
+            ("Stop", Some("error")) => "StopFailure",
+            _ => event,
+        };
         let first = |key: &str| input.get(key)?.get(0)?.as_str();
         let id = text(&[
             "session_id",
@@ -399,6 +405,15 @@ mod tests {
             ),
             Some(json!({"session_id": "gemini:g", "cwd": "/w", "hook_event_name": "Stop"}))
         );
+        for (status, event) in [
+            ("completed", "Stop"),
+            ("aborted", "Interrupt"),
+            ("error", "StopFailure"),
+        ] {
+            let end = json!({"conversation_id": "c", "workspace_roots": ["/w"], "status": status});
+            let told = normal("cursor", "stop", end).unwrap();
+            assert_eq!(told["hook_event_name"], event);
+        }
         for odd in [
             json!(null),
             json!([]),

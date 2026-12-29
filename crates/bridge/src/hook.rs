@@ -88,12 +88,13 @@ fn step(input: &Value) -> Option<String> {
             .rsplit(['/', '\\'])
             .next()
     };
-    // Its first word alone: what follows may hold a key or a password, and so may `NAME=value`.
+    // Its very first word and only a plain one: what follows may hold a key or a password, and so
+    // may `NAME=value` or a quoted word.
     let program = || {
-        let mut words = text("command")?.split_whitespace();
-        let word = words.find(|word| !word.contains('='))?;
-        let word = word.trim_matches(['"', '\'', '(', ';', '&', '|']);
-        word.rsplit(['/', '\\']).next()
+        let word = text("command")?.split_whitespace().next()?;
+        let name = word.rsplit(['/', '\\']).next()?;
+        let plain = |c: char| c.is_alphanumeric() || "._-+".contains(c);
+        (!word.contains('=') && name.chars().all(plain)).then_some(name)
     };
     let (did, what) = match tool {
         "Read" => ("okudu", file()),
@@ -333,9 +334,19 @@ mod tests {
         };
         let edit = json!({"file_path": r"C:\x\nyx\main.rs", "new_string": "a secret"});
         assert_eq!(step("Edit", edit), "yazdı · main.rs");
-        let run = json!({"command": "KEY=abc /usr/bin/curl -H 'token: abc' https://x"});
+        let run = json!({"command": "/usr/bin/curl -H 'token: abc' https://x"});
         assert_eq!(step("Bash", run), "çalıştırdı · curl");
-        assert_eq!(step("Bash", json!({"command": "KEY=abc"})), "çalıştırdı");
+        for command in [
+            "KEY=abc",
+            "KEY=abc curl x",
+            "PASSWORD=\"hunter two\" curl x",
+            "KEY=$(cat /x/secret.txt) curl",
+            "mysql<<<hunter2",
+            "$env:KEY='abc def'; x",
+            "\"/opt/my secret\" x",
+        ] {
+            assert_eq!(step("Bash", json!({"command": command})), "çalıştırdı");
+        }
         assert_eq!(step("Grep", json!({"pattern": "a secret"})), "aradı");
         assert_eq!(step("mcp__x__y", json!({"a": "b"})), "mcp__x__y");
         assert_eq!(
