@@ -589,6 +589,33 @@ fn any_failure_of_a_light_of_unknown_type_scans_for_it() {
 }
 
 #[test]
+fn a_seen_light_without_a_type_that_keeps_failing_is_dialled_with_backoff() {
+    let mut rig = Rig::with(|s| s.devices.push(saved_lamp(LAMP, None)));
+    rig.core.connect_known(rig.now);
+    rig.event(BleEvent::ScanStarted);
+    // Windows does not tell the type of every address.
+    rig.event(BleEvent::Seen {
+        address: LAMP,
+        address_type: None,
+        name: "ELK-BLEDOM".into(),
+        rssi: -60,
+    });
+    rig.take();
+    rig.lose(LAMP);
+    assert_eq!(rig.take(), [Call::Disconnect(LAMP)]);
+    rig.run(1100);
+    assert!(matches!(rig.take()[..], [Call::Connect(LAMP, None, _)]));
+    // One Windows cannot find by its address needs the scan again.
+    let attempt = rig.attempt(LAMP);
+    rig.event(BleEvent::Lost {
+        address: LAMP,
+        attempt,
+        error: BleError::Unreachable,
+    });
+    assert_eq!(rig.take(), [Call::Disconnect(LAMP), Call::Scan(true)]);
+}
+
+#[test]
 fn a_light_windows_cannot_find_is_scanned_for_once_then_dialled_with_backoff() {
     let mut rig = Rig::connected();
     let attempt = rig.attempt(LAMP);
