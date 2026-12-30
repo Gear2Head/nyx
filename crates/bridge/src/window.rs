@@ -14,7 +14,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use crate::{
     agent::{self, AGENTS, Agent},
-    cards, limits,
+    cards, limits, remote,
     sessions::Sessions,
     setup,
 };
@@ -198,7 +198,10 @@ fn refresh(window: &AgentsWindow, sessions: &Arc<Mutex<Sessions>>) {
         .rev()
         .map(|s| {
             let title = format!("{} · {}", agent::label(&s.id, s.project()), s.state);
-            (title, PathBuf::from(&s.cwd))
+            // Another machine's folder is none of this one.
+            let far = remote::machine(&s.id).is_some();
+            let folder = if far { "" } else { &s.cwd };
+            (title, PathBuf::from(folder))
         })
         .collect();
     set_cards(
@@ -254,6 +257,9 @@ fn look(titles: Vec<(String, PathBuf)>) -> Vec<CardText> {
     titles
         .into_iter()
         .map(|(title, dir)| {
+            if dir.as_os_str().is_empty() {
+                return (title, String::new(), String::new(), dir);
+            }
             let ports: Vec<String> = listening
                 .iter()
                 .filter_map(|&(port, pid)| {

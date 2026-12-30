@@ -12,11 +12,11 @@ pub const MAX_OPTIONS: usize = 4;
 const MAX_READ: u64 = 64 << 20;
 /// The most that is passed on. Quoted into a line it at most doubles, which [`crate::wire`]
 /// still takes.
-const MAX_BODY: usize = (1 << 19) - 1024;
+pub(crate) const MAX_BODY: usize = (1 << 19) - 1024;
 /// The most letters of a step.
 const MAX_STEP: usize = 48;
 /// All that is passed on of any event, with a [`step`] made of what a tool did; `tool_input` only when the event may ask something.
-const KEPT: [&str; 6] = [
+pub(crate) const KEPT: [&str; 6] = [
     "session_id",
     "cwd",
     "hook_event_name",

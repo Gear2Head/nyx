@@ -22,6 +22,20 @@ pub(crate) const TELL_TIMEOUT: u64 = 5;
 /// Holds the user's own status line while Nyx's stands in its place, next to the settings.
 const OWN_STATUS: &str = "nyx-statusline.json";
 const BACKUP: &str = "json.nyx-yedek-";
+/// What Claude Code tells Nyx of: the event, its matcher and the seconds it waits.
+pub(crate) const EVENTS: [(&str, Option<&str>, u64); 11] = [
+    ("PermissionRequest", Some("*"), ASK_TIMEOUT),
+    ("PreToolUse", Some("AskUserQuestion"), ASK_TIMEOUT),
+    ("PostToolUse", Some("*"), TELL_TIMEOUT),
+    ("Notification", None, TELL_TIMEOUT),
+    ("SubagentStart", None, TELL_TIMEOUT),
+    ("SubagentStop", None, TELL_TIMEOUT),
+    ("SessionStart", None, TELL_TIMEOUT),
+    ("UserPromptSubmit", None, TELL_TIMEOUT),
+    ("Stop", None, TELL_TIMEOUT),
+    ("StopFailure", None, TELL_TIMEOUT),
+    ("SessionEnd", None, TELL_TIMEOUT),
+];
 /// The newest copies of the settings that are kept.
 const MAX_BACKUPS: usize = 5;
 /// The longest the user's own status line may take, and the most it may print.
@@ -120,19 +134,7 @@ fn add(settings: &mut Map<String, Value>, exe: &str) -> Result<Option<Value>, &'
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .ok_or(BAD)?;
-    for (event, matcher, timeout) in [
-        ("PermissionRequest", Some("*"), ASK_TIMEOUT),
-        ("PreToolUse", Some("AskUserQuestion"), ASK_TIMEOUT),
-        ("PostToolUse", Some("*"), TELL_TIMEOUT),
-        ("Notification", None, TELL_TIMEOUT),
-        ("SubagentStart", None, TELL_TIMEOUT),
-        ("SubagentStop", None, TELL_TIMEOUT),
-        ("SessionStart", None, TELL_TIMEOUT),
-        ("UserPromptSubmit", None, TELL_TIMEOUT),
-        ("Stop", None, TELL_TIMEOUT),
-        ("StopFailure", None, TELL_TIMEOUT),
-        ("SessionEnd", None, TELL_TIMEOUT),
-    ] {
+    for (event, matcher, timeout) in EVENTS {
         let hook =
             json!({"type": "command", "command": exe, "args": [HOOK_ARG], "timeout": timeout});
         let mut group = json!({"hooks": [hook]});

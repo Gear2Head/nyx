@@ -24,6 +24,7 @@ use nyx_bridge::{
     limits::{self, Asked, Provider},
     pages::Pages,
     queue::Queue,
+    remote,
     sessions::{self, News, Sessions},
     setup::{self, Link},
     wire,
@@ -223,10 +224,13 @@ impl Asking {
 
     /// What the sheet shows, with `more` requests waiting behind it.
     fn look(&self, more: usize) -> Option<island::AgentSheet> {
-        let mut title = if self.of.question() {
-            format!("AJAN · SORU · {}", self.of.project)
-        } else {
-            "AJAN · ONAY".to_owned()
+        // The machine is the one whose key was proved, not one the request names.
+        let session = self.of.input["session_id"].as_str().unwrap_or_default();
+        let mut title = match (remote::machine(session), self.of.question()) {
+            (Some(machine), true) => format!("UZAK {machine} · SORU"),
+            (Some(machine), false) => format!("UZAK {machine} · ONAY"),
+            (None, true) => format!("AJAN · SORU · {}", self.of.project),
+            (None, false) => "AJAN · ONAY".to_owned(),
         };
         if let Some(place) = self.pages.place() {
             title = format!("{title} · {place}");
@@ -295,43 +299,60 @@ pub fn start() {
         Err(e) => eprintln!("quota: {} is not readable: {e}", file.display()),
     }
     let _ = QUOTA_FILE.set(file);
-    let _ = wire::serve(&dir, |input, caller| {
-        let (changed, news) = {
-            let mut known = known();
-            let changed = known.hear_at(&input, limits::now());
-            (changed, known.news.take())
-        };
-        if changed {
-            let _ = slint::invoke_from_event_loop(changed_quota);
-        }
-        if let Some(news) = news {
-            let _ = slint::invoke_from_event_loop(move || tell(&news));
-        }
-        if let Some(id) = moved_on(&input).map(str::to_owned) {
-            let _ = slint::invoke_from_event_loop(move || leave(&id));
-        }
-        if input.get("rate_limits").is_some() {
-            save(false);
-        }
-        let request = hook::request(&input)?;
-        let gone = Arc::new(AtomicBool::new(false));
-        let (answer, answers) = mpsc::sync_channel(1);
-        let asked = gone.clone();
-        slint::invoke_from_event_loop(move || open(input, request, asked, answer)).ok()?;
-        let started = Instant::now();
-        loop {
-            match answers.recv_timeout(TICK) {
-                Ok(out) => return out,
-                Err(RecvTimeoutError::Disconnected) => return None,
-                Err(RecvTimeoutError::Timeout) => {
-                    if caller.gone() || started.elapsed() >= WAIT {
-                        gone.store(true, Ordering::SeqCst);
-                        return None;
-                    }
+    let _ = wire::serve(&dir, hear);
+}
+
+/// Takes in a hook's `input` and, when it asks something, waits for the user's answer.
+pub(crate) fn hear(input: Value, caller: &wire::Caller) -> Option<Value> {
+    let (changed, news) = {
+        let mut known = known();
+        let changed = known.hear_at(&input, limits::now());
+        (changed, known.news.take())
+    };
+    if changed {
+        let _ = slint::invoke_from_event_loop(changed_quota);
+    }
+    if let Some(news) = news {
+        let _ = slint::invoke_from_event_loop(move || tell(&news));
+    }
+    if let Some(id) = moved_on(&input).map(str::to_owned) {
+        let _ = slint::invoke_from_event_loop(move || leave(|of| of == id));
+    }
+    if input.get("rate_limits").is_some() {
+        save(false);
+    }
+    put(input, caller)
+}
+
+/// Puts what `input` asks to the user and waits for the answer; `None` when there is none.
+pub(crate) fn put(input: Value, caller: &wire::Caller) -> Option<Value> {
+    let request = hook::request(&input)?;
+    let gone = Arc::new(AtomicBool::new(false));
+    let (answer, answers) = mpsc::sync_channel(1);
+    let asked = gone.clone();
+    slint::invoke_from_event_loop(move || open(input, request, asked, answer)).ok()?;
+    let started = Instant::now();
+    loop {
+        match answers.recv_timeout(TICK) {
+            Ok(out) => return out,
+            Err(RecvTimeoutError::Disconnected) => return None,
+            Err(RecvTimeoutError::Timeout) => {
+                if caller.gone() || started.elapsed() >= WAIT {
+                    gone.store(true, Ordering::SeqCst);
+                    return None;
                 }
             }
         }
-    });
+    }
+}
+
+/// Another machine is let in no more, or none when `machine` names none: its sessions and what
+/// it asks go, undecided.
+pub(crate) fn drop_remote(machine: Option<&str>) {
+    let of = |id: &str| remote::machine(id).is_some_and(|m| machine.is_none_or(|name| name == m));
+    known().list.retain(|s| !of(&s.id));
+    leave(of);
+    changed_quota();
 }
 
 pub fn stop() {
@@ -342,9 +363,11 @@ pub fn stop() {
     }
 }
 
-/// The open agent sessions, the newest heard of last.
+/// The open agent sessions of this computer, the newest heard of last.
 pub(crate) fn sessions() -> Vec<sessions::Session> {
-    known().list.clone()
+    let mut list = known().list.clone();
+    list.retain(|s| remote::machine(&s.id).is_none());
+    list
 }
 
 fn known() -> MutexGuard<'static, Sessions> {
@@ -500,6 +523,9 @@ fn open(input: Value, request: Request, gone: Arc<AtomicBool>, answer: Answer) {
     let text = |key: &str| input[key].as_str().unwrap_or_default();
     let project = agent::label(text("session_id"), sessions::project(text("cwd")));
     // A dropped `answer` leaves the request to its terminal.
+    if remote::machine(text("session_id")).is_some_and(|m| !crate::remote::admits(m)) {
+        return;
+    }
     if !fits(&project, &request) {
         return;
     }
@@ -539,9 +565,9 @@ fn moved_on(input: &Value) -> Option<&str> {
     .then(|| input["session_id"].as_str())?
 }
 
-/// Takes down what session `id` asked; nothing is decided.
-fn leave(id: &str) {
-    let of = |waiting: &Waiting| waiting.input["session_id"] == id;
+/// Takes down what the sessions `whose` ids are meant asked; nothing is decided.
+fn leave(whose: impl Fn(&str) -> bool) {
+    let of = |waiting: &Waiting| waiting.input["session_id"].as_str().is_some_and(&whose);
     QUEUE.with_borrow_mut(|queue| queue.expire(Instant::now(), of));
     if ASKING.with_borrow(|a| a.as_ref().is_some_and(|a| of(&a.of))) {
         finish(None);
@@ -808,6 +834,33 @@ pub(crate) mod tests {
             options: vec![("A".into(), String::new())],
             multi: false,
         }])
+    }
+
+    #[test]
+    fn another_machines_request_is_marked_and_goes_with_its_machine() {
+        let far = |id: &str| {
+            let (mut waiting, answers) = waiting(permission());
+            waiting.input["session_id"] = json!(id);
+            ASKING.set(Some(Asking::new(waiting)));
+            answers
+        };
+        let title = || with(|a| a.look(0).unwrap().title);
+        let _own = far("ev:1");
+        assert_eq!(title(), "AJAN · ONAY");
+        drop_remote(None);
+        assert!(ASKING.with_borrow(Option::is_some), "this computer's stays");
+        let answers = far("uzak:ev:1");
+        assert_eq!(title(), "UZAK ev · ONAY");
+        drop_remote(Some("iş"));
+        assert!(answers.try_recv().is_err());
+        drop_remote(Some("ev"));
+        assert_eq!(answers.recv(), Ok(None), "nothing is decided");
+        // None is let in before the user turned it on.
+        let (answer, answers) = mpsc::sync_channel(1);
+        let input = json!({"cwd": "uzak ev · p", "session_id": "uzak:ev:1"});
+        open(input, permission(), Arc::default(), answer);
+        assert!(answers.recv().is_err());
+        assert!(ASKING.with_borrow(Option::is_none));
     }
 
     #[test]

@@ -600,6 +600,32 @@ export component ToolsPart inherits VerticalLayout {
             }
         }
     }
+    HorizontalLayout {
+        padding-top: 12px;
+        Toggle { text: @tr("Uzak makinelerdeki ajanlar (SSH)"); checked: Hub.remote-agents; toggled(on) => { Hub.set-remote-agents(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: @tr("Bir sunucuda çalışan Claude Code'un onayları ve soruları da adaya gelir; onay ekranında \"UZAK\" ve makinenin adı yazar. Yalnızca senin açtığın SSH tünelinden bağlanır ve her makinenin anahtarı ayrıdır. Makineyi ekle, kurulum komutunu bir kez uçbirimde çalıştır, sonra tünel komutunu açık bırak. Orada python3 gerekir."); }
+    if Hub.remote-agents: VerticalLayout {
+        spacing: 8px;
+        for name in Hub.remotes: HorizontalLayout {
+            spacing: 12px;
+            Body { text: name; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; accessible-role: text; accessible-label: self.text; }
+            Btn { text: @tr("Kurulum komutu"); label: @tr("{} için kurulum komutunu kopyala", name); clicked => { Hub.copy-remote(name, true); } }
+            Btn { text: @tr("Tünel komutu"); label: @tr("{} için tünel komutunu kopyala", name); clicked => { Hub.copy-remote(name, false); } }
+            Btn { text: @tr("Sil"); label: @tr("{} makinesini sil", name); clicked => { Hub.forget-remote(name); } }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            machine := Field { label: @tr("Uzak makinenin SSH adı"); placeholder: @tr("ali@sunucu"); field-width: 240px; }
+            Btn {
+                text: @tr("Ekle");
+                label: @tr("Uzak makineyi ekle");
+                clicked => { if (Hub.add-remote(machine.draft)) { machine.clear(); } }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
     if Hub.tools-note != "": Body { text: Hub.tools-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
 }
 

@@ -3,7 +3,10 @@
 
 use serde_json::Value;
 
-use crate::limits::{self, Asked, Limit};
+use crate::{
+    limits::{self, Asked, Limit},
+    remote,
+};
 
 const MAX_SESSIONS: usize = 12;
 const MAX_RESET_EPOCH: u64 = 10_000_000_000;
@@ -400,7 +403,11 @@ impl Sessions {
             self.list.push(next);
         }
         if self.list.len() > MAX_SESSIONS {
-            self.list.remove(0);
+            // Another machine's push out no session of this one.
+            let far = |s: &Session| remote::machine(&s.id).is_some();
+            let own = !far(&self.list[MAX_SESSIONS]);
+            let at = self.list.iter().position(|s| own || far(s));
+            self.list.remove(at.unwrap_or_default());
         }
         true
     }

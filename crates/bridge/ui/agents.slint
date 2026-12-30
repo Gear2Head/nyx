@@ -4,7 +4,7 @@ export struct Card {
     title: string,
     git: string,
     ports: string,
-    // The session's folder.
+    // The session's folder; empty for one of another machine.
     folder: string,
 }
 
@@ -87,7 +87,7 @@ export component AgentsWindow inherits Window {
                         Text { text: card.title; font-weight: 700; wrap: word-wrap; }
                         if card.git != "": Text { text: card.git; wrap: word-wrap; }
                         if card.ports != "": Text { text: card.ports; wrap: word-wrap; }
-                        HorizontalLayout {
+                        if card.folder != "": HorizontalLayout {
                             alignment: start;
                             Button {
                                 text: @tr("Burada yeni oturum");

@@ -261,6 +261,15 @@ export global Hub {
     in property <[ToolRow]> tools;
     in property <string> tools-file;
     in property <string> tools-note;
+    // Agents of other machines may come through an SSH tunnel, and the machines added.
+    in property <bool> remote-agents;
+    callback set-remote-agents(bool);
+    in property <[string]> remotes;
+    // Says whether it was added.
+    callback add-remote(string) -> bool;
+    callback forget-remote(string);
+    // The command that installs the hook there, or the one that opens the tunnel.
+    callback copy-remote(string, bool);
     callback set-tool(string, bool);
     callback set-tool-key(string, string, string);
     callback forget-tool-keys(string);

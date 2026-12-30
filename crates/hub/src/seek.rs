@@ -250,7 +250,7 @@ fn english(title: &str) -> Option<(&'static str, &'static str)> {
         "Siteler" => ("Sites", "link address web shortcut"),
         "Dosya klasörleri" => ("File folders", "duplicate files document permission"),
         "Rutinler" => ("Routines", "command sequence own phrase automation"),
-        "Kendi araçların (MCP)" => ("Your tools (MCP)", "server key plugin"),
+        "Kendi araçların (MCP)" => ("Your tools (MCP)", "server key plugin ssh remote"),
         "Hava durumu" => ("Weather", "city location"),
         "Takvim" => ("Calendar", "ics event reminder"),
         "Hafıza" => ("Memory", "remember forget notes"),
