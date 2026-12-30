@@ -5584,6 +5584,7 @@ pub(crate) mod tests {
 
     use super::*;
 
+    #[cfg(feature = "fake-light")]
     mod english;
     mod selection;
 
