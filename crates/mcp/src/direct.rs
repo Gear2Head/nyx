@@ -63,7 +63,8 @@ pub fn ask(program: &str, args: &[String], tool: &str, limits: Limits) -> Result
     }
 }
 
-/// The cleaned words of a result, at most [`MAX_TEXT`]; `None` when it is no result.
+/// The cleaned words of a result, at most [`MAX_TEXT`]; `None` when it is no result. A structured
+/// one comes whole, as cut JSON cannot be read; the longest message of the link bounds it.
 fn words(result: &Value) -> Option<String> {
     // Line by line, so a table stays one: `answer` flattens what it is given.
     let lines: Vec<String> = result["content"]
@@ -76,7 +77,7 @@ fn words(result: &Value) -> Option<String> {
         .collect();
     let mut said = lines.join("\n");
     if said.is_empty() && result["structuredContent"].is_object() {
-        said = crate::text::line(&result["structuredContent"].to_string());
+        return Some(crate::text::line(&result["structuredContent"].to_string()));
     }
     if let Some((end, _)) = said.char_indices().nth(MAX_TEXT) {
         said.truncate(end);
@@ -89,10 +90,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn structured_content_is_cleaned_and_capped_like_text() {
+    fn structured_content_is_cleaned_and_stays_json_while_text_is_capped() {
         let big = format!("a\u{202e}b{}", "x".repeat(MAX_TEXT * 2));
         let said = words(&json!({"content": [], "structuredContent": {"k": big}})).unwrap();
-        assert!(said.starts_with(r#"{"k":"abx"#));
+        let read: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(read["k"], format!("ab{}", "x".repeat(MAX_TEXT * 2)));
+        let said = words(&json!({"content": [{"text": big}]})).unwrap();
         assert_eq!(said.chars().count(), MAX_TEXT);
         assert_eq!(words(&json!({})), None);
     }
