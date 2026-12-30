@@ -39,7 +39,7 @@ use windows::core::{HSTRING, PWSTR};
 
 use crate::guard::Uia;
 use crate::overlay::Overlay;
-use crate::run::{self, Course, End};
+use crate::run::{self, Course};
 use crate::server::{self, Loaded};
 use crate::token;
 
@@ -410,27 +410,31 @@ fn serve_one(
         return true;
     }
     let goal = request.goal.unwrap_or_default();
-    let end = (|| -> Result<End, String> {
-        let running = ready(
-            server,
-            request.model.as_deref(),
-            models,
-            &mut |note| send(Line::Say(note)),
-            &|| false,
-        )?;
-        let goal = goal.trim();
-        crate::overlay::arm();
-        overlay.begin(&format!("Nyxfall: {goal}"));
+    let goal = goal.trim();
+    // The glow and Esc are there from the start, the model's load included.
+    crate::overlay::arm();
+    overlay.begin(&format!("Nyxfall: {goal}"));
+    let end = ready(
+        server,
+        request.model.as_deref(),
+        models,
+        &mut |note| send(Line::Say(note)),
+        &|| {
+            overlay.resume();
+            overlay.stopped()
+        },
+    )
+    .map(|running| {
         let mut host = Console {
             overlay,
             goal,
             send: &mut send,
         };
-        let end = run::run(goal, running, overlay, uia, &mut host, Course::default());
-        overlay.end();
-        Ok(end)
-    })();
-    let (ok, message) = end.unwrap_or_else(End::Failed).told();
+        run::run(goal, running, overlay, uia, &mut host, Course::default())
+    })
+    .unwrap_or_else(|why| crate::nyx::not_ready(why, overlay.stopped()));
+    overlay.end();
+    let (ok, message) = end.told();
     send(Line::End { ok, message });
     false
 }

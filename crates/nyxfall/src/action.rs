@@ -290,11 +290,11 @@ pub fn combo_of(combo: &str) -> Result<Combo, String> {
     })
 }
 
-/// Shortcuts that close or switch windows or reach the system: Alt+F4, Alt+Tab,
-/// Ctrl+Alt+Delete. Ctrl+Shift+Esc cannot be built, since Escape is not an allowed key.
+/// Shortcuts that close or switch windows or reach the system: Alt+F4, Alt+Tab, Alt+Space (the
+/// window's system menu), Ctrl+Alt+Delete. Ctrl+Shift+Esc cannot be built, since Escape is not an allowed key.
 fn system_shortcut(modifiers: &[u16], key: u16) -> bool {
     let (ctrl, alt) = (modifiers.contains(&0x11), modifiers.contains(&0x12));
-    (alt && matches!(key, 0x73 | 0x09)) || (ctrl && alt && key == 0x2E)
+    (alt && matches!(key, 0x73 | 0x09 | 0x20)) || (ctrl && alt && key == 0x2E)
 }
 
 /// Allowed keys. Escape is left out: it is the user's stop key.
@@ -385,6 +385,7 @@ mod tests {
             r#"{"action":"key","combo":"alt+f4"}"#,
             r#"{"action":"key","combo":"shift+alt+f4"}"#,
             r#"{"action":"key","combo":"alt+tab"}"#,
+            r#"{"action":"key","combo":"alt+space"}"#,
             r#"{"action":"key","combo":"ctrl+alt+delete"}"#,
             r#"{"action":"key","combo":"ctrl+shift+escape"}"#,
             r#"{"action":"scroll","x":1,"y":1,"dy":0}"#,
