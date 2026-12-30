@@ -35,8 +35,11 @@ pub struct State<'a> {
     pub title: &'a str,
     pub artist: &'a str,
     pub playing: bool,
-    /// 1 the light's brightness, else the volume.
+    /// 1 the light's brightness, 2 a device's battery, 3 and 4 an agent's turn that ended or
+    /// failed, else the volume.
     pub hud_kind: i32,
+    /// The device, or the agent's project.
+    pub hud_name: &'a str,
     pub hud_level: i32,
     pub hud_muted: bool,
     pub ask_title: &'a str,
@@ -99,7 +102,11 @@ impl Parts {
                     2 => "Bağlanan cihazın pili",
                     _ => "Ses",
                 };
-                parts.hud = Some(if state.hud_kind == 0 && state.hud_muted {
+                parts.hud = Some(if state.hud_kind == 3 {
+                    format!("{} bitti", state.hud_name)
+                } else if state.hud_kind == 4 {
+                    format!("{} hata verdi", state.hud_name)
+                } else if state.hud_kind == 0 && state.hud_muted {
                     format!("{what} kapalı")
                 } else {
                     format!("{what} %{}", state.hud_level)
@@ -336,6 +343,7 @@ mod tests {
         artist: "",
         playing: false,
         hud_kind: 0,
+        hud_name: "",
         hud_level: 0,
         hud_muted: false,
         ask_title: "",
@@ -395,6 +403,17 @@ mod tests {
             ..muted
         };
         assert_eq!(text(light), "Parlaklık %40");
+        for (hud_kind, says) in [(3, "nyx bitti"), (4, "nyx hata verdi")] {
+            let hud_name = "nyx";
+            assert_eq!(
+                text(State {
+                    hud_kind,
+                    hud_name,
+                    ..hud
+                }),
+                says
+            );
+        }
         let sheet = State {
             view: IslandState::Sheet,
             ask_title: "EKRAN · ONAY",

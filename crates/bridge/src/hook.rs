@@ -13,7 +13,9 @@ const MAX_READ: u64 = 64 << 20;
 /// The most that is passed on. Quoted into a line it at most doubles, which [`crate::wire`]
 /// still takes.
 const MAX_BODY: usize = (1 << 19) - 1024;
-/// All that is passed on of any event; `tool_input` only when the event may ask something.
+/// The most letters of a step.
+const MAX_STEP: usize = 48;
+/// All that is passed on of any event, with a [`step`] made of what a tool did; `tool_input` only when the event may ask something.
 const KEPT: [&str; 6] = [
     "session_id",
     "cwd",
@@ -66,7 +68,48 @@ pub fn slim(input: &Value) -> Option<Value> {
             slim.remove("tool_input");
         }
     }
+    if let Some(step) = step(input).filter(|_| event == Some("PostToolUse")) {
+        slim.insert("step".into(), step.into());
+    }
     fits(&slim).then_some(Value::Object(slim))
+}
+
+/// What the tool of `input` did, in a word and the name of the file or program: "yazdı ·
+/// main.rs". Nothing else of what it ran with leaves the hook.
+fn step(input: &Map<String, Value>) -> Option<String> {
+    let tool = input.get("tool_name")?.as_str()?;
+    let args = input.get("tool_input");
+    let text = |key: &str| args?.get(key)?.as_str();
+    let file = || {
+        let path = ["file_path", "notebook_path", "path"]
+            .iter()
+            .find_map(|key| text(key))?;
+        path.trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .next()
+    };
+    // Its very first word and only a plain one: what follows may hold a key or a password, and so
+    // may `NAME=value` or a quoted word.
+    let program = || {
+        let word = text("command")?.split_whitespace().next()?;
+        let name = word.rsplit(['/', '\\']).next()?;
+        let plain = |c: char| c.is_alphanumeric() || r"._-+/\:~".contains(c);
+        word.chars().all(plain).then_some(name)
+    };
+    let (did, what) = match tool {
+        "Read" => ("okudu", file()),
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => ("yazdı", file()),
+        "Bash" | "PowerShell" => ("çalıştırdı", program()),
+        "Grep" | "Glob" => ("aradı", None),
+        "WebFetch" | "WebSearch" => ("web'e baktı", None),
+        _ => (tool, None),
+    };
+    let step = match what.filter(|what| !what.is_empty()) {
+        Some(what) => format!("{did} · {what}"),
+        None => did.to_owned(),
+    };
+    (!step.chars().any(|c| hidden(c) || matches!(c, '\n' | '\t')))
+        .then(|| step.chars().take(MAX_STEP).collect())
 }
 
 /// Characters that could make the sheet show something other than what runs.
@@ -278,8 +321,45 @@ mod tests {
         assert_eq!(
             slim,
             json!({"session_id": "1", "cwd": "/p", "hook_event_name": "PostToolUse",
-                "tool_name": "Read"})
+                "tool_name": "Read", "step": "okudu"})
         );
+    }
+
+    #[test]
+    fn a_step_names_the_file_or_the_program_and_nothing_more() {
+        let step = |tool: &str, args: Value| {
+            let input = json!({"session_id": "1", "cwd": "/p", "hook_event_name": "PostToolUse",
+                "tool_name": tool, "tool_input": args});
+            slim(&input).unwrap()["step"].clone()
+        };
+        let edit = json!({"file_path": r"C:\x\nyx\main.rs", "new_string": "a secret"});
+        assert_eq!(step("Edit", edit), "yazdı · main.rs");
+        let run = json!({"command": "/usr/bin/curl -H 'token: abc' https://x"});
+        assert_eq!(step("Bash", run), "çalıştırdı · curl");
+        for command in [
+            "KEY=abc",
+            "KEY=abc curl x",
+            "PASSWORD=\"hunter two\" curl x",
+            "KEY=$(cat /x/secret.txt) curl",
+            "mysql<<<hunter2",
+            "$env:KEY='abc def'; x",
+            "\"/opt/my secret\" x",
+        ] {
+            assert_eq!(step("Bash", json!({"command": command})), "çalıştırdı");
+        }
+        assert_eq!(step("Grep", json!({"pattern": "a secret"})), "aradı");
+        assert_eq!(step("mcp__x__y", json!({"a": "b"})), "mcp__x__y");
+        assert_eq!(
+            step("Read", json!({"file_path": "a\u{202e}b"})),
+            Value::Null
+        );
+        let long = json!({"file_path": "x".repeat(500)});
+        assert_eq!(
+            step("Read", long).as_str().unwrap().chars().count(),
+            MAX_STEP
+        );
+        let asks = permission("Edit", json!({"file_path": "a"}));
+        assert_eq!(slim(&asks).unwrap().get("step"), None);
     }
 
     #[test]

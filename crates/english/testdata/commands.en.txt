@@ -178,6 +178,9 @@ what version are you | hangi sürümsün
 find duplicate files | kopya dosyaları bul
 back up my game saves | oyun kayıtlarımı yedekle
 postpone the break | molayı ertele
+start a focus timer | odak sayacını başlat
+stop the focus timer | odak sayacını durdur
+how much focus time is left | odak sayacında ne kadar kaldı
 show me the numbers | numaraları göster
 click number 4 | 4 numaraya tıkla
 what's running on my computer | neler çalışıyor

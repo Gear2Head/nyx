@@ -1785,6 +1785,7 @@ mod tests {
             id: "1".into(),
             cwd: cwd.to_str().unwrap().into(),
             state: "boşta",
+            ..Session::default()
         };
         let names = |sessions: &[Session]| {
             let known = projects(std::slice::from_ref(&root), sessions, limit(60)).unwrap();

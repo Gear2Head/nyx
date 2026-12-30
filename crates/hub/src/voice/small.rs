@@ -124,6 +124,8 @@ struct Spoken {
     state: NyxState,
     /// `None` for what is kept nowhere: Kübra's, a file's or beside a password.
     line: Option<String>,
+    /// It is a translation the user asked for, which is said again as it is.
+    as_is: bool,
     /// The part of it she says, when it is not all; empty for a line only shown.
     aloud: Option<String>,
     /// It asks something.
@@ -154,10 +156,13 @@ pub(super) fn questioned(line: &str) {
 fn note(state: NyxState, line: &str, question: bool) {
     // A timer's result may be told together with it.
     let secret = SECRET.with_borrow_mut(|s| s.take_if(|s| line.contains(s.as_str())).is_some());
-    let line = (!secret && !nyx_memory::looks_secret(line)).then(|| line.to_owned());
+    let as_is = crate::english::stays(line);
+    let line = (!secret && !nyx_memory::looks_secret(line))
+        .then(|| crate::english::reply(line).into_owned());
     LAST.set(Some(Spoken {
         state,
         line,
+        as_is,
         aloud: None,
         question,
         at: Instant::now(),
@@ -172,6 +177,7 @@ pub(super) fn keeps(line: &str) -> bool {
 
 /// `line`, shown next, is Kübra's or a file's: it is said once and never again.
 pub(crate) fn secret(line: &str) {
+    crate::english::as_is(line);
     SECRET.set((!line.is_empty()).then(|| line.to_owned()));
 }
 
@@ -575,13 +581,21 @@ fn set(pace: Pace) -> Result<(), &'static str> {
 
 /// Says her last words again; `None` when there are none.
 fn repeat() -> Option<String> {
-    let (state, line, aloud) = LAST.with_borrow(|last| {
+    let (state, line, aloud, as_is) = LAST.with_borrow(|last| {
         let last = last.as_ref().filter(|last| last.at.elapsed() < FRESH)?;
-        Some((last.state, last.line.clone(), last.aloud.clone()))
+        Some((
+            last.state,
+            last.line.clone(),
+            last.aloud.clone(),
+            last.as_is,
+        ))
     })?;
     let Some(line) = line else {
         return Some(remark(NyxState::Error, PRIVATE));
     };
+    if as_is {
+        crate::english::as_is(&line);
+    }
     match aloud {
         Some(aloud) if aloud.is_empty() => show_silent(state, &line),
         Some(aloud) => show_more(state, &line, &aloud),

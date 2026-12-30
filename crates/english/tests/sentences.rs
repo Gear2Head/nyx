@@ -26,6 +26,54 @@ fn silent() -> impl Iterator<Item = &'static str> {
     )
 }
 
+/// The help of the English windows may only show what is understood.
+#[test]
+fn every_example_of_the_windows_is_understood() {
+    const EXAMPLES: &[(&str, &str)] = &[
+        ("Open Spotify", "Spotify aç"),
+        ("What's on my screen?", "ekranımda ne var"),
+        ("What's the weather tomorrow?", "yarın hava nasıl"),
+        ("What song is this?", "bu şarkı ne"),
+        ("Make the light blue", "ışığı mavi yap"),
+        ("What's on today?", "bugün takvimimde ne var"),
+        ("a bit more", "biraz daha"),
+        ("enough", "sus"),
+        ("open the blog site", "blog sitesine git"),
+        ("open the dashboard file", "dashboard dosyasını aç"),
+        (
+            "create a folder called reports on the desktop",
+            "masaüstünde reports klasörü oluştur",
+        ),
+        ("summarize the notes file", "notes dosyasını özetle"),
+        ("find duplicate files", "kopya dosyaları bul"),
+        ("look for duplicates", "kopya dosyaları bul"),
+        (
+            "turn off the light, pause the music",
+            "ışıkları kapat ve müziği duraklat",
+        ),
+        ("what's on my calendar tomorrow", "yarın takvimimde ne var"),
+        ("what do you remember", "ne hatırlıyorsun"),
+        ("turn off alerts", "uyarıları kapat"),
+        ("daily summary", "günlük özet"),
+        ("snooze the break", "molayı ertele"),
+        ("back up my game saves", "oyun kayıtlarımı yedekle"),
+        ("find what you misheard", "ses hatalarını bul"),
+    ];
+    let windows = include_str!("../../../translations/en/LC_MESSAGES/nyx-light.po");
+    for (text, turkish) in EXAMPLES {
+        assert!(windows.contains(text), "{text} is in no window");
+        assert_eq!(read(text).unwrap().turkish, *turkish, "{text}");
+    }
+    assert!(windows.contains("remember that …") && windows.contains("forget that …"));
+    assert!(read("remember that my keys are in the drawer").is_some());
+    assert!(read("forget that my keys are in the drawer").is_some());
+    assert!(windows.contains("thirty percent"));
+    assert_eq!(
+        nyx_english::answer("thirty percent").as_deref(),
+        Some("yüzde 30")
+    );
+}
+
 #[test]
 fn every_command_is_understood() {
     let mut wrong = Vec::new();
@@ -133,4 +181,25 @@ fn the_calculator_knows_its_sentences() {
         }
     }
     assert!(asked >= 25, "{asked}");
+}
+
+#[test]
+fn nothing_private_is_ever_taken_for_a_question_about_the_world() {
+    let lines = |text: &'static str| {
+        text.lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .collect::<Vec<_>>()
+    };
+    let private = lines(include_str!("../testdata/private.en.txt"));
+    let world = lines(include_str!("../testdata/public.en.txt"));
+    let leaks: Vec<_> = private.iter().filter(|t| nyx_english::public(t)).collect();
+    assert!(leaks.is_empty(), "{leaks:#?}");
+    let kept: Vec<_> = world.iter().filter(|t| !nyx_english::public(t)).collect();
+    println!(
+        "{} of {} questions about the world may go; kept: {kept:#?}",
+        world.len() - kept.len(),
+        world.len()
+    );
+    // One that is kept costs an answer, not a secret.
+    assert!(kept.len() * 10 <= world.len(), "{kept:#?}");
 }

@@ -73,6 +73,25 @@ export global Island {
     in property <float> fade: 1;
     // The view's content fades and slides in as the box grows, and out before it shrinks.
     in property <float> content: 1;
+    // Seconds since the view began to come; its parts follow one another, `part` tells how far each
+    // is, 0 to 1. Rust stops counting once the last is in.
+    in property <float> entered: 1;
+    pure public function part(order: int) -> float {
+        1 - pow(1 - clamp((root.entered - order * 0.035) / 0.18, 0, 1), 3)
+    }
+    // What the band under the panel shows: 0 nothing, 1 the system, 2 the mixer, 3 the models, 4 the
+    // media band, 5 the shelf, 6 the agents. It lags behind the switches below while it fades.
+    in property <int> band;
+    in property <float> band-content: 1;
+    // The crescent all views share: its left edge from the island's middle, its top, its size, and
+    // how much of it shows. Rust moves it with springs.
+    in property <length> moon-x;
+    in property <length> moon-y;
+    in property <length> moon-size: 16px;
+    in property <float> moon-shown;
+    // The pointer is on the crescent of the panel, and since when.
+    in-out property <bool> moon-hover;
+    in-out property <float> moon-hover-at: -100;
     // The album's colour, the island's only accent.
     in property <color> accent: #3B82F6;
     // Sixteenths of a second, in fractions, only while the mascot or the level bars show. It starts
@@ -160,7 +179,7 @@ export global Island {
     // As much of the line as the voice pill has written so far.
     in property <string> typed;
     // The tick at which a wake word made Nyx jump.
-    in property <float> jump-at: -100;
+    in-out property <float> jump-at: -100;
     // How open the mouth is while Nyx speaks, 0 to 1, from the speech player's envelope.
     in property <float> voice;
     // The screen agent's progress, 0 to 1, under the voice pill's line with its stop hint; -1 when
@@ -242,7 +261,7 @@ export global Island {
     in property <[QuotaRow]> quotas;
     in property <[AgentSessionRow]> agent-sessions;
     in property <int> extra-agent-sessions;
-    in property <string> agents-summary: "Kota —";
+    in property <string> agents-summary: @tr("Kota —");
     in property <int> agents-dot-tone: -1;
     // The most pressing of the sessions, for the mascot: 0 none, 1 one works, 2 one waits.
     in property <int> agents-kind;
@@ -272,7 +291,7 @@ export global Island {
     // The approval sheet of Kübra, the screen agent or the user's own tools: who asks, what will
     // run, how far "Onayla" is held (0 to 1), the seconds before it denies or, in a countdown,
     // before the shutdown, and the keyboard's button: 0 "İptal".
-    in property <string> ask-title: "KÜBRA · ONAY";
+    in property <string> ask-title: @tr("KÜBRA · ONAY");
     in property <string> ask-text;
     in property <float> ask-held;
     in property <int> ask-left;
@@ -282,7 +301,7 @@ export global Island {
     // A coding agent's question: its options take the place of "Onayla", one click each.
     in property <[string]> ask-options;
     // What the button that says no is called.
-    in property <string> ask-no: "İptal";
+    in property <string> ask-no: @tr("İptal");
     // Several options may be picked; "Gönder", the row after the last, sends them.
     in property <bool> ask-send;
     // An agent's sheet alone: it folds to a strip, still waiting, and scrolls a long text, whose
@@ -422,7 +441,7 @@ component Cover inherits Rectangle {
         source: Island.art;
         image-fit: cover;
         accessible-role: image;
-        accessible-label: "Kapak";
+        accessible-label: @tr("Kapak");
     }
     // The renderer clips to a square, so the corners are painted over in the surface colour.
     if Island.has-art: Path {
@@ -463,7 +482,7 @@ component Seek {
         clamp(x / root.width, 0, 1)
     }
     accessible-role: slider;
-    accessible-label: "Şarkının yeri";
+    accessible-label: @tr("Şarkının yeri");
     accessible-enabled: root.able;
     accessible-value: "\{round(root.share * 100)}";
     accessible-value-minimum: 0;
@@ -522,7 +541,7 @@ component AppRow {
         corner: 11px;
         icon: 13px;
         glyph: root.muted ? Glyphs.muted : Glyphs.speaker;
-        label: root.muted ? "\{root.name} sesini aç" : "\{root.name} sesini kapat";
+        label: root.muted ? @tr("{} sesini aç", root.name) : @tr("{} sesini kapat", root.name);
         clicked => { Island.mute-app(root.index); }
     }
     if root.has-icon: Image {
@@ -561,7 +580,7 @@ component AppRow {
         width: 154px;
         height: 14px;
         accessible-role: slider;
-        accessible-label: root.name + " ses düzeyi";
+        accessible-label: @tr("{} ses düzeyi", root.name);
         accessible-value: "\{root.percent}";
         accessible-value-minimum: 0;
         accessible-value-maximum: 100;
@@ -593,6 +612,34 @@ component AppRow {
                     Island.set-app-volume(root.index, root.percent - 2);
                 }
                 return accept;
+            }
+        }
+    }
+}
+
+struct Part { x: length, y: length, w: length, h: length }
+
+// Covers the parts of a view that are not in yet with the surface's own colour, one after the other.
+// The box may still be smaller than the view, so they stay inside its round corners: the first strip
+// is over them and as wide as the box, the second between them.
+component Veils {
+    in property <[Part]> parts;
+    property <length> round: min(Island.radius, Island.box-height);
+    width: 100%;
+    height: 100%;
+    if Island.part(root.parts.length) < 1: Rectangle {
+        for strip in 2: Rectangle {
+            x: (root.width - Island.box-width) / 2 + strip * root.round;
+            y: strip * (Island.box-height - root.round);
+            width: max(0px, Island.box-width - 2 * strip * root.round);
+            height: strip == 0 ? Island.box-height - root.round : root.round;
+            clip: true;
+            for part[i] in root.parts: Rectangle {
+                x: part.x - parent.x;
+                y: part.y - parent.y;
+                width: part.w;
+                height: part.h;
+                background: Ink.surface.with-alpha(1 - Island.part(i + 1));
             }
         }
     }
@@ -729,7 +776,7 @@ export component Mascot {
     width: root.size;
     height: root.size;
     accessible-role: image;
-    accessible-label: root.dizzy ? "Nyx'in başı döndü" : root.state == NyxState.listening ? "Nyx dinliyor" : root.state == NyxState.speaking ? "Nyx konuşuyor" : root.state == NyxState.thinking ? "Nyx düşünüyor" : root.asleep ? "Nyx uyuyor" : "Nyx";
+    accessible-label: root.dizzy ? @tr("Nyx'in başı döndü") : root.state == NyxState.listening ? @tr("Nyx dinliyor") : root.state == NyxState.speaking ? @tr("Nyx konuşuyor") : root.state == NyxState.thinking ? @tr("Nyx düşünüyor") : root.asleep ? @tr("Nyx uyuyor") : "Nyx";
 
     property <string> front: "M22.84 9.16 L22.97 9.57 L22.89 10.05 L22.62 10.59 L22.17 11.18 L21.53 11.80 L20.72 12.45 L19.75 13.11 L18.65 13.77 L17.43 14.43 L16.11 15.06 L14.73 15.65 L13.29 16.21 L11.84 16.70 L10.40 17.14 L8.98 17.50 L7.63 17.78 L6.36 17.98 L5.19 18.10 L4.16 18.12 L3.26 18.06 L2.54 17.90 L1.98 17.66 L1.62 17.34 L1.45 16.94";
     // The status as a light behind the body; it breathes slowly.
@@ -924,7 +971,7 @@ component VolumePill {
         Island.set-volume(round((1 - y / root.height) * 100));
     }
     accessible-role: slider;
-    accessible-label: "Ses düzeyi";
+    accessible-label: @tr("Ses düzeyi");
     accessible-value: root.known ? "\{Island.volume}" : "—";
     accessible-value-minimum: 0;
     accessible-value-maximum: 100;
@@ -982,6 +1029,7 @@ component Ring {
     in property <string> value;
     in property <string> name;
     property <float> s: clamp(root.share, 0, 1);
+    animate s { duration: Theme.calm ? 0ms : 400ms; easing: ease-out; }
     width: 32px;
     height: 32px;
     accessible-role: text;
@@ -1019,10 +1067,8 @@ component Ring {
 component Panel {
     width: 840px;
     height: Island.details ? 204px : 136px;
-    // Frames since the pointer came onto Nyx, and since a click made it jump.
-    property <float> hover-at: -100;
-    property <float> jump-at: -100;
-    property <float> jump-age: Island.tick - max(root.jump-at, Island.jump-at);
+    // Frames since a click made Nyx jump.
+    property <float> jump-age: Island.tick - Island.jump-at;
     property <bool> jumping: !Theme.calm && root.jump-age >= 0 && root.jump-age < 7;
     property <NyxState> mood: Island.listening ? NyxState.listening : Island.nyx == NyxState.idle && Island.drowsy ? NyxState.sleeping : Island.nyx;
 
@@ -1041,7 +1087,7 @@ component Panel {
         corner: 11px;
         icon: 12px;
         glyph: Glyphs.note;
-        label: Island.media-band ? "Sözleri ve aygıtları gizle" : "Sözler, oynatıcılar ve ses çıkışı";
+        label: Island.media-band ? @tr("Sözleri ve aygıtları gizle") : @tr("Sözler, oynatıcılar ve ses çıkışı");
         clicked => { Island.toggle-media-band(); }
     }
     Button {
@@ -1052,14 +1098,14 @@ component Panel {
         corner: 11px;
         icon: 12px;
         glyph: Glyphs.tray;
-        label: Island.share-band ? "Rafı gizle" : "Dosya rafı ve ekran araçları";
+        label: Island.share-band ? @tr("Rafı gizle") : @tr("Dosya rafı ve ekran araçları");
         clicked => { Island.toggle-share-band(); }
     }
     if !Island.media: Label {
         x: 120px;
         base: 44px;
         width: 196px;
-        text: Island.media-failed ? "Medya bilgisi alınamadı" : "Çalan medya yok";
+        text: Island.media-failed ? @tr("Medya bilgisi alınamadı") : @tr("Çalan medya yok");
         color: Ink.quiet;
         font-size: 12px;
         overflow: elide;
@@ -1083,9 +1129,9 @@ component Panel {
         overflow: elide;
     }
     for b[i] in [
-        { glyph: Glyphs.prev, label: "Önceki", enabled: Island.can-previous },
-        { glyph: Island.playing ? Glyphs.pause : Glyphs.play, label: Island.playing ? "Duraklat" : "Oynat", enabled: Island.can-toggle },
-        { glyph: Glyphs.next, label: "Sonraki", enabled: Island.can-next },
+        { glyph: Glyphs.prev, label: @tr("Önceki"), enabled: Island.can-previous },
+        { glyph: Island.playing ? Glyphs.pause : Glyphs.play, label: Island.playing ? @tr("Duraklat") : @tr("Oynat"), enabled: Island.can-toggle },
+        { glyph: Glyphs.next, label: @tr("Sonraki"), enabled: Island.can-next },
     ]: Button {
         x: 120px + i * 68px;
         y: 70px;
@@ -1156,23 +1202,6 @@ component Panel {
         overlay: Island.girl-overlay;
         anchors: Island.girl-anchors;
     }
-    if !Island.girl: Mascot {
-        x: 388px;
-        y: 18px + (root.jumping ? -10px * sin(min(1, root.jump-age / 6.4) * 180deg) : 0);
-        size: 64px;
-        state: Island.talking ? NyxState.speaking : root.mood;
-        blink: Island.blink;
-        frame: Island.tick;
-        hover: nyx-touch.has-hover;
-        hover-age: Island.tick - root.hover-at;
-        jump-age: root.jumping ? root.jump-age : 100;
-        voice: Island.voice;
-        gaze-x: Island.gaze-x;
-        gaze-y: Island.gaze-y;
-        dizzy: Island.dizzy;
-        agents: Island.agents-kind;
-        halo: true;
-    }
     nyx-touch := TouchArea {
         x: 372px;
         y: 10px;
@@ -1180,11 +1209,14 @@ component Panel {
         height: 96px;
         mouse-cursor: pointer;
         accessible-role: button;
-        accessible-label: Island.listening ? "Nyx dinliyor" : "Dinle";
-        accessible-action-default => { root.jump-at = Island.tick; Island.mic(); }
-        changed has-hover => { root.hover-at = Island.tick; }
+        accessible-label: Island.listening ? @tr("Nyx dinliyor") : @tr("Dinle");
+        accessible-action-default => { Island.jump-at = Island.tick; Island.mic(); }
+        changed has-hover => {
+            Island.moon-hover = self.has-hover;
+            Island.moon-hover-at = Island.tick;
+        }
         clicked => {
-            root.jump-at = Island.tick;
+            Island.jump-at = Island.tick;
             Island.poke();
         }
     }
@@ -1194,13 +1226,13 @@ component Panel {
         // Under the girl, who stands lower for what floats over her head.
         base: Island.girl ? 123px : 106px;
         horizontal-alignment: center;
-        text: Island.dizzy && !Island.girl ? "Başım döndü…"
+        text: Island.dizzy && !Island.girl ? @tr("Başım döndü…")
             : Island.line != "" ? Island.line
-            : root.mood == NyxState.listening ? "Dinliyorum…"
-            : root.mood == NyxState.thinking ? "Düşünüyorum…"
-            : root.mood == NyxState.error ? "Bir sorun oldu"
+            : root.mood == NyxState.listening ? @tr("Dinliyorum…")
+            : root.mood == NyxState.thinking ? @tr("Düşünüyorum…")
+            : root.mood == NyxState.error ? @tr("Bir sorun oldu")
             : root.mood == NyxState.speaking || root.mood == NyxState.happy ? ""
-            : "Dokun, dinleyeyim";
+            : @tr("Dokun, dinleyeyim");
         color: root.mood == NyxState.listening ? Island.accent : root.mood == NyxState.error ? Ink.red : root.mood == NyxState.happy ? Ink.text : Ink.quiet;
         overflow: elide;
         font-size: 11px;
@@ -1238,7 +1270,7 @@ component Panel {
         font-size: 11px;
         font-weight: 500;
     }
-    for name[i] in ["P", "S", "Ç", "P", "C", "C", "P"]: Label {
+    for name[i] in [@tr("Monday" => "P"), @tr("Tuesday" => "S"), @tr("Wednesday" => "Ç"), @tr("Thursday" => "P"), @tr("Friday" => "C"), @tr("Saturday" => "C"), @tr("Sunday" => "P")]: Label {
         x: 520px + i * 18px;
         width: 18px;
         base: 86px;
@@ -1266,7 +1298,7 @@ component Panel {
             color: i == Island.today ? Ink.surface : Ink.text;
             font-size: 10px;
             font-weight: i == Island.today ? 700 : 400;
-            accessible-label: i == Island.today ? "Bugün \{day}" : "\{day}";
+            accessible-label: i == Island.today ? @tr("Bugün {}", day) : "\{day}";
         }
     }
     Divider { x: 654px; }
@@ -1316,7 +1348,7 @@ component Panel {
         height: 22px;
         corner: 11px;
         icon: 13px;
-        label: Island.details && !Island.mixer && !Island.models-shown && !Island.media-band && !Island.share-band && !Island.agents-shown ? "Ayrıntıyı gizle" : "Sistem ayrıntıları";
+        label: Island.details && !Island.mixer && !Island.models-shown && !Island.media-band && !Island.share-band && !Island.agents-shown ? @tr("Ayrıntıyı gizle") : @tr("Sistem ayrıntıları");
         glyph: Island.details && !Island.mixer && !Island.models-shown && !Island.media-band && !Island.share-band && !Island.agents-shown ? Glyphs.up : Glyphs.down;
         clicked => { Island.toggle-details(); }
     }
@@ -1328,7 +1360,7 @@ component Panel {
         corner: 11px;
         icon: 13px;
         glyph: Glyphs.chip;
-        label: Island.models-shown ? "Model listesini gizle" : "Bellekteki modeller";
+        label: Island.models-shown ? @tr("Model listesini gizle") : @tr("Bellekteki modeller");
         clicked => { Island.toggle-models(); }
     }
     Button {
@@ -1339,7 +1371,7 @@ component Panel {
         corner: 11px;
         icon: 13px;
         glyph: Glyphs.mixer;
-        label: Island.mixer ? "Uygulama seslerini gizle" : "Uygulama sesleri";
+        label: Island.mixer ? @tr("Uygulama seslerini gizle") : @tr("Uygulama sesleri");
         clicked => { Island.toggle-mixer(); }
     }
     Button {
@@ -1350,7 +1382,7 @@ component Panel {
         corner: 11px;
         icon: 13px;
         glyph: Glyphs.agents;
-        label: Island.agents-shown ? "Ajanları gizle" : "Kota ve ajan oturumları";
+        label: Island.agents-shown ? @tr("Ajanları gizle") : @tr("Kota ve ajan oturumları");
         clicked => { Island.toggle-agents(); }
     }
     Button {
@@ -1361,7 +1393,7 @@ component Panel {
         corner: 11px;
         icon: 13px;
         glyph: Glyphs.gear;
-        label: "Ayarlar";
+        label: @tr("Ayarlar");
         clicked => { Island.settings(); }
     }
     Rectangle {
@@ -1375,7 +1407,7 @@ component Panel {
         background: agents-pill.pressed ? Ink.button-down : agents-pill.has-hover ? Ink.button-hover : Island.agents-shown ? Ink.button : #FFFFFF08;
         animate background { duration: Theme.calm ? 0ms : 150ms; easing: ease-out; }
         accessible-role: button;
-        accessible-label: (Island.agents-shown ? "Ajanları gizle: " : "Kota ve ajan oturumları: ") + Island.agents-summary;
+        accessible-label: Island.agents-shown ? @tr("Ajanları gizle: {}", Island.agents-summary) : @tr("Kota ve ajan oturumları: {}", Island.agents-summary);
         accessible-action-default => { Island.toggle-agents(); }
         HorizontalLayout {
             x: 4px;
@@ -1395,7 +1427,7 @@ component Panel {
             }
             Text {
                 text: Island.agents-summary;
-                color: Island.agents-dot-tone < 0 && Island.agents-summary == "Kota —" ? #A1A1AA : Ink.text;
+                color: Island.agents-dot-tone < 0 && Island.agents-summary == @tr("Kota —") ? #A1A1AA : Ink.text;
                 font-family: Ink.mono;
                 // Room for "%100 kaldı · 3 ajan".
                 font-size: 9px;
@@ -1412,19 +1444,20 @@ component Panel {
         }
     }
     // The details run across the band under the panel, one column each, with how full it is.
-    if Island.details: Rectangle {
+    if Island.band > 0: Rectangle {
         x: 20px;
         y: 128px;
         width: 800px;
         height: 1px;
         background: Ink.divider;
     }
-    if Island.details && !Island.mixer && !Island.models-shown && !Island.media-band && !Island.share-band && !Island.agents-shown: Rectangle {
+    if Island.band == 1: Rectangle {
+        opacity: Island.band-content;
         for row[i] in [
-            { name: "İşlemci", value: Island.cpu + " · " + Island.ghz, level: Island.cpu-level, share: Island.cpu-share },
-            { name: "Ekran kartı", value: Island.gpu-temp == "" ? Island.gpu : Island.gpu + " · " + Island.gpu-temp + "C", level: Island.gpu-level, share: Island.gpu-share },
-            { name: "Bellek", value: Island.ram + " · " + Island.ram-detail, level: Island.ram-level, share: Island.ram-share },
-            { name: "Disk", value: Island.disk + " · " + Island.disk-detail, level: Island.disk-level, share: Island.disk-share },
+            { name: @tr("İşlemci"), value: Island.cpu + " · " + Island.ghz, level: Island.cpu-level, share: Island.cpu-share },
+            { name: @tr("Ekran kartı"), value: Island.gpu-temp == "" ? Island.gpu : Island.gpu + " · " + Island.gpu-temp + "C", level: Island.gpu-level, share: Island.gpu-share },
+            { name: @tr("Bellek"), value: Island.ram + " · " + Island.ram-detail, level: Island.ram-level, share: Island.ram-share },
+            { name: @tr("Disk"), value: Island.disk + " · " + Island.disk-detail, level: Island.disk-level, share: Island.disk-share },
         ]: Rectangle {
             Label {
                 x: 20px + i * 204px;
@@ -1455,11 +1488,12 @@ component Panel {
         }
     }
     // Each app's own volume, two rows of four, in the band where the details go.
-    if Island.details && Island.mixer: Rectangle {
+    if Island.band == 2: Rectangle {
+        opacity: Island.band-content;
         if Island.apps.length == 0: Label {
             x: 20px;
             base: 168px;
-            text: "Şu an ses çalan uygulama yok";
+            text: @tr("Şu an ses çalan uygulama yok");
             color: Ink.quiet;
             font-size: 11px;
         }
@@ -1474,14 +1508,16 @@ component Panel {
         }
     }
 
-    if Island.details && Island.models-shown: ModelList {
+    if Island.band == 3: ModelList {
+        opacity: Island.band-content;
         x: 20px;
         y: 134px;
         models: Island.models;
         unload => { Island.unload-models(); }
     }
 
-    if Island.details && Island.media-band: MediaBand {
+    if Island.band == 4: MediaBand {
+        opacity: Island.band-content;
         x: 20px;
         y: 134px;
         on: Island.lyrics-on;
@@ -1500,7 +1536,8 @@ component Panel {
         pick-output(i) => { Island.pick-output(i); }
     }
 
-    if Island.details && Island.share-band: ShareBand {
+    if Island.band == 5: ShareBand {
+        opacity: Island.band-content;
         x: 20px;
         y: 132px;
         dragging: Island.dragging;
@@ -1518,7 +1555,8 @@ component Panel {
         set-send(on) => { Island.set-send(on); }
     }
 
-    if Island.details && Island.agents-shown: AgentsBand {
+    if Island.band == 6: AgentsBand {
+        opacity: Island.band-content;
         x: 20px;
         y: 132px;
         has-quota: Island.has-quota;
@@ -1547,8 +1585,10 @@ component Panel {
         text: "\{Island.volume}";
         font-size: 10px;
         font-weight: 600;
-        accessible-label: "Ses " + self.text;
+        accessible-label: @tr("Ses {}", self.text);
     }
+    // Media first, then Nyx's line, the clock, the system and the volume.
+    Veils { parts: [{ x: 327px, y: 4px, w: 187px, h: 122px }, { x: 515px, y: 4px, w: 139px, h: 122px }, { x: 655px, y: 4px, w: 134px, h: 122px }, { x: 789px, y: 4px, w: 34px, h: 122px }]; }
 }
 
 // The music bar, for a moment when music starts.
@@ -1603,7 +1643,7 @@ component Compact {
         x: 220px;
         y: 9px;
         glyph: Glyphs.prev;
-        label: "Önceki";
+        label: @tr("Önceki");
         enabled: Island.can-previous;
         clicked => { Island.previous(); }
     }
@@ -1611,7 +1651,7 @@ component Compact {
         x: 246px;
         y: 9px;
         glyph: Island.playing ? Glyphs.pause : Glyphs.play;
-        label: Island.playing ? "Duraklat" : "Oynat";
+        label: Island.playing ? @tr("Duraklat") : @tr("Oynat");
         enabled: Island.can-toggle;
         clicked => { Island.play-pause(); }
     }
@@ -1619,7 +1659,7 @@ component Compact {
         x: 272px;
         y: 9px;
         glyph: Glyphs.next;
-        label: "Sonraki";
+        label: @tr("Sonraki");
         enabled: Island.can-next;
         clicked => { Island.next(); }
     }
@@ -1640,6 +1680,7 @@ component Compact {
         font-weight: 600;
         letter-spacing: -0.5px;
     }
+    Veils { parts: [{ x: 46px, y: 6px, w: 170px, h: 28px }, { x: 216px, y: 6px, w: 84px, h: 28px }, { x: 300px, y: 6px, w: 90px, h: 28px }]; }
 }
 
 // A new track for a moment.
@@ -1667,25 +1708,59 @@ component Peek {
         border-radius: 1.5px;
         background: Island.playing ? Island.accent : Ink.quiet;
     }
+    Veils { parts: [{ x: 38px, y: 6px, w: 262px, h: 22px }, { x: 300px, y: 6px, w: 32px, h: 22px }]; }
 }
 
 // The volume or the light's brightness for a moment after it changes.
 component Hud {
     property <bool> light: Island.hud-kind == 1;
     property <bool> device: Island.hud-kind == 2;
+    // A coding agent's turn that ended, or failed.
+    property <bool> failed: Island.hud-kind == 4;
+    property <bool> news: Island.hud-kind == 3 || root.failed;
+    property <string> told: root.failed ? @tr("hata verdi") : @tr("bitti");
     property <bool> silent: Island.hud-kind == 0 && (Island.hud-muted || Island.hud-level == 0);
     width: 220px;
     height: 34px;
     accessible-role: text;
-    accessible-label: (root.device ? Island.hud-name + " pili " : root.light ? "Parlaklık " : "Ses ") + (root.silent && Island.hud-muted ? "kapalı" : "%\{Island.hud-level}");
+    accessible-label: root.news ? Island.hud-name + " " + root.told
+        : root.device ? @tr("{} pili %{}", Island.hud-name, Island.hud-level)
+        : root.light ? @tr("Parlaklık %{}", Island.hud-level)
+        : root.silent && Island.hud-muted ? @tr("Ses kapalı") : @tr("Ses %{}", Island.hud-level);
     Icon {
         x: 14px;
         y: 9px;
         width: 16px;
         height: 16px;
-        glyph: root.device ? Glyphs.battery : root.light ? Glyphs.sun : root.silent ? Glyphs.muted : Glyphs.speaker;
-        ink: root.silent ? Ink.quiet : Ink.text;
+        glyph: root.news ? Glyphs.agents : root.device ? Glyphs.battery : root.light ? Glyphs.sun : root.silent ? Glyphs.muted : Glyphs.speaker;
+        ink: root.failed ? Ink.red : root.silent ? Ink.quiet : Ink.text;
         weight: 1.6px;
+    }
+    if root.news: HorizontalLayout {
+        x: 40px;
+        width: 166px;
+        height: parent.height;
+        spacing: 8px;
+        Text {
+            text: Island.hud-name;
+            color: Ink.text;
+            font-size: 12px;
+            font-weight: 500;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            overflow: elide;
+            accessible-role: none;
+        }
+        Text {
+            text: root.told;
+            color: root.failed ? Ink.red : Ink.quiet;
+            font-size: 11px;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            horizontal-stretch: 0;
+            accessible-role: none;
+        }
     }
     if root.device: Label {
         x: 40px;
@@ -1696,7 +1771,7 @@ component Hud {
         overflow: elide;
         accessible-role: none;
     }
-    Bar {
+    if !root.news: Bar {
         x: root.device ? 116px : 40px;
         y: 15.5px;
         width: root.device ? 60px : 136px;
@@ -1704,7 +1779,7 @@ component Hud {
         share: root.silent && Island.hud-muted ? 0 : Island.hud-level / 100;
         ink: root.device && Island.hud-level <= 20 ? Ink.amber : Ink.text;
     }
-    Mono {
+    if !root.news: Mono {
         x: 178px;
         width: 28px;
         base: 21px;
@@ -1772,10 +1847,42 @@ component PillText inherits Text {
     wrap: word-wrap;
 }
 
+// The crescent of the panel, the voice pill and the greeting, one and the same on its way from one
+// to the other.
+component Moon {
+    property <bool> greets: Island.view == 9;
+    property <bool> open: Island.view == 3;
+    property <float> t: Island.hello;
+    property <float> jump-age: Island.tick - Island.jump-at;
+    property <bool> jumping: !Theme.calm && !root.greets && root.jump-age >= 0 && root.jump-age < 7;
+    out property <length> hop: root.jumping ? -0.16 * Island.moon-size * sin(min(1, root.jump-age / 6.4) * 180deg) : 0;
+    width: Island.moon-size;
+    height: Island.moon-size;
+    Mascot {
+        x: 0;
+        y: 0;
+        size: Island.moon-size;
+        // It wakes for the greeting: asleep, then startled, then glad.
+        state: root.greets ? (root.t < 0.6 ? NyxState.sleeping : root.t < 1.1 ? NyxState.idle : NyxState.happy)
+            : Island.talking ? NyxState.speaking
+            : Island.nyx == NyxState.idle && Island.drowsy ? NyxState.sleeping
+            : Island.nyx;
+        frame: root.greets ? max(0, root.t - 1.1) * 16 : Island.tick;
+        jump-age: root.greets ? (root.t < 0.6 ? 100 : (root.t - 0.6) * 16) : root.jumping ? root.jump-age : 100;
+        blink: Island.blink;
+        hover: root.open && Island.moon-hover;
+        hover-age: Island.tick - Island.moon-hover-at;
+        voice: root.greets ? 0 : Island.voice;
+        gaze-x: root.greets ? 0 : Island.gaze-x;
+        gaze-y: root.greets ? 0 : Island.gaze-y;
+        dizzy: !root.greets && Island.dizzy;
+        agents: root.open ? Island.agents-kind : 0;
+        halo: root.open;
+    }
+}
+
 // Nyx listening, thinking or answering while the island is closed.
 component Live {
-    property <float> jump-age: Island.tick - Island.jump-at;
-    property <bool> jumping: !Theme.calm && root.jump-age >= 0 && root.jump-age < 7;
     property <bool> hearing: Island.nyx == NyxState.listening;
     // The screen agent works: its step on the line, how far it is under it, and how to stop it.
     property <bool> task: Island.task >= 0 && !root.hearing;
@@ -1787,19 +1894,7 @@ component Live {
     width: 280px;
     height: root.tall;
     accessible-role: text;
-    accessible-label: root.task ? "\{Island.line}. Esc ile durdur." : Island.line;
-    Mascot {
-        x: 12px;
-        y: 5px + (root.jumping ? -4px * sin(min(1, root.jump-age / 6.4) * 180deg) : 0);
-        size: 24px;
-        state: Island.talking ? NyxState.speaking : Island.nyx;
-        frame: Island.tick;
-        jump-age: root.jumping ? root.jump-age : 100;
-        voice: Island.voice;
-        gaze-x: Island.gaze-x;
-        gaze-y: Island.gaze-y;
-        dizzy: Island.dizzy;
-    }
+    accessible-label: root.task ? @tr("{}. Esc ile durdur.", Island.line) : Island.line;
     if root.task: Label {
         x: 46px;
         width: 140px;
@@ -1841,7 +1936,7 @@ component Live {
         width: 78px;
         base: 19px;
         horizontal-alignment: right;
-        text: "Esc ile durdur";
+        text: @tr("Esc ile durdur");
         color: Ink.quiet;
         font-size: 9px;
         font-weight: 600;
@@ -1915,13 +2010,13 @@ component AskFolded {
     width: 240px;
     height: 26px;
     accessible-role: button;
-    accessible-label: "\{Island.ask-title} bekliyor, aç";
+    accessible-label: @tr("{} bekliyor, aç", Island.ask-title);
     accessible-action-default => { Island.ask-fold(false); }
     Mono {
         x: 16px;
         width: 160px;
         base: 17px;
-        text: "AJAN BEKLİYOR";
+        text: @tr("AJAN BEKLİYOR");
         color: Ink.amber;
         font-size: 10px;
         font-weight: 600;
@@ -1931,7 +2026,7 @@ component AskFolded {
         width: 60px;
         base: 17px;
         horizontal-alignment: right;
-        text: "\{Island.ask-left} sn";
+        text: @tr("{} sn", Island.ask-left);
         color: Ink.quiet;
         font-size: 10px;
         font-weight: 500;
@@ -1953,7 +2048,7 @@ component Ask {
     Mono {
         x: 20px;
         base: 24px;
-        text: Island.ask-countdown ? "KÜBRA · GERİ SAYIM" : Island.ask-title;
+        text: Island.ask-countdown ? @tr("KÜBRA · GERİ SAYIM") : Island.ask-title;
         color: Ink.amber;
         font-size: 10px;
         font-weight: 600;
@@ -1963,7 +2058,7 @@ component Ask {
         width: 100px;
         base: 24px;
         horizontal-alignment: right;
-        text: "\{Island.ask-left} sn";
+        text: @tr("{} sn", Island.ask-left);
         color: Island.ask-countdown ? Ink.red : Ink.quiet;
         font-size: 10px;
         font-weight: 500;
@@ -2038,8 +2133,8 @@ component Ask {
         x: 20px;
         y: root.room + 38px;
         width: 60px;
-        text: "Katla";
-        label: "Katla, istek beklemeye devam eder";
+        text: @tr("Katla");
+        label: @tr("Katla, istek beklemeye devam eder");
         clicked => { Island.ask-fold(true); }
     }
     if Island.ask-scrolls: AskKey {
@@ -2047,7 +2142,7 @@ component Ask {
         y: root.room + 38px;
         width: 40px;
         text: "↑";
-        label: "Yukarı kaydır";
+        label: @tr("Yukarı kaydır");
         clicked => { Island.ask-scroll(-6); }
     }
     if Island.ask-scrolls: AskKey {
@@ -2055,7 +2150,7 @@ component Ask {
         y: root.room + 38px;
         width: 40px;
         text: "↓";
-        label: "Aşağı kaydır";
+        label: @tr("Aşağı kaydır");
         lit: Island.ask-unread;
         clicked => { Island.ask-scroll(6); }
     }
@@ -2063,8 +2158,8 @@ component Ask {
         x: 300px;
         y: root.room + 38px;
         width: 100px;
-        text: "Gönder";
-        label: "Seçilenleri gönder";
+        text: @tr("Gönder");
+        label: @tr("Seçilenleri gönder");
         down => { Island.ask-arm(Island.ask-options.length); }
         clicked => { Island.ask-pick(Island.ask-options.length); }
     }
@@ -2080,7 +2175,7 @@ component Ask {
         border-color: Ink.text;
         // No default action: a hold is never one click away.
         accessible-role: button;
-        accessible-label: Island.ask-unread ? "Onaylamak için önce metnin sonuna kaydır" : "Onayla, bir virgül iki saniye basılı tut";
+        accessible-label: Island.ask-unread ? @tr("Onaylamak için önce metnin sonuna kaydır") : @tr("Onayla, bir virgül iki saniye basılı tut");
         Rectangle {
             x: 0;
             width: parent.width * clamp(Island.ask-held, 0, 1);
@@ -2090,7 +2185,7 @@ component Ask {
             width: parent.width;
             base: 18px;
             horizontal-alignment: center;
-            text: Island.ask-unread ? "Sonuna kaydır" : Island.ask-held > 0 ? "Tut…" : "Onayla";
+            text: Island.ask-unread ? @tr("Sonuna kaydır") : Island.ask-held > 0 ? @tr("Tut…") : @tr("Onayla");
             color: Island.ask-unread ? Ink.quiet : Ink.text;
             font-size: 12px;
             font-weight: 600;
@@ -2111,6 +2206,8 @@ component Ask {
             }
         }
     }
+    // The title, the text, then the buttons.
+    Veils { parts: [{ x: 18px, y: 30px, w: 384px, h: root.room + 6px }, { x: 18px, y: root.room + 36px, w: 384px, h: 32px }]; }
 }
 
 // The notch while a track is there: the album's dot glows on the left, three bars on the right move
@@ -2119,7 +2216,7 @@ component Music {
     width: 100px;
     height: 8px;
     accessible-role: text;
-    accessible-label: Island.playing ? "Çalıyor: \{Island.title}" : "Duraklatıldı: \{Island.title}";
+    accessible-label: Island.playing ? @tr("Çalıyor: {}", Island.title) : @tr("Duraklatıldı: {}", Island.title);
     if Island.playing: Rectangle {
         x: 8px;
         y: 0;
@@ -2159,17 +2256,8 @@ component Greeting {
     width: 320px;
     height: 92px;
     accessible-role: text;
-    accessible-label: "Merhaba, ben Nyx";
-    Mascot {
-        x: 38px;
-        y: 17px;
-        size: 58px;
-        // Asleep, then startled awake, then glad.
-        state: root.t < 0.6 ? NyxState.sleeping : root.t < 1.1 ? NyxState.idle : NyxState.happy;
-        frame: root.t < 1.1 ? 0 : (root.t - 1.1) * 16;
-        jump-age: root.t < 0.6 ? 100 : (root.t - 0.6) * 16;
-    }
-    for line[i] in [{ text: "Merhaba", y: 23px, size: 20px, weight: 600 }, { text: "Ben Nyx, buradayım.", y: 51px, size: 12px, weight: 400 }]: Text {
+    accessible-label: @tr("Merhaba, ben Nyx");
+    for line[i] in [{ text: @tr("Merhaba"), y: 23px, size: 20px, weight: 600 }, { text: @tr("Ben Nyx, buradayım."), y: 51px, size: 12px, weight: 400 }]: Text {
         property <float> left: 1 - clamp((root.t - 0.75 - i * 0.14) / 0.4, 0, 1);
         x: 122px + 10px * self.left * self.left * self.left;
         y: line.y;
@@ -2205,7 +2293,7 @@ component Outline inherits Path {
 
 // Rust sizes the window to the largest shape and puts only the part the shape covers on screen.
 export component IslandWindow inherits Window {
-    title: "Nyx ada";
+    title: @tr("Nyx ada");
     no-frame: true;
     background: transparent;
     default-font-family: "Geist";
@@ -2272,6 +2360,11 @@ export component IslandWindow inherits Window {
         if Island.view == 7 && Island.ask-folded: AskFolded { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 8: ActivityPill { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 9: Greeting { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
+        if Island.moon-shown > 0: Moon {
+            x: parent.width / 2 + Island.moon-x;
+            y: Island.moon-y + self.hop;
+            opacity: Island.moon-shown;
+        }
         // How long a clicked panel stays after the pointer left it.
         if Island.view == 3 && Island.countdown > 0: Rectangle {
             x: (parent.width - self.width) / 2;
@@ -2289,9 +2382,9 @@ export component IslandWindow inherits Window {
             border-radius: 8px;
             background: #E5484D;
             accessible-role: button;
-            accessible-label: "Yetkisiz denemeleri aç";
+            accessible-label: @tr("Yetkisiz denemeleri aç");
             accessible-action-default => { Island.show-intruders(); }
-            Label { x: 0; width: 100%; base: 11.5px; horizontal-alignment: center; font-size: 10px; text: Island.intruders + " yetkisiz deneme"; }
+            Label { x: 0; width: 100%; base: 11.5px; horizontal-alignment: center; font-size: 10px; text: @tr("{n} yetkisiz deneme" | "{n} yetkisiz deneme" % Island.intruders); }
             TouchArea { clicked => { Island.show-intruders(); } }
         }
         if Island.recording: Rectangle {

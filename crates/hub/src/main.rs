@@ -24,11 +24,13 @@ mod exam;
 mod extract;
 mod extras;
 mod find;
+mod focus;
 mod gate;
 mod guess;
 mod hold;
 mod home;
 mod identity;
+mod interface;
 mod island;
 mod journal;
 mod kubra;
@@ -141,6 +143,7 @@ fn run(options: &Options) -> Result<(), String> {
     settings::first_start(&prefs, used, win::display_language());
     // Before whatever shows, says or reads words.
     language::start(&prefs);
+    dictation::start_words(&prefs);
     island::start(prefs.clone());
     usage::start(&prefs);
     speech::start(prefs.clone());
@@ -192,6 +195,7 @@ fn run(options: &Options) -> Result<(), String> {
     saves::stop();
     rain::stop();
     breaks::stop();
+    focus::stop();
     screentime::stop();
     memory::stop();
     agenda::stop();

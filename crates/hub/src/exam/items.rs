@@ -70,5 +70,6 @@ pub const ITEMS: &[Item] = &[
     item("ekran-numaralari-red", "Numaralar açıkken pencereyi oynat ve \"4'e tıkla\" de; Esc'yi, yönetici penceresini ve parola alanını da dene.", "Hiçbir şeye tıklamaz ve nedenini söyler; Esc numaraları kaldırır."),
     item("yer-gosterme", "\"bana göster: kaydet düğmesi nerede?\" de; bir de olmayan bir ad söyle.", "Öğenin çevresine çerçeve çizer, tıklamaz; bulamazsa söyler."),
     item("mola", "Mola hatırlatıcısını aç, seçtiğin süre ara verme, sonra \"molayı ertele\" de.", "Adada sessizce yazar; oyunda ve tam ekranda bekler; 10 dakika sonra yine yazar."),
+    item("odak", "\"Odak sayacını başlat\" de, 25 dakika sonra adaya bak.", "Adada süre geri sayar; biterken kısa bir ses çıkar ve 5 dakikalık ara başlar."),
     item("resim-dosyasi", "Bir resim dosyasını kopyalayıp \"panodaki resimdeki yazıyı oku\" de; aynı dosyayı adada \"Yazıyı oku\"ya bırak.", "İkisinde de resimdeki yazı görünür."),
 ];

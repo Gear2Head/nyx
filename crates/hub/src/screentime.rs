@@ -151,6 +151,14 @@ pub fn delete() -> Result<String, String> {
     Ok("Ekran süresi kayıtlarını sildim.".to_owned())
 }
 
+/// The most used programs of the last `days` days with their seconds; none while it is off.
+pub fn top(days: i64) -> Vec<(String, u64)> {
+    STATE.with_borrow(|state| {
+        let usage = state.as_ref().map(|s| &s.usage).filter(|u| u.on);
+        usage.map_or_else(Vec::new, |u| u.top(today(), days))
+    })
+}
+
 pub fn report(period: Period, app: Option<&str>) -> Result<String, String> {
     STATE.with_borrow(|state| {
         let usage = &state
