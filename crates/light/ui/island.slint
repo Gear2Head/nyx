@@ -238,7 +238,7 @@ export global Island {
     in property <[QuotaRow]> quotas;
     in property <[AgentSessionRow]> agent-sessions;
     in property <int> extra-agent-sessions;
-    in property <string> agents-summary: "Kota —";
+    in property <string> agents-summary: @tr("Kota —");
     in property <int> agents-dot-tone: -1;
     // The most pressing of the sessions, for the mascot: 0 none, 1 one works, 2 one waits.
     in property <int> agents-kind;
@@ -266,7 +266,7 @@ export global Island {
     // The approval sheet of Kübra, the screen agent or the user's own tools: who asks, what will
     // run, how far "Onayla" is held (0 to 1), the seconds before it denies or, in a countdown,
     // before the shutdown, and the keyboard's button: 0 "İptal".
-    in property <string> ask-title: "KÜBRA · ONAY";
+    in property <string> ask-title: @tr("KÜBRA · ONAY");
     in property <string> ask-text;
     in property <float> ask-held;
     in property <int> ask-left;
@@ -276,7 +276,7 @@ export global Island {
     // A coding agent's question: its options take the place of "Onayla", one click each.
     in property <[string]> ask-options;
     // What the button that says no is called.
-    in property <string> ask-no: "İptal";
+    in property <string> ask-no: @tr("İptal");
     // Several options may be picked; "Gönder", the row after the last, sends them.
     in property <bool> ask-send;
     // An agent's sheet alone: it folds to a strip, still waiting, and scrolls a long text, whose
@@ -416,7 +416,7 @@ component Cover inherits Rectangle {
         source: Island.art;
         image-fit: cover;
         accessible-role: image;
-        accessible-label: "Kapak";
+        accessible-label: @tr("Kapak");
     }
     // The renderer clips to a square, so the corners are painted over in the surface colour.
     if Island.has-art: Path {
@@ -457,7 +457,7 @@ component Seek {
         clamp(x / root.width, 0, 1)
     }
     accessible-role: slider;
-    accessible-label: "Şarkının yeri";
+    accessible-label: @tr("Şarkının yeri");
     accessible-enabled: root.able;
     accessible-value: "\{round(root.share * 100)}";
     accessible-value-minimum: 0;
@@ -516,7 +516,7 @@ component AppRow {
         corner: 11px;
         icon: 13px;
         glyph: root.muted ? Glyphs.muted : Glyphs.speaker;
-        label: root.muted ? "\{root.name} sesini aç" : "\{root.name} sesini kapat";
+        label: root.muted ? @tr("{} sesini aç", root.name) : @tr("{} sesini kapat", root.name);
         clicked => { Island.mute-app(root.index); }
     }
     if root.has-icon: Image {
@@ -555,7 +555,7 @@ component AppRow {
         width: 154px;
         height: 14px;
         accessible-role: slider;
-        accessible-label: root.name + " ses düzeyi";
+        accessible-label: @tr("{} ses düzeyi", root.name);
         accessible-value: "\{root.percent}";
         accessible-value-minimum: 0;
         accessible-value-maximum: 100;
@@ -723,7 +723,7 @@ export component Mascot {
     width: root.size;
     height: root.size;
     accessible-role: image;
-    accessible-label: root.dizzy ? "Nyx'in başı döndü" : root.state == NyxState.listening ? "Nyx dinliyor" : root.state == NyxState.speaking ? "Nyx konuşuyor" : root.state == NyxState.thinking ? "Nyx düşünüyor" : root.asleep ? "Nyx uyuyor" : "Nyx";
+    accessible-label: root.dizzy ? @tr("Nyx'in başı döndü") : root.state == NyxState.listening ? @tr("Nyx dinliyor") : root.state == NyxState.speaking ? @tr("Nyx konuşuyor") : root.state == NyxState.thinking ? @tr("Nyx düşünüyor") : root.asleep ? @tr("Nyx uyuyor") : "Nyx";
 
     property <string> front: "M22.84 9.16 L22.97 9.57 L22.89 10.05 L22.62 10.59 L22.17 11.18 L21.53 11.80 L20.72 12.45 L19.75 13.11 L18.65 13.77 L17.43 14.43 L16.11 15.06 L14.73 15.65 L13.29 16.21 L11.84 16.70 L10.40 17.14 L8.98 17.50 L7.63 17.78 L6.36 17.98 L5.19 18.10 L4.16 18.12 L3.26 18.06 L2.54 17.90 L1.98 17.66 L1.62 17.34 L1.45 16.94";
     // The status as a light behind the body; it breathes slowly.
@@ -918,7 +918,7 @@ component VolumePill {
         Island.set-volume(round((1 - y / root.height) * 100));
     }
     accessible-role: slider;
-    accessible-label: "Ses düzeyi";
+    accessible-label: @tr("Ses düzeyi");
     accessible-value: root.known ? "\{Island.volume}" : "—";
     accessible-value-minimum: 0;
     accessible-value-maximum: 100;
@@ -1035,7 +1035,7 @@ component Panel {
         corner: 11px;
         icon: 12px;
         glyph: Glyphs.note;
-        label: Island.media-band ? "Sözleri ve aygıtları gizle" : "Sözler, oynatıcılar ve ses çıkışı";
+        label: Island.media-band ? @tr("Sözleri ve aygıtları gizle") : @tr("Sözler, oynatıcılar ve ses çıkışı");
         clicked => { Island.toggle-media-band(); }
     }
     Button {
@@ -1046,14 +1046,14 @@ component Panel {
         corner: 11px;
         icon: 12px;
         glyph: Glyphs.tray;
-        label: Island.share-band ? "Rafı gizle" : "Dosya rafı ve ekran araçları";
+        label: Island.share-band ? @tr("Rafı gizle") : @tr("Dosya rafı ve ekran araçları");
         clicked => { Island.toggle-share-band(); }
     }
     if !Island.media: Label {
         x: 120px;
         base: 44px;
         width: 196px;
-        text: Island.media-failed ? "Medya bilgisi alınamadı" : "Çalan medya yok";
+        text: Island.media-failed ? @tr("Medya bilgisi alınamadı") : @tr("Çalan medya yok");
         color: Ink.quiet;
         font-size: 12px;
         overflow: elide;
@@ -1077,9 +1077,9 @@ component Panel {
         overflow: elide;
     }
     for b[i] in [
-        { glyph: Glyphs.prev, label: "Önceki", enabled: Island.can-previous },
-        { glyph: Island.playing ? Glyphs.pause : Glyphs.play, label: Island.playing ? "Duraklat" : "Oynat", enabled: Island.can-toggle },
-        { glyph: Glyphs.next, label: "Sonraki", enabled: Island.can-next },
+        { glyph: Glyphs.prev, label: @tr("Önceki"), enabled: Island.can-previous },
+        { glyph: Island.playing ? Glyphs.pause : Glyphs.play, label: Island.playing ? @tr("Duraklat") : @tr("Oynat"), enabled: Island.can-toggle },
+        { glyph: Glyphs.next, label: @tr("Sonraki"), enabled: Island.can-next },
     ]: Button {
         x: 120px + i * 68px;
         y: 70px;
@@ -1174,7 +1174,7 @@ component Panel {
         height: 96px;
         mouse-cursor: pointer;
         accessible-role: button;
-        accessible-label: Island.listening ? "Nyx dinliyor" : "Dinle";
+        accessible-label: Island.listening ? @tr("Nyx dinliyor") : @tr("Dinle");
         accessible-action-default => { root.jump-at = Island.tick; Island.mic(); }
         changed has-hover => { root.hover-at = Island.tick; }
         clicked => {
@@ -1188,13 +1188,13 @@ component Panel {
         // Under the girl, who stands lower for what floats over her head.
         base: Island.girl ? 123px : 106px;
         horizontal-alignment: center;
-        text: Island.dizzy && !Island.girl ? "Başım döndü…"
+        text: Island.dizzy && !Island.girl ? @tr("Başım döndü…")
             : Island.line != "" ? Island.line
-            : root.mood == NyxState.listening ? "Dinliyorum…"
-            : root.mood == NyxState.thinking ? "Düşünüyorum…"
-            : root.mood == NyxState.error ? "Bir sorun oldu"
+            : root.mood == NyxState.listening ? @tr("Dinliyorum…")
+            : root.mood == NyxState.thinking ? @tr("Düşünüyorum…")
+            : root.mood == NyxState.error ? @tr("Bir sorun oldu")
             : root.mood == NyxState.speaking || root.mood == NyxState.happy ? ""
-            : "Dokun, dinleyeyim";
+            : @tr("Dokun, dinleyeyim");
         color: root.mood == NyxState.listening ? Island.accent : root.mood == NyxState.error ? Ink.red : root.mood == NyxState.happy ? Ink.text : Ink.quiet;
         overflow: elide;
         font-size: 11px;
@@ -1232,7 +1232,7 @@ component Panel {
         font-size: 11px;
         font-weight: 500;
     }
-    for name[i] in ["P", "S", "Ç", "P", "C", "C", "P"]: Label {
+    for name[i] in [@tr("Monday" => "P"), @tr("Tuesday" => "S"), @tr("Wednesday" => "Ç"), @tr("Thursday" => "P"), @tr("Friday" => "C"), @tr("Saturday" => "C"), @tr("Sunday" => "P")]: Label {
         x: 520px + i * 18px;
         width: 18px;
         base: 86px;
@@ -1260,7 +1260,7 @@ component Panel {
             color: i == Island.today ? Ink.surface : Ink.text;
             font-size: 10px;
             font-weight: i == Island.today ? 700 : 400;
-            accessible-label: i == Island.today ? "Bugün \{day}" : "\{day}";
+            accessible-label: i == Island.today ? @tr("Bugün {}", day) : "\{day}";
         }
     }
     Divider { x: 654px; }
@@ -1310,7 +1310,7 @@ component Panel {
         height: 22px;
         corner: 11px;
         icon: 13px;
-        label: Island.details && !Island.mixer && !Island.models-shown && !Island.media-band && !Island.share-band && !Island.agents-shown ? "Ayrıntıyı gizle" : "Sistem ayrıntıları";
+        label: Island.details && !Island.mixer && !Island.models-shown && !Island.media-band && !Island.share-band && !Island.agents-shown ? @tr("Ayrıntıyı gizle") : @tr("Sistem ayrıntıları");
         glyph: Island.details && !Island.mixer && !Island.models-shown && !Island.media-band && !Island.share-band && !Island.agents-shown ? Glyphs.up : Glyphs.down;
         clicked => { Island.toggle-details(); }
     }
@@ -1322,7 +1322,7 @@ component Panel {
         corner: 11px;
         icon: 13px;
         glyph: Glyphs.chip;
-        label: Island.models-shown ? "Model listesini gizle" : "Bellekteki modeller";
+        label: Island.models-shown ? @tr("Model listesini gizle") : @tr("Bellekteki modeller");
         clicked => { Island.toggle-models(); }
     }
     Button {
@@ -1333,7 +1333,7 @@ component Panel {
         corner: 11px;
         icon: 13px;
         glyph: Glyphs.mixer;
-        label: Island.mixer ? "Uygulama seslerini gizle" : "Uygulama sesleri";
+        label: Island.mixer ? @tr("Uygulama seslerini gizle") : @tr("Uygulama sesleri");
         clicked => { Island.toggle-mixer(); }
     }
     Button {
@@ -1344,7 +1344,7 @@ component Panel {
         corner: 11px;
         icon: 13px;
         glyph: Glyphs.agents;
-        label: Island.agents-shown ? "Ajanları gizle" : "Kota ve ajan oturumları";
+        label: Island.agents-shown ? @tr("Ajanları gizle") : @tr("Kota ve ajan oturumları");
         clicked => { Island.toggle-agents(); }
     }
     Button {
@@ -1355,7 +1355,7 @@ component Panel {
         corner: 11px;
         icon: 13px;
         glyph: Glyphs.gear;
-        label: "Ayarlar";
+        label: @tr("Ayarlar");
         clicked => { Island.settings(); }
     }
     Rectangle {
@@ -1369,7 +1369,7 @@ component Panel {
         background: agents-pill.pressed ? Ink.button-down : agents-pill.has-hover ? Ink.button-hover : Island.agents-shown ? Ink.button : #FFFFFF08;
         animate background { duration: Theme.calm ? 0ms : 150ms; easing: ease-out; }
         accessible-role: button;
-        accessible-label: (Island.agents-shown ? "Ajanları gizle: " : "Kota ve ajan oturumları: ") + Island.agents-summary;
+        accessible-label: Island.agents-shown ? @tr("Ajanları gizle: {}", Island.agents-summary) : @tr("Kota ve ajan oturumları: {}", Island.agents-summary);
         accessible-action-default => { Island.toggle-agents(); }
         HorizontalLayout {
             x: 4px;
@@ -1389,7 +1389,7 @@ component Panel {
             }
             Text {
                 text: Island.agents-summary;
-                color: Island.agents-dot-tone < 0 && Island.agents-summary == "Kota —" ? #A1A1AA : Ink.text;
+                color: Island.agents-dot-tone < 0 && Island.agents-summary == @tr("Kota —") ? #A1A1AA : Ink.text;
                 font-family: Ink.mono;
                 // Room for "%100 kaldı · 3 ajan".
                 font-size: 9px;
@@ -1415,10 +1415,10 @@ component Panel {
     }
     if Island.details && !Island.mixer && !Island.models-shown && !Island.media-band && !Island.share-band && !Island.agents-shown: Rectangle {
         for row[i] in [
-            { name: "İşlemci", value: Island.cpu + " · " + Island.ghz, level: Island.cpu-level, share: Island.cpu-share },
-            { name: "Ekran kartı", value: Island.gpu-temp == "" ? Island.gpu : Island.gpu + " · " + Island.gpu-temp + "C", level: Island.gpu-level, share: Island.gpu-share },
-            { name: "Bellek", value: Island.ram + " · " + Island.ram-detail, level: Island.ram-level, share: Island.ram-share },
-            { name: "Disk", value: Island.disk + " · " + Island.disk-detail, level: Island.disk-level, share: Island.disk-share },
+            { name: @tr("İşlemci"), value: Island.cpu + " · " + Island.ghz, level: Island.cpu-level, share: Island.cpu-share },
+            { name: @tr("Ekran kartı"), value: Island.gpu-temp == "" ? Island.gpu : Island.gpu + " · " + Island.gpu-temp + "C", level: Island.gpu-level, share: Island.gpu-share },
+            { name: @tr("Bellek"), value: Island.ram + " · " + Island.ram-detail, level: Island.ram-level, share: Island.ram-share },
+            { name: @tr("Disk"), value: Island.disk + " · " + Island.disk-detail, level: Island.disk-level, share: Island.disk-share },
         ]: Rectangle {
             Label {
                 x: 20px + i * 204px;
@@ -1453,7 +1453,7 @@ component Panel {
         if Island.apps.length == 0: Label {
             x: 20px;
             base: 168px;
-            text: "Şu an ses çalan uygulama yok";
+            text: @tr("Şu an ses çalan uygulama yok");
             color: Ink.quiet;
             font-size: 11px;
         }
@@ -1541,7 +1541,7 @@ component Panel {
         text: "\{Island.volume}";
         font-size: 10px;
         font-weight: 600;
-        accessible-label: "Ses " + self.text;
+        accessible-label: @tr("Ses {}", self.text);
     }
 }
 
@@ -1597,7 +1597,7 @@ component Compact {
         x: 220px;
         y: 9px;
         glyph: Glyphs.prev;
-        label: "Önceki";
+        label: @tr("Önceki");
         enabled: Island.can-previous;
         clicked => { Island.previous(); }
     }
@@ -1605,7 +1605,7 @@ component Compact {
         x: 246px;
         y: 9px;
         glyph: Island.playing ? Glyphs.pause : Glyphs.play;
-        label: Island.playing ? "Duraklat" : "Oynat";
+        label: Island.playing ? @tr("Duraklat") : @tr("Oynat");
         enabled: Island.can-toggle;
         clicked => { Island.play-pause(); }
     }
@@ -1613,7 +1613,7 @@ component Compact {
         x: 272px;
         y: 9px;
         glyph: Glyphs.next;
-        label: "Sonraki";
+        label: @tr("Sonraki");
         enabled: Island.can-next;
         clicked => { Island.next(); }
     }
@@ -1671,7 +1671,9 @@ component Hud {
     width: 220px;
     height: 34px;
     accessible-role: text;
-    accessible-label: (root.device ? Island.hud-name + " pili " : root.light ? "Parlaklık " : "Ses ") + (root.silent && Island.hud-muted ? "kapalı" : "%\{Island.hud-level}");
+    accessible-label: root.device ? @tr("{} pili %{}", Island.hud-name, Island.hud-level)
+        : root.light ? @tr("Parlaklık %{}", Island.hud-level)
+        : root.silent && Island.hud-muted ? @tr("Ses kapalı") : @tr("Ses %{}", Island.hud-level);
     Icon {
         x: 14px;
         y: 9px;
@@ -1781,7 +1783,7 @@ component Live {
     width: 280px;
     height: root.tall;
     accessible-role: text;
-    accessible-label: root.task ? "\{Island.line}. Esc ile durdur." : Island.line;
+    accessible-label: root.task ? @tr("{}. Esc ile durdur.", Island.line) : Island.line;
     Mascot {
         x: 12px;
         y: 5px + (root.jumping ? -4px * sin(min(1, root.jump-age / 6.4) * 180deg) : 0);
@@ -1835,7 +1837,7 @@ component Live {
         width: 78px;
         base: 19px;
         horizontal-alignment: right;
-        text: "Esc ile durdur";
+        text: @tr("Esc ile durdur");
         color: Ink.quiet;
         font-size: 9px;
         font-weight: 600;
@@ -1909,13 +1911,13 @@ component AskFolded {
     width: 240px;
     height: 26px;
     accessible-role: button;
-    accessible-label: "\{Island.ask-title} bekliyor, aç";
+    accessible-label: @tr("{} bekliyor, aç", Island.ask-title);
     accessible-action-default => { Island.ask-fold(false); }
     Mono {
         x: 16px;
         width: 160px;
         base: 17px;
-        text: "AJAN BEKLİYOR";
+        text: @tr("AJAN BEKLİYOR");
         color: Ink.amber;
         font-size: 10px;
         font-weight: 600;
@@ -1925,7 +1927,7 @@ component AskFolded {
         width: 60px;
         base: 17px;
         horizontal-alignment: right;
-        text: "\{Island.ask-left} sn";
+        text: @tr("{} sn", Island.ask-left);
         color: Ink.quiet;
         font-size: 10px;
         font-weight: 500;
@@ -1947,7 +1949,7 @@ component Ask {
     Mono {
         x: 20px;
         base: 24px;
-        text: Island.ask-countdown ? "KÜBRA · GERİ SAYIM" : Island.ask-title;
+        text: Island.ask-countdown ? @tr("KÜBRA · GERİ SAYIM") : Island.ask-title;
         color: Ink.amber;
         font-size: 10px;
         font-weight: 600;
@@ -1957,7 +1959,7 @@ component Ask {
         width: 100px;
         base: 24px;
         horizontal-alignment: right;
-        text: "\{Island.ask-left} sn";
+        text: @tr("{} sn", Island.ask-left);
         color: Island.ask-countdown ? Ink.red : Ink.quiet;
         font-size: 10px;
         font-weight: 500;
@@ -2032,8 +2034,8 @@ component Ask {
         x: 20px;
         y: root.room + 38px;
         width: 60px;
-        text: "Katla";
-        label: "Katla, istek beklemeye devam eder";
+        text: @tr("Katla");
+        label: @tr("Katla, istek beklemeye devam eder");
         clicked => { Island.ask-fold(true); }
     }
     if Island.ask-scrolls: AskKey {
@@ -2041,7 +2043,7 @@ component Ask {
         y: root.room + 38px;
         width: 40px;
         text: "↑";
-        label: "Yukarı kaydır";
+        label: @tr("Yukarı kaydır");
         clicked => { Island.ask-scroll(-6); }
     }
     if Island.ask-scrolls: AskKey {
@@ -2049,7 +2051,7 @@ component Ask {
         y: root.room + 38px;
         width: 40px;
         text: "↓";
-        label: "Aşağı kaydır";
+        label: @tr("Aşağı kaydır");
         lit: Island.ask-unread;
         clicked => { Island.ask-scroll(6); }
     }
@@ -2057,8 +2059,8 @@ component Ask {
         x: 300px;
         y: root.room + 38px;
         width: 100px;
-        text: "Gönder";
-        label: "Seçilenleri gönder";
+        text: @tr("Gönder");
+        label: @tr("Seçilenleri gönder");
         down => { Island.ask-arm(Island.ask-options.length); }
         clicked => { Island.ask-pick(Island.ask-options.length); }
     }
@@ -2074,7 +2076,7 @@ component Ask {
         border-color: Ink.text;
         // No default action: a hold is never one click away.
         accessible-role: button;
-        accessible-label: Island.ask-unread ? "Onaylamak için önce metnin sonuna kaydır" : "Onayla, bir virgül iki saniye basılı tut";
+        accessible-label: Island.ask-unread ? @tr("Onaylamak için önce metnin sonuna kaydır") : @tr("Onayla, bir virgül iki saniye basılı tut");
         Rectangle {
             x: 0;
             width: parent.width * clamp(Island.ask-held, 0, 1);
@@ -2084,7 +2086,7 @@ component Ask {
             width: parent.width;
             base: 18px;
             horizontal-alignment: center;
-            text: Island.ask-unread ? "Sonuna kaydır" : Island.ask-held > 0 ? "Tut…" : "Onayla";
+            text: Island.ask-unread ? @tr("Sonuna kaydır") : Island.ask-held > 0 ? @tr("Tut…") : @tr("Onayla");
             color: Island.ask-unread ? Ink.quiet : Ink.text;
             font-size: 12px;
             font-weight: 600;
@@ -2113,7 +2115,7 @@ component Music {
     width: 100px;
     height: 8px;
     accessible-role: text;
-    accessible-label: Island.playing ? "Çalıyor: \{Island.title}" : "Duraklatıldı: \{Island.title}";
+    accessible-label: Island.playing ? @tr("Çalıyor: {}", Island.title) : @tr("Duraklatıldı: {}", Island.title);
     if Island.playing: Rectangle {
         x: 8px;
         y: 0;
@@ -2153,7 +2155,7 @@ component Greeting {
     width: 320px;
     height: 92px;
     accessible-role: text;
-    accessible-label: "Merhaba, ben Nyx";
+    accessible-label: @tr("Merhaba, ben Nyx");
     Mascot {
         x: 38px;
         y: 17px;
@@ -2163,7 +2165,7 @@ component Greeting {
         frame: root.t < 1.1 ? 0 : (root.t - 1.1) * 16;
         jump-age: root.t < 0.6 ? 100 : (root.t - 0.6) * 16;
     }
-    for line[i] in [{ text: "Merhaba", y: 23px, size: 20px, weight: 600 }, { text: "Ben Nyx, buradayım.", y: 51px, size: 12px, weight: 400 }]: Text {
+    for line[i] in [{ text: @tr("Merhaba"), y: 23px, size: 20px, weight: 600 }, { text: @tr("Ben Nyx, buradayım."), y: 51px, size: 12px, weight: 400 }]: Text {
         property <float> left: 1 - clamp((root.t - 0.75 - i * 0.14) / 0.4, 0, 1);
         x: 122px + 10px * self.left * self.left * self.left;
         y: line.y;
@@ -2199,7 +2201,7 @@ component Outline inherits Path {
 
 // Rust sizes the window to the largest shape and puts only the part the shape covers on screen.
 export component IslandWindow inherits Window {
-    title: "Nyx ada";
+    title: @tr("Nyx ada");
     no-frame: true;
     background: transparent;
     default-font-family: "Geist";
@@ -2283,9 +2285,9 @@ export component IslandWindow inherits Window {
             border-radius: 8px;
             background: #E5484D;
             accessible-role: button;
-            accessible-label: "Yetkisiz denemeleri aç";
+            accessible-label: @tr("Yetkisiz denemeleri aç");
             accessible-action-default => { Island.show-intruders(); }
-            Label { x: 0; width: 100%; base: 11.5px; horizontal-alignment: center; font-size: 10px; text: Island.intruders + " yetkisiz deneme"; }
+            Label { x: 0; width: 100%; base: 11.5px; horizontal-alignment: center; font-size: 10px; text: @tr("{n} yetkisiz deneme" | "{n} yetkisiz deneme" % Island.intruders); }
             TouchArea { clicked => { Island.show-intruders(); } }
         }
         if Island.recording: Rectangle {

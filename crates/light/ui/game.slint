@@ -27,19 +27,19 @@ component Reaction {
             if root.data.colored: Btn {
                 width: 72px;
                 plain: true;
-                text: root.open ? "Kapat" : "Renk";
-                label: root.data.name + " rengini " + (root.open ? "kapat" : "değiştir");
+                text: root.open ? @tr("Kapat") : @tr("Renk");
+                label: root.open ? @tr("{} rengini kapat", root.data.name) : @tr("{} rengini değiştir", root.data.name);
                 clicked => { Game.editing = root.open ? -1 : root.index; }
             }
-            if !root.data.colored: Body { width: 108px; text: "Ekrandan"; color: Theme.quiet; }
+            if !root.data.colored: Body { width: 108px; text: @tr("Ekrandan"); color: Theme.quiet; }
             Slider {
-                label: root.data.name + " yoğunluğu";
+                label: @tr("{} yoğunluğu", root.data.name);
                 label-width: 0px;
                 value: root.data.intensity;
                 prefix: "%";
                 moved(v) => { Game.set-reaction-intensity(root.index, v); }
             }
-            Btn { text: "Dene"; label: root.data.name + " tepkisini dene"; enabled: Game.can-react; clicked => { Game.try-reaction(root.index); } }
+            Btn { text: @tr("Dene"); label: @tr("{} tepkisini dene", root.data.name); enabled: Game.can-react; clicked => { Game.try-reaction(root.index); } }
         }
         if !root.data.colored: HorizontalLayout {
             padding-left: 48px;
@@ -47,8 +47,8 @@ component Reaction {
             padding-bottom: 8px;
             spacing: 12px;
             Choice {
-                label: "Ekran rengi ne zaman izlensin";
-                options: ["Yalnız oyunda", "Her zaman"];
+                label: @tr("Ekran rengi ne zaman izlensin");
+                options: [@tr("Yalnız oyunda"), @tr("Her zaman")];
                 index: Game.ambient-always ? 1 : 0;
                 enabled: root.data.on;
                 selected(i) => { Game.set-ambient-always(i == 1); }
@@ -56,7 +56,7 @@ component Reaction {
             VerticalLayout {
                 horizontal-stretch: 1;
                 alignment: center;
-                Note { text: "Her zaman: filmde ve masaüstünde de izler. Oyun anahtarı açık olmalı; oyun dışında müzik açıksa müzik geçerlidir."; }
+                Note { text: @tr("Her zaman: filmde ve masaüstünde de izler. Oyun anahtarı açık olmalı; oyun dışında müzik açıksa müzik geçerlidir."); }
             }
         }
         if root.open: HorizontalLayout {
@@ -67,14 +67,14 @@ component Reaction {
             HueField {
                 horizontal-stretch: 1;
                 height: 96px;
-                label: root.data.name + " rengi";
+                label: @tr("{} rengi", root.data.name);
                 hue: root.data.hue;
                 saturation: root.data.saturation;
                 picked(h, s) => { Game.set-reaction-hue(root.index, h, s); }
             }
             VerticalLayout {
                 alignment: start;
-                Field { label: root.data.name + " HEX kodu"; field-width: 96px; value: root.data.code; accepted(t) => { Game.set-reaction-code(root.index, t); } }
+                Field { label: @tr("{} HEX kodu", root.data.name); field-width: 96px; value: root.data.code; accepted(t) => { Game.set-reaction-code(root.index, t); } }
             }
         }
     }
@@ -89,7 +89,7 @@ component Marker {
     private property <length> x1;
     private property <length> y1;
     accessible-role: image;
-    accessible-label: "Oyun görüntüsü. Can göstergesini fareyle sürükleyerek işaretle.";
+    accessible-label: @tr("Oyun görüntüsü. Can göstergesini fareyle sürükleyerek işaretle.");
     Image { width: 100%; height: 100%; source: root.source; image-fit: fill; }
     if root.x0 != root.x1 && root.y0 != root.y1: Rectangle {
         x: min(root.x0, root.x1) - 2px;
@@ -133,15 +133,15 @@ component Marker {
 export component GamePage inherits Page {
     HorizontalLayout {
         spacing: 16px;
-        Title { text: "Oyun"; }
-        Toggle { label: "Oyun tepkileri"; text: Game.on ? "Açık" : "Kapalı"; checked: Game.on; toggled(on) => { Game.set-on(on); } }
+        Title { text: @tr("Oyun"); }
+        Toggle { label: @tr("Oyun tepkileri"); text: Game.on ? @tr("Açık") : @tr("Kapalı"); checked: Game.on; toggled(on) => { Game.set-on(on); } }
         Body { horizontal-stretch: 1; text: Game.state; color: Theme.quiet; overflow: elide; }
     }
     if Game.game != "": HorizontalLayout {
         spacing: 16px;
         Body { text: Game.game; font-weight: 600; overflow: elide; }
         Body { horizontal-stretch: 1; min-width: 80px; text: Game.health; color: Theme.quiet; overflow: elide; }
-        Btn { plain: true; text: "Bu oyun değil"; clicked => { Game.exclude(); } }
+        Btn { plain: true; text: @tr("Bu oyun değil"); clicked => { Game.exclude(); } }
     }
     if Game.problem != "": Body { text: Game.problem; wrap: word-wrap; }
 
@@ -149,11 +149,11 @@ export component GamePage inherits Page {
         spacing: 12px;
         VerticalLayout {
             alignment: center;
-            Body { text: "Valorant ışığı"; }
+            Body { text: @tr("Valorant ışığı"); }
         }
         Choice {
-            label: "Valorant ışığı";
-            options: ["Ekran", "Ajan", "Savaş"];
+            label: @tr("Valorant ışığı");
+            options: [@tr("Ekran"), @tr("Ajan"), @tr("Savaş")];
             index: Game.look;
             selected(i) => { Game.choosing-agent = false; Game.set-look(i); }
         }
@@ -169,7 +169,7 @@ export component GamePage inherits Page {
         Body { text: Game.agents[Game.agent]; }
         Btn {
             plain: true;
-            text: Game.choosing-agent ? "Kapat" : "Ajanı değiştir";
+            text: Game.choosing-agent ? @tr("Kapat") : @tr("Ajanı değiştir");
             clicked => { Game.choosing-agent = !Game.choosing-agent; }
         }
         Rectangle { horizontal-stretch: 1; }
@@ -179,7 +179,7 @@ export component GamePage inherits Page {
         private property <length> cell: root.inner / self.columns;
         height: ceil(Game.agents.length / self.columns) * 30px;
         accessible-role: radio-group;
-        accessible-label: "Ajan";
+        accessible-label: @tr("Ajan");
         for name[i] in Game.agents: Pick {
             x: mod(i, parent.columns) * parent.cell - 8px;
             y: floor(i / parent.columns) * 30px;
@@ -198,7 +198,7 @@ export component GamePage inherits Page {
         }
     }
     Slider {
-        label: "Düşük can sınırı";
+        label: @tr("Düşük can sınırı");
         label-width: 136px;
         value: Game.threshold;
         minimum: 5;
@@ -208,21 +208,21 @@ export component GamePage inherits Page {
         moved(v) => { Game.set-threshold(v); }
     }
     Slider {
-        label: "Geçiş yumuşaklığı";
+        label: @tr("Geçiş yumuşaklığı");
         label-width: 136px;
         value: Game.softness;
         prefix: "%";
         moved(v) => { Game.set-softness(v); }
     }
-    Note { text: "Ani parlamalar saniyede en çok 3 ile sınırlıdır. Ekran görüntüsü kaydedilmez ve bilgisayardan çıkmaz."; }
+    Note { text: @tr("Ani parlamalar saniyede en çok 3 ile sınırlıdır. Ekran görüntüsü kaydedilmez ve bilgisayardan çıkmaz."); }
 
     Section {
-        title: "Can göstergesi";
-        if !Game.calibrating: Note { text: "Oyun canını bildirmiyorsa ekrandaki can barını veya sayısını bir kez işaretle. Valorant hazır konumdan okunur; işaretin varsa o kullanılır. Öteki oyunlarda işaret yoksa ekranın kızaran kenarına bakılır."; }
+        title: @tr("Can göstergesi");
+        if !Game.calibrating: Note { text: @tr("Oyun canını bildirmiyorsa ekrandaki can barını veya sayısını bir kez işaretle. Valorant hazır konumdan okunur; işaretin varsa o kullanılır. Öteki oyunlarda işaret yoksa ekranın kızaran kenarına bakılır."); }
         if !Game.calibrating: HorizontalLayout {
             spacing: 8px;
-            Btn { text: "Can göstergesini işaretle"; clicked => { Game.start-calibration(); } }
-            if Game.has-profile: Btn { plain: true; text: "Bu oyunun işaretini sil"; clicked => { Game.forget-calibration(); } }
+            Btn { text: @tr("Can göstergesini işaretle"); clicked => { Game.start-calibration(); } }
+            if Game.has-profile: Btn { plain: true; text: @tr("Bu oyunun işaretini sil"); clicked => { Game.forget-calibration(); } }
             Rectangle { horizontal-stretch: 1; }
         }
         if Game.calibrating: VerticalLayout {
@@ -231,8 +231,8 @@ export component GamePage inherits Page {
             if Game.calibration-error != "": Body { text: Game.calibration-error; wrap: word-wrap; }
             HorizontalLayout {
                 spacing: 8px;
-                Btn { text: Game.grabbing ? "Görüntü alınıyor" : Game.has-frame ? "Yeni görüntü al" : "Görüntü al"; primary: !Game.has-frame; enabled: !Game.grabbing; clicked => { Game.grab(); } }
-                Btn { plain: true; text: "Vazgeç"; clicked => { Game.stop-calibration(); } }
+                Btn { text: Game.grabbing ? @tr("Görüntü alınıyor") : Game.has-frame ? @tr("Yeni görüntü al") : @tr("Görüntü al"); primary: !Game.has-frame; enabled: !Game.grabbing; clicked => { Game.grab(); } }
+                Btn { plain: true; text: @tr("Vazgeç"); clicked => { Game.stop-calibration(); } }
                 Rectangle { horizontal-stretch: 1; }
             }
             if Game.has-frame: Rectangle {
@@ -246,23 +246,23 @@ export component GamePage inherits Page {
             }
             if Game.has-frame: HorizontalLayout {
                 spacing: 16px;
-                Choice { label: "Göstergenin türü"; options: ["Bar", "Sayı"]; index: Game.kind; selected(i) => { Game.set-kind(i); } }
+                Choice { label: @tr("Göstergenin türü"); options: [@tr("Bar"), @tr("Sayı")]; index: Game.kind; selected(i) => { Game.set-kind(i); } }
                 if Game.kind == 0: Choice {
-                    label: "Barın dolma yönü";
-                    options: ["Sağa", "Sola", "Yukarı", "Aşağı"];
+                    label: @tr("Barın dolma yönü");
+                    options: [@tr("Sağa"), @tr("Sola"), @tr("Yukarı"), @tr("Aşağı")];
                     index: Game.direction;
                     selected(i) => { Game.set-direction(i); }
                 }
                 if Game.kind == 1: HorizontalLayout {
                     spacing: 8px;
-                    Body { text: "Azami can"; }
-                    Field { label: "Azami can"; numeric: true; field-width: 80px; value: Game.max-health; edited(t) => { Game.set-max-health(t); } }
+                    Body { text: @tr("Azami can"); }
+                    Field { label: @tr("Azami can"); numeric: true; field-width: 80px; value: Game.max-health; edited(t) => { Game.set-max-health(t); } }
                 }
                 Rectangle { horizontal-stretch: 1; }
             }
             if Game.has-frame: HorizontalLayout {
                 spacing: 16px;
-                Btn { primary: true; text: "Bu oyun için kaydet"; enabled: Game.can-save; clicked => { Game.save-calibration(); } }
+                Btn { primary: true; text: @tr("Bu oyun için kaydet"); enabled: Game.can-save; clicked => { Game.save-calibration(); } }
                 Body { horizontal-stretch: 1; text: Game.reading; wrap: word-wrap; }
             }
         }
@@ -271,24 +271,24 @@ export component GamePage inherits Page {
     Section {
         title: "Counter-Strike 2";
         Body { text: Game.cs2-state; wrap: word-wrap; }
-        Note { text: "Kurulum, CS2 klasöründeki game\\csgo\\cfg içine gamestate_integration_lantern.cfg dosyasını yazar. Bu, Valve’ın resmi yöntemidir; oyunun başka dosyasına dokunulmaz."; }
+        Note { text: @tr("Kurulum, CS2 klasöründeki game\\csgo\\cfg içine gamestate_integration_lantern.cfg dosyasını yazar. Bu, Valve’ın resmi yöntemidir; oyunun başka dosyasına dokunulmaz."); }
         HorizontalLayout {
             spacing: 8px;
-            Btn { text: Game.cs2-on ? "CS2 bağlantısını yeniden kur" : "CS2 bağlantısını kur"; clicked => { Game.connect-cs2(); } }
-            if Game.cs2-on: Btn { plain: true; text: "Bağlantıyı kapat"; clicked => { Game.disconnect-cs2(); } }
+            Btn { text: Game.cs2-on ? @tr("CS2 bağlantısını yeniden kur") : @tr("CS2 bağlantısını kur"); clicked => { Game.connect-cs2(); } }
+            if Game.cs2-on: Btn { plain: true; text: @tr("Bağlantıyı kapat"); clicked => { Game.disconnect-cs2(); } }
             Rectangle { horizontal-stretch: 1; }
         }
     }
 
     if Game.excluded.length > 0: Section {
-        title: "Oyun sayılmayanlar";
+        title: @tr("Oyun sayılmayanlar");
         VerticalLayout {
             for exe in Game.excluded: HorizontalLayout {
                 height: 36px;
                 padding-top: 2px;
                 padding-bottom: 2px;
                 Body { horizontal-stretch: 1; text: exe; overflow: elide; }
-                Btn { plain: true; text: "Yeniden izle"; label: exe + " programını yeniden oyun say"; clicked => { Game.include(exe); } }
+                Btn { plain: true; text: @tr("Yeniden izle"); label: @tr("{} programını yeniden oyun say", exe); clicked => { Game.include(exe); } }
             }
         }
     }
