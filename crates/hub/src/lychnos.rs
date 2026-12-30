@@ -311,7 +311,14 @@ fn load(file: Option<&Path>) -> Result<Config, String> {
 
 fn installed(config: &Config) -> Result<(), String> {
     if Path::new(&config.path).is_file() {
-        return Ok(());
+        // What a server of the list must be: a plain `.exe` of this computer, no shell.
+        let entry = nyx_mcp::Entry {
+            id: "lychnos".to_owned(),
+            program: config.path.clone(),
+            args: config.args.clone(),
+            ..Default::default()
+        };
+        return entry.check().map_err(|why| format!("lychnos.json: {why}"));
     }
     Err(
         "Lychnos bulunamadı. Kuruluysa lychnos.json içine yolunu yaz: \
@@ -561,6 +568,7 @@ fn same(shown: &Found, now: Option<Found>) -> bool {
 /// code, and what it wrote.
 fn exec(config: &Config, args: &[String]) -> Result<(Option<i32>, String), String> {
     let failed = |why: String| format!("Lychnos çalıştırılamadı: {why}.");
+    installed(config)?;
     let mut command = Command::new(&config.path);
     command
         .args(args)
@@ -894,6 +902,21 @@ mod tests {
                 .unwrap_err()
                 .contains("argüman")
         );
+    }
+
+    #[test]
+    fn a_shell_in_lychnos_s_place_is_never_started() {
+        let windows = std::env::var("SystemRoot").unwrap();
+        let config = Config {
+            path: format!(r"{windows}\System32\cmd.exe"),
+            ..Config::default()
+        };
+        for why in [
+            query(&config, Query::Ports),
+            exec(&config, &[]).map(|_| String::new()),
+        ] {
+            assert!(why.unwrap_err().contains("lychnos.json"));
+        }
     }
 
     #[test]

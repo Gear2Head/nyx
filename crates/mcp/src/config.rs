@@ -127,7 +127,7 @@ pub fn check(slots: &[Slot]) -> Vec<Result<&Entry, String>> {
 
 impl Entry {
     /// Whether every field is usable; the file itself is looked for only at the start.
-    pub(crate) fn check(&self) -> Result<(), String> {
+    pub fn check(&self) -> Result<(), String> {
         let id_ok = (1..=MAX_ID).contains(&self.id.len())
             && self
                 .id
