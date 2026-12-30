@@ -9,6 +9,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use nyx_bridge::cost;
 use nyx_light::ui::{AppWindow, LimitCard, LimitRow, Usage, UsageBar, UsageCard, UsageShare};
 use nyx_mate::Look;
 use nyx_usage::{Deed, Feature, Period, Stats, TYPED, Totals, date};
@@ -18,7 +19,11 @@ use windows::Win32::{
     UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
 };
 
-use crate::{command::Action, island};
+use crate::{
+    command::Action,
+    island,
+    spent::{self, Spent},
+};
 
 /// How often a minute of use is counted and the counts are written.
 const MINUTE: Duration = Duration::from_secs(60);
@@ -446,10 +451,59 @@ fn show_limits(window: &AppWindow) {
     page.set_connect(crate::agents::link() == nyx_bridge::setup::Link::Off);
 }
 
+/// Fills in what Claude Code spent.
+fn show_spent(window: &AppWindow) {
+    let (rows, note, speed) = spent_rows(&spent::known());
+    let page = window.global::<Usage>();
+    page.set_spent(model_of(rows));
+    page.set_spent_note(note.into());
+    page.set_spent_speed(speed.into());
+}
+
+/// The rows of what was spent, the note under them, and the speed.
+fn spent_rows(known: &Spent) -> (Vec<LimitRow>, String, String) {
+    let (totals, short) = match known {
+        Spent::Unread => return (Vec::new(), "Kayıtlar okunuyor…".into(), String::new()),
+        Spent::Missing => {
+            let note = "Bu bilgisayarda Claude Code kaydı bulunamadı.";
+            return (Vec::new(), note.into(), String::new());
+        }
+        Spent::Known(totals, short) => (totals, *short),
+    };
+    let row = |name: &str, sum: &cost::Sum, share: f32| LimitRow {
+        name: name.into(),
+        left: cost::price_words(sum).into(),
+        detail: format!("{} token", cost::tokens(sum.tokens)).into(),
+        share,
+    };
+    let mut rows = vec![
+        row("Bugün", &totals.today, -1.0),
+        row("Son 7 gün", &totals.week, -1.0),
+    ];
+    rows.extend(totals.models.iter().take(FEATURES).map(|(name, sum)| {
+        let share = sum.tokens as f64 / totals.week.tokens.max(1) as f64;
+        row(name, sum, share as f32)
+    }));
+    let mut note = format!(
+        "Claude Code'un bu bilgisayardaki kayıtlarından sayılır; önbellek de içindedir (B bin, M \
+         milyon). Tutar, {} tarihli API fiyatlarının karşılığıdır, abonelikte ödediğin değildir.",
+        cost::PRICED_ON
+    );
+    if short {
+        note += " Kayıtlar çok büyük olduğu için bir kısmı sayılmadı.";
+    }
+    let speed = totals.speed;
+    let speed = speed.map_or_else(String::new, |s| {
+        format!("Son yanıtlar: saniyede {s:.0} token")
+    });
+    (rows, note, speed)
+}
+
 /// The quota changed; the page shows it if the window is open.
 pub fn limits_changed() {
     if let Some(window) = crate::shell::window() {
         show_limits(&window);
+        show_spent(&window);
     }
 }
 
@@ -460,7 +514,9 @@ pub fn show(window: &AppWindow, note: &str) {
         true
     });
     let (page, stats, day) = (window.global::<Usage>(), stats(), today());
+    spent::look();
     show_limits(window);
+    show_spent(window);
     let level = nyx_usage::level(stats.xp());
     let (streak, longest) = stats.streaks(day);
     let broken = BROKEN.with_borrow(Option::is_some);
@@ -543,7 +599,10 @@ pub fn bind(window: &AppWindow) {
             show(&window, note);
         }
     };
-    page.on_look_limits(limits_changed);
+    page.on_look_limits(|| {
+        spent::look();
+        limits_changed();
+    });
     page.on_ask_limits(crate::agents::ask_quota);
     page.on_open_agents(crate::agents::show);
     let again = redraw.clone();
@@ -693,6 +752,32 @@ mod tests {
         assert_eq!(super::week(&stats, today + 30), "");
         let top = programs(&[("Chrome".into(), 5400), ("Kod".into(), 1800)]);
         assert_eq!((top[0].percent, top[0].told.as_str()), (75, "1 sa 30 dk"));
+    }
+
+    #[test]
+    fn what_was_spent_is_told_by_model_and_never_guessed() {
+        let sum = |tokens, cost, unpriced| cost::Sum {
+            tokens,
+            cost,
+            unpriced,
+        };
+        let totals = cost::Totals {
+            today: sum(1000, 0.5, 0),
+            week: sum(4000, 2.0, 1000),
+            models: vec![
+                ("opus-5-6".into(), sum(3000, 2.0, 0)),
+                ("yeni".into(), sum(1000, 0.0, 1000)),
+            ],
+            speed: Some(41.6),
+        };
+        let (rows, note, speed) = spent_rows(&Spent::Known(totals, false));
+        let left: Vec<&str> = rows.iter().map(|r| r.left.as_str()).collect();
+        assert_eq!(left[0], "0,50 $");
+        assert_eq!(left[3], "fiyatı bilinmiyor");
+        assert_eq!((rows[0].share, rows[2].share), (-1.0, 0.75));
+        assert!(note.contains(cost::PRICED_ON), "{note}");
+        assert_eq!(speed, "Son yanıtlar: saniyede 42 token");
+        assert!(spent_rows(&Spent::Unread).0.is_empty());
     }
 
     #[test]

@@ -2393,8 +2393,24 @@ pub fn agent_news(project: &str, failed: bool) {
     });
 }
 
+/// Tells for a moment that the quota window `name` is `percent` full.
+pub fn quota_news(name: &str, percent: u8) {
+    with_live(|live| {
+        let seen =
+            !matches!(view(live), IslandState::Panel | IslandState::Sheet) && !front::covered();
+        if seen {
+            live.window.global::<Island>().set_hud_name(name.into());
+            show_hud(live, QUOTA, i32::from(percent), false);
+            sound(Chime::Ask);
+        }
+    });
+}
+
+/// The HUD's kind for a quota that fills up.
+const QUOTA: i32 = 8;
+
 /// `kind` 0 is the volume, 1 the light's brightness, 2 a device's battery, 3 an agent's turn that
-/// ended and 4 one that failed.
+/// ended, 4 one that failed and [`QUOTA`] a quota.
 fn show_hud(live: &Live, kind: i32, percent: i32, muted: bool) {
     let quiet = live.hover.get().state() == IslandState::Panel || front::covered();
     let mut rest = live.rest.get();

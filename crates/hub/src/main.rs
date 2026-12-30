@@ -64,6 +64,7 @@ mod shell;
 mod site;
 mod sitewatch;
 mod speech;
+mod spent;
 mod spotify;
 mod system;
 mod talk;

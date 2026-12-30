@@ -6,6 +6,7 @@
 
 pub mod agent;
 pub mod cards;
+pub mod cost;
 pub mod hook;
 pub mod limits;
 pub mod pages;

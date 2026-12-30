@@ -30,7 +30,7 @@ thread_local! {
 }
 
 /// Shows the window, on the UI thread. `ask` has the CLIs asked for the quota, at once when told
-/// so, and then calls [`changed`].
+/// so, and what was spent read, and then calls [`changed`].
 pub fn show(sessions: &Arc<Mutex<Sessions>>, ask: fn(bool)) -> Result<(), slint::PlatformError> {
     if let Some(window) = WINDOW.with_borrow(|w| w.as_ref().map(|w| w.clone_strong())) {
         ask(false);
@@ -165,6 +165,7 @@ fn show_limits(window: &AgentsWindow, sessions: &Arc<Mutex<Sessions>>) {
     let cards = {
         let mut s = sessions.lock().unwrap_or_else(PoisonError::into_inner);
         s.drop_over(now);
+        window.set_spent(s.spent.as_str().into());
         limits::cards(&s, link, now)
     };
     let limits: Vec<Provider> = cards

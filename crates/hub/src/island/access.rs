@@ -106,6 +106,8 @@ impl Parts {
                     format!("{} bitti", state.hud_name)
                 } else if state.hud_kind == 4 {
                     format!("{} hata verdi", state.hud_name)
+                } else if state.hud_kind == 8 {
+                    format!("{}: %{} doldu", state.hud_name, state.hud_level)
                 } else if state.hud_kind == 0 && state.hud_muted {
                     format!("{what} kapalı")
                 } else {
@@ -403,6 +405,13 @@ mod tests {
             ..muted
         };
         assert_eq!(text(light), "Parlaklık %40");
+        let quota = State {
+            hud_kind: 8,
+            hud_name: "Claude · 5 saat",
+            hud_level: 80,
+            ..muted
+        };
+        assert_eq!(text(quota), "Claude · 5 saat: %80 doldu");
         for (hud_kind, says) in [(3, "nyx bitti"), (4, "nyx hata verdi")] {
             let hud_name = "nyx";
             assert_eq!(

@@ -3,13 +3,13 @@
 
 use serde_json::Value;
 
-use crate::limits::{self, Asked, Limit};
+use crate::limits::{self, Asked, Limit, Warned};
 
 const MAX_SESSIONS: usize = 12;
 const MAX_RESET_EPOCH: u64 = 10_000_000_000;
 const MAX_INPUT_PERCENT: f64 = 200.0;
 /// Two reset times this close, in seconds, are one: the sources round them each in its way.
-const SAME_RESET: u64 = 60;
+pub(crate) const SAME_RESET: u64 = 60;
 
 /// A turn shorter than this, in seconds, ends without news: the user is still looking at it.
 const LONG_TURN: u64 = 20;
@@ -279,6 +279,9 @@ pub struct Sessions {
     pub asked: [Asked; 2],
     /// The newest turn that ended, until it is told.
     pub news: Option<News>,
+    pub(crate) warned: Vec<Warned>,
+    /// What the transcripts tell was spent, in a line; empty until they were read.
+    pub spent: String,
 }
 
 impl Sessions {

@@ -27,6 +27,8 @@ export component AgentsWindow inherits Window {
     preferred-width: 420px;
     preferred-height: 560px;
     in property <[Provider]> limits;
+    // What Claude Code spent, in a line; may be empty.
+    in property <string> spent;
     in property <string> note;
     in property <bool> connected;
     in property <[Card]> cards;
@@ -62,6 +64,8 @@ export component AgentsWindow inherits Window {
                 wrap: word-wrap;
             }
         }
+        if root.spent != "": Text { text: @tr("Claude Code harcaması"); font-weight: 700; }
+        if root.spent != "": Text { text: root.spent; wrap: word-wrap; }
         if root.diff != "": Text {
             text: @tr("{} dosyasında şunlar değişecek (önce yedeği alınır):", root.file);
             wrap: word-wrap;
