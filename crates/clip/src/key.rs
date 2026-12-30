@@ -392,7 +392,8 @@ fn named(text: &str, at: usize) -> bool {
     value.chars().count() >= LEAST_VALUE
         && strong
         && !(code || colour || path || words)
-        && !stands_in(bare)
+        // A mark inside quotes is part of the value.
+        && !stands_in(if quoted.is_some() { value } else { bare })
 }
 
 /// The value of an "Authorization" header: the way it signs in, then the key.
@@ -657,6 +658,8 @@ mod tests {
             "API_KEY=abyourcd1234",
             "API_KEY=qtodox99887766",
             "DB_PASSWORD=<9aB>sonrasi1",
+            "DB_PASSWORD=\"password;\"",
+            "DB_PASSWORD='password,'",
         ] {
             assert!(holds_key(text), "{text}");
         }
@@ -681,6 +684,8 @@ mod tests {
             "API_KEY={{API_KEY}}",
             "API_KEY=<paste here>",
             "API_KEY=[REDACTED]",
+            "DB_PASSWORD=password;",
+            "DB_PASSWORD=\"password\";",
             "API_KEY=$(cat /run/x)",
             "password={password}",
             "API_KEY=todo-later-1",
