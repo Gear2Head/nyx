@@ -111,6 +111,8 @@ pub fn https(
 /// another scheme or port, a user name or password, `localhost`, one-word names, every IP
 /// address however it is spelled, and a name that led to an address that is not public. A
 /// redirect is not followed.
+/// 198.18.0.0/15, meant for benchmarks, is let through: a VPN or proxy that catches every
+/// connection gives each name an address there, so refusing it would leave its users no site.
 /// shortcut: the address is checked once the answer is there, so the request itself (a GET with
 /// no token) still reaches it, and behind a proxy the proxy's own lookup is trusted.
 pub fn get(url: &str, max_body: usize) -> Result<Response, String> {
@@ -231,6 +233,7 @@ fn public(addr: IpAddr) -> bool {
                 || a.is_multicast()
                 || a.is_broadcast()
                 || first == 0
+                // 198.18.0.0/15 is not here on purpose, see [`get`].
                 // Carrier NAT, which private overlay networks use too.
                 || first == 100 && (64..128).contains(&second))
         }
@@ -586,6 +589,8 @@ mod tests {
         for (remote, refused) in [
             ("93.184.216.34:443", false),
             ("[2606:2800:220:1::]:443", false),
+            // What a VPN that catches every connection gives a name.
+            ("198.18.0.1:443", false),
             ("127.0.0.1:443", true),
             ("10.0.0.1:443", true),
             ("192.168.1.1:443", true),
