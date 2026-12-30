@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HANDLE, HWND, POINT, RECT};
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, GetUserObjectInformationW,
@@ -314,6 +315,13 @@ pub fn foreground_root() -> Option<Win> {
 /// Whether `w` still exists as the same process's window.
 pub fn is_live(w: Win) -> bool {
     win(w.hwnd) == Some(w)
+}
+
+/// Whether `w` is mostly on the primary monitor, the only one a screenshot shows.
+pub fn on_primary(w: Win) -> bool {
+    // SAFETY: a stale handle only gives no monitor.
+    let at = unsafe { MonitorFromWindow(w.hwnd, MONITOR_DEFAULTTONULL) };
+    at == lantern_game::foreground::primary_monitor()
 }
 
 /// The middle of what `w` shows on the primary monitor, unless another window is there.

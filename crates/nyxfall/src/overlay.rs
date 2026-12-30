@@ -346,9 +346,11 @@ fn pump() {
                             }
                         }
                     }
-                    WATCHING.store(true, Ordering::SeqCst);
-                    paint(msg.hwnd);
-                    let _ = ShowWindow(msg.hwnd, SW_SHOWNOACTIVATE);
+                    if hooks.is_some() {
+                        WATCHING.store(true, Ordering::SeqCst);
+                        paint(msg.hwnd);
+                        let _ = ShowWindow(msg.hwnd, SW_SHOWNOACTIVATE);
+                    }
                 }
                 HIDE => {
                     WATCHING.store(false, Ordering::SeqCst);
@@ -416,7 +418,8 @@ fn stop_now() {
     let hwnd = HWND(WINDOW.load(Ordering::SeqCst) as _);
     // SAFETY: called on the overlay thread from its hooks.
     let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
-    set_mark(None);
+    // No lock here: Windows drops a hook that waits. A stopped run draws no mark.
+    post(HWND(MARK_WINDOW.load(Ordering::SeqCst) as _), REMARK);
 }
 
 unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -773,6 +776,20 @@ mod tests {
                 assert_eq!(rule(event, false, false, asking), Ignore, "not watched");
             }
         }
+    }
+
+    #[test]
+    fn a_stop_from_the_hook_waits_for_no_lock() {
+        let held = MARK.lock().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            stop_now();
+            let _ = tx.send(());
+        });
+        let returned = rx.recv_timeout(std::time::Duration::from_secs(5));
+        drop(held);
+        STOP.store(false, Ordering::SeqCst);
+        assert!(returned.is_ok());
     }
 
     #[test]
