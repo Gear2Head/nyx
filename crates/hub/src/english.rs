@@ -1,9 +1,10 @@
 //! English sentences, while English is the chosen language: each is turned into the Turkish one the
 //! rules know (`nyx-english`) before anything looks at it, so all that is checked for Turkish is
 //! checked for it as well. One that is no sentence of those is only ever talk: no rule sees it, no
-//! model may make a command of it, and no cloud gets it, as nothing here can judge yet whether it
-//! says something private.
+//! model may make a command of it, and a cloud gets it only when it surely just asks something about
+//! the world.
 
+use std::borrow::Cow;
 use std::{cell::RefCell, collections::VecDeque};
 
 use nyx_english::HELD;
@@ -27,6 +28,10 @@ struct State {
     read: VecDeque<Read>,
     /// The latest one nothing knew, with and without her name before it.
     unread: [String; 2],
+    /// A line of hers that is not to be put into English.
+    as_is: String,
+    /// The latest lines that were, whatever name or file stands in them.
+    made: VecDeque<String>,
     /// What [`HELD`] stands for in the latest sentence that has it.
     held: String,
 }
@@ -139,11 +144,13 @@ pub fn unread(text: &str) -> bool {
     on() && !text.is_empty() && STATE.with_borrow(|s| s.unread.iter().any(|said| said == text))
 }
 
-/// Whether nothing here can tell if `text` is private: English is chosen, and it is no sentence of
-/// the rules, or one with words of the user's in it.
+/// Whether nothing here can tell that `text` is not private: English is chosen, and it is no
+/// sentence of the rules, or one with words of the user's in it, and not surely a question about the
+/// world.
 pub fn unjudged(text: &str) -> bool {
     let text = text.trim();
-    on() && !STATE.with_borrow(|s| s.read.iter().any(|r| !r.free && r.turkish == text))
+    on() && !nyx_english::public(text)
+        && !STATE.with_borrow(|s| s.read.iter().any(|r| !r.free && r.turkish == text))
 }
 
 /// `text` as it was said, for what is shown, logged and remembered.
@@ -155,6 +162,54 @@ pub fn original(text: &str) -> String {
     on().then(|| STATE.with_borrow(known))
         .flatten()
         .unwrap_or_else(|| text.to_owned())
+}
+
+/// `line`, shown next, is no reply of hers but a translation, a file's text or Kübra's: it stays as
+/// it is.
+pub fn as_is(line: &str) {
+    STATE.with_borrow_mut(|s| line.clone_into(&mut s.as_is));
+}
+
+/// Whether `line` is the one [`as_is`] was told of.
+pub fn stays(line: &str) -> bool {
+    STATE.with_borrow(|s| !line.is_empty() && s.as_is == line)
+}
+
+/// `line` is shown: another one than [`as_is`] was told of ends that.
+pub fn shown(line: &str) {
+    STATE.with_borrow_mut(|s| {
+        if s.as_is != line {
+            s.as_is.clear();
+        }
+    });
+}
+
+/// `line`, a reply of hers, in the chosen language. One the English side does not know stays
+/// Turkish, whole.
+pub fn reply(line: &str) -> Cow<'_, str> {
+    let known = on() && !stays(line);
+    match known.then(|| nyx_english::reply(line)).flatten() {
+        Some(english) => {
+            STATE.with_borrow_mut(|s| {
+                if !s.made.contains(&english) {
+                    s.made.push_front(english.clone());
+                    s.made.truncate(MAX_READ);
+                }
+            });
+            english.into()
+        }
+        None => line.into(),
+    }
+}
+
+/// The language `line` is to be read out in.
+pub fn spoken(line: &str) -> Language {
+    let made = || STATE.with_borrow(|s| s.made.iter().any(|made| made == line));
+    if on() && (made() || nyx_english::spoken(line)) {
+        Language::English
+    } else {
+        Language::Turkish
+    }
 }
 
 /// Whether nothing more has to be waited for after `text`; on the engine's thread.

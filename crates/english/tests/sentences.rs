@@ -182,3 +182,24 @@ fn the_calculator_knows_its_sentences() {
     }
     assert!(asked >= 25, "{asked}");
 }
+
+#[test]
+fn nothing_private_is_ever_taken_for_a_question_about_the_world() {
+    let lines = |text: &'static str| {
+        text.lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .collect::<Vec<_>>()
+    };
+    let private = lines(include_str!("../testdata/private.en.txt"));
+    let world = lines(include_str!("../testdata/public.en.txt"));
+    let leaks: Vec<_> = private.iter().filter(|t| nyx_english::public(t)).collect();
+    assert!(leaks.is_empty(), "{leaks:#?}");
+    let kept: Vec<_> = world.iter().filter(|t| !nyx_english::public(t)).collect();
+    println!(
+        "{} of {} questions about the world may go; kept: {kept:#?}",
+        world.len() - kept.len(),
+        world.len()
+    );
+    // One that is kept costs an answer, not a secret.
+    assert!(kept.len() * 10 <= world.len(), "{kept:#?}");
+}
