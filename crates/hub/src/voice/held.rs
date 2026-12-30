@@ -1,6 +1,6 @@
 //! Ctrl+Win held: what is said until it is let go is pasted where the cursor is. Only the user's
 //! own keys begin it, which the hook in `nyx_voice` tells from what a program injects. The words go
-//! to [`crate::dictation`] alone: they run nothing and are neither shown, logged nor kept.
+//! to [`crate::dictation`] alone: they run nothing and are neither shown nor logged.
 
 use std::cell::Cell;
 
@@ -14,11 +14,14 @@ const APPROVE_FIRST: &str = "Önce ekrandaki onayı yanıtla.";
 const SCREEN_BUSY: &str = "Ekranda bir iş sürüyor; bitince yeniden dene.";
 const KUBRA: &str = "Kübra'nın adı geçen bir yazıyı yazmam.";
 const CUT: &str = "Yalnız ilk 30 saniyeyi yazdım; daha uzununu parça parça söyle.";
+const NOTHING_KEPT: &str = "Yeniden yapıştıracak bir dikte yok; son metin 10 dakika durur.";
 const TOO_LONG: &str = "Bu yazı çok uzun; bir seferde en çok 1000 karakter yazarım.";
 
 thread_local! {
     /// The ticket when the last paste began; a command begun since has a later one.
     static PASTED_AT: Cell<u64> = const { Cell::new(0) };
+    /// The words of the paste at work and how long they were spoken, in milliseconds.
+    static SPOKEN: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
 }
 
 /// A dictation by the held keys, from their press until its words came.
@@ -181,14 +184,39 @@ fn paste(held: Held, text: &str, audio_ms: u32) -> Result<(), String> {
     if hers(text).is_some() {
         return Err(KUBRA.into());
     }
-    let (text, whole) = dictation::joined("", text);
+    let (text, whole) = dictation::joined("", &dictation::corrected(text));
+    if hers(&text).is_some() {
+        return Err(KUBRA.into());
+    }
     if !whole {
         return Err(TOO_LONG.into());
     }
     let (window, pid) = held.place;
+    dictation::remember(&text);
+    SPOKEN.set((text.split_whitespace().count() as u32, audio_ms));
     let full = audio_ms >= nyx_voice::LONGEST_MS;
     PASTED_AT.set(with(|s| s.ticket));
     dictation::paste(window, pid, &text, if full { cut } else { pasted })
+}
+
+/// Pastes the last dictated text where the cursor is now.
+pub(super) fn again() {
+    let pastes = || {
+        if let Some(why) = blocked() {
+            return Err(why.to_owned());
+        }
+        let text = dictation::last().ok_or(NOTHING_KEPT)?;
+        let (window, pid) = dictation::front().ok_or(NO_WINDOW)?;
+        // A plan or an answer still on its way could change the window in front.
+        clear_the_way();
+        SPOKEN.set((0, 0));
+        PASTED_AT.set(with(|s| s.ticket));
+        dictation::paste(window, pid, &text, pasted)
+    };
+    match pastes() {
+        Ok(()) => show(NyxState::Idle, "", false),
+        Err(why) => show(NyxState::Error, &why, true),
+    }
 }
 
 /// [`pasted`] for a dictation longer than what is heard of one.
@@ -201,6 +229,10 @@ fn cut(how: Written) {
 
 /// The text standing there says enough; only what went wrong is told.
 fn pasted(how: Written) {
+    let (words, ms) = SPOKEN.take();
+    if how.chars > 0 && words > 0 {
+        crate::usage::dictation(words, ms);
+    }
     match how.why {
         Some(why) => show(NyxState::Error, &why, true),
         // Something else may have begun since, which thinks for itself.
@@ -269,6 +301,37 @@ mod tests {
             assert!(commands_log::recorded().is_empty(), "{text}");
             assert!(!shown().concat().contains(text), "{text}");
         }
+        done();
+    }
+
+    #[test]
+    fn an_english_sentence_pastes_the_last_dictation_too() {
+        reset();
+        crate::gate::held();
+        crate::language::test(nyx_lang::Language::English);
+        dictation::remember("bir iki");
+        typed("Paste my last dictation.", false).unwrap();
+        assert_eq!(crate::gate::held(), ["nyxfall"]);
+        crate::language::test(nyx_lang::Language::Turkish);
+        dictation::remember("");
+        done();
+    }
+
+    #[test]
+    fn the_last_dictation_is_pasted_again_and_only_when_there_is_one() {
+        reset();
+        crate::gate::held();
+        dictation::remember("");
+        again();
+        assert!(crate::gate::held().is_empty());
+        assert_eq!(mood(), Some(NyxState::Error));
+        holding();
+        let_go("bir iki");
+        assert_eq!(crate::gate::held(), ["nyxfall"]);
+        assert_eq!(dictation::last().as_deref(), Some("bir iki"));
+        again();
+        assert_eq!(crate::gate::held(), ["nyxfall"]);
+        dictation::remember("");
         done();
     }
 

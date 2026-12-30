@@ -7,7 +7,7 @@ use std::{
 
 use nyx_lang::Language;
 
-use crate::{island, settings::HubPrefs};
+use crate::{interface, island, settings::HubPrefs};
 
 /// Its place in [`Language::ALL`]; the threads that read and speak ask for it too.
 static CURRENT: AtomicU8 = AtomicU8::new(0);
@@ -36,14 +36,17 @@ pub fn current() -> Language {
 /// Changes to `language` at once and keeps the choice.
 pub fn set(language: Language) -> Result<(), String> {
     apply(language);
+    crate::voice::look_for_files();
     island::save(|prefs| prefs.language = language)
 }
 
-/// Uses `language` from now on, without keeping it.
-fn apply(language: Language) {
+/// Uses `language` from now on, without keeping it; the windows show it too. Only on the UI thread.
+pub fn apply(language: Language) {
     CURRENT.store(language.index() as u8, Ordering::Relaxed);
+    nyx_voice::speak(language);
     #[cfg(test)]
     OF_TEST.set(language);
+    interface::show_language(language);
 }
 
 /// Uses `language` in the test that runs.

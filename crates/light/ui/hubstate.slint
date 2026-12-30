@@ -176,6 +176,10 @@ export global Hub {
     in property <bool> can-previous;
     in property <bool> can-toggle;
     in property <bool> can-next;
+    // -1 when the player does not let it be changed; 1 shuffled.
+    in property <int> shuffle: -1;
+    // The same; 1 the list and 2 the track begins again.
+    in property <int> repeat: -1;
     // The cover's colour and how far the track is, 0 to 1; read only by the other looks.
     in property <color> accent: #3B82F6;
     in property <bool> can-seek;
@@ -188,6 +192,8 @@ export global Hub {
     callback media-previous();
     callback media-toggle();
     callback media-next();
+    callback media-shuffle();
+    callback media-repeat();
     callback seek(float);
     callback set-volume(int);
     callback set-app-volume(int, int);
@@ -217,6 +223,12 @@ export global Hub {
     // Answers whether the site was added.
     callback add-site(string, string) -> bool;
     callback remove-site(string);
+    // How a dictated word is heard and how it is to be written, and why the last change was refused.
+    in property <[SiteRow]> words;
+    in property <string> words-note;
+    // Answers whether the word was added.
+    callback add-word(string, string) -> bool;
+    callback remove-word(string);
     // The sites are opened now and then to tell when one is down.
     in property <bool> watch-sites;
     callback set-watch-sites(bool);

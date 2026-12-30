@@ -49,6 +49,9 @@ pub struct HubPrefs {
     pub mate_at: Option<MateSpot>,
     /// The user's own site names for spoken commands, such as "sitem", and their links.
     pub sites: BTreeMap<String, String>,
+    /// How a dictated word is heard, and how the user wants it written.
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub words: BTreeMap<String, String>,
     /// Spoken replies: on or off, the voice, its speed and pitch.
     pub speech: nyx_tts::Prefs,
     /// Which signed-in CLI helps with sentences Nyx cannot map; off unless the user chooses.
@@ -138,6 +141,7 @@ impl Default for HubPrefs {
             pins: Vec::new(),
             mate_at: None,
             sites: crate::site::default_aliases(),
+            words: BTreeMap::new(),
             speech: nyx_tts::Prefs::default(),
             cloud: crate::cloud::Provider::Off,
             cloud_first: false,

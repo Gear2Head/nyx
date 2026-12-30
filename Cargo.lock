@@ -3687,6 +3687,7 @@ dependencies = [
 name = "nyx-talk"
 version = "0.1.0"
 dependencies = [
+ "nyx-english",
  "nyx-intent",
  "nyx-voice",
  "serde_json",
@@ -3696,6 +3697,7 @@ dependencies = [
 name = "nyx-tts"
 version = "0.1.0"
 dependencies = [
+ "nyx-lang",
  "nyx-voice",
  "serde",
  "serde_json",
@@ -3727,6 +3729,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "libloading",
+ "nyx-lang",
  "serde_json",
  "sha2",
  "windows 0.101.0",

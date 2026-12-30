@@ -27,37 +27,37 @@ component Scene {
             font-weight: root.data.active ? 600 : 400;
         }
         if root.mode == 0: HorizontalLayout {
-            Btn { plain: true; text: "Uygula"; label: root.data.name + " sahnesini uygula"; clicked => { Light.apply-scene(root.data.id); } }
-            Btn { plain: true; text: "Adlandır"; label: root.data.name + " sahnesini yeniden adlandır"; clicked => { root.mode = 1; } }
-            Btn { plain: true; text: "Sil"; label: root.data.name + " sahnesini sil"; clicked => { root.mode = 2; } }
+            Btn { plain: true; text: @tr("Uygula"); label: @tr("{} sahnesini uygula", root.data.name); clicked => { Light.apply-scene(root.data.id); } }
+            Btn { plain: true; text: @tr("Adlandır"); label: @tr("{} sahnesini yeniden adlandır", root.data.name); clicked => { root.mode = 1; } }
+            Btn { plain: true; text: @tr("Sil"); label: @tr("{} sahnesini sil", root.data.name); clicked => { root.mode = 2; } }
         }
         if root.mode == 1: HorizontalLayout {
             spacing: 8px;
             name := Field {
                 horizontal-stretch: 1;
-                label: "Sahne adı";
+                label: @tr("Sahne adı");
                 value: root.data.name;
                 init => { self.start(); }
             }
             Btn {
-                text: "Kaydet";
+                text: @tr("Kaydet");
                 clicked => {
                     Light.rename-scene(root.data.id, name.draft);
                     root.mode = 0;
                 }
             }
-            Btn { plain: true; text: "Vazgeç"; clicked => { root.mode = 0; } }
+            Btn { plain: true; text: @tr("Vazgeç"); clicked => { root.mode = 0; } }
         }
         if root.mode == 2: Body {
             horizontal-stretch: 1;
             min-width: 40px;
-            text: root.data.name + " silinsin mi?";
+            text: @tr("{} silinsin mi?", root.data.name);
             overflow: elide;
         }
         if root.mode == 2: HorizontalLayout {
             spacing: 8px;
-            Btn { text: "Sil"; clicked => { Light.delete-scene(root.data.id); } }
-            Btn { plain: true; text: "Vazgeç"; clicked => { root.mode = 0; } }
+            Btn { text: @tr("Sil"); clicked => { Light.delete-scene(root.data.id); } }
+            Btn { plain: true; text: @tr("Vazgeç"); clicked => { root.mode = 0; } }
         }
     }
 }
@@ -78,18 +78,18 @@ export component ColorPart inherits VerticalLayout {
     HorizontalLayout {
         spacing: 8px;
         Body { text: "HEX"; }
-        Field { label: "HEX renk kodu"; field-width: 96px; value: Light.hex; accepted(t) => { Light.set-hex(t); } }
+        Field { label: @tr("HEX renk kodu"); field-width: 96px; value: Light.hex; accepted(t) => { Light.set-hex(t); } }
         Rectangle { width: 8px; }
         Body { text: "R"; }
-        Field { label: "Kırmızı, 0 ile 255 arası"; numeric: true; field-width: 56px; value: Light.red; accepted(t) => { Light.set-channel(0, t); } }
+        Field { label: @tr("Kırmızı, 0 ile 255 arası"); numeric: true; field-width: 56px; value: Light.red; accepted(t) => { Light.set-channel(0, t); } }
         Body { text: "G"; }
-        Field { label: "Yeşil, 0 ile 255 arası"; numeric: true; field-width: 56px; value: Light.green; accepted(t) => { Light.set-channel(1, t); } }
+        Field { label: @tr("Yeşil, 0 ile 255 arası"); numeric: true; field-width: 56px; value: Light.green; accepted(t) => { Light.set-channel(1, t); } }
         Body { text: "B"; }
-        Field { label: "Mavi, 0 ile 255 arası"; numeric: true; field-width: 56px; value: Light.blue; accepted(t) => { Light.set-channel(2, t); } }
+        Field { label: @tr("Mavi, 0 ile 255 arası"); numeric: true; field-width: 56px; value: Light.blue; accepted(t) => { Light.set-channel(2, t); } }
         Rectangle { horizontal-stretch: 1; }
     }
     Slider {
-        label: "Beyaz tonu";
+        label: @tr("Beyaz tonu");
         value: Light.kelvin;
         minimum: 1800;
         maximum: 6500;
@@ -106,7 +106,7 @@ export component ScenePart inherits VerticalLayout {
     spacing: 12px;
 
     Section {
-        title: "Sahneler";
+        title: @tr("Sahneler");
         Rectangle {
             private property <int> columns: root.wide ? 2 : 1;
             private property <length> cell: (root.inner - (self.columns - 1) * 32px) / self.columns;
@@ -120,9 +120,9 @@ export component ScenePart inherits VerticalLayout {
         }
         HorizontalLayout {
             spacing: 8px;
-            scene-name := Field { label: "Yeni sahnenin adı"; field-width: 240px; placeholder: "Yeni sahnenin adı"; }
+            scene-name := Field { label: @tr("Yeni sahnenin adı"); field-width: 240px; placeholder: @tr("Yeni sahnenin adı"); }
             Btn {
-                text: "Şu anki ışığı kaydet";
+                text: @tr("Şu anki ışığı kaydet");
                 enabled: scene-name.draft != "";
                 clicked => {
                     Light.save-scene(scene-name.draft);
@@ -133,8 +133,8 @@ export component ScenePart inherits VerticalLayout {
         }
         HorizontalLayout {
             spacing: 8px;
-            Btn { plain: true; text: "Dışa aktar"; label: "Tüm sahneleri bir dosyaya aktar"; clicked => { Light.export-scenes(); } }
-            Btn { plain: true; text: "İçe aktar"; label: "Sahneleri bir dosyadan içe aktar"; clicked => { Light.import-scenes(); } }
+            Btn { plain: true; text: @tr("Dışa aktar"); label: @tr("Tüm sahneleri bir dosyaya aktar"); clicked => { Light.export-scenes(); } }
+            Btn { plain: true; text: @tr("İçe aktar"); label: @tr("Sahneleri bir dosyadan içe aktar"); clicked => { Light.import-scenes(); } }
             Rectangle { horizontal-stretch: 1; }
         }
     }
@@ -146,12 +146,12 @@ export component StylePart inherits VerticalLayout {
     spacing: 12px;
 
     Section {
-        title: "Animasyonlar";
-        Note { text: "Renkleri bu bilgisayar gönderir. Uygulamadan çıkınca animasyon durur."; }
+        title: @tr("Animasyonlar");
+        Note { text: @tr("Renkleri bu bilgisayar gönderir. Uygulamadan çıkınca animasyon durur."); }
         HorizontalLayout {
             Choice {
-                label: "Animasyon türü";
-                options: ["Döngü", "Nefes", "Mum", "Ateş", "Okyanus", "Fırtına", "4-7-8 nefes", "Gökkuşağı", "Nabız", "Çakar", "Kutup ışığı", "Plazma", "Pırıltı"];
+                label: @tr("Animasyon türü");
+                options: [@tr("Döngü"), @tr("Nefes"), @tr("Mum"), @tr("Ateş"), @tr("Okyanus"), @tr("Fırtına"), @tr("4-7-8 nefes"), @tr("Gökkuşağı"), @tr("Nabız"), @tr("Çakar"), @tr("Kutup ışığı"), @tr("Plazma"), @tr("Pırıltı")];
                 index: Light.style;
                 selected(i) => { Light.set-style(i); }
             }
@@ -167,16 +167,16 @@ export component StylePart inherits VerticalLayout {
         HorizontalLayout {
             spacing: 24px;
             if Light.uses-period: Slider {
-                label: "Tur süresi";
+                label: @tr("Tur süresi");
                 value: Light.period;
                 minimum: 2;
                 maximum: 120;
-                suffix: " sn";
+                suffix: @tr(" sn");
                 moved(v) => { Light.set-period(v); }
             }
             Btn {
                 primary: true;
-                text: Light.style-running ? "Değişikliği uygula" : "Başlat";
+                text: Light.style-running ? @tr("Değişikliği uygula") : @tr("Başlat");
                 clicked => { Light.start-animation(); }
             }
             if !Light.uses-period: Rectangle { horizontal-stretch: 1; }
@@ -190,9 +190,9 @@ export component FirmwarePart inherits VerticalLayout {
     spacing: 12px;
 
     Section {
-        title: "Kumandanın kendi efektleri";
+        title: @tr("Kumandanın kendi efektleri");
         Slider {
-            label: "Hız";
+            label: @tr("Hız");
             value: Light.effect-speed;
             prefix: "%";
             moved(v) => { Light.set-speed(v); }
@@ -203,7 +203,7 @@ export component FirmwarePart inherits VerticalLayout {
             private property <length> cell: root.inner / self.columns;
             height: self.lines * 30px;
             accessible-role: radio-group;
-            accessible-label: "Kumandanın kendi efektleri";
+            accessible-label: @tr("Kumandanın kendi efektleri");
             for name[i] in Light.effects: Pick {
                 x: floor(i / parent.lines) * parent.cell - 8px;
                 y: mod(i, parent.lines) * 30px;
@@ -218,7 +218,7 @@ export component FirmwarePart inherits VerticalLayout {
 }
 
 export component LightPage inherits Page {
-    Title { text: "Işık"; }
+    Title { text: @tr("Işık"); }
     ColorPart { inner: root.inner; wide: root.wide; }
     ScenePart { inner: root.inner; wide: root.wide; }
     StylePart { inner: root.inner; wide: root.wide; }

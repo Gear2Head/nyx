@@ -106,7 +106,7 @@ component Row inherits VerticalLayout {
                 color: Theme.text;
                 font-size: Theme.body-size;
                 accessible-role: text;
-                accessible-label: "Yazdığın: " + self.text;
+                accessible-label: @tr("Yazdığın: {}", self.text);
             }
         }
     }
@@ -151,14 +151,14 @@ component Row inherits VerticalLayout {
             vertical-alignment: center;
             wrap: no-wrap;
             overflow: elide;
-            text: root.line.label == "" ? "kod" : root.line.label;
+            text: root.line.label == "" ? @tr("kod") : root.line.label;
         }
         Chip {
             x: parent.width - self.width - 4px;
             y: 3px;
             height: 28px;
-            text: "Kopyala";
-            label: "Kodu kopyala";
+            text: @tr("Kopyala");
+            label: @tr("Kodu kopyala");
             clicked => { root.copy(); }
         }
         // A long line is reached sideways, not broken.
@@ -188,8 +188,8 @@ component Row inherits VerticalLayout {
             x: -8px;
             y: 0;
             height: 28px;
-            text: "Kopyala";
-            label: "Yanıtı kopyala";
+            text: @tr("Kopyala");
+            label: @tr("Yanıtı kopyala");
             clicked => { root.copy(); }
         }
         Note {
@@ -263,15 +263,15 @@ export component ChatPane inherits Rectangle {
                 y: 6px;
                 commands: root.picking ? "M6 12 L10 8 L14 12" : "M6 8.5 L10 12.5 L14 8.5";
             }
-            label: "Yanıtlayan: " + root.title;
+            label: @tr("Yanıtlayan: {}", root.title);
             accessible-expandable: true;
             accessible-expanded: root.picking;
             clicked => { root.pick(!root.picking); }
         }
         Rectangle { horizontal-stretch: 1; }
         if !root.picking && root.lines.length > 0: Chip {
-            text: "Yeni sohbet";
-            label: "Yeni sohbet";
+            text: @tr("Yeni sohbet");
+            label: @tr("Yeni sohbet");
             clicked => { root.fresh(); }
         }
     }
@@ -289,7 +289,7 @@ export component ChatPane inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
         font-size: 13px;
-        text: "Bir şey sor. Burada yazdıkların komut olarak çalışmaz; sohbet kaydedilmez, Nyx kapanınca silinir.";
+        text: @tr("Bir şey sor. Burada yazdıkların komut olarak çalışmaz; sohbet kaydedilmez, Nyx kapanınca silinir.");
         accessible-role: text;
         accessible-label: self.text;
     }
@@ -352,15 +352,15 @@ export component ChatPane inherits Rectangle {
             spacing: 8px;
             where := Entry {
                 horizontal-stretch: 1;
-                label: "Sunucunun adresi";
-                hint: "Adres, ör. http://127.0.0.1:8080/v1";
+                label: @tr("Sunucunun adresi");
+                hint: @tr("Adres, ör. http://127.0.0.1:8080/v1");
                 text: root.address;
                 accepted(text) => { root.set-address(text); }
             }
             Chip {
                 outlined: true;
-                text: "Kullan";
-                label: "Adresi kullan";
+                text: @tr("Kullan");
+                label: @tr("Adresi kullan");
                 clicked => { root.set-address(where.text); }
             }
         }
@@ -370,8 +370,8 @@ export component ChatPane inherits Rectangle {
             key := Entry {
                 horizontal-stretch: 1;
                 hidden: true;
-                label: "API anahtarı";
-                hint: root.has-key ? "Anahtar kayıtlı; değiştirmek için yenisini yapıştır" : "API anahtarını yapıştır";
+                label: @tr("API anahtarı");
+                hint: root.has-key ? @tr("Anahtar kayıtlı; değiştirmek için yenisini yapıştır") : @tr("API anahtarını yapıştır");
                 accepted(text) => {
                     self.text = "";
                     if (text != "") { root.set-key(text); }
@@ -379,20 +379,20 @@ export component ChatPane inherits Rectangle {
             }
             Chip {
                 outlined: true;
-                text: "Kaydet";
-                label: "Anahtarı kaydet";
+                text: @tr("Kaydet");
+                label: @tr("Anahtarı kaydet");
                 clicked => { key.accepted(key.text); }
             }
             if root.has-key: Chip {
                 outlined: true;
-                text: "Sil";
-                label: "Kayıtlı anahtarı sil";
+                text: @tr("Sil");
+                label: @tr("Kayıtlı anahtarı sil");
                 clicked => { root.set-key(""); }
             }
         }
         if root.many: Entry {
-            label: "Model ara ya da adını yaz";
-            hint: "Model ara; listede yoksa adını yazıp Enter'a bas";
+            label: @tr("Model ara ya da adını yaz");
+            hint: @tr("Model ara; listede yoksa adını yazıp Enter'a bas");
             edited(text) => { root.filter(text); }
             accepted(text) => { if (text != "") { root.set-model(text); } }
         }

@@ -93,6 +93,13 @@ pub fn show(sessions: &Arc<Mutex<Sessions>>, ask: fn(bool)) -> Result<(), slint:
             show_limits(&window, &shared_older);
         }
     });
+    let weak_begin = weak.clone();
+    window.on_begin(move |folder| {
+        let begun = cards::begin(Path::new(folder.as_str()));
+        if let Some(window) = weak_begin.upgrade() {
+            window.set_note(begun.err().unwrap_or_default().into());
+        }
+    });
     let names = std::iter::once(CLAUDE).chain(AGENTS.iter().map(|a| a.name));
     let names: Vec<SharedString> = names.map(Into::into).collect();
     window.set_agents(ModelRc::new(VecModel::from(names)));
@@ -198,7 +205,7 @@ fn refresh(window: &AgentsWindow, sessions: &Arc<Mutex<Sessions>>) {
         window,
         titles
             .iter()
-            .map(|t| (t.0.clone(), String::new(), String::new())),
+            .map(|t| (t.0.clone(), String::new(), String::new(), t.1.clone())),
     );
     let weak = window.as_weak();
     // Without the thread the cards keep their titles.
@@ -210,12 +217,16 @@ fn refresh(window: &AgentsWindow, sessions: &Arc<Mutex<Sessions>>) {
         });
 }
 
-fn set_cards(window: &AgentsWindow, cards: impl Iterator<Item = (String, String, String)>) {
+/// A card's title, Git state, ports and folder.
+type CardText = (String, String, String, PathBuf);
+
+fn set_cards(window: &AgentsWindow, cards: impl Iterator<Item = CardText>) {
     let cards: Vec<Card> = cards
-        .map(|(title, git, ports)| Card {
+        .map(|(title, git, ports, folder)| Card {
             title: title.into(),
             git: SharedString::from(git),
             ports: ports.into(),
+            folder: folder.to_string_lossy().as_ref().into(),
         })
         .collect();
     window.set_cards(ModelRc::new(VecModel::from(cards)));
@@ -228,7 +239,7 @@ fn within(path: &Path, dir: &Path) -> bool {
     path.starts_with(dir) || cfg!(windows) && plain(path).starts_with(plain(dir))
 }
 
-fn look(titles: Vec<(String, PathBuf)>) -> Vec<(String, String, String)> {
+fn look(titles: Vec<(String, PathBuf)>) -> Vec<CardText> {
     let listening = cards::listening();
     let pids: Vec<Pid> = listening.iter().map(|p| Pid::from_u32(p.1)).collect();
     // Without it the cards show no ports.
@@ -256,7 +267,7 @@ fn look(titles: Vec<(String, PathBuf)>) -> Vec<(String, String, String)> {
             } else {
                 format!("Portlar: {}", ports.join(", "))
             };
-            (title, cards::git(&dir).unwrap_or_default(), ports)
+            (title, cards::git(&dir).unwrap_or_default(), ports, dir)
         })
         .collect()
 }

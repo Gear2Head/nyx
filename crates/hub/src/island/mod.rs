@@ -65,13 +65,14 @@ use hover::{DWELL, DWELL_OVER_TABS, Do, Hover, Input, IslandState};
 use layered::{Event, Layered};
 use mascot::{Gaze, Poke, Pokes};
 pub use media::Button;
-use media::{Media, Player, Update};
+use media::{Media, Player, Repeat, Update};
 use meter::Meter;
 use mixer::App;
 use rest::Rest;
 use spring::{
-    ACTIVITY, COMPACT, GREETING, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL,
-    PANEL_TALL, PEEK, SHEET, SHEET_TALL, Shape, VOICE,
+    ACTIVITY, AWAY, COMPACT, GREETING, HUD, IN_GREETING, IN_PANEL, IN_VOICE, MUSIC, MUSIC_LEAN,
+    Moon, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, Place, SHEET, SHEET_TALL, Shape,
+    VOICE,
 };
 use system::Sampler;
 use typing::Typing;
@@ -86,6 +87,10 @@ type AppRow = (bool, SharedString, i32);
 /// The invisible strip under the notch that catches the pointer, in DIP.
 const STRIP: (f32, f32) = (240.0, 10.0);
 const STRIP_POLL: Duration = Duration::from_millis(25);
+/// While the pointer is further than this from the strip's middle, or under it, in DIP, it cannot
+/// be there within one look, so the looks come less often.
+const STRIP_NEAR: (f32, f32) = (420.0, 240.0);
+const STRIP_FAR_POLL: Duration = Duration::from_millis(100);
 /// How far outside the panel the pointer may wander before it closes, in DIP.
 const MARGIN: f32 = 12.0;
 /// Room for the drop shadow beside and under the box, in DIP.
@@ -94,6 +99,8 @@ const SHADOW: (f32, f32) = (20.0, 26.0);
 const CONTENT_OUT: Duration = Duration::from_millis(100);
 /// The new content fades in this long once the box is 60 % wide.
 const CONTENT_IN: Duration = Duration::from_millis(180);
+/// After this many seconds the last part of the new content is in too, see `Island.part`.
+const PARTS_IN: f32 = 0.36;
 /// How often Nyx's voice is looked at, and what needs no smoother pace.
 const PULSE: Duration = Duration::from_millis(62);
 /// `Island.tick` counts this many a second, in fractions, while the mascot or the bars show.
@@ -136,12 +143,20 @@ struct Fade {
 }
 
 /// How the content of a new view comes: the old one fades out, the new one waits for the box to
-/// grow and fades in.
+/// grow and fades in. `from` is the opacity each fade began with, so one that is cut short goes on
+/// from what shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Reveal {
-    Out { start: Instant, next: i32 },
+    Out {
+        start: Instant,
+        next: i32,
+        from: f32,
+    },
     Wait,
-    In { start: Instant },
+    In {
+        start: Instant,
+        from: f32,
+    },
 }
 
 impl Reveal {
@@ -152,10 +167,10 @@ impl Reveal {
             (now.saturating_duration_since(start).as_secs_f32() / time.as_secs_f32()).min(1.0)
         };
         match self {
-            Self::Out { start, next } => {
+            Self::Out { start, next, from } => {
                 let t = share(start, CONTENT_OUT);
                 if t < 1.0 {
-                    (Some(self), 1.0 - t * t, None)
+                    (Some(self), from * (1.0 - t * t), None)
                 } else if next == 0 {
                     // The plain notch has nothing to fade in.
                     (None, 1.0, Some(next))
@@ -163,12 +178,20 @@ impl Reveal {
                     (Some(Self::Wait), 0.0, Some(next))
                 }
             }
-            Self::Wait if wide => (Some(Self::In { start: now }), 0.0, None),
+            Self::Wait if wide => (
+                Some(Self::In {
+                    start: now,
+                    from: 0.0,
+                }),
+                0.0,
+                None,
+            ),
             Self::Wait => (Some(self), 0.0, None),
-            Self::In { start } => {
+            Self::In { start, from } => {
                 let t = share(start, CONTENT_IN);
                 if t < 1.0 {
-                    (Some(self), 1.0 - (1.0 - t).powi(3), None)
+                    let left = (1.0 - t).powi(3);
+                    (Some(self), 1.0 - (1.0 - from) * left, None)
                 } else {
                     (None, 1.0, None)
                 }
@@ -192,6 +215,7 @@ struct Live {
     hover: Cell<Hover>,
     rest: Cell<Rest>,
     motion: Cell<Motion>,
+    moon: Cell<Moon>,
     calm: bool,
     fade: Cell<Option<Fade>>,
     last_frame: Cell<Instant>,
@@ -230,6 +254,8 @@ struct Live {
     meter: RefCell<Option<Meter>>,
     level: Cell<f32>,
     reveal: Cell<Option<Reveal>>,
+    /// The same for what the band under the panel shows.
+    band_reveal: Cell<Option<Reveal>>,
     /// The voice pill's line as it is written, on the pulse.
     typing: RefCell<Typing>,
     /// The view the island is on its way to; `Island.view` lags while the old content fades.
@@ -412,6 +438,11 @@ fn sound(chime: Chime) {
     }
 }
 
+/// The focus timer's work or break is over.
+pub(crate) fn rang() {
+    sound(Chime::Bell);
+}
+
 /// Whether Nyx can say hello now: never for reduced motion, nor where it would not be seen or
 /// cover what the user looks at.
 pub fn can_greet() -> bool {
@@ -517,7 +548,10 @@ pub fn set_skin(skin: Skin) -> Result<(), String> {
     if skin != Skin::Girl {
         mate::dismiss();
     }
-    with_live(schedule);
+    with_live(|live| {
+        move_moon(live, view(live), true);
+        schedule(live);
+    });
     save(|prefs| prefs.mascot = skin)
 }
 
@@ -585,6 +619,7 @@ fn create() -> Result<(), String> {
         hover: Cell::default(),
         rest: Cell::default(),
         motion: Cell::new(Motion::at(NOTCH)),
+        moon: Cell::new(Moon::at(AWAY)),
         calm,
         fade: Cell::new(None),
         last_frame: Cell::new(Instant::now()),
@@ -612,6 +647,7 @@ fn create() -> Result<(), String> {
         meter: RefCell::new(None),
         level: Cell::new(0.0),
         reveal: Cell::new(None),
+        band_reveal: Cell::new(None),
         typing: RefCell::new(Typing::new(String::new(), Instant::now())),
         heading: Cell::new(0),
         tall: Cell::new(false),
@@ -695,6 +731,8 @@ fn bind(window: &IslandWindow) {
     island.on_previous(press(Button::Previous));
     island.on_play_pause(press(Button::Toggle));
     island.on_next(press(Button::Next));
+    island.on_shuffles(press(Button::Shuffle));
+    island.on_repeats(press(Button::Repeat));
     island.on_set_volume(|percent| {
         with_live(|live| {
             let percent = percent.clamp(0, 100);
@@ -832,6 +870,7 @@ fn toggle_sheet(live: &Live, band: Band) {
     let agents = tall && band == Band::Agents;
     island.set_agents_shown(agents);
     island.set_details(tall);
+    show_band(live, if tall { band as i32 + 1 } else { 0 });
     extras::read_models(live);
     if agents {
         extras::read_agents(live);
@@ -846,12 +885,32 @@ fn toggle_sheet(live: &Live, band: Band) {
         return;
     }
     let mut motion = live.motion.get();
-    motion.aim(shape(IslandState::Panel, tall), tall);
+    // The panel stays open, so it springs both ways.
+    motion.aim(shape(IslandState::Panel, tall), true);
     if live.calm {
         motion.snap();
     }
     live.motion.set(motion);
     run_frames(live);
+}
+
+/// Fades from the band that shows to `band`, 0 for none, or swaps them at once for reduced motion.
+fn show_band(live: &Live, band: i32) {
+    let island = live.window.global::<Island>();
+    let (reveal, now) = if live.calm {
+        (None, Some((band, 1.0)))
+    } else {
+        let (shown, content) = (island.get_band(), island.get_band_content());
+        retarget(live.band_reveal.get(), shown, content, band, Instant::now())
+    };
+    if let Some((band, content)) = now {
+        island.set_band(band);
+        island.set_band_content(content);
+    }
+    live.band_reveal.set(reveal);
+    if reveal.is_some() {
+        run_frames(live);
+    }
 }
 
 /// Shows the mixer or hides it, and has the apps read only while it shows.
@@ -1018,6 +1077,40 @@ pub fn reading(line: &str) -> Duration {
     typing::reading(line.chars().count().try_into().unwrap_or(u32::MAX))
 }
 
+/// Where the crescent stands in `view`. The pixel girl takes its place in the panel.
+fn moon(view: IslandState, girl: bool) -> Place {
+    match view {
+        IslandState::Live => IN_VOICE,
+        IslandState::Greeting => IN_GREETING,
+        IslandState::Panel if !girl => IN_PANEL,
+        _ => AWAY,
+    }
+}
+
+/// Sends the crescent to its place in `view`, or puts it there at once.
+fn move_moon(live: &Live, view: IslandState, at_once: bool) {
+    let place = moon(view, GIRL.get());
+    let mut moon = live.moon.get();
+    if at_once {
+        moon = Moon::at(place);
+    } else {
+        moon.aim(place);
+    }
+    live.moon.set(moon);
+    show_moon(live);
+}
+
+fn show_moon(live: &Live) {
+    put_moon(&live.window.global::<Island>(), live.moon.get().place());
+}
+
+fn put_moon(island: &Island, at: Place) {
+    island.set_moon_x(at.x);
+    island.set_moon_y(at.y);
+    island.set_moon_size(at.size);
+    island.set_moon_shown(at.shown / 100.0);
+}
+
 /// The view's number in `Island.view`.
 fn index(view: IslandState) -> i32 {
     match view {
@@ -1040,6 +1133,7 @@ fn tell(live: &Live) {
     let (title, artist) = (island.get_title(), island.get_artist());
     let (ask_title, ask_text) = (island.get_ask_title(), island.get_ask_text());
     let line = mate::cut(&island.get_line(), mate::MAX_REPLY);
+    let hud_name = island.get_hud_name();
     let parts = access::Parts::of(&access::State {
         // Hidden for a full-screen app, it shows nothing.
         view: if front::covered() {
@@ -1054,6 +1148,7 @@ fn tell(live: &Live) {
         artist: &artist,
         playing: island.get_playing(),
         hud_kind: island.get_hud_kind(),
+        hud_name: &hud_name,
         hud_level: island.get_hud_level(),
         hud_muted: island.get_hud_muted(),
         ask_title: &ask_title,
@@ -1326,15 +1421,31 @@ fn show_view(live: &Live, next: i32) {
         Instant::now(),
     );
     if let Some((view, content)) = now {
-        island.set_view(view);
+        swap_view(live, view);
         island.set_content(content);
     }
     live.reveal.set(reveal);
 }
 
+/// Shows `view` with none of its parts in yet; the plain notch has none.
+fn swap_view(live: &Live, view: i32) {
+    let island = live.window.global::<Island>();
+    island.set_view(view);
+    island.set_entered(if view == 0 { PARTS_IN } else { 0.0 });
+}
+
+/// `view` with all of it in, for reduced motion and where nothing is seen.
+fn set_view(live: &Live, view: IslandState) {
+    let island = live.window.global::<Island>();
+    live.heading.set(index(view));
+    island.set_view(index(view));
+    island.set_entered(PARTS_IN);
+    move_moon(live, view, true);
+}
+
 /// How the content heads for `next` from the view shown with its opacity: what reveals it, and
-/// the view and opacity to set at once, if any. A running fade-out only changes its goal; empty
-/// or clear content is swapped at once.
+/// the view and opacity to set at once, if any. A running fade-out only changes its goal, or turns
+/// back when that is what still shows; empty or clear content is swapped at once.
 fn retarget(
     reveal: Option<Reveal>,
     shown: i32,
@@ -1343,14 +1454,28 @@ fn retarget(
     now: Instant,
 ) -> (Option<Reveal>, Option<(i32, f32)>) {
     match reveal {
-        Some(Reveal::Out { start, .. }) => (Some(Reveal::Out { start, next }), None),
+        Some(Reveal::Out { .. }) if shown == next => (
+            Some(Reveal::In {
+                start: now,
+                from: content,
+            }),
+            None,
+        ),
+        Some(Reveal::Out { start, from, .. }) => (Some(Reveal::Out { start, next, from }), None),
         _ if shown == next => (reveal, None),
         _ if shown == 0 || content <= 0.0 => {
             let empty = next == 0;
             let content = if empty { 1.0 } else { 0.0 };
             ((!empty).then_some(Reveal::Wait), Some((next, content)))
         }
-        _ => (Some(Reveal::Out { start: now, next }), None),
+        _ => (
+            Some(Reveal::Out {
+                start: now,
+                next,
+                from: content,
+            }),
+            None,
+        ),
     }
 }
 
@@ -1388,6 +1513,11 @@ fn fold(live: &Live, open: bool) {
         island.set_agents_shown(false);
         island.set_dragging(false);
         show_mixer(live, false);
+        live.band_reveal.set(None);
+        island.set_band(0);
+        island.set_band_content(1.0);
+        // The pointer may have left with the last panel, which nothing told.
+        island.set_moon_hover(false);
         extras::read_agents(live);
         live.last_input.set(Instant::now());
     } else if live.mixer.get() {
@@ -1399,10 +1529,10 @@ fn fold(live: &Live, open: bool) {
     let target = view(live);
     if !live.calm {
         show_view(live, index(target));
+        move_moon(live, target, false);
     } else if open {
         // Reduced motion keeps the content while it fades out, and starts clear when it opens.
-        live.heading.set(index(target));
-        island.set_view(index(target));
+        set_view(live, target);
     }
     if live.calm && open {
         island.set_fade(0.0);
@@ -1425,7 +1555,7 @@ fn fold(live: &Live, open: bool) {
         motion.snap();
         live.fade.set(None);
         live.reveal.set(None);
-        island.set_view(index(target));
+        set_view(live, target);
         island.set_content(1.0);
         island.set_fade(1.0);
         live.motion.set(motion);
@@ -1444,7 +1574,11 @@ fn rest_changed(live: &Live) {
     let island = live.window.global::<Island>();
     // The panel lands on the new rest when it closes; so does a fade that is running.
     let resting = live.hover.get().state() != IslandState::Panel && live.fade.get().is_none();
-    if !resting || live.heading.get() == index(target) {
+    // A way that a full-screen window cut short ends below, wherever it led.
+    let cut = front::covered()
+        && live.hover.get().state() != IslandState::Panel
+        && (live.fade.get().is_some() || live.unsettled.get());
+    if !cut && (!resting || live.heading.get() == index(target)) {
         schedule(live);
         return;
     }
@@ -1456,19 +1590,23 @@ fn rest_changed(live: &Live) {
         motion.aim(wanted(live, target), false);
         motion.snap();
         live.motion.set(motion);
+        live.fade.set(None);
         live.reveal.set(None);
-        live.heading.set(index(target));
-        island.set_view(index(target));
+        set_view(live, target);
+        island.set_fade(1.0);
         island.set_content(1.0);
+        live.unsettled.set(false);
+        rest(live);
+        undress(live);
         schedule(live);
         live.layered.frames(false);
         return;
     }
     if live.calm {
-        live.heading.set(index(target));
-        island.set_view(index(target));
+        set_view(live, target);
     } else {
         show_view(live, index(target));
+        move_moon(live, target, false);
     }
     let mut motion = live.motion.get();
     let wanted = wanted(live, target);
@@ -1539,18 +1677,13 @@ fn move_shape(live: &Live, now: Instant) {
     let elapsed = now - live.last_frame.replace(now);
     let mut motion = live.motion.get();
     let mut moving = !live.calm && motion.advance(elapsed);
-    if let Some(reveal) = live.reveal.get() {
-        let target = motion.target();
-        let wide = ready(motion.shape().width, target.width);
-        let (next, content, view) = reveal.advance(now, wide);
-        let island = live.window.global::<Island>();
-        if let Some(view) = view {
-            island.set_view(view);
-        }
-        island.set_content(content);
-        live.reveal.set(next);
-        moving |= next.is_some();
+    let mut moon = live.moon.get();
+    if moon.advance(elapsed) || moon != live.moon.get() {
+        moving = true;
+        live.moon.set(moon);
+        show_moon(live);
     }
+    moving |= move_content(live, now, elapsed, motion);
     if let Some(fade) = live.fade.get() {
         let t = (now - fade.start).as_secs_f32() / FADE.as_secs_f32();
         let t = t.min(1.0);
@@ -1566,8 +1699,7 @@ fn move_shape(live: &Live, now: Instant) {
                 let target = view(live);
                 motion.aim(wanted(live, target), false);
                 motion.snap();
-                live.heading.set(index(target));
-                island.set_view(index(target));
+                set_view(live, target);
                 island.set_fade(1.0);
                 schedule(live);
             }
@@ -1580,6 +1712,37 @@ fn move_shape(live: &Live, now: Instant) {
         rest(live);
         undress(live);
     }
+}
+
+/// Moves the content of the view and of the panel's band on; answers whether more is to come.
+fn move_content(live: &Live, now: Instant, elapsed: Duration, motion: Motion) -> bool {
+    let island = live.window.global::<Island>();
+    if let Some(reveal) = live.reveal.get() {
+        let wide = ready(motion.shape().width, motion.target().width);
+        let (next, content, view) = reveal.advance(now, wide);
+        if let Some(view) = view {
+            swap_view(live, view);
+        }
+        island.set_content(content);
+        live.reveal.set(next);
+    }
+    // The parts stay as they are while they fade out.
+    let entered = island.get_entered();
+    let entering = entered < PARTS_IN;
+    if entering && matches!(live.reveal.get(), None | Some(Reveal::In { .. })) {
+        island.set_entered(entered + elapsed.min(Duration::from_millis(100)).as_secs_f32());
+    }
+    if let Some(reveal) = live.band_reveal.get() {
+        // The band's words come once the panel is far enough down to show them.
+        let low = ready(motion.shape().height, motion.target().height);
+        let (next, content, band) = reveal.advance(now, low);
+        if let Some(band) = band {
+            island.set_band(band);
+        }
+        island.set_band_content(content);
+        live.band_reveal.set(next);
+    }
+    entering || live.reveal.get().is_some() || live.band_reveal.get().is_some()
 }
 
 /// Once the notch is still, its bitmap goes after a while; the screen keeps the picture.
@@ -1647,12 +1810,23 @@ fn mouse_down() -> bool {
     }
 }
 
+/// How soon to look at the pointer again when it is at `cursor` in a bitmap `width` DIP wide.
+fn strip_pace(cursor: Option<(f32, f32)>, width: f32) -> Duration {
+    let near =
+        cursor.is_some_and(|(x, y)| (x - width / 2.0).abs() <= STRIP_NEAR.0 && y <= STRIP_NEAR.1);
+    if near { STRIP_POLL } else { STRIP_FAR_POLL }
+}
+
 fn poll_strip(live: &Live) {
     if front::covered()
         || layered::is_unseen()
         || matches!(view(live), IslandState::Panel | IslandState::Sheet)
     {
         return;
+    }
+    let pace = strip_pace(live.layered.cursor(), live.layered.width());
+    if live.strip_watch.interval() != pace {
+        live.strip_watch.set_interval(pace);
     }
     match cursor_at_closed(live) {
         Some((x, y)) => {
@@ -1840,6 +2014,8 @@ fn dress(live: &Live, shown: IslandState) {
         _ => {
             slot.take();
             island.set_girl(false);
+            live.moon.set(Moon::at(IN_PANEL));
+            show_moon(live);
         }
     }
 }
@@ -2204,7 +2380,21 @@ pub fn brightness(percent: u8) {
     with_live(|live| show_hud(live, 1, i32::from(percent.min(100)), false));
 }
 
-/// `kind` 0 is the volume, 1 the light's brightness.
+/// Tells for a moment that a coding agent's turn in `project` ended or failed.
+pub fn agent_news(project: &str, failed: bool) {
+    with_live(|live| {
+        let seen =
+            !matches!(view(live), IslandState::Panel | IslandState::Sheet) && !front::covered();
+        if seen {
+            live.window.global::<Island>().set_hud_name(project.into());
+            show_hud(live, if failed { 4 } else { 3 }, 0, false);
+            sound(if failed { Chime::Failed } else { Chime::Done });
+        }
+    });
+}
+
+/// `kind` 0 is the volume, 1 the light's brightness, 2 a device's battery, 3 an agent's turn that
+/// ended and 4 one that failed.
 fn show_hud(live: &Live, kind: i32, percent: i32, muted: bool) {
     let quiet = live.hover.get().state() == IslandState::Panel || front::covered();
     let mut rest = live.rest.get();
@@ -2214,6 +2404,7 @@ fn show_hud(live: &Live, kind: i32, percent: i32, muted: bool) {
     island.set_hud_kind(kind);
     island.set_hud_level(percent);
     island.set_hud_muted(muted);
+    let time = if kind >= 3 { rest::NEWS } else { time };
     end_moment_later(live, time);
     rest_changed(live);
 }
@@ -2576,6 +2767,8 @@ pub fn media(button: Button, play: Option<bool>) -> Result<(), String> {
         Button::Previous => island.get_can_previous(),
         Button::Toggle => island.get_can_toggle(),
         Button::Next => island.get_can_next(),
+        Button::Shuffle => island.get_shuffle() >= 0,
+        Button::Repeat => island.get_repeat() >= 0,
     };
     if !can {
         return Err("Oynatıcı bunu desteklemiyor.".into());
@@ -2648,6 +2841,13 @@ fn show_media(live: &Live, update: Update) {
             island.set_can_previous(now.can_previous);
             island.set_can_toggle(now.can_toggle);
             island.set_can_next(now.can_next);
+            island.set_shuffle(now.shuffle.map_or(-1, i32::from));
+            island.set_repeat(match now.repeat {
+                None => -1,
+                Some(Repeat::Off) => 0,
+                Some(Repeat::List) => 1,
+                Some(Repeat::Track) => 2,
+            });
             island.set_can_seek(now.can_seek && !now.length.is_zero());
             let quiet = live.hover.get().state() == IslandState::Panel || front::covered();
             let mut rest = live.rest.get();
@@ -2821,7 +3021,12 @@ mod tests {
     fn content_fades_out_waits_for_the_box_and_fades_in() {
         let t0 = Instant::now();
         let ms = |n| t0 + Duration::from_millis(n);
-        let out = Reveal::Out { start: t0, next: 3 };
+        let from = 1.0;
+        let out = Reveal::Out {
+            start: t0,
+            next: 3,
+            from,
+        };
         let (next, content, view) = out.advance(ms(50), false);
         assert_eq!((next, view), (Some(out), None));
         assert!((content - 0.75).abs() < 1e-3, "1 − t², got {content}");
@@ -2829,7 +3034,11 @@ mod tests {
             out.advance(ms(100), false),
             (Some(Reveal::Wait), 0.0, Some(3))
         );
-        let gone = Reveal::Out { start: t0, next: 0 };
+        let gone = Reveal::Out {
+            start: t0,
+            next: 0,
+            from,
+        };
         assert_eq!(
             gone.advance(ms(120), false),
             (None, 1.0, Some(0)),
@@ -2839,7 +3048,10 @@ mod tests {
             Reveal::Wait.advance(ms(10), false),
             (Some(Reveal::Wait), 0.0, None)
         );
-        let fade_in = Reveal::In { start: ms(10) };
+        let fade_in = Reveal::In {
+            start: ms(10),
+            from: 0.0,
+        };
         assert_eq!(
             Reveal::Wait.advance(ms(10), true),
             (Some(fade_in), 0.0, None)
@@ -2855,7 +3067,13 @@ mod tests {
     #[test]
     fn a_new_view_swaps_clear_content_and_fades_out_shown_content() {
         let t0 = Instant::now();
-        let out = |next| Some(Reveal::Out { start: t0, next });
+        let out = |next| {
+            Some(Reveal::Out {
+                start: t0,
+                next,
+                from: 1.0,
+            })
+        };
         assert_eq!(
             retarget(None, 0, 1.0, 3, t0),
             (Some(Reveal::Wait), Some((3, 0.0)))
@@ -2882,6 +3100,46 @@ mod tests {
             (wait, None),
             "already heading there"
         );
+    }
+
+    #[test]
+    fn a_change_cut_short_goes_on_from_what_shows() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        // A view that is 40 % in gives way to another: no flash of the full one.
+        let fading_in = Some(Reveal::In {
+            start: t0,
+            from: 0.0,
+        });
+        let (out, swap) = retarget(fading_in, 3, 0.4, 5, ms(30));
+        assert_eq!(swap, None);
+        let out = out.expect("it fades out first");
+        assert!((out.advance(ms(30), true).1 - 0.4).abs() < 1e-3);
+        assert!(out.advance(ms(60), true).1 < 0.4);
+        // Asked back while it fades out, it comes back from there.
+        let (back, swap) = retarget(Some(out), 3, 0.3, 3, ms(60));
+        assert_eq!(swap, None);
+        let back = back.expect("it fades in again");
+        assert!((back.advance(ms(60), true).1 - 0.3).abs() < 1e-3);
+        assert_eq!(back.advance(ms(240), true), (None, 1.0, None));
+    }
+
+    #[test]
+    fn the_pointer_is_looked_at_less_often_while_it_is_far() {
+        assert_eq!(strip_pace(Some((452.0, 5.0)), 904.0), STRIP_POLL);
+        assert_eq!(strip_pace(Some((452.0, 700.0)), 904.0), STRIP_FAR_POLL);
+        assert_eq!(strip_pace(Some((-300.0, 5.0)), 904.0), STRIP_FAR_POLL);
+        assert_eq!(strip_pace(None, 904.0), STRIP_FAR_POLL);
+    }
+
+    #[test]
+    fn the_crescent_has_one_place_in_each_view_that_shows_it() {
+        assert_eq!(moon(IslandState::Panel, false), IN_PANEL);
+        assert_eq!(moon(IslandState::Panel, true), AWAY, "the girl is there");
+        assert_eq!(moon(IslandState::Live, true), IN_VOICE);
+        for view in [IslandState::Notch, IslandState::Music, IslandState::Sheet] {
+            assert_eq!(moon(view, false), AWAY);
+        }
     }
 
     #[test]

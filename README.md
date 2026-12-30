@@ -2,13 +2,14 @@
 
 <p align="center"><b>English</b> · <a href="README.tr.md">Türkçe</a> · <a href="README.de.md">Deutsch</a></p>
 
-Nyx is a voice assistant for Windows that understands **Turkish**. It controls your LED strip, music, volume, apps and screen. Speech recognition and chat run on your PC. Written in Rust.
+Nyx is a voice assistant for Windows that understands **Turkish**, and **English** when you type it. It controls your LED strip, music, volume, apps and screen. Speech recognition and chat run on your PC. Written in Rust.
 
 ## Features
 
 - Wake word "Nyx" or push-to-talk, with offline speech-to-text
 - Spoken Turkish replies and chat with a local model
 - BLE LED strips (Lotus Lantern / ELK-BLEDOM) that react to music, screen and games
+- A Turkish and an English interface, switched while it runs
 - An island at the top of the screen for music, lyrics, volume and downloads
 - A pixel mascot on the desktop
 - A screen agent that clicks and types for you
@@ -19,7 +20,7 @@ Nyx is a voice assistant for Windows that understands **Turkish**. It controls y
 
 ## Commands
 
-Commands are in Turkish; English names and words inside them are understood too.
+Spoken commands are in Turkish; English names and words inside them are understood too. When English is chosen in the settings, typed commands are English, such as `turn the lights off in ten minutes`.
 
 | Say | Meaning |
 |---|---|
@@ -30,7 +31,7 @@ Commands are in Turkish; English names and words inside them are understood too.
 | `20 saniye sonra ışığı kapat` | turn the light off in 20 seconds |
 | `saat kaç` | what time is it |
 
-[All fixed commands](crates/intent/data/phrases.tr.json)
+[All fixed Turkish commands](crates/intent/data/phrases.tr.json)
 
 ## How it works
 
@@ -58,7 +59,7 @@ cargo build --release --manifest-path nyx/Cargo.toml
 .\nyx\target\release\nyx.exe
 ```
 
-For voice commands open **Ayarlar** (Settings) and press **Modelleri indir** (Download models). The download is several GB. The app interface is Turkish.
+For voice commands open **Ayarlar** (Settings) and press **Modelleri indir** (Download models). The download is several GB. In English they are **Settings** and **Download models**; the language is chosen in the settings.
 
 Updates: the tray menu has “Güncelleme…”. The automatic check of GitHub's releases is off until you turn it on.
 

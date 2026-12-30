@@ -35,14 +35,14 @@ export component MemoryPage inherits Page {
     y: 0;
     width: 100%;
     height: 100%;
-    Title { text: "Hafıza"; }
-    Note { text: "Nyx'in hatırladıkları. Hepsi bu bilgisayarda durur; bulut yardımı açıksa ilgili birkaç kayıt cümleyle gönderilir. İğnelediğin kayıt temizlikte silinmez; yalnız sen silersin."; }
-    if !Hub.memory: Body { text: "Hafıza kapalı: yeni bir şey eklenmez. Eskiler burada durur."; wrap: word-wrap; }
+    Title { text: @tr("Hafıza"); }
+    Note { text: @tr("Nyx'in hatırladıkları. Hepsi bu bilgisayarda durur; bulut yardımı açıksa ilgili birkaç kayıt cümleyle gönderilir. İğnelediğin kayıt temizlikte silinmez; yalnız sen silersin."); }
+    if !Hub.memory: Body { text: @tr("Hafıza kapalı: yeni bir şey eklenmez. Eskiler burada durur."); wrap: word-wrap; }
     HorizontalLayout {
         spacing: 8px;
         Field {
-            label: "Hafızada ara";
-            placeholder: "Ara";
+            label: @tr("Hafızada ara");
+            placeholder: @tr("Ara");
             value: Memories.search;
             field-width: 320px;
             enabled: Memories.edit == "";
@@ -53,28 +53,28 @@ export component MemoryPage inherits Page {
             }
         }
         Btn {
-            text: "Hafıza ayarı";
-            label: "Hafızanın anahtarını aç";
+            text: @tr("Hafıza ayarı");
+            label: @tr("Hafızanın anahtarını aç");
             clicked => { Hub.page = 2; Hub.page-changed(); }
         }
         Rectangle { horizontal-stretch: 1; }
     }
     if Memories.note != "": Body { text: Memories.note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
-    if Memories.state == 0: Note { text: "Okunuyor…"; }
+    if Memories.state == 0: Note { text: @tr("Okunuyor…"); }
     if Memories.state == 2: HorizontalLayout {
         spacing: 12px;
-        Body { text: "Hafıza okunamadı."; vertical-alignment: center; }
-        Btn { text: "Yeniden dene"; clicked => { Memories.load(); } }
+        Body { text: @tr("Hafıza okunamadı."); vertical-alignment: center; }
+        Btn { text: @tr("Yeniden dene"); clicked => { Memories.load(); } }
         Rectangle { horizontal-stretch: 1; }
     }
     if Memories.state == 1 && Memories.rows.length == 0: Note {
-        text: Memories.search != "" ? "Buna uyan bir kayıt yok." : "Henüz bir şey hatırlamıyor. “Hatırla: …” dersen burada görünür.";
+        text: Memories.search != "" ? @tr("Buna uyan bir kayıt yok.") : @tr("Henüz bir şey hatırlamıyor. “Hatırla: …” dersen burada görünür.");
     }
     if Memories.state == 1 && Memories.rows.length > 0: Note { text: Memories.count; }
     VerticalLayout {
         spacing: 12px;
         accessible-role: list;
-        accessible-label: "Hatırlananlar";
+        accessible-label: @tr("Hatırlananlar");
         for row in Memories.rows: entry := VerticalLayout {
             property <bool> editing: Memories.edit == row.key;
             property <bool> sure: Memories.sure == row.key;
@@ -85,30 +85,30 @@ export component MemoryPage inherits Page {
                     horizontal-stretch: 1;
                     spacing: 2px;
                     Body { text: row.text; wrap: word-wrap; }
-                    Note { text: (row.pinned ? "İğneli · " : "") + row.detail; wrap: no-wrap; overflow: elide; }
+                    Note { text: row.pinned ? @tr("İğneli · {}", row.detail) : row.detail; wrap: no-wrap; overflow: elide; }
                 }
                 if !entry.sure: VerticalLayout {
                     alignment: start;
                     HorizontalLayout {
                         spacing: 4px;
-                        if !row.talk: Btn { plain: true; text: "Düzelt"; label: "Düzelt: " + row.text; enabled: Memories.edit == ""; clicked => { Memories.sure = ""; Memories.edit = row.key; } }
-                        Btn { plain: true; text: row.pinned ? "İğneyi kaldır" : "İğnele"; label: self.text + ": " + row.text; enabled: Memories.edit == ""; clicked => { Memories.pin(row.key, row.text, !row.pinned); } }
-                        Btn { plain: true; text: "Sil"; label: "Sil: " + row.text; enabled: Memories.edit == ""; clicked => { Memories.sure = row.key; } }
+                        if !row.talk: Btn { plain: true; text: @tr("Düzelt"); label: @tr("Düzelt: {}", row.text); enabled: Memories.edit == ""; clicked => { Memories.sure = ""; Memories.edit = row.key; } }
+                        Btn { plain: true; text: row.pinned ? @tr("İğneyi kaldır") : @tr("İğnele"); label: self.text + ": " + row.text; enabled: Memories.edit == ""; clicked => { Memories.pin(row.key, row.text, !row.pinned); } }
+                        Btn { plain: true; text: @tr("Sil"); label: @tr("Sil: {}", row.text); enabled: Memories.edit == ""; clicked => { Memories.sure = row.key; } }
                     }
                 }
                 if entry.sure: VerticalLayout {
                     alignment: start;
                     HorizontalLayout {
                         spacing: 4px;
-                        Btn { primary: true; text: "Eminim, sil"; label: "Silmeyi onayla: " + row.text; clicked => { Memories.remove(row.key, row.text); } }
-                        Btn { plain: true; text: "Vazgeç"; label: "Silme"; clicked => { Memories.sure = ""; } }
+                        Btn { primary: true; text: @tr("Eminim, sil"); label: @tr("Silmeyi onayla: {}", row.text); clicked => { Memories.remove(row.key, row.text); } }
+                        Btn { plain: true; text: @tr("Vazgeç"); label: @tr("Silme"); clicked => { Memories.sure = ""; } }
                     }
                 }
             }
             if entry.editing: HorizontalLayout {
                 spacing: 8px;
                 field := Field {
-                    label: "Kaydın yeni hali";
+                    label: @tr("Kaydın yeni hali");
                     value: row.text;
                     waits: true;
                     field-width: 320px;
@@ -117,8 +117,8 @@ export component MemoryPage inherits Page {
                     // The editor closes once it is kept; a refusal leaves it open.
                     accepted(text) => { Memories.keep(row.key, row.text, text); }
                 }
-                Btn { text: "Kaydet"; label: "Kaydın yeni halini kaydet"; clicked => { Memories.keep(row.key, row.text, field.draft); } }
-                Btn { plain: true; text: "Vazgeç"; label: "Düzeltmeden çık"; clicked => { Memories.edit = ""; Memories.load(); } }
+                Btn { text: @tr("Kaydet"); label: @tr("Kaydın yeni halini kaydet"); clicked => { Memories.keep(row.key, row.text, field.draft); } }
+                Btn { plain: true; text: @tr("Vazgeç"); label: @tr("Düzeltmeden çık"); clicked => { Memories.edit = ""; Memories.load(); } }
             }
         }
     }

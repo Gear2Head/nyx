@@ -1,7 +1,7 @@
 import { Button, CheckBox, ProgressIndicator } from "std-widgets.slint";
 
 export component UpdateWindow inherits Window {
-    title: "Nyx · Güncelleme";
+    title: @tr("Nyx · Güncelleme");
     preferred-width: 440px;
     min-width: 360px;
     in property <string> current;
@@ -29,7 +29,7 @@ export component UpdateWindow inherits Window {
         spacing: 12px;
         alignment: start;
         Text {
-            text: "Yüklü sürüm: " + root.current;
+            text: @tr("Yüklü sürüm: {}", root.current);
             wrap: word-wrap;
         }
         Text {
@@ -51,36 +51,36 @@ export component UpdateWindow inherits Window {
             spacing: 8px;
             alignment: start;
             if root.can-install: Button {
-                text: "Kur ve Nyx'i kapat";
+                text: @tr("Kur ve Nyx'i kapat");
                 primary: true;
                 clicked => { root.install(); }
             }
             if root.can-load: Button {
-                text: "İndir";
+                text: @tr("İndir");
                 primary: true;
                 clicked => { root.load(); }
             }
             if root.loading: Button {
-                text: "Vazgeç";
+                text: @tr("Vazgeç");
                 clicked => { root.cancel(); }
             }
             if !root.loading: Button {
-                text: "Şimdi denetle";
+                text: @tr("Şimdi denetle");
                 enabled: !root.busy;
                 clicked => { root.check(); }
             }
             if root.has-page: Button {
-                text: "Sürüm sayfası";
+                text: @tr("Sürüm sayfası");
                 clicked => { root.page(); }
             }
         }
         CheckBox {
-            text: "Yeni sürümü kendiliğinden denetle";
+            text: @tr("Yeni sürümü kendiliğinden denetle");
             checked: root.auto;
             toggled => { root.set-auto(self.checked); }
         }
         Text {
-            text: "Açıkken 6 saatte bir GitHub'a yalnız son sürüm sorulur. Sen düğmeye basmadan hiçbir şey indirilmez ve kurulmaz.";
+            text: @tr("Açıkken 6 saatte bir GitHub'a yalnız son sürüm sorulur. Sen düğmeye basmadan hiçbir şey indirilmez ve kurulmaz.");
             font-size: 12px;
             opacity: 0.75;
             wrap: word-wrap;

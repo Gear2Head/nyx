@@ -565,7 +565,11 @@ fn hand_over(turn: u64, text: String, screen: bool, tries: u32) {
     if let Some(window) = window() {
         window.set_screen(false);
     }
-    let looks = screen || screen::question(&text) || screen::goal(&text).is_some();
+    let looks = screen
+        || screen::question(&text)
+        || screen::goal(&text).is_some()
+        || dictation::wants_again(&text)
+        || crate::english::pastes_again(&text);
     if !there && looks {
         refused(NOT_IN_FRONT);
         return activate();
@@ -785,7 +789,7 @@ pub fn dictated(text: &str) -> bool {
         return true;
     }
     let old = window.get_typed();
-    let (all, fits) = dictation::joined(&old, text);
+    let (all, fits) = dictation::joined(&old, &dictation::corrected(text));
     let at = window.get_cursor();
     if usize::try_from(at).is_ok_and(|at| at < old.len()) {
         // The user is correcting something further ahead.
@@ -835,6 +839,7 @@ fn write_out(text: &str) {
         b.turn
     });
     voice::leave_dictation();
+    dictation::remember(&text);
     let now = Place::of(with(|b| b.front));
     if now != place {
         with(|b| b.pending = false);
@@ -1464,6 +1469,8 @@ mod tests {
     fn opened() -> (Rc<MinimalSoftwareWindow>, BarWindow) {
         let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Offscreen(screen.clone()))).unwrap();
+        // Not the language of the Windows it runs on.
+        crate::language::apply(nyx_lang::Language::Turkish);
         voice::show(NyxState::Idle, "", false);
         open(0);
         settle(0);

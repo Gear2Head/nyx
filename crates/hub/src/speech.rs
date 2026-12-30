@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use nyx_lang::Language;
 use nyx_tts::{PITCH, Paths, Prefs, SPEED, Speaker, VoiceSpec};
 use slint::{Timer, TimerMode};
 
@@ -27,14 +28,15 @@ const WATCH: Duration = Duration::from_secs(60);
 // more text once that bothers.
 #[derive(Default)]
 struct Queue {
-    waiting: Vec<String>,
+    /// Each with the language it is in, which may be changed while it waits.
+    waiting: Vec<(String, Language)>,
     /// When a line was handed over that is not heard yet.
     handed: Option<Instant>,
 }
 
 impl Queue {
-    /// What to say next, all that waits as one, once nothing is being said.
-    fn next(&mut self, speaking: bool, now: Instant) -> Option<String> {
+    /// What to say next, all that waits in one language as one, once nothing is being said.
+    fn next(&mut self, speaking: bool, now: Instant) -> Option<(String, Language)> {
         if speaking {
             self.handed = None;
             return None;
@@ -45,7 +47,11 @@ impl Queue {
         }
         self.handed = (!self.waiting.is_empty()).then_some(now);
         self.handed?;
-        Some(std::mem::take(&mut self.waiting).join(" "))
+        let language = self.waiting[0].1;
+        let end = self.waiting.iter().position(|(_, l)| *l != language);
+        let lines = self.waiting.drain(..end.unwrap_or(self.waiting.len()));
+        let lines: Vec<String> = lines.map(|(line, _)| line).collect();
+        Some((lines.join(" "), language))
     }
 
     fn busy(&self) -> bool {
@@ -148,18 +154,19 @@ pub fn end() {
 
 /// Says `line` unless spoken replies are off, instead of what is being said.
 pub fn say(line: &str) {
+    let line = crate::english::reply(line);
     let on = with(|s| {
         s.queue = Queue::default();
         if let Some(speaker) = &s.speaker
             && s.prefs.on
         {
-            speaker.say(line, &s.prefs);
+            speaker.say(&line, crate::english::spoken(&line), &s.prefs);
             return true;
         }
         false
     });
     if on {
-        crate::island::aloud(line, false);
+        crate::island::aloud(&line, false);
         watch_line();
     }
 }
@@ -187,15 +194,17 @@ fn watch(line: u64, since: Instant) {
 
 /// Says `line` after what is being said, unless spoken replies are off.
 pub fn add(line: &str) {
+    let line = crate::english::reply(line);
     let on = with(|s| {
         let on = s.prefs.on && s.speaker.is_some();
         if on {
-            s.queue.waiting.push(line.to_owned());
+            let language = crate::english::spoken(&line);
+            s.queue.waiting.push((line.to_string(), language));
         }
         on
     });
     if on {
-        crate::island::aloud(line, true);
+        crate::island::aloud(&line, true);
         go_on();
     }
 }
@@ -205,9 +214,9 @@ fn go_on() {
     let (handed, busy) = with(|s| {
         let mut handed = false;
         if let Some(speaker) = &s.speaker
-            && let Some(line) = s.queue.next(speaker.speaking(), Instant::now())
+            && let Some((line, language)) = s.queue.next(speaker.speaking(), Instant::now())
         {
-            speaker.say(&line, &s.prefs);
+            speaker.say(&line, language, &s.prefs);
             handed = true;
         }
         (handed, s.queue.busy())
@@ -235,7 +244,7 @@ pub fn warm() {
         if let Some(speaker) = &s.speaker
             && s.prefs.on
         {
-            speaker.warm(&s.prefs);
+            speaker.warm(&s.prefs, crate::language::current());
         }
     });
 }
@@ -362,7 +371,8 @@ pub fn preview() {
     with(|s| {
         s.queue = Queue::default();
         if let Some(speaker) = &s.speaker {
-            speaker.say(SAMPLE, &s.prefs);
+            let line = crate::english::reply(SAMPLE);
+            speaker.say(&line, crate::english::spoken(&line), &s.prefs);
         }
     });
 }
@@ -418,15 +428,28 @@ pub(crate) mod tests {
         let mut queue = Queue::default();
         assert_eq!(queue.next(false, start), None);
         assert!(!queue.busy());
-        queue.waiting.push("Bir.".into());
-        assert_eq!(queue.next(false, start).as_deref(), Some("Bir."));
+        queue.waiting.push(("Bir.".into(), Language::Turkish));
+        assert_eq!(
+            queue.next(false, start),
+            Some(("Bir.".to_owned(), Language::Turkish))
+        );
         // Handed over, but not heard yet: the next one must not cut it.
-        queue.waiting.push("İki.".into());
+        queue.waiting.push(("İki.".into(), Language::Turkish));
         assert_eq!(queue.next(false, start + TICK), None);
         assert_eq!(queue.next(true, start + TICK), None);
-        queue.waiting.push("Üç.".into());
-        assert_eq!(queue.next(false, start + TICK).as_deref(), Some("İki. Üç."));
+        queue.waiting.push(("Üç.".into(), Language::Turkish));
+        assert_eq!(
+            queue.next(false, start + TICK),
+            Some(("İki. Üç.".to_owned(), Language::Turkish))
+        );
         assert!(queue.busy(), "still to be heard");
+        // One of another language is said by itself, as its own voice reads it.
+        let mut mixed = Queue::default();
+        mixed.waiting.push(("One.".into(), Language::English));
+        mixed.waiting.push(("İki.".into(), Language::Turkish));
+        assert_eq!(mixed.next(false, start).unwrap().0, "One.");
+        assert_eq!(mixed.next(true, start), None);
+        assert_eq!(mixed.next(false, start).unwrap().0, "İki.");
         // A voice that never begins holds nothing back for good.
         assert_eq!(queue.next(false, start + TICK + BEGIN), None);
         assert!(!queue.busy());

@@ -19,7 +19,7 @@ component Strip inherits Rectangle {
     height: 56px;
     clip: true;
     accessible-role: image;
-    accessible-label: "Işık şeridi: " + Shell.status;
+    accessible-label: @tr("Işık şeridi: {}", Shell.status);
     for i in root.half * 2: Rectangle {
         private property <int> from-middle: i < root.half ? root.half - 1 - i : i - root.half;
         x: root.width / 2 + (i - root.half) * root.pitch + 2px
@@ -76,8 +76,8 @@ export component LightView inherits Rectangle {
                 horizontal-stretch: 0;
                 width: 280px;
                 scrolls: false;
-                label: "Parlaklık";
-                label-width: 76px;
+                label: @tr("Parlaklık");
+                label-width: 92px;
                 value-width: 44px;
                 known: Shell.brightness-known;
                 value: Shell.brightness;
@@ -86,8 +86,8 @@ export component LightView inherits Rectangle {
             }
             Choice {
                 scrolls: false;
-                label: "Işık";
-                options: ["Açık", "Kapalı"];
+                label: @tr("Işık");
+                options: [@tr("Açık"), @tr("Kapalı")];
                 index: !Shell.power-known ? -1 : Shell.power-on ? 0 : 1;
                 selected(i) => { Shell.set-power(i == 0); }
             }
@@ -100,7 +100,7 @@ export component LightView inherits Rectangle {
                 padding-right: 8px;
                 spacing: 16px;
                 Body { horizontal-stretch: 1; text: Shell.notice; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
-                Btn { plain: true; scrolls: false; text: "Tamam"; clicked => { Shell.dismiss-notice(); } }
+                Btn { plain: true; scrolls: false; text: @tr("Tamam"); clicked => { Shell.dismiss-notice(); } }
             }
         }
         Line { }
@@ -113,12 +113,12 @@ export component LightView inherits Rectangle {
                     padding-top: 12px;
                     alignment: start;
                     accessible-role: tab-list;
-                    NavItem { index: 0; count: 6; text: "Işık"; here: Shell.page == 0; go => { root.go(0); } }
-                    NavItem { index: 1; count: 6; text: "Müzik"; here: Shell.page == 1; go => { root.go(1); } }
-                    NavItem { index: 2; count: 6; text: "Oyun"; here: Shell.page == 2; go => { root.go(2); } }
-                    NavItem { index: 3; count: 6; text: "Zamanlama"; here: Shell.page == 3; go => { root.go(3); } }
-                    NavItem { index: 4; count: 6; text: "Cihaz ve ayarlar"; here: Shell.page == 4; go => { root.go(4); } }
-                    NavItem { index: 5; count: 6; text: "Oda"; here: Shell.page == 5; go => { root.go(5); } }
+                    NavItem { index: 0; count: 6; text: @tr("Işık"); here: Shell.page == 0; go => { root.go(0); } }
+                    NavItem { index: 1; count: 6; text: @tr("Müzik"); here: Shell.page == 1; go => { root.go(1); } }
+                    NavItem { index: 2; count: 6; text: @tr("Oyun"); here: Shell.page == 2; go => { root.go(2); } }
+                    NavItem { index: 3; count: 6; text: @tr("Zamanlama"); here: Shell.page == 3; go => { root.go(3); } }
+                    NavItem { index: 4; count: 6; text: @tr("Cihaz ve ayarlar"); here: Shell.page == 4; go => { root.go(4); } }
+                    NavItem { index: 5; count: 6; text: @tr("Oda"); here: Shell.page == 5; go => { root.go(5); } }
                 }
                 // The room in small; the Oda page shows it large.
                 if Shell.page != 5: VerticalLayout {
@@ -129,7 +129,7 @@ export component LightView inherits Rectangle {
                         height: self.fit;
                         open := FocusScope {
                             accessible-role: button;
-                            accessible-label: "Oda sayfasını aç";
+                            accessible-label: @tr("Oda sayfasını aç");
                             accessible-action-default => { root.open-room(); }
                             key-pressed(event) => {
                                 if (event.text == Key.Return || event.text == " ") {

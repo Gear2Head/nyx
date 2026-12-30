@@ -11,7 +11,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use slint::{Timer, TimerMode};
 
-use crate::{exam, island, screen, system, voice, watch};
+use crate::{exam, focus, island, screen, system, voice, watch};
 
 /// How often the timer looks.
 const EVERY: Duration = Duration::from_secs(15);
@@ -172,6 +172,15 @@ pub fn stop() {
     STATE.set(None);
 }
 
+/// A break was taken, so the time starts over.
+pub(crate) fn rested() {
+    STATE.with_borrow_mut(|s| {
+        if let Some(s) = s {
+            s.clock = Clock::default();
+        }
+    });
+}
+
 pub fn chosen() -> Breaks {
     STATE.with_borrow(|s| s.as_ref().map(|s| s.breaks).unwrap_or_default())
 }
@@ -191,6 +200,8 @@ fn tick() {
         || lantern_game::foreground::current().is_some_and(|w| w.covers_monitor)
         || voice::game_playing()
         || exam::running()
+        // It has a break of its own.
+        || focus::running().is_some()
         || voice::occupied();
     let due = STATE.with_borrow_mut(|state| {
         let state = state.as_mut()?;

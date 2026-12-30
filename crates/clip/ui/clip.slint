@@ -5,7 +5,7 @@ export { Theme }
 // The clipboard history: type to search, arrows to move, Enter or a click to paste, Esc to close.
 export component ClipPopup inherits Window {
     in property <[string]> rows;
-    in property <string> empty: "Henüz kopyalanan bir şey yok.";
+    in property <string> empty: @tr("Henüz kopyalanan bir şey yok.");
     in property <bool> paused;
     in-out property <int> current: 0;
     out property <string> query: field.text;
@@ -30,7 +30,7 @@ export component ClipPopup inherits Window {
         }
     }
 
-    title: "Pano geçmişi";
+    title: @tr("Pano geçmişi");
     no-frame: true;
     always-on-top: true;
     width: 420px;
@@ -56,7 +56,7 @@ export component ClipPopup inherits Window {
                     Body {
                         x: 10px;
                         width: parent.width - 20px;
-                        text: "Ara";
+                        text: @tr("Ara");
                         color: Theme.quiet;
                         visible: field.text == "";
                     }
@@ -69,7 +69,7 @@ export component ClipPopup inherits Window {
                         color: Theme.text;
                         font-size: Theme.body-size;
                         accessible-role: text-input;
-                        accessible-label: "Pano geçmişinde ara";
+                        accessible-label: @tr("Pano geçmişinde ara");
                         accessible-value: self.text;
                         selection-background-color: Theme.text;
                         selection-foreground-color: Theme.window;
@@ -135,7 +135,7 @@ export component ClipPopup inherits Window {
                     }
                 }
                 Note {
-                    text: root.paused ? "Duraklatıldı: yeni kopyalar eklenmiyor." : "Enter yapıştırır, Esc kapatır.";
+                    text: root.paused ? @tr("Duraklatıldı: yeni kopyalar eklenmiyor.") : @tr("Enter yapıştırır, Esc kapatır.");
                     horizontal-alignment: center;
                 }
             }
@@ -161,7 +161,7 @@ export component OcrOverlay inherits Window {
         keys.focus();
     }
 
-    title: "Ekrandan metin";
+    title: @tr("Ekrandan metin");
     no-frame: true;
     always-on-top: true;
 
@@ -193,7 +193,7 @@ export component OcrOverlay inherits Window {
         background: #000000d0;
         visible: !drag.pressed;
         hint := Text {
-            text: "Okunacak metni çerçevele · Esc vazgeçer";
+            text: @tr("Okunacak metni çerçevele · Esc vazgeçer");
             color: #FFFFFF;
             font-size: 14px;
         }

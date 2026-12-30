@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use nyx_lang::Language;
+
 use crate::capture::{self, Signal};
 use crate::endpoint::{Complete, Decoding, Early};
 use crate::gate::{self, FRAME, Gate, HANGOVER_FRAMES, Vad};
@@ -333,6 +335,8 @@ struct Transcriber {
     /// A Silero load failure is reported once per run.
     vad_warned: bool,
     last_used: Instant,
+    /// What the command under way is spoken in.
+    language: Language,
 }
 
 /// What turns a command's audio into text.
@@ -341,7 +345,11 @@ pub(crate) struct Decoders {
     /// One warning per run of server failures, so a missing server does not flood the log.
     warned: bool,
     seda: SedaState,
-    seda_paths: crate::SedaPaths,
+    /// The language `seda` was loaded for.
+    seda_language: Language,
+    /// It failed because its files were not there, so it is tried again once they are.
+    seda_missing: bool,
+    config: CommandAsr,
     seda_used: Instant,
 }
 
@@ -361,7 +369,9 @@ impl Transcriber {
                 server: Server::new(config.whisper.clone(), config.gpu, config.hint.clone()),
                 warned: false,
                 seda: SedaState::Off,
-                seda_paths: config.seda.clone(),
+                seda_language: Language::Turkish,
+                seda_missing: false,
+                config: config.clone(),
                 seda_used: Instant::now(),
             })),
             config,
@@ -369,6 +379,7 @@ impl Transcriber {
             vad_failed: false,
             vad_warned: false,
             last_used: Instant::now(),
+            language: Language::Turkish,
         }
     }
 
@@ -376,6 +387,7 @@ impl Transcriber {
     fn decoders(&self) -> MutexGuard<'_, Decoders> {
         let mut decoders = lock(&self.decoders);
         decoders.switch_gpu(self.config.gpu);
+        decoders.server.language = self.language;
         decoders
     }
 
@@ -387,6 +399,7 @@ impl Transcriber {
             Err(TryLockError::WouldBlock) => return None,
         };
         decoders.switch_gpu(self.config.gpu);
+        decoders.server.language = self.language;
         Some(decoders)
     }
 
@@ -517,6 +530,14 @@ impl Decoders {
 
     /// Writes a piece of a meeting, loading a model for it when none is there.
     pub(crate) fn write(&mut self, audio: &[i16], events: &Sender<Event>) -> Written {
+        // The one chosen now; a command's stays what it was as it began.
+        let command = mem::replace(&mut self.server.language, spoken(false));
+        let written = self.write_piece(audio, events);
+        self.server.language = command;
+        written
+    }
+
+    fn write_piece(&mut self, audio: &[i16], events: &Sender<Event>) -> Written {
         self.begin(events);
         match self.transcribe(audio, events) {
             Some(transcript) => Written::Text(transcript.text),
@@ -532,8 +553,20 @@ impl Decoders {
 
     fn warm_seda(&mut self, events: &Sender<Event>) {
         self.seda_used = Instant::now();
+        // One still loading for the other language is let finish: this command goes without.
+        if self.seda_language != self.server.language && !matches!(self.seda, SedaState::Loading(_))
+        {
+            self.seda = SedaState::Off;
+        }
+        if matches!(self.seda, SedaState::Failed)
+            && self.seda_missing
+            && self.config.spare(self.seda_language).present()
+        {
+            self.seda = SedaState::Off;
+        }
         if let SedaState::Off = self.seda {
-            let paths = self.seda_paths.clone();
+            self.seda_language = self.server.language;
+            let paths = self.config.spare(self.server.language).clone();
             match thread::Builder::new()
                 .name("nyx-voice-seda".into())
                 .spawn(move || Seda::load(&paths))
@@ -563,6 +596,7 @@ impl Decoders {
 
     fn seda_failed(&mut self, error: VoiceError, events: &Sender<Event>) {
         self.seda = SedaState::Failed;
+        self.seda_missing = !self.config.spare(self.seda_language).present();
         let _ = events.send(Event::Error(error));
     }
 
@@ -580,7 +614,13 @@ impl Decoders {
         let SedaState::Ready(seda) = &mut self.seda else {
             return None;
         };
-        let transcript = seda.transcribe(audio);
+        if self.seda_language != self.server.language {
+            return None;
+        }
+        let mut transcript = seda.transcribe(audio);
+        if let (Language::English, Some(transcript)) = (self.server.language, &mut transcript) {
+            transcript.text = transcript.text.to_lowercase();
+        }
         // Decoding can take a while on a busy CPU; the idle clock starts once it is done.
         self.seda_used = Instant::now();
         transcript
@@ -1246,6 +1286,7 @@ impl Engine {
         let mut voiced = false;
         let mut audio = Vec::new();
         if let Some(transcriber) = &mut self.transcriber {
+            transcriber.language = spoken(hit.word == WakeWord::Kubra);
             transcriber.begin(&self.events);
             if let Some(silero) = &mut transcriber.vad {
                 // Fed the wake word's end, Silero reports speech about a second later and ends the
@@ -1302,6 +1343,7 @@ impl Engine {
             meeting.rest();
         }
         if let Some(transcriber) = &mut self.transcriber {
+            transcriber.language = spoken(short);
             transcriber.begin(&self.events);
         }
         self.mode = Mode::Command {
@@ -1372,11 +1414,18 @@ impl Engine {
             Some(transcript) => transcript,
             None => self.transcribe(&audio, voiced),
         };
+        let english = (self.transcriber.as_ref()).is_some_and(|t| t.language == Language::English);
         let (text, also, confidence) = match transcript {
             Some(transcript) => {
-                let also = second_hearing(&whole.text, &transcript.text);
+                let also = if english {
+                    String::new()
+                } else {
+                    second_hearing(&whole.text, &transcript.text)
+                };
                 (transcript.text, also, transcript.confidence)
             }
+            // What the Turkish Vosk makes of English is nobody's words.
+            None if english => Default::default(),
             None => (whole.text.clone(), String::new(), whole.confidence()),
         };
         // Cancelled while whisper was busy: the words are dropped.
@@ -1447,6 +1496,15 @@ impl Engine {
         {
             self.emit(Event::Error(error));
         }
+    }
+}
+
+/// What a command is spoken in; a `short` one is for Kübra, who knows only Turkish.
+fn spoken(short: bool) -> Language {
+    if short {
+        Language::Turkish
+    } else {
+        crate::language()
     }
 }
 
@@ -1867,6 +1925,30 @@ mod tests {
     }
 
     #[test]
+    fn english_never_falls_back_to_a_turkish_model() {
+        let (events, received) = mpsc::channel();
+        let nowhere = std::path::Path::new(r"C:\nowhere\models");
+        let mut transcriber = Transcriber::new(CommandAsr::under(nowhere));
+        for (language, model) in [
+            (Language::Turkish, "seda-v0.1"),
+            (Language::English, "zipformer-en"),
+            (Language::Turkish, "seda-v0.1"),
+        ] {
+            transcriber.language = language;
+            transcriber.begin(&events);
+            let mut decoders = transcriber.decoders();
+            assert_eq!(decoders.seda(&[100; FRAME], &events), None);
+            assert_eq!(decoders.seda_language, language);
+            drop(decoders);
+            let told = received
+                .try_iter()
+                .filter(|e| matches!(e, Event::Error(e) if e.to_string().contains(model)))
+                .count();
+            assert_eq!(told, 1, "{model}");
+        }
+    }
+
+    #[test]
     fn only_audio_with_speech_is_decoded() {
         let audio = [100; FRAME];
         assert!(!worth_decoding(&[], false, true));
@@ -1942,7 +2024,7 @@ mod tests {
             .command
             .as_ref()
             .expect("command asr")
-            .ensure()
+            .ensure(Language::Turkish)
             .expect("models");
         let mut engine = Engine::new(&config, events);
         assert!(
@@ -2506,7 +2588,7 @@ mod tests {
         let _gpu = one_gpu_test();
         let config = Config::new().expect("config");
         let command = config.command.expect("command asr");
-        command.ensure().expect("models");
+        command.ensure(Language::Turkish).expect("models");
         let mut vad = silero::Vad::load(&command.vad).expect("vad");
         let mut noise = 12_345u32;
         let hiss: Vec<i16> = (0..16_000 * 3)
