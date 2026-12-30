@@ -45,6 +45,14 @@ pub enum CodeResult {
     Wait(u64),
 }
 
+/// What wrong codes brought, kept over a restart and a changed setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Penalty {
+    pub wrong: u32,
+    /// Milliseconds of the wait still to go.
+    pub left: u64,
+}
+
 #[derive(Debug, Default)]
 pub struct Session {
     owner_until: Option<u64>,
@@ -55,6 +63,22 @@ pub struct Session {
 }
 
 impl Session {
+    /// A new one that still waits for the wrong codes of an earlier one, never past [`MAX_WAIT`].
+    pub fn after(penalty: Penalty, now: u64) -> Self {
+        Self {
+            wrong: penalty.wrong,
+            wait_until: now + penalty.left.min(MAX_WAIT),
+            ..Self::default()
+        }
+    }
+
+    pub fn penalty(&self, now: u64) -> Penalty {
+        Penalty {
+            wrong: self.wrong,
+            left: self.waits(now).unwrap_or(0),
+        }
+    }
+
     fn open(&mut self, now: u64) -> bool {
         let greet = self.owner_until.is_none_or(|until| now >= until);
         self.owner_until = Some(now + OWNER_GRACE);
@@ -72,6 +96,12 @@ impl Session {
     }
 
     pub fn heard(&mut self, verdict: Verdict, guests: bool, now: u64) -> Admit {
+        let typed = self.code_until.is_some_and(|until| now < until);
+        let verdict = match verdict {
+            Verdict::Unseen if typed => Verdict::Owner,
+            Verdict::Unseen => Verdict::Unsure,
+            other => other,
+        };
         // The owner's own voice always ends a question for a code.
         if verdict == Verdict::Owner {
             return Admit::Owner {
@@ -87,7 +117,6 @@ impl Session {
         if self.pending.is_some() && !escalates {
             return Admit::Refuse;
         }
-        let typed = self.code_until.is_some_and(|until| now < until);
         match verdict {
             // Only the owner's own voice opens more, code or not.
             Verdict::Unsure | Verdict::Unknown if typed => Admit::Grace,
@@ -205,6 +234,41 @@ mod tests {
         assert_eq!(s.heard(Verdict::Stranger, false, later + 1), Admit::Intrude);
         s.forget_pending();
         assert_eq!(s.heard(Verdict::Unknown, false, later + 2), Admit::AskCode);
+    }
+
+    #[test]
+    fn an_unseen_owner_needs_the_code_also_among_guests() {
+        let mut s = Session::default();
+        assert_eq!(s.heard(Verdict::Unseen, true, 0), Admit::Guest);
+        assert_eq!(s.heard(Verdict::Unseen, false, 0), Admit::AskCode);
+        s.code(true, 10);
+        let owner = Admit::Owner { greet: false };
+        assert_eq!(s.heard(Verdict::Unseen, true, 11), owner);
+        assert_eq!(s.heard(Verdict::Unseen, false, 12), owner);
+        // The code does not make another's voice the owner's.
+        assert_eq!(s.heard(Verdict::Unsure, false, 13), Admit::Grace);
+        let later = 10 + CODE_COVERS;
+        assert_eq!(s.heard(Verdict::Unseen, false, later), Admit::Grace);
+    }
+
+    #[test]
+    fn wrong_codes_count_on_after_a_restart() {
+        let mut s = Session::default();
+        for _ in 0..FREE_TRIES {
+            s.code(false, 1_000);
+        }
+        let kept = s.penalty(1_000 + 10_000);
+        assert_eq!((kept.wrong, kept.left), (FREE_TRIES, FIRST_WAIT - 10_000));
+        let mut again = Session::after(kept, 5);
+        assert_eq!(again.code(true, 5), CodeResult::Wait(kept.left));
+        let now = 5 + kept.left;
+        assert_eq!(again.code(false, now), CodeResult::Wait(FIRST_WAIT * 2));
+        // A clock set back does not make the owner wait for days.
+        let far = Penalty {
+            wrong: 9,
+            left: u64::MAX,
+        };
+        assert_eq!(Session::after(far, 5).waits(5), Some(MAX_WAIT));
     }
 
     #[test]

@@ -82,6 +82,24 @@ fn align(picture: &RgbImage, points: &[(f32, f32); 5]) -> Option<RgbImage> {
     }))
 }
 
+/// The area and the five points of the `i`th box the detector gave for `stride`; `None` when its
+/// output is shorter than that or no number.
+fn boxed(boxes: &[f32], points: &[f32], i: usize, stride: u32) -> Option<(f32, [(f32, f32); 5])> {
+    let columns = (SIDE / stride) as usize;
+    let stride = stride as f32;
+    let size = boxes.get(i * 4 + 2..i * 4 + 4)?;
+    let points = points.get(i * 10..i * 10 + 10)?;
+    let area = (size[0] + size[1]).exp() * stride * stride;
+    let (column, row) = ((i % columns) as f32, (i / columns) as f32);
+    let found = std::array::from_fn(|k| {
+        (
+            (points[2 * k] + column) * stride,
+            (points[2 * k + 1] + row) * stride,
+        )
+    });
+    (area.is_finite() && points.iter().all(|p| p.is_finite())).then_some((area, found))
+}
+
 impl Faces {
     pub fn load(detector: &Path, recognizer: &Path) -> Result<Self, String> {
         Ok(Self {
@@ -114,8 +132,8 @@ impl Faces {
                         || self.detector.model().node(o.node).name == name
                 });
             match at {
-                Some(at) => outputs[at].as_slice::<f32>(),
-                None => Err(TractError::msg(format!("no output {name}"))),
+                Some(at) if at < outputs.len() => outputs[at].as_slice::<f32>(),
+                _ => Err(TractError::msg(format!("no output {name}"))),
             }
         };
         let mut best: Option<(f32, [(f32, f32); 5])> = None;
@@ -124,23 +142,15 @@ impl Faces {
             let obj = named(format!("obj_{stride}"))?;
             let boxes = named(format!("bbox_{stride}"))?;
             let kps = named(format!("kps_{stride}"))?;
-            let columns = (SIDE / stride) as usize;
             for (i, (cls, obj)) in cls.iter().zip(obj).enumerate() {
                 if (cls.clamp(0.0, 1.0) * obj.clamp(0.0, 1.0)).sqrt() < MIN_SCORE {
                     continue;
                 }
-                let area = (boxes[i * 4 + 2] + boxes[i * 4 + 3]).exp();
-                if best.is_some_and(|(largest, _)| largest >= area * (stride * stride) as f32) {
-                    continue;
+                let (area, points) = boxed(boxes, kps, i, stride)
+                    .ok_or_else(|| TractError::msg("broken detector output"))?;
+                if best.is_none_or(|(largest, _)| largest < area) {
+                    best = Some((area, points.map(|(x, y)| (x / scale, y / scale))));
                 }
-                let (column, row) = ((i % columns) as f32, (i / columns) as f32);
-                let points = std::array::from_fn(|k| {
-                    (
-                        (kps[i * 10 + 2 * k] + column) * stride as f32 / scale,
-                        (kps[i * 10 + 2 * k + 1] + row) * stride as f32 / scale,
-                    )
-                });
-                best = Some((area * (stride * stride) as f32, points));
             }
         }
         Ok(best.map(|(_, points)| points))
@@ -158,7 +168,15 @@ impl Faces {
             let outputs = self
                 .recognizer
                 .run(tvec!(tensor(&crop, [0, 1, 2]).into()))?;
-            Ok(Some(outputs[0].as_slice::<f32>()?.to_vec()))
+            let face = outputs
+                .first()
+                .ok_or_else(|| TractError::msg("no recognizer output"))?
+                .as_slice::<f32>()?;
+            // Compared with it, no number is neither the owner's face nor another one.
+            if !face.iter().all(|x| x.is_finite()) {
+                return Err(TractError::msg("broken recognizer output"));
+            }
+            Ok(Some(face.to_vec()))
         };
         run().map_err(|e| e.to_string())
     }
@@ -177,6 +195,16 @@ mod tests {
         let [a, b, tx, ty] = similarity(&moved).unwrap();
         assert!(close(a, 0.5) && close(b, 0.0) && close(tx, -15.0) && close(ty, -5.0));
         assert_eq!(similarity(&[(1.0, 1.0); 5]), None);
+    }
+
+    #[test]
+    fn a_short_or_broken_output_is_no_face() {
+        let (boxes, points) = (vec![0.0; 8], vec![1.0; 20]);
+        let (area, found) = boxed(&boxes, &points, 1, 8).unwrap();
+        assert_eq!((area, found[0]), (64.0, (16.0, 8.0)));
+        assert_eq!(boxed(&boxes, &points, 2, 8), None);
+        assert_eq!(boxed(&boxes, &points[..19], 1, 8), None);
+        assert_eq!(boxed(&boxes, &[f32::NAN; 20], 1, 8), None);
     }
 
     /// Needs the two models and a picture with one face: set `NYX_FACE_TEST` to a folder with
