@@ -2,6 +2,7 @@
 //! is set. Run: `cargo test -p nyx --features fake-light --target-dir target/test island_shots`.
 
 use std::{
+    cell::Cell,
     path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
@@ -39,9 +40,19 @@ const LIGHT: [u8; 3] = [0xD9, 0xDE, 0xE6];
 
 struct Offscreen(Rc<MinimalSoftwareWindow>);
 
+thread_local! {
+    static START: Instant = Instant::now();
+    /// The time of the animations, for a test that sets it itself.
+    static TIME: Cell<Option<Duration>> = const { Cell::new(None) };
+}
+
 impl Platform for Offscreen {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         Ok(self.0.clone())
+    }
+
+    fn duration_since_start(&self) -> Duration {
+        TIME.get().unwrap_or_else(|| START.with(Instant::elapsed))
     }
 }
 
@@ -301,6 +312,8 @@ fn her_voice_shows_on_the_face_over_any_mood_and_the_mood_comes_back() {
 
 #[test]
 fn a_new_cover_comes_in_over_the_old_one() {
+    let at = |ms| TIME.set(Some(Duration::from_millis(ms)));
+    at(0);
     let rig = Rig::new(PathBuf::new());
     let plain = |r, g, b| {
         let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(8, 8);
@@ -328,11 +341,10 @@ fn a_new_cover_comes_in_over_the_old_one() {
     change();
     let (red, blue) = cover();
     assert!(red > blue, "the old one still shows: {red} {blue}");
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_millis(300) {
-        std::thread::sleep(Duration::from_millis(20));
-        cover();
-    }
+    at(125);
+    let (less, more) = cover();
+    assert!(less < red && more > blue, "half way: {less} {more}");
+    at(260);
     assert_eq!(cover(), (0, 255), "the new one alone");
 
     // Reduced motion cuts.
