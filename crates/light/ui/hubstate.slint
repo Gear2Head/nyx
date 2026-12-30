@@ -232,6 +232,14 @@ export global Hub {
     // The sites are opened now and then to tell when one is down.
     in property <bool> watch-sites;
     callback set-watch-sites(bool);
+    // News of new e-mails: the kept account, empty while there is none, and how it goes.
+    in property <bool> mail;
+    in property <string> mail-account;
+    in property <string> mail-note;
+    callback set-mail(bool);
+    // The server, the user name and the password. Answers whether they were kept.
+    callback save-mail(string, string, string) -> bool;
+    callback forget-mail();
     // The folders spoken file commands may use, and why the last change was refused.
     in property <[string]> folders;
     in property <string> folders-note;

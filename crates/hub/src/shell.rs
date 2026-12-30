@@ -399,6 +399,7 @@ fn bind(window: &AppWindow) {
     // Reports back through voice_changed.
     hub.on_set_calendar(|text| crate::agenda::set_calendar(&text));
     show_sites(&hub, "");
+    show_mail(&hub);
     show_words(&hub, "");
     let weak = window.as_weak();
     hub.on_add_word(move |heard, wanted| {
@@ -437,6 +438,9 @@ fn bind(window: &AppWindow) {
             show_sites(&window.global::<Hub>(), &note);
         }
     });
+    hub.on_set_mail(crate::mail::switch);
+    hub.on_save_mail(|host, user, password| crate::mail::save(&host, &user, &password));
+    hub.on_forget_mail(crate::mail::forget);
     let weak = window.as_weak();
     hub.on_remove_site(move |name| {
         let mut sites = voice::sites();
@@ -915,6 +919,19 @@ fn show_folders(hub: &Hub, note: &str) {
         .collect();
     hub.set_folders(ModelRc::new(VecModel::from(rows)));
     hub.set_folders_note(note.into());
+}
+
+fn show_mail(hub: &Hub) {
+    hub.set_mail(crate::mail::on());
+    hub.set_mail_account(crate::mail::account().into());
+    hub.set_mail_note(crate::mail::note().into());
+}
+
+/// The e-mail account, its switch or how it goes changed.
+pub fn mail_changed() {
+    if let Some(window) = window() {
+        show_mail(&window.global::<Hub>());
+    }
 }
 
 /// Keeps the folders of file commands for the next start, then uses them, as [`keep_sites`].

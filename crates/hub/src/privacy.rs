@@ -9,7 +9,7 @@
 use nyx_light::ui::{AppWindow, OutRow, Privacy};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
-use crate::{chat, cloud, island, mcp, rain, saves, shell, sitewatch, voice, watch, weather};
+use crate::{chat, cloud, island, mail, mcp, rain, saves, shell, sitewatch, voice, watch, weather};
 
 /// Whether something goes out now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +132,15 @@ const OUT: &[Out] = &[
         hosts: &[],
         switch: ASSISTANT,
         now: sites_now,
+    },
+    Out {
+        name: "E-posta haberi",
+        what: "Kullanıcı adın ve şifren, yalnız şifreli bağlantıyla. Yeni e-postanın yalnız göndereni ve konusu gelir; e-posta değişmez, okundu sayılmaz. Şifre bu bilgisayarda şifreli durur; gönderen ve konu diske, kayda, hafızaya veya bir modele yazılmaz.",
+        to: "Asistan'da yazdığın e-posta sunucusu",
+        when: "Açıkken sürekli bağlı kalır.",
+        hosts: &[],
+        switch: ASSISTANT,
+        now: mail_now,
     },
     Out {
         name: "Döviz kuru",
@@ -339,6 +348,10 @@ fn sites_now() -> (State, String) {
     }
 }
 
+fn mail_now() -> (State, String) {
+    (on(mail::on()).0, mail::note())
+}
+
 fn song_now() -> (State, String) {
     on(voice::song::on())
 }
@@ -462,11 +475,13 @@ mod tests {
         "curl.exe",
         "UdpSocket::bind",
         "WinHttpConnect",
+        "StreamSocket::new",
     ];
     const WITH_WAYS: &[&str] = &[
         "hub/src/calc.rs",
         "hub/src/chat.rs",
         "hub/src/island/lyrics.rs",
+        "hub/src/mail.rs",
         "hub/src/send.rs",
         "hub/src/sitewatch.rs",
         "hub/src/update.rs",

@@ -38,6 +38,7 @@ mod language;
 mod ledger;
 mod loud;
 mod lychnos;
+mod mail;
 mod marks;
 mod mcp;
 mod meeting;
@@ -174,6 +175,7 @@ fn run(options: &Options) -> Result<(), String> {
     update::start(&prefs);
     breaks::start(HubPrefs::load(&prefs).breaks);
     sitewatch::start(HubPrefs::load(&prefs).watch_sites);
+    mail::start(HubPrefs::load(&prefs).mail);
     timer::restore(commands_log::now());
     check::run();
     if !options.tray {
@@ -199,6 +201,7 @@ fn run(options: &Options) -> Result<(), String> {
     breaks::stop();
     focus::stop();
     sitewatch::stop();
+    mail::stop();
     screentime::stop();
     memory::stop();
     agenda::stop();

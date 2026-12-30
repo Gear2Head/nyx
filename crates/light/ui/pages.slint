@@ -446,6 +446,35 @@ export component SitesPart inherits VerticalLayout {
     if Hub.sites-note != "": Body { text: Hub.sites-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
 }
 
+export component MailPart inherits VerticalLayout {
+    spacing: 12px;
+    Title { text: @tr("E-posta haberi"); }
+    Note { text: @tr("Yeni e-posta gelince göndereni ve konusu adada kısa süre yazar. Yalnız okur: e-posta açılmaz, okundu sayılmaz, silinmez. Bağlantı hep şifrelidir. Gmail ve iCloud için onların sayfasından uygulama şifresi al; Outlook.com ve Microsoft 365 şifreyle bağlanmaya izin vermez. Şifren bu bilgisayarda Windows hesabına bağlı olarak şifreli saklanır."); }
+    if Hub.mail-account == "": HorizontalLayout {
+        spacing: 12px;
+        mail-host := Field { label: @tr("E-posta sunucusu"); placeholder: @tr("imap.ornek.com"); field-width: 180px; }
+        mail-user := Field { label: @tr("E-posta kullanıcı adı"); placeholder: @tr("ad@ornek.com"); field-width: 200px; }
+        mail-password := Field { label: @tr("E-posta şifresi"); placeholder: @tr("Uygulama şifresi"); field-width: 160px; secret: true; }
+        Btn {
+            text: @tr("Bağlan");
+            label: @tr("E-posta hesabını kaydet ve bağlan");
+            clicked => {
+                if (Hub.save-mail(mail-host.draft, mail-user.draft, mail-password.draft)) {
+                    mail-password.clear();
+                }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.mail-account != "": HorizontalLayout {
+        spacing: 12px;
+        Toggle { text: @tr("Yeni e-postayı haber ver"); checked: Hub.mail; toggled(on) => { Hub.set-mail(on); } }
+        Body { text: Hub.mail-account; color: Theme.quiet; overflow: elide; horizontal-stretch: 1; accessible-role: text; accessible-label: self.text; }
+        Btn { text: @tr("Hesabı sil"); label: @tr("E-posta hesabını bu bilgisayardan sil"); clicked => { Hub.forget-mail(); } }
+    }
+    if Hub.mail-note != "": Body { text: Hub.mail-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+}
+
 export component FoldersPart inherits VerticalLayout {
     spacing: 12px;
     Title { text: @tr("Dosya klasörleri"); Spot { id: 11; width: parent.width; height: parent.height; } }
@@ -746,6 +775,7 @@ export component AssistantPage inherits Page {
     CloudPart { }
     AccountsPart { }
     SitesPart { }
+    MailPart { }
     FoldersPart { }
     RoutinesPart { }
     ToolsPart { }
