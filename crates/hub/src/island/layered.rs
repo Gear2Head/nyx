@@ -301,10 +301,22 @@ impl Drop for Pump {
     }
 }
 
+/// A flush that returns sooner had nothing to wait for; this keeps it from spinning.
+const FLOOR: Duration = Duration::from_millis(4);
+
+/// The shortest round after `last`: longer each time the flush fails, up to a tenth of a second,
+/// which closing may wait for.
+fn floor_after(last: Duration, flushed: bool) -> Duration {
+    if flushed {
+        FLOOR
+    } else {
+        (last * 2).min(Duration::from_millis(100))
+    }
+}
+
 fn pump(shared: &(Mutex<PumpState>, Condvar), pending: &AtomicBool, hwnd: isize) {
-    /// A flush that returns sooner had nothing to wait for; this keeps it from spinning.
-    const FLOOR: Duration = Duration::from_millis(4);
     let (state, wake) = shared;
+    let mut floor = FLOOR;
     loop {
         {
             let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -317,8 +329,8 @@ fn pump(shared: &(Mutex<PumpState>, Condvar), pending: &AtomicBool, hwnd: isize)
         }
         let started = Instant::now();
         // SAFETY: no arguments. Without composition it fails, and the floor paces the loop.
-        let _ = unsafe { DwmFlush() };
-        if let Some(rest) = FLOOR.checked_sub(started.elapsed()) {
+        floor = floor_after(floor, unsafe { DwmFlush() }.is_ok());
+        if let Some(rest) = floor.checked_sub(started.elapsed()) {
             std::thread::sleep(rest);
         }
         if !pending.swap(true, Ordering::AcqRel) {
@@ -587,6 +599,9 @@ impl Layered {
     /// edge of its monitor shows nothing there.
     pub fn show_below(&self, top: i32) {
         let (w, h) = (self.size.0 as i32, self.size.1 as i32);
+        if h <= 0 {
+            return;
+        }
         let top = top.clamp(0, h - 1);
         let wanted = (0, top, w, h - top);
         if self.wanted.replace(wanted) != wanted {
@@ -1019,6 +1034,17 @@ unsafe extern "system" fn window_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failing_flush_slows_the_frames_down_until_it_works_again() {
+        let mut floor = FLOOR;
+        for _ in 0..10 {
+            floor = floor_after(floor, false);
+        }
+        assert_eq!(floor, Duration::from_millis(100));
+        assert_eq!(floor_after(floor, true), FLOOR);
+        assert_eq!(floor_after(FLOOR, false), 2 * FLOOR);
+    }
 
     #[test]
     fn the_bitmap_stays_small() {
