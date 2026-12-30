@@ -78,9 +78,9 @@ export component Transport inherits HorizontalLayout {
     in property <length> size: 36px;
     spacing: 8px;
     alignment: start;
-    IconBtn { size: root.size; icon: Icon.previous; filled: true; label: "Önceki"; enabled: Hub.can-previous; clicked => { Hub.media-previous(); } }
-    IconBtn { size: root.size; icon: Hub.playing ? Icon.pause : Icon.play; filled: true; label: Hub.playing ? "Duraklat" : "Çal"; enabled: Hub.can-toggle; clicked => { Hub.media-toggle(); } }
-    IconBtn { size: root.size; icon: Icon.next; filled: true; label: "Sonraki"; enabled: Hub.can-next; clicked => { Hub.media-next(); } }
+    IconBtn { size: root.size; icon: Icon.previous; filled: true; label: @tr("Önceki"); enabled: Hub.can-previous; clicked => { Hub.media-previous(); } }
+    IconBtn { size: root.size; icon: Hub.playing ? Icon.pause : Icon.play; filled: true; label: Hub.playing ? @tr("Duraklat") : @tr("Çal"); enabled: Hub.can-toggle; clicked => { Hub.media-toggle(); } }
+    IconBtn { size: root.size; icon: Icon.next; filled: true; label: @tr("Sonraki"); enabled: Hub.can-next; clicked => { Hub.media-next(); } }
 }
 
 export component Cover inherits Rectangle {
@@ -90,7 +90,7 @@ export component Cover inherits Rectangle {
     border-width: Hub.has-art ? 0px : 1px;
     border-color: Theme.line;
     accessible-role: image;
-    accessible-label: Hub.title == "" ? "Kapak yok" : Hub.title + " kapağı";
+    accessible-label: Hub.title == "" ? @tr("Kapak yok") : @tr("{} kapağı", Hub.title);
     if Hub.has-art: Image { width: 100%; height: 100%; source: Hub.art; image-fit: cover; }
     if !Hub.has-art: Glyph {
         x: (parent.width - self.width) / 2;
@@ -110,7 +110,7 @@ export component Seek {
     height: 28px;
     min-width: 120px;
     accessible-role: slider;
-    accessible-label: "Şarkının konumu";
+    accessible-label: @tr("Şarkının konumu");
     accessible-value: Hub.elapsed + " / " + Hub.total;
     accessible-value-minimum: 0;
     accessible-value-maximum: 100;
@@ -174,7 +174,7 @@ export component Fill {
     callback moved(float);
     private property <float> live;
     private property <float> shown: touch.pressed ? root.live : root.value;
-    private property <string> reading: !root.known ? "–" : root.muted ? "Sessiz" : "%" + round(root.shown);
+    private property <string> reading: !root.known ? "–" : root.muted ? @tr("Sessiz") : @tr("%{}", round(root.shown));
     function ask(to: float) {
         root.live = max(0, min(100, round(to / root.step) * root.step));
         root.moved(root.live);
@@ -246,8 +246,8 @@ export component Cells {
     height: 48px;
     min-width: 120px;
     accessible-role: slider;
-    accessible-label: "Parlaklık";
-    accessible-value: Shell.brightness-known ? "%" + round(root.shown) : "bilinmiyor";
+    accessible-label: @tr("Parlaklık");
+    accessible-value: Shell.brightness-known ? @tr("%{}", round(root.shown)) : @tr("bilinmiyor");
     accessible-value-minimum: 1;
     accessible-value-maximum: 100;
     accessible-value-step: 5;
@@ -344,10 +344,10 @@ export component Face {
 export component Ask {
     in property <length> size: 40px;
     in property <length> font: 15px;
-    in property <string> placeholder: "Ne yapayım?";
+    in property <string> placeholder: @tr("Ne yapayım?");
     in property <bool> framed: true;
     in property <bool> button: true;
-    in property <string> listen-text: "Dinle";
+    in property <string> listen-text: @tr("Dinle");
     public function start() { input.focus(); }
     public function write(text: string) { input.text = text; input.focus(); }
     function send() {
@@ -383,7 +383,7 @@ export component Ask {
                 width: parent.width - 24px;
                 height: 100%;
                 accessible-role: text-input;
-                accessible-label: "Nyx'e yaz";
+                accessible-label: @tr("Nyx'e yaz");
                 accessible-placeholder-text: root.placeholder;
                 accessible-value: self.text;
                 vertical-alignment: center;
@@ -419,8 +419,8 @@ export component Ask {
             Btn {
                 height: root.framed ? root.size : 32px;
                 primary: root.framed && Home.nyx != NyxState.listening;
-                text: Home.nyx == NyxState.listening ? "Vazgeç" : root.listen-text;
-                label: Home.nyx == NyxState.listening ? "Dinlemeyi bırak" : "Nyx'i dinlet";
+                text: Home.nyx == NyxState.listening ? @tr("Vazgeç") : root.listen-text;
+                label: Home.nyx == NyxState.listening ? @tr("Dinlemeyi bırak") : @tr("Nyx'i dinlet");
                 clicked => { Home.listen(); }
             }
         }
@@ -464,7 +464,7 @@ export component Told inherits Rectangle {
         words := Body { horizontal-stretch: 1; min-width: 0px; text: Shell.notice; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
         VerticalLayout {
             alignment: center;
-            Btn { plain: true; text: "Tamam"; label: "Bildirimi kapat"; clicked => { Shell.dismiss-notice(); } }
+            Btn { plain: true; text: @tr("Tamam"); label: @tr("Bildirimi kapat"); clicked => { Shell.dismiss-notice(); } }
         }
     }
 }
@@ -498,16 +498,16 @@ export component Sheet {
                 padding: 8px;
                 padding-left: 16px;
                 spacing: 4px;
-                for name[i] in ["Işık", "Asistan", "Medya", "Sistem", "Pano", "Ayarlar", "Kullanım", "Hafıza", "Gizlilik"]: Btn {
+                for name[i] in [@tr("Işık"), @tr("Asistan"), @tr("Medya"), @tr("Sistem"), @tr("Pano"), @tr("Ayarlar"), @tr("Kullanım"), @tr("Hafıza"), @tr("Gizlilik")]: Btn {
                     plain: Hub.page != i + 1;
                     primary: Hub.page == i + 1;
                     scrolls: false;
                     text: name;
-                    label: name + (Hub.page == i + 1 ? ", açık" : " sayfasını aç");
+                    label: Hub.page == i + 1 ? @tr("{}, açık", name) : @tr("{} sayfasını aç", name);
                     clicked => { Hub.page = i + 1; Hub.page-changed(); }
                 }
                 Rectangle { horizontal-stretch: 1; }
-                IconBtn { size: 32px; icon: Icon.close; label: "Kapat"; clicked => { root.closed(); } }
+                IconBtn { size: 32px; icon: Icon.close; label: @tr("Kapat"); clicked => { root.closed(); } }
             }
         }
         FocusScope {
@@ -570,7 +570,7 @@ export component Effect {
 }
 
 export global Styles {
-    out property <[string]> names: ["Döngü", "Nefes", "Mum", "Ateş", "Okyanus", "Fırtına", "4-7-8 nefes", "Gökkuşağı", "Nabız", "Çakar", "Kutup ışığı", "Plazma", "Pırıltı"];
+    out property <[string]> names: [@tr("Döngü"), @tr("Nefes"), @tr("Mum"), @tr("Ateş"), @tr("Okyanus"), @tr("Fırtına"), @tr("4-7-8 nefes"), @tr("Gökkuşağı"), @tr("Nabız"), @tr("Çakar"), @tr("Kutup ışığı"), @tr("Plazma"), @tr("Pırıltı")];
     public function start(i: int) {
         Light.set-style(i);
         Light.start-animation();
@@ -585,7 +585,7 @@ export component Effects {
     private property <length> cell: (root.width - (root.columns - 1) * root.gap) / root.columns;
     height: ceil(Styles.names.length / root.columns) * (root.tall + root.gap) - root.gap;
     accessible-role: radio-group;
-    accessible-label: "Animasyonlar";
+    accessible-label: @tr("Animasyonlar");
     for name[i] in Styles.names: Effect {
         x: mod(i, root.columns) * (root.cell + root.gap);
         y: floor(i / root.columns) * (root.tall + root.gap);

@@ -28,27 +28,27 @@ component Meter {
 export component MusicPage inherits Page {
     private property <length> column: root.wide ? (root.inner - 48px) / 2 : root.inner;
     private property <[{name: string, detail: string}]> reactions: [
-        { name: "Müzikle yaşa", detail: "Bölüm, melodi ve vuruş birlikte" },
-        { name: "Bas parlaklığı", detail: "Bas güçlendikçe renk parlar" },
-        { name: "Bas vuruşu", detail: "Her bas vuruşunda parlar, söner" },
-        { name: "Tizle renk", detail: "Tiz sesler rengi değiştirir" },
-        { name: "Vuruşta renk", detail: "Her vuruşta sıradaki renge geçer" },
-        { name: "Enerjiyle tur", detail: "Ses yükseldikçe renk hızlı döner" },
-        { name: "Spektrum", detail: "Bas kırmızı, orta yeşil, tiz mavi" },
+        { name: @tr("Müzikle yaşa"), detail: @tr("Bölüm, melodi ve vuruş birlikte") },
+        { name: @tr("Bas parlaklığı"), detail: @tr("Bas güçlendikçe renk parlar") },
+        { name: @tr("Bas vuruşu"), detail: @tr("Her bas vuruşunda parlar, söner") },
+        { name: @tr("Tizle renk"), detail: @tr("Tiz sesler rengi değiştirir") },
+        { name: @tr("Vuruşta renk"), detail: @tr("Her vuruşta sıradaki renge geçer") },
+        { name: @tr("Enerjiyle tur"), detail: @tr("Ses yükseldikçe renk hızlı döner") },
+        { name: @tr("Spektrum"), detail: @tr("Bas kırmızı, orta yeşil, tiz mavi") },
     ];
 
     HorizontalLayout {
         spacing: 16px;
-        Title { text: "Müzik"; }
-        Toggle { label: "Müzik ritmi"; text: Music.on ? "Açık" : "Kapalı"; checked: Music.on; toggled(on) => { Music.set-on(on); } }
+        Title { text: @tr("Müzik"); }
+        Toggle { label: @tr("Müzik ritmi"); text: Music.on ? @tr("Açık") : @tr("Kapalı"); checked: Music.on; toggled(on) => { Music.set-on(on); } }
         Body { horizontal-stretch: 1; min-width: 80px; text: Music.state; color: Theme.quiet; overflow: elide; }
     }
     HorizontalLayout {
         spacing: 12px;
-        Body { width: 108px; text: "Ses kaynağı"; }
+        Body { width: 108px; text: @tr("Ses kaynağı"); }
         Choice {
-            label: "Ses kaynağı";
-            options: ["Bilgisayarın sesi", "Mikrofon"];
+            label: @tr("Ses kaynağı");
+            options: [@tr("Bilgisayarın sesi"), @tr("Mikrofon")];
             index: Music.source;
             selected(i) => { Music.set-source(i); }
         }
@@ -59,7 +59,7 @@ export component MusicPage inherits Page {
         private property <length> cell: root.inner / self.columns;
         height: ceil(root.reactions.length / self.columns) * 48px;
         accessible-role: radio-group;
-        accessible-label: "Işığın tepkisi";
+        accessible-label: @tr("Işığın tepkisi");
         for item[i] in root.reactions: Pick {
             x: mod(i, parent.columns) * parent.cell - 8px;
             y: floor(i / parent.columns) * 48px;
@@ -71,11 +71,11 @@ export component MusicPage inherits Page {
             clicked => { Music.set-reaction(i); }
         }
     }
-    Slider { label: "Duyarlılık"; value: Music.sensitivity; prefix: "%"; moved(v) => { Music.set-sensitivity(v); } }
-    Slider { label: "Yumuşatma"; value: Music.smoothing; prefix: "%"; moved(v) => { Music.set-smoothing(v); } }
+    Slider { label: @tr("Duyarlılık"); value: Music.sensitivity; prefix: "%"; moved(v) => { Music.set-sensitivity(v); } }
+    Slider { label: @tr("Yumuşatma"); value: Music.smoothing; prefix: "%"; moved(v) => { Music.set-smoothing(v); } }
 
     Section {
-        title: "Duyulan ses";
+        title: @tr("Duyulan ses");
         GridLayout {
             spacing-horizontal: 48px;
             spacing-vertical: 12px;
@@ -84,9 +84,9 @@ export component MusicPage inherits Page {
                 col: 0;
                 width: root.column;
                 alignment: start;
-                Meter { label: "Bas"; value: Music.bass; }
-                Meter { label: "Orta"; value: Music.mid; }
-                Meter { label: "Tiz"; value: Music.high; }
+                Meter { label: @tr("Bas"); value: Music.bass; }
+                Meter { label: @tr("Orta"); value: Music.mid; }
+                Meter { label: @tr("Tiz"); value: Music.high; }
             }
             VerticalLayout {
                 row: root.wide ? 0 : 1;
@@ -96,29 +96,29 @@ export component MusicPage inherits Page {
                 spacing: 8px;
                 HorizontalLayout {
                     height: 24px;
-                    Body { width: 88px; text: "Ses düzeyi"; }
+                    Body { width: 88px; text: @tr("Ses düzeyi"); }
                     Body { text: Music.volume; horizontal-stretch: 1; }
                 }
                 HorizontalLayout {
-                    Body { width: 88px; text: "Tempo"; }
+                    Body { width: 88px; text: @tr("Tempo"); }
                     Body { text: Music.bpm; width: 112px; }
-                    Btn { text: "Ritme dokun"; enabled: Music.on; clicked => { Music.tap(); } }
+                    Btn { text: @tr("Ritme dokun"); enabled: Music.on; clicked => { Music.tap(); } }
                     Rectangle { width: 8px; }
-                    Btn { plain: true; text: "Sıfırla"; label: "Elle girilen tempoyu sıfırla"; enabled: Music.tapped; clicked => { Music.clear-taps(); } }
+                    Btn { plain: true; text: @tr("Sıfırla"); label: @tr("Elle girilen tempoyu sıfırla"); enabled: Music.tapped; clicked => { Music.clear-taps(); } }
                     Rectangle { horizontal-stretch: 1; }
                 }
             }
         }
-        Note { text: "Ses yalnızca bellekte işlenir, kaydedilmez. Tempo için en az üç kez dokun."; }
+        Note { text: @tr("Ses yalnızca bellekte işlenir, kaydedilmez. Tempo için en az üç kez dokun."); }
     }
 
     Section {
-        title: "Renkler";
+        title: @tr("Renkler");
         HorizontalLayout {
             spacing: 12px;
-            Body { width: 108px; text: "Hazır palet"; }
+            Body { width: 108px; text: @tr("Hazır palet"); }
             Choice {
-                label: "Hazır palet";
+                label: @tr("Hazır palet");
                 options: Music.moods;
                 index: Music.mood;
                 selected(i) => { Music.set-mood(i); }
@@ -127,13 +127,13 @@ export component MusicPage inherits Page {
         }
         HorizontalLayout {
             Toggle {
-                text: "Lambanın rengini kullan";
+                text: @tr("Lambanın rengini kullan");
                 checked: Music.use-light-color;
                 toggled(on) => { Music.set-use-light-color(on); }
             }
             Rectangle { horizontal-stretch: 1; }
         }
-        Note { text: Music.use-light-color ? "Işık sayfasında seçtiğin renk ilk sıraya geçer, ardından bu palet gelir." : "Yalnızca bu palet kullanılır."; }
+        Note { text: Music.use-light-color ? @tr("Işık sayfasında seçtiğin renk ilk sıraya geçer, ardından bu palet gelir.") : @tr("Yalnızca bu palet kullanılır."); }
         PaletteEditor {
             colors: Music.palette;
             codes: Music.palette-codes;
@@ -144,24 +144,24 @@ export component MusicPage inherits Page {
     }
 
     Section {
-        title: "Kumandanın kendi mikrofonu";
-        Note { text: "Bilgisayar kapalıyken de çalışır. Kumanda durumunu bildirmediği için burada son gönderilen ayar görünür."; }
+        title: @tr("Kumandanın kendi mikrofonu");
+        Note { text: @tr("Bilgisayar kapalıyken de çalışır. Kumanda durumunu bildirmediği için burada son gönderilen ayar görünür."); }
         HorizontalLayout {
             spacing: 24px;
             Choice {
-                label: "Kumanda mikrofonu";
-                options: ["Kapalı", "Açık"];
+                label: @tr("Kumanda mikrofonu");
+                options: [@tr("Kapalı"), @tr("Açık")];
                 index: Music.mic;
                 selected(i) => { Music.set-mic(i == 1); }
             }
             Choice {
-                label: "Kumanda mikrofonunun modu";
-                options: ["Klasik", "Yumuşak", "Dinamik", "Disko"];
+                label: @tr("Kumanda mikrofonunun modu");
+                options: [@tr("Klasik"), @tr("Yumuşak"), @tr("Dinamik"), @tr("Disko")];
                 index: Music.mic-mode;
                 selected(i) => { Music.set-mic-mode(i); }
             }
             Rectangle { horizontal-stretch: 1; }
         }
-        Slider { label: "Duyarlılık"; value: Music.mic-sensitivity; prefix: "%"; moved(v) => { Music.set-mic-sensitivity(v); } }
+        Slider { label: @tr("Duyarlılık"); value: Music.mic-sensitivity; prefix: "%"; moved(v) => { Music.set-mic-sensitivity(v); } }
     }
 }

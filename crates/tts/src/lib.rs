@@ -2,6 +2,7 @@
 //! last fallback. One thread synthesises and plays; a new reply or [`Speaker::stop`] cuts the
 //! current one within a few milliseconds. Servers load on demand and go after two idle minutes.
 
+mod english;
 mod play;
 mod sapi;
 mod server;
@@ -19,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
+use nyx_lang::Language;
 use nyx_voice::hers::HERS;
 use play::Output;
 pub use server::Paths;
@@ -34,6 +36,7 @@ const IDLE_CHECK: Duration = Duration::from_secs(5);
 const REOPEN_AFTER: Duration = Duration::from_millis(300);
 const MAX_REFERENCE_TEXT: u64 = 2048;
 const NO_TURKISH: &str = "Windows'ta Türkçe ses yok, başka dilin sesi okuyor. Windows Ayarları > Zaman ve dil > Konuşma'dan Türkçe sesi ekle.";
+const NO_ENGLISH: &str = "Windows'ta İngilizce ses yok, başka dilin sesi okuyor. Windows Ayarları > Zaman ve dil > Konuşma'dan İngilizce sesi ekle.";
 /// After the last sound, the room may still carry it to the microphone this long.
 pub const ECHO_TAIL: Duration = Duration::from_millis(300);
 
@@ -53,6 +56,17 @@ enum Kind {
         file: &'static str,
     },
     Windows,
+}
+
+impl Kind {
+    /// Whether it can read `language`. The model of Pocket knows only Turkish; VoxCPM2 is taught in
+    /// thirty languages and keeps the voice of its reference in each.
+    fn speaks(self, language: Language) -> bool {
+        match self {
+            Kind::Vox { .. } | Kind::Windows => true,
+            Kind::Pocket { .. } | Kind::PocketBuiltin { .. } => language == Language::Turkish,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -336,10 +350,11 @@ fn cuda() -> bool {
 enum Job {
     Say {
         text: String,
+        language: Language,
         prefs: Prefs,
         generation: u64,
     },
-    Warm(Prefs),
+    Warm(Prefs, Language),
     Gpu(bool),
 }
 
@@ -440,12 +455,13 @@ impl Speaker {
         self.shared.sounds(self.line(), 0.5, true);
     }
 
-    /// Speaks `text`, cutting whatever is being said.
-    pub fn say(&self, text: &str, prefs: &Prefs) {
+    /// Speaks `text`, which is in `language`, cutting whatever is being said.
+    pub fn say(&self, text: &str, language: Language, prefs: &Prefs) {
         self.shared.interrupt();
         let generation = self.shared.generation.load(Ordering::Acquire);
         self.send(Job::Say {
             text: text.to_owned(),
+            language,
             prefs: prefs.clone(),
             generation,
         });
@@ -457,8 +473,8 @@ impl Speaker {
     }
 
     /// Loads the chosen voice's server, for a reply that is about to come.
-    pub fn warm(&self, prefs: &Prefs) {
-        self.send(Job::Warm(prefs.clone()));
+    pub fn warm(&self, prefs: &Prefs, language: Language) {
+        self.send(Job::Warm(prefs.clone(), language));
     }
 
     /// With the GPU off (a game or a full-screen window), only Pocket on the CPU and Windows speak.
@@ -591,10 +607,11 @@ impl Worker {
             match inbox.recv_timeout(IDLE_CHECK) {
                 Ok(Job::Say {
                     text,
+                    language,
                     prefs,
                     generation,
-                }) => self.say(&text, &prefs, generation),
-                Ok(Job::Warm(prefs)) => self.warm(&prefs),
+                }) => self.say(&text, language, &prefs, generation),
+                Ok(Job::Warm(prefs, language)) => self.warm(&prefs, language),
                 Ok(Job::Gpu(on)) => {
                     self.gpu = on;
                     if !on {
@@ -621,13 +638,15 @@ impl Worker {
         }
     }
 
-    fn plan(&self, chosen: &str) -> Vec<(usize, Route)> {
+    fn plan(&self, chosen: &str, language: Language) -> Vec<(usize, Route)> {
         let present: Vec<bool> = VOICES.iter().map(|v| self.paths.present(v)).collect();
         let loaded: Vec<Key> = self.servers.iter().map(|s| s.key).collect();
         let broken: Vec<Key> = self.broken.iter().map(|(k, _)| *k).collect();
         let gpu = self.gpu && cuda();
         let vram = if gpu { nyx_voice::free_vram() } else { None };
-        plan(chosen, &present, gpu, vram, &loaded, &broken)
+        let mut order = plan(chosen, &present, gpu, vram, &loaded, &broken);
+        order.retain(|(voice, _)| VOICES[*voice].kind.speaks(language));
+        order
     }
 
     /// The running server for `key`, started and awaited if needed; `None` once interrupted.
@@ -716,9 +735,9 @@ impl Worker {
         serde_json::to_vec(&value).map_err(|e| e.to_string())
     }
 
-    fn warm(&mut self, prefs: &Prefs) {
+    fn warm(&mut self, prefs: &Prefs, language: Language) {
         let generation = self.shared.generation.load(Ordering::Acquire);
-        let Some(&(voice, Route::Server(key))) = self.plan(&prefs.voice).first() else {
+        let Some(&(voice, Route::Server(key))) = self.plan(&prefs.voice, language).first() else {
             return;
         };
         if self.servers.iter().any(|s| s.key == key) {
@@ -740,18 +759,21 @@ impl Worker {
         }
     }
 
-    fn say(&mut self, raw: &str, prefs: &Prefs, generation: u64) {
+    fn say(&mut self, raw: &str, language: Language, prefs: &Prefs, generation: u64) {
         let shared = self.shared.clone();
         let stopped = move || shared.generation.load(Ordering::Acquire) != generation;
         if stopped() {
             return;
         }
-        let sentences = text::prepare(raw);
+        let sentences = match language {
+            Language::Turkish => text::prepare(raw),
+            Language::English => english::prepare(raw),
+        };
         if sentences.is_empty() {
             return;
         }
         self.shared.speaking.store(true, Ordering::Relaxed);
-        let order = self.plan(&prefs.voice);
+        let order = self.plan(&prefs.voice, language);
         let mut output: Option<Output> = None;
         let mut reopened = false;
         let mut at = 0;
@@ -763,7 +785,14 @@ impl Worker {
                     self.tell("Hiçbir ses çalışmadı.".into());
                     break 'reply;
                 };
-                match self.sentence(voice, route, sentence, prefs, &mut output, generation) {
+                match self.sentence(
+                    voice,
+                    route,
+                    (sentence, language),
+                    prefs,
+                    &mut output,
+                    generation,
+                ) {
                     Ok(()) => break,
                     Err(_) if stopped() => break 'reply,
                     // Unplugged, most likely: the same voice goes on through what is there now.
@@ -817,7 +846,7 @@ impl Worker {
         &mut self,
         voice: usize,
         route: Route,
-        sentence: &str,
+        (sentence, language): (&str, Language),
         prefs: &Prefs,
         output: &mut Option<Output>,
         generation: u64,
@@ -828,9 +857,15 @@ impl Worker {
         let heard = &move |level: f32, running: bool| shared.sounds(generation, level, running);
         let (speed, pitch) = (prefs.speed(), prefs.pitch());
         let Route::Server(key) = route else {
-            let (samples, rate) = sapi::synthesize(sentence, speed, pitch, stopped)?;
-            if !sapi::turkish() {
-                self.tell(NO_TURKISH.into());
+            let (samples, rate) = sapi::synthesize(sentence, language, speed, pitch, stopped)?;
+            if !sapi::has(language) {
+                self.tell(
+                    match language {
+                        Language::Turkish => NO_TURKISH,
+                        Language::English => NO_ENGLISH,
+                    }
+                    .into(),
+                );
             }
             if stopped() {
                 return Err("durduruldu".into());
@@ -1178,12 +1213,34 @@ mod tests {
             }),
             told: String::new(),
         };
-        assert!(worker.plan(DEFAULT_VOICE).len() > 1, "voices to fall to");
+        assert!(
+            worker.plan(DEFAULT_VOICE, Language::Turkish).len() > 1,
+            "voices to fall to"
+        );
         for _ in 0..lines {
-            worker.say("Merhaba. Nasılsın?", &Prefs::default(), 0);
+            worker.say(
+                "Merhaba. Nasılsın?",
+                Language::Turkish,
+                &Prefs::default(),
+                0,
+            );
         }
         let _ = std::fs::remove_dir_all(root);
         (asks.try_iter().count(), tells.try_iter().collect(), worker)
+    }
+
+    #[test]
+    fn a_turkish_model_reads_no_english() {
+        let speaks = |language| {
+            VOICES
+                .iter()
+                .filter(move |v| v.kind.speaks(language))
+                .map(|v| v.id)
+        };
+        assert_eq!(speaks(Language::Turkish).count(), VOICES.len());
+        let english: Vec<_> = speaks(Language::English).collect();
+        assert_eq!(english, ["nyx", "nyx-light", "ahenk", WINDOWS]);
+        assert!(FALLBACK.contains(&WINDOWS), "something always speaks");
     }
 
     #[test]
@@ -1232,12 +1289,12 @@ mod tests {
         let speaker = Speaker::mute();
         assert!(!speaker.heard(speaker.line()), "nothing was said");
         let prefs = Prefs::default();
-        speaker.say("Hatırlatma.", &prefs);
+        speaker.say("Hatırlatma.", Language::Turkish, &prefs);
         let first = speaker.line();
         speaker.shared.sounds(first, 0.4, false);
         speaker.shared.sounds(first, 0.0, true);
         assert!(!speaker.heard(first), "written or silent is not heard");
-        speaker.say("Işığı kapattım.", &prefs);
+        speaker.say("Işığı kapattım.", Language::Turkish, &prefs);
         let second = speaker.line();
         speaker.shared.sounds(second, 0.4, true);
         assert!(!speaker.heard(first), "cut before it sounded");
@@ -1250,16 +1307,16 @@ mod tests {
     fn a_line_that_ends_without_a_sound_has_failed() {
         let speaker = Speaker::mute();
         let prefs = Prefs::default();
-        speaker.say("Bir.", &prefs);
+        speaker.say("Bir.", Language::Turkish, &prefs);
         let first = speaker.line();
         assert!(!speaker.failed(first), "still to come");
-        speaker.say("İki.", &prefs);
+        speaker.say("İki.", Language::Turkish, &prefs);
         speaker.shared.ended(first);
         assert!(!speaker.failed(first), "cut, not failed");
         speaker.sound();
         speaker.fail();
         assert!(!speaker.failed(speaker.line()), "it was heard");
-        speaker.say("Üç.", &prefs);
+        speaker.say("Üç.", Language::Turkish, &prefs);
         speaker.fail();
         assert!(speaker.failed(speaker.line()));
     }
@@ -1288,7 +1345,11 @@ mod tests {
             };
             for round in ["soğuk", "sıcak"] {
                 let started = Instant::now();
-                speaker.say("Tamamdır, ışıkları yüzde kırka kıstım.", &prefs);
+                speaker.say(
+                    "Tamamdır, ışıkları yüzde kırka kıstım.",
+                    Language::Turkish,
+                    &prefs,
+                );
                 let mut first = None;
                 let mut peak = 0f32;
                 while started.elapsed() < Duration::from_secs(60) {

@@ -29,6 +29,7 @@ mod guess;
 mod hold;
 mod home;
 mod identity;
+mod interface;
 mod island;
 mod journal;
 mod kubra;

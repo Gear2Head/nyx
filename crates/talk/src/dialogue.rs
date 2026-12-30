@@ -154,9 +154,9 @@ pub struct Facts<'a> {
     pub notes: &'a [String],
 }
 
-const MAX_NOTES: usize = 6;
+pub(crate) const MAX_NOTES: usize = 6;
 /// The most notes that are looked through.
-const MAX_SEEN: usize = 200;
+pub(crate) const MAX_SEEN: usize = 200;
 
 impl Facts<'_> {
     /// The block put before `text`: only what it asks about, since a small model works everything

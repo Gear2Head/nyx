@@ -5,6 +5,7 @@
 use nyx_light::ui::{AppWindow, Hub, SeekRow};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
+use crate::interface::pick;
 use crate::shell::{
     ASSISTANT_PAGE, CLIP_PAGE, LEDGER_PAGE, LIGHT_PAGE, MEDIA_PAGE, MEMORY_PAGE, PRIVACY_PAGE,
     SETTINGS_PAGE, SYSTEM_PAGE, USAGE_PAGE,
@@ -206,18 +207,96 @@ const SETTINGS: &[Setting] = &[
     at(PRIVACY_PAGE, 0, "Gizlilik", "veri internet gönderilen izin"),
 ];
 
+/// The English of a setting's name and the other words for it.
+fn english(title: &str) -> Option<(&'static str, &'static str)> {
+    Some(match title {
+        "Windows ile başlat" => ("Start with Windows", "startup autostart boot"),
+        "Karşılama" => ("Welcome", "introduction name hobbies again"),
+        "Dinamik ada" => ("Island", "top panel notch"),
+        "Görünüm" => (
+            "Look",
+            "theme classic advanced room day console chat window",
+        ),
+        "Dil · Language" => ("Language · Dil", "turkish english türkçe"),
+        "Maskot" => ("Mascot", "crescent nyx girl character"),
+        "Uyarılar" => (
+            "Alerts",
+            "quiet hours notification at most per day disk memory",
+        ),
+        "Mola hatırlatıcısı" => ("Break reminder", "rest pause minutes"),
+        "Oyun kayıtları" => ("Game saves", "ludusavi backup"),
+        "Sahibimi tanı" => (
+            "Recognize me",
+            "identity voice face guest mode secret code security",
+        ),
+        "Sesli komut" => (
+            "Voice commands",
+            "microphone wake word shortcut model download recognition",
+        ),
+        "Yankı giderme" => ("Echo cancellation", "speaker microphone"),
+        "Sesli yanıt" => ("Spoken replies", "speech voice speed pitch listen"),
+        "Dinlerken diğer sesleri kıs" => (
+            "Lower other sounds while listening",
+            "volume quiet music duck",
+        ),
+        "Sohbet" => ("Chat", "ai talk local model conversation"),
+        "Komuttan sonra kısa süre dinle" => (
+            "Listen briefly after a command",
+            "a bit more continue follow up",
+        ),
+        "Şarkı tanıma" => ("Song recognition", "what song is this shazam music"),
+        "Bulut yardımı" => ("Cloud help", "agy claude internet ask first"),
+        "Hesaplar" => ("Accounts", "sign in login session agy claude"),
+        "Siteler" => ("Sites", "link address web shortcut"),
+        "Dosya klasörleri" => ("File folders", "duplicate files document permission"),
+        "Rutinler" => ("Routines", "command sequence own phrase automation"),
+        "Kendi araçların (MCP)" => ("Your tools (MCP)", "server key plugin"),
+        "Hava durumu" => ("Weather", "city location"),
+        "Takvim" => ("Calendar", "ics event reminder"),
+        "Hafıza" => ("Memory", "remember forget notes"),
+        "Komut kaydı" => ("Command log", "history record delete"),
+        "İstek defteri" => ("Request log", "requests couldn't do corrections learn"),
+        "Ses düzeyi" => ("Volume", "apps mixer speaker playing sound"),
+        "Spotify" => ("Spotify", "client id connect playlists music"),
+        "Pano geçmişi" => ("Clipboard history", "copy text from screen ocr clear"),
+        "Seçince yapıştır" => ("Paste on select", "clipboard copy excluded programs"),
+        "Işık" => (
+            "Light",
+            "led strip color brightness music game schedule device room bluetooth",
+        ),
+        "Sistem" => ("System", "audit kübra exam version problem self-check"),
+        "Kullanım" => (
+            "Usage",
+            "statistics counter chart level mascot care count usage delete data",
+        ),
+        "Hatırlananlar" => ("Remembered", "memory notes correct delete"),
+        "Gizlilik" => ("Privacy", "data internet sent permission"),
+        _ => return None,
+    })
+}
+
+impl Setting {
+    /// Its name and the other words for it in the language of the windows.
+    fn told(&self) -> (&'static str, &'static str) {
+        match english(self.title) {
+            Some((title, terms)) => (pick(self.title, title), pick(self.terms, terms)),
+            None => (self.title, self.terms),
+        }
+    }
+}
+
 fn place(page: i32) -> &'static str {
     match page {
-        LIGHT_PAGE => "Işık",
-        ASSISTANT_PAGE => "Asistan",
-        MEDIA_PAGE => "Medya",
-        SYSTEM_PAGE => "Sistem",
-        CLIP_PAGE => "Pano",
-        SETTINGS_PAGE => "Ayarlar",
-        USAGE_PAGE => "Kullanım",
-        MEMORY_PAGE => "Hafıza",
-        PRIVACY_PAGE => "Gizlilik",
-        LEDGER_PAGE => "İstek defteri",
+        LIGHT_PAGE => pick("Işık", "Light"),
+        ASSISTANT_PAGE => pick("Asistan", "Assistant"),
+        MEDIA_PAGE => pick("Medya", "Media"),
+        SYSTEM_PAGE => pick("Sistem", "System"),
+        CLIP_PAGE => pick("Pano", "Clipboard"),
+        SETTINGS_PAGE => pick("Ayarlar", "Settings"),
+        USAGE_PAGE => pick("Kullanım", "Usage"),
+        MEMORY_PAGE => pick("Hafıza", "Memory"),
+        PRIVACY_PAGE => pick("Gizlilik", "Privacy"),
+        LEDGER_PAGE => pick("İstek defteri", "Request log"),
         _ => "Hub",
     }
 }
@@ -234,11 +313,12 @@ fn find(query: &str) -> Vec<&'static Setting> {
     let mut found: Vec<(bool, &Setting)> = SETTINGS
         .iter()
         .filter_map(|s| {
-            let title = nyx_intent::fold(s.title);
+            let (title, terms) = s.told();
+            let title = nyx_intent::fold(title);
             let all = format!(
                 "{title} {} {}",
                 nyx_intent::fold(place(s.page)),
-                nyx_intent::fold(s.terms)
+                nyx_intent::fold(terms)
             );
             has(&all).then(|| (!has(&title), s))
         })
@@ -255,7 +335,7 @@ pub fn bind(window: &AppWindow) {
         let rows: Vec<SeekRow> = find(&query)
             .into_iter()
             .map(|s| SeekRow {
-                title: s.title.into(),
+                title: s.told().0.into(),
                 place: place(s.page).into(),
                 page: s.page,
                 spot: s.spot,
@@ -269,7 +349,10 @@ pub fn bind(window: &AppWindow) {
 
 #[cfg(test)]
 mod tests {
+    use nyx_lang::Language;
+
     use super::*;
+    use crate::language;
 
     fn titles(query: &str) -> Vec<&'static str> {
         find(query).into_iter().map(|s| s.title).collect()
@@ -291,6 +374,21 @@ mod tests {
         assert!(titles("maskot takvim").is_empty());
         assert!(titles("").is_empty() && titles(" ").is_empty());
         assert!(titles("a").len() == MOST);
+    }
+
+    #[test]
+    fn every_setting_is_found_in_english() {
+        for s in SETTINGS {
+            assert!(english(s.title).is_some(), "{}", s.title);
+        }
+        language::apply(Language::English);
+        let first = |query: &str| find(query)[0].told().0;
+        assert_eq!(first("echo"), "Echo cancellation");
+        assert_eq!(first("LED"), "Light");
+        assert_eq!(first("backup"), "Game saves");
+        assert_eq!(first("türkçe"), "Language · Dil");
+        assert!(find("yankı").is_empty());
+        language::apply(Language::Turkish);
     }
 
     #[test]

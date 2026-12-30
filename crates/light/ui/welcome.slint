@@ -35,35 +35,35 @@ export global Welcome {
 }
 
 export component WelcomeView inherits Page {
-    Title { text: "Tanışalım"; }
+    Title { text: @tr("Tanışalım"); }
     Note {
-        text: "Yanıtların, sen kartı onaylamadan kaydedilmez."
-            + (Welcome.cloud ? " Bulut yardımı olarak agy'yi seçtin: bu bilgisayardaki model yoksa ya da yanıtı anlamazsa yanıtın internetteki agy hizmetine gönderilir. Kendi hayatını, sağlığını ya da paranı anlattığını fark ettiğim yanıtlar gönderilmez." : "");
+        text: Welcome.cloud ? @tr("Yanıtların, sen kartı onaylamadan kaydedilmez. Bulut yardımı olarak agy'yi seçtin: bu bilgisayardaki model yoksa ya da yanıtı anlamazsa yanıtın internetteki agy hizmetine gönderilir. Kendi hayatını, sağlığını ya da paranı anlattığını fark ettiğim yanıtlar gönderilmez.")
+            : @tr("Yanıtların, sen kartı onaylamadan kaydedilmez.");
     }
     VerticalLayout {
         spacing: 8px;
         accessible-role: list;
-        accessible-label: "Konuşma";
+        accessible-label: @tr("Konuşma");
         for line in Welcome.lines: Body {
-            text: (line.nyx ? "Nyx: " : "Sen: ") + line.text;
+            text: line.nyx ? "Nyx: " + line.text : @tr("Sen: {}", line.text);
             color: line.nyx ? Theme.text : Theme.quiet;
             wrap: word-wrap;
             accessible-role: text;
             accessible-label: self.text;
         }
     }
-    if Welcome.busy: Note { text: "Düşünüyorum…"; }
+    if Welcome.busy: Note { text: @tr("Düşünüyorum…"); }
     if Welcome.card: Section {
-        title: "Öğrendiklerim";
+        title: @tr("Öğrendiklerim");
         for row[index] in Welcome.rows: HorizontalLayout {
             spacing: 8px;
             Body { text: row.label + ": " + row.value; wrap: word-wrap; horizontal-stretch: 1; }
-            Btn { plain: true; text: "Sil"; label: "\{row.label}: \{row.value} satırını sil"; clicked => { Welcome.remove(index); } }
+            Btn { plain: true; text: @tr("Sil"); label: @tr("{}: {} satırını sil", row.label, row.value); clicked => { Welcome.remove(index); } }
         }
         HorizontalLayout {
             spacing: 12px;
-            Btn { text: "Kaydet"; label: "Öğrenilenleri kaydet"; enabled: Welcome.rows.length > 0 && !Welcome.busy; clicked => { Welcome.confirm(); } }
-            Btn { plain: true; text: "Vazgeç"; label: "Hiçbirini kaydetme"; clicked => { Welcome.discard(); } }
+            Btn { text: @tr("Kaydet"); label: @tr("Öğrenilenleri kaydet"); enabled: Welcome.rows.length > 0 && !Welcome.busy; clicked => { Welcome.confirm(); } }
+            Btn { plain: true; text: @tr("Vazgeç"); label: @tr("Hiçbirini kaydetme"); clicked => { Welcome.discard(); } }
             Rectangle { horizontal-stretch: 1; }
         }
     }
@@ -72,20 +72,20 @@ export component WelcomeView inherits Page {
         spacing: 12px;
         padding-top: 12px;
         input := Field {
-            label: "Yanıtın";
-            placeholder: "Yaz ve Enter'a bas";
+            label: @tr("Yanıtın");
+            placeholder: @tr("Yaz ve Enter'a bas");
             field-width: 480px;
             waits: true;
             init => { self.start(); }
             accepted(text) => { if (Welcome.answer(text)) { self.clear(); } }
         }
         Btn {
-            text: "Gönder";
-            label: "Yanıtı gönder";
+            text: @tr("Gönder");
+            label: @tr("Yanıtı gönder");
             clicked => { if (Welcome.answer(input.draft)) { input.clear(); } }
         }
-        Btn { text: "Konuş"; label: "Yanıtı sesle ver"; clicked => { Welcome.listen(); } }
-        if !Welcome.card: Btn { plain: true; text: "Atla"; label: "Karşılamayı atla"; clicked => { Welcome.skip(); } }
+        Btn { text: @tr("Konuş"); label: @tr("Yanıtı sesle ver"); clicked => { Welcome.listen(); } }
+        if !Welcome.card: Btn { plain: true; text: @tr("Atla"); label: @tr("Karşılamayı atla"); clicked => { Welcome.skip(); } }
         Rectangle { horizontal-stretch: 1; }
     }
 }

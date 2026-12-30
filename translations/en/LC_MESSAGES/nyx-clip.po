@@ -1,0 +1,40 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: nyx-clip\n"
+"Language: en\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: crates/clip/ui/clip.slint
+msgid "Henüz kopyalanan bir şey yok."
+msgstr "Nothing copied yet."
+
+#: crates/clip/ui/clip.slint
+msgid "Pano geçmişi"
+msgstr "Clipboard history"
+
+#: crates/clip/ui/clip.slint
+msgid "Ara"
+msgstr "Search"
+
+#: crates/clip/ui/clip.slint
+msgid "Pano geçmişinde ara"
+msgstr "Search clipboard history"
+
+#: crates/clip/ui/clip.slint
+msgid "Duraklatıldı: yeni kopyalar eklenmiyor."
+msgstr "Paused: new copies aren't added."
+
+#: crates/clip/ui/clip.slint
+msgid "Enter yapıştırır, Esc kapatır."
+msgstr "Enter pastes, Esc closes."
+
+#: crates/clip/ui/clip.slint
+msgid "Ekrandan metin"
+msgstr "Text from screen"
+
+#: crates/clip/ui/clip.slint
+msgid "Okunacak metni çerçevele · Esc vazgeçer"
+msgstr "Draw a box around the text · Esc cancels"

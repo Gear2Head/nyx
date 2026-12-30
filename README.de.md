@@ -2,13 +2,14 @@
 
 <p align="center"><a href="README.md">English</a> · <a href="README.tr.md">Türkçe</a> · <b>Deutsch</b></p>
 
-Nyx ist ein Sprachassistent für Windows, der **Türkisch** versteht. Er steuert LED-Streifen, Musik, Lautstärke, Programme und Bildschirm. Spracherkennung und Chat laufen auf deinem PC. In Rust geschrieben.
+Nyx ist ein Sprachassistent für Windows, der **Türkisch** versteht, getippt auch **Englisch**. Er steuert LED-Streifen, Musik, Lautstärke, Programme und Bildschirm. Spracherkennung und Chat laufen auf deinem PC. In Rust geschrieben.
 
 ## Funktionen
 
 - Aktivierungswort "Nyx" oder Push-to-Talk, Spracherkennung offline
 - Gesprochene türkische Antworten und Chat mit einem lokalen Modell
 - BLE-LED-Streifen (Lotus Lantern / ELK-BLEDOM), die auf Musik, Bildschirm und Spiele reagieren
+- Oberfläche auf Türkisch und Englisch, im laufenden Betrieb umschaltbar
 - Eine Insel am oberen Bildschirmrand für Musik, Liedtexte, Lautstärke und Downloads
 - Ein Pixel-Maskottchen auf dem Desktop
 - Ein Bildschirmagent, der für dich klickt und tippt
@@ -19,7 +20,7 @@ Nyx ist ein Sprachassistent für Windows, der **Türkisch** versteht. Er steuert
 
 ## Befehle
 
-Die Befehle sind Türkisch; englische Namen und Wörter darin werden auch verstanden.
+Gesprochene Befehle sind Türkisch; englische Namen und Wörter darin werden auch verstanden. Ist in den Einstellungen Englisch gewählt, tippt man Befehle auf Englisch, etwa `turn the lights off in ten minutes`.
 
 | Sage | Bedeutung |
 |---|---|
@@ -30,7 +31,7 @@ Die Befehle sind Türkisch; englische Namen und Wörter darin werden auch versta
 | `20 saniye sonra ışığı kapat` | Licht in 20 Sekunden ausschalten |
 | `saat kaç` | Wie spät ist es |
 
-[Alle festen Befehle](crates/intent/data/phrases.tr.json)
+[Alle festen türkischen Befehle](crates/intent/data/phrases.tr.json)
 
 ## So funktioniert es
 
@@ -58,7 +59,7 @@ cargo build --release --manifest-path nyx/Cargo.toml
 .\nyx\target\release\nyx.exe
 ```
 
-Für Sprachbefehle **Ayarlar** (Einstellungen) öffnen und **Modelleri indir** (Modelle herunterladen) drücken. Der Download ist mehrere GB groß. Die Oberfläche ist Türkisch.
+Für Sprachbefehle **Ayarlar** (Einstellungen) öffnen und **Modelleri indir** (Modelle herunterladen) drücken. Der Download ist mehrere GB groß. Auf Englisch heißen sie **Settings** und **Download models**; die Sprache wählt man in den Einstellungen.
 
 Updates: „Güncelleme…“ im Infobereich-Menü. Die automatische Suche nach GitHub-Releases ist aus, bis du sie einschaltest.
 
