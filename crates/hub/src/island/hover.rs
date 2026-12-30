@@ -35,6 +35,8 @@ pub enum IslandState {
     Activity,
     /// Nyx says hello, at the first launch or when asked to.
     Greeting,
+    /// The small picture of a screenshot for a moment.
+    Shot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

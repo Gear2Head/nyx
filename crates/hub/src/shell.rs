@@ -1072,6 +1072,10 @@ pub fn tray_command(command: Command) {
         Command::Meetings => crate::meeting::show(),
         Command::Update => crate::update::show(),
         Command::Greet => island::greet(),
+        // Once the menu is off the screen.
+        Command::Region => {
+            slint::Timer::single_shot(Duration::from_millis(200), crate::screenshot::region);
+        }
         Command::Sounds => {
             if let Err(e) = island::set_chimes(!island::chimes()) {
                 nyx_light::win::error_box(&e);

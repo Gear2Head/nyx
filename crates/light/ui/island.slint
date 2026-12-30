@@ -62,7 +62,7 @@ global Glyphs {
 // voice pill or the panel. Rust moves the shape with springs and fills the properties.
 export global Island {
     // 0 notch, 1 music bar, 2 peek, 3 panel, 4 music notch, 5 voice pill, 6 volume or brightness,
-    // 7 Kübra's approval sheet, 8 the activity pill.
+    // 7 Kübra's approval sheet, 8 the activity pill, 9 the greeting, 10 a screenshot's picture.
     in property <int> view;
     // The shape: a box hanging from the top edge with round bottom corners and concave shoulders.
     in property <length> box-width: 120px;
@@ -167,6 +167,12 @@ export global Island {
     in property <int> hud-kind;
     in property <int> hud-level;
     in property <bool> hud-muted;
+    // A screenshot made small, its size, and whether it is on the clipboard.
+    in property <image> shot;
+    in property <length> shot-width;
+    in property <length> shot-height;
+    in property <bool> shot-copied: true;
+    callback pin-shot();
     in property <NyxState> nyx: NyxState.idle;
     // Nyx's voice sounds: her face speaks, while words and colours stay those of `nyx`.
     in property <bool> talking;
@@ -1792,6 +1798,55 @@ component Hud {
     }
 }
 
+// A screenshot for a moment after it was taken; a click pins it on the desktop.
+component Shot {
+    property <string> done: Island.shot-copied ? @tr("Ekran görüntüsü panoda") : @tr("Panoya konamadı");
+    property <string> hint: @tr("Tıkla: iğnele, üzerine çiz");
+    width: 300px;
+    height: 62px;
+    accessible-role: button;
+    accessible-label: root.done + ". " + root.hint;
+    accessible-action-default => { Island.pin-shot(); }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Island.pin-shot(); }
+    }
+    Rectangle {
+        x: 14px + (88px - self.width) / 2;
+        y: 8px + (46px - self.height) / 2;
+        width: Island.shot-width;
+        height: Island.shot-height;
+        border-radius: 4px;
+        clip: true;
+        Image {
+            width: 100%;
+            height: 100%;
+            source: Island.shot;
+        }
+    }
+    Label {
+        x: 114px;
+        width: 174px;
+        base: 28px;
+        text: root.done;
+        color: Island.shot-copied ? Ink.text : Ink.red;
+        font-size: 12px;
+        font-weight: 500;
+        overflow: elide;
+        accessible-role: none;
+    }
+    Label {
+        x: 114px;
+        width: 174px;
+        base: 44px;
+        text: root.hint;
+        color: touch.has-hover ? Ink.text : Ink.quiet;
+        font-size: 11px;
+        overflow: elide;
+        accessible-role: none;
+    }
+}
+
 // A countdown, a copy or a download while the island is closed. The wheel moves between them.
 component ActivityPill {
     width: 240px;
@@ -2360,6 +2415,7 @@ export component IslandWindow inherits Window {
         if Island.view == 7 && Island.ask-folded: AskFolded { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 8: ActivityPill { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 9: Greeting { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
+        if Island.view == 10: Shot { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.moon-shown > 0: Moon {
             x: parent.width / 2 + Island.moon-x;
             y: Island.moon-y + self.hop;

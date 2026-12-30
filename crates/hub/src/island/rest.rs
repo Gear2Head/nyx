@@ -16,6 +16,10 @@ pub const GREET: Duration = Duration::from_millis(2500);
 pub const HUD: Duration = Duration::from_millis(1500);
 /// The news of a coding agent stays this long.
 pub const NEWS: Duration = Duration::from_secs(4);
+/// The small picture of a screenshot stays this long, and this much longer while the pointer is
+/// on it.
+pub const SHOT: Duration = Duration::from_secs(6);
+pub const SHOT_MORE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rest {
@@ -69,6 +73,10 @@ impl Rest {
         let started = playing && !self.playing;
         self.track = track;
         self.playing = playing && track;
+        // The picture can be clicked, so nothing the music does takes it away.
+        if self.shot_waits() && !quiet {
+            return None;
+        }
         if !track {
             self.show = None;
             return None;
@@ -119,13 +127,29 @@ impl Rest {
     }
 
     /// The volume or the brightness changed: its pill shows for a moment, over the music's
-    /// moments. `quiet` as for [`Rest::media`]. Answers how long it stays.
+    /// moments. `quiet` as for [`Rest::media`]. Answers how long it stays. Under the voice pill,
+    /// where neither is seen, it takes no waiting screenshot's place.
     pub fn hud(&mut self, quiet: bool) -> Option<Duration> {
-        if quiet {
+        if quiet || (self.voice && self.shot_waits()) {
             return None;
         }
         self.show = Some(IslandState::Hud);
         Some(HUD)
+    }
+
+    /// A screenshot was taken: its picture shows for a moment, over the music's moments. `quiet` as
+    /// for [`Rest::media`]. Answers how long it stays.
+    pub fn shot(&mut self, quiet: bool) -> Option<Duration> {
+        if quiet {
+            return None;
+        }
+        self.show = Some(IslandState::Shot);
+        Some(SHOT)
+    }
+
+    /// The picture's moment is not over, though it may be under the voice pill.
+    pub fn shot_waits(self) -> bool {
+        self.show == Some(IslandState::Shot)
     }
 
     /// A moment shows, maybe under the voice pill, so its timer must run on.
@@ -234,6 +258,33 @@ mod tests {
         rest.shown();
         rest.voice(false);
         assert_eq!(rest.view(), Music);
+    }
+
+    #[test]
+    fn a_picture_stays_under_the_voice_and_over_the_music() {
+        let mut rest = Rest::default();
+        assert_eq!(rest.shot(true), None, "nothing under a full-screen window");
+        assert!(!rest.shot_waits());
+        rest.voice(true);
+        assert_eq!(rest.shot(false), Some(SHOT));
+        assert_eq!(rest.view(), Live, "Nyx answers first");
+        assert!(rest.shot_waits());
+        assert_eq!(rest.hud(false), None, "the volume is not seen there either");
+        assert!(rest.shot_waits());
+        rest.voice(false);
+        assert_eq!(rest.view(), Shot);
+        assert_eq!(rest.media(true, true, true, false), None);
+        assert_eq!(rest.media(false, false, false, false), None);
+        assert_eq!(rest.view(), Shot, "the music came and went under it");
+        rest.media(true, true, true, false);
+        rest.shown();
+        assert_eq!(rest.view(), Music);
+        rest.shot(false);
+        rest.media(true, true, false, true);
+        assert!(!rest.shot_waits(), "the panel opened over it");
+        rest.shot(false);
+        rest.hide();
+        assert!(!rest.shot_waits());
     }
 
     #[test]

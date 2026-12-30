@@ -27,6 +27,7 @@ mod share;
 #[cfg(all(test, feature = "fake-light"))]
 mod shots;
 mod spring;
+mod still;
 pub mod system;
 mod typing;
 pub mod volume;
@@ -71,8 +72,8 @@ use mixer::App;
 use rest::Rest;
 use spring::{
     ACTIVITY, AWAY, COMPACT, GREETING, HUD, IN_GREETING, IN_PANEL, IN_VOICE, MUSIC, MUSIC_LEAN,
-    Moon, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, Place, SHEET, SHEET_TALL, Shape,
-    VOICE,
+    Moon, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, Place, SHEET, SHEET_TALL, SHOT,
+    Shape, VOICE,
 };
 use system::Sampler;
 use typing::Typing;
@@ -291,6 +292,8 @@ struct Live {
     girl: RefCell<Option<Sprite>>,
     extras: extras::Extras,
     share: share::State,
+    /// The screenshot whose small picture shows, until its moment ends.
+    still: RefCell<Option<still::Still>>,
     /// Takes files dragged over the island.
     _drops: Option<drop::Registered>,
     lyrics: lyrics::State,
@@ -669,6 +672,7 @@ fn create() -> Result<(), String> {
         girl_frames: Timer::default(),
         extras: extras::Extras::default(),
         share: share::State::default(),
+        still: RefCell::default(),
         _drops: drop::register(drops),
         lyrics: lyrics::State::default(),
         players: RefCell::default(),
@@ -758,6 +762,7 @@ fn bind(window: &IslandWindow) {
     island.on_share_act(|i| with_live(|live| share::act(live, i)));
     island.on_unshelve(|i| with_live(|live| share::unshelve(live, i)));
     island.on_pick_peer(|i| with_live(|live| share::pick_peer(live, i)));
+    island.on_pin_shot(|| with_live(still::pin));
     island.on_find_text(|| with_live(share::find_text));
     island.on_read_qr(|| with_live(share::read_qr));
     island.on_set_send(|on| with_live(|live| share::set_send(live, on)));
@@ -1024,6 +1029,7 @@ fn shape(view: IslandState, tall: bool) -> Shape {
         IslandState::Hud => HUD,
         IslandState::Activity => ACTIVITY,
         IslandState::Greeting => GREETING,
+        IslandState::Shot => SHOT,
         IslandState::Sheet if tall => SHEET_TALL,
         IslandState::Sheet => SHEET,
         IslandState::Panel if tall => PANEL_TALL,
@@ -1123,6 +1129,7 @@ fn index(view: IslandState) -> i32 {
         IslandState::Sheet => 7,
         IslandState::Activity => 8,
         IslandState::Greeting => 9,
+        IslandState::Shot => 10,
         _ => 0,
     }
 }
@@ -1151,6 +1158,7 @@ fn tell(live: &Live) {
         hud_name: &hud_name,
         hud_level: island.get_hud_level(),
         hud_muted: island.get_hud_muted(),
+        shot_copied: island.get_shot_copied(),
         ask_title: &ask_title,
         ask_text: &ask_text,
         countdown: island.get_ask_countdown(),
@@ -1260,7 +1268,14 @@ fn on_event(event: Event) -> bool {
         }
         return false;
     }
+    // The picture is clicked itself: a pointer on it neither opens the panel nor turns the volume.
+    let picture = view(&live) == IslandState::Shot;
     let input = match event {
+        Event::Move { .. } | Event::Press | Event::Leave | Event::Middle | Event::Wheel { .. }
+            if picture =>
+        {
+            return false;
+        }
         Event::Frame => return frame(&live),
         Event::Key(_) | Event::Tell => return false,
         Event::Wheel {
@@ -1571,6 +1586,9 @@ fn fold(live: &Live, open: bool) {
 fn rest_changed(live: &Live) {
     live.layered.changed();
     let target = live.rest.get().view();
+    if !live.rest.get().shot_waits() {
+        live.still.take();
+    }
     let island = live.window.global::<Island>();
     // The panel lands on the new rest when it closes; so does a fade that is running.
     let resting = live.hover.get().state() != IslandState::Panel && live.fade.get().is_none();
@@ -1817,11 +1835,16 @@ fn strip_pace(cursor: Option<(f32, f32)>, width: f32) -> Duration {
     if near { STRIP_POLL } else { STRIP_FAR_POLL }
 }
 
+/// Whether a pointer that rests on `shown` opens the panel.
+fn watched(shown: IslandState) -> bool {
+    !matches!(
+        shown,
+        IslandState::Panel | IslandState::Sheet | IslandState::Shot
+    )
+}
+
 fn poll_strip(live: &Live) {
-    if front::covered()
-        || layered::is_unseen()
-        || matches!(view(live), IslandState::Panel | IslandState::Sheet)
-    {
+    if front::covered() || layered::is_unseen() || !watched(view(live)) {
         return;
     }
     let pace = strip_pace(live.layered.cursor(), live.layered.width());
@@ -1936,7 +1959,7 @@ fn schedule(live: &Live) {
     if unseen && !open && live.hover.get().inside() {
         step(live, Input::Leave);
     }
-    let watching = !covered && !unseen && !matches!(shown, IslandState::Panel | IslandState::Sheet);
+    let watching = !covered && !unseen && watched(shown);
     if live.strip_on.replace(watching) != watching {
         if watching {
             live.strip_watch
@@ -2414,6 +2437,9 @@ fn end_moment_later(live: &Live, time: Duration) {
     live.peek.start(TimerMode::SingleShot, time, || {
         with_live(|live| {
             let mut rest = live.rest.get();
+            if let Some(more) = still::longer(live, rest) {
+                return end_moment_later(live, more);
+            }
             rest.shown();
             live.rest.set(rest);
             rest_changed(live);
@@ -2465,6 +2491,10 @@ pub fn voice(state: NyxState, line: &str) {
         }
         let mut rest = live.rest.get();
         rest.voice(state != NyxState::Idle);
+        // What the voice pill hid gets its whole moment now.
+        if state == NyxState::Idle && rest.shot_waits() {
+            end_moment_later(live, rest::SHOT);
+        }
         // An open microphone is never hidden, not even by the greeting.
         if state == NyxState::Listening {
             rest.greeted();
@@ -2745,6 +2775,8 @@ pub(crate) fn line_for_test(full: &'static str, line: &'static str) -> &'static 
 pub fn asking() -> bool {
     live().is_some_and(|live| live.rest.get().view() == IslandState::Sheet)
 }
+
+pub use still::show as show_shot;
 
 /// The screen's tools, for the action wheel.
 pub fn find_text() {

@@ -5,12 +5,18 @@
 //! screen and puts its text on the clipboard. The history is dropped when it is turned off and at
 //! the end; nothing copied or read is written to disk or to a log. A copy that holds a key (see
 //! [`holds_key`]) is only told of: it never leaves the thread that read it.
+//!
+//! [`frame`] cuts a part out of the screen as a picture, and [`pin`] keeps a picture over the other
+//! windows, to draw on and to copy or save again; neither needs the history.
 
 mod board;
+mod control;
 mod history;
 mod key;
 mod lend;
+mod mark;
 mod ocr;
+mod pin;
 mod prefs;
 mod select;
 #[cfg(test)]
@@ -31,7 +37,7 @@ use slint::{
     winit_030::{EventResult, WinitWindowAccessor, winit},
 };
 use windows::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, RECT},
     UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow},
 };
 
@@ -40,9 +46,11 @@ pub use history::{MAX_ENTRIES, MAX_TEXT};
 pub use key::holds_key;
 pub use lend::{Lent, lend};
 pub use ocr::{Area, Shot, Word, capture, cut, max_side, words};
+pub use pin::{Save, pin};
 pub use prefs::DEFAULT_EXCLUDE;
 pub use select::{Taken, take};
 
+use control::Finder;
 use history::History;
 use prefs::Prefs;
 use watch::{Event, Shared, Watcher};
@@ -76,6 +84,18 @@ pub struct Status {
     pub taken: Vec<&'static str>,
 }
 
+/// The frozen screen on which the user frames a part.
+#[derive(Clone)]
+struct Overlay {
+    window: Rc<ui::OcrOverlay>,
+    shot: Rc<Shot>,
+    /// Who gets the framed part as a picture; without it, its text is read.
+    framed: Option<fn(Shot)>,
+    /// Finds the control under the pointer, and the one it found last.
+    finder: Option<Rc<Finder>>,
+    control: Option<Area>,
+}
+
 #[derive(Default)]
 struct Clip {
     path: Option<PathBuf>,
@@ -91,7 +111,7 @@ struct Clip {
     shown: Vec<usize>,
     /// The window that was in front when the popup opened.
     front: isize,
-    overlay: Option<(ui::OcrOverlay, Rc<ocr::Shot>)>,
+    overlay: Option<Overlay>,
     /// The thread reading a framed part; joined at the end.
     reading: Option<std::thread::JoinHandle<()>>,
     note: String,
@@ -134,6 +154,7 @@ pub fn start(prefs: PathBuf, changed: fn(), key: fn()) {
 /// Stops for good, also waiting for a reading under way; only after the event loop.
 pub fn stop() {
     forget();
+    pin::close_all();
     if let Some(reading) = with(|c| c.reading.take()) {
         let _ = reading.join();
     }
@@ -229,6 +250,11 @@ pub fn picture_text(rgba: &[u8], width: u32, height: u32) -> Result<String, Stri
 /// [`picture_text`] for the picture on the clipboard; `None` when there is none.
 pub fn copied_picture_text() -> Option<Result<String, String>> {
     board::picture().map(|shot| ocr::read_all(&shot))
+}
+
+/// Puts a picture on the clipboard, as the user asked for it.
+pub fn copy_picture(shot: &Shot) -> Result<(), String> {
+    board::write_picture(&shot.pixels).map_err(|e| format!("Panoya yazamadım: {e}"))
 }
 
 /// The one file on the clipboard, as copied in Explorer.
@@ -504,78 +530,165 @@ fn place_at_cursor(window: &slint::Window) {
 
 /// The work area of the pointer's monitor and the pointer, in pixels.
 fn cursor_area() -> Option<(i32, i32, i32, i32, i32, i32)> {
+    let (x, y) = control::pointer()?;
+    let r = work_area((x, y))?;
+    Some((r.left, r.top, r.right, r.bottom, x, y))
+}
+
+/// The work area of the monitor nearest to a point.
+fn work_area((x, y): (i32, i32)) -> Option<RECT> {
     use windows::Win32::{
         Foundation::POINT,
         Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
-        UI::WindowsAndMessaging::GetCursorPos,
     };
-    // SAFETY: plain queries into local structs.
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: plain queries into a local struct.
     unsafe {
-        let mut p = POINT::default();
-        GetCursorPos(&mut p).ok()?;
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut info)
-            .as_bool()
-            .then_some(())?;
-        let r = info.rcWork;
-        Some((r.left, r.top, r.right, r.bottom, p.x, p.y))
+        let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &mut info).as_bool()
     }
+    .then_some(info.rcWork)
 }
 
 // --- Text from the screen ------------------------------------------------------------------
 
 fn start_ocr() {
-    let busy =
-        with(|c| c.overlay.is_some() || c.reading.as_ref().is_some_and(|r| !r.is_finished()));
-    if busy {
-        return;
-    }
-    let shot = match ocr::capture() {
-        Ok(shot) => Rc::new(shot),
-        Err(e) => return tell(e),
-    };
-    let made = ui::OcrOverlay::new().and_then(|overlay| {
-        overlay.set_shot(Image::from_rgba8(shot.pixels.clone()));
-        overlay.on_dismiss(|| later(close_overlay));
-        overlay.on_picked(|x, y, w, h| picked([x, y, w, h]));
-        let window = overlay.window();
-        window.set_position(PhysicalPosition::new(shot.x, shot.y));
-        window.set_size(PhysicalSize::new(shot.width(), shot.height()));
-        with(|c| c.overlay = Some((overlay.clone_strong(), shot.clone())));
-        overlay.show()?;
-        to_front(overlay.window());
-        overlay.invoke_start();
-        Ok(())
-    });
-    if let Err(e) = made {
-        close_overlay();
-        tell(format!("Ekran seçimi açılamadı: {e}"));
+    if let Err(e) = open_overlay(None) {
+        tell(e);
     }
 }
 
+/// Lets the user frame part of the monitor under the pointer, or click a control on it; `framed`
+/// gets that part. Works whether or not the history is on.
+pub fn frame(framed: fn(Shot)) -> Result<(), String> {
+    open_overlay(Some(framed))
+}
+
+fn open_overlay(framed: Option<fn(Shot)>) -> Result<(), String> {
+    let busy =
+        with(|c| c.overlay.is_some() || c.reading.as_ref().is_some_and(|r| !r.is_finished()));
+    if busy {
+        return Ok(());
+    }
+    let shot = Rc::new(ocr::capture()?);
+    let made = ui::OcrOverlay::new().and_then(|overlay| {
+        overlay.set_shot(Image::from_rgba8(shot.pixels.clone()));
+        overlay.set_picture(framed.is_some());
+        overlay.on_dismiss(|| later(close_overlay));
+        overlay.on_picked(|x, y, w, h| picked([x, y, w, h]));
+        overlay.on_pointed(pointed);
+        let window = overlay.window();
+        window.set_position(PhysicalPosition::new(shot.x, shot.y));
+        window.set_size(PhysicalSize::new(shot.width(), shot.height()));
+        let overlay = Rc::new(overlay);
+        with(|c| {
+            c.overlay = Some(Overlay {
+                window: overlay.clone(),
+                shot: shot.clone(),
+                framed,
+                finder: None,
+                control: None,
+            });
+        });
+        overlay.show()?;
+        to_front(overlay.window());
+        overlay.invoke_start();
+        if framed.is_some() {
+            later(find_controls);
+        }
+        Ok(())
+    });
+    made.map_err(|e| {
+        close_overlay();
+        format!("Ekran seçimi açılamadı: {e}")
+    })
+}
+
 fn close_overlay() {
-    if let Some((overlay, _)) = with(|c| c.overlay.take()) {
-        let _ = overlay.hide();
+    if let Some(overlay) = with(|c| c.overlay.take()) {
+        let _ = overlay.window.hide();
+    }
+}
+
+fn overlay() -> Option<Overlay> {
+    with(|c| c.overlay.clone())
+}
+
+/// Offers the control under the pointer from now on; the overlay's window is there by now.
+fn find_controls() {
+    let Some(open) = overlay() else { return };
+    let Some(own) = hwnd(open.window.window()) else {
+        return;
+    };
+    let own = own.0 as isize;
+    let finder = Finder::start(own, move |found| {
+        // Fails only when the loop has ended.
+        let _ = slint::invoke_from_event_loop(move || offer(own, found));
+    });
+    if let (Some(finder), Some((x, y))) = (&finder, control::pointer()) {
+        finder.ask(x, y);
+    }
+    with(|c| {
+        if let Some(open) = &mut c.overlay {
+            open.finder = finder.map(Rc::new);
+        }
+    });
+}
+
+/// The pointer moved to a point of the overlay, in logical pixels.
+fn pointed(x: f32, y: f32) {
+    if let Some(open) = overlay()
+        && let Some(finder) = &open.finder
+    {
+        let ratio = open.ratio();
+        let at = |v: f32| (v * ratio) as i32;
+        finder.ask(open.shot.x + at(x), open.shot.y + at(y));
+    }
+}
+
+/// Marks the control `found`, or none, on the overlay whose window is `own`. A late answer for one
+/// that is closed by now says nothing about the next.
+fn offer(own: isize, found: Option<RECT>) {
+    let Some(open) = overlay() else { return };
+    if hwnd(open.window.window()).is_none_or(|h| h.0 as isize != own) {
+        return;
+    }
+    let area = found.and_then(|rect| open.shot.part(rect));
+    let logical = |v: u32| v as f32 / open.ratio();
+    let mark = area.map_or((0.0, 0.0, 0.0, 0.0), |a| {
+        (
+            logical(a.height),
+            logical(a.width),
+            logical(a.x),
+            logical(a.y),
+        )
+    });
+    open.window.set_control(mark);
+    with(|c| {
+        if let Some(open) = &mut c.overlay {
+            open.control = area;
+        }
+    });
+}
+
+impl Overlay {
+    /// How many of the picture's pixels one logical pixel of the window shows, even if Windows
+    /// sized the window differently.
+    fn ratio(&self) -> f32 {
+        let window = self.window.window();
+        let shown = window.size().width.max(1) as f32;
+        window.scale_factor() * self.shot.width() as f32 / shown
     }
 }
 
 /// The user framed `logical` (x, y, width, height in the overlay's logical pixels).
 fn picked(logical: [f32; 4]) {
-    let open = with(|c| {
-        c.overlay
-            .as_ref()
-            .map(|(o, s)| (o.clone_strong(), s.clone()))
-    });
-    let Some((overlay, shot)) = open else {
-        return;
-    };
-    let window = overlay.window();
-    // Logical to the picture's pixels, even if Windows sized the window differently.
-    let shown = window.size().width.max(1) as f32;
-    let ratio = window.scale_factor() * shot.width() as f32 / shown;
+    let Some(open) = overlay() else { return };
+    let shot = &open.shot;
+    let ratio = open.ratio();
     let [x, y, w, h] = logical.map(|v| (v.max(0.0) * ratio).round() as u32);
     let area = ocr::Area {
         x,
@@ -583,11 +696,23 @@ fn picked(logical: [f32; 4]) {
         width: w.min(shot.width().saturating_sub(x)),
         height: h.min(shot.height().saturating_sub(y)),
     };
+    if let Some(framed) = open.framed {
+        // A click takes the control that is marked; one beside all of them, or a strip too thin to
+        // be a picture, waits for another try.
+        let click = area.width < 4 && area.height < 4;
+        let area = if click { open.control } else { Some(area) };
+        let part = area.and_then(|area| ocr::crop(shot, area));
+        if let Some(part) = part {
+            later(close_overlay);
+            framed(part);
+        }
+        return;
+    }
     later(close_overlay);
-    let Some((gray, width, height)) = ocr::cut(&shot, area, ocr::max_side()) else {
+    let Some((gray, width, height)) = ocr::cut(shot, area, ocr::max_side()) else {
         return tell("Seçilen yer metin okumak için çok küçük.".into());
     };
-    drop(shot);
+    drop(open);
     let generation = with(|c| c.generation);
     let spawned = std::thread::Builder::new()
         .name("nyx-clip-ocr".into())

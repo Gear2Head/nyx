@@ -84,6 +84,7 @@ The installer is not signed, so Windows may show “Windows protected your PC”
 | `Win+Alt+X` | Action wheel |
 | `Win+Alt+V` | Clipboard history |
 | `Win+Alt+O` | Copy text from the screen |
+| `Win+Alt+S` | Copy or pin part of the screen, or the control you click |
 
 ## Status
 

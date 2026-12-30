@@ -1560,6 +1560,18 @@ msgid "Parlaklık %{}"
 msgstr "Brightness {}%"
 
 #: crates/light/ui/island.slint
+msgid "Ekran görüntüsü panoda"
+msgstr "Screenshot copied"
+
+#: crates/light/ui/island.slint
+msgid "Panoya konamadı"
+msgstr "Could not be copied"
+
+#: crates/light/ui/island.slint
+msgid "Tıkla: iğnele, üzerine çiz"
+msgstr "Click to pin it and draw on it"
+
+#: crates/light/ui/island.slint
 msgid "Ses kapalı"
 msgstr "Muted"
 

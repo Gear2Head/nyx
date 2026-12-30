@@ -1,4 +1,5 @@
 import { Theme, Body, Note } from "../../light/ui/theme.slint";
+import { Btn } from "../../light/ui/controls.slint";
 
 export { Theme }
 
@@ -143,25 +144,31 @@ export component ClipPopup inherits Window {
     }
 }
 
-// Covers one monitor with its own picture; a drag marks the text to read, Esc gives up.
+// Covers one monitor with its own picture; a drag marks the text to read or the part to copy, Esc
+// gives up.
 export component OcrOverlay inherits Window {
     in property <image> shot;
+    // The marked part is copied as a picture instead of being read.
+    in property <bool> picture;
+    // The control under the pointer, which a click takes; Rust fills it for a picture.
+    in property <{ x: length, y: length, width: length, height: length }> control;
     callback picked(length, length, length, length);
+    callback pointed(length, length);
     callback dismiss();
 
     property <length> x0;
     property <length> y0;
-    property <length> left: min(root.x0, drag.mouse-x);
-    property <length> top: min(root.y0, drag.mouse-y);
-    property <length> wide: drag.pressed ? abs(drag.mouse-x - root.x0) : 0;
-    property <length> tall: drag.pressed ? abs(drag.mouse-y - root.y0) : 0;
+    property <length> left: drag.pressed ? min(root.x0, drag.mouse-x) : root.control.x;
+    property <length> top: drag.pressed ? min(root.y0, drag.mouse-y) : root.control.y;
+    property <length> wide: drag.pressed ? abs(drag.mouse-x - root.x0) : root.control.width;
+    property <length> tall: drag.pressed ? abs(drag.mouse-y - root.y0) : root.control.height;
     property <color> dim: #000000a0;
 
     public function start() {
         keys.focus();
     }
 
-    title: @tr("Ekrandan metin");
+    title: root.picture ? @tr("Ekran görüntüsü") : @tr("Ekrandan metin");
     no-frame: true;
     always-on-top: true;
 
@@ -193,7 +200,7 @@ export component OcrOverlay inherits Window {
         background: #000000d0;
         visible: !drag.pressed;
         hint := Text {
-            text: @tr("Okunacak metni çerçevele · Esc vazgeçer");
+            text: root.picture ? @tr("Bölgeyi çerçevele ya da işaretlenen parçaya tıkla · Esc vazgeçer") : @tr("Okunacak metni çerçevele · Esc vazgeçer");
             color: #FFFFFF;
             font-size: 14px;
         }
@@ -213,11 +220,155 @@ export component OcrOverlay inherits Window {
                     root.x0 = self.mouse-x;
                     root.y0 = self.mouse-y;
                 }
+                if (event.kind == PointerEventKind.move && root.picture && !self.pressed) {
+                    root.pointed(self.mouse-x, self.mouse-y);
+                }
                 if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left) {
                     root.picked(min(root.x0, self.mouse-x), min(root.y0, self.mouse-y), abs(self.mouse-x - root.x0), abs(self.mouse-y - root.y0));
                 }
                 if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
                     root.dismiss();
+                }
+            }
+        }
+    }
+}
+
+// A picture kept over the other windows, one of its pixels on one of the screen's. It is moved by
+// dragging it, or drawn on while a tool is chosen; Esc lets go of the tool, then closes it. The bar
+// goes once the user is elsewhere.
+export component PinWindow inherits Window {
+    in property <image> shot;
+    in property <bool> marked;
+    in property <bool> saving;
+    in property <string> note;
+    // The bar has a strip of its own under the picture, else it lies on the lower part of it.
+    in property <bool> below: true;
+    in property <length> pen: 3px;
+    // 0 moves the picture, 1 draws an arrow, 2 a box, 3 a mosaic.
+    in-out property <int> tool;
+    out property <length> bar-height: 44px;
+    callback move-window();
+    // The tool, then from where to where in the picture's pixels.
+    callback drawn(int, float, float, float, float);
+    callback undo();
+    callback copy();
+    callback save();
+    callback dismiss();
+
+    // It has the keyboard. Without it only the picture is left on the desktop.
+    in property <bool> active: true;
+    property <length> x0;
+    property <length> y0;
+    property <bool> drawing: area.pressed && root.tool != 0 && !root.moving;
+    property <bool> moving;
+
+    public function start() {
+        keys.focus();
+    }
+
+    title: @tr("İğnelenen görüntü");
+    no-frame: true;
+    always-on-top: true;
+    background: Theme.pane;
+    default-font-family: "Segoe UI Variable";
+    default-font-size: Theme.body-size;
+    width: max(root.shot.width * 1phx, root.active ? row.preferred-width : 0px);
+    height: root.shot.height * 1phx + (root.below && root.active ? root.bar-height : 0px);
+
+    forward-focus: keys;
+    // Around the buttons too, so the keys work while one of them has the focus.
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (root.tool != 0) { root.tool = 0; } else { root.dismiss(); }
+                return accept;
+            }
+            if (event.modifiers.control && event.text == "z") { root.undo(); return accept; }
+            if (event.modifiers.control && event.text == "c") { root.copy(); return accept; }
+            if (event.modifiers.control && event.text == "s") { root.save(); return accept; }
+            reject
+        }
+
+        picture := Rectangle {
+            x: 0;
+            y: 0;
+            width: root.shot.width * 1phx;
+            height: root.shot.height * 1phx;
+            clip: true;
+            accessible-role: image;
+            accessible-label: @tr("İğnelenen görüntü");
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.shot;
+                image-fit: fill;
+                image-rendering: pixelated;
+            }
+            area := TouchArea {
+                mouse-cursor: root.tool == 0 ? move : crosshair;
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down) {
+                        keys.focus();
+                        if (event.button == PointerEventButton.left) {
+                            root.x0 = self.mouse-x;
+                            root.y0 = self.mouse-y;
+                            root.moving = root.tool == 0;
+                            if (root.moving) { root.move-window(); }
+                        }
+                    }
+                    if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.tool != 0 && !root.moving) {
+                        root.drawn(root.tool, root.x0 / 1phx, root.y0 / 1phx, self.mouse-x / 1phx, self.mouse-y / 1phx);
+                    }
+                }
+            }
+            // What the drag will leave behind; the picture itself changes once it is let go.
+            if root.drawing && root.tool == 1: Path {
+                width: 100%;
+                height: 100%;
+                viewbox-width: self.width / 1px;
+                viewbox-height: self.height / 1px;
+                stroke: #E5484D;
+                stroke-width: root.pen;
+                MoveTo { x: root.x0 / 1px; y: root.y0 / 1px; }
+                LineTo { x: area.mouse-x / 1px; y: area.mouse-y / 1px; }
+            }
+            if root.drawing && root.tool != 1: Rectangle {
+                x: min(root.x0, area.mouse-x);
+                y: min(root.y0, area.mouse-y);
+                width: abs(area.mouse-x - root.x0);
+                height: abs(area.mouse-y - root.y0);
+                border-width: root.tool == 2 ? root.pen : 1px;
+                border-color: root.tool == 2 ? #E5484D : #FFFFFF;
+                background: root.tool == 3 ? #808080c0 : transparent;
+            }
+        }
+        bar := Rectangle {
+            x: 0;
+            y: root.height - self.height;
+            height: root.bar-height;
+            width: 100%;
+            visible: root.active && (root.below || !root.drawing);
+            background: Theme.pane;
+            row := HorizontalLayout {
+                padding: 6px;
+                spacing: 6px;
+                alignment: LayoutAlignment.start;
+                Btn { text: @tr("Ok"); label: @tr("Ok çiz"); primary: root.tool == 1; clicked => { root.tool = root.tool == 1 ? 0 : 1; keys.focus(); } }
+                Btn { text: @tr("Kutu"); label: @tr("Kutu çiz"); primary: root.tool == 2; clicked => { root.tool = root.tool == 2 ? 0 : 2; keys.focus(); } }
+                Btn { text: @tr("Mozaik"); label: @tr("Bir yeri mozaikle"); primary: root.tool == 3; clicked => { root.tool = root.tool == 3 ? 0 : 3; keys.focus(); } }
+                Btn { text: @tr("Geri al"); plain: true; enabled: root.marked; clicked => { root.undo(); keys.focus(); } }
+                Btn { text: @tr("Kopyala"); clicked => { root.copy(); keys.focus(); } }
+                Btn { text: @tr("Kaydet"); enabled: !root.saving; clicked => { root.save(); keys.focus(); } }
+                Btn { text: @tr("Kapat"); plain: true; clicked => { root.dismiss(); } }
+                Note {
+                    width: 170px;
+                    text: root.note;
+                    wrap: no-wrap;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    accessible-role: text;
+                    accessible-label: self.text;
                 }
             }
         }

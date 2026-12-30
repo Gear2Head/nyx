@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use slint::{Rgba8Pixel, SharedPixelBuffer};
 use windows::{
     Win32::{
         Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND},
@@ -594,6 +595,31 @@ pub fn write_text(text: &str) -> Result<(), String> {
     put(CF_UNICODETEXT, &bytes).map_err(|e| e.to_string())
 }
 
+/// Puts a picture on the clipboard, as the bitmap every program takes.
+pub fn write_picture(pixels: &SharedPixelBuffer<Rgba8Pixel>) -> Result<(), String> {
+    let bytes = bitmap(pixels);
+    let _open = Open::new(None).ok_or("Pano başka bir programda açık.")?;
+    // SAFETY: the clipboard is open.
+    unsafe { EmptyClipboard() }.map_err(|e| e.to_string())?;
+    put(CF_DIB, &bytes).map_err(|e| e.to_string())
+}
+
+/// The picture as `CF_DIB` wants it: a header, then blue, green, red and an unused byte for each
+/// pixel, the lowest row first.
+fn bitmap(pixels: &SharedPixelBuffer<Rgba8Pixel>) -> Vec<u8> {
+    let (width, height) = (pixels.width(), pixels.height());
+    let size = width * height * 4;
+    let mut out = Vec::with_capacity(40 + size as usize);
+    // BITMAPINFOHEADER: its size, one plane of 32 bits, not packed.
+    for part in [40, width, height, 1 | 32 << 16, 0, size, 0, 0, 0, 0] {
+        out.extend(part.to_le_bytes());
+    }
+    for row in pixels.as_slice().chunks(width.max(1) as usize).rev() {
+        out.extend(row.iter().flat_map(|p| [p.b, p.g, p.r, 0]));
+    }
+    out
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Step {
     Go,
@@ -665,6 +691,19 @@ fn press_ctrl(letter: u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_is_put_down_in_windows_order() {
+        let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(3, 2);
+        pixels.make_mut_slice()[0] = Rgba8Pixel::new(1, 2, 3, 255);
+        let out = bitmap(&pixels);
+        assert_eq!(out.len(), 40 + 3 * 2 * 4);
+        assert_eq!(
+            out[..16],
+            [40, 0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 1, 0, 32, 0]
+        );
+        assert_eq!(out[40 + 12..40 + 16], [3, 2, 1, 0], "the upper row last");
+    }
 
     #[test]
     fn paste_waits_for_the_window_and_the_keys() {

@@ -84,6 +84,7 @@ Kurulum dosyası imzalı değil, bu yüzden Windows “Windows kişisel bilgisay
 | `Win+Alt+X` | Eylem çarkı |
 | `Win+Alt+V` | Pano geçmişi |
 | `Win+Alt+O` | Ekrandan yazı kopyala |
+| `Win+Alt+S` | Ekranın bir bölümünü ya da tıkladığın denetimi resim olarak al |
 
 ## Durum
 
