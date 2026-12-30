@@ -26,7 +26,12 @@ export global Check {
     in property <bool> busy;
     // The rows as plain text.
     in property <string> report;
+    // What the saved diagnosis holds, or why it could not be saved; empty before the first.
+    in property <string> diagnosis;
+    in property <bool> diagnosed;
     callback again();
+    callback diagnose();
+    callback open-diagnosis();
     // The button of a row, by its place.
     callback act(int);
 }
@@ -72,7 +77,27 @@ export component CheckSection inherits Section {
                         copied.running = true;
                     }
                 }
+                Btn {
+                    text: @tr("Tanı dosyası");
+                    label: @tr("Tanı dosyasını kaydet");
+                    enabled: Check.report != "";
+                    clicked => { Check.diagnose(); }
+                }
             }
+        }
+    }
+    if Check.diagnosis != "": HorizontalLayout {
+        spacing: 12px;
+        Note {
+            text: Check.diagnosis;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+        if Check.diagnosed: VerticalLayout {
+            alignment: start;
+            Btn { text: @tr("Klasörü aç"); label: @tr("Tanı dosyasının klasörünü aç"); clicked => { Check.open-diagnosis(); } }
         }
     }
     VerticalLayout {

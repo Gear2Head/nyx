@@ -43,6 +43,8 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 [CustomMessages]
 tr.AskData=Ayarların, Nyx'in hafızası, günlükler ve indirilen modeller hâlâ bu bilgisayarda. Bunlar da silinsin mi?%n%nSilinenler geri gelmez. Nyx'i yeniden kuracaksan "Hayır" de.
 en.AskData=Your settings, Nyx's memory, the logs and the downloaded models are still on this computer. Delete them too?%n%nThey cannot be brought back. Choose "No" if you will install Nyx again.
+tr.GoBack=Nyx'i önceki sürüme döndür
+en.GoBack=Go back to the previous Nyx
 tr.DataLeft=Bazı dosyalar silinemedi. Şu klasörlere kendin bakabilirsin:
 en.DataLeft=Some files could not be deleted. You can look into these folders yourself:
 tr.AskHooks=Claude Code'un ayarlarında bu Nyx'e giden bağlantılar var; Nyx kaldırılınca hata verirler. Önce Nyx'i açıp "Ajanlar" penceresinden bağlantıyı kes.%n%nYine de şimdi kaldırılsın mı?
@@ -59,6 +61,11 @@ Source: "{#Files}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 [Icons]
 Name: "{autoprograms}\Nyx"; Filename: "{app}\nyx.exe"
 Name: "{autodesktop}\Nyx"; Filename: "{app}\nyx.exe"; Tasks: desktopicon
+; The copy that Nyx made of herself before this update (crates/hub/src/rollback.rs).
+Name: "{autoprograms}\{cm:GoBack}"; Filename: "{localappdata}\GearTech\Nyx\previous\nyx.exe"; Parameters: "--restore ""{app}"""; Check: PreviousKept
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{localappdata}\GearTech\Nyx\previous"
 
 [Run]
 Filename: "{app}\nyx.exe"; Description: "{cm:LaunchProgram,Nyx}"; Flags: nowait postinstall skipifsilent
@@ -84,6 +91,11 @@ begin
       Waited := Waited + UpdatePoll;
     end;
   Result := True;
+end;
+
+function PreviousKept: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{localappdata}\GearTech\Nyx\previous\nyx.exe'));
 end;
 
 { Whether Claude Code still calls the Nyx that is being removed (crates/bridge/src/setup.rs). }

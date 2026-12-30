@@ -16,6 +16,7 @@ mod cloud;
 mod command;
 mod commands_log;
 mod crash;
+mod diagnose;
 mod dictation;
 mod document;
 mod duck;
@@ -51,6 +52,7 @@ mod privacy;
 mod rain;
 mod resume;
 mod ring;
+mod rollback;
 mod saves;
 mod screen;
 mod screenshot;
@@ -218,6 +220,8 @@ fn main() {
     extract::child(std::env::args_os().skip(1));
     // Nor is an agent's hook.
     agents::child(std::env::args_os().skip(1));
+    // Nor is the way back from an update, which works while Nyx herself does not.
+    rollback::child(std::env::args_os().skip(1));
     crash::watch();
     if !win::claim_single_instance() {
         tray::show_running_instance();

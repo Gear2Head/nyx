@@ -562,7 +562,7 @@ pub(crate) fn save(change: impl FnOnce(&mut HubPrefs)) -> Result<(), String> {
 }
 
 /// The choices kept in `hub.json`, once the island was started.
-fn read_prefs() -> Option<HubPrefs> {
+pub(crate) fn read_prefs() -> Option<HubPrefs> {
     PREFS.with_borrow(|path| path.as_deref().map(HubPrefs::load))
 }
 

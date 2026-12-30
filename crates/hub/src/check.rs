@@ -1307,9 +1307,12 @@ mod tests {
         press(&screen, Key::Return);
         assert_eq!(COPIED.take(), shown().report);
         assert!(shown().report.lines().count() == 13);
-        // The next button is the first row's with one.
-        press(&screen, Key::Tab);
         gate::held();
+        // "Tanı dosyası", then the first row's button.
+        press(&screen, Key::Tab);
+        press(&screen, Key::Return);
+        assert_eq!(gate::held(), ["diagnosis"]);
+        press(&screen, Key::Tab);
         press(&screen, Key::Return);
         assert_eq!(gate::held(), ["download", "check"]);
         shell::close();

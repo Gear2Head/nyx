@@ -14,7 +14,8 @@ use std::{
 
 use crate::island::clock;
 
-const FILE: &str = "crash.txt";
+/// Where it is, from `%LOCALAPPDATA%` on.
+pub const PLACE: &str = r"GearTech\Nyx\log\crash.txt";
 /// The file never grows past this; the oldest panics go first.
 const CAP: usize = 64 * 1024;
 /// The most of a message kept, in characters.
@@ -24,7 +25,7 @@ const MAX_MESSAGE: usize = 400;
 pub fn watch() {
     // Without the folder Nyx still runs; only the record is missing.
     if let Ok(folder) = nyx_voice::local_app_data() {
-        watch_in(folder.join(r"GearTech\Nyx\log").join(FILE));
+        watch_in(folder.join(PLACE));
     }
 }
 
@@ -107,6 +108,8 @@ fn write(file: &Path, entry: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FILE: &str = "crash.txt";
 
     struct TempDir(PathBuf);
 

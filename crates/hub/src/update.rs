@@ -26,8 +26,8 @@ use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Timer, TimerMode};
 
 use crate::{
-    command, commands_log, gate, interface::pick, island, island::clock, speech, system, voice,
-    watch,
+    command, commands_log, gate, interface::pick, island, island::clock, rollback, speech, system,
+    voice, watch,
 };
 
 /// The first look after the start, and how often it is seen whether one is due.
@@ -464,7 +464,7 @@ fn install() {
     };
     push();
     let begun = spawn("nyx-update-install", move || {
-        let started = begin(&path, &want, &command::open_file);
+        let started = rollback::keep().and_then(|()| begin(&path, &want, &command::open_file));
         let _ = slint::invoke_from_event_loop(move || started_it(started));
     });
     if let Err(why) = begun {
@@ -574,7 +574,7 @@ fn lines(phase: &Phase, release: Option<&Release>) -> (String, String) {
         Phase::Loading(share) => (format!("İndiriliyor: %{:.0}", share * 100.0), String::new()),
         Phase::Ready(_) => (
             "Kurulmaya hazır.".into(),
-            "Boyutu ve SHA-256 özeti tuttu. Kurulum başlayınca Nyx kapanır.".into(),
+            "Boyutu ve SHA-256 özeti tuttu. Önce şimdiki sürümün yedeği alınır, kurulum başlayınca Nyx kapanır. Yeni sürüm açılmazsa Başlat menüsündeki “Nyx'i önceki sürüme döndür” ile geri dönersin.".into(),
         ),
         Phase::Starting(_) => ("Kurulum başlatılıyor…".into(), String::new()),
         Phase::Failed(why) => ("Olmadı.".into(), why.clone()),
