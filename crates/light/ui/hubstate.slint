@@ -261,6 +261,11 @@ export global Hub {
     in property <[ToolRow]> tools;
     in property <string> tools-file;
     in property <string> tools-note;
+    // Coding agents may use Nyx's own tools, and the command that tells one of them.
+    in property <bool> agent-tools;
+    callback set-agent-tools(bool);
+    in property <string> agent-command;
+    callback copy-agent-command();
     callback set-tool(string, bool);
     callback set-tool-key(string, string, string);
     callback forget-tool-keys(string);

@@ -33,7 +33,7 @@ use serde_json::Value;
 use slint::{Timer, TimerMode};
 
 use crate::{
-    bar, cloud, hold,
+    bar, cloud, guest, hold,
     hold::Hold,
     island::{self, clock},
     kubra, mcp, screen, settings, voice, watch,
@@ -296,6 +296,9 @@ pub fn start() {
     }
     let _ = QUOTA_FILE.set(file);
     let _ = wire::serve(&dir, |input, caller| {
+        if let Some(reply) = guest::answer(&input, caller) {
+            return Some(reply);
+        }
         let (changed, news) = {
             let mut known = known();
             let changed = known.hear_at(&input, limits::now());
@@ -313,25 +316,30 @@ pub fn start() {
         if input.get("rate_limits").is_some() {
             save(false);
         }
-        let request = hook::request(&input)?;
-        let gone = Arc::new(AtomicBool::new(false));
-        let (answer, answers) = mpsc::sync_channel(1);
-        let asked = gone.clone();
-        slint::invoke_from_event_loop(move || open(input, request, asked, answer)).ok()?;
-        let started = Instant::now();
-        loop {
-            match answers.recv_timeout(TICK) {
-                Ok(out) => return out,
-                Err(RecvTimeoutError::Disconnected) => return None,
-                Err(RecvTimeoutError::Timeout) => {
-                    if caller.gone() || started.elapsed() >= WAIT {
-                        gone.store(true, Ordering::SeqCst);
-                        return None;
-                    }
+        put(input, caller)
+    });
+}
+
+/// Puts what `input` asks to the user and waits for the answer; `None` when there is none.
+pub(crate) fn put(input: Value, caller: &wire::Caller) -> Option<Value> {
+    let request = hook::request(&input)?;
+    let gone = Arc::new(AtomicBool::new(false));
+    let (answer, answers) = mpsc::sync_channel(1);
+    let asked = gone.clone();
+    slint::invoke_from_event_loop(move || open(input, request, asked, answer)).ok()?;
+    let started = Instant::now();
+    loop {
+        match answers.recv_timeout(TICK) {
+            Ok(out) => return out,
+            Err(RecvTimeoutError::Disconnected) => return None,
+            Err(RecvTimeoutError::Timeout) => {
+                if caller.gone() || started.elapsed() >= WAIT {
+                    gone.store(true, Ordering::SeqCst);
+                    return None;
                 }
             }
         }
-    });
+    }
 }
 
 pub fn stop() {

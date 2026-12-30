@@ -670,6 +670,16 @@ pub fn run(wish: Wish, done: impl FnOnce(Reply) + Send + 'static) {
     }
 }
 
+/// Puts `text` on the to-do list as it is and hands `done` whether it is there, on the worker.
+pub(crate) fn add_todo(text: String, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+    queue(Box::new(move |store| {
+        let added = store
+            .open()
+            .and_then(|agenda| agenda.add_todo(&text, now()).map_err(why));
+        done(added.map(|_| ()));
+    }));
+}
+
 /// How a reminder can reach the user, by the settings.
 struct Ways {
     alerts: Alerts,

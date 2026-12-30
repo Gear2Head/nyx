@@ -60,6 +60,7 @@ use crate::{
     settings::{HubPrefs, Skin},
 };
 use chime::Chime;
+pub use extras::Work;
 use girl::Sprite;
 use hover::{DWELL, DWELL_OVER_TABS, Do, Hover, Input, IslandState};
 use layered::{Event, Layered};
@@ -2378,6 +2379,23 @@ fn heard(generation: u64, heard: Heard) {
 /// panel or a full-screen window is in front. The volume's comes from Windows on its own.
 pub fn brightness(percent: u8) {
     with_live(|live| show_hud(live, 1, i32::from(percent.min(100)), false));
+}
+
+/// Shows or updates a guest's `work` among the activities; why not when it cannot.
+pub fn work(work: Work) -> Result<(), String> {
+    let mut done = Err("Not shown: the island is off.".to_owned());
+    with_live(|live| done = extras::work(live, work));
+    done
+}
+
+/// Takes away the work called `of`.
+pub fn work_over(of: &str) {
+    with_live(|live| extras::end_works(live, Some(of)));
+}
+
+/// Takes away the work of all guests.
+pub fn end_works() {
+    with_live(|live| extras::end_works(live, None));
 }
 
 /// Tells for a moment that a coding agent's turn in `project` ended or failed.
