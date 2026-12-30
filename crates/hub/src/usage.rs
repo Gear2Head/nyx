@@ -685,12 +685,12 @@ mod tests {
         assert_eq!(known.len(), 6);
         assert_eq!(known[4].sub, "1 dikte, dakikada 150 sözcük");
         assert_eq!(known[5].value, "7 dk");
-        let told = week(&stats, today);
+        let told = super::week(&stats, today);
         assert_eq!(
             told,
             "1 komut, 2 sohbet. 450 sözcük dikte ettin, yaklaşık 7 dk kazandın. En yoğun gün pazartesi."
         );
-        assert_eq!(week(&stats, today + 30), "");
+        assert_eq!(super::week(&stats, today + 30), "");
         let top = programs(&[("Chrome".into(), 5400), ("Kod".into(), 1800)]);
         assert_eq!((top[0].percent, top[0].told.as_str()), (75, "1 sa 30 dk"));
     }
