@@ -280,6 +280,11 @@ export global Hub {
     callback spotify-connect(string);
     callback spotify-disconnect();
     in property <bool> spotify-connected;
+    // The song's words on the desktop as well, and why the last step with them failed.
+    in property <bool> desktop-lyrics;
+    in property <string> lyrics-note;
+    callback set-desktop-lyrics(bool);
+    callback open-lyrics-folder();
     in property <[string]> playlists;
     in property <bool> playlists-busy;
     in property <string> playlist-note;

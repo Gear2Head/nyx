@@ -752,19 +752,25 @@ pub fn clear_command_log() {
 pub fn open_command_log() {
     let opened = gate::pass("explorer").and_then(|()| {
         let dir = commands_log::folder()?;
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let explorer = std::env::var_os("SystemRoot")
-            .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
-            .join("explorer.exe");
-        std::process::Command::new(explorer)
-            .arg(&dir)
-            .spawn()
-            .map(drop)
-            .map_err(|e| e.to_string())
+        explore(&dir)
     });
     if let Err(why) = opened {
         noted(format!("Klasör açılamadı: {why}"));
     }
+}
+
+/// Shows the folder `dir` in Explorer and makes it first when it is not there.
+pub fn explore(dir: &std::path::Path) -> Result<(), String> {
+    gate::pass("explorer")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let explorer = std::env::var_os("SystemRoot")
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+        .join("explorer.exe");
+    std::process::Command::new(explorer)
+        .arg(dir)
+        .spawn()
+        .map(drop)
+        .map_err(|e| e.to_string())
 }
 
 /// Shows `text` under the voice status in the settings.

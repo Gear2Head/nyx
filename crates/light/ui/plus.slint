@@ -12,7 +12,7 @@ import { GamePage } from "game.slint";
 import { PlanPage } from "plan.slint";
 import { DevicePage } from "device.slint";
 import { RoomPage } from "room.slint";
-import { PageBody, Empty, VoicePart, WordsPart, SpeakPart, TalkPart, SongPart, CloudPart, AccountsPart, SitesPart, FoldersPart, RoutinesPart, ToolsPart, WeatherPart, CalendarPart, MemoryPart, LogPart, SpotifyPart } from "pages.slint";
+import { PageBody, Empty, VoicePart, WordsPart, SpeakPart, TalkPart, SongPart, CloudPart, AccountsPart, SitesPart, FoldersPart, RoutinesPart, ToolsPart, WeatherPart, CalendarPart, MemoryPart, LogPart, SpotifyPart, LyricsPart } from "pages.slint";
 import { Icon, Mono, IconBtn, Transport, Cover, Seek, Fill, Cells, Row, Face, Ask, Try, Told, Effects, Styles, Link } from "kit.slint";
 
 // Gelişmiş: the hub as it was, set larger and quieter, with the light hanging from its top edge.
@@ -385,6 +385,10 @@ component MediaPlus {
             Line { }
             Rectangle { height: 4px; }
             SpotifyPart { }
+            Rectangle { height: 12px; }
+            Line { }
+            Rectangle { height: 4px; }
+            LyricsPart { }
         }
     }
 }

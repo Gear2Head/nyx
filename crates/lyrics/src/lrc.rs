@@ -2,11 +2,11 @@ use std::time::Duration;
 
 use crate::{Line, Lyrics, Word, clean};
 
-const MAX_LINES: usize = 1000;
-const MAX_LINE_CHARS: usize = 300;
+pub(crate) const MAX_LINES: usize = 1000;
+pub(crate) const MAX_LINE_CHARS: usize = 300;
 /// Cap before word tags are removed, so it must leave room for them.
 const MAX_RAW_CHARS: usize = 2000;
-const MAX_TIME: Duration = Duration::from_secs(6 * 60 * 60);
+pub(crate) const MAX_TIME: Duration = Duration::from_secs(6 * 60 * 60);
 /// Longest time an estimate spreads words over, so a line before a break does not crawl.
 const MAX_SPREAD: Duration = Duration::from_secs(8);
 const MAX_OFFSET_MS: i64 = 10 * 60 * 1000;
@@ -166,7 +166,7 @@ fn split_words(body: &str, line_at: Duration) -> (String, Vec<Word>) {
 }
 
 /// Spreads untagged lines' words over the time to the next line, by character count.
-fn estimate(lines: &mut [Line]) {
+pub(crate) fn estimate(lines: &mut [Line]) {
     let mut next: Option<Duration> = None;
     let mut following: Option<Duration> = None;
     for line in lines.iter_mut().rev() {

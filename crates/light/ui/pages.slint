@@ -755,6 +755,22 @@ export component AssistantPage inherits Page {
     LogPart { }
 }
 
+export component LyricsPart inherits VerticalLayout {
+    spacing: 12px;
+    Body { text: @tr("Şarkı sözleri"); font-weight: 600; Spot { id: 43; width: parent.width; height: parent.height; } }
+    HorizontalLayout {
+        Toggle { text: @tr("Sözleri masaüstünde de göster"); checked: Hub.desktop-lyrics; toggled(on) => { Hub.set-desktop-lyrics(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: @tr("Şarkı çalarken söylenen satır ekranın altında, arka plansız durur; tıklamalar altındaki pencereye geçer. Adanın şarkı bölümünde sözler açık olmalı. Bu açıkken her yeni şarkının adı ve sanatçısı lrclib.net'e gider."); }
+    HorizontalLayout {
+        Btn { text: @tr("Söz klasörünü aç"); label: @tr("Kendi söz dosyalarının klasörünü aç"); clicked => { Hub.open-lyrics-folder(); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: @tr("Kelime zamanlı bir TTML dosyan varsa bu klasöre \"Sanatçı - Şarkı.ttml\" adıyla koy; o şarkıda internete sorulmaz."); }
+    if Hub.lyrics-note != "": Body { text: Hub.lyrics-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+}
+
 export component SpotifyPart inherits VerticalLayout {
     spacing: 12px;
     Body { text: "Spotify"; font-weight: 600; Spot { id: 16; width: parent.width; height: parent.height; } }
@@ -875,6 +891,7 @@ export component MediaPage inherits Page {
             }
         }
     }
+    Section { LyricsPart { } }
     Section { SpotifyPart { } }
 }
 

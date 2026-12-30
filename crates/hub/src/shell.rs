@@ -304,6 +304,15 @@ fn bind(window: &AppWindow) {
         island::with_island(|i| i.invoke_mute_app(row));
         media_changed();
     });
+    let weak = window.as_weak();
+    let tell_lyrics = move |result: Result<(), String>| {
+        if let Some(window) = weak.upgrade() {
+            show_lyrics(&window.global::<Hub>(), &result.err().unwrap_or_default());
+        }
+    };
+    let tell = tell_lyrics.clone();
+    hub.on_set_desktop_lyrics(move |on| tell(island::set_desktop_lyrics(on)));
+    hub.on_open_lyrics_folder(move || tell_lyrics(island::open_lyrics_folder()));
     hub.on_spotify_playlists(spotify::load_playlists);
     hub.on_play_playlist(spotify::play_playlist);
     show_clip(&hub);
@@ -647,6 +656,11 @@ fn show_media(hub: &Hub) {
         hub.set_can_seek(false);
     }
     show_time(hub);
+}
+
+fn show_lyrics(hub: &Hub, note: &str) {
+    hub.set_desktop_lyrics(island::desktop_lyrics());
+    hub.set_lyrics_note(note.into());
 }
 
 /// How far the track is; only the other looks show it.
@@ -1027,7 +1041,10 @@ fn show_page(window: &AppWindow) {
             voice::habit::look();
             show_tools(&hub);
         }
-        MEDIA_PAGE => show_media(&hub),
+        MEDIA_PAGE => {
+            show_media(&hub);
+            show_lyrics(&hub, "");
+        }
         SYSTEM_PAGE => check::run(),
         USAGE_PAGE => {
             crate::usage::show(window, "");
