@@ -127,9 +127,10 @@ impl Rest {
     }
 
     /// The volume or the brightness changed: its pill shows for a moment, over the music's
-    /// moments. `quiet` as for [`Rest::media`]. Answers how long it stays.
+    /// moments. `quiet` as for [`Rest::media`]. Answers how long it stays. Under the voice pill,
+    /// where neither is seen, it takes no waiting screenshot's place.
     pub fn hud(&mut self, quiet: bool) -> Option<Duration> {
-        if quiet {
+        if quiet || (self.voice && self.shot_waits()) {
             return None;
         }
         self.show = Some(IslandState::Hud);
@@ -267,6 +268,8 @@ mod tests {
         rest.voice(true);
         assert_eq!(rest.shot(false), Some(SHOT));
         assert_eq!(rest.view(), Live, "Nyx answers first");
+        assert!(rest.shot_waits());
+        assert_eq!(rest.hud(false), None, "the volume is not seen there either");
         assert!(rest.shot_waits());
         rest.voice(false);
         assert_eq!(rest.view(), Shot);

@@ -69,10 +69,13 @@ pub fn region() {
 }
 
 fn framed(part: Shot) {
-    let copied = nyx_clip::copy_picture(&part).is_ok();
+    let copied = nyx_clip::copy_picture(&part);
     // Where the island cannot show it, it is pinned at once, so the user sees it was taken.
-    if let Err(still) = island::show_shot(part, None, copied) {
+    if let Err(still) = island::show_shot(part, None, copied.is_ok()) {
         still.pin();
+        if let Err(e) = copied {
+            nyx_light::win::error_box(&e);
+        }
     }
 }
 

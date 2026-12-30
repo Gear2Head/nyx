@@ -32,6 +32,8 @@ struct Pin {
     /// The file the picture came from or went to. Saving again replaces it, so no older one stays
     /// behind that still shows what a mosaic took away.
     file: RefCell<Option<PathBuf>>,
+    /// Changed since the last saving began.
+    changed: Cell<bool>,
 }
 
 thread_local! {
@@ -64,6 +66,7 @@ pub fn pin(shot: Shot, file: Option<PathBuf>, save: Save) -> Result<(), String> 
         window: window.clone_strong(),
         picture: RefCell::new(Picture::new(shot.pixels, pen)),
         file: RefCell::new(file),
+        changed: Cell::new(false),
     });
     PINS.with_borrow_mut(|pins| pins.push(pin));
     if let Err(e) = window.show() {
@@ -84,6 +87,18 @@ fn settle() {
         use winit::platform::windows::WindowExtWindows;
         w.set_skip_taskbar(true);
     });
+    // The bar may be wider than the picture; its buttons stay on the monitor.
+    let at = window.with_winit_window(|w| w.outer_position().ok());
+    if let Some(at) = at.flatten()
+        && let Some(area) = work_area((at.x, at.y))
+    {
+        let x =
+            at.x.min(area.right - window.size().width as i32)
+                .max(area.left);
+        if x < at.x {
+            window.set_position(PhysicalPosition::new(x, at.y));
+        }
+    }
     to_front(window);
     pin.window.invoke_start();
 }
@@ -174,6 +189,7 @@ fn bind(window: &ui::PinWindow, id: u64, save: Save) {
 impl Pin {
     fn redraw(&self) {
         let picture = self.picture.borrow();
+        self.changed.set(true);
         self.window.set_shot(Image::from_rgba8(picture.flat()));
         self.window.set_marked(picture.marked());
         self.window.set_note("".into());
@@ -185,6 +201,7 @@ impl Pin {
         }
         let (id, flat) = (self.id, self.picture.borrow().flat());
         let file = self.file.borrow().clone();
+        self.changed.set(false);
         self.window.set_saving(true);
         self.window.set_note("Kaydediliyor…".into());
         let spawned = std::thread::Builder::new()
@@ -206,7 +223,12 @@ fn told(id: u64, saved: Result<PathBuf, String>) {
     pin.window.set_note(match saved {
         Ok(path) => {
             pin.file.replace(Some(path));
-            "Kaydedildi.".into()
+            // What was drawn meanwhile, maybe a mosaic, is not in the file.
+            if pin.changed.get() {
+                "Son çizim kaydedilmedi.".into()
+            } else {
+                "Kaydedildi.".into()
+            }
         }
         Err(e) => e.into(),
     });

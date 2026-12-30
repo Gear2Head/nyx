@@ -623,9 +623,10 @@ fn find_controls() {
     let Some(own) = hwnd(open.window.window()) else {
         return;
     };
-    let finder = Finder::start(own.0 as isize, |found| {
+    let own = own.0 as isize;
+    let finder = Finder::start(own, move |found| {
         // Fails only when the loop has ended.
-        let _ = slint::invoke_from_event_loop(move || offer(found));
+        let _ = slint::invoke_from_event_loop(move || offer(own, found));
     });
     if let (Some(finder), Some((x, y))) = (&finder, control::pointer()) {
         finder.ask(x, y);
@@ -648,9 +649,13 @@ fn pointed(x: f32, y: f32) {
     }
 }
 
-/// Marks the control `found`, or none.
-fn offer(found: Option<RECT>) {
+/// Marks the control `found`, or none, on the overlay whose window is `own`. A late answer for one
+/// that is closed by now says nothing about the next.
+fn offer(own: isize, found: Option<RECT>) {
     let Some(open) = overlay() else { return };
+    if hwnd(open.window.window()).is_none_or(|h| h.0 as isize != own) {
+        return;
+    }
     let area = found.and_then(|rect| open.shot.part(rect));
     let logical = |v: u32| v as f32 / open.ratio();
     let mark = area.map_or((0.0, 0.0, 0.0, 0.0), |a| {
@@ -692,8 +697,11 @@ fn picked(logical: [f32; 4]) {
         height: h.min(shot.height().saturating_sub(y)),
     };
     if let Some(framed) = open.framed {
-        // A click takes the control that is marked; one beside all of them waits for another try.
-        let part = ocr::crop(shot, area).or_else(|| ocr::crop(shot, open.control?));
+        // A click takes the control that is marked; one beside all of them, or a strip too thin to
+        // be a picture, waits for another try.
+        let click = area.width < 4 && area.height < 4;
+        let area = if click { open.control } else { Some(area) };
+        let part = area.and_then(|area| ocr::crop(shot, area));
         if let Some(part) = part {
             later(close_overlay);
             framed(part);

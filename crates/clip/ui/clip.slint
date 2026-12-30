@@ -277,6 +277,7 @@ export component PinWindow inherits Window {
     height: root.shot.height * 1phx + (root.below && root.active ? root.bar-height : 0px);
 
     forward-focus: keys;
+    // Around the buttons too, so the keys work while one of them has the focus.
     keys := FocusScope {
         key-pressed(event) => {
             if (event.text == Key.Escape) {
@@ -288,86 +289,87 @@ export component PinWindow inherits Window {
             if (event.modifiers.control && event.text == "s") { root.save(); return accept; }
             reject
         }
-    }
-    picture := Rectangle {
-        x: 0;
-        y: 0;
-        width: root.shot.width * 1phx;
-        height: root.shot.height * 1phx;
-        clip: true;
-        accessible-role: image;
-        accessible-label: @tr("İğnelenen görüntü");
-        Image {
-            width: 100%;
-            height: 100%;
-            source: root.shot;
-            image-fit: fill;
-            image-rendering: pixelated;
-        }
-        area := TouchArea {
-            mouse-cursor: root.tool == 0 ? move : crosshair;
-            pointer-event(event) => {
-                if (event.kind == PointerEventKind.down) {
-                    keys.focus();
-                    if (event.button == PointerEventButton.left) {
-                        root.x0 = self.mouse-x;
-                        root.y0 = self.mouse-y;
-                        root.moving = root.tool == 0;
-                        if (root.moving) { root.move-window(); }
+
+        picture := Rectangle {
+            x: 0;
+            y: 0;
+            width: root.shot.width * 1phx;
+            height: root.shot.height * 1phx;
+            clip: true;
+            accessible-role: image;
+            accessible-label: @tr("İğnelenen görüntü");
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.shot;
+                image-fit: fill;
+                image-rendering: pixelated;
+            }
+            area := TouchArea {
+                mouse-cursor: root.tool == 0 ? move : crosshair;
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down) {
+                        keys.focus();
+                        if (event.button == PointerEventButton.left) {
+                            root.x0 = self.mouse-x;
+                            root.y0 = self.mouse-y;
+                            root.moving = root.tool == 0;
+                            if (root.moving) { root.move-window(); }
+                        }
+                    }
+                    if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.tool != 0 && !root.moving) {
+                        root.drawn(root.tool, root.x0 / 1phx, root.y0 / 1phx, self.mouse-x / 1phx, self.mouse-y / 1phx);
                     }
                 }
-                if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.tool != 0 && !root.moving) {
-                    root.drawn(root.tool, root.x0 / 1phx, root.y0 / 1phx, self.mouse-x / 1phx, self.mouse-y / 1phx);
-                }
+            }
+            // What the drag will leave behind; the picture itself changes once it is let go.
+            if root.drawing && root.tool == 1: Path {
+                width: 100%;
+                height: 100%;
+                viewbox-width: self.width / 1px;
+                viewbox-height: self.height / 1px;
+                stroke: #E5484D;
+                stroke-width: root.pen;
+                MoveTo { x: root.x0 / 1px; y: root.y0 / 1px; }
+                LineTo { x: area.mouse-x / 1px; y: area.mouse-y / 1px; }
+            }
+            if root.drawing && root.tool != 1: Rectangle {
+                x: min(root.x0, area.mouse-x);
+                y: min(root.y0, area.mouse-y);
+                width: abs(area.mouse-x - root.x0);
+                height: abs(area.mouse-y - root.y0);
+                border-width: root.tool == 2 ? root.pen : 1px;
+                border-color: root.tool == 2 ? #E5484D : #FFFFFF;
+                background: root.tool == 3 ? #808080c0 : transparent;
             }
         }
-        // What the drag will leave behind; the picture itself changes once it is let go.
-        if root.drawing && root.tool == 1: Path {
+        bar := Rectangle {
+            x: 0;
+            y: root.height - self.height;
+            height: root.bar-height;
             width: 100%;
-            height: 100%;
-            viewbox-width: self.width / 1px;
-            viewbox-height: self.height / 1px;
-            stroke: #E5484D;
-            stroke-width: root.pen;
-            MoveTo { x: root.x0 / 1px; y: root.y0 / 1px; }
-            LineTo { x: area.mouse-x / 1px; y: area.mouse-y / 1px; }
-        }
-        if root.drawing && root.tool != 1: Rectangle {
-            x: min(root.x0, area.mouse-x);
-            y: min(root.y0, area.mouse-y);
-            width: abs(area.mouse-x - root.x0);
-            height: abs(area.mouse-y - root.y0);
-            border-width: root.tool == 2 ? root.pen : 1px;
-            border-color: root.tool == 2 ? #E5484D : #FFFFFF;
-            background: root.tool == 3 ? #808080c0 : transparent;
-        }
-    }
-    bar := Rectangle {
-        x: 0;
-        y: root.height - self.height;
-        height: root.bar-height;
-        width: 100%;
-        visible: root.active && (root.below || !root.drawing);
-        background: Theme.pane;
-        row := HorizontalLayout {
-            padding: 6px;
-            spacing: 6px;
-            alignment: LayoutAlignment.start;
-            Btn { text: @tr("Ok"); label: @tr("Ok çiz"); primary: root.tool == 1; clicked => { root.tool = root.tool == 1 ? 0 : 1; keys.focus(); } }
-            Btn { text: @tr("Kutu"); label: @tr("Kutu çiz"); primary: root.tool == 2; clicked => { root.tool = root.tool == 2 ? 0 : 2; keys.focus(); } }
-            Btn { text: @tr("Mozaik"); label: @tr("Bir yeri mozaikle"); primary: root.tool == 3; clicked => { root.tool = root.tool == 3 ? 0 : 3; keys.focus(); } }
-            Btn { text: @tr("Geri al"); plain: true; enabled: root.marked; clicked => { root.undo(); keys.focus(); } }
-            Btn { text: @tr("Kopyala"); clicked => { root.copy(); keys.focus(); } }
-            Btn { text: @tr("Kaydet"); enabled: !root.saving; clicked => { root.save(); keys.focus(); } }
-            Btn { text: @tr("Kapat"); plain: true; clicked => { root.dismiss(); } }
-            Note {
-                width: 170px;
-                text: root.note;
-                wrap: no-wrap;
-                overflow: elide;
-                vertical-alignment: center;
-                accessible-role: text;
-                accessible-label: self.text;
+            visible: root.active && (root.below || !root.drawing);
+            background: Theme.pane;
+            row := HorizontalLayout {
+                padding: 6px;
+                spacing: 6px;
+                alignment: LayoutAlignment.start;
+                Btn { text: @tr("Ok"); label: @tr("Ok çiz"); primary: root.tool == 1; clicked => { root.tool = root.tool == 1 ? 0 : 1; keys.focus(); } }
+                Btn { text: @tr("Kutu"); label: @tr("Kutu çiz"); primary: root.tool == 2; clicked => { root.tool = root.tool == 2 ? 0 : 2; keys.focus(); } }
+                Btn { text: @tr("Mozaik"); label: @tr("Bir yeri mozaikle"); primary: root.tool == 3; clicked => { root.tool = root.tool == 3 ? 0 : 3; keys.focus(); } }
+                Btn { text: @tr("Geri al"); plain: true; enabled: root.marked; clicked => { root.undo(); keys.focus(); } }
+                Btn { text: @tr("Kopyala"); clicked => { root.copy(); keys.focus(); } }
+                Btn { text: @tr("Kaydet"); enabled: !root.saving; clicked => { root.save(); keys.focus(); } }
+                Btn { text: @tr("Kapat"); plain: true; clicked => { root.dismiss(); } }
+                Note {
+                    width: 170px;
+                    text: root.note;
+                    wrap: no-wrap;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    accessible-role: text;
+                    accessible-label: self.text;
+                }
             }
         }
     }

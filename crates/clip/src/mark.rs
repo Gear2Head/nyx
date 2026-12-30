@@ -91,18 +91,36 @@ fn span(from: f32, to: f32, len: u32) -> std::ops::Range<u32> {
     edge(from.min(to)).floor() as u32..edge(from.max(to)).ceil() as u32
 }
 
+/// `side` with at least a block's length, as far as `len` has room for it.
+fn widened(side: std::ops::Range<u32>, len: u32) -> std::ops::Range<u32> {
+    let short = MIN_BLOCK.saturating_sub(side.len() as u32);
+    if side.is_empty() || short == 0 {
+        return side;
+    }
+    let end = (side.start.saturating_sub(short / 2) + MIN_BLOCK).min(len);
+    end.saturating_sub(MIN_BLOCK)..end
+}
+
+/// `side` in blocks; the last one takes the rest, which alone could be too small to hide anything.
+fn blocks(side: std::ops::Range<u32>, block: u32) -> impl Iterator<Item = (u32, u32)> {
+    let count = (side.len() as u32 / block).max(u32::from(!side.is_empty()));
+    (0..count).map(move |i| {
+        let start = side.start + i * block;
+        let last = i + 1 == count;
+        (start, if last { side.end } else { start + block })
+    })
+}
+
 /// Puts the average of each block over all of it. The average itself is rounded, so a block says no
 /// more than one of a few colours.
 fn mosaic(pixels: &mut Pixels, from: (f32, f32), to: (f32, f32)) {
     let width = pixels.width();
-    let columns = span(from.0, to.0, width);
-    let rows = span(from.1, to.1, pixels.height());
+    let columns = widened(span(from.0, to.0, width), width);
+    let rows = widened(span(from.1, to.1, pixels.height()), pixels.height());
     let block = (columns.len().min(rows.len()) as u32 / 6).max(MIN_BLOCK);
     let all = pixels.make_mut_slice();
-    for top in rows.clone().step_by(block as usize) {
-        for left in columns.clone().step_by(block as usize) {
-            let right = (left + block).min(columns.end);
-            let bottom = (top + block).min(rows.end);
+    for (top, bottom) in blocks(rows, block) {
+        for (left, right) in blocks(columns.clone(), block) {
             let line = |y: u32| (y * width + left) as usize..(y * width + right) as usize;
             let mut sum = [0u32; 3];
             for pixel in (top..bottom).flat_map(|y| &all[line(y)]) {
@@ -144,11 +162,6 @@ fn arrow(pixels: &mut Pixels, from: (f32, f32), to: (f32, f32), pen: f32) {
 /// A line with round ends and soft edges.
 fn line(pixels: &mut Pixels, from: (f32, f32), to: (f32, f32), pen: f32) {
     let (width, reach) = (pixels.width(), pen / 2.0 + 1.0);
-    let columns = span(
-        from.0.min(to.0) - reach,
-        from.0.max(to.0) + reach,
-        pixels.width(),
-    );
     let rows = span(
         from.1.min(to.1) - reach,
         from.1.max(to.1) + reach,
@@ -158,7 +171,14 @@ fn line(pixels: &mut Pixels, from: (f32, f32), to: (f32, f32), pen: f32) {
     let square = (dx * dx + dy * dy).max(f32::EPSILON);
     let all = pixels.make_mut_slice();
     for y in rows {
-        for x in columns.clone() {
+        // Only the part of the line that comes near this row is looked at.
+        let middle = y as f32 + 0.5 - from.1;
+        let near = |side: f32| match dy.abs() > f32::EPSILON {
+            true => from.0 + dx * ((middle + side * reach) / dy).clamp(0.0, 1.0),
+            false => from.0 + dx * (side + 1.0) / 2.0,
+        };
+        let (a, b) = (near(-1.0), near(1.0));
+        for x in span(a.min(b) - reach, a.max(b) + reach, width) {
             let (px, py) = (x as f32 + 0.5 - from.0, y as f32 + 0.5 - from.1);
             let along = ((px * dx + py * dy) / square).clamp(0.0, 1.0);
             let away = (px - dx * along).hypot(py - dy * along);
@@ -210,7 +230,8 @@ mod tests {
         let at = |x: u32, y: u32| flat.as_slice()[(y * 100 + x) as usize];
         for y in 10..60 {
             for x in 20..70 {
-                let block = at(20 + (x - 20) / 16 * 16, 10 + (y - 10) / 16 * 16);
+                let start = |v: u32| (v / 16).min(2) * 16;
+                let block = at(20 + start(x - 20), 10 + start(y - 10));
                 assert_eq!(at(x, y), block, "{x} {y}");
             }
         }
@@ -223,6 +244,53 @@ mod tests {
         let mut other = Picture::new(other, 3.0);
         other.add(mark(Kind::Mosaic, (20.0, 10.0), (70.0, 60.0)));
         assert_eq!(other.flat().as_bytes(), flat.as_bytes());
+    }
+
+    #[test]
+    fn no_block_of_a_mosaic_is_too_small_to_hide_anything() {
+        for size in [4.0, 16.0, 17.0, 33.0, 40.0] {
+            for corner in [0.0, 20.0, 60.0 - size] {
+                let mut picture = Picture::new(stripes(60, 60), 3.0);
+                let to = (corner + size, corner + size);
+                assert!(picture.add(mark(Kind::Mosaic, (corner, corner), to)));
+                let flat = picture.flat();
+                let changed = |x: u32, y: u32| {
+                    let shade = flat.as_slice()[(y * 60 + x) as usize].r;
+                    shade != 0 && shade != 255
+                };
+                let (from, to) = (corner as u32, (corner + size) as u32);
+                for (y, x) in (from..to).flat_map(|y| (from..to).map(move |x| (y, x))) {
+                    assert!(changed(x, y), "{size} {corner}: {x} {y}");
+                }
+            }
+        }
+        assert_eq!(widened(30..34, 60), 24..40);
+        assert_eq!(widened(58..60, 60), 44..60);
+        assert_eq!(widened(2..5, 10), 0..10);
+        assert!(widened(60..60, 60).is_empty());
+    }
+
+    #[test]
+    fn a_line_is_whole_whichever_way_it_runs() {
+        let ends = [
+            (5.0, 5.0),
+            (95.0, 60.0),
+            (5.0, 60.0),
+            (95.0, 5.5),
+            (5.0, 7.0),
+            (50.0, 5.0),
+        ];
+        for (from, to) in ends.iter().flat_map(|a| ends.map(|b| (*a, b))) {
+            let mut pixels = Pixels::new(100, 70);
+            line(&mut pixels, from, to, 5.0);
+            for step in 0..=200 {
+                let along = step as f32 / 200.0;
+                let x = from.0 + (to.0 - from.0) * along;
+                let y = from.1 + (to.1 - from.1) * along;
+                let at = (y as u32 * 100 + x as u32) as usize;
+                assert_eq!(pixels.as_slice()[at], INK, "{from:?} {to:?} {along}");
+            }
+        }
     }
 
     #[test]

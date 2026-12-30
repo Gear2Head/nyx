@@ -213,6 +213,23 @@ fn pinned(screen: &MinimalSoftwareWindow, dir: Option<&Path>) {
     assert_eq!((pin.get_tool(), *closed.borrow()), (0, 0));
     key(screen, Key::Escape);
     assert_eq!(*closed.borrow(), 1);
+    // With the keyboard on a button the keys still belong to the picture.
+    let undone = Rc::new(RefCell::new(0));
+    let count = undone.clone();
+    pin.on_undo(move || *count.borrow_mut() += 1);
+    key(screen, Key::Tab);
+    key(screen, Key::Return);
+    assert_eq!(pin.get_tool(), 1, "the first button has the focus");
+    key(screen, Key::Tab);
+    let text: SharedString = Key::Control.into();
+    screen.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    let z: SharedString = "z".into();
+    screen.dispatch_event(WindowEvent::KeyPressed { text: z.clone() });
+    screen.dispatch_event(WindowEvent::KeyReleased { text: z });
+    screen.dispatch_event(WindowEvent::KeyReleased { text });
+    assert_eq!(*undone.borrow(), 1);
+    key(screen, Key::Escape);
+    assert_eq!((pin.get_tool(), *closed.borrow()), (0, 1));
     // Left alone it is only the picture.
     pin.set_active(false);
     screen.set_size(PhysicalSize::new(700, 200));
