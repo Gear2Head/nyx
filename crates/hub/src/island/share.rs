@@ -158,6 +158,14 @@ fn status(live: &Live, line: &str) {
     live.window.global::<Island>().set_share_status(line.into());
 }
 
+/// Says that a job of this kind still runs. That is no new line of the band, so the running one
+/// may still tell its result.
+fn refuse(live: &Live) {
+    live.window
+        .global::<Island>()
+        .set_share_status(STILL_AT_IT.into());
+}
+
 fn set_actions(live: &Live, actions: Vec<Action>) {
     let labels: Vec<SharedString> = actions.iter().map(|a| label(a).into()).collect();
     live.window
@@ -303,7 +311,7 @@ struct Turn(&'static AtomicBool);
 
 impl Turn {
     fn take(busy: &'static AtomicBool) -> Option<Self> {
-        (!busy.swap(true, Ordering::AcqRel)).then_some(Self(busy))
+        (!busy.swap(true, Ordering::AcqRel)).then(|| Self(busy))
     }
 }
 
@@ -327,7 +335,7 @@ fn read_picture(live: &Live, files: &[PathBuf]) {
         return status(live, SENDING);
     }
     let Some(turn) = Turn::take(&READING) else {
-        return status(live, STILL_AT_IT);
+        return refuse(live);
     };
     status(live, "Resme bakıyorum…");
     let told = live.share.told.get();
@@ -394,7 +402,7 @@ fn run(live: &Live, zone: Zone, files: Vec<PathBuf>) {
 /// Runs a file job off the UI thread and puts what it made on the shelf.
 fn work(live: &Live, job: impl FnOnce() -> Result<Vec<PathBuf>, String> + Send + 'static) {
     let Some(turn) = Turn::take(&WORKING) else {
-        return status(live, STILL_AT_IT);
+        return refuse(live);
     };
     let spawned = std::thread::Builder::new()
         .name("island-files".into())
@@ -752,7 +760,10 @@ mod tests {
     fn one_thread_of_a_kind_runs_at_a_time() {
         static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let first = super::Turn::take(&BUSY);
-        assert!(first.is_some() && super::Turn::take(&BUSY).is_none());
+        assert!(first.is_some());
+        // A refused one leaves the mark of the one that runs.
+        assert!(super::Turn::take(&BUSY).is_none());
+        assert!(super::Turn::take(&BUSY).is_none());
         drop(first);
         assert!(super::Turn::take(&BUSY).is_some());
     }

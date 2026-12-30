@@ -92,7 +92,7 @@ struct OneMenu;
 
 impl OneMenu {
     fn take() -> Option<Self> {
-        (!MENU_UP.replace(true)).then_some(Self)
+        (!MENU_UP.replace(true)).then(|| Self)
     }
 }
 
@@ -338,7 +338,10 @@ mod tests {
     #[test]
     fn no_second_menu_while_one_is_up() {
         let first = OneMenu::take();
-        assert!(first.is_some() && OneMenu::take().is_none());
+        assert!(first.is_some());
+        // A refused one leaves the mark of the one that is up.
+        assert!(OneMenu::take().is_none());
+        assert!(OneMenu::take().is_none());
         drop(first);
         assert!(OneMenu::take().is_some());
     }
