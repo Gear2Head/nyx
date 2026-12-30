@@ -719,6 +719,8 @@ fn destroy() {
     // Nothing is left to hide if this fails, because the window is dropped next.
     let _ = live.window.hide();
     drop(live);
+    // Without the island nobody knows what plays.
+    crate::discord::song_changed();
     mate::watch_alone();
     NOTE.set(String::new());
     VOLUME_NOTED.set(false);
@@ -2860,6 +2862,7 @@ fn show_media(live: &Live, update: Update) {
             }
             rest_changed(live);
             extras::refresh(live);
+            crate::discord::song_changed();
         }
         Update::Cover(cover) => {
             let accent = cover.as_ref().and_then(media::accent);

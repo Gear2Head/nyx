@@ -174,6 +174,12 @@ const SETTINGS: &[Setting] = &[
         "client id bağlan çalma listeleri müzik",
     ),
     at(
+        MEDIA_PAGE,
+        44,
+        "Discord",
+        "durum çalan şarkı profil uygulama kimliği",
+    ),
+    at(
         CLIP_PAGE,
         21,
         "Pano geçmişi",
@@ -257,6 +263,7 @@ fn english(title: &str) -> Option<(&'static str, &'static str)> {
         "Komut kaydı" => ("Command log", "history record delete"),
         "İstek defteri" => ("Request log", "requests couldn't do corrections learn"),
         "Ses düzeyi" => ("Volume", "apps mixer speaker playing sound"),
+        "Discord" => ("Discord", "status playing song profile application id"),
         "Spotify" => ("Spotify", "client id connect playlists music"),
         "Pano geçmişi" => ("Clipboard history", "copy text from screen ocr clear"),
         "Seçince yapıştır" => ("Paste on select", "clipboard copy excluded programs"),

@@ -15,7 +15,7 @@ use nyx_light::{
 use slint::{CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, Timer, VecModel};
 
 use crate::{
-    breaks, check, cloud, commands_log, dictation, home, island, language, ledger, mcp,
+    breaks, check, cloud, commands_log, dictation, discord, home, island, language, ledger, mcp,
     settings::{self, Look, Skin, Source},
     site, speech, spotify,
     tray::{Checks, Command},
@@ -452,6 +452,8 @@ fn bind(window: &AppWindow) {
     hub.on_set_tool_key(|name, key, value| tools_changed(mcp::set_key(&name, &key, &value)));
     hub.on_forget_tool_keys(|name| tools_changed(mcp::forget_keys(&name)));
     // These too report back through voice_changed.
+    hub.on_set_discord(discord::set_on);
+    hub.on_set_discord_id(|text| discord::set_id(&text));
     hub.on_set_spotify_id(|text| {
         spotify::set_client_id(&text);
     });
@@ -837,6 +839,9 @@ fn show_voice(hub: &Hub) {
     hub.set_talk_stay(crate::talk::stay_index());
     hub.set_agy_status(cloud::status(0).into());
     hub.set_claude_status(cloud::status(1).into());
+    hub.set_discord(discord::on());
+    hub.set_discord_id(discord::id().into());
+    hub.set_discord_status(discord::status().into());
     hub.set_spotify_id(spotify::client_id().into());
     hub.set_spotify_redirect(nyx_spotify::REDIRECT_URI.into());
     hub.set_spotify_status(spotify::status().into());

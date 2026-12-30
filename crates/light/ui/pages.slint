@@ -755,6 +755,29 @@ export component AssistantPage inherits Page {
     LogPart { }
 }
 
+export component DiscordPart inherits VerticalLayout {
+    spacing: 12px;
+    Body { text: "Discord"; font-weight: 600; Spot { id: 44; width: parent.width; height: parent.height; } }
+    HorizontalLayout {
+        Toggle { text: @tr("Çalan şarkıyı Discord'da göster"); checked: Hub.discord; toggled(on) => { Hub.set-discord(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        Body { text: @tr("Uygulama kimliği"); vertical-alignment: center; }
+        Field {
+            label: @tr("Discord uygulama kimliği");
+            placeholder: @tr("17-20 haneli sayı");
+            value: Hub.discord-id;
+            field-width: 240px;
+            accepted(text) => { Hub.set-discord-id(text); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Body { text: @tr("Durum: {}", Hub.discord-status); wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    Note { text: @tr("Yalnız şarkının ve sanatçının adı bu bilgisayardaki Discord'a verilir; Discord bunu profilinde gösterir. Tarayıcıda çalanlar verilmez. discord.com/developers adresinde bir uygulama oluştur, Application ID'yi buraya yapıştırıp Enter'a bas; uygulamanın adı durumunda görünür. Ada açık olmalı."); }
+}
+
 export component SpotifyPart inherits VerticalLayout {
     spacing: 12px;
     Body { text: "Spotify"; font-weight: 600; Spot { id: 16; width: parent.width; height: parent.height; } }
@@ -876,6 +899,7 @@ export component MediaPage inherits Page {
         }
     }
     Section { SpotifyPart { } }
+    Section { DiscordPart { } }
 }
 
 export component ClipPage inherits Page {

@@ -16,6 +16,7 @@ const SAME: &[&str] = &[
     "Client ID",
     "Consolas",
     "Counter-Strike 2",
+    "Discord",
     "English",
     "GBR",
     "GPU",

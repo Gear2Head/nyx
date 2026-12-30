@@ -272,6 +272,12 @@ export global Hub {
     in property <string> calendar;
     in property <string> calendar-note;
     callback set-calendar(string);
+    // The song as the user's status in Discord, with the id of the user's own application.
+    in property <bool> discord;
+    in property <string> discord-id;
+    in property <string> discord-status;
+    callback set-discord(bool);
+    callback set-discord-id(string);
     // Spotify: the user's own app's Client ID, the address to register, and the connection.
     in property <string> spotify-id;
     in property <string> spotify-redirect;
