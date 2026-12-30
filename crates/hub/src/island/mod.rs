@@ -11,6 +11,7 @@ mod drop;
 mod extras;
 mod front;
 mod girl;
+mod glass;
 mod hover;
 mod layered;
 mod lyrics;
@@ -308,6 +309,8 @@ struct Live {
     /// Moves the island a pixel for an OLED screen, and how often it did.
     drift: Timer,
     drifted: Cell<u32>,
+    /// Reads the screen behind the open island; `None` until it is wanted.
+    glass: RefCell<Option<glass::Glass>>,
     /// Lets the old cover go once the new one faded in.
     cover: Timer,
     /// The accent on its way: from one to the other, since when.
@@ -619,8 +622,12 @@ fn create() -> Result<(), String> {
     } else {
         "Win+Alt+I kısayolunu başka bir uygulama kullanıyor; ada yalnız fareyle açılır.".into()
     });
-    if choices::get().hidden && !layered.follow_unseen() {
+    let chosen = choices::get();
+    if chosen.hidden && !layered.follow_unseen() {
         note_too(choices::SEEN);
+    }
+    if chosen.glass && !layered.keep_out(true) {
+        note_too(choices::NO_GLASS);
     }
     let calm = !nyx_light::win::animations_enabled();
     window.global::<Theme>().set_calm(calm);
@@ -688,6 +695,7 @@ fn create() -> Result<(), String> {
         girl_frames: Timer::default(),
         drift: Timer::default(),
         drifted: Cell::new(0),
+        glass: RefCell::new(None),
         cover: Timer::default(),
         tint: Cell::new(None),
         extras: extras::Extras::default(),
@@ -1546,6 +1554,7 @@ fn ready(width: f32, target: f32) -> bool {
 fn fold(live: &Live, open: bool) {
     debug_assert_eq!(live.hover.get().state() == IslandState::Panel, open);
     live.layered.changed();
+    glass::follow(live);
     live.dwell.stop();
     live.linger.stop();
     count_down(live, Duration::ZERO);
@@ -1623,6 +1632,7 @@ fn fold(live: &Live, open: bool) {
 /// The closed island changed what it shows: the bar came or went, or a peek.
 fn rest_changed(live: &Live) {
     live.layered.changed();
+    glass::follow(live);
     let target = live.rest.get().view();
     let island = live.window.global::<Island>();
     // The panel lands on the new rest when it closes; so does a fade that is running.

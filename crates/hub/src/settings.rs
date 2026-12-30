@@ -210,6 +210,9 @@ pub struct IslandChoices {
     /// Screenshots and recordings never show the island and the clipboard history.
     #[serde(deserialize_with = "lenient_or_default")]
     pub hidden: bool,
+    /// The blurred screen shows behind the open island.
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub glass: bool,
 }
 
 /// What the closed island tells, in the order of the choice in Ayarlar.

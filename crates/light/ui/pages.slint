@@ -993,6 +993,11 @@ export component SettingsPage inherits Page {
         Rectangle { horizontal-stretch: 1; }
     }
     if Hub.island: Note { text: @tr("OLED koruması adayı iki dakikada bir 1 piksel kaydırır."); }
+    if Hub.island: HorizontalLayout {
+        Toggle { text: @tr("Cam arka plan"); checked: Hub.island-glass; toggled(on) => { Hub.set-island-glass(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.island: Note { text: @tr("Açık adanın arkasında ekran bulanık görünür. Bu ayar açıkken ada ekran görüntülerinde çıkmaz; oyunda ve oda önizlemesinde arka plan düz kalır."); }
     HorizontalLayout {
         Toggle { text: @tr("Ekran kaydında gizle"); checked: Hub.island-hidden; toggled(on) => { Hub.set-island-hidden(on); } }
         Rectangle { horizontal-stretch: 1; }

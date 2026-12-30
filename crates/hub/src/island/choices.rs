@@ -7,7 +7,7 @@ use lantern_game::foreground;
 use slint::TimerMode;
 use windows::Win32::Graphics::Gdi::HMONITOR;
 
-use super::{Live, extras, hover::Rules, layered, mate, with_live};
+use super::{Live, extras, glass, hover::Rules, layered, mate, with_live};
 use crate::settings::IslandChoices;
 
 /// The closing times of the choice in Ayarlar, in seconds; 0 lets the island choose.
@@ -52,6 +52,14 @@ pub fn change(edit: impl FnOnce(&mut IslandChoices)) -> Result<(), String> {
             }
         });
     }
+    if now.glass != before.glass {
+        with_live(|live| {
+            if !live.layered.keep_out(now.glass) && now.glass {
+                seen = Err(NO_GLASS.to_owned());
+            }
+            glass::follow(live);
+        });
+    }
     with_live(|live| {
         let mut hover = live.hover.get();
         hover.set_rules(rules());
@@ -67,6 +75,15 @@ pub fn change(edit: impl FnOnce(&mut IslandChoices)) -> Result<(), String> {
 
 /// Said where Windows, older than 10 2004, cannot keep a window out of screen capture.
 pub const SEEN: &str = "Bu Windows sürümü adayı ekran kaydından gizleyemiyor.";
+
+/// Said where the glass would see the island itself.
+pub const NO_GLASS: &str =
+    "Bu Windows sürümünde cam arka plan yok; Windows 10 2004 ya da yenisi gerekir.";
+
+/// Whether the blurred screen shows behind the open island.
+pub fn glass() -> bool {
+    CHOICES.with_borrow(|c| c.glass)
+}
 
 pub fn rules() -> Rules {
     CHOICES.with_borrow(|c| Rules {

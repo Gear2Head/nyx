@@ -67,6 +67,7 @@ export global Hub {
     in property <int> island-screen;
     in property <bool> island-oled;
     in property <bool> island-hidden;
+    in property <bool> island-glass;
     // 0 the crescent, 1 the pixel girl.
     in property <int> mascot;
     // How this window looks: 0 as always, 1 Gelişmiş, 2 Oda, 3 Gün, 4 Konsol, 5 Sohbet.
@@ -102,6 +103,7 @@ export global Hub {
     callback set-island-screen(int);
     callback set-island-oled(bool);
     callback set-island-hidden(bool);
+    callback set-island-glass(bool);
     callback set-mascot(int);
     callback set-look(int);
     callback set-language(int);

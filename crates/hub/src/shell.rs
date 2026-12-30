@@ -185,7 +185,9 @@ fn bind(window: &AppWindow) {
     hub.on_set_island_click(move |on| change(&|c| c.click = on));
     let change = choose.clone();
     hub.on_set_island_oled(move |on| change(&|c| c.oled = on));
-    hub.on_set_island_hidden(move |on| choose(&|c| c.hidden = on));
+    let change = choose.clone();
+    hub.on_set_island_hidden(move |on| change(&|c| c.hidden = on));
+    hub.on_set_island_glass(move |on| choose(&|c| c.glass = on));
     hub.set_mascot(i32::from(island::girl()));
     let weak = window.as_weak();
     hub.on_set_mascot(move |index| {
@@ -1053,6 +1055,7 @@ fn show_island(hub: &Hub) {
     hub.set_island_click(choices.click);
     hub.set_island_oled(choices.oled);
     hub.set_island_hidden(choices.hidden);
+    hub.set_island_glass(choices.glass);
     let (screens, own) = island::choices::screens();
     // The primary monitor alone is no choice.
     let names: Vec<SharedString> = if screens.len() > 2 {

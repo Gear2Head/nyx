@@ -3922,3 +3922,11 @@ msgstr "Hide from screen capture"
 #: crates/light/ui/pages.slint
 msgid "Ada, masaüstündeki Nyx kız ve pano geçmişi penceresi ekran görüntülerinde ve paylaşımda hiç görünmez."
 msgstr "The island, the Nyx girl on the desktop and the clipboard history never show in screenshots and screen sharing."
+
+#: crates/light/ui/pages.slint
+msgid "Cam arka plan"
+msgstr "Glass background"
+
+#: crates/light/ui/pages.slint
+msgid "Açık adanın arkasında ekran bulanık görünür. Bu ayar açıkken ada ekran görüntülerinde çıkmaz; oyunda ve oda önizlemesinde arka plan düz kalır."
+msgstr "The screen shows blurred behind the open island. While this is on, screenshots leave the island out; in a game and during the room preview the background stays plain."

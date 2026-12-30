@@ -57,7 +57,10 @@ use windows::{
     core::w,
 };
 
-use super::access::{Access, Parts};
+use super::{
+    access::{Access, Parts},
+    glass::Picture,
+};
 
 /// The largest box the island ever shows, in DIP: the 840 × 204 panel with its details, its two
 /// 12 shoulders and 20 of shadow on each side and 26 under it, so the 18 blur ends inside. The bitmap lives as long as the
@@ -161,11 +164,11 @@ fn clamp_scale(scale: f32) -> f32 {
 /// A premultiplied pixel in the order a 32-bit Windows bitmap keeps it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Bgra {
-    b: u8,
-    g: u8,
-    r: u8,
-    a: u8,
+pub struct Bgra {
+    pub b: u8,
+    pub g: u8,
+    pub r: u8,
+    pub a: u8,
 }
 
 impl TargetPixel for Bgra {
@@ -358,6 +361,12 @@ pub struct Layered {
     /// Screen position of the bitmap's top-left corner.
     origin: Cell<(i32, i32)>,
     dib: RefCell<Option<Dib>>,
+    /// What shines through the surface, whether it is new, and the bitmap with both.
+    glass: RefCell<Option<Picture>>,
+    glass_new: Cell<bool>,
+    lit: RefCell<Option<Dib>>,
+    /// Screen capture leaves this window out, as the glass would see itself.
+    kept_out: Cell<bool>,
     /// The part of the bitmap on screen, in physical pixels: x, y, width, height.
     shown: Cell<Option<(i32, i32, i32, i32)>>,
     wanted: Cell<(i32, i32, i32, i32)>,
@@ -471,6 +480,10 @@ impl Layered {
             size,
             origin: Cell::new(origin),
             dib: RefCell::new(None),
+            glass: RefCell::new(None),
+            glass_new: Cell::new(false),
+            lit: RefCell::new(None),
+            kept_out: Cell::new(false),
             shown: Cell::new(None),
             wanted: Cell::new((0, 0, 0, 0)),
             paint_posted: Cell::new(false),
@@ -501,12 +514,36 @@ impl Layered {
         Ok(layered)
     }
 
+    /// Keeps this window out of screen capture for the glass; answers whether Windows does.
+    pub fn keep_out(&self, on: bool) -> bool {
+        self.kept_out.set(on);
+        let followed = self.follow_unseen();
+        self.kept_out.set(on && followed);
+        followed
+    }
+
+    /// Whether [`keep_out`](Self::keep_out) holds.
+    pub fn keeps_out(&self) -> bool {
+        self.kept_out.get()
+    }
+
+    /// Lays `picture` under the surface, or takes it away.
+    pub fn glass(&self, picture: Option<Picture>) {
+        if picture.is_none() {
+            self.lit.replace(None);
+        }
+        if self.glass.replace(picture).is_some() || self.glass.borrow().is_some() {
+            self.glass_new.set(true);
+            self.request_redraw();
+        }
+    }
+
     /// Leaves screen capture out or lets it in again, as [`unseen`] and [`hide`] say; answers
     /// whether Windows did. Unseen, the window also lets clicks through, so the agent's clicks
     /// reach the app it saw there; only an approval sheet, which holds its keys, stays clickable.
     pub fn follow_unseen(&self) -> bool {
         let unseen = UNSEEN.get();
-        let affinity = if unseen || HIDDEN.get() {
+        let affinity = if unseen || HIDDEN.get() || self.kept_out.get() {
             WDA_EXCLUDEFROMCAPTURE
         } else {
             WDA_NONE
@@ -654,6 +691,11 @@ impl Layered {
         self.scale
     }
 
+    /// The bitmap's size in physical pixels.
+    pub fn pixels(&self) -> (u32, u32) {
+        self.size
+    }
+
     /// The bitmap's width in DIP.
     pub fn width(&self) -> f32 {
         self.size.0 as f32 / self.scale
@@ -676,6 +718,7 @@ impl Layered {
     /// Frees the bitmap; the screen keeps its last picture. The next paint makes a new one.
     pub fn free_bitmap(&self) {
         self.dib.replace(None);
+        self.lit.replace(None);
     }
 
     /// Gives the pointer back after a press; answers whether the window held it.
@@ -727,7 +770,7 @@ impl Layered {
             self.pump.set(true);
         }
         let (x, y, width, height) = self.wanted.get();
-        let same = self.shown.get() == Some(self.wanted.get());
+        let same = self.shown.get() == Some(self.wanted.get()) && !self.glass_new.get();
         let dirty = {
             let at = region.bounding_box_origin();
             let size = region.bounding_box_size();
@@ -742,6 +785,39 @@ impl Layered {
         if width <= 0 || height <= 0 || (same && nothing) {
             return;
         }
+        let glass = self.glass.borrow();
+        let mut lit = self.lit.borrow_mut();
+        if glass.is_some() && lit.is_none() {
+            // Without the memory for it the surface is plain.
+            *lit = Dib::new(self.size.0, self.size.1).ok();
+        }
+        let source = match (glass.as_ref(), lit.as_mut()) {
+            (Some(glass), Some(lit)) => {
+                let part = if same {
+                    dirty
+                } else {
+                    RECT {
+                        left: 0,
+                        top: 0,
+                        right: width,
+                        bottom: height,
+                    }
+                };
+                glass.under(
+                    dib.pixels(),
+                    lit.pixels(),
+                    (self.size.0 as usize, self.size.1 as usize),
+                    (
+                        (x + part.left) as usize,
+                        (y + part.top) as usize,
+                        (x + part.right) as usize,
+                        (y + part.bottom) as usize,
+                    ),
+                );
+                lit.dc
+            }
+            _ => dib.dc,
+        };
         let origin = self.origin.get();
         let at = POINT {
             x: origin.0 + x,
@@ -763,7 +839,7 @@ impl Layered {
             hdcDst: HDC::default(),
             pptDst: &at,
             psize: &size,
-            hdcSrc: dib.dc,
+            hdcSrc: source,
             pptSrc: &from,
             crKey: COLORREF(0),
             pblend: &blend,
@@ -775,6 +851,7 @@ impl Layered {
         let shown = unsafe { UpdateLayeredWindowIndirect(self.hwnd, &info) };
         if shown.as_bool() {
             self.shown.set(Some(self.wanted.get()));
+            self.glass_new.set(false);
         }
     }
 

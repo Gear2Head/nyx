@@ -36,12 +36,15 @@ pub struct Capture {
 
 /// Windows refuses a second duplication of an output in the same process, so the captures of
 /// this process take turns per monitor: the watcher's own always win, and a guest (the room
-/// picture of the app) gives way and sees the watcher's small pictures instead.
+/// picture of the app) gives way and sees the watcher's small pictures instead. The last in the row
+/// (the glass behind the island) gives way to both.
 struct Turns {
     /// Monitors with a watcher capture that is open or being opened, once per capture.
     watchers: Vec<usize>,
     /// The monitor of the guest capture.
     guest: Option<usize>,
+    /// The monitor of the capture that is last in the row.
+    last: Option<usize>,
     /// The monitor whose watcher pictures a guest wants, and the newest of them.
     wanted: Option<usize>,
     latest: Option<Image>,
@@ -50,10 +53,11 @@ struct Turns {
 static TURNS: Mutex<Turns> = Mutex::new(Turns {
     watchers: Vec::new(),
     guest: None,
+    last: None,
     wanted: None,
     latest: None,
 });
-/// How long a watcher waits for a guest to give its capture back.
+/// How long a capture waits for one behind it to give its place back.
 const GUEST_YIELD: Duration = Duration::from_millis(600);
 
 fn turns() -> MutexGuard<'static, Turns> {
@@ -68,7 +72,14 @@ fn key(monitor: HMONITOR) -> usize {
 /// A place in [`TURNS`] that is given back when it is dropped, also on a panic.
 struct Turn {
     monitor: usize,
-    guest: bool,
+    rank: Rank,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Rank {
+    Watcher,
+    Guest,
+    Last,
 }
 
 impl Turn {
@@ -77,7 +88,7 @@ impl Turn {
         turns().watchers.push(monitor);
         Self {
             monitor,
-            guest: false,
+            rank: Rank::Watcher,
         }
     }
 
@@ -91,18 +102,52 @@ impl Turn {
         t.guest = Some(monitor);
         Some(Self {
             monitor,
-            guest: true,
+            rank: Rank::Guest,
         })
+    }
+
+    /// `None` while anything watches a game, or another capture uses the monitor.
+    fn last(monitor: HMONITOR) -> Option<Self> {
+        if last_yields(monitor) {
+            return None;
+        }
+        let monitor = key(monitor);
+        let mut t = turns();
+        if t.last.is_some() {
+            return None;
+        }
+        t.last = Some(monitor);
+        Some(Self {
+            monitor,
+            rank: Rank::Last,
+        })
+    }
+
+    /// Waits a moment until those behind this one have given its monitor back.
+    fn wait(&self) {
+        let until = Instant::now() + GUEST_YIELD;
+        let busy = || {
+            let t = turns();
+            let guest = self.rank == Rank::Watcher && t.guest == Some(self.monitor);
+            guest || t.last == Some(self.monitor)
+        };
+        while busy() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
         let mut t = turns();
-        if self.guest {
-            t.guest = None;
-        } else if let Some(i) = t.watchers.iter().position(|m| *m == self.monitor) {
-            t.watchers.swap_remove(i);
+        match self.rank {
+            Rank::Guest => t.guest = None,
+            Rank::Last => t.last = None,
+            Rank::Watcher => {
+                if let Some(i) = t.watchers.iter().position(|m| *m == self.monitor) {
+                    t.watchers.swap_remove(i);
+                }
+            }
         }
     }
 }
@@ -110,6 +155,12 @@ impl Drop for Turn {
 /// A watcher capture of `monitor` is open or being opened, so a guest must not hold one.
 pub fn watcher_busy(monitor: HMONITOR) -> bool {
     turns().watchers.contains(&key(monitor))
+}
+
+/// A game is watched, or a guest captures `monitor`, so the last in the row must not hold it.
+pub fn last_yields(monitor: HMONITOR) -> bool {
+    let t = turns();
+    !t.watchers.is_empty() || t.guest == Some(key(monitor))
 }
 
 /// Asks for the watcher's pictures of `monitor`, or with `None` stops them.
@@ -148,10 +199,7 @@ impl Capture {
     /// Opens a capture for the watcher. A guest capture of the monitor is asked to close first.
     pub fn open(monitor: HMONITOR) -> Result<Self> {
         let turn = Turn::watcher(monitor);
-        let until = Instant::now() + GUEST_YIELD;
-        while turns().guest == Some(key(monitor)) && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        turn.wait();
         Self::create(monitor, turn)
     }
 
@@ -159,6 +207,13 @@ impl Capture {
     /// watcher captures the same monitor.
     pub fn open_guest(monitor: HMONITOR) -> Result<Self> {
         let turn = Turn::guest(monitor).ok_or_else(|| Error::from(E_ACCESSDENIED))?;
+        turn.wait();
+        Self::create(monitor, turn)
+    }
+
+    /// Opens a capture that closes as soon as [`last_yields`] says so, for what is only pretty.
+    pub fn open_last(monitor: HMONITOR) -> Result<Self> {
+        let turn = Turn::last(monitor).ok_or_else(|| Error::from(E_ACCESSDENIED))?;
         Self::create(monitor, turn)
     }
 
@@ -557,6 +612,32 @@ mod tests {
         drop((watcher, guest));
         assert!(!watcher_busy(here));
         assert!(Turn::guest(here).is_some(), "given back on drop");
+    }
+
+    #[test]
+    fn the_last_in_the_row_gives_way_to_all() {
+        let _one = TURNS_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let [here, there] = [7usize, 8].map(|i| HMONITOR(i as _));
+        let last = Turn::last(here).expect("nobody else captures");
+        assert!(Turn::last(there).is_none(), "one at a time");
+        let guest = Turn::guest(here).expect("the last one does not keep a guest out");
+        assert!(last_yields(here) && !last_yields(there));
+        let holds = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(last);
+        });
+        guest.wait();
+        assert!(turns().last.is_none(), "waited for its place");
+        holds.join().unwrap();
+        assert!(Turn::last(here).is_none());
+        drop(guest);
+        let watcher = Turn::watcher(there);
+        assert!(
+            Turn::last(here).is_none(),
+            "nothing while a game is watched"
+        );
+        drop(watcher);
+        assert!(Turn::last(here).is_some(), "given back on drop");
     }
 
     #[test]

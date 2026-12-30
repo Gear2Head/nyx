@@ -49,7 +49,7 @@ const SETTINGS: &[Setting] = &[
         SETTINGS_PAGE,
         33,
         "Dinamik ada",
-        "üst şerit panel ekranın üstü saat kota odak sayacı tıklayınca aç kapanma süresi monitör oled ekran kaydı gizle",
+        "üst şerit panel ekranın üstü saat kota odak sayacı tıklayınca aç kapanma süresi monitör oled cam bulanık arka plan ekran kaydı gizle",
     ),
     at(
         SETTINGS_PAGE,
@@ -214,7 +214,7 @@ fn english(title: &str) -> Option<(&'static str, &'static str)> {
         "Karşılama" => ("Welcome", "introduction name hobbies again"),
         "Dinamik ada" => (
             "Island",
-            "top panel notch clock quota focus timer open on click closing time monitor oled hide screen capture",
+            "top panel notch clock quota focus timer open on click closing time monitor oled glass blur background hide screen capture",
         ),
         "Görünüm" => (
             "Look",
