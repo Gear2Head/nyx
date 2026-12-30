@@ -413,19 +413,15 @@ impl Agenda {
         Ok(picked)
     }
 
-    /// Puts `text` on the to-do list and returns its id; the same one again is the one already
-    /// there. At most [`MAX_OPEN`] wait.
+    /// Puts `text` on the to-do list and returns its id; the same one again, in whatever case, is
+    /// the one already there. At most [`MAX_OPEN`] wait.
     pub fn add_todo(&self, text: &str, now: i64) -> Result<i64, Error> {
         let text = clean(text)?;
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let same: Option<i64> = tx
-            .query_row("SELECT id FROM todos WHERE text = ?1", [&text], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        if let Some(id) = same {
-            return Ok(id);
+        let same = same_text(&text);
+        if let Some(todo) = todo_rows(&tx)?.iter().find(|t| same_text(&t.text) == same) {
+            return Ok(todo.id);
         }
         let held: i64 = tx.query_row("SELECT count(*) FROM todos", [], |r| r.get(0))?;
         if held >= MAX_OPEN as i64 {
@@ -549,6 +545,13 @@ fn clean(text: &str) -> Result<String, Error> {
     } else {
         Ok(text)
     }
+}
+
+/// `text` for a look whether another one says the same: Turkish small letters and no end mark. The
+/// letters themselves stay, as "odunu al" and "ödünü al" are two things.
+pub fn same_text(text: &str) -> String {
+    let small = text.replace('I', "ı").replace('İ', "i").to_lowercase();
+    small.trim_end_matches(['.', '!', '…', ' ']).to_owned()
 }
 
 fn todo_rows(conn: &Connection) -> Result<Vec<Todo>, Error> {
@@ -1327,6 +1330,7 @@ mod tests {
         let now = at(&z, 0, 15, 0);
         let id = a.add_todo("süt\n almayı", now).unwrap();
         assert_eq!(a.add_todo("süt almayı", now + 1).unwrap(), id);
+        assert_eq!(a.add_todo("SÜT ALMAYI.", now + DAY).unwrap(), id);
         a.add_todo("fatura öde", now).unwrap();
         a.add_todo("faturayı sakla", now).unwrap();
         assert!(matches!(a.add_todo(" ", now), Err(Error::Empty)));
@@ -1334,6 +1338,7 @@ mod tests {
         assert!(matches!(a.add_todo(&long, now), Err(Error::TooLong)));
         let texts = || -> Vec<String> { a.todos().unwrap().into_iter().map(|t| t.text).collect() };
         assert_eq!(texts(), ["süt almayı", "fatura öde", "faturayı sakla"]);
+        assert_eq!(a.todos().unwrap()[0].created, now, "kept, not made anew");
         assert_eq!(a.next().unwrap(), None);
         assert!(a.due(now + 3650 * DAY, &z).unwrap().is_empty());
         assert!(matches!(a.tick("süt almayı", false).unwrap(), Cancelled::One(t) if t.id == id));

@@ -117,6 +117,18 @@ pub fn refresh(live: &Live) {
     if let Some((time, deaf)) = crate::meeting::running() {
         all.push(Activity::Meeting { time, deaf });
     }
+    let meeting = crate::agenda::meeting();
+    if let Some((label, left)) = &meeting {
+        all.push(Activity::Join {
+            label: label.clone(),
+            left: *left,
+        });
+    }
+    let name = meeting.map(|(label, _)| label).unwrap_or_default();
+    if island.get_join_name() != name {
+        island.set_join_name(name.into());
+        live.layered.changed();
+    }
     if island.get_media() {
         all.push(Activity::Music);
     }
@@ -135,6 +147,7 @@ fn show(live: &Live) {
             island.set_activity_label(label.into());
             island.set_activity_value(value.into());
             island.set_activity_share(share);
+            island.set_activity_joins(matches!(activity, Activity::Join { .. }));
             island.set_activity_at(at as i32);
             island.set_activity_count(board.len() as i32);
         }
@@ -185,6 +198,14 @@ fn describe(activity: &Activity) -> (String, String, f32) {
             };
             let value = crate::meeting::clock_time(time.as_secs());
             (label.into(), value, 1.0)
+        }
+        // The button stands where the time would, so the label says it.
+        Activity::Join { label, left } => {
+            let when = match left {
+                Some(left) => format!("{} dk", left.as_secs().div_ceil(60)),
+                None => "başladı".to_owned(),
+            };
+            (format!("{when} · {label}"), String::new(), 1.0)
         }
     }
 }

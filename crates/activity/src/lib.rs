@@ -27,6 +27,12 @@ pub enum Activity {
         time: Duration,
         deaf: bool,
     },
+    /// A meeting of the calendar is near: its name, and the time until it begins, none once it
+    /// has. The user can join it from here.
+    Join {
+        label: String,
+        left: Option<Duration>,
+    },
 }
 
 impl Activity {
@@ -37,6 +43,7 @@ impl Activity {
             Self::Countdown { label, .. } => (1, label),
             Self::Transfer { label, .. } => (2, label),
             Self::Meeting { .. } => (3, ""),
+            Self::Join { label, .. } => (4, label),
         }
     }
 }
@@ -280,6 +287,21 @@ mod tests {
         assert_eq!(board.shown(), Some((1, &timer("a"))));
         board.set(vec![Activity::Music]);
         assert!(!board.wants_pill());
+    }
+
+    #[test]
+    fn a_meeting_to_join_stays_the_same_one_as_it_begins() {
+        let join = |left| Activity::Join {
+            label: "Toplantı".into(),
+            left,
+        };
+        let mut board = Board::default();
+        board.set(vec![timer("a")]);
+        board.set(vec![timer("a"), join(Some(Duration::from_secs(60)))]);
+        assert_eq!(board.shown().unwrap().0, 1);
+        board.turn(1);
+        board.set(vec![timer("a"), join(None)]);
+        assert_eq!(board.shown(), Some((0, &timer("a"))), "turned away from");
     }
 
     #[test]

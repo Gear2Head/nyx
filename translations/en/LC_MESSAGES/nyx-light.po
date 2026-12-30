@@ -2736,8 +2736,8 @@ msgid "Takvim"
 msgstr "Calendar"
 
 #: crates/light/ui/pages.slint
-msgid "Bu .ics dosyasındaki etkinlikler \"bugün ne var\" deyince ve brifingde söylenir; dosya yalnızca bu bilgisayarda okunur. Hatırlatıcılar ve yapılacaklar da burada kalır."
-msgstr "Events in this .ics file are read out when you say \"what's on today\" and in the briefing; the file is read only on this computer. Reminders and to-dos stay here too."
+msgid "Bu .ics dosyasındaki etkinlikler \"bugün ne var\" deyince ve brifingde söylenir; dosya yalnızca bu bilgisayarda okunur. Hatırlatıcılar ve yapılacaklar da burada kalır. Meet, Zoom, Teams ya da Webex bağlantısı olan bir toplantı yaklaşınca adada \"Katıl\" çıkar; bağlantı yalnızca tıklarsan açılır."
+msgstr "Events in this .ics file are read out when you say \"what's on today\" and in the briefing; the file is read only on this computer. Reminders and to-dos stay here too. When a meeting with a Meet, Zoom, Teams or Webex link is near, \"Join\" appears on the island; the link opens only if you click it."
 
 #: crates/light/ui/pages.slint
 msgid "Dosya"
@@ -3833,3 +3833,11 @@ msgstr "Tell me when my sites are down"
 #: crates/light/ui/pages.slint
 msgid "Açıkken https ile başlayan sitelerin beş dakikada bir açılır; biri iki kez üst üste açılmazsa ve sonra düzelince adada yazar. Uyarılar kapalıyken ve sessiz saatlerde bakmaz; ev ağındaki ve özel kapılı (:8080 gibi) adreslere de bakmaz."
 msgstr "While it is on, your sites that start with https are opened every five minutes; the island tells when one fails twice in a row, and when it is back. It does not look while alerts are off or in the quiet hours, nor at addresses in the home network or with a port of their own (like :8080)."
+
+#: crates/light/ui/island.slint
+msgid "Toplantıya katıl: {}"
+msgstr "Join the meeting: {}"
+
+#: crates/light/ui/island.slint
+msgid "Katıl"
+msgstr "Join"
