@@ -49,6 +49,7 @@ mod plan;
 mod platform;
 mod privacy;
 mod rain;
+mod remote;
 mod resume;
 mod ring;
 mod saves;
@@ -174,6 +175,7 @@ fn run(options: &Options) -> Result<(), String> {
     update::start(&prefs);
     breaks::start(HubPrefs::load(&prefs).breaks);
     sitewatch::start(HubPrefs::load(&prefs).watch_sites);
+    remote::start(HubPrefs::load(&prefs).remote_agents);
     timer::restore(commands_log::now());
     check::run();
     if !options.tray {
@@ -202,6 +204,7 @@ fn run(options: &Options) -> Result<(), String> {
     screentime::stop();
     memory::stop();
     agenda::stop();
+    remote::stop();
     agents::stop();
     update::stop();
     speech::end();

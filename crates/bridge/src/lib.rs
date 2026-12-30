@@ -10,6 +10,7 @@ pub mod hook;
 pub mod limits;
 pub mod pages;
 pub mod queue;
+pub mod remote;
 pub mod repo;
 pub mod sessions;
 pub mod setup;

@@ -15,7 +15,7 @@ use nyx_light::{
 use slint::{CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, Timer, VecModel};
 
 use crate::{
-    breaks, check, cloud, commands_log, dictation, home, island, language, ledger, mcp,
+    breaks, check, cloud, commands_log, dictation, home, island, language, ledger, mcp, remote,
     settings::{self, Look, Skin, Source},
     site, speech, spotify,
     tray::{Checks, Command},
@@ -449,6 +449,15 @@ fn bind(window: &AppWindow) {
         }
     });
     hub.on_set_tool(|name, on| tools_changed(mcp::set_on(&name, on)));
+    hub.on_set_remote_agents(|on| tools_changed(remote::switch(on)));
+    hub.on_add_remote(|name| {
+        let added = remote::add(name.trim());
+        let done = added.is_ok();
+        tools_changed(added);
+        done
+    });
+    hub.on_forget_remote(|name| tools_note(remote::forget(&name)));
+    hub.on_copy_remote(|name, install| tools_note(remote::copy(&name, install)));
     hub.on_set_tool_key(|name, key, value| tools_changed(mcp::set_key(&name, &key, &value)));
     hub.on_forget_tool_keys(|name| tools_changed(mcp::forget_keys(&name)));
     // These too report back through voice_changed.
@@ -862,6 +871,11 @@ fn tools_changed(result: Result<(), String>) {
     }
 }
 
+/// [`tools_changed`] where what was done is also told.
+fn tools_note(result: Result<String, String>) {
+    tools_changed(Err(result.unwrap_or_else(|why| why)));
+}
+
 fn show_tools(hub: &Hub) {
     let (rows, error) = mcp::rows();
     let rows: Vec<ToolRow> = rows
@@ -880,6 +894,9 @@ fn show_tools(hub: &Hub) {
         hub.set_tools(ModelRc::new(VecModel::from(rows)));
     }
     hub.set_tools_file(mcp::file().into());
+    hub.set_remote_agents(remote::on());
+    let names: Vec<slint::SharedString> = remote::names().iter().map(Into::into).collect();
+    hub.set_remotes(ModelRc::new(VecModel::from(names)));
     hub.set_tools_note(error.into());
 }
 

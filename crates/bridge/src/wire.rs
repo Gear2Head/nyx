@@ -3,7 +3,8 @@
 //! answer for Nyx. The port is part of every proof, so a relay through another port fails.
 //!
 //! One exchange, a JSON object per line: the caller's nonce; the server's nonce and proof;
-//! the caller's proof and request; the server's proof and reply.
+//! the caller's proof and request; the server's proof and reply. A caller of another machine also
+//! names it with its nonce, and proves the key of that machine instead.
 
 use std::{
     fs,
@@ -12,9 +13,9 @@ use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    thread,
+    thread::{self, JoinHandle},
     time::Duration,
 };
 
@@ -28,12 +29,14 @@ const MAX_LINE: u64 = 1 << 20;
 const MAX_HELLO: u64 = 256;
 const QUICK: Duration = Duration::from_secs(2);
 const MAX_CALLERS: usize = 16;
+/// The same for the other machines, all together.
+const MAX_REMOTE: usize = 4;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn random() -> io::Result<String> {
+pub(crate) fn random() -> io::Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
     Ok(hex(&bytes))
@@ -129,28 +132,96 @@ pub fn serve(
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = listener.local_addr()?.port();
     fs::write(dir.join(PORT_FILE), port.to_string())?;
-    let handle = Arc::new(handle);
+    let key = move |_: &Value| Some((String::new(), token.clone()));
+    let handle = move |body, _: &str, caller: &Caller| handle(body, caller);
+    accept(listener, port, MAX_CALLERS, Arc::default(), key, handle)?;
+    Ok(port)
+}
+
+/// The listener for the agents of other machines, which come through a tunnel the user opened.
+/// Dropped, it takes no more callers.
+pub struct Remote {
+    port: u16,
+    over: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Remote {
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+}
+
+impl Drop for Remote {
+    fn drop(&mut self) {
+        self.over.store(true, Ordering::SeqCst);
+        // Wakes it from its wait; what cannot be woken is left behind.
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
+        if TcpStream::connect_timeout(&address, QUICK).is_ok()
+            && let Some(thread) = self.thread.take()
+        {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Listens on loopback `port` for other machines. A caller names its machine, `key` gives that
+/// one's key, and `handle` hears the name only once the caller proved to hold it.
+pub fn serve_remote(
+    port: u16,
+    key: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    handle: impl Fn(Value, &str, &Caller) -> Option<Value> + Send + Sync + 'static,
+) -> io::Result<Remote> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    let port = listener.local_addr()?.port();
+    let over = Arc::<AtomicBool>::default();
+    let key = move |hello: &Value| {
+        let machine = hello["machine"].as_str()?;
+        Some((machine.to_owned(), key(machine)?))
+    };
+    let thread = accept(listener, port, MAX_REMOTE, over.clone(), key, handle)?;
+    Ok(Remote {
+        port,
+        over,
+        thread: Some(thread),
+    })
+}
+
+/// Answers the callers of `listener`, at most `most` at once, until `over`. `key` gives the name
+/// and the token of the one a hello is from.
+fn accept(
+    listener: TcpListener,
+    port: u16,
+    most: usize,
+    over: Arc<AtomicBool>,
+    key: impl Fn(&Value) -> Option<(String, String)> + Send + Sync + 'static,
+    handle: impl Fn(Value, &str, &Caller) -> Option<Value> + Send + Sync + 'static,
+) -> io::Result<JoinHandle<()>> {
+    let shared = Arc::new((key, handle));
     let callers = Arc::new(AtomicUsize::new(0));
     thread::Builder::new()
         .name("nyx-bridge".into())
         .spawn(move || {
-            for stream in listener.incoming().flatten() {
-                if callers.fetch_add(1, Ordering::SeqCst) >= MAX_CALLERS {
+            for stream in listener.incoming() {
+                if over.load(Ordering::SeqCst) {
+                    return;
+                }
+                let Ok(stream) = stream else { continue };
+                if callers.fetch_add(1, Ordering::SeqCst) >= most {
                     callers.fetch_sub(1, Ordering::SeqCst);
                     continue;
                 }
-                let (token, handle, done) = (token.clone(), handle.clone(), callers.clone());
+                let (shared, done) = (shared.clone(), callers.clone());
                 let spawned = thread::Builder::new().spawn(move || {
                     // A caller that fails any step is dropped without a word.
-                    let _ = answer(stream, port, &token, &*handle);
+                    let _ = answer(stream, port, &shared.0, &shared.1);
                     done.fetch_sub(1, Ordering::SeqCst);
                 });
                 if spawned.is_err() {
                     callers.fetch_sub(1, Ordering::SeqCst);
                 }
             }
-        })?;
-    Ok(port)
+        })
 }
 
 /// Forgets the port, so hooks know at once that Nyx is closed.
@@ -161,13 +232,15 @@ pub fn stop(dir: &Path) {
 fn answer(
     mut stream: TcpStream,
     port: u16,
-    token: &str,
-    handle: &(impl Fn(Value, &Caller) -> Option<Value> + ?Sized),
+    key: &impl Fn(&Value) -> Option<(String, String)>,
+    handle: &impl Fn(Value, &str, &Caller) -> Option<Value>,
 ) -> io::Result<()> {
     stream.set_read_timeout(Some(QUICK))?;
     stream.set_write_timeout(Some(QUICK))?;
     let mut reader = BufReader::new(stream.try_clone()?);
     let hello = read(&mut reader, MAX_HELLO)?;
+    let (name, token) = key(&hello).ok_or(io::ErrorKind::PermissionDenied)?;
+    let token = token.as_str();
     let (theirs, ours, port) = (text(&hello, "nonce")?, random()?, port.to_string());
     let mine = proof(token, "nyx-server", &[&port, theirs, &ours]);
     write(&mut stream, &json!({"nonce": ours, "proof": mine}))?;
@@ -178,8 +251,8 @@ fn answer(
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let body = serde_json::from_str(body).map_err(|_| io::ErrorKind::InvalidData)?;
-    let reply =
-        handle(body, &Caller(stream.try_clone()?)).map_or_else(String::new, |v| v.to_string());
+    let reply = handle(body, &name, &Caller(stream.try_clone()?))
+        .map_or_else(String::new, |v| v.to_string());
     let mine = proof(token, "nyx-reply", &[&port, theirs, &ours, &reply]);
     write(&mut stream, &json!({"reply": reply, "proof": mine}))
 }

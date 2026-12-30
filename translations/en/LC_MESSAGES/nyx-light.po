@@ -2684,6 +2684,46 @@ msgid "\"takvimimde yarın ne var\" gibi görevlerde bulut yardımının kullana
 msgstr "Programs cloud help can use for tasks like \"what's on my calendar tomorrow\". You write the list: {}. Every call is first shown on the island for your approval; the answer of a tool you approve goes to the cloud. To let a tool read without asking, see mcp-tools.txt in the same folder."
 
 #: crates/light/ui/pages.slint
+msgid "Uzak makinelerdeki ajanlar (SSH)"
+msgstr "Agents on other machines (SSH)"
+
+#: crates/light/ui/pages.slint
+msgid "Bir sunucuda çalışan Claude Code'un onayları ve soruları da adaya gelir; onay ekranında \"UZAK\" ve makinenin adı yazar. Yalnızca senin açtığın SSH tünelinden bağlanır ve her makinenin anahtarı ayrıdır. Makineyi ekle, kurulum komutunu bir kez uçbirimde çalıştır, sonra tünel komutunu açık bırak. Orada python3 gerekir."
+msgstr "Approvals and questions of a Claude Code running on a server also come to the island; the approval sheet says \"UZAK\" and the machine's name. It connects only through the SSH tunnel you open, and each machine has its own key. Add the machine, run the install command once in a terminal, then keep the tunnel command running. It needs python3 there."
+
+#: crates/light/ui/pages.slint
+msgid "Kurulum komutu"
+msgstr "Install command"
+
+#: crates/light/ui/pages.slint
+msgid "{} için kurulum komutunu kopyala"
+msgstr "Copy the install command for {}"
+
+#: crates/light/ui/pages.slint
+msgid "Tünel komutu"
+msgstr "Tunnel command"
+
+#: crates/light/ui/pages.slint
+msgid "{} için tünel komutunu kopyala"
+msgstr "Copy the tunnel command for {}"
+
+#: crates/light/ui/pages.slint
+msgid "{} makinesini sil"
+msgstr "Delete the machine {}"
+
+#: crates/light/ui/pages.slint
+msgid "Uzak makinenin SSH adı"
+msgstr "SSH name of the other machine"
+
+#: crates/light/ui/pages.slint
+msgid "ali@sunucu"
+msgstr "ali@server"
+
+#: crates/light/ui/pages.slint
+msgid "Uzak makineyi ekle"
+msgstr "Add the other machine"
+
+#: crates/light/ui/pages.slint
 msgid "Kendi araçların"
 msgstr "Your tools"
 

@@ -117,6 +117,10 @@ pub struct HubPrefs {
     /// Whether the user's sites are opened now and then to tell when one is down; off unless the
     /// user chooses.
     pub watch_sites: bool,
+    /// Whether agents of the user's other machines may come through an SSH tunnel, see
+    /// [`crate::remote`]; off unless the user chooses.
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub remote_agents: bool,
     /// The user went through the welcome or put it off; until then it is offered. Only
     /// [`first_start`] says no: a file that does not tell is older than the welcome.
     pub welcomed: bool,
@@ -168,6 +172,7 @@ impl Default for HubPrefs {
             alerted: None,
             breaks: crate::breaks::Breaks::default(),
             watch_sites: false,
+            remote_agents: false,
             welcomed: true,
             sounds: true,
             greeted: true,
