@@ -11,7 +11,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -24,7 +24,7 @@ use serde_json::Value;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
-use crate::{dictation::plain, voice};
+use crate::{command, dictation::plain, voice};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Query {
@@ -269,6 +269,30 @@ pub fn run(wish: Wish) {
             },
         }
     });
+}
+
+/// The island's button: opens the window of Lychnos, or brings the one that runs to the front.
+pub fn open() {
+    static OPENING: AtomicBool = AtomicBool::new(false);
+    if OPENING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let spawned = thread::Builder::new()
+        .name("nyx-lychnos-open".into())
+        .spawn(|| {
+            let opened = command::open_file(Path::new(command::LYCHNOS));
+            OPENING.store(false, Ordering::SeqCst);
+            if let Err(why) = opened {
+                // Fails only while the app quits.
+                let _ = slint::invoke_from_event_loop(move || {
+                    voice::show(NyxState::Error, &format!("Lychnos açılamadı: {why}"), true);
+                });
+            }
+        });
+    if spawned.is_err() {
+        OPENING.store(false, Ordering::SeqCst);
+        voice::show(NyxState::Error, "Lychnos açılamadı.", true);
+    }
 }
 
 /// A new sentence: no older answer is told and no older sheet stays.

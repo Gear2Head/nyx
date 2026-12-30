@@ -743,6 +743,7 @@ fn bind(window: &IslandWindow) {
         });
     });
     island.on_settings(|| crate::shell::open(None));
+    island.on_open_lychnos(crate::lychnos::open);
     island.on_mic(crate::voice::mic);
     island.on_poke(poke);
     island.on_show_intruders(crate::identity::show_attempts);
