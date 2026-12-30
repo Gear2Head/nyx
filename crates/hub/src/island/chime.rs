@@ -22,6 +22,10 @@ pub enum Chime {
     Ask,
     /// The mascot is dizzy: one tone that wobbles down.
     Dizzy,
+    /// A coding agent is done: two soft bells going up a fourth.
+    Done,
+    /// A coding agent failed: two low bells going down.
+    Failed,
     /// A time is over: one long bell and its echo.
     Bell,
 }
@@ -52,6 +56,8 @@ const HELLO: [Bell; 3] = [
     bell(0.28, 0.9, 880.0),
 ];
 const ASK: [Bell; 2] = [bell(0.0, 0.22, 659.26), bell(0.12, 0.38, 987.77)];
+const DONE: [Bell; 2] = [bell(0.0, 0.4, 523.25), bell(0.14, 0.7, 698.46)];
+const FAILED: [Bell; 2] = [bell(0.0, 0.35, 392.0), bell(0.16, 0.6, 293.66)];
 const BELL: [Bell; 2] = [bell(0.0, 1.1, 783.99), bell(0.35, 1.2, 523.25)];
 const DIZZY: [Bell; 1] = [Bell {
     at: 0.0,
@@ -80,11 +86,15 @@ fn wave(chime: Chime) -> &'static [u8] {
     static HELLO_WAVE: OnceLock<Vec<u8>> = OnceLock::new();
     static ASK_WAVE: OnceLock<Vec<u8>> = OnceLock::new();
     static DIZZY_WAVE: OnceLock<Vec<u8>> = OnceLock::new();
+    static DONE_WAVE: OnceLock<Vec<u8>> = OnceLock::new();
+    static FAILED_WAVE: OnceLock<Vec<u8>> = OnceLock::new();
     static BELL_WAVE: OnceLock<Vec<u8>> = OnceLock::new();
     let (made, bells): (_, &[Bell]) = match chime {
         Chime::Hello => (&HELLO_WAVE, &HELLO),
         Chime::Ask => (&ASK_WAVE, &ASK),
         Chime::Dizzy => (&DIZZY_WAVE, &DIZZY),
+        Chime::Done => (&DONE_WAVE, &DONE),
+        Chime::Failed => (&FAILED_WAVE, &FAILED),
         Chime::Bell => (&BELL_WAVE, &BELL),
     };
     made.get_or_init(|| file(&samples(bells)))
@@ -148,6 +158,8 @@ mod tests {
             (Chime::Hello, 1.3),
             (Chime::Ask, 0.6),
             (Chime::Dizzy, 0.9),
+            (Chime::Done, 0.9),
+            (Chime::Failed, 0.9),
             (Chime::Bell, 1.6),
         ] {
             let file = wave(chime);

@@ -45,7 +45,7 @@ struct QuotaView {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SessionView {
     project: String,
-    state: &'static str,
+    state: String,
     kind: i32,
 }
 
@@ -319,6 +319,7 @@ fn build_agents(list: &[sessions::Session], quota: sessions::Quota, now: u64) ->
         quota_view("5 saat", quota.five_hour, now),
         quota_view("7 gün", quota.seven_day, now),
     ];
+    let list = &sessions::lively(list, now);
     let ordered = sessions::ordered_sessions(list);
     let extra_sessions = ordered.len().saturating_sub(4) as i32;
     let sessions: Vec<SessionView> = ordered
@@ -328,20 +329,29 @@ fn build_agents(list: &[sessions::Session], quota: sessions::Quota, now: u64) ->
             let name = s.project();
             let project = if name.is_empty() { "oturum" } else { name };
             let kind = match s.state {
+                "hata verdi" => 3,
                 "onay bekliyor" => 2,
                 "çalışıyor" => 1,
                 _ => 0,
             };
+            // While it works, what it did last says more.
+            let state = if kind == 1 && !s.step.is_empty() {
+                s.step.clone()
+            } else {
+                s.state.to_owned()
+            };
             SessionView {
                 project: project.to_owned(),
-                state: s.state,
+                state,
                 kind,
             }
         })
         .collect();
     let (summary, dot_tone) = sessions::left_pill(list, quota, now);
-    // The most pressing one is the first.
-    let kind = sessions.first().map_or(0, |s| s.kind);
+    // The most pressing one is the first; the mascot does not show a failed one.
+    let kind = (sessions.iter().map(|s| s.kind))
+        .find(|kind| *kind != 3)
+        .unwrap_or(0);
     AgentsShown {
         has_quota,
         quota_state: String::new(),
@@ -394,7 +404,7 @@ fn apply_agents(island: &Island<'_>, shown: &AgentsShown) {
         .iter()
         .map(|s| AgentSessionRow {
             project: s.project.as_str().into(),
-            state: s.state.into(),
+            state: s.state.as_str().into(),
             kind: s.kind,
         })
         .collect();

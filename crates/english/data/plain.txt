@@ -1,0 +1,116 @@
+# Words of the world at large, which name nobody and nothing of the user's own. A question made of
+# them alone may be asked elsewhere; see src/public.rs. A word that may be about the user's day
+# ("meeting", "keys", "the dog") is left out on purpose.
+a an the and or of in on at to for from with without by as than between into over under through
+during before after about against around near across per versus vs both each every most more less
+least many much few some any all other another same different not no only also very so too then else
+is are was were be been being do does did can could will would should may might must has have had
+what who whom when where why how which whose whether
+it its there one two three four five six seven eight nine ten hundred thousand million billion first
+second third last next new old young big small large little long short high low tall wide deep far
+fast slow heavy light hot cold warm cool dry wet hard soft strong weak rich poor good better best bad
+worse worst main major common rare famous popular important useful dangerous poisonous edible safe
+true false real natural artificial human public national international global modern ancient classic
+early late average total maximum minimum deadliest largest biggest smallest longest shortest highest
+lowest tallest deepest fastest slowest oldest newest richest poorest hottest coldest heaviest nearest
+closest farthest brightest loudest strongest
+red orange yellow green blue purple pink brown black white gray gold silver
+north south east west northern southern eastern western left right center middle top bottom side
+second seconds minute minutes hour hours day days week weeks month months year years decade century
+centuries time times date season seasons spring summer autumn fall winter morning noon night midnight
+monday tuesday wednesday thursday friday saturday sunday january february march april may june july
+august september october november december today yesterday tomorrow ago once usually always never
+often currently recently
+world earth planet planets moon moons sun star stars sky space universe galaxy galaxies solar system
+orbit gravity comet comets asteroid asteroids meteor meteors eclipse black hole holes telescope rocket
+rockets satellite satellites astronaut astronauts mars venus mercury jupiter saturn uranus neptune
+pluto milky way light speed sound
+sea seas ocean oceans lake lakes river rivers mountain mountains hill hills volcano volcanoes desert
+deserts forest forests island islands continent continents country countries city cities capital
+capitals town village state states border borders region population area map flag flags language
+languages currency currencies religion religions government president presidents minister king kings
+queen queens emperor empire empires kingdom republic parliament election elections constitution law
+laws war wars battle battles revolution peace treaty army navy history historical culture cultures
+civilization civilizations tradition traditions holiday holidays festival festivals
+weather climate rain snow wind storm storms hurricane hurricanes tornado tornadoes earthquake
+earthquakes tsunami flood floods lightning thunder cloud clouds rainbow rainbows temperature humidity
+fog ice glacier glaciers warming
+water air fire soil rock rocks stone stones sand salt sugar metal metals iron steel copper aluminum
+lead tin zinc diamond diamonds oil gas coal wood paper plastic glass rubber cotton wool silk leather
+oxygen hydrogen nitrogen carbon dioxide helium uranium element elements atom atoms molecule molecules
+electron electrons proton protons neutron neutrons chemical chemistry physics biology geology
+mathematics math geometry algebra number numbers prime equation formula theorem theory theories
+relativity quantum mechanics evolution energy power electricity electric magnet magnets magnetic
+nuclear radiation wave waves frequency pressure force mass weight density volume friction
+animal animals mammal mammals bird birds fish insect insects reptile reptiles dinosaur dinosaurs dogs
+cats horse horses cow cows sheep goat goats pig pigs chicken chickens duck ducks lion lions tiger
+tigers bear bears wolf wolves fox foxes elephant elephants giraffe giraffes monkey monkeys whale
+whales dolphin dolphins shark sharks octopus octopuses penguin penguins owl owls eagle eagles snake
+snakes spider spiders bee bees ant ants butterfly butterflies frog frogs turtle turtles
+plant plants tree trees leaves salty toad toads flower flowers leaf leaves grass seed seeds root roots fruit fruits vegetable
+vegetables mushroom mushrooms apple apples banana bananas orange oranges lemon lemons grape grapes
+tomato tomatoes potato potatoes onion onions garlic carrot carrots rice wheat corn bread cheese milk
+butter egg eggs meat beef soup salad pizza pasta coffee tea chocolate honey yogurt juice beer wine
+sauce spice spices flour yeast recipe recipes dish dishes food foods calories protein proteins vitamin
+vitamins fat
+body bodies brain brains heart hearts lungs liver kidney kidneys stomach bone bones muscle muscles
+skin eye eyes ear ears nose teeth hair cell cells dna gene genes bacteria virus viruses vaccine
+vaccines sleep dream dreams memory
+machine machines engine engines motor battery batteries computer computers processor processors
+software hardware program programs programming algorithm algorithms data internet website websites
+browser browsers network networks server servers robot robots artificial intelligence phone phones
+camera cameras television radio radios radar laser lasers printer printers refrigerator refrigerators
+microwave microwaves airplane airplanes plane planes helicopter helicopters ship ships boat boats
+submarine submarines train trains bridge bridges tower towers building buildings castle castles temple
+temples pyramid pyramids wall walls bicycle bicycles cars wheel wheels electric
+telephone telephones telegraph clock clocks
+book books novel novels poem poems poet poets author authors writer writers story stories play plays
+movie movies film films director directors actor actors song songs singer singers band bands music
+musical instrument instruments piano guitar violin drum drums opera symphony composer composers
+painting paintings painter painters art artist artists sculpture museum museums architecture photo
+photography dance theater
+game games sport sports football soccer basketball tennis volleyball chess olympics olympic cup
+championship league team teams player players goal goals point points rule rules match medal medals
+record records prize prizes award awards nobel
+word words letter letters alphabet grammar sentence meaning mean means definition synonym synonyms
+opposite plural verb verbs noun nouns pronounce pronounced spell spelled called stand translate
+difference differences example examples type types kind kinds part parts size height length width
+depth distance age price cost costs value amount percent percentage degree degrees meter meters
+kilometer kilometers mile miles foot feet inch inches kilogram kilograms pound pounds gram grams liter
+liters ounce ounces cup cups dollar dollars euro euros
+way ways reason reasons cause causes effect effects purpose use uses used benefit benefits advantage
+advantages disadvantage disadvantages problem problems solution result results process step steps
+method methods rule history origin origins source
+human humans
+happen happens happened work works make makes made making come comes came go goes went take takes took
+get gets give gives gave live lives lived grow grows grew eat eats ate drink drinks fly flies flew
+swim swims run runs ran move moves moved change changes changed turn turns turned become becomes
+became begin begins began start starts started end ends ended stop stops open opens opened close
+closes build builds built create creates created invent invents invented discover discovers
+discovered write writes wrote written paint paints painted compose composed direct directed produce
+produces produced sing sings sang win wins won lose loses lost beat score scored rule ruled found
+founded conquer conquered fight fought win invade invaded land landed boil boils freeze freezes melt
+melts burn burns rust rusts float floats sink sinks shine shines glow rotate rotates orbit orbits
+travel travels fall falls rise rises erupt erupts erupted form forms formed contain contains consist
+consists cover covers measure measured calculate calculated cook cooked bake baked store stored
+improve reduce increase prevent protect survive exist exists weigh weighs hibernate migrate evolve
+release released publish published sign signed speak speaks spoken cry purr bark sting
+learning engineering computing marketing processing building evening king ring string morning
+spring wing being mining farming fishing
+france germany italy spain portugal england britain scotland ireland wales netherlands belgium
+switzerland austria poland hungary romania bulgaria greece turkey ukraine russia sweden norway finland
+denmark iceland czechia slovakia croatia serbia slovenia estonia latvia lithuania albania egypt
+morocco algeria tunisia libya nigeria kenya ethiopia ghana senegal south africa israel iran iraq syria
+lebanon qatar kuwait saudi arabia yemen oman afghanistan pakistan india nepal bangladesh china japan
+korea mongolia vietnam thailand laos cambodia malaysia indonesia philippines singapore australia
+zealand canada mexico cuba brazil argentina chile peru bolivia colombia venezuela ecuador uruguay
+paraguay america american europe european asia asian african antarctica arctic pacific atlantic
+mediterranean aegean baltic caribbean caspian amazon nile danube rhine everest alps himalayas sahara
+paris london berlin rome madrid barcelona lisbon vienna prague budapest warsaw athens istanbul ankara
+izmir moscow stockholm oslo helsinki copenhagen amsterdam brussels zurich geneva dublin cairo tehran
+baghdad dubai delhi mumbai beijing shanghai tokyo kyoto seoul bangkok jakarta sydney melbourne toronto
+york washington chicago boston miami francisco angeles vegas texas california florida hawaii alaska
+united states kingdom nations union
+english french german italian spanish portuguese turkish russian greek latin arabic persian hebrew
+chinese japanese korean hindi dutch swedish norwegian danish finnish polish roman romans ottoman
+ottomans viking vikings byzantine egyptian egyptians greeks

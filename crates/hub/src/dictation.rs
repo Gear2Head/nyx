@@ -4,11 +4,14 @@
 //! type into. Held, Ctrl+Win does the same without the bar: [`crate::voice`] hears until it is let
 //! go, and the text is pasted where the cursor is. Only the user's own words or keys begin one: it
 //! is no [`crate::command::Action`], so no routine, timer, plan or model can. The text is private:
-//! nothing here or there logs or keeps it.
+//! nothing here or there logs it, and the last one is only kept in memory, for [`KEPT`], so one that
+//! could not be pasted is not lost.
 
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
+    path::Path,
     process::ChildStdout,
     thread,
     time::Duration,
@@ -17,7 +20,7 @@ use std::{
 use serde::Deserialize;
 use slint::{Timer, TimerMode};
 
-use crate::screen;
+use crate::{island, screen, settings::HubPrefs};
 
 /// The longest text, in characters; nyxfall takes no longer one.
 pub const MAX_TEXT: usize = 1000;
@@ -27,6 +30,11 @@ const LIMIT: Duration = Duration::from_secs(20);
 const MAX_LINE: u64 = 4096;
 const MAX_WHY: usize = 200;
 pub const PASTING: &str = "Önceki yazı hâlâ yapıştırılıyor; birazdan yeniden dene.";
+/// How long the last text can be pasted again.
+const KEPT: Duration = Duration::from_secs(10 * 60);
+/// The most words of the user's own, and the longest of them, in characters.
+const MAX_WORDS: usize = 200;
+const MAX_WORD: usize = 80;
 const UNKNOWN: &str = "Yazma yarıda kaldı, bir kısmı yazılmış olabilir; önce pencereye bak.";
 
 /// How many characters were written, and why not all of them.
@@ -68,6 +76,143 @@ type Done = fn(Written);
 thread_local! {
     static WRITERS: [RefCell<Writer>; 2] = Default::default();
     static HANGS: [Timer; 2] = Default::default();
+    /// The last text that was to be pasted, and when it is forgotten.
+    static LAST: RefCell<String> = const { RefCell::new(String::new()) };
+    static FORGETS: Timer = Timer::default();
+    /// How a word is heard, and how the user wants it written.
+    static WORDS: RefCell<BTreeMap<String, String>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// Reads the user's own words kept at `prefs`.
+pub fn start_words(prefs: &Path) {
+    WORDS.set(HubPrefs::load(prefs).words);
+}
+
+pub fn words() -> BTreeMap<String, String> {
+    WORDS.with_borrow(Clone::clone)
+}
+
+/// Keeps `words` for the next start, then uses them.
+fn keep_words(words: BTreeMap<String, String>) -> Result<(), String> {
+    island::write(|prefs| prefs.words = words.clone())
+        .map_err(|e| format!("Sözcükler kaydedilemedi: {e}"))?;
+    WORDS.set(words);
+    Ok(())
+}
+
+/// Has `heard` written as `wanted` from now on, or says why not.
+pub fn add_word(heard: &str, wanted: &str) -> Result<(), String> {
+    let (heard, wanted) = (plain(heard), plain(wanted));
+    let long = |text: &str| text.chars().count() > MAX_WORD;
+    if spoken(&heard).is_empty() || wanted.is_empty() {
+        return Err("İki kutuyu da doldur: nasıl duyuluyor, nasıl yazılsın.".into());
+    }
+    if long(&heard) || long(&wanted) {
+        return Err(format!("Bir sözcük en çok {MAX_WORD} harf olabilir."));
+    }
+    // What may not be typed, a key or Kübra's, is not kept either.
+    for text in [&heard, &wanted] {
+        crate::voice::typable(text)?;
+    }
+    let mut words = words();
+    words.retain(|old, _| spoken(old) != spoken(&heard));
+    if words.len() >= MAX_WORDS {
+        return Err(format!("En çok {MAX_WORDS} sözcük eklenebilir."));
+    }
+    words.insert(heard, wanted);
+    keep_words(words)
+}
+
+pub fn remove_word(heard: &str) -> Result<(), String> {
+    let mut words = words();
+    words.remove(heard);
+    keep_words(words)
+}
+
+/// The words of `text` as they are compared: folded, with where each stands.
+fn spans(text: &str) -> Vec<(usize, usize, String)> {
+    let mut found = Vec::new();
+    let mut from = None;
+    for (at, c) in text.char_indices().chain([(text.len(), ' ')]) {
+        match (c.is_alphanumeric(), from) {
+            (true, None) => from = Some(at),
+            (false, Some(start)) => {
+                found.push((start, at, nyx_intent::fold(&text[start..at])));
+                from = None;
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+fn spoken(text: &str) -> Vec<String> {
+    spans(text).into_iter().map(|(.., word)| word).collect()
+}
+
+/// `text` with the user's own words written the way they want; what follows one after an
+/// apostrophe stays. The longest that fits wins.
+pub fn corrected(text: &str) -> String {
+    WORDS.with_borrow(|words| corrected_by(words, text))
+}
+
+fn corrected_by(words: &BTreeMap<String, String>, text: &str) -> String {
+    let mut known: Vec<(Vec<String>, &String)> = words
+        .iter()
+        .map(|(heard, wanted)| (spoken(heard), wanted))
+        .filter(|(heard, _)| !heard.is_empty())
+        .collect();
+    known.sort_by_key(|(heard, _)| std::cmp::Reverse(heard.len()));
+    let said = spans(text);
+    let (mut out, mut done, mut i) = (String::new(), 0, 0);
+    while i < said.len() {
+        let fits = known.iter().find(|(heard, _)| {
+            said.get(i..i + heard.len())
+                .is_some_and(|part| part.iter().zip(heard).all(|(a, b)| a.2 == *b))
+                // Words of one entry stand side by side, with no sentence ending between them.
+                && said[i..i + heard.len()]
+                    .windows(2)
+                    .all(|two| text[two[0].1..two[1].0].chars().all(|c| c == ' ' || c == '-'))
+        });
+        let Some((heard, wanted)) = fits else {
+            i += 1;
+            continue;
+        };
+        out.push_str(&text[done..said[i].0]);
+        out.push_str(wanted);
+        i += heard.len();
+        done = said[i - 1].1;
+    }
+    out.push_str(&text[done..]);
+    out
+}
+
+/// Whether `text` asks for the last dictated text once more and for nothing else.
+pub fn wants_again(text: &str) -> bool {
+    let folded = nyx_intent::fold(text);
+    let words: Vec<&str> = folded
+        .split_whitespace()
+        .filter(|word| !["hey", "nyx", "lutfen", "yeniden", "tekrar"].contains(word))
+        .collect();
+    matches!(
+        words[..],
+        ["son", "diktemi" | "dikteyi" | "yazdigimi", "yapistir"]
+    )
+}
+
+/// Keeps `text`, about to be pasted, for [`KEPT`].
+pub fn remember(text: &str) {
+    forget();
+    LAST.set(text.to_owned());
+    FORGETS.with(|timer| timer.start(TimerMode::SingleShot, KEPT, forget));
+}
+
+pub fn last() -> Option<String> {
+    LAST.with_borrow(|text| (!text.is_empty()).then(|| text.clone()))
+}
+
+fn forget() {
+    nyx_kubra::code::wipe(LAST.take());
 }
 
 fn writer<R>(way: Way, f: impl FnOnce(&mut Writer) -> R) -> R {
@@ -275,6 +420,46 @@ mod tests {
         for text in ["yazıya dök", "dikte et", "5 dakika sonra dikte et"] {
             let (_, ruled) = crate::voice::rules(text);
             assert!(!matches!(ruled, Some(Ok(_))), "{text}: {ruled:?}");
+        }
+    }
+
+    #[test]
+    fn the_user_s_own_words_are_written_their_way() {
+        let words = BTreeMap::from([
+            ("klod".to_owned(), "Claude".to_owned()),
+            ("klod kod".to_owned(), "Claude Code".to_owned()),
+            ("ışık".to_owned(), "Işık".to_owned()),
+        ]);
+        for (said, written) in [
+            (
+                "Klod'a sor, klod kod açık.",
+                "Claude'a sor, Claude Code açık.",
+            ),
+            ("klod. kod yaz", "Claude. kod yaz"),
+            ("klodu aç", "klodu aç"),
+            ("bu ışık", "bu Işık"),
+            ("", ""),
+            ("…", "…"),
+        ] {
+            assert_eq!(corrected_by(&words, said), written, "{said}");
+        }
+    }
+
+    #[test]
+    fn the_last_text_is_kept_until_it_is_forgotten() {
+        assert_eq!(last(), None);
+        remember("bir");
+        remember("iki");
+        assert_eq!(last().as_deref(), Some("iki"));
+        forget();
+        assert_eq!(last(), None);
+        for (text, asks) in [
+            ("Son diktemi yapıştır.", true),
+            ("hey nyx son yazdığımı tekrar yapıştır", true),
+            ("yapıştır", false),
+            ("son diktemi yapıştır ve ışığı kapat", false),
+        ] {
+            assert_eq!(wants_again(text), asks, "{text}");
         }
     }
 

@@ -16,6 +16,8 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::core::Interface;
 
+use nyx_lang::Language;
+
 use crate::VoiceError;
 use crate::job::{self, Job};
 use crate::model::Artifact;
@@ -56,6 +58,15 @@ const HALLUCINATIONS: [&str; 4] = [
     "izlediğiniz için teşekkür",
     "abone olmayı unutmayın",
     "bir sonraki videoda görüşmek",
+];
+/// The same from English video, as a sentence begins; "Thank you." alone may be the user's.
+const ENGLISH_HALLUCINATIONS: [&str; 6] = [
+    "thanks for watching",
+    "thank you for watching",
+    "please subscribe",
+    "don't forget to subscribe",
+    "subtitles by",
+    "transcription by",
 ];
 /// A warm GPU server answers a command in about 150 ms and 28 s of speech in under 0.8 s; this
 /// only catches a hung one. Speech over [`SHORT_AUDIO`] gets a quarter of its extra length more.
@@ -148,6 +159,8 @@ pub struct Server {
     paths: Paths,
     pub gpu: bool,
     hint: NameHint,
+    /// What is spoken in the audio.
+    pub language: Language,
     running: Option<Running>,
     last_used: Instant,
     /// After a failure whisper rests, so a broken server does not cost every command a timeout.
@@ -170,6 +183,7 @@ impl Server {
             paths,
             gpu,
             hint,
+            language: Language::Turkish,
             running: None,
             last_used: Instant::now(),
             paused_until: None,
@@ -278,9 +292,14 @@ impl Server {
         let pcm = &pcm[..pcm.len().min(MAX_AUDIO)];
         let limit = (self.limit)(pcm.len());
         let hint = self.hint.get();
-        let body = post(run.port, "/inference", &multipart(pcm, &hint), limit)?;
+        let mut form = language_part(self.language);
+        form.extend_from_slice(&multipart(pcm, &hint));
+        let body = post(run.port, "/inference", &form, limit)?;
         self.late = false;
-        let transcript = parse(&body, &hint)?;
+        let mut transcript = parse(&body, &hint)?;
+        if self.language == Language::English {
+            transcript.text = without_credits(&transcript.text);
+        }
         self.health.failed.store(false, Ordering::Relaxed);
         Ok((!transcript.text.is_empty()).then_some(transcript))
     }
@@ -416,6 +435,31 @@ pub fn free_vram() -> Option<u64> {
 }
 
 pub(crate) const BOUNDARY: &str = "nyx-voice-7d1f0c";
+
+/// What goes before [`multipart`] for another language than the Turkish the server was started for.
+fn language_part(language: Language) -> Vec<u8> {
+    if language == Language::Turkish {
+        return Vec::new();
+    }
+    format!(
+        "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n{}\r\n",
+        language.tag()
+    )
+    .into_bytes()
+}
+
+/// `text` without the sentences whisper invents from English subtitles.
+fn without_credits(text: &str) -> String {
+    let credit = |sentence: &str| {
+        let lower = sentence.trim_start().to_lowercase().replace('’', "'");
+        ENGLISH_HALLUCINATIONS.iter().any(|c| lower.starts_with(c))
+    };
+    text.split_inclusive(['.', '!', '?'])
+        .filter(|sentence| !credit(sentence))
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
 
 /// `hint` comes from [`crate::name_hint`], so it holds neither a line end nor the boundary.
 fn multipart(pcm: &[i16], hint: &str) -> Vec<u8> {
@@ -1015,6 +1059,38 @@ mod tests {
         let got = parse(long, "").expect("transcript");
         assert_eq!(got.text, "Sesi kıs. Müziği aç.");
         assert!((got.confidence - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn english_is_asked_for_with_each_request_and_turkish_as_before() {
+        assert!(language_part(Language::Turkish).is_empty());
+        let mut form = language_part(Language::English);
+        form.extend_from_slice(&multipart(&[0; 4], ""));
+        let form = String::from_utf8_lossy(&form).into_owned();
+        let parts: Vec<&str> = form.split(&format!("--{BOUNDARY}\r\n")).collect();
+        assert_eq!(parts[0], "");
+        assert_eq!(
+            parts[1],
+            "Content-Disposition: form-data; name=\"language\"\r\n\r\nen\r\n"
+        );
+        assert!(parts[2].starts_with("Content-Disposition: form-data; name=\"file\""));
+    }
+
+    #[test]
+    fn english_credits_take_only_themselves() {
+        for (heard, left) in [
+            ("Turn it down. Thanks for watching!", "Turn it down."),
+            ("Thank you for watching.", ""),
+            ("Don’t forget to subscribe!", ""),
+            ("Thank you.", "Thank you."),
+            ("Set it to 3.5 percent.", "Set it to 3.5 percent."),
+            (
+                "Search for thanks for watching",
+                "Search for thanks for watching",
+            ),
+        ] {
+            assert_eq!(without_credits(heard), left);
+        }
     }
 
     #[test]

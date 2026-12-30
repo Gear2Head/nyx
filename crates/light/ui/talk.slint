@@ -27,7 +27,7 @@ component Live {
     }
     if root.word.kind == 2: Rectangle {
         accessible-role: slider;
-        accessible-label: "Değer";
+        accessible-label: @tr("Değer");
         accessible-value: root.word.text;
         accessible-action-increment => { root.step(1); }
         accessible-action-decrement => { root.step(-1); }
@@ -128,7 +128,7 @@ component Sentence {
                     icon: Icon.pin;
                     filled: root.say.pinned;
                     ink: root.say.pinned ? Theme.text : Theme.quiet;
-                    label: root.say.pinned ? "İğneyi çıkar" : "Bu cümleyi iğnele";
+                    label: root.say.pinned ? @tr("İğneyi çıkar") : @tr("Bu cümleyi iğnele");
                     clicked => { Home.pin(root.say.id); }
                 }
             }
@@ -141,7 +141,7 @@ component Told-turn {
     in property <bool> now;
     private property <length> size: root.now ? 28px : 18px;
     accessible-role: list-item;
-    accessible-label: root.turn.time + ", sen: " + root.turn.said + ". Nyx: " + root.turn.answer;
+    accessible-label: @tr("{}, sen: {}. Nyx: {}", root.turn.time, root.turn.said, root.turn.answer);
     VerticalLayout {
         padding-bottom: 24px;
         spacing: 4px;
@@ -152,7 +152,7 @@ component Told-turn {
             Mono { text: root.turn.time; color: Theme.quiet; font-size: 12px; }
         }
         Text {
-            text: root.turn.state == 2 ? (root.now && Home.line != "" ? Home.line : "Düşünüyorum") : root.turn.answer == "" ? "Tamam." : root.turn.answer;
+            text: root.turn.state == 2 ? (root.now && Home.line != "" ? Home.line : @tr("Düşünüyorum")) : root.turn.answer == "" ? @tr("Tamam.") : root.turn.answer;
             color: root.turn.state == 1 ? Icon.broken : root.turn.state == 2 ? Theme.quiet : Theme.text;
             font-size: root.size;
             font-weight: root.now ? 500 : 400;
@@ -164,7 +164,7 @@ component Told-turn {
 
 export component TalkView {
     private property <length> side: root.width > 1100px ? 336px : 248px;
-    private property <[string]> topics: ["Işık", "Müzik", "Sesler", "Kontrol", "Zamanlama", "Asistan", "Pano", "Ayarlar"];
+    private property <[string]> topics: [@tr("Işık"), @tr("Müzik"), @tr("Sesler"), @tr("Kontrol"), @tr("Zamanlama"), @tr("Asistan"), @tr("Pano"), @tr("Ayarlar")];
     private property <bool> fresh: Home.turns.length == 0 && Home.topic < 0;
     function close() { Hub.page = 0; Hub.page-changed(); }
     thread := Flickable {
@@ -187,7 +187,7 @@ export component TalkView {
             alignment: end;
             VerticalLayout {
                 accessible-role: list;
-                accessible-label: "Konuşma";
+                accessible-label: @tr("Konuşma");
                 for turn[i] in Home.turns: Told-turn { turn: turn; now: i == Home.turns.length - 1 && Home.says.length == 0; }
             }
             if Home.topic >= 0: Text { text: root.topics[Home.topic]; color: Theme.quiet; font-size: 16px; horizontal-alignment: right; height: 32px; }
@@ -198,11 +198,11 @@ export component TalkView {
             if root.fresh: VerticalLayout {
                 padding-top: 28px;
                 spacing: 8px;
-                Text { text: "Bunları da söyleyebilirsin:"; color: Theme.quiet; font-size: 16px; }
+                Text { text: @tr("Bunları da söyleyebilirsin:"); color: Theme.quiet; font-size: 16px; }
                 HorizontalLayout {
                     spacing: 20px;
                     alignment: start;
-                    for text in ["Işığı mavi yap", "Işığı yüzde 40 yap", "10 dakika sonra müziği durdur"]: Try { text: text; chosen => { Home.say(text); } }
+                    for text in [@tr("Işığı mavi yap"), @tr("Işığı yüzde 40 yap"), @tr("10 dakika sonra müziği durdur")]: Try { text: text; chosen => { Home.say(text); } }
                 }
             }
         }
@@ -218,7 +218,7 @@ export component TalkView {
         HorizontalLayout {
             height: 48px;
             spacing: 12px;
-            ask := Ask { horizontal-stretch: 1; size: 48px; font: 24px; framed: false; placeholder: "Nyx'e yaz"; listen-text: "Konuş"; }
+            ask := Ask { horizontal-stretch: 1; size: 48px; font: 24px; framed: false; placeholder: @tr("Nyx'e yaz"); listen-text: @tr("Konuş"); }
         }
         Rectangle { height: 6px; }
         Row { height: 6px; }
@@ -242,22 +242,22 @@ export component TalkView {
             padding: 28px;
             padding-top: 20px;
             spacing: 24px;
-            Body { text: "İğnelenenler"; font-weight: 600; }
-            if Home.pinned.length == 0: Body { text: "Bir cümleyi iğnelersen burada durur ve çalışmayı sürdürür."; color: Theme.quiet; wrap: word-wrap; }
+            Body { text: @tr("İğnelenenler"); font-weight: 600; }
+            if Home.pinned.length == 0: Body { text: @tr("Bir cümleyi iğnelersen burada durur ve çalışmayı sürdürür."); color: Theme.quiet; wrap: word-wrap; }
             for say in Home.pinned: Sentence { say: say; size: 16px; }
             Rectangle { vertical-stretch: 1; }
             HorizontalLayout {
                 spacing: 16px;
                 alignment: start;
-                Try { text: "Tüm ayarlar"; chosen => { Hub.page = 2; Hub.page-changed(); } }
-                Try { text: "Görünüm"; chosen => { Hub.page = 6; Hub.page-changed(); } }
+                Try { text: @tr("Tüm ayarlar"); chosen => { Hub.page = 2; Hub.page-changed(); } }
+                Try { text: @tr("Görünüm"); chosen => { Hub.page = 6; Hub.page-changed(); } }
             }
             HorizontalLayout {
                 spacing: 16px;
                 alignment: start;
-                Try { text: "Kullanım"; chosen => { Hub.page = 7; Hub.page-changed(); } }
-                Try { text: "Hafıza"; chosen => { Hub.page = 8; Hub.page-changed(); } }
-                Try { text: "Gizlilik"; chosen => { Hub.page = 9; Hub.page-changed(); } }
+                Try { text: @tr("Kullanım"); chosen => { Hub.page = 7; Hub.page-changed(); } }
+                Try { text: @tr("Hafıza"); chosen => { Hub.page = 8; Hub.page-changed(); } }
+                Try { text: @tr("Gizlilik"); chosen => { Hub.page = 9; Hub.page-changed(); } }
             }
         }
     }

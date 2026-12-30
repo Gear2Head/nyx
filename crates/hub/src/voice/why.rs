@@ -128,7 +128,7 @@ pub(super) fn told(line: &str) -> Why {
         "" | GIVE_UP | command::UNCLEAR => Why::Unclear,
         NEEDS_NAME => Why::Name,
         _ if nyx_memory::looks_secret(line) => Why::Private,
-        _ => Why::Told(line.chars().take(KEPT).collect()),
+        _ => Why::Told(crate::english::reply(line).chars().take(KEPT).collect()),
     }
 }
 

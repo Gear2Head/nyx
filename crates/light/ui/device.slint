@@ -21,7 +21,7 @@ component Known {
         if root.mode == 0: HorizontalLayout {
             Btn {
                 plain: true;
-                text: root.data.wanted ? "Bağlantıyı kes" : "Bağlan";
+                text: root.data.wanted ? @tr("Bağlantıyı kes") : @tr("Bağlan");
                 clicked => {
                     if (root.data.wanted) {
                         Device.disconnect(root.data.address);
@@ -30,30 +30,30 @@ component Known {
                     }
                 }
             }
-            Btn { plain: true; text: "Adlandır"; clicked => { root.mode = 1; } }
-            Btn { plain: true; text: "Unut"; clicked => { root.mode = 2; } }
+            Btn { plain: true; text: @tr("Adlandır"); clicked => { root.mode = 1; } }
+            Btn { plain: true; text: @tr("Unut"); clicked => { root.mode = 2; } }
         }
         if root.mode == 1: HorizontalLayout {
             spacing: 8px;
             name := Field {
                 horizontal-stretch: 1;
-                label: "Işığın adı";
+                label: @tr("Işığın adı");
                 placeholder: root.data.name;
                 value: root.data.alias;
                 init => { self.start(); }
             }
             Btn {
-                text: "Kaydet";
+                text: @tr("Kaydet");
                 clicked => {
                     Device.rename(root.data.address, name.draft);
                     root.mode = 0;
                 }
             }
-            Btn { plain: true; text: "Vazgeç"; clicked => { root.mode = 0; } }
+            Btn { plain: true; text: @tr("Vazgeç"); clicked => { root.mode = 0; } }
         }
-        if root.mode == 2: Body { horizontal-stretch: 1; min-width: 80px; preferred-width: 0px; text: "Işık unutulsun mu? Geri almak için yeniden araman gerekir."; overflow: elide; }
-        if root.mode == 2: Btn { text: "Unut"; clicked => { Device.forget(root.data.address); } }
-        if root.mode == 2: Btn { plain: true; text: "Vazgeç"; clicked => { root.mode = 0; } }
+        if root.mode == 2: Body { horizontal-stretch: 1; min-width: 80px; preferred-width: 0px; text: @tr("Işık unutulsun mu? Geri almak için yeniden araman gerekir."); overflow: elide; }
+        if root.mode == 2: Btn { text: @tr("Unut"); clicked => { Device.forget(root.data.address); } }
+        if root.mode == 2: Btn { plain: true; text: @tr("Vazgeç"); clicked => { root.mode = 0; } }
     }
 }
 
@@ -61,23 +61,23 @@ component Known {
 component Tune {
     private property <int> step: Device.tune-step;
     private property <int> channel: root.step - 1;
-    private property <[string]> low: ["kırmızı", "yeşil", "mavi"];
-    private property <[string]> seen: ["Kırmızı göründü", "Yeşil göründü", "Mavi göründü"];
+    private property <[string]> low: [@tr("kırmızı"), @tr("yeşil"), @tr("mavi")];
+    private property <[string]> seen: [@tr("Kırmızı göründü"), @tr("Yeşil göründü"), @tr("Mavi göründü")];
     private property <bool> level: root.step >= 1 && root.step <= 3;
     VerticalLayout {
         spacing: 12px;
-        Note { text: "Soru " + (root.step + 1) + " / 6. Oyun, müzik ve ekran rengi bu sırada bekler."; }
+        Note { text: @tr("Soru {} / 6. Oyun, müzik ve ekran rengi bu sırada bekler.", root.step + 1); }
         Body {
             wrap: word-wrap;
             accessible-role: text;
             accessible-label: self.text;
-            text: root.step == 0 ? "Şeride siyah gönderildi. Şerit tamamen söndü mü?"
-                : root.level ? "Kaydırıcıyı sıfırdan yavaşça yükselt. Şeritte yalnızca " + root.low[root.channel] + " göründüğü anda dur."
-                : root.step == 4 ? "İki düzeyi sırayla seç ve şeride bak. Parlaklık değişti mi?"
-                : "Şeritte beyaz yanıyor. Gerçek beyaz görünene dek fazla gelen rengi azalt.";
+            text: root.step == 0 ? @tr("Şeride siyah gönderildi. Şerit tamamen söndü mü?")
+                : root.level ? @tr("Kaydırıcıyı sıfırdan yavaşça yükselt. Şeritte yalnızca {} göründüğü anda dur.", root.low[root.channel])
+                : root.step == 4 ? @tr("İki düzeyi sırayla seç ve şeride bak. Parlaklık değişti mi?")
+                : @tr("Şeritte beyaz yanıyor. Gerçek beyaz görünene dek fazla gelen rengi azalt.");
         }
         if root.level: Slider {
-            label: "Düzey";
+            label: @tr("Düzey");
             label-width: 72px;
             value: Device.tune-level;
             maximum: 96;
@@ -85,36 +85,36 @@ component Tune {
         }
         if root.step == 4: HorizontalLayout {
             Choice {
-                label: "Gösterilen parlaklık";
-                options: ["%100", "%20"];
+                label: @tr("Gösterilen parlaklık");
+                options: [@tr("%100"), @tr("%20")];
                 index: Device.tune-dim ? 1 : 0;
                 selected(i) => { Device.set-tune-dim(i); }
             }
             Rectangle { horizontal-stretch: 1; }
         }
-        if root.step == 5: Slider { label: "Kırmızı"; label-width: 72px; value: Device.tune-red; minimum: 20; prefix: "%"; moved(v) => { Device.set-tune-gain(0, v); } }
-        if root.step == 5: Slider { label: "Yeşil"; label-width: 72px; value: Device.tune-green; minimum: 20; prefix: "%"; moved(v) => { Device.set-tune-gain(1, v); } }
-        if root.step == 5: Slider { label: "Mavi"; label-width: 72px; value: Device.tune-blue; minimum: 20; prefix: "%"; moved(v) => { Device.set-tune-gain(2, v); } }
+        if root.step == 5: Slider { label: @tr("Kırmızı"); label-width: 72px; value: Device.tune-red; minimum: 20; prefix: "%"; moved(v) => { Device.set-tune-gain(0, v); } }
+        if root.step == 5: Slider { label: @tr("Yeşil"); label-width: 72px; value: Device.tune-green; minimum: 20; prefix: "%"; moved(v) => { Device.set-tune-gain(1, v); } }
+        if root.step == 5: Slider { label: @tr("Mavi"); label-width: 72px; value: Device.tune-blue; minimum: 20; prefix: "%"; moved(v) => { Device.set-tune-gain(2, v); } }
         HorizontalLayout {
             spacing: 8px;
-            if root.step == 0: Btn { text: "Evet, söndü"; clicked => { Device.tune-answer(true); } }
-            if root.step == 0: Btn { text: "Hayır, ışık var"; clicked => { Device.tune-answer(false); } }
+            if root.step == 0: Btn { text: @tr("Evet, söndü"); clicked => { Device.tune-answer(true); } }
+            if root.step == 0: Btn { text: @tr("Hayır, ışık var"); clicked => { Device.tune-answer(false); } }
             if root.level: Btn { primary: true; text: root.seen[root.channel]; enabled: Device.tune-level > 0; clicked => { Device.tune-answer(true); } }
-            if root.step == 4: Btn { text: "Evet, değişti"; clicked => { Device.tune-answer(true); } }
-            if root.step == 4: Btn { text: "Hayır, aynı kaldı"; clicked => { Device.tune-answer(false); } }
-            if root.step == 5: Btn { primary: true; text: "Kaydet"; clicked => { Device.tune-answer(true); } }
-            Btn { plain: true; text: "Vazgeç"; clicked => { Device.tune-cancel(); } }
+            if root.step == 4: Btn { text: @tr("Evet, değişti"); clicked => { Device.tune-answer(true); } }
+            if root.step == 4: Btn { text: @tr("Hayır, aynı kaldı"); clicked => { Device.tune-answer(false); } }
+            if root.step == 5: Btn { primary: true; text: @tr("Kaydet"); clicked => { Device.tune-answer(true); } }
+            Btn { plain: true; text: @tr("Vazgeç"); clicked => { Device.tune-cancel(); } }
             Rectangle { horizontal-stretch: 1; }
         }
     }
 }
 
 export component DevicePage inherits Page {
-    Title { text: "Cihaz ve ayarlar"; }
+    Title { text: @tr("Cihaz ve ayarlar"); }
 
     if Device.problems.length > 0: VerticalLayout {
         spacing: 4px;
-        Body { text: "Ayar dosyasında sorun var"; font-weight: 600; }
+        Body { text: @tr("Ayar dosyasında sorun var"); font-weight: 600; }
         for problem in Device.problems: Body { text: problem; wrap: word-wrap; }
         Rectangle { height: 8px; }
     }
@@ -126,7 +126,7 @@ export component DevicePage inherits Page {
         }
         if Device.known.length == 0: Body {
             height: 32px;
-            text: "Kayıtlı ışık yok. Işığın fişini tak, sonra arat.";
+            text: @tr("Kayıtlı ışık yok. Işığın fişini tak, sonra arat.");
             color: Theme.quiet;
         }
     }
@@ -134,7 +134,7 @@ export component DevicePage inherits Page {
         spacing: 16px;
         Btn {
             primary: Device.known.length == 0;
-            text: Device.scanning ? "Aranıyor" : "Işık ara";
+            text: Device.scanning ? @tr("Aranıyor") : @tr("Işık ara");
             enabled: !Device.scanning;
             clicked => { Device.scan(); }
         }
@@ -148,14 +148,14 @@ export component DevicePage inherits Page {
             padding-bottom: 4px;
             Body { text: item.name; }
             Body { horizontal-stretch: 1; min-width: 80px; text: item.signal; color: Theme.quiet; overflow: elide; }
-            if item.supported: Btn { text: "Bağlan"; label: item.name + " ışığına bağlan"; clicked => { Device.connect(item.address); } }
-            if !item.supported: Body { text: "Desteklenmiyor"; color: Theme.quiet; }
+            if item.supported: Btn { text: @tr("Bağlan"); label: @tr("{} ışığına bağlan", item.name); clicked => { Device.connect(item.address); } }
+            if !item.supported: Body { text: @tr("Desteklenmiyor"); color: Theme.quiet; }
         }
     }
 
     if Device.known.length > 0: Section {
-        title: "Şerit ayarı";
-        if Device.tune-step < 0: Note { text: "Karanlıkta parlayan veya rengi ekrana uymayan şerit için altı kısa soru. Şeride bakarak cevaplarsın, sonunda ışık eski hâline döner."; }
+        title: @tr("Şerit ayarı");
+        if Device.tune-step < 0: Note { text: @tr("Karanlıkta parlayan veya rengi ekrana uymayan şerit için altı kısa soru. Şeride bakarak cevaplarsın, sonunda ışık eski hâline döner."); }
         if Device.tune-step < 0: VerticalLayout {
             for device in Device.known: HorizontalLayout {
                 height: 40px;
@@ -163,34 +163,34 @@ export component DevicePage inherits Page {
                 padding-bottom: 4px;
                 spacing: 16px;
                 Body { text: device.shown-name; }
-                Body { horizontal-stretch: 1; min-width: 80px; text: device.tuned ? "Ayarlandı" : "Ayarlanmadı"; color: Theme.quiet; overflow: elide; }
-                if device.tuned: Btn { plain: true; text: "Sıfırla"; label: device.shown-name + " şerit ayarını sıfırla"; clicked => { Device.tune-reset(device.address); } }
-                Btn { text: "Şeridi ayarla"; label: device.shown-name + " şeridini ayarla"; enabled: device.ready && Device.can-test; clicked => { Device.tune(device.address); } }
+                Body { horizontal-stretch: 1; min-width: 80px; text: device.tuned ? @tr("Ayarlandı") : @tr("Ayarlanmadı"); color: Theme.quiet; overflow: elide; }
+                if device.tuned: Btn { plain: true; text: @tr("Sıfırla"); label: @tr("{} şerit ayarını sıfırla", device.shown-name); clicked => { Device.tune-reset(device.address); } }
+                Btn { text: @tr("Şeridi ayarla"); label: @tr("{} şeridini ayarla", device.shown-name); enabled: device.ready && Device.can-test; clicked => { Device.tune(device.address); } }
             }
         }
         if Device.tune-step >= 0: Tune { }
     }
 
     Section {
-        title: "Kablo sırası";
-        Note { text: "Bir renk göster ve ışığa bak. Başka renk yanıyorsa sırayı değiştirip yeniden dene. Sıra kumandanın belleğine yazılır."; }
+        title: @tr("Kablo sırası");
+        Note { text: @tr("Bir renk göster ve ışığa bak. Başka renk yanıyorsa sırayı değiştirip yeniden dene. Sıra kumandanın belleğine yazılır."); }
         HorizontalLayout {
-            Body { width: 108px; text: "Renk göster"; }
+            Body { width: 108px; text: @tr("Renk göster"); }
             Choice {
-                label: "Renk göster";
-                options: ["Kırmızı", "Yeşil", "Mavi"];
+                label: @tr("Renk göster");
+                options: [@tr("Kırmızı"), @tr("Yeşil"), @tr("Mavi")];
                 index: Device.wire-test;
                 enabled: Device.can-test;
                 selected(i) => { Device.test-wire(i); }
             }
             Rectangle { width: 8px; }
-            Btn { plain: true; text: "Testi bitir"; enabled: Device.wire-test >= 0; clicked => { Device.test-wire(-1); } }
+            Btn { plain: true; text: @tr("Testi bitir"); enabled: Device.wire-test >= 0; clicked => { Device.test-wire(-1); } }
             Rectangle { horizontal-stretch: 1; }
         }
         HorizontalLayout {
-            Body { width: 108px; text: "Sıra"; }
+            Body { width: 108px; text: @tr("Sıra"); }
             Choice {
-                label: "Kablo sırası";
+                label: @tr("Kablo sırası");
                 options: ["RGB", "RBG", "GRB", "GBR", "BRG", "BGR"];
                 index: Device.wire-order;
                 enabled: Device.can-test;
@@ -201,16 +201,16 @@ export component DevicePage inherits Page {
     }
 
     Section {
-        title: "Başlangıç";
+        title: @tr("Başlangıç");
         HorizontalLayout {
-            Toggle { text: "Açılışta ışığı aç"; checked: Device.power-on-start; toggled(on) => { Device.set-power-on-start(on); } }
+            Toggle { text: @tr("Açılışta ışığı aç"); checked: Device.power-on-start; toggled(on) => { Device.set-power-on-start(on); } }
             Rectangle { horizontal-stretch: 1; }
         }
-        Note { text: "Uygulama başlayınca ışığa hemen bağlanır ve ışığı açar. Işık zaten açıksa rengi değişmez."; }
+        Note { text: @tr("Uygulama başlayınca ışığa hemen bağlanır ve ışığı açar. Işık zaten açıksa rengi değişmez."); }
     }
 
     Section {
-        title: "Tanılama";
+        title: @tr("Tanılama");
         report := TextInput {
             text: Device.diagnostics;
             read-only: true;
@@ -221,12 +221,12 @@ export component DevicePage inherits Page {
             selection-background-color: Theme.text;
             selection-foreground-color: Theme.window;
             accessible-role: text;
-            accessible-label: "Tanılama bilgisi";
+            accessible-label: @tr("Tanılama bilgisi");
             accessible-value: self.text;
         }
         HorizontalLayout {
             Btn {
-                text: copied.running ? "Kopyalandı" : "Tanılamayı kopyala";
+                text: copied.running ? @tr("Kopyalandı") : @tr("Tanılamayı kopyala");
                 clicked => {
                     report.select-all();
                     report.copy();
@@ -244,7 +244,7 @@ export component DevicePage inherits Page {
     }
 
     Section {
-        title: "Hakkında";
+        title: @tr("Hakkında");
         Body { text: "Lantern of Magic " + Device.version + ", GearTech"; }
         HorizontalLayout {
             AboutSlint { width: 240px; }

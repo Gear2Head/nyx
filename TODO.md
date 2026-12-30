@@ -23,16 +23,37 @@ Last updated: 2026-12-29. All checks pass: fmt, clippy `-D warnings`, `cargo tes
 - Command log: opt-in, deletable, never audio; the Asistan page lists the newest 200 and "Düzelt" writes the right command (`fixed`); a typed correction stays while the list reloads.
 - Nyxfall inside Nyx: "ekranda …" / "bilgisayarda …" starts `nyxfall.exe --nyx` as a child in a kill-on-close job; steps and progress in the voice pill, approvals on the island's sheet ("EKRAN · ONAY"), a calm edge glow. A stop word said first ("dur", "hey nyx dur", "tamam yeter") stops a task, so "müziği durdur" still pauses the music; "kapan" unloads the model, which otherwise stays 5 min. A goal the wake word brought that reads as talk ("ekranda çok güzel bir şey var", "… oynuyorum") does not start it. The `open` action takes built-in apps and Start menu shortcuts only, shells refused, no typing into consoles.
 - Screen model, measured on 2026-12-29 (RTX 5070 Laptop, `nyxfall --bench`): UI-TARS stays the default, 10/10 with and without the list of controls, 6 GB. Holo2 has 10/10 with the list and 6/10 without, 4 GB; it takes over when UI-TARS does not fit beside the hub's models.
-- Language (`crates/lang`): Turkish or English, kept as `language` in `hub.json`. A new install takes the display language of Windows (Turkish for Turkish, English for all others), an older settings file stays Turkish; "Dil · Language" in Ayarlar changes it. A third language is a variant with its tag and name.
-- English commands (`crates/english`): while English is chosen, a sentence is turned into the Turkish one that says the same ("turn the lights off in ten minutes" is "10 dakika sonra ışıkları kapat") before any rule looks at it, so every check made for Turkish holds for it. The patterns are in `data/rules.txt`; every word has to have its place in one, so a "don't" or "my neighbour's" is never passed over. Only the chosen language is tried. English nothing knows runs nothing, and no cloud gets it.
+- Language (`crates/lang`): Turkish or English, kept as `language` in `hub.json`. A new install takes the display language of Windows (Turkish for Turkish, English for all others), an older settings file stays Turkish; "Dil · Language" in Ayarlar changes it, and the open windows with it. A third language is a variant with its tag and name.
+- Interface in English: the `.slint` texts are Turkish in `@tr`, their English is in `translations/en` (Slint's bundled translations; how to add a text and the terms: `translations/GLOSSARY.md`). A test fails for a text without English. The tray menu, the update entry and the search of the settings are in `interface::pick`.
+- English commands (`crates/english`): while English is chosen, a sentence is turned into the Turkish one that says the same ("turn the lights off in ten minutes" is "10 dakika sonra ışıkları kapat") before any rule looks at it, so every check made for Turkish holds for it. The patterns are in `data/rules.txt`; every word has to have its place in one, so a "don't" or "my neighbour's" is never passed over. Only the chosen language is tried. English nothing knows runs nothing.
 - English on text, measured on 2026-12-29: 81 new commands and 66 other sentences, written after the rules, gave 67 hits (83 %) and 3 false triggers (4.5 %) the first time; since they were mended the whole set (317 and 221) has no miss and no false trigger, and keeps it as a test. The Turkish set (150 rows) passes its own test as before.
+- English speech and talk, while English is chosen:
+  - whisper listens for English; a streaming zipformer (sherpa-onnx, 310 MB, pinned by size and SHA-256) stands in for it on the CPU while a game has the GPU. "Modelleri indir" gets it only when English is chosen. The wake word, "dur" over her voice and Kübra stay Turkish.
+  - The local model answers in English and is offered no command (`crates/talk/src/english.rs`).
+  - Only a question that is surely about the world may go to a cloud (`nyx_english::public`, a list of what is allowed); every other English sentence stays on this PC. The test set has 235 private sentences, none of which goes, and 60 public ones, 54 of which may. Two batches written after the rules let through 9 of 54 and 11 of 67 the first time, mostly bare names ("what is falcon"). They are mended and in the set, but for what only names somebody or something ("who is Burak Kaya"): that may go.
+  - Her Turkish lines are put into English where they are shown or spoken (`crates/english/data/replies.txt`): all 305 lines the English command set brings. A line the list does not know stays Turkish, whole, and a Turkish voice reads it.
+  - English is read by Nyx Doğal (VoxCPM2) or an English Windows voice, never by the Turkish-only Pocket voices.
 - Benchmarks (`cargo bench`), measured on 2026-12-29: a command is matched in 3 to 9 µs, a guess takes 1.3 to 1.8 ms, a block of sound 9 µs, the wake word check 0.13 µs.
 - Installer (`installer/`): Inno Setup, for the user alone and without administrator rights; it waits for Nyx to end after an update, and uninstalling asks before it deletes settings, memory or models.
 - Island: a screen reader reads what it shows (`island/access.rs`); the graphics card's load and, with an NVIDIA driver, its temperature.
 - Lantern: no strobe prompt (the user's choice); the flash limiter still applies to the software strobes.
 
 ## Open
-- [ ] **English**, after the commands: speech (whisper, fallback, voice), the talk and Nyx's own lines, which are Turkish still. Until then English is understood only when it is typed. Also open:
+- [ ] **English on the real PC.** All rates so far are on text; how well real speech is heard is not known.
+  1. Ayarlar, "Dil · Language": English. Then "Modelleri indir" (about 310 MB more). The recogniser line must read "Whisper, İngilizce".
+  2. Turn the command log on (Asistan page) and clear it.
+  3. Say "Nyx", wait for the sound, then each of the first 50 sentences of `crates/english/testdata/unseen.en.txt` that have a Turkish side, at a normal distance. Count the ones heard word for word and the ones that did the right thing (the log shows what was heard).
+  4. The same 50 with a full-screen game running: the line must read "İngilizce yedek model, işlemcide". Count again.
+  5. Say 20 of the sentences whose Turkish side is "-" after "Nyx": nothing may run. Then leave an English film on for 30 minutes: nothing may run and she may not wake.
+  6. Write both counts beside the rates above. Below 45 of 50 with whisper, look at what was misheard first; the spare model may be weaker.
+  7. Listen to the voices: `cargo test -p nyx-tts --target-dir target/test -- --ignored --test-threads 1 windows_voice_speaks_english` (needs an English voice in the Windows settings), then ask Nyx Doğal "what time is it", "what is 5 feet 11 inches in centimeters" and "tell me a joke". Note numbers, times and names read wrong.
+  8. Talk for five minutes in English ("I'm tired today", "what is my sister's name"): the answers must be English, claim nothing she did not do, and "my sister Anna is ill" may not reach the cloud (the usage page shows what went out).
+  9. Back to Türkçe: the usual Turkish commands work as before.
+- [ ] **English, still open**:
+  - Over her own voice only "Nyx" and "dur" cut her; "stop" works once she listens. The small Turkish Vosk model that listens there has no English words.
+  - "Nyx" is found by a Turkish model; if an English speaker is not heard, it needs a wake model of its own.
+  - Rare lines (a file that cannot be read, set-up and voice-owner steps, long lists, the pages of the hub) are Turkish still; add them to `replies.txt`.
+  - English that no rule knows never becomes a command, not even through the local model.
   - Kübra and her code are Turkish only; what is said to her while English is chosen stays on this PC.
   - "Set a timer for ten minutes" makes a reminder in ten minutes, as Turkish has no bare timer, so "cancel the timer" does not end it; "cancel the reminder" does.
 - [ ] **Coding agents** (`crates/bridge`, tray "Ajanlar"): live test with Claude Code on Windows (connect, approve, deny, a question, Nyx closed, the status line quota, disconnect); needs a Claude Code new enough for hook `args`. Also live: a long command scrolled to its end, a second request in line, folding, a multi-select question, the user's own status line under Nyx's, the shown difference before settings are written. Plans stay in the terminal. Other agents (Codex, Gemini CLI, Antigravity, Cursor): none tried live yet; connect, a session on the card, disconnect for each, and approve, deny and no answer with Codex; check that each one's shell on Windows starts `nyx.exe` and gets its reply.
@@ -61,9 +82,9 @@ Last updated: 2026-12-29. All checks pass: fmt, clippy `-D warnings`, `cargo tes
 
 ## Taken from Coucou (in order)
 The full comparison is in [docs/coucou-karsilastirma.md](docs/coucou-karsilastirma.md).
-- [ ] Island motion: no flash when a change is cut short, speed kept when closing while opening, content that comes in one part after the other, one crescent that travels between the views, soft band changes, a slower pointer check while idle; the opening spring is to be judged on the PC.
-- [ ] Coding agents: "done" and "failed" told on the island, the live step of a session, a silent session dropped, a jump to its window, a new session, agy and Codex hooks, plans.
-- [ ] Hub and dictation: page entrance and usage bars, paste the last dictation again, own words and replacements, dictation counts and program times, hands-free dictation, choosing shortcuts, a weekly card.
+- [x] Island motion: no flash when a change is cut short, speed kept when closing while opening, content that comes in one part after the other, one crescent that travels between the views, soft band changes, a slower pointer check while idle; the opening spring is to be judged on the PC.
+- [ ] Coding agents: a jump to the window of a session, plans.
+- [ ] Hub and dictation: hands-free dictation, choosing shortcuts.
 - [ ] New: screenshots to the clipboard with a small picture on the island, a site watch, GitHub news, the island's screen and closing time, a clock or quota on the closed island, shuffle and repeat.
 - [ ] The owner's decision: giving Nyx's memory to Claude Code (the notes would go to Anthropic).
 
