@@ -3,7 +3,11 @@
 
 use serde_json::Value;
 
-use crate::limits::{self, Asked, Limit};
+use crate::{
+    hook,
+    limits::{self, Asked, Limit},
+    place::Place,
+};
 
 const MAX_SESSIONS: usize = 12;
 const MAX_RESET_EPOCH: u64 = 10_000_000_000;
@@ -17,6 +21,8 @@ const LONG_TURN: u64 = 20;
 const SILENT: u64 = 30 * 60;
 /// The same for one that works: a single tool may take long and say nothing meanwhile.
 const LOST: u64 = 2 * 60 * 60;
+/// The most characters of a plan that are kept.
+const MAX_PLAN: usize = 20_000;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Session {
@@ -28,14 +34,26 @@ pub struct Session {
     /// When its turn began and when it was last heard of, in Unix seconds; 0 when not known.
     pub since: u64,
     pub heard: u64,
+    /// The window it runs in, when its hook found it.
+    pub place: Option<Place>,
+    /// The plan its agent last put to the user in this turn; empty when none.
+    pub plan: String,
 }
 
-/// A turn that ended while the user was likely elsewhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Done,
+    Failed,
+    /// A plan waits for the user in the terminal.
+    Plan,
+}
+
+/// What a turn came to while the user was likely elsewhere.
 #[derive(Clone, Debug, PartialEq)]
 pub struct News {
     pub id: String,
     pub cwd: String,
-    pub failed: bool,
+    pub kind: Kind,
 }
 
 impl Session {
@@ -50,6 +68,18 @@ pub fn project(cwd: &str) -> &str {
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or_default()
+}
+
+/// The plan in `input`, an agent's hook asking about one, without what could disguise it.
+fn plan(input: &Value) -> Option<String> {
+    let asks = input["hook_event_name"] == "PermissionRequest" && input["tool_name"] == hook::PLAN;
+    let plan = input["tool_input"]["plan"].as_str().filter(|_| asks)?;
+    let mut clean = plan.trim().chars().filter(|c| !hook::hidden(*c));
+    let mut plan: String = clean.by_ref().take(MAX_PLAN).collect();
+    if clean.next().is_some() {
+        plan.push('…');
+    }
+    (!plan.is_empty()).then_some(plan)
 }
 
 /// One quota window: percent used, and when it starts over in Unix seconds.
@@ -370,15 +400,26 @@ impl Sessions {
             (None, Some(old)) => old.step.clone(),
             (None, None) => String::new(),
         };
-        let failed = event == Some("StopFailure");
         let long = since > 0 && now.saturating_sub(since) >= LONG_TURN;
-        if was_busy && (failed || (event == Some("Stop") && long)) {
+        let new_plan = plan(input);
+        let kind = match event {
+            _ if new_plan.is_some() => Some(Kind::Plan),
+            Some("StopFailure") if was_busy => Some(Kind::Failed),
+            Some("Stop") if was_busy && long => Some(Kind::Done),
+            _ => None,
+        };
+        if let Some(kind) = kind {
             self.news = Some(News {
                 id: id.to_owned(),
                 cwd: cwd.to_owned(),
-                failed,
+                kind,
             });
         }
+        let plan = match (new_plan, old) {
+            (Some(plan), _) => plan,
+            (None, Some(old)) if event != Some("UserPromptSubmit") => old.plan.clone(),
+            _ => String::new(),
+        };
         let next = Session {
             id: id.to_owned(),
             cwd: cwd.to_owned(),
@@ -386,6 +427,8 @@ impl Sessions {
             step,
             since,
             heard: now,
+            place: Place::of(input).or(old.and_then(|old| old.place)),
+            plan,
         };
         if let Some(i) = pos {
             let last = i + 1 == self.list.len();
@@ -457,18 +500,18 @@ mod tests {
                 &json!({"session_id": "1", "cwd": "/p", "hook_event_name": event}),
                 now,
             );
-            s.news.take().map(|news| news.failed)
+            s.news.take().map(|news| news.kind)
         };
         hear("UserPromptSubmit", 1000);
         hear("PostToolUse", 1015);
         assert_eq!(hear("Stop", 1019), None, "a short one");
         hear("UserPromptSubmit", 1100);
-        assert_eq!(hear("Stop", 1120), Some(false));
+        assert_eq!(hear("Stop", 1120), Some(Kind::Done));
         assert_eq!(hear("Stop", 1200), None, "told once");
         hear("UserPromptSubmit", 1300);
         assert_eq!(hear("Interrupt", 1400), None, "the user stopped it");
         hear("UserPromptSubmit", 1500);
-        assert_eq!(hear("StopFailure", 1501), Some(true));
+        assert_eq!(hear("StopFailure", 1501), Some(Kind::Failed));
         assert_eq!(hear("StopFailure", 1502), None);
     }
 
@@ -483,6 +526,48 @@ mod tests {
         assert_eq!(s.list[0].step, "okudu · a.rs");
         s.hear(&event("Stop", None));
         assert_eq!(s.list[0].step, "");
+    }
+
+    #[test]
+    fn a_plan_is_news_and_stays_until_the_next_prompt() {
+        let mut s = Sessions::default();
+        let event = |name: &str| json!({"session_id": "1", "cwd": "/p", "hook_event_name": name});
+        let mut asks = event("PermissionRequest");
+        asks["tool_name"] = json!("ExitPlanMode");
+        asks["tool_input"] = json!({"plan": "# Plan\n1. a\u{202e}b\n"});
+        s.hear(&event("UserPromptSubmit"));
+        s.hear(&asks);
+        assert_eq!(s.news.take().unwrap().kind, Kind::Plan);
+        assert_eq!(s.list[0].plan, "# Plan\n1. ab");
+        assert_eq!(s.list[0].state, "onay bekliyor");
+        s.hear(&event("Stop"));
+        assert!(!s.list[0].plan.is_empty());
+        s.hear(&event("UserPromptSubmit"));
+        assert_eq!(s.list[0].plan, "");
+        asks["tool_input"]["plan"] = json!("x".repeat(MAX_PLAN + 1));
+        s.hear(&asks);
+        assert_eq!(s.list[0].plan.chars().count(), MAX_PLAN + 1);
+        s.news = None;
+        // What another tool runs with is no plan.
+        asks["tool_name"] = json!("Bash");
+        s.hear(&event("UserPromptSubmit"));
+        s.hear(&asks);
+        assert_eq!((s.news.take(), s.list[0].plan.as_str()), (None, ""));
+    }
+
+    #[test]
+    fn a_session_keeps_the_window_it_was_seen_in() {
+        let mut s = Sessions::default();
+        let mut event = json!({"session_id": "1", "cwd": "/p", "hook_event_name": "SessionStart",
+            "place": {"window": 5, "process": 7}});
+        s.hear(&event);
+        event.as_object_mut().unwrap().remove("place");
+        s.hear(&event);
+        let place = Place {
+            window: 5,
+            process: 7,
+        };
+        assert_eq!(s.list[0].place, Some(place));
     }
 
     #[test]

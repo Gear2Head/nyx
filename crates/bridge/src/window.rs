@@ -22,6 +22,7 @@ use crate::{
 slint::include_modules!();
 
 const CLAUDE: &str = "Claude Code";
+const LOST: &str = "Bu oturumun penceresi bulunamadı; başka bir pencere açmadım.";
 
 thread_local! {
     static WINDOW: RefCell<Option<AgentsWindow>> = const { RefCell::new(None) };
@@ -30,8 +31,12 @@ thread_local! {
 }
 
 /// Shows the window, on the UI thread. `ask` has the CLIs asked for the quota, at once when told
-/// so, and then calls [`changed`].
-pub fn show(sessions: &Arc<Mutex<Sessions>>, ask: fn(bool)) -> Result<(), slint::PlatformError> {
+/// so, and then calls [`changed`]; `jump` brings a session's window to the front, or says `false`.
+pub fn show(
+    sessions: &Arc<Mutex<Sessions>>,
+    ask: fn(bool),
+    jump: fn(&str) -> bool,
+) -> Result<(), slint::PlatformError> {
     if let Some(window) = WINDOW.with_borrow(|w| w.as_ref().map(|w| w.clone_strong())) {
         ask(false);
         refresh(&window, sessions);
@@ -98,6 +103,13 @@ pub fn show(sessions: &Arc<Mutex<Sessions>>, ask: fn(bool)) -> Result<(), slint:
         let begun = cards::begin(Path::new(folder.as_str()));
         if let Some(window) = weak_begin.upgrade() {
             window.set_note(begun.err().unwrap_or_default().into());
+        }
+    });
+    let weak_go = weak.clone();
+    window.on_go(move |id| {
+        let found = jump(&id);
+        if let Some(window) = weak_go.upgrade() {
+            window.set_note(if found { "" } else { LOST }.into());
         }
     });
     let names = std::iter::once(CLAUDE).chain(AGENTS.iter().map(|a| a.name));
@@ -193,43 +205,27 @@ fn refresh(window: &AgentsWindow, sessions: &Arc<Mutex<Sessions>>) {
         s.list.clone()
     };
     window.set_connected(connected(picked(window)));
-    let titles: Vec<(String, PathBuf)> = list
+    let cards: Vec<Card> = list
         .iter()
         .rev()
-        .map(|s| {
-            let title = format!("{} · {}", agent::label(&s.id, s.project()), s.state);
-            (title, PathBuf::from(&s.cwd))
+        .map(|s| Card {
+            title: format!("{} · {}", agent::label(&s.id, s.project()), s.state).into(),
+            folder: s.cwd.as_str().into(),
+            id: s.id.as_str().into(),
+            plan: s.plan.as_str().into(),
+            ..Default::default()
         })
         .collect();
-    set_cards(
-        window,
-        titles
-            .iter()
-            .map(|t| (t.0.clone(), String::new(), String::new(), t.1.clone())),
-    );
+    let set = |window: &AgentsWindow, cards| window.set_cards(ModelRc::new(VecModel::from(cards)));
+    set(window, cards.clone());
     let weak = window.as_weak();
     // Without the thread the cards keep their titles.
     let _ = thread::Builder::new()
         .name("nyx-agent-cards".into())
         .spawn(move || {
-            let cards = look(titles);
-            let _ = weak.upgrade_in_event_loop(move |w| set_cards(&w, cards.into_iter()));
+            let cards = look(cards);
+            let _ = weak.upgrade_in_event_loop(move |w| set(&w, cards));
         });
-}
-
-/// A card's title, Git state, ports and folder.
-type CardText = (String, String, String, PathBuf);
-
-fn set_cards(window: &AgentsWindow, cards: impl Iterator<Item = CardText>) {
-    let cards: Vec<Card> = cards
-        .map(|(title, git, ports, folder)| Card {
-            title: title.into(),
-            git: SharedString::from(git),
-            ports: ports.into(),
-            folder: folder.to_string_lossy().as_ref().into(),
-        })
-        .collect();
-    window.set_cards(ModelRc::new(VecModel::from(cards)));
 }
 
 /// Whether `path` is `dir` or lies in it.
@@ -239,7 +235,8 @@ fn within(path: &Path, dir: &Path) -> bool {
     path.starts_with(dir) || cfg!(windows) && plain(path).starts_with(plain(dir))
 }
 
-fn look(titles: Vec<(String, PathBuf)>) -> Vec<CardText> {
+/// `cards` with the Git state and the ports of their folders.
+fn look(cards: Vec<Card>) -> Vec<Card> {
     let listening = cards::listening();
     let pids: Vec<Pid> = listening.iter().map(|p| Pid::from_u32(p.1)).collect();
     // Without it the cards show no ports.
@@ -251,14 +248,15 @@ fn look(titles: Vec<(String, PathBuf)>) -> Vec<CardText> {
             ProcessRefreshKind::nothing().with_cwd(UpdateKind::Always),
         );
     }
-    titles
+    cards
         .into_iter()
-        .map(|(title, dir)| {
+        .map(|card| {
+            let dir = Path::new(card.folder.as_str());
             let ports: Vec<String> = listening
                 .iter()
                 .filter_map(|&(port, pid)| {
                     let process = system.as_ref()?.process(Pid::from_u32(pid))?;
-                    let inside = process.cwd().is_some_and(|c| within(c, &dir));
+                    let inside = process.cwd().is_some_and(|c| within(c, dir));
                     inside.then(|| format!("{port} ({})", process.name().to_string_lossy()))
                 })
                 .collect();
@@ -267,7 +265,11 @@ fn look(titles: Vec<(String, PathBuf)>) -> Vec<CardText> {
             } else {
                 format!("Portlar: {}", ports.join(", "))
             };
-            (title, cards::git(&dir).unwrap_or_default(), ports, dir)
+            Card {
+                git: cards::git(dir).unwrap_or_default().into(),
+                ports: ports.into(),
+                ..card
+            }
         })
         .collect()
 }

@@ -754,6 +754,8 @@ fn bind(window: &IslandWindow) {
     island.on_unload_models(extras::unload);
     island.on_toggle_agents(|| with_live(|live| toggle_sheet(live, Band::Agents)));
     island.on_open_agents(crate::agents::show);
+    island.on_go_session(|row| with_live(|live| extras::go_session(live, row)));
+    island.on_hud_go(crate::agents::jump_to_told);
     island.on_toggle_share_band(|| with_live(|live| toggle_sheet(live, Band::Share)));
     island.on_share_act(|i| with_live(|live| share::act(live, i)));
     island.on_unshelve(|i| with_live(|live| share::unshelve(live, i)));
@@ -1337,7 +1339,15 @@ fn step(live: &Live, input: Input) {
     match done {
         Do::Nothing => {}
         Do::Dwell => {
-            live.dwell.start(TimerMode::SingleShot, dwell_time(), || {
+            let island = live.window.global::<Island>();
+            let told = view(live) == IslandState::Hud && island.get_hud_kind() >= 3;
+            // The pill is there to be clicked, not to open the panel under the pointer.
+            let time = if told && island.get_hud_goes() {
+                rest::NEWS
+            } else {
+                dwell_time()
+            };
+            live.dwell.start(TimerMode::SingleShot, time, || {
                 with_live(|live| {
                     if mouse_down() {
                         step(live, Input::Press);
@@ -2380,21 +2390,40 @@ pub fn brightness(percent: u8) {
     with_live(|live| show_hud(live, 1, i32::from(percent.min(100)), false));
 }
 
-/// Tells for a moment that a coding agent's turn in `project` ended or failed.
-pub fn agent_news(project: &str, failed: bool) {
+/// What the island tells of a coding agent, as the pill's kinds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentNews {
+    Done = 3,
+    Failed,
+    /// A plan waits in the terminal.
+    Plan,
+    Approved,
+    /// The window asked for was not found.
+    Lost,
+}
+
+/// Tells `news` of a coding agent in `project` for a moment; a click then goes to its window
+/// where it `goes`.
+pub fn agent_news(project: &str, news: AgentNews, goes: bool) {
     with_live(|live| {
         let seen =
             !matches!(view(live), IslandState::Panel | IslandState::Sheet) && !front::covered();
         if seen {
-            live.window.global::<Island>().set_hud_name(project.into());
-            show_hud(live, if failed { 4 } else { 3 }, 0, false);
-            sound(if failed { Chime::Failed } else { Chime::Done });
+            let island = live.window.global::<Island>();
+            island.set_hud_name(project.into());
+            island.set_hud_goes(goes);
+            show_hud(live, news as i32, 0, false);
+            match news {
+                AgentNews::Done => sound(Chime::Done),
+                AgentNews::Failed => sound(Chime::Failed),
+                AgentNews::Plan => sound(Chime::Ask),
+                AgentNews::Approved | AgentNews::Lost => {}
+            }
         }
     });
 }
 
-/// `kind` 0 is the volume, 1 the light's brightness, 2 a device's battery, 3 an agent's turn that
-/// ended and 4 one that failed.
+/// `kind` 0 is the volume, 1 the light's brightness, 2 a device's battery, from 3 an [`AgentNews`].
 fn show_hud(live: &Live, kind: i32, percent: i32, muted: bool) {
     let quiet = live.hover.get().state() == IslandState::Panel || front::covered();
     let mut rest = live.rest.get();
@@ -2502,20 +2531,20 @@ fn ask_cancel(why: &str) {
 /// "İptal" on the keyboard. `false` when the island is off or hidden for a full-screen window:
 /// then nothing can be approved.
 pub fn sheet(text: &str, countdown: bool) -> bool {
-    ask(text, countdown, Asker::Kubra)
+    ask(text, countdown, Asker::Kubra, false)
 }
 
 /// Shows the screen agent's approval sheet with `text`; `false` as for [`sheet`].
 pub fn screen_sheet(text: &str) -> bool {
-    ask(text, false, Asker::Screen)
+    ask(text, false, Asker::Screen, false)
 }
 
 /// Shows the approval sheet for a call of one of the user's own tools; `false` as for [`sheet`].
 pub fn tool_sheet(text: &str) -> bool {
-    ask(text, false, Asker::Tools)
+    ask(text, false, Asker::Tools, false)
 }
 
-fn ask(text: &str, countdown: bool, asker: Asker) -> bool {
+fn ask(text: &str, countdown: bool, asker: Asker, silent: bool) -> bool {
     let Some(live) = live() else { return false };
     if front::covered() {
         return false;
@@ -2573,7 +2602,7 @@ fn ask(text: &str, countdown: bool, asker: Asker) -> bool {
     live.rest.set(rest);
     rest_changed(&live);
     crate::bar::asked();
-    if new && !countdown {
+    if new && !countdown && !silent {
         sound(Chime::Ask);
     }
     true
@@ -2588,8 +2617,9 @@ pub fn agents_changed() {
 }
 
 /// Shows the sheet of an agent, to be filled by [`agent_shows`]; `false` as for [`sheet`].
-pub fn agent_sheet() -> bool {
-    ask("", false, Asker::Agent)
+/// `silent` when the user is looking at that agent already.
+pub fn agent_sheet(silent: bool) -> bool {
+    ask("", false, Asker::Agent, silent)
 }
 
 /// What an agent's sheet shows.

@@ -23,8 +23,9 @@ use nyx_bridge::{
     hook::{self, Question, Request},
     limits::{self, Asked, Provider},
     pages::Pages,
+    place::{self, Place},
     queue::Queue,
-    sessions::{self, News, Sessions},
+    sessions::{self, Kind, News, Sessions},
     setup::{self, Link},
     wire,
 };
@@ -33,9 +34,9 @@ use serde_json::Value;
 use slint::{Timer, TimerMode};
 
 use crate::{
-    bar, cloud, hold,
+    bar, caller, cloud, hold,
     hold::Hold,
-    island::{self, clock},
+    island::{self, AgentNews, clock},
     kubra, mcp, screen, settings, voice, watch,
 };
 
@@ -97,6 +98,8 @@ thread_local! {
     static ASKING: RefCell<Option<Asking>> = const { RefCell::new(None) };
     static QUEUE: RefCell<Queue<Waiting>> = const { RefCell::new(Queue::new()) };
     static TICKER: Timer = Timer::default();
+    /// The session the island last told of.
+    static TOLD: RefCell<String> = const { RefCell::new(String::new()) };
     /// When the CLIs were last asked for the quota.
     static ASKED: Cell<Option<Instant>> = const { Cell::new(None) };
 }
@@ -122,12 +125,18 @@ pub fn child(mut args: impl Iterator<Item = std::ffi::OsString>) {
         let agent = id.to_str().and_then(agent::find);
         (agent, args.next())
     });
-    let slim = match &other {
+    let mut slim = match &other {
         None => hook::slim(&input),
         Some((agent, event)) => agent
             .zip(event.as_ref().and_then(|e| e.to_str()))
             .and_then(|(agent, event)| hook::slim(&agent.normalize(event, &input)?)),
     };
+    if let Some(slim) = slim.as_mut().filter(|slim| !status && place::wanted(slim)) {
+        let found = caller::find(slim["cwd"].as_str().unwrap_or_default());
+        if let Some(place) = found {
+            slim[place::KEY] = place.json();
+        }
+    }
     let sent = dir.zip(slim.as_ref());
     let line = if status {
         // Only told: the line is made here, so no reply is waited for.
@@ -455,7 +464,7 @@ fn changed_quota() {
 
 /// The "Ajanlar" window.
 pub fn show() {
-    if let Err(e) = nyx_bridge::window::show(&SESSIONS, ask_quota) {
+    if let Err(e) = nyx_bridge::window::show(&SESSIONS, ask_quota, jump) {
         nyx_light::win::error_box(&format!("Ajanlar penceresi açılamadı: {e}"));
     }
 }
@@ -519,12 +528,47 @@ fn open(input: Value, request: Request, gone: Arc<AtomicBool>, answer: Answer) {
     }
 }
 
-/// The island tells for a moment that a turn ended, unless the user wants no warnings now.
+/// The island tells for a moment what a turn came to, unless the user wants no warnings now or
+/// has the session's window in front anyway.
 fn tell(news: &News) {
     let alerts = watch::alerts();
     if alerts.on && !alerts.hushed(clock::now().hour) {
         let project = agent::label(&news.id, sessions::project(&news.cwd));
-        island::agent_news(&project, news.failed);
+        let kind = match news.kind {
+            Kind::Done => AgentNews::Done,
+            Kind::Failed => AgentNews::Failed,
+            Kind::Plan => AgentNews::Plan,
+        };
+        show_news(&news.id, &project, kind);
+    }
+}
+
+fn show_news(id: &str, project: &str, news: AgentNews) {
+    let place = place_of(id);
+    if place.is_some_and(caller::front) {
+        return;
+    }
+    // An approval is only told for the way to the window.
+    if place.is_some() || news != AgentNews::Approved {
+        TOLD.set(id.to_owned());
+        island::agent_news(project, news, place.is_some());
+    }
+}
+
+fn place_of(id: &str) -> Option<Place> {
+    known().list.iter().find(|s| s.id == id)?.place
+}
+
+/// Brings the window of session `id` to the front; `false` when it is not known or gone, and
+/// then no other comes.
+pub(crate) fn jump(id: &str) -> bool {
+    place_of(id).is_some_and(caller::go)
+}
+
+/// The island's news was clicked.
+pub(crate) fn jump_to_told() {
+    if !TOLD.with_borrow(|id| jump(id)) {
+        island::agent_news("", AgentNews::Lost, false);
     }
 }
 
@@ -552,7 +596,8 @@ fn leave(id: &str) {
 
 /// Puts `waiting` on the sheet; dropped when it cannot show.
 fn put_up(waiting: Waiting) -> bool {
-    if !island::agent_sheet() {
+    let id = waiting.input["session_id"].as_str().unwrap_or_default();
+    if !island::agent_sheet(place_of(id).is_some_and(caller::front)) {
         return false;
     }
     ASKING.set(Some(Asking::new(waiting)));
@@ -603,7 +648,19 @@ fn tick() {
         Some((_, Verdict::Waiting { held, left }, own)) => {
             island::sheet_shows(held, left.min(own.as_secs_f32().ceil() as u64), -1);
         }
-        Some((_, Verdict::Approved, _)) => finish(Some(hook::decision(true))),
+        Some((_, Verdict::Approved, _)) => {
+            let of = ASKING.with_borrow(|a| {
+                let of = &a.as_ref()?.of;
+                Some((
+                    of.input["session_id"].as_str()?.to_owned(),
+                    of.project.clone(),
+                ))
+            });
+            finish(Some(hook::decision(true)));
+            if let Some((id, project)) = of {
+                show_news(&id, &project, AgentNews::Approved);
+            }
+        }
     }
 }
 
@@ -740,7 +797,7 @@ fn picked(row: i32) {
     match done {
         Some(Some(out)) => finish(out),
         // The next question has a sheet of its own.
-        Some(None) if !island::agent_sheet() => finish(None),
+        Some(None) if !island::agent_sheet(true) => finish(None),
         _ => shows(),
     }
 }

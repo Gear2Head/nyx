@@ -206,8 +206,11 @@ export global Island {
     // Another app uses the microphone or the camera.
     in property <bool> mic-used;
     in property <bool> cam-used;
-    // The device a HUD of kind 2 names.
+    // The device a HUD of kind 2 names, or an agent's project; and whether a click on an agent's
+    // goes to its window.
     in property <string> hud-name;
+    in property <bool> hud-goes;
+    callback hud-go();
     // The sky of the user's city, see `WeatherScene`, and its temperature; -1 and empty unknown.
     in property <int> sky: -1;
     in property <string> temperature;
@@ -261,6 +264,9 @@ export global Island {
     in property <[QuotaRow]> quotas;
     in property <[AgentSessionRow]> agent-sessions;
     in property <int> extra-agent-sessions;
+    // A click on a session goes to its window; the row whose window was not found, or -1.
+    callback go-session(int);
+    in property <int> agent-lost: -1;
     in property <string> agents-summary: @tr("Kota —");
     in property <int> agents-dot-tone: -1;
     // The most pressing of the sessions, for the mascot: 0 none, 1 one works, 2 one waits.
@@ -1567,6 +1573,8 @@ component Panel {
         quotas: Island.quotas;
         sessions: Island.agent-sessions;
         extra-sessions: Island.extra-agent-sessions;
+        go-session(i) => { Island.go-session(i); }
+        lost: Island.agent-lost;
         tick: Island.tick;
     }
 
@@ -1715,10 +1723,13 @@ component Peek {
 component Hud {
     property <bool> light: Island.hud-kind == 1;
     property <bool> device: Island.hud-kind == 2;
-    // A coding agent's turn that ended, or failed.
-    property <bool> failed: Island.hud-kind == 4;
-    property <bool> news: Island.hud-kind == 3 || root.failed;
-    property <string> told: root.failed ? @tr("hata verdi") : @tr("bitti");
+    // A coding agent: its turn ended or failed, its plan waits, or it was allowed; or its window
+    // was not found.
+    property <bool> failed: Island.hud-kind == 4 || Island.hud-kind == 7;
+    property <bool> news: Island.hud-kind >= 3;
+    property <bool> goes: root.news && Island.hud-goes;
+    property <string> told: Island.hud-kind == 4 ? @tr("hata verdi") : Island.hud-kind == 5 ? @tr("planı hazır")
+        : Island.hud-kind == 6 ? @tr("onaylandı") : Island.hud-kind == 7 ? @tr("penceresi bulunamadı") : @tr("bitti");
     property <bool> silent: Island.hud-kind == 0 && (Island.hud-muted || Island.hud-level == 0);
     width: 220px;
     height: 34px;
@@ -1753,7 +1764,7 @@ component Hud {
             accessible-role: none;
         }
         Text {
-            text: root.told;
+            text: root.goes ? root.told + " ›" : root.told;
             color: root.failed ? Ink.red : Ink.quiet;
             font-size: 11px;
             vertical-alignment: center;
@@ -1770,6 +1781,13 @@ component Hud {
         font-size: 11px;
         overflow: elide;
         accessible-role: none;
+    }
+    if root.goes: TouchArea {
+        accessible-role: button;
+        accessible-label: @tr("Penceresine git");
+        accessible-action-default => { Island.hud-go(); }
+        mouse-cursor: pointer;
+        clicked => { Island.hud-go(); }
     }
     if !root.news: Bar {
         x: root.device ? 116px : 40px;

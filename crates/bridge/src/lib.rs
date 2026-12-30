@@ -9,6 +9,7 @@ pub mod cards;
 pub mod hook;
 pub mod limits;
 pub mod pages;
+pub mod place;
 pub mod queue;
 pub mod repo;
 pub mod sessions;

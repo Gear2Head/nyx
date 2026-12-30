@@ -6,6 +6,9 @@ export struct Card {
     ports: string,
     // The session's folder.
     folder: string,
+    id: string,
+    // The plan its agent put to the user, or empty.
+    plan: string,
 }
 
 export struct Limit {
@@ -45,6 +48,8 @@ export component AgentsWindow inherits Window {
     callback picked();
     // Opens a terminal with a new Claude Code session in this folder.
     callback begin(string);
+    // Goes to the window the session with this id runs in.
+    callback go(string);
     // The limits are told with their age, so they are filled again while the window is open.
     callback look();
     Timer { interval: 30s; running: true; triggered => { root.look(); } }
@@ -77,7 +82,8 @@ export component AgentsWindow inherits Window {
                 alignment: start;
                 spacing: 8px;
                 if root.cards.length == 0: Text { text: @tr("Henüz oturum yok."); }
-                for card in root.cards: Rectangle {
+                for card in root.cards: entry := Rectangle {
+                    property <bool> planned;
                     border-width: 1px;
                     border-color: #8884;
                     border-radius: 8px;
@@ -87,8 +93,20 @@ export component AgentsWindow inherits Window {
                         Text { text: card.title; font-weight: 700; wrap: word-wrap; }
                         if card.git != "": Text { text: card.git; wrap: word-wrap; }
                         if card.ports != "": Text { text: card.ports; wrap: word-wrap; }
+                        if entry.planned && card.plan != "": Text { text: card.plan; wrap: word-wrap; }
                         HorizontalLayout {
                             alignment: start;
+                            spacing: 8px;
+                            Button {
+                                text: @tr("Penceresine git");
+                                accessible-label: self.text + ": " + card.title;
+                                clicked => { root.go(card.id); }
+                            }
+                            if card.plan != "": Button {
+                                text: entry.planned ? @tr("Planı gizle") : @tr("Planı göster");
+                                accessible-label: self.text + ": " + card.title;
+                                clicked => { entry.planned = !entry.planned; }
+                            }
                             Button {
                                 text: @tr("Burada yeni oturum");
                                 accessible-label: self.text + ": " + card.title;

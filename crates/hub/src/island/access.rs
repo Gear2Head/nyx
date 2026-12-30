@@ -102,10 +102,16 @@ impl Parts {
                     2 => "Bağlanan cihazın pili",
                     _ => "Ses",
                 };
-                parts.hud = Some(if state.hud_kind == 3 {
-                    format!("{} bitti", state.hud_name)
-                } else if state.hud_kind == 4 {
-                    format!("{} hata verdi", state.hud_name)
+                let told = match state.hud_kind {
+                    3 => Some("bitti"),
+                    4 => Some("hata verdi"),
+                    5 => Some("planı hazır"),
+                    6 => Some("onaylandı"),
+                    7 => Some("penceresi bulunamadı"),
+                    _ => None,
+                };
+                parts.hud = Some(if let Some(told) = told {
+                    format!("{} {told}", state.hud_name).trim_start().to_owned()
                 } else if state.hud_kind == 0 && state.hud_muted {
                     format!("{what} kapalı")
                 } else {
@@ -403,7 +409,11 @@ mod tests {
             ..muted
         };
         assert_eq!(text(light), "Parlaklık %40");
-        for (hud_kind, says) in [(3, "nyx bitti"), (4, "nyx hata verdi")] {
+        for (hud_kind, says) in [
+            (3, "nyx bitti"),
+            (4, "nyx hata verdi"),
+            (5, "nyx planı hazır"),
+        ] {
             let hud_name = "nyx";
             assert_eq!(
                 text(State {
