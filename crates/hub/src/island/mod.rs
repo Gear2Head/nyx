@@ -71,8 +71,8 @@ use mixer::App;
 use rest::Rest;
 use spring::{
     ACTIVITY, AWAY, COMPACT, GREETING, HUD, IN_GREETING, IN_PANEL, IN_VOICE, MUSIC, MUSIC_LEAN,
-    Moon, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, Place, SHEET, SHEET_TALL, Shape,
-    VOICE,
+    Moon, Motion, NOTCH, NOTCH_LEAN, NOTICE, PANEL, PANEL_TALL, PEEK, Place, SHEET, SHEET_TALL,
+    Shape, VOICE,
 };
 use system::Sampler;
 use typing::Typing;
@@ -746,6 +746,7 @@ fn bind(window: &IslandWindow) {
     island.on_mic(crate::voice::mic);
     island.on_poke(poke);
     island.on_show_intruders(crate::identity::show_attempts);
+    island.on_copy_code(crate::notices::copy_code);
     island.set_intruders(INTRUDERS.get());
     island.set_recording(RECORDING.get());
     island.on_toggle_details(|| with_live(|live| toggle_sheet(live, Band::System)));
@@ -1022,6 +1023,7 @@ fn shape(view: IslandState, tall: bool) -> Shape {
         IslandState::Peek => PEEK,
         IslandState::Live => VOICE,
         IslandState::Hud => HUD,
+        IslandState::Notice => NOTICE,
         IslandState::Activity => ACTIVITY,
         IslandState::Greeting => GREETING,
         IslandState::Sheet if tall => SHEET_TALL,
@@ -1123,6 +1125,7 @@ fn index(view: IslandState) -> i32 {
         IslandState::Sheet => 7,
         IslandState::Activity => 8,
         IslandState::Greeting => 9,
+        IslandState::Notice => 10,
         _ => 0,
     }
 }
@@ -1134,6 +1137,12 @@ fn tell(live: &Live) {
     let (ask_title, ask_text) = (island.get_ask_title(), island.get_ask_text());
     let line = mate::cut(&island.get_line(), mate::MAX_REPLY);
     let hud_name = island.get_hud_name();
+    let notice = format!(
+        "{}: {}. {}",
+        island.get_notice_program(),
+        island.get_notice_title(),
+        island.get_notice_text()
+    );
     let parts = access::Parts::of(&access::State {
         // Hidden for a full-screen app, it shows nothing.
         view: if front::covered() {
@@ -1151,6 +1160,7 @@ fn tell(live: &Live) {
         hud_name: &hud_name,
         hud_level: island.get_hud_level(),
         hud_muted: island.get_hud_muted(),
+        notice: &notice,
         ask_title: &ask_title,
         ask_text: &ask_text,
         countdown: island.get_ask_countdown(),
@@ -1284,6 +1294,17 @@ fn on_event(event: Event) -> bool {
             let _ = media(Button::Toggle, None);
             return false;
         }
+        // Over a notification the pointer goes for its button, not for the panel.
+        Event::Move { .. } if view(&live) == IslandState::Notice => {
+            if let Some((x, y)) = live.layered.cursor()
+                && in_closed(x, y, live.layered.width(), NOTICE)
+            {
+                crate::notices::held();
+                Input::Press
+            } else {
+                Input::Leave
+            }
+        }
         Event::Move { x, y } => {
             if view(&live) != IslandState::Panel {
                 if layered::is_unseen() {
@@ -1339,7 +1360,7 @@ fn step(live: &Live, input: Input) {
         Do::Dwell => {
             live.dwell.start(TimerMode::SingleShot, dwell_time(), || {
                 with_live(|live| {
-                    if mouse_down() {
+                    if mouse_down() || view(live) == IslandState::Notice {
                         step(live, Input::Press);
                     } else if cursor_at_closed(live).is_none() {
                         step(live, Input::Leave);
@@ -1830,7 +1851,7 @@ fn poll_strip(live: &Live) {
     }
     match cursor_at_closed(live) {
         Some((x, y)) => {
-            if mouse_down() {
+            if mouse_down() || view(live) == IslandState::Notice {
                 step(live, Input::Press);
             } else {
                 let now = live.born.elapsed();
@@ -2390,6 +2411,61 @@ pub fn agent_news(project: &str, failed: bool) {
             show_hud(live, if failed { 4 } else { 3 }, 0, false);
             sound(if failed { Chime::Failed } else { Chime::Done });
         }
+    });
+}
+
+/// Shows a notification for `stays`, with a button when it has a code to copy. Answers whether
+/// it shows: nothing else the island is busy with makes way for it.
+pub fn notice(program: &str, title: &str, text: &str, code: bool, stays: Duration) -> bool {
+    let Some(live) = live() else { return false };
+    let taken = matches!(
+        view(&live),
+        IslandState::Panel | IslandState::Sheet | IslandState::Live | IslandState::Greeting
+    );
+    if taken || front::covered() {
+        return false;
+    }
+    let island = live.window.global::<Island>();
+    island.set_notice_program(program.into());
+    island.set_notice_title(title.into());
+    island.set_notice_text(text.into());
+    island.set_notice_code(if code { 1 } else { 0 });
+    let mut rest = live.rest.get();
+    rest.notice();
+    live.rest.set(rest);
+    notice_stays(stays);
+    live.layered.changed();
+    rest_changed(&live);
+    true
+}
+
+/// The notification shown now goes after `stays`.
+pub fn notice_stays(stays: Duration) {
+    with_live(|live| {
+        if live.rest.get().view() == IslandState::Notice {
+            end_moment_later(live, stays);
+        }
+    });
+}
+
+/// Says for `stays` whether the code went to the clipboard.
+pub fn notice_copied(copied: bool, stays: Duration) {
+    with_live(|live| {
+        let island = live.window.global::<Island>();
+        island.set_notice_code(if copied { 2 } else { 3 });
+        live.layered.changed();
+    });
+    notice_stays(stays);
+}
+
+/// Takes the words of the last notification out of the window.
+pub fn notice_gone() {
+    with_live(|live| {
+        let island = live.window.global::<Island>();
+        island.set_notice_program(Default::default());
+        island.set_notice_title(Default::default());
+        island.set_notice_text(Default::default());
+        island.set_notice_code(0);
     });
 }
 

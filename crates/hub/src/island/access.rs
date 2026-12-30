@@ -42,6 +42,8 @@ pub struct State<'a> {
     pub hud_name: &'a str,
     pub hud_level: i32,
     pub hud_muted: bool,
+    /// The notification, with its program and title.
+    pub notice: &'a str,
     pub ask_title: &'a str,
     pub ask_text: &'a str,
     pub countdown: bool,
@@ -96,6 +98,7 @@ impl Parts {
                 parts.sheet = Some((format!("{title}. {}", state.ask_text), button));
             }
             IslandState::Live => parts.pill = pill(),
+            IslandState::Notice => parts.pill = Some(state.notice.to_owned()),
             IslandState::Hud => {
                 let what = match state.hud_kind {
                     1 => "Parlaklık",
@@ -346,6 +349,7 @@ mod tests {
         hud_name: "",
         hud_level: 0,
         hud_muted: false,
+        notice: "",
         ask_title: "",
         ask_text: "",
         countdown: false,
@@ -387,6 +391,12 @@ mod tests {
             ..PLAYING
         };
         assert_eq!(text(paused), "Duraklatıldı: Gece");
+        let notice = State {
+            view: IslandState::Notice,
+            notice: "Posta: Ay. Merhaba",
+            ..IDLE
+        };
+        assert_eq!(text(notice), "Posta: Ay. Merhaba");
         let hud = State {
             view: IslandState::Hud,
             hud_level: 40,

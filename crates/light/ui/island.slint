@@ -208,6 +208,13 @@ export global Island {
     in property <bool> cam-used;
     // The device a HUD of kind 2 names.
     in property <string> hud-name;
+    // A notification's program, title and text; its code: 0 none, 1 to be copied, 2 copied, 3 not
+    // copied, as the clipboard was taken.
+    in property <string> notice-program;
+    in property <string> notice-title;
+    in property <string> notice-text;
+    in property <int> notice-code;
+    callback copy-code();
     // The sky of the user's city, see `WeatherScene`, and its temperature; -1 and empty unknown.
     in property <int> sky: -1;
     in property <string> temperature;
@@ -2005,6 +2012,61 @@ component AskKey inherits Rectangle {
     }
 }
 
+// A notification of a program the user picked. Its code goes to the clipboard by a click alone.
+component Notice {
+    property <length> room: Island.notice-code == 0 ? 380px : 268px;
+    width: 420px;
+    height: 48px;
+    accessible-role: text;
+    accessible-label: Island.notice-program + ": " + Island.notice-title + ". " + Island.notice-text;
+    program := Label {
+        x: 20px;
+        width: min(self.preferred-width, root.room / 2);
+        base: 18px;
+        text: Island.notice-program;
+        color: Ink.quiet;
+        font-size: 11px;
+        overflow: elide;
+        accessible-role: none;
+    }
+    Label {
+        x: program.x + program.width + 8px;
+        width: root.room - program.width - 8px;
+        base: 18px;
+        text: Island.notice-title;
+        font-size: 12px;
+        font-weight: 600;
+        overflow: elide;
+        accessible-role: none;
+    }
+    Label {
+        x: 20px;
+        width: root.room;
+        base: 36px;
+        text: Island.notice-text;
+        font-size: 12px;
+        overflow: elide;
+        accessible-role: none;
+    }
+    if Island.notice-code == 1: AskKey {
+        x: 300px;
+        y: 10px;
+        width: 104px;
+        text: @tr("Kodu kopyala");
+        label: @tr("Kodu kopyala");
+        clicked => { Island.copy-code(); }
+    }
+    if Island.notice-code > 1: Label {
+        x: 300px;
+        width: 104px;
+        base: 28px;
+        horizontal-alignment: center;
+        text: Island.notice-code == 2 ? @tr("Kopyalandı") : @tr("Kopyalanamadı");
+        color: Island.notice-code == 2 ? Ink.quiet : Ink.red;
+        font-size: 12px;
+    }
+}
+
 // A coding agent's sheet folded: it still waits, and a click opens it again.
 component AskFolded {
     width: 240px;
@@ -2359,6 +2421,7 @@ export component IslandWindow inherits Window {
         if Island.view == 7 && !Island.ask-folded: Ask { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 7 && Island.ask-folded: AskFolded { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 8: ActivityPill { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
+        if Island.view == 10: Notice { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 9: Greeting { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.moon-shown > 0: Moon {
             x: parent.width / 2 + Island.moon-x;

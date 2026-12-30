@@ -42,6 +42,7 @@ mod marks;
 mod mcp;
 mod meeting;
 mod memory;
+mod notices;
 mod nvidia;
 mod paths;
 mod picture;
@@ -173,6 +174,7 @@ fn run(options: &Options) -> Result<(), String> {
     rain::start(prefs.clone());
     update::start(&prefs);
     breaks::start(HubPrefs::load(&prefs).breaks);
+    notices::start(HubPrefs::load(&prefs).notices);
     sitewatch::start(HubPrefs::load(&prefs).watch_sites);
     timer::restore(commands_log::now());
     check::run();
@@ -197,6 +199,7 @@ fn run(options: &Options) -> Result<(), String> {
     saves::stop();
     rain::stop();
     breaks::stop();
+    notices::stop();
     focus::stop();
     sitewatch::stop();
     screentime::stop();

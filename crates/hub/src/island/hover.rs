@@ -29,6 +29,8 @@ pub enum IslandState {
     Panel,
     /// The volume or the brightness for a moment.
     Hud,
+    /// A notification of a program the user picked, for a moment.
+    Notice,
     /// Kübra's approval sheet, over everything else.
     Sheet,
     /// A countdown, a copy or a download.

@@ -1158,6 +1158,7 @@ mod tests {
             hud_kind: 0,
             hud_level: 0,
             hud_muted: false,
+            notice: "",
             ask_title: "",
             ask_text: "",
             countdown: false,

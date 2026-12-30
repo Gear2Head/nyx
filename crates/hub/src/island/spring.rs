@@ -89,6 +89,14 @@ pub const HUD: Shape = Shape {
     radius: 17.0,
 };
 
+/// A notification: its program and title over its text, and a button when it has a code.
+pub const NOTICE: Shape = Shape {
+    width: 420.0,
+    height: 48.0,
+    shoulder: 9.0,
+    radius: 20.0,
+};
+
 /// A countdown, a copy or a download on the closed island.
 pub const ACTIVITY: Shape = Shape {
     width: 240.0,
@@ -709,7 +717,7 @@ mod tests {
             }
         );
         for shape in [
-            NOTCH, MUSIC, NOTCH_LEAN, MUSIC_LEAN, COMPACT, PEEK, HUD, PANEL, PANEL_TALL,
+            NOTCH, MUSIC, NOTCH_LEAN, MUSIC_LEAN, COMPACT, PEEK, HUD, NOTICE, PANEL, PANEL_TALL,
         ] {
             assert_eq!(shape.clamped(), shape);
         }

@@ -3071,6 +3071,26 @@ msgid "Mola hatırlatıcısı"
 msgstr "Break reminder"
 
 #: crates/light/ui/pages.slint
+msgid "Windows bildirimlerini adada göster"
+msgstr "Show Windows notifications on the island"
+
+#: crates/light/ui/pages.slint
+msgid "Windows iznini aç"
+msgstr "Open Windows' permission"
+
+#: crates/light/ui/pages.slint
+msgid "Yalnız seçtiğin programların yeni bildirimleri adada kısa süre görünür; Windows önce senden izin ister. Yazıları hiçbir yere kaydedilmez ve gönderilmez. Tek kullanımlık kod varsa \"Kodu kopyala\" çıkar; sen basmadan kopyalanmaz, pano geçmişine girmez. Oyunda, tam ekranda, sessiz saatlerde ve Nyx konuşurken gösterilmez."
+msgstr "New notifications of the programs you pick show on the island for a short while; Windows asks for your permission first. Their text is not saved or sent anywhere. When there is a one-time code, \"Copy code\" appears; nothing is copied until you press it, and it stays out of the clipboard history. They are not shown in games, in full screen, in quiet hours or while Nyx is speaking."
+
+#: crates/light/ui/pages.slint
+msgid "Bildirimi gösterilecek programlar"
+msgstr "Programs whose notifications are shown"
+
+#: crates/light/ui/pages.slint
+msgid "Kopyalanamadı"
+msgstr "Could not copy"
+
+#: crates/light/ui/pages.slint
 msgid "Mola aralığı"
 msgstr "Break interval"
 

@@ -8,6 +8,13 @@ export struct SiteRow {
     url: string,
 }
 
+// A program with Windows notifications: its id, its name and whether they come to the island.
+export struct NoticeRow {
+    id: string,
+    name: string,
+    on: bool,
+}
+
 // A phrase of the user's own and the commands it stands for.
 export struct RoutineRow {
     phrase: string,
@@ -108,6 +115,13 @@ export global Hub {
     in property <int> breaks-every;
     in property <string> breaks-note;
     callback set-breaks(bool, int);
+    // Windows' notifications on the island, the programs they may come from and what to know of it.
+    in property <bool> notices;
+    in property <[NoticeRow]> notice-rows;
+    in property <string> notices-note;
+    callback set-notices(bool);
+    callback pick-notices(string, bool);
+    callback open-notice-settings();
     // Ludusavi, which backs up the saves of games: where it is, empty to look for it, whether the
     // end of a game starts it, and how the last backup went.
     in property <bool> saves-after-game;
