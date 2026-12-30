@@ -609,6 +609,13 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "reaches example.com"]
+    fn a_public_site_passes_the_look_at_its_address() {
+        let answer = get("https://example.com/", 1 << 16).expect("answer");
+        assert_eq!(answer.status, 200);
+    }
+
+    #[test]
     #[ignore = "reaches accounts.spotify.com"]
     fn https_reaches_spotify_and_reads_the_status() {
         let answer = https(
