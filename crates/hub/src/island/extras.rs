@@ -6,15 +6,19 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::settings::Closed;
 use nyx_activity::{Activity, Board, Sky, Wheel};
 use nyx_bridge::{limits, sessions};
 use nyx_light::ui::{AgentSessionRow, Island, ModelRow, QuotaRow};
 use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
 
 use super::{
-    Live, models,
+    Live, choices, clock, front, models,
     sense::{self, Sensed},
 };
+
+/// How often the providers are asked what is left while the closed island shows it.
+const QUOTA_EVERY: Duration = Duration::from_secs(15 * 60);
 
 /// How long the sky is believed before it is asked again.
 const SKY_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -31,6 +35,61 @@ pub struct Extras {
     monitor: RefCell<Option<models::Monitor>>,
     sky_asked: Cell<Option<Instant>>,
     agents: RefCell<Option<AgentsShown>>,
+    quota_asked: Cell<Option<Instant>>,
+}
+
+/// What the closed island tells, as `Island.info-kind` and what goes with it.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Info {
+    /// 0 nothing, 1 the clock, 2 the quota, 3 the focus timer and 4 its break.
+    kind: i32,
+    text: String,
+    /// What is left of the quota; -1 while it is not known.
+    percent: i32,
+    tone: i32,
+}
+
+impl Info {
+    fn text(kind: i32, text: String) -> Self {
+        Self {
+            kind,
+            text,
+            ..Self::default()
+        }
+    }
+
+    /// The fuller of Claude's two windows.
+    fn quota(quota: sessions::Quota, now: u64) -> Self {
+        let used = sessions::dominant_percent(quota, now).filter(|used| used.is_finite());
+        Self {
+            kind: 2,
+            percent: used.map_or(-1, |used| {
+                ((100.0 - used).clamp(0.0, 100.0) + 1e-6).floor() as i32
+            }),
+            tone: sessions::quota_tier(used),
+            ..Self::default()
+        }
+    }
+}
+
+/// What the user chose for the closed island, as it is now.
+fn info(live: &Live, focus: Option<(&'static str, Duration)>) -> Info {
+    match choices::get().closed {
+        Closed::Off => Info::default(),
+        Closed::Clock => Info::text(1, clock::hhmm(clock::now())),
+        Closed::Quota => {
+            let asked = live.extras.quota_asked.get();
+            let old = asked.is_none_or(|at| at.elapsed() >= QUOTA_EVERY);
+            if old && !front::covered() && !crate::voice::game_playing() {
+                live.extras.quota_asked.set(Some(Instant::now()));
+                crate::agents::ask_quota(false);
+            }
+            Info::quota(crate::agents::quota(), limits::now())
+        }
+        Closed::Focus => focus.map_or_else(Info::default, |(name, left)| {
+            Info::text(if name == "Odak" { 3 } else { 4 }, clock::mmss(left))
+        }),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,7 +169,14 @@ pub fn refresh(live: &Live) {
         let left = Duration::from_secs(due.saturating_sub(crate::commands_log::now()));
         all.push(Activity::Countdown { left, label: said });
     }
-    if let Some((name, left)) = crate::focus::running() {
+    let focus = crate::focus::running();
+    let info = info(live, focus);
+    island.set_info_kind(info.kind);
+    island.set_info_text(info.text.into());
+    island.set_info_percent(info.percent);
+    island.set_info_tone(info.tone);
+    // Shown small, it needs no wide pill.
+    if let Some((name, left)) = focus.filter(|_| info.kind < 3) {
         let label = name.to_owned();
         all.push(Activity::Countdown { left, label });
     }
@@ -143,6 +209,7 @@ fn show(live: &Live) {
     let mut rest = live.rest.get();
     let before = rest.view();
     rest.activity(wanted);
+    rest.info(island.get_info_kind() > 0);
     live.rest.set(rest);
     if rest.view() != before {
         super::rest_changed(live);
@@ -483,5 +550,28 @@ mod tests {
         assert!((shown.quotas[0].share - 0.77).abs() < 1e-6);
         assert_eq!(shown.quotas[1].percent, "—");
         assert_eq!(shown.summary, "%77 kaldı");
+    }
+
+    #[test]
+    fn the_closed_island_tells_the_fuller_window_or_that_it_does_not_know() {
+        const NOW: u64 = 1_800_000_000;
+        let window = |used| {
+            Some(Window {
+                used,
+                resets_at: NOW + 3600,
+            })
+        };
+        let told = |five_hour, seven_day| {
+            let quota = Quota {
+                five_hour,
+                seven_day,
+            };
+            let info = Info::quota(quota, NOW);
+            (info.kind, info.percent)
+        };
+        assert_eq!(told(window(23.0), window(60.5)), (2, 39));
+        assert_eq!(told(window(23.0), None), (2, 77));
+        assert_eq!(told(None, None), (2, -1));
+        assert_eq!(told(window(100.0), None), (2, 0));
     }
 }

@@ -87,6 +87,8 @@ struct Clip {
     /// Counts watcher starts, so the events of a stopped one are dropped.
     generation: u64,
     popup: Option<ui::ClipPopup>,
+    /// Screen capture never sees the popup.
+    hidden: bool,
     /// The history entries the popup lists, in its order.
     shown: Vec<usize>,
     /// The window that was in front when the popup opened.
@@ -373,6 +375,21 @@ pub fn round(window: &slint::Window) {
     }
 }
 
+/// Keeps the history popup out of screenshots and recordings, or no longer.
+pub fn set_hidden(on: bool) {
+    let popup = with(|c| {
+        c.hidden = on;
+        c.popup.as_ref().map(ComponentHandle::clone_strong)
+    });
+    if let Some(popup) = popup {
+        protect(popup.window(), on);
+    }
+}
+
+fn protect(window: &slint::Window, on: bool) {
+    window.with_winit_window(|w| w.set_content_protected(on));
+}
+
 fn toggle_popup(front: isize) {
     if with(|c| c.popup.is_some()) {
         return close_popup();
@@ -385,6 +402,7 @@ fn toggle_popup(front: isize) {
         });
         refresh_popup("");
         popup.show()?;
+        protect(popup.window(), with(|c| c.hidden));
         round(popup.window());
         place_at_cursor(popup.window());
         to_front(popup.window());

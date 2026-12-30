@@ -1,4 +1,4 @@
-//! Whether a full-screen window, such as a game or a video, is in front on the primary monitor.
+//! Whether a full-screen window, such as a game or a video, is in front on the island's monitor.
 //! Windows reports a new foreground window and its moves; nothing polls.
 
 use std::cell::Cell;
@@ -18,8 +18,8 @@ use windows::Win32::{
 
 /// Whether the island has to make way for the window in front, given whether it covers its
 /// monitor and which one that is.
-pub fn hides(front: Option<(bool, HMONITOR)>, primary: HMONITOR) -> bool {
-    front.is_some_and(|(covers, monitor)| covers && monitor == primary)
+pub fn hides(front: Option<(bool, HMONITOR)>, own: HMONITOR) -> bool {
+    front.is_some_and(|(covers, monitor)| covers && monitor == own)
 }
 
 thread_local! {
@@ -82,10 +82,10 @@ fn foreground() -> HWND {
     unsafe { GetForegroundWindow() }
 }
 
-/// Asks Windows now whether a full-screen window covers the primary monitor.
+/// Asks Windows now whether a full-screen window covers the island's monitor.
 pub fn check() -> bool {
     let front = foreground::current().map(|w: Window| (w.covers_monitor, w.monitor));
-    hides(front, foreground::primary_monitor())
+    hides(front, super::choices::monitor())
 }
 
 /// Listens to the moves of `hwnd`'s process, which is how a video player or a browser goes full
@@ -151,11 +151,11 @@ mod tests {
     }
 
     #[test]
-    fn only_a_full_screen_window_on_the_primary_monitor_hides_the_island() {
-        let primary = HMONITOR(std::ptr::without_provenance_mut(1));
-        assert!(hides(window(true, 1), primary));
-        assert!(!hides(window(false, 1), primary), "a window");
-        assert!(!hides(window(true, 2), primary), "another monitor");
-        assert!(!hides(None, primary), "the desktop or the lock screen");
+    fn only_a_full_screen_window_on_its_own_monitor_hides_the_island() {
+        let own = HMONITOR(std::ptr::without_provenance_mut(1));
+        assert!(hides(window(true, 1), own));
+        assert!(!hides(window(false, 1), own), "a window");
+        assert!(!hides(window(true, 2), own), "another monitor");
+        assert!(!hides(None, own), "the desktop or the lock screen");
     }
 }

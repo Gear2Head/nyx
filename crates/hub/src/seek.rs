@@ -49,7 +49,7 @@ const SETTINGS: &[Setting] = &[
         SETTINGS_PAGE,
         33,
         "Dinamik ada",
-        "üst şerit panel ekranın üstü",
+        "üst şerit panel ekranın üstü saat kota odak sayacı tıklayınca aç kapanma süresi monitör oled ekran kaydı gizle",
     ),
     at(
         SETTINGS_PAGE,
@@ -212,7 +212,10 @@ fn english(title: &str) -> Option<(&'static str, &'static str)> {
     Some(match title {
         "Windows ile başlat" => ("Start with Windows", "startup autostart boot"),
         "Karşılama" => ("Welcome", "introduction name hobbies again"),
-        "Dinamik ada" => ("Island", "top panel notch"),
+        "Dinamik ada" => (
+            "Island",
+            "top panel notch clock quota focus timer open on click closing time monitor oled hide screen capture",
+        ),
         "Görünüm" => (
             "Look",
             "theme classic advanced room day console chat window",
@@ -310,7 +313,13 @@ fn find(query: &str) -> Vec<&'static Setting> {
         return Vec::new();
     }
     let has = |text: &str| words.iter().all(|word| text.contains(word));
-    let mut found: Vec<(bool, &Setting)> = SETTINGS
+    // "led" is a word of its own before it is the end of "oled".
+    let begins = |text: &str| {
+        words
+            .iter()
+            .all(|word| text.split_whitespace().any(|w| w.starts_with(word)))
+    };
+    let mut found: Vec<((bool, bool), &Setting)> = SETTINGS
         .iter()
         .filter_map(|s| {
             let (title, terms) = s.told();
@@ -320,7 +329,7 @@ fn find(query: &str) -> Vec<&'static Setting> {
                 nyx_intent::fold(place(s.page)),
                 nyx_intent::fold(terms)
             );
-            has(&all).then(|| (!has(&title), s))
+            has(&all).then(|| ((!has(&title), !begins(&all)), s))
         })
         .collect();
     found.sort_by_key(|&(other, _)| other);
@@ -385,6 +394,7 @@ mod tests {
         let first = |query: &str| find(query)[0].told().0;
         assert_eq!(first("echo"), "Echo cancellation");
         assert_eq!(first("LED"), "Light");
+        assert_eq!(first("OLED"), "Island");
         assert_eq!(first("backup"), "Game saves");
         assert_eq!(first("türkçe"), "Language · Dil");
         assert!(find("yankı").is_empty());

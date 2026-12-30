@@ -69,6 +69,13 @@ const MAX_SCALE: f32 = 4.0;
 thread_local! {
     /// The island's windows stay out of screenshots while the screen agent looks at the screen.
     static UNSEEN: Cell<bool> = const { Cell::new(false) };
+    /// The user keeps them out of screen capture for good.
+    static HIDDEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Keeps the windows out of screen capture for good, or no longer; they follow as for [`unseen`].
+pub fn hide(on: bool) {
+    HIDDEN.set(on);
 }
 
 /// Keeps every window made here out of screen capture while `on`, those made later too; each
@@ -107,6 +114,7 @@ pub enum Event {
         x: f32,
         y: f32,
     },
+    /// A button went down; the island answers whether that was all of it.
     Press,
     Leave,
     /// A display frame while frames run; the island answers whether it still moves.
@@ -487,18 +495,18 @@ impl Layered {
         layered.window.dispatch_event(WindowEvent::Resized {
             size: LogicalSize::new(size.0 as f32 / scale, size.1 as f32 / scale),
         });
-        if UNSEEN.get() {
+        if UNSEEN.get() || HIDDEN.get() {
             layered.follow_unseen();
         }
         Ok(layered)
     }
 
-    /// Leaves screen capture out or lets it in again, as [`unseen`] says. Unseen, the window
-    /// also lets clicks through, so the agent's clicks reach the app it saw there; only an
-    /// approval sheet, which holds its keys, stays clickable.
-    pub fn follow_unseen(&self) {
+    /// Leaves screen capture out or lets it in again, as [`unseen`] and [`hide`] say; answers
+    /// whether Windows did. Unseen, the window also lets clicks through, so the agent's clicks
+    /// reach the app it saw there; only an approval sheet, which holds its keys, stays clickable.
+    pub fn follow_unseen(&self) -> bool {
         let unseen = UNSEEN.get();
-        let affinity = if unseen {
+        let affinity = if unseen || HIDDEN.get() {
             WDA_EXCLUDEFROMCAPTURE
         } else {
             WDA_NONE
@@ -507,13 +515,14 @@ impl Layered {
         // SAFETY: the window belongs to this thread. Windows before 10 2004 refuse the affinity;
         // the agent's screenshots then show the island, as they did before.
         unsafe {
-            let _ = SetWindowDisplayAffinity(self.hwnd, affinity);
+            let followed = SetWindowDisplayAffinity(self.hwnd, affinity).is_ok();
             let style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
             let flag = WS_EX_TRANSPARENT.0 as isize;
             let next = if through { style | flag } else { style & !flag };
             if next != style {
                 SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, next);
             }
+            followed
         }
     }
 
@@ -833,7 +842,10 @@ impl Layered {
                 } else {
                     PointerEventButton::Right
                 };
-                (self.events)(Event::Press);
+                if (self.events)(Event::Press) {
+                    // It opened the panel; what came up under the pointer was not clicked.
+                    return Some(LRESULT(0));
+                }
                 if message == WM_LBUTTONDOWN {
                     // A drag goes on outside the window. SAFETY: the window belongs to this thread.
                     unsafe { SetCapture(self.hwnd) };

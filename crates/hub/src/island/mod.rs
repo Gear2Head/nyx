@@ -1,10 +1,11 @@
-//! The dynamic island: a notch at the top of the primary monitor that turns into a music bar while
+//! The dynamic island: a notch at the top of the primary or the chosen monitor that turns into a music bar while
 //! something plays and opens into a panel of media, calendar, system and controls when the pointer
 //! rests on it. It never takes the focus, steps aside for full-screen windows and reads numbers
 //! only while they show.
 
 mod access;
 mod chime;
+pub mod choices;
 pub mod clock;
 mod drop;
 mod extras;
@@ -70,9 +71,9 @@ use meter::Meter;
 use mixer::App;
 use rest::Rest;
 use spring::{
-    ACTIVITY, AWAY, COMPACT, GREETING, HUD, IN_GREETING, IN_PANEL, IN_VOICE, MUSIC, MUSIC_LEAN,
-    Moon, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, Place, SHEET, SHEET_TALL, Shape,
-    VOICE,
+    ACTIVITY, AWAY, COMPACT, GREETING, HUD, IN_GREETING, IN_PANEL, IN_VOICE, INFO, MUSIC,
+    MUSIC_LEAN, Moon, Motion, NOTCH, NOTCH_LEAN, PANEL, PANEL_TALL, PEEK, Place, SHEET, SHEET_TALL,
+    Shape, VOICE,
 };
 use system::Sampler;
 use typing::Typing;
@@ -109,7 +110,8 @@ const BEATS: f32 = 16.0;
 const BEATS_ROUND: f32 = 3600.0 * BEATS;
 /// The mascot and the bars are drawn at every display frame, but no closer than this.
 const PULSE_FLOOR: Duration = Duration::from_millis(8);
-/// The music notch's bars are 4 DIP high and play for hours: half the frames do.
+/// The music notch's bars are 4 DIP high and play for hours, and a pinned panel stays as long: half
+/// the frames do.
 const BARS_FLOOR: Duration = Duration::from_millis(30);
 /// A panel that closes later than this shows the time it has left.
 const COUNTED: Duration = Duration::from_secs(1);
@@ -117,6 +119,10 @@ const COUNTED: Duration = Duration::from_secs(1);
 const DROWSY: Duration = Duration::from_secs(60);
 /// The accent without a coloured cover.
 const BLUE: Color = Color::from_rgb_u8(0x3B, 0x82, 0xF6);
+/// An old cover is gone this long after the new one came: `Cover` in island.slint fades for 250 ms.
+const COVER_GONE: Duration = Duration::from_millis(400);
+/// The accent of a new cover comes in this long.
+const TINT: Duration = Duration::from_millis(250);
 /// Reduced motion fades for this long instead of moving.
 const FADE: Duration = Duration::from_millis(120);
 /// A notch that rests this long gives its bitmap back.
@@ -299,6 +305,13 @@ struct Live {
     outputs: RefCell<Vec<outputs::Output>>,
     /// Her next frame while the panel shows her and reduced motion stops the pulse.
     girl_frames: Timer,
+    /// Moves the island a pixel for an OLED screen, and how often it did.
+    drift: Timer,
+    drifted: Cell<u32>,
+    /// Lets the old cover go once the new one faded in.
+    cover: Timer,
+    /// The accent on its way: from one to the other, since when.
+    tint: Cell<Option<(Color, Color, Instant)>>,
     /// Ends the full-screen hooks when dropped.
     _front: Option<front::Watch>,
 }
@@ -401,6 +414,7 @@ pub fn start(prefs: PathBuf) {
     GIRL.set(chosen.mascot == Skin::Girl);
     SOUNDS.set(chosen.sounds);
     mate::remember(chosen.mate_at);
+    choices::remember(chosen.island_choices);
     PREFS.set(Some(prefs));
     let shown = if on { create() } else { Ok(()) };
     ON.set(on && shown.is_ok());
@@ -605,6 +619,9 @@ fn create() -> Result<(), String> {
     } else {
         "Win+Alt+I kısayolunu başka bir uygulama kullanıyor; ada yalnız fareyle açılır.".into()
     });
+    if choices::get().hidden && !layered.follow_unseen() {
+        note_too(choices::SEEN);
+    }
     let calm = !nyx_light::win::animations_enabled();
     window.global::<Theme>().set_calm(calm);
     bind(&window);
@@ -613,10 +630,12 @@ fn create() -> Result<(), String> {
     let drops = layered.hwnd();
     // The island's full-screen hooks tell the desktop mate too, and take the one slot from hers.
     mate::release_watch();
+    let mut hover = Hover::default();
+    hover.set_rules(choices::rules());
     let live = Rc::new(Live {
         window,
         layered,
-        hover: Cell::default(),
+        hover: Cell::new(hover),
         rest: Cell::default(),
         motion: Cell::new(Motion::at(NOTCH)),
         moon: Cell::new(Moon::at(AWAY)),
@@ -667,6 +686,10 @@ fn create() -> Result<(), String> {
         place,
         girl: RefCell::new(None),
         girl_frames: Timer::default(),
+        drift: Timer::default(),
+        drifted: Cell::new(0),
+        cover: Timer::default(),
+        tint: Cell::new(None),
         extras: extras::Extras::default(),
         share: share::State::default(),
         _drops: drop::register(drops),
@@ -685,6 +708,7 @@ fn create() -> Result<(), String> {
     extras::read_agents(&live);
     lyrics::start(&live);
     share::start(&live);
+    choices::drift_later(&live);
     show_shape(&live);
     schedule(&live);
     rest(&live);
@@ -708,6 +732,8 @@ fn destroy() {
         &live.greeting,
         &live.strip_watch,
         &live.girl_frames,
+        &live.drift,
+        &live.cover,
     ] {
         timer.stop();
     }
@@ -745,6 +771,12 @@ fn bind(window: &IslandWindow) {
     island.on_settings(|| crate::shell::open(None));
     island.on_mic(crate::voice::mic);
     island.on_poke(poke);
+    island.on_pin(|| {
+        with_live(|live| {
+            step(live, Input::Pin);
+            show_pin(live);
+        });
+    });
     island.on_show_intruders(crate::identity::show_attempts);
     island.set_intruders(INTRUDERS.get());
     island.set_recording(RECORDING.get());
@@ -1023,6 +1055,7 @@ fn shape(view: IslandState, tall: bool) -> Shape {
         IslandState::Live => VOICE,
         IslandState::Hud => HUD,
         IslandState::Activity => ACTIVITY,
+        IslandState::Info => INFO,
         IslandState::Greeting => GREETING,
         IslandState::Sheet if tall => SHEET_TALL,
         IslandState::Sheet => SHEET,
@@ -1123,6 +1156,7 @@ fn index(view: IslandState) -> i32 {
         IslandState::Sheet => 7,
         IslandState::Activity => 8,
         IslandState::Greeting => 9,
+        IslandState::Info => 10,
         _ => 0,
     }
 }
@@ -1229,7 +1263,8 @@ pub fn unheard() {
     with_live(|live| live.layered.retell());
 }
 
-/// What the window reports; answers whether frames should keep coming.
+/// What the window reports; answers whether frames should keep coming, or whether a press is used
+/// up.
 fn on_event(event: Event) -> bool {
     let Some(live) = live() else { return false };
     if event == Event::Tell {
@@ -1309,7 +1344,13 @@ fn on_event(event: Event) -> bool {
                 }
             }
         }
-        Event::Press => Input::Press,
+        // The music bar has its own buttons.
+        Event::Press if view(&live) == IslandState::Compact => Input::Press,
+        Event::Press => {
+            let closed = view(&live) != IslandState::Panel;
+            step(&live, Input::Click);
+            return closed && view(&live) == IslandState::Panel;
+        }
         Event::Leave if view(&live) != IslandState::Panel && cursor_at_closed(&live).is_some() => {
             return false;
         }
@@ -1328,7 +1369,10 @@ fn on_event(event: Event) -> bool {
 }
 
 fn step(live: &Live, input: Input) {
-    if matches!(input, Input::Move { .. } | Input::Press | Input::Toggle) {
+    if matches!(
+        input,
+        Input::Move { .. } | Input::Press | Input::Click | Input::Toggle
+    ) {
         live.last_input.set(Instant::now());
     }
     let mut hover = live.hover.get();
@@ -1376,6 +1420,15 @@ fn step(live: &Live, input: Input) {
         Do::Open => fold(live, true),
         Do::Close => fold(live, false),
     }
+}
+
+/// The pin as it is now. A pinned panel may stay for hours, so Esc is left to the other apps.
+fn show_pin(live: &Live) {
+    let hover = live.hover.get();
+    let pinned = hover.pinned();
+    live.window.global::<Island>().set_pinned(pinned);
+    live.layered
+        .take_escape(hover.state() == IslandState::Panel && !pinned);
 }
 
 /// Shows how much of `time` is left before the panel closes, or no longer when it is short. For
@@ -1537,7 +1590,7 @@ fn fold(live: &Live, open: bool) {
     if live.calm && open {
         island.set_fade(0.0);
     }
-    live.layered.take_escape(open);
+    show_pin(live);
     let mut motion = live.motion.get();
     motion.aim(wanted(live, target), open);
     if live.calm {
@@ -1640,7 +1693,7 @@ fn frame(live: &Live) -> bool {
     }
     if live.pulse_on.get() {
         let since = now.saturating_duration_since(live.pulsed.get());
-        let floor = if view(live) == IslandState::Music {
+        let floor = if view(live) == IslandState::Music || live.hover.get().pinned() {
             BARS_FLOOR
         } else {
             PULSE_FLOOR
@@ -1656,6 +1709,15 @@ fn frame(live: &Live) -> bool {
             .global::<Island>()
             .set_countdown((1.0 - gone).max(0.0));
     }
+    if let Some((from, to, start)) = live.tint.get() {
+        let t = now.saturating_duration_since(start).as_secs_f32() / TINT.as_secs_f32();
+        if t < 1.0 {
+            let island = live.window.global::<Island>();
+            island.set_accent(to.mix(&from, t));
+        } else {
+            end_tint(live);
+        }
+    }
     if let Some(start) = live.hello.get() {
         // Whatever ended it, the picture stays as it was while it goes.
         if live.rest.get().view() == IslandState::Greeting {
@@ -1669,7 +1731,22 @@ fn frame(live: &Live) -> bool {
     live.unsettled.get()
         || live.pulse_on.get()
         || live.leaving.get().is_some()
+        || live.tint.get().is_some()
         || live.hello.get().is_some()
+}
+
+/// Shows the accent at the end of its way.
+fn end_tint(live: &Live) {
+    if let Some((_, to, _)) = live.tint.take() {
+        live.window.global::<Island>().set_accent(to);
+    }
+}
+
+/// The album's colour, also while the island still changes to it.
+pub fn accent() -> Option<Color> {
+    let live = live()?;
+    let to = live.tint.get().map(|(_, to, _)| to);
+    Some(to.unwrap_or_else(|| live.window.global::<Island>().get_accent()))
 }
 
 /// Moves the springs, the closing curve or the fade on and shows the shape.
@@ -1863,10 +1940,10 @@ fn dwell_time() -> Duration {
     let over_tabs = unsafe {
         let front = GetForegroundWindow();
         let mut rect = RECT::default();
-        let primary = foreground::primary_monitor();
-        let top = foreground::monitor_rect(primary).map(|r| r.top);
+        let own = choices::monitor();
+        let top = foreground::monitor_rect(own).map(|r| r.top);
         IsZoomed(front).as_bool()
-            && MonitorFromWindow(front, MONITOR_DEFAULTTONULL) == primary
+            && MonitorFromWindow(front, MONITOR_DEFAULTTONULL) == own
             && GetWindowRect(front, &mut rect).is_ok()
             && top.is_some_and(|top| rect.top <= top)
     };
@@ -2425,13 +2502,18 @@ fn end_moment_later(live: &Live, time: Duration) {
 fn volume_failed(live: &Live, why: &str) {
     live.window.global::<Island>().set_volume(-1);
     if !VOLUME_NOTED.replace(true) {
-        NOTE.with_borrow_mut(|note| {
-            if !note.is_empty() {
-                note.push('\n');
-            }
-            note.push_str(&format!("Ses düzeyi okunamadı: {why}"));
-        });
+        note_too(&format!("Ses düzeyi okunamadı: {why}"));
     }
+}
+
+/// Adds `line` to what the settings page says.
+fn note_too(line: &str) {
+    NOTE.with_borrow_mut(|note| {
+        if !note.is_empty() {
+            note.push('\n');
+        }
+        note.push_str(line);
+    });
 }
 
 /// Shows what Nyx's voice does: `state` on the mascot, `line` under it and in the voice pill,
@@ -2669,6 +2751,7 @@ pub fn sheet_closed() {
         rest.sheet(false);
         live.rest.set(rest);
         rest_changed(live);
+        come_back(live);
     });
 }
 
@@ -2785,6 +2868,7 @@ fn covered(covered: bool) {
     let Some(live) = live() else { return };
     live.layered.cover(covered);
     if covered {
+        end_tint(&live);
         // An unseen sheet would keep Enter, Space, Tab and Esc from the full-screen window.
         if asking() {
             ask_cancel("tam ekran");
@@ -2799,6 +2883,14 @@ fn covered(covered: bool) {
         show_shape(&live);
     }
     rest_changed(&live);
+    come_back(&live);
+}
+
+/// A pinned panel opens again once nothing is in its way.
+fn come_back(live: &Live) {
+    if !front::covered() && live.rest.get().view() != IslandState::Sheet {
+        step(live, Input::Back);
+    }
 }
 
 fn deliver(generation: u64, update: Update) {
@@ -2862,17 +2954,37 @@ fn show_media(live: &Live, update: Update) {
             extras::refresh(live);
         }
         Update::Cover(cover) => {
+            // The old cover fades out over the new one, unless there was none.
+            if !live.calm && !front::covered() && island.get_has_art() {
+                island.set_old_art(island.get_art());
+                island.set_has_old_art(true);
+                live.cover.start(TimerMode::SingleShot, COVER_GONE, || {
+                    with_live(|live| {
+                        let island = live.window.global::<Island>();
+                        island.set_has_old_art(false);
+                        island.set_old_art(Image::default());
+                    });
+                });
+            }
+            island.set_covers(island.get_covers().wrapping_add(1) % 1000);
             let accent = cover.as_ref().and_then(media::accent);
-            island.set_accent(accent.map_or(BLUE, |[r, g, b]| Color::from_rgb_u8(r, g, b)));
+            let to = accent.map_or(BLUE, |[r, g, b]| Color::from_rgb_u8(r, g, b));
+            live.tint
+                .set(Some((island.get_accent(), to, Instant::now())));
+            if live.calm || front::covered() {
+                end_tint(live);
+            } else {
+                live.layered.frames(true);
+            }
             island.set_has_art(cover.is_some());
             island.set_art(cover.map(Image::from_rgba8).unwrap_or_default());
         }
     }
 }
 
-/// The primary monitor's DPI and where the bitmap's top-left corner goes on it.
+/// The DPI of the island's monitor and where the bitmap's top-left corner goes on it.
 fn placement() -> Option<(u32, (i32, i32))> {
-    let monitor = foreground::primary_monitor();
+    let monitor = choices::monitor();
     let area = foreground::monitor_rect(monitor)?;
     let dpi = dpi(monitor);
     Some((dpi, origin(area, dpi as f32 / 96.0)))
@@ -2888,7 +3000,7 @@ fn origin(area: RECT, scale: f32) -> (i32, i32) {
 }
 
 /// Monitors, their order or their scale changed. Once Windows has settled, the island is made
-/// again on the primary monitor, at its scale, if that moved it.
+/// again on its monitor, at that one's scale, if that moved it.
 fn replace_later() {
     /// Windows sends a burst of these while it rearranges the monitors.
     const SETTLE: Duration = Duration::from_millis(500);
@@ -2901,25 +3013,45 @@ fn replace_later() {
     // Not the island's own timer: the island it would belong to is dropped in there.
     Timer::single_shot(SETTLE, || {
         WAITING.set(false);
-        let Some(live) = live() else { return };
-        if placement().is_none_or(|p| p == live.place) {
-            return;
-        }
-        // What Nyx is saying carries over; the media thread tells the new island what plays.
-        let (nyx, line) = {
-            let island = live.window.global::<Island>();
-            (island.get_nyx(), island.get_line())
-        };
-        drop(live);
-        destroy();
-        match create() {
-            Ok(()) => voice(nyx, &line),
-            Err(e) => {
-                ON.set(false);
-                NOTE.set(e);
+        replace();
+    });
+}
+
+/// Makes the island again where it belongs, unless it is there. A sheet that waits for an answer
+/// is cancelled, as the new island would not show it.
+fn replace() {
+    let Some(live) = live() else { return };
+    if placement().is_none_or(|p| p == live.place) {
+        return;
+    }
+    if asking() {
+        ask_cancel("ekran değişti");
+    }
+    // What Nyx is saying carries over; the media thread tells the new island what plays.
+    let (nyx, line) = {
+        let island = live.window.global::<Island>();
+        (island.get_nyx(), island.get_line())
+    };
+    let pinned = live.hover.get().pinned();
+    drop(live);
+    destroy();
+    match create() {
+        Ok(()) => {
+            voice(nyx, &line);
+            if pinned {
+                with_live(|live| {
+                    let mut hover = live.hover.get();
+                    hover.pin_again();
+                    live.hover.set(hover);
+                    come_back(live);
+                });
             }
         }
-    });
+        Err(e) => {
+            ON.set(false);
+            NOTE.set(e);
+        }
+    }
 }
 
 fn dpi(monitor: HMONITOR) -> u32 {
@@ -3137,7 +3269,12 @@ mod tests {
         assert_eq!(moon(IslandState::Panel, false), IN_PANEL);
         assert_eq!(moon(IslandState::Panel, true), AWAY, "the girl is there");
         assert_eq!(moon(IslandState::Live, true), IN_VOICE);
-        for view in [IslandState::Notch, IslandState::Music, IslandState::Sheet] {
+        for view in [
+            IslandState::Notch,
+            IslandState::Music,
+            IslandState::Info,
+            IslandState::Sheet,
+        ] {
             assert_eq!(moon(view, false), AWAY);
         }
     }

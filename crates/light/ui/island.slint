@@ -52,6 +52,7 @@ global Glyphs {
     out property <string> muted: "M3 8h3l4-3.5v11L6 12H3zM13 8l4 4M17 8l-4 4";
     out property <string> sun: "M7 10A3 3 0 1 0 13 10A3 3 0 1 0 7 10ZM10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4";
     out property <string> mixer: "M4 5h12M4 10h12M4 15h12M7 3.5v3M13 8.5v3M9 13.5v3";
+    out property <string> pin: "M7.5 3.5h5M8.5 3.5v5L6 11.5h8L11.5 8.5v-5M10 11.5V17";
     out property <string> chip: "M5 5h10v10H5zM8 8h4v4H8zM7.5 2.5V5M12.5 2.5V5M7.5 15v2.5M12.5 15v2.5M2.5 7.5H5M2.5 12.5H5M15 7.5h2.5M15 12.5h2.5";
     out property <string> tray: "M3 11h4l1.5 2.5h3L13 11h4M3 11l2.5-6h9l2.5 6v5H3z";
     out property <string> battery: "M3 6.5h12v7H3zM17 8.5v3M5 8.5v3M8 8.5v3";
@@ -62,7 +63,8 @@ global Glyphs {
 // voice pill or the panel. Rust moves the shape with springs and fills the properties.
 export global Island {
     // 0 notch, 1 music bar, 2 peek, 3 panel, 4 music notch, 5 voice pill, 6 volume or brightness,
-    // 7 Kübra's approval sheet, 8 the activity pill.
+    // 7 Kübra's approval sheet, 8 the activity pill, 9 the greeting, 10 the clock, the quota or the
+    // focus timer.
     in property <int> view;
     // The shape: a box hanging from the top edge with round bottom corners and concave shoulders.
     in property <length> box-width: 120px;
@@ -114,6 +116,10 @@ export global Island {
     in property <string> artist;
     in property <image> art;
     in property <bool> has-art;
+    // The cover before, for as long as it fades out, and a count that each new cover raises.
+    in property <image> old-art;
+    in property <bool> has-old-art;
+    in property <int> covers;
     in property <bool> can-previous;
     in property <bool> can-toggle;
     in property <bool> can-next;
@@ -203,6 +209,12 @@ export global Island {
     in property <float> activity-share: -1;
     in property <int> activity-at;
     in property <int> activity-count;
+    // What the user chose for the closed island: 0 nothing, 1 the clock, 2 what is left of the quota,
+    // 3 the focus timer, 4 its break. The time to show, the percent (-1 unknown) and its tone.
+    in property <int> info-kind;
+    in property <string> info-text;
+    in property <int> info-percent: -1;
+    in property <int> info-tone: -1;
     // Another app uses the microphone or the camera.
     in property <bool> mic-used;
     in property <bool> cam-used;
@@ -276,6 +288,9 @@ export global Island {
     callback mic();
     // A click on the crescent: listens, or makes it dizzy when it is one of three fast ones.
     callback poke();
+    // The panel stays open until the user closes it.
+    in property <bool> pinned;
+    callback pin();
     in property <bool> dizzy;
     // Where the crescent looks, each way from -1 to 1: after the pointer.
     in property <float> gaze-x;
@@ -423,6 +438,11 @@ component Tap {
 
 component Cover inherits Rectangle {
     in property <length> size;
+    // Follows the count of the covers; until it is there, the old one is on its way out. It is asked
+    // first wherever it counts, as a property nobody has read yet starts at its end.
+    property <float> seen: Island.covers;
+    animate seen { duration: Theme.calm ? 0ms : 250ms; easing: ease-in-out; }
+    property <float> old: clamp(abs(Island.covers - self.seen), 0, 1);
     width: self.size;
     height: self.size;
     background: #FFFFFF0A;
@@ -443,8 +463,16 @@ component Cover inherits Rectangle {
         accessible-role: image;
         accessible-label: @tr("Kapak");
     }
+    if root.old > 0 && Island.has-old-art: Image {
+        width: 100%;
+        height: 100%;
+        source: Island.old-art;
+        image-fit: cover;
+        opacity: root.old;
+        accessible-role: none;
+    }
     // The renderer clips to a square, so the corners are painted over in the surface colour.
-    if Island.has-art: Path {
+    if (root.old > 0 && Island.has-old-art) || Island.has-art: Path {
         property <float> s: root.size / 1px;
         property <float> r: root.border-radius / 1px;
         width: 100%;
@@ -1238,6 +1266,23 @@ component Panel {
         font-size: 11px;
         font-weight: 500;
     }
+    Button {
+        x: 490px;
+        y: 8px;
+        width: 18px;
+        height: 18px;
+        corner: 9px;
+        icon: 11px;
+        glyph: Glyphs.pin;
+        solid: Island.pinned;
+        label: Island.pinned ? @tr("Paneli bırak") : @tr("Paneli açık tut");
+        clicked => { Island.pin(); }
+        if Island.pinned: Rectangle {
+            border-radius: 9px;
+            border-width: 1px;
+            border-color: Island.accent;
+        }
+    }
     Divider { x: 514px; }
 
     // Clock and calendar
@@ -1837,6 +1882,51 @@ component ActivityPill {
     }
 }
 
+// The clock, the quota or the focus timer on the closed island, with the album's dot while a track
+// is there.
+component InfoPill {
+    property <string> told: Island.info-kind != 2 ? Island.info-text
+        : Island.info-percent < 0 ? @tr("Kota —")
+        : @tr("%{} kaldı", Island.info-percent);
+    width: 112px;
+    height: 22px;
+    accessible-role: text;
+    accessible-label: Island.info-kind == 3 ? @tr("Odak {}", root.told)
+        : Island.info-kind == 4 ? @tr("Ara {}", root.told)
+        : Island.info-kind == 2 && Island.info-percent >= 0 ? @tr("Kota {}", root.told)
+        : root.told;
+    if Island.media: Rectangle {
+        x: 12px;
+        y: 9px;
+        width: 4px;
+        height: 4px;
+        border-radius: 2px;
+        background: Island.accent;
+        opacity: Island.playing ? 1 : 0.4;
+    }
+    // A break is quiet; the work is lit.
+    if Island.info-kind >= 3: ProgressRing {
+        x: 24px;
+        y: 6px;
+        width: 10px;
+        height: 10px;
+        share: 1;
+        tick: 0;
+        ink: Island.info-kind == 3 ? Island.accent : Ink.quiet;
+    }
+    Label {
+        x: Island.info-kind >= 3 ? 40px : 0px;
+        width: Island.info-kind >= 3 ? 60px : 112px;
+        base: 15px;
+        horizontal-alignment: Island.info-kind >= 3 ? left : center;
+        text: root.told;
+        color: Island.info-kind != 2 ? Ink.text : Ink.tone(Island.info-tone);
+        font-size: 12px;
+        font-weight: 600;
+        accessible-role: none;
+    }
+}
+
 // The voice pill's line as it wraps.
 component PillText inherits Text {
     x: 0;
@@ -2360,6 +2450,7 @@ export component IslandWindow inherits Window {
         if Island.view == 7 && Island.ask-folded: AskFolded { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 8: ActivityPill { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.view == 9: Greeting { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
+        if Island.view == 10: InfoPill { x: (parent.width - self.width) / 2; y: body.slide; opacity: Island.content; }
         if Island.moon-shown > 0: Moon {
             x: parent.width / 2 + Island.moon-x;
             y: Island.moon-y + self.hop;

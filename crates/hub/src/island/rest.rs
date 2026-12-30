@@ -29,6 +29,8 @@ pub struct Rest {
     sheet: bool,
     /// The activity pill, where the notches would be.
     activity: bool,
+    /// The clock, the quota or the focus timer, where the notches would be.
+    info: bool,
     /// Nyx says hello, over all but the sheet.
     greeting: bool,
 }
@@ -47,6 +49,7 @@ impl Rest {
         match self.show {
             Some(view) => view,
             None if self.activity => IslandState::Activity,
+            None if self.info => IslandState::Info,
             None if self.track => IslandState::Music,
             None => IslandState::Notch,
         }
@@ -93,6 +96,11 @@ impl Rest {
     /// An activity other than the music is to be shown, or no longer.
     pub fn activity(&mut self, on: bool) {
         self.activity = on;
+    }
+
+    /// The closed island is to tell what the user chose, or no longer.
+    pub fn info(&mut self, on: bool) {
+        self.info = on;
     }
 
     /// Nyx listens, thinks or answers, or is done.
@@ -191,6 +199,22 @@ mod tests {
             Some(PEEK),
             "skipped while paused"
         );
+    }
+
+    #[test]
+    fn the_chosen_info_takes_the_place_of_the_notches_only() {
+        let mut rest = Rest::default();
+        rest.info(true);
+        assert_eq!(rest.view(), Info);
+        assert_eq!(rest.media(true, true, true, false), Some(BAR));
+        assert_eq!(rest.view(), Compact, "the music still tells it starts");
+        rest.shown();
+        assert_eq!(rest.view(), Info);
+        rest.activity(true);
+        assert_eq!(rest.view(), Activity, "a copy or a timer comes first");
+        rest.activity(false);
+        rest.info(false);
+        assert_eq!(rest.view(), Music);
     }
 
     #[test]
