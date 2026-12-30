@@ -511,7 +511,8 @@ impl<S: Fn(&Ask) -> bool, Q: Fn(&str) -> bool> User<S, Q> {
             let slots = list().0;
             let entry = on(&slots).into_iter().find(|e| e.id == ask.server)?;
             let denied = entry.denied.iter().any(|tool| tool == ask.tool);
-            (!denied).then(|| ask.read_only && entry.read_only.contains_key(ask.tool))
+            let marked = entry.read_only.get(ask.tool);
+            (!denied).then(|| ask.read_only && marked.is_some_and(|hash| hash == ask.hash))
         };
         let Some(free) = now().filter(|_| !self.refused.get()) else {
             return false;
@@ -723,6 +724,7 @@ pub mod tests {
         Ask {
             server: "takvim",
             tool: "ekle",
+            hash: "özet",
             arguments: "{}".into(),
             read_only,
         }
@@ -919,6 +921,12 @@ pub mod tests {
         assert!(user.permits(&ask(true)) && sheets.get() == 0);
         edit(|entry| entry.read_only.clear());
         assert!(user.permits(&ask(true)) && sheets.get() == 1);
+        // A mark for another definition of the tool is none for this one.
+        edit(|entry| {
+            entry.read_only.insert("ekle".into(), "başka".into());
+        });
+        assert!(user.permits(&ask(true)) && sheets.get() == 2);
+        sheets.set(1);
         edit(|entry| entry.denied.push("ekle".into()));
         assert!(!user.permits(&ask(true)) && !user.permits(&ask(false)));
         assert_eq!(sheets.get(), 1);

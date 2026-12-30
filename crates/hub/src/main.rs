@@ -172,8 +172,10 @@ fn run(options: &Options) -> Result<(), String> {
     screentime::start(prefs.with_file_name("screentime.json"));
     rain::start(prefs.clone());
     update::start(&prefs);
-    breaks::start(HubPrefs::load(&prefs).breaks);
-    sitewatch::start(HubPrefs::load(&prefs).watch_sites);
+    let hub = HubPrefs::load(&prefs);
+    breaks::start(hub.breaks);
+    sitewatch::start(hub.watch_sites);
+    cloud::sweep();
     timer::restore(commands_log::now());
     check::run();
     if !options.tray {

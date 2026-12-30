@@ -1,11 +1,11 @@
 //! Image conversion: PNG becomes JPEG, every other supported format becomes PNG.
 
-use std::io::{BufWriter, Write};
+use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbImage};
 
-use crate::fsutil::TempFile;
+use crate::fsutil::{TempFile, open_file};
 
 const MAX_FILE_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_SIDE: u32 = 16_384;
@@ -39,7 +39,7 @@ pub fn convert_image(src: &Path, dest_dir: &Path) -> Result<PathBuf, String> {
     let (temp, file) = TempFile::create(dest_dir).map_err(|_| failed())?;
     let mut out = BufWriter::new(file);
     if ext == "jpg" {
-        let rgb = on_white(&image);
+        let rgb = on_white(image);
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY)
             .encode_image(&rgb)
             .map_err(|_| failed())?;
@@ -59,15 +59,12 @@ fn load(src: &Path) -> Result<(DynamicImage, ImageFormat), String> {
     let unreadable = || "Resim okunamadı ya da desteklenmiyor.".to_string();
     let too_big = || "Resim dönüştürmek için çok büyük.".to_string();
 
-    let meta = std::fs::metadata(src).map_err(|_| unreadable())?;
-    if !meta.is_file() {
-        return Err(unreadable());
-    }
+    let (file, meta) = open_file(src).map_err(|_| unreadable())?;
     if meta.len() > MAX_FILE_BYTES {
         return Err(too_big());
     }
-    let mut reader = ImageReader::open(src)
-        .and_then(|r| r.with_guessed_format())
+    let mut reader = ImageReader::new(BufReader::new(file))
+        .with_guessed_format()
         .map_err(|_| unreadable())?;
     let format = reader.format().ok_or_else(unreadable)?;
     let mut limits = Limits::default();
@@ -93,11 +90,12 @@ fn load(src: &Path) -> Result<(DynamicImage, ImageFormat), String> {
 }
 
 /// JPEG has no transparency; blend onto white so clear areas do not turn black.
-fn on_white(image: &DynamicImage) -> RgbImage {
+fn on_white(image: DynamicImage) -> RgbImage {
+    // Taken, not copied: a large picture is not held twice.
     if !image.color().has_alpha() {
-        return image.to_rgb8();
+        return image.into_rgb8();
     }
-    let rgba = image.to_rgba8();
+    let rgba = image.into_rgba8();
     RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
         let [r, g, b, a] = rgba.get_pixel(x, y).0;
         let blend = |c: u8| ((u32::from(c) * u32::from(a) + 255 * u32::from(255 - a)) / 255) as u8;

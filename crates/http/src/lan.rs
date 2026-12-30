@@ -9,6 +9,7 @@ use std::{
     io::Read,
     net::Ipv4Addr,
     ptr::null_mut,
+    time::{Duration, Instant},
 };
 
 use windows::{
@@ -18,13 +19,14 @@ use windows::{
             SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE, SECURITY_FLAG_IGNORE_UNKNOWN_CA,
             WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_CALLBACK_STATUS_REQUEST_SENT,
             WINHTTP_CALLBACK_STATUS_SENDING_REQUEST, WINHTTP_FLAG_SECURE,
-            WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_REDIRECT_POLICY,
-            WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_OPTION_SECURITY_FLAGS,
-            WINHTTP_OPTION_SERVER_CERT_CONTEXT, WINHTTP_QUERY_FLAG_NUMBER,
-            WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen,
-            WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpQueryOption,
-            WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
-            WinHttpSetStatusCallback, WinHttpSetTimeouts, WinHttpWriteData,
+            WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
+            WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
+            WINHTTP_OPTION_SECURITY_FLAGS, WINHTTP_OPTION_SERVER_CERT_CONTEXT,
+            WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle,
+            WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
+            WinHttpQueryHeaders, WinHttpQueryOption, WinHttpReadData, WinHttpReceiveResponse,
+            WinHttpSendRequest, WinHttpSetOption, WinHttpSetStatusCallback, WinHttpSetTimeouts,
+            WinHttpWriteData,
         },
         Security::Cryptography::{
             BCRYPT_SHA256_ALG_HANDLE, BCryptHash, CERT_CONTEXT, CertFreeCertificateContext,
@@ -39,6 +41,13 @@ use super::Handle;
 const ANSWER_MS: i32 = 180_000;
 const STEP_MS: i32 = 15_000;
 const CHUNK: usize = 64 << 10;
+/// The slowest Wi-Fi a send is still waited for, in bytes a second.
+const SLOWEST: u64 = 100 << 10;
+
+/// How long a whole send of `length` bytes may take: the user's answer, the bytes and some room.
+fn limit(length: u64) -> Duration {
+    Duration::from_millis(ANSWER_MS as u64) + super::LIMIT + Duration::from_secs(length / SLOWEST)
+}
 
 /// Where a request goes and how the other side is recognised.
 #[derive(Clone, Copy, Debug)]
@@ -117,6 +126,9 @@ impl Drop for Request<'_, '_> {
     fn drop(&mut self) {
         if self.check.is_some_and(|c| c.refusal().is_err()) {
             std::mem::forget(self.handle.take());
+        } else if let (Some(_), Some(handle)) = (self.check, &self.handle) {
+            // SAFETY: the handle is still open; no callback may outlive the `Check` it reads.
+            unsafe { WinHttpSetStatusCallback(handle.0, None, u32::MAX, 0) };
         }
     }
 }
@@ -163,7 +175,47 @@ pub fn post(
     if !local(peer.addr) {
         return Err("adres yerel ağda değil".into());
     }
+    exchange(
+        peer,
+        path,
+        content_type,
+        length,
+        body,
+        max_body,
+        limit(length),
+        sent,
+    )
+}
+
+/// [`post`] without its look at the address, within `limit` as a whole.
+#[allow(clippy::too_many_arguments)]
+fn exchange(
+    peer: Peer<'_>,
+    path: &str,
+    content_type: &str,
+    length: u64,
+    body: &mut dyn Read,
+    max_body: usize,
+    limit: Duration,
+    sent: &mut dyn FnMut(u64) -> bool,
+) -> Result<(u16, Vec<u8>), String> {
+    // Either would let a line break add a header or a request of its own.
+    if [path, content_type]
+        .iter()
+        .any(|text| text.contains(['\r', '\n', '\0']))
+    {
+        return Err("istek geçersiz".into());
+    }
     let total = u32::try_from(length).map_err(|_| "dosya 4 GB'den büyük")?;
+    // Looked at between the steps, each of which WinHTTP bounds itself.
+    let started = Instant::now();
+    let in_time = || {
+        if started.elapsed() > limit {
+            Err(super::LATE.to_owned())
+        } else {
+            Ok(())
+        }
+    };
     let secure = peer.fingerprint.is_some();
     let failed = |e: windows::core::Error| e.message();
     let check = peer.fingerprint.map(|fingerprint| Check {
@@ -214,6 +266,13 @@ pub fn post(
             Some(&WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes()),
         )
         .map_err(failed)?;
+        // By itself WinHTTP gives the answer's headers 90 s, less than the user's answer may take.
+        WinHttpSetOption(
+            Some(request),
+            WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
+            Some(&ANSWER_MS.to_ne_bytes()),
+        )
+        .map_err(failed)?;
         if secure {
             let ignore = SECURITY_FLAG_IGNORE_UNKNOWN_CA
                 | SECURITY_FLAG_IGNORE_CERT_CN_INVALID
@@ -247,6 +306,7 @@ pub fn post(
         let mut chunk = vec![0; CHUNK];
         let mut done = 0u64;
         while done < length {
+            in_time()?;
             let want = CHUNK.min(usize::try_from(length - done).unwrap_or(CHUNK));
             let read = body.read(&mut chunk[..want]).map_err(|e| e.to_string())?;
             if read == 0 {
@@ -286,6 +346,7 @@ pub fn post(
         .map_err(failed)?;
         let mut answer = Vec::new();
         loop {
+            in_time()?;
             let mut available = 0u32;
             WinHttpQueryDataAvailable(request, &mut available).map_err(failed)?;
             if available == 0 {
@@ -326,5 +387,63 @@ mod tests {
         ] {
             assert_eq!(local(addr.into()), ok, "{addr:?}");
         }
+    }
+
+    #[test]
+    fn a_line_break_never_reaches_the_request() {
+        let peer = Peer {
+            addr: [192, 168, 1, 5].into(),
+            port: 1,
+            fingerprint: None,
+        };
+        for (path, content_type) in [
+            ("/x\r\nA: b", "text/plain"),
+            ("/x", "text/plain\r\nA: b"),
+            ("/x", "text/plain\0"),
+        ] {
+            let got = post(peer, path, content_type, 0, &mut &b""[..], 16, &mut |_| {
+                true
+            });
+            assert_eq!(got, Err("istek geçersiz".into()), "{path} {content_type}");
+        }
+    }
+
+    #[test]
+    fn a_dripped_answer_ends_at_the_limit_of_the_whole_send() {
+        use std::{io::Write, net::TcpListener, thread};
+
+        assert!(limit(0) > Duration::from_millis(ANSWER_MS as u64));
+        assert!(limit(4 << 30) > limit(0) + Duration::from_secs(3600));
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n");
+            for _ in 0..100 {
+                thread::sleep(Duration::from_millis(100));
+                if stream.write_all(b"a").is_err() {
+                    break;
+                }
+            }
+        });
+        let peer = Peer {
+            addr: Ipv4Addr::LOCALHOST,
+            port,
+            fingerprint: None,
+        };
+        let got = exchange(
+            peer,
+            "/",
+            "text/plain",
+            0,
+            &mut &b""[..],
+            1024,
+            Duration::from_millis(500),
+            &mut |_| true,
+        );
+        assert_eq!(got, Err(super::super::LATE.into()));
     }
 }

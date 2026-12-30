@@ -28,6 +28,8 @@ impl TempFile {
     /// The name is reserved with `create_new`, so only our own placeholder is replaced.
     /// The file handle must already be closed.
     pub fn publish(self, dir: &Path, stem: &str, ext: &str) -> io::Result<PathBuf> {
+        // A stem such as "CON" would name a device instead of a file.
+        let stem = crate::localsend::sanitise_file_name(stem);
         for n in 1..=MAX_COPIES {
             let name = if n == 1 {
                 format!("{stem}.{ext}")
@@ -62,6 +64,35 @@ impl Drop for TempFile {
     }
 }
 
+/// Opens a plain file for reading, never what a link put in its place points to. It is the
+/// open handle that is checked, so nothing can be swapped in between.
+pub(crate) fn open_file(path: &Path) -> io::Result<(File, fs::Metadata)> {
+    let not_a_file = || io::Error::from(ErrorKind::InvalidInput);
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT; shared to read and write, so it cannot be replaced.
+        options.custom_flags(0x0020_0000).share_mode(0x1 | 0x2);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(not_a_file());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // A reparse point that is no link, such as a deduplicated file, has its bytes behind it:
+        // open it the usual way while the first handle still holds its place.
+        if meta.file_attributes() & 0x400 != 0 {
+            return Ok((File::open(path)?, meta));
+        }
+    }
+    Ok((file, meta))
+}
+
 /// Removes control characters and invisible or direction-changing characters that can
 /// disguise text. Line breaks and tabs become spaces.
 pub(crate) fn clean_text(text: &str) -> String {
@@ -80,4 +111,33 @@ pub(crate) fn clean_text(text: &str) -> String {
                     | '\u{2060}'..='\u{2069}' | '\u{feff}')
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testdir::TestDir;
+
+    #[test]
+    fn a_device_name_is_not_published() {
+        let dir = TestDir::new();
+        let (temp, file) = TempFile::create(dir.path()).unwrap();
+        drop(file);
+        let path = temp.publish(dir.path(), "CON", "png").unwrap();
+        assert_eq!(path, dir.path().join("_CON.png"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_a_plain_file_is_opened_never_through_a_link() {
+        let dir = TestDir::new();
+        let file = dir.file("secret", b"s");
+        assert!(open_file(&file).is_ok());
+        assert!(open_file(dir.path()).is_err());
+        let link = dir.path().join("link");
+        // Making a link needs a right that not every account has.
+        if std::os::windows::fs::symlink_file(&file, &link).is_ok() {
+            assert!(open_file(&link).is_err());
+        }
+    }
 }
