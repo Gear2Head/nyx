@@ -548,20 +548,25 @@ fn utf16(text: &str) -> Vec<u8> {
         .collect()
 }
 
+/// The marks that keep a text out of the clipboard's history, the cloud and other programs' lists.
+fn unkept() -> [u32; 3] {
+    // SAFETY: the names are static strings.
+    unsafe {
+        [
+            RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")),
+            RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")),
+            RegisterClipboardFormatW(w!("CanUploadToCloudClipboard")),
+        ]
+    }
+}
+
 /// Puts `text` on the clipboard in place of `kept`, marked so that neither its history, the cloud nor
 /// another program keeps it. Gives `kept` back for [`give_back`]; `None`, with the clipboard as it
 /// was, when it could not be opened, is no longer the one numbered `before` or did not take it all.
 /// Fails when it did not even take `kept` again.
 pub fn lend(text: &str, kept: Kept, before: u32) -> Result<Option<Kept>, Lost> {
-    // SAFETY: the names are static strings.
-    let marks = unsafe {
-        [
-            RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")),
-            RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")),
-            RegisterClipboardFormatW(w!("CanUploadToCloudClipboard")),
-            loan(),
-        ]
-    };
+    let [monitors, history, cloud] = unkept();
+    let marks = [monitors, history, cloud, loan()];
     if marks.contains(&0) {
         return Ok(None);
     }
@@ -592,6 +597,23 @@ pub fn write_text(text: &str) -> Result<(), String> {
     // SAFETY: the clipboard is open.
     unsafe { EmptyClipboard() }.map_err(|e| e.to_string())?;
     put(CF_UNICODETEXT, &bytes).map_err(|e| e.to_string())
+}
+
+/// Puts `text` on the clipboard, marked so that no history keeps it; without the marks not at all.
+pub fn write_unkept(text: &str) -> Result<(), String> {
+    let marks = unkept();
+    if marks.contains(&0) {
+        return Err("Pano geçmişine girmeyecek biçimde yazılamıyor.".into());
+    }
+    let _open = Open::new(None).ok_or("Pano başka bir programda açık.")?;
+    // SAFETY: the clipboard is open.
+    unsafe { EmptyClipboard() }.map_err(|e| e.to_string())?;
+    let no = 0u32.to_ne_bytes();
+    // The marks first: the text never stands there without them.
+    for mark in marks {
+        put(mark, &no).map_err(|e| e.to_string())?;
+    }
+    put(CF_UNICODETEXT, &utf16(text)).map_err(|e| e.to_string())
 }
 
 #[derive(Debug, PartialEq)]

@@ -213,6 +213,12 @@ pub fn copy(text: &str) -> Result<(), String> {
     board::write_text(text).map_err(|e| format!("Panoya yazamadım: {e}"))
 }
 
+/// Puts `text` on the clipboard, as the user asked for it, but in no history: neither Nyx's own nor
+/// Windows' keeps it.
+pub fn copy_unkept(text: &str) -> Result<(), String> {
+    board::write_unkept(text).map_err(|e| format!("Panoya yazamadım: {e}"))
+}
+
 /// The text in a picture of `width` × `height` pixels with four bytes each. Blocks for as long as
 /// Windows reads, so it runs off the main thread.
 pub fn picture_text(rgba: &[u8], width: u32, height: u32) -> Result<String, String> {

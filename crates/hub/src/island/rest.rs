@@ -69,6 +69,9 @@ impl Rest {
         let started = playing && !self.playing;
         self.track = track;
         self.playing = playing && track;
+        if self.show == Some(IslandState::Notice) && !quiet {
+            return None;
+        }
         if !track {
             self.show = None;
             return None;
@@ -121,11 +124,16 @@ impl Rest {
     /// The volume or the brightness changed: its pill shows for a moment, over the music's
     /// moments. `quiet` as for [`Rest::media`]. Answers how long it stays.
     pub fn hud(&mut self, quiet: bool) -> Option<Duration> {
-        if quiet {
+        if quiet || self.show == Some(IslandState::Notice) {
             return None;
         }
         self.show = Some(IslandState::Hud);
         Some(HUD)
+    }
+
+    /// A notification shows, and nothing takes its moment: there may be a code to copy in it.
+    pub fn notice(&mut self) {
+        self.show = Some(IslandState::Notice);
     }
 
     /// A moment shows, maybe under the voice pill, so its timer must run on.
@@ -286,5 +294,20 @@ mod tests {
         rest.media(false, true, false, false);
         assert_eq!(rest.view(), Notch, "a closed session ends the bar at once");
         assert!(!rest.playing());
+    }
+
+    #[test]
+    fn a_notification_keeps_its_moment() {
+        let mut rest = Rest::default();
+        rest.notice();
+        assert_eq!(rest.hud(false), None);
+        assert_eq!(rest.media(true, true, true, false), None);
+        assert_eq!(rest.media(false, false, false, false), None);
+        assert_eq!(rest.view(), Notice);
+        rest.shown();
+        assert_eq!(rest.view(), Notch);
+        rest.notice();
+        assert_eq!(rest.media(true, true, false, true), None);
+        assert_eq!(rest.view(), Music, "a game in front ends it");
     }
 }

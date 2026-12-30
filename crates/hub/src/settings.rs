@@ -114,6 +114,10 @@ pub struct HubPrefs {
     /// The reminder of a break, and how often.
     #[serde(deserialize_with = "lenient_or_default")]
     pub breaks: crate::breaks::Breaks,
+    /// Whether Windows' notifications come to the island, and of which programs; off unless the
+    /// user chooses.
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub notices: crate::notices::Notices,
     /// Whether the user's sites are opened now and then to tell when one is down; off unless the
     /// user chooses.
     pub watch_sites: bool,
@@ -167,6 +171,7 @@ impl Default for HubPrefs {
             alerts: crate::watch::Alerts::default(),
             alerted: None,
             breaks: crate::breaks::Breaks::default(),
+            notices: crate::notices::Notices::default(),
             watch_sites: false,
             welcomed: true,
             sounds: true,

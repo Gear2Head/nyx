@@ -8,14 +8,14 @@ use nyx_lang::Language;
 use nyx_light::{
     app::{self, App},
     ui::{
-        AppWindow, Check, CheckRow, Exam, Hub, Identity, Kubra, LogRow, Requests, RoutineRow,
-        SiteRow, ToolRow, VoiceRow, Welcome,
+        AppWindow, Check, CheckRow, Exam, Hub, Identity, Kubra, LogRow, NoticeRow, Requests,
+        RoutineRow, SiteRow, ToolRow, VoiceRow, Welcome,
     },
 };
 use slint::{CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, Timer, VecModel};
 
 use crate::{
-    breaks, check, cloud, commands_log, dictation, home, island, language, ledger, mcp,
+    breaks, check, cloud, commands_log, dictation, home, island, language, ledger, mcp, notices,
     settings::{self, Look, Skin, Source},
     site, speech, spotify,
     tray::{Checks, Command},
@@ -258,6 +258,9 @@ fn bind(window: &AppWindow) {
         show_breaks(&hub);
         hub.set_breaks_note(result.err().unwrap_or_default().into());
     });
+    hub.on_set_notices(notices::set_on);
+    hub.on_pick_notices(|id, picked| notices::pick(&id, picked));
+    hub.on_open_notice_settings(notices::open_settings);
     hub.on_set_command_log(voice::set_command_log);
     hub.on_clear_command_log(|| {
         voice::clear_command_log();
@@ -792,9 +795,31 @@ fn show_breaks(hub: &Hub) {
     hub.set_breaks_every(breaks.choice() as i32);
 }
 
+fn show_notices(hub: &Hub) {
+    let rows: Vec<NoticeRow> = notices::programs()
+        .into_iter()
+        .map(|(id, name, on)| NoticeRow {
+            id: id.into(),
+            name: name.into(),
+            on,
+        })
+        .collect();
+    hub.set_notices(notices::on());
+    hub.set_notice_rows(ModelRc::new(VecModel::from(rows)));
+    hub.set_notices_note(notices::note().into());
+}
+
+/// The switch of Windows' notifications, its programs or what to know of it changed.
+pub fn notices_changed() {
+    if let Some(window) = window() {
+        show_notices(&window.global::<Hub>());
+    }
+}
+
 fn show_voice(hub: &Hub) {
     show_alerts(hub);
     show_breaks(hub);
+    show_notices(hub);
     let (calendar, calendar_note) = crate::agenda::calendar();
     hub.set_calendar(calendar.into());
     hub.set_calendar_note(calendar_note.into());

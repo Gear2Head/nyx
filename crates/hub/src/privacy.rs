@@ -3,13 +3,15 @@
 //! nothing is kept here. A test compares [`OUT`] with the addresses in the code, so a new one needs
 //! a row.
 //!
-//! What stays here has no row: hearing, speaking, translating, summing up, the screen's text and
+//! What stays here has no row, but for the notifications of other programs, which are read here: hearing, speaking, translating, summing up, the screen's text and
 //! tasks, the calendar file, the light and the links to programs on this computer.
 
 use nyx_light::ui::{AppWindow, OutRow, Privacy};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
-use crate::{chat, cloud, island, mcp, rain, saves, shell, sitewatch, voice, watch, weather};
+use crate::{
+    chat, cloud, island, mcp, notices, rain, saves, shell, sitewatch, voice, watch, weather,
+};
 
 /// Whether something goes out now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +134,15 @@ const OUT: &[Out] = &[
         hosts: &[],
         switch: ASSISTANT,
         now: sites_now,
+    },
+    Out {
+        name: "Windows bildirimleri",
+        what: "Hiçbir şey gitmez. Seçtiğin programların bildirimi okunur, adada görünürken bellekte durur; diske, kayda, hafızaya veya bir modele yazılmaz. Kod yalnız sen basınca panoya gider, pano geçmişine girmez.",
+        to: "Bu bilgisayarda kalır",
+        when: "Açıkken ve Windows izin verdiyse; bildirimler iki saniyede bir okunur.",
+        hosts: &[],
+        switch: Switch::Page(shell::SETTINGS_PAGE, "Ayarlar"),
+        now: notices_now,
     },
     Out {
         name: "Döviz kuru",
@@ -337,6 +348,10 @@ fn sites_now() -> (State, String) {
         true if !watch::alerts().on => (State::Off, "Uyarılar kapalı.".into()),
         now => on(now),
     }
+}
+
+fn notices_now() -> (State, String) {
+    (on(notices::on()).0, notices::note())
 }
 
 fn song_now() -> (State, String) {

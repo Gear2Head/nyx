@@ -27,8 +27,8 @@ use super::{
     girl::Sprite,
     mate::{self, Move},
     spring::{
-        ACTIVITY, COMPACT, GREETING, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL,
-        PANEL_TALL, PEEK, SHEET, SHEET_TALL, Shape, VOICE,
+        ACTIVITY, COMPACT, GREETING, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, NOTICE,
+        PANEL, PANEL_TALL, PEEK, SHEET, SHEET_TALL, Shape, VOICE,
     },
 };
 
@@ -781,6 +781,38 @@ fn island_shots() {
         i.set_hud_level(level);
         i.set_hud_muted(muted);
         rig.both(name, hw, hh);
+    }
+    // A notification of a picked program, without a code, with one, and with it copied or not.
+    rig.shape(NOTICE, 10);
+    let (nw, nh) = outline(NOTICE);
+    for (name, text, code) in [
+        (
+            "notice",
+            "Akşam yemeği için yer ayırttım, sekizde orada olalım.",
+            0,
+        ),
+        (
+            "notice-code",
+            "Doğrulama kodunuz: 482913. Kimseyle paylaşmayın.",
+            1,
+        ),
+        (
+            "notice-copied",
+            "Doğrulama kodunuz: 482913. Kimseyle paylaşmayın.",
+            2,
+        ),
+        (
+            "notice-failed",
+            "Doğrulama kodunuz: 482913. Kimseyle paylaşmayın.",
+            3,
+        ),
+    ] {
+        let i = rig.island();
+        i.set_notice_program("Telefon Bağlantısı".into());
+        i.set_notice_title("Uzun adlı bir gönderen, şirketi ve şubesi".into());
+        i.set_notice_text(text.into());
+        i.set_notice_code(code);
+        rig.both(name, nw, nh);
     }
     rig.shape(PANEL, 3);
 

@@ -1049,6 +1049,24 @@ export component SettingsPage inherits Page {
     }
     Note { text: @tr("Bu kadar süre ara vermezsen adada sessizce yazar; 5 dakika dokunmazsan süre baştan başlar. Oyunda, tam ekranda, sınavda ve dinlerken bekler. \"molayı ertele\" dersen 10 dakika sonraya kalır."); }
     if Hub.breaks-note != "": Body { text: Hub.breaks-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    HorizontalLayout {
+        padding-top: 12px;
+        spacing: 12px;
+        Toggle { text: @tr("Windows bildirimlerini adada göster"); checked: Hub.notices; toggled(on) => { Hub.set-notices(on); } }
+        if Hub.notices: Btn { text: @tr("Windows iznini aç"); clicked => { Hub.open-notice-settings(); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: @tr("Yalnız seçtiğin programların yeni bildirimleri adada kısa süre görünür; Windows önce senden izin ister. Yazıları hiçbir yere kaydedilmez ve gönderilmez. Tek kullanımlık kod varsa \"Kodu kopyala\" çıkar; sen basmadan kopyalanmaz, pano geçmişine girmez. Oyunda, tam ekranda, sessiz saatlerde ve Nyx konuşurken gösterilmez."); }
+    if Hub.notices-note != "": Body { text: Hub.notices-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    if Hub.notices && Hub.notice-rows.length > 0: VerticalLayout {
+        spacing: 4px;
+        accessible-role: list;
+        accessible-label: @tr("Bildirimi gösterilecek programlar");
+        for row in Hub.notice-rows: HorizontalLayout {
+            Toggle { text: row.name; checked: row.on; toggled(on) => { Hub.pick-notices(row.id, on); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
     Title { text: @tr("Oyun kayıtları"); Spot { id: 38; width: parent.width; height: parent.height; } }
     Note { text: @tr("\"oyun kayıtlarımı yedekle\" deyince kayıtları senin kurduğun Ludusavi yedekler; Nyx onu indirmez, kurmaz. Geri yükleme yalnızca Ludusavi'nin kendi penceresinden yapılır."); }
     HorizontalLayout {
