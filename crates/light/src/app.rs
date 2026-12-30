@@ -1015,6 +1015,11 @@ impl App {
     }
 
     pub fn grab(&self) {
+        // One capture at a time; another click meanwhile starts no thread.
+        let calibration = &self.draft.borrow().calibration;
+        if calibration.as_ref().is_some_and(|c| c.grabbing) {
+            return;
+        }
         let Some(grabber) = self.with_game(Game::grabber) else {
             return;
         };
