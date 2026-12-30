@@ -8,7 +8,7 @@
 use std::{
     fs,
     io::{self, BufRead, BufReader, Write},
-    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
     path::Path,
     sync::{
         Arc,
@@ -97,7 +97,7 @@ fn read(reader: &mut BufReader<TcpStream>, limit: u64, wait: Duration) -> io::Re
     serde_json::from_slice(&line).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
-fn write(stream: &mut TcpStream, value: &Value) -> io::Result<()> {
+fn write(stream: &mut impl Write, value: &Value) -> io::Result<()> {
     stream.write_all(format!("{value}\n").as_bytes())
 }
 
@@ -171,7 +171,9 @@ pub fn serve(
                 let (token, handle, done) = (token.clone(), handle.clone(), callers.clone());
                 let spawned = thread::Builder::new().spawn(move || {
                     // A caller that fails any step is dropped without a word.
-                    let _ = answer(stream, port, &token, &*handle);
+                    let _ = answer(&stream, port, &token, &*handle);
+                    // A program started meanwhile may have inherited the socket, which would stay open.
+                    let _ = stream.shutdown(Shutdown::Both);
                     done.fetch_sub(1, Ordering::SeqCst);
                 });
                 if spawned.is_err() {
@@ -188,7 +190,7 @@ pub fn stop(dir: &Path) {
 }
 
 fn answer(
-    mut stream: TcpStream,
+    mut stream: &TcpStream,
     port: u16,
     token: &str,
     handle: &(impl Fn(Value, &Caller) -> Option<Value> + ?Sized),
