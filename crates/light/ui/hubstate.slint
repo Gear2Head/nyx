@@ -71,7 +71,7 @@ export global Hub {
     // The keys held to dictate: those to choose from, the place of the chosen ones and their name.
     in property <[string]> dictation-keys;
     in property <int> dictation-key;
-    in property <string> dictation-hotkey: "Ctrl+Win";
+    in property <string> dictation-hotkey;
     in property <string> keys-note;
     // Answers whether the shortcut was taken; an empty one is the usual again.
     callback set-talk-key(string) -> bool;
