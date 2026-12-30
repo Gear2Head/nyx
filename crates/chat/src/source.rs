@@ -260,7 +260,7 @@ fn named(host: &str) -> bool {
     host.len() <= 253
         && host.split('.').all(label)
         && last.starts_with(|c: char| c.is_ascii_alphabetic())
-        && !["localhost", "local", "internal"].contains(&last)
+        && !["localhost", "local", "localdomain", "lan", "internal"].contains(&last)
 }
 
 /// Why a service answered with `status`; what it wrote itself is not shown, as it may repeat the key.
@@ -327,6 +327,9 @@ mod tests {
             "https://localhost/v1",
             "https://router/v1",
             "https://nas.local/v1",
+            "https://nas.lan/v1",
+            "https://nas.localdomain/v1",
+            "https://api.internal/v1",
             "https://user:pw@example.com/v1",
             "https://example.com:8443/v1",
             "https://example.com/v1?key=x",

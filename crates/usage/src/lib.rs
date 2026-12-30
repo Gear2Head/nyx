@@ -4,7 +4,12 @@
 pub mod care;
 pub mod date;
 
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::{self, Read},
+    path::Path,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -92,6 +97,8 @@ pub struct Totals {
 
 /// Words a minute that most people type; dictated ones are held against it.
 pub const TYPED: u64 = 45;
+/// The largest stats file read; a year of days is well under 1 MiB.
+const MAX_FILE: u64 = 16 << 20;
 
 impl Totals {
     /// Dictated words a minute.
@@ -134,10 +141,8 @@ pub struct Level {
 
 /// Level `n` begins at `50 * n * (n - 1)` experience.
 pub fn level(xp: u64) -> Level {
-    let mut level = 1u64;
-    while 50 * (level + 1) * level <= xp {
-        level += 1;
-    }
+    // The largest n with n * (n - 1) <= xp / 50.
+    let level = (4 * (xp / 50) + 1).isqrt().div_ceil(2);
     Level {
         level: level as u32,
         into: xp - 50 * level * (level - 1),
@@ -280,7 +285,7 @@ impl Stats {
             talks += u64::from(d.talks);
             minutes += u64::from(d.minutes);
         }
-        commands * 5 + talks * 8 + minutes / 10 + self.care.xp
+        (commands * 5 + talks * 8 + minutes / 10).saturating_add(self.care.xp)
     }
 
     /// The days in a row with a command or a talk: the run that reaches `today` (a day not used
@@ -328,10 +333,14 @@ impl Stats {
     /// The counts kept at `path`; a fresh start when there are none. A file that cannot be read
     /// is an error, so it is not written over with nothing.
     pub fn load(path: &Path) -> io::Result<Stats> {
-        let text = match fs::read_to_string(path) {
+        let mut text = String::new();
+        match File::open(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Stats::default()),
-            text => text?,
+            file => file?.take(MAX_FILE + 1).read_to_string(&mut text)?,
         };
+        if text.len() as u64 > MAX_FILE {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
         serde_json::from_str(&text).map_err(io::Error::other)
     }
 

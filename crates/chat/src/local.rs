@@ -154,7 +154,8 @@ pub fn request(
 ) -> Result<u16, String> {
     const GONE: &str = "Sunucuya ulaşılamadı; çalıştığından emin ol.";
     let clean = |text: &str| text.bytes().all(|b| b.is_ascii_graphic());
-    if !clean(path) || !key.is_none_or(clean) {
+    let word = !method.is_empty() && method.bytes().all(|b| b.is_ascii_uppercase());
+    if !word || !clean(path) || !key.is_none_or(clean) {
         return Err("Adres ya da anahtar geçersiz.".into());
     }
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
@@ -299,6 +300,17 @@ mod tests {
     #[test]
     fn nothing_that_would_forge_a_header_is_sent() {
         assert!(ask(9, Some("a\r\nX: y")).0.is_err());
+        let forged = request(
+            "GET / HTTP/1.1\r\nX:",
+            9,
+            "/",
+            None,
+            b"",
+            LIMITS,
+            &|| false,
+            &mut |_, _| true,
+        );
+        assert!(forged.unwrap_err().contains("geçersiz"));
         let gone = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = gone.local_addr().unwrap().port();
         drop(gone);

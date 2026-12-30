@@ -120,6 +120,36 @@ const PLAIN_NAMES: &[&str] = &[
 /// The least a password in a line or a link has.
 const LEAST_VALUE: usize = 6;
 const LEAST_PASSWORD: usize = 4;
+/// The least a value of only letters or only digits has.
+const LEAST_WORD: usize = 8;
+/// Words after a secret's name that name a kind of value or say something about it.
+const PLAIN_VALUES: &[&str] = &[
+    "authentication",
+    "disabled",
+    "encrypted",
+    "expected",
+    "generated",
+    "incorrect",
+    "optional",
+    "password",
+    "passwords",
+    "protected",
+    "readonly",
+    "redacted",
+    "required",
+    "undefined",
+    "belirtilmedi",
+    "geçersiz",
+    "gerekli",
+    "zorunlu",
+    "boolean",
+    "integer",
+    "invalid",
+    "missing",
+    "nullable",
+    "expired",
+    "enabled",
+];
 
 /// Whether `text` holds a key or a token of a known service, a signed token, a private key, a
 /// secret of a settings file or a link with a password.
@@ -149,6 +179,31 @@ fn escaped(before: &[u8]) -> bool {
         || matches!(before, [.., b'%', a, b] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit())
 }
 
+/// A variable or a blank of a template: "$NAME", "${..}", "$(..)", "%NAME%", "<..>", "{{..}}".
+fn blank(value: &str) -> bool {
+    let name = |text: &str, more: &str| {
+        text.starts_with(|c: char| c.is_alphabetic() || c == '_')
+            && text
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || more.contains(c))
+    };
+    ["${", "$(", "%(", "***"]
+        .iter()
+        .any(|start| value.starts_with(start))
+        // "$env:KEY" and "$HOME/key", but not the "$2b$12$..." of a password's hash.
+        || value.strip_prefix('$').is_some_and(|rest| name(rest, ":.[]'-/\\"))
+        || value
+            .strip_prefix('%')
+            .and_then(|rest| rest.strip_suffix('%'))
+            .is_some_and(|rest| name(rest, ""))
+        // Also one that a space cut before it closed.
+        || [('<', '>'), ('[', ']'), ('{', '}')].iter().any(|&(open, close)| {
+            value
+                .strip_prefix(open)
+                .is_some_and(|rest| !rest.contains(close) || rest.ends_with(close))
+        })
+}
+
 /// What stands for a secret in an example or is filled in later.
 fn stands_in(value: &str) -> bool {
     const WHOLE: &[&str] = &[
@@ -166,39 +221,73 @@ fn stands_in(value: &str) -> bool {
         "şifre",
         "sifre",
     ];
-    const PARTS: &[&str] = &[
+    // One of these as a word of its own: "todo-key", but no key with those letters inside.
+    const WORDS: &[&str] = &[
         "your",
         "example",
         "changeme",
-        "change_me",
-        "change-me",
+        "changethis",
         "placeholder",
         "dummy",
-        "xxxx",
         "örnek",
         "ornek",
         "todo",
+        "replace",
+        "buraya",
+        "anahtar",
+        "anahtarım",
+        "anahtarın",
+        "anahtarınız",
+        "insert",
+    ];
+    const PARTS: &[&str] = &[
+        "change_me",
+        "change-me",
+        "xxxx",
         "...",
         "…",
         "change-this",
         "change_this",
-        "changethis",
-        "replace",
-        "buraya",
-        "anahtar",
-        "insert",
         "api-key",
         "api_key",
         "apikey",
         "-here",
         "_here",
+        "yourpass",
+        "yourtoken",
+        "yoursecret",
+        "yourkey",
     ];
     let lower = value.to_lowercase();
     let mut chars = value.chars();
     let first = chars.next();
-    first.is_none_or(|first| "$<{[%*".contains(first) || chars.all(|c| c == first))
+    first.is_none_or(|first| chars.all(|c| c == first))
+        || blank(value)
         || WHOLE.contains(&&*lower)
+        || lower
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| WORDS.contains(&word))
         || PARTS.iter().any(|part| lower.contains(part))
+}
+
+/// Whether a value of only letters or only digits can be a password. "authToken" and
+/// "SecretString" in code name a variable or a type.
+fn wordlike(value: &str, quoted: bool) -> bool {
+    let mut pairs = value.chars().zip(value.chars().skip(1));
+    let camel = pairs.any(|(a, b)| a.is_lowercase() && b.is_uppercase());
+    value.chars().count() >= LEAST_WORD
+        && !PLAIN_VALUES.contains(&&*value.to_lowercase())
+        && (value.chars().all(|c| c.is_ascii_digit())
+            || value.chars().all(char::is_alphabetic)
+                && !(camel && (!quoted || secret_name(value))))
+}
+
+/// Whether nothing but punctuation or a comment follows on the line: a sentence goes on.
+fn ends_line(rest: &str) -> bool {
+    let rest = rest.trim_start_matches([' ', '\t', ';', ',']);
+    rest.is_empty()
+        || rest.starts_with(['\n', '\r', '}', ']', '"', '\'', '`', '#'])
+        || rest.starts_with("//")
 }
 
 /// The words of a name in capitals: "db_password", "api-key" and "apiKey" have two.
@@ -282,16 +371,28 @@ fn named(text: &str, at: usize) -> bool {
             || bare.ends_with([')', ']'])
             || CODE.iter().any(|start| value.starts_with(start))
             || (!settings && (bare.contains(|c| "<>()[]{}|.".contains(c)) || kind(bare))));
-    // Also a colour.
-    let path = ["/", "./", "~/", "#"]
+    let colour = bare.strip_prefix('#').is_some_and(|hex| {
+        [3, 4, 6, 8].contains(&hex.len()) && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    });
+    let path = ["/", "./", "~/"]
         .iter()
         .any(|start| value.starts_with(start))
         || value.get(1..3) == Some(":\\");
     // Told to a reader, as in the texts of a page.
     let words = colon && quoted.is_some() && value.contains(char::is_whitespace);
+    // "pass" alone is too common a word for a value without digits and letters.
+    let word = || {
+        secret_name(name)
+            && wordlike(bare, quoted.is_some())
+            && (quoted.is_some() || ends_line(&after.trim_start_matches(' ')[bare.len()..]))
+    };
     let strong = settings
-        || (value.contains(|c: char| c.is_ascii_digit()) && value.contains(char::is_alphabetic));
-    value.chars().count() >= LEAST_VALUE && strong && !(code || path || words) && !stands_in(value)
+        || (value.contains(|c: char| c.is_ascii_digit()) && value.contains(char::is_alphabetic))
+        || word();
+    value.chars().count() >= LEAST_VALUE
+        && strong
+        && !(code || colour || path || words)
+        && !stands_in(bare)
 }
 
 /// The value of an "Authorization" header: the way it signs in, then the key.
@@ -301,10 +402,11 @@ fn authorized(value: &str) -> bool {
         return false;
     };
     let end = |c: char| c.is_whitespace() || "\"'`".contains(c);
-    let key = key.split(end).next().unwrap_or_default();
+    let (key, rest) = key.split_at(key.find(end).unwrap_or(key.len()));
     ["bearer", "basic", "token"].contains(&&*way.to_ascii_lowercase())
         && key.chars().count() >= LEAST_VALUE
-        && key.contains(|c: char| c.is_ascii_digit())
+        && (key.contains(|c: char| c.is_ascii_digit())
+            || wordlike(key.trim_end_matches([';', ',']), false) && ends_line(rest))
         && !stands_in(key)
 }
 
@@ -534,6 +636,56 @@ mod tests {
                 "https://hooks.slack.com/services/T00000000/B00000000/{}",
                 "X".repeat(24)
             ),
+        ] {
+            assert!(!holds_key(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn passwords_of_one_kind_of_character_or_with_marks_are_found() {
+        for text in [
+            "password: correcthorsebatterystaple",
+            "Wifi şifresi: correcthorse",
+            "parola: 12345678",
+            "{\"password\": \"correcthorse\"}",
+            "password: correcthorse # ev",
+            "Authorization: Bearer correcthorsebatterystaple",
+            "curl -H 'Authorization: Basic correcthorse' x",
+            "DB_PASSWORD=$2b$12$abcdefghijklmnopqrstuv",
+            "DB_PASSWORD=#benimsifrem",
+            "password: #Gizli123",
+            "API_KEY=abyourcd1234",
+            "API_KEY=qtodox99887766",
+            "DB_PASSWORD=<9aB>sonrasi1",
+        ] {
+            assert!(holds_key(text), "{text}");
+        }
+        for text in [
+            "password: required",
+            "password: optional,",
+            "token: SecretString",
+            "{ password: newPassword }",
+            "secret: clientSecret,",
+            "\"password\": \"currentPassword\"",
+            "token=accessToken",
+            "password: minimum eight characters",
+            "Şifre: unutulmuş olabilir, sıfırla",
+            "token: expected",
+            "boarding pass: tomorrow",
+            "Authorization: Basic authentication is used",
+            "Authorization: token required",
+            "password: 1234567",
+            "API_KEY=$env:API_KEY",
+            "API_KEY=$HOME/anahtar1",
+            "API_KEY=%API_KEY%",
+            "API_KEY={{API_KEY}}",
+            "API_KEY=<paste here>",
+            "API_KEY=[REDACTED]",
+            "API_KEY=$(cat /run/x)",
+            "password={password}",
+            "API_KEY=todo-later-1",
+            "TOKEN=example_token_1",
+            "--token-color: #a1b2c3d4;",
         ] {
             assert!(!holds_key(text), "{text}");
         }

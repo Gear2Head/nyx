@@ -656,7 +656,7 @@ fn ask(job: &Job, on_text: &mut dyn FnMut(&str) -> bool) -> Result<End, String> 
     if status != 200 {
         return Err(source::refusal(status));
     }
-    end.unwrap_or_else(|| events.closed())
+    end.unwrap_or_else(|| events.closed(on_text))
 }
 
 /// Posts `body` for a streamed answer. Only what comes with a 200 goes to `read`; the status is told.
