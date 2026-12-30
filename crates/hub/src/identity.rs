@@ -74,6 +74,10 @@ const INTRUDER: &str = "Yetkisiz erişim. Adını ve gizli kodu yaz.";
 const WAITING: &str = "Önce kodu yaz.";
 const GUEST_ONLY: &str = "Misafir modunda yalnız ışık, müzik, ses, saat ve hava durumu var.";
 const NEEDS_CODE: &str = "Önce gizli kodu gir.";
+const NOT_WRITTEN: &str = "Seni tanıyamadım, bu cümle yazılmadı; yeniden söyle.";
+/// Said while the profile cannot be read; the settings page says [`UNREADABLE`].
+const BROKEN: &str = "Kimlik ayarı okunamadı; yalnız basit komutlar açık. Nyx'i yeniden aç, olmazsa \
+     Ayarlar'da \"Her şeyi sıfırla\" de.";
 /// How long a typed code opens the recordings and the settings of this feature.
 const TYPED_FOR: Duration = Duration::from_secs(5 * 60);
 /// How long an unanswered question stands before the next sentence is judged anew.
@@ -94,7 +98,8 @@ const TAKES: usize = 3;
 const ENROLL_FOR: Duration = Duration::from_secs(90);
 /// How old the camera's look may be when its sentence comes.
 const FACE_FRESH: Duration = Duration::from_secs(20);
-const UNREADABLE: &str = "Kimlik ayarı okunamadı; yalnız \"Her şeyi sıfırla\" çalışır.";
+const UNREADABLE: &str = "Kimlik ayarı okunamadı; sesle yalnız basit komutlar açık. Nyx'i yeniden \
+     aç, olmazsa \"Her şeyi sıfırla\".";
 
 type Shared<T> = Arc<Mutex<Option<T>>>;
 
@@ -151,7 +156,7 @@ struct State {
     filming: Option<thread::JoinHandle<()>>,
     /// Everything is being deleted: nothing opens, records or saves until that ends.
     resetting: bool,
-    /// The saved profile cannot be read: nothing opens until a reset.
+    /// The saved profile cannot be read: a voice gets the harmless alone until a reset.
     unreadable: bool,
     /// Until when the typed code opens the guarded actions.
     typed: Option<Instant>,
@@ -232,10 +237,12 @@ pub(crate) fn start() {
     let Some(dir) = folder() else { return };
     let vault = Arc::new(Vault::new(dir.join("identity"), Dpapi));
     let profile = vault.profile();
+    let penalty = vault.penalty(unix_ms());
     with(|s| {
+        s.session = Session::after(penalty, clock());
         match profile {
             Ok(profile) => s.profile = profile,
-            // Unreadable is off: the owner is never locked out by a broken file.
+            // Not off, or breaking the file would open everything; a reset needs no code then.
             Err(e) => {
                 s.unreadable = true;
                 s.status = format!("{UNREADABLE} ({e})");
@@ -354,6 +361,18 @@ pub(crate) fn woke(nyx: bool) {
     }
 }
 
+/// A listen without the wake word began: the camera looks again, as its first look is used up.
+pub(crate) fn listens() {
+    let look_for = with(|s| {
+        let judged = s.profile.active() && s.takes.is_none() && s.face.is_none();
+        judged.then(|| Some((s.profile.face.clone()?, s.faces.clone())))?
+    });
+    if let Some((enrolled, faces)) = look_for {
+        let receive = look(enrolled, faces);
+        with(|s| s.face = Some((Instant::now(), receive)));
+    }
+}
+
 /// The audio of what comes next from the engine.
 pub(crate) fn audio(samples: Vec<i16>) {
     with(|s| s.audio = samples);
@@ -372,6 +391,7 @@ fn verdict() -> Verdict {
         let embedding = lock(&speaker).as_mut()?.embed(&audio)?;
         Some(cosine(&embedding, &enrolled))
     });
+    let known = with(|s| s.profile.face.is_some());
     let face = face
         .filter(|(at, _)| at.elapsed() < FACE_FRESH)
         .and_then(|(_, r)| r.recv_timeout(FACE_WAIT).ok().flatten());
@@ -379,6 +399,7 @@ fn verdict() -> Verdict {
         voice,
         long: audio.len() >= ENOUGH_SAMPLES,
         face,
+        enrolled: known,
     })
 }
 
@@ -395,7 +416,8 @@ pub(crate) fn admits(text: &str, answer: bool) -> bool {
         return false;
     }
     with(|s| s.woke = false);
-    if !active() {
+    let unreadable = with(|s| s.unreadable);
+    if !unreadable && !active() {
         return true;
     }
     // Stopping is always heard, whoever says it: only the stop word itself runs, and nobody is
@@ -407,6 +429,20 @@ pub(crate) fn admits(text: &str, answer: bool) -> bool {
         voice::stop_said(if cancel { "iptal" } else { "dur" });
         return false;
     }
+    if unreadable {
+        if answer && voice::overheard(text) {
+            return false;
+        }
+        if answer && voice::only_answers(text, harmless) {
+            return true;
+        }
+        if voice::takes_dictation() || !run_harmless(text) {
+            deny(text, Why::Voice, || {
+                voice::show(NyxState::Error, BROKEN, true);
+            });
+        }
+        return false;
+    }
     let verdict = verdict();
     // The listen after a step is open to the room: what a TV says there was not said to Nyx, so
     // nobody is asked for a code, let alone recorded.
@@ -414,7 +450,8 @@ pub(crate) fn admits(text: &str, answer: bool) -> bool {
         return false;
     }
     // An answer means nothing without its question, and a voice unlike the owner's opens no more.
-    let held = || Held::new(text).filter(|_| verdict == Verdict::Unsure && !answer);
+    let near = matches!(verdict, Verdict::Unsure | Verdict::Unseen);
+    let held = || Held::new(text).filter(|_| near && !answer);
     match judge(verdict) {
         Admit::Owner { greet } => {
             let_go();
@@ -424,9 +461,15 @@ pub(crate) fn admits(text: &str, answer: bool) -> bool {
             return true;
         }
         Admit::Grace => {
-            // A dictation runs nothing, and a harmless question's answer needs no code.
-            if voice::takes_dictation() || answer && voice::only_answers(text, harmless) {
+            // A harmless question's answer needs no code.
+            if answer && voice::only_answers(text, harmless) {
                 return true;
+            }
+            // Only the owner writes; a dictated sentence is no command either.
+            if voice::takes_dictation() {
+                let line = || voice::show(NyxState::Error, NOT_WRITTEN, true);
+                deny(text, Why::Voice, line);
+                return false;
             }
             if !run_harmless(text) {
                 with(|s| s.session.challenge());
@@ -434,7 +477,7 @@ pub(crate) fn admits(text: &str, answer: bool) -> bool {
             }
         }
         Admit::Guest => {
-            if !run_harmless(text) {
+            if voice::takes_dictation() || !run_harmless(text) {
                 let only = || voice::show(NyxState::Error, GUEST_ONLY, true);
                 deny(text, Why::Guest, only);
             }
@@ -657,11 +700,17 @@ fn film(vault: &Vault<Dpapi>, id: u64, stop: &AtomicBool) -> Result<(), String> 
     }
 }
 
+/// The height of a `width` by `height` picture made 640 wide.
+fn shrunk(width: u32, height: u32) -> u32 {
+    let height = u64::from(height) * 640 / u64::from(width.max(1));
+    u32::try_from(height).unwrap_or(u32::MAX).max(1)
+}
+
 fn jpeg(picture: &RgbImage) -> Result<Vec<u8>, String> {
     let (width, height) = picture.dimensions();
     let small;
     let picture = if width > 640 {
-        small = imageops::thumbnail(picture, 640, height * 640 / width);
+        small = imageops::thumbnail(picture, 640, shrunk(width, height));
         &small
     } else {
         picture
@@ -707,7 +756,9 @@ fn enter(code: &str) -> Option<String> {
         ));
     }
     let right = with(|s| s.profile.code.clone()).is_some_and(|hash| hash.matches(code));
-    match with(|s| s.session.code(right, clock())) {
+    let result = with(|s| s.session.code(right, clock()));
+    keep_penalty();
+    match result {
         CodeResult::Opened { .. } => {
             stop_recording();
             FORGET.with(Timer::stop);
@@ -716,6 +767,16 @@ fn enter(code: &str) -> Option<String> {
         }
         CodeResult::Wrong => Some("Kod yanlış.".into()),
         CodeResult::Wait(wait) => Some(format!("Kod yanlış; {} sn bekle.", wait.div_ceil(1000))),
+    }
+}
+
+/// Writes down what the wrong codes brought, so that a restart gives no new tries.
+fn keep_penalty() {
+    let (penalty, vault) = with(|s| (s.session.penalty(clock()), s.vault.clone()));
+    if let Some(vault) = vault.filter(|_| with(|s| !s.resetting))
+        && let Err(e) = vault.save_penalty(penalty, unix_ms())
+    {
+        with(|s| s.status = format!("Kod denemeleri kaydedilemedi: {e}"));
     }
 }
 
@@ -1048,19 +1109,23 @@ fn save(profile: Profile) -> Result<(), String> {
         .map_err(|e| format!("Kaydedilemedi: {e}"))?;
     with(|s| {
         s.profile = profile;
-        // A choice changed: nobody is owner or asked from before.
-        s.session = Session::default();
+        // A choice changed: nobody is owner or asked from before. A wait for wrong codes stays.
+        s.session = Session::after(s.session.penalty(clock()), clock());
     });
     arm();
     Ok(())
 }
 
-/// Always allowed, so a forgotten code never locks the owner out. It takes every recording too.
+/// Needs the code, but not when the profile that holds it is broken. It takes every recording too.
 /// The deleting runs on a thread, as a stuck camera must not freeze the windows.
 fn reset() {
-    if with(|s| std::mem::replace(&mut s.resetting, true)) {
+    if with(|s| s.resetting) {
         return;
     }
+    if !with(|s| s.unreadable) && !unlocked() {
+        return say(NEEDS_CODE);
+    }
+    with(|s| s.resetting = true);
     stop_recording();
     end_enrollment();
     close();
@@ -1298,6 +1363,74 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_reset_needs_the_code_unless_the_profile_is_broken() {
+        let locked = || {
+            with(|s| {
+                s.profile.code = CodeHash::new("1234-abcd").ok();
+                s.typed = None;
+            });
+        };
+        locked();
+        reset();
+        assert!(with(|s| !s.resetting && s.status == NEEDS_CODE));
+        with(|s| s.typed = Some(Instant::now() + TYPED_FOR));
+        reset();
+        assert!(with(|s| s.resetting));
+        reset_done(Err("dolu".into()));
+        locked();
+        with(|s| s.unreadable = true);
+        reset();
+        assert!(with(|s| s.resetting));
+        reset_done(Ok(()));
+        assert!(with(|s| !s.unreadable));
+    }
+
+    #[test]
+    fn a_broken_profile_leaves_a_voice_the_harmless_alone() {
+        voice::tests::reset();
+        with(|s| s.unreadable = true);
+        gate::ran();
+        assert!(!admits("wifi'yi kapat", false));
+        assert_eq!(gate::ran(), []);
+        assert!(voice::tests::shown().contains(&BROKEN.to_owned()));
+        assert!(!admits("ışıkları aç", false));
+        assert_eq!(gate::ran(), [Action::Power(true)]);
+        // Stopping still works for anyone, and nobody is asked for a code nobody can check.
+        voice::tests::shown();
+        assert!(!admits("dur", false));
+        assert!(!voice::tests::shown().contains(&BROKEN.to_owned()));
+        assert!(!suspects());
+        with(|s| s.unreadable = false);
+    }
+
+    #[test]
+    fn a_changed_setting_keeps_the_wait_for_wrong_codes() {
+        let dir = std::env::temp_dir().join(format!("nyx-hub-identity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        with(|s| {
+            s.vault = Some(Arc::new(Vault::new(dir.clone(), Dpapi)));
+            s.profile.code = CodeHash::new("1234-abcd").ok();
+        });
+        for _ in 0..3 {
+            assert!(enter("yanlış").is_some());
+        }
+        save(with(|s| s.profile.clone())).unwrap();
+        assert!(enter("1234-abcd").unwrap().contains("bekle"));
+        // And so does a restart.
+        let kept = vault().unwrap().penalty(unix_ms());
+        assert!(kept.wrong == 3 && kept.left > 0, "{kept:?}");
+        with(|s| *s = State::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_large_picture_is_shrunk_without_overflow() {
+        assert_eq!(shrunk(1280, 720), 360);
+        assert_eq!(shrunk(641, 10_000_000), 9_984_399);
+        assert_eq!(shrunk(5_000, 1), 1);
+    }
+
+    #[test]
     fn a_reset_locks_until_it_ends_and_a_failed_one_keeps_the_code() {
         with(|s| {
             s.profile.code = CodeHash::new("1234-abcd").ok();
@@ -1436,6 +1569,8 @@ pub(crate) mod tests {
             for (verdict, typed, harmless, more) in [
                 (Verdict::Owner, false, true, true),
                 (Verdict::Owner, true, true, true),
+                (Verdict::Unseen, false, false, false),
+                (Verdict::Unseen, true, true, true),
                 (Verdict::Unsure, false, false, false),
                 (Verdict::Unsure, true, true, false),
                 (Verdict::Unknown, false, false, false),

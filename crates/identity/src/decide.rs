@@ -20,11 +20,16 @@ pub struct Scores {
     pub long: bool,
     /// `None` without a camera, an enrolled face or a face in front of it.
     pub face: Option<f32>,
+    /// The owner's face is known, so a missing score is itself a sign.
+    pub enrolled: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Verdict {
     Owner,
+    /// The owner's voice, but the camera saw nobody: a dark room or a recording. The owner with
+    /// the typed code, else [`Verdict::Unsure`].
+    Unseen,
     /// Perhaps the owner: enough inside the owner's grace, a code outside it.
     Unsure,
     /// Not measured or not like the owner: no grace, but too little to record.
@@ -40,7 +45,11 @@ pub fn decide(scores: Scores) -> Verdict {
     let other_face = scores.face.is_some_and(|face| face < FACE_OTHER);
     // Another face with the owner's voice may be a played recording.
     if voice >= VOICE_SURE && !other_face || voice >= VOICE_NEAR && same_face {
-        Verdict::Owner
+        if scores.enrolled && scores.face.is_none() {
+            Verdict::Unseen
+        } else {
+            Verdict::Owner
+        }
     } else if voice < VOICE_OTHER && scores.long && !same_face {
         Verdict::Stranger
     } else if voice < VOICE_OTHER {
@@ -55,7 +64,27 @@ mod tests {
     use super::*;
 
     fn of(voice: Option<f32>, long: bool, face: Option<f32>) -> Verdict {
-        decide(Scores { voice, long, face })
+        decide(Scores {
+            voice,
+            long,
+            face,
+            enrolled: face.is_some(),
+        })
+    }
+
+    #[test]
+    fn a_known_face_that_is_not_seen_leaves_a_sure_voice_in_doubt() {
+        let blind = |voice| {
+            decide(Scores {
+                voice: Some(voice),
+                long: true,
+                face: None,
+                enrolled: true,
+            })
+        };
+        assert_eq!(blind(0.7), Verdict::Unseen);
+        assert_eq!(blind(0.4), Verdict::Unsure, "a near voice is no better");
+        assert_eq!(blind(0.1), Verdict::Stranger);
     }
 
     #[test]

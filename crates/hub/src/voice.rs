@@ -1296,6 +1296,9 @@ fn heard(generation: u64, event: Event) {
                 s.code.is_some() || s.dictating.is_some() || answer
             });
             crate::duck::listen(state == State::Listening && !ignoring && !hers);
+            if state == State::Listening && !ignoring && hers && with(|s| s.code.is_none()) {
+                crate::identity::listens();
+            }
             match state {
                 _ if ignoring => {}
                 State::Listening => {
@@ -5383,7 +5386,7 @@ pub fn mic() {
             crate::marks::cancel();
             show(NyxState::Idle, "", false);
         }
-        Click::Listen => {}
+        Click::Listen => crate::identity::listens(),
     }
 }
 
@@ -6568,6 +6571,27 @@ pub(crate) mod tests {
             assert!(crate::gate::ran().is_empty());
             heard(7, Event::State(State::Idle));
             assert!(!with(|s| s.ignoring), "the next command is heard");
+        }
+        HEARS.set(false);
+        reset();
+    }
+
+    #[test]
+    fn only_the_owner_s_voice_dictates() {
+        use crate::identity::tests::speaks;
+        use nyx_identity::decide::Verdict;
+        for guests in [false, true] {
+            dictation_begins(7);
+            // The owner was just here, so an unclear voice has the harmless commands.
+            speaks(Verdict::Owner, false);
+            crate::identity::admits("saat kaç", false);
+            speaks(Verdict::Unsure, guests);
+            crate::gate::ran();
+            let written = crate::identity::admits("ışıkları kapat", true);
+            assert!(!written, "guests {guests}");
+            assert!(crate::gate::ran().is_empty(), "nor is it a command");
+            speaks(Verdict::Owner, guests);
+            assert!(crate::identity::admits("ışıkları kapat", true));
         }
         HEARS.set(false);
         reset();

@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::code::CodeHash;
+use crate::{
+    code::CodeHash,
+    session::{MAX_WAIT, Penalty},
+};
 
 pub const KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 pub const MAX_ATTEMPTS: usize = 20;
@@ -46,6 +49,13 @@ pub struct Meta {
     pub name: String,
     /// The right code was typed during the recording.
     pub opened: bool,
+}
+
+/// A [`Penalty`] on the disk, its end in Unix milliseconds.
+#[derive(Default, Serialize, Deserialize)]
+struct Tries {
+    wrong: u32,
+    until: u64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -98,6 +108,39 @@ impl<S: Sealer> Vault<S> {
         fs::create_dir_all(&self.dir).map_err(text)?;
         let plain = serde_json::to_vec(profile).map_err(|e| e.to_string())?;
         replace(&self.dir.join("profile.bin"), &self.sealer.seal(&plain)?)
+    }
+
+    /// What the wrong codes of an earlier run still bring at `now_ms`. A file that is there and
+    /// cannot be read brings the longest wait, as breaking it must not give new tries.
+    pub fn penalty(&self, now_ms: u64) -> Penalty {
+        let read = || -> Option<Tries> {
+            let sealed = match fs::read(self.dir.join("tries.bin")) {
+                Ok(sealed) => sealed,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(Tries::default()),
+                Err(_) => return None,
+            };
+            serde_json::from_slice(&self.sealer.open(&sealed).ok()?).ok()
+        };
+        read().map_or(
+            Penalty {
+                wrong: u32::MAX,
+                left: MAX_WAIT,
+            },
+            |tries| Penalty {
+                wrong: tries.wrong,
+                left: tries.until.saturating_sub(now_ms).min(MAX_WAIT),
+            },
+        )
+    }
+
+    pub fn save_penalty(&self, penalty: Penalty, now_ms: u64) -> Result<(), String> {
+        fs::create_dir_all(&self.dir).map_err(text)?;
+        let tries = Tries {
+            wrong: penalty.wrong,
+            until: now_ms.saturating_add(penalty.left),
+        };
+        let plain = serde_json::to_vec(&tries).map_err(|e| e.to_string())?;
+        replace(&self.dir.join("tries.bin"), &self.sealer.seal(&plain)?)
     }
 
     /// Makes the folder of a new attempt, dropping the oldest past [`MAX_ATTEMPTS`].
@@ -280,6 +323,23 @@ mod tests {
         assert!(v.profile().is_err());
         v.wipe().unwrap();
         assert!(!v.dir.exists());
+    }
+
+    #[test]
+    fn wrong_codes_are_kept_and_a_broken_file_gives_no_new_tries() {
+        let v = vault("tries");
+        assert_eq!(v.penalty(0), Penalty::default());
+        let kept = Penalty {
+            wrong: 4,
+            left: 60_000,
+        };
+        v.save_penalty(kept, 1_000_000).unwrap();
+        assert_eq!(v.penalty(1_020_000).left, 40_000);
+        assert_eq!(v.penalty(2_000_000), Penalty { wrong: 4, left: 0 });
+        assert_eq!(v.penalty(0).left, MAX_WAIT, "a clock set back");
+        fs::write(v.dir.join("tries.bin"), b"broken").unwrap();
+        assert_eq!(v.penalty(2_000_000).left, MAX_WAIT);
+        v.wipe().unwrap();
     }
 
     #[test]
