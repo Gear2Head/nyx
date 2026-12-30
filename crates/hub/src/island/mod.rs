@@ -65,7 +65,7 @@ use hover::{DWELL, DWELL_OVER_TABS, Do, Hover, Input, IslandState};
 use layered::{Event, Layered};
 use mascot::{Gaze, Poke, Pokes};
 pub use media::Button;
-use media::{Media, Player, Update};
+use media::{Media, Player, Repeat, Update};
 use meter::Meter;
 use mixer::App;
 use rest::Rest;
@@ -731,6 +731,8 @@ fn bind(window: &IslandWindow) {
     island.on_previous(press(Button::Previous));
     island.on_play_pause(press(Button::Toggle));
     island.on_next(press(Button::Next));
+    island.on_shuffles(press(Button::Shuffle));
+    island.on_repeats(press(Button::Repeat));
     island.on_set_volume(|percent| {
         with_live(|live| {
             let percent = percent.clamp(0, 100);
@@ -2765,6 +2767,8 @@ pub fn media(button: Button, play: Option<bool>) -> Result<(), String> {
         Button::Previous => island.get_can_previous(),
         Button::Toggle => island.get_can_toggle(),
         Button::Next => island.get_can_next(),
+        Button::Shuffle => island.get_shuffle() >= 0,
+        Button::Repeat => island.get_repeat() >= 0,
     };
     if !can {
         return Err("Oynatıcı bunu desteklemiyor.".into());
@@ -2837,6 +2841,13 @@ fn show_media(live: &Live, update: Update) {
             island.set_can_previous(now.can_previous);
             island.set_can_toggle(now.can_toggle);
             island.set_can_next(now.can_next);
+            island.set_shuffle(now.shuffle.map_or(-1, i32::from));
+            island.set_repeat(match now.repeat {
+                None => -1,
+                Some(Repeat::Off) => 0,
+                Some(Repeat::List) => 1,
+                Some(Repeat::Track) => 2,
+            });
             island.set_can_seek(now.can_seek && !now.length.is_zero());
             let quiet = live.hover.get().state() == IslandState::Panel || front::covered();
             let mut rest = live.rest.get();

@@ -111,6 +111,20 @@ export component NowPlaying {
                 Btn { text: Hub.playing ? @tr("Duraklat") : @tr("Oynat"); enabled: Hub.can-toggle; clicked => { Hub.media-toggle(); } }
                 Btn { plain: true; text: @tr("Sonraki"); label: @tr("Sonraki parça"); enabled: Hub.can-next; clicked => { Hub.media-next(); } }
             }
+            if Hub.shuffle >= 0 || Hub.repeat >= 0: HorizontalLayout {
+                alignment: center;
+                spacing: 4px;
+                if Hub.shuffle >= 0: Btn {
+                    plain: true;
+                    text: Hub.shuffle == 1 ? @tr("Karışık: açık") : @tr("Karışık: kapalı");
+                    clicked => { Hub.media-shuffle(); }
+                }
+                if Hub.repeat >= 0: Btn {
+                    plain: true;
+                    text: Hub.repeat == 2 ? @tr("Tekrar: şarkı") : Hub.repeat == 1 ? @tr("Tekrar: liste") : @tr("Tekrar: kapalı");
+                    clicked => { Hub.media-repeat(); }
+                }
+            }
         }
     }
 }

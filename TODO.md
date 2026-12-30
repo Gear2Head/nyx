@@ -85,7 +85,7 @@ The full comparison is in [docs/coucou-karsilastirma.md](docs/coucou-karsilastir
 - [x] Island motion: no flash when a change is cut short, speed kept when closing while opening, content that comes in one part after the other, one crescent that travels between the views, soft band changes, a slower pointer check while idle; the opening spring is to be judged on the PC.
 - [ ] Coding agents: a jump to the window of a session, plans.
 - [ ] Hub and dictation: hands-free dictation, choosing shortcuts.
-- [ ] New: screenshots to the clipboard with a small picture on the island, a site watch, GitHub news, the island's screen and closing time, a clock or quota on the closed island, shuffle and repeat.
+- [ ] New: screenshots to the clipboard with a small picture on the island, a site watch, GitHub news, the island's screen and closing time, a clock or quota on the closed island.
 - [ ] The owner's decision: giving Nyx's memory to Claude Code (the notes would go to Anthropic).
 
 ## Waiting for the user

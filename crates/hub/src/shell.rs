@@ -285,6 +285,8 @@ fn bind(window: &AppWindow) {
     hub.on_media_previous(press(|i| i.invoke_previous()));
     hub.on_media_toggle(press(|i| i.invoke_play_pause()));
     hub.on_media_next(press(|i| i.invoke_next()));
+    hub.on_media_shuffle(press(|i| i.invoke_shuffles()));
+    hub.on_media_repeat(press(|i| i.invoke_repeats()));
     hub.on_seek(|share| {
         island::with_island(|i| i.invoke_seek(share));
         media_changed();
@@ -623,6 +625,8 @@ fn show_media(hub: &Hub) {
         hub.set_can_previous(i.get_can_previous());
         hub.set_can_toggle(i.get_can_toggle());
         hub.set_can_next(i.get_can_next());
+        hub.set_shuffle(i.get_shuffle());
+        hub.set_repeat(i.get_repeat());
         hub.set_volume(i.get_volume());
         hub.set_apps(i.get_apps());
         hub.set_accent(i.get_accent());
