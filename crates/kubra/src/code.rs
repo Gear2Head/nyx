@@ -173,8 +173,14 @@ impl Guard {
         false
     }
 
-    pub fn passed(&mut self) {
+    /// A right code at `now` and `at`. A lock that ended is dropped, so that a restart does not take
+    /// it up again when the wall clock was ahead as it began; one that runs stays.
+    pub fn passed(&mut self, now: u64, at: Instant) {
         self.fails = 0;
+        if self.locked(now, at).is_none() {
+            self.locked_until = 0;
+            self.until = None;
+        }
     }
 }
 
@@ -238,7 +244,7 @@ mod tests {
         let t0 = Instant::now();
         let mut guard = Guard::default();
         assert!(!guard.failed(100, t0));
-        guard.passed();
+        guard.passed(100, t0);
         assert!(!guard.failed(100, t0));
         assert!(!guard.failed(101, t0));
         assert!(guard.failed(102, t0));
@@ -257,6 +263,21 @@ mod tests {
         back.resume(10, t0);
         assert_eq!(back.locked(20, later(10)), Some(LOCKOUT - 10));
         assert_eq!(back.locked(10 + LOCKOUT, later(LOCKOUT)), None, "it ends");
+    }
+
+    #[test]
+    fn a_right_code_drops_a_lock_that_ended_and_no_other() {
+        let t0 = Instant::now();
+        let later = |secs| t0 + Duration::from_secs(secs);
+        // The wall clock is an hour ahead as the lock begins, and is set right after it.
+        let mut guard = Guard::default();
+        for _ in 0..TRIES {
+            guard.failed(4600, t0);
+        }
+        guard.passed(1010, later(10));
+        assert_eq!(guard.locked(1010, later(10)), Some(LOCKOUT - 10));
+        guard.passed(1000 + LOCKOUT, later(LOCKOUT));
+        assert_eq!(guard, Guard::default(), "nothing is left for a restart");
     }
 
     #[test]

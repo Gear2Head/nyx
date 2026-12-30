@@ -171,6 +171,8 @@ struct State {
     takes: Option<Vec<Vec<f32>>>,
     busy: bool,
     status: String,
+    /// Why the last count of wrong codes is not on the disk; stays in sight until one is.
+    unsaved: Option<String>,
     held: Option<Held>,
     window: Option<IdentityWindow>,
     mode: i32,
@@ -789,10 +791,13 @@ fn enter(code: &str) -> Option<String> {
 /// Writes down what the wrong codes brought, so that a restart gives no new tries.
 fn keep_penalty() {
     let (penalty, vault) = with(|s| (s.session.penalty(clock()), s.vault.clone()));
-    if let Some(vault) = vault.filter(|_| with(|s| !s.resetting))
-        && let Err(e) = vault.save_penalty(penalty, unix_ms())
-    {
-        with(|s| s.status = format!("Kod denemeleri kaydedilemedi: {e}"));
+    if let Some(vault) = vault.filter(|_| with(|s| !s.resetting)) {
+        let result = vault.save_penalty(penalty, unix_ms());
+        with(|s| {
+            s.unsaved = result
+                .err()
+                .map(|e| format!("Kod denemeleri kaydedilemedi: {e}"));
+        });
     }
 }
 
@@ -1036,9 +1041,17 @@ fn changed() {
     crate::shell::identity_changed();
 }
 
+/// What the settings page says: the last result, and a count of wrong codes that was not saved.
+fn status_line() -> String {
+    with(|s| match &s.unsaved {
+        Some(why) => format!("{} {why}", s.status).trim_start().to_owned(),
+        None => s.status.clone(),
+    })
+}
+
 /// Fills the settings page's part.
 pub(crate) fn fill_settings(page: &Identity) {
-    let (profile, status, busy) = with(|s| (s.profile.clone(), s.status.clone(), s.busy));
+    let (profile, busy) = with(|s| (s.profile.clone(), s.busy));
     page.set_on(profile.enabled);
     page.set_guests(profile.guests);
     page.set_has_code(profile.code.is_some());
@@ -1047,7 +1060,7 @@ pub(crate) fn fill_settings(page: &Identity) {
     page.set_models_ready(models_ready());
     let bytes = SPEAKER.size + DETECTOR.size + RECOGNIZER.size;
     page.set_models_label(format!("Modelleri indir ({} MB)", bytes / 1_000_000).into());
-    page.set_status(status.into());
+    page.set_status(status_line().into());
     page.set_busy(busy);
 }
 
@@ -1174,6 +1187,7 @@ fn reset_done(result: Result<(), String>) {
         s.session = Session::default();
         s.typed = None;
         s.unreadable = false;
+        s.unsaved = None;
     });
     arm();
     changed();
@@ -1447,6 +1461,29 @@ pub(crate) mod tests {
         // And so does a restart.
         let kept = vault().unwrap().penalty(unix_ms());
         assert!(kept.wrong == 3 && kept.left > 0, "{kept:?}");
+        with(|s| *s = State::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_count_that_was_not_saved_stays_in_sight_of_the_settings() {
+        let dir = std::env::temp_dir().join(format!("nyx-hub-unsaved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // A file where the folder should be.
+        std::fs::write(&dir, "").unwrap();
+        with(|s| {
+            s.vault = Some(Arc::new(Vault::new(dir.clone(), Dpapi)));
+            s.profile.code = CodeHash::new("1234-abcd").ok();
+        });
+        say(&enter("yanlış").unwrap());
+        let line = status_line();
+        assert!(
+            line.starts_with("Kod yanlış.") && line.contains("kaydedilemedi"),
+            "{line}"
+        );
+        std::fs::remove_file(&dir).unwrap();
+        say(&enter("yanlış").unwrap());
+        assert_eq!(status_line(), "Kod yanlış.");
         with(|s| *s = State::default());
         let _ = std::fs::remove_dir_all(&dir);
     }

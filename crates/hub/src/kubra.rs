@@ -485,18 +485,19 @@ fn only_cancel(text: &str) -> bool {
 /// A check came back. A wrong code counts whatever became of what it was for.
 fn checked(what: Checked, ok: bool) {
     let now = unix_now();
-    let locked = with(|s| {
+    let (locked, unsaved) = with(|s| {
         s.verifying = false;
         let locked = if ok {
-            s.config.guard.passed();
+            s.config.guard.passed(now, Instant::now());
             false
         } else {
             s.config.guard.failed(now, Instant::now())
         };
-        if let Err(e) = save(s) {
-            s.note = e;
+        let unsaved = save(s).err();
+        if let Some(e) = &unsaved {
+            s.note.clone_from(e);
         }
-        locked
+        (locked, unsaved)
     });
     let (result, line) = if ok {
         ("kod doğru", "")
@@ -508,20 +509,18 @@ fn checked(what: Checked, ok: bool) {
     } else {
         ("reddedildi: yanlış kod", "Kod yanlış.")
     };
+    // The settings page keeps both in sight.
+    let refused = || changed(unsaved.map_or_else(|| line.to_owned(), |e| format!("{line} {e}")));
     let ticket = match what {
         Checked::Action(ticket) => ticket,
         Checked::NewCode(hashed) => {
             log(Step::Decision, "code.set", result);
             with(|s| s.busy = false);
-            return if ok {
-                code_hashed(hashed)
-            } else {
-                changed(line)
-            };
+            return if ok { code_hashed(hashed) } else { refused() };
         }
         Checked::ClearLog => {
             log(Step::Decision, "log.cleared", result);
-            return if ok { wipe_log() } else { changed(line) };
+            return if ok { wipe_log() } else { refused() };
         }
     };
     let plan = with(|s| match std::mem::take(&mut s.stage) {
@@ -1186,6 +1185,24 @@ mod tests {
             && s.note.contains("okunamadı")));
         reset();
         let _ = std::fs::remove_file(&log);
+    }
+
+    #[test]
+    fn a_wrong_code_that_was_not_saved_says_so_in_the_settings() {
+        // A folder where the file should be.
+        let dir = std::env::temp_dir().join(format!("nyx-kubra-unsaved-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("kubra.json")).unwrap();
+        enable_for_test(true);
+        with(|s| s.path = Some(dir.join("kubra.json")));
+        let note = || with(|s| s.note.clone());
+        checked(Checked::ClearLog, false);
+        assert!(note().starts_with("Kod yanlış.") && note().contains("kaydedilemedi"));
+        checked(Checked::NewCode(Err(String::new())), false);
+        assert!(note().starts_with("Kod yanlış.") && note().contains("kaydedilemedi"));
+        checked(Checked::ClearLog, false);
+        assert!(note().starts_with("Üç yanlış kod") && note().contains("kaydedilemedi"));
+        reset();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
