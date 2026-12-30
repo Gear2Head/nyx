@@ -27,6 +27,11 @@ pub enum Activity {
         time: Duration,
         deaf: bool,
     },
+    /// The screen is recorded: for how long now, and whether the microphone is too.
+    Recording {
+        time: Duration,
+        microphone: bool,
+    },
 }
 
 impl Activity {
@@ -37,6 +42,7 @@ impl Activity {
             Self::Countdown { label, .. } => (1, label),
             Self::Transfer { label, .. } => (2, label),
             Self::Meeting { .. } => (3, ""),
+            Self::Recording { .. } => (4, ""),
         }
     }
 }
@@ -53,8 +59,11 @@ impl Board {
     /// the one now in its place, and a new one is shown at once.
     pub fn set(&mut self, mut all: Vec<Activity>) {
         all.sort_by_key(|a| a.key().0);
-        // A meeting that is listened to stays in sight until the user turns away from it.
-        let meets = matches!(self.shown(), Some((_, Activity::Meeting { .. })));
+        // What is listened to or recorded stays in sight until the user turns away from it.
+        let stays = matches!(
+            self.shown(),
+            Some((_, Activity::Meeting { .. } | Activity::Recording { .. }))
+        );
         let fresh = all
             .iter()
             .position(|a| *a != Activity::Music && !self.all.iter().any(|b| b.key() == a.key()));
@@ -62,7 +71,7 @@ impl Board {
             .all
             .get(self.chosen)
             .and_then(|c| all.iter().position(|a| a.key() == c.key()));
-        let first = if meets {
+        let first = if stays {
             kept.or(fresh)
         } else {
             fresh.or(kept)
@@ -280,6 +289,18 @@ mod tests {
         assert_eq!(board.shown(), Some((1, &timer("a"))));
         board.set(vec![Activity::Music]);
         assert!(!board.wants_pill());
+    }
+
+    #[test]
+    fn a_recording_stays_in_sight_when_a_timer_begins() {
+        let recording = |secs| Activity::Recording {
+            time: Duration::from_secs(secs),
+            microphone: false,
+        };
+        let mut board = Board::default();
+        board.set(vec![Activity::Music, recording(1)]);
+        board.set(vec![Activity::Music, recording(2), timer("a")]);
+        assert_eq!(board.shown(), Some((2, &recording(2))));
     }
 
     #[test]

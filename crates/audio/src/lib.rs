@@ -1,4 +1,5 @@
-//! Reacts to system audio or the microphone. Samples are processed in memory and never stored.
+//! Reacts to system audio or the microphone. Samples are processed in memory and never stored here;
+//! only [`Tap`] hands them on, to a screen recording the user began.
 
 mod analyzer;
 mod beat;
@@ -6,6 +7,7 @@ mod capture;
 mod live;
 mod pcm;
 mod reactive;
+mod tap;
 mod tempo;
 
 use std::ops::ControlFlow;
@@ -22,6 +24,7 @@ use windows::Win32::Media::Audio::{
 pub use analyzer::{AudioAnalyzer, AudioFrame, fft};
 pub use beat::Beat;
 pub use reactive::{AudioConfig, MOODS, Reaction, ReactiveMapper, Source};
+pub use tap::{TAP_RATE, Tap};
 
 use capture::{Capture, Com, Devices, Event, wait};
 use tempo::Taps;

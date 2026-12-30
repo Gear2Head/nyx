@@ -1052,6 +1052,7 @@ pub fn tray_checks() -> Checks {
         sounds: island::chimes(),
         greet: island::can_greet(),
         meeting: crate::meeting::running().is_some(),
+        recording: crate::recording::running().is_some(),
         ..light
     }
 }
@@ -1063,6 +1064,7 @@ pub fn tray_command(command: Command) {
             let _ = slint::quit_event_loop();
         }
         Command::EndSession => {
+            crate::recording::stop();
             // Windows gives no time for a message about a failed save.
             let _ = App::stop();
             let _ = slint::quit_event_loop();
@@ -1070,6 +1072,7 @@ pub fn tray_command(command: Command) {
         Command::Open => open(None),
         Command::Agents => crate::agents::show(),
         Command::Meetings => crate::meeting::show(),
+        Command::Record { microphone } => crate::recording::toggle(microphone),
         Command::Update => crate::update::show(),
         Command::Greet => island::greet(),
         Command::Sounds => {

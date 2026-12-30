@@ -49,6 +49,7 @@ mod plan;
 mod platform;
 mod privacy;
 mod rain;
+mod recording;
 mod resume;
 mod ring;
 mod saves;
@@ -190,6 +191,7 @@ fn run(options: &Options) -> Result<(), String> {
     find::close();
     ring::close(false);
     meeting::stop();
+    recording::stop();
     voice::stop();
     identity::stop();
     duck::stop();

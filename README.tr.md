@@ -82,6 +82,7 @@ Kurulum dosyası imzalı değil, bu yüzden Windows “Windows kişisel bilgisay
 | `Win+Alt+Boşluk` | Komut yaz |
 | `Win+Alt+I` | Ada |
 | `Win+Alt+X` | Eylem çarkı |
+| `Win+Alt+E` | Ekran kaydını başlat ya da bitir |
 | `Win+Alt+V` | Pano geçmişi |
 | `Win+Alt+O` | Ekrandan yazı kopyala |
 
