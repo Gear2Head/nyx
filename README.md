@@ -10,7 +10,7 @@ Nyx is a voice assistant for Windows that understands **Turkish**, and **English
 - Spoken Turkish replies and chat with a local model
 - BLE LED strips (Lotus Lantern / ELK-BLEDOM) that react to music, screen and games
 - A Turkish and an English interface, switched while it runs
-- An island at the top of the screen for music, lyrics, volume and downloads
+- An island at the top of the screen for music, lyrics, volume and downloads; the lyrics can also lie on the desktop
 - A pixel mascot on the desktop
 - A screen agent that clicks and types for you
 - Reminders, calculator, weather, clipboard history, Spotify

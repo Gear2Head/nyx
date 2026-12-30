@@ -11,9 +11,9 @@ import "fonts/GeistMono-Regular.ttf";
 import "fonts/GeistMono-Medium.ttf";
 import "fonts/GeistMono-SemiBold.ttf";
 
-import { ProgressRing, PrivacyDots, WeatherScene, ModelList, ModelRow, MediaBand, LyricWord, Choice, ShareBand, AgentsBand, QuotaRow, AgentSessionRow, Status } from "extras.slint";
+import { ProgressRing, PrivacyDots, WeatherScene, ModelList, ModelRow, MediaBand, LyricWord, Choice, ShareBand, AgentsBand, QuotaRow, AgentSessionRow, Status, WordsWindow } from "extras.slint";
 
-export { MateOverlay, MateAnchors, ModelRow, LyricWord, Choice, QuotaRow, AgentSessionRow }
+export { MateOverlay, MateAnchors, ModelRow, LyricWord, Choice, QuotaRow, AgentSessionRow, WordsWindow }
 
 // What Nyx is doing; the mascot shows it.
 export enum NyxState { idle, listening, thinking, speaking, sleeping, happy, error }
@@ -111,6 +111,8 @@ export global Island {
     in property <bool> media-failed;
     in property <bool> playing;
     in property <string> title;
+    // The same without what a store adds to it, such as "(feat. …)".
+    in property <string> short-title;
     in property <string> artist;
     in property <image> art;
     in property <bool> has-art;
@@ -657,7 +659,7 @@ component TrackLine inherits HorizontalLayout {
     in property <length> title-width;
     spacing: 6px;
     Text {
-        text: Island.title;
+        text: Island.short-title;
         color: Ink.text;
         font-size: 12px;
         font-weight: 600;
@@ -666,7 +668,7 @@ component TrackLine inherits HorizontalLayout {
         max-width: root.title-width;
         horizontal-stretch: 0;
         accessible-role: text;
-        accessible-label: self.text;
+        accessible-label: Island.title;
     }
     // One pixel lower, so the 11 px artist shares the 12 px title's baseline.
     VerticalLayout {
@@ -1114,7 +1116,8 @@ component Panel {
         x: 120px;
         base: 44px;
         width: 196px;
-        text: Island.title;
+        text: Island.short-title;
+        accessible-label: Island.title;
         font-size: 15px;
         font-weight: 600;
         overflow: elide;

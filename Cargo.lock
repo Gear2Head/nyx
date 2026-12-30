@@ -3603,6 +3603,7 @@ dependencies = [
 name = "nyx-lyrics"
 version = "0.1.0"
 dependencies = [
+ "roxmltree",
  "serde",
  "serde_json",
 ]

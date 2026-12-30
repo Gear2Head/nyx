@@ -30,7 +30,8 @@ pub const PORT: u16 = 43821;
 /// Must be registered exactly like this in the user's Spotify app.
 pub const REDIRECT_URI: &str = "http://127.0.0.1:43821/callback";
 const SCOPES: &str = "playlist-read-private playlist-read-collaborative \
-                      user-read-playback-state user-modify-playback-state";
+                      user-read-playback-state user-modify-playback-state \
+                      user-read-currently-playing";
 const ACCOUNTS: &str = "accounts.spotify.com";
 const API: &str = "api.spotify.com";
 /// How long the browser gets for the sign-in.
@@ -613,6 +614,33 @@ pub fn volume(to: impl FnOnce(i32) -> i32) -> Result<Option<u8>, Error> {
     Ok(Some(level))
 }
 
+/// The song after `playing` in the user's queue; `None` when something else plays or nothing
+/// follows. A sign-in from before this asked for the right to see the queue is refused here until
+/// the user connects again.
+pub fn next_song(playing: &str) -> Result<Option<NextSong>, Error> {
+    let (_, queue) = api("GET", "/me/player/queue", None)?;
+    Ok(following(&queue, playing))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NextSong {
+    pub title: String,
+    pub artist: String,
+    pub length: Duration,
+}
+
+fn following(queue: &Value, playing: &str) -> Option<NextSong> {
+    let next = &queue["queue"][0];
+    let same = queue["currently_playing"]["name"].as_str()? == playing;
+    // An episode of a podcast has no artists.
+    (same && next["type"] == "track").then_some(())?;
+    Some(NextSong {
+        title: next["name"].as_str()?.to_owned(),
+        artist: next["artists"][0]["name"].as_str()?.to_owned(),
+        length: Duration::from_millis(next["duration_ms"].as_u64()?),
+    })
+}
+
 /// Plays the best match of `query`: an artist named so exactly, else the top track. Returns
 /// what plays.
 pub fn play_search(query: &str) -> Result<String, Error> {
@@ -766,6 +794,26 @@ mod tests {
         for method in ["GET", "PUT"] {
             assert!(matches!(lost(method, "zaman aşımı"), Error::Other(_)));
         }
+    }
+
+    #[test]
+    fn the_next_song_is_the_first_of_the_queue_of_what_plays() {
+        let track = |name: &str| {
+            json!({ "type": "track", "name": name, "duration_ms": 200_000,
+                    "artists": [{ "name": "Sıla" }, { "name": "Mert" }] })
+        };
+        let queue = json!({ "currently_playing": track("Yan Benimle"), "queue": [track("Vaziyetler"), track("x")] });
+        let next = following(&queue, "Yan Benimle").unwrap();
+        assert_eq!(
+            (next.title.as_str(), next.artist.as_str(), next.length),
+            ("Vaziyetler", "Sıla", Duration::from_secs(200))
+        );
+        assert_eq!(following(&queue, "Başka"), None);
+        let mut podcast = queue.clone();
+        podcast["queue"][0] = json!({ "type": "episode", "name": "Bölüm 1" });
+        assert_eq!(following(&podcast, "Yan Benimle"), None);
+        assert_eq!(following(&json!({ "queue": [] }), ""), None);
+        assert_eq!(following(&Value::Null, ""), None);
     }
 
     #[test]

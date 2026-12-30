@@ -232,6 +232,7 @@ fn fill(i: &Island<'_>, media: bool) {
     i.set_media(media);
     i.set_playing(media);
     i.set_title("Blinding Lights".into());
+    i.set_short_title("Blinding Lights".into());
     i.set_artist("The Weeknd".into());
     i.set_art(art());
     i.set_has_art(true);

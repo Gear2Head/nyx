@@ -603,6 +603,11 @@ fn screen(monitor: HMONITOR) -> Option<Screen> {
     })
 }
 
+/// The part of `monitor` that no taskbar takes.
+pub(super) fn work_area(monitor: HMONITOR) -> Option<RECT> {
+    screen(monitor).map(|screen| screen.work)
+}
+
 /// The monitors now, at most [`MAX_SCREENS`].
 fn screens() -> Vec<Screen> {
     unsafe extern "system" fn add(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {

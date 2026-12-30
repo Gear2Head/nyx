@@ -98,6 +98,8 @@ pub struct HubPrefs {
     /// Whether the words of the playing song are fetched from LRCLIB, which is sent its title and
     /// artist; off unless the user chooses.
     pub lyrics: bool,
+    /// Whether those words also lie on the desktop; off unless the user chooses.
+    pub desktop_lyrics: bool,
     /// Whether files may be sent to devices on this network with LocalSend's protocol; off
     /// unless the user chooses.
     pub localsend: bool,
@@ -161,6 +163,7 @@ impl Default for HubPrefs {
             calendar: String::new(),
             spotify: String::new(),
             lyrics: false,
+            desktop_lyrics: false,
             localsend: false,
             saves_after_game: false,
             ludusavi: String::new(),

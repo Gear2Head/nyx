@@ -1,8 +1,10 @@
-//! LRCLIB lyrics: request building, response parsing, LRC timing and romanisation.
+//! LRCLIB lyrics: request building, response parsing, LRC timing and romanisation; and TTML files.
 //! No I/O happens here; the caller sends the HTTPS GET to [`HOST`].
 
 mod lrc;
 mod romanise;
+mod short;
+mod ttml;
 
 use std::fmt::Write;
 use std::time::Duration;
@@ -10,6 +12,8 @@ use std::time::Duration;
 use serde::Deserialize;
 
 pub use romanise::romanise;
+pub use short::short_title;
+pub use ttml::parse_ttml;
 
 pub const HOST: &str = "lrclib.net";
 /// The caller should stop reading a response past this size.

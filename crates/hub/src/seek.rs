@@ -169,6 +169,12 @@ const SETTINGS: &[Setting] = &[
     ),
     at(
         MEDIA_PAGE,
+        43,
+        "Şarkı sözleri",
+        "masaüstü lyrics ttml klasör karaoke",
+    ),
+    at(
+        MEDIA_PAGE,
         16,
         "Spotify",
         "client id bağlan çalma listeleri müzik",
@@ -257,6 +263,7 @@ fn english(title: &str) -> Option<(&'static str, &'static str)> {
         "Komut kaydı" => ("Command log", "history record delete"),
         "İstek defteri" => ("Request log", "requests couldn't do corrections learn"),
         "Ses düzeyi" => ("Volume", "apps mixer speaker playing sound"),
+        "Şarkı sözleri" => ("Lyrics", "words desktop ttml folder karaoke"),
         "Spotify" => ("Spotify", "client id connect playlists music"),
         "Pano geçmişi" => ("Clipboard history", "copy text from screen ocr clear"),
         "Seçince yapıştır" => ("Paste on select", "clipboard copy excluded programs"),

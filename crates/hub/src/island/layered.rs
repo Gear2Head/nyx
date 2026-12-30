@@ -362,6 +362,8 @@ pub struct Layered {
     toggle_key: bool,
     escape_key: Cell<bool>,
     sheet_keys: Cell<bool>,
+    /// Every click goes through to what lies under the window.
+    glass: Cell<bool>,
     /// What a screen reader gets; the desktop mate's window has none.
     access: OnceCell<Access>,
     tell_posted: Cell<bool>,
@@ -422,6 +424,19 @@ impl Layered {
         Self::make(scale, origin, dip, false, events)
     }
 
+    /// A window of `dip` that is only looked at: the pointer never meets it.
+    pub fn glass(
+        scale: f32,
+        origin: (i32, i32),
+        dip: (f32, f32),
+        events: fn(Event) -> bool,
+    ) -> Result<Rc<Self>, String> {
+        let glass = Self::make(scale, origin, dip, false, events)?;
+        glass.glass.set(true);
+        glass.follow_unseen();
+        Ok(glass)
+    }
+
     fn make(
         scale: f32,
         origin: (i32, i32),
@@ -473,6 +488,7 @@ impl Layered {
             toggle_key,
             escape_key: Cell::new(false),
             sheet_keys: Cell::new(false),
+            glass: Cell::new(false),
             access: OnceCell::new(),
             tell_posted: Cell::new(false),
             pump,
@@ -503,7 +519,7 @@ impl Layered {
         } else {
             WDA_NONE
         };
-        let through = unseen && !self.sheet_keys.get();
+        let through = self.glass.get() || unseen && !self.sheet_keys.get();
         // SAFETY: the window belongs to this thread. Windows before 10 2004 refuse the affinity;
         // the agent's screenshots then show the island, as they did before.
         unsafe {

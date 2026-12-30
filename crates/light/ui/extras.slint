@@ -283,6 +283,72 @@ component Chip inherits Rectangle {
     }
 }
 
+// Letters with a dark edge, to be read over anything.
+component FloatingText {
+    in property <string> text;
+    in property <color> color;
+    in property <length> size;
+    in property <int> weight: 700;
+    min-width: letters.preferred-width;
+    height: letters.preferred-height;
+    for edge in [{ x: -1px, y: 0px }, { x: 1px, y: 0px }, { x: 0px, y: -1px }, { x: 0px, y: 1px }, { x: 1px, y: 2px }]: Text {
+        x: edge.x;
+        y: edge.y;
+        text: root.text;
+        color: #000000B0;
+        font-size: root.size;
+        font-weight: root.weight;
+        accessible-role: none;
+    }
+    letters := Text {
+        x: 0;
+        y: 0;
+        text: root.text;
+        color: root.color;
+        font-size: root.size;
+        font-weight: root.weight;
+        accessible-role: none;
+    }
+}
+
+// The words on the desktop. Rust picks the size with which the line fits.
+export component WordsWindow inherits Window {
+    in property <[LyricWord]> words;
+    in property <string> next;
+    in property <color> accent;
+    in property <length> size: 26px;
+    title: @tr("Şarkı sözleri");
+    no-frame: true;
+    background: transparent;
+    default-font-family: "Geist";
+    HorizontalLayout {
+        x: 0;
+        y: 4px;
+        width: root.width;
+        height: 44px;
+        alignment: center;
+        spacing: root.size / 4;
+        for word in root.words: FloatingText {
+            text: word.text;
+            color: word.sung ? root.accent : #FFFFFF;
+            size: root.size;
+        }
+    }
+    HorizontalLayout {
+        x: 0;
+        y: 52px;
+        width: root.width;
+        height: 24px;
+        alignment: center;
+        FloatingText {
+            text: root.next;
+            color: #D4D4DA;
+            size: min(root.size, 16px);
+            weight: 500;
+        }
+    }
+}
+
 // The song's words on the left, the players and the output devices on the right.
 export component MediaBand inherits Rectangle {
     in property <bool> on;

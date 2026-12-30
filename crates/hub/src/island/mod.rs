@@ -30,6 +30,7 @@ mod spring;
 pub mod system;
 mod typing;
 pub mod volume;
+mod words;
 
 use std::{
     cell::{Cell, RefCell},
@@ -517,6 +518,20 @@ pub fn set_enabled(on: bool) -> Result<(), String> {
 pub fn outgoing() -> (bool, bool) {
     read_prefs().map_or((false, false), |p| (p.lyrics, p.localsend))
 }
+
+/// Whether the words also lie on the desktop, as the user chose.
+pub fn desktop_lyrics() -> bool {
+    read_prefs().is_some_and(|p| p.desktop_lyrics)
+}
+
+/// Puts the words on the desktop as well, or takes them from there.
+pub fn set_desktop_lyrics(on: bool) -> Result<(), String> {
+    write(|prefs| prefs.desktop_lyrics = on).map_err(|e| format!("Seçim kaydedilemedi: {e}"))?;
+    with_live(|live| lyrics::set_desktop(live, on));
+    Ok(())
+}
+
+pub use lyrics::open_folder as open_lyrics_folder;
 
 /// Opens the panel at the switch of the songs' words, or with `files` at the one of sending. False
 /// without an island.
@@ -2679,6 +2694,7 @@ pub fn task(progress: Option<f32>) {
         mate::follow_unseen();
         with_live(|live| {
             live.layered.follow_unseen();
+            live.lyrics.follow_unseen();
             schedule(live);
         });
     }
@@ -2784,6 +2800,7 @@ fn covered(covered: bool) {
     mate::covered(covered);
     let Some(live) = live() else { return };
     live.layered.cover(covered);
+    lyrics::refresh(&live);
     if covered {
         // An unseen sheet would keep Enter, Space, Tab and Esc from the full-screen window.
         if asking() {
@@ -2835,6 +2852,7 @@ fn show_media(live: &Live, update: Update) {
                 .set(now.as_ref().map(|n| n.player).unwrap_or_default());
             island.set_media(now.is_some());
             let now = now.unwrap_or_default();
+            island.set_short_title(nyx_lyrics::short_title(&now.title).into());
             island.set_title(now.title.into());
             island.set_artist(now.artist.into());
             island.set_playing(now.playing);
@@ -2860,6 +2878,7 @@ fn show_media(live: &Live, update: Update) {
             }
             rest_changed(live);
             extras::refresh(live);
+            lyrics::refresh(live);
         }
         Update::Cover(cover) => {
             let accent = cover.as_ref().and_then(media::accent);

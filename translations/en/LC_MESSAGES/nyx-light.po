@@ -3833,3 +3833,27 @@ msgstr "Tell me when my sites are down"
 #: crates/light/ui/pages.slint
 msgid "Açıkken https ile başlayan sitelerin beş dakikada bir açılır; biri iki kez üst üste açılmazsa ve sonra düzelince adada yazar. Uyarılar kapalıyken ve sessiz saatlerde bakmaz; ev ağındaki ve özel kapılı (:8080 gibi) adreslere de bakmaz."
 msgstr "While it is on, your sites that start with https are opened every five minutes; the island tells when one fails twice in a row, and when it is back. It does not look while alerts are off or in the quiet hours, nor at addresses in the home network or with a port of their own (like :8080)."
+
+#: crates/light/ui/extras.slint
+msgid "Şarkı sözleri"
+msgstr "Lyrics"
+
+#: crates/light/ui/pages.slint
+msgid "Sözleri masaüstünde de göster"
+msgstr "Show the lyrics on the desktop too"
+
+#: crates/light/ui/pages.slint
+msgid "Şarkı çalarken söylenen satır ekranın altında, arka plansız durur; tıklamalar altındaki pencereye geçer. Adanın şarkı bölümünde sözler açık olmalı. Bu açıkken her yeni şarkının adı ve sanatçısı lrclib.net'e gider."
+msgstr "While a song plays, the line being sung stays low on the screen without a background; clicks go to the window under it. Lyrics must be on in the island's song section. While this is on, the title and artist of every new song go to lrclib.net."
+
+#: crates/light/ui/pages.slint
+msgid "Söz klasörünü aç"
+msgstr "Open the lyrics folder"
+
+#: crates/light/ui/pages.slint
+msgid "Kendi söz dosyalarının klasörünü aç"
+msgstr "Open the folder of your own lyrics files"
+
+#: crates/light/ui/pages.slint
+msgid "Kelime zamanlı bir TTML dosyan varsa bu klasöre \"Sanatçı - Şarkı.ttml\" adıyla koy; o şarkıda internete sorulmaz."
+msgstr "If you have a TTML file with word timing, put it in this folder as \"Artist - Song.ttml\"; the internet is not asked for that song."
