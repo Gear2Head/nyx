@@ -181,6 +181,12 @@ const SETTINGS: &[Setting] = &[
     ),
     at(
         CLIP_PAGE,
+        23,
+        "Yeniden başlatınca da kalsın",
+        "pano geçmişi sakla disk şifreli",
+    ),
+    at(
+        CLIP_PAGE,
         22,
         "Seçince yapıştır",
         "pano kopyala hariç programlar",
@@ -259,6 +265,10 @@ fn english(title: &str) -> Option<(&'static str, &'static str)> {
         "Ses düzeyi" => ("Volume", "apps mixer speaker playing sound"),
         "Spotify" => ("Spotify", "client id connect playlists music"),
         "Pano geçmişi" => ("Clipboard history", "copy text from screen ocr clear"),
+        "Yeniden başlatınca da kalsın" => (
+            "Keep after a restart",
+            "clipboard history save disk encrypted",
+        ),
         "Seçince yapıştır" => ("Paste on select", "clipboard copy excluded programs"),
         "Işık" => (
             "Light",

@@ -889,7 +889,7 @@ export component ClipPage inherits Page {
         Rectangle { horizontal-stretch: 1; }
         Spot { id: 21; }
     }
-    Note { text: @tr("Kopyaladığın son 50 metni tutar, ekrandaki yazıyı okuyup panoya koyar. Hepsi yalnız bellekte durur; diske yazılmaz, kapatınca silinir. Geçmiş açıkken anahtara benzeyen bir kopyayı almaz; uyarılar açıksa adada haber verir."); }
+    Note { text: @tr("Kopyaladığın son 50 metni en çok 7 gün tutar, ekrandaki yazıyı okuyup panoya koyar. Kapatınca hepsi silinir. Geçmiş açıkken anahtara benzeyen bir kopyayı almaz; uyarılar açıksa adada haber verir."); }
     Body { text: Hub.clip-status; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     if Hub.clip-note != "": Body { text: Hub.clip-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     if Hub.clip: HorizontalLayout {
@@ -898,6 +898,13 @@ export component ClipPage inherits Page {
         Rectangle { horizontal-stretch: 1; }
     }
     if Hub.clip: Note { text: @tr("Duraklatınca yeni kopyalar eklenmez. Nyx yeniden açılınca devam eder."); }
+    if Hub.clip: HorizontalLayout {
+        padding-top: 12px;
+        Toggle { text: @tr("Yeniden başlatınca da kalsın"); checked: Hub.clip-keep; toggled(on) => { Hub.set-clip-keep(on); } }
+        Rectangle { horizontal-stretch: 1; }
+        Spot { id: 23; }
+    }
+    if Hub.clip: Note { text: @tr("Kapalıyken geçmiş yalnız bellekte durur, diske yazılmaz. Açıkken diskte Windows hesabınla şifreli bir dosyada da durur; hariç programlardan ve şifre olarak işaretlenen kopyalar oraya da yazılmaz. Kapatınca dosya silinir."); }
     if Hub.clip: HorizontalLayout {
         padding-top: 12px;
         Toggle { text: @tr("Seçince yapıştır"); checked: Hub.clip-paste; toggled(on) => { Hub.set-clip-paste(on); } }
@@ -920,7 +927,7 @@ export component ClipPage inherits Page {
     if Hub.clip: Note { text: @tr("Bu programlardan kopyalananlar alınmaz; virgülle ayır, Enter ile kaydet. Şifre olarak işaretlenen kopyalar zaten alınmaz."); }
     HorizontalLayout {
         padding-top: 12px;
-        Btn { text: @tr("Temizle"); label: @tr("Pano geçmişini temizle"); clicked => { Hub.clear-clip(); } }
+        Btn { text: @tr("Hepsini sil"); label: @tr("Pano geçmişinin hepsini sil"); clicked => { Hub.clear-clip(); } }
         Rectangle { horizontal-stretch: 1; }
     }
 }

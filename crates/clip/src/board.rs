@@ -41,7 +41,12 @@ use windows::{
     core::{PWSTR, w},
 };
 
-use crate::{history::MAX_TEXT, ocr, prefs, select::Copied};
+use crate::{
+    history::MAX_TEXT,
+    ocr, prefs,
+    rich::{self, Copy, Html, MAX_RICH},
+    select::Copied,
+};
 
 const CF_TEXT: u32 = 1;
 const CF_BITMAP: u32 = 2;
@@ -192,9 +197,20 @@ fn text(max: usize) -> Option<String> {
     Some(String::from_utf16_lossy(&units))
 }
 
-/// The text just copied, unless it is marked private, comes from a program on `exclude`, or is
-/// longer than [`MAX_TEXT`].
-pub fn read_text(owner: HWND, exclude: &[String]) -> Option<String> {
+/// The clipboard's names for HTML and RTF.
+fn rich_formats() -> (u32, u32) {
+    // SAFETY: the names are static strings.
+    unsafe {
+        (
+            RegisterClipboardFormatW(w!("HTML Format")),
+            RegisterClipboardFormatW(w!("Rich Text Format")),
+        )
+    }
+}
+
+/// The text just copied with its formatting, unless it is marked private, comes from a program on
+/// `exclude`, or is longer than [`MAX_TEXT`].
+pub fn read(owner: HWND, exclude: &[String]) -> Option<Copy> {
     // Every check runs while the clipboard is held, so nobody can swap its content in between.
     let _open = Open::new(Some(owner))?;
     if hers(number()) || available(put_back()) || !available(CF_UNICODETEXT) || private() {
@@ -204,7 +220,19 @@ pub fn read_text(owner: HWND, exclude: &[String]) -> Option<String> {
         return None;
     }
     // UTF-16 never takes more units than UTF-8 takes bytes, plus the closing zero.
-    text((MAX_TEXT + 1) * 2)
+    let text = text((MAX_TEXT + 1) * 2)?;
+    let (html, rtf) = rich_formats();
+    let raw = |format| {
+        // SAFETY: the clipboard is open.
+        let handle = available(format).then(|| unsafe { GetClipboardData(format) })?;
+        bytes(handle.ok()?, MAX_RICH)
+    };
+    Some(Copy {
+        text,
+        html: raw(html).and_then(|raw| Html::read(&raw)),
+        rtf: raw(rtf).and_then(rich::rtf),
+        at: 0,
+    })
 }
 
 /// What the user had on the clipboard could not be put back whole.
@@ -587,11 +615,25 @@ pub fn lend(text: &str, kept: Kept, before: u32) -> Result<Option<Kept>, Lost> {
 
 /// Puts `text` on the clipboard.
 pub fn write_text(text: &str) -> Result<(), String> {
-    let bytes = utf16(text);
+    write(&text.into())
+}
+
+/// Puts `copy` on the clipboard with its formatting.
+pub fn write(copy: &Copy) -> Result<(), String> {
+    let bytes = utf16(&copy.text);
     let _open = Open::new(None).ok_or("Pano başka bir programda açık.")?;
     // SAFETY: the clipboard is open.
     unsafe { EmptyClipboard() }.map_err(|e| e.to_string())?;
-    put(CF_UNICODETEXT, &bytes).map_err(|e| e.to_string())
+    put(CF_UNICODETEXT, &bytes).map_err(|e| e.to_string())?;
+    let (html, rtf) = rich_formats();
+    // The text is there; without its formatting it still pastes.
+    if let Some(copy) = &copy.html {
+        let _ = put(html, &copy.write());
+    }
+    if let Some(copy) = &copy.rtf {
+        let _ = put(rtf, &[copy.as_bytes(), &[0]].concat());
+    }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq)]
@@ -663,7 +705,7 @@ fn press_ctrl(letter: u8) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     #[test]
@@ -744,8 +786,39 @@ mod tests {
         assert!(!untouched(5, 6, 0, 0));
     }
 
+    /// The tests share the one clipboard there is.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// Puts the clipboard of whoever runs the tests back at the end.
-    struct Lent(Option<Kept>);
+    pub struct Lent(
+        Option<Kept>,
+        #[expect(dead_code)] std::sync::MutexGuard<'static, ()>,
+    );
+
+    impl Lent {
+        /// `None` when what is there could not be put back; then it is left alone.
+        pub fn new() -> Option<Self> {
+            let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+            let (users, _) = keep()?;
+            Some(Self(Some(users), one))
+        }
+    }
+
+    /// Copies `text` as the program that `window` belongs to.
+    pub fn copy_as(window: HWND, text: &str) {
+        let _open = Open::new(Some(window)).unwrap();
+        // SAFETY: the clipboard is open.
+        unsafe { EmptyClipboard() }.unwrap();
+        put(CF_UNICODETEXT, &utf16(text)).unwrap();
+    }
+
+    /// Adds a format of this `name` to what is on the clipboard.
+    pub fn add(name: &str, bytes: &[u8]) {
+        let _open = Open::new(None).unwrap();
+        // SAFETY: the name lives through the call.
+        let format = unsafe { RegisterClipboardFormatW(&windows::core::HSTRING::from(name)) };
+        put(format, bytes).unwrap();
+    }
 
     impl Drop for Lent {
         fn drop(&mut self) {
@@ -755,7 +828,6 @@ mod tests {
         }
     }
 
-    /// One test, as the clipboard is one for the whole program.
     #[test]
     fn the_clipboard_comes_back_whole_and_only_the_user_s_copies_are_read() {
         let html = unsafe { RegisterClipboardFormatW(w!("HTML Format")) };
@@ -767,10 +839,9 @@ mod tests {
                 .and_then(|h| bytes(h, 1000))
         };
         // One that could not come back is left alone.
-        let Some((users, _)) = keep() else {
+        let Some(_lent) = Lent::new() else {
             return eprintln!("skipped: the clipboard could not be put back");
         };
-        let _lent = Lent(Some(users));
         write_text("eski ğüş").unwrap();
         {
             let _open = Open::new(None).unwrap();
@@ -799,7 +870,7 @@ mod tests {
         assert!(!hers(number()));
         assert!(restore(kept, read, 0));
         assert_eq!(copied().unwrap().0, Copied::Text("yeni".into()));
-        let news = || read_text(HWND::default(), &[]);
+        let news = || super::read(HWND::default(), &[]).map(|copy| copy.text);
         assert_eq!(news().as_deref(), Some("yeni"));
         // Lent, it holds Nyx's text for a paste, and neither that nor the way back is news.
         let (kept, read) = keep().unwrap();
@@ -875,5 +946,30 @@ mod tests {
         write_text("seçili").unwrap();
         assert!(restore(kept, number(), 0));
         assert_eq!(copied().unwrap().0, Copied::Nothing);
+    }
+
+    #[test]
+    fn a_copy_goes_round_with_its_formatting() {
+        let Some(_lent) = Lent::new() else {
+            return eprintln!("skipped: the clipboard could not be put back");
+        };
+        let raw = b"StartFragment:0038\r\nEndFragment:0046\r\n<b>a</b>";
+        let copy = Copy {
+            html: Html::read(raw),
+            rtf: Some("{\\rtf1\\b a}".into()),
+            ..Copy::from("a")
+        };
+        assert!(copy.html.is_some());
+        write(&copy).unwrap();
+        let back = read(HWND::default(), &[]).unwrap();
+        assert_eq!((&back.text, &back.rtf), (&copy.text, &copy.rtf));
+        assert!(back.html.unwrap().text.contains("<b>a</b>"));
+        // Too much of it leaves the text.
+        write(&Copy {
+            rtf: Some(format!("{{\\rtf1 {}}}", "x".repeat(MAX_RICH))),
+            ..Copy::from("b")
+        })
+        .unwrap();
+        assert_eq!(read(HWND::default(), &[]), Some("b".into()));
     }
 }

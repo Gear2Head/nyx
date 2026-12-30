@@ -28,8 +28,12 @@ msgid "Duraklatıldı: yeni kopyalar eklenmiyor."
 msgstr "Paused: new copies aren't added."
 
 #: crates/clip/ui/clip.slint
-msgid "Enter yapıştırır, Esc kapatır."
-msgstr "Enter pastes, Esc closes."
+msgid "Biçimiyle birlikte. Shift+Enter yalnız metni yapıştırır."
+msgstr "With its formatting. Shift+Enter pastes only the text."
+
+#: crates/clip/ui/clip.slint
+msgid "Enter yapıştırır, boşluk önizler, Esc kapatır."
+msgstr "Enter pastes, Space previews, Esc closes."
 
 #: crates/clip/ui/clip.slint
 msgid "Ekrandan metin"
