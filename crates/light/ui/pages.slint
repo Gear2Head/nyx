@@ -953,6 +953,56 @@ export component SettingsPage inherits Page {
     }
     Note { text: @tr("Ekranın üstünde medya, sistem ve ışık özeti. Tam ekran uygulamalarda gizlenir."); }
     if Hub.island-note != "": Body { text: Hub.island-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    if Hub.island: HorizontalLayout {
+        spacing: 12px;
+        Body { text: @tr("Kapalı ada"); vertical-alignment: center; }
+        Choice {
+            label: @tr("Kapalı ada");
+            options: [@tr("Sade"), @tr("closed island" => "Saat"), @tr("Kalan kota"), @tr("Odak sayacı")];
+            index: Hub.island-closed;
+            selected(i) => { Hub.set-island-closed(i); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.island: HorizontalLayout {
+        spacing: 12px;
+        Body { text: @tr("Kapanma süresi"); vertical-alignment: center; }
+        Choice {
+            label: @tr("Kapanma süresi");
+            options: [@tr("Otomatik"), @tr("2 sn"), @tr("10 sn"), @tr("30 sn")];
+            index: Hub.island-stay;
+            selected(i) => { Hub.set-island-stay(i); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.island && Hub.island-screens.length > 1: HorizontalLayout {
+        spacing: 12px;
+        Body { text: @tr("Adanın ekranı"); vertical-alignment: center; }
+        Choice {
+            label: @tr("Adanın ekranı");
+            options: Hub.island-screens;
+            index: Hub.island-screen;
+            selected(i) => { Hub.set-island-screen(i); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.island: HorizontalLayout {
+        spacing: 12px;
+        Toggle { text: @tr("Yalnız tıklayınca aç"); checked: Hub.island-click; toggled(on) => { Hub.set-island-click(on); } }
+        Toggle { text: @tr("OLED koruması"); checked: Hub.island-oled; toggled(on) => { Hub.set-island-oled(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.island: Note { text: @tr("OLED koruması adayı iki dakikada bir 1 piksel kaydırır."); }
+    if Hub.island: HorizontalLayout {
+        Toggle { text: @tr("Cam arka plan"); checked: Hub.island-glass; toggled(on) => { Hub.set-island-glass(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.island: Note { text: @tr("Açık adanın arkasında ekran bulanık görünür. Bu ayar açıkken ada ekran görüntülerinde çıkmaz; oyunda ve oda önizlemesinde arka plan düz kalır."); }
+    HorizontalLayout {
+        Toggle { text: @tr("Ekran kaydında gizle"); checked: Hub.island-hidden; toggled(on) => { Hub.set-island-hidden(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: @tr("Ada, masaüstündeki Nyx kız ve pano geçmişi penceresi ekran görüntülerinde ve paylaşımda hiç görünmez."); }
     HorizontalLayout {
         padding-top: 12px;
         spacing: 12px;

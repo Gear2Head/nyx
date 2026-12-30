@@ -360,6 +360,13 @@ pub(crate) fn snapshot() -> (Vec<sessions::Session>, sessions::Quota, Vec<limits
     (known.list.clone(), known.quota, cards)
 }
 
+/// Claude's two windows as last heard.
+pub(crate) fn quota() -> sessions::Quota {
+    let mut known = known();
+    known.drop_over(limits::now());
+    known.quota
+}
+
 /// How Nyx stands in Claude Code's settings, read again only once in a while.
 pub(crate) fn link() -> Link {
     static LINK: Mutex<Option<(Instant, Link)>> = Mutex::new(None);

@@ -2,6 +2,7 @@
 //! is set. Run: `cargo test -p nyx --features fake-light --target-dir target/test island_shots`.
 
 use std::{
+    cell::Cell,
     path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
@@ -27,8 +28,8 @@ use super::{
     girl::Sprite,
     mate::{self, Move},
     spring::{
-        ACTIVITY, COMPACT, GREETING, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL,
-        PANEL_TALL, PEEK, SHEET, SHEET_TALL, Shape, VOICE,
+        ACTIVITY, COMPACT, GREETING, HUD, INFO, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN,
+        PANEL, PANEL_TALL, PEEK, SHEET, SHEET_TALL, Shape, VOICE,
     },
 };
 
@@ -39,9 +40,19 @@ const LIGHT: [u8; 3] = [0xD9, 0xDE, 0xE6];
 
 struct Offscreen(Rc<MinimalSoftwareWindow>);
 
+thread_local! {
+    static START: Instant = Instant::now();
+    /// The time of the animations, for a test that sets it itself.
+    static TIME: Cell<Option<Duration>> = const { Cell::new(None) };
+}
+
 impl Platform for Offscreen {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         Ok(self.0.clone())
+    }
+
+    fn duration_since_start(&self) -> Duration {
+        TIME.get().unwrap_or_else(|| START.with(Instant::elapsed))
     }
 }
 
@@ -300,6 +311,50 @@ fn her_voice_shows_on_the_face_over_any_mood_and_the_mood_comes_back() {
 }
 
 #[test]
+fn a_new_cover_comes_in_over_the_old_one() {
+    let at = |ms| TIME.set(Some(Duration::from_millis(ms)));
+    at(0);
+    let rig = Rig::new(PathBuf::new());
+    let plain = |r, g, b| {
+        let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(8, 8);
+        buffer.make_mut_slice().fill(Rgba8Pixel::new(r, g, b, 255));
+        SlintImage::from_rgba8(buffer)
+    };
+    let i = rig.island();
+    i.set_art(plain(255, 0, 0));
+    rig.shape(PANEL, 3);
+    let (w, h) = outline(PANEL);
+    let cover = || {
+        slint::platform::update_timers_and_animations();
+        let (width, _, px) = rig.render(w, h, 1.0);
+        let left = ((width as f32 - PANEL.width) / 2.0) as usize;
+        let p = px[60 * width as usize + left + 64];
+        (p.r, p.b)
+    };
+    assert_eq!(cover(), (255, 0));
+    let change = || {
+        i.set_old_art(i.get_art());
+        i.set_has_old_art(true);
+        i.set_art(plain(0, 0, 255));
+        i.set_covers(i.get_covers() + 1);
+    };
+    change();
+    let (red, blue) = cover();
+    assert!(red > blue, "the old one still shows: {red} {blue}");
+    at(125);
+    let (less, more) = cover();
+    assert!(less < red && more > blue, "half way: {less} {more}");
+    at(260);
+    assert_eq!(cover(), (0, 255), "the new one alone");
+
+    // Reduced motion cuts.
+    rig.window.global::<Theme>().set_calm(true);
+    i.set_art(plain(255, 0, 0));
+    change();
+    assert_eq!(cover(), (0, 255));
+}
+
+#[test]
 fn reused_buffer_repaints_only_the_changed_shape_and_keeps_the_strip_clear() {
     std::thread::spawn(|| {
         let screen = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
@@ -461,6 +516,32 @@ fn island_shots() {
     rig.island().set_playing(false);
     rig.both("music-notch-paused", w, h);
     rig.island().set_playing(true);
+
+    // What the closed island tells: the clock with a song, the quota known and not, the focus timer.
+    let (w, h) = outline(INFO);
+    for (name, media, kind, text, percent, tone) in [
+        ("info-clock", true, 1, "21:47", -1, -1),
+        ("info-quota", false, 2, "", 77, 0),
+        ("info-quota-low", true, 2, "", 4, 2),
+        ("info-quota-unknown", false, 2, "", -1, -1),
+        ("info-focus", false, 3, "24:10", -1, -1),
+        ("info-break", true, 4, "04:59", -1, -1),
+    ] {
+        rig.shape(INFO, 10);
+        let i = rig.island();
+        i.set_media(media);
+        i.set_info_kind(kind);
+        i.set_info_text(text.into());
+        i.set_info_percent(percent);
+        i.set_info_tone(tone);
+        rig.both(name, w, h);
+    }
+    rig.island().set_media(true);
+    rig.shape(PANEL, 3);
+    let (w, h) = outline(PANEL);
+    rig.island().set_pinned(true);
+    rig.both("panel-pinned", w, h);
+    rig.island().set_pinned(false);
 
     // Nyx's voice pill while the island is closed, and the same moments in the panel.
     let (vw, vh) = outline(VOICE);

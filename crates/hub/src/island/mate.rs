@@ -134,9 +134,9 @@ impl Clicks {
 
 /// A monitor, by its device name, and its work area in physical pixels.
 #[derive(Clone, Debug, PartialEq)]
-struct Screen {
-    name: String,
-    monitor: HMONITOR,
+pub(super) struct Screen {
+    pub(super) name: String,
+    pub(super) monitor: HMONITOR,
     work: RECT,
 }
 
@@ -455,7 +455,7 @@ pub fn remember(at: Option<MateSpot>) {
     AT.set(at);
 }
 
-/// Her window follows [`layered::unseen`].
+/// Her window follows [`layered::unseen`] and [`layered::hide`].
 pub fn follow_unseen() {
     if let Some(mate) = current() {
         mate.layered.follow_unseen();
@@ -546,7 +546,7 @@ pub(super) fn seated(mate: &Mate) -> (i32, i32) {
     (x, y + rise(mate.layered.scale()))
 }
 
-/// Her place and its scale: where the user left her, or under the island on the primary monitor.
+/// Her place and its scale: where the user left her, or under the island.
 fn place() -> Result<(Seat, f32), String> {
     let at = AT.with_borrow(Clone::clone);
     let screens = if at.is_some() { screens() } else { Vec::new() };
@@ -559,7 +559,7 @@ fn place() -> Result<(Seat, f32), String> {
         };
         return Ok((seat, scale));
     }
-    let monitor = foreground::primary_monitor();
+    let monitor = super::choices::monitor();
     let area = foreground::monitor_rect(monitor).ok_or("ekran bulunamadı")?;
     let scale = super::dpi(monitor) as f32 / 96.0;
     let width = pixels(scale).0;
@@ -604,7 +604,7 @@ fn screen(monitor: HMONITOR) -> Option<Screen> {
 }
 
 /// The monitors now, at most [`MAX_SCREENS`].
-fn screens() -> Vec<Screen> {
+pub(super) fn screens() -> Vec<Screen> {
     unsafe extern "system" fn add(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
         // SAFETY: `data` is the list below, alive for the whole enumeration.
         let list = unsafe { &mut *(data.0 as *mut Vec<HMONITOR>) };

@@ -122,6 +122,9 @@ pub struct HubPrefs {
     pub welcomed: bool,
     /// The island makes its short sounds.
     pub sounds: bool,
+    /// How the island looks and opens, as chosen under it in Ayarlar.
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub island_choices: IslandChoices,
     /// Nyx said hello on the island once. As with `welcomed`, only [`first_start`] says no.
     pub greeted: bool,
     /// Why the file could not be read though it is there. These are then only the defaults, and
@@ -170,6 +173,7 @@ impl Default for HubPrefs {
             watch_sites: false,
             welcomed: true,
             sounds: true,
+            island_choices: IslandChoices::default(),
             greeted: true,
             unread: None,
         }
@@ -182,6 +186,50 @@ impl Default for HubPrefs {
 pub struct MateSpot {
     pub screen: String,
     pub share: (f32, f32),
+}
+
+/// The island's own choices; the defaults are how it was before there were any.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct IslandChoices {
+    /// What the closed island tells while nothing else shows on it.
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub closed: Closed,
+    /// Only a click opens the panel, not a pointer that rests on the island.
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub click: bool,
+    /// The seconds the panel stays after the pointer left it; 0 lets the island choose.
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub stay: u16,
+    /// The device name of its monitor; empty, or one that is gone, is the primary one.
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub screen: String,
+    /// It moves a pixel now and then, so an OLED screen does not wear in one place.
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub oled: bool,
+    /// Screenshots and recordings never show the island and the clipboard history.
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub hidden: bool,
+    /// The blurred screen shows behind the open island.
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub glass: bool,
+}
+
+/// What the closed island tells, in the order of the choice in Ayarlar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Closed {
+    #[default]
+    Off,
+    Clock,
+    /// What is left of Claude's quota.
+    Quota,
+    /// The focus timer, in place of its wide pill.
+    Focus,
+}
+
+impl Closed {
+    pub const ALL: [Closed; 4] = [Closed::Off, Closed::Clock, Closed::Quota, Closed::Focus];
 }
 
 /// How the hub looks, in the order of the choice in Ayarlar.
@@ -752,6 +800,23 @@ mod tests {
             assert!(prefs.pins.is_empty() && !prefs.island, "{look}");
         }
         assert_eq!(HubPrefs::default().look, Look::Classic);
+    }
+
+    #[test]
+    fn a_wrong_choice_of_the_island_costs_only_itself() {
+        let read = |text: &str| serde_json::from_str::<HubPrefs>(text).unwrap();
+        let prefs = read(
+            r#"{"welcomed":true,"island_choices":{"closed":"radio","click":"yes","stay":-3,"screen":7,"oled":true}}"#,
+        );
+        assert!(prefs.welcomed);
+        let only_oled = IslandChoices {
+            oled: true,
+            ..IslandChoices::default()
+        };
+        assert_eq!(prefs.island_choices, only_oled);
+        let prefs = read(r#"{"welcomed":true,"island_choices":[1]}"#);
+        assert!(prefs.welcomed);
+        assert_eq!(prefs.island_choices, IslandChoices::default());
     }
 
     #[test]
