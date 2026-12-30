@@ -105,6 +105,14 @@ pub const GREETING: Shape = Shape {
     radius: 26.0,
 };
 
+/// The small picture of a screenshot with two lines beside it.
+pub const SHOT: Shape = Shape {
+    width: 300.0,
+    height: 62.0,
+    shoulder: 10.0,
+    radius: 20.0,
+};
+
 pub const PANEL: Shape = Shape {
     width: 840.0,
     height: 136.0,
@@ -709,7 +717,7 @@ mod tests {
             }
         );
         for shape in [
-            NOTCH, MUSIC, NOTCH_LEAN, MUSIC_LEAN, COMPACT, PEEK, HUD, PANEL, PANEL_TALL,
+            NOTCH, MUSIC, NOTCH_LEAN, MUSIC_LEAN, COMPACT, PEEK, HUD, SHOT, PANEL, PANEL_TALL,
         ] {
             assert_eq!(shape.clamped(), shape);
         }

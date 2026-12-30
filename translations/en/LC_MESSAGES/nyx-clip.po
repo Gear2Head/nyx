@@ -38,3 +38,55 @@ msgstr "Text from screen"
 #: crates/clip/ui/clip.slint
 msgid "Okunacak metni çerçevele · Esc vazgeçer"
 msgstr "Draw a box around the text · Esc cancels"
+
+#: crates/clip/ui/clip.slint
+msgid "Ekran görüntüsü"
+msgstr "Screenshot"
+
+#: crates/clip/ui/clip.slint
+msgid "Bölgeyi çerçevele ya da işaretlenen parçaya tıkla · Esc vazgeçer"
+msgstr "Draw a box around the area or click the marked part · Esc cancels"
+
+#: crates/clip/ui/clip.slint
+msgid "İğnelenen görüntü"
+msgstr "Pinned picture"
+
+#: crates/clip/ui/clip.slint
+msgid "Ok"
+msgstr "Arrow"
+
+#: crates/clip/ui/clip.slint
+msgid "Ok çiz"
+msgstr "Draw an arrow"
+
+#: crates/clip/ui/clip.slint
+msgid "Kutu"
+msgstr "Box"
+
+#: crates/clip/ui/clip.slint
+msgid "Kutu çiz"
+msgstr "Draw a box"
+
+#: crates/clip/ui/clip.slint
+msgid "Mozaik"
+msgstr "Mosaic"
+
+#: crates/clip/ui/clip.slint
+msgid "Bir yeri mozaikle"
+msgstr "Pixelate an area"
+
+#: crates/clip/ui/clip.slint
+msgid "Geri al"
+msgstr "Undo"
+
+#: crates/clip/ui/clip.slint
+msgid "Kopyala"
+msgstr "Copy"
+
+#: crates/clip/ui/clip.slint
+msgid "Kaydet"
+msgstr "Save"
+
+#: crates/clip/ui/clip.slint
+msgid "Kapat"
+msgstr "Close"

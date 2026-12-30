@@ -28,7 +28,7 @@ use super::{
     mate::{self, Move},
     spring::{
         ACTIVITY, COMPACT, GREETING, HUD, MUSIC, MUSIC_LEAN, Motion, NOTCH, NOTCH_LEAN, PANEL,
-        PANEL_TALL, PEEK, SHEET, SHEET_TALL, Shape, VOICE,
+        PANEL_TALL, PEEK, SHEET, SHEET_TALL, SHOT, Shape, VOICE,
     },
 };
 
@@ -1331,4 +1331,42 @@ fn the_greeting_wakes_lights_the_edge_and_leaves_it_dark() {
         beside(&shots[0]),
         "dark before it closes"
     );
+}
+
+#[test]
+fn a_screenshot_s_picture_shows_and_a_click_pins_it() {
+    let out = std::env::var_os("ISLAND_SHOTS").map(PathBuf::from);
+    let rig = Rig::new(out.clone().unwrap_or_default());
+    rig.window.global::<Theme>().set_calm(true);
+    rig.shape(SHOT, 10);
+    let (w, h) = outline(SHOT);
+    let before = rig.render(w, h, 1.0);
+    let mut wide = SharedPixelBuffer::<Rgba8Pixel>::new(82, 46);
+    for (i, p) in wide.make_mut_slice().iter_mut().enumerate() {
+        *p = Rgba8Pixel::new((i % 82 * 3) as u8, 120, (i / 82 * 5) as u8, 255);
+    }
+    let i = rig.island();
+    i.set_shot(slint::Image::from_rgba8(wide));
+    i.set_shot_width(82.0);
+    i.set_shot_height(46.0);
+    assert!(rig.render(w, h, 1.0) != before, "the picture is drawn");
+    if out.is_some() {
+        rig.both("shot", w, h);
+        i.set_shot_copied(false);
+        rig.both("shot-not-copied", w, h);
+    }
+    let pinned = Rc::new(std::cell::Cell::new(0));
+    let count = pinned.clone();
+    i.on_pin_shot(move || count.set(count.get() + 1));
+    rig.render(w, h, 1.0);
+    let position = slint::LogicalPosition::new(w / 2.0, 30.0);
+    let button = slint::platform::PointerEventButton::Left;
+    for event in [
+        WindowEvent::PointerMoved { position },
+        WindowEvent::PointerPressed { position, button },
+        WindowEvent::PointerReleased { position, button },
+    ] {
+        rig.screen.window().dispatch_event(event);
+    }
+    assert_eq!(pinned.get(), 1);
 }

@@ -39,6 +39,8 @@ const ICON_ID: u32 = 1;
 const BAR_KEY: i32 = 1;
 /// The action wheel's hotkey.
 const RING_KEY: i32 = 2;
+/// The hotkey that frames a part of the screen.
+const REGION_KEY: i32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -51,6 +53,8 @@ pub enum Command {
     Update,
     /// Nyx says hello on the island.
     Greet,
+    /// Frames a part of the screen as a picture.
+    Region,
     Light,
     Game,
     Music,
@@ -136,6 +140,8 @@ impl Tray {
             bar::hotkey(key.is_ok());
             // Win+Alt+X; one that another program holds only fails.
             let _ = RegisterHotKey(Some(hwnd), RING_KEY, modifiers, u32::from(b'X'));
+            // Win+Alt+S, the same.
+            let _ = RegisterHotKey(Some(hwnd), REGION_KEY, modifiers, u32::from(b'S'));
             Ok(Self(hwnd))
         }
     }
@@ -149,6 +155,7 @@ impl Drop for Tray {
             let _ = Shell_NotifyIconW(NIM_DELETE, &data);
             let _ = UnregisterHotKey(Some(self.0), BAR_KEY);
             let _ = UnregisterHotKey(Some(self.0), RING_KEY);
+            let _ = UnregisterHotKey(Some(self.0), REGION_KEY);
             let _ = DestroyWindow(self.0);
         }
     }
@@ -205,6 +212,11 @@ fn show_menu(hwnd: HWND, handlers: &Handlers) -> Option<Command> {
             Some(Command::Meetings),
             pick("Toplantı notları", "Meeting notes"),
             checks.meeting,
+        ),
+        (
+            Some(Command::Region),
+            pick("Ekrandan bölge al", "Capture a region"),
+            false,
         ),
         (
             Some(Command::Greet),
@@ -283,6 +295,10 @@ extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> 
     }
     if message == WM_HOTKEY && w.0 == RING_KEY as usize {
         crate::ring::toggle();
+        return LRESULT(0);
+    }
+    if message == WM_HOTKEY && w.0 == REGION_KEY as usize {
+        crate::screenshot::region();
         return LRESULT(0);
     }
     let command = HANDLERS.get().and_then(|handlers| {

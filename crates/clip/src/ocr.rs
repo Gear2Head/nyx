@@ -7,7 +7,7 @@ use windows::{
     Media::Ocr::{OcrEngine, OcrLine},
     Security::Cryptography::CryptographicBuffer,
     Win32::{
-        Foundation::POINT,
+        Foundation::{POINT, RECT},
         Graphics::Gdi::{
             BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT,
             CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject,
@@ -35,6 +35,29 @@ impl Shot {
 
     pub fn height(&self) -> u32 {
         self.pixels.height()
+    }
+
+    /// The part of it that `rect`, in the desktop's pixels, covers.
+    pub fn part(&self, rect: RECT) -> Option<Area> {
+        let inside = |v: i32, from: i32, len: u32| {
+            i64::from(v)
+                .saturating_sub(i64::from(from))
+                .clamp(0, i64::from(len)) as u32
+        };
+        let (left, right) = (
+            inside(rect.left, self.x, self.width()),
+            inside(rect.right, self.x, self.width()),
+        );
+        let (top, bottom) = (
+            inside(rect.top, self.y, self.height()),
+            inside(rect.bottom, self.y, self.height()),
+        );
+        (left < right && top < bottom).then(|| Area {
+            x: left,
+            y: top,
+            width: right - left,
+            height: bottom - top,
+        })
     }
 }
 
@@ -245,6 +268,27 @@ pub fn cut(shot: &Shot, area: Area, max: u32) -> Option<(Vec<u8>, u32, u32)> {
     Some((gray, w, h))
 }
 
+/// The `area` of `shot` as a picture of its own that still knows its place on the desktop; `None` for
+/// one too small to be meant or outside the shot.
+pub fn crop(shot: &Shot, area: Area) -> Option<Shot> {
+    let right = area.x.checked_add(area.width)?;
+    let bottom = area.y.checked_add(area.height)?;
+    if area.width < 4 || area.height < 4 || right > shot.width() || bottom > shot.height() {
+        return None;
+    }
+    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(area.width, area.height);
+    let rows = shot.pixels.as_slice().chunks(shot.width() as usize);
+    let to = pixels.make_mut_slice().chunks_mut(area.width as usize);
+    for (to, row) in to.zip(rows.skip(area.y as usize)) {
+        to.copy_from_slice(&row[area.x as usize..right as usize]);
+    }
+    Some(Shot {
+        x: shot.x + area.x as i32,
+        y: shot.y + area.y as i32,
+        pixels,
+    })
+}
+
 /// Turkish when its recogniser is installed, else the user's languages, else English.
 fn engine() -> windows::core::Result<OcrEngine> {
     for tag in ["tr-TR", "tr"] {
@@ -350,6 +394,47 @@ mod tests {
         assert_eq!((w, h, gray.len()), (20, 10, 200));
         // Blue 10, green 5 at the corner.
         assert_eq!(gray[0], ((10 * 29 + 5 * 150) >> 8) as u8);
+    }
+
+    #[test]
+    fn a_part_keeps_its_pixels_and_its_place() {
+        let mut s = shot(40, 30);
+        (s.x, s.y) = (-1920, 10);
+        let area = |x, y, width, height| Area {
+            x,
+            y,
+            width,
+            height,
+        };
+        let part = crop(&s, area(10, 5, 20, 8)).unwrap();
+        assert_eq!((part.x, part.y), (-1910, 15));
+        assert_eq!((part.width(), part.height()), (20, 8));
+        assert_eq!(part.pixels.as_slice()[0], Rgba8Pixel::new(0, 5, 10, 255));
+        assert_eq!(part.pixels.as_slice()[159], Rgba8Pixel::new(0, 12, 29, 255));
+        for bad in [
+            area(0, 0, 3, 20),
+            area(30, 0, 11, 8),
+            area(0, 25, 8, 6),
+            area(u32::MAX, 0, 8, 8),
+        ] {
+            assert!(crop(&s, bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_control_is_kept_to_the_monitor_it_is_seen_on() {
+        let mut s = shot(40, 30);
+        s.x = -40;
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let part = s.part(rect(-60, 5, -10, 900)).unwrap();
+        assert_eq!((part.x, part.y, part.width, part.height), (0, 5, 30, 25));
+        assert_eq!(s.part(rect(0, 0, 40, 30)), None, "on the next monitor");
+        assert_eq!(s.part(rect(-10, 9, -20, 3)), None);
     }
 
     #[test]

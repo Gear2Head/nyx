@@ -42,6 +42,8 @@ pub struct State<'a> {
     pub hud_name: &'a str,
     pub hud_level: i32,
     pub hud_muted: bool,
+    /// The screenshot whose picture shows went to the clipboard.
+    pub shot_copied: bool,
     pub ask_title: &'a str,
     pub ask_text: &'a str,
     pub countdown: bool,
@@ -96,6 +98,14 @@ impl Parts {
                 parts.sheet = Some((format!("{title}. {}", state.ask_text), button));
             }
             IslandState::Live => parts.pill = pill(),
+            IslandState::Shot => {
+                let done = if state.shot_copied {
+                    "Ekran görüntüsü panoda"
+                } else {
+                    "Ekran görüntüsü panoya konamadı"
+                };
+                parts.pill = Some(done.to_owned());
+            }
             IslandState::Hud => {
                 let what = match state.hud_kind {
                     1 => "Parlaklık",
@@ -346,6 +356,7 @@ mod tests {
         hud_name: "",
         hud_level: 0,
         hud_muted: false,
+        shot_copied: true,
         ask_title: "",
         ask_text: "",
         countdown: false,

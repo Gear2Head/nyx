@@ -12,7 +12,7 @@ use slint::{
     },
 };
 
-use crate::ui::{ClipPopup, OcrOverlay, Theme};
+use crate::ui::{ClipPopup, OcrOverlay, PinWindow, Theme};
 
 struct Offscreen(Rc<MinimalSoftwareWindow>);
 
@@ -152,4 +152,69 @@ fn popup_and_overlay_draw_and_answer_keys() {
         button,
     });
     assert_eq!(*area.borrow(), Some([100., 80., 320., 120.]));
+
+    // For a picture the control under the pointer is offered, and a click takes it.
+    overlay.set_picture(true);
+    let pointed = Rc::new(RefCell::new(None));
+    let got = pointed.clone();
+    overlay.on_pointed(move |x, y| *got.borrow_mut() = Some((x, y)));
+    screen.dispatch_event(WindowEvent::PointerMoved {
+        position: at(200., 90.),
+    });
+    assert_eq!(*pointed.borrow(), Some((200., 90.)));
+    let bare = draw(&screen, w, h);
+    // Height, width, x and y.
+    overlay.set_control((60., 160., 120., 70.));
+    let offered = draw(&screen, w, h);
+    save(dir, "overlay-control", w, h, &offered);
+    let pixel = |px: &[Rgb565Pixel], x: u32, y: u32| px[(y * w + x) as usize];
+    assert_ne!(pixel(&bare, 150, 100), pixel(&offered, 150, 100), "lit");
+    assert_eq!(pixel(&bare, 50, 100), pixel(&offered, 50, 100), "beside it");
+    overlay.hide().unwrap();
+
+    pinned(&screen, dir);
+}
+
+/// The pinned picture draws one to one, tells what is drawn on it, and Esc lets go of the tool
+/// before it closes.
+fn pinned(screen: &MinimalSoftwareWindow, dir: Option<&Path>) {
+    let pin = PinWindow::new().unwrap();
+    let mut picture = SharedPixelBuffer::<Rgba8Pixel>::new(700, 200);
+    for (i, p) in picture.make_mut_slice().iter_mut().enumerate() {
+        let red = if i % 2 == 0 { 255 } else { 0 };
+        *p = Rgba8Pixel::new(red, 0, 0, 255);
+    }
+    pin.set_shot(Image::from_rgba8(picture));
+    let (w, h) = (700, 244);
+    screen.set_size(PhysicalSize::new(w, h));
+    let drawn = Rc::new(RefCell::new(Vec::new()));
+    let got = drawn.clone();
+    pin.on_drawn(move |tool, a, b, c, d| got.borrow_mut().push((tool, [a, b, c, d])));
+    let closed = Rc::new(RefCell::new(0));
+    let count = closed.clone();
+    pin.on_dismiss(move || *count.borrow_mut() += 1);
+    pin.show().unwrap();
+    pin.invoke_start();
+    pin.set_tool(1);
+    let px = draw(screen, w, h);
+    save(dir, "pin", w, h, &px);
+    assert_eq!((px[0].red(), px[1].red()), (255, 0), "no pixel is blended");
+    let button = PointerEventButton::Left;
+    let at = |x, y| LogicalPosition::new(x, y);
+    let position = at(40., 30.);
+    screen.dispatch_event(WindowEvent::PointerMoved { position });
+    screen.dispatch_event(WindowEvent::PointerPressed { position, button });
+    let position = at(200., 120.);
+    screen.dispatch_event(WindowEvent::PointerMoved { position });
+    save(dir, "pin-arrow", w, h, &draw(screen, w, h));
+    screen.dispatch_event(WindowEvent::PointerReleased { position, button });
+    assert_eq!(*drawn.borrow(), [(1, [40., 30., 200., 120.])]);
+    key(screen, Key::Escape);
+    assert_eq!((pin.get_tool(), *closed.borrow()), (0, 0));
+    key(screen, Key::Escape);
+    assert_eq!(*closed.borrow(), 1);
+    // Left alone it is only the picture.
+    pin.set_active(false);
+    screen.set_size(PhysicalSize::new(700, 200));
+    save(dir, "pin-alone", 700, 200, &draw(screen, 700, 200));
 }

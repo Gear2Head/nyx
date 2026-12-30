@@ -84,6 +84,7 @@ Die Datei ist nicht signiert, deshalb kann Windows „Der Computer wurde durch W
 | `Win+Alt+X` | Aktionsrad |
 | `Win+Alt+V` | Zwischenablage-Verlauf |
 | `Win+Alt+O` | Text vom Bildschirm kopieren |
+| `Win+Alt+S` | Teil des Bildschirms oder das angeklickte Element als Bild kopieren |
 
 ## Stand
 
