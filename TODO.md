@@ -84,7 +84,7 @@ Last updated: 2026-12-29. All checks pass: fmt, clippy `-D warnings`, `cargo tes
 The full comparison is in [docs/coucou-karsilastirma.md](docs/coucou-karsilastirma.md).
 - [x] Island motion: no flash when a change is cut short, speed kept when closing while opening, content that comes in one part after the other, one crescent that travels between the views, soft band changes, a slower pointer check while idle; the opening spring is to be judged on the PC.
 - [ ] Coding agents: a jump to the window of a session, plans.
-- [ ] Hub and dictation: page entrance and usage bars, paste the last dictation again, own words and replacements, dictation counts and program times, hands-free dictation, choosing shortcuts, a weekly card.
+- [ ] Hub and dictation: hands-free dictation, choosing shortcuts.
 - [ ] New: a 25/5 focus timer, screenshots to the clipboard with a small picture on the island, a site watch, GitHub news, the island's screen and closing time, a clock or quota on the closed island, shuffle and repeat, no links with a password in memory.
 - [ ] The owner's decision: giving Nyx's memory to Claude Code (the notes would go to Anthropic).
 

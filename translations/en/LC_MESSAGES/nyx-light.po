@@ -3765,3 +3765,43 @@ msgstr "finished"
 #: crates/light/ui/island.slint
 msgid "hata verdi"
 msgstr "failed"
+
+#: crates/light/ui/usage.slint
+msgid "Program süreleri"
+msgstr "App times"
+
+#: crates/light/ui/usage.slint
+msgid "Haftan"
+msgstr "Your week"
+
+#: crates/light/ui/usage.slint
+msgid "Son yedi gün"
+msgstr "The last seven days"
+
+#: crates/light/ui/pages.slint
+msgid "Dikte sözcükleri"
+msgstr "Dictation words"
+
+#: crates/light/ui/pages.slint
+msgid "Ctrl+Win ile dikte ederken yanlış duyulan adları düzeltir. \"Son diktemi yapıştır\" dersen son metin yeniden yazılır; metin yalnız bellekte, 10 dakika durur."
+msgstr "Puts right the names that are misheard while you dictate with Ctrl+Win. Say \"paste my last dictation\" and the last text is written again; it stays in memory only, for 10 minutes."
+
+#: crates/light/ui/pages.slint
+msgid "{} sözcüğünü kaldır"
+msgstr "Remove the word {}"
+
+#: crates/light/ui/pages.slint
+msgid "Duyulan"
+msgstr "Heard"
+
+#: crates/light/ui/pages.slint
+msgid "Yazılacak"
+msgstr "Written"
+
+#: crates/light/ui/pages.slint
+msgid "Sözcüğü ekle"
+msgstr "Add the word"
+
+#: crates/light/ui/pages.slint
+msgid "klod"
+msgstr "clod"

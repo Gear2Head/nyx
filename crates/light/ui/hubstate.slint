@@ -217,6 +217,12 @@ export global Hub {
     // Answers whether the site was added.
     callback add-site(string, string) -> bool;
     callback remove-site(string);
+    // How a dictated word is heard and how it is to be written, and why the last change was refused.
+    in property <[SiteRow]> words;
+    in property <string> words-note;
+    // Answers whether the word was added.
+    callback add-word(string, string) -> bool;
+    callback remove-word(string);
     // The folders spoken file commands may use, and why the last change was refused.
     in property <[string]> folders;
     in property <string> folders-note;

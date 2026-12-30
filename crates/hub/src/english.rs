@@ -237,6 +237,16 @@ pub fn ends_dictation(text: &str) -> bool {
     on() && ENDS.contains(&nyx_intent::fold(text).as_str())
 }
 
+/// Whether `text` only asks for the last dictated text once more.
+pub fn pastes_again(text: &str) -> bool {
+    const ASKS: &[&str] = &[
+        "paste my last dictation",
+        "paste the last dictation",
+        "paste that again",
+    ];
+    on() && ASKS.contains(&nyx_intent::fold(text).as_str())
+}
+
 /// Whether `text` seems to hold a code the way English says one.
 pub fn secret(text: &str) -> bool {
     on() && nyx_english::secret(text)

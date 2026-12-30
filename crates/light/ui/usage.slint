@@ -1,7 +1,7 @@
 // The Kullanım page: counts only. Rust fills the properties and handles the callbacks. Its layout
 // and measures are after insights.ts and hub.css of a project under the MIT license; the notice is
 // in THIRD_PARTY_NOTICES.md.
-import { Deck, Body, Note } from "theme.slint";
+import { Theme, Deck, Body, Note } from "theme.slint";
 import { Btn, Toggle, Choice, Page, Focusable, Press } from "controls.slint";
 import { Mascot, NyxState } from "island.slint";
 
@@ -55,6 +55,10 @@ export global Usage {
     // Whether a day of the chart has any use.
     in property <bool> used;
     in property <[UsageShare]> shares;
+    // The programs that were in front the longest; none while the screen time is off.
+    in property <[UsageShare]> programs;
+    // The last seven days in a few sentences; may be empty.
+    in property <string> week;
     // Week by week from Monday: 0 none to 4, -1 still to come.
     in property <[int]> heat;
     in property <string> streak;
@@ -86,6 +90,10 @@ export global Usage {
 }
 
 component Card inherits Rectangle {
+    // Its bars grow from nothing once, as the page is opened.
+    out property <float> grown: Theme.calm ? 1 : 0;
+    animate grown { duration: Theme.calm ? 0ms : 500ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    init => { root.grown = 1; }
     in property <string> title;
     // Beside the title.
     in property <string> aside;
@@ -278,7 +286,7 @@ component Chart inherits Card {
                 accessible-label: bar.told;
                 Rectangle {
                     y: 180px - self.height;
-                    height: bar.share > 0 ? max(5px, 180px * bar.share) : 0px;
+                    height: bar.share > 0 ? root.grown * max(5px, 180px * bar.share) : 0px;
                     border-top-left-radius: 4px;
                     border-top-right-radius: 4px;
                     border-bottom-left-radius: 1px;
@@ -309,20 +317,33 @@ component Chart inherits Card {
     if !Usage.used: Nothing { why: Usage.counting ? @tr("Bu günlerde sayılan bir kullanım yok.") : @tr("Kullanım sayılmıyor; aşağıdaki Veri bölümünden açabilirsin."); }
 }
 
-component Shares inherits Card {
-    title: @tr("Ne için kullanıyorsun");
-    if Usage.shares.length == 0: Nothing { why: @tr("Bir komut verince burada görünür."); }
-    for share in Usage.shares: VerticalLayout {
+component ShareCard inherits Card {
+    in property <[UsageShare]> shares;
+    // Each tells its time and not its percent.
+    in property <bool> times;
+    for share in root.shares: VerticalLayout {
         spacing: 5px;
         accessible-role: text;
         accessible-label: @tr("{}: yüzde {}, {}", share.name, share.percent, share.told);
         HorizontalLayout {
             spacing: 8px;
             Text { horizontal-stretch: 1; min-width: 0px; text: share.name; color: Deck.text; font-size: 13px; font-weight: 500; overflow: elide; }
-            Text { text: @tr("%{}", share.percent); color: Deck.quiet; font-size: 13px; }
+            Text { text: root.times ? share.told : @tr("%{}", share.percent); color: Deck.quiet; font-size: 13px; }
         }
-        Meter { share: max(0.02, share.percent / 100); }
+        Meter { share: root.grown * max(0.02, share.percent / 100); }
     }
+}
+
+component Shares inherits ShareCard {
+    title: @tr("Ne için kullanıyorsun");
+    shares: Usage.shares;
+    if Usage.shares.length == 0: Nothing { why: @tr("Bir komut verince burada görünür."); }
+}
+
+component Programs inherits ShareCard {
+    title: @tr("Program süreleri");
+    shares: Usage.programs;
+    times: true;
 }
 
 // What is left of the models' quotas; the bars are full while nothing is used.
@@ -345,7 +366,7 @@ component Limits inherits Card {
                 Text { horizontal-stretch: 1; min-width: 0px; text: limit.detail; color: Deck.quiet; font-size: 12px; vertical-alignment: center; overflow: elide; }
                 Text { text: limit.left; color: Deck.text; font-size: 13px; font-weight: 500; }
             }
-            Meter { share: limit.share; }
+            Meter { share: root.grown * limit.share; }
         }
     }
     HorizontalLayout {
@@ -360,7 +381,7 @@ export component UsagePage inherits Page {
     // "Sil" asks once more before anything goes.
     property <bool> sure;
     private property <bool> broad: root.width > 720px;
-    private property <int> columns: root.broad ? 4 : 2;
+    private property <int> columns: !root.broad ? 2 : Usage.cards.length > 4 ? 3 : 4;
     private property <length> card: (root.inner - (root.columns - 1) * Deck.gap) / root.columns;
     x: 0;
     y: 0;
@@ -369,7 +390,7 @@ export component UsagePage inherits Page {
     Band { }
     if Usage.note != "": Body { text: Usage.note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     Rectangle {
-        height: (root.broad ? 1 : 2) * (104px + Deck.gap) - Deck.gap;
+        height: ceil(Usage.cards.length / root.columns) * (104px + Deck.gap) - Deck.gap;
         for card[i] in Usage.cards: Rectangle {
             x: mod(i, root.columns) * (root.card + Deck.gap);
             y: floor(i / root.columns) * (104px + Deck.gap);
@@ -393,13 +414,19 @@ export component UsagePage inherits Page {
             }
         }
     }
+    if Usage.week != "": Card {
+        title: @tr("Haftan");
+        aside: @tr("Son yedi gün");
+        Text { text: Usage.week; color: Deck.text; font-size: 13px; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    }
     if root.broad && !Usage.broken: HorizontalLayout {
         spacing: Deck.gap;
         VerticalLayout { width: (root.inner - Deck.gap) * 0.615; alignment: start; Chart { } }
-        VerticalLayout { width: (root.inner - Deck.gap) * 0.385; alignment: start; Shares { } }
+        VerticalLayout { width: (root.inner - Deck.gap) * 0.385; alignment: start; spacing: Deck.gap; Shares { } if Usage.programs.length > 0: Programs { } }
     }
     if !root.broad && !Usage.broken: Chart { }
     if !root.broad && !Usage.broken: Shares { }
+    if !root.broad && !Usage.broken && Usage.programs.length > 0: Programs { }
     Text { text: @tr("Bu bilgisayarda sayılır, hiçbir yere gönderilmez. Yalnızca sayılar tutulur; cümle ve ses tutulmaz."); color: Deck.quiet; font-size: 12px; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     Limits { }
     if !Usage.broken: Card {
