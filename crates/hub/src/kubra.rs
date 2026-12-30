@@ -146,7 +146,8 @@ pub fn waits() -> bool {
 /// Reads Kübra's settings next to `prefs`; her log lives in the local app data.
 pub fn start(prefs: &Path) {
     let path = prefs.with_file_name("kubra.json");
-    let config = Config::load(&path);
+    let mut config = Config::load(&path);
+    config.guard.resume(unix_now(), Instant::now());
     let note = match &config.lost {
         None => String::new(),
         Some(Lost::Broken) => "kubra.json bozuk olduğu için Kübra kapalı: kodu ve klasörü yeniden \
@@ -661,7 +662,12 @@ fn deny(why: &str) {
         stage.action(),
         &format!("reddedildi: {why}"),
     );
-    say(NyxState::Error, "Onay gelmedi; Kübra bir şey yapmadı.");
+    let line = if matches!(stage, Stage::Checking { .. }) {
+        "Kod denetlenemedi; yeniden dene."
+    } else {
+        "Onay gelmedi; Kübra bir şey yapmadı."
+    };
+    say(NyxState::Error, line);
 }
 
 /// Cancels what Kübra waits for, by `why`: a button, a key or voice.

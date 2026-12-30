@@ -65,6 +65,8 @@ const RECOGNIZER: Artifact = Artifact {
 
 const GREETING: &str = "Hoş geldin, bugün ne yapıyoruz?";
 const UNSURE: &str = "Seni tanıyamadım, kodunu yaz.";
+const UNSEEN: &str = "Yüzünü göremedim, kodunu yaz.";
+const NO_CODE: &str = "Önce bir kod belirle.";
 /// The window says more than the voice does.
 const UNSURE_WINDOW: &str = "Seni tanıyamadım, kodunu yaz. Sesini tanımadıkça kod yalnız ışık, ses \
      ve müzik gibi basit komutları açar.";
@@ -96,8 +98,11 @@ const PURGE_EVERY: Duration = Duration::from_secs(60 * 60);
 const TAKES: usize = 3;
 /// An enrollment left unfinished ends, so another voice cannot finish it.
 const ENROLL_FOR: Duration = Duration::from_secs(90);
-/// How old the camera's look may be when its sentence comes.
-const FACE_FRESH: Duration = Duration::from_secs(20);
+/// How old the camera's look may be when its sentence comes: the wait for speech, the longest
+/// dictated sentence and its transcription.
+const FACE_FRESH: Duration = Duration::from_secs(60);
+/// An older look when a listen begins is left from a listen that was cancelled.
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
 const UNREADABLE: &str = "Kimlik ayarı okunamadı; sesle yalnız basit komutlar açık. Nyx'i yeniden \
      aç, olmazsa \"Her şeyi sıfırla\".";
 
@@ -364,7 +369,8 @@ pub(crate) fn woke(nyx: bool) {
 /// A listen without the wake word began: the camera looks again, as its first look is used up.
 pub(crate) fn listens() {
     let look_for = with(|s| {
-        let judged = s.profile.active() && s.takes.is_none() && s.face.is_none();
+        let looks = matches!(&s.face, Some((at, _)) if at.elapsed() < LOOK_AGAIN);
+        let judged = s.profile.active() && s.takes.is_none() && !looks;
         judged.then(|| Some((s.profile.face.clone()?, s.faces.clone())))?
     });
     if let Some((enrolled, faces)) = look_for {
@@ -473,7 +479,7 @@ pub(crate) fn admits(text: &str, answer: bool) -> bool {
             }
             if !run_harmless(text) {
                 with(|s| s.session.challenge());
-                deny(text, Why::Voice, || ask(held()));
+                deny(text, Why::Voice, || ask(held(), verdict));
             }
         }
         Admit::Guest => {
@@ -482,7 +488,7 @@ pub(crate) fn admits(text: &str, answer: bool) -> bool {
                 deny(text, Why::Guest, only);
             }
         }
-        Admit::AskCode => deny(text, Why::Voice, || ask(held())),
+        Admit::AskCode => deny(text, Why::Voice, || ask(held(), verdict)),
         Admit::Intrude => deny(text, Why::Voice, intrude),
         Admit::Refuse => deny(text, Why::Voice, refuse),
     }
@@ -517,13 +523,14 @@ pub(crate) fn idle() {
         }
         return;
     }
-    match judge(verdict()) {
+    let verdict = verdict();
+    match judge(verdict) {
         Admit::Owner { greet: true } => {
             welcomed();
             voice::show(NyxState::Happy, GREETING, true);
             voice::listen_after(GREETING);
         }
-        Admit::AskCode => ask(None),
+        Admit::AskCode => ask(None, verdict),
         Admit::Intrude => intrude(),
         Admit::Refuse => refuse(),
         Admit::Owner { greet: false } | Admit::Grace | Admit::Guest => {}
@@ -622,13 +629,17 @@ fn revoke() {
 }
 
 /// Asks for the code; `held` runs once it is typed.
-fn ask(held: Option<Held>) {
+fn ask(held: Option<Held>, verdict: Verdict) {
     revoke();
     forget_later();
-    voice::show(NyxState::Error, UNSURE, true);
-    let line = held
-        .as_ref()
-        .map_or_else(|| UNSURE_WINDOW.to_owned(), Held::line);
+    // The voice was the owner's; only the camera saw nobody.
+    let (said, window) = if verdict == Verdict::Unseen {
+        (UNSEEN, UNSEEN)
+    } else {
+        (UNSURE, UNSURE_WINDOW)
+    };
+    voice::show(NyxState::Error, said, true);
+    let line = held.as_ref().map_or_else(|| window.to_owned(), Held::line);
     // What was being typed into an open window was for something else.
     close();
     if open(0, &line) {
@@ -748,6 +759,11 @@ fn recorded(stop: &Arc<AtomicBool>, result: Result<(), String>) {
 
 /// Checks a typed code. `None` when it opened, else what to say.
 fn enter(code: &str) -> Option<String> {
+    // Without a code to compare with, nothing typed is a wrong one.
+    if with(|s| s.profile.code.is_none()) {
+        let broken = with(|s| s.unreadable);
+        return Some(if broken { UNREADABLE } else { NO_CODE }.into());
+    }
     let now = clock();
     if let Some(wait) = with(|s| s.session.waits(now)) {
         return Some(format!(
@@ -1401,6 +1417,18 @@ pub(crate) mod tests {
         assert!(!voice::tests::shown().contains(&BROKEN.to_owned()));
         assert!(!suspects());
         with(|s| s.unreadable = false);
+    }
+
+    #[test]
+    fn a_code_typed_before_one_is_set_is_no_wrong_one() {
+        with(|s| {
+            s.profile.code = None;
+            s.session = Session::default();
+        });
+        for _ in 0..5 {
+            assert_eq!(enter("1234-abcd").as_deref(), Some(NO_CODE));
+        }
+        assert_eq!(with(|s| s.session.waits(clock())), None);
     }
 
     #[test]

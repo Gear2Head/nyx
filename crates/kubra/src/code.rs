@@ -144,16 +144,21 @@ pub struct Guard {
 }
 
 impl Guard {
-    /// Seconds left of the lock at `now` (Unix seconds) and `at`, if locked by either clock; the
-    /// wall clock's part never counts more than [`LOCKOUT`], so a clock set back does not lock
-    /// for days.
+    /// Takes over a lock read from the file. From here on the monotonic clock ends it, so a wall
+    /// clock that was ahead when it began does not lock for days.
+    pub fn resume(&mut self, now: u64, at: Instant) {
+        self.until = self
+            .locked(now, at)
+            .map(|left| at + Duration::from_secs(left));
+    }
+
+    /// Seconds left of the lock at `now` (Unix seconds) and `at`. The wall clock counts only until
+    /// [`Guard::resume`], and never more than [`LOCKOUT`].
     pub fn locked(&self, now: u64, at: Instant) -> Option<u64> {
-        let wall = (now < self.locked_until).then(|| (self.locked_until - now).min(LOCKOUT));
-        let mono = self
-            .until
-            .filter(|until| at < *until)
-            .map(|until| (until - at).as_secs_f32().ceil() as u64);
-        wall.max(mono)
+        let Some(until) = self.until else {
+            return (now < self.locked_until).then(|| (self.locked_until - now).min(LOCKOUT));
+        };
+        (at < until).then(|| (until - at).as_secs_f32().ceil() as u64)
     }
 
     /// A wrong code at `now` and `at`; answers whether it locked Kübra.
@@ -244,11 +249,14 @@ mod tests {
         assert_eq!(guard.fails, 0, "a new round of tries after the lock");
         // A clock moved forward does not lift it while Nyx runs.
         assert_eq!(guard.locked(102 + 3600, later(10)), Some(LOCKOUT - 10));
-        let back = Guard {
+        let mut back = Guard {
             locked_until: 1_000_000,
             ..Guard::default()
         };
         assert_eq!(back.locked(10, t0), Some(LOCKOUT), "a clock set back");
+        back.resume(10, t0);
+        assert_eq!(back.locked(20, later(10)), Some(LOCKOUT - 10));
+        assert_eq!(back.locked(10 + LOCKOUT, later(LOCKOUT)), None, "it ends");
     }
 
     #[test]

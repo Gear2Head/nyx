@@ -320,7 +320,9 @@ pub(super) fn heard(text: &str) {
     }
     if alone(text) {
         end_dialog();
-        if !with(|s| s.hear_on(COMMAND)) {
+        if with(|s| s.hear_on(COMMAND)) {
+            crate::identity::listens();
+        } else {
             show(NyxState::Idle, "", false);
         }
         return;
