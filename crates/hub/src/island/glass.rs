@@ -51,7 +51,9 @@ impl Picture {
         let (width, height) = (image.width as usize, image.height as usize);
         let mut light: Vec<[u8; 3]> = image
             .rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|p| [p[2], p[1], p[0]])
             .collect();
         let mut line = Vec::with_capacity(width.max(height));
