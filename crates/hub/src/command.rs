@@ -818,7 +818,7 @@ fn allow(pid: u32, nudge: bool) {
 }
 
 /// Brings `window` to the front, nudging as [`allow`] does when Windows refuses.
-fn raise(window: windows::Win32::Foundation::HWND, nudge: bool) {
+pub(crate) fn raise(window: windows::Win32::Foundation::HWND, nudge: bool) {
     use windows::Win32::UI::WindowsAndMessaging::{
         IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
     };

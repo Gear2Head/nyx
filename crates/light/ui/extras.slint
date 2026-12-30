@@ -540,6 +540,9 @@ export component AgentsBand inherits Rectangle {
     in property <[QuotaRow]> quotas;
     in property <[AgentSessionRow]> sessions;
     in property <int> extra-sessions;
+    // Goes to the window of a session; the one whose window was not found, or -1.
+    callback go-session(int);
+    in property <int> lost: -1;
     in property <float> tick;
     width: 800px;
     height: 68px;
@@ -682,20 +685,26 @@ export component AgentsBand inherits Rectangle {
         y: 0px;
         width: 480px;
         height: 68px;
-        for session[i] in root.sessions: Rectangle {
+        for session[i] in root.sessions: row := Rectangle {
             x: Math.mod(i, 2) * (parent.card-width + 8px);
             y: 4px + floor(i / 2) * 32px;
             width: parent.card-width;
             height: 28px;
             border-radius: 8px;
             // A card that waits or works glows a little in its colour.
-            background: session.kind > 0 ? Status.session(session.kind).with-alpha(0.07) : #FFFFFF0A;
+            background: go.has-hover ? #FFFFFF1A : session.kind > 0 ? Status.session(session.kind).with-alpha(0.07) : #FFFFFF0A;
             border-width: 1px;
             border-color: session.kind > 0 ? Status.session(session.kind).with-alpha(0.28) : #FFFFFF14;
             drop-shadow-blur: 6px;
             drop-shadow-color: session.kind > 0 ? Status.session(session.kind).with-alpha(session.kind == 2 ? 0.3 : 0.16) : transparent;
-            accessible-role: text;
-            accessible-label: session.project + ", " + session.state;
+            property <string> state: i == root.lost ? @tr("penceresi bulunamadı") : session.state;
+            accessible-role: button;
+            accessible-label: @tr("{}, {}. Penceresine git", session.project, self.state);
+            accessible-action-default => { root.go-session(i); }
+            go := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.go-session(i); }
+            }
             Rectangle {
                 x: 10px;
                 y: 11px;
@@ -724,8 +733,8 @@ export component AgentsBand inherits Rectangle {
                     accessible-role: none;
                 }
                 Text {
-                    text: session.state;
-                    color: session.kind > 0 ? Status.session(session.kind) : Status.note;
+                    text: row.state;
+                    color: i == root.lost ? Status.bad : session.kind > 0 ? Status.session(session.kind) : Status.note;
                     font-size: 10px;
                     font-weight: 500;
                     vertical-alignment: center;

@@ -10,6 +10,7 @@ mod bar;
 mod bluetooth;
 mod breaks;
 mod calc;
+mod caller;
 mod chat;
 mod check;
 mod cloud;

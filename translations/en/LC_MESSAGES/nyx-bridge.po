@@ -46,3 +46,15 @@ msgstr "Connect"
 #: crates/bridge/ui/agents.slint
 msgid "Burada yeni oturum"
 msgstr "New session here"
+
+#: crates/bridge/ui/agents.slint
+msgid "Penceresine git"
+msgstr "Go to its window"
+
+#: crates/bridge/ui/agents.slint
+msgid "Planı göster"
+msgstr "Show the plan"
+
+#: crates/bridge/ui/agents.slint
+msgid "Planı gizle"
+msgstr "Hide the plan"

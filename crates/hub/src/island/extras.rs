@@ -31,6 +31,7 @@ pub struct Extras {
     monitor: RefCell<Option<models::Monitor>>,
     sky_asked: Cell<Option<Instant>>,
     agents: RefCell<Option<AgentsShown>>,
+    lost: Timer,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +45,7 @@ struct QuotaView {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SessionView {
+    id: String,
     project: String,
     state: String,
     kind: i32,
@@ -77,6 +79,7 @@ pub fn start(live: &Live) {
 
 pub fn stop(live: &Live) {
     live.extras.clock.stop();
+    live.extras.lost.stop();
     live.extras.watch.take();
 }
 
@@ -341,6 +344,7 @@ fn build_agents(list: &[sessions::Session], quota: sessions::Quota, now: u64) ->
                 s.state.to_owned()
             };
             SessionView {
+                id: s.id.clone(),
                 project: project.to_owned(),
                 state,
                 kind,
@@ -426,6 +430,27 @@ pub(crate) fn show_agents(
     apply_agents(island, &shown);
 }
 
+/// Goes to the window of the session in `row`, or says there for a moment that it is not found.
+pub fn go_session(live: &Live, row: i32) {
+    let id = {
+        let shown = live.extras.agents.borrow();
+        let sessions = shown.as_ref().map_or(&[][..], |s| &s.sessions);
+        usize::try_from(row)
+            .ok()
+            .and_then(|i| Some(sessions.get(i)?.id.clone()))
+    };
+    let Some(id) = id else { return };
+    if crate::agents::jump(&id) {
+        return;
+    }
+    live.window.global::<Island>().set_agent_lost(row);
+    live.extras
+        .lost
+        .start(TimerMode::SingleShot, super::rest::NEWS, || {
+            super::with_live(|live| live.window.global::<Island>().set_agent_lost(-1));
+        });
+}
+
 pub fn read_agents(live: &Live) {
     let (list, quota, cards) = crate::agents::snapshot();
     let mut shown = build_agents(&list, quota, limits::now());
@@ -434,7 +459,10 @@ pub fn read_agents(live: &Live) {
     if live.extras.agents.borrow().as_ref() == Some(&shown) {
         return;
     }
-    apply_agents(&live.window.global::<Island>(), &shown);
+    let island = live.window.global::<Island>();
+    // The rows may be others now.
+    island.set_agent_lost(-1);
+    apply_agents(&island, &shown);
     live.extras.agents.replace(Some(shown));
 }
 

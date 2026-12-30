@@ -7,6 +7,8 @@ use serde_json::{Map, Value, json};
 
 const DENIED: &str = "Kullanıcı bunu Nyx adasında reddetti.";
 const QUESTION_TOOL: &str = "AskUserQuestion";
+/// Asks whether a plan may be carried out.
+pub(crate) const PLAN: &str = "ExitPlanMode";
 pub const MAX_OPTIONS: usize = 4;
 /// The most of a hook's input that is read: a tool's output can be many megabytes.
 const MAX_READ: u64 = 64 << 20;
@@ -131,8 +133,8 @@ pub fn request(input: &Value) -> Option<Request> {
     }
     match input["hook_event_name"].as_str()? {
         "PreToolUse" if tool == QUESTION_TOOL => questions(args).map(Request::Questions),
-        // Questions come through PreToolUse, and a plan is read in the terminal.
-        "PermissionRequest" if tool != QUESTION_TOOL && tool != "ExitPlanMode" => {
+        // Questions come through PreToolUse, and a plan is decided on in the terminal.
+        "PermissionRequest" if tool != QUESTION_TOOL && tool != PLAN => {
             let detail = detail(tool, args)?;
             Some(Request::Permission {
                 tool: tool.to_owned(),
