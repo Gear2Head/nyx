@@ -1,4 +1,4 @@
-//! The clipboard choices kept on disk. The history itself never is.
+//! The clipboard choices kept on disk; for the history itself see [`crate::disk`].
 
 use std::{
     fs::{self, File},
@@ -23,6 +23,8 @@ const MAX_NAME: usize = 260;
 pub struct Prefs {
     /// Off until the user turns it on.
     pub on: bool,
+    /// The history is on the disk too and survives a restart. Off until the user turns it on.
+    pub keep: bool,
     /// Choosing an entry also presses Ctrl+V in the window that was in front.
     pub paste: bool,
     /// Programs whose copies are not kept, by file name.
@@ -33,6 +35,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             on: false,
+            keep: false,
             paste: true,
             exclude: DEFAULT_EXCLUDE.map(String::from).to_vec(),
         }
@@ -223,9 +226,13 @@ mod tests {
             (fresh.prefs, fresh.writable, fresh.note),
             (Prefs::default(), true, None)
         );
-        assert!(!Prefs::default().on, "off until turned on");
+        assert!(
+            !Prefs::default().on && !Prefs::default().keep,
+            "off until turned on"
+        );
         let mine = Prefs {
             on: true,
+            keep: true,
             paste: false,
             exclude: vec!["a.exe".into()],
         };
@@ -233,7 +240,7 @@ mod tests {
         assert_eq!(Prefs::load(&path).prefs, mine);
         fs::write(&path, "{\"on\":true,\"exclude\":[\"a\",\"A\",\"\"]}").unwrap();
         let loaded = Prefs::load(&path).prefs;
-        assert!(loaded.on && loaded.paste);
+        assert!(loaded.on && loaded.paste && !loaded.keep);
         assert_eq!(loaded.exclude, vec!["a"]);
 
         // A broken file is kept aside, never overwritten unseen.

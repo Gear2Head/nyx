@@ -152,6 +152,10 @@ fn run(options: &Options) -> Result<(), String> {
     spotify::start(prefs.clone());
     nyx_clip::start(
         prefs.with_file_name("clip.json"),
+        nyx_clip::Seal {
+            close: nyx_spotify::win::protect,
+            open: nyx_spotify::win::unprotect,
+        },
         shell::clip_changed,
         watch::key_copied,
     );

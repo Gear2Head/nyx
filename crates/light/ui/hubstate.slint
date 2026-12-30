@@ -75,6 +75,7 @@ export global Hub {
     in property <string> voice-download-size;
     in property <bool> clip;
     in property <bool> clip-paused;
+    in property <bool> clip-keep;
     in property <bool> clip-paste;
     in property <string> clip-exclude;
     in property <string> clip-status;
@@ -287,6 +288,7 @@ export global Hub {
     callback play-playlist(int);
     callback set-clip(bool);
     callback set-clip-paused(bool);
+    callback set-clip-keep(bool);
     callback set-clip-paste(bool);
     callback set-clip-exclude(string);
     callback clear-clip();

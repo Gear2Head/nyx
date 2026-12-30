@@ -32,7 +32,7 @@ use windows::{
     core::w,
 };
 
-use crate::{board, key::holds_key};
+use crate::{board, disk, key::holds_key, rich::Copy};
 
 const HISTORY_ID: i32 = 1;
 const OCR_ID: i32 = 2;
@@ -41,7 +41,7 @@ pub const HISTORY_KEY: (char, &str) = ('V', "Win+Alt+V");
 pub const OCR_KEY: (char, &str) = ('O', "Win+Alt+O");
 
 pub enum Event {
-    Copied(String),
+    Copied(Copy),
     /// A text with a key or token was copied; nothing of it is told.
     Key,
     /// The history hotkey, with the window that was in front.
@@ -120,7 +120,7 @@ extern "system" fn procedure(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
     }
 }
 
-fn window() -> Result<HWND, String> {
+pub fn window() -> Result<HWND, String> {
     // SAFETY: the class name and procedure are static; registering twice only fails.
     unsafe {
         let instance = GetModuleHandleW(None).map_err(|e| e.to_string())?;
@@ -150,13 +150,19 @@ fn window() -> Result<HWND, String> {
     }
 }
 
-/// The news of a copy.
-fn copied(text: String) -> Event {
-    if holds_key(&text) {
-        Event::Key
-    } else {
-        Event::Copied(text)
+/// The news of what is on the clipboard now; `None` for what others marked as not to be kept and
+/// for programs on `exclude`.
+pub fn news(owner: HWND, exclude: &[String]) -> Option<Event> {
+    board::read(owner, exclude).map(copied)
+}
+
+fn copied(mut copy: Copy) -> Event {
+    if holds_key(&copy.text) {
+        return Event::Key;
     }
+    disk::strip(&mut copy);
+    copy.at = crate::now();
+    Event::Copied(copy)
 }
 
 fn run(shared: &Shared, events: &dyn Fn(Event), ready: &mpsc::Sender<Result<u32, String>>) {
@@ -199,8 +205,8 @@ fn run(shared: &Shared, events: &dyn Fn(Event), ready: &mpsc::Sender<Result<u32,
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .clone();
-                    if let Some(text) = board::read_text(hwnd, &exclude) {
-                        events(copied(text));
+                    if let Some(event) = news(hwnd, &exclude) {
+                        events(event);
                     }
                 }
                 WM_HOTKEY if msg.wParam.0 == HISTORY_ID as usize => {
@@ -232,7 +238,7 @@ mod tests {
     #[test]
     fn a_copied_key_is_told_of_without_its_text() {
         let key = format!("KEY=ghp_{}", "a1B2".repeat(9));
-        assert!(matches!(copied(key), Event::Key));
-        assert!(matches!(copied("merhaba".into()), Event::Copied(text) if text == "merhaba"));
+        assert!(matches!(copied(key.as_str().into()), Event::Key));
+        assert!(matches!(copied("merhaba".into()), Event::Copied(copy) if copy.text == "merhaba"));
     }
 }

@@ -309,6 +309,7 @@ fn bind(window: &AppWindow) {
     show_clip(&hub);
     hub.on_set_clip(nyx_clip::set_enabled);
     hub.on_set_clip_paused(nyx_clip::set_paused);
+    hub.on_set_clip_keep(nyx_clip::set_keep);
     hub.on_set_clip_paste(nyx_clip::set_paste);
     hub.on_set_clip_exclude(|text| nyx_clip::set_exclude(&text));
     hub.on_clear_clip(nyx_clip::clear);
@@ -761,6 +762,7 @@ fn show_clip(hub: &Hub) {
     let s = nyx_clip::status();
     hub.set_clip(s.on);
     hub.set_clip_paused(s.paused);
+    hub.set_clip_keep(s.keep);
     hub.set_clip_paste(s.paste);
     hub.set_clip_exclude(s.exclude.into());
     let status = if s.on {
@@ -1063,6 +1065,8 @@ pub fn tray_command(command: Command) {
             let _ = slint::quit_event_loop();
         }
         Command::EndSession => {
+            // Else the last copies would be missing after the restart.
+            nyx_clip::stop();
             // Windows gives no time for a message about a failed save.
             let _ = App::stop();
             let _ = slint::quit_event_loop();

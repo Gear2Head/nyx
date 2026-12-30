@@ -76,7 +76,10 @@ fn popup_and_overlay_draw_and_answer_keys() {
     let popup = ClipPopup::new().unwrap();
     let picked = Rc::new(RefCell::new(Vec::new()));
     let seen = picked.clone();
-    popup.on_pick(move |i| seen.borrow_mut().push(i));
+    popup.on_pick(move |i, plain| seen.borrow_mut().push((i, plain)));
+    let looked = Rc::new(RefCell::new(Vec::new()));
+    let seen = looked.clone();
+    popup.on_look(move |i| seen.borrow_mut().push(i));
     popup.show().unwrap();
     popup.invoke_start();
 
@@ -101,7 +104,34 @@ fn popup_and_overlay_draw_and_answer_keys() {
     key(&screen, Key::UpArrow);
     assert_eq!(popup.get_current(), 1);
     key(&screen, Key::Return);
-    assert_eq!(*picked.borrow(), vec![1]);
+    screen.dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Shift.into(),
+    });
+    key(&screen, Key::Return);
+    screen.dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Shift.into(),
+    });
+    assert_eq!(*picked.borrow(), vec![(1, false), (1, true)]);
+
+    // Space shows the chosen one large and the arrows go on; the search keeps the keys.
+    key(&screen, Key::Space);
+    assert!(popup.get_looking());
+    popup.set_large("Toplantı yarın saat 14:00'te.\n\n  - Notlar\n  - Sunum".into());
+    popup.set_rich(true);
+    let looks = draw(&screen, w, h);
+    assert_ne!(looks, light);
+    save(dir, "popup-look", w, h, &looks);
+    key(&screen, Key::DownArrow);
+    assert_eq!(*looked.borrow(), vec![1, 2]);
+    key(&screen, Key::Escape);
+    assert!(!popup.get_looking(), "Esc closes only that");
+    screen.dispatch_event(WindowEvent::KeyPressed { text: "a".into() });
+    key(&screen, Key::Space);
+    assert_eq!(
+        (popup.get_query().as_str(), popup.get_looking()),
+        ("a ", false)
+    );
+    popup.invoke_start();
 
     popup.global::<Theme>().set_dark(true);
     popup.set_paused(true);

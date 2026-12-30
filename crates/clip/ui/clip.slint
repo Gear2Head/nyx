@@ -2,25 +2,46 @@ import { Theme, Body, Note } from "../../light/ui/theme.slint";
 
 export { Theme }
 
-// The clipboard history: type to search, arrows to move, Enter or a click to paste, Esc to close.
+// The clipboard history: type to search, arrows to move, Enter or a click to paste, Space to see all of
+// a text, Esc to close.
 export component ClipPopup inherits Window {
     in property <[string]> rows;
     in property <string> empty: @tr("Henüz kopyalanan bir şey yok.");
     in property <bool> paused;
+    // The chosen entry shown large under the list; the keys stay with the search.
+    in-out property <bool> looking;
+    in property <string> large;
+    // It has formatting too.
+    in property <bool> rich;
+    // The arrows moved since something was typed, so Space is no part of the search.
+    property <bool> moved;
     in-out property <int> current: 0;
     out property <string> query: field.text;
     callback search(string);
-    callback pick(int);
+    // The row, and whether only its text is wanted.
+    callback pick(int, bool);
+    // Asks for `large` and `rich` of a row.
+    callback look(int);
     callback dismiss();
 
     public function start() {
         field.text = "";
         root.current = 0;
+        root.looking = false;
+        root.moved = false;
         field.focus();
+    }
+    function show-large() {
+        if (root.looking) {
+            page.content-y = 0;
+            root.look(root.current);
+        }
     }
     function move(by: int) {
         if (root.rows.length > 0) {
             root.current = Math.clamp(root.current + by, 0, root.rows.length - 1);
+            root.moved = true;
+            root.show-large();
             let top = root.current * 40px;
             if (top < -entries.content-y) {
                 entries.content-y = -top;
@@ -76,7 +97,16 @@ export component ClipPopup inherits Window {
                         // Before the field's own keys, so the arrows move in the list.
                         key-pressed(event) => {
                             if (event.text == Key.Escape) {
-                                root.dismiss();
+                                if (root.looking) {
+                                    root.looking = false;
+                                } else {
+                                    root.dismiss();
+                                }
+                                return accept;
+                            }
+                            if (event.text == Key.Space && root.rows.length > 0 && (self.text == "" || root.moved)) {
+                                root.looking = !root.looking;
+                                root.show-large();
                                 return accept;
                             }
                             if (event.text == Key.DownArrow) {
@@ -88,13 +118,14 @@ export component ClipPopup inherits Window {
                                 return accept;
                             }
                             if (event.text == Key.Return && root.rows.length > 0) {
-                                root.pick(root.current);
+                                root.pick(root.current, event.modifiers.shift);
                                 return accept;
                             }
                             reject
                         }
                         edited => {
                             root.current = 0;
+                            root.moved = false;
                             entries.content-y = 0;
                             root.search(self.text);
                         }
@@ -122,7 +153,7 @@ export component ClipPopup inherits Window {
                         accessible-label: row;
                         accessible-item-selected: i == root.current;
                         accessible-item-index: i;
-                        accessible-action-default => { root.pick(i); }
+                        accessible-action-default => { root.pick(i, false); }
                         Body {
                             x: 10px;
                             width: parent.width - 20px;
@@ -130,12 +161,31 @@ export component ClipPopup inherits Window {
                             overflow: elide;
                         }
                         touch := TouchArea {
-                            clicked => { root.pick(i); }
+                            clicked => { root.pick(i, false); }
                         }
                     }
                 }
+                if root.looking && root.rows.length > 0: Rectangle {
+                    height: 1px;
+                    background: Theme.edge;
+                }
+                page := Flickable {
+                    visible: root.looking && root.rows.length > 0;
+                    height: self.visible ? 200px : 0px;
+                    content-width: self.width;
+                    content-height: whole.preferred-height;
+                    whole := Body {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        text: root.large;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                        accessible-label: self.text;
+                    }
+                }
+                if root.looking && root.rich: Note { text: @tr("Biçimiyle birlikte. Shift+Enter yalnız metni yapıştırır."); horizontal-alignment: center; }
                 Note {
-                    text: root.paused ? @tr("Duraklatıldı: yeni kopyalar eklenmiyor.") : @tr("Enter yapıştırır, Esc kapatır.");
+                    text: root.paused ? @tr("Duraklatıldı: yeni kopyalar eklenmiyor.") : @tr("Enter yapıştırır, boşluk önizler, Esc kapatır.");
                     horizontal-alignment: center;
                 }
             }

@@ -2955,8 +2955,16 @@ msgid "Pano geçmişi ve ekrandan metin"
 msgstr "Clipboard history and text from screen"
 
 #: crates/light/ui/pages.slint
-msgid "Kopyaladığın son 50 metni tutar, ekrandaki yazıyı okuyup panoya koyar. Hepsi yalnız bellekte durur; diske yazılmaz, kapatınca silinir. Geçmiş açıkken anahtara benzeyen bir kopyayı almaz; uyarılar açıksa adada haber verir."
-msgstr "Keeps the last 50 texts you copied, and reads text on the screen into the clipboard. Everything stays in memory; nothing is written to disk, and it is deleted when you turn this off. While history is on, a copy that looks like a key isn't kept; if alerts are on, the island tells you."
+msgid "Kopyaladığın son 50 metni en çok 7 gün tutar, ekrandaki yazıyı okuyup panoya koyar. Kapatınca hepsi silinir. Geçmiş açıkken anahtara benzeyen bir kopyayı almaz; uyarılar açıksa adada haber verir."
+msgstr "Keeps the last 50 texts you copied for up to 7 days, and reads text on the screen into the clipboard. Everything is deleted when you turn this off. While history is on, a copy that looks like a key isn't kept; if alerts are on, the island tells you."
+
+#: crates/light/ui/pages.slint
+msgid "Yeniden başlatınca da kalsın"
+msgstr "Keep after a restart"
+
+#: crates/light/ui/pages.slint
+msgid "Kapalıyken geçmiş yalnız bellekte durur, diske yazılmaz. Açıkken diskte Windows hesabınla şifreli bir dosyada da durur; hariç programlardan ve şifre olarak işaretlenen kopyalar oraya da yazılmaz. Kapatınca dosya silinir."
+msgstr "While this is off, history stays in memory and isn't written to disk. While it's on, it is also kept on disk in a file encrypted with your Windows account; copies from excluded programs and copies marked as passwords aren't written there either. Turning it off deletes the file."
 
 #: crates/light/ui/pages.slint
 msgid "Duraklatınca yeni kopyalar eklenmez. Nyx yeniden açılınca devam eder."
@@ -2975,12 +2983,8 @@ msgid "Bu programlardan kopyalananlar alınmaz; virgülle ayır, Enter ile kayde
 msgstr "Copies from these programs aren't kept; separate them with commas and press Enter to save. Copies marked as passwords are never kept."
 
 #: crates/light/ui/pages.slint
-msgid "Temizle"
-msgstr "Clear"
-
-#: crates/light/ui/pages.slint
-msgid "Pano geçmişini temizle"
-msgstr "Clear clipboard history"
+msgid "Pano geçmişinin hepsini sil"
+msgstr "Delete all clipboard history"
 
 #: crates/light/ui/pages.slint
 msgid "Pencere açılmadan bildirim alanında başlar."
