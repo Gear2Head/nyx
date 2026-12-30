@@ -9,6 +9,7 @@ use std::{
     path::Path,
 };
 
+use crate::join::link;
 use crate::time::{DAY, Wall, Zone, day_number, weekday};
 
 /// The largest text read, in bytes.
@@ -54,6 +55,8 @@ pub struct Event {
     pub all_day: bool,
     /// The file names a zone nobody knows, so its times were taken as local ones and may be off.
     pub zone_unknown: bool,
+    /// Where it is held online: `https`, on a host of Meet, Zoom, Teams or Webex.
+    pub link: Option<String>,
 }
 
 /// The events of one calendar file.
@@ -71,6 +74,7 @@ pub struct Calendar {
 struct Entry {
     summary: String,
     location: String,
+    link: Option<String>,
     start: Wall,
     zone: usize,
     zone_unknown: bool,
@@ -125,6 +129,9 @@ struct Stamp {
 struct Draft {
     summary: String,
     location: String,
+    /// In a field for it or in the place, else in the description.
+    link: Option<String>,
+    described: Option<String>,
     uid: String,
     start: Option<Stamp>,
     end: Option<Stamp>,
@@ -280,6 +287,7 @@ impl Calendar {
                     end,
                     all_day: entry.all_day,
                     zone_unknown: entry.zone_unknown,
+                    link: entry.link.clone(),
                 }
             })
             .collect()
@@ -486,7 +494,18 @@ impl Reader {
     fn line(&mut self, draft: &mut Draft, line: &Line<'_>) {
         match line.name.to_ascii_uppercase().as_str() {
             "SUMMARY" => draft.summary = text(line.value),
-            "LOCATION" => draft.location = text(line.value),
+            "LOCATION" => {
+                draft.location = text(line.value);
+                draft.link = draft.link.take().or_else(|| link(&plain(line.value)));
+            }
+            "URL"
+            | "CONFERENCE"
+            | "X-GOOGLE-CONFERENCE"
+            | "X-MICROSOFT-SKYPETEAMSMEETINGURL"
+            | "X-MICROSOFT-ONLINEMEETINGCONFLINK" => {
+                draft.link = draft.link.take().or_else(|| link(line.value));
+            }
+            "DESCRIPTION" => draft.described = link(&plain(line.value)),
             "UID" => draft.uid = line.value.trim().to_owned(),
             "STATUS" => draft.cancelled = line.value.trim().eq_ignore_ascii_case("CANCELLED"),
             "DTSTART" => {
@@ -610,6 +629,7 @@ impl Reader {
         let mut entry = Entry {
             summary: draft.summary,
             location: draft.location,
+            link: draft.link.or(draft.described),
             start: start.wall,
             zone: start.zone,
             zone_unknown: start.unknown || draft.end.is_some_and(|end| end.unknown),
@@ -778,6 +798,13 @@ fn day_code(code: &str) -> Option<i64> {
 
 /// A text value without its escapes, on one line and cut to [`MAX_TEXT`].
 fn text(value: &str) -> String {
+    let line = plain(value);
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    line.chars().take(MAX_TEXT).collect()
+}
+
+/// A text value without its escapes.
+fn plain(value: &str) -> String {
     let mut out = String::new();
     let mut chars = value.chars();
     while let Some(c) = chars.next() {
@@ -790,8 +817,7 @@ fn text(value: &str) -> String {
         };
         out.push(if c.is_control() { ' ' } else { c });
     }
-    let line = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    line.chars().take(MAX_TEXT).collect()
+    out
 }
 
 #[cfg(test)]
@@ -898,6 +924,7 @@ mod tests {
                 end: from + 11 * 3600 + 1800,
                 all_day: false,
                 zone_unknown: false,
+                link: None,
             }]
         );
         // The end is not part of either.
@@ -905,6 +932,34 @@ mod tests {
         assert!(c.between(from, from + 10 * 3600).is_empty());
         assert_eq!(c.between(from + 11 * 3600, from + 12 * 3600).len(), 1);
         assert!(c.between(from + DAY, from).is_empty());
+    }
+
+    #[test]
+    fn the_link_of_an_online_meeting() {
+        let of = |lines: &str| {
+            let c = calendar(&event(&format!(
+                "SUMMARY:x\nDTSTART:20261225T070000Z\n{lines}"
+            )));
+            c.entries[0].link.clone()
+        };
+        let zoom = Some("https://zoom.us/j/1?pwd=a".to_owned());
+        for lines in [
+            "LOCATION:https://zoom.us/j/1?pwd=a",
+            "URL:https://zoom.us/j/1?pwd=a",
+            // A line break right after it, and a folded line within it.
+            "DESCRIPTION:Merhaba\\,\\nhttps://zoom.\n us/j/1?pwd=a\\nŞifre 5",
+            // The field for it goes before what somebody wrote.
+            "DESCRIPTION:https://meet.google.com/abc-defg-hij\nLOCATION:https://zoom.us/j/1?pwd=a",
+            "X-GOOGLE-CONFERENCE:https://zoom.us/j/1?pwd=a\nLOCATION:https://zoom.us/j/2",
+        ] {
+            assert_eq!(of(lines), zoom, "{lines}");
+        }
+        assert_eq!(of("LOCATION:https://zoom.us.example.com/j/1"), None);
+        // An alarm's text is not the event's.
+        assert_eq!(
+            of("BEGIN:VALARM\nDESCRIPTION:https://zoom.us/j/1\nEND:VALARM"),
+            None
+        );
     }
 
     #[test]

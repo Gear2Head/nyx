@@ -164,27 +164,33 @@ pub fn todos(texts: &[&str]) -> String {
     if texts.is_empty() {
         return "yapılacaklar listen boş".to_owned();
     }
+    format!(
+        "yapılacaklar listende {} iş var: {}",
+        texts.len(),
+        named(texts)
+    )
+}
+
+/// "önceki günlerden 2 iş kaldı: süt almayı ve fatura öde"; some to-dos, in the order given.
+pub fn left_over(texts: &[&str]) -> String {
+    format!(
+        "önceki günlerden {} iş kaldı: {}",
+        texts.len(),
+        named(texts)
+    )
+}
+
+/// The first of `texts`, and how many more there are.
+fn named(texts: &[&str]) -> String {
     let mut lines: Vec<String> = texts.iter().take(MAX_ITEMS).map(|t| short(t)).collect();
     if texts.len() > MAX_ITEMS {
         lines.push(format!("{} iş daha", texts.len() - MAX_ITEMS));
     }
-    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-    format!(
-        "yapılacaklar listende {} iş var: {}",
-        texts.len(),
-        joined(&lines)
-    )
+    joined(&lines.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
 /// "listene ekledim: süt ve ekmek", then what did not go on it.
 pub fn added(kept: &[&str], left: &[&str]) -> String {
-    let named = |texts: &[&str]| {
-        let mut lines: Vec<String> = texts.iter().take(MAX_ITEMS).map(|t| short(t)).collect();
-        if texts.len() > MAX_ITEMS {
-            lines.push(format!("{} iş daha", texts.len() - MAX_ITEMS));
-        }
-        joined(&lines.iter().map(String::as_str).collect::<Vec<_>>())
-    };
     let mut said = format!("listene ekledim: {}", named(kept));
     if !left.is_empty() {
         said += &format!(". Şunları ekleyemedim: {}", named(left));

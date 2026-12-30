@@ -13,7 +13,7 @@ use std::{
 
 use nyx_agenda::{
     Agenda, Calendar, Cancelled, Due, Error, Item, MAX_AT_ONCE, MAX_ITEMS, Miss, Reminder, Said,
-    Task, Todo, Wall, Zone,
+    Task, Todo, Wall, Zone, same_text,
 };
 use nyx_light::ui::NyxState;
 use slint::{Timer, TimerMode};
@@ -44,6 +44,14 @@ const RETRY: Duration = Duration::from_secs(60);
 const LATE: i64 = 5 * 60;
 /// For this many seconds "tekrar hatırlat" means the reminders told last.
 const AGAIN: i64 = 30 * 60;
+/// "Katıl" stands on the island from this many seconds before a meeting to this many after its
+/// start, or to its end.
+const JOIN_BEFORE: i64 = 5 * 60;
+const JOIN_AFTER: i64 = 10 * 60;
+/// The meetings of this many seconds ahead are read at once. After it, or when the file changes,
+/// it is read again; one that could not be read, sooner.
+const MEETINGS_FOR: i64 = 60 * 60;
+const MEETINGS_RETRY: i64 = 5 * 60;
 /// The most reminders one list reads.
 const MAX_LISTED: usize = 50;
 const DAY: i64 = 24 * 60 * 60;
@@ -707,6 +715,89 @@ fn ways() -> (bool, bool) {
 #[cfg(test)]
 use tests::ways;
 
+/// When a file was last written, and its size.
+type Stamp = (std::time::SystemTime, u64);
+
+/// A meeting of the calendar with a link to join it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Meeting {
+    name: String,
+    link: String,
+    start: i64,
+    end: i64,
+}
+
+impl Meeting {
+    fn near(&self, now: i64) -> bool {
+        let late = self.start + JOIN_AFTER;
+        let over = if self.end > self.start {
+            late.min(self.end)
+        } else {
+            late
+        };
+        (self.start - JOIN_BEFORE..over).contains(&now)
+    }
+}
+
+/// The name of the meeting that can be joined now, the closest one of several, and the time until
+/// it begins. Main thread only.
+pub fn meeting() -> Option<(String, Option<Duration>)> {
+    let now = now();
+    let near = MEETINGS.with_borrow(|(all, joined)| {
+        all.iter()
+            .filter(|m| m.near(now) && !joined.contains(m))
+            .min_by_key(|m| (m.start - now).abs())
+            .cloned()
+    });
+    let said = near.as_ref().map(|m| {
+        let left = u64::try_from(m.start - now).ok().filter(|left| *left > 0);
+        (m.name.clone(), left.map(Duration::from_secs))
+    });
+    OFFERED.set(near);
+    said
+}
+
+/// The user clicked "Katıl": opens the link of the meeting shown, in the browser or its program.
+pub fn attend() {
+    let Some(meeting) = OFFERED.take() else {
+        return;
+    };
+    let link = meeting.link.clone();
+    MEETINGS.with_borrow_mut(|(_, joined)| {
+        joined.retain(|m| m.start > meeting.start - DAY);
+        joined.push(meeting);
+    });
+    open_link(link);
+}
+
+/// Windows may block, so not on the main thread.
+#[cfg(not(test))]
+fn open_link(link: String) {
+    let failed = || {
+        deliver(|| {
+            // It can be tried again.
+            MEETINGS.with_borrow_mut(|(_, joined)| joined.pop());
+            voice::timed_result(
+                NyxState::Error,
+                "Toplantı bağlantısını açamadım.".to_owned(),
+            );
+        });
+    };
+    let opened = std::thread::Builder::new()
+        .name("nyx-join".into())
+        .spawn(move || {
+            if crate::command::open_url(&link).is_err() {
+                failed();
+            }
+        });
+    if opened.is_err() {
+        failed();
+    }
+}
+
+#[cfg(test)]
+use tests::open_link;
+
 /// The reminders and what goes with them, owned by the worker.
 struct Store {
     /// Where the reminders are, or why that is not known.
@@ -714,6 +805,8 @@ struct Store {
     agenda: Option<Agenda>,
     /// The calendar file the user chose.
     calendar: Option<PathBuf>,
+    /// The state of that file when its meetings were read, and until when they do.
+    meetings: Option<(Option<Stamp>, i64)>,
     /// The reminders told last, by their ids and texts, and when.
     last: Option<(Vec<(i64, String)>, i64)>,
     /// The last look failed, and the user was told.
@@ -726,6 +819,7 @@ impl Store {
             path,
             agenda: None,
             calendar: None,
+            meetings: None,
             last: None,
             failed: false,
         }
@@ -831,7 +925,11 @@ impl Store {
             }
             (Wish::List(span), agenda) => {
                 let found = items(agenda, calendar.as_deref(), span, now, &zone)?;
-                says(list(&found, span, now, &zone))
+                let left = match span {
+                    Span::Today => left(agenda, &found.0, now, &zone),
+                    _ => String::new(),
+                };
+                says(format!("{}. {left}", list(&found, span, now, &zone)))
             }
             (Wish::Cancel { words, sure }, agenda) => {
                 let found = match agenda {
@@ -923,6 +1021,7 @@ impl Store {
 
     /// Hands on what is due. A failure is told once, until a look works again.
     fn look(&mut self) {
+        self.meet();
         match self.due() {
             Ok(due) => {
                 self.failed = false;
@@ -938,6 +1037,55 @@ impl Store {
                 }
             }
         }
+    }
+
+    /// Hands on the meetings of the next hour that can be joined.
+    fn meet(&mut self) {
+        let now = now();
+        let Some(path) = &self.calendar else {
+            if self.meetings.take().is_some() {
+                deliver(|| MEETINGS.with_borrow_mut(|(all, _)| all.clear()));
+            }
+            return;
+        };
+        let stamp = std::fs::metadata(path)
+            .and_then(|file| Ok((file.modified()?, file.len())))
+            .ok();
+        // A clock set back makes the hour too long, so it is bounded on both sides.
+        let fresh = |(read, until): &(Option<Stamp>, i64)| {
+            *read == stamp && (0..=MEETINGS_FOR).contains(&(until - now))
+        };
+        if self.meetings.as_ref().is_some_and(fresh) {
+            return;
+        }
+        let found = zone().and_then(|zone| Calendar::read(path, &zone).ok());
+        // The settings page and the lists tell of a file that cannot be read.
+        let next = if found.is_some() {
+            MEETINGS_FOR
+        } else {
+            MEETINGS_RETRY
+        };
+        self.meetings = Some((stamp, now + next));
+        let events = found.map(|c| c.between(now - JOIN_AFTER, now + next + JOIN_BEFORE));
+        let all: Vec<Meeting> = events
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|event| !event.all_day)
+            .filter_map(|event| {
+                let name = event.summary;
+                Some(Meeting {
+                    name: if name.is_empty() {
+                        "Toplantı".into()
+                    } else {
+                        name
+                    },
+                    link: event.link?,
+                    start: event.start,
+                    end: event.end,
+                })
+            })
+            .collect();
+        deliver(move || MEETINGS.with_borrow_mut(|(kept, _)| *kept = all));
     }
 
     /// How long until the next look.
@@ -956,8 +1104,12 @@ impl Store {
         };
         let (span, now) = (Span::Today, now());
         match items(agenda, calendar.as_deref(), span, now, &zone) {
-            Ok((items, true)) if items.is_empty() => String::new(),
-            Ok(found) => sentence(&list(&found, span, now, &zone)),
+            Ok((items, true)) if items.is_empty() => left(agenda, &items, now, &zone),
+            Ok(found) => {
+                let line = sentence(&list(&found, span, now, &zone));
+                let left = left(agenda, &found.0, now, &zone);
+                format!("{line} {left}").trim_end().to_owned()
+            }
             Err(why) => why,
         }
     }
@@ -1063,6 +1215,28 @@ fn items(
     Ok((items, read))
 }
 
+/// What was put on the to-do list before today and not ticked off, as a sentence of its own; not
+/// what is `found` for today already. Empty when there is none.
+fn left(agenda: Option<&Agenda>, found: &[(Option<i64>, String)], now: i64, zone: &Zone) -> String {
+    let today = midnight(0, now, zone);
+    let todos = agenda.map_or(Ok(Vec::new()), Agenda::todos);
+    let todos = todos.unwrap_or_else(|e| {
+        noted(e.to_string());
+        Vec::new()
+    });
+    let named: Vec<String> = found.iter().map(|(_, text)| same_text(text)).collect();
+    let texts: Vec<&str> = todos
+        .iter()
+        .filter(|todo| todo.created < today && !named.contains(&same_text(&todo.text)))
+        .map(|todo| todo.text.as_str())
+        .collect();
+    if texts.is_empty() {
+        String::new()
+    } else {
+        sentence(&nyx_agenda::left_over(&texts))
+    }
+}
+
 fn list((found, read): &Items, span: Span, now: i64, zone: &Zone) -> String {
     let items: Vec<Item<'_>> = found
         .iter()
@@ -1136,6 +1310,10 @@ thread_local! {
         })
     };
     static NEXT: Timer = Timer::default();
+    /// The meetings of the next hour or so, and those the user joined.
+    static MEETINGS: RefCell<(Vec<Meeting>, Vec<Meeting>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+    /// The one "Katıl" on the island stands for, so that a click never opens another.
+    static OFFERED: Cell<Option<Meeting>> = const { Cell::new(None) };
     /// There are reminders or a calendar.
     static USED: Cell<bool> = const { Cell::new(false) };
     /// The calendar file as chosen, and what came of reading it.
@@ -1429,6 +1607,7 @@ fn use_calendar(text: &str, file: Result<Option<PathBuf>, String>) {
     let text = text.to_owned();
     queue(Box::new(move |store| {
         store.calendar = file;
+        store.meetings = store.meetings.take().map(|_| (None, 0));
         let note = match (&store.calendar, zone()) {
             _ if let Some(why) = refused => why,
             (Some(path), Some(zone)) => match Calendar::read(path, &zone) {
@@ -1596,6 +1775,8 @@ pub(crate) mod tests {
     }
 
     thread_local! {
+        /// The links that would have been opened.
+        static OPENED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
         static WAYS: Cell<(bool, bool)> = const { Cell::new((true, true)) };
         pub(super) static CLOCK: Cell<Option<i64>> = const { Cell::new(None) };
         /// The store goes before its folder.
@@ -1722,6 +1903,101 @@ pub(crate) mod tests {
             Reply::Said(Ok("Sildim: her gün saat 08:00'de ilacımı.".into()))
         );
         assert_eq!(say("aboneliği iptal et"), Reply::Pass);
+    }
+
+    pub(super) fn open_link(link: String) {
+        OPENED.with_borrow_mut(|opened| opened.push(link));
+    }
+
+    /// Has the worker read a calendar with these events on 22 December 2026, and look.
+    fn read_events(events: &[(&str, &str, &str, &str)]) {
+        let path = folder().join("takvim.ics");
+        let mut text = "BEGIN:VCALENDAR\r\n".to_owned();
+        for (name, start, end, place) in events {
+            text += &format!(
+                "BEGIN:VEVENT\r\nSUMMARY:{name}\r\nDTSTART:20261222T{start}00\r\n\
+                 DTEND:20261222T{end}00\r\nLOCATION:{place}\r\nEND:VEVENT\r\n"
+            );
+        }
+        std::fs::write(&path, text + "END:VCALENDAR\r\n").unwrap();
+        queue(Box::new(move |store| {
+            store.calendar = Some(path);
+            store.look();
+        }));
+    }
+
+    #[test]
+    fn a_meeting_is_offered_when_near_and_opened_only_by_a_click() {
+        let zoom = "https://zoom.us/j/1";
+        set_clock(at(0, 9, 50));
+        read_events(&[
+            ("Ekip", "1000", "1100", zoom),
+            (
+                "Kısa",
+                "1006",
+                "1008",
+                "https://meet.google.com/abc-defg-hij",
+            ),
+            ("Sahte", "1000", "1100", "https://zoom.us.example.com/j/1"),
+            ("Oda", "1000", "1100", "Oda 3"),
+        ]);
+        let offer = |minute: i64| {
+            set_clock(at(0, 9, 0) + minute * 60);
+            look();
+            meeting().map(|(name, left)| (name, left.map(|left| left.as_secs() / 60)))
+        };
+        let ekip = |left| Some(("Ekip".to_owned(), left));
+        assert_eq!(offer(54), None);
+        assert_eq!(offer(55), ekip(Some(5)));
+        assert_eq!(offer(60), ekip(None));
+        // The closest one, and a short one only to its end.
+        assert_eq!(offer(65), Some(("Kısa".to_owned(), Some(1))));
+        assert_eq!(offer(68), ekip(None));
+        assert_eq!(offer(70), None);
+        assert!(OPENED.take().is_empty(), "nothing opens by itself");
+        attend();
+        assert!(OPENED.take().is_empty(), "no offer, no link");
+        // Once joined it is not offered again, also after the file was read anew.
+        assert_eq!(offer(58), ekip(Some(2)));
+        attend();
+        assert_eq!(OPENED.take(), [zoom]);
+        read_events(&[
+            ("Ekip", "1000", "1100", zoom),
+            ("Yeni", "1005", "1100", zoom),
+        ]);
+        assert_eq!(offer(59), None);
+        assert_eq!(offer(60), Some(("Yeni".to_owned(), Some(5))));
+        // No calendar any more.
+        queue(Box::new(|store| store.calendar = None));
+        assert_eq!(offer(60), None);
+        MEETINGS.take();
+    }
+
+    #[test]
+    fn what_was_not_done_goes_on_to_the_next_day_once() {
+        set_clock(at(-1, 9, 0));
+        said("listeme süt ekle");
+        said("listeme fatura öde ekle");
+        assert_eq!(said("bugün ne var"), "Bugün bir işin yok.");
+        set_clock(at(0, 9, 0));
+        said("listeme Süt ekle");
+        said("listeme ekmek ekle");
+        let left = "Önceki günlerden 2 iş kaldı: süt ve fatura öde.";
+        assert_eq!(said("bugün ne var"), format!("Bugün bir işin yok. {left}"));
+        assert_eq!(for_briefing(), left);
+        assert_eq!(said("yarın ne var"), "Yarın bir işin yok.");
+        // One that is in today's calendar as well is not said twice.
+        read_events(&[("Fatura Öde", "1000", "1100", "")]);
+        assert_eq!(
+            said("bugün ne var"),
+            "Bugün 1 işin var: 10:00'da Fatura Öde. Önceki günlerden 1 iş kaldı: süt."
+        );
+        said("listemden süt sil");
+        set_clock(at(3, 9, 0));
+        assert_eq!(
+            for_briefing(),
+            "Önceki günlerden 2 iş kaldı: fatura öde ve ekmek."
+        );
     }
 
     #[test]

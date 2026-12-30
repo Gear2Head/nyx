@@ -619,7 +619,7 @@ export component WeatherPart inherits VerticalLayout {
 export component CalendarPart inherits VerticalLayout {
     spacing: 12px;
     Title { text: @tr("Takvim"); Spot { id: 15; width: parent.width; height: parent.height; } }
-    Note { text: @tr("Bu .ics dosyasındaki etkinlikler \"bugün ne var\" deyince ve brifingde söylenir; dosya yalnızca bu bilgisayarda okunur. Hatırlatıcılar ve yapılacaklar da burada kalır."); }
+    Note { text: @tr("Bu .ics dosyasındaki etkinlikler \"bugün ne var\" deyince ve brifingde söylenir; dosya yalnızca bu bilgisayarda okunur. Hatırlatıcılar ve yapılacaklar da burada kalır. Meet, Zoom, Teams ya da Webex bağlantısı olan bir toplantı yaklaşınca adada \"Katıl\" çıkar; bağlantı yalnızca tıklarsan açılır."); }
     HorizontalLayout {
         spacing: 12px;
         Body { text: @tr("Dosya"); vertical-alignment: center; }

@@ -220,6 +220,23 @@ const OUT: &[Out] = &[
         now: asked,
     },
     Out {
+        name: "Toplantıya katılma",
+        what: "Takvimindeki toplantı bağlantısı; tarayıcın kendi bilgilerini de gönderir.",
+        to: "Toplantının sitesi: Google Meet, Zoom, Microsoft Teams veya Webex",
+        when: "Yalnız adadaki “Katıl”a tıklayınca.",
+        hosts: &[
+            "meet.google.com",
+            "zoom.us",
+            "zoom.com",
+            "teams.microsoft.com",
+            "teams.cloud.microsoft",
+            "teams.live.com",
+            "webex.com",
+        ],
+        switch: Switch::None,
+        now: asked,
+    },
+    Out {
         name: "Site ve arama açma",
         what: "Aradığın sözler ve açtığın adres; tarayıcın kendi bilgilerini de gönderir.",
         to: "Söylediğin site veya Google, YouTube",
@@ -452,8 +469,27 @@ mod tests {
     ];
     /// Endings by which a text is taken for a host.
     const ENDINGS: &[&str] = &[
-        "com", "org", "net", "io", "co", "tr", "tv", "fun", "dev", "app", "ai", "cloud", "me",
-        "sh", "info", "xyz", "de", "eu", "gg",
+        "com",
+        "org",
+        "net",
+        "io",
+        "co",
+        "tr",
+        "tv",
+        "fun",
+        "dev",
+        "app",
+        "ai",
+        "cloud",
+        "me",
+        "sh",
+        "info",
+        "xyz",
+        "de",
+        "eu",
+        "gg",
+        "us",
+        "microsoft",
     ];
     /// The marks of code that can reach another computer, and the only files that have them, each
     /// behind a row of [`OUT`].

@@ -203,6 +203,11 @@ export global Island {
     in property <float> activity-share: -1;
     in property <int> activity-at;
     in property <int> activity-count;
+    // It is a meeting of the calendar, with a button to join it.
+    in property <bool> activity-joins;
+    // The meeting that is near, also in the panel; empty when there is none.
+    in property <string> join-name;
+    callback join();
     // Another app uses the microphone or the camera.
     in property <bool> mic-used;
     in property <bool> cam-used;
@@ -389,6 +394,32 @@ component Button {
     touch := TouchArea {
         enabled: root.enabled;
         clicked => { root.clicked(); }
+    }
+}
+
+// Opens the link of the meeting that is near.
+component JoinButton inherits Rectangle {
+    border-radius: self.height / 2;
+    background: Island.accent;
+    opacity: touch.pressed ? 0.75 : touch.has-hover ? 1 : 0.9;
+    accessible-role: button;
+    accessible-label: @tr("Toplantıya katıl: {}", Island.join-name);
+    accessible-action-default => { Island.join(); }
+    Label {
+        x: 0;
+        width: parent.width;
+        base: parent.height / 2 + 4px;
+        horizontal-alignment: center;
+        text: @tr("Katıl");
+        // Dark on the accent, as today's figure in the calendar.
+        color: Ink.surface;
+        font-size: 11px;
+        font-weight: 600;
+        accessible-role: none;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Island.join(); }
     }
 }
 
@@ -1270,7 +1301,24 @@ component Panel {
         font-size: 11px;
         font-weight: 500;
     }
-    for name[i] in [@tr("Monday" => "P"), @tr("Tuesday" => "S"), @tr("Wednesday" => "Ç"), @tr("Thursday" => "P"), @tr("Friday" => "C"), @tr("Saturday" => "C"), @tr("Sunday" => "P")]: Label {
+    // A meeting that is near takes the place of the week.
+    if Island.join-name != "": Label {
+        x: 522px;
+        width: 122px;
+        base: 82px;
+        horizontal-alignment: center;
+        text: Island.join-name;
+        font-size: 11px;
+        font-weight: 500;
+        overflow: elide;
+    }
+    if Island.join-name != "": JoinButton {
+        x: 543px;
+        y: 90px;
+        width: 80px;
+        height: 22px;
+    }
+    for name[i] in Island.join-name != "" ? [] : [@tr("Monday" => "P"), @tr("Tuesday" => "S"), @tr("Wednesday" => "Ç"), @tr("Thursday" => "P"), @tr("Friday" => "C"), @tr("Saturday" => "C"), @tr("Sunday" => "P")]: Label {
         x: 520px + i * 18px;
         width: 18px;
         base: 86px;
@@ -1280,7 +1328,7 @@ component Panel {
         font-size: 10px;
         font-weight: 500;
     }
-    for day[i] in Island.week: Rectangle {
+    for day[i] in Island.join-name != "" ? [] : Island.week: Rectangle {
         // 18 px columns and a 16 px circle keep 4 px between it and its neighbours' figures.
         x: 520px + i * 18px + 1px;
         y: 94px;
@@ -1814,6 +1862,12 @@ component ActivityPill {
         font-weight: 500;
         overflow: elide;
         accessible-role: none;
+    }
+    if Island.activity-joins: JoinButton {
+        x: 166px;
+        y: 3px;
+        width: 46px;
+        height: 20px;
     }
     Mono {
         x: 166px;
