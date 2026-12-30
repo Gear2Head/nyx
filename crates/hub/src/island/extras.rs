@@ -110,6 +110,10 @@ pub fn refresh(live: &Live) {
         let left = Duration::from_secs(due.saturating_sub(crate::commands_log::now()));
         all.push(Activity::Countdown { left, label: said });
     }
+    if let Some((name, left)) = crate::focus::running() {
+        let label = name.to_owned();
+        all.push(Activity::Countdown { left, label });
+    }
     if let Some((time, deaf)) = crate::meeting::running() {
         all.push(Activity::Meeting { time, deaf });
     }

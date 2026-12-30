@@ -24,6 +24,7 @@ mod exam;
 mod extract;
 mod extras;
 mod find;
+mod focus;
 mod gate;
 mod guess;
 mod hold;
@@ -194,6 +195,7 @@ fn run(options: &Options) -> Result<(), String> {
     saves::stop();
     rain::stop();
     breaks::stop();
+    focus::stop();
     screentime::stop();
     memory::stop();
     agenda::stop();

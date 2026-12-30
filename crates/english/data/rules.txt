@@ -836,6 +836,16 @@ open ludusavi
 (postpone|delay|snooze|skip|put off) (the|my|this) break
 not now i will take (a|the|my) break later
 
+> odak sayacını başlat
+(start|begin|set) (a|the|my|) (focus|pomodoro) (timer|session|)
+
+> odak sayacını durdur
+(stop|end|cancel) (the|my|) (focus|pomodoro) (timer|session|)
+
+> odak sayacında ne kadar kaldı
+how much focus time is left
+how long is left (on|in) (the|my) (focus|pomodoro) (timer|session)
+
 > {app:nin} sesini yüzde {level} yap
 @set (the|) <app> (volume|sound) (to|at) <level>
 @set the (volume|sound) of <app> (to|at) <level>
