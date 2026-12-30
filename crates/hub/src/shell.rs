@@ -431,6 +431,13 @@ fn bind(window: &AppWindow) {
         note.is_ok()
     });
     let weak = window.as_weak();
+    hub.on_set_watch_sites(move |on| {
+        let note = crate::sitewatch::switch(on).err().unwrap_or_default();
+        if let Some(window) = weak.upgrade() {
+            show_sites(&window.global::<Hub>(), &note);
+        }
+    });
+    let weak = window.as_weak();
     hub.on_remove_site(move |name| {
         let mut sites = voice::sites();
         if sites.remove(name.as_str()).is_none() {
@@ -898,6 +905,7 @@ fn show_sites(hub: &Hub, note: &str) {
         .collect();
     hub.set_sites(ModelRc::new(VecModel::from(rows)));
     hub.set_sites_note(note.into());
+    hub.set_watch_sites(crate::sitewatch::on());
 }
 
 fn show_folders(hub: &Hub, note: &str) {

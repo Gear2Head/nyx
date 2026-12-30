@@ -438,6 +438,11 @@ export component SitesPart inherits VerticalLayout {
         }
         Rectangle { horizontal-stretch: 1; }
     }
+    HorizontalLayout {
+        Toggle { text: @tr("Sitelerim açılmayınca haber ver"); checked: Hub.watch-sites; toggled(on) => { Hub.set-watch-sites(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: @tr("Açıkken https ile başlayan sitelerin beş dakikada bir açılır; biri iki kez üst üste açılmazsa ve sonra düzelince adada yazar. Uyarılar kapalıyken ve sessiz saatlerde bakmaz; ev ağındaki ve özel kapılı (:8080 gibi) adreslere de bakmaz."); }
     if Hub.sites-note != "": Body { text: Hub.sites-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
 }
 
