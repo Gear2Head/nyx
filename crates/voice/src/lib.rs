@@ -38,7 +38,7 @@ use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKno
 
 pub use capture::{Echo, cancel_echo, echo};
 pub use endpoint::Complete;
-pub use hold::Hold;
+pub use hold::{Chord, Hold, hands_free, hold_with};
 pub use hotkey::{Hotkey, HotkeyError};
 pub use model::{MODEL_URL, ensure_library, ensure_model};
 pub use names::{NameHint, Names, name_hint};
@@ -99,7 +99,7 @@ pub enum Event {
         audio_ms: u32,
     },
     State(State),
-    /// The user's own Ctrl+Win; nothing is heard for it until [`Voice::hold`].
+    /// The user's own keys of the [`Chord`]; nothing is heard for it until [`Voice::hold`].
     Hold(Hold),
     /// The listen that [`Voice::hold`] gave this number begins: up to the next one, a dictation's
     /// states and words are its.
@@ -136,7 +136,7 @@ pub enum VoiceError {
     /// Nothing came from the microphone while a command was to be heard; the command is dropped.
     MicSilent,
     Hotkey(HotkeyError),
-    /// Ctrl+Win cannot be watched; everything else still works.
+    /// The keys of the [`Chord`] cannot be watched; everything else still works.
     Hold(String),
     Download(String),
     Thread(String),
@@ -169,7 +169,7 @@ impl fmt::Display for VoiceError {
             Self::Audio(error) => write!(f, "mikrofon: {error}"),
             Self::MicSilent => f.write_str("mikrofondan ses gelmiyor"),
             Self::Hotkey(error) => write!(f, "kısayol: {error}"),
-            Self::Hold(error) => write!(f, "yazdırma kısayolu (Ctrl+Win): {error}"),
+            Self::Hold(error) => write!(f, "yazdırma kısayolu: {error}"),
             Self::Download(error) => write!(f, "model indirilemedi: {error}"),
             Self::Thread(error) => write!(f, "iş parçacığı başlatılamadı: {error}"),
             Self::NoAppData(error) => write!(f, "LocalAppData klasörü bulunamadı: {error}"),
@@ -344,6 +344,8 @@ pub(crate) enum Input {
     /// `turn` counts the presses, so that the end of one never ends another.
     Dictate {
         turn: u32,
+        /// It goes on over pauses, see [`Voice::hold`].
+        free: bool,
     },
     /// Whether what was said since the [`Input::Dictate`] of `turn` is wanted.
     DictateEnd {
@@ -412,7 +414,7 @@ pub struct Voice {
     input: SyncSender<Input>,
     engine: Option<JoinHandle<()>>,
     hotkey: hotkey::Listener,
-    /// `None` when Ctrl+Win could not be watched, which was told.
+    /// `None` when the keys of the [`Chord`] could not be watched, which was told.
     _hold: Option<hold::Listener>,
     /// Counts the calls of [`Voice::hold`].
     turn: AtomicU32,
@@ -487,10 +489,11 @@ impl Voice {
 
     /// Hears words to be written until [`Voice::let_go`], as for the held hotkey. Never blocks:
     /// `None` when the engine is busy transcribing or has stopped, else its number for
-    /// [`Event::Dictating`].
-    pub fn hold(&self) -> Option<u32> {
+    /// [`Event::Dictating`]. A `free` one is written piece by piece at each pause, so it may be longer
+    /// than [`LONGEST_MS`]; its words still come together, once it is let go.
+    pub fn hold(&self, free: bool) -> Option<u32> {
         let turn = self.turn.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        let taken = self.input.try_send(Input::Dictate { turn });
+        let taken = self.input.try_send(Input::Dictate { turn, free });
         taken.is_ok().then_some(turn)
     }
 

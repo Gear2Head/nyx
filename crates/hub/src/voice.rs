@@ -42,7 +42,7 @@ pub(crate) mod song;
 pub(crate) mod teach;
 pub(crate) mod why;
 
-// What is said with Ctrl+Win held.
+// What is said with the keys of dictation held.
 mod held;
 
 // What is said without the wake word or not yet to its end.
@@ -83,7 +83,6 @@ const MAX_QUESTIONS: u8 = 2;
 const MAX_JOINED: usize = 300;
 const MAX_ANSWER_PART: usize = 100;
 const GIVE_UP: &str = "Tam anlayamadım, sonra tekrar söyle.";
-pub const HOTKEY: &str = "Win+Alt+N";
 const SITE_REPLY: &str = "Site açılıyor.";
 /// The most turns in a row without the wake word that neither name her nor clearly go on with what
 /// she said: a TV or two people talking keep her no longer than that.
@@ -223,7 +222,7 @@ impl Drop for Resuming {
 /// What a running engine could not get.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Faults {
-    /// Another program holds [`HOTKEY`].
+    /// Another program holds [`crate::keys::talk`].
     pub hotkey: bool,
     /// The microphone could not be opened, though it may have been since.
     pub mic: bool,
@@ -306,7 +305,8 @@ struct Speech {
     code: Option<bool>,
     /// What is heard goes into the bar's field and is no command.
     dictating: Option<Dictating>,
-    /// What is heard while Ctrl+Win is held, or was just let go, is pasted and is no command.
+    /// What is heard while the keys of dictation are held, or were just let go, is pasted and is no
+    /// command.
     pressed: Option<held::Held>,
     /// Whether the engine hears a dictation by those keys that nobody waits for any more.
     stray: held::Stray,
@@ -861,6 +861,21 @@ pub fn look_for_files() {
     crate::shell::voice_changed();
 }
 
+/// Has the running engine take `key` as the one held to talk; one started later asks
+/// [`crate::keys`].
+pub(crate) fn use_hotkey(key: nyx_voice::Hotkey) -> Result<(), String> {
+    with(|s| {
+        if let Some(voice) = &s.voice {
+            voice.set_hotkey(key).map_err(|e| {
+                let why = e.to_string();
+                format!("K{}.", why.trim_start_matches('k'))
+            })?;
+            s.faults.hotkey = false;
+        }
+        Ok(())
+    })
+}
+
 /// Whether echo cancellation is on in the settings.
 pub fn echo() -> bool {
     with(|s| s.echo_free)
@@ -959,6 +974,7 @@ fn launch() {
         .holding(|text| !crate::kubra::waits() && crate::english::unfinished(text)),
     );
     config.tap = crate::identity::tap();
+    config.hotkey = crate::keys::talk();
     if let Some(asr) = &mut config.command {
         asr.hint = with(|s| s.hint.clone());
     }
@@ -1078,6 +1094,7 @@ fn halt() {
         s.code = None;
         s.dictating = None;
         s.pressed = None;
+        held::follow(s);
         s.stray = held::Stray::default();
         s.unwanted = false;
         s.ticket += 1;
@@ -1323,11 +1340,13 @@ fn heard(generation: u64, event: Event) {
                         (asked && !s.pill.is_empty()).then(|| s.pill.clone())
                     })
                     .filter(|_| !crate::speech::enabled());
+                    let held = held::line();
                     let line = crate::kubra::listening_line()
                         .or_else(|| with(|s| s.kubra).then_some("Kübra dinliyor…"))
                         .or(more)
                         .or_else(pause::line)
-                        .or_else(|| (dictating() || held::on()).then_some(DICTATING))
+                        .or_else(|| dictating().then_some(DICTATING))
+                        .or(held.as_deref())
                         .or(question.as_deref())
                         .unwrap_or("Dinliyorum…");
                     show(NyxState::Listening, line, false);

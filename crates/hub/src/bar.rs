@@ -840,6 +840,7 @@ fn write_out(text: &str) {
     });
     voice::leave_dictation();
     dictation::remember(&text);
+    dictation::history::keep(&text);
     let now = Place::of(with(|b| b.front));
     if now != place {
         with(|b| b.pending = false);

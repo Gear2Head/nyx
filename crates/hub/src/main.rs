@@ -33,6 +33,7 @@ mod identity;
 mod interface;
 mod island;
 mod journal;
+mod keys;
 mod kubra;
 mod language;
 mod ledger;
@@ -145,6 +146,7 @@ fn run(options: &Options) -> Result<(), String> {
     // Before whatever shows, says or reads words.
     language::start(&prefs);
     dictation::start_words(&prefs);
+    keys::start(&prefs);
     island::start(prefs.clone());
     usage::start(&prefs);
     speech::start(prefs.clone());

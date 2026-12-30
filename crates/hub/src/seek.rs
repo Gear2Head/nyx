@@ -156,6 +156,18 @@ const SETTINGS: &[Setting] = &[
     at(ASSISTANT_PAGE, 17, "Hafıza", "hatırla unut bellek"),
     at(ASSISTANT_PAGE, 18, "Komut kaydı", "günlük geçmiş kayıt sil"),
     at(
+        ASSISTANT_PAGE,
+        41,
+        "Kısayollar",
+        "tuş klavye konuşma dikte eller serbest",
+    ),
+    at(
+        ASSISTANT_PAGE,
+        42,
+        "Dikte geçmişi",
+        "yazdırdıklarım eski dikteler ara sil",
+    ),
+    at(
         LEDGER_PAGE,
         0,
         "İstek defteri",
@@ -255,6 +267,8 @@ fn english(title: &str) -> Option<(&'static str, &'static str)> {
         "Takvim" => ("Calendar", "ics event reminder"),
         "Hafıza" => ("Memory", "remember forget notes"),
         "Komut kaydı" => ("Command log", "history record delete"),
+        "Kısayollar" => ("Shortcuts", "keys keyboard talk dictate hands-free hotkey"),
+        "Dikte geçmişi" => ("Dictation history", "dictated texts old search delete"),
         "İstek defteri" => ("Request log", "requests couldn't do corrections learn"),
         "Ses düzeyi" => ("Volume", "apps mixer speaker playing sound"),
         "Spotify" => ("Spotify", "client id connect playlists music"),

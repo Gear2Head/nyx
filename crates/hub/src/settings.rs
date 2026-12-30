@@ -52,6 +52,15 @@ pub struct HubPrefs {
     /// How a dictated word is heard, and how the user wants it written.
     #[serde(deserialize_with = "lenient_or_default")]
     pub words: BTreeMap<String, String>,
+    /// The shortcut held to talk and the keys held to dictate, as [`crate::keys`] writes them; empty
+    /// for the usual ones.
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub talk_key: String,
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub dictation_key: String,
+    /// Whether dictated texts are kept, sealed, on this computer; off unless the user chooses.
+    #[serde(deserialize_with = "lenient_or_default")]
+    pub dictation_log: bool,
     /// Spoken replies: on or off, the voice, its speed and pitch.
     pub speech: nyx_tts::Prefs,
     /// Which signed-in CLI helps with sentences Nyx cannot map; off unless the user chooses.
@@ -142,6 +151,9 @@ impl Default for HubPrefs {
             mate_at: None,
             sites: crate::site::default_aliases(),
             words: BTreeMap::new(),
+            talk_key: String::new(),
+            dictation_key: String::new(),
+            dictation_log: false,
             speech: nyx_tts::Prefs::default(),
             cloud: crate::cloud::Provider::Off,
             cloud_first: false,

@@ -1,3 +1,4 @@
+import { ListView } from "std-widgets.slint";
 import { Theme, Deck, Drag, FocusTrail, Body, Note, Title, Section } from "theme.slint";
 import { IdentitySection } from "identity.slint";
 import { Btn, Toggle, Field, Choice, Focusable, Press, Page, Pick, Slider } from "controls.slint";
@@ -228,10 +229,85 @@ export component VoicePart inherits VerticalLayout {
     if Hub.echo-status != "": Body { text: Hub.echo-status; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
 }
 
+export component KeysPart inherits VerticalLayout {
+    spacing: 12px;
+    Title { text: @tr("Kısayollar"); Spot { id: 41; width: parent.width; height: parent.height; } }
+    HorizontalLayout {
+        spacing: 12px;
+        Body { text: @tr("Konuşmak için basılı tut"); vertical-alignment: center; }
+        talk := Field { label: @tr("Konuşma kısayolu"); value: Hub.voice-hotkey; field-width: 160px; waits: true; accepted(text) => { Hub.set-talk-key(text); } }
+        Btn { text: @tr("Kaydet"); label: @tr("Konuşma kısayolunu kaydet"); clicked => { Hub.set-talk-key(talk.draft); } }
+        Btn { plain: true; text: @tr("Varsayılan"); label: @tr("Konuşma kısayolunu varsayılana döndür"); clicked => { Hub.set-talk-key(""); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        Body { text: @tr("Dikte için basılı tut"); vertical-alignment: center; }
+        Choice {
+            label: @tr("Dikte tuşları");
+            options: Hub.dictation-keys;
+            index: Hub.dictation-key;
+            selected(i) => { Hub.set-dictation-key(i); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: @tr("Dikte tuşlarına art arda iki kez basarsan basılı tutman gerekmez: bir dakikaya kadar dinler, bir daha basınca yazar, Esc ile vazgeçer. Windows'un ya da Nyx'in kullandığı kısayollar kabul edilmez."); }
+    if Hub.keys-note != "": Body { text: Hub.keys-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+}
+
+export component DictationsPart inherits VerticalLayout {
+    // "Hepsini sil" asks once before it deletes.
+    private property <bool> clearing;
+    spacing: 12px;
+    HorizontalLayout {
+        padding-top: 12px;
+        Toggle { text: @tr("Dikte geçmişi"); checked: Hub.dictation-log; toggled(on) => { Hub.set-dictation-log(on); } }
+        Rectangle { horizontal-stretch: 1; }
+        Spot { id: 42; }
+    }
+    Note { text: @tr("Dikte ettiğin son 300 yazıyı yalnız bu bilgisayarda, Windows hesabına kilitli olarak saklar. Şifreye, anahtara ya da koda benzeyen yazılar hiç saklanmaz. Kapatınca eskiler silinene kadar durur."); }
+    HorizontalLayout {
+        spacing: 12px;
+        Field { label: @tr("Dikte geçmişinde ara"); placeholder: @tr("Ara"); value: Hub.dictation-query; field-width: 200px; edited(text) => { Hub.dictation-query = text; Hub.find-dictation(text); } }
+        if !root.clearing: Btn { text: @tr("Hepsini sil"); label: @tr("Dikte geçmişini sil"); clicked => { root.clearing = true; } }
+        if root.clearing: Btn {
+            text: @tr("Evet, sil");
+            label: @tr("Dikte geçmişini silmeyi onayla");
+            clicked => {
+                root.clearing = false;
+                Hub.clear-dictations();
+            }
+        }
+        if root.clearing: Btn { plain: true; text: @tr("Vazgeç"); label: @tr("Dikte geçmişini silme"); clicked => { root.clearing = false; } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if Hub.dictations-note != "": Body { text: Hub.dictations-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+    if Hub.dictations.length == 0: Note { text: Hub.dictation-query != "" ? @tr("Bunu içeren bir dikte yok.") : Hub.dictation-log ? @tr("Henüz dikte yok.") : @tr("Geçmiş kapalı ve boş."); }
+    if Hub.dictations.length > 0: ListView {
+        height: min(320px, Hub.dictations.length * 44px);
+        accessible-role: list;
+        accessible-label: @tr("Dikte geçmişi");
+        for row in Hub.dictations: HorizontalLayout {
+            height: 44px;
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Body { text: row.name; overflow: elide; }
+                Note { text: row.url; wrap: no-wrap; overflow: elide; }
+            }
+            VerticalLayout {
+                alignment: center;
+                Btn { plain: true; text: @tr("Kopyala"); label: @tr("Bu dikteyi kopyala"); clicked => { Hub.copy-dictation(row.name); } }
+            }
+        }
+    }
+}
+
 export component WordsPart inherits VerticalLayout {
     spacing: 12px;
     Title { text: @tr("Dikte sözcükleri"); }
-    Note { text: @tr("Ctrl+Win ile dikte ederken yanlış duyulan adları düzeltir. \"Son diktemi yapıştır\" dersen son metin yeniden yazılır; metin yalnız bellekte, 10 dakika durur."); }
+    Note { text: @tr("{} ile dikte ederken yanlış duyulan adları düzeltir. \"Son diktemi yapıştır\" dersen son metin yeniden yazılır; metin yalnız bellekte, 10 dakika durur.", Hub.dictation-hotkey); }
     VerticalLayout {
         spacing: 4px;
         accessible-role: list;
@@ -739,7 +815,9 @@ export component AssistantPage inherits Page {
     height: 100%;
     Title { text: @tr("Asistan"); }
     VoicePart { }
+    KeysPart { }
     WordsPart { }
+    DictationsPart { }
     SpeakPart { }
     TalkPart { }
     SongPart { }

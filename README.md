@@ -78,12 +78,14 @@ The installer is not signed, so Windows may show “Windows protected your PC”
 | Shortcut | Does |
 |---|---|
 | `Win+Alt+N` | Hold to talk |
-| `Ctrl+Win` | Hold to dictate at the cursor |
+| `Ctrl+Win` | Hold to dictate at the cursor; press twice to go on hands-free, once more to end it, `Esc` to drop it |
 | `Win+Alt+Boşluk` | Type a command |
 | `Win+Alt+I` | Island |
 | `Win+Alt+X` | Action wheel |
 | `Win+Alt+V` | Clipboard history |
 | `Win+Alt+O` | Copy text from the screen |
+
+The first two can be changed on the Asistan page.
 
 ## Status
 
