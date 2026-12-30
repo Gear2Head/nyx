@@ -257,6 +257,7 @@ pub(crate) struct Ears {
 pub(crate) struct Files {
     pub vosk: bool,
     pub whisper: bool,
+    /// What stands in for whisper in the chosen language.
     pub seda: bool,
 }
 
@@ -268,9 +269,7 @@ impl Files {
             whisper: command.is_some_and(|c| {
                 c.whisper.model.is_file() && c.whisper.server.is_file() && c.vad.model.is_file()
             }),
-            seda: command.is_some_and(|c| {
-                c.seda.library.is_file() && c.seda.model.join("tokens.txt").is_file()
-            }),
+            seda: command.is_some_and(|c| c.spare(crate::language::current()).present()),
         }
     }
 }
@@ -358,6 +357,9 @@ struct Speech {
     first: Option<(u64, bool)>,
     /// The sentence it could not take, which does not go to it again.
     homed: Option<u64>,
+    /// The English one no rule knew: only an answer may come of it, whatever language is chosen by
+    /// then.
+    puzzled: Option<u64>,
     /// She said why the cloud cannot; not said again until it could.
     cloudless: bool,
     /// The user's site names, read with the other choices at the start.
@@ -716,6 +718,10 @@ pub(crate) fn wiped() -> bool {
 
 /// Keeps something said about the latest sentence, unless the memory was emptied since it was said.
 fn keep(role: Role, text: &str) {
+    if nyx_memory::looks_secret(text) {
+        return;
+    }
+    let text = &*crate::english::reply(text);
     // What may have been said to somebody else in the room is not kept.
     if !wiped() && with(|s| s.window != Some(false)) {
         memory::episode(role, text);
@@ -774,7 +780,8 @@ pub fn downloading() -> bool {
 /// How much "Modelleri indir" fetches when nothing is there yet, such as "6,1 GB".
 pub fn download_size() -> String {
     let talk = if talk_on() { talk::download_size() } else { 0 };
-    let bytes = nyx_voice::download_size() + nyx_tts::download_size() + talk;
+    let bytes =
+        nyx_voice::download_size(crate::language::current()) + nyx_tts::download_size() + talk;
     let tenths = (bytes + (1 << 30) / 20) / ((1 << 30) / 10);
     format!("{},{} GB", tenths / 10, tenths % 10)
 }
@@ -823,6 +830,17 @@ pub fn recognizer() -> String {
         if !s.on || s.engine != Engine::Running {
             return "Çalışmıyor".to_owned();
         }
+        if crate::english::on() {
+            return match (s.whisper, s.gpu, s.seda) {
+                (true, Some(false), true) => {
+                    "İngilizce yedek model, işlemcide (oyun ya da tam ekran var)"
+                }
+                (true, None | Some(true), _) => "Whisper, İngilizce",
+                (false, _, true) => "İngilizce yedek model, işlemcide",
+                _ => "İngilizceyi tanıyan yok; modelleri indir",
+            }
+            .to_owned();
+        }
         match (s.whisper, s.gpu, s.seda) {
             (true, Some(false), true) => "seda, işlemcide (oyun ya da tam ekran var)".to_owned(),
             (true, Some(false), false) => "Vosk (oyun ya da tam ekran var)".to_owned(),
@@ -831,6 +849,16 @@ pub fn recognizer() -> String {
             (false, _, _) => "Vosk".to_owned(),
         }
     })
+}
+
+/// Looks again which of the files the chosen language needs are there; the engine opens them itself
+/// with the next command.
+pub fn look_for_files() {
+    if let Ok(config) = Config::new() {
+        let files = Files::of(&config);
+        with(|s| s.seda = files.seda);
+    }
+    crate::shell::voice_changed();
 }
 
 /// Whether echo cancellation is on in the settings.
@@ -1124,7 +1152,11 @@ pub(crate) fn meeting(notes: Option<std::sync::mpsc::Sender<nyx_voice::Meeting>>
 /// none until the next that is not.
 fn hint_names() {
     let hint = with(|s| s.hint.clone());
-    if with(|s| !s.hinting || s.kubra || s.echo || s.ignoring) || kubra_waits() {
+    // They get Turkish endings, "Discord'u", which English speech has not.
+    if crate::english::on()
+        || with(|s| !s.hinting || s.kubra || s.echo || s.ignoring)
+        || kubra_waits()
+    {
         return hint.clear();
     }
     hint.set(&names());
@@ -1926,6 +1958,17 @@ fn puzzled(text: &str, by: Trigger) {
 
 /// The rest of [`puzzled`]. After the wake word (`woke`) it may have been said to somebody else.
 fn puzzle(text: &str, woke: bool) {
+    if talks() {
+        if nyx_talk::english::quiet(text) {
+            act(Action::Stop, String::new());
+            return why::note(why::Why::Done);
+        }
+        if let Some(line) = talk::react(text) {
+            outdate();
+            answered(text, "", &line, Tier::Qwen);
+            return listen_on(text, &line);
+        }
+    }
     let meant = !woke || nyx_english::meant(text);
     let why = if meant {
         unmatched(text)
@@ -1937,11 +1980,23 @@ fn puzzle(text: &str, woke: bool) {
     }
     let ticket = with(|s| {
         s.ticket += 1;
-        s.guess = Some((s.ticket, why, text.to_owned()));
+        s.guess = Some((s.ticket, why.clone(), text.to_owned()));
         s.way = Way::Talk;
+        s.puzzled = Some(s.ticket);
         s.ticket
     });
-    talk_about(text, ticket);
+    if !goes_first(text) {
+        return talk_about(text, ticket);
+    }
+    // The small model only makes commands, so it is not asked when the cloud cannot be.
+    if let Some(reason) = no_cloud() {
+        return at_home(ticket, text, &why, false, reason);
+    }
+    with(|s| s.first = Some((ticket, false)));
+    show(NyxState::Thinking, "Düşünüyorum…", false);
+    if !talk::first(text, ticket) {
+        at_home(ticket, text, &why, false, NO_ANSWER);
+    }
 }
 
 /// [`respond`], also for what was heard after her answer in a talk (`chat`), with no wake word.
@@ -2817,6 +2872,7 @@ pub(crate) fn talked(ticket: u64, said: Said) {
         // Shown and spoken, never kept: the sentence may have been private.
         Said::Translated(line) => {
             log_talk(&text, Tier::Qwen);
+            crate::english::as_is(&line);
             show(NyxState::Happy, &line, true);
             listen_on(&text, &line);
         }
@@ -2897,6 +2953,11 @@ fn cannot_talk(ticket: u64, text: &str, why: &str, line: &str) {
     missed(text, unsent(text, line));
 }
 
+/// Whether the sentence of `ticket` was English that no rule knew.
+fn puzzles(ticket: u64) -> bool {
+    with(|s| s.puzzled == Some(ticket))
+}
+
 /// A question of a talk only the cloud can answer: asks the one the user chose, with the `turns` it
 /// may see, or says that nobody can; whether it was asked.
 fn look_up(ticket: u64, text: &str, why: &str, turns: cloud::Turns) -> bool {
@@ -2905,7 +2966,8 @@ fn look_up(ticket: u64, text: &str, why: &str, turns: cloud::Turns) -> bool {
         show(NyxState::Error, NEEDS_NAME, true);
         return false;
     }
-    let line = if talk::stays(text) {
+    // The Turkish checks say nothing of English, should the language have been changed since.
+    let line = if talk::stays(text) || puzzles(ticket) && !nyx_english::public(text) {
         nyx_talk::UNKNOWN
     } else if cloud::held_back(text) {
         kept_here(text)
@@ -2957,7 +3019,7 @@ fn listen_on(text: &str, answer: &str) {
     let (turns, loose) = with(|s| s.turns);
     let over = turns >= WINDOW_TURNS || loose >= LOOSE_TURNS;
     let typed = with(|s| s.typed);
-    if over || typed || !crate::speech::enabled() || nyx_talk::ends(text) || kubra_waits() {
+    if over || typed || !crate::speech::enabled() || talk::ends(text) || kubra_waits() {
         return;
     }
     with(|s| {
@@ -2996,15 +3058,14 @@ fn go_on(text: &str) {
     end_dialog();
     let question = with(|s| std::mem::take(&mut s.question));
     let text = text.trim();
-    // Whether English that nothing knows is meant for her, only her name tells.
     if crate::english::unread(text) {
         return match named(text) {
             Some(rest) => by_name(rest),
-            None => show(NyxState::Idle, "", false),
+            None => go_on_in_english(text, &question),
         };
     }
     let routine = routines::has(text);
-    let ends = cancels(text) || nyx_talk::ends(text) || !text.chars().any(char::is_alphanumeric);
+    let ends = cancels(text) || talk::ends(text) || !text.chars().any(char::is_alphanumeric);
     if ends && !routine {
         crate::speech::stop();
         return show(NyxState::Idle, "", false);
@@ -3040,6 +3101,33 @@ fn go_on(text: &str) {
         s.window = Some(clear);
     });
     take(text, Trigger::Wake, true);
+}
+
+/// [`go_on`] for an English sentence no rule knows: a closing, an answer to her `question`, or one
+/// that is plainly said to her. All else in the room is not.
+fn go_on_in_english(text: &str, question: &str) {
+    if talk::ends(text) {
+        crate::speech::stop();
+        return show(NyxState::Idle, "", false);
+    }
+    let clear = question.trim_end().ends_with('?') && text.split_whitespace().count() <= 6;
+    if !clear && !nyx_english::meant(text) {
+        return show(NyxState::Idle, "", false);
+    }
+    // "kitty1234" is a password only beside "What was your password?".
+    if cloud::secret(&format!("{question} {text}")) {
+        why::note(why::Why::Private);
+        return show(NyxState::Error, "Şifre gibi şeyleri aklımda tutmam.", true);
+    }
+    with(|s| {
+        let (turns, loose) = s.turns;
+        s.turns = (turns + 1, if clear { 0 } else { loose + 1 });
+        s.window = Some(clear);
+    });
+    talk::cancel();
+    why::begin();
+    island::said(text);
+    puzzle(text, false);
 }
 
 /// What follows her name at the beginning of `text`: "Nyx, ışığı aç".
@@ -3938,6 +4026,13 @@ fn latest(ticket: u64) -> Option<(String, String)> {
 pub fn helped(ticket: u64, result: Result<Option<cloud::Help>, String>) {
     let Some((why, text)) = latest(ticket) else {
         return;
+    };
+    // Only a question went out, and no model makes a command of English.
+    let result = match result {
+        Ok(Some(help)) if puzzles(ticket) || crate::english::unread(&text) => {
+            Ok(matches!(help, cloud::Help::Answer(_)).then_some(help))
+        }
+        result => result,
     };
     let tier = match with(|s| s.cloud) {
         cloud::Provider::Agy => Tier::Agy,
@@ -5202,10 +5297,13 @@ pub(crate) fn show(state: NyxState, line: &str, timed: bool) {
 
 /// [`show`] without a voice.
 fn put(state: NyxState, line: &str, timed: bool) {
+    // What is secret is told by the line as it came, before it is put into English.
+    crate::english::shown(line);
     small::answered(state, line);
     if !line.is_empty() {
-        why::answered(state, small::kept().as_deref());
+        why::answered(state, small::kept().map(|_| line));
     }
+    let line = &*crate::english::reply(line);
     #[cfg(test)]
     tests::SHOWN.with_borrow_mut(|shown| shown.push(line.to_owned()));
     with(|s| {
@@ -5377,6 +5475,7 @@ pub fn download() {
     }
     crate::shell::voice_changed();
     let talk = talk_on();
+    let language = crate::language::current();
     let spawned = thread::Builder::new()
         .name("nyx-voice-download".into())
         .spawn(move || {
@@ -5393,7 +5492,7 @@ pub fn download() {
                 nyx_voice::ensure_model(&config.model_dir)?;
                 if let Some(command) = &config.command {
                     say("Whisper, Silero ve seda indiriliyor (3/6)…");
-                    command.ensure()?;
+                    command.ensure(language)?;
                 }
                 say("Komutları anlayan yapay zekâ indiriliyor (4/6)…");
                 nyx_voice::llm::Paths::new()?.ensure()

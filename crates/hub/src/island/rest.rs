@@ -14,6 +14,8 @@ pub const PEEK: Duration = Duration::from_secs(2);
 pub const GREET: Duration = Duration::from_millis(2500);
 /// The volume or brightness pill stays this long after the last change.
 pub const HUD: Duration = Duration::from_millis(1500);
+/// The news of a coding agent stays this long.
+pub const NEWS: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rest {

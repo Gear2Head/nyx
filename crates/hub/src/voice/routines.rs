@@ -201,7 +201,7 @@ fn passing(text: &str) -> bool {
     let said = words.clone().collect::<Vec<_>>().join(" ");
     words.peek().is_some() && words.all(|word| COMMON.contains(&word))
         || PASSING.contains(&said.as_str())
-        || (nyx_talk::ends(text) && nyx_talk::closes(text).is_none())
+        || (crate::talk::ends(text) && nyx_talk::closes(text).is_none())
         || more::says(text)
         || pause::only(text)
 }

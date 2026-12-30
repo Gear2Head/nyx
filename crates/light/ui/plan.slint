@@ -16,41 +16,41 @@ component Row {
         if !root.asking: Body { horizontal-stretch: 1; min-width: 80px; preferred-width: 0px; text: root.data.days; color: Theme.quiet; overflow: elide; }
         if !root.asking: Body { width: 88px; text: root.data.place; color: Theme.quiet; overflow: elide; }
         if !root.asking: HorizontalLayout {
-            Btn { plain: true; text: "Düzenle"; label: root.data.time + " kaydını düzenle"; clicked => { Plan.edit(root.data.id); } }
-            Btn { plain: true; text: "Sil"; label: root.data.time + " kaydını sil"; clicked => { root.asking = true; } }
+            Btn { plain: true; text: @tr("Düzenle"); label: @tr("{} kaydını düzenle", root.data.time); clicked => { Plan.edit(root.data.id); } }
+            Btn { plain: true; text: @tr("Sil"); label: @tr("{} kaydını sil", root.data.time); clicked => { root.asking = true; } }
         }
-        if root.asking: Body { horizontal-stretch: 1; text: "Silinsin mi?"; }
-        if root.asking: Btn { text: "Sil"; clicked => { Plan.remove(root.data.id); } }
-        if root.asking: Btn { plain: true; text: "Vazgeç"; clicked => { root.asking = false; } }
+        if root.asking: Body { horizontal-stretch: 1; text: @tr("Silinsin mi?"); }
+        if root.asking: Btn { text: @tr("Sil"); clicked => { Plan.remove(root.data.id); } }
+        if root.asking: Btn { plain: true; text: @tr("Vazgeç"); clicked => { root.asking = false; } }
     }
 }
 
 export component PlanPage inherits Page {
-    private property <[string]> day-names: ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
-    private property <[string]> day-labels: ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"];
+    private property <[string]> day-names: [@tr("Pzt"), @tr("Sal"), @tr("Çar"), @tr("Per"), @tr("Cum"), @tr("Cmt"), @tr("Paz")];
+    private property <[string]> day-labels: [@tr("Pazartesi"), @tr("Salı"), @tr("Çarşamba"), @tr("Perşembe"), @tr("Cuma"), @tr("Cumartesi"), @tr("Pazar")];
 
     HorizontalLayout {
         height: Theme.control;
-        Title { text: "Zamanlama"; }
+        Title { text: @tr("Zamanlama"); }
         Rectangle { horizontal-stretch: 1; }
-        if !Plan.editing: Btn { text: "Zaman ekle"; clicked => { Plan.add(); } }
+        if !Plan.editing: Btn { text: @tr("Zaman ekle"); clicked => { Plan.add(); } }
     }
 
     if Plan.editing: VerticalLayout {
         spacing: 12px;
-        Body { text: Plan.is-new ? "Yeni zaman" : "Zamanı düzenle"; font-weight: 600; }
+        Body { text: Plan.is-new ? @tr("Yeni zaman") : @tr("Zamanı düzenle"); font-weight: 600; }
         HorizontalLayout {
-            Body { width: 100px; text: "Saat"; }
-            time := Field { label: "Saat, örneğin 22:30"; field-width: 80px; value: Plan.time; }
+            Body { width: 100px; text: @tr("Saat"); }
+            time := Field { label: @tr("Saat, örneğin 22:30"); field-width: 80px; value: Plan.time; }
             Rectangle { horizontal-stretch: 1; }
         }
         HorizontalLayout {
-            Body { width: 100px; text: "Günler"; }
+            Body { width: 100px; text: @tr("Günler"); }
             HorizontalLayout {
                 spacing: 4px;
                 for name[i] in root.day-names: Btn {
                     text: name;
-                    label: root.day-labels[i] + (Plan.days[i] ? ", seçili" : ", seçili değil");
+                    label: Plan.days[i] ? @tr("{}, seçili", root.day-labels[i]) : @tr("{}, seçili değil", root.day-labels[i]);
                     primary: Plan.days[i];
                     clicked => { Plan.set-day(i, !Plan.days[i]); }
                 }
@@ -58,10 +58,10 @@ export component PlanPage inherits Page {
             Rectangle { horizontal-stretch: 1; }
         }
         HorizontalLayout {
-            Body { width: 100px; text: "Yapılacak"; }
+            Body { width: 100px; text: @tr("Yapılacak"); }
             Choice {
-                label: "Yapılacak";
-                options: ["Işığı aç", "Işığı kapat", "Sahne uygula"];
+                label: @tr("Yapılacak");
+                options: [@tr("Işığı aç"), @tr("Işığı kapat"), @tr("Sahne uygula")];
                 index: Plan.action;
                 selected(i) => { Plan.set-action(i); }
             }
@@ -72,7 +72,7 @@ export component PlanPage inherits Page {
             private property <length> cell: (root.inner - 100px) / self.columns;
             height: ceil(Plan.scenes.length / self.columns) * 30px;
             accessible-role: radio-group;
-            accessible-label: "Sahne";
+            accessible-label: @tr("Sahne");
             for name[i] in Plan.scenes: Pick {
                 x: 92px + mod(i, parent.columns) * parent.cell;
                 y: floor(i / parent.columns) * 30px;
@@ -88,7 +88,7 @@ export component PlanPage inherits Page {
             spacing: 4px;
             HorizontalLayout {
                 Toggle {
-                    text: "Kumandada sakla";
+                    text: @tr("Kumandada sakla");
                     enabled: Plan.can-store;
                     checked: Plan.on-controller;
                     toggled(on) => { Plan.set-on-controller(on); }
@@ -97,15 +97,15 @@ export component PlanPage inherits Page {
             }
             Note {
                 text: Plan.can-store
-                    ? "Saklanan zaman bilgisayar kapalıyken de çalışır. Buradan silsen bile kumandanın belleğinde kalabilir."
-                    : "Yalnızca gün seçilmiş açma ve kapatma kumandada saklanabilir.";
+                    ? @tr("Saklanan zaman bilgisayar kapalıyken de çalışır. Buradan silsen bile kumandanın belleğinde kalabilir.")
+                    : @tr("Yalnızca gün seçilmiş açma ve kapatma kumandada saklanabilir.");
             }
             if Plan.error != "": Body { text: Plan.error; wrap: word-wrap; }
             Rectangle { height: 4px; }
             HorizontalLayout {
                 spacing: 8px;
-                Btn { primary: true; text: "Kaydet"; clicked => { Plan.save(time.draft); } }
-                Btn { plain: true; text: "Vazgeç"; clicked => { Plan.cancel(); } }
+                Btn { primary: true; text: @tr("Kaydet"); clicked => { Plan.save(time.draft); } }
+                Btn { plain: true; text: @tr("Vazgeç"); clicked => { Plan.cancel(); } }
                 Rectangle { horizontal-stretch: 1; }
             }
         }
@@ -114,7 +114,7 @@ export component PlanPage inherits Page {
     }
 
     if Plan.rows.length == 0 && !Plan.editing: Body {
-        text: "Kayıtlı zaman yok. Işığı belli saatlerde açıp kapatmak için zaman ekle.";
+        text: @tr("Kayıtlı zaman yok. Işığı belli saatlerde açıp kapatmak için zaman ekle.");
         color: Theme.quiet;
         wrap: word-wrap;
     }

@@ -170,7 +170,7 @@ export component Slider {
     private property <float> live;
     private property <float> shown: touch.pressed ? root.live : root.value;
     private property <float> part: root.known ? max(0, min(1, (root.shown - root.minimum) / (root.maximum - root.minimum))) : 0;
-    private property <string> reading: root.known ? root.prefix + round(root.shown) + root.suffix : "bilinmiyor";
+    private property <string> reading: !root.known ? @tr("bilinmiyor") : root.prefix == "%" ? @tr("%{}", round(root.shown)) : root.prefix + round(root.shown) + root.suffix;
     function ask(to: float) {
         root.live = max(root.minimum, min(root.maximum, round(to / root.step) * root.step));
         root.moved(root.live);
@@ -512,7 +512,7 @@ export component Swatches {
 
 // Hue across, whiteness down. Brightness is a separate control of the light.
 export component HueField {
-    in property <string> label: "Renk alanı";
+    in property <string> label: @tr("Renk alanı");
     in property <float> hue;
     in property <float> saturation;
     in property <bool> marked: true;
@@ -531,7 +531,7 @@ export component HueField {
 
     accessible-role: slider;
     accessible-label: root.label;
-    accessible-value: "Ton " + round(root.h) + " derece, doygunluk yüzde " + round(root.s * 100);
+    accessible-value: @tr("Ton {} derece, doygunluk yüzde {}", round(root.h), round(root.s * 100));
 
     FocusRing { shown: focus.ring; }
     area := Rectangle {
@@ -605,13 +605,13 @@ export component PaletteEditor {
     callback removed(int);
     callback added();
     horizontal-stretch: 1;
-    private property <int> columns: max(1, floor((root.width + 16px) / 168px));
+    private property <int> columns: max(1, floor((root.width + 8px) / 188px));
     private property <int> cells: root.codes.length + (root.codes.length < 8 ? 1 : 0);
     min-height: ceil(root.cells / root.columns) * 40px - 8px;
     for code[i] in root.codes: HorizontalLayout {
-        x: mod(i, root.columns) * 168px;
+        x: mod(i, root.columns) * 188px;
         y: floor(i / root.columns) * 40px;
-        width: 152px;
+        width: 180px;
         height: Theme.control;
         spacing: 4px;
         VerticalLayout {
@@ -626,24 +626,24 @@ export component PaletteEditor {
             }
         }
         Field {
-            label: "Palet rengi " + (i + 1);
+            label: @tr("Palet rengi {}", i + 1);
             value: code;
             field-width: 88px;
             accepted(text) => { root.changed-at(i, text); }
         }
         Btn {
             plain: true;
-            text: "Sil";
-            label: "Palet rengi " + (i + 1) + " sil";
+            text: @tr("Sil");
+            label: @tr("Palet rengi {} sil", i + 1);
             enabled: root.codes.length > 1;
             clicked => { root.removed(i); }
         }
     }
     if root.codes.length < 8: Btn {
-        x: mod(root.codes.length, root.columns) * 168px;
+        x: mod(root.codes.length, root.columns) * 188px;
         y: floor(root.codes.length / root.columns) * 40px;
         width: 88px;
-        text: "Renk ekle";
+        text: @tr("Renk ekle");
         clicked => { root.added(); }
     }
 }

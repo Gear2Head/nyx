@@ -1,0 +1,44 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: nyx-update\n"
+"Language: en\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: crates/update/ui/update.slint
+msgid "Nyx · Güncelleme"
+msgstr "Nyx · Update"
+
+#: crates/update/ui/update.slint
+msgid "Yüklü sürüm: {}"
+msgstr "Installed version: {}"
+
+#: crates/update/ui/update.slint
+msgid "Kur ve Nyx'i kapat"
+msgstr "Install and close Nyx"
+
+#: crates/update/ui/update.slint
+msgid "İndir"
+msgstr "Download"
+
+#: crates/update/ui/update.slint
+msgid "Vazgeç"
+msgstr "Cancel"
+
+#: crates/update/ui/update.slint
+msgid "Şimdi denetle"
+msgstr "Check now"
+
+#: crates/update/ui/update.slint
+msgid "Sürüm sayfası"
+msgstr "Release page"
+
+#: crates/update/ui/update.slint
+msgid "Yeni sürümü kendiliğinden denetle"
+msgstr "Check for new versions automatically"
+
+#: crates/update/ui/update.slint
+msgid "Açıkken 6 saatte bir GitHub'a yalnız son sürüm sorulur. Sen düğmeye basmadan hiçbir şey indirilmez ve kurulmaz."
+msgstr "While on, GitHub is asked only for the latest release every 6 hours. Nothing is downloaded or installed until you press the button."

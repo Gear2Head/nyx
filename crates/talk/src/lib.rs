@@ -6,6 +6,7 @@
 //! sentence with a deed it did not do or a number nobody told it is not passed on.
 
 mod dialogue;
+pub mod english;
 mod minutes;
 mod own;
 mod persona;
@@ -144,6 +145,8 @@ const LOST_FORMAL: &str = "Bunu toparlayamadım, bir daha alabilir miyim?";
 pub struct Talk {
     config: Config,
     dialogue: Dialogue,
+    /// The user speaks English, and she answers in it.
+    english: bool,
 }
 
 impl Talk {
@@ -151,6 +154,7 @@ impl Talk {
         Self {
             config,
             dialogue: Dialogue::default(),
+            english: false,
         }
     }
 
@@ -159,10 +163,19 @@ impl Talk {
         self.config.profile = profile;
     }
 
+    /// Answers in English from the next sentence on, or in Turkish.
+    pub fn speak_english(&mut self, on: bool) {
+        self.english = on;
+    }
+
     /// Notes a turn that was answered elsewhere, so she can refer to it: by the cloud, or by
     /// [`Reactions`]. [`Talk::shared`] gives it out again unless it tells of somebody's life.
     pub fn remember(&mut self, user: &str, reply: &str, now: Instant) {
-        let shared = !route::life(user);
+        let shared = if self.english {
+            nyx_english::public(user)
+        } else {
+            !route::life(user)
+        };
         self.dialogue
             .add(user, &tidy(reply, MAX_CHARS), shared, now);
     }
@@ -204,25 +217,68 @@ impl Talk {
             return Ok(Outcome::Talk(String::new()));
         }
         let before = self.dialogue.shown(self.config.history);
-        let long = route::story(text)
-            || (route::another(text) && before.last().is_some_and(|(user, _)| route::story(user)));
+        let english = self.english;
+        let story = |text: &str| {
+            if english {
+                english::story(text)
+            } else {
+                route::story(text)
+            }
+        };
+        let another = if english {
+            english::another(text)
+        } else {
+            route::another(text)
+        };
+        let long = story(text) || (another && before.last().is_some_and(|(user, _)| story(user)));
         let need = if long {
             Need::Chat
+        } else if english {
+            english::need(text)
         } else {
             route::need(text, !self.dialogue.is_empty(), self.config.facts)
+        };
+        // "Where is Emma?" goes nowhere, but a note or what was said may answer it.
+        let near = || {
+            !nyx_english::public(text)
+                && (!english::block(facts, text, true).is_empty()
+                    || before
+                        .iter()
+                        .any(|(user, nyx)| english::told(text, user) || english::told(text, nyx)))
+        };
+        let need = if english && need == Need::Cloud && near() {
+            Need::Private
+        } else {
+            need
         };
         if need == Need::Cloud {
             return Ok(Outcome::Cloud);
         }
-        let facts = facts.block(text, need == Need::Private);
+        let facts = if english {
+            english::block(facts, text, need == Need::Private)
+        } else {
+            facts.block(text, need == Need::Private)
+        };
         // The clock is shown for any "bugün"; the rest is there because it was asked about.
         let told = facts.lines().any(|line| {
-            ["çalan: ", "bilgisayar: ", "not: "]
-                .iter()
-                .any(|name| line.starts_with(name))
+            [
+                "çalan: ",
+                "bilgisayar: ",
+                "not: ",
+                "playing: ",
+                "computer: ",
+                "note: ",
+            ]
+            .iter()
+            .any(|name| line.starts_with(name))
         });
         let known = match need {
-            Need::Here => told,
+            Need::Here => told || (english && !facts.is_empty()),
+            Need::Private if english => {
+                told || before
+                    .iter()
+                    .any(|(user, nyx)| english::told(text, user) || english::told(text, nyx))
+            }
             // What was said may answer it; without a word in common the model could only invent.
             Need::Private => {
                 told || before.iter().any(|(user, nyx)| {
@@ -231,13 +287,15 @@ impl Talk {
             }
             _ => true,
         };
+        let unknown = if english { english::UNKNOWN } else { UNKNOWN };
         if !known {
-            say(UNKNOWN);
-            self.note(text, &[UNKNOWN.to_owned()], now);
-            return Ok(Outcome::Talk(UNKNOWN.into()));
+            say(unknown);
+            self.note(text, &[unknown.to_owned()], now);
+            return Ok(Outcome::Talk(unknown.into()));
         }
         // Only the user's words of this turn ask for a command, never a note or an earlier turn.
-        let wish = route::wish(text);
+        // What allows one is only looked for in Turkish.
+        let wish = !english && route::wish(text);
         let tags: Vec<Tag> = self
             .config
             .tags
@@ -246,24 +304,30 @@ impl Talk {
             .copied()
             .collect();
         let cloud = need == Need::Open && !told;
-        let body = persona::body(
-            &self.config.address,
-            &self.config.profile,
-            self.config.tags,
-            persona::Shape {
-                tags: &tags,
-                cloud,
-                long,
-            },
-            &before,
-            &facts,
-            text,
-        );
+        let (address, profile) = (&self.config.address, &self.config.profile);
+        let body = if english {
+            persona::english_body(address, profile, long, &before, &facts, text)
+        } else {
+            persona::body(
+                address,
+                profile,
+                self.config.tags,
+                persona::Shape {
+                    tags: &tags,
+                    cloud,
+                    long,
+                },
+                &before,
+                &facts,
+                text,
+            )
+        };
         let sides = before.iter().flat_map(|(user, nyx)| [user, nyx]);
         let mut reply = Reply {
             tags,
             cloud,
             need,
+            english,
             guarded: matches!(need, Need::Private | Need::Here) || !(self.config.facts || long),
             long,
             known: route::known(
@@ -318,7 +382,13 @@ impl Talk {
             }),
             Route::Unknown(_) | Route::Talk => {
                 if reply.said.is_empty() {
-                    let line = if reply.lied {
+                    let line = if english && reply.lied {
+                        english::NO_DEED
+                    } else if english && matches!(need, Need::Private | Need::Here) {
+                        unknown
+                    } else if english {
+                        english::LOST
+                    } else if reply.lied {
                         NO_DEED
                     } else if matches!(need, Need::Private | Need::Here) {
                         UNKNOWN
@@ -360,6 +430,7 @@ struct Reply {
     /// Whether the mark for the cloud was offered.
     cloud: bool,
     need: Need,
+    english: bool,
     /// Whether numbers must come from `known`.
     guarded: bool,
     /// A joke or a story: longer, and what is done and counted in it claims nothing.
@@ -440,7 +511,12 @@ impl Reply {
         if self.before.contains(&folded) && folded.split(' ').count() > 2 {
             return;
         }
-        if !self.long && route::lie(&sentence, command) {
+        let lies = if self.english {
+            english::lie(&sentence)
+        } else {
+            route::lie(&sentence, command)
+        };
+        if !self.long && lies {
             self.lied = true;
             return;
         }
@@ -924,5 +1000,43 @@ demek için. Öbürü kapattım demek için.";
             tokens + persona::MAX_STORY < GEMMA_4_E4B.setup.ctx as usize,
             "{tokens}"
         );
+    }
+
+    #[test]
+    fn english_is_answered_in_english_and_runs_nothing() {
+        let mut rig = Rig::new(Config::default());
+        rig.talk.speak_english(true);
+        let said = |outcome| match outcome {
+            Outcome::Talk(line) => line,
+            other => panic!("{other:?}"),
+        };
+        let line = said(rig.turn("I am so tired today.", "Then rest a little. It can wait."));
+        assert_eq!(line, "Then rest a little. It can wait.");
+        assert!(rig.body.contains("Answer only in English") && !rig.body.contains("light.off"));
+        // A deed she did not do, and a command she was not offered.
+        let line = said(rig.turn("It is dark in here.", "I've turned on the lights."));
+        assert_eq!(line, english::NO_DEED);
+        let line = said(rig.turn("It is dark in here.", "<light.on> Sure."));
+        assert_eq!(line, english::LOST);
+        // Never told: the model is not even asked.
+        let line = said(rig.turn("What is my sister's name?", "Anna."));
+        assert_eq!((line.as_str(), rig.body.as_str()), (english::UNKNOWN, ""));
+        said(rig.turn("My sister Anna is coming.", "Lovely."));
+        assert_eq!(
+            said(rig.turn("What is my sister's name?", "Anna.")),
+            "Anna."
+        );
+        assert_eq!(rig.turn("Who wrote Hamlet?", ""), Outcome::Cloud);
+        assert_eq!(rig.turn("Where is Emma?", ""), Outcome::Cloud);
+        said(rig.turn("Emma is at the library.", "Good for her."));
+        assert_eq!(
+            said(rig.turn("Where is Emma?", "At the library.")),
+            "At the library."
+        );
+        // Only what may go there is shared with it.
+        let now = rig.now;
+        rig.talk.remember("My sister is ill.", "I'm sorry.", now);
+        rig.talk.remember("Who wrote Hamlet?", "Shakespeare.", now);
+        assert_eq!(rig.talk.shared(now).len(), 1);
     }
 }

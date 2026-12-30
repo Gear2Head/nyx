@@ -35,7 +35,7 @@ component Nav {
     callback go();
     height: 40px;
     accessible-role: tab;
-    accessible-label: root.text + (root.wrong > 0 ? ", " + root.wrong + " sorun" : "");
+    accessible-label: root.wrong > 0 ? @tr("{}, {n} sorun" | "{}, {n} sorun" % root.wrong, root.text) : root.text;
     accessible-item-selectable: true;
     accessible-item-selected: root.here;
     accessible-item-index: root.index;
@@ -112,7 +112,7 @@ component Chip {
     min-width: content.preferred-width;
     horizontal-stretch: 0;
     accessible-role: button;
-    accessible-label: root.name + " sahnesini uygula";
+    accessible-label: @tr("{} sahnesini uygula", root.name);
     accessible-action-default => { root.clicked(); }
     FocusRing { shown: focus.ring; }
     Rectangle {
@@ -155,7 +155,7 @@ component Now {
             VerticalLayout {
                 spacing: 4px;
                 Text {
-                    text: !Hub.island ? "Dinamik ada kapalı" : Hub.media-failed ? "Medya okunamıyor" : Hub.media ? Hub.title : "Bir şey çalmıyor";
+                    text: !Hub.island ? @tr("Dinamik ada kapalı") : Hub.media-failed ? @tr("Medya okunamıyor") : Hub.media ? Hub.title : @tr("Bir şey çalmıyor");
                     font-size: root.cover < 200px ? 22px : 28px;
                     font-weight: 600;
                     letter-spacing: -0.8px;
@@ -166,12 +166,12 @@ component Now {
                     accessible-role: text;
                     accessible-label: self.text;
                 }
-                Body { text: !Hub.island ? "Müziği ve sesi ada okur." : Hub.media ? Hub.artist : ""; color: Theme.quiet; overflow: elide; min-width: 0px; }
+                Body { text: !Hub.island ? @tr("Müziği ve sesi ada okur.") : Hub.media ? Hub.artist : ""; color: Theme.quiet; overflow: elide; min-width: 0px; }
             }
-            if !Hub.island: HorizontalLayout { Btn { text: "Adayı aç"; label: "Dinamik adayı aç"; clicked => { Hub.set-island(true); } } Rectangle { horizontal-stretch: 1; } }
+            if !Hub.island: HorizontalLayout { Btn { text: @tr("Adayı aç"); label: @tr("Dinamik adayı aç"); clicked => { Hub.set-island(true); } } Rectangle { horizontal-stretch: 1; } }
             if Hub.media: Transport { }
             if Hub.media: Seek { }
-            if Hub.island: Fill { label: "Ses düzeyi"; known: Hub.volume >= 0; value: max(0, Hub.volume); moved(v) => { Hub.set-volume(v); } }
+            if Hub.island: Fill { label: @tr("Ses düzeyi"); known: Hub.volume >= 0; value: max(0, Hub.volume); moved(v) => { Hub.set-volume(v); } }
         }
     }
 }
@@ -219,7 +219,7 @@ component Start {
                         horizontal-stretch: 1;
                         min-width: 0px;
                         height: 72px;
-                        text: Home.nyx != NyxState.idle && Home.line != "" ? Home.line : !Hub.voice ? "Yaz, yapayım." : "\"Nyx\" de ya da kısayolu basılı tut.";
+                        text: Home.nyx != NyxState.idle && Home.line != "" ? Home.line : !Hub.voice ? @tr("Yaz, yapayım.") : @tr("\"Nyx\" de ya da kısayolu basılı tut.");
                         font-size: root.low ? 20px : 24px;
                         font-weight: 600;
                         letter-spacing: -0.6px;
@@ -233,16 +233,16 @@ component Start {
                 }
                 ask := Ask { }
                 if Home.refused != "": Note { text: Home.refused; color: Icon.broken; }
-                HorizontalLayout {
+                tries := HorizontalLayout {
                     height: Home.turns.length > 2 && root.low ? 0px : 28px;
                     visible: self.height > 0px;
                     spacing: 16px;
                     alignment: start;
-                    for text in ["Işığı mavi yap", "Bugün ne var?", "Bu şarkı ne?"]: Try { text: text; chosen => { Home.say(text); } }
+                    for text in [@tr("Işığı mavi yap"), @tr("Bugün ne var?"), @tr("Bu şarkı ne?")]: Try { text: text; visible: self.x + self.width <= tries.width; chosen => { Home.say(text); } }
                 }
                 VerticalLayout {
                     accessible-role: list;
-                    accessible-label: "Son komutlar";
+                    accessible-label: @tr("Son komutlar");
                     // The newest first.
                     for i in min(root.low ? 2 : root.height > 800px ? 7 : 4, Home.turns.length): Spoken { turn: Home.turns[Home.turns.length - 1 - i]; }
                 }
@@ -256,7 +256,7 @@ component Start {
             Text {
                 horizontal-stretch: 1;
                 min-width: 80px;
-                text: Hub.light-busy ? "Işık Lantern'de açık" : Light.style-running ? Styles.names[Light.style] : Hub.light-ready ? "Işık" : Hub.light-connecting ? "Bağlanıyor" : "Işık bağlı değil";
+                text: Hub.light-busy ? @tr("Işık Lantern'de açık") : Light.style-running ? Styles.names[Light.style] : Hub.light-ready ? @tr("Işık") : Hub.light-connecting ? @tr("Bağlanıyor") : @tr("Işık bağlı değil");
                 font-size: 26px;
                 font-weight: 600;
                 letter-spacing: -0.8px;
@@ -281,9 +281,9 @@ component Start {
                 }
             }
             if !Hub.light-ready: VerticalLayout { alignment: center; Link { } }
-            Text { width: 72px; text: Shell.brightness-known ? "%" + round(Shell.brightness) : ""; font-size: 26px; horizontal-alignment: right; vertical-alignment: center; color: Theme.text; }
+            Text { width: 72px; text: Shell.brightness-known ? @tr("%{}", round(Shell.brightness)) : ""; font-size: 26px; horizontal-alignment: right; vertical-alignment: center; color: Theme.text; }
             Rectangle { width: 8px; }
-            VerticalLayout { alignment: center; Toggle { label: "Işık"; checked: Hub.light-on && Hub.light-ready; enabled: Hub.light-ready; toggled(on) => { Shell.set-power(on); } } }
+            VerticalLayout { alignment: center; Toggle { label: @tr("Işık"); checked: Hub.light-on && Hub.light-ready; enabled: Hub.light-ready; toggled(on) => { Shell.set-power(on); } } }
         }
         Rectangle { height: root.low ? 8px : 16px; }
         Cells { height: root.low ? 32px : 48px; }
@@ -300,20 +300,20 @@ component LightPlus {
             padding-right: 40px;
             height: 56px;
             spacing: 24px;
-            Head { horizontal-stretch: 1; min-width: 0px; overflow: elide; text: Shell.page != 0 ? ["Işık", "Müzik", "Oyun", "Zamanlama", "Cihaz", "Oda"][Shell.page] : Light.style-running ? Styles.names[Light.style] : "Işık"; }
+            Head { horizontal-stretch: 1; min-width: 0px; overflow: elide; text: Shell.page != 0 ? [@tr("Işık"), @tr("Müzik"), @tr("Oyun"), @tr("Zamanlama"), @tr("Cihaz"), @tr("Oda")][Shell.page] : Light.style-running ? Styles.names[Light.style] : @tr("Işık"); }
             VerticalLayout { alignment: center; Link { } }
             VerticalLayout { alignment: center; Cells { width: 280px; height: 32px; pitch: 10px; cell: 6px; } }
-            Text { width: 64px; text: Shell.brightness-known ? "%" + round(Shell.brightness) : ""; font-size: 24px; color: Theme.text; horizontal-alignment: right; vertical-alignment: center; }
-            VerticalLayout { alignment: center; Toggle { label: "Işık"; checked: Shell.power-on; enabled: Shell.power-known; toggled(on) => { Shell.set-power(on); } } }
+            Text { width: 64px; text: Shell.brightness-known ? @tr("%{}", round(Shell.brightness)) : ""; font-size: 24px; color: Theme.text; horizontal-alignment: right; vertical-alignment: center; }
+            VerticalLayout { alignment: center; Toggle { label: @tr("Işık"); checked: Shell.power-on; enabled: Shell.power-known; toggled(on) => { Shell.set-power(on); } } }
         }
         HorizontalLayout {
             padding-left: 28px;
             height: 48px;
             spacing: 4px;
             alignment: start;
-            for name[i] in ["Işık", "Müzik", "Oyun", "Zamanlama", "Cihaz ve ayarlar", "Oda"]: VerticalLayout {
+            for name[i] in [@tr("Işık"), @tr("Müzik"), @tr("Oyun"), @tr("Zamanlama"), @tr("Cihaz ve ayarlar"), @tr("Oda")]: VerticalLayout {
                 alignment: center;
-                Btn { plain: Shell.page != i; primary: Shell.page == i; scrolls: false; text: name; label: name + (Shell.page == i ? ", açık" : ""); clicked => { root.to(i); } }
+                Btn { plain: Shell.page != i; primary: Shell.page == i; scrolls: false; text: name; label: Shell.page == i ? @tr("{}, açık", name) : name; clicked => { root.to(i); } }
             }
         }
         Rectangle {
@@ -350,7 +350,7 @@ component MediaPlus {
             spacing: 16px;
             Cover { height: root.cover; }
             Text {
-                text: !Hub.island ? "Dinamik ada kapalı" : Hub.media-failed ? "Medya okunamıyor" : Hub.media ? Hub.title : "Bir şey çalmıyor";
+                text: !Hub.island ? @tr("Dinamik ada kapalı") : Hub.media-failed ? @tr("Medya okunamıyor") : Hub.media ? Hub.title : @tr("Bir şey çalmıyor");
                 font-size: 28px;
                 font-weight: 600;
                 letter-spacing: -0.8px;
@@ -360,25 +360,25 @@ component MediaPlus {
                 accessible-label: self.text;
             }
             if Hub.media: Body { text: Hub.artist; color: Theme.quiet; overflow: elide; }
-            if !Hub.island: HorizontalLayout { Btn { text: "Adayı aç"; label: "Dinamik adayı aç"; clicked => { Hub.set-island(true); } } Rectangle { horizontal-stretch: 1; } }
+            if !Hub.island: HorizontalLayout { Btn { text: @tr("Adayı aç"); label: @tr("Dinamik adayı aç"); clicked => { Hub.set-island(true); } } Rectangle { horizontal-stretch: 1; } }
             if Hub.media: Transport { }
             if Hub.media: Seek { }
         }
         Page {
             horizontal-stretch: 1;
             Rectangle { height: 16px; }
-            Text { text: "Ses"; font-size: 20px; font-weight: 600; color: Theme.text; }
-            Fill { label: "Ses düzeyi"; height: 56px; known: Hub.volume >= 0; value: max(0, Hub.volume); moved(v) => { Hub.set-volume(v); } }
-            if Hub.island && Hub.volume < 0: Note { text: "Ses düzeyi okunamıyor; hoparlör takılı mı bak."; }
-            if Hub.island && Hub.apps.length == 0: Note { text: "Şu an ses çıkaran uygulama yok."; }
+            Text { text: @tr("Ses"); font-size: 20px; font-weight: 600; color: Theme.text; }
+            Fill { label: @tr("Ses düzeyi"); height: 56px; known: Hub.volume >= 0; value: max(0, Hub.volume); moved(v) => { Hub.set-volume(v); } }
+            if Hub.island && Hub.volume < 0: Note { text: @tr("Ses düzeyi okunamıyor; hoparlör takılı mı bak."); }
+            if Hub.island && Hub.apps.length == 0: Note { text: @tr("Şu an ses çıkaran uygulama yok."); }
             VerticalLayout {
                 spacing: 8px;
                 accessible-role: list;
-                accessible-label: "Uygulamaların ses düzeyi";
+                accessible-label: @tr("Uygulamaların ses düzeyi");
                 for app[i] in Hub.apps: HorizontalLayout {
                     spacing: 8px;
                     Fill { horizontal-stretch: 1; height: 40px; label: app.name; value: app.percent; muted: app.muted; moved(v) => { Hub.set-app-volume(i, round(v)); } }
-                    IconBtn { size: 40px; icon: app.muted ? Icon.muted : Icon.speaker; ink: app.muted ? Theme.quiet : Theme.text; label: app.muted ? app.name + " sesini aç" : app.name + " sesini kapat"; clicked => { Hub.mute-app(i); } }
+                    IconBtn { size: 40px; icon: app.muted ? Icon.muted : Icon.speaker; ink: app.muted ? Theme.quiet : Theme.text; label: app.muted ? @tr("{} sesini aç", app.name) : @tr("{} sesini kapat", app.name); clicked => { Hub.mute-app(i); } }
                 }
             }
             Rectangle { height: 12px; }
@@ -394,20 +394,20 @@ export component AssistantPlus {
     private property <int> part;
     in property <length> list: root.width > 900px ? 420px : 300px;
     private property <[{ name: string, state: string }]> parts: [
-        { name: "Sesli komut", state: Hub.voice ? "Açık, " + Hub.voice-hotkey : "Kapalı" },
-        { name: "Sesli yanıt", state: Hub.speak ? "Açık" : "Kapalı" },
-        { name: "Sohbet", state: Hub.talk ? "Açık" : "Kapalı" },
-        { name: "Şarkı tanıma", state: Hub.song ? "Açık" : "Kapalı" },
-        { name: "Bulut yardımı", state: Hub.cloud == 1 ? "agy" : Hub.cloud == 2 ? "Claude" : "Kapalı" },
-        { name: "Hesaplar", state: "" },
-        { name: "Siteler", state: Hub.sites.length == 0 ? "Yok" : Hub.sites.length + " site" },
-        { name: "Dosya klasörleri", state: Hub.folders.length == 0 ? "Seçilmedi" : Hub.folders.length + " klasör" },
-        { name: "Rutinler", state: Hub.routines.length == 0 ? "Yok" : Hub.routines.length + " rutin" },
-        { name: "Kendi araçların (MCP)", state: Hub.tools.length == 0 ? "Yok" : Hub.tools.length + " araç" },
-        { name: "Hava durumu", state: Hub.city == "" ? "Şehir yok" : Hub.city },
-        { name: "Takvim", state: Hub.calendar == "" ? "Seçilmedi" : "Seçili" },
-        { name: "Hafıza", state: Hub.memory ? "Açık" : "Kapalı" },
-        { name: "Komut kaydı", state: Hub.command-log ? "Açık" : "Kapalı" },
+        { name: @tr("Sesli komut"), state: Hub.voice ? @tr("Açık, {}", Hub.voice-hotkey) : @tr("Kapalı") },
+        { name: @tr("Sesli yanıt"), state: Hub.speak ? @tr("Açık") : @tr("Kapalı") },
+        { name: @tr("Sohbet"), state: Hub.talk ? @tr("Açık") : @tr("Kapalı") },
+        { name: @tr("Şarkı tanıma"), state: Hub.song ? @tr("Açık") : @tr("Kapalı") },
+        { name: @tr("Bulut yardımı"), state: Hub.cloud == 1 ? "agy" : Hub.cloud == 2 ? "Claude" : @tr("Kapalı") },
+        { name: @tr("Hesaplar"), state: "" },
+        { name: @tr("Siteler"), state: Hub.sites.length == 0 ? @tr("Yok") : @tr("{n} site" | "{n} site" % Hub.sites.length) },
+        { name: @tr("Dosya klasörleri"), state: Hub.folders.length == 0 ? @tr("Seçilmedi") : @tr("{n} klasör" | "{n} klasör" % Hub.folders.length) },
+        { name: @tr("Rutinler"), state: Hub.routines.length == 0 ? @tr("Yok") : @tr("{n} rutin" | "{n} rutin" % Hub.routines.length) },
+        { name: @tr("Kendi araçların (MCP)"), state: Hub.tools.length == 0 ? @tr("Yok") : @tr("{n} araç" | "{n} araç" % Hub.tools.length) },
+        { name: @tr("Hava durumu"), state: Hub.city == "" ? @tr("Şehir yok") : Hub.city },
+        { name: @tr("Takvim"), state: Hub.calendar == "" ? @tr("Seçilmedi") : @tr("Seçili") },
+        { name: @tr("Hafıza"), state: Hub.memory ? @tr("Açık") : @tr("Kapalı") },
+        { name: @tr("Komut kaydı"), state: Hub.command-log ? @tr("Açık") : @tr("Kapalı") },
     ];
     HorizontalLayout {
         Page {
@@ -415,7 +415,7 @@ export component AssistantPlus {
             VerticalLayout {
                 padding-top: 24px;
                 accessible-role: radio-group;
-                accessible-label: "Asistan ayarları";
+                accessible-label: @tr("Asistan ayarları");
                 for row[i] in root.parts: item := Rectangle {
                     height: 40px;
                     border-radius: 8px;
@@ -481,7 +481,7 @@ export component PlusView {
                 HorizontalLayout { height: 52px; padding-left: 24px; Text { text: "Nyx"; color: Theme.text; font-size: 18px; font-weight: 600; vertical-alignment: center; } }
                 VerticalLayout {
                     accessible-role: tab-list;
-                    for name[i] in ["Hub", "Işık", "Asistan", "Medya", "Sistem", "Pano", "Ayarlar", "Kullanım", "Hafıza", "Gizlilik"]: Nav {
+                    for name[i] in ["Hub", @tr("Işık"), @tr("Asistan"), @tr("Medya"), @tr("Sistem"), @tr("Pano"), @tr("Ayarlar"), @tr("Kullanım"), @tr("Hafıza"), @tr("Gizlilik")]: Nav {
                         text: name;
                         index: i;
                         wrong: i == 4 ? Check.wrong : 0;
