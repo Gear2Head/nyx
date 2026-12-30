@@ -155,7 +155,7 @@ pub fn inside(root: &Path, path: &Path) -> bool {
         .all(|r| path.next().is_some_and(|p| eq(r, p)))
 }
 
-fn same(a: &Path, b: &Path) -> bool {
+pub(crate) fn same(a: &Path, b: &Path) -> bool {
     a.components().count() == b.components().count() && inside(a, b)
 }
 
