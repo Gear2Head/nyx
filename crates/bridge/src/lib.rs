@@ -13,6 +13,7 @@ pub mod queue;
 pub mod repo;
 pub mod sessions;
 pub mod setup;
+pub mod tools;
 pub mod wire;
 
 #[cfg(windows)]

@@ -15,7 +15,8 @@ use nyx_light::{
 use slint::{CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, Timer, VecModel};
 
 use crate::{
-    breaks, check, cloud, commands_log, dictation, home, island, language, ledger, mcp,
+    breaks, check, cloud, commands_log, dictation, gate, guest, home, island, language, ledger,
+    mcp,
     settings::{self, Look, Skin, Source},
     site, speech, spotify,
     tray::{Checks, Command},
@@ -449,6 +450,11 @@ fn bind(window: &AppWindow) {
         }
     });
     hub.on_set_tool(|name, on| tools_changed(mcp::set_on(&name, on)));
+    hub.on_set_agent_tools(|on| tools_changed(guest::switch(on)));
+    hub.on_copy_agent_command(|| {
+        let copied = gate::pass("clipboard").and_then(|()| nyx_clip::write_text(&guest::command()));
+        tools_changed(copied);
+    });
     hub.on_set_tool_key(|name, key, value| tools_changed(mcp::set_key(&name, &key, &value)));
     hub.on_forget_tool_keys(|name| tools_changed(mcp::forget_keys(&name)));
     // These too report back through voice_changed.
@@ -880,6 +886,8 @@ fn show_tools(hub: &Hub) {
         hub.set_tools(ModelRc::new(VecModel::from(rows)));
     }
     hub.set_tools_file(mcp::file().into());
+    hub.set_agent_tools(guest::on());
+    hub.set_agent_command(guest::command().into());
     hub.set_tools_note(error.into());
 }
 

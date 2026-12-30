@@ -19,12 +19,27 @@ use super::{
 /// How long the sky is believed before it is asked again.
 const SKY_EVERY: Duration = Duration::from_secs(10 * 60);
 
+/// The most works of agents at once, and how long one stays without a word.
+const MAX_WORKS: usize = 3;
+const WORK_STAYS: Duration = Duration::from_secs(10 * 60);
+
+/// Work of an agent that is a guest of [`crate::guest`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Work {
+    /// What the same work is known by.
+    pub of: String,
+    pub label: String,
+    pub share: Option<f32>,
+}
+
 #[derive(Default)]
 pub struct Extras {
     board: RefCell<Board>,
     wheel: Cell<Wheel>,
     /// Copies and downloads as last read.
     transfers: RefCell<Vec<Activity>>,
+    /// What agents say they work on, and when they last did.
+    works: RefCell<Vec<(Work, Instant)>>,
     /// Looks at the waiting timers once a second.
     pub clock: Timer,
     watch: RefCell<Option<sense::Watch>>,
@@ -102,10 +117,48 @@ fn take(live: &Live, sensed: Sensed) {
     refresh(live);
 }
 
+/// Shows or updates `work`.
+pub fn work(live: &Live, work: Work) -> Result<(), String> {
+    keep(&mut live.extras.works.borrow_mut(), work)?;
+    refresh(live);
+    Ok(())
+}
+
+fn keep(works: &mut Vec<(Work, Instant)>, work: Work) -> Result<(), String> {
+    let now = Instant::now();
+    match works.iter().position(|(old, _)| old.of == work.of) {
+        Some(at) => works[at] = (work, now),
+        None if works.len() < MAX_WORKS => works.push((work, now)),
+        None => {
+            return Err(format!(
+                "Only {MAX_WORKS} activities at once. End one first."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Takes away the work called `of`, or all.
+pub fn end_works(live: &Live, of: Option<&str>) {
+    let mut works = live.extras.works.borrow_mut();
+    works.retain(|(work, _)| of.is_some_and(|of| work.of != of));
+    drop(works);
+    refresh(live);
+}
+
 /// Gathers the activities again and shows the chosen one.
 pub fn refresh(live: &Live) {
     let island = live.window.global::<Island>();
     let mut all = live.extras.transfers.borrow().clone();
+    {
+        let mut works = live.extras.works.borrow_mut();
+        works.retain(|(_, heard)| heard.elapsed() < WORK_STAYS);
+        all.extend(works.iter().map(|(work, _)| Activity::Transfer {
+            label: work.label.clone(),
+            share: work.share,
+            mb: None,
+        }));
+    }
     if let Some((due, said)) = crate::timer::next() {
         let left = Duration::from_secs(due.saturating_sub(crate::commands_log::now()));
         all.push(Activity::Countdown { left, label: said });
@@ -447,6 +500,22 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn an_agents_work_is_updated_in_place_and_only_a_few_fit() {
+        let work = |of: &str, share| Work {
+            of: of.into(),
+            label: "Derleme".into(),
+            share,
+        };
+        let mut works = Vec::new();
+        for of in ["1", "2", "3"] {
+            keep(&mut works, work(of, None)).unwrap();
+        }
+        assert!(keep(&mut works, work("4", None)).is_err());
+        keep(&mut works, work("2", Some(0.5))).unwrap();
+        assert_eq!((works.len(), works[1].0.share), (3, Some(0.5)));
+    }
 
     #[test]
     fn the_band_tells_what_is_left_or_why_nothing_is_known() {

@@ -600,6 +600,17 @@ export component ToolsPart inherits VerticalLayout {
             }
         }
     }
+    HorizontalLayout {
+        padding-top: 12px;
+        Toggle { text: @tr("Kodlama ajanları Nyx'in araçlarını kullansın"); checked: Hub.agent-tools; toggled(on) => { Hub.set-agent-tools(on); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Note { text: @tr("Açıkken bu bilgisayardaki bir ajan adada bildirim ve ilerleme gösterebilir, yapılacaklar listene bir iş ekleyebilir ve sana seçenekli bir soru sorabilir. Komut çalıştıramaz, onay veremez; hafızanı, notlarını, listeni ve panonu okuyamaz. Claude Code'a tanıtmak için aşağıdaki komutu bir kez uçbirimde çalıştır."); }
+    if Hub.agent-tools: HorizontalLayout {
+        spacing: 12px;
+        Body { text: Hub.agent-command; color: Theme.quiet; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; accessible-role: text; accessible-label: self.text; }
+        Btn { text: @tr("Kopyala"); label: @tr("Claude Code komutunu kopyala"); clicked => { Hub.copy-agent-command(); } }
+    }
     if Hub.tools-note != "": Body { text: Hub.tools-note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
 }
 

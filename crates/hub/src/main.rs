@@ -27,6 +27,7 @@ mod find;
 mod focus;
 mod gate;
 mod guess;
+mod guest;
 mod hold;
 mod home;
 mod identity;
@@ -174,6 +175,7 @@ fn run(options: &Options) -> Result<(), String> {
     update::start(&prefs);
     breaks::start(HubPrefs::load(&prefs).breaks);
     sitewatch::start(HubPrefs::load(&prefs).watch_sites);
+    guest::start(HubPrefs::load(&prefs).agent_tools);
     timer::restore(commands_log::now());
     check::run();
     if !options.tray {
@@ -218,6 +220,7 @@ fn main() {
     extract::child(std::env::args_os().skip(1));
     // Nor is an agent's hook.
     agents::child(std::env::args_os().skip(1));
+    guest::child(std::env::args_os().skip(1));
     crash::watch();
     if !win::claim_single_instance() {
         tray::show_running_instance();

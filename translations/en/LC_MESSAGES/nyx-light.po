@@ -2684,6 +2684,18 @@ msgid "\"takvimimde yarın ne var\" gibi görevlerde bulut yardımının kullana
 msgstr "Programs cloud help can use for tasks like \"what's on my calendar tomorrow\". You write the list: {}. Every call is first shown on the island for your approval; the answer of a tool you approve goes to the cloud. To let a tool read without asking, see mcp-tools.txt in the same folder."
 
 #: crates/light/ui/pages.slint
+msgid "Kodlama ajanları Nyx'in araçlarını kullansın"
+msgstr "Let coding agents use Nyx's tools"
+
+#: crates/light/ui/pages.slint
+msgid "Açıkken bu bilgisayardaki bir ajan adada bildirim ve ilerleme gösterebilir, yapılacaklar listene bir iş ekleyebilir ve sana seçenekli bir soru sorabilir. Komut çalıştıramaz, onay veremez; hafızanı, notlarını, listeni ve panonu okuyamaz. Claude Code'a tanıtmak için aşağıdaki komutu bir kez uçbirimde çalıştır."
+msgstr "While on, an agent on this computer can show a notice or progress on the island, add an item to your to-do list and ask you a multiple-choice question. It cannot run commands or approve anything, or read your memory, notes, list or clipboard. To tell Claude Code about it, run the command below once in a terminal."
+
+#: crates/light/ui/pages.slint
+msgid "Claude Code komutunu kopyala"
+msgstr "Copy the Claude Code command"
+
+#: crates/light/ui/pages.slint
 msgid "Kendi araçların"
 msgstr "Your tools"
 
