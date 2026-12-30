@@ -10,6 +10,8 @@ mod scenefile;
 #[cfg(test)]
 mod shots;
 mod text;
+#[cfg(test)]
+mod translations;
 mod tune;
 mod view;
 pub mod win;

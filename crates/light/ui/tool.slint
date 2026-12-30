@@ -41,7 +41,7 @@ export component ToolWindow inherits Window {
             accepted(text) => { root.accepted(text); }
         }
         if !root.finding: Button {
-            text: "Tamam";
+            text: @tr("Tamam");
             clicked => { root.accepted(root.entry); }
         }
         if root.finding: area := Rectangle {

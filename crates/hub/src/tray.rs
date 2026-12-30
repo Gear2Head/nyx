@@ -30,7 +30,7 @@ use windows::{
     core::{HSTRING, PCWSTR, w},
 };
 
-use crate::bar;
+use crate::{bar, interface::pick};
 
 const CLASS: PCWSTR = w!("GearTech.Nyx.Tray");
 const WM_ICON: u32 = WM_APP + 1;
@@ -198,17 +198,41 @@ fn show_menu(hwnd: HWND, handlers: &Handlers) -> Option<Command> {
     let update = crate::update::label();
     // Without a command it is the bar's, which the hub's window has no part in.
     let items = [
-        (Some(Command::Open), "Aç", false),
-        (None, "Nyx'e yaz", false),
-        (Some(Command::Agents), "Ajanlar", false),
-        (Some(Command::Meetings), "Toplantı notları", checks.meeting),
-        (Some(Command::Greet), "Karşılamayı göster", false),
-        (Some(Command::Light), "Işık açık", checks.light),
-        (Some(Command::Game), "Oyun tepkileri", checks.game),
-        (Some(Command::Music), "Müzik ritmi", checks.music),
-        (Some(Command::Sounds), "Ada sesleri", checks.sounds),
+        (Some(Command::Open), pick("Aç", "Open"), false),
+        (None, pick("Nyx'e yaz", "Type to Nyx"), false),
+        (Some(Command::Agents), pick("Ajanlar", "Agents"), false),
+        (
+            Some(Command::Meetings),
+            pick("Toplantı notları", "Meeting notes"),
+            checks.meeting,
+        ),
+        (
+            Some(Command::Greet),
+            pick("Karşılamayı göster", "Show greeting"),
+            false,
+        ),
+        (
+            Some(Command::Light),
+            pick("Işık açık", "Light on"),
+            checks.light,
+        ),
+        (
+            Some(Command::Game),
+            pick("Oyun tepkileri", "Game reactions"),
+            checks.game,
+        ),
+        (
+            Some(Command::Music),
+            pick("Müzik ritmi", "Music rhythm"),
+            checks.music,
+        ),
+        (
+            Some(Command::Sounds),
+            pick("Ada sesleri", "Island sounds"),
+            checks.sounds,
+        ),
         (Some(Command::Update), &update, false),
-        (Some(Command::Quit), "Çık", false),
+        (Some(Command::Quit), pick("Çık", "Quit"), false),
     ];
     // SAFETY: the menu is destroyed on every path after creation, and the strings outlive the
     // calls that copy them.

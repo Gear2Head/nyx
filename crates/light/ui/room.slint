@@ -44,10 +44,10 @@ export component RoomView inherits Rectangle {
     private property <color> wood: Theme.dark ? #262626 : #FFFFFF;
     private property <color> trim: Theme.dark ? #404040 : #D4D4D4;
     private property <color> screen: Theme.dark ? #050505 : #1A1A1A;
-    out property <string> note: root.effect ? "Kumanda efekti" : root.lit ? "" : Shell.strip == StripState.off ? "Işık kapalı"
-        : Shell.strip == StripState.connecting ? "Bağlanıyor"
-        : Shell.strip == StripState.unknown ? "Renk bilinmiyor"
-        : "Bağlı değil";
+    out property <string> note: root.effect ? @tr("Kumanda efekti") : root.lit ? "" : Shell.strip == StripState.off ? @tr("Işık kapalı")
+        : Shell.strip == StripState.connecting ? @tr("Bağlanıyor")
+        : Shell.strip == StripState.unknown ? @tr("Renk bilinmiyor")
+        : @tr("Bağlı değil");
     // The height that keeps the photo's shape at this width.
     out property <length> fit: Room.has-photo ? root.width / Room.aspect : 140px;
     background: Room.has-photo ? #000000 : Theme.window;
@@ -148,7 +148,7 @@ export component RoomPage {
         padding: 24px;
         padding-top: 20px;
         spacing: 12px;
-        Title { height: Theme.control; text: "Oda"; }
+        Title { height: Theme.control; text: @tr("Oda"); }
         area := Rectangle {
             vertical-stretch: 1;
             private property <length> wide: Room.has-photo ? min(self.width, self.height * Room.aspect) : self.width;
@@ -162,7 +162,7 @@ export component RoomPage {
         Note {
             text: (view.note == "" ? "" : view.note + ". ")
                 + (!Room.has-photo ? Room.photo-note
-                : Room.has-screen ? "Monitörde ekranının canlı, küçük bir kopyası görünür. Yalnızca bu sayfa açıkken alınır, hiçbir yere kaydedilmez."
+                : Room.has-screen ? @tr("Monitörde ekranının canlı, küçük bir kopyası görünür. Yalnızca bu sayfa açıkken alınır, hiçbir yere kaydedilmez.")
                 : Room.screen-note);
         }
     }

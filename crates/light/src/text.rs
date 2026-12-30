@@ -441,7 +441,7 @@ mod tests {
         let page = include_str!("../ui/light.slint");
         let line = page
             .lines()
-            .find(|l| l.trim_start().starts_with("options: [\"Döngü\""))
+            .find(|l| l.trim_start().starts_with("options: [@tr(\"Döngü\")"))
             .expect("style choice on the light page");
         let shown: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
         let names: Vec<&str> = STYLES.iter().map(|s| s.1).collect();

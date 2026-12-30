@@ -77,49 +77,49 @@ export component RequestsPage inherits Page {
     y: 0;
     width: 100%;
     height: 100%;
-    Title { text: "İstek defteri"; }
+    Title { text: @tr("İstek defteri"); }
     HorizontalLayout {
-        Toggle { text: "Yapılamayan istekleri yaz"; checked: Requests.on; toggled(on) => { Requests.set-on(on); } }
+        Toggle { text: @tr("Yapılamayan istekleri yaz"); checked: Requests.on; toggled(on) => { Requests.set-on(on); } }
         Rectangle { horizontal-stretch: 1; }
     }
-    Note { text: "\"Nyx\" diyerek ya da yazarak istediğin bir şey yapılamayınca cümleyi, nedenini ve kaç kez olduğunu bu bilgisayarda tutar; hiçbir yere gönderilmez. En çok 200 istek, 90 gün. Tanınmayan sesler yazılmaz. Şifre, kod, adres, telefon, sağlık ve para geçen cümleleri ayıklamaya çalışır ama hepsini yakalayamayabilir."; }
+    Note { text: @tr("\"Nyx\" diyerek ya da yazarak istediğin bir şey yapılamayınca cümleyi, nedenini ve kaç kez olduğunu bu bilgisayarda tutar; hiçbir yere gönderilmez. En çok 200 istek, 90 gün. Tanınmayan sesler yazılmaz. Şifre, kod, adres, telefon, sağlık ve para geçen cümleleri ayıklamaya çalışır ama hepsini yakalayamayabilir."); }
     if Requests.note != "": Body { text: Requests.note; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     HorizontalLayout {
         spacing: 12px;
-        Btn { text: "Kopyala"; label: "İstekleri metin olarak kopyala"; enabled: Requests.rows.length > 0; clicked => { Requests.copy(); } }
-        if !root.clearing: Btn { text: "Hepsini sil"; label: "Bütün istekleri sil"; enabled: !Requests.unread; clicked => { root.clearing = true; } }
+        Btn { text: @tr("Kopyala"); label: @tr("İstekleri metin olarak kopyala"); enabled: Requests.rows.length > 0; clicked => { Requests.copy(); } }
+        if !root.clearing: Btn { text: @tr("Hepsini sil"); label: @tr("Bütün istekleri sil"); enabled: !Requests.unread; clicked => { root.clearing = true; } }
         if root.clearing: Btn {
-            text: "Evet, sil";
-            label: "Bütün istekleri silmeyi onayla";
+            text: @tr("Evet, sil");
+            label: @tr("Bütün istekleri silmeyi onayla");
             clicked => {
                 root.clearing = false;
                 Requests.forget-all();
             }
         }
-        if root.clearing: Btn { plain: true; text: "Vazgeç"; label: "İstekleri silme"; clicked => { root.clearing = false; } }
+        if root.clearing: Btn { plain: true; text: @tr("Vazgeç"); label: @tr("İstekleri silme"); clicked => { root.clearing = false; } }
         Rectangle { horizontal-stretch: 1; }
     }
-    if Requests.rows.length == 0 && !Requests.unread: Note { text: Requests.on ? "Defter boş. Nyx bir isteğini yapamayınca burada görünür." : "Defter kapalı ve boş."; }
+    if Requests.rows.length == 0 && !Requests.unread: Note { text: Requests.on ? @tr("Defter boş. Nyx bir isteğini yapamayınca burada görünür.") : @tr("Defter kapalı ve boş."); }
     VerticalLayout {
         spacing: 8px;
         accessible-role: list;
-        accessible-label: "Yapılamayan istekler";
+        accessible-label: @tr("Yapılamayan istekler");
         for row in Requests.rows: Entry {
             text: row.text;
             detail: row.detail;
             VerticalLayout {
                 alignment: center;
-                Btn { plain: true; text: "Sil"; label: "İsteği sil: " + row.text; clicked => { Requests.forget(row.text); } }
+                Btn { plain: true; text: @tr("Sil"); label: @tr("İsteği sil: {}", row.text); clicked => { Requests.forget(row.text); } }
             }
         }
     }
     Section {
-        title: "Ses hataları";
-        Note { text: "\"ses hatalarını bul\" deyince ya da düğmeye basınca defterdeki isteklere, düzeltmelere ve açıksa komut kaydına bakar. Her öneri için sana sorar; evet demeden hiçbir şey öğrenmez. Yalnız ışık, ses, müzik, arama gibi zararsız işler önerilir."; }
+        title: @tr("Ses hataları");
+        Note { text: @tr("\"ses hatalarını bul\" deyince ya da düğmeye basınca defterdeki isteklere, düzeltmelere ve açıksa komut kaydına bakar. Her öneri için sana sorar; evet demeden hiçbir şey öğrenmez. Yalnız ışık, ses, müzik, arama gibi zararsız işler önerilir."); }
         HorizontalLayout {
             spacing: 12px;
             Btn {
-                text: Requests.looking ? "Bakıyor…" : "Ses hatalarını bul";
+                text: Requests.looking ? @tr("Bakıyor…") : @tr("Ses hatalarını bul");
                 enabled: !Requests.looking;
                 clicked => { Requests.look(); }
             }
@@ -129,42 +129,42 @@ export component RequestsPage inherits Page {
         VerticalLayout {
             spacing: 8px;
             accessible-role: list;
-            accessible-label: "Önerilen düzeltmeler";
+            accessible-label: @tr("Önerilen düzeltmeler");
             for row in Requests.proposals: Entry {
-                text: "«" + row.heard + "» derken «" + row.meant + "» mi demek istedin?";
+                text: @tr("«{}» derken «{}» mi demek istedin?", row.heard, row.meant);
                 detail: row.times;
                 VerticalLayout {
                     alignment: center;
-                    Btn { text: "Evet, öğren"; label: "Öğren: " + row.heard + ", doğrusu " + row.meant; clicked => { Requests.accept(row.heard, row.meant); } }
+                    Btn { text: @tr("Evet, öğren"); label: @tr("Öğren: {}, doğrusu {}", row.heard, row.meant); clicked => { Requests.accept(row.heard, row.meant); } }
                 }
                 VerticalLayout {
                     alignment: center;
-                    Btn { plain: true; text: "Hayır"; label: "Öneriyi bırak: " + row.heard; clicked => { Requests.decline(row.heard, row.meant); } }
+                    Btn { plain: true; text: @tr("Hayır"); label: @tr("Öneriyi bırak: {}", row.heard); clicked => { Requests.decline(row.heard, row.meant); } }
                 }
             }
         }
     }
     Section {
-        title: "Düzeltme denemeleri";
-        Note { text: "Komut kaydında \"Düzelt\" ile yazdıkların ve kabul ettiğin öneriler; defter kapalıyken de tutulur, en çok 100. Deneme yalnız cümlenin nasıl anlaşıldığına bakar, hiçbir komutu çalıştırmaz. Kabul ettiğin bir öneriyi silersen Nyx onu unutur; komut kaydını silmek \"Düzelt\"ten gelenleri de siler."; }
+        title: @tr("Düzeltme denemeleri");
+        Note { text: @tr("Komut kaydında \"Düzelt\" ile yazdıkların ve kabul ettiğin öneriler; defter kapalıyken de tutulur, en çok 100. Deneme yalnız cümlenin nasıl anlaşıldığına bakar, hiçbir komutu çalıştırmaz. Kabul ettiğin bir öneriyi silersen Nyx onu unutur; komut kaydını silmek \"Düzelt\"ten gelenleri de siler."); }
         HorizontalLayout {
             spacing: 12px;
-            Btn { text: Requests.checking ? "Deniyor…" : "Hepsini dene"; label: "Bütün düzeltmeleri dene"; enabled: Requests.cases.length > 0 && !Requests.checking; clicked => { Requests.check(); } }
+            Btn { text: Requests.checking ? @tr("Deniyor…") : @tr("Hepsini dene"); label: @tr("Bütün düzeltmeleri dene"); enabled: Requests.cases.length > 0 && !Requests.checking; clicked => { Requests.check(); } }
             Rectangle { horizontal-stretch: 1; }
         }
         if Requests.report != "": Body { text: Requests.report; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
-        if Requests.cases.length == 0 && !Requests.unread: Note { text: "Henüz düzeltme yok."; }
+        if Requests.cases.length == 0 && !Requests.unread: Note { text: @tr("Henüz düzeltme yok."); }
         VerticalLayout {
             spacing: 8px;
             accessible-role: list;
-            accessible-label: "Düzeltmeler";
+            accessible-label: @tr("Düzeltmeler");
             for row in Requests.cases: Entry {
                 text: "«" + row.heard + "» → «" + row.meant + "»";
                 detail: row.line;
                 strong: row.failed;
                 VerticalLayout {
                     alignment: center;
-                    Btn { plain: true; text: "Sil"; label: "Düzeltmeyi listeden sil: " + row.heard; clicked => { Requests.forget-case(row.heard); } }
+                    Btn { plain: true; text: @tr("Sil"); label: @tr("Düzeltmeyi listeden sil: {}", row.heard); clicked => { Requests.forget-case(row.heard); } }
                 }
             }
         }
