@@ -2199,6 +2199,7 @@ pub(crate) fn errands(text: &str) -> bool {
         || crate::focus::asked(text)
         || crate::lychnos::wanted(text).is_some()
         || crate::meeting::wish(text).is_some()
+        || crate::recording::wish(text).is_some()
         || why::asked(text)
 }
 
@@ -2217,6 +2218,15 @@ fn errand(text: &str) -> bool {
     if let Some(answer) = crate::exam::heard(text) {
         outdate();
         // Silent: her own voice must not say the commands the exam asks the user to try.
+        match answer {
+            Ok(line) => small::show_silent(NyxState::Happy, &line),
+            Err(why) => small::show_silent(NyxState::Error, &why),
+        }
+        return true;
+    }
+    if let Some(answer) = crate::recording::heard(text) {
+        outdate();
+        // Silent: her voice would be the first sound in the film.
         match answer {
             Ok(line) => small::show_silent(NyxState::Happy, &line),
             Err(why) => small::show_silent(NyxState::Error, &why),

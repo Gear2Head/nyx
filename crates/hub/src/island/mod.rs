@@ -747,7 +747,7 @@ fn bind(window: &IslandWindow) {
     island.on_poke(poke);
     island.on_show_intruders(crate::identity::show_attempts);
     island.set_intruders(INTRUDERS.get());
-    island.set_recording(RECORDING.get());
+    island.set_recording(RECORDING.get() || filming());
     island.on_toggle_details(|| with_live(|live| toggle_sheet(live, Band::System)));
     island.on_toggle_mixer(|| with_live(|live| toggle_sheet(live, Band::Mixer)));
     island.on_toggle_models(|| with_live(|live| toggle_sheet(live, Band::Models)));
@@ -2699,7 +2699,21 @@ pub fn identity_attempts(count: usize) {
 /// The red dot while the camera records a stranger.
 pub fn identity_recording(on: bool) {
     RECORDING.set(on);
-    with_live(|live| live.window.global::<Island>().set_recording(on));
+    with_live(|live| {
+        live.window
+            .global::<Island>()
+            .set_recording(on || filming())
+    });
+}
+
+/// The screen is recorded; the dot shows it where the activity does not.
+fn filming() -> bool {
+    crate::recording::running().is_some()
+}
+
+/// Shows at once that a recording began or ended.
+pub fn activities_changed() {
+    with_live(extras::refresh);
 }
 
 /// The folder downloads go to.

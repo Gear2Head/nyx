@@ -82,6 +82,7 @@ Die Datei ist nicht signiert, deshalb kann Windows „Der Computer wurde durch W
 | `Win+Alt+Boşluk` | Befehl tippen |
 | `Win+Alt+I` | Insel |
 | `Win+Alt+X` | Aktionsrad |
+| `Win+Alt+E` | Bildschirmaufnahme starten oder beenden |
 | `Win+Alt+V` | Zwischenablage-Verlauf |
 | `Win+Alt+O` | Text vom Bildschirm kopieren |
 

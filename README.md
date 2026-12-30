@@ -82,6 +82,7 @@ The installer is not signed, so Windows may show “Windows protected your PC”
 | `Win+Alt+Boşluk` | Type a command |
 | `Win+Alt+I` | Island |
 | `Win+Alt+X` | Action wheel |
+| `Win+Alt+E` | Start or stop a screen recording |
 | `Win+Alt+V` | Clipboard history |
 | `Win+Alt+O` | Copy text from the screen |
 

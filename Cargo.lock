@@ -3424,6 +3424,7 @@ dependencies = [
  "nyx-mcp",
  "nyx-memory",
  "nyx-paths",
+ "nyx-record",
  "nyx-share",
  "nyx-song",
  "nyx-spotify",
@@ -3647,6 +3648,15 @@ dependencies = [
  "nyx-kubra",
  "sha2",
  "windows 0.101.0",
+]
+
+[[package]]
+name = "nyx-record"
+version = "0.1.0"
+dependencies = [
+ "lantern-audio",
+ "windows 0.101.0",
+ "windows-core 0.101.0",
 ]
 
 [[package]]

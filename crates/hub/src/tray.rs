@@ -37,6 +37,8 @@ const WM_ICON: u32 = WM_APP + 1;
 const WM_OPEN: u32 = WM_APP + 2;
 const ICON_ID: u32 = 1;
 const BAR_KEY: i32 = 1;
+/// The recording's hotkey.
+const RECORD_KEY: i32 = 4;
 /// The action wheel's hotkey.
 const RING_KEY: i32 = 2;
 
@@ -47,6 +49,10 @@ pub enum Command {
     Agents,
     /// The window of the meeting notes.
     Meetings,
+    /// Begins a recording of the screen, or ends the one that runs.
+    Record {
+        microphone: bool,
+    },
     /// The window of the updates.
     Update,
     /// Nyx says hello on the island.
@@ -70,6 +76,8 @@ pub struct Checks {
     pub sounds: bool,
     /// A meeting is written down now.
     pub meeting: bool,
+    /// The screen is recorded now.
+    pub recording: bool,
     /// Nyx can say hello now; else its entry is grey.
     pub greet: bool,
 }
@@ -134,6 +142,8 @@ impl Tray {
             let modifiers = MOD_WIN | MOD_ALT | MOD_NOREPEAT;
             let key = RegisterHotKey(Some(hwnd), BAR_KEY, modifiers, u32::from(VK_SPACE.0));
             bar::hotkey(key.is_ok());
+            // Win+Alt+E, for "ekran"; one that another program holds only fails.
+            let _ = RegisterHotKey(Some(hwnd), RECORD_KEY, modifiers, u32::from(b'E'));
             // Win+Alt+X; one that another program holds only fails.
             let _ = RegisterHotKey(Some(hwnd), RING_KEY, modifiers, u32::from(b'X'));
             Ok(Self(hwnd))
@@ -148,6 +158,7 @@ impl Drop for Tray {
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &data);
             let _ = UnregisterHotKey(Some(self.0), BAR_KEY);
+            let _ = UnregisterHotKey(Some(self.0), RECORD_KEY);
             let _ = UnregisterHotKey(Some(self.0), RING_KEY);
             let _ = DestroyWindow(self.0);
         }
@@ -196,6 +207,11 @@ fn add_icon(hwnd: HWND) {
 fn show_menu(hwnd: HWND, handlers: &Handlers) -> Option<Command> {
     let checks = (handlers.checks)();
     let update = crate::update::label();
+    let record = if checks.recording {
+        pick("Ekran kaydını bitir", "Stop screen recording")
+    } else {
+        pick("Ekranı kaydet", "Record the screen")
+    };
     // Without a command it is the bar's, which the hub's window has no part in.
     let items = [
         (Some(Command::Open), pick("Aç", "Open"), false),
@@ -205,6 +221,19 @@ fn show_menu(hwnd: HWND, handlers: &Handlers) -> Option<Command> {
             Some(Command::Meetings),
             pick("Toplantı notları", "Meeting notes"),
             checks.meeting,
+        ),
+        (
+            Some(Command::Record { microphone: false }),
+            record,
+            checks.recording,
+        ),
+        (
+            Some(Command::Record { microphone: true }),
+            pick(
+                "Ekranı mikrofonla kaydet",
+                "Record the screen with microphone",
+            ),
+            false,
         ),
         (
             Some(Command::Greet),
@@ -244,7 +273,9 @@ fn show_menu(hwnd: HWND, handlers: &Handlers) -> Option<Command> {
             }
             let check = if *checked {
                 MF_CHECKED
-            } else if *command == Some(Command::Greet) && !checks.greet {
+            } else if *command == Some(Command::Greet) && !checks.greet
+                || *command == Some(Command::Record { microphone: true }) && checks.recording
+            {
                 MF_GRAYED
             } else {
                 MENU_ITEM_FLAGS(0)
@@ -279,6 +310,10 @@ fn show_menu(hwnd: HWND, handlers: &Handlers) -> Option<Command> {
 extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if message == WM_HOTKEY && w.0 == BAR_KEY as usize {
         bar::toggle();
+        return LRESULT(0);
+    }
+    if message == WM_HOTKEY && w.0 == RECORD_KEY as usize {
+        crate::recording::toggle(false);
         return LRESULT(0);
     }
     if message == WM_HOTKEY && w.0 == RING_KEY as usize {

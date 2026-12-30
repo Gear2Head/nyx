@@ -1332,3 +1332,33 @@ fn the_greeting_wakes_lights_the_edge_and_leaves_it_dark() {
         "dark before it closes"
     );
 }
+
+#[test]
+fn a_recording_s_pill_has_its_time_and_a_red_dot() {
+    let out = std::env::var_os("ISLAND_SHOTS").map(PathBuf::from);
+    let rig = Rig::new(out.clone().unwrap_or_default());
+    rig.window.global::<Theme>().set_calm(true);
+    rig.shape(ACTIVITY, 8);
+    let (w, h) = outline(ACTIVITY);
+    let i = rig.island();
+    i.set_activity_share(1.0);
+    let red = |rig: &Rig| {
+        let (_, _, pixels) = rig.render(w, h, 1.0);
+        let is_red = |p: &&Px| p.r > 200 && p.g < 90 && p.b < 100;
+        pixels.iter().filter(is_red).count()
+    };
+    assert_eq!(red(&rig), 0);
+    i.set_recording(true);
+    assert!(red(&rig) > 20, "the dot is seen");
+    for (name, label, time) in [
+        ("recording", "Ekran kaydediliyor", "00:42"),
+        ("recording-mic", "Ekran + mikrofon kaydı", "1:02:03"),
+        ("recording-mic-en", "Screen + mic recording", "1:02:03"),
+    ] {
+        i.set_activity_label(label.into());
+        i.set_activity_value(time.into());
+        if out.is_some() {
+            rig.both(name, w, h);
+        }
+    }
+}

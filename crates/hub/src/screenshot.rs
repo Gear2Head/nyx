@@ -4,28 +4,30 @@
 use std::{fs, path::PathBuf};
 
 use image::ExtendedColorType;
-use windows::Win32::{
-    System::Com::CoTaskMemFree,
-    UI::Shell::{FOLDERID_Pictures, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
+use windows::{
+    Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_Pictures, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
+    },
+    core::GUID,
 };
 
 use crate::{gate, island::clock};
 
-/// The user's Pictures folder, wherever it was moved to.
-fn pictures() -> Result<PathBuf, String> {
+/// A folder of the user's, wherever it was moved to.
+pub fn known(id: &GUID) -> Result<PathBuf, String> {
     // SAFETY: on success the string is Windows' own, read and freed once.
     unsafe {
-        let path = SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None)
-            .map_err(|e| e.message())?;
+        let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).map_err(|e| e.message())?;
         let out = path.to_string().map_err(|e| e.to_string());
         CoTaskMemFree(Some(path.0 as _));
         Ok(PathBuf::from(out?))
     }
 }
 
-fn file_name(now: clock::Now) -> String {
+pub fn file_name(now: clock::Now, kind: &str) -> String {
     format!(
-        "Nyx {}-{:02}-{:02} {:02}.{:02}.{:02}.{:03}.png",
+        "Nyx {}-{:02}-{:02} {:02}.{:02}.{:02}.{:03}.{kind}",
         now.year, now.month, now.day, now.hour, now.minute, now.second, now.millis
     )
 }
@@ -34,10 +36,10 @@ pub fn take() -> Result<String, String> {
     gate::pass("capture")?;
     let failed = |why: String| format!("Ekran görüntüsü kaydedilemedi: {why}");
     let shot = nyx_clip::capture()?;
-    let folder = pictures().map_err(failed)?.join("Nyx");
+    let folder = known(&FOLDERID_Pictures).map_err(failed)?.join("Nyx");
     fs::create_dir_all(&folder).map_err(|e| failed(e.to_string()))?;
     image::save_buffer(
-        folder.join(file_name(clock::now())),
+        folder.join(file_name(clock::now(), "png")),
         shot.pixels.as_bytes(),
         shot.width(),
         shot.height(),
@@ -62,6 +64,6 @@ mod tests {
             second: 7,
             millis: 8,
         };
-        assert_eq!(file_name(now), "Nyx 2026-03-04 05.06.07.008.png");
+        assert_eq!(file_name(now, "png"), "Nyx 2026-03-04 05.06.07.008.png");
     }
 }

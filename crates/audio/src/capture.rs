@@ -5,9 +5,9 @@ use windows::Win32::Foundation::{HANDLE, PROPERTYKEY, WAIT_OBJECT_0, WAIT_TIMEOU
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_UNSUPPORTED_FORMAT, AUDCLNT_SHAREMODE_SHARED,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK, DEVICE_STATE, EDataFlow,
-    ERole, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, IMMNotificationClient,
-    IMMNotificationClient_Impl, MMDeviceEnumerator, WAVE_FORMAT_PCM, WAVEFORMATEX,
-    WAVEFORMATEXTENSIBLE, eCapture, eConsole, eRender,
+    ERole, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator,
+    IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, WAVE_FORMAT_PCM,
+    WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eCapture, eConsole, eRender,
 };
 use windows::Win32::Media::KernelStreaming::{KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_EXTENSIBLE};
 use windows::Win32::Media::Multimedia::{KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, WAVE_FORMAT_IEEE_FLOAT};
@@ -126,6 +126,10 @@ impl Devices {
             })
         }
     }
+
+    pub fn endpoint(&self, flow: EDataFlow, role: ERole) -> Result<IMMDevice> {
+        unsafe { self.enumerator.GetDefaultAudioEndpoint(flow, role) }
+    }
 }
 
 impl Drop for Devices {
@@ -193,7 +197,7 @@ impl Capture {
         };
         let ready = Event::new()?;
         unsafe {
-            let device = devices.enumerator.GetDefaultAudioEndpoint(flow, eConsole)?;
+            let device = devices.endpoint(flow, eConsole)?;
             let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
             let mix = MixFormat(client.GetMixFormat()?);
             let format = mix.parse().ok_or(AUDCLNT_E_UNSUPPORTED_FORMAT)?;

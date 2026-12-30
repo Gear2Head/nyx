@@ -11,6 +11,8 @@ use nyx_bridge::{limits, sessions};
 use nyx_light::ui::{AgentSessionRow, Island, ModelRow, QuotaRow};
 use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
 
+use crate::interface::pick;
+
 use super::{
     Live, models,
     sense::{self, Sensed},
@@ -117,6 +119,15 @@ pub fn refresh(live: &Live) {
     if let Some((time, deaf)) = crate::meeting::running() {
         all.push(Activity::Meeting { time, deaf });
     }
+    let recording = crate::recording::running();
+    if let Some((time, microphone)) = recording {
+        all.push(Activity::Recording { time, microphone });
+    }
+    let dot = recording.is_some() || super::RECORDING.get();
+    if island.get_recording() != dot {
+        island.set_recording(dot);
+        live.layered.changed();
+    }
     if island.get_media() {
         all.push(Activity::Music);
     }
@@ -182,6 +193,15 @@ fn describe(activity: &Activity) -> (String, String, f32) {
                 "Toplantı · mikrofon yok"
             } else {
                 "Toplantı dinleniyor"
+            };
+            let value = crate::meeting::clock_time(time.as_secs());
+            (label.into(), value, 1.0)
+        }
+        Activity::Recording { time, microphone } => {
+            let label = if *microphone {
+                pick("Ekran + mikrofon kaydı", "Screen + mic recording")
+            } else {
+                pick("Ekran kaydediliyor", "Recording screen")
             };
             let value = crate::meeting::clock_time(time.as_secs());
             (label.into(), value, 1.0)
