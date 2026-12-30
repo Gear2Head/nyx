@@ -1754,12 +1754,16 @@ msgid "Animasyonlar"
 msgstr "Animations"
 
 #: crates/light/ui/kubra.slint
-msgid "Güvenlik kodu"
-msgstr "Security code"
+msgid "Mevcut kod"
+msgstr "Current code"
 
 #: crates/light/ui/kubra.slint
 msgid "Yeni kod"
 msgstr "New code"
+
+#: crates/light/ui/kubra.slint
+msgid "Kodu değiştirmek ve günlüğü temizlemek mevcut kodu ister; buradaki yanlış kodlar da sayılır."
+msgstr "Changing the code and clearing the log need the current code; wrong codes typed here count too."
 
 #: crates/light/ui/kubra.slint
 msgid "Sürüm: {}"

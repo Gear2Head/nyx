@@ -37,10 +37,13 @@ const CODE_WAIT: Duration = Duration::from_secs(20);
 /// How long one model is waited for; the cloud, the slower one, has 20 s. A job that a newer one
 /// replaced before it started never answers.
 const ASK_WAIT: Duration = Duration::from_secs(30);
+/// How long the check of a code may take; it needs about half a second.
+const CHECK_WAIT: Duration = Duration::from_secs(10);
 /// How long a PowerShell script may run.
 const PS_LIMIT: Duration = Duration::from_secs(15);
 /// How many audit entries the settings page shows.
 const LOG_LINES: usize = 40;
+const STILL_CHECKING: &str = "Önceki kod hâlâ denetleniyor; birazdan yeniden dene.";
 /// Words that cancel; voice can do nothing else while Kübra waits.
 const CANCEL: &[&str] = &["iptal", "vazgec", "dur", "hayir"];
 
@@ -63,6 +66,7 @@ enum Stage {
     Checking {
         plan: Plan,
         ticket: u64,
+        since: Instant,
     },
     Sheet {
         plan: Plan,
@@ -98,6 +102,25 @@ struct State {
     note: String,
     /// A code is being hashed or the root looked for.
     busy: bool,
+    /// A code is being checked. Only one at a time, and it counts even when nobody waits for it
+    /// any more, so no cancel buys another try.
+    verifying: bool,
+}
+
+/// What a checked code was given for.
+enum For {
+    /// The action of this ticket.
+    Action(u64),
+    /// A new code in the place of the old one, hashed with it.
+    NewCode(String),
+    ClearLog,
+}
+
+/// What came of a check, with the hash of a new code.
+enum Checked {
+    Action(u64),
+    NewCode(Result<code::Hashed, String>),
+    ClearLog,
 }
 
 thread_local! {
@@ -219,6 +242,9 @@ pub fn request(text: &str) {
         log(Step::Decision, "?", "kilitli");
         let minutes = left.div_ceil(60);
         return say(NyxState::Error, &format!("Kübra kilitli: {minutes} dk."));
+    }
+    if with(|s| s.verifying) {
+        return say(NyxState::Error, STILL_CHECKING);
     }
     if island::covered_now() {
         log(Step::Decision, "?", "reddedildi: tam ekran");
@@ -372,27 +398,71 @@ pub fn spoken(text: String) {
         return cancel("ses");
     }
     let ticket = ticket();
-    let hashed = with(|s| s.config.code.clone());
     let name = plan.action.name();
-    with(|s| s.stage = Stage::Checking { plan, ticket });
+    with(|s| {
+        s.stage = Stage::Checking {
+            plan,
+            ticket,
+            since: Instant::now(),
+        }
+    });
     voice::show(NyxState::Thinking, "Kod denetleniyor…", false);
-    let Some(hashed) = hashed else {
-        code::wipe(text);
-        return checked(ticket, false);
+    if let Err(why) = verify(text, For::Action(ticket)) {
+        with(|s| s.stage = Stage::Idle);
+        log(Step::Decision, name, &format!("reddedildi: {why}"));
+        say(NyxState::Error, &why);
+    }
+}
+
+/// Checks `text` against the code on a thread, for [`checked`]; says why it cannot. The text is
+/// wiped either way.
+fn verify(text: String, what: For) -> Result<(), String> {
+    let refused = with(|s| {
+        if let Some(left) = s.config.guard.locked(unix_now(), Instant::now()) {
+            return Err(format!("Kübra kilitli: {} dk.", left.div_ceil(60)));
+        }
+        if s.verifying {
+            return Err(STILL_CHECKING.into());
+        }
+        let hashed = s.config.code.clone().ok_or("Güvenlik kodu yok.")?;
+        s.verifying = true;
+        Ok(hashed)
+    });
+    let hashed = match refused {
+        Ok(hashed) => hashed,
+        Err(why) => {
+            code::wipe(text);
+            if let For::NewCode(new) = what {
+                code::wipe(new);
+            }
+            return Err(why);
+        }
     };
-    // The transcript moves into the thread, which wipes it once checked.
     let spawned = thread::Builder::new()
         .name("nyx-kubra-code".into())
         .spawn(move || {
             let ok = code::verify(&text, &hashed);
             code::wipe(text);
-            let _ = slint::invoke_from_event_loop(move || checked(ticket, ok));
+            let what = match what {
+                For::Action(ticket) => Checked::Action(ticket),
+                For::ClearLog => Checked::ClearLog,
+                For::NewCode(new) => {
+                    let hashed = if ok {
+                        code::hash(&new, code::ROUNDS)
+                    } else {
+                        Err(String::new())
+                    };
+                    code::wipe(new);
+                    Checked::NewCode(hashed)
+                }
+            };
+            let _ = slint::invoke_from_event_loop(move || checked(what, ok));
         });
     if spawned.is_err() {
-        with(|s| s.stage = Stage::Idle);
-        log(Step::Decision, name, "reddedildi: kod denetlenemedi");
-        say(NyxState::Error, "Kod denetlenemedi.");
+        with(|s| s.verifying = false);
+        return Err("Kod denetlenemedi.".into());
     }
+    Ok(())
 }
 
 fn is_cancel(text: &str) -> bool {
@@ -411,22 +481,11 @@ fn only_cancel(text: &str) -> bool {
     words.peek().is_some() && words.all(is_cancel)
 }
 
-/// The code check of `ticket` came back.
-fn checked(ticket: u64, ok: bool) {
-    let plan = with(|s| match std::mem::take(&mut s.stage) {
-        Stage::Checking {
-            plan,
-            ticket: asked,
-        } if asked == ticket => Some(plan),
-        other => {
-            s.stage = other;
-            None
-        }
-    });
-    let Some(plan) = plan else { return };
-    let name = plan.action.name();
+/// A check came back. A wrong code counts whatever became of what it was for.
+fn checked(what: Checked, ok: bool) {
     let now = unix_now();
     let locked = with(|s| {
+        s.verifying = false;
         let locked = if ok {
             s.config.guard.passed();
             false
@@ -438,16 +497,52 @@ fn checked(ticket: u64, ok: bool) {
         }
         locked
     });
-    if ok {
-        log(Step::Decision, name, "kod doğru");
-        return open_sheet(plan);
-    }
-    if locked {
-        log(Step::Decision, name, "kilitlendi: 3 yanlış kod");
-        say(NyxState::Error, "Üç yanlış kod: Kübra 5 dakika kilitli.");
+    let (result, line) = if ok {
+        ("kod doğru", "")
+    } else if locked {
+        (
+            "kilitlendi: 3 yanlış kod",
+            "Üç yanlış kod: Kübra 5 dakika kilitli.",
+        )
     } else {
-        log(Step::Decision, name, "reddedildi: yanlış kod");
-        say(NyxState::Error, "Kod yanlış.");
+        ("reddedildi: yanlış kod", "Kod yanlış.")
+    };
+    let ticket = match what {
+        Checked::Action(ticket) => ticket,
+        Checked::NewCode(hashed) => {
+            log(Step::Decision, "code.set", result);
+            with(|s| s.busy = false);
+            return if ok {
+                code_hashed(hashed)
+            } else {
+                changed(line)
+            };
+        }
+        Checked::ClearLog => {
+            log(Step::Decision, "log.cleared", result);
+            return if ok { wipe_log() } else { changed(line) };
+        }
+    };
+    let plan = with(|s| match std::mem::take(&mut s.stage) {
+        Stage::Checking {
+            plan,
+            ticket: asked,
+            ..
+        } if asked == ticket => Some(plan),
+        other => {
+            s.stage = other;
+            None
+        }
+    });
+    // Cancelled or given up meanwhile: a right code opens nothing.
+    let Some(plan) = plan else {
+        return log(Step::Decision, "?", &format!("iptalden sonra {result}"));
+    };
+    log(Step::Decision, plan.action.name(), result);
+    if ok {
+        open_sheet(plan);
+    } else {
+        say(NyxState::Error, line);
     }
 }
 
@@ -500,6 +595,9 @@ fn tick() {
         Stage::Asking { .. } => Next::Nothing,
         Stage::Code { since, .. } if now.duration_since(*since) >= CODE_WAIT => {
             Next::Deny("kod söylenmedi")
+        }
+        Stage::Checking { since, .. } if now.duration_since(*since) >= CHECK_WAIT => {
+            Next::Deny("kod denetimi bitmedi")
         }
         Stage::Code { .. } | Stage::Checking { .. } => Next::Nothing,
         Stage::Sheet { .. } | Stage::Countdown { .. } if covered => Next::Deny("tam ekran"),
@@ -710,10 +808,10 @@ fn save(s: &State) -> Result<(), String> {
 pub fn bind(page: &Page) {
     fill(page);
     page.on_set_on(set_on);
-    page.on_set_code(|text| set_code(text.as_str().to_owned()));
+    page.on_set_code(|current, new| set_code(current.into(), new.into()));
     page.on_set_root(|text| set_root(&text));
     page.on_find_root(find_root);
-    page.on_clear_log(clear_log);
+    page.on_clear_log(|current| clear_log(current.into()));
 }
 
 pub fn fill(page: &Page) {
@@ -770,11 +868,42 @@ fn set_on(on: bool) {
     changed(result.err().unwrap_or_default());
 }
 
-/// Hashes a typed code off the UI thread and keeps only the hash; the text is wiped after.
-fn set_code(text: String) {
-    if with(|s| std::mem::replace(&mut s.busy, true)) {
+/// Whether a code guards what the page is about to change; an error when that cannot be told, or
+/// the `current` one is not typed.
+fn guarded(current: &str) -> Result<bool, &'static str> {
+    with(|s| match (&s.config.lost, &s.config.code) {
+        (Some(Lost::Unread(_)), _) => Err("kubra.json okunamadı; Nyx'i yeniden aç."),
+        (_, None) => Ok(false),
+        (_, Some(_)) if code::normalize(current).is_empty() => Err("Önce mevcut kodu yaz."),
+        _ => Ok(true),
+    })
+}
+
+/// Hashes a typed code off the UI thread and keeps only the hash; the text is wiped after. One in
+/// the place of another needs that one.
+fn set_code(current: String, text: String) {
+    if with(|s| s.busy) {
+        code::wipe(current);
         return code::wipe(text);
     }
+    match guarded(&current) {
+        Ok(true) => {
+            with(|s| s.busy = true);
+            crate::shell::kubra_changed();
+            if let Err(why) = verify(current, For::NewCode(text)) {
+                with(|s| s.busy = false);
+                changed(why);
+            }
+            return;
+        }
+        Ok(false) => code::wipe(current),
+        Err(why) => {
+            code::wipe(current);
+            code::wipe(text);
+            return changed(why);
+        }
+    }
+    with(|s| s.busy = true);
     crate::shell::kubra_changed();
     let spawned = thread::Builder::new()
         .name("nyx-kubra-hash".into())
@@ -794,16 +923,19 @@ fn code_hashed(hashed: Result<code::Hashed, String>) {
         s.busy = false;
         let hashed = match hashed {
             Ok(hashed) => hashed,
-            Err(why) => return why,
+            Err(why) => return Err(why),
         };
-        s.config.code = Some(hashed);
-        s.config.guard = code::Guard::default();
-        save(s)
-            .err()
-            .unwrap_or_else(|| "Güvenlik kodu kaydedildi.".into())
+        // What is not on the disk does not count: it would be another code after a restart.
+        let old = s.config.code.replace(hashed);
+        save(s).inspect_err(|_| s.config.code = old)
     });
-    log(Step::Result, "code.set", "");
-    changed(note);
+    if note.is_ok() {
+        log(Step::Result, "code.set", "");
+    }
+    changed(
+        note.err()
+            .unwrap_or_else(|| "Güvenlik kodu kaydedildi.".into()),
+    );
 }
 
 fn set_root(text: &str) {
@@ -853,10 +985,23 @@ fn find_root() {
     }
 }
 
-/// Clears the log, leaving one entry that says it was cleared, so a wipe is never silent.
-/// shortcut: clearing asks for no code or hold; gate it behind the sheet if the log must survive
-/// someone at the keyboard.
-fn clear_log() {
+/// Clears the log for who knows the code, if there is one.
+fn clear_log(current: String) {
+    let refused = match guarded(&current) {
+        Ok(true) => verify(current, For::ClearLog).err(),
+        Ok(false) => return wipe_log(),
+        Err(why) => {
+            code::wipe(current);
+            Some(why.to_owned())
+        }
+    };
+    if let Some(why) = refused {
+        changed(why);
+    }
+}
+
+/// Leaves one entry that says the log was cleared, so a wipe is never silent.
+fn wipe_log() {
     let result = with(|s| s.audit.as_ref().map(Audit::clear));
     if let Some(Err(e)) = result {
         return changed(format!("Günlük silinemedi: {e}"));
@@ -940,6 +1085,101 @@ mod tests {
         helped(7, Ok(Some(Action::Lock)));
         assert!(!wants_speech(), "a late answer runs nothing");
         reset();
+    }
+
+    /// Kübra with the code "4721" and `action` waiting for the check of `ticket`.
+    fn checking(ticket: u64, since: Instant) {
+        let plan = nyx_kubra::plan(Action::Shutdown, None).unwrap();
+        with(|s| {
+            s.verifying = true;
+            s.stage = Stage::Checking {
+                plan,
+                ticket,
+                since,
+            }
+        });
+    }
+
+    #[test]
+    fn a_wrong_code_counts_after_a_cancel_and_a_right_one_opens_nothing() {
+        let dir = std::env::temp_dir().join(format!("nyx-kubra-late-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        enable_for_test(true);
+        with(|s| s.path = Some(dir.join("kubra.json")));
+        for ticket in 1..=3 {
+            checking(ticket, Instant::now());
+            spoken("iptal".into());
+            assert!(!wants_speech());
+            request("ekranı kilitle");
+            assert!(with(|s| s.verifying), "no second try beside it");
+            checked(Checked::Action(ticket), false);
+        }
+        let locked = || with(|s| s.config.guard.locked(unix_now(), Instant::now()));
+        assert!(locked().is_some());
+        let kept = Config::load(&dir.join("kubra.json"));
+        assert!(kept.guard.locked_until > unix_now(), "over a restart too");
+        assert!(verify("4721".into(), For::ClearLog).is_err());
+        // Nor does a new code lift it, or one that comes too late open anything.
+        set_code("4721".into(), "9999".into());
+        assert!(with(|s| !s.busy && s.note.contains("kilitli")));
+        checked(Checked::Action(3), true);
+        assert!(!wants_speech() && locked().is_some());
+        reset();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_check_that_never_ends_is_given_up_and_still_counts() {
+        enable_for_test(true);
+        checking(5, Instant::now());
+        tick();
+        assert!(wants_speech());
+        checking(5, Instant::now() - CHECK_WAIT);
+        tick();
+        assert!(!wants_speech());
+        checked(Checked::Action(5), false);
+        assert_eq!(with(|s| s.config.guard.fails), 1);
+        reset();
+    }
+
+    #[test]
+    fn a_new_code_and_a_cleared_log_need_the_current_code() {
+        let log = std::env::temp_dir().join(format!("nyx-kubra-log-{}.jsonl", std::process::id()));
+        enable_for_test(true);
+        with(|s| s.audit = Some(Audit::new(log.clone())));
+        super::log(Step::Request, "lock", "eski");
+        let before = with(|s| s.config.code.clone());
+        for current in ["", " . "] {
+            clear_log(current.into());
+            set_code(current.into(), "9999".into());
+        }
+        let fails = || with(|s| s.config.guard.fails);
+        assert_eq!((fails(), with(|s| s.verifying)), (0, false));
+        checked(Checked::ClearLog, false);
+        with(|s| s.busy = true);
+        checked(Checked::NewCode(code::hash("9999", 1_000)), false);
+        assert!(with(|s| !s.busy && s.config.code == before));
+        assert_eq!(fails(), 2, "through the same guard");
+        let kept = || std::fs::read_to_string(&log).unwrap().contains("eski");
+        assert!(kept());
+        checked(Checked::ClearLog, true);
+        assert!(!kept());
+        checked(Checked::NewCode(code::hash("9999", 1_000)), true);
+        assert!(with(|s| s.config.code != before));
+        // A code nobody could read is not replaced either.
+        with(|s| {
+            s.config = Config {
+                lost: Some(Lost::Unread("dolu".into())),
+                ..Config::default()
+            }
+        });
+        set_code(String::new(), "9999".into());
+        clear_log(String::new());
+        assert!(with(|s| !s.busy
+            && s.config.code.is_none()
+            && s.note.contains("okunamadı")));
+        reset();
+        let _ = std::fs::remove_file(&log);
     }
 
     #[test]
