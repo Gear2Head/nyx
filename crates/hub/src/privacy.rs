@@ -3,7 +3,7 @@
 //! nothing is kept here. A test compares [`OUT`] with the addresses in the code, so a new one needs
 //! a row.
 //!
-//! What stays here has no row: hearing, speaking, translating, summing up, the screen's text and
+//! What stays here has no row, but for what is read of calls and of the devices around: hearing, speaking, translating, summing up, the screen's text and
 //! tasks, the calendar file, the light and the links to programs on this computer.
 
 use nyx_light::ui::{AppWindow, OutRow, Privacy};
@@ -132,6 +132,15 @@ const OUT: &[Out] = &[
         hosts: &[],
         switch: ASSISTANT,
         now: sites_now,
+    },
+    Out {
+        name: "Görüşme kartı ve aygıt pilleri",
+        what: "Hiçbir şey gitmez. Mikrofonu şu an Teams, Zoom veya Discord'un kullanıp kullanmadığına ve ne zaman başladığına bakılır; ses dinlenmez. Bağlı Bluetooth aygıtlarının ve Xbox kolunun yalnız pili okunur. Hiçbiri kaydedilmez.",
+        to: "Bu bilgisayarda kalır",
+        when: "Ada açıkken; pili sorunca da.",
+        hosts: &[],
+        switch: Switch::Page(shell::SETTINGS_PAGE, "Ayarlar"),
+        now: devices_now,
     },
     Out {
         name: "Döviz kuru",
@@ -337,6 +346,10 @@ fn sites_now() -> (State, String) {
         true if !watch::alerts().on => (State::Off, "Uyarılar kapalı.".into()),
         now => on(now),
     }
+}
+
+fn devices_now() -> (State, String) {
+    on(island::enabled())
 }
 
 fn song_now() -> (State, String) {

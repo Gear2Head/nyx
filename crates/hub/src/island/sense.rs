@@ -9,7 +9,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use nyx_activity::{Activity, Device, Devices, copy_share, in_use, partial_download};
+use nyx_activity::{Activity, Device, Devices, caller, copy_share, in_use, partial_download, unix};
 use windows::{
     Win32::{
         Devices::{
@@ -52,6 +52,8 @@ pub struct Sensed {
     pub microphone: bool,
     pub camera: bool,
     pub transfers: Vec<Activity>,
+    /// The program in a call and when it began, in seconds since 1970.
+    pub call: Option<(&'static str, u64)>,
     /// Devices that connected since the last reading, with their battery in percent.
     pub arrived: Vec<(String, u8)>,
 }
@@ -72,9 +74,17 @@ pub fn start(deliver: fn(Sensed)) -> io::Result<Watch> {
             let mut devices = Devices::default();
             let mut last = Sensed::default();
             let mut turn = 0u32;
+            // A device may take long to tell its battery; the rest does not wait for it.
+            let mut ask = std::thread::spawn(|| ());
             loop {
                 let arrived = if turn.is_multiple_of(DEVICES_EVERY) {
-                    devices.arrived(&batteries())
+                    let mut now = batteries();
+                    if crate::batteries::wanted(&now) && ask.is_finished() {
+                        let asked = now.clone();
+                        ask = std::thread::spawn(move || crate::batteries::read(&asked));
+                    }
+                    crate::batteries::known(&mut now);
+                    devices.arrived(&now)
                 } else {
                     Vec::new()
                 };
@@ -84,9 +94,13 @@ pub fn start(deliver: fn(Sensed)) -> io::Result<Watch> {
                     transfers.extend(downloading(folder));
                 }
                 transfers.truncate(MAX_TRANSFERS);
+                let heard = users("microphone", &own);
                 let now = Sensed {
-                    microphone: used("microphone", &own),
-                    camera: used("webcam", &own),
+                    microphone: !heard.is_empty(),
+                    camera: !users("webcam", &own).is_empty(),
+                    call: heard
+                        .iter()
+                        .find_map(|(name, since)| Some((caller(name)?, unix(*since)))),
                     transfers,
                     arrived,
                 };
@@ -247,31 +261,33 @@ impl Drop for Key {
     }
 }
 
-/// Whether any app but Nyx uses `device`, as the taskbar's own indicator knows it.
-fn used(device: &str, own: &str) -> bool {
+/// The apps but Nyx that use `device` now and since when, as the taskbar's own indicator knows it.
+fn users(device: &str, own: &str) -> Vec<(String, u64)> {
     let root = format!(
         r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\{device}"
     );
     let Some(root) = Key::open(HKEY_CURRENT_USER, &root) else {
-        return false;
+        return Vec::new();
     };
-    let busy = |key: &Key| {
-        in_use(
-            key.number("LastUsedTimeStart"),
-            key.number("LastUsedTimeStop"),
-        )
+    let since = |parent: &Key, name: String| {
+        let key = Key::open(parent.0, &name)?;
+        let started = key.number("LastUsedTimeStart");
+        in_use(started, key.number("LastUsedTimeStop")).then_some((name, started))
     };
-    root.children().iter().any(|name| {
-        let Some(app) = Key::open(root.0, name) else {
-            return false;
-        };
-        if name != "NonPackaged" {
-            return busy(&app);
-        }
-        app.children().iter().any(|exe| {
-            !exe.eq_ignore_ascii_case(own) && Key::open(app.0, exe).is_some_and(|k| busy(&k))
-        })
-    })
+    let packaged = root.children().into_iter();
+    let mut all: Vec<_> = packaged
+        .filter(|name| name != "NonPackaged")
+        .filter_map(|name| since(&root, name))
+        .collect();
+    if let Some(others) = Key::open(root.0, "NonPackaged") {
+        let names = others.children().into_iter();
+        all.extend(
+            names
+                .filter(|exe| !exe.eq_ignore_ascii_case(own))
+                .filter_map(|exe| since(&others, exe)),
+        );
+    }
+    all
 }
 
 /// The device's name, `DEVPKEY_NAME`.
@@ -319,7 +335,7 @@ fn property(list: &DeviceList, data: &SP_DEVINFO_DATA, key: &DEVPROPKEY) -> Opti
 
 /// The Bluetooth devices, classic and low energy.
 // shortcut: a USB dongle's own battery is not read, as Windows has no common property for it.
-fn batteries() -> Vec<Device> {
+pub fn batteries() -> Vec<Device> {
     let mut devices: Vec<Device> = Vec::new();
     for enumerator in ["BTHENUM", "BTHLE", "BTHLEDEVICE"] {
         let name = HSTRING::from(enumerator);

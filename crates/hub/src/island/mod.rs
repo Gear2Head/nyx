@@ -2702,6 +2702,11 @@ pub fn identity_recording(on: bool) {
     with_live(|live| live.window.global::<Island>().set_recording(on));
 }
 
+/// The Bluetooth devices Windows knows, with the battery of those it knows it of.
+pub fn devices() -> Vec<nyx_activity::Device> {
+    sense::batteries()
+}
+
 /// The folder downloads go to.
 pub fn downloads() -> Option<PathBuf> {
     sense::downloads()

@@ -26,6 +26,14 @@ pub enum Command {
     ScreenTimeDelete,
     RainSwitch(bool),
     Screenshot,
+    /// Keeps the window in front over the others, or lets go of those that are kept.
+    KeepOnTop(bool),
+    /// The USB drive with this letter; without one the only one there is.
+    Eject(Option<char>),
+    /// Shows or hides the icons of the desktop.
+    DesktopIcons(bool),
+    /// How full the batteries of the devices are.
+    Batteries,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +93,10 @@ fn understand(folded: &str) -> Option<Command> {
         .or_else(|| connect(&words))
         .or_else(|| rain(&words))
         .or_else(|| screen_time(&words))
+        .or_else(|| on_top(&words))
+        .or_else(|| eject(&words))
+        .or_else(|| desktop_icons(&words))
+        .or_else(|| batteries(&words))
 }
 
 /// `words` without one of the verb forms at its end; longer forms are listed first.
@@ -299,6 +311,137 @@ fn rain(words: &[&str]) -> Option<Command> {
     ]
     .contains(&head.join(" ").as_str())
     .then_some(Command::RainSwitch(on))
+}
+
+fn on_top(words: &[&str]) -> Option<Command> {
+    const WINDOW: &[&str] = &[
+        "pencereyi",
+        "bu pencereyi",
+        "bunu",
+        "ondeki pencereyi",
+        "pencere",
+    ];
+    let said = words.join(" ");
+    let does = |verbs: &[&str]| {
+        verbs.iter().any(|verb| {
+            let head = said.strip_suffix(verb).map(str::trim_end);
+            head.is_some_and(|head| WINDOW.contains(&head))
+        })
+    };
+    if does(&[
+        "hep ustte tut",
+        "her zaman ustte tut",
+        "surekli ustte tut",
+        "ustte tut",
+        "ustte tutar misin",
+        "ustte sabitle",
+    ]) {
+        return Some(Command::KeepOnTop(true));
+    }
+    let bare = ["ustte tutmayi birak", "ustte tutma"].contains(&said.as_str());
+    let gone = does(&[
+        "ustte tutmayi birak",
+        "artik ustte tutma",
+        "ustte tutma",
+        "ustten indir",
+    ]);
+    (bare || gone).then_some(Command::KeepOnTop(false))
+}
+
+fn eject(words: &[&str]) -> Option<Command> {
+    const VERBS: &[&str] = &[
+        "guvenli bir sekilde cikar",
+        "guvenli sekilde cikar",
+        "guvenle cikar",
+        "guvenli cikar",
+        "guvenle kaldir",
+        "cikarir misin",
+        "cikarsana",
+        "cikar",
+    ];
+    const DRIVE: &[&str] = &[
+        "usb",
+        "usbyi",
+        "usb yi",
+        "usb bellegi",
+        "usb bellegimi",
+        "usb surucusunu",
+        "usb diski",
+        "flash bellegi",
+        "flash bellegimi",
+        "flash diski",
+        "harici diski",
+        "harici diskimi",
+        "tasinabilir diski",
+    ];
+    let what = without(words, VERBS)?;
+    if DRIVE.contains(&what.join(" ").as_str()) {
+        return Some(Command::Eject(None));
+    }
+    let [letter, "surucusunu" | "surucuyu" | "diskini"] = what else {
+        return None;
+    };
+    let mut letters = letter.chars();
+    let letter = letters.next().filter(char::is_ascii_lowercase)?;
+    let one = letters.next().is_none();
+    one.then(|| Command::Eject(Some(letter.to_ascii_uppercase())))
+}
+
+fn desktop_icons(words: &[&str]) -> Option<Command> {
+    const ICONS: &[&str] = &[
+        "masaustu simgelerini",
+        "masaustu simgeleri",
+        "masaustundeki simgeleri",
+        "masaustu ikonlarini",
+        "masaustundeki ikonlari",
+    ];
+    let does = |verbs| without(words, verbs).is_some_and(|w| ICONS.contains(&w.join(" ").as_str()));
+    if does(&["gizle", "gizler misin", "sakla", "kapat"]) {
+        Some(Command::DesktopIcons(false))
+    } else if does(&["goster", "gosterir misin", "geri getir", "ac"]) {
+        Some(Command::DesktopIcons(true))
+    } else {
+        None
+    }
+}
+
+/// The batteries of the devices; "pil kaç" alone is the computer's own and is answered elsewhere.
+fn batteries(words: &[&str]) -> Option<Command> {
+    const WHOSE: &[&str] = &[
+        "cihazlarin",
+        "cihazlarimin",
+        "aygitlarin",
+        "bluetooth cihazlarinin",
+        "bluetooth cihazlarimin",
+        "kulakligin",
+        "kulakligimin",
+        "farenin",
+        "faremin",
+        "mouseun",
+        "klavyenin",
+        "klavyemin",
+        "kolun",
+        "kolumun",
+        "xbox kolunun",
+        "oyun kolunun",
+    ];
+    const ASKED: &[&str] = &[
+        "pili ne kadar kaldi",
+        "pili ne kadar",
+        "pili kac",
+        "pili yuzde kac",
+        "sarji ne kadar kaldi",
+        "sarji ne kadar",
+        "sarji kac",
+        "sarji yuzde kac",
+        "pil durumu",
+        "pilleri ne durumda",
+        "pilleri",
+        "pili",
+    ];
+    let whole = ["cihaz pilleri", "aygit pilleri"].contains(&words.join(" ").as_str());
+    let asked = without(words, ASKED).is_some_and(|w| WHOSE.contains(&w.join(" ").as_str()));
+    (whole || asked).then_some(Command::Batteries)
 }
 
 fn screen_time(words: &[&str]) -> Option<Command> {
@@ -669,5 +812,78 @@ mod tests {
             ],
             Some(Command::WifiPassword),
         );
+    }
+
+    #[test]
+    fn a_window_is_kept_on_top() {
+        check(
+            &[
+                "Pencereyi üstte tut.",
+                "bu pencereyi hep üstte tut",
+                "lütfen bunu üstte tutar mısın",
+            ],
+            Some(Command::KeepOnTop(true)),
+        );
+        check(
+            &[
+                "pencereyi üstte tutmayı bırak",
+                "üstte tutmayı bırak",
+                "bu pencereyi üstte tutma",
+            ],
+            Some(Command::KeepOnTop(false)),
+        );
+        check(&["sesi üstte tut", "üstte tut", "pencereyi kapat"], None);
+    }
+
+    #[test]
+    fn a_usb_drive_is_ejected() {
+        check(
+            &[
+                "USB'yi çıkar",
+                "usb belleği güvenle çıkar",
+                "Harici diski çıkar",
+            ],
+            Some(Command::Eject(None)),
+        );
+        check(&["E sürücüsünü çıkar"], Some(Command::Eject(Some('E'))));
+        check(
+            &[
+                "çöpü çıkar",
+                "abc sürücüsünü çıkar",
+                "usb'yi çıkarma",
+                "çıkar",
+            ],
+            None,
+        );
+    }
+
+    #[test]
+    fn desktop_icons_go_and_come() {
+        check(
+            &["Masaüstü simgelerini gizle", "masaüstü ikonlarını kapat"],
+            Some(Command::DesktopIcons(false)),
+        );
+        check(
+            &[
+                "masaüstü simgelerini göster",
+                "masaüstü simgelerini geri getir",
+            ],
+            Some(Command::DesktopIcons(true)),
+        );
+        check(&["masaüstünü göster", "simgeleri gizle"], None);
+    }
+
+    #[test]
+    fn the_batteries_of_devices_are_not_the_computers() {
+        check(
+            &[
+                "kulaklığımın pili ne kadar?",
+                "cihazların pili",
+                "farenin şarjı kaç",
+                "cihaz pilleri",
+            ],
+            Some(Command::Batteries),
+        );
+        check(&["pil kaç", "pil ne kadar kaldı", "telefonumun pili"], None);
     }
 }

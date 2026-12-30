@@ -1233,6 +1233,16 @@ fn place() {
     let _ = unsafe { SetWindowPos(hwnd, None, x, y, w, h, flags) };
 }
 
+/// The window the user means by "bu pencere": the one in front, or the one behind Nyx's own.
+pub fn target() -> isize {
+    let front = desk::front();
+    if desk::owner(front) == std::process::id() {
+        desk::behind()
+    } else {
+        front
+    }
+}
+
 /// The bar's corner and size in pixels: centred, [`GAP`] above the end of the work area.
 fn spot(work: RECT, scale: f32, height: f32) -> (i32, i32, i32, i32) {
     let px = |dip: f32| (dip * scale).round() as i32;

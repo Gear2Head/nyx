@@ -27,6 +27,11 @@ pub enum Activity {
         time: Duration,
         deaf: bool,
     },
+    /// Another program is in a call: which one, and for how long now.
+    Call {
+        app: &'static str,
+        time: Duration,
+    },
 }
 
 impl Activity {
@@ -37,6 +42,7 @@ impl Activity {
             Self::Countdown { label, .. } => (1, label),
             Self::Transfer { label, .. } => (2, label),
             Self::Meeting { .. } => (3, ""),
+            Self::Call { app, .. } => (4, app),
         }
     }
 }
@@ -157,6 +163,25 @@ pub fn partial_download(file_name: &str) -> Option<&str> {
 /// has not stopped.
 pub fn in_use(started: u64, stopped: u64) -> bool {
     started != 0 && stopped == 0
+}
+
+/// The program that calls people, from the name the consent store has for one that uses the
+/// microphone: a path with `#` for `\\`, or a package.
+// shortcut: they also hold the microphone in a sound test, and a browser's call is not known.
+pub fn caller(name: &str) -> Option<&'static str> {
+    let file = name.rsplit('#').next()?.to_ascii_lowercase();
+    match file.as_str() {
+        "ms-teams.exe" | "teams.exe" => Some("Teams"),
+        "zoom.exe" => Some("Zoom"),
+        "discord.exe" | "discordptb.exe" | "discordcanary.exe" => Some("Discord"),
+        _ if file.starts_with("msteams_") || file.starts_with("microsoftteams_") => Some("Teams"),
+        _ => None,
+    }
+}
+
+/// Seconds since 1970 from a time in Windows' steps of 100 ns since 1601.
+pub fn unix(filetime: u64) -> u64 {
+    (filetime / 10_000_000).saturating_sub(11_644_473_600)
 }
 
 /// A device with a battery as last read.
@@ -342,5 +367,45 @@ mod tests {
             assert_eq!(Sky::of(code), sky, "{code}");
         }
         assert!(in_use(1, 0) && !in_use(1, 2) && !in_use(0, 0));
+    }
+
+    #[test]
+    fn a_call_is_known_by_the_program_that_holds_the_microphone() {
+        for (name, app) in [
+            (
+                r"C:#Users#a#AppData#Local#Discord#app-1.0#Discord.exe",
+                Some("Discord"),
+            ),
+            ("C:#Program Files#Zoom#bin#Zoom.exe", Some("Zoom")),
+            ("MSTeams_8wekyb3d8bbwe", Some("Teams")),
+            ("C:#Teams#obs64.exe", None),
+            ("C:#x#notzoom.exe", None),
+            ("", None),
+        ] {
+            assert_eq!(caller(name), app, "{name}");
+        }
+        assert_eq!(unix(116_444_736_000_000_000), 0);
+        assert_eq!(unix(116_444_736_010_000_000), 1);
+        assert_eq!(unix(5), 0);
+    }
+
+    #[test]
+    fn a_call_shows_while_it_lasts_and_stays_one_as_its_time_runs() {
+        let call = |s| Activity::Call {
+            app: "Discord",
+            time: Duration::from_secs(s),
+        };
+        let mut board = Board::default();
+        board.set(vec![Activity::Music, call(1)]);
+        assert!(board.wants_pill());
+        board.turn(1);
+        board.set(vec![Activity::Music, call(2)]);
+        assert_eq!(
+            board.shown(),
+            Some((0, &Activity::Music)),
+            "turned away from"
+        );
+        board.set(Vec::new());
+        assert!(!board.wants_pill());
     }
 }

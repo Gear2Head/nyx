@@ -25,6 +25,8 @@ pub struct Extras {
     wheel: Cell<Wheel>,
     /// Copies and downloads as last read.
     transfers: RefCell<Vec<Activity>>,
+    /// The program in a call and when it began, as last read.
+    call: Cell<Option<(&'static str, u64)>>,
     /// Looks at the waiting timers once a second.
     pub clock: Timer,
     watch: RefCell<Option<sense::Watch>>,
@@ -95,6 +97,7 @@ fn take(live: &Live, sensed: Sensed) {
         live.layered.changed();
     }
     live.extras.transfers.replace(sensed.transfers);
+    live.extras.call.set(sensed.call);
     if let Some((name, percent)) = sensed.arrived.into_iter().next() {
         island.set_hud_name(name.into());
         super::show_hud(live, 2, i32::from(percent), false);
@@ -116,6 +119,10 @@ pub fn refresh(live: &Live) {
     }
     if let Some((time, deaf)) = crate::meeting::running() {
         all.push(Activity::Meeting { time, deaf });
+    }
+    if let Some((app, since)) = live.extras.call.get() {
+        let time = Duration::from_secs(crate::commands_log::now().saturating_sub(since));
+        all.push(Activity::Call { app, time });
     }
     if island.get_media() {
         all.push(Activity::Music);
@@ -185,6 +192,10 @@ fn describe(activity: &Activity) -> (String, String, f32) {
             };
             let value = crate::meeting::clock_time(time.as_secs());
             (label.into(), value, 1.0)
+        }
+        Activity::Call { app, time } => {
+            let value = crate::meeting::clock_time(time.as_secs());
+            (format!("{app} · görüşme"), value, 1.0)
         }
     }
 }
