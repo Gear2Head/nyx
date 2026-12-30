@@ -733,6 +733,14 @@ enum Mode {
     },
 }
 
+/// The pieces of a dictation that goes on over pauses.
+#[derive(Default)]
+struct Pieces {
+    texts: Vec<String>,
+    /// How many samples they were.
+    fed: usize,
+}
+
 struct Engine {
     events: Sender<Event>,
     asr: Result<Asr, VoiceError>,
@@ -758,6 +766,8 @@ struct Engine {
     mode: Mode,
     /// The press of the last [`Input::Dictate`].
     turn: u32,
+    /// What a hands-free dictation said before its last pause; `None` for any other command.
+    pieces: Option<Pieces>,
     /// When the last frame came.
     framed: Option<Instant>,
     /// [`VoiceError::MicSilent`] was told; the next frame takes it back.
@@ -842,9 +852,9 @@ fn hear(engine: &mut Engine, inputs: &Receiver<Input>) {
             Input::Frame(frame) => engine.frame(&frame),
             Input::HotkeyDown => engine.begin(Trigger::Hotkey, false),
             Input::HotkeyUp => engine.let_go(Trigger::Hotkey, true),
-            Input::Dictate { turn } => {
+            Input::Dictate { turn, free } => {
                 engine.turn = turn;
-                engine.begin(Trigger::Dictate, false);
+                engine.dictate(free);
             }
             // The late end of an earlier press ends nothing.
             Input::DictateEnd { turn, keep } => {
@@ -896,6 +906,7 @@ impl Engine {
             called_over: None,
             mode: Mode::Wake,
             turn: 0,
+            pieces: None,
             framed: None,
             mic_gone: false,
             pending_phrases: None,
@@ -1050,6 +1061,7 @@ impl Engine {
                 early,
             } => {
                 let (wait, cap) = window(*by, *short, self.listen_wait);
+                let free = *by == Trigger::Dictate && self.pieces.is_some();
                 if *fed < cap {
                     *fed += frame.len();
                     if asr.accept(Which::Command, frame, &self.events) {
@@ -1084,11 +1096,12 @@ impl Engine {
                     }
                     None => (gate_end, !*heard),
                 };
-                if waiting && *by == Trigger::Listen {
+                if waiting && (free || *by == Trigger::Listen) {
                     trim_wait(audio, fed);
                 }
                 match by {
-                    // A dictation that is full still waits for the key: it is written where the
+                    Trigger::Dictate if free && (ended || full) => self.close(false),
+                    // Any other dictation that is full still waits for the key: it is written where the
                     // cursor is once that is up.
                     Trigger::Hotkey if full => self.finish(),
                     Trigger::Wake | Trigger::Listen if ended || full => self.finish(),
@@ -1331,6 +1344,7 @@ impl Engine {
         if by == Trigger::Dictate {
             let _ = self.events.send(Event::Dictating(self.turn));
         }
+        self.pieces = None;
         if let Mode::Command { .. } = self.mode {
             asr.command.finish();
         }
@@ -1360,6 +1374,37 @@ impl Engine {
         self.emit(Event::State(State::Listening));
     }
 
+    /// Hears words to be written; `free`, over pauses until [`Engine::let_go`].
+    fn dictate(&mut self, free: bool) {
+        self.begin(Trigger::Dictate, false);
+        if let (true, Mode::Command { heard, .. }) = (free, &mut self.mode) {
+            *heard = false;
+            self.pieces = Some(Pieces::default());
+        }
+    }
+
+    /// Hears the next piece of a hands-free dictation. What came in while the last one was written
+    /// waits in the ring.
+    /// shortcut: the ring holds 2.5 s, so on a slow CPU the first words after a pause may be lost;
+    /// decode the pieces on a thread of their own if that happens.
+    fn hear_on(&mut self, pieces: Pieces) {
+        self.pieces = Some(pieces);
+        if let Some(transcriber) = &mut self.transcriber {
+            transcriber.begin(&self.events);
+        }
+        self.mode = Mode::Command {
+            by: Trigger::Dictate,
+            short: false,
+            since: Instant::now(),
+            heard: false,
+            fed: 0,
+            parts: Vec::new(),
+            audio: Vec::new(),
+            voiced: false,
+            early: Early::default(),
+        };
+    }
+
     /// The held key of `by` came up; one whose command is over already ends nothing.
     fn let_go(&mut self, key: Trigger, keep: bool) {
         match self.mode {
@@ -1370,6 +1415,11 @@ impl Engine {
     }
 
     fn finish(&mut self) {
+        self.close(true);
+    }
+
+    /// Ends the command; one that is not the `last` piece of a hands-free dictation goes on.
+    fn close(&mut self, last: bool) {
         let Mode::Command {
             by,
             fed,
@@ -1386,7 +1436,9 @@ impl Engine {
             Trigger::Wake => self.tap.add(&audio),
             _ => self.tap.set(&audio),
         }
-        self.emit(Event::State(State::Processing));
+        if last {
+            self.emit(Event::State(State::Processing));
+        }
         let called_over = self.called_over.take();
         let Ok(asr) = &mut self.asr else { return };
         parts.push(asr.command.finish());
@@ -1415,7 +1467,7 @@ impl Engine {
             None => self.transcribe(&audio, voiced),
         };
         let english = (self.transcriber.as_ref()).is_some_and(|t| t.language == Language::English);
-        let (text, also, confidence) = match transcript {
+        let (mut text, also, confidence) = match transcript {
             Some(transcript) => {
                 let also = if english {
                     String::new()
@@ -1431,6 +1483,18 @@ impl Engine {
         // Cancelled while whisper was busy: the words are dropped.
         if self.cancelled.swap(false, Ordering::AcqRel) {
             return self.idle();
+        }
+        let mut fed = fed;
+        if let Some(mut pieces) = self.pieces.take() {
+            pieces.fed += fed;
+            // Vosk makes words of the silence after the last pause.
+            if voiced || self.transcriber.is_none() {
+                pieces.texts.push(text);
+            }
+            if !last {
+                return self.hear_on(pieces);
+            }
+            (text, fed) = (pieces.texts.join(" "), pieces.fed);
         }
         // Said over her voice, the wake word is followed by the rest of what she was saying until
         // she is cut; that is not the command, which is still to come.
@@ -1480,6 +1544,7 @@ impl Engine {
 
     fn idle(&mut self) {
         self.preroll.clear();
+        self.pieces = None;
         // Speech still running after a command must line up with the wake recognizer's clock.
         self.segment.clear();
         if let Ok(asr) = &self.asr {
@@ -1830,6 +1895,39 @@ mod tests {
             hear(&mut engine, &inputs);
             assert_eq!(matches!(engine.mode, Mode::Wake), over, "{turn}");
         }
+    }
+
+    #[test]
+    fn a_hands_free_dictation_goes_on_over_a_pause_and_ends_with_all_its_words() {
+        let (events, received) = mpsc::channel();
+        let config = Config {
+            model_dir: "nowhere/model".into(),
+            library: "nowhere/libvosk.dll".into(),
+            command: None,
+            ..Config::new().expect("config")
+        };
+        let mut engine = Engine::new(&config, events);
+        received.try_iter().for_each(drop);
+        engine.hear_on(Pieces::default());
+        assert!(matches!(
+            engine.mode,
+            Mode::Command {
+                by: Trigger::Dictate,
+                heard: false,
+                ..
+            }
+        ));
+        engine.hear_on(Pieces {
+            texts: vec!["bir".into()],
+            fed: FRAME,
+        });
+        assert!(received.try_iter().next().is_none(), "nobody is told");
+        engine.let_go(Trigger::Dictate, false);
+        assert!(matches!(engine.mode, Mode::Wake), "Esc");
+        assert!(engine.pieces.is_none());
+        // Without models nothing begins, so nothing is kept for a later command either.
+        engine.dictate(true);
+        assert!(engine.pieces.is_none());
     }
 
     #[test]

@@ -115,7 +115,7 @@ struct Here {
     speak_note: bool,
     voice: String,
     talk: bool,
-    keys: [(&'static str, Hotkey); 5],
+    keys: [(String, Hotkey); 5],
     island: bool,
     guarded: bool,
     spotify_set: bool,
@@ -178,17 +178,23 @@ fn here() -> Here {
         voice: speech::chosen(),
         talk: voice::talk_on(),
         keys: [
-            (voice::HOTKEY, key(ready, ears.faults.hotkey)),
             (
-                nyx_clip::HISTORY_HOTKEY,
+                crate::keys::talk().to_string(),
+                key(ready, ears.faults.hotkey),
+            ),
+            (
+                nyx_clip::HISTORY_HOTKEY.into(),
                 clip_key(&clip, nyx_clip::HISTORY_HOTKEY),
             ),
-            (nyx_clip::OCR_HOTKEY, clip_key(&clip, nyx_clip::OCR_HOTKEY)),
             (
-                "Win+Alt+I",
+                nyx_clip::OCR_HOTKEY.into(),
+                clip_key(&clip, nyx_clip::OCR_HOTKEY),
+            ),
+            (
+                "Win+Alt+I".into(),
                 island::toggle_key().map_or(Hotkey::Off, |ours| key(true, !ours)),
             ),
-            ("Win+Alt+Boşluk", key(true, bar::hotkey_taken())),
+            ("Win+Alt+Boşluk".into(), key(true, bar::hotkey_taken())),
         ],
         island: island::enabled(),
         guarded: hold::guarded(),
@@ -571,7 +577,10 @@ fn hotkeys(here: &Here) -> Row {
     use State::*;
     let names = |state: Hotkey| {
         let found = here.keys.iter().filter(|(_, key)| *key == state);
-        found.map(|(name, _)| *name).collect::<Vec<_>>().join(", ")
+        found
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
     };
     let (taken, dead, off) = (
         names(Hotkey::Taken),
@@ -917,7 +926,7 @@ mod tests {
                 "Win+Alt+I",
                 "Win+Alt+Boşluk",
             ]
-            .map(|name| (name, Hotkey::Ours)),
+            .map(|name| (name.to_owned(), Hotkey::Ours)),
             island: true,
             guarded: true,
             spotify_set: true,

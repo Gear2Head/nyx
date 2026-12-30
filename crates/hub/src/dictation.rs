@@ -1,11 +1,11 @@
 //! Dictation: what is said lands in the command bar's field, where it is corrected, and Enter has it
 //! written where the cursor was. [`crate::voice`] hears it, [`crate::bar`] shows it, and here
 //! `nyxfall.exe --dictate` writes it, which already knows how to type and which windows never to
-//! type into. Held, Ctrl+Win does the same without the bar: [`crate::voice`] hears until it is let
-//! go, and the text is pasted where the cursor is. Only the user's own words or keys begin one: it
+//! type into. Held, Ctrl+Win or what [`crate::keys`] has instead does the same without the bar:
+//! [`crate::voice`] hears until it is let go, and the text is pasted where the cursor is. Only the user's own words or keys begin one: it
 //! is no [`crate::command::Action`], so no routine, timer, plan or model can. The text is private:
 //! nothing here or there logs it, and the last one is only kept in memory, for [`KEPT`], so one that
-//! could not be pasted is not lost.
+//! could not be pasted is not lost. Only [`history`], off by default, keeps more.
 
 use std::{
     cell::RefCell,
@@ -21,6 +21,8 @@ use serde::Deserialize;
 use slint::{Timer, TimerMode};
 
 use crate::{island, screen, settings::HubPrefs};
+
+pub mod history;
 
 /// The longest text, in characters; nyxfall takes no longer one.
 pub const MAX_TEXT: usize = 1000;
@@ -83,9 +85,11 @@ thread_local! {
     static WORDS: RefCell<BTreeMap<String, String>> = const { RefCell::new(BTreeMap::new()) };
 }
 
-/// Reads the user's own words kept at `prefs`.
+/// Reads the user's own words kept at `prefs`, and whether there is a [`history`].
 pub fn start_words(prefs: &Path) {
-    WORDS.set(HubPrefs::load(prefs).words);
+    let prefs = HubPrefs::load(prefs);
+    WORDS.set(prefs.words);
+    history::set_on(prefs.dictation_log);
 }
 
 pub fn words() -> BTreeMap<String, String> {

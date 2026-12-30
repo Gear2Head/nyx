@@ -3783,8 +3783,8 @@ msgid "Dikte sözcükleri"
 msgstr "Dictation words"
 
 #: crates/light/ui/pages.slint
-msgid "Ctrl+Win ile dikte ederken yanlış duyulan adları düzeltir. \"Son diktemi yapıştır\" dersen son metin yeniden yazılır; metin yalnız bellekte, 10 dakika durur."
-msgstr "Puts right the names that are misheard while you dictate with Ctrl+Win. Say \"paste my last dictation\" and the last text is written again; it stays in memory only, for 10 minutes."
+msgid "{} ile dikte ederken yanlış duyulan adları düzeltir. \"Son diktemi yapıştır\" dersen son metin yeniden yazılır; metin yalnız bellekte, 10 dakika durur."
+msgstr "Puts right the names that are misheard while you dictate with {}. Say \"paste my last dictation\" and the last text is written again; it stays in memory only, for 10 minutes."
 
 #: crates/light/ui/pages.slint
 msgid "{} sözcüğünü kaldır"
@@ -3833,3 +3833,79 @@ msgstr "Tell me when my sites are down"
 #: crates/light/ui/pages.slint
 msgid "Açıkken https ile başlayan sitelerin beş dakikada bir açılır; biri iki kez üst üste açılmazsa ve sonra düzelince adada yazar. Uyarılar kapalıyken ve sessiz saatlerde bakmaz; ev ağındaki ve özel kapılı (:8080 gibi) adreslere de bakmaz."
 msgstr "While it is on, your sites that start with https are opened every five minutes; the island tells when one fails twice in a row, and when it is back. It does not look while alerts are off or in the quiet hours, nor at addresses in the home network or with a port of their own (like :8080)."
+
+#: crates/light/ui/pages.slint
+msgid "Kısayollar"
+msgstr "Shortcuts"
+
+#: crates/light/ui/pages.slint
+msgid "Konuşmak için basılı tut"
+msgstr "Hold to talk"
+
+#: crates/light/ui/pages.slint
+msgid "Konuşma kısayolu"
+msgstr "Shortcut to talk"
+
+#: crates/light/ui/pages.slint
+msgid "Konuşma kısayolunu kaydet"
+msgstr "Save the shortcut to talk"
+
+#: crates/light/ui/pages.slint
+msgid "Varsayılan"
+msgstr "Default"
+
+#: crates/light/ui/pages.slint
+msgid "Konuşma kısayolunu varsayılana döndür"
+msgstr "Put the shortcut to talk back to the default"
+
+#: crates/light/ui/pages.slint
+msgid "Dikte için basılı tut"
+msgstr "Hold to dictate"
+
+#: crates/light/ui/pages.slint
+msgid "Dikte tuşları"
+msgstr "Dictation keys"
+
+#: crates/light/ui/pages.slint
+msgid "Dikte tuşlarına art arda iki kez basarsan basılı tutman gerekmez: bir dakikaya kadar dinler, bir daha basınca yazar, Esc ile vazgeçer. Windows'un ya da Nyx'in kullandığı kısayollar kabul edilmez."
+msgstr "Press the dictation keys twice in a row and you need not hold them: she listens for up to a minute, writes when you press them again and drops it on Esc. Shortcuts that Windows or Nyx uses are refused."
+
+#: crates/light/ui/pages.slint
+msgid "Dikte geçmişi"
+msgstr "Dictation history"
+
+#: crates/light/ui/pages.slint
+msgid "Dikte ettiğin son 300 yazıyı yalnız bu bilgisayarda, Windows hesabına kilitli olarak saklar. Şifreye, anahtara ya da koda benzeyen yazılar hiç saklanmaz. Kapatınca eskiler silinene kadar durur."
+msgstr "Keeps the last 300 texts you dictated, on this computer only and locked to your Windows account. Texts that look like a password, a key or a code are never kept. Turned off, the old ones stay until you delete them."
+
+#: crates/light/ui/pages.slint
+msgid "Dikte geçmişinde ara"
+msgstr "Search the dictation history"
+
+#: crates/light/ui/pages.slint
+msgid "Dikte geçmişini sil"
+msgstr "Delete the dictation history"
+
+#: crates/light/ui/pages.slint
+msgid "Dikte geçmişini silmeyi onayla"
+msgstr "Confirm deleting the dictation history"
+
+#: crates/light/ui/pages.slint
+msgid "Dikte geçmişini silme"
+msgstr "Do not delete the dictation history"
+
+#: crates/light/ui/pages.slint
+msgid "Bunu içeren bir dikte yok."
+msgstr "No dictation holds that."
+
+#: crates/light/ui/pages.slint
+msgid "Henüz dikte yok."
+msgstr "No dictation yet."
+
+#: crates/light/ui/pages.slint
+msgid "Geçmiş kapalı ve boş."
+msgstr "The history is off and empty."
+
+#: crates/light/ui/pages.slint
+msgid "Bu dikteyi kopyala"
+msgstr "Copy this dictation"

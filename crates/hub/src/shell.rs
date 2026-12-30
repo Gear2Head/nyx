@@ -12,10 +12,13 @@ use nyx_light::{
         SiteRow, ToolRow, VoiceRow, Welcome,
     },
 };
+use nyx_voice::Chord;
 use slint::{CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, Timer, VecModel};
 
 use crate::{
-    breaks, check, cloud, commands_log, dictation, home, island, language, ledger, mcp,
+    breaks, check, cloud, commands_log,
+    dictation::{self, history},
+    home, island, keys, language, ledger, mcp,
     settings::{self, Look, Skin, Source},
     site, speech, spotify,
     tray::{Checks, Command},
@@ -416,6 +419,48 @@ fn bind(window: &AppWindow) {
             show_words(&window.global::<Hub>(), &note);
         }
     });
+    show_keys(&hub, "");
+    let weak = window.as_weak();
+    hub.on_set_talk_key(move |text| {
+        let set = keys::set_talk(&text);
+        if let Some(window) = weak.upgrade() {
+            show_keys(
+                &window.global::<Hub>(),
+                set.as_ref().err().map_or("", |why| why),
+            );
+        }
+        set.is_ok()
+    });
+    let weak = window.as_weak();
+    hub.on_set_dictation_key(move |index| {
+        let note = keys::set_dictate(index).err().unwrap_or_default();
+        if let Some(window) = weak.upgrade() {
+            show_keys(&window.global::<Hub>(), &note);
+        }
+    });
+    hub.set_dictation_log(history::on());
+    let weak = window.as_weak();
+    hub.on_set_dictation_log(move |on| {
+        let kept = island::write(|prefs| prefs.dictation_log = on);
+        if kept.is_ok() {
+            history::set_on(on);
+        }
+        if let Some(window) = weak.upgrade() {
+            let hub = window.global::<Hub>();
+            hub.set_dictation_log(history::on());
+            let note = kept.err().map(|e| format!("Seçim kaydedilemedi: {e}"));
+            hub.set_dictations_note(note.unwrap_or_default().into());
+        }
+    });
+    hub.on_clear_dictations(history::clear);
+    hub.on_find_dictation(show_dictations);
+    let weak = window.as_weak();
+    hub.on_copy_dictation(move |text| {
+        let note = nyx_clip::write_text(&text).err().unwrap_or_default();
+        if let Some(window) = weak.upgrade() {
+            window.global::<Hub>().set_dictations_note(note.into());
+        }
+    });
     // The talk look counts the tools before the Assistant page was ever opened.
     show_tools(&hub);
     let weak = window.as_weak();
@@ -591,6 +636,38 @@ pub fn command_log_read(read: Result<Vec<commands_log::Entry>, String>) {
         }
         Err(e) => hub.set_log_note(format!("Komut kaydı okunamadı: {e}").into()),
     }
+}
+
+/// The history of dictation was read or changed; the Asistan page shows it, any other keeps nothing.
+pub fn dictations_read(read: Result<Vec<history::Entry>, String>) {
+    let Some(window) = window() else { return };
+    let hub = window.global::<Hub>();
+    if hub.get_page() != ASSISTANT_PAGE {
+        return;
+    }
+    let note = match read {
+        Ok(entries) => {
+            history::read(entries);
+            String::new()
+        }
+        Err(e) => format!("Dikte geçmişi okunamadı: {e}. Hepsini sil ile baştan başlayabilir."),
+    };
+    hub.set_dictations_note(note.into());
+    show_dictations(hub.get_dictation_query());
+}
+
+fn show_dictations(query: slint::SharedString) {
+    let Some(window) = window() else { return };
+    let now = commands_log::now();
+    let rows: Vec<SiteRow> = history::find(&query)
+        .into_iter()
+        .map(|entry| SiteRow {
+            name: entry.text.into(),
+            url: commands_log::age(now, entry.time).into(),
+        })
+        .collect();
+    let hub = window.global::<Hub>();
+    hub.set_dictations(ModelRc::new(VecModel::from(rows)));
 }
 
 /// The light at a glance, or that Lantern holds it.
@@ -799,7 +876,7 @@ fn show_voice(hub: &Hub) {
     hub.set_calendar(calendar.into());
     hub.set_calendar_note(calendar_note.into());
     hub.set_voice(voice::enabled());
-    hub.set_voice_hotkey(voice::HOTKEY.into());
+    hub.set_voice_hotkey(crate::keys::talk().to_string().into());
     hub.set_voice_status(voice::status().into());
     hub.set_voice_note(voice::save_error().into());
     hub.set_voice_downloading(voice::downloading());
@@ -881,6 +958,16 @@ fn show_tools(hub: &Hub) {
     }
     hub.set_tools_file(mcp::file().into());
     hub.set_tools_note(error.into());
+}
+
+fn show_keys(hub: &Hub, note: &str) {
+    let chord = keys::dictate();
+    let names = Chord::ALL.map(|chord| slint::SharedString::from(chord.to_string()));
+    hub.set_voice_hotkey(keys::talk().to_string().into());
+    hub.set_dictation_keys(ModelRc::new(VecModel::from(names.to_vec())));
+    hub.set_dictation_key(chord as i32);
+    hub.set_dictation_hotkey(chord.to_string().into());
+    hub.set_keys_note(note.into());
 }
 
 fn show_words(hub: &Hub, note: &str) {
@@ -1015,6 +1102,11 @@ fn show_page(window: &AppWindow) {
         show_light(&hub);
         show_media(&hub);
     }
+    if page != ASSISTANT_PAGE {
+        // The dictated texts are in memory only while they can be seen.
+        history::put_away();
+        hub.set_dictations(ModelRc::default());
+    }
     match page {
         HUB_PAGE => {
             show_light(&hub);
@@ -1024,6 +1116,7 @@ fn show_page(window: &AppWindow) {
             // The page was made anew, and an open correction with it is gone.
             hub.set_log_edit("".into());
             commands_log::load();
+            history::load();
             voice::habit::look();
             show_tools(&hub);
         }

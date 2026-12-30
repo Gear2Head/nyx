@@ -68,6 +68,34 @@ impl Hotkey {
         }
         Ok(self)
     }
+
+    /// Whether Ctrl, Shift, Alt and Win are held for it.
+    pub fn held(self) -> (bool, bool, bool, bool) {
+        let has = |key: HOT_KEY_MODIFIERS| self.modifiers & key.0 != 0;
+        (has(MOD_CONTROL), has(MOD_SHIFT), has(MOD_ALT), has(MOD_WIN))
+    }
+
+    /// The key pressed with them.
+    pub fn main(self) -> String {
+        match self.key {
+            0x20 => "Boşluk".to_owned(),
+            key @ 0x70..=0x87 => format!("F{}", key - 0x6F),
+            key => char::from(key as u8).to_string(),
+        }
+    }
+}
+
+/// As the user writes it: "Win+Alt+N".
+impl fmt::Display for Hotkey {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let (ctrl, shift, alt, win) = self.held();
+        for (held, name) in [(ctrl, "Ctrl"), (win, "Win"), (shift, "Shift"), (alt, "Alt")] {
+            if held {
+                write!(f, "{name}+")?;
+            }
+        }
+        f.write_str(&self.main())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,7 +168,7 @@ impl FromStr for Hotkey {
 fn virtual_key(name: &str) -> Option<u16> {
     match name.as_bytes() {
         [c @ (b'a'..=b'z' | b'0'..=b'9')] => Some(u16::from(c.to_ascii_uppercase())),
-        _ if name == "space" => Some(0x20),
+        _ if name == "space" || name == "boşluk" => Some(0x20),
         [b'f', digits @ ..] => match std::str::from_utf8(digits).ok()?.parse::<u16>().ok()? {
             n @ 1..=24 => Some(0x6F + n),
             _ => None,
@@ -319,6 +347,14 @@ mod tests {
         );
         assert_eq!("F24".parse::<Hotkey>().map(|hotkey| hotkey.key), Ok(0x87));
         assert_eq!("f13".parse::<Hotkey>().map(|hotkey| hotkey.key), Ok(0x7C));
+        for text in [
+            "Win+Alt+N",
+            "Ctrl+Shift+Boşluk",
+            "F13",
+            "Ctrl+Win+Shift+Alt+7",
+        ] {
+            assert_eq!(text.parse::<Hotkey>().unwrap().to_string(), text);
+        }
     }
 
     #[test]

@@ -68,6 +68,23 @@ export global Hub {
     in property <string> language-note;
     in property <bool> voice;
     in property <string> voice-hotkey;
+    // The keys held to dictate: those to choose from, the place of the chosen ones and their name.
+    in property <[string]> dictation-keys;
+    in property <int> dictation-key;
+    in property <string> dictation-hotkey: "Ctrl+Win";
+    in property <string> keys-note;
+    // Answers whether the shortcut was taken; an empty one is the usual again.
+    callback set-talk-key(string) -> bool;
+    callback set-dictation-key(int);
+    // The opt-in history of dictation: a text and when it was said, the newest first.
+    in property <bool> dictation-log;
+    in property <[SiteRow]> dictations;
+    in property <string> dictations-note;
+    in-out property <string> dictation-query;
+    callback set-dictation-log(bool);
+    callback clear-dictations();
+    callback find-dictation(string);
+    callback copy-dictation(string);
     in property <string> voice-status;
     in property <string> voice-note;
     in property <bool> voice-downloading;
