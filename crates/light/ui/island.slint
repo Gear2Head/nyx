@@ -56,6 +56,7 @@ global Glyphs {
     out property <string> tray: "M3 11h4l1.5 2.5h3L13 11h4M3 11l2.5-6h9l2.5 6v5H3z";
     out property <string> battery: "M3 6.5h12v7H3zM17 8.5v3M5 8.5v3M8 8.5v3";
     out property <string> agents: "M4 6l4 4-4 4M10 14h6";
+    out property <string> lamp: "M6 10.5C9.5 11.4 13.5 10.6 17.5 8.8C16.7 12.8 14.4 15 11 15C8 15 6 13.4 6 10.5ZM6 10.8A2 2 0 1 0 7.1 13.6M8.5 17.2h5M15 2.6C16.6 4.7 16.6 6.6 15 6.6C13.4 6.6 13.4 4.7 15 2.6Z";
 }
 
 // The island at the top of the screen: a notch, the music notch, the music bar, the peek pill, the
@@ -281,6 +282,7 @@ export global Island {
     in property <float> gaze-x;
     in property <float> gaze-y;
     callback settings();
+    callback open-lychnos();
     callback toggle-details();
     callback toggle-mixer();
     // Row, percent.
@@ -1344,53 +1346,64 @@ component Panel {
     Button {
         x: 664px;
         y: 82px;
-        width: 22px;
+        width: 19px;
         height: 22px;
-        corner: 11px;
+        corner: 9.5px;
         icon: 13px;
         label: Island.details && !Island.mixer && !Island.models-shown && !Island.media-band && !Island.share-band && !Island.agents-shown ? @tr("Ayrıntıyı gizle") : @tr("Sistem ayrıntıları");
         glyph: Island.details && !Island.mixer && !Island.models-shown && !Island.media-band && !Island.share-band && !Island.agents-shown ? Glyphs.up : Glyphs.down;
         clicked => { Island.toggle-details(); }
     }
     Button {
-        x: 689px;
+        x: 685px;
         y: 82px;
-        width: 22px;
+        width: 19px;
         height: 22px;
-        corner: 11px;
+        corner: 9.5px;
         icon: 13px;
         glyph: Glyphs.chip;
         label: Island.models-shown ? @tr("Model listesini gizle") : @tr("Bellekteki modeller");
         clicked => { Island.toggle-models(); }
     }
     Button {
-        x: 714px;
+        x: 706px;
         y: 82px;
-        width: 22px;
+        width: 19px;
         height: 22px;
-        corner: 11px;
+        corner: 9.5px;
         icon: 13px;
         glyph: Glyphs.mixer;
         label: Island.mixer ? @tr("Uygulama seslerini gizle") : @tr("Uygulama sesleri");
         clicked => { Island.toggle-mixer(); }
     }
     Button {
-        x: 739px;
+        x: 727px;
         y: 82px;
-        width: 22px;
+        width: 19px;
         height: 22px;
-        corner: 11px;
+        corner: 9.5px;
         icon: 13px;
         glyph: Glyphs.agents;
         label: Island.agents-shown ? @tr("Ajanları gizle") : @tr("Kota ve ajan oturumları");
         clicked => { Island.toggle-agents(); }
     }
     Button {
-        x: 764px;
+        x: 748px;
         y: 82px;
-        width: 22px;
+        width: 19px;
         height: 22px;
-        corner: 11px;
+        corner: 9.5px;
+        icon: 13px;
+        glyph: Glyphs.lamp;
+        label: @tr("Lychnos'u aç");
+        clicked => { Island.open-lychnos(); }
+    }
+    Button {
+        x: 769px;
+        y: 82px;
+        width: 19px;
+        height: 22px;
+        corner: 9.5px;
         icon: 13px;
         glyph: Glyphs.gear;
         label: @tr("Ayarlar");

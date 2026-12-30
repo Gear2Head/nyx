@@ -116,10 +116,13 @@ impl Sidecar {
             if let Ok(Some(status)) = self.child.try_wait() {
                 return Err(format!("ses sunucusu kapandı: {status}"));
             }
-            // audio.cpp names its backend; whisper-server, which may have grabbed the port, does not.
-            if get(self.port, "/health").is_ok_and(|body| {
-                body.contains(r#""status":"ok""#) && body.contains(r#""backend""#)
-            }) {
+            // The port was free when picked but not held; a program that took it meanwhile would
+            // read every sentence. audio.cpp is one process, so the child itself listens.
+            if nyx_voice::llm::listens(self.port, self.child.id())
+                && get(self.port, "/health").is_ok_and(|body| {
+                    body.contains(r#""status":"ok""#) && body.contains(r#""backend""#)
+                })
+            {
                 self.ready = true;
                 break;
             }
@@ -442,6 +445,33 @@ mod tests {
             "f".repeat(1000).into_bytes(),
         ]));
         assert!(result.unwrap_err().contains("uzun"));
+    }
+
+    #[test]
+    fn a_server_whose_port_another_program_holds_is_never_ready() {
+        let body = r#"{"status":"ok","backend":"cpu"}"#;
+        let port = fake(vec![format!("HTTP/1.1 200 OK\r\n\r\n{body}").into_bytes()]);
+        let mut command = Command::new("cmd.exe");
+        command.args(["/c", "ping -n 30 127.0.0.1 >nul"]);
+        let (child, job) = job::spawn(&mut command, CREATE_NO_WINDOW, 1 << 30).expect("spawn");
+        let mut sidecar = Sidecar {
+            key: Key {
+                model: Model::Pocket,
+                gpu: false,
+            },
+            child,
+            _job: job,
+            port,
+            started: Instant::now(),
+            ready: false,
+            last_used: Instant::now(),
+        };
+        let polls = std::cell::Cell::new(0);
+        let waited = sidecar.wait_ready(&|| {
+            polls.set(polls.get() + 1);
+            polls.get() > 3
+        });
+        assert_eq!(waited, Ok(false));
     }
 
     #[test]

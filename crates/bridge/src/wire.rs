@@ -7,15 +7,15 @@
 
 use std::{
     fs,
-    io::{self, BufRead, BufReader, Read, Write},
-    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    io::{self, BufRead, BufReader, Write},
+    net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
     path::Path,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
@@ -26,6 +26,7 @@ const PORT_FILE: &str = "agent-port";
 /// The largest line either side reads.
 const MAX_LINE: u64 = 1 << 20;
 const MAX_HELLO: u64 = 256;
+const MAX_NONCE: usize = 128;
 const QUICK: Duration = Duration::from_secs(2);
 const MAX_CALLERS: usize = 16;
 
@@ -68,22 +69,50 @@ fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
 }
 
-fn read(reader: &mut impl BufRead, limit: u64) -> io::Result<Value> {
-    let mut line = String::new();
-    reader.take(limit).read_line(&mut line)?;
-    if !line.ends_with('\n') {
-        return Err(io::ErrorKind::InvalidData.into());
+/// One line of at most `limit` bytes that is whole within `wait`, however slowly it trickles in.
+fn read(reader: &mut BufReader<TcpStream>, limit: u64, wait: Duration) -> io::Result<Value> {
+    let started = Instant::now();
+    let mut line = Vec::new();
+    while line.last() != Some(&b'\n') {
+        let left = wait.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        reader.get_ref().set_read_timeout(Some(left))?;
+        let bytes = match reader.fill_buf() {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        let take = bytes
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(bytes.len(), |at| at + 1);
+        if take == 0 || (line.len() + take) as u64 > limit {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        line.extend_from_slice(&bytes[..take]);
+        reader.consume(take);
     }
-    serde_json::from_str(&line).map_err(|_| io::ErrorKind::InvalidData.into())
+    serde_json::from_slice(&line).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
-fn write(stream: &mut TcpStream, value: &Value) -> io::Result<()> {
+fn write(stream: &mut impl Write, value: &Value) -> io::Result<()> {
     stream.write_all(format!("{value}\n").as_bytes())
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> io::Result<&'a str> {
     value[key]
         .as_str()
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
+/// The other side's nonce. It goes into a proof line by line, so only short hex passes.
+fn nonce(hello: &Value) -> io::Result<&str> {
+    let nonce = text(hello, "nonce")?;
+    let hex = !nonce.is_empty() && nonce.bytes().all(|b| b.is_ascii_hexdigit());
+    (hex && nonce.len() <= MAX_NONCE)
+        .then_some(nonce)
         .ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
@@ -142,7 +171,9 @@ pub fn serve(
                 let (token, handle, done) = (token.clone(), handle.clone(), callers.clone());
                 let spawned = thread::Builder::new().spawn(move || {
                     // A caller that fails any step is dropped without a word.
-                    let _ = answer(stream, port, &token, &*handle);
+                    let _ = answer(&stream, port, &token, &*handle);
+                    // A program started meanwhile may have inherited the socket, which would stay open.
+                    let _ = stream.shutdown(Shutdown::Both);
                     done.fetch_sub(1, Ordering::SeqCst);
                 });
                 if spawned.is_err() {
@@ -159,19 +190,18 @@ pub fn stop(dir: &Path) {
 }
 
 fn answer(
-    mut stream: TcpStream,
+    mut stream: &TcpStream,
     port: u16,
     token: &str,
     handle: &(impl Fn(Value, &Caller) -> Option<Value> + ?Sized),
 ) -> io::Result<()> {
-    stream.set_read_timeout(Some(QUICK))?;
     stream.set_write_timeout(Some(QUICK))?;
     let mut reader = BufReader::new(stream.try_clone()?);
-    let hello = read(&mut reader, MAX_HELLO)?;
-    let (theirs, ours, port) = (text(&hello, "nonce")?, random()?, port.to_string());
+    let hello = read(&mut reader, MAX_HELLO, QUICK)?;
+    let (theirs, ours, port) = (nonce(&hello)?, random()?, port.to_string());
     let mine = proof(token, "nyx-server", &[&port, theirs, &ours]);
     write(&mut stream, &json!({"nonce": ours, "proof": mine}))?;
-    let request = read(&mut reader, MAX_LINE)?;
+    let request = read(&mut reader, MAX_LINE, QUICK)?;
     let body = text(&request, "body")?;
     let expected = proof(token, "nyx-client", &[&port, &ours, theirs, body]);
     if !same(text(&request, "proof")?, &expected) {
@@ -204,7 +234,6 @@ fn known(dir: &Path) -> Option<(u16, String)> {
 
 /// A request handed to a server that proved itself.
 struct Sent {
-    stream: TcpStream,
     reader: BufReader<TcpStream>,
     port: String,
     ours: String,
@@ -215,13 +244,12 @@ impl Sent {
     fn new(port: u16, token: &str, body: &str) -> io::Result<Self> {
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(500))?;
-        stream.set_read_timeout(Some(QUICK))?;
         stream.set_write_timeout(Some(QUICK))?;
         let mut reader = BufReader::new(stream.try_clone()?);
         let (ours, port) = (random()?, port.to_string());
         write(&mut stream, &json!({"nonce": ours}))?;
-        let hello = read(&mut reader, MAX_HELLO)?;
-        let theirs = text(&hello, "nonce")?.to_owned();
+        let hello = read(&mut reader, MAX_HELLO, QUICK)?;
+        let theirs = nonce(&hello)?.to_owned();
         if !same(
             text(&hello, "proof")?,
             &proof(token, "nyx-server", &[&port, &ours, &theirs]),
@@ -231,7 +259,6 @@ impl Sent {
         let mine = proof(token, "nyx-client", &[&port, &theirs, &ours, body]);
         write(&mut stream, &json!({"proof": mine, "body": body}))?;
         Ok(Self {
-            stream,
             reader,
             port,
             ours,
@@ -242,8 +269,7 @@ impl Sent {
 
 fn exchange(port: u16, token: &str, body: &str, wait: Duration) -> io::Result<Option<Value>> {
     let mut sent = Sent::new(port, token, body)?;
-    sent.stream.set_read_timeout(Some(wait))?;
-    let answer = read(&mut sent.reader, MAX_LINE)?;
+    let answer = read(&mut sent.reader, MAX_LINE, wait)?;
     let reply = text(&answer, "reply")?;
     let expected = proof(
         token,
@@ -311,12 +337,37 @@ mod tests {
         let squatter = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
-            read(&mut reader, MAX_HELLO).unwrap();
-            write(&mut stream, &json!({"nonce": "x", "proof": "y"})).unwrap();
-            read(&mut reader, MAX_LINE).is_ok()
+            read(&mut reader, MAX_HELLO, WAIT).unwrap();
+            write(&mut stream, &json!({"nonce": "a0", "proof": "y"})).unwrap();
+            read(&mut reader, MAX_LINE, WAIT).is_ok()
         });
         assert_eq!(call(&dir, &json!("secret"), WAIT), None);
         assert!(!squatter.join().unwrap(), "the request was never sent");
+    }
+
+    #[test]
+    fn a_nonce_that_is_no_short_hex_gets_no_answer() {
+        let dir = dir("nonce");
+        let port = serve(&dir, |_, _| None).unwrap();
+        for bad in ["a\nb".to_owned(), "zz".into(), "a".repeat(MAX_NONCE + 1)] {
+            let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            write(&mut stream, &json!({"nonce": bad})).unwrap();
+            assert!(read(&mut reader, MAX_LINE, WAIT).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_caller_that_trickles_is_dropped_after_the_whole_wait() {
+        let dir = dir("slow");
+        let port = serve(&dir, |_, _| None).unwrap();
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let started = Instant::now();
+        // Each byte is well within one receive's wait.
+        while stream.write_all(b" ").is_ok() && started.elapsed() < WAIT {
+            thread::sleep(QUICK / 8);
+        }
+        assert!(started.elapsed() < WAIT, "still heard after {WAIT:?}");
     }
 
     #[test]

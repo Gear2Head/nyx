@@ -88,7 +88,14 @@ impl Events {
     }
 
     /// The connection ended: well, if the model had said that it was finished.
-    pub fn closed(&self) -> Result<End, String> {
+    /// A last line without its line end still counts.
+    pub fn closed(&mut self, on_text: &mut dyn FnMut(&str) -> bool) -> Result<End, String> {
+        let line = std::mem::take(&mut self.line);
+        match self.event(&line, on_text) {
+            Ok(Some(end)) => return Ok(end),
+            Err(why) if self.finished.is_none() => return Err(why),
+            _ => {}
+        }
         self.finished
             .ok_or_else(|| "Bağlantı yanıt bitmeden koptu.".into())
     }
@@ -143,10 +150,28 @@ mod tests {
         let mut events = Events::default();
         let half = "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n";
         assert_eq!(events.push(half.as_bytes(), &mut |_| true), Ok(None));
-        assert!(events.closed().is_err());
+        assert!(events.closed(&mut |_| true).is_err());
         let end = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n";
         assert_eq!(events.push(end.as_bytes(), &mut |_| true), Ok(None));
-        assert_eq!(events.closed(), Ok(End::Done), "some leave [DONE] out");
+        assert_eq!(
+            events.closed(&mut |_| true),
+            Ok(End::Done),
+            "some leave [DONE] out"
+        );
+    }
+
+    #[test]
+    fn a_last_line_without_its_end_is_not_lost() {
+        let mut events = Events::default();
+        let last =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"son\"},\"finish_reason\":\"stop\"}]}";
+        assert_eq!(events.push(last.as_bytes(), &mut |_| true), Ok(None));
+        let mut text = String::new();
+        let end = events.closed(&mut |part| {
+            text.push_str(part);
+            true
+        });
+        assert_eq!((text.as_str(), end), ("son", Ok(End::Done)));
     }
 
     #[test]

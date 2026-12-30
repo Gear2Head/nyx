@@ -200,6 +200,14 @@ pub fn run(
     host: &mut dyn Host,
     mut course: Course,
 ) -> End {
+    // Nothing may be done that the user cannot stop.
+    if !overlay.watched() {
+        return if overlay.stopped() {
+            stopped()
+        } else {
+            End::Stopped("Esc dinlenemiyor".into())
+        };
+    }
     let started = Instant::now();
     let mut paused = Duration::ZERO;
     course.asked = Duration::ZERO;
@@ -315,6 +323,7 @@ pub fn run(
             item,
             seen,
             screen: frame.screen,
+            by_model: true,
         };
         let Effect { before, after } = match act(&decided, overlay, uia, host, &mut course) {
             Ok(Some(effect)) => effect,
@@ -399,6 +408,7 @@ pub fn instant(
             item: item.as_ref(),
             seen,
             screen: screen::primary_size(),
+            by_model: false,
         };
         match act(&decided, overlay, uia, host, course) {
             Ok(Some(effect)) => return Some(End::Done(Some(did(&effect).into()))),
@@ -462,6 +472,8 @@ struct Decided<'a> {
     seen: Signature,
     /// The size of that screen.
     screen: (u32, u32),
+    /// Chosen by the model, which sees only the primary monitor.
+    by_model: bool,
 }
 
 /// The screen right before a step and after it; `None` when the user took over or it cannot be
@@ -492,10 +504,19 @@ fn act(
     if !aim(&mut step, decided.item, uia, course) {
         return Ok(None);
     }
+    // The model's keys must not go to a window it has not seen.
+    let in_sight = |step: &Step, window: guard::Win| {
+        let keys = matches!(step, Step::Type(_) | Step::Key(_));
+        if decided.by_model && keys && !guard::on_primary(window) {
+            return Err("öndeki pencere ana ekranda değil".to_owned());
+        }
+        Ok(())
+    };
     let window = place(&step)
         .ok_or_else(|| "eylemin gideceği pencere yok".to_owned())
         // Never a console (typed text there is a command) nor the starter's own windows.
-        .and_then(|window| guard::allowed(window, host.owner()).map(|()| window));
+        .and_then(|window| guard::allowed(window, host.owner()).map(|()| window))
+        .and_then(|window| in_sight(&step, window).map(|()| window));
     // The user took over: the step is dropped, whatever window is there now.
     if overlay.paused() {
         return Ok(None);
@@ -558,6 +579,7 @@ fn act(
             Step::Click { x, y } | Step::Scroll { x, y, .. } => uia.no_password_at(*x, *y),
             _ => uia.no_password_focused(),
         }?;
+        in_sight(&step, window)?;
         // Still the same, live window that was approved or decided.
         if place(&step) == Some(window) && guard::is_live(window) {
             Ok(())

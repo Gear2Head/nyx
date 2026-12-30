@@ -16,27 +16,24 @@ export global Kubra {
     // The newest audit entries, one per line.
     in property <string> log;
     callback set-on(bool);
-    // The typed code; Rust hashes it and keeps only the hash.
-    callback set-code(string);
+    // The current code, empty when there is none, and the new one; Rust keeps only its hash.
+    callback set-code(string, string);
     callback set-root(string);
     callback find-root();
-    callback clear-log();
+    // The current code.
+    callback clear-log(string);
 }
 
-// The code is typed once and never shown again: the field is masked and cleared after saving.
+// A code is typed and never shown again: the field is masked, and cleared once it is used.
 component Secret {
-    callback accepted(string);
+    in property <string> label;
+    in-out property <string> text <=> input.text;
+    callback accepted();
     height: Theme.control;
     min-width: 240px;
     horizontal-stretch: 0;
     accessible-role: text-input;
-    accessible-label: @tr("Güvenlik kodu");
-    public function take() {
-        if (input.text != "") {
-            root.accepted(input.text);
-            input.text = "";
-        }
-    }
+    accessible-label: root.label;
     Rectangle {
         border-radius: Theme.radius;
         border-width: input.has-focus ? 2px : 1px;
@@ -47,7 +44,7 @@ component Secret {
             x: 10px;
             width: parent.width - 20px;
             height: 100%;
-            text: @tr("Yeni kod");
+            text: root.label;
             color: Theme.quiet;
             visible: input.text == "";
         }
@@ -62,12 +59,29 @@ component Secret {
             single-line: true;
             input-type: password;
             enabled: !Kubra.busy;
-            accepted => { root.take(); }
+            accepted => { root.accepted(); }
         }
     }
 }
 
 export component KubraPage inherits Page {
+    // The current code, typed for a new one and for the log.
+    property <string> current;
+    property <string> log-code;
+    pure function ready(current: string) -> bool { return !Kubra.has-code || current != ""; }
+    function save-code() {
+        if (code.text != "" && root.ready(root.current)) {
+            Kubra.set-code(root.current, code.text);
+            root.current = "";
+            code.text = "";
+        }
+    }
+    function clear-log() {
+        if (root.ready(root.log-code)) {
+            Kubra.clear-log(root.log-code);
+            root.log-code = "";
+        }
+    }
     x: 0;
     y: 0;
     width: 100%;
@@ -83,15 +97,17 @@ export component KubraPage inherits Page {
     Body { text: Kubra.status; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     HorizontalLayout {
         spacing: 12px;
-        code := Secret { accepted(text) => { Kubra.set-code(text); } }
+        if Kubra.has-code: Secret { label: @tr("Mevcut kod"); text <=> root.current; accepted => { root.save-code(); } }
+        code := Secret { label: @tr("Yeni kod"); accepted => { root.save-code(); } }
         Btn {
             text: Kubra.busy ? @tr("Kaydediliyor…") : @tr("Kodu kaydet");
             label: @tr("Güvenlik kodunu kaydet");
-            enabled: !Kubra.busy;
-            clicked => { code.take(); }
+            enabled: !Kubra.busy && root.ready(root.current);
+            clicked => { root.save-code(); }
         }
         Rectangle { horizontal-stretch: 1; }
     }
+    if Kubra.has-code: Note { text: @tr("Kodu değiştirmek ve günlüğü temizlemek mevcut kodu ister; buradaki yanlış kodlar da sayılır."); }
     Note { text: @tr("En az 4 harf ya da rakam. Rakamları tek tek söyleyebilirsin: \"dört yedi iki bir\" ile \"4721\" aynıdır. Kod saklanmaz; yalnız tuzlu özeti tutulur. Üç yanlış kod Kübra'yı 5 dakika kilitler."); }
     HorizontalLayout {
         padding-top: 12px;
@@ -135,7 +151,9 @@ export component KubraPage inherits Page {
         accessible-label: self.text;
     }
     HorizontalLayout {
-        Btn { text: @tr("Günlüğü temizle"); label: @tr("Kübra denetim günlüğünü temizle"); clicked => { Kubra.clear-log(); } }
+        spacing: 12px;
+        if Kubra.has-code: Secret { label: @tr("Mevcut kod"); text <=> root.log-code; accepted => { root.clear-log(); } }
+        Btn { text: @tr("Günlüğü temizle"); label: @tr("Kübra denetim günlüğünü temizle"); enabled: root.ready(root.log-code); clicked => { root.clear-log(); } }
         Rectangle { horizontal-stretch: 1; }
     }
 }

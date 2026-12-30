@@ -855,7 +855,9 @@ impl<T: Transport> Core<T> {
                     BleError::Radio(_) => {}
                     BleError::Unreachable if unknown || !hunted => self.hunt(address, now),
                     BleError::Unreachable => {}
-                    BleError::Other(_) if unknown => self.hunt(address, now),
+                    // Windows knew the device, so a new scan would see and dial it at once, over
+                    // and over without the backoff.
+                    BleError::Other(_) if unknown && !hunted => self.hunt(address, now),
                     BleError::Other(_) => {}
                 }
             }

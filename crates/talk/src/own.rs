@@ -450,11 +450,46 @@ pub fn touchy(text: &str) -> bool {
         "nabız", "nabz", "tahlil", "muayene", "eczane", "migren", "diyabet", "alerji",
     ];
     const WHOLE: &[&str] = &[
-        "para", "parası", "param", "paramı", "parayı", "paraya", "paranın", "parayla", "paralar",
-        "paramız", "öde", "ödedim", "tl", "eft",
+        "para", "parası", "param", "paramı", "parayı", "paraya", "paranın", "parayla", "paramda",
+        "paramdan", "paramla", "parama", "parana", "parasız", "öde", "tl", "tlye", "tlyi", "tlden",
+        "tlnin", "tlsi", "tlsini", "tlyle", "eft", "eftsi", "eftyi", "eftye", "kimlik",
     ];
-    normalize(text).split_whitespace().any(|word| {
-        sensitive(word) || begins(word, MONEY) || begins(word, STARTS) || WHOLE.contains(&word)
+    const INFLECTED: &[&str] = &[
+        "paralar", "paramız", "parasın", "paranız", "ödedi", "ödüyor", "ödeye", "kimliğ", "kartım",
+    ];
+    secret_word(text)
+        || normalize(text).split_whitespace().any(|word| {
+            sensitive(word)
+                || begins(word, MONEY)
+                || begins(word, STARTS)
+                || begins(word, INFLECTED)
+                || WHOLE.contains(&word)
+        })
+}
+
+/// Whether `text` speaks of a password, a PIN or the number of a card, an account or an identity:
+/// what never goes to a cloud, whoever's it is.
+pub fn secret_word(text: &str) -> bool {
+    const PIN: &[&str] = &[
+        // "PIN" in capitals is read the Turkish way.
+        "pın", "pınim", "pin", "pini", "pinim", "pinimi", "pinin", "pinimiz", "pinkodu", "pinkodum",
+        "tckn",
+    ];
+    const NUMBERED: &[&str] = &["kimlik", "kimliğ", "kart", "tc"];
+    let normal = normalize(text);
+    let words: Vec<&str> = normal.split_whitespace().collect();
+    words.iter().any(|word| {
+        begins(word, &["parola", "cvv", "cvc", "iban", "ıban"])
+            // "Şifrelemek" is a thing to know about, "şifrelerim" are the user's.
+            || begins(word, &["şifre", "sifre", "sıfre"])
+                && !begins(word, &["şifrelem", "şifrelen", "sifrelem", "sifrelen"])
+            || PIN.contains(word)
+    }) || words.windows(2).any(|pair| {
+        begins(pair[0], NUMBERED)
+            && !["kartal", "kartvizit", "kartpostal", "kimliksiz"]
+                .iter()
+                .any(|other| pair[0].starts_with(other))
+            && (pair[1] == "no" || pair[1].starts_with("nosu") || pair[1].starts_with("numara"))
     })
 }
 
@@ -817,6 +852,33 @@ mod tests {
     }
 
     #[test]
+    fn only_plain_secrets_never_leave() {
+        for text in [
+            "wifi şifresi ne",
+            "sifrem neydi",
+            "şifrelerimi göster",
+            "PIN'im 1234",
+            "IBAN'ımı oku",
+            "TC kimlik numaram kaç",
+            "kart no yaz",
+        ] {
+            assert!(secret_word(text), "{text}");
+        }
+        for text in [
+            "Dolar kaç lira?",
+            "Borsa nasıl?",
+            "fatura ne zaman gelir",
+            "Pınar kimdir",
+            "kartal numarası kaç",
+            "şifreleme nasıl çalışır",
+            "sifreleme nedir",
+            "kimliksiz kimseler",
+        ] {
+            assert!(!secret_word(text), "{text}");
+        }
+    }
+
+    #[test]
     fn health_and_money_are_touchy_whoever_s_they_are() {
         for text in [
             "Doktora randevu al",
@@ -830,11 +892,27 @@ mod tests {
             "tansiyonumu ölç",
             "PARAYI gönder",
             "IBAN'ımı oku",
+            "paralarım nerede",
+            "ödemem gecikti",
+            "300 TL'ye aldım",
+            "EFT'si geldi mi",
+            "şifremi söyle",
+            "Parolanız değişti",
+            "pin kodunu yaz",
+            "CVV kaç",
+            "kimlik no yaz",
+            "kartımın numarası",
         ] {
             assert!(touchy(text), "{text}");
         }
         for text in [
             "ışığı kapat",
+            "kartal resmi bul",
+            "Pınar'ı ara",
+            "kimliksiz bir yorum",
+            "kartvizit no ekle",
+            "paralel evren nedir",
+            "şifreleme nedir",
             "parçayı değiştir",
             "parlaklığı artır",
             "ödevimi aç",

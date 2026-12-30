@@ -42,6 +42,8 @@ const ODD: &str = "sunucunun yanıtı anlaşılamadı";
 pub struct Ask<'a> {
     pub server: &'a str,
     pub tool: &'a str,
+    /// The [`hash`](Listed::hash) of the definition this call is made for.
+    pub hash: &'a str,
     /// Exactly what is sent, as JSON with hidden characters written out.
     pub arguments: String,
     /// The user marked this very definition as read-only, and nothing private or from elsewhere
@@ -175,6 +177,7 @@ impl Server {
                     status: format!("{} kullanılıyor…", self.entry.id),
                     server: self.entry.id.clone(),
                     tool: listed.name.clone(),
+                    hash: listed.hash.clone(),
                     schema: schema?,
                     read_only: listed.usable == Use::ReadOnly,
                     link: self.link.clone(),
@@ -319,6 +322,7 @@ struct McpTool {
     status: String,
     server: String,
     tool: String,
+    hash: String,
     schema: schema::Object,
     read_only: bool,
     link: Rc<RefCell<Option<Link>>>,
@@ -393,6 +397,7 @@ impl Tool for McpTool {
         let ask = Ask {
             server: &self.server,
             tool: &self.tool,
+            hash: &self.hash,
             arguments: visible(&json!(arguments).to_string()),
             read_only: self.read_only && !self.others,
         };

@@ -11,7 +11,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -24,7 +24,7 @@ use serde_json::Value;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
-use crate::{dictation::plain, voice};
+use crate::{command, dictation::plain, voice};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Query {
@@ -271,6 +271,30 @@ pub fn run(wish: Wish) {
     });
 }
 
+/// The island's button: opens the window of Lychnos, or brings the one that runs to the front.
+pub fn open() {
+    static OPENING: AtomicBool = AtomicBool::new(false);
+    if OPENING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let spawned = thread::Builder::new()
+        .name("nyx-lychnos-open".into())
+        .spawn(|| {
+            let opened = command::open_file(Path::new(command::LYCHNOS));
+            OPENING.store(false, Ordering::SeqCst);
+            if let Err(why) = opened {
+                // Fails only while the app quits.
+                let _ = slint::invoke_from_event_loop(move || {
+                    voice::show(NyxState::Error, &format!("Lychnos açılamadı: {why}"), true);
+                });
+            }
+        });
+    if spawned.is_err() {
+        OPENING.store(false, Ordering::SeqCst);
+        voice::show(NyxState::Error, "Lychnos açılamadı.", true);
+    }
+}
+
 /// A new sentence: no older answer is told and no older sheet stays.
 pub fn cancel() {
     TURN.fetch_add(1, Ordering::SeqCst);
@@ -311,7 +335,14 @@ fn load(file: Option<&Path>) -> Result<Config, String> {
 
 fn installed(config: &Config) -> Result<(), String> {
     if Path::new(&config.path).is_file() {
-        return Ok(());
+        // What a server of the list must be: a plain `.exe` of this computer, no shell.
+        let entry = nyx_mcp::Entry {
+            id: "lychnos".to_owned(),
+            program: config.path.clone(),
+            args: config.args.clone(),
+            ..Default::default()
+        };
+        return entry.check().map_err(|why| format!("lychnos.json: {why}"));
     }
     Err(
         "Lychnos bulunamadı. Kuruluysa lychnos.json içine yolunu yaz: \
@@ -561,6 +592,7 @@ fn same(shown: &Found, now: Option<Found>) -> bool {
 /// code, and what it wrote.
 fn exec(config: &Config, args: &[String]) -> Result<(Option<i32>, String), String> {
     let failed = |why: String| format!("Lychnos çalıştırılamadı: {why}.");
+    installed(config)?;
     let mut command = Command::new(&config.path);
     command
         .args(args)
@@ -894,6 +926,21 @@ mod tests {
                 .unwrap_err()
                 .contains("argüman")
         );
+    }
+
+    #[test]
+    fn a_shell_in_lychnos_s_place_is_never_started() {
+        let windows = std::env::var("SystemRoot").unwrap();
+        let config = Config {
+            path: format!(r"{windows}\System32\cmd.exe"),
+            ..Config::default()
+        };
+        for why in [
+            query(&config, Query::Ports),
+            exec(&config, &[]).map(|_| String::new()),
+        ] {
+            assert!(why.unwrap_err().contains("lychnos.json"));
+        }
     }
 
     #[test]

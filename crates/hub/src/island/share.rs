@@ -4,6 +4,7 @@
 use std::{
     cell::{Cell, RefCell},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -157,6 +158,14 @@ fn status(live: &Live, line: &str) {
     live.window.global::<Island>().set_share_status(line.into());
 }
 
+/// Says that a job of this kind still runs. That is no new line of the band, so the running one
+/// may still tell its result.
+fn refuse(live: &Live) {
+    live.window
+        .global::<Island>()
+        .set_share_status(STILL_AT_IT.into());
+}
+
 fn set_actions(live: &Live, actions: Vec<Action>) {
     let labels: Vec<SharedString> = actions.iter().map(|a| label(a).into()).collect();
     live.window
@@ -297,6 +306,27 @@ pub fn dropped(at: POINT) {
     });
 }
 
+/// The one thread of its kind, until dropped, so repeated clicks do not pile threads up.
+struct Turn(&'static AtomicBool);
+
+impl Turn {
+    fn take(busy: &'static AtomicBool) -> Option<Self> {
+        (!busy.swap(true, Ordering::AcqRel)).then(|| Self(busy))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+static READING: AtomicBool = AtomicBool::new(false);
+static WORKING: AtomicBool = AtomicBool::new(false);
+static LOOKING: AtomicBool = AtomicBool::new(false);
+static SCANNING: AtomicBool = AtomicBool::new(false);
+const STILL_AT_IT: &str = "Önceki iş sürüyor; bitince yeniden dene.";
+
 /// Shows the text in the one picture of `files`, which stays on this computer; only a click copies
 /// it.
 fn read_picture(live: &Live, files: &[PathBuf]) {
@@ -304,12 +334,16 @@ fn read_picture(live: &Live, files: &[PathBuf]) {
     if live.share.sending.get() {
         return status(live, SENDING);
     }
+    let Some(turn) = Turn::take(&READING) else {
+        return refuse(live);
+    };
     status(live, "Resme bakıyorum…");
     let told = live.share.told.get();
     let file = file.clone();
     let spawned = std::thread::Builder::new()
         .name("island-picture".into())
         .spawn(move || {
+            let _turn = turn;
             let read = picture::of_file(&file);
             let _ = slint::invoke_from_event_loop(move || {
                 super::with_live(|live| match read {
@@ -347,8 +381,7 @@ fn run(live: &Live, zone: Zone, files: Vec<PathBuf>) {
             copy(live, &text.join("\r\n"));
         }
         Zone::Convert | Zone::Zip => {
-            status(live, "Hazırlanıyor…");
-            work(move || {
+            work(live, move || {
                 let Some(folder) = files.first().and_then(|f| f.parent()) else {
                     return Err("Dosyanın klasörü bulunamadı".into());
                 };
@@ -366,10 +399,15 @@ fn run(live: &Live, zone: Zone, files: Vec<PathBuf>) {
 }
 
 /// Runs a file job off the UI thread and puts what it made on the shelf.
-fn work(job: impl FnOnce() -> Result<Vec<PathBuf>, String> + Send + 'static) {
+fn work(live: &Live, job: impl FnOnce() -> Result<Vec<PathBuf>, String> + Send + 'static) {
+    let Some(turn) = Turn::take(&WORKING) else {
+        return refuse(live);
+    };
+    status(live, "Hazırlanıyor…");
     let spawned = std::thread::Builder::new()
         .name("island-files".into())
         .spawn(move || {
+            let _turn = turn;
             let made = job();
             let _ = slint::invoke_from_event_loop(move || {
                 super::with_live(|live| match made {
@@ -383,7 +421,7 @@ fn work(job: impl FnOnce() -> Result<Vec<PathBuf>, String> + Send + 'static) {
             });
         });
     if spawned.is_err() {
-        super::with_live(|live| status(live, "İş başlatılamadı"));
+        status(live, "İş başlatılamadı");
     }
 }
 
@@ -476,9 +514,14 @@ fn look_for_peers(live: &Live, dropped: Option<Vec<PathBuf>>) {
     forget_peers(live);
     live.share.offer.borrow_mut().dropped = dropped;
     status(live, "Cihazlar aranıyor…");
+    // A search under way answers this request too.
+    let Some(turn) = Turn::take(&LOOKING) else {
+        return;
+    };
     let spawned = std::thread::Builder::new()
         .name("island-discover".into())
-        .spawn(|| {
+        .spawn(move || {
+            let _turn = turn;
             let found = send::discover();
             let _ = slint::invoke_from_event_loop(move || {
                 super::with_live(|live| match found {
@@ -633,6 +676,10 @@ pub fn find_text(live: &Live) {
 
 pub fn read_qr(live: &Live) {
     after_closing(live, || {
+        // The one under way opens the band with what it finds.
+        let Some(turn) = Turn::take(&SCANNING) else {
+            return;
+        };
         let shot = nyx_clip::capture().and_then(|shot| {
             let area = nyx_clip::Area {
                 x: 0,
@@ -645,6 +692,7 @@ pub fn read_qr(live: &Live) {
         let spawned = std::thread::Builder::new()
             .name("island-qr".into())
             .spawn(move || {
+                let _turn = turn;
                 let found = shot.and_then(|(gray, w, h)| crate::extract::qr(&gray, w, h));
                 let _ = slint::invoke_from_event_loop(move || {
                     super::with_live(|live| show_qr(live, found));
@@ -706,6 +754,18 @@ mod tests {
                 download: false,
             },
         }
+    }
+
+    #[test]
+    fn one_thread_of_a_kind_runs_at_a_time() {
+        static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let first = super::Turn::take(&BUSY);
+        assert!(first.is_some());
+        // A refused one leaves the mark of the one that runs.
+        assert!(super::Turn::take(&BUSY).is_none());
+        assert!(super::Turn::take(&BUSY).is_none());
+        drop(first);
+        assert!(super::Turn::take(&BUSY).is_some());
     }
 
     #[test]

@@ -84,12 +84,12 @@ impl Ocr {
         )?;
         let text = self
             .0
-            .RecognizeAsync(&bitmap)?
-            .join()?
-            .Text()?
-            .to_string_lossy();
+            .RecognizeAsync(&bitmap)
+            .and_then(|reading| reading.join())
+            .and_then(|read| read.Text());
+        // Closed however the reading went.
         bitmap.Close()?;
-        Ok(text)
+        Ok(text?.to_string_lossy())
     }
 }
 

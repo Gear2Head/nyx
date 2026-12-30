@@ -17,9 +17,10 @@ use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
 use windows::Win32::{
     Foundation::HANDLE,
     Storage::FileSystem::{
-        DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        FileDispositionInfo, GetFinalPathNameByHandleW, SetFileInformationByHandle,
+        DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo, GetFinalPathNameByHandleW,
+        SetFileInformationByHandle,
     },
     System::{
         Power::SetSuspendState, Shutdown::LockWorkStation, SystemInformation::GetSystemDirectoryW,
@@ -180,9 +181,14 @@ pub fn execute(plan: &Plan, root: Option<&Path>, system: &dyn System) -> Result<
                 .powershell(powershell(Script::List, Some(path.as_os_str())))
                 .map(|out| summary(&out, "Klasör boş."))
         }
-        Action::Open(_) => system.open(&path()?).map(|()| "Açıldı.".into()),
+        Action::Open(_) => {
+            let path = &path()?;
+            let _held = held(path, false)?;
+            system.open(path).map(|()| "Açıldı.".into())
+        }
         Action::Start(_) => {
             let path = &path()?;
+            let _held = held(path, true)?;
             let dir = path.parent().ok_or("Klasör yok.")?;
             system.start(path, dir).map(|()| "Çalıştırıldı.".into())
         }
@@ -202,6 +208,50 @@ pub fn execute(plan: &Plan, root: Option<&Path>, system: &dyn System) -> Result<
     }
 }
 
+/// The checked file or folder at `path`, opened: nothing swapped in since the check, not a link,
+/// and still at `path`. A `program` can be neither changed, moved nor replaced until this is
+/// dropped. What Explorer opens is let go at once, so its app may write to it.
+fn held(path: &Path, program: bool) -> Result<fs::File, String> {
+    let all = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    // Without a right to the data Windows would not keep others from writing.
+    let (access, share) = if program {
+        (FILE_READ_DATA | FILE_READ_ATTRIBUTES, FILE_SHARE_READ)
+    } else {
+        (FILE_READ_ATTRIBUTES, all)
+    };
+    let file = fs::OpenOptions::new()
+        .access_mode(access.0)
+        .share_mode(share.0)
+        .custom_flags((FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS).0)
+        .open(path)
+        .map_err(|_| "Hedef yok ya da başka bir program kullanıyor.".to_owned())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    let here = final_path(&file).is_some_and(|real| {
+        let real = real.to_string_lossy();
+        root::same(Path::new(real.strip_prefix(r"\\?\").unwrap_or(&real)), path)
+    });
+    if !here || meta.file_attributes() & REPARSE != 0 || program && !meta.is_file() {
+        return Err("Hedef değişti; işlem yapılmadı.".into());
+    }
+    Ok(file)
+}
+
+/// Where the open `file` really is, `\\?\X:\...`.
+fn final_path(file: &fs::File) -> Option<PathBuf> {
+    let mut buffer = [0u16; 1024];
+    // SAFETY: a live handle and a local buffer.
+    let len = unsafe {
+        GetFinalPathNameByHandleW(
+            HANDLE(file.as_raw_handle()),
+            &mut buffer,
+            FILE_NAME_NORMALIZED,
+        )
+    } as usize;
+    (1..buffer.len())
+        .contains(&len)
+        .then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..len])))
+}
+
 /// A plain file, not a link, removed for good through one handle: the handle's real path must
 /// be inside `base`, so a folder swapped for a junction since the check deletes nothing outside.
 /// Folders are never deleted.
@@ -216,21 +266,14 @@ fn delete(path: &Path, base: &Path) -> Result<(), String> {
     if !meta.is_file() || meta.file_attributes() & REPARSE != 0 {
         return Err("Yalnızca düz dosyalar silinir.".into());
     }
-    let handle = HANDLE(file.as_raw_handle());
-    let mut buffer = [0u16; 1024];
-    // SAFETY: a live handle and a local buffer.
-    let len = unsafe { GetFinalPathNameByHandleW(handle, &mut buffer, FILE_NAME_NORMALIZED) };
-    let real = PathBuf::from(String::from_utf16_lossy(
-        buffer.get(..len as usize).unwrap_or(&[]),
-    ));
-    if len == 0 || len as usize >= buffer.len() || !root::inside(base, &real) || real == base {
+    if !final_path(&file).is_some_and(|real| root::inside(base, &real) && real != base) {
         return Err("Hedef değişti; işlem yapılmadı.".into());
     }
     let dispose = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: a live handle opened for delete, and a struct of the size given.
     unsafe {
         SetFileInformationByHandle(
-            handle,
+            HANDLE(file.as_raw_handle()),
             FileDispositionInfo,
             (&raw const dispose).cast(),
             size_of::<FILE_DISPOSITION_INFO>() as u32,
@@ -494,6 +537,62 @@ mod tests {
             text: String::new(),
         };
         assert!(execute(&outside, root, &fake).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Tries to put another program in the place of the one it is asked to start, then starts it.
+    struct Swapping;
+
+    impl System for Swapping {
+        fn power(&self, _: Power) -> Result<(), String> {
+            Err("no".into())
+        }
+        fn powershell(&self, _: Command) -> Result<String, String> {
+            Err("no".into())
+        }
+        fn open(&self, path: &Path) -> Result<(), String> {
+            // An app that opens a document may write to it.
+            fs::write(path, b"y").map_err(|e| e.to_string())
+        }
+        fn start(&self, path: &Path, dir: &Path) -> Result<(), String> {
+            assert!(fs::write(path, b"evil").is_err());
+            assert!(fs::rename(path, dir.join("old.exe")).is_err());
+            assert!(fs::remove_file(path).is_err());
+            let up = dir.parent().unwrap();
+            assert!(fs::rename(dir, up.join("moved")).is_err(), "its folder");
+            let done = Command::new(path).current_dir(dir).output();
+            done.map(drop).map_err(|e| e.to_string())
+        }
+    }
+
+    #[test]
+    fn the_program_started_is_the_one_checked() {
+        let dir = crate::test_dir("held");
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::copy(system_dir().join("hostname.exe"), dir.join(r"sub\ad.exe")).unwrap();
+        fs::write(dir.join("not.txt"), b"x").unwrap();
+        let root = Some(dir.as_path());
+        let start = plan(Action::Start("ad".into()), root).unwrap();
+        assert_eq!(execute(&start, root, &Swapping).unwrap(), "Çalıştırıldı.");
+        for name in ["not", "sub"] {
+            let open = plan(Action::Open(name.into()), root).unwrap();
+            assert!(execute(&open, root, &Fake::default()).is_ok(), "{name}");
+        }
+        let open = plan(Action::Open("not".into()), root).unwrap();
+        assert!(execute(&open, root, &Swapping).is_ok());
+        // Swapped for a junction right after the check.
+        let made = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(dir.join("link"))
+            .arg(dir.join("sub"))
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        let base = root::plain(&fs::canonicalize(&dir).unwrap()).unwrap();
+        assert!(held(&base.join("link"), false).is_err());
+        assert!(held(&base.join(r"link\ad.exe"), true).is_err());
+        assert!(held(&base.join("sub"), true).is_err(), "no program");
+        assert!(held(&base.join(r"sub\ad.exe"), true).is_ok());
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -80,14 +80,14 @@ impl Care {
                 }
                 *need = need.saturating_add(25).min(100);
                 self.spent += 1;
-                self.xp += 10;
+                self.xp = self.xp.saturating_add(10);
             }
             Deed::Pet => {
                 self.joy = self.joy.saturating_add(5).min(100);
                 // Experience once an hour, so clicking again and again earns nothing.
                 if self.petted == 0 || now.saturating_sub(self.petted) >= HOUR {
                     self.petted = now;
-                    self.xp += 2;
+                    self.xp = self.xp.saturating_add(2);
                 }
             }
         }

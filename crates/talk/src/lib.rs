@@ -32,7 +32,7 @@ pub use dialogue::Facts;
 pub use minutes::{
     Minutes, PART, merge_body, merge_prompt, minutes, minutes_body, minutes_prompt, parts,
 };
-pub use own::touchy;
+pub use own::{secret_word, touchy};
 pub use persona::{CHARACTER, TAGS, Tag};
 pub use route::{about_pc, deed, follows, life, meant, plans, secret, simple, states, worldly};
 pub use small::{Ending, Reactions, closes, command_reply, ends};
@@ -174,7 +174,7 @@ impl Talk {
         let shared = if self.english {
             nyx_english::public(user)
         } else {
-            !route::life(user)
+            !route::life(user) && !own::touchy(user)
         };
         self.dialogue
             .add(user, &tidy(reply, MAX_CHARS), shared, now);
@@ -934,6 +934,15 @@ demek için. Öbürü kapattım demek için.";
         assert_eq!(rig.heard, ["Sonra bitti."]);
         rig.turn("Hadi.", "Peki.");
         assert!(rig.body.contains("Deve tellalmış.") && rig.body.contains("Sonra bitti."));
+    }
+
+    #[test]
+    fn a_turn_about_money_or_a_password_is_not_shared_again() {
+        let mut rig = rig();
+        rig.talk.remember("Dolar kaç lira?", "Kırk.", rig.now);
+        rig.talk
+            .remember("Wifi şifresi ne olmalı?", "Uzun.", rig.now);
+        assert!(rig.talk.shared(rig.now).is_empty());
     }
 
     #[test]

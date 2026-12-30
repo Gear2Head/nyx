@@ -156,7 +156,8 @@ fn set_on(on: bool) {
     if let Err(why) = save() {
         with(|s| s.kept.on = before);
         fail(format!("Ayar kaydedilemedi: {why}"));
-    } else if on {
+    } else if on && !with(|s| matches!(s.phase, Phase::Ready(_))) {
+        // A loaded installer stays ready.
         check();
     }
     push();
@@ -864,6 +865,12 @@ mod tests {
         assert!(window.get_can_install() && !window.get_can_load());
         look(false);
         assert_eq!(phase(), Phase::Ready("yeni.exe".into()));
+        // Nor does turning the automatic looks on take the installer away.
+        let dir = Dir::new("ready");
+        load(dir.0.join("update.json"));
+        set_on(true);
+        assert_eq!(phase(), Phase::Ready("yeni.exe".into()));
+        assert!(gate::held().is_empty());
         // One without a file to compare only has its page.
         let mut bare = release("9.1.0");
         bare.installer = None;

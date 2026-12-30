@@ -218,7 +218,7 @@ pub fn serve(owner: Option<u32>) -> Result<(), String> {
 }
 
 /// How a goal ends whose model did not get ready: a stop while it loads is no failure.
-fn not_ready(why: String, stopped: bool) -> End {
+pub(crate) fn not_ready(why: String, stopped: bool) -> End {
     if stopped {
         End::Stopped("kullanıcı durdurdu".into())
     } else {

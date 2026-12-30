@@ -6,21 +6,29 @@
 pub mod lan;
 
 use std::{
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     ptr::null_mut,
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
 
 use windows::{
-    Win32::Networking::WinHttp::{
-        INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
-        WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
-        WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION,
-        WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
-        WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders,
-        WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
-        WinHttpSetTimeouts,
+    Win32::Networking::{
+        WinHttp::{
+            INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            WINHTTP_CONNECTION_INFO, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_CONNECTION_INFO,
+            WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
+            WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_LOCATION,
+            WINHTTP_QUERY_RETRY_AFTER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle,
+            WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
+            WinHttpQueryHeaders, WinHttpQueryOption, WinHttpReadData, WinHttpReceiveResponse,
+            WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+        },
+        WinSock::{AF_INET, AF_INET6, SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_STORAGE},
     },
     core::{HSTRING, PCWSTR, w},
 };
@@ -96,21 +104,44 @@ pub fn https(
     body: &[u8],
     max_body: usize,
 ) -> Result<Response, String> {
-    let [method, host, path, headers] = [method, host, path, headers].map(str::to_owned);
-    let body = body.to_vec();
-    within(LIMIT, move || {
-        talk(&method, &host, &path, &headers, &body, max_body)
-    })
+    request(method, host, path, headers, body, max_body, false)
 }
 
 /// Gets a full `https://` URL that came from outside, such as one the user pasted. Refused:
-/// another scheme or port, a user name or password, `localhost`, one-word names, and every IP
-/// address however it is spelled, so the private ones too. A redirect is not followed.
-/// shortcut: a public name that points at a private address is not caught; check the address
-/// after the lookup once a URL can come from anyone but the user.
+/// another scheme or port, a user name or password, `localhost`, one-word names, every IP
+/// address however it is spelled, and a name that led to an address that is not public. A
+/// redirect is not followed.
+/// 198.18.0.0/15, meant for benchmarks, is let through: a VPN or proxy that catches every
+/// connection gives each name an address there, so refusing it would leave its users no site.
+/// shortcut: the address is checked once the answer is there, so the request itself (a GET with
+/// no token) still reaches it, and behind a proxy the proxy's own lookup is trusted.
 pub fn get(url: &str, max_body: usize) -> Result<Response, String> {
     let (host, path) = target(url)?;
-    https("GET", &host, &path, "", &[], max_body)
+    request("GET", &host, &path, "", &[], max_body, true)
+}
+
+fn request(
+    method: &str,
+    host: &str,
+    path: &str,
+    headers: &str,
+    body: &[u8],
+    max_body: usize,
+    public_only: bool,
+) -> Result<Response, String> {
+    let [method, host, path, headers] = [method, host, path, headers].map(str::to_owned);
+    let body = body.to_vec();
+    within(&CALLS, MAX_CALLS, LIMIT, move || {
+        talk(
+            &method,
+            &host,
+            &path,
+            &headers,
+            &body,
+            max_body,
+            public_only,
+        )
+    })
 }
 
 /// Whether [`get`] would ask for `url` at all.
@@ -150,22 +181,115 @@ fn target(url: &str) -> Result<(String, String), &'static str> {
     Ok((host, format!("{slash}{path}")))
 }
 
+/// Calls still on a thread of their own, those left after [`LIMIT`] among them.
+static CALLS: AtomicUsize = AtomicUsize::new(0);
+/// Every left call ends by WinHTTP's own timeouts, so a full count clears by itself.
+const MAX_CALLS: usize = 16;
+
+/// Gives its place in the count back, however the thread ends.
+struct Place(&'static AtomicUsize);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// What `call` gives, or [`LATE`] after `limit`; WinHTTP only bounds each step, so a call past it
-/// is left to end on its own.
+/// is left to end on its own. At most `max` of them run at once.
 fn within<T: Send + 'static>(
+    calls: &'static AtomicUsize,
+    max: usize,
     limit: Duration,
     call: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
+    let before = calls.fetch_add(1, Ordering::AcqRel);
+    let place = Place(calls);
+    if before >= max {
+        return Err("çok fazla istek yanıt bekliyor, biraz sonra yeniden dene".to_owned());
+    }
     let (tx, rx) = mpsc::sync_channel(1);
     thread::Builder::new()
         .name("nyx-http".into())
         .spawn(move || {
+            let answer = call();
+            drop(place);
             // Nobody listens any more after the wait ran out.
-            let _ = tx.send(call());
+            let _ = tx.send(answer);
         })
         .map_err(|e| e.to_string())?;
     rx.recv_timeout(limit)
         .unwrap_or_else(|_| Err(LATE.to_owned()))
+}
+
+/// Whether `addr` is an address of the public internet.
+fn public(addr: IpAddr) -> bool {
+    match addr.to_canonical() {
+        IpAddr::V4(a) => {
+            let [first, second, ..] = a.octets();
+            !(a.is_private()
+                || a.is_loopback()
+                || a.is_link_local()
+                || a.is_multicast()
+                || a.is_broadcast()
+                || first == 0
+                // 198.18.0.0/15 is not here on purpose, see [`get`].
+                // Carrier NAT, which private overlay networks use too.
+                || first == 100 && (64..128).contains(&second))
+        }
+        IpAddr::V6(a) => {
+            !(a.is_loopback()
+                || a.is_unspecified()
+                || a.is_multicast()
+                || a.is_unique_local()
+                || a.is_unicast_link_local())
+        }
+    }
+}
+
+/// Whether an answer that came from `remote` may not be read. A direct connection is always on
+/// 443; another port is a proxy's, whose address says nothing of the server.
+fn inside(remote: SocketAddr) -> bool {
+    remote.port() == INTERNET_DEFAULT_HTTPS_PORT && !public(remote.ip())
+}
+
+/// The other end of the connection the answer to `request` came over.
+fn remote(request: &Handle) -> Option<SocketAddr> {
+    let mut info = WINHTTP_CONNECTION_INFO {
+        cbSize: size_of::<WINHTTP_CONNECTION_INFO>() as u32,
+        ..Default::default()
+    };
+    let mut size = info.cbSize;
+    // SAFETY: the structure is a live local of the size given.
+    unsafe {
+        WinHttpQueryOption(
+            request.0,
+            WINHTTP_OPTION_CONNECTION_INFO,
+            Some((&raw mut info).cast()),
+            &mut size,
+        )
+    }
+    .ok()?;
+    socket(&info.RemoteAddress)
+}
+
+fn socket(storage: &SOCKADDR_STORAGE) -> Option<SocketAddr> {
+    let raw = std::ptr::from_ref(storage);
+    if storage.ss_family == AF_INET {
+        // SAFETY: the family says an IPv4 address is stored, which the storage is made to hold.
+        let a = unsafe { raw.cast::<SOCKADDR_IN>().read_unaligned() };
+        // SAFETY: every view of the union is the same four bytes, in network order.
+        let ip = Ipv4Addr::from(unsafe { a.sin_addr.S_un.S_addr }.to_ne_bytes());
+        Some(SocketAddr::new(ip.into(), u16::from_be(a.sin_port)))
+    } else if storage.ss_family == AF_INET6 {
+        // SAFETY: as above, for IPv6.
+        let a = unsafe { raw.cast::<SOCKADDR_IN6>().read_unaligned() };
+        // SAFETY: as above, sixteen bytes.
+        let ip = Ipv6Addr::from(unsafe { a.sin6_addr.u.Byte });
+        Some(SocketAddr::new(ip.into(), u16::from_be(a.sin6_port)))
+    } else {
+        None
+    }
 }
 
 /// As [`https`], but the body goes to `on_data` as it arrives instead of being kept, after `on_head`
@@ -182,6 +306,25 @@ pub fn stream(
     on_head: &mut dyn FnMut(&Head) -> bool,
     on_data: &mut dyn FnMut(&[u8]) -> bool,
 ) -> Result<Head, String> {
+    exchange(
+        method, host, path, headers, body, limits, false, on_head, on_data,
+    )
+}
+
+/// [`stream`], which with `public_only` reads nothing that came from a private address.
+#[allow(clippy::too_many_arguments)]
+fn exchange(
+    method: &str,
+    host: &str,
+    path: &str,
+    headers: &str,
+    body: &[u8],
+    limits: Limits,
+    public_only: bool,
+    on_head: &mut dyn FnMut(&Head) -> bool,
+    on_data: &mut dyn FnMut(&[u8]) -> bool,
+) -> Result<Head, String> {
+    let length = u32::try_from(body.len()).map_err(|_| "istek çok büyük")?;
     let started = Instant::now();
     let silence = i32::try_from(limits.silence.as_millis()).unwrap_or(i32::MAX);
     let mut taken = 0u64;
@@ -224,12 +367,16 @@ pub fn stream(
             request.0,
             (!headers.is_empty()).then_some(headers.as_slice()),
             (!body.is_empty()).then_some(body.as_ptr().cast()),
-            body.len() as u32,
-            body.len() as u32,
+            length,
+            length,
             0,
         )
         .map_err(|e| e.message())?;
         WinHttpReceiveResponse(request.0, null_mut()).map_err(|e| e.message())?;
+        // Unreadable counts as private.
+        if public_only && remote(&request).is_none_or(inside) {
+            return Err("bağlantı yerel bir adrese gidiyor, okunmadı".into());
+        }
         let head = Head {
             status: number(&request, WINHTTP_QUERY_STATUS_CODE).ok_or("durum kodu yok")? as u16,
             retry_after: number(&request, WINHTTP_QUERY_RETRY_AFTER).map(u64::from),
@@ -312,6 +459,7 @@ fn talk(
     headers: &str,
     body: &[u8],
     max_body: usize,
+    public_only: bool,
 ) -> Result<Response, String> {
     let limits = Limits {
         silence: Duration::from_millis(TIMEOUT_MS as u64),
@@ -319,13 +467,14 @@ fn talk(
         body: max_body as u64,
     };
     let mut answer = Vec::new();
-    let head = stream(
+    let head = exchange(
         method,
         host,
         path,
         headers,
         body,
         limits,
+        public_only,
         &mut |_| true,
         &mut |data| {
             answer.extend_from_slice(data);
@@ -414,23 +563,61 @@ mod tests {
 
     #[test]
     fn a_call_that_does_not_end_is_left_after_the_limit() {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
         let started = Instant::now();
-        let slow = within(Duration::from_millis(50), || {
+        let slow = within(&CALLS, 2, Duration::from_millis(50), || {
             thread::sleep(Duration::from_secs(60));
             Ok(())
         });
         assert_eq!(slow, Err(LATE.into()));
         assert!(started.elapsed() < Duration::from_secs(30));
-        assert_eq!(within(LIMIT, || Ok(5)), Ok(5));
+        // An ended call gives its place back; a left one keeps it.
+        for _ in 0..3 {
+            assert_eq!(within(&CALLS, 2, LIMIT, || Ok(5)), Ok(5));
+        }
         assert_eq!(
-            within::<()>(LIMIT, || Err("ağ yok".into())),
+            within::<()>(&CALLS, 2, LIMIT, || Err("ağ yok".into())),
             Err("ağ yok".into())
         );
+        let full = within(&CALLS, 1, LIMIT, || Ok(5));
+        assert!(full.is_err_and(|why| why.contains("çok fazla")));
+        assert_eq!(CALLS.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn a_name_that_leads_inside_is_not_read() {
+        for (remote, refused) in [
+            ("93.184.216.34:443", false),
+            ("[2606:2800:220:1::]:443", false),
+            // What a VPN that catches every connection gives a name.
+            ("198.18.0.1:443", false),
+            ("127.0.0.1:443", true),
+            ("10.0.0.1:443", true),
+            ("192.168.1.1:443", true),
+            ("169.254.1.1:443", true),
+            ("100.101.1.1:443", true),
+            ("0.0.0.0:443", true),
+            ("[::1]:443", true),
+            ("[fd00::1]:443", true),
+            ("[fe80::1]:443", true),
+            ("[::ffff:192.168.1.1]:443", true),
+            // A proxy of the local network.
+            ("10.0.0.1:8080", false),
+        ] {
+            assert_eq!(inside(remote.parse().unwrap()), refused, "{remote}");
+        }
     }
 
     #[test]
     fn text_is_percent_encoded() {
         assert_eq!(encode("Iğdır & x"), "I%C4%9Fd%C4%B1r%20%26%20x");
+    }
+
+    #[test]
+    #[ignore = "reaches example.com"]
+    fn a_public_site_passes_the_look_at_its_address() {
+        let answer = get("https://example.com/", 1 << 16).expect("answer");
+        assert_eq!(answer.status, 200);
     }
 
     #[test]
