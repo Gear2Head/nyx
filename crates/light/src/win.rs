@@ -17,8 +17,9 @@ use windows::{
             FileOpenDialog, FileSaveDialog, IFileDialog, SIGDN_FILESYSPATH,
         },
         UI::WindowsAndMessaging::{
-            IsIconic, MB_ICONERROR, MB_OK, MessageBoxW, SPI_GETCLIENTAREAANIMATION, SW_RESTORE,
-            SetForegroundWindow, ShowWindow, SystemParametersInfoW,
+            IDYES, IsIconic, MB_ICONERROR, MB_ICONQUESTION, MB_OK, MB_YESNO, MessageBoxW,
+            SPI_GETCLIENTAREAANIMATION, SW_RESTORE, SetForegroundWindow, ShowWindow,
+            SystemParametersInfoW,
         },
     },
     core::{BOOL, HRESULT, HSTRING, w},
@@ -29,6 +30,13 @@ pub fn error_box(text: &str) {
     unsafe {
         MessageBoxW(None, &HSTRING::from(text), w!("Nyx"), MB_OK | MB_ICONERROR);
     }
+}
+
+/// Asks a question; only a "yes" is one.
+pub fn ask_box(text: &str) -> bool {
+    let style = MB_YESNO | MB_ICONQUESTION;
+    // SAFETY: both strings live for the whole call.
+    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Nyx"), style) == IDYES }
 }
 
 pub fn bring_to_front(hwnd: HWND) {

@@ -35,6 +35,11 @@ pub fn claim_single_instance() -> bool {
     }
 }
 
+/// Whether Nyx runs, for a program that is no Nyx itself.
+pub fn nyx_running() -> bool {
+    mutex_exists(w!("Local\\GearTech.Nyx"))
+}
+
 /// Whether Lantern runs, which then holds the strip's only connection.
 pub fn lantern_running() -> bool {
     mutex_exists(w!("Local\\GearTech.Lantern"))

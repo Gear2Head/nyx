@@ -324,6 +324,18 @@ msgid "Kopyalandı"
 msgstr "Copied"
 
 #: crates/light/ui/check.slint
+msgid "Tanı dosyası"
+msgstr "Diagnostics file"
+
+#: crates/light/ui/check.slint
+msgid "Tanı dosyasını kaydet"
+msgstr "Save the diagnostics file"
+
+#: crates/light/ui/check.slint
+msgid "Tanı dosyasının klasörünü aç"
+msgstr "Open the folder of the diagnostics file"
+
+#: crates/light/ui/check.slint
 msgid "Raporu kopyala"
 msgstr "Copy report"
 

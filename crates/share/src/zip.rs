@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Write as _};
 use std::path::{Path, PathBuf};
 
 use ::zip::write::SimpleFileOptions;
@@ -50,6 +50,21 @@ fn zip_capped(paths: &[PathBuf], dest_dir: &Path, caps: Caps) -> Result<PathBuf,
     let (temp, file) = TempFile::create(dest_dir).map_err(|_| FAILED)?;
     write(file, &entries, caps.bytes)?;
     Ok(temp.publish(dest_dir, &stem, "zip").map_err(|_| FAILED)?)
+}
+
+/// Writes a new archive of `files`, each a name and its text, into `dest_dir`.
+pub fn zip_texts(files: &[(&str, String)], dest_dir: &Path, stem: &str) -> Result<PathBuf, String> {
+    let (temp, file) = TempFile::create(dest_dir).map_err(|_| FAILED)?;
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    let mut zip = ZipWriter::new(file);
+    for (name, text) in files {
+        zip.start_file(*name, options).map_err(|_| FAILED)?;
+        zip.write_all(text.as_bytes()).map_err(|_| FAILED)?;
+    }
+    let file = zip.finish().map_err(|_| FAILED)?;
+    file.sync_all().map_err(|_| FAILED)?;
+    drop(file);
+    Ok(temp.publish(dest_dir, stem, "zip").map_err(|_| FAILED)?)
 }
 
 fn collect(paths: &[PathBuf], caps: Caps) -> Result<Vec<Entry>, String> {
@@ -169,6 +184,17 @@ mod tests {
         let both = zip_paths(&[top, other], dir.path()).unwrap();
         assert_eq!(both, dir.path().join("arsiv.zip"));
         assert_eq!(names(&both), ["a (2).txt", "a.txt"]);
+    }
+
+    #[test]
+    fn zips_texts_without_replacing_an_older_archive() {
+        let dir = TestDir::new();
+        let files = [("a.txt", "ş".to_owned()), ("b.txt", String::new())];
+        for name in ["tani.zip", "tani (2).zip"] {
+            let archive = zip_texts(&files, dir.path(), "tani").unwrap();
+            assert_eq!(archive, dir.path().join(name));
+            assert_eq!(names(&archive), ["a.txt", "b.txt"]);
+        }
     }
 
     #[test]

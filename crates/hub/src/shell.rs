@@ -214,6 +214,8 @@ fn bind(window: &AppWindow) {
     page.set_version(check::VERSION.into());
     page.on_again(check::run);
     page.on_act(check::act);
+    page.on_diagnose(crate::diagnose::save);
+    page.on_open_diagnosis(crate::diagnose::open);
     show_check(window);
     hub.on_set_duck(crate::duck::set_on);
     crate::exam::bind(&window.global::<Exam>());
@@ -733,6 +735,16 @@ fn show_check(window: &AppWindow) {
     page.set_wrong(worst.len() as i32);
     page.set_first(place(0));
     page.set_second(place(1));
+}
+
+/// The diagnosis was saved, or could not be; the Sistem page tells what is in it.
+pub fn diagnosed(told: &Result<String, String>) {
+    if let Some(window) = window() {
+        let page = window.global::<Check>();
+        let (Ok(text) | Err(text)) = told;
+        page.set_diagnosis(text.into());
+        page.set_diagnosed(told.is_ok());
+    }
 }
 
 /// The search for copies began, ended or was forgotten; the Asistan page shows it.
