@@ -36,7 +36,7 @@ use crate::{
     bar, cloud, hold,
     hold::Hold,
     island::{self, clock},
-    kubra, mcp, screen, settings, voice, watch,
+    kubra, mcp, screen, settings, spent, voice, watch,
 };
 
 const TICK: Duration = Duration::from_millis(50);
@@ -296,11 +296,12 @@ pub fn start() {
     }
     let _ = QUOTA_FILE.set(file);
     let _ = wire::serve(&dir, |input, caller| {
-        let (changed, news) = {
+        let (changed, news, full) = {
             let mut known = known();
             let changed = known.hear_at(&input, limits::now());
-            (changed, known.news.take())
+            (changed, known.news.take(), known.warning())
         };
+        warn_later(full);
         if changed {
             let _ = slint::invoke_from_event_loop(changed_quota);
         }
@@ -377,6 +378,7 @@ pub(crate) fn link() -> Link {
 /// Asks the installed CLIs what is left, each on a thread of its own, unless they were asked a
 /// moment ago; `again` when the user wants it now. Runs on the UI thread.
 pub(crate) fn ask_quota(again: bool) {
+    spent::look();
     let every = if again { QUOTA_AGAIN } else { QUOTA_EVERY };
     if ASKED.get().is_some_and(|at| at.elapsed() < every) || crate::gate::pass("quota").is_err() {
         return;
@@ -414,7 +416,12 @@ fn ask(provider: Provider) {
             // Without one, what the status line told stays.
             match told {
                 Some(told) => {
-                    known().told(provider, told, now);
+                    let full = {
+                        let mut known = known();
+                        known.told(provider, told, now);
+                        known.warning()
+                    };
+                    warn_later(full);
                     save(true);
                     Asked::Told
                 }
@@ -446,8 +453,24 @@ fn save(now: bool) {
     }
 }
 
+/// Tells that a window of a quota is filling up, where the alerts are on.
+fn warn_later(full: Option<(String, u8)>) {
+    let Some((name, percent)) = full else { return };
+    let _ = slint::invoke_from_event_loop(move || {
+        let alerts = watch::alerts();
+        if alerts.on && !alerts.hushed(clock::now().hour) {
+            island::quota_news(&name, percent);
+        }
+    });
+}
+
+/// Keeps what the agents spent, in a line, for the "Ajanlar" window.
+pub(crate) fn spent(line: String) {
+    known().spent = line;
+}
+
 /// The quota or the sessions changed; whatever shows them follows.
-fn changed_quota() {
+pub(crate) fn changed_quota() {
     island::agents_changed();
     nyx_bridge::window::changed(&SESSIONS);
     crate::usage::limits_changed();

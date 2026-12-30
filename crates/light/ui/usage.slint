@@ -26,7 +26,7 @@ export struct UsageShare {
     told: string,
 }
 
-// One limit of a model's provider: what is left of it, in words and from 0 to 1.
+// One limit of a model's provider: what is left of it, in words and from 0 to 1; -1 for no bar.
 export struct LimitRow {
     name: string,
     left: string,
@@ -43,6 +43,11 @@ export struct LimitCard {
 
 export global Usage {
     in property <[LimitCard]> limits;
+    // What Claude Code used: today, the week, and the week by model with its part of it.
+    in property <[LimitRow]> spent;
+    // Why there is none, or how it was counted.
+    in property <string> spent-note;
+    in property <string> spent-speed;
     // Claude Code is not connected, so the Ajanlar window can connect it.
     in property <bool> connect;
     // 0 this week, 1 this month, 2 all; the page asks for another with `set-period`.
@@ -346,6 +351,32 @@ component Programs inherits ShareCard {
     times: true;
 }
 
+component LimitLine inherits VerticalLayout {
+    in property <LimitRow> limit;
+    in property <float> grown: 1;
+    spacing: 5px;
+    HorizontalLayout {
+        spacing: 8px;
+        Text { text: root.limit.name; color: Deck.text; font-size: 13px; font-weight: 500; }
+        Text { horizontal-stretch: 1; min-width: 0px; text: root.limit.detail; color: Deck.quiet; font-size: 12px; vertical-alignment: center; overflow: elide; }
+        Text { text: root.limit.left; color: Deck.text; font-size: 13px; font-weight: 500; }
+    }
+    if root.limit.share >= 0: Meter { share: root.grown * root.limit.share; }
+}
+
+// What the coding agent cost, by its own records.
+component Spent inherits Card {
+    title: @tr("Claude Code harcaması");
+    aside: Usage.spent-speed;
+    for row in Usage.spent: LimitLine {
+        limit: row;
+        grown: root.grown;
+        accessible-role: text;
+        accessible-label: row.name + ": " + row.detail + ", " + row.left;
+    }
+    Text { text: Usage.spent-note; color: Deck.quiet; font-size: 12px; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+}
+
 // What is left of the models' quotas; the bars are full while nothing is used.
 component Limits inherits Card {
     title: @tr("Kalan model kotası");
@@ -356,17 +387,11 @@ component Limits inherits Card {
         spacing: 8px;
         Text { text: provider.name; color: Deck.text; font-size: 13px; font-weight: 700; accessible-role: text; accessible-label: self.text; }
         if provider.state != "": Text { text: provider.state; color: Deck.quiet; font-size: 12px; wrap: word-wrap; accessible-role: text; accessible-label: provider.name + ": " + self.text; }
-        for limit in provider.rows: VerticalLayout {
-            spacing: 5px;
+        for row in provider.rows: LimitLine {
+            limit: row;
+            grown: root.grown;
             accessible-role: text;
-            accessible-label: provider.name + ", " + limit.name + ": " + limit.left + ", " + limit.detail;
-            HorizontalLayout {
-                spacing: 8px;
-                Text { text: limit.name; color: Deck.text; font-size: 13px; font-weight: 500; }
-                Text { horizontal-stretch: 1; min-width: 0px; text: limit.detail; color: Deck.quiet; font-size: 12px; vertical-alignment: center; overflow: elide; }
-                Text { text: limit.left; color: Deck.text; font-size: 13px; font-weight: 500; }
-            }
-            Meter { share: root.grown * limit.share; }
+            accessible-label: provider.name + ", " + row.name + ": " + row.left + ", " + row.detail;
         }
     }
     HorizontalLayout {
@@ -429,6 +454,7 @@ export component UsagePage inherits Page {
     if !root.broad && !Usage.broken && Usage.programs.length > 0: Programs { }
     Text { text: @tr("Bu bilgisayarda sayılır, hiçbir yere gönderilmez. Yalnızca sayılar tutulur; cümle ve ses tutulmaz."); color: Deck.quiet; font-size: 12px; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
     Limits { }
+    Spent { }
     if !Usage.broken: Card {
         title: @tr("Bir yıl");
         aside: Usage.streak;

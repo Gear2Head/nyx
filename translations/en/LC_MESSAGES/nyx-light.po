@@ -3625,6 +3625,10 @@ msgid "Kalan model kotası"
 msgstr "Model quota left"
 
 #: crates/light/ui/usage.slint
+msgid "Claude Code harcaması"
+msgstr "Claude Code spending"
+
+#: crates/light/ui/usage.slint
 msgid "Çubuk kalanı gösterir"
 msgstr "The bar shows what's left"
 
@@ -3765,6 +3769,10 @@ msgstr "finished"
 #: crates/light/ui/island.slint
 msgid "hata verdi"
 msgstr "failed"
+
+#: crates/light/ui/island.slint
+msgid "%{} doldu"
+msgstr "{}% used"
 
 #: crates/light/ui/usage.slint
 msgid "Program süreleri"

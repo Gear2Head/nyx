@@ -140,6 +140,15 @@ fn epoch(text: &str) -> Option<u64> {
     fits.then(|| u64::try_from(seconds).ok())?
 }
 
+/// [`epoch`] in milliseconds.
+pub(crate) fn millis(text: &str) -> Option<u64> {
+    let seconds = epoch(text)?;
+    let part = text.split_once('.').map_or("", |(_, part)| part);
+    let digits = part.bytes().take_while(u8::is_ascii_digit).chain([b'0'; 3]);
+    let part = digits.take(3).fold(0, |n, d| n * 10 + u64::from(d - b'0'));
+    Some(seconds * 1000 + part)
+}
+
 /// A reset time as a CLI writes it: absent, or a time that must be readable.
 fn reset(value: Option<&Value>) -> Option<u64> {
     match value {
@@ -251,7 +260,59 @@ fn bucket_name(id: &str) -> String {
     if id.is_empty() { "kota".into() } else { id }
 }
 
+/// At these shares used, in percent, the user is told.
+const WARN_AT: [u8; 3] = [90, 80, 70];
+
+/// A window the user was told of: it starts over at `resets_at`, and `level` was told.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Warned {
+    name: String,
+    resets_at: u64,
+    level: u8,
+}
+
 impl Sessions {
+    /// The window that newly passed one of [`WARN_AT`], by its name, and which; the most used
+    /// when several did. Each share is told once until its window starts over.
+    pub fn warning(&mut self) -> Option<(String, u8)> {
+        let name = |provider: Provider, of: &str| format!("{} · {of}", provider.name());
+        let two = [(FIVE, self.quota.five_hour), (SEVEN, self.quota.seven_day)];
+        let two = two
+            .into_iter()
+            .filter_map(|(of, window)| Some((name(Provider::Claude, of), window?)));
+        let more = self
+            .more
+            .iter()
+            .map(|l| (name(l.provider, &l.name), l.window));
+        let all: Vec<(String, Window)> = two.chain(more).collect();
+        self.warned
+            .retain(|w| all.iter().any(|(name, _)| *name == w.name));
+        let mut news: Option<(String, u8)> = None;
+        for (name, window) in all {
+            let level = WARN_AT.into_iter().find(|at| window.used >= f64::from(*at));
+            let told = self.warned.iter().position(|w| w.name == name);
+            let before = told.map_or(0, |at| {
+                let old = &self.warned[at];
+                let same = old.resets_at.abs_diff(window.resets_at) <= sessions::SAME_RESET;
+                if same { old.level } else { 0 }
+            });
+            let level = level.unwrap_or(0).max(before);
+            let now = Warned {
+                name: name.clone(),
+                resets_at: window.resets_at,
+                level,
+            };
+            match told {
+                Some(at) => self.warned[at] = now,
+                None => self.warned.push(now),
+            }
+            if level > before && news.as_ref().is_none_or(|(_, most)| level > *most) {
+                news = Some((name, level));
+            }
+        }
+        news
+    }
+
     /// Takes in what `provider`'s usage command told; it stands for all known of it before.
     pub fn told(&mut self, provider: Provider, told: Told, now: u64) {
         if provider == Provider::Claude {
@@ -341,6 +402,8 @@ impl Sessions {
         }
         self.more = more;
         self.drop_over(now);
+        // What was known before Nyx closed was told then.
+        self.warning();
         Ok(())
     }
 
@@ -511,6 +574,44 @@ mod tests {
         };
         s.told(Provider::Claude, told, NOW);
         s
+    }
+
+    #[test]
+    fn a_share_is_told_once_until_its_window_starts_over() {
+        let mut s = Sessions::default();
+        let mut hear = |used, resets_at| {
+            s.quota.five_hour = Some(window(used, resets_at));
+            s.warning().map(|(_, level)| level)
+        };
+        assert_eq!(hear(69.9, NOW), None);
+        assert_eq!(hear(70.0, NOW), Some(70));
+        assert_eq!(
+            hear(75.0, NOW + 1),
+            None,
+            "a moved second is the same window"
+        );
+        assert_eq!(hear(95.0, NOW), Some(90), "one word for two shares passed");
+        assert_eq!(hear(85.0, NOW), None);
+        assert_eq!(hear(91.0, NOW), None);
+        assert_eq!(hear(10.0, NOW + 5 * 3600), None);
+        assert_eq!(hear(80.0, NOW + 5 * 3600), Some(80));
+    }
+
+    #[test]
+    fn what_was_told_before_nyx_closed_is_not_told_again() {
+        let mut old = known();
+        let (name, level) = old.warning().expect("one is at 99.5 %");
+        assert_eq!((name.as_str(), level), ("Claude · 7 gün, Opus", 90));
+        let mut s = Sessions::default();
+        s.restore(&old.saved(), NOW).unwrap();
+        assert_eq!(s.warning(), None);
+    }
+
+    #[test]
+    fn milliseconds_are_read_too() {
+        assert_eq!(millis("1970-01-01T00:00:01.5Z"), Some(1500));
+        assert_eq!(millis("1970-01-01T00:00:01.987654+00:00"), Some(1987));
+        assert_eq!(millis("1970-01-01T00:00:01Z"), Some(1000));
     }
 
     #[test]

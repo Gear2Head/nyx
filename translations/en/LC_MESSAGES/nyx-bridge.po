@@ -16,6 +16,10 @@ msgid "Kalan kota"
 msgstr "Quota left"
 
 #: crates/bridge/ui/agents.slint
+msgid "Claude Code harcaması"
+msgstr "Claude Code spending"
+
+#: crates/bridge/ui/agents.slint
 msgid "{} dosyasında şunlar değişecek (önce yedeği alınır):"
 msgstr "This will change in {} (a backup is made first):"
 

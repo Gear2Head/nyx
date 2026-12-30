@@ -1717,8 +1717,10 @@ component Hud {
     property <bool> device: Island.hud-kind == 2;
     // A coding agent's turn that ended, or failed.
     property <bool> failed: Island.hud-kind == 4;
-    property <bool> news: Island.hud-kind == 3 || root.failed;
-    property <string> told: root.failed ? @tr("hata verdi") : @tr("bitti");
+    // A window of a quota is as full as `hud-level`.
+    property <bool> quota: Island.hud-kind == 8;
+    property <bool> news: Island.hud-kind == 3 || root.failed || root.quota;
+    property <string> told: root.quota ? @tr("%{} doldu", Island.hud-level) : root.failed ? @tr("hata verdi") : @tr("bitti");
     property <bool> silent: Island.hud-kind == 0 && (Island.hud-muted || Island.hud-level == 0);
     width: 220px;
     height: 34px;
@@ -1754,7 +1756,7 @@ component Hud {
         }
         Text {
             text: root.told;
-            color: root.failed ? Ink.red : Ink.quiet;
+            color: root.failed ? Ink.red : root.quota ? Ink.amber : Ink.quiet;
             font-size: 11px;
             vertical-alignment: center;
             horizontal-alignment: right;
