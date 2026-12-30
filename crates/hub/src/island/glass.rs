@@ -31,8 +31,9 @@ const LOOK: Duration = Duration::from_secs(1);
 const SMALLER: u32 = 4;
 /// Of one box blur of three, in DIP; together they reach three times as far.
 const BLUR: f32 = 20.0;
-/// How much of the screen comes through the dark surface: white text stays readable on white.
-const THROUGH: u32 = 64;
+/// How much of the screen comes through the dark surface, of 255: over a white window the quiet text
+/// still has a contrast of 4.5.
+const THROUGH: u32 = 44;
 /// It comes and goes in this many pictures.
 const STEPS: u32 = 6;
 
