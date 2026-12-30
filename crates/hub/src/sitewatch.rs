@@ -90,12 +90,16 @@ fn tick() {
     MAY.store(may, Ordering::Release);
     if !may {
         // What was not told by now may be over by the time it can be.
-        STATE.with_borrow_mut(|s| s.sites.retain(|_, site| site.told));
+        STATE.with_borrow_mut(|s| {
+            s.sites.retain(|_, site| site.told);
+            unwatched(&mut s.sites);
+        });
         return;
     }
     tell();
     // Without an internet connection every site would look down.
     if system::online() == Some(false) {
+        STATE.with_borrow_mut(|s| unwatched(&mut s.sites));
         return;
     }
     let due = STATE.with_borrow_mut(|s| {
@@ -149,6 +153,13 @@ fn answers(answer: Result<nyx_http::Response, String>) -> bool {
     }
 }
 
+/// Nobody looks for a while, so it will not be known when a site that is down came back.
+fn unwatched(sites: &mut BTreeMap<String, Site>) {
+    for site in sites.values_mut().filter(|site| site.back.is_none()) {
+        site.since = None;
+    }
+}
+
 /// Counts one round of `answers`; a site that is no longer in it is forgotten.
 fn took(sites: &mut BTreeMap<String, Site>, answers: Vec<(String, bool)>, now: Instant) {
     let mut old = std::mem::take(sites);
@@ -163,7 +174,9 @@ fn took(sites: &mut BTreeMap<String, Site>, answers: Vec<(String, bool)>, now: I
             }
         } else {
             site.failed = site.failed.saturating_add(1);
-            site.since.get_or_insert(now);
+            if !site.told {
+                site.since.get_or_insert(now);
+            }
             site.back = None;
         }
         sites.insert(name, site);
@@ -179,10 +192,10 @@ fn owed(sites: &mut BTreeMap<String, Site>) -> Option<String> {
         }
         if site.failed == 0 && site.told {
             site.told = false;
-            let away = site
-                .back
-                .take()?
-                .saturating_duration_since(site.since.take()?);
+            let (Some(back), Some(since)) = (site.back.take(), site.since.take()) else {
+                return Some(format!("«{name}» yeniden açılıyor."));
+            };
+            let away = back.saturating_duration_since(since);
             let minutes = Duration::from_secs(away.as_secs().div_ceil(60).max(1) * 60);
             return Some(format!(
                 "«{name}» yeniden açılıyor; {} açılmadı.",
@@ -230,6 +243,14 @@ mod tests {
         let up = round(&mut sites, true, later(300)).unwrap();
         assert_eq!(up, "«blog» yeniden açılıyor; 15 dakika açılmadı.");
         assert_eq!(round(&mut sites, true, later(35)), None);
+        for minutes in [40, 45] {
+            took(&mut sites, vec![("blog".into(), false)], later(minutes));
+        }
+        assert!(owed(&mut sites).is_some());
+        unwatched(&mut sites);
+        assert_eq!(round(&mut sites, false, later(600)), None);
+        let up = round(&mut sites, true, later(605)).unwrap();
+        assert_eq!(up, "«blog» yeniden açılıyor.", "nobody looked in between");
         took(&mut sites, Vec::new(), now);
         assert!(sites.is_empty(), "a removed one is forgotten");
     }
