@@ -9,7 +9,9 @@
 use nyx_light::ui::{AppWindow, OutRow, Privacy};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
-use crate::{chat, cloud, island, mcp, rain, saves, shell, sitewatch, voice, watch, weather};
+use crate::{
+    chat, cloud, discord, island, mcp, rain, saves, shell, sitewatch, voice, watch, weather,
+};
 
 /// Whether something goes out now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,6 +170,15 @@ const OUT: &[Out] = &[
         hosts: &["accounts.spotify.com", "api.spotify.com"],
         switch: Switch::Page(shell::MEDIA_PAGE, "Medya"),
         now: spotify_now,
+    },
+    Out {
+        name: "Discord durumu",
+        what: "Yalnız çalan şarkının ve sanatçının adı.",
+        to: "Bu bilgisayardaki Discord; o da profilini görenlere gösterir",
+        when: "Açıkken, bir müzik uygulamasında şarkı değişince. Durunca veya kapatınca kalkar; tarayıcıda çalan hiç gitmez.",
+        hosts: &[],
+        switch: Switch::Page(shell::MEDIA_PAGE, "Medya"),
+        now: discord_now,
     },
     Out {
         name: "Yakındaki cihaza dosya",
@@ -354,6 +365,13 @@ fn spotify_now() -> (State, String) {
     on(nyx_spotify::connected())
 }
 
+fn discord_now() -> (State, String) {
+    match discord::on() {
+        true if !island::enabled() => (State::Off, "Ada kapalı.".into()),
+        now => on(now),
+    }
+}
+
 fn files_now() -> (State, String) {
     match island::outgoing().1 {
         true if !island::enabled() => (State::Off, "Ada kapalı.".into()),
@@ -462,10 +480,12 @@ mod tests {
         "curl.exe",
         "UdpSocket::bind",
         "WinHttpConnect",
+        "discord-ipc",
     ];
     const WITH_WAYS: &[&str] = &[
         "hub/src/calc.rs",
         "hub/src/chat.rs",
+        "hub/src/discord.rs",
         "hub/src/island/lyrics.rs",
         "hub/src/send.rs",
         "hub/src/sitewatch.rs",

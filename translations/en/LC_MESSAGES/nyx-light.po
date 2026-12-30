@@ -3833,3 +3833,23 @@ msgstr "Tell me when my sites are down"
 #: crates/light/ui/pages.slint
 msgid "Açıkken https ile başlayan sitelerin beş dakikada bir açılır; biri iki kez üst üste açılmazsa ve sonra düzelince adada yazar. Uyarılar kapalıyken ve sessiz saatlerde bakmaz; ev ağındaki ve özel kapılı (:8080 gibi) adreslere de bakmaz."
 msgstr "While it is on, your sites that start with https are opened every five minutes; the island tells when one fails twice in a row, and when it is back. It does not look while alerts are off or in the quiet hours, nor at addresses in the home network or with a port of their own (like :8080)."
+
+#: crates/light/ui/pages.slint
+msgid "Çalan şarkıyı Discord'da göster"
+msgstr "Show the playing song in Discord"
+
+#: crates/light/ui/pages.slint
+msgid "Uygulama kimliği"
+msgstr "Application ID"
+
+#: crates/light/ui/pages.slint
+msgid "Discord uygulama kimliği"
+msgstr "Discord application ID"
+
+#: crates/light/ui/pages.slint
+msgid "17-20 haneli sayı"
+msgstr "A number of 17-20 digits"
+
+#: crates/light/ui/pages.slint
+msgid "Yalnız şarkının ve sanatçının adı bu bilgisayardaki Discord'a verilir; Discord bunu profilinde gösterir. Tarayıcıda çalanlar verilmez. discord.com/developers adresinde bir uygulama oluştur, Application ID'yi buraya yapıştırıp Enter'a bas; uygulamanın adı durumunda görünür. Ada açık olmalı."
+msgstr "Only the names of the song and the artist are given to Discord on this computer; Discord shows them on your profile. What plays in a browser is not given. Create an application at discord.com/developers, paste its Application ID here and press Enter; the application's name shows in your status. The island must be on."

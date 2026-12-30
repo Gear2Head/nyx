@@ -17,6 +17,7 @@ mod command;
 mod commands_log;
 mod crash;
 mod dictation;
+mod discord;
 mod document;
 mod duck;
 mod english;
@@ -150,6 +151,7 @@ fn run(options: &Options) -> Result<(), String> {
     speech::start(prefs.clone());
     duck::start(&prefs);
     spotify::start(prefs.clone());
+    discord::start(&prefs);
     nyx_clip::start(
         prefs.with_file_name("clip.json"),
         shell::clip_changed,

@@ -98,6 +98,10 @@ pub struct HubPrefs {
     /// Whether the words of the playing song are fetched from LRCLIB, which is sent its title and
     /// artist; off unless the user chooses.
     pub lyrics: bool,
+    /// Whether Discord is told the song that plays; off unless the user chooses.
+    pub discord: bool,
+    /// The id of the user's own Discord application; empty until given. Not a secret.
+    pub discord_id: String,
     /// Whether files may be sent to devices on this network with LocalSend's protocol; off
     /// unless the user chooses.
     pub localsend: bool,
@@ -161,6 +165,8 @@ impl Default for HubPrefs {
             calendar: String::new(),
             spotify: String::new(),
             lyrics: false,
+            discord: false,
+            discord_id: String::new(),
             localsend: false,
             saves_after_game: false,
             ludusavi: String::new(),
