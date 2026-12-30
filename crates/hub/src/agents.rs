@@ -24,7 +24,7 @@ use nyx_bridge::{
     limits::{self, Asked, Provider},
     pages::Pages,
     queue::Queue,
-    sessions::{self, Sessions},
+    sessions::{self, News, Sessions},
     setup::{self, Link},
     wire,
 };
@@ -32,7 +32,12 @@ use nyx_kubra::approval::Verdict;
 use serde_json::Value;
 use slint::{Timer, TimerMode};
 
-use crate::{bar, cloud, hold, hold::Hold, island, kubra, mcp, screen, settings, voice};
+use crate::{
+    bar, cloud, hold,
+    hold::Hold,
+    island::{self, clock},
+    kubra, mcp, screen, settings, voice, watch,
+};
 
 const TICK: Duration = Duration::from_millis(50);
 /// The most a request waits, all its sheets together; shorter than the hook's own wait.
@@ -291,9 +296,19 @@ pub fn start() {
     }
     let _ = QUOTA_FILE.set(file);
     let _ = wire::serve(&dir, |input, caller| {
-        let changed = known().hear_at(&input, limits::now());
+        let (changed, news) = {
+            let mut known = known();
+            let changed = known.hear_at(&input, limits::now());
+            (changed, known.news.take())
+        };
         if changed {
             let _ = slint::invoke_from_event_loop(changed_quota);
+        }
+        if let Some(news) = news {
+            let _ = slint::invoke_from_event_loop(move || tell(&news));
+        }
+        if let Some(id) = moved_on(&input).map(str::to_owned) {
+            let _ = slint::invoke_from_event_loop(move || leave(&id));
         }
         if input.get("rate_limits").is_some() {
             save(false);
@@ -501,6 +516,37 @@ fn open(input: Value, request: Request, gone: Arc<AtomicBool>, answer: Answer) {
         shows();
     } else if !busy() {
         put_up(waiting);
+    }
+}
+
+/// The island tells for a moment that a turn ended, unless the user wants no warnings now.
+fn tell(news: &News) {
+    let alerts = watch::alerts();
+    if alerts.on && !alerts.hushed(clock::now().hour) {
+        let project = agent::label(&news.id, sessions::project(&news.cwd));
+        island::agent_news(&project, news.failed);
+    }
+}
+
+/// The session whose turn `input` starts or ends: what it asked before is settled. A tool's end
+/// says nothing, as another of the same turn may still wait.
+fn moved_on(input: &Value) -> Option<&str> {
+    let event = input["hook_event_name"].as_str()?;
+    matches!(
+        event,
+        "UserPromptSubmit" | "Stop" | "StopFailure" | "Interrupt" | "SessionEnd"
+    )
+    .then(|| input["session_id"].as_str())?
+}
+
+/// Takes down what session `id` asked; nothing is decided.
+fn leave(id: &str) {
+    let of = |waiting: &Waiting| waiting.input["session_id"] == id;
+    QUEUE.with_borrow_mut(|queue| queue.expire(Instant::now(), of));
+    if ASKING.with_borrow(|a| a.as_ref().is_some_and(|a| of(&a.of))) {
+        finish(None);
+    } else {
+        shows();
     }
 }
 

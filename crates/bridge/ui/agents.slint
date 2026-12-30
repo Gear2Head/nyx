@@ -4,6 +4,8 @@ export struct Card {
     title: string,
     git: string,
     ports: string,
+    // The session's folder.
+    folder: string,
 }
 
 export struct Limit {
@@ -41,6 +43,8 @@ export component AgentsWindow inherits Window {
     callback disconnect();
     callback refresh();
     callback picked();
+    // Opens a terminal with a new Claude Code session in this folder.
+    callback begin(string);
     // The limits are told with their age, so they are filled again while the window is open.
     callback look();
     Timer { interval: 30s; running: true; triggered => { root.look(); } }
@@ -83,6 +87,14 @@ export component AgentsWindow inherits Window {
                         Text { text: card.title; font-weight: 700; wrap: word-wrap; }
                         if card.git != "": Text { text: card.git; wrap: word-wrap; }
                         if card.ports != "": Text { text: card.ports; wrap: word-wrap; }
+                        HorizontalLayout {
+                            alignment: start;
+                            Button {
+                                text: @tr("Burada yeni oturum");
+                                accessible-label: self.text + ": " + card.title;
+                                clicked => { root.begin(card.folder); }
+                            }
+                        }
                     }
                 }
             }

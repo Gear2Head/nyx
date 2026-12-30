@@ -1154,6 +1154,7 @@ mod tests {
             title: "",
             artist: "",
             playing: false,
+            hud_name: "",
             hud_kind: 0,
             hud_level: 0,
             hud_muted: false,

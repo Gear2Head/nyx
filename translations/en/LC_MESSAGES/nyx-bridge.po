@@ -42,3 +42,7 @@ msgstr "Disconnect"
 #: crates/bridge/ui/agents.slint
 msgid "Bağla"
 msgstr "Connect"
+
+#: crates/bridge/ui/agents.slint
+msgid "Burada yeni oturum"
+msgstr "New session here"

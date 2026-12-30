@@ -695,21 +695,25 @@ fn island_shots() {
             id: "1".into(),
             cwd: r"C:\Projects\handy-docs".into(),
             state: "boşta",
+            ..Session::default()
         },
         Session {
             id: "2".into(),
             cwd: r"C:\Projects\nyx-bridge".into(),
             state: "çalışıyor",
+            ..Session::default()
         },
         Session {
             id: "3".into(),
             cwd: r"C:\Projects\nyx".into(),
             state: "onay bekliyor",
+            ..Session::default()
         },
         Session {
             id: "4".into(),
             cwd: r"C:\Projects\cok-uzun-adli-bir-ajan-projesi-worktree".into(),
             state: "çalışıyor",
+            ..Session::default()
         },
     ];
     let active_quota = Quota {
@@ -730,11 +734,13 @@ fn island_shots() {
         id: "5".into(),
         cwd: r"C:\Projects\lantern-core".into(),
         state: "onay bekliyor",
+        ..Session::default()
     });
     overflow_sessions.push(Session {
         id: "6".into(),
         cwd: r"C:\Projects\mate-sprites".into(),
         state: "boşta",
+        ..Session::default()
     });
     let critical_quota = Quota {
         five_hour: Some(Window {
@@ -766,8 +772,11 @@ fn island_shots() {
         ("hud-volume", 0, 64, false),
         ("hud-volume-muted", 0, 64, true),
         ("hud-brightness", 1, 40, false),
+        ("hud-agent-done", 3, 0, false),
+        ("hud-agent-failed", 4, 0, false),
     ] {
         let i = rig.island();
+        i.set_hud_name("Codex · uzun-adli-bir-proje".into());
         i.set_hud_kind(kind);
         i.set_hud_level(level);
         i.set_hud_muted(muted);
@@ -1090,26 +1099,31 @@ fn agents_band_renders_quota_tiers_sessions_and_calm_pulse() {
             id: "1".into(),
             cwd: r"C:\Projects\idle-one".into(),
             state: "boşta",
+            ..Session::default()
         },
         Session {
             id: "2".into(),
             cwd: r"C:\Projects\work-one".into(),
             state: "çalışıyor",
+            ..Session::default()
         },
         Session {
             id: "3".into(),
             cwd: r"C:\Projects\wait-one".into(),
             state: "onay bekliyor",
+            ..Session::default()
         },
         Session {
             id: "4".into(),
             cwd: r"C:\Projects\work-two".into(),
             state: "çalışıyor",
+            ..Session::default()
         },
         Session {
             id: "5".into(),
             cwd: r"C:\Projects\idle-two".into(),
             state: "boşta",
+            ..Session::default()
         },
     ];
     let quota = Quota {
@@ -1215,6 +1229,7 @@ fn the_agents_band_draws_why_there_is_no_quota_and_the_line_under_the_bars() {
         id: "1".into(),
         cwd: r"C:\Projects\nyx".into(),
         state: "boşta",
+        ..Session::default()
     };
     extras::show_agents(&i, &[session], quota, now);
     let bars = look("panel-agents-bars");

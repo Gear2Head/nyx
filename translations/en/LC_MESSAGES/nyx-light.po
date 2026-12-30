@@ -3757,3 +3757,11 @@ msgstr "Answer by voice"
 #: crates/light/ui/welcome.slint
 msgid "Karşılamayı atla"
 msgstr "Skip the welcome"
+
+#: crates/light/ui/island.slint
+msgid "bitti"
+msgstr "finished"
+
+#: crates/light/ui/island.slint
+msgid "hata verdi"
+msgstr "failed"
