@@ -19,12 +19,17 @@ use std::{
     process::{Command, Stdio},
     sync::{Arc, mpsc},
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use serde::Deserialize;
 use serde_json::json;
-use windows::Win32::System::Threading::{CREATE_NEW_CONSOLE, CREATE_NO_WINDOW};
+use windows::Win32::{
+    Foundation::{CloseHandle, ERROR_INVALID_PARAMETER},
+    System::Threading::{
+        CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    },
+};
 
 use crate::{
     command::Action,
@@ -329,13 +334,72 @@ fn login(provider: Provider, args: &[&str]) -> Result<(), String> {
 /// project files or settings planted next to it.
 struct Scratch(PathBuf);
 
+/// Where the scratch folders are; nothing else is ever kept there.
+fn scratch_base() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join(r"GearTech\Nyx\cloud"))
+}
+
+/// Removes the folders an earlier Nyx left, off the thread of the start.
+pub fn sweep() {
+    let Some(base) = scratch_base() else { return };
+    // A thread that does not start leaves them for the next time.
+    let _ = thread::Builder::new()
+        .name("nyx-cloud-sweep".into())
+        .spawn(move || sweep_in(&base, SystemTime::now()));
+}
+
+fn sweep_in(base: &Path, now: SystemTime) {
+    let Ok(folders) = std::fs::read_dir(base) else {
+        return;
+    };
+    for folder in folders.flatten() {
+        // A link is no folder of ours, whatever its name.
+        if !folder.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let old = || {
+            let changed = folder.metadata().and_then(|m| m.modified()).ok();
+            changed
+                .and_then(|at| now.duration_since(at).ok())
+                .is_some_and(|age| age > Duration::from_secs(24 * 60 * 60))
+        };
+        if folder.file_name().to_str().is_some_and(|n| left(n, old)) {
+            // What is still held waits for the next start.
+            let _ = std::fs::remove_dir_all(folder.path());
+        }
+    }
+}
+
+/// Whether the folder `name` is a scratch folder nobody uses: `pid-hex` of a process that is
+/// gone, or the bare hex of an older Nyx once it is `old`.
+fn left(name: &str, old: impl Fn() -> bool) -> bool {
+    let hex = |h: &str| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit());
+    match name.split_once('-') {
+        Some((pid, rest)) => hex(rest) && pid.parse().is_ok_and(|pid| !running(pid)),
+        None => hex(name) && old(),
+    }
+}
+
+/// Whether process `pid` may still run; in doubt it does.
+fn running(pid: u32) -> bool {
+    // SAFETY: the handle is only opened to see whether it can be, and closed at once.
+    match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        // SAFETY: just opened, closed once.
+        Ok(process) => {
+            let _ = unsafe { CloseHandle(process) };
+            true
+        }
+        // The one error that says there is no such process.
+        Err(why) => why.code() != ERROR_INVALID_PARAMETER.to_hresult(),
+    }
+}
+
 impl Scratch {
     fn new() -> Result<Self, String> {
-        let base = std::env::var_os("LOCALAPPDATA")
-            .map(|dir| PathBuf::from(dir).join(r"GearTech\Nyx\cloud"))
-            .ok_or("LOCALAPPDATA yok")?;
+        let base = scratch_base().ok_or("LOCALAPPDATA yok")?;
         std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
-        let name = format!("{:016x}", RandomState::new().hash_one(std::process::id()));
+        let pid = std::process::id();
+        let name = format!("{pid}-{:016x}", RandomState::new().hash_one(pid));
         let dir = base.join(name);
         // Fails if it exists, so nothing left there is reused.
         std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
@@ -345,7 +409,7 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        // A file a killed CLI still held is left for the next start's cleanup of the OS.
+        // A file a killed CLI still held is left for the next start's sweep.
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -1947,6 +2011,26 @@ mod tests {
                     .any(|a| a.contains("dangerously") || a.contains("Cümle"))
             );
         }
+    }
+
+    #[test]
+    fn only_scratch_folders_nobody_uses_are_swept() {
+        let base = std::env::temp_dir().join(format!("nyx-cloud-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        // No process has a number this high.
+        let gone = "4294967290-00000000000000aa";
+        let ours = format!("{}-00000000000000bb", std::process::id());
+        let bare = "00000000000000cc";
+        let other = "4294967290-notes";
+        for name in [gone, &ours, bare, other] {
+            std::fs::create_dir_all(base.join(name).join("x")).unwrap();
+        }
+        let there = |name: &str| base.join(name).exists();
+        sweep_in(&base, SystemTime::now());
+        assert!(!there(gone) && there(&ours) && there(bare) && there(other));
+        sweep_in(&base, SystemTime::now() + Duration::from_secs(48 * 60 * 60));
+        assert!(!there(bare) && there(&ours) && there(other));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

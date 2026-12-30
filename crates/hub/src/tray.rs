@@ -17,7 +17,7 @@ use windows::{
             },
             WindowsAndMessaging::{
                 AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW,
-                DefWindowProcW, DestroyMenu, DestroyWindow, FindWindowW, GetCursorPos,
+                DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, FindWindowW, GetCursorPos,
                 GetSystemMetrics, GetWindowThreadProcessId, HICON, IMAGE_ICON, LR_DEFAULTCOLOR,
                 LoadImageW, MENU_ITEM_FLAGS, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
                 PostMessageW, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
@@ -84,6 +84,22 @@ thread_local! {
     /// Explorer broadcasts this after it restarted and lost every icon.
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     static ICON: Cell<HICON> = const { Cell::new(HICON(std::ptr::null_mut())) };
+    static MENU_UP: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The one menu that may be up: its own message loop delivers further clicks on the icon.
+struct OneMenu;
+
+impl OneMenu {
+    fn take() -> Option<Self> {
+        (!MENU_UP.replace(true)).then_some(Self)
+    }
+}
+
+impl Drop for OneMenu {
+    fn drop(&mut self) {
+        MENU_UP.set(false);
+    }
 }
 
 pub struct Tray(HWND);
@@ -150,6 +166,11 @@ impl Drop for Tray {
             let _ = UnregisterHotKey(Some(self.0), BAR_KEY);
             let _ = UnregisterHotKey(Some(self.0), RING_KEY);
             let _ = DestroyWindow(self.0);
+            // Loaded without `LR_SHARED`, so it is ours to destroy.
+            let icon = ICON.take();
+            if !icon.is_invalid() {
+                let _ = DestroyIcon(icon);
+            }
         }
     }
 }
@@ -194,6 +215,7 @@ fn add_icon(hwnd: HWND) {
 }
 
 fn show_menu(hwnd: HWND, handlers: &Handlers) -> Option<Command> {
+    let _one = OneMenu::take()?;
     let checks = (handlers.checks)();
     let update = crate::update::label();
     // Without a command it is the bar's, which the hub's window has no part in.
@@ -307,4 +329,17 @@ extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> 
     }
     // SAFETY: forwards the arguments Windows passed in.
     unsafe { DefWindowProcW(hwnd, message, w, l) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_second_menu_while_one_is_up() {
+        let first = OneMenu::take();
+        assert!(first.is_some() && OneMenu::take().is_none());
+        drop(first);
+        assert!(OneMenu::take().is_some());
+    }
 }
