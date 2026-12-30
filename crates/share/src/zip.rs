@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use ::zip::write::SimpleFileOptions;
 use ::zip::{CompressionMethod, ZipWriter};
 
-use crate::fsutil::TempFile;
+use crate::fsutil::{TempFile, open_file};
 
 #[derive(Clone, Copy)]
 struct Caps {
@@ -126,10 +126,9 @@ fn write(file: File, entries: &[Entry], max_bytes: u64) -> Result<(), String> {
         zip.start_file(entry.name.as_str(), options)
             .map_err(|_| FAILED)?;
         // It may have been swapped for a link or grown since it was listed.
-        if !fs::symlink_metadata(&entry.source).is_ok_and(|m| m.is_file()) {
-            return Err(FAILED.into());
-        }
-        let source = File::open(&entry.source).map_err(|_| FAILED)?;
+        // shortcut: a parent folder swapped for a junction meanwhile is still followed; open
+        // relative to a held folder handle once others can write what is zipped.
+        let (source, _) = open_file(&entry.source).map_err(|_| FAILED)?;
         let copied = io::copy(&mut source.take(left + 1), &mut zip).map_err(|_| FAILED)?;
         left = left.checked_sub(copied).ok_or(TOO_BIG)?;
     }
