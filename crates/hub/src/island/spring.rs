@@ -97,6 +97,14 @@ pub const ACTIVITY: Shape = Shape {
     radius: 13.0,
 };
 
+/// The clock, the quota or the focus timer on the closed island.
+pub const INFO: Shape = Shape {
+    width: 112.0,
+    height: 22.0,
+    shoulder: 6.0,
+    radius: 11.0,
+};
+
 /// The greeting: the mascot wakes beside its hello.
 pub const GREETING: Shape = Shape {
     width: 320.0,

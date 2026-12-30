@@ -49,7 +49,7 @@ const SETTINGS: &[Setting] = &[
         SETTINGS_PAGE,
         33,
         "Dinamik ada",
-        "üst şerit panel ekranın üstü",
+        "üst şerit panel ekranın üstü saat kota odak sayacı tıklayınca aç kapanma süresi monitör oled ekran kaydı gizle",
     ),
     at(
         SETTINGS_PAGE,
@@ -212,7 +212,10 @@ fn english(title: &str) -> Option<(&'static str, &'static str)> {
     Some(match title {
         "Windows ile başlat" => ("Start with Windows", "startup autostart boot"),
         "Karşılama" => ("Welcome", "introduction name hobbies again"),
-        "Dinamik ada" => ("Island", "top panel notch"),
+        "Dinamik ada" => (
+            "Island",
+            "top panel notch clock quota focus timer open on click closing time monitor oled hide screen capture",
+        ),
         "Görünüm" => (
             "Look",
             "theme classic advanced room day console chat window",

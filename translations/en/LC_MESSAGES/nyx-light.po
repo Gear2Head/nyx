@@ -3833,3 +3833,92 @@ msgstr "Tell me when my sites are down"
 #: crates/light/ui/pages.slint
 msgid "Açıkken https ile başlayan sitelerin beş dakikada bir açılır; biri iki kez üst üste açılmazsa ve sonra düzelince adada yazar. Uyarılar kapalıyken ve sessiz saatlerde bakmaz; ev ağındaki ve özel kapılı (:8080 gibi) adreslere de bakmaz."
 msgstr "While it is on, your sites that start with https are opened every five minutes; the island tells when one fails twice in a row, and when it is back. It does not look while alerts are off or in the quiet hours, nor at addresses in the home network or with a port of their own (like :8080)."
+
+#: crates/light/ui/island.slint
+msgid "Odak {}"
+msgstr "Focus {}"
+
+#: crates/light/ui/island.slint
+msgid "Ara {}"
+msgstr "Break {}"
+
+#: crates/light/ui/island.slint
+msgid "Kota {}"
+msgstr "Quota {}"
+
+#: crates/light/ui/island.slint
+msgid "%{} kaldı"
+msgstr "{}% left"
+
+#: crates/light/ui/island.slint
+msgid "Paneli bırak"
+msgstr "Unpin the panel"
+
+#: crates/light/ui/island.slint
+msgid "Paneli açık tut"
+msgstr "Keep the panel open"
+
+#: crates/light/ui/pages.slint
+msgid "Kapalı ada"
+msgstr "Closed island"
+
+#: crates/light/ui/pages.slint
+msgid "Sade"
+msgstr "Plain"
+
+#: crates/light/ui/pages.slint
+msgctxt "closed island"
+msgid "Saat"
+msgstr "Clock"
+
+#: crates/light/ui/pages.slint
+msgid "Kalan kota"
+msgstr "Quota left"
+
+#: crates/light/ui/pages.slint
+msgid "Odak sayacı"
+msgstr "Focus timer"
+
+#: crates/light/ui/pages.slint
+msgid "Kapanma süresi"
+msgstr "Closing time"
+
+#: crates/light/ui/pages.slint
+msgid "Otomatik"
+msgstr "Automatic"
+
+#: crates/light/ui/pages.slint
+msgid "2 sn"
+msgstr "2 s"
+
+#: crates/light/ui/pages.slint
+msgid "10 sn"
+msgstr "10 s"
+
+#: crates/light/ui/pages.slint
+msgid "30 sn"
+msgstr "30 s"
+
+#: crates/light/ui/pages.slint
+msgid "Adanın ekranı"
+msgstr "The island's screen"
+
+#: crates/light/ui/pages.slint
+msgid "Yalnız tıklayınca aç"
+msgstr "Open only on click"
+
+#: crates/light/ui/pages.slint
+msgid "OLED koruması"
+msgstr "OLED care"
+
+#: crates/light/ui/pages.slint
+msgid "OLED koruması adayı iki dakikada bir 1 piksel kaydırır."
+msgstr "OLED care moves the island by 1 pixel every two minutes."
+
+#: crates/light/ui/pages.slint
+msgid "Ekran kaydında gizle"
+msgstr "Hide from screen capture"
+
+#: crates/light/ui/pages.slint
+msgid "Ada, masaüstündeki Nyx kız ve pano geçmişi penceresi ekran görüntülerinde ve paylaşımda hiç görünmez."
+msgstr "The island, the Nyx girl on the desktop and the clipboard history never show in screenshots and screen sharing."

@@ -58,6 +58,15 @@ export global Hub {
     in property <string> autostart-note;
     in property <bool> island;
     in property <string> island-note;
+    // What the closed island tells, in the order of the choice; the time it stays open; the monitors
+    // and which is its own.
+    in property <int> island-closed;
+    in property <bool> island-click;
+    in property <int> island-stay;
+    in property <[string]> island-screens;
+    in property <int> island-screen;
+    in property <bool> island-oled;
+    in property <bool> island-hidden;
     // 0 the crescent, 1 the pixel girl.
     in property <int> mascot;
     // How this window looks: 0 as always, 1 Gelişmiş, 2 Oda, 3 Gün, 4 Konsol, 5 Sohbet.
@@ -87,6 +96,12 @@ export global Hub {
     in-out property <int> spot;
     callback set-autostart(bool);
     callback set-island(bool);
+    callback set-island-closed(int);
+    callback set-island-click(bool);
+    callback set-island-stay(int);
+    callback set-island-screen(int);
+    callback set-island-oled(bool);
+    callback set-island-hidden(bool);
     callback set-mascot(int);
     callback set-look(int);
     callback set-language(int);

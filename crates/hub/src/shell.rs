@@ -12,11 +12,13 @@ use nyx_light::{
         SiteRow, ToolRow, VoiceRow, Welcome,
     },
 };
-use slint::{CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, Timer, VecModel};
+use slint::{
+    CloseRequestResponse, Color, ComponentHandle, Model, ModelRc, SharedString, Timer, VecModel,
+};
 
 use crate::{
     breaks, check, cloud, commands_log, dictation, home, island, language, ledger, mcp,
-    settings::{self, Look, Skin, Source},
+    settings::{self, Closed, IslandChoices, Look, Skin, Source},
     site, speech, spotify,
     tray::{Checks, Command},
     voice, watch, weather, win,
@@ -149,6 +151,41 @@ fn bind(window: &AppWindow) {
         // A new island reads the apps only if told the Medya page shows them.
         show_page(&window);
     });
+    show_island(&hub);
+    let weak = window.as_weak();
+    let choose = move |edit: &dyn Fn(&mut IslandChoices)| {
+        let result = island::choices::change(edit);
+        let Some(window) = weak.upgrade() else { return };
+        let hub = window.global::<Hub>();
+        show_island(&hub);
+        hub.set_island(island::enabled());
+        hub.set_island_note(result.err().unwrap_or_else(island::note).into());
+    };
+    let change = choose.clone();
+    hub.on_set_island_closed(move |index| {
+        if let Some(&closed) = usize::try_from(index).ok().and_then(|i| Closed::ALL.get(i)) {
+            change(&|c| c.closed = closed);
+        }
+    });
+    let change = choose.clone();
+    hub.on_set_island_stay(move |index| {
+        let stays = island::choices::STAYS;
+        if let Some(&stay) = usize::try_from(index).ok().and_then(|i| stays.get(i)) {
+            change(&|c| c.stay = stay);
+        }
+    });
+    let change = choose.clone();
+    hub.on_set_island_screen(move |index| {
+        let (screens, _) = island::choices::screens();
+        if let Some((name, _)) = usize::try_from(index).ok().and_then(|i| screens.get(i)) {
+            change(&|c| c.screen.clone_from(name));
+        }
+    });
+    let change = choose.clone();
+    hub.on_set_island_click(move |on| change(&|c| c.click = on));
+    let change = choose.clone();
+    hub.on_set_island_oled(move |on| change(&|c| c.oled = on));
+    hub.on_set_island_hidden(move |on| choose(&|c| c.hidden = on));
     hub.set_mascot(i32::from(island::girl()));
     let weak = window.as_weak();
     hub.on_set_mascot(move |index| {
@@ -636,7 +673,7 @@ fn show_media(hub: &Hub) {
         hub.set_repeat(i.get_repeat());
         hub.set_volume(i.get_volume());
         hub.set_apps(i.get_apps());
-        hub.set_accent(i.get_accent());
+        hub.set_accent(island::accent().unwrap_or(i.get_accent()));
         hub.set_can_seek(i.get_can_seek());
     });
     if known.is_none() {
@@ -1006,6 +1043,30 @@ fn keep_sites(sites: BTreeMap<String, String>) -> Result<(), String> {
 }
 
 /// The light pages stay attached with their drafts while the window lives; hidden, they rest.
+/// The island's own choices on the settings page.
+fn show_island(hub: &Hub) {
+    let choices = island::choices::get();
+    let place = |at: Option<usize>| at.map_or(-1, |i| i as i32);
+    hub.set_island_closed(choices.closed as i32);
+    let stays = island::choices::STAYS;
+    hub.set_island_stay(place(stays.iter().position(|s| *s == choices.stay)));
+    hub.set_island_click(choices.click);
+    hub.set_island_oled(choices.oled);
+    hub.set_island_hidden(choices.hidden);
+    let (screens, own) = island::choices::screens();
+    // The primary monitor alone is no choice.
+    let names: Vec<SharedString> = if screens.len() > 2 {
+        let main = crate::interface::pick("Ana ekran", "Main screen");
+        std::iter::once(main.into())
+            .chain(screens[1..].iter().map(|(_, called)| called.into()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    hub.set_island_screens(ModelRc::new(VecModel::from(names)));
+    hub.set_island_screen(own as i32);
+}
+
 fn show_page(window: &AppWindow) {
     let hub = window.global::<Hub>();
     let page = hub.get_page();
@@ -1028,6 +1089,8 @@ fn show_page(window: &AppWindow) {
             show_tools(&hub);
         }
         MEDIA_PAGE => show_media(&hub),
+        // A monitor may have come or gone.
+        SETTINGS_PAGE => show_island(&hub),
         SYSTEM_PAGE => check::run(),
         USAGE_PAGE => {
             crate::usage::show(window, "");
