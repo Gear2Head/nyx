@@ -10,9 +10,9 @@ use std::{
 use nyx_handy::{Command, parse};
 
 use crate::{
-    bluetooth,
+    bar, batteries, bluetooth,
     command::{self, Outcome},
-    journal, rain, screenshot, screentime, wifi,
+    desktop, eject, journal, pin, rain, screenshot, screentime, wifi,
 };
 
 /// How long a deletion waits to be said again.
@@ -45,6 +45,9 @@ pub fn heard(text: &str, ticket: u64) -> Option<Outcome> {
             | Command::ScreenTimeDelete
             | Command::RainSwitch(_)
             | Command::Screenshot
+            | Command::KeepOnTop(_)
+            | Command::Eject(_)
+            | Command::DesktopIcons(_)
     );
     let outcome = run(command, ticket);
     // Else "geri al" would take back an older command for it. A deletion only warned of did nothing.
@@ -76,6 +79,15 @@ fn run(command: Command, ticket: u64) -> Outcome {
         }
         Command::RainSwitch(on) => done(rain::switch(on)),
         Command::Screenshot => command::later(ticket, screenshot::take),
+        Command::KeepOnTop(true) => {
+            // Asked now: once the command bar is gone, another window may be in front.
+            let window = bar::target();
+            command::later(ticket, move || pin::hold(window))
+        }
+        Command::KeepOnTop(false) => command::later(ticket, pin::let_go),
+        Command::Eject(letter) => command::later(ticket, move || eject::eject(letter)),
+        Command::DesktopIcons(show) => command::later(ticket, move || desktop::icons(show)),
+        Command::Batteries => command::later(ticket, batteries::report),
     }
 }
 
@@ -124,6 +136,11 @@ mod tests {
             "ev ağına bağlan",
             "kulaklığıma bağlan",
             "ekran görüntüsü al",
+            "pencereyi üstte tut",
+            "üstte tutmayı bırak",
+            "usb'yi çıkar",
+            "masaüstü simgelerini gizle",
+            "cihazların pili",
         ] {
             assert_eq!(heard(text, 1), Some(Outcome::Running), "{text}");
             assert_eq!(gate::held(), ["command"], "{text}");
@@ -147,6 +164,11 @@ mod tests {
             "ofis ağına bağlan",
             "kulaklığıma bağlan",
             "yağmur uyarısını aç",
+            "pencereyi üstte tut",
+            "üstte tutmayı bırak",
+            "usb'yi çıkar",
+            "masaüstü simgelerini gizle",
+            "kulaklığımın pili ne kadar",
         ] {
             assert!(taken(text), "{text}");
             assert_eq!(crate::screen::goal(text), None, "{text}");
