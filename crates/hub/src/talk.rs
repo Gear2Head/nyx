@@ -7,7 +7,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU16, Ordering},
+        atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread::{self, JoinHandle},
@@ -184,8 +184,13 @@ enum Job {
 type Model<'a> =
     dyn FnMut(&Turn, &str, &mut dyn FnMut(&str) -> bool) -> Result<End, VoiceError> + 'a;
 
+/// The most jobs that wait for the model. A control job is never dropped.
+const MAX_WAITING: usize = 32;
+
 struct Worker {
     jobs: Sender<Job>,
+    /// How many of them the thread has not taken yet.
+    waiting: Arc<AtomicUsize>,
     thread: JoinHandle<()>,
 }
 
@@ -193,8 +198,8 @@ thread_local! {
     static WORKER: RefCell<Option<Worker>> = const { RefCell::new(None) };
     /// Stops the latest answer.
     static CANCEL: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
-    /// Stops the latest answer of the written chat.
-    static CHAT: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+    /// Stops the answers of the written chat that wait or run; a meeting's summary is one too.
+    static CHAT: RefCell<Vec<Arc<AtomicBool>>> = const { RefCell::new(Vec::new()) };
     /// Counts the English ones, whose lines come in turn.
     static ENGLISH_REACTIONS: Cell<usize> = const { Cell::new(0) };
     static REACTIONS: RefCell<Reactions> = RefCell::new(Reactions::new(
@@ -323,7 +328,11 @@ pub(crate) fn lyric(
 /// sentence said to Nyx ends it too, as she has one model for both. `false` when no thread can start,
 /// and nothing comes.
 pub(crate) fn chat(body: String, gpu: bool, stop: Arc<AtomicBool>, steps: Steps) -> bool {
-    CHAT.set(Some(stop.clone()));
+    CHAT.with_borrow_mut(|flags| {
+        // The job holds the other end until it is done.
+        flags.retain(|flag| Arc::strong_count(flag) > 1);
+        flags.push(stop.clone());
+    });
     let turn = Turn {
         text: body,
         english: false,
@@ -395,7 +404,7 @@ fn alone(text: &str, gpu: bool, ticket: u64) -> Box<Turn> {
 
 /// Stops the answer under way, the model and the voice alike; nothing more of it is said.
 pub(crate) fn cancel() {
-    if let Some(flag) = CHAT.take() {
+    for flag in CHAT.take() {
         flag.store(true, Ordering::Release);
     }
     if let Some(flag) = CANCEL.take() {
@@ -521,22 +530,38 @@ fn put(job: Job) -> bool {
                 None => return false,
             },
         };
-        worker.jobs.send(job).is_ok()
+        hand_in(&worker.jobs, &worker.waiting, job)
     })
+}
+
+/// Queues `job` without ever blocking; `false` when it is not taken.
+fn hand_in(jobs: &Sender<Job>, waiting: &AtomicUsize, job: Job) -> bool {
+    let control = matches!(job, Job::Forget | Job::Rest | Job::Stay);
+    if !control && waiting.load(Ordering::Acquire) >= MAX_WAITING {
+        return false;
+    }
+    waiting.fetch_add(1, Ordering::AcqRel);
+    jobs.send(job).is_ok()
 }
 
 fn start() -> Option<Worker> {
     crate::gate::pass("talk model").ok()?;
     let (jobs, inbox) = mpsc::channel();
+    let waiting = Arc::new(AtomicUsize::new(0));
+    let taken = waiting.clone();
     let thread = thread::Builder::new()
         .name("nyx-talk".into())
-        .spawn(move || work(&inbox))
+        .spawn(move || work(&inbox, &taken))
         .ok()?;
-    Some(Worker { jobs, thread })
+    Some(Worker {
+        jobs,
+        waiting,
+        thread,
+    })
 }
 
 /// The thread's work until the end; the server ends with the model it owns.
-fn work(jobs: &Receiver<Job>) {
+fn work(jobs: &Receiver<Job>, waiting: &AtomicUsize) {
     let mut talk = Talk::new(Config::default());
     let mut llm = models().map(|models| BRAIN.llm(&models));
     loop {
@@ -548,6 +573,9 @@ fn work(jobs: &Receiver<Job>) {
             None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
             Some(wait) => jobs.recv_timeout(wait),
         };
+        if next.is_ok() {
+            waiting.fetch_sub(1, Ordering::AcqRel);
+        }
         match next {
             Ok(Job::Rest) | Err(RecvTimeoutError::Timeout) => {
                 llm.as_mut().map(Llm::stop).ok();
@@ -854,6 +882,11 @@ pub(crate) fn stays(text: &str) -> bool {
     if crate::english::unread(text) {
         return !nyx_english::public(text);
     }
+    // Not `touchy`: "dolar kaç lira" is the cloud's to answer. What the cloud's own rule knows as a
+    // secret is left to it, which says why it is not sent.
+    if nyx_talk::secret_word(text) && !cloud::secret(text) {
+        return true;
+    }
     if self::ordered(text) {
         return nyx_talk::secret(text);
     }
@@ -977,6 +1010,25 @@ pub(crate) mod tests {
             FAKE.set(Some(model));
         }
         turns
+    }
+
+    #[test]
+    fn a_full_queue_still_takes_what_must_not_be_lost() {
+        let (jobs, inbox) = mpsc::channel();
+        let waiting = AtomicUsize::new(MAX_WAITING);
+        assert!(!hand_in(&jobs, &waiting, Job::Warm));
+        for job in [Job::Forget, Job::Rest, Job::Stay] {
+            assert!(hand_in(&jobs, &waiting, job));
+        }
+        assert_eq!(inbox.try_iter().count(), 3);
+    }
+
+    #[test]
+    fn a_password_stays_and_a_price_does_not() {
+        assert!(stays("kart no neydi?"));
+        assert!(stays("IBAN nasıl okunur?"));
+        assert!(!stays("Güçlü bir şifre nasıl oluşturulur?"));
+        assert!(!stays("Dolar kaç lira?"));
     }
 
     #[test]
