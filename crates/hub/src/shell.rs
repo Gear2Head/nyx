@@ -1221,6 +1221,8 @@ mod tests {
         let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(Offscreen(screen.clone()))).unwrap();
         let window = AppWindow::new().unwrap();
+        // A page that is still rising in would not be the same picture twice.
+        window.global::<nyx_light::ui::Theme>().set_calm(true);
         window.show().unwrap();
         screen.set_size(slint::PhysicalSize::new(1240, 720));
         window
@@ -1260,7 +1262,16 @@ mod tests {
         let mut pages = Vec::new();
         for look in 0..Look::ALL.len() as i32 {
             hub.set_look(look);
-            let before = draw();
+            // The first frames of a page still settle.
+            let mut before = draw();
+            for _ in 0..20 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                let next = draw();
+                if next == before {
+                    break;
+                }
+                before = next;
+            }
             welcome.set_open(true);
             let during = draw();
             assert!(during != before, "look {look} is still there");
