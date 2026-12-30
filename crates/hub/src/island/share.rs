@@ -381,7 +381,6 @@ fn run(live: &Live, zone: Zone, files: Vec<PathBuf>) {
             copy(live, &text.join("\r\n"));
         }
         Zone::Convert | Zone::Zip => {
-            status(live, "Hazırlanıyor…");
             work(live, move || {
                 let Some(folder) = files.first().and_then(|f| f.parent()) else {
                     return Err("Dosyanın klasörü bulunamadı".into());
@@ -404,6 +403,7 @@ fn work(live: &Live, job: impl FnOnce() -> Result<Vec<PathBuf>, String> + Send +
     let Some(turn) = Turn::take(&WORKING) else {
         return refuse(live);
     };
+    status(live, "Hazırlanıyor…");
     let spawned = std::thread::Builder::new()
         .name("island-files".into())
         .spawn(move || {
