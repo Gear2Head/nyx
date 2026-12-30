@@ -277,7 +277,12 @@ impl Gate {
             return text.split_whitespace().count() <= 2
                 && text.contains(|c: char| c.is_ascii_digit());
         }
-        cloud::held_back(&format!("{first} {text}"))
+        let both = format!("{first} {text}");
+        // Two English questions about the world are none together; each was judged by itself.
+        if crate::english::on() {
+            return cloud::secret(&both);
+        }
+        cloud::held_back(&both)
     }
 
     /// The words of `text` that look like a value: a name or a wish has no digit in it.

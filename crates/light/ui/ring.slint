@@ -28,7 +28,7 @@ export component RingWindow inherits Window {
     in property <[string]> slots;
     callback pick(int);
     callback dismiss();
-    title: "Nyx eylem çarkı";
+    title: @tr("Nyx eylem çarkı");
     no-frame: true;
     always-on-top: true;
     width: 360px;
@@ -52,7 +52,7 @@ export component RingWindow inherits Window {
             reject
         }
         Text {
-            text: root.heading + "\nEsc: kapat";
+            text: @tr("{}\nEsc: kapat", root.heading);
             horizontal-alignment: center;
             color: #8B8B93;
             font-size: 12px;

@@ -1,0 +1,3767 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: nyx-light\n"
+"Language: en\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: crates/light/ui/app.slint
+msgid "Işık şeridi: {}"
+msgstr "LED strip: {}"
+
+#: crates/light/ui/app.slint
+msgid "Parlaklık"
+msgstr "Brightness"
+
+#: crates/light/ui/app.slint
+msgid "Işık"
+msgstr "Light"
+
+#: crates/light/ui/app.slint
+msgid "Açık"
+msgstr "On"
+
+#: crates/light/ui/app.slint
+msgid "Kapalı"
+msgstr "Off"
+
+#: crates/light/ui/app.slint
+msgid "Tamam"
+msgstr "OK"
+
+#: crates/light/ui/app.slint
+msgid "Müzik"
+msgstr "Music"
+
+#: crates/light/ui/app.slint
+msgid "Oyun"
+msgstr "Game"
+
+#: crates/light/ui/app.slint
+msgid "Zamanlama"
+msgstr "Schedule"
+
+#: crates/light/ui/app.slint
+msgid "Cihaz ve ayarlar"
+msgstr "Device and settings"
+
+#: crates/light/ui/app.slint
+msgid "Oda"
+msgstr "Room"
+
+#: crates/light/ui/app.slint
+msgid "Oda sayfasını aç"
+msgstr "Open the Room page"
+
+#: crates/light/ui/bar.slint
+msgid "Dinliyor"
+msgstr "Listening"
+
+#: crates/light/ui/bar.slint
+msgid "Çalışıyor"
+msgstr "Working"
+
+#: crates/light/ui/bar.slint
+msgid "Yanıt bekliyor"
+msgstr "Waiting for an answer"
+
+#: crates/light/ui/bar.slint
+msgid "Bitti"
+msgstr "Done"
+
+#: crates/light/ui/bar.slint
+msgid "Olmadı"
+msgstr "Failed"
+
+#: crates/light/ui/bar.slint
+msgid "Hazır"
+msgstr "Ready"
+
+#: crates/light/ui/bar.slint
+msgid "Enter yeniden dener  ·  Esc siler"
+msgstr "Enter tries again  ·  Esc clears"
+
+#: crates/light/ui/bar.slint
+msgid "Enter imlece yazar  ·  \"dur\" dinlemeyi bitirir  ·  Esc siler"
+msgstr "Enter types at the cursor  ·  \"stop\" ends listening  ·  Esc clears"
+
+#: crates/light/ui/bar.slint
+msgid "Düzeltip Enter'a bas."
+msgstr "Correct it, then press Enter."
+
+#: crates/light/ui/bar.slint
+msgid "Düzeltip Enter'a bas ya da Ctrl+Enter ile ekranda yaptır."
+msgstr "Correct it, then press Enter, or Ctrl+Enter to have it done on screen."
+
+#: crates/light/ui/bar.slint
+msgid "Yanıtlamak için Win+Alt+Boşluk'a bas."
+msgstr "Press Win+Alt+Space to answer."
+
+#: crates/light/ui/bar.slint
+msgid "Spotify'ı aç"
+msgstr "Open Spotify"
+
+#: crates/light/ui/bar.slint
+msgid "Ekranımda ne var?"
+msgstr "What's on my screen?"
+
+#: crates/light/ui/bar.slint
+msgid "Yarın hava nasıl?"
+msgstr "What's the weather tomorrow?"
+
+#: crates/light/ui/bar.slint
+msgid "Bu şarkı ne?"
+msgstr "What song is this?"
+
+#: crates/light/ui/bar.slint
+msgid "Nyx'e yaz"
+msgstr "Type to Nyx"
+
+#: crates/light/ui/bar.slint
+msgid "Örnek: {}"
+msgstr "Example: {}"
+
+#: crates/light/ui/bar.slint
+msgid "Mikrofona basıp konuş; Enter söylediğini imlecin olduğu yere yazar."
+msgstr "Press the microphone and speak; Enter types what you said where the cursor is."
+
+#: crates/light/ui/bar.slint
+msgid "Enter imlece yazar  ·  Mikrofon devam ettirir  ·  Esc siler"
+msgstr "Enter types at the cursor  ·  Microphone continues  ·  Esc clears"
+
+#: crates/light/ui/bar.slint
+msgid "Öndeki pencerede adım adım yapar, önemli adımda sana sorar."
+msgstr "Works step by step in the front window and asks you before anything important."
+
+#: crates/light/ui/bar.slint
+msgid "Enter çalıştırır  ·  Ctrl+Enter ekranda yaptırır  ·  Ctrl+D imlece yazdırır  ·  Esc kapatır"
+msgstr "Enter runs  ·  Ctrl+Enter does it on screen  ·  Ctrl+D dictates at the cursor  ·  Esc closes"
+
+#: crates/light/ui/bar.slint
+msgid "Dediğin: {}"
+msgstr "You said: {}"
+
+#: crates/light/ui/bar.slint
+msgid "Sohbete yaz"
+msgstr "Write in the chat"
+
+#: crates/light/ui/bar.slint
+msgid "İmlece yazılacak metin"
+msgstr "Text to type at the cursor"
+
+#: crates/light/ui/bar.slint
+msgid "Ekranda yapılacak iş"
+msgstr "Task to do on screen"
+
+#: crates/light/ui/bar.slint
+msgid "Nyx'e komut"
+msgstr "Command for Nyx"
+
+#: crates/light/ui/bar.slint
+msgid "Bir şey sor"
+msgstr "Ask something"
+
+#: crates/light/ui/bar.slint
+msgid "Söylediğin buraya gelir"
+msgstr "What you say appears here"
+
+#: crates/light/ui/bar.slint
+msgid "Yanıtını yaz"
+msgstr "Type your answer"
+
+#: crates/light/ui/bar.slint
+msgid "Ekranda ne yapayım?"
+msgstr "What should I do on screen?"
+
+#: crates/light/ui/bar.slint
+msgid "Ne yapayım?"
+msgstr "What should I do?"
+
+#: crates/light/ui/bar.slint
+msgid "İmlece yaz"
+msgstr "Dictate"
+
+#: crates/light/ui/bar.slint
+msgid "Ekranda yap"
+msgstr "Do on screen"
+
+#: crates/light/ui/bar.slint
+msgid "Komuta dön"
+msgstr "Back to commands"
+
+#: crates/light/ui/bar.slint
+msgid "Komut çubuğuna dön"
+msgstr "Back to the command bar"
+
+#: crates/light/ui/bar.slint
+msgid "Sohbet"
+msgstr "Chat"
+
+#: crates/light/ui/bar.slint
+msgid "Dinlemeyi bırak"
+msgstr "Stop listening"
+
+#: crates/light/ui/bar.slint
+msgid "Konuş"
+msgstr "Speak"
+
+#: crates/light/ui/bar.slint
+msgid "Durdur"
+msgstr "Stop"
+
+#: crates/light/ui/bar.slint
+msgid "Kapat"
+msgstr "Close"
+
+#: crates/light/ui/chat.slint
+msgid "Yazdığın: {}"
+msgstr "You wrote: {}"
+
+#: crates/light/ui/chat.slint
+msgid "kod"
+msgstr "code"
+
+#: crates/light/ui/chat.slint
+msgid "Kopyala"
+msgstr "Copy"
+
+#: crates/light/ui/chat.slint
+msgid "Kodu kopyala"
+msgstr "Copy code"
+
+#: crates/light/ui/chat.slint
+msgid "Yanıtı kopyala"
+msgstr "Copy answer"
+
+#: crates/light/ui/chat.slint
+msgid "Yanıtlayan: {}"
+msgstr "Answered by {}"
+
+#: crates/light/ui/chat.slint
+msgid "Yeni sohbet"
+msgstr "New chat"
+
+#: crates/light/ui/chat.slint
+msgid "Bir şey sor. Burada yazdıkların komut olarak çalışmaz; sohbet kaydedilmez, Nyx kapanınca silinir."
+msgstr "Ask something. What you write here doesn't run as a command; the chat isn't saved and is deleted when Nyx closes."
+
+#: crates/light/ui/chat.slint
+msgid "Sunucunun adresi"
+msgstr "Server address"
+
+#: crates/light/ui/chat.slint
+msgid "Adres, ör. http://127.0.0.1:8080/v1"
+msgstr "Address, e.g. http://127.0.0.1:8080/v1"
+
+#: crates/light/ui/chat.slint
+msgid "Kullan"
+msgstr "Use"
+
+#: crates/light/ui/chat.slint
+msgid "Adresi kullan"
+msgstr "Use address"
+
+#: crates/light/ui/chat.slint
+msgid "API anahtarı"
+msgstr "API key"
+
+#: crates/light/ui/chat.slint
+msgid "Anahtar kayıtlı; değiştirmek için yenisini yapıştır"
+msgstr "Key saved; paste a new one to replace it"
+
+#: crates/light/ui/chat.slint
+msgid "API anahtarını yapıştır"
+msgstr "Paste the API key"
+
+#: crates/light/ui/chat.slint
+msgid "Kaydet"
+msgstr "Save"
+
+#: crates/light/ui/chat.slint
+msgid "Anahtarı kaydet"
+msgstr "Save key"
+
+#: crates/light/ui/chat.slint
+msgid "Sil"
+msgstr "Delete"
+
+#: crates/light/ui/chat.slint
+msgid "Kayıtlı anahtarı sil"
+msgstr "Delete the saved key"
+
+#: crates/light/ui/chat.slint
+msgid "Model ara ya da adını yaz"
+msgstr "Search or type a model name"
+
+#: crates/light/ui/chat.slint
+msgid "Model ara; listede yoksa adını yazıp Enter'a bas"
+msgstr "Search for a model; if it isn't listed, type its name and press Enter"
+
+#: crates/light/ui/check.slint
+msgid "Kendini kontrol"
+msgstr "Self-check"
+
+#: crates/light/ui/check.slint
+msgid "Bakılıyor…"
+msgstr "Checking…"
+
+#: crates/light/ui/check.slint
+msgid "Yeniden bak"
+msgstr "Check again"
+
+#: crates/light/ui/check.slint
+msgid "Bakılıyor"
+msgstr "Checking"
+
+#: crates/light/ui/check.slint
+msgid "Kendini yeniden kontrol et"
+msgstr "Run the self-check again"
+
+#: crates/light/ui/check.slint
+msgid "Kopyalandı"
+msgstr "Copied"
+
+#: crates/light/ui/check.slint
+msgid "Raporu kopyala"
+msgstr "Copy report"
+
+#: crates/light/ui/check.slint
+msgid "Kontrol sonuçları"
+msgstr "Check results"
+
+#: crates/light/ui/controls.slint
+msgid "bilinmiyor"
+msgstr "unknown"
+
+#: crates/light/ui/controls.slint
+msgid "%{}"
+msgstr "{}%"
+
+#: crates/light/ui/controls.slint
+msgid "Renk alanı"
+msgstr "Color field"
+
+#: crates/light/ui/controls.slint
+msgid "Ton {} derece, doygunluk yüzde {}"
+msgstr "Hue {} degrees, saturation {} percent"
+
+#: crates/light/ui/controls.slint
+msgid "Palet rengi {}"
+msgstr "Palette color {}"
+
+#: crates/light/ui/controls.slint
+msgid "Palet rengi {} sil"
+msgstr "Delete palette color {}"
+
+#: crates/light/ui/controls.slint
+msgid "Renk ekle"
+msgstr "Add color"
+
+#: crates/light/ui/day.slint
+msgid "Günün ekseni"
+msgstr "Timeline of the day"
+
+#: crates/light/ui/day.slint
+msgid "{n} sorun daha"
+msgid_plural "{n} sorun daha"
+msgstr[0] "{n} more problem"
+msgstr[1] "{n} more problems"
+
+#: crates/light/ui/day.slint
+msgid "Şimdiye dön"
+msgstr "Back to now"
+
+#: crates/light/ui/day.slint
+msgid "Renk"
+msgstr "Color"
+
+#: crates/light/ui/day.slint
+msgid "Dinamik ada kapalı"
+msgstr "Island is off"
+
+#: crates/light/ui/day.slint
+msgid "Bir şey çalmıyor"
+msgstr "Nothing is playing"
+
+#: crates/light/ui/day.slint
+msgid "Sesler"
+msgstr "Sounds"
+
+#: crates/light/ui/day.slint
+msgid "Asistan"
+msgstr "Assistant"
+
+#: crates/light/ui/day.slint
+msgid "bugün ne var"
+msgstr "what's on today"
+
+#: crates/light/ui/day.slint
+msgid "20 dakika sonra müziği durdur"
+msgstr "pause the music in 20 minutes"
+
+#: crates/light/ui/day.slint
+msgid "Ölçek"
+msgstr "Scale"
+
+#: crates/light/ui/day.slint
+msgid "Gün"
+msgstr "Day"
+
+#: crates/light/ui/day.slint
+msgctxt "scale"
+msgid "Saat"
+msgstr "Hour"
+
+#: crates/light/ui/day.slint
+msgid "Zaman ekle"
+msgstr "Add time"
+
+#: crates/light/ui/day.slint
+msgid "Sistem"
+msgstr "System"
+
+#: crates/light/ui/day.slint
+msgid "Pano"
+msgstr "Clipboard"
+
+#: crates/light/ui/day.slint
+msgid "Ayarlar"
+msgstr "Settings"
+
+#: crates/light/ui/day.slint
+msgid "Kullanım"
+msgstr "Usage"
+
+#: crates/light/ui/day.slint
+msgid "Hafıza"
+msgstr "Memory"
+
+#: crates/light/ui/day.slint
+msgid "Gizlilik"
+msgstr "Privacy"
+
+#: crates/light/ui/desk.slint
+msgid "{} sahnesini uygula"
+msgstr "Apply scene {}"
+
+#: crates/light/ui/desk.slint
+msgid "Medya"
+msgstr "Media"
+
+#: crates/light/ui/desk.slint
+msgid "Önceki"
+msgstr "Previous"
+
+#: crates/light/ui/desk.slint
+msgid "Sonraki"
+msgstr "Next"
+
+#: crates/light/ui/desk.slint
+msgid "Duraklat"
+msgstr "Pause"
+
+#: crates/light/ui/desk.slint
+msgid "Çal"
+msgstr "Play"
+
+#: crates/light/ui/desk.slint
+msgid "Bas"
+msgstr "Bass"
+
+#: crates/light/ui/desk.slint
+msgid "Orta"
+msgstr "Mid"
+
+#: crates/light/ui/desk.slint
+msgid "Tiz"
+msgstr "Treble"
+
+#: crates/light/ui/desk.slint
+msgid "Bugün ne var?"
+msgstr "What's on today?"
+
+#: crates/light/ui/desk.slint
+msgid "Beyaz tonu"
+msgstr "White tone"
+
+#: crates/light/ui/desk.slint
+msgid "Tur süresi"
+msgstr "Cycle time"
+
+#: crates/light/ui/desk.slint
+msgid " sn"
+msgstr " s"
+
+#: crates/light/ui/desk.slint
+msgctxt "power"
+msgid "Kapat"
+msgstr "Turn off"
+
+#: crates/light/ui/desk.slint
+msgctxt "power"
+msgid "Aç"
+msgstr "Turn on"
+
+#: crates/light/ui/desk.slint
+msgid "Işığı kapat"
+msgstr "Turn off the light"
+
+#: crates/light/ui/desk.slint
+msgid "Işığı aç"
+msgstr "Turn on the light"
+
+#: crates/light/ui/desk.slint
+msgid "Işık sayfası"
+msgstr "Light page"
+
+#: crates/light/ui/desk.slint
+msgid "Ses düzeyi"
+msgstr "Volume"
+
+#: crates/light/ui/desk.slint
+msgid "{} sesini aç"
+msgstr "Unmute {}"
+
+#: crates/light/ui/desk.slint
+msgid "{} sesini kapat"
+msgstr "Mute {}"
+
+#: crates/light/ui/desk.slint
+msgid "Şu an ses çıkaran uygulama yok."
+msgstr "No app is playing sound right now."
+
+#: crates/light/ui/desk.slint
+msgid "Medya sayfası"
+msgstr "Media page"
+
+#: crates/light/ui/desk.slint
+msgid "Konuşma hızı"
+msgstr "Speech rate"
+
+#: crates/light/ui/desk.slint
+msgid "Ses tonu"
+msgstr "Pitch"
+
+#: crates/light/ui/desk.slint
+msgid "Vazgeç"
+msgstr "Cancel"
+
+#: crates/light/ui/desk.slint
+msgid "Yaz"
+msgstr "Type"
+
+#: crates/light/ui/desk.slint
+msgid "Anahtarlar"
+msgstr "Switches"
+
+#: crates/light/ui/desk.slint
+msgid "Shift ile"
+msgstr "With Shift"
+
+#: crates/light/ui/desk.slint
+msgid "Sesli komut"
+msgstr "Voice commands"
+
+#: crates/light/ui/desk.slint
+msgid "Sesli yanıt"
+msgstr "Spoken replies"
+
+#: crates/light/ui/desk.slint
+msgid "Şarkı tanıma"
+msgstr "Song recognition"
+
+#: crates/light/ui/desk.slint
+msgid "Komut kaydı"
+msgstr "Command log"
+
+#: crates/light/ui/desk.slint
+msgid "Oyun tepkileri"
+msgstr "Game reactions"
+
+#: crates/light/ui/desk.slint
+msgid "Müzik ritmi"
+msgstr "Music rhythm"
+
+#: crates/light/ui/desk.slint
+msgid "Pano geçmişi"
+msgstr "Clipboard history"
+
+#: crates/light/ui/desk.slint
+msgid "Panoyu duraklat"
+msgstr "Pause clipboard"
+
+#: crates/light/ui/desk.slint
+msgid "Seçince yapıştır"
+msgstr "Paste on select"
+
+#: crates/light/ui/desk.slint
+msgid "Windows ile başlat"
+msgstr "Start with Windows"
+
+#: crates/light/ui/desk.slint
+msgid "Dinamik ada"
+msgstr "Island"
+
+#: crates/light/ui/desk.slint
+msgid "Uyarılar"
+msgstr "Alerts"
+
+#: crates/light/ui/desk.slint
+msgid "Sessiz saatler"
+msgstr "Quiet hours"
+
+#: crates/light/ui/desk.slint
+msgid "Oyunu yedekle"
+msgstr "Back up game"
+
+#: crates/light/ui/desk.slint
+msgid "İşlemci"
+msgstr "CPU"
+
+#: crates/light/ui/desk.slint
+msgid "Ekran kartı"
+msgstr "GPU"
+
+#: crates/light/ui/desk.slint
+msgid "Bellek"
+msgstr "RAM"
+
+#: crates/light/ui/desk.slint
+msgid "Disk"
+msgstr "Disk"
+
+#: crates/light/ui/device.slint
+msgid "Bağlantıyı kes"
+msgstr "Disconnect"
+
+#: crates/light/ui/device.slint
+msgid "Bağlan"
+msgstr "Connect"
+
+#: crates/light/ui/device.slint
+msgid "Adlandır"
+msgstr "Rename"
+
+#: crates/light/ui/device.slint
+msgid "Unut"
+msgstr "Forget"
+
+#: crates/light/ui/device.slint
+msgid "Işığın adı"
+msgstr "Light name"
+
+#: crates/light/ui/device.slint
+msgid "Işık unutulsun mu? Geri almak için yeniden araman gerekir."
+msgstr "Forget this light? You'll have to search for it to get it back."
+
+#: crates/light/ui/device.slint
+msgid "kırmızı"
+msgstr "red"
+
+#: crates/light/ui/device.slint
+msgid "yeşil"
+msgstr "green"
+
+#: crates/light/ui/device.slint
+msgid "mavi"
+msgstr "blue"
+
+#: crates/light/ui/device.slint
+msgid "Kırmızı göründü"
+msgstr "Red appeared"
+
+#: crates/light/ui/device.slint
+msgid "Yeşil göründü"
+msgstr "Green appeared"
+
+#: crates/light/ui/device.slint
+msgid "Mavi göründü"
+msgstr "Blue appeared"
+
+#: crates/light/ui/device.slint
+msgid "Soru {} / 6. Oyun, müzik ve ekran rengi bu sırada bekler."
+msgstr "Question {} of 6. Game, music and screen colors wait meanwhile."
+
+#: crates/light/ui/device.slint
+msgid "Şeride siyah gönderildi. Şerit tamamen söndü mü?"
+msgstr "Black was sent to the strip. Did it go completely dark?"
+
+#: crates/light/ui/device.slint
+msgid "Kaydırıcıyı sıfırdan yavaşça yükselt. Şeritte yalnızca {} göründüğü anda dur."
+msgstr "Raise the slider slowly from zero. Stop when only {} shows on the strip."
+
+#: crates/light/ui/device.slint
+msgid "İki düzeyi sırayla seç ve şeride bak. Parlaklık değişti mi?"
+msgstr "Pick the two levels in turn and watch the strip. Did the brightness change?"
+
+#: crates/light/ui/device.slint
+msgid "Şeritte beyaz yanıyor. Gerçek beyaz görünene dek fazla gelen rengi azalt."
+msgstr "The strip is showing white. Lower the color that is too strong until it looks truly white."
+
+#: crates/light/ui/device.slint
+msgid "Düzey"
+msgstr "Level"
+
+#: crates/light/ui/device.slint
+msgid "Gösterilen parlaklık"
+msgstr "Brightness shown"
+
+#: crates/light/ui/device.slint
+msgid "%100"
+msgstr "100%"
+
+#: crates/light/ui/device.slint
+msgid "%20"
+msgstr "20%"
+
+#: crates/light/ui/device.slint
+msgid "Kırmızı"
+msgstr "Red"
+
+#: crates/light/ui/device.slint
+msgid "Yeşil"
+msgstr "Green"
+
+#: crates/light/ui/device.slint
+msgid "Mavi"
+msgstr "Blue"
+
+#: crates/light/ui/device.slint
+msgid "Evet, söndü"
+msgstr "Yes, it went dark"
+
+#: crates/light/ui/device.slint
+msgid "Hayır, ışık var"
+msgstr "No, there is light"
+
+#: crates/light/ui/device.slint
+msgid "Evet, değişti"
+msgstr "Yes, it changed"
+
+#: crates/light/ui/device.slint
+msgid "Hayır, aynı kaldı"
+msgstr "No, it stayed the same"
+
+#: crates/light/ui/device.slint
+msgid "Ayar dosyasında sorun var"
+msgstr "There's a problem with the settings file"
+
+#: crates/light/ui/device.slint
+msgid "Kayıtlı ışık yok. Işığın fişini tak, sonra arat."
+msgstr "No saved light. Plug in your light, then search."
+
+#: crates/light/ui/device.slint
+msgid "Aranıyor"
+msgstr "Searching"
+
+#: crates/light/ui/device.slint
+msgid "Işık ara"
+msgstr "Find lights"
+
+#: crates/light/ui/device.slint
+msgid "{} ışığına bağlan"
+msgstr "Connect to {}"
+
+#: crates/light/ui/device.slint
+msgid "Desteklenmiyor"
+msgstr "Not supported"
+
+#: crates/light/ui/device.slint
+msgid "Şerit ayarı"
+msgstr "Strip tuning"
+
+#: crates/light/ui/device.slint
+msgid "Karanlıkta parlayan veya rengi ekrana uymayan şerit için altı kısa soru. Şeride bakarak cevaplarsın, sonunda ışık eski hâline döner."
+msgstr "Six short questions for a strip that glows in the dark or doesn't match the screen. You answer by looking at the strip; afterwards the light goes back to how it was."
+
+#: crates/light/ui/device.slint
+msgid "Ayarlandı"
+msgstr "Tuned"
+
+#: crates/light/ui/device.slint
+msgid "Ayarlanmadı"
+msgstr "Not tuned"
+
+#: crates/light/ui/device.slint
+msgid "Sıfırla"
+msgstr "Reset"
+
+#: crates/light/ui/device.slint
+msgid "{} şerit ayarını sıfırla"
+msgstr "Reset strip tuning of {}"
+
+#: crates/light/ui/device.slint
+msgid "Şeridi ayarla"
+msgstr "Tune strip"
+
+#: crates/light/ui/device.slint
+msgid "{} şeridini ayarla"
+msgstr "Tune the strip of {}"
+
+#: crates/light/ui/device.slint
+msgid "Kablo sırası"
+msgstr "Wire order"
+
+#: crates/light/ui/device.slint
+msgid "Bir renk göster ve ışığa bak. Başka renk yanıyorsa sırayı değiştirip yeniden dene. Sıra kumandanın belleğine yazılır."
+msgstr "Show a color and look at the light. If another color shows, change the order and try again. The order is stored in the controller."
+
+#: crates/light/ui/device.slint
+msgid "Renk göster"
+msgstr "Show color"
+
+#: crates/light/ui/device.slint
+msgid "Testi bitir"
+msgstr "End test"
+
+#: crates/light/ui/device.slint
+msgid "Sıra"
+msgstr "Order"
+
+#: crates/light/ui/device.slint
+msgid "Başlangıç"
+msgstr "Startup"
+
+#: crates/light/ui/device.slint
+msgid "Açılışta ışığı aç"
+msgstr "Turn on the light at startup"
+
+#: crates/light/ui/device.slint
+msgid "Uygulama başlayınca ışığa hemen bağlanır ve ışığı açar. Işık zaten açıksa rengi değişmez."
+msgstr "Connects to the light as soon as the app starts and turns it on. If the light is already on, its color doesn't change."
+
+#: crates/light/ui/device.slint
+msgid "Tanılama"
+msgstr "Diagnostics"
+
+#: crates/light/ui/device.slint
+msgid "Tanılama bilgisi"
+msgstr "Diagnostic information"
+
+#: crates/light/ui/device.slint
+msgid "Tanılamayı kopyala"
+msgstr "Copy diagnostics"
+
+#: crates/light/ui/device.slint
+msgid "Hakkında"
+msgstr "About"
+
+#: crates/light/ui/exam.slint
+msgid "Sınav modu"
+msgstr "Exam mode"
+
+#: crates/light/ui/exam.slint
+msgid "Dene: {}"
+msgstr "Try: {}"
+
+#: crates/light/ui/exam.slint
+msgid "Beklenen: {}"
+msgstr "Expected: {}"
+
+#: crates/light/ui/exam.slint
+msgid "Bitir"
+msgstr "End"
+
+#: crates/light/ui/exam.slint
+msgid "Sınava başla"
+msgstr "Start exam"
+
+#: crates/light/ui/exam.slint
+msgid "Sınavı bitir"
+msgstr "End exam"
+
+#: crates/light/ui/exam.slint
+msgid "Geçti"
+msgstr "Passed"
+
+#: crates/light/ui/exam.slint
+msgid "Kaldı"
+msgstr "Failed"
+
+#: crates/light/ui/exam.slint
+msgid "Atla"
+msgstr "Skip"
+
+#: crates/light/ui/exam.slint
+msgid "Bu maddeyi atla"
+msgstr "Skip this item"
+
+#: crates/light/ui/exam.slint
+msgid "Geri al"
+msgstr "Undo"
+
+#: crates/light/ui/exam.slint
+msgid "Son cevabı geri al"
+msgstr "Undo the last answer"
+
+#: crates/light/ui/exam.slint
+msgid "Kalanlar"
+msgstr "Failed items"
+
+#: crates/light/ui/exam.slint
+msgid "Kalan maddeler"
+msgstr "Failed items"
+
+#: crates/light/ui/exam.slint
+msgid "Yeniden sor"
+msgstr "Ask again"
+
+#: crates/light/ui/exam.slint
+msgid "Yeniden sor: {}"
+msgstr "Ask again: {}"
+
+#: crates/light/ui/extras.slint
+msgid "Mikrofon kullanımda"
+msgstr "Microphone in use"
+
+#: crates/light/ui/extras.slint
+msgid "Kamera kullanımda"
+msgstr "Camera in use"
+
+#: crates/light/ui/extras.slint
+msgid "Bellekte model yok"
+msgstr "No models in memory"
+
+#: crates/light/ui/extras.slint
+msgid "Modelleri boşalt"
+msgstr "Unload models"
+
+#: crates/light/ui/extras.slint
+msgid "Boşalt"
+msgstr "Unload"
+
+#: crates/light/ui/extras.slint
+msgid "{}, seçili"
+msgstr "{}, selected"
+
+#: crates/light/ui/extras.slint
+msgid "Şarkı sözleri kapalı. Açınca çalan şarkının adı ve sanatçısı lrclib.net'e gönderilir."
+msgstr "Lyrics are off. Turning them on sends the title and artist of the playing song to lrclib.net."
+
+#: crates/light/ui/extras.slint
+msgid "Aç"
+msgstr "Turn on"
+
+#: crates/light/ui/extras.slint
+msgid "Çevir"
+msgstr "Translate"
+
+#: crates/light/ui/extras.slint
+msgid "Oynatıcı"
+msgstr "Player"
+
+#: crates/light/ui/extras.slint
+msgid "Ses çıkışı"
+msgstr "Sound output"
+
+#: crates/light/ui/extras.slint
+msgid "Raf boş. Dosyaları adanın üstüne sürükle."
+msgstr "The shelf is empty. Drag files onto the island."
+
+#: crates/light/ui/extras.slint
+msgid "Yazı bul"
+msgstr "Find text"
+
+#: crates/light/ui/extras.slint
+msgid "QR oku"
+msgstr "Read QR"
+
+#: crates/light/ui/extras.slint
+msgid "Gönderme açık"
+msgstr "Sending on"
+
+#: crates/light/ui/extras.slint
+msgid "Gönderme kapalı"
+msgstr "Sending off"
+
+#: crates/light/ui/extras.slint
+msgid "Kota verisi bekleniyor"
+msgstr "Waiting for quota data"
+
+#: crates/light/ui/extras.slint
+msgid "Bağla…"
+msgstr "Connect…"
+
+#: crates/light/ui/extras.slint
+msgid "Açık ajan oturumu yok"
+msgstr "No open agent sessions"
+
+#: crates/light/ui/extras.slint
+msgid "{n} oturum daha"
+msgid_plural "{n} oturum daha"
+msgstr[0] "{n} more session"
+msgstr[1] "{n} more sessions"
+
+#: crates/light/ui/game.slint
+msgid "{} rengini kapat"
+msgstr "Close the color of {}"
+
+#: crates/light/ui/game.slint
+msgid "{} rengini değiştir"
+msgstr "Change the color of {}"
+
+#: crates/light/ui/game.slint
+msgid "Ekrandan"
+msgstr "From screen"
+
+#: crates/light/ui/game.slint
+msgid "{} yoğunluğu"
+msgstr "Intensity of {}"
+
+#: crates/light/ui/game.slint
+msgid "Dene"
+msgstr "Try"
+
+#: crates/light/ui/game.slint
+msgid "{} tepkisini dene"
+msgstr "Try the {} reaction"
+
+#: crates/light/ui/game.slint
+msgid "Ekran rengi ne zaman izlensin"
+msgstr "When to follow the screen color"
+
+#: crates/light/ui/game.slint
+msgid "Yalnız oyunda"
+msgstr "Only in games"
+
+#: crates/light/ui/game.slint
+msgid "Her zaman"
+msgstr "Always"
+
+#: crates/light/ui/game.slint
+msgid "Her zaman: filmde ve masaüstünde de izler. Oyun anahtarı açık olmalı; oyun dışında müzik açıksa müzik geçerlidir."
+msgstr "Always: follows films and the desktop too. The game switch must be on; outside games, music comes first if it is on."
+
+#: crates/light/ui/game.slint
+msgid "{} rengi"
+msgstr "Color of {}"
+
+#: crates/light/ui/game.slint
+msgid "{} HEX kodu"
+msgstr "HEX code of {}"
+
+#: crates/light/ui/game.slint
+msgid "Oyun görüntüsü. Can göstergesini fareyle sürükleyerek işaretle."
+msgstr "Game picture. Drag with the mouse to mark the health display."
+
+#: crates/light/ui/game.slint
+msgid "Bu oyun değil"
+msgstr "Not a game"
+
+#: crates/light/ui/game.slint
+msgid "Valorant ışığı"
+msgstr "Valorant light"
+
+#: crates/light/ui/game.slint
+msgid "Ekran"
+msgstr "Screen"
+
+#: crates/light/ui/game.slint
+msgid "Ajan"
+msgstr "Agent"
+
+#: crates/light/ui/game.slint
+msgid "Savaş"
+msgstr "Combat"
+
+#: crates/light/ui/game.slint
+msgid "Ajanı değiştir"
+msgstr "Change agent"
+
+#: crates/light/ui/game.slint
+msgid "Düşük can sınırı"
+msgstr "Low health limit"
+
+#: crates/light/ui/game.slint
+msgid "Geçiş yumuşaklığı"
+msgstr "Smoothing"
+
+#: crates/light/ui/game.slint
+msgid "Ani parlamalar saniyede en çok 3 ile sınırlıdır. Ekran görüntüsü kaydedilmez ve bilgisayardan çıkmaz."
+msgstr "Flashes are limited to 3 per second. The screen image isn't saved and never leaves the computer."
+
+#: crates/light/ui/game.slint
+msgid "Can göstergesi"
+msgstr "Health display"
+
+#: crates/light/ui/game.slint
+msgid "Oyun canını bildirmiyorsa ekrandaki can barını veya sayısını bir kez işaretle. Valorant hazır konumdan okunur; işaretin varsa o kullanılır. Öteki oyunlarda işaret yoksa ekranın kızaran kenarına bakılır."
+msgstr "If a game doesn't report your health, mark the health bar or number on the screen once. Valorant is read from a known position; if you marked it yourself, your mark is used. In other games without a mark, the reddening screen edge is used."
+
+#: crates/light/ui/game.slint
+msgid "Can göstergesini işaretle"
+msgstr "Mark the health display"
+
+#: crates/light/ui/game.slint
+msgid "Bu oyunun işaretini sil"
+msgstr "Delete this game's mark"
+
+#: crates/light/ui/game.slint
+msgid "Görüntü alınıyor"
+msgstr "Taking picture"
+
+#: crates/light/ui/game.slint
+msgid "Yeni görüntü al"
+msgstr "Take a new picture"
+
+#: crates/light/ui/game.slint
+msgid "Görüntü al"
+msgstr "Take a picture"
+
+#: crates/light/ui/game.slint
+msgid "Göstergenin türü"
+msgstr "Type of display"
+
+#: crates/light/ui/game.slint
+msgid "Bar"
+msgstr "Bar"
+
+#: crates/light/ui/game.slint
+msgid "Sayı"
+msgstr "Number"
+
+#: crates/light/ui/game.slint
+msgid "Barın dolma yönü"
+msgstr "Fill direction"
+
+#: crates/light/ui/game.slint
+msgid "Sağa"
+msgstr "Right"
+
+#: crates/light/ui/game.slint
+msgid "Sola"
+msgstr "Left"
+
+#: crates/light/ui/game.slint
+msgid "Yukarı"
+msgstr "Up"
+
+#: crates/light/ui/game.slint
+msgid "Aşağı"
+msgstr "Down"
+
+#: crates/light/ui/game.slint
+msgid "Azami can"
+msgstr "Maximum health"
+
+#: crates/light/ui/game.slint
+msgid "Bu oyun için kaydet"
+msgstr "Save for this game"
+
+#: crates/light/ui/game.slint
+msgid "Kurulum, CS2 klasöründeki game\\csgo\\cfg içine gamestate_integration_lantern.cfg dosyasını yazar. Bu, Valve’ın resmi yöntemidir; oyunun başka dosyasına dokunulmaz."
+msgstr "Setup writes gamestate_integration_lantern.cfg to game\\csgo\\cfg in the CS2 folder. This is Valve’s official method; no other game file is touched."
+
+#: crates/light/ui/game.slint
+msgid "CS2 bağlantısını yeniden kur"
+msgstr "Set up the CS2 connection again"
+
+#: crates/light/ui/game.slint
+msgid "CS2 bağlantısını kur"
+msgstr "Set up the CS2 connection"
+
+#: crates/light/ui/game.slint
+msgid "Bağlantıyı kapat"
+msgstr "Turn off the connection"
+
+#: crates/light/ui/game.slint
+msgid "Oyun sayılmayanlar"
+msgstr "Not games"
+
+#: crates/light/ui/game.slint
+msgid "Yeniden izle"
+msgstr "Follow again"
+
+#: crates/light/ui/game.slint
+msgid "{} programını yeniden oyun say"
+msgstr "Treat {} as a game again"
+
+#: crates/light/ui/house.slint
+msgid "Bekleyen zaman yok"
+msgstr "Nothing scheduled"
+
+#: crates/light/ui/house.slint
+msgid "Dinlemeye açık"
+msgstr "Ready to listen"
+
+#: crates/light/ui/house.slint
+msgid "Ses"
+msgstr "Sound"
+
+#: crates/light/ui/house.slint
+msgid "Bilgi yok"
+msgstr "Unknown"
+
+#: crates/light/ui/house.slint
+msgid "Her şey çalışıyor"
+msgstr "Everything works"
+
+#: crates/light/ui/house.slint
+msgid "{n} sorun var"
+msgid_plural "{n} sorun var"
+msgstr[0] "{n} problem"
+msgstr[1] "{n} problems"
+
+#: crates/light/ui/house.slint
+msgid "Sesli yanıt açık"
+msgstr "Spoken replies on"
+
+#: crates/light/ui/house.slint
+msgid "Sesli yanıt kapalı"
+msgstr "Spoken replies off"
+
+#: crates/light/ui/house.slint
+msgid "Şimdi çalıyor"
+msgstr "Now playing"
+
+#: crates/light/ui/house.slint
+msgid "Uygulama sesleri"
+msgstr "App volumes"
+
+#: crates/light/ui/house.slint
+msgid "Ses çıkaran yok"
+msgstr "No app is playing"
+
+#: crates/light/ui/house.slint
+msgid "{n} uygulama"
+msgid_plural "{n} uygulama"
+msgstr[0] "{n} app"
+msgstr[1] "{n} apps"
+
+#: crates/light/ui/house.slint
+msgid "Kübra"
+msgstr "Kübra"
+
+#: crates/light/ui/house.slint
+msgid "Bilgisayar yönetimi"
+msgstr "PC control"
+
+#: crates/light/ui/house.slint
+msgid "Cihaz"
+msgstr "Device"
+
+#: crates/light/ui/house.slint
+msgid "Işığı bağla"
+msgstr "Connect light"
+
+#: crates/light/ui/house.slint
+msgid "Bağlı"
+msgstr "Connected"
+
+#: crates/light/ui/house.slint
+msgid "Çalışmayan {n} parça var"
+msgid_plural "Çalışmayan {n} parça var"
+msgstr[0] "{n} part isn't working"
+msgstr[1] "{n} parts aren't working"
+
+#: crates/light/ui/house.slint
+msgid "Kayıtlı zaman yok."
+msgstr "No saved times."
+
+#: crates/light/ui/house.slint
+msgid "Hepsi"
+msgstr "All"
+
+#: crates/light/ui/house.slint
+msgid "Bütün zamanları aç"
+msgstr "Open all times"
+
+#: crates/light/ui/house.slint
+msgid "Henüz bir şey konuşmadınız. Yaz ya da Dinle'ye bas."
+msgstr "You haven't talked yet. Type, or press Listen."
+
+#: crates/light/ui/house.slint
+msgid "Düşünüyorum"
+msgstr "Thinking"
+
+#: crates/light/ui/house.slint
+msgid "Dinamik ada kapalıyken uygulama sesleri okunmaz."
+msgstr "App volumes can't be read while the island is off."
+
+#: crates/light/ui/identity.slint
+msgid "Modelleri indir"
+msgstr "Download models"
+
+#: crates/light/ui/identity.slint
+msgid "Sahibimi tanı"
+msgstr "Recognize me"
+
+#: crates/light/ui/identity.slint
+msgid "\"Hey Nyx\" deyince sesinden (ve istersen yüzünden) seni tanır. Tanımadığı biri için ad ve kod ister, en çok 30 sn görüntü kaydeder. Kayıtlar yalnız bu bilgisayarda, şifreli durur ve 7 gün sonra silinir. Ses ya da yüz hiçbir riskli işlemi onaylamaz."
+msgstr "When you say \"Hey Nyx\", she recognizes you by your voice (and your face, if you like). She asks strangers for a name and a code and records video for at most 30 s. Recordings stay on this computer, encrypted, and are deleted after 7 days. Voice or face never approves a risky action."
+
+#: crates/light/ui/identity.slint
+msgid "Misafir modu"
+msgstr "Guest mode"
+
+#: crates/light/ui/identity.slint
+msgid "Misafir yalnız ışık, müzik, ses, saat ve hava durumu isteyebilir; kayıt alınmaz."
+msgstr "Guests can only ask for light, music, volume, the time and the weather; nothing is recorded."
+
+#: crates/light/ui/identity.slint
+msgid "Gizli kod"
+msgstr "Secret code"
+
+#: crates/light/ui/identity.slint
+msgid "Kodu gir"
+msgstr "Enter the code"
+
+#: crates/light/ui/identity.slint
+msgid "Kodu değiştir"
+msgstr "Change code"
+
+#: crates/light/ui/identity.slint
+msgid "Kodu belirle"
+msgstr "Set code"
+
+#: crates/light/ui/identity.slint
+msgid "Sesimi yeniden kaydet"
+msgstr "Record my voice again"
+
+#: crates/light/ui/identity.slint
+msgid "Sesimi kaydet"
+msgstr "Record my voice"
+
+#: crates/light/ui/identity.slint
+msgid "Yüzümü yeniden kaydet"
+msgstr "Record my face again"
+
+#: crates/light/ui/identity.slint
+msgid "Yüzümü kaydet"
+msgstr "Record my face"
+
+#: crates/light/ui/identity.slint
+msgid "Modeller: WeSpeaker CAM++ (ses, CC BY 4.0), YuNet (yüz bulma, MIT), SFace (yüz tanıma, Apache 2.0)."
+msgstr "Models: WeSpeaker CAM++ (voice, CC BY 4.0), YuNet (face detection, MIT), SFace (face recognition, Apache 2.0)."
+
+#: crates/light/ui/identity.slint
+msgid "Kayıtlı denemeler"
+msgstr "Recorded attempts"
+
+#: crates/light/ui/identity.slint
+msgid "Emin misin? Hepsi silinir"
+msgstr "Are you sure? Everything is deleted"
+
+#: crates/light/ui/identity.slint
+msgid "Her şeyi sıfırla"
+msgstr "Reset everything"
+
+#: crates/light/ui/identity.slint
+msgid "Nyx kimlik"
+msgstr "Nyx identity"
+
+#: crates/light/ui/identity.slint
+msgid "Kayıt yapılıyor"
+msgstr "Recording"
+
+#: crates/light/ui/identity.slint
+msgid "KAYIT YAPILIYOR"
+msgstr "RECORDING"
+
+#: crates/light/ui/identity.slint
+msgid "Adın"
+msgstr "Your name"
+
+#: crates/light/ui/identity.slint
+msgid "Gönder"
+msgstr "Send"
+
+#: crates/light/ui/identity.slint
+msgid "İzle"
+msgstr "Watch"
+
+#: crates/light/ui/island.slint
+msgid "Kota —"
+msgstr "Quota —"
+
+#: crates/light/ui/island.slint
+msgid "KÜBRA · ONAY"
+msgstr "KÜBRA · APPROVAL"
+
+#: crates/light/ui/island.slint
+msgid "İptal"
+msgstr "Cancel"
+
+#: crates/light/ui/island.slint
+msgid "Kapak"
+msgstr "Cover"
+
+#: crates/light/ui/island.slint
+msgid "Şarkının yeri"
+msgstr "Song position"
+
+#: crates/light/ui/island.slint
+msgid "{} ses düzeyi"
+msgstr "{} volume"
+
+#: crates/light/ui/island.slint
+msgid "Nyx'in başı döndü"
+msgstr "Nyx is dizzy"
+
+#: crates/light/ui/island.slint
+msgid "Nyx dinliyor"
+msgstr "Nyx is listening"
+
+#: crates/light/ui/island.slint
+msgid "Nyx konuşuyor"
+msgstr "Nyx is speaking"
+
+#: crates/light/ui/island.slint
+msgid "Nyx düşünüyor"
+msgstr "Nyx is thinking"
+
+#: crates/light/ui/island.slint
+msgid "Nyx uyuyor"
+msgstr "Nyx is asleep"
+
+#: crates/light/ui/island.slint
+msgid "Sözleri ve aygıtları gizle"
+msgstr "Hide lyrics and devices"
+
+#: crates/light/ui/island.slint
+msgid "Sözler, oynatıcılar ve ses çıkışı"
+msgstr "Lyrics, players and sound output"
+
+#: crates/light/ui/island.slint
+msgid "Rafı gizle"
+msgstr "Hide shelf"
+
+#: crates/light/ui/island.slint
+msgid "Dosya rafı ve ekran araçları"
+msgstr "File shelf and screen tools"
+
+#: crates/light/ui/island.slint
+msgid "Medya bilgisi alınamadı"
+msgstr "Couldn't read media information"
+
+#: crates/light/ui/island.slint
+msgid "Çalan medya yok"
+msgstr "No media playing"
+
+#: crates/light/ui/island.slint
+msgid "Oynat"
+msgstr "Play"
+
+#: crates/light/ui/island.slint
+msgid "Dinle"
+msgstr "Listen"
+
+#: crates/light/ui/island.slint
+msgid "Başım döndü…"
+msgstr "I'm dizzy…"
+
+#: crates/light/ui/island.slint
+msgid "Dinliyorum…"
+msgstr "I'm listening…"
+
+#: crates/light/ui/island.slint
+msgid "Düşünüyorum…"
+msgstr "Thinking…"
+
+#: crates/light/ui/island.slint
+msgid "Bir sorun oldu"
+msgstr "Something went wrong"
+
+#: crates/light/ui/island.slint
+msgid "Dokun, dinleyeyim"
+msgstr "Tap to talk"
+
+#: crates/light/ui/island.slint
+msgctxt "Monday"
+msgid "P"
+msgstr "M"
+
+#: crates/light/ui/island.slint
+msgctxt "Tuesday"
+msgid "S"
+msgstr "T"
+
+#: crates/light/ui/island.slint
+msgctxt "Wednesday"
+msgid "Ç"
+msgstr "W"
+
+#: crates/light/ui/island.slint
+msgctxt "Thursday"
+msgid "P"
+msgstr "T"
+
+#: crates/light/ui/island.slint
+msgctxt "Friday"
+msgid "C"
+msgstr "F"
+
+#: crates/light/ui/island.slint
+msgctxt "Saturday"
+msgid "C"
+msgstr "S"
+
+#: crates/light/ui/island.slint
+msgctxt "Sunday"
+msgid "P"
+msgstr "S"
+
+#: crates/light/ui/island.slint
+msgid "Bugün {}"
+msgstr "Today, {}"
+
+#: crates/light/ui/island.slint
+msgid "Ayrıntıyı gizle"
+msgstr "Hide details"
+
+#: crates/light/ui/island.slint
+msgid "Sistem ayrıntıları"
+msgstr "System details"
+
+#: crates/light/ui/island.slint
+msgid "Model listesini gizle"
+msgstr "Hide model list"
+
+#: crates/light/ui/island.slint
+msgid "Bellekteki modeller"
+msgstr "Loaded models"
+
+#: crates/light/ui/island.slint
+msgid "Uygulama seslerini gizle"
+msgstr "Hide app volumes"
+
+#: crates/light/ui/island.slint
+msgid "Ajanları gizle"
+msgstr "Hide agents"
+
+#: crates/light/ui/island.slint
+msgid "Kota ve ajan oturumları"
+msgstr "Quota and agent sessions"
+
+#: crates/light/ui/island.slint
+msgid "Ajanları gizle: {}"
+msgstr "Hide agents: {}"
+
+#: crates/light/ui/island.slint
+msgid "Kota ve ajan oturumları: {}"
+msgstr "Quota and agent sessions: {}"
+
+#: crates/light/ui/island.slint
+msgid "Şu an ses çalan uygulama yok"
+msgstr "No app is playing sound right now"
+
+#: crates/light/ui/island.slint
+msgid "Ses {}"
+msgstr "Volume {}"
+
+#: crates/light/ui/island.slint
+msgid "{} pili %{}"
+msgstr "{} battery {}%"
+
+#: crates/light/ui/island.slint
+msgid "Parlaklık %{}"
+msgstr "Brightness {}%"
+
+#: crates/light/ui/island.slint
+msgid "Ses kapalı"
+msgstr "Muted"
+
+#: crates/light/ui/island.slint
+msgid "Ses %{}"
+msgstr "Volume {}%"
+
+#: crates/light/ui/island.slint
+msgid "{}. Esc ile durdur."
+msgstr "{}. Press Esc to stop."
+
+#: crates/light/ui/island.slint
+msgid "Esc ile durdur"
+msgstr "Esc to stop"
+
+#: crates/light/ui/island.slint
+msgid "{} bekliyor, aç"
+msgstr "{} is waiting, open"
+
+#: crates/light/ui/island.slint
+msgid "AJAN BEKLİYOR"
+msgstr "AGENT WAITING"
+
+#: crates/light/ui/island.slint
+msgid "{} sn"
+msgstr "{} s"
+
+#: crates/light/ui/island.slint
+msgid "KÜBRA · GERİ SAYIM"
+msgstr "KÜBRA · COUNTDOWN"
+
+#: crates/light/ui/island.slint
+msgid "Katla"
+msgstr "Fold"
+
+#: crates/light/ui/island.slint
+msgid "Katla, istek beklemeye devam eder"
+msgstr "Fold; the request keeps waiting"
+
+#: crates/light/ui/island.slint
+msgid "Yukarı kaydır"
+msgstr "Scroll up"
+
+#: crates/light/ui/island.slint
+msgid "Aşağı kaydır"
+msgstr "Scroll down"
+
+#: crates/light/ui/island.slint
+msgid "Seçilenleri gönder"
+msgstr "Send selected"
+
+#: crates/light/ui/island.slint
+msgid "Onaylamak için önce metnin sonuna kaydır"
+msgstr "Scroll to the end of the text before you approve"
+
+#: crates/light/ui/island.slint
+msgid "Onayla, bir virgül iki saniye basılı tut"
+msgstr "Approve, hold for one point two seconds"
+
+#: crates/light/ui/island.slint
+msgid "Sonuna kaydır"
+msgstr "Scroll to end"
+
+#: crates/light/ui/island.slint
+msgid "Tut…"
+msgstr "Hold…"
+
+#: crates/light/ui/island.slint
+msgid "Onayla"
+msgstr "Approve"
+
+#: crates/light/ui/island.slint
+msgid "Çalıyor: {}"
+msgstr "Playing: {}"
+
+#: crates/light/ui/island.slint
+msgid "Duraklatıldı: {}"
+msgstr "Paused: {}"
+
+#: crates/light/ui/island.slint
+msgid "Merhaba, ben Nyx"
+msgstr "Hi, I'm Nyx"
+
+#: crates/light/ui/island.slint
+msgid "Merhaba"
+msgstr "Hello"
+
+#: crates/light/ui/island.slint
+msgid "Ben Nyx, buradayım."
+msgstr "I'm Nyx. I'm here."
+
+#: crates/light/ui/island.slint
+msgid "Nyx ada"
+msgstr "Nyx island"
+
+#: crates/light/ui/island.slint
+msgid "Yetkisiz denemeleri aç"
+msgstr "Open unauthorized attempts"
+
+#: crates/light/ui/island.slint
+msgid "{n} yetkisiz deneme"
+msgid_plural "{n} yetkisiz deneme"
+msgstr[0] "{n} unauthorized attempt"
+msgstr[1] "{n} unauthorized attempts"
+
+#: crates/light/ui/kit.slint
+msgid "Kapak yok"
+msgstr "No cover"
+
+#: crates/light/ui/kit.slint
+msgid "{} kapağı"
+msgstr "Cover of {}"
+
+#: crates/light/ui/kit.slint
+msgid "Şarkının konumu"
+msgstr "Song position"
+
+#: crates/light/ui/kit.slint
+msgid "Sessiz"
+msgstr "Muted"
+
+#: crates/light/ui/kit.slint
+msgid "Nyx'i dinlet"
+msgstr "Have Nyx listen"
+
+#: crates/light/ui/kit.slint
+msgid "Bildirimi kapat"
+msgstr "Dismiss notification"
+
+#: crates/light/ui/kit.slint
+msgid "{}, açık"
+msgstr "{}, open"
+
+#: crates/light/ui/kit.slint
+msgid "{} sayfasını aç"
+msgstr "Open the {} page"
+
+#: crates/light/ui/kit.slint
+msgid "Döngü"
+msgstr "Cycle"
+
+#: crates/light/ui/kit.slint
+msgid "Nefes"
+msgstr "Breath"
+
+#: crates/light/ui/kit.slint
+msgid "Mum"
+msgstr "Candle"
+
+#: crates/light/ui/kit.slint
+msgid "Ateş"
+msgstr "Fire"
+
+#: crates/light/ui/kit.slint
+msgid "Okyanus"
+msgstr "Ocean"
+
+#: crates/light/ui/kit.slint
+msgid "Fırtına"
+msgstr "Storm"
+
+#: crates/light/ui/kit.slint
+msgid "4-7-8 nefes"
+msgstr "4-7-8 breathing"
+
+#: crates/light/ui/kit.slint
+msgid "Gökkuşağı"
+msgstr "Rainbow"
+
+#: crates/light/ui/kit.slint
+msgid "Nabız"
+msgstr "Pulse"
+
+#: crates/light/ui/kit.slint
+msgid "Çakar"
+msgstr "Strobe"
+
+#: crates/light/ui/kit.slint
+msgid "Kutup ışığı"
+msgstr "Aurora"
+
+#: crates/light/ui/kit.slint
+msgid "Plazma"
+msgstr "Plasma"
+
+#: crates/light/ui/kit.slint
+msgid "Pırıltı"
+msgstr "Sparkle"
+
+#: crates/light/ui/kit.slint
+msgid "Animasyonlar"
+msgstr "Animations"
+
+#: crates/light/ui/kubra.slint
+msgid "Güvenlik kodu"
+msgstr "Security code"
+
+#: crates/light/ui/kubra.slint
+msgid "Yeni kod"
+msgstr "New code"
+
+#: crates/light/ui/kubra.slint
+msgid "Sürüm: {}"
+msgstr "Version: {}"
+
+#: crates/light/ui/kubra.slint
+msgid "\"Kübra\" deyince bilgisayar yönetimi modu dinler: kapatma, yeniden başlatma, uyku, kilit, geçici dosyalar, listedeki programları kapatma ve kök klasördeki dosyalar. Her işlem adada basılı tutarak onaylanır; kapatma, silme ve program çalıştırma önce güvenlik kodunu ister. Kurallar anlamazsa cümle yerel modele, açıksa bulut yardımına gider; kod hiçbir yere gitmez."
+msgstr "Say \"Kübra\" for PC control: shut down, restart, sleep, lock, clear temporary files, close programs on the list, and work with files in the root folder. You approve every action on the island by holding the button; shutting down, deleting and running programs ask for the security code first. If the rules don't understand a sentence, it goes to the local model, then to cloud help if that is on; the code is never sent anywhere."
+
+#: crates/light/ui/kubra.slint
+msgid "Kaydediliyor…"
+msgstr "Saving…"
+
+#: crates/light/ui/kubra.slint
+msgid "Kodu kaydet"
+msgstr "Save code"
+
+#: crates/light/ui/kubra.slint
+msgid "Güvenlik kodunu kaydet"
+msgstr "Save security code"
+
+#: crates/light/ui/kubra.slint
+msgid "En az 4 harf ya da rakam. Rakamları tek tek söyleyebilirsin: \"dört yedi iki bir\" ile \"4721\" aynıdır. Kod saklanmaz; yalnız tuzlu özeti tutulur. Üç yanlış kod Kübra'yı 5 dakika kilitler."
+msgstr "At least 4 letters or digits. You can say digits one by one: \"four seven two one\" is the same as \"4721\". The code isn't stored; only its salted hash is. Three wrong codes lock Kübra for 5 minutes."
+
+#: crates/light/ui/kubra.slint
+msgid "Kapalıyken \"Kübra\" hiçbir şey yapmaz."
+msgstr "While this is off, \"Kübra\" does nothing."
+
+#: crates/light/ui/kubra.slint
+msgid "Açmak için önce bir güvenlik kodu kaydet."
+msgstr "Save a security code first to turn this on."
+
+#: crates/light/ui/kubra.slint
+msgid "Kök klasör"
+msgstr "Root folder"
+
+#: crates/light/ui/kubra.slint
+msgid "C:\\Kullanıcılar\\sen\\Lutheus Manage"
+msgstr "C:\\Users\\you\\Lutheus Manage"
+
+#: crates/light/ui/kubra.slint
+msgid "Bul"
+msgstr "Find"
+
+#: crates/light/ui/kubra.slint
+msgid "Lutheus Manage klasörünü ara"
+msgstr "Look for the Lutheus Manage folder"
+
+#: crates/light/ui/kubra.slint
+msgid "Dosya açma, listeleme, çalıştırma ve silme yalnız bu klasörün içinde çalışır; boşken bunlar reddedilir. Enter ile kaydet, boş bırakıp Enter ile kaldır."
+msgstr "Files are opened, listed, run and deleted only inside this folder; while it is empty, all of that is refused. Press Enter to save, or clear it and press Enter to remove."
+
+#: crates/light/ui/kubra.slint
+msgid "Denetim günlüğü"
+msgstr "Audit log"
+
+#: crates/light/ui/kubra.slint
+msgid "Her istek, karar ve sonuç burada; kod ve söylenen cümle yazılmaz."
+msgstr "Every request, decision and result is here; the code and what you said are not written."
+
+#: crates/light/ui/kubra.slint
+msgid "Kayıt yok."
+msgstr "No entries."
+
+#: crates/light/ui/kubra.slint
+msgid "Günlüğü temizle"
+msgstr "Clear log"
+
+#: crates/light/ui/kubra.slint
+msgid "Kübra denetim günlüğünü temizle"
+msgstr "Clear Kübra's audit log"
+
+#: crates/light/ui/light.slint
+msgid "Uygula"
+msgstr "Apply"
+
+#: crates/light/ui/light.slint
+msgid "{} sahnesini yeniden adlandır"
+msgstr "Rename scene {}"
+
+#: crates/light/ui/light.slint
+msgid "{} sahnesini sil"
+msgstr "Delete scene {}"
+
+#: crates/light/ui/light.slint
+msgid "Sahne adı"
+msgstr "Scene name"
+
+#: crates/light/ui/light.slint
+msgid "{} silinsin mi?"
+msgstr "Delete {}?"
+
+#: crates/light/ui/light.slint
+msgid "HEX renk kodu"
+msgstr "HEX color code"
+
+#: crates/light/ui/light.slint
+msgid "Kırmızı, 0 ile 255 arası"
+msgstr "Red, from 0 to 255"
+
+#: crates/light/ui/light.slint
+msgid "Yeşil, 0 ile 255 arası"
+msgstr "Green, from 0 to 255"
+
+#: crates/light/ui/light.slint
+msgid "Mavi, 0 ile 255 arası"
+msgstr "Blue, from 0 to 255"
+
+#: crates/light/ui/light.slint
+msgid "Sahneler"
+msgstr "Scenes"
+
+#: crates/light/ui/light.slint
+msgid "Yeni sahnenin adı"
+msgstr "Name of the new scene"
+
+#: crates/light/ui/light.slint
+msgid "Şu anki ışığı kaydet"
+msgstr "Save current light"
+
+#: crates/light/ui/light.slint
+msgid "Dışa aktar"
+msgstr "Export"
+
+#: crates/light/ui/light.slint
+msgid "Tüm sahneleri bir dosyaya aktar"
+msgstr "Export all scenes to a file"
+
+#: crates/light/ui/light.slint
+msgid "İçe aktar"
+msgstr "Import"
+
+#: crates/light/ui/light.slint
+msgid "Sahneleri bir dosyadan içe aktar"
+msgstr "Import scenes from a file"
+
+#: crates/light/ui/light.slint
+msgid "Renkleri bu bilgisayar gönderir. Uygulamadan çıkınca animasyon durur."
+msgstr "This computer sends the colors. The animation stops when you quit the app."
+
+#: crates/light/ui/light.slint
+msgid "Animasyon türü"
+msgstr "Animation type"
+
+#: crates/light/ui/light.slint
+msgid "Değişikliği uygula"
+msgstr "Apply change"
+
+#: crates/light/ui/light.slint
+msgid "Başlat"
+msgstr "Start"
+
+#: crates/light/ui/light.slint
+msgid "Kumandanın kendi efektleri"
+msgstr "Controller's own effects"
+
+#: crates/light/ui/light.slint
+msgid "Hız"
+msgstr "Speed"
+
+#: crates/light/ui/meeting.slint
+msgid "Nyx · Toplantı notları"
+msgstr "Nyx · Meeting notes"
+
+#: crates/light/ui/meeting.slint
+msgid "Toplantı notları"
+msgstr "Meeting notes"
+
+#: crates/light/ui/meeting.slint
+msgid "Son sözler yazılıyor"
+msgstr "Writing the last words"
+
+#: crates/light/ui/meeting.slint
+msgid "Mikrofon duyulmuyor, {}"
+msgstr "The microphone can't be heard, {}"
+
+#: crates/light/ui/meeting.slint
+msgid "Toplantı dinleniyor, {}"
+msgstr "Listening to the meeting, {}"
+
+#: crates/light/ui/meeting.slint
+msgid "Yazılıyor…"
+msgstr "Writing…"
+
+#: crates/light/ui/meeting.slint
+msgid "Mikrofon yok · {}"
+msgstr "No microphone · {}"
+
+#: crates/light/ui/meeting.slint
+msgid "Dinliyor · {}"
+msgstr "Listening · {}"
+
+#: crates/light/ui/meeting.slint
+msgid "Toplantı notunu bitir"
+msgstr "End the meeting note"
+
+#: crates/light/ui/meeting.slint
+msgid "Toplantı notunu başlat"
+msgstr "Start a meeting note"
+
+#: crates/light/ui/meeting.slint
+msgid "Yalnız mikrofon dinlenir; kulaklıktaki sesler yazılmaz. Ses hiçbir yere kaydedilmez, yazı sen göndermedikçe bu bilgisayarda kalır. Başlatmadan önce yanındakilere söyle."
+msgstr "Only the microphone is listened to; what plays in your headphones isn't written down. No sound is saved anywhere, and the text stays on this computer unless you send it. Tell the people around you before you start."
+
+#: crates/light/ui/meeting.slint
+msgid "Son yazılan: {}"
+msgstr "Last written: {}"
+
+#: crates/light/ui/meeting.slint
+msgid "Henüz not yok. “Toplantı notu başlat” de veya Başlat'a bas."
+msgstr "No notes yet. Press Start."
+
+#: crates/light/ui/meeting.slint
+msgid "{n} not okunamadı."
+msgid_plural "{n} not okunamadı."
+msgstr[0] "{n} note couldn't be read."
+msgstr[1] "{n} notes couldn't be read."
+
+#: crates/light/ui/meeting.slint
+msgid "Kayıtlı toplantılar"
+msgstr "Saved meetings"
+
+#: crates/light/ui/meeting.slint
+msgid "Okumak için soldan bir not seç."
+msgstr "Pick a note on the left to read it."
+
+#: crates/light/ui/meeting.slint
+msgid "Notu kopyala"
+msgstr "Copy the note"
+
+#: crates/light/ui/meeting.slint
+msgid "Notu Markdown olarak İndirilenler'e kaydet"
+msgstr "Save the note to Downloads as Markdown"
+
+#: crates/light/ui/meeting.slint
+msgid "Özetle"
+msgstr "Summarize"
+
+#: crates/light/ui/meeting.slint
+msgid "Bu bilgisayarda özetle"
+msgstr "Summarize on this computer"
+
+#: crates/light/ui/meeting.slint
+msgid "Bulutta özetle"
+msgstr "Summarize in the cloud"
+
+#: crates/light/ui/meeting.slint
+msgid "Dökümü buluta gönderip özetlet"
+msgstr "Send the transcript to the cloud for a summary"
+
+#: crates/light/ui/meeting.slint
+msgid "Özeti durdur"
+msgstr "Stop the summary"
+
+#: crates/light/ui/meeting.slint
+msgid "Notu sil"
+msgstr "Delete the note"
+
+#: crates/light/ui/meeting.slint
+msgid "Bu not kalıcı olarak silinsin mi?"
+msgstr "Delete this note for good?"
+
+#: crates/light/ui/meeting.slint
+msgid "Bütün döküm buluta, {} hesabına gönderilsin mi?"
+msgstr "Send the whole transcript to the cloud, to your {} account?"
+
+#: crates/light/ui/meeting.slint
+msgid "Eminim, sil"
+msgstr "Yes, delete"
+
+#: crates/light/ui/meeting.slint
+msgid "Eminim, gönder"
+msgstr "Yes, send"
+
+#: crates/light/ui/meeting.slint
+msgid "Notun içeriği"
+msgstr "Contents of the note"
+
+#: crates/light/ui/memory.slint
+msgid "Nyx'in hatırladıkları. Hepsi bu bilgisayarda durur; bulut yardımı açıksa ilgili birkaç kayıt cümleyle gönderilir. İğnelediğin kayıt temizlikte silinmez; yalnız sen silersin."
+msgstr "What Nyx remembers. It all stays on this computer; if cloud help is on, a few related entries are sent with your sentence. Pinned entries survive cleanup; only you can delete them."
+
+#: crates/light/ui/memory.slint
+msgid "Hafıza kapalı: yeni bir şey eklenmez. Eskiler burada durur."
+msgstr "Memory is off: nothing new is added. Older entries stay here."
+
+#: crates/light/ui/memory.slint
+msgid "Hafızada ara"
+msgstr "Search memory"
+
+#: crates/light/ui/memory.slint
+msgid "Ara"
+msgstr "Search"
+
+#: crates/light/ui/memory.slint
+msgid "Hafıza ayarı"
+msgstr "Memory setting"
+
+#: crates/light/ui/memory.slint
+msgid "Hafızanın anahtarını aç"
+msgstr "Open the memory switch"
+
+#: crates/light/ui/memory.slint
+msgid "Okunuyor…"
+msgstr "Reading…"
+
+#: crates/light/ui/memory.slint
+msgid "Hafıza okunamadı."
+msgstr "Couldn't read the memory."
+
+#: crates/light/ui/memory.slint
+msgid "Yeniden dene"
+msgstr "Try again"
+
+#: crates/light/ui/memory.slint
+msgid "Buna uyan bir kayıt yok."
+msgstr "No entry matches."
+
+#: crates/light/ui/memory.slint
+msgid "Henüz bir şey hatırlamıyor. “Hatırla: …” dersen burada görünür."
+msgstr "Nothing remembered yet. Say “Remember that …” and it appears here."
+
+#: crates/light/ui/memory.slint
+msgid "Hatırlananlar"
+msgstr "Remembered"
+
+#: crates/light/ui/memory.slint
+msgid "İğneli · {}"
+msgstr "Pinned · {}"
+
+#: crates/light/ui/memory.slint
+msgid "Düzelt"
+msgstr "Correct"
+
+#: crates/light/ui/memory.slint
+msgid "Düzelt: {}"
+msgstr "Correct: {}"
+
+#: crates/light/ui/memory.slint
+msgid "İğneyi kaldır"
+msgstr "Unpin"
+
+#: crates/light/ui/memory.slint
+msgid "İğnele"
+msgstr "Pin"
+
+#: crates/light/ui/memory.slint
+msgid "Sil: {}"
+msgstr "Delete: {}"
+
+#: crates/light/ui/memory.slint
+msgid "Silmeyi onayla: {}"
+msgstr "Confirm deleting: {}"
+
+#: crates/light/ui/memory.slint
+msgid "Silme"
+msgstr "Don't delete"
+
+#: crates/light/ui/memory.slint
+msgid "Kaydın yeni hali"
+msgstr "New text of the entry"
+
+#: crates/light/ui/memory.slint
+msgid "Kaydın yeni halini kaydet"
+msgstr "Save the new text of the entry"
+
+#: crates/light/ui/memory.slint
+msgid "Düzeltmeden çık"
+msgstr "Leave without correcting"
+
+#: crates/light/ui/music.slint
+msgid "Müzikle yaşa"
+msgstr "Live the music"
+
+#: crates/light/ui/music.slint
+msgid "Bölüm, melodi ve vuruş birlikte"
+msgstr "Sections, melody and beat together"
+
+#: crates/light/ui/music.slint
+msgid "Bas parlaklığı"
+msgstr "Bass glow"
+
+#: crates/light/ui/music.slint
+msgid "Bas güçlendikçe renk parlar"
+msgstr "The color brightens as the bass gets stronger"
+
+#: crates/light/ui/music.slint
+msgid "Bas vuruşu"
+msgstr "Bass hit"
+
+#: crates/light/ui/music.slint
+msgid "Her bas vuruşunda parlar, söner"
+msgstr "Flashes and fades on every bass hit"
+
+#: crates/light/ui/music.slint
+msgid "Tizle renk"
+msgstr "Treble color"
+
+#: crates/light/ui/music.slint
+msgid "Tiz sesler rengi değiştirir"
+msgstr "High notes change the color"
+
+#: crates/light/ui/music.slint
+msgid "Vuruşta renk"
+msgstr "Beat color"
+
+#: crates/light/ui/music.slint
+msgid "Her vuruşta sıradaki renge geçer"
+msgstr "Moves to the next color on every beat"
+
+#: crates/light/ui/music.slint
+msgid "Enerjiyle tur"
+msgstr "Energy cycle"
+
+#: crates/light/ui/music.slint
+msgid "Ses yükseldikçe renk hızlı döner"
+msgstr "Colors turn faster as the music gets louder"
+
+#: crates/light/ui/music.slint
+msgid "Spektrum"
+msgstr "Spectrum"
+
+#: crates/light/ui/music.slint
+msgid "Bas kırmızı, orta yeşil, tiz mavi"
+msgstr "Bass red, mid green, treble blue"
+
+#: crates/light/ui/music.slint
+msgid "Ses kaynağı"
+msgstr "Sound source"
+
+#: crates/light/ui/music.slint
+msgid "Bilgisayarın sesi"
+msgstr "Computer sound"
+
+#: crates/light/ui/music.slint
+msgid "Mikrofon"
+msgstr "Microphone"
+
+#: crates/light/ui/music.slint
+msgid "Işığın tepkisi"
+msgstr "How the light reacts"
+
+#: crates/light/ui/music.slint
+msgid "Duyarlılık"
+msgstr "Sensitivity"
+
+#: crates/light/ui/music.slint
+msgid "Yumuşatma"
+msgstr "Smoothing"
+
+#: crates/light/ui/music.slint
+msgid "Duyulan ses"
+msgstr "What it hears"
+
+#: crates/light/ui/music.slint
+msgid "Tempo"
+msgstr "Tempo"
+
+#: crates/light/ui/music.slint
+msgid "Ritme dokun"
+msgstr "Tap the beat"
+
+#: crates/light/ui/music.slint
+msgid "Elle girilen tempoyu sıfırla"
+msgstr "Reset the tapped tempo"
+
+#: crates/light/ui/music.slint
+msgid "Ses yalnızca bellekte işlenir, kaydedilmez. Tempo için en az üç kez dokun."
+msgstr "Sound is processed in memory only and never saved. Tap at least three times for the tempo."
+
+#: crates/light/ui/music.slint
+msgid "Renkler"
+msgstr "Colors"
+
+#: crates/light/ui/music.slint
+msgid "Hazır palet"
+msgstr "Presets"
+
+#: crates/light/ui/music.slint
+msgid "Lambanın rengini kullan"
+msgstr "Use the light's color"
+
+#: crates/light/ui/music.slint
+msgid "Işık sayfasında seçtiğin renk ilk sıraya geçer, ardından bu palet gelir."
+msgstr "The color you picked on the Light page comes first, then this palette."
+
+#: crates/light/ui/music.slint
+msgid "Yalnızca bu palet kullanılır."
+msgstr "Only this palette is used."
+
+#: crates/light/ui/music.slint
+msgid "Kumandanın kendi mikrofonu"
+msgstr "Controller's own microphone"
+
+#: crates/light/ui/music.slint
+msgid "Bilgisayar kapalıyken de çalışır. Kumanda durumunu bildirmediği için burada son gönderilen ayar görünür."
+msgstr "Works even when the computer is off. The controller doesn't report its state, so this shows the last setting sent."
+
+#: crates/light/ui/music.slint
+msgid "Kumanda mikrofonu"
+msgstr "Controller microphone"
+
+#: crates/light/ui/music.slint
+msgid "Kumanda mikrofonunun modu"
+msgstr "Controller microphone mode"
+
+#: crates/light/ui/music.slint
+msgid "Klasik"
+msgstr "Classic"
+
+#: crates/light/ui/music.slint
+msgid "Yumuşak"
+msgstr "Soft"
+
+#: crates/light/ui/music.slint
+msgid "Dinamik"
+msgstr "Dynamic"
+
+#: crates/light/ui/music.slint
+msgid "Disko"
+msgstr "Disco"
+
+#: crates/light/ui/pages.slint
+msgid "Yakında"
+msgstr "Coming soon"
+
+#: crates/light/ui/pages.slint
+msgid "Dinamik ada kapalı; çalanı ve ses düzeyini o izliyor."
+msgstr "The island is off; it is what follows playback and volume."
+
+#: crates/light/ui/pages.slint
+msgid "Windows çalan medyayı bildirmedi."
+msgstr "Windows didn't report what is playing."
+
+#: crates/light/ui/pages.slint
+msgid "Şu an bir şey çalmıyor."
+msgstr "Nothing is playing right now."
+
+#: crates/light/ui/pages.slint
+msgid "Çalan: {}"
+msgstr "Playing: {}"
+
+#: crates/light/ui/pages.slint
+msgid "Önceki parça"
+msgstr "Previous track"
+
+#: crates/light/ui/pages.slint
+msgid "Sonraki parça"
+msgstr "Next track"
+
+#: crates/light/ui/pages.slint
+msgid "Lantern uygulamasında açık"
+msgstr "Open in the Lantern app"
+
+#: crates/light/ui/pages.slint
+msgid "Bağlanıyor…"
+msgstr "Connecting…"
+
+#: crates/light/ui/pages.slint
+msgid "Bağlı değil"
+msgstr "Not connected"
+
+#: crates/light/ui/pages.slint
+msgid "Açık, {}"
+msgstr "On, {}"
+
+#: crates/light/ui/pages.slint
+msgid "Işık: {}"
+msgstr "Light: {}"
+
+#: crates/light/ui/pages.slint
+msgid "Işık sayfasına git"
+msgstr "Go to the Light page"
+
+#: crates/light/ui/pages.slint
+msgid "Adayı aç"
+msgstr "Turn on island"
+
+#: crates/light/ui/pages.slint
+msgid "Dinamik adayı aç"
+msgstr "Turn on the island"
+
+#: crates/light/ui/pages.slint
+msgid "Medya sayfasına git"
+msgstr "Go to the Media page"
+
+#: crates/light/ui/pages.slint
+msgid "Açık. \"Nyx\" de ya da {} basılı tut."
+msgstr "On. Say \"Nyx\" or hold {}."
+
+#: crates/light/ui/pages.slint
+msgid "Kapalı."
+msgstr "Off."
+
+#: crates/light/ui/pages.slint
+msgid "Yazarak"
+msgstr "By typing"
+
+#: crates/light/ui/pages.slint
+msgid "Win+Alt+Boşluk ile Nyx'e her komutu yaz; ekrandaki işi de oradan başlat."
+msgstr "Press Win+Alt+Space to type any command to Nyx, or to start a task on screen."
+
+#: crates/light/ui/pages.slint
+msgid "Durum"
+msgstr "Status"
+
+#: crates/light/ui/pages.slint
+msgid "Bulut yardımı"
+msgstr "Cloud help"
+
+#: crates/light/ui/pages.slint
+msgid "Asistan sayfası"
+msgstr "Assistant page"
+
+#: crates/light/ui/pages.slint
+msgid "Asistan sayfasına git"
+msgstr "Go to the Assistant page"
+
+#: crates/light/ui/pages.slint
+msgid "\"Nyx\" de, {} kısayolunu basılı tut ya da adadaki Nyx'e dokun. Ses bu bilgisayarda tanınır, kaydedilmez."
+msgstr "Say \"Nyx\", hold {}, or tap Nyx on the island. Your voice is recognized on this computer and isn't saved."
+
+#: crates/light/ui/pages.slint
+msgid "İndiriliyor…"
+msgstr "Downloading…"
+
+#: crates/light/ui/pages.slint
+msgid "Modelleri indir ({})"
+msgstr "Download models ({})"
+
+#: crates/light/ui/pages.slint
+msgid "Ses modellerini indir, en çok {}"
+msgstr "Download voice models, at most {}"
+
+#: crates/light/ui/pages.slint
+msgid "Tanıma"
+msgstr "Recognition"
+
+#: crates/light/ui/pages.slint
+msgid "Yerel model"
+msgstr "Local model"
+
+#: crates/light/ui/pages.slint
+msgid "Qwen hazır; kuralların anlamadığı cümleleri o yorumlar."
+msgstr "Qwen is ready; it reads the sentences the rules don't understand."
+
+#: crates/light/ui/pages.slint
+msgid "Yok. Modelleri indir ile gelir."
+msgstr "None. It comes with Download models."
+
+#: crates/light/ui/pages.slint
+msgid "Yankı giderme"
+msgstr "Echo cancellation"
+
+#: crates/light/ui/pages.slint
+msgid "Bilgisayarda müzik çalarken ya da Nyx konuşurken seni duyabilmesi için Windows'tan hoparlör sesini mikrofondan çıkarması istenir. Windows 11 ve bunu sunan bir mikrofon sürücüsü gerekir; yoksa Nyx eskisi gibi dinler."
+msgstr "Asks Windows to take the speaker sound out of the microphone, so Nyx can hear you while music plays or she speaks. Needs Windows 11 and a microphone driver that supports it; otherwise Nyx listens as before."
+
+#: crates/light/ui/pages.slint
+msgid "Nyx komutların sonucunu sesle söyler. Ses bu bilgisayarda üretilir."
+msgstr "Nyx says the result of commands out loud. The voice is made on this computer."
+
+#: crates/light/ui/pages.slint
+msgid "Ton"
+msgstr "Pitch"
+
+#: crates/light/ui/pages.slint
+msgid "Seçili sesi dinle"
+msgstr "Play the selected voice"
+
+#: crates/light/ui/pages.slint
+msgid "Dinlerken diğer sesleri kıs"
+msgstr "Lower other sounds while listening"
+
+#: crates/light/ui/pages.slint
+msgid "\"Nyx\" deyince ya da kısayola basınca, sen konuşurken çalan programlar kısılır, sonra eski düzeyine döner. Discord, Teams ve Zoom gibi arama programlarına ve o sırada mikrofonu kullananlara dokunmaz."
+msgstr "When you say \"Nyx\" or press the shortcut, programs that are playing get quieter while you speak, then go back to their level. Call apps such as Discord, Teams and Zoom, and anything using the microphone, are left alone."
+
+#: crates/light/ui/pages.slint
+msgid "Komut olmayan sözlere de bu bilgisayardaki bir yapay zekâ karşılık verir ve \"Nyx\" demeni beklemeden bir süre daha dinler. Şimdi önce Bulut yardımı'na soruluyor; özel olan ve bulutun yanıtlayamadığı burada kalır."
+msgstr "An AI on this computer also answers what isn't a command, and keeps listening for a while without \"Nyx\". Cloud help is asked first now; what is private, and what the cloud can't answer, stays here."
+
+#: crates/light/ui/pages.slint
+msgid "Komut olmayan sözlere de bu bilgisayardaki bir yapay zekâ karşılık verir ve \"Nyx\" demeni beklemeden bir süre daha dinler. Yalnızca dünyayla ilgili sorular, o da Bulut yardımı açıksa, son birkaç bulut yanıtıyla birlikte seçtiğin hesaba gider."
+msgstr "An AI on this computer also answers what isn't a command, and keeps listening for a while without \"Nyx\". Only questions about the world go to the account you chose, with the last few cloud answers, and only if cloud help is on."
+
+#: crates/light/ui/pages.slint
+msgid "Sohbet modeli açık kalsın"
+msgstr "Keep the chat model loaded"
+
+#: crates/light/ui/pages.slint
+msgid "10 dakika"
+msgstr "10 minutes"
+
+#: crates/light/ui/pages.slint
+msgid "30 dakika"
+msgstr "30 minutes"
+
+#: crates/light/ui/pages.slint
+msgid "1 saat"
+msgstr "1 hour"
+
+#: crates/light/ui/pages.slint
+msgid "Son sözden sonra model bu kadar bekler, sonra kapanır. Uzun süre daha hızlı yanıt demektir ama ekran kartında yaklaşık 4 GB yer tutar. Oyun, tam ekran ya da ekran görevi başlayınca hemen kapanır."
+msgstr "The model waits this long after the last words, then unloads. Longer means faster replies, but it takes about 4 GB on the graphics card. It unloads at once when a game, a full-screen app or a screen task starts."
+
+#: crates/light/ui/pages.slint
+msgid "Sohbet modeli bu bilgisayarda yok; Modelleri indir ile gelir. O zamana kadar Nyx eskisi gibi çalışır."
+msgstr "The chat model isn't on this computer; it comes with Download models. Until then Nyx works as before."
+
+#: crates/light/ui/pages.slint
+msgid "Komuttan sonra kısa süre dinle"
+msgstr "Listen briefly after a command"
+
+#: crates/light/ui/pages.slint
+msgid "Işığı, sesi ya da ekranı kısıp açtıktan ve şarkı geçtikten sonra mikrofon yaklaşık 6 saniye açık kalır; \"Nyx\" demeden \"biraz daha\", \"yüzde otuz\" ya da \"yeter\" diyebilirsin. Duyduğu başka her söz bu bilgisayarda atılır; yanıtlanmaz, kaydedilmez, gönderilmez. Kapalıyken de \"Nyx, biraz daha\" çalışır."
+msgstr "After you change the light, volume or screen brightness, or skip a song, the microphone stays open for about 6 seconds; you can say \"a bit more\", \"thirty percent\" or \"enough\" without \"Nyx\". Anything else it hears is dropped on this computer; it isn't answered, saved or sent. \"Nyx, a bit more\" works even when this is off."
+
+#: crates/light/ui/pages.slint
+msgid "\"Bu şarkı ne?\" dersen bilgisayarda çalanı birkaç saniye dinler. Ses gitmez; ondan çıkarılan kısa bir iz Shazam'ın sunucularına gider. Yalnızca sen sorunca çalışır."
+msgstr "Ask \"What song is this?\" and Nyx listens to what the computer plays for a few seconds. The sound isn't sent; a short fingerprint of it goes to Shazam's servers. Works only when you ask."
+
+#: crates/light/ui/pages.slint
+msgid "Birden çok komut ya da soru içeren cümleleri giriş yaptığın hesaba gönderir. Yalnızca söylediğin cümle gider; açıkken kullanılır."
+msgstr "Sends sentences with several commands or questions to the account you signed in to. Only what you said is sent, and only while this is on."
+
+#: crates/light/ui/pages.slint
+msgid "Önce buluta sor"
+msgstr "Ask the cloud first"
+
+#: crates/light/ui/pages.slint
+msgid "Açıkken soruların ve sohbetin bilgisayardaki modeli beklemeden doğrudan yukarıda seçtiğin hesaba gider: söylediğin ya da yazdığın cümle, son birkaç konuşma ve hafıza açıksa ilgili birkaç kayıt. Kendi hayatını anlatan sözler ile şifre ve anahtara benzeyenler gitmez, bu bilgisayarda yanıtlanır. Basit komutlar da burada çalışır. Bulut yanıt vermezse Nyx bunu söyler ve bilgisayardaki modelle sürdürür; o model dünyayla ilgili bilgi sorularında tahmin yürütmez. Yazılı sohbet de kendin birini seçmediysen bu hesapla başlar."
+msgstr "When on, your questions and chat go straight to the account chosen above without waiting for the model on your computer: the sentence you say or type, the last few exchanges and, if memory is on, a few related memories. Words about your own life, and anything that looks like a password or key, aren't sent; they are answered on this computer. Simple commands run here too. If the cloud doesn't answer, Nyx says so and goes on with the model on your computer; that model doesn't guess at questions about the world. Written chat also starts with this account unless you picked one yourself."
+
+#: crates/light/ui/pages.slint
+msgid "Bulut yardımı kapalı; agy ya da Claude'u seçene kadar her şeye bu bilgisayardaki model yanıt verir."
+msgstr "Cloud help is off; until you choose agy or Claude, the model on this computer answers everything."
+
+#: crates/light/ui/pages.slint
+msgid "Hesaplar"
+msgstr "Accounts"
+
+#: crates/light/ui/pages.slint
+msgid "Giriş yap"
+msgstr "Sign in"
+
+#: crates/light/ui/pages.slint
+msgid "agy hesabına giriş yap"
+msgstr "Sign in to agy"
+
+#: crates/light/ui/pages.slint
+msgid "Claude hesabına giriş yap"
+msgstr "Sign in to Claude"
+
+#: crates/light/ui/pages.slint
+msgid "Giriş kendi penceresinde açılır; kodu orada gir. Nyx kodu ya da oturumu görmez, saklamaz."
+msgstr "Sign-in opens in its own window; enter the code there. Nyx never sees or keeps the code or the session."
+
+#: crates/light/ui/pages.slint
+msgid "Siteler"
+msgstr "Sites"
+
+#: crates/light/ui/pages.slint
+msgid "\"sitemi aç\" gibi sesli komutlarda kullanılan kendi site adların."
+msgstr "Your own names for sites, for voice commands like \"open the blog site\"."
+
+#: crates/light/ui/pages.slint
+msgid "Kaldır"
+msgstr "Remove"
+
+#: crates/light/ui/pages.slint
+msgid "{} sitesini kaldır"
+msgstr "Remove the site {}"
+
+#: crates/light/ui/pages.slint
+msgid "Site adı"
+msgstr "Site name"
+
+#: crates/light/ui/pages.slint
+msgid "sitem"
+msgstr "blog"
+
+#: crates/light/ui/pages.slint
+msgid "Bağlantı"
+msgstr "Link"
+
+#: crates/light/ui/pages.slint
+msgid "https://ornek.com"
+msgstr "https://example.com"
+
+#: crates/light/ui/pages.slint
+msgid "Ekle"
+msgstr "Add"
+
+#: crates/light/ui/pages.slint
+msgid "Siteyi ekle"
+msgstr "Add site"
+
+#: crates/light/ui/pages.slint
+msgid "Dosya klasörleri"
+msgstr "File folders"
+
+#: crates/light/ui/pages.slint
+msgid "\"src içindeki dashboard css dosyasını aç\" ve \"masaüstünde raporlar klasörü oluştur\" gibi sesli komutlar yalnızca bu klasörlerde çalışır; hiçbir dosya silinmez ya da değiştirilmez. \"notlar dosyasını özetle\" dersen metin, PDF ya da Word dosyasını bu bilgisayardaki yapay zekâ okur; içeriği buluta gitmez, saklanmaz. Bulut yardımı açıksa, çok adımlı görevlerde bulunan dosya ve klasör adları da gönderilebilir."
+msgstr "Voice commands like \"open the dashboard file\" and \"create a folder called reports on the desktop\" work only in these folders; no file is deleted or changed. Say \"summarize the notes file\" and the AI on this computer reads the text, PDF or Word file; its content isn't sent to the cloud or kept. If cloud help is on, names of files and folders found during multi-step tasks may be sent."
+
+#: crates/light/ui/pages.slint
+msgid "{} klasörünü listeden kaldır"
+msgstr "Remove the folder {} from the list"
+
+#: crates/light/ui/pages.slint
+msgid "Klasör yolu"
+msgstr "Folder path"
+
+#: crates/light/ui/pages.slint
+msgid "Klasörü ekle"
+msgstr "Add folder"
+
+#: crates/light/ui/pages.slint
+msgid "Kopya dosyalar"
+msgstr "Duplicate files"
+
+#: crates/light/ui/pages.slint
+msgid "Aramayı durdur"
+msgstr "Stop search"
+
+#: crates/light/ui/pages.slint
+msgid "Kopyaları bul"
+msgstr "Find duplicates"
+
+#: crates/light/ui/pages.slint
+msgid "Kopya aramasını durdur"
+msgstr "Stop looking for duplicates"
+
+#: crates/light/ui/pages.slint
+msgid "Bu klasörlerde kopya dosyaları bul"
+msgstr "Find duplicate files in these folders"
+
+#: crates/light/ui/pages.slint
+msgid "\"kopya dosyaları bul\" ya da \"indirilenlerde kopya var mı\" diyerek de aranır. İçeriği birebir aynı dosyalar yalnızca listelenir; Nyx hiçbirini silmez ya da taşımaz. 1 MB'tan küçük ve yalnızca bulutta duran dosyalara bakılmaz; oyun açılınca arama durur."
+msgstr "You can also say \"find duplicate files\" or \"look for duplicates\". Files with exactly the same content are only listed; Nyx never deletes or moves them. Files under 1 MB and files only in the cloud are skipped; the search stops when a game opens."
+
+#: crates/light/ui/pages.slint
+msgid "Klasörde göster"
+msgstr "Show in folder"
+
+#: crates/light/ui/pages.slint
+msgid "{} dosyasını klasöründe göster"
+msgstr "Show {} in its folder"
+
+#: crates/light/ui/pages.slint
+msgid "Rutinler"
+msgstr "Routines"
+
+#: crates/light/ui/pages.slint
+msgid "Kendi sözün, yazdığın komutları sırayla yapar. Yalnızca söz aynen söylenince çalışır. Komutları virgülle ya da \"ve\" ile ayır; en çok 6 komut."
+msgstr "Your own phrase runs the commands you wrote, in order. It works only when said exactly. Separate commands with commas or \"and\"; at most 6 commands."
+
+#: crates/light/ui/pages.slint
+msgid "Öneri: {}"
+msgstr "Suggestion: {}"
+
+#: crates/light/ui/pages.slint
+msgid "{} Bir söz yaz, hepsini o yapsın."
+msgstr "{} Write a phrase that does it all."
+
+#: crates/light/ui/pages.slint
+msgid "Önerilen rutinin sözü"
+msgstr "Phrase of the suggested routine"
+
+#: crates/light/ui/pages.slint
+msgid "çıkıyorum"
+msgstr "I'm leaving"
+
+#: crates/light/ui/pages.slint
+msgid "Kur"
+msgstr "Set up"
+
+#: crates/light/ui/pages.slint
+msgid "Önerilen rutini kur"
+msgstr "Set up the suggested routine"
+
+#: crates/light/ui/pages.slint
+msgid "İstemiyorum"
+msgstr "No, thanks"
+
+#: crates/light/ui/pages.slint
+msgid "Bu rutini bir daha önerme"
+msgstr "Don't suggest this routine again"
+
+#: crates/light/ui/pages.slint
+msgid "Henüz rutin yok. Örneğin \"çıkıyorum\" deyince \"ışığı kapat, müziği durdur\"."
+msgstr "No routines yet. For example, \"I'm leaving\" could do \"turn off the light, pause the music\"."
+
+#: crates/light/ui/pages.slint
+msgid "{} rutinini kaldır"
+msgstr "Remove the routine {}"
+
+#: crates/light/ui/pages.slint
+msgid "Rutinin sözü"
+msgstr "Routine phrase"
+
+#: crates/light/ui/pages.slint
+msgid "Rutinin komutları"
+msgstr "Routine commands"
+
+#: crates/light/ui/pages.slint
+msgid "ışığı kapat, müziği durdur"
+msgstr "turn off the light, pause the music"
+
+#: crates/light/ui/pages.slint
+msgid "Rutini ekle"
+msgstr "Add routine"
+
+#: crates/light/ui/pages.slint
+msgid "Kendi araçların (MCP)"
+msgstr "Your tools (MCP)"
+
+#: crates/light/ui/pages.slint
+msgid "\"takvimimde yarın ne var\" gibi görevlerde bulut yardımının kullanabileceği programlar. Listeyi sen yazarsın: {}. Her çağrı önce adada onayına sunulur; onayladığın aracın yanıtı buluta gider. Bir aracın sormadan okumasına izin vermek için aynı klasördeki mcp-tools.txt dosyasına bak."
+msgstr "Programs cloud help can use for tasks like \"what's on my calendar tomorrow\". You write the list: {}. Every call is first shown on the island for your approval; the answer of a tool you approve goes to the cloud. To let a tool read without asking, see mcp-tools.txt in the same folder."
+
+#: crates/light/ui/pages.slint
+msgid "Kendi araçların"
+msgstr "Your tools"
+
+#: crates/light/ui/pages.slint
+msgid "Anahtarı sil"
+msgstr "Delete key"
+
+#: crates/light/ui/pages.slint
+msgid "{} anahtarlarını sil"
+msgstr "Delete the keys of {}"
+
+#: crates/light/ui/pages.slint
+msgid "{} aracı"
+msgstr "Tool {}"
+
+#: crates/light/ui/pages.slint
+msgid "{} için {}"
+msgstr "{1} for {0}"
+
+#: crates/light/ui/pages.slint
+msgid "Sakla"
+msgstr "Save"
+
+#: crates/light/ui/pages.slint
+msgid "{} anahtarını sakla"
+msgstr "Save {}"
+
+#: crates/light/ui/pages.slint
+msgid "Hava durumu"
+msgstr "Weather"
+
+#: crates/light/ui/pages.slint
+msgid "Buraya yazdığın ya da sorarken söylediğin şehrin adı Open-Meteo'ya gönderilir; veriler de oradan gelir."
+msgstr "The name of the city you type here, or say when you ask, is sent to Open-Meteo, which provides the data."
+
+#: crates/light/ui/pages.slint
+msgid "Şehir"
+msgstr "City"
+
+#: crates/light/ui/pages.slint
+msgid "Hava durumu şehri"
+msgstr "City for the weather"
+
+#: crates/light/ui/pages.slint
+msgid "Ankara"
+msgstr "London"
+
+#: crates/light/ui/pages.slint
+msgid "Takvim"
+msgstr "Calendar"
+
+#: crates/light/ui/pages.slint
+msgid "Bu .ics dosyasındaki etkinlikler \"bugün ne var\" deyince ve brifingde söylenir; dosya yalnızca bu bilgisayarda okunur. Hatırlatıcılar ve yapılacaklar da burada kalır."
+msgstr "Events in this .ics file are read out when you say \"what's on today\" and in the briefing; the file is read only on this computer. Reminders and to-dos stay here too."
+
+#: crates/light/ui/pages.slint
+msgid "Dosya"
+msgstr "File"
+
+#: crates/light/ui/pages.slint
+msgid "Takvim dosyasının yolu"
+msgstr "Path of the calendar file"
+
+#: crates/light/ui/pages.slint
+msgid "C:\\Takvim\\takvim.ics"
+msgstr "C:\\Calendar\\calendar.ics"
+
+#: crates/light/ui/pages.slint
+msgid "\"hatırla: …\", \"unut …\" ve \"ne hatırlıyorsun\" dersen; ayrıca söylediklerin ve Nyx'in yanıtları yalnızca bu bilgisayarda saklanır, ses saklanmaz. Şifre gibi şeyler ve Kübra'ya söylenenler hiç saklanmaz. Bulut yardımı açıksa ilgili birkaç not cümleyle birlikte gönderilir."
+msgstr "For \"remember that …\", \"forget that …\" and \"what do you remember\". What you say and what Nyx answers is also kept, only on this computer; sound isn't. Things like passwords and anything said to Kübra are never kept. If cloud help is on, a few related notes are sent with your sentence."
+
+#: crates/light/ui/pages.slint
+msgid "Hatırladıklarını gör"
+msgstr "See what she remembers"
+
+#: crates/light/ui/pages.slint
+msgid "Hafıza sayfasını aç"
+msgstr "Open the Memory page"
+
+#: crates/light/ui/pages.slint
+msgid "Hepsini sil"
+msgstr "Delete all"
+
+#: crates/light/ui/pages.slint
+msgid "Hafızadaki her şeyi sil"
+msgstr "Delete everything in memory"
+
+#: crates/light/ui/pages.slint
+msgid "Evet, sil"
+msgstr "Yes, delete"
+
+#: crates/light/ui/pages.slint
+msgid "Hafızayı silmeyi onayla"
+msgstr "Confirm deleting the memory"
+
+#: crates/light/ui/pages.slint
+msgid "Hafızayı silme"
+msgstr "Don't delete the memory"
+
+#: crates/light/ui/pages.slint
+msgid "Duyulan cümleyi, onu neyin anladığını ve yapılanı bu bilgisayarda bir dosyaya yazar; ses ve bulutun yanıtı yazılmaz. Yerel yapay zekâyı eğitmek için."
+msgstr "Writes what was heard, what understood it and what was done to a file on this computer; sound and cloud answers aren't written. For training the local AI."
+
+#: crates/light/ui/pages.slint
+msgid "Kaydı sil"
+msgstr "Delete log"
+
+#: crates/light/ui/pages.slint
+msgid "Komut kaydını sil"
+msgstr "Delete the command log"
+
+#: crates/light/ui/pages.slint
+msgid "Komut kaydını silmeyi onayla"
+msgstr "Confirm deleting the command log"
+
+#: crates/light/ui/pages.slint
+msgid "Komut kaydını silme"
+msgstr "Don't delete the command log"
+
+#: crates/light/ui/pages.slint
+msgid "Yenile"
+msgstr "Refresh"
+
+#: crates/light/ui/pages.slint
+msgid "Son komutları yeniden oku"
+msgstr "Reload recent commands"
+
+#: crates/light/ui/pages.slint
+msgid "Klasörü aç"
+msgstr "Open folder"
+
+#: crates/light/ui/pages.slint
+msgid "Komut kaydının klasörünü aç"
+msgstr "Open the command log's folder"
+
+#: crates/light/ui/pages.slint
+msgid "İstek defteri"
+msgstr "Request log"
+
+#: crates/light/ui/pages.slint
+msgid "İstek defterini aç"
+msgstr "Open the request log"
+
+#: crates/light/ui/pages.slint
+msgid "Henüz kayıt yok. Bir komut söyleyince burada görünür."
+msgstr "Nothing logged yet. Say a command and it appears here."
+
+#: crates/light/ui/pages.slint
+msgid "Kayıt kapalı ve boş."
+msgstr "The log is off and empty."
+
+#: crates/light/ui/pages.slint
+msgid "Son komutlar"
+msgstr "Recent commands"
+
+#: crates/light/ui/pages.slint
+msgid "(boş)"
+msgstr "(empty)"
+
+#: crates/light/ui/pages.slint
+msgid "Bu komutun doğrusunu yaz"
+msgstr "Write what this command should have been"
+
+#: crates/light/ui/pages.slint
+msgid "Doğrusu: {}"
+msgstr "Correct: {}"
+
+#: crates/light/ui/pages.slint
+msgid "Doğru komut"
+msgstr "Correct command"
+
+#: crates/light/ui/pages.slint
+msgid "Doğru komutu yaz"
+msgstr "Write the correct command"
+
+#: crates/light/ui/pages.slint
+msgid "Düzeltmeyi kaydet"
+msgstr "Save correction"
+
+#: crates/light/ui/pages.slint
+msgid "En yeni {n} komut, en yenisi üstte."
+msgid_plural "En yeni {n} komut, en yenisi üstte."
+msgstr[0] "The latest command."
+msgstr[1] "The latest {n} commands, newest first."
+
+#: crates/light/ui/pages.slint
+msgid "Spotify Client ID"
+msgstr "Spotify Client ID"
+
+#: crates/light/ui/pages.slint
+msgid "32 karakter"
+msgstr "32 characters"
+
+#: crates/light/ui/pages.slint
+msgid "Yönlendirme adresi"
+msgstr "Redirect address"
+
+#: crates/light/ui/pages.slint
+msgid "Spotify yönlendirme adresi"
+msgstr "Spotify redirect address"
+
+#: crates/light/ui/pages.slint
+msgid "Yönlendirme adresini kopyala"
+msgstr "Copy the redirect address"
+
+#: crates/light/ui/pages.slint
+msgid "Durum: {}"
+msgstr "Status: {}"
+
+#: crates/light/ui/pages.slint
+msgid "Spotify hesabına bağlan"
+msgstr "Connect to Spotify"
+
+#: crates/light/ui/pages.slint
+msgid "Spotify bağlantısını kes"
+msgstr "Disconnect Spotify"
+
+#: crates/light/ui/pages.slint
+msgid "developer.spotify.com'da bir uygulama oluştur, yönlendirme adresini aynen ekle ve Client ID'yi buraya yapıştır. Bağlan tarayıcıda Spotify'ı açar. Çalma kontrolü Premium ister. Anahtarlar bu Windows hesabına şifreli saklanır."
+msgstr "Create an app on developer.spotify.com, add the redirect address exactly as shown and paste the Client ID here. Connect opens Spotify in your browser. Playback control needs Premium. The keys are stored encrypted for this Windows account."
+
+#: crates/light/ui/pages.slint
+msgid "Çalma listeleri"
+msgstr "Playlists"
+
+#: crates/light/ui/pages.slint
+msgid "Bekleniyor…"
+msgstr "Waiting…"
+
+#: crates/light/ui/pages.slint
+msgid "Listeleri getir"
+msgstr "Get playlists"
+
+#: crates/light/ui/pages.slint
+msgid "Spotify çalma listelerini getir"
+msgstr "Get Spotify playlists"
+
+#: crates/light/ui/pages.slint
+msgid "{} listesini çal"
+msgstr "Play the playlist {}"
+
+#: crates/light/ui/pages.slint
+msgid "Bağlanınca çalma listelerin burada listelenir ve tek tıkla çalınır."
+msgstr "Once connected, your playlists are listed here and play with one click."
+
+#: crates/light/ui/pages.slint
+msgid "Ses düzeyi okunamıyor; hoparlör takılı mı bak."
+msgstr "Couldn't read the volume; check that a speaker is connected."
+
+#: crates/light/ui/pages.slint
+msgid "Uygulamalar"
+msgstr "Apps"
+
+#: crates/light/ui/pages.slint
+msgid "Uygulamaların ses düzeyi"
+msgstr "App volumes"
+
+#: crates/light/ui/pages.slint
+msgid "Sesi aç"
+msgstr "Unmute"
+
+#: crates/light/ui/pages.slint
+msgctxt "action"
+msgid "Sessiz"
+msgstr "Mute"
+
+#: crates/light/ui/pages.slint
+msgid "Pano geçmişi ve ekrandan metin"
+msgstr "Clipboard history and text from screen"
+
+#: crates/light/ui/pages.slint
+msgid "Kopyaladığın son 50 metni tutar, ekrandaki yazıyı okuyup panoya koyar. Hepsi yalnız bellekte durur; diske yazılmaz, kapatınca silinir. Geçmiş açıkken anahtara benzeyen bir kopyayı almaz; uyarılar açıksa adada haber verir."
+msgstr "Keeps the last 50 texts you copied, and reads text on the screen into the clipboard. Everything stays in memory; nothing is written to disk, and it is deleted when you turn this off. While history is on, a copy that looks like a key isn't kept; if alerts are on, the island tells you."
+
+#: crates/light/ui/pages.slint
+msgid "Duraklatınca yeni kopyalar eklenmez. Nyx yeniden açılınca devam eder."
+msgstr "While paused, new copies aren't added. It continues when Nyx starts again."
+
+#: crates/light/ui/pages.slint
+msgid "Geçmişten seçilen metin, önceki pencereye Ctrl+V ile yapıştırılır. Kapalıyken yalnız panoya kopyalanır."
+msgstr "Text picked from the history is pasted into the previous window with Ctrl+V. When off, it is only copied to the clipboard."
+
+#: crates/light/ui/pages.slint
+msgid "Hariç programlar"
+msgstr "Excluded programs"
+
+#: crates/light/ui/pages.slint
+msgid "Bu programlardan kopyalananlar alınmaz; virgülle ayır, Enter ile kaydet. Şifre olarak işaretlenen kopyalar zaten alınmaz."
+msgstr "Copies from these programs aren't kept; separate them with commas and press Enter to save. Copies marked as passwords are never kept."
+
+#: crates/light/ui/pages.slint
+msgid "Temizle"
+msgstr "Clear"
+
+#: crates/light/ui/pages.slint
+msgid "Pano geçmişini temizle"
+msgstr "Clear clipboard history"
+
+#: crates/light/ui/pages.slint
+msgid "Pencere açılmadan bildirim alanında başlar."
+msgstr "Starts in the notification area without opening a window."
+
+#: crates/light/ui/pages.slint
+msgid "Karşılamayı yeniden aç"
+msgstr "Show the welcome again"
+
+#: crates/light/ui/pages.slint
+msgid "Tanışma sohbetini yeniden başlat"
+msgstr "Start the introduction again"
+
+#: crates/light/ui/pages.slint
+msgid "Nyx kendini tanıtır; adını, hobilerini ve rutinlerini sorar."
+msgstr "Nyx introduces herself and asks your name, hobbies and routines."
+
+#: crates/light/ui/pages.slint
+msgid "Ekranın üstünde medya, sistem ve ışık özeti. Tam ekran uygulamalarda gizlenir."
+msgstr "A summary of media, system and light at the top of the screen. Hidden in full-screen apps."
+
+#: crates/light/ui/pages.slint
+msgid "Dil · Language"
+msgstr "Language · Dil"
+
+#: crates/light/ui/pages.slint
+msgid "Dil, language"
+msgstr "Language"
+
+#: crates/light/ui/pages.slint
+msgid "Nyx'in anladığı ve konuştuğu dil. The language Nyx understands and speaks."
+msgstr "The language Nyx understands and speaks, and the one of its windows. Nyx'in anladığı ve konuştuğu dil."
+
+#: crates/light/ui/pages.slint
+msgid "Görünüm"
+msgstr "Look"
+
+#: crates/light/ui/pages.slint
+msgid "Gelişmiş"
+msgstr "Advanced"
+
+#: crates/light/ui/pages.slint
+msgid "Konsol"
+msgstr "Console"
+
+#: crates/light/ui/pages.slint
+msgid "Bu pencerenin görünüşü. Hepsi aynı ayarlarla çalışır; Klasik'e buradan istediğin zaman dönersin."
+msgstr "The look of this window. All of them share the same settings; you can return to Classic here any time."
+
+#: crates/light/ui/pages.slint
+msgid "Maskot"
+msgstr "Mascot"
+
+#: crates/light/ui/pages.slint
+msgid "Hilal"
+msgstr "Crescent"
+
+#: crates/light/ui/pages.slint
+msgid "Nyx kız"
+msgstr "Nyx Girl"
+
+#: crates/light/ui/pages.slint
+msgid "Nyx kız seçiliyken sesli komutta ekrana iner, söylediğini ve cevabını gösterir."
+msgstr "With Nyx Girl selected, she comes down onto the screen for voice commands and shows what you said and the answer."
+
+#: crates/light/ui/pages.slint
+msgid "Disk dolunca, bellek azalınca ya da ekran kartı ısınınca Nyx söyler. Dinlerken, oyunda ve tam ekranda bekler. \"uyarıları kapat\" diyerek de kapatılır; \"günlük özet\" dersen durumu okur."
+msgstr "Nyx tells you when the disk fills up, memory runs low or the graphics card gets hot. She waits while listening, in games and in full screen. You can also say \"turn off alerts\"; say \"daily summary\" to hear the status."
+
+#: crates/light/ui/pages.slint
+msgid "Sessizlik başı"
+msgstr "Quiet from"
+
+#: crates/light/ui/pages.slint
+msgid "Sessizlik sonu"
+msgstr "Quiet until"
+
+#: crates/light/ui/pages.slint
+msgid "Başlangıç ve bitiş aynı: sessiz saat yok."
+msgstr "Start and end are the same: no quiet hours."
+
+#: crates/light/ui/pages.slint
+msgid "Günde en çok"
+msgstr "At most per day"
+
+#: crates/light/ui/pages.slint
+msgid "Mola hatırlatıcısı"
+msgstr "Break reminder"
+
+#: crates/light/ui/pages.slint
+msgid "Mola aralığı"
+msgstr "Break interval"
+
+#: crates/light/ui/pages.slint
+msgid "30 dk"
+msgstr "30 min"
+
+#: crates/light/ui/pages.slint
+msgid "45 dk"
+msgstr "45 min"
+
+#: crates/light/ui/pages.slint
+msgid "60 dk"
+msgstr "60 min"
+
+#: crates/light/ui/pages.slint
+msgid "90 dk"
+msgstr "90 min"
+
+#: crates/light/ui/pages.slint
+msgid "Bu kadar süre ara vermezsen adada sessizce yazar; 5 dakika dokunmazsan süre baştan başlar. Oyunda, tam ekranda, sınavda ve dinlerken bekler. \"molayı ertele\" dersen 10 dakika sonraya kalır."
+msgstr "If you go this long without a break, a silent note appears on the island; the time starts over after 5 minutes without input. It waits in games, in full screen, in exams and while listening. Say \"snooze the break\" to put it off for 10 minutes."
+
+#: crates/light/ui/pages.slint
+msgid "Oyun kayıtları"
+msgstr "Game saves"
+
+#: crates/light/ui/pages.slint
+msgid "\"oyun kayıtlarımı yedekle\" deyince kayıtları senin kurduğun Ludusavi yedekler; Nyx onu indirmez, kurmaz. Geri yükleme yalnızca Ludusavi'nin kendi penceresinden yapılır."
+msgstr "Say \"back up my game saves\" and Ludusavi, which you installed, backs them up; Nyx doesn't download or install it. Restoring is only possible in Ludusavi's own window."
+
+#: crates/light/ui/pages.slint
+msgid "Oyun kapanınca yedekle"
+msgstr "Back up when a game closes"
+
+#: crates/light/ui/pages.slint
+msgid "Oyun kapandıktan 10 saniye sonra. Oyunu Işık sayfasındaki Oyun özelliği fark eder; o kapalıyken ya da ışık bağlı değilken çalışmaz."
+msgstr "10 seconds after the game closes. The Game feature on the Light page notices the game; it doesn't work while that is off or the light isn't connected."
+
+#: crates/light/ui/pages.slint
+msgid "ludusavi.exe'nin yolu"
+msgstr "Path of ludusavi.exe"
+
+#: crates/light/ui/pages.slint
+msgid "Boşsa kendisi bulunur"
+msgstr "Found automatically if empty"
+
+#: crates/light/ui/pages.slint
+msgid "Ludusavi'nin sayfasını aç"
+msgstr "Open Ludusavi's website"
+
+#: crates/light/ui/pages.slint
+msgid "Işık şu an Lantern uygulamasında açık"
+msgstr "The light is open in the Lantern app right now"
+
+#: crates/light/ui/pages.slint
+msgid "Ayarlarda ara"
+msgstr "Search settings"
+
+#: crates/light/ui/pages.slint
+msgid "Aramayı temizle"
+msgstr "Clear search"
+
+#: crates/light/ui/pages.slint
+msgid "Böyle bir ayar bulunamadı."
+msgstr "No such setting found."
+
+#: crates/light/ui/pages.slint
+msgid "Bulunan ayarlar"
+msgstr "Settings found"
+
+#: crates/light/ui/pages.slint
+msgid "GENEL"
+msgstr "GENERAL"
+
+#: crates/light/ui/pages.slint
+msgid "KONTROL"
+msgstr "CONTROL"
+
+#: crates/light/ui/pages.slint
+msgid "ASİSTAN"
+msgstr "ASSISTANT"
+
+#: crates/light/ui/pages.slint
+msgid "AYARLAR"
+msgstr "SETTINGS"
+
+#: crates/light/ui/plan.slint
+msgid "Düzenle"
+msgstr "Edit"
+
+#: crates/light/ui/plan.slint
+msgid "{} kaydını düzenle"
+msgstr "Edit the entry at {}"
+
+#: crates/light/ui/plan.slint
+msgid "{} kaydını sil"
+msgstr "Delete the entry at {}"
+
+#: crates/light/ui/plan.slint
+msgid "Silinsin mi?"
+msgstr "Delete it?"
+
+#: crates/light/ui/plan.slint
+msgid "Pzt"
+msgstr "Mon"
+
+#: crates/light/ui/plan.slint
+msgid "Sal"
+msgstr "Tue"
+
+#: crates/light/ui/plan.slint
+msgid "Çar"
+msgstr "Wed"
+
+#: crates/light/ui/plan.slint
+msgid "Per"
+msgstr "Thu"
+
+#: crates/light/ui/plan.slint
+msgid "Cum"
+msgstr "Fri"
+
+#: crates/light/ui/plan.slint
+msgid "Cmt"
+msgstr "Sat"
+
+#: crates/light/ui/plan.slint
+msgid "Paz"
+msgstr "Sun"
+
+#: crates/light/ui/plan.slint
+msgid "Pazartesi"
+msgstr "Monday"
+
+#: crates/light/ui/plan.slint
+msgid "Salı"
+msgstr "Tuesday"
+
+#: crates/light/ui/plan.slint
+msgid "Çarşamba"
+msgstr "Wednesday"
+
+#: crates/light/ui/plan.slint
+msgid "Perşembe"
+msgstr "Thursday"
+
+#: crates/light/ui/plan.slint
+msgid "Cuma"
+msgstr "Friday"
+
+#: crates/light/ui/plan.slint
+msgid "Cumartesi"
+msgstr "Saturday"
+
+#: crates/light/ui/plan.slint
+msgid "Pazar"
+msgstr "Sunday"
+
+#: crates/light/ui/plan.slint
+msgid "Yeni zaman"
+msgstr "New time"
+
+#: crates/light/ui/plan.slint
+msgid "Zamanı düzenle"
+msgstr "Edit time"
+
+#: crates/light/ui/plan.slint
+msgid "Saat"
+msgstr "Time"
+
+#: crates/light/ui/plan.slint
+msgid "Saat, örneğin 22:30"
+msgstr "Time, for example 22:30"
+
+#: crates/light/ui/plan.slint
+msgid "Günler"
+msgstr "Days"
+
+#: crates/light/ui/plan.slint
+msgid "{}, seçili değil"
+msgstr "{}, not selected"
+
+#: crates/light/ui/plan.slint
+msgid "Yapılacak"
+msgstr "Action"
+
+#: crates/light/ui/plan.slint
+msgid "Sahne uygula"
+msgstr "Apply scene"
+
+#: crates/light/ui/plan.slint
+msgid "Sahne"
+msgstr "Scene"
+
+#: crates/light/ui/plan.slint
+msgid "Kumandada sakla"
+msgstr "Store in controller"
+
+#: crates/light/ui/plan.slint
+msgid "Saklanan zaman bilgisayar kapalıyken de çalışır. Buradan silsen bile kumandanın belleğinde kalabilir."
+msgstr "A stored time works even when the computer is off. It may stay in the controller even if you delete it here."
+
+#: crates/light/ui/plan.slint
+msgid "Yalnızca gün seçilmiş açma ve kapatma kumandada saklanabilir."
+msgstr "Only turning on and off on chosen days can be stored in the controller."
+
+#: crates/light/ui/plan.slint
+msgid "Kayıtlı zaman yok. Işığı belli saatlerde açıp kapatmak için zaman ekle."
+msgstr "No saved times. Add a time to turn the light on and off at set hours."
+
+#: crates/light/ui/plus.slint
+msgid "{}, {n} sorun"
+msgid_plural "{}, {n} sorun"
+msgstr[0] "{}, {n} problem"
+msgstr[1] "{}, {n} problems"
+
+#: crates/light/ui/plus.slint
+msgid "Medya okunamıyor"
+msgstr "Couldn't read media"
+
+#: crates/light/ui/plus.slint
+msgid "Müziği ve sesi ada okur."
+msgstr "It reads music and volume."
+
+#: crates/light/ui/plus.slint
+msgid "Yaz, yapayım."
+msgstr "Type it, I'll do it."
+
+#: crates/light/ui/plus.slint
+msgid "\"Nyx\" de ya da kısayolu basılı tut."
+msgstr "Say \"Nyx\" or hold the shortcut."
+
+#: crates/light/ui/plus.slint
+msgid "Işığı mavi yap"
+msgstr "Make the light blue"
+
+#: crates/light/ui/plus.slint
+msgid "Işık Lantern'de açık"
+msgstr "Light is open in Lantern"
+
+#: crates/light/ui/plus.slint
+msgid "Bağlanıyor"
+msgstr "Connecting"
+
+#: crates/light/ui/plus.slint
+msgid "Işık bağlı değil"
+msgstr "Light not connected"
+
+#: crates/light/ui/plus.slint
+msgid "Yok"
+msgstr "None"
+
+#: crates/light/ui/plus.slint
+msgid "{n} site"
+msgid_plural "{n} site"
+msgstr[0] "{n} site"
+msgstr[1] "{n} sites"
+
+#: crates/light/ui/plus.slint
+msgid "Seçilmedi"
+msgstr "Not chosen"
+
+#: crates/light/ui/plus.slint
+msgid "{n} klasör"
+msgid_plural "{n} klasör"
+msgstr[0] "{n} folder"
+msgstr[1] "{n} folders"
+
+#: crates/light/ui/plus.slint
+msgid "{n} rutin"
+msgid_plural "{n} rutin"
+msgstr[0] "{n} routine"
+msgstr[1] "{n} routines"
+
+#: crates/light/ui/plus.slint
+msgid "{n} araç"
+msgid_plural "{n} araç"
+msgstr[0] "{n} tool"
+msgstr[1] "{n} tools"
+
+#: crates/light/ui/plus.slint
+msgid "Şehir yok"
+msgstr "No city"
+
+#: crates/light/ui/plus.slint
+msgid "Seçili"
+msgstr "Chosen"
+
+#: crates/light/ui/plus.slint
+msgid "Asistan ayarları"
+msgstr "Assistant settings"
+
+#: crates/light/ui/privacy.slint
+msgid "Bu bilgisayardan dışarı bir şey gönderebilen her özellik. Burada olmayanlar, örneğin çeviri, konuşma ve ekranı okuma, bilgisayarında çalışır. Güncelleme denetimi yoktur."
+msgstr "Every feature that can send something out of this computer. What isn't here, such as translation, chat and reading the screen, runs on your computer."
+
+#: crates/light/ui/privacy.slint
+msgid "Ne"
+msgstr "What"
+
+#: crates/light/ui/privacy.slint
+msgid "Nereye"
+msgstr "Where"
+
+#: crates/light/ui/privacy.slint
+msgid "Ne zaman"
+msgstr "When"
+
+#: crates/light/ui/requests.slint
+msgid "Yapılamayan istekleri yaz"
+msgstr "Log requests Nyx couldn't do"
+
+#: crates/light/ui/requests.slint
+msgid "\"Nyx\" diyerek ya da yazarak istediğin bir şey yapılamayınca cümleyi, nedenini ve kaç kez olduğunu bu bilgisayarda tutar; hiçbir yere gönderilmez. En çok 200 istek, 90 gün. Tanınmayan sesler yazılmaz. Şifre, kod, adres, telefon, sağlık ve para geçen cümleleri ayıklamaya çalışır ama hepsini yakalayamayabilir."
+msgstr "When something you ask for by saying \"Nyx\" or by typing can't be done, the sentence, the reason and how often it happened are kept on this computer; nothing is sent anywhere. At most 200 requests, 90 days. Voices she doesn't know aren't logged. She tries to leave out sentences with passwords, codes, addresses, phone numbers, health or money, but may not catch them all."
+
+#: crates/light/ui/requests.slint
+msgid "İstekleri metin olarak kopyala"
+msgstr "Copy requests as text"
+
+#: crates/light/ui/requests.slint
+msgid "Bütün istekleri sil"
+msgstr "Delete all requests"
+
+#: crates/light/ui/requests.slint
+msgid "Bütün istekleri silmeyi onayla"
+msgstr "Confirm deleting all requests"
+
+#: crates/light/ui/requests.slint
+msgid "İstekleri silme"
+msgstr "Don't delete the requests"
+
+#: crates/light/ui/requests.slint
+msgid "Defter boş. Nyx bir isteğini yapamayınca burada görünür."
+msgstr "The log is empty. When Nyx can't do something you ask, it appears here."
+
+#: crates/light/ui/requests.slint
+msgid "Defter kapalı ve boş."
+msgstr "The log is off and empty."
+
+#: crates/light/ui/requests.slint
+msgid "Yapılamayan istekler"
+msgstr "Requests Nyx couldn't do"
+
+#: crates/light/ui/requests.slint
+msgid "İsteği sil: {}"
+msgstr "Delete request: {}"
+
+#: crates/light/ui/requests.slint
+msgid "Ses hataları"
+msgstr "Mishearings"
+
+#: crates/light/ui/requests.slint
+msgid "\"ses hatalarını bul\" deyince ya da düğmeye basınca defterdeki isteklere, düzeltmelere ve açıksa komut kaydına bakar. Her öneri için sana sorar; evet demeden hiçbir şey öğrenmez. Yalnız ışık, ses, müzik, arama gibi zararsız işler önerilir."
+msgstr "Say \"find what you misheard\" or press the button, and Nyx looks at the logged requests, the corrections and, if it is on, the command log. She asks you about every suggestion and learns nothing unless you say yes. Only harmless things such as light, volume, music and search are suggested."
+
+#: crates/light/ui/requests.slint
+msgid "Bakıyor…"
+msgstr "Looking…"
+
+#: crates/light/ui/requests.slint
+msgid "Ses hatalarını bul"
+msgstr "Find mishearings"
+
+#: crates/light/ui/requests.slint
+msgid "Önerilen düzeltmeler"
+msgstr "Suggested corrections"
+
+#: crates/light/ui/requests.slint
+msgid "«{}» derken «{}» mi demek istedin?"
+msgstr "When you said “{}”, did you mean “{}”?"
+
+#: crates/light/ui/requests.slint
+msgid "Evet, öğren"
+msgstr "Yes, learn it"
+
+#: crates/light/ui/requests.slint
+msgid "Öğren: {}, doğrusu {}"
+msgstr "Learn: {}, meaning {}"
+
+#: crates/light/ui/requests.slint
+msgid "Hayır"
+msgstr "No"
+
+#: crates/light/ui/requests.slint
+msgid "Öneriyi bırak: {}"
+msgstr "Dismiss suggestion: {}"
+
+#: crates/light/ui/requests.slint
+msgid "Düzeltme denemeleri"
+msgstr "Correction tests"
+
+#: crates/light/ui/requests.slint
+msgid "Komut kaydında \"Düzelt\" ile yazdıkların ve kabul ettiğin öneriler; defter kapalıyken de tutulur, en çok 100. Deneme yalnız cümlenin nasıl anlaşıldığına bakar, hiçbir komutu çalıştırmaz. Kabul ettiğin bir öneriyi silersen Nyx onu unutur; komut kaydını silmek \"Düzelt\"ten gelenleri de siler."
+msgstr "What you wrote with \"Correct\" in the command log and the suggestions you accepted; kept even when the request log is off, at most 100. A test only looks at how the sentence is understood and never runs a command. If you delete a suggestion you accepted, Nyx forgets it; deleting the command log also deletes what came from \"Correct\"."
+
+#: crates/light/ui/requests.slint
+msgid "Deniyor…"
+msgstr "Testing…"
+
+#: crates/light/ui/requests.slint
+msgid "Hepsini dene"
+msgstr "Test all"
+
+#: crates/light/ui/requests.slint
+msgid "Bütün düzeltmeleri dene"
+msgstr "Test all corrections"
+
+#: crates/light/ui/requests.slint
+msgid "Henüz düzeltme yok."
+msgstr "No corrections yet."
+
+#: crates/light/ui/requests.slint
+msgid "Düzeltmeler"
+msgstr "Corrections"
+
+#: crates/light/ui/requests.slint
+msgid "Düzeltmeyi listeden sil: {}"
+msgstr "Delete correction from the list: {}"
+
+#: crates/light/ui/ring.slint
+msgid "Nyx eylem çarkı"
+msgstr "Nyx action wheel"
+
+#: crates/light/ui/ring.slint
+msgid "{}\nEsc: kapat"
+msgstr "{}\nEsc: close"
+
+#: crates/light/ui/room.slint
+msgid "Kumanda efekti"
+msgstr "Controller effect"
+
+#: crates/light/ui/room.slint
+msgid "Işık kapalı"
+msgstr "Light is off"
+
+#: crates/light/ui/room.slint
+msgid "Renk bilinmiyor"
+msgstr "Color unknown"
+
+#: crates/light/ui/room.slint
+msgid "Monitörde ekranının canlı, küçük bir kopyası görünür. Yalnızca bu sayfa açıkken alınır, hiçbir yere kaydedilmez."
+msgstr "The monitor shows a small live copy of your screen. It is captured only while this page is open and never saved."
+
+#: crates/light/ui/state.slint
+msgid "Işık önizlemesi"
+msgstr "Light preview"
+
+#: crates/light/ui/talk.slint
+msgid "Değer"
+msgstr "Value"
+
+#: crates/light/ui/talk.slint
+msgid "İğneyi çıkar"
+msgstr "Unpin"
+
+#: crates/light/ui/talk.slint
+msgid "Bu cümleyi iğnele"
+msgstr "Pin this sentence"
+
+#: crates/light/ui/talk.slint
+msgid "{}, sen: {}. Nyx: {}"
+msgstr "{}, you: {}. Nyx: {}"
+
+#: crates/light/ui/talk.slint
+msgid "Tamam."
+msgstr "OK."
+
+#: crates/light/ui/talk.slint
+msgid "Kontrol"
+msgstr "Control"
+
+#: crates/light/ui/talk.slint
+msgid "Konuşma"
+msgstr "Conversation"
+
+#: crates/light/ui/talk.slint
+msgid "Bunları da söyleyebilirsin:"
+msgstr "You can also say:"
+
+#: crates/light/ui/talk.slint
+msgid "Işığı yüzde 40 yap"
+msgstr "Set the light to 40 percent"
+
+#: crates/light/ui/talk.slint
+msgid "10 dakika sonra müziği durdur"
+msgstr "Pause the music in 10 minutes"
+
+#: crates/light/ui/talk.slint
+msgid "İğnelenenler"
+msgstr "Pinned"
+
+#: crates/light/ui/talk.slint
+msgid "Bir cümleyi iğnelersen burada durur ve çalışmayı sürdürür."
+msgstr "Pin a sentence and it stays here, ready to use."
+
+#: crates/light/ui/talk.slint
+msgid "Tüm ayarlar"
+msgstr "All settings"
+
+#: crates/light/ui/usage.slint
+msgid "Hafta"
+msgstr "Week"
+
+#: crates/light/ui/usage.slint
+msgid "Ay"
+msgstr "Month"
+
+#: crates/light/ui/usage.slint
+msgid "Tümü"
+msgstr "All"
+
+#: crates/light/ui/usage.slint
+msgid "Dönem"
+msgstr "Period"
+
+#: crates/light/ui/usage.slint
+msgid "Nyx'e ne kadar, ne zaman ve ne için seslendiğin."
+msgstr "How much, when and for what you call Nyx."
+
+#: crates/light/ui/usage.slint
+msgid "Günlük kullanım"
+msgstr "Daily use"
+
+#: crates/light/ui/usage.slint
+msgid "Günlük kullanım, {}"
+msgstr "Daily use, {}"
+
+#: crates/light/ui/usage.slint
+msgid "Bu günlerde sayılan bir kullanım yok."
+msgstr "No use was counted on these days."
+
+#: crates/light/ui/usage.slint
+msgid "Kullanım sayılmıyor; aşağıdaki Veri bölümünden açabilirsin."
+msgstr "Usage isn't being counted; you can turn it on in Data below."
+
+#: crates/light/ui/usage.slint
+msgid "Ne için kullanıyorsun"
+msgstr "What you use it for"
+
+#: crates/light/ui/usage.slint
+msgid "Bir komut verince burada görünür."
+msgstr "Give a command and it appears here."
+
+#: crates/light/ui/usage.slint
+msgid "{}: yüzde {}, {}"
+msgstr "{}: {} percent, {}"
+
+#: crates/light/ui/usage.slint
+msgid "Kalan model kotası"
+msgstr "Model quota left"
+
+#: crates/light/ui/usage.slint
+msgid "Çubuk kalanı gösterir"
+msgstr "The bar shows what's left"
+
+#: crates/light/ui/usage.slint
+msgid "Kalan kotayı yenile"
+msgstr "Refresh the quota left"
+
+#: crates/light/ui/usage.slint
+msgid "Claude Code'u bağla…"
+msgstr "Connect Claude Code…"
+
+#: crates/light/ui/usage.slint
+msgid "Ajanlar penceresi…"
+msgstr "Agents window…"
+
+#: crates/light/ui/usage.slint
+msgid "Bu bilgisayarda sayılır, hiçbir yere gönderilmez. Yalnızca sayılar tutulur; cümle ve ses tutulmaz."
+msgstr "Counted on this computer, never sent anywhere. Only counts are kept, not sentences or sound."
+
+#: crates/light/ui/usage.slint
+msgid "Bir yıl"
+msgstr "One year"
+
+#: crates/light/ui/usage.slint
+msgid "Son bir yılın günleri. {}"
+msgstr "The days of the last year. {}"
+
+#: crates/light/ui/usage.slint
+msgid "Maskot: {}"
+msgstr "Mascot: {}"
+
+#: crates/light/ui/usage.slint
+msgid "Tokluk"
+msgstr "Fullness"
+
+#: crates/light/ui/usage.slint
+msgid "Neşe"
+msgstr "Joy"
+
+#: crates/light/ui/usage.slint
+msgid "Besle"
+msgstr "Feed"
+
+#: crates/light/ui/usage.slint
+msgid "Oyna"
+msgstr "Play"
+
+#: crates/light/ui/usage.slint
+msgid "{n} ödül"
+msgid_plural "{n} ödül"
+msgstr[0] "{n} treat"
+msgstr[1] "{n} treats"
+
+#: crates/light/ui/usage.slint
+msgid "Maskot görünümü"
+msgstr "Mascot view"
+
+#: crates/light/ui/usage.slint
+msgid "Maskot masaüstünde kalsın"
+msgstr "Keep the mascot on the desktop"
+
+#: crates/light/ui/usage.slint
+msgid "Gezinir, el sallar, müzikte dans eder; tutup fırlatabilirsin. Tam ekranda gizlenir."
+msgstr "She walks around, waves and dances to music; you can pick her up and throw her. Hidden in full screen."
+
+#: crates/light/ui/usage.slint
+msgid "Önce Ayarlar'dan maskotu \"Nyx kız\" yap."
+msgstr "First set the mascot to \"Nyx Girl\" in Settings."
+
+#: crates/light/ui/usage.slint
+msgid "Veri"
+msgstr "Data"
+
+#: crates/light/ui/usage.slint
+msgid "Kullanımı say"
+msgstr "Count usage"
+
+#: crates/light/ui/usage.slint
+msgid "Kullanım verisini sil"
+msgstr "Delete usage data"
+
+#: crates/light/ui/welcome.slint
+msgid "Tanışalım"
+msgstr "Let's get to know each other"
+
+#: crates/light/ui/welcome.slint
+msgid "Yanıtların, sen kartı onaylamadan kaydedilmez. Bulut yardımı olarak agy'yi seçtin: bu bilgisayardaki model yoksa ya da yanıtı anlamazsa yanıtın internetteki agy hizmetine gönderilir. Kendi hayatını, sağlığını ya da paranı anlattığını fark ettiğim yanıtlar gönderilmez."
+msgstr "Your answers aren't saved until you approve the card. You chose agy for cloud help: if this computer has no model, or it doesn't understand an answer, that answer is sent to the agy service on the internet. Answers in which I notice you talking about your life, health or money aren't sent."
+
+#: crates/light/ui/welcome.slint
+msgid "Yanıtların, sen kartı onaylamadan kaydedilmez."
+msgstr "Your answers aren't saved until you approve the card."
+
+#: crates/light/ui/welcome.slint
+msgid "Sen: {}"
+msgstr "You: {}"
+
+#: crates/light/ui/welcome.slint
+msgid "Öğrendiklerim"
+msgstr "What I learned"
+
+#: crates/light/ui/welcome.slint
+msgid "{}: {} satırını sil"
+msgstr "Delete the line {}: {}"
+
+#: crates/light/ui/welcome.slint
+msgid "Öğrenilenleri kaydet"
+msgstr "Save what I learned"
+
+#: crates/light/ui/welcome.slint
+msgid "Hiçbirini kaydetme"
+msgstr "Save none of it"
+
+#: crates/light/ui/welcome.slint
+msgid "Yanıtın"
+msgstr "Your answer"
+
+#: crates/light/ui/welcome.slint
+msgid "Yaz ve Enter'a bas"
+msgstr "Type and press Enter"
+
+#: crates/light/ui/welcome.slint
+msgid "Yanıtı gönder"
+msgstr "Send answer"
+
+#: crates/light/ui/welcome.slint
+msgid "Yanıtı sesle ver"
+msgstr "Answer by voice"
+
+#: crates/light/ui/welcome.slint
+msgid "Karşılamayı atla"
+msgstr "Skip the welcome"
+
+#: crates/light/ui/island.slint
+msgid "bitti"
+msgstr "finished"
+
+#: crates/light/ui/island.slint
+msgid "hata verdi"
+msgstr "failed"

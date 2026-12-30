@@ -56,7 +56,7 @@ export component PrivacyDots inherits Rectangle {
         border-radius: 2.5px;
         background: #FB923C;
         accessible-role: text;
-        accessible-label: "Mikrofon kullanımda";
+        accessible-label: @tr("Mikrofon kullanımda");
     }
     if root.camera: Rectangle {
         x: 8px;
@@ -65,7 +65,7 @@ export component PrivacyDots inherits Rectangle {
         border-radius: 2.5px;
         background: #4ADE80;
         accessible-role: text;
-        accessible-label: "Kamera kullanımda";
+        accessible-label: @tr("Kamera kullanımda");
     }
 }
 
@@ -151,7 +151,7 @@ export component ModelList inherits Rectangle {
     if root.models.length == 0: Text {
         x: 0;
         y: 20px;
-        text: "Bellekte model yok";
+        text: @tr("Bellekte model yok");
         color: #8B8B93;
         font-size: 11px;
     }
@@ -190,10 +190,10 @@ export component ModelList inherits Rectangle {
         border-radius: 8px;
         background: touch.pressed ? #FFFFFF24 : touch.has-hover ? #FFFFFF1A : #FFFFFF0F;
         accessible-role: button;
-        accessible-label: "Modelleri boşalt";
+        accessible-label: @tr("Modelleri boşalt");
         accessible-action-default => { root.unload(); }
         Text {
-            text: "Boşalt";
+            text: @tr("Boşalt");
             color: #EDEDED;
             font-size: 11px;
             font-weight: 600;
@@ -243,7 +243,7 @@ component ChoiceList inherits Rectangle {
             border-radius: 4px;
             background: choice.picked ? #FFFFFF1A : touch.has-hover ? #FFFFFF0F : transparent;
             accessible-role: button;
-            accessible-label: choice.name + (choice.picked ? ", seçili" : "");
+            accessible-label: choice.picked ? @tr("{}, seçili", choice.name) : choice.name;
             accessible-action-default => { root.pick(i); }
             Text {
                 x: 4px;
@@ -309,7 +309,7 @@ export component MediaBand inherits Rectangle {
             x: 0;
             y: 2px;
             width: 450px;
-            text: "Şarkı sözleri kapalı. Açınca çalan şarkının adı ve sanatçısı lrclib.net'e gönderilir.";
+            text: @tr("Şarkı sözleri kapalı. Açınca çalan şarkının adı ve sanatçısı lrclib.net'e gönderilir.");
             color: #8B8B93;
             font-size: 11px;
             wrap: word-wrap;
@@ -317,7 +317,7 @@ export component MediaBand inherits Rectangle {
         Chip {
             x: 0;
             y: 40px;
-            label: "Aç";
+            label: @tr("Aç");
             clicked => { root.set-on(true); }
         }
     }
@@ -362,25 +362,25 @@ export component MediaBand inherits Rectangle {
     if root.on: Chip {
         x: 408px;
         y: 2px;
-        label: "Çevir";
+        label: @tr("Çevir");
         lit: root.translating;
         clicked => { root.translate(); }
     }
     if root.on: Chip {
         x: 408px;
         y: 24px;
-        label: "Kapat";
+        label: @tr("Kapat");
         clicked => { root.set-on(false); }
     }
     ChoiceList {
         x: 478px;
-        title: "Oynatıcı";
+        title: @tr("Oynatıcı");
         choices: root.players;
         pick(i) => { root.pick-player(i); }
     }
     ChoiceList {
         x: 646px;
-        title: "Ses çıkışı";
+        title: @tr("Ses çıkışı");
         choices: root.outputs;
         pick(i) => { root.pick-output(i); }
     }
@@ -458,7 +458,7 @@ export component ShareBand inherits Rectangle {
         if root.files.length == 0 && root.peers.length == 0: Text {
             x: 0;
             y: 4px;
-            text: "Raf boş. Dosyaları adanın üstüne sürükle.";
+            text: @tr("Raf boş. Dosyaları adanın üstüne sürükle.");
             color: #8B8B93;
             font-size: 11px;
         }
@@ -479,19 +479,19 @@ export component ShareBand inherits Rectangle {
         Wide {
             x: 600px;
             width: 62px;
-            label: "Yazı bul";
+            label: @tr("Yazı bul");
             clicked => { root.find-text(); }
         }
         Wide {
             x: 668px;
             width: 56px;
-            label: "QR oku";
+            label: @tr("QR oku");
             clicked => { root.read-qr(); }
         }
         Wide {
             x: 730px;
             width: 70px;
-            label: root.send-on ? "Gönderme açık" : "Gönderme kapalı";
+            label: root.send-on ? @tr("Gönderme açık") : @tr("Gönderme kapalı");
             lit: root.send-on;
             clicked => { root.set-send(!root.send-on); }
         }
@@ -554,7 +554,7 @@ export component AgentsBand inherits Rectangle {
             y: 0px;
             width: 292px;
             height: 42px;
-            text: root.quota-state == "" ? "Kota verisi bekleniyor" : root.quota-state;
+            text: root.quota-state == "" ? @tr("Kota verisi bekleniyor") : root.quota-state;
             color: #A1A1AA;
             font-size: 11px;
             font-weight: 500;
@@ -567,7 +567,7 @@ export component AgentsBand inherits Rectangle {
             x: 0px;
             y: 44px;
             width: 92px;
-            label: "Bağla…";
+            label: @tr("Bağla…");
             clicked => { root.open-agents(); }
         }
         Text {
@@ -669,11 +669,11 @@ export component AgentsBand inherits Rectangle {
     if root.sessions.length == 0: Text {
         x: 320px;
         y: 26px;
-        text: "Açık ajan oturumu yok";
+        text: @tr("Açık ajan oturumu yok");
         color: #A1A1AA;
         font-size: 11px;
         accessible-role: text;
-        accessible-label: "Açık ajan oturumu yok";
+        accessible-label: @tr("Açık ajan oturumu yok");
     }
 
     if root.sessions.length > 0: Rectangle {
@@ -748,7 +748,7 @@ export component AgentsBand inherits Rectangle {
             border-width: 1px;
             border-color: #FFFFFF1A;
             accessible-role: text;
-            accessible-label: "\{root.extra-sessions} oturum daha";
+            accessible-label: @tr("{n} oturum daha" | "{n} oturum daha" % root.extra-sessions);
             Text {
                 width: parent.width;
                 height: parent.height;

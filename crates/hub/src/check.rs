@@ -365,7 +365,12 @@ fn recognition(here: &Here, there: &There) -> Row {
     let Some(files) = there.files else {
         return row(NAME, Care, "Model klasörü bulunamadı, denetlenemedi.", None);
     };
-    let spare = if files.seda { "seda" } else { "Vosk" };
+    let english = crate::english::on();
+    let spare = match (files.seda, english) {
+        (true, false) => "seda",
+        (true, true) => "İngilizce yedek model",
+        (false, _) => "Vosk",
+    };
     let (state, line, fix) = if here.ears.ear == Ear::Off {
         (Off, "Sesli komut kapalı.".to_owned(), None)
     } else if here.ears.downloading {
@@ -374,6 +379,20 @@ fn recognition(here: &Here, there: &There) -> Row {
         (
             Broken,
             "Konuşma modeli yok.".to_owned(),
+            Some(Fix::Download),
+        )
+    } else if english && !files.seda {
+        // Vosk's model is Turkish, so nothing hears English while whisper cannot.
+        let line = if files.whisper {
+            "İngilizce yedek model eksik; Whisper çalışmazken İngilizce duyulmaz."
+        } else {
+            "İngilizce konuşmayı tanıyacak model eksik."
+        };
+        (Care, line.to_owned(), Some(Fix::Download))
+    } else if english && !files.whisper {
+        (
+            Care,
+            "Whisper eksik; İngilizceyi daha az isabetli yedek model tanıyor.".to_owned(),
             Some(Fix::Download),
         )
     } else if !files.whisper {
@@ -1006,6 +1025,24 @@ mod tests {
         here.ears.ear = Ear::Off;
         assert_eq!(state(&here, &there, MICROPHONE).0, State::Off);
         assert_eq!(state(&here, &there, LISTENING).0, State::Off);
+    }
+
+    #[test]
+    fn a_missing_english_model_is_told_and_can_be_downloaded() {
+        crate::language::test(nyx_lang::Language::English);
+        let (here, mut there) = well();
+        const NAME: &str = "Konuşma tanıma";
+        assert_eq!(state(&here, &there, NAME).0, State::Good);
+        for (whisper, part) in [(true, "Whisper çalışmazken"), (false, "tanıyacak model")] {
+            there.files = Some(Files {
+                seda: false,
+                whisper,
+                ..there.files.unwrap()
+            });
+            let row = recognition(&here, &there);
+            assert!(row.line.contains(part), "{}", row.line);
+            assert_eq!((row.state, row.fix), (State::Care, Some(Fix::Download)));
+        }
     }
 
     #[test]

@@ -12,9 +12,9 @@ component Mark {
     width: 20px;
     height: 20px;
     accessible-role: image;
-    accessible-label: root.mark == BarMark.listening ? "Dinliyor" : root.mark == BarMark.working ? "Çalışıyor"
-        : root.mark == BarMark.asking ? "Yanıt bekliyor" : root.mark == BarMark.done ? "Bitti"
-        : root.mark == BarMark.failed ? "Olmadı" : "Hazır";
+    accessible-label: root.mark == BarMark.listening ? @tr("Dinliyor") : root.mark == BarMark.working ? @tr("Çalışıyor")
+        : root.mark == BarMark.asking ? @tr("Yanıt bekliyor") : root.mark == BarMark.done ? @tr("Bitti")
+        : root.mark == BarMark.failed ? @tr("Olmadı") : @tr("Hazır");
     if root.mark == BarMark.idle: Glyph {
         commands: "M4 10 A6 6 0 1 1 16 10 A6 6 0 1 1 4 10";
         ink: Theme.edge;
@@ -119,10 +119,10 @@ export component BarWindow inherits Window {
 
     // One thing to do next, where the line itself does not say it. A sentence that was refused
     // before it ran was never told as said, and its line says why already.
-    out property <string> advice: root.dictating ? (root.mark == BarMark.failed ? "Enter yeniden dener  ·  Esc siler" : "Enter imlece yazar  ·  \"dur\" dinlemeyi bitirir  ·  Esc siler")
-        : root.mark == BarMark.failed && field.text != "" && root.said != "" ? (root.screen ? "Düzeltip Enter'a bas." : "Düzeltip Enter'a bas ya da Ctrl+Enter ile ekranda yaptır.")
-        : root.mark == BarMark.asking && !root.focused ? "Yanıtlamak için Win+Alt+Boşluk'a bas." : "";
-    private property <[string]> examples: ["Spotify'ı aç", "Ekranımda ne var?", "Yarın hava nasıl?", "Bu şarkı ne?"];
+    out property <string> advice: root.dictating ? (root.mark == BarMark.failed ? @tr("Enter yeniden dener  ·  Esc siler") : @tr("Enter imlece yazar  ·  \"dur\" dinlemeyi bitirir  ·  Esc siler"))
+        : root.mark == BarMark.failed && field.text != "" && root.said != "" ? (root.screen ? @tr("Düzeltip Enter'a bas.") : @tr("Düzeltip Enter'a bas ya da Ctrl+Enter ile ekranda yaptır."))
+        : root.mark == BarMark.asking && !root.focused ? @tr("Yanıtlamak için Win+Alt+Boşluk'a bas.") : "";
+    private property <[string]> examples: [@tr("Spotify'ı aç"), @tr("Ekranımda ne var?"), @tr("Yarın hava nasıl?"), @tr("Bu şarkı ne?")];
 
     public function start() {
         field.focus();
@@ -146,7 +146,7 @@ export component BarWindow inherits Window {
     // How far a long answer is scrolled.
     out property <length> scrolled: -scroll.content-y;
 
-    title: "Nyx'e yaz";
+    title: @tr("Nyx'e yaz");
     no-frame: true;
     always-on-top: true;
     min-width: 560px;
@@ -222,7 +222,9 @@ export component BarWindow inherits Window {
                     height: 28px;
                     outlined: true;
                     text: example;
-                    label: "Örnek: " + example;
+                    label: @tr("Örnek: {}", example);
+                    // One that the language makes too long for the window is left out, not cut.
+                    visible: self.x + self.width <= root.width - 28px;
                     clicked => { root.submit(example, false); }
                 }
             }
@@ -234,11 +236,11 @@ export component BarWindow inherits Window {
                 vertical-alignment: center;
                 wrap: no-wrap;
                 overflow: elide;
-                text: root.dictating ? (field.text == "" ? "Mikrofona basıp konuş; Enter söylediğini imlecin olduğu yere yazar."
-                        : "Enter imlece yazar  ·  Mikrofon devam ettirir  ·  Esc siler")
-                    : root.screen ? "Öndeki pencerede adım adım yapar, önemli adımda sana sorar."
+                text: root.dictating ? (field.text == "" ? @tr("Mikrofona basıp konuş; Enter söylediğini imlecin olduğu yere yazar.")
+                        : @tr("Enter imlece yazar  ·  Mikrofon devam ettirir  ·  Esc siler"))
+                    : root.screen ? @tr("Öndeki pencerede adım adım yapar, önemli adımda sana sorar.")
                     : field.text == "" ? root.lacks
-                    : "Enter çalıştırır  ·  Ctrl+Enter ekranda yaptırır  ·  Ctrl+D imlece yazdırır  ·  Esc kapatır";
+                    : @tr("Enter çalıştırır  ·  Ctrl+Enter ekranda yaptırır  ·  Ctrl+D imlece yazdırır  ·  Esc kapatır");
                 accessible-role: text;
                 accessible-label: self.text;
             }
@@ -268,7 +270,7 @@ export component BarWindow inherits Window {
                     wrap: no-wrap;
                     overflow: elide;
                     accessible-role: text;
-                    accessible-label: "Dediğin: " + root.said;
+                    accessible-label: @tr("Dediğin: {}", root.said);
                 }
             }
             scroll := Flickable {
@@ -344,7 +346,7 @@ export component BarWindow inherits Window {
                 height: 40px;
                 clip: true;
                 accessible-role: text-input;
-                accessible-label: root.chat ? "Sohbete yaz" : root.dictating ? "İmlece yazılacak metin" : root.screen ? "Ekranda yapılacak iş" : "Nyx'e komut";
+                accessible-label: root.chat ? @tr("Sohbete yaz") : root.dictating ? @tr("İmlece yazılacak metin") : root.screen ? @tr("Ekranda yapılacak iş") : @tr("Nyx'e komut");
                 accessible-value: field.text;
                 accessible-placeholder-text: hint.text;
                 hint := Text {
@@ -352,7 +354,7 @@ export component BarWindow inherits Window {
                     width: parent.width - 3px;
                     height: 100%;
                     vertical-alignment: center;
-                    text: root.chat ? "Bir şey sor" : root.dictating ? "Söylediğin buraya gelir" : root.mark == BarMark.asking ? "Yanıtını yaz" : root.screen ? "Ekranda ne yapayım?" : "Ne yapayım?";
+                    text: root.chat ? @tr("Bir şey sor") : root.dictating ? @tr("Söylediğin buraya gelir") : root.mark == BarMark.asking ? @tr("Yanıtını yaz") : root.screen ? @tr("Ekranda ne yapayım?") : @tr("Ne yapayım?");
                     color: Theme.quiet;
                     font-size: 16px;
                     overflow: elide;
@@ -418,8 +420,8 @@ export component BarWindow inherits Window {
                     accessible-checkable: true;
                     accessible-checked: root.dictating;
                     on: root.dictating;
-                    text: "İmlece yaz";
-                    label: "İmlece yaz";
+                    text: @tr("İmlece yaz");
+                    label: @tr("İmlece yaz");
                     clicked => { root.dictate(!root.dictating); field.focus(); }
                 }
                 if !root.dictating && !root.chat: Chip {
@@ -428,34 +430,34 @@ export component BarWindow inherits Window {
                     accessible-checkable: true;
                     accessible-checked: root.screen;
                     on: root.screen;
-                    text: "Ekranda yap";
-                    label: "Ekranda yap";
+                    text: @tr("Ekranda yap");
+                    label: @tr("Ekranda yap");
                     clicked => { root.screen = !root.screen; field.focus(); }
                 }
                 if root.chat: Chip {
                     outlined: true;
-                    text: "Komuta dön";
-                    label: "Komut çubuğuna dön";
+                    text: @tr("Komuta dön");
+                    label: @tr("Komut çubuğuna dön");
                     clicked => { root.talk(false); field.focus(); }
                 }
                 if !root.chat && !root.dictating: IconTap {
-                    label: "Sohbet";
+                    label: @tr("Sohbet");
                     glyph: "M4 4 L16 4 A1.5 1.5 0 0 1 17.5 5.5 L17.5 12.5 A1.5 1.5 0 0 1 16 14 L9.5 14 L6 17 L6 14 L4 14 A1.5 1.5 0 0 1 2.5 12.5 L2.5 5.5 A1.5 1.5 0 0 1 4 4 Z M6.5 7.6 L13.5 7.6 M6.5 10.5 L11 10.5";
                     clicked => { root.talk(true); field.focus(); }
                 }
                 if !root.chat: IconTap {
-                    label: root.mark == BarMark.listening ? "Dinlemeyi bırak" : "Konuş";
+                    label: root.mark == BarMark.listening ? @tr("Dinlemeyi bırak") : @tr("Konuş");
                     glyph: "M10 3 A2.5 2.5 0 0 1 12.5 5.5 L12.5 9.5 A2.5 2.5 0 0 1 7.5 9.5 L7.5 5.5 A2.5 2.5 0 0 1 10 3 Z M4.8 9.5 A5.2 5.2 0 0 0 15.2 9.5 M10 14.7 L10 17.2";
                     clicked => { root.mic(); }
                 }
                 if root.chat ? root.chat-busy : root.busy: IconTap {
-                    label: "Durdur";
+                    label: @tr("Durdur");
                     solid: true;
                     glyph: "M6 6 L14 6 L14 14 L6 14 Z";
                     clicked => { root.stop(); }
                 }
                 if !(root.chat ? root.chat-busy : root.busy): IconTap {
-                    label: "Kapat";
+                    label: @tr("Kapat");
                     glyph: "M5.5 5.5 L14.5 14.5 M14.5 5.5 L5.5 14.5";
                     clicked => { root.dismiss(); }
                 }

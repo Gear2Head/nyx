@@ -76,6 +76,17 @@ struct Rig {
     out: PathBuf,
 }
 
+/// Puts the crescent where the view of that number has it.
+fn place_moon(i: &Island, view: i32) {
+    let state = match view {
+        3 => super::IslandState::Panel,
+        5 => super::IslandState::Live,
+        9 => super::IslandState::Greeting,
+        _ => super::IslandState::Compact,
+    };
+    super::put_moon(i, super::moon(state, i.get_girl()));
+}
+
 fn outline(s: Shape) -> (f32, f32) {
     super::outline(s)
 }
@@ -101,6 +112,7 @@ impl Rig {
     fn shape(&self, s: Shape, view: i32) {
         let i = self.island();
         i.set_view(view);
+        place_moon(&i, view);
         i.set_box_width(s.width);
         i.set_box_height(s.height);
         i.set_shoulder(s.shoulder);
@@ -307,6 +319,7 @@ fn reused_buffer_repaints_only_the_changed_shape_and_keeps_the_strip_clear() {
         let set_shape = |s: Shape, view: i32| {
             let i = window.global::<Island>();
             i.set_view(view);
+            place_moon(&i, view);
             i.set_box_width(s.width);
             i.set_box_height(s.height);
             i.set_shoulder(s.shoulder);
@@ -514,6 +527,10 @@ fn island_shots() {
     i.set_ask_text("«Raporlar\\eski-yedek.zip» kalıcı olarak silinecek.".into());
     i.set_ask_left(58);
     rig.both("kubra-sheet", sw, sh);
+    // On its way in: the parts come one after the other.
+    rig.island().set_entered(0.12);
+    rig.both("kubra-sheet-coming", sw, sh);
+    rig.island().set_entered(1.0);
     i.set_ask_held(0.55);
     i.set_ask_focus(1);
     i.set_ask_left(41);
@@ -607,6 +624,10 @@ fn island_shots() {
     rig.shape(PANEL, 3);
     let (w, h) = outline(PANEL);
     rig.both("panel", w, h);
+    // On its way in: the parts come one after the other.
+    rig.island().set_entered(0.12);
+    rig.both("panel-coming", w, h);
+    rig.island().set_entered(1.0);
     rig.island().set_playing(false);
     rig.both("panel-paused", w, h);
     rig.island().set_playing(true);
@@ -616,10 +637,12 @@ fn island_shots() {
     fill(&rig.island(), true);
     rig.shape(PANEL_TALL, 3);
     rig.island().set_details(true);
+    rig.island().set_band(1);
     let (tw, th) = outline(PANEL_TALL);
     rig.both("panel-details", tw, th);
     // The mixer in the same band: a few apps, one muted, then none.
     rig.island().set_mixer(true);
+    rig.island().set_band(2);
     let apps: Vec<(bool, SharedString, i32)> = [
         (false, "Spotify", 72),
         (false, "Chrome", 40),
@@ -663,6 +686,7 @@ fn island_shots() {
 
     let base_now = 1_700_000_000_u64;
     rig.island().set_agents_shown(true);
+    rig.island().set_band(6);
     extras::show_agents(&rig.island(), &[], Quota::default(), base_now);
     rig.both("panel-agents-empty", tw, th);
 
@@ -736,6 +760,7 @@ fn island_shots() {
 
     rig.island().set_agents_shown(false);
     rig.island().set_details(false);
+    rig.island().set_band(0);
     rig.shape(PANEL, 3);
     rig.both("panel-agents-pill", w, h);
     extras::show_agents(&rig.island(), &[], Quota::default(), base_now);
@@ -791,7 +816,7 @@ fn island_shots() {
     let states = [
         ("idle", NyxState::Idle, false, false, false, 0.0),
         ("idle-blink", NyxState::Idle, true, false, false, 0.0),
-        ("listening", NyxState::Idle, false, true, false, 0.0),
+        ("listening", NyxState::Listening, false, true, false, 0.0),
         ("thinking", NyxState::Thinking, false, false, false, 0.0),
         ("speaking", NyxState::Speaking, false, false, false, 0.8),
         ("sleeping", NyxState::Idle, false, false, true, 0.0),
@@ -885,12 +910,14 @@ fn island_shots() {
             let (sprite, sheet) = Sprite::new(tier, state, Instant::now()).unwrap();
             i.set_girl_scale(k as i32);
             super::wear(&i, &sprite, Some(sheet));
+            place_moon(&i, 3);
             let file = format!("girl-panel-{name}-{}", tier.size());
             rig.save(&file, w, h, scale, DARK, "dark");
             rig.save(&file, w, h, scale, LIGHT, "light");
         }
     }
     i.set_girl(false);
+    place_moon(&i, 3);
     i.set_nyx(NyxState::Idle);
     i.set_listening(false);
     i.set_drowsy(false);
@@ -901,7 +928,11 @@ fn island_shots() {
         m.aim(to, open);
         let t0 = Instant::now();
         let mut reveal = Some(if out {
-            Reveal::Out { start: t0, next: 0 }
+            Reveal::Out {
+                start: t0,
+                next: 0,
+                from: 1.0,
+            }
         } else {
             Reveal::Wait
         });
@@ -1056,6 +1087,7 @@ fn agents_band_renders_quota_tiers_sessions_and_calm_pulse() {
     let i = rig.island();
     i.set_details(true);
     i.set_agents_shown(true);
+    i.set_band(6);
     extras::show_agents(&i, &[], Quota::default(), base_now);
     let (pw, _, empty_px) = rig.render(tw, th, 1.0);
     let empty_left = slice(&empty_px, pw, [20, 132, 292, 68]);
@@ -1163,6 +1195,7 @@ fn the_agents_band_draws_why_there_is_no_quota_and_the_line_under_the_bars() {
     let i = rig.island();
     i.set_details(true);
     i.set_agents_shown(true);
+    i.set_band(6);
     let now = 1_700_000_000_u64;
     let look = |name: &str| {
         if out.is_some() {

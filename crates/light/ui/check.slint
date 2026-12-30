@@ -41,7 +41,7 @@ export component Sign inherits Rectangle {
 }
 
 export component CheckSection inherits Section {
-    title: "Kendini kontrol";
+    title: @tr("Kendini kontrol");
     ruled: false;
     HorizontalLayout {
         spacing: 12px;
@@ -59,12 +59,12 @@ export component CheckSection inherits Section {
                 spacing: 8px;
                 // Not disabled meanwhile, which would take the keyboard from it.
                 Btn {
-                    text: Check.busy ? "Bakılıyor…" : "Yeniden bak";
-                    label: Check.busy ? "Bakılıyor" : "Kendini yeniden kontrol et";
+                    text: Check.busy ? @tr("Bakılıyor…") : @tr("Yeniden bak");
+                    label: Check.busy ? @tr("Bakılıyor") : @tr("Kendini yeniden kontrol et");
                     clicked => { Check.again(); }
                 }
                 Btn {
-                    text: copied.running ? "Kopyalandı" : "Raporu kopyala";
+                    text: copied.running ? @tr("Kopyalandı") : @tr("Raporu kopyala");
                     enabled: Check.report != "";
                     clicked => {
                         report.select-all();
@@ -77,7 +77,7 @@ export component CheckSection inherits Section {
     }
     VerticalLayout {
         accessible-role: list;
-        accessible-label: "Kontrol sonuçları";
+        accessible-label: @tr("Kontrol sonuçları");
         for row[i] in Check.rows: HorizontalLayout {
             spacing: 12px;
             accessible-role: list-item;

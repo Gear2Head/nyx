@@ -91,7 +91,7 @@ export component DayView {
     }
     axis := Focusable {
         accessible-role: slider;
-        accessible-label: "Günün ekseni";
+        accessible-label: @tr("Günün ekseni");
         accessible-value: Home.clock;
         key-pressed(event) => {
             if (event.text == Key.LeftArrow) { root.look(root.off - root.step); return accept; }
@@ -211,7 +211,7 @@ export component DayView {
                     spacing: 10px;
                     alignment: start;
                     Body { text: Check.rows[Check.first].name; font-weight: 600; }
-                    if Check.wrong > 1: Try { height: 20px; text: (Check.wrong - 1) + " sorun daha"; chosen => { root.go(4); } }
+                    if Check.wrong > 1: Try { height: 20px; text: @tr("{n} sorun daha" | "{n} sorun daha" % (Check.wrong - 1)); chosen => { root.go(4); } }
                 }
                 Body { x: 0; y: 20px; width: parent.width; height: 20px; font-size: 13px; text: Check.rows[Check.first].line; overflow: elide; }
             }
@@ -225,7 +225,7 @@ export component DayView {
         y: root.band + (root.deep - self.height) / 2;
         width: self.min-width;
         primary: true;
-        text: "Şimdiye dön";
+        text: @tr("Şimdiye dön");
         clicked => { root.off = 0; }
     }
 
@@ -246,13 +246,13 @@ export component DayView {
                 VerticalLayout {
                     width: hands.wide ? 176px : 128px;
                     alignment: center;
-                    Body { text: "Işık"; font-weight: 600; }
+                    Body { text: @tr("Işık"); font-weight: 600; }
                     Body { text: Hub.light-mode; color: Theme.quiet; overflow: elide; }
                 }
                 VerticalLayout { horizontal-stretch: 1; alignment: center; Cells { height: 24px; } }
-                Mono { width: 40px; text: Shell.brightness-known ? "%" + round(Shell.brightness) : "–"; horizontal-alignment: right; }
-                VerticalLayout { alignment: center; if Shell.strip != StripState.broken && Shell.strip != StripState.connecting: Toggle { label: "Işık"; checked: Shell.power-on; enabled: Shell.power-known; toggled(on) => { Shell.set-power(on); } } if Shell.strip == StripState.broken || Shell.strip == StripState.connecting: Link { } }
-                VerticalLayout { width: 76px; alignment: center; Btn { text: "Renk"; clicked => { root.go(1); } } }
+                Mono { width: 40px; text: Shell.brightness-known ? @tr("%{}", round(Shell.brightness)) : "–"; horizontal-alignment: right; }
+                VerticalLayout { alignment: center; if Shell.strip != StripState.broken && Shell.strip != StripState.connecting: Toggle { label: @tr("Işık"); checked: Shell.power-on; enabled: Shell.power-known; toggled(on) => { Shell.set-power(on); } } if Shell.strip == StripState.broken || Shell.strip == StripState.connecting: Link { } }
+                VerticalLayout { width: 76px; alignment: center; Btn { text: @tr("Renk"); clicked => { root.go(1); } } }
             }
         }
         Rectangle {
@@ -265,12 +265,12 @@ export component DayView {
                     width: hands.wide ? 116px : 120px;
                     horizontal-stretch: hands.wide ? 0 : 1;
                     alignment: center;
-                    Body { text: !Hub.island ? "Dinamik ada kapalı" : Hub.media ? Hub.title : "Bir şey çalmıyor"; font-weight: 600; overflow: elide; }
+                    Body { text: !Hub.island ? @tr("Dinamik ada kapalı") : Hub.media ? Hub.title : @tr("Bir şey çalmıyor"); font-weight: 600; overflow: elide; }
                     if Hub.media: Body { text: Hub.artist; color: Theme.quiet; overflow: elide; }
                 }
                 VerticalLayout { width: 124px; alignment: center; Transport { } }
                 if hands.wide: VerticalLayout { horizontal-stretch: 1; min-width: 0px; alignment: center; Seek { visible: Hub.media; } }
-                VerticalLayout { width: 76px; alignment: center; Btn { text: "Sesler"; clicked => { root.go(3); } } }
+                VerticalLayout { width: 76px; alignment: center; Btn { text: @tr("Sesler"); clicked => { root.go(3); } } }
             }
         }
         Rectangle {
@@ -280,7 +280,7 @@ export component DayView {
                 spacing: 16px;
                 Face { size: 48px; back: Theme.window; }
                 VerticalLayout { horizontal-stretch: 1; alignment: center; Ask { size: 40px; } }
-                VerticalLayout { width: 76px; alignment: center; Btn { text: "Asistan"; clicked => { root.go(2); } } }
+                VerticalLayout { width: 76px; alignment: center; Btn { text: @tr("Asistan"); clicked => { root.go(2); } } }
             }
         }
         HorizontalLayout {
@@ -290,8 +290,8 @@ export component DayView {
             alignment: start;
             if Home.refused != "": Body { text: Home.refused; color: Icon.broken; }
             if Home.refused == "" && Home.nyx != NyxState.idle && Home.line != "": Body { text: Home.line; max-width: hands.width - 80px; overflow: elide; }
-            if Home.refused == "" && (Home.nyx == NyxState.idle || Home.line == ""): Try { height: 24px; text: "bugün ne var"; chosen => { Home.say("bugün ne var"); } }
-            if Home.refused == "" && (Home.nyx == NyxState.idle || Home.line == ""): Try { height: 24px; text: "20 dakika sonra müziği durdur"; chosen => { Home.say("20 dakika sonra müziği durdur"); } }
+            if Home.refused == "" && (Home.nyx == NyxState.idle || Home.line == ""): Try { height: 24px; text: @tr("bugün ne var"); chosen => { Home.say(@tr("bugün ne var")); } }
+            if Home.refused == "" && (Home.nyx == NyxState.idle || Home.line == ""): Try { height: 24px; text: @tr("20 dakika sonra müziği durdur"); chosen => { Home.say(@tr("20 dakika sonra müziği durdur")); } }
         }
     }
 
@@ -301,10 +301,10 @@ export component DayView {
         width: root.width - 56px;
         height: 40px;
         spacing: 16px;
-        VerticalLayout { alignment: center; Choice { label: "Ölçek"; options: ["Gün", "Saat"]; index: root.scale; selected(i) => { root.scale = i; root.off = 0; } } }
-        VerticalLayout { alignment: center; Btn { plain: true; text: "Zaman ekle"; clicked => { Shell.page = 3; root.go(1); Plan.add(); } } }
+        VerticalLayout { alignment: center; Choice { label: @tr("Ölçek"); options: [@tr("Gün"), @tr("scale" => "Saat")]; index: root.scale; selected(i) => { root.scale = i; root.off = 0; } } }
+        VerticalLayout { alignment: center; Btn { plain: true; text: @tr("Zaman ekle"); clicked => { Shell.page = 3; root.go(1); Plan.add(); } } }
         Rectangle { horizontal-stretch: 1; }
-        for name[i] in ["Sistem", "Pano", "Ayarlar", "Kullanım", "Hafıza", "Gizlilik"]: VerticalLayout { alignment: center; Try { text: name; chosen => { root.go(4 + i); } } }
+        for name[i] in [@tr("Sistem"), @tr("Pano"), @tr("Ayarlar"), @tr("Kullanım"), @tr("Hafıza"), @tr("Gizlilik")]: VerticalLayout { alignment: center; Try { text: name; chosen => { root.go(4 + i); } } }
     }
     Told { x: root.now + 24px; width: root.width - root.now - 56px; y: 20px; }
     Sheet { x: 0; y: 0; width: 100%; height: 100%; closed => { root.close(); } }

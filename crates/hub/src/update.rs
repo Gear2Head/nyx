@@ -25,7 +25,10 @@ use nyx_update::{
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Timer, TimerMode};
 
-use crate::{command, commands_log, gate, island, island::clock, speech, system, voice, watch};
+use crate::{
+    command, commands_log, gate, interface::pick, island, island::clock, speech, system, voice,
+    watch,
+};
 
 /// The first look after the start, and how often it is seen whether one is due.
 const FIRST: Duration = Duration::from_secs(30);
@@ -136,8 +139,8 @@ pub fn on() -> bool {
 /// The line of the tray menu.
 pub fn label() -> String {
     match with(|s| s.release.as_ref().map(|release| release.version)) {
-        Some(version) => format!("Güncelleme var: {version}"),
-        None => "Güncelleme…".into(),
+        Some(version) => format!("{}: {version}", pick("Güncelleme var", "Update available")),
+        None => pick("Güncelleme…", "Update…").into(),
     }
 }
 
