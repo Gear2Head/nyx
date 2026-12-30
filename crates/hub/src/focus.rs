@@ -144,6 +144,8 @@ fn turn() {
     if let Some(next) = next {
         begin(next);
     }
+    // A line still waiting is out of date, and its next try would tell this one twice.
+    TELL.with(Timer::stop);
     LINE.set(line);
     tell();
 }
@@ -153,7 +155,7 @@ fn turn() {
 fn tell() {
     // The island only knows of its own monitor.
     let films = lantern_game::foreground::current().is_some_and(|w| w.covers_monitor);
-    if voice::occupied() || island::covered_now() || films {
+    if voice::occupied() || voice::game_playing() || island::covered_now() || films {
         return TELL.with(|t| t.start(TimerMode::SingleShot, AGAIN, tell));
     }
     watch::show_silently(LINE.with_borrow(|line| *line));
